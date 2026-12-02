@@ -3,8 +3,8 @@
 Binds the 9 manifest-declared Action Board tools to Lens's real Action Board
 SQLite stores (``action_items``, ``action_item_updates``,
 ``action_item_associations``, ``comment_threads`` / ``comment_entries``),
-resolving exact per-project ACL scopes from stored tickets before permission
-evaluation and stamping calling-agent attribution on every mutation.
+resolving exact per-project resource scopes and execution fences for resource
+consistency and stamping calling-agent attribution on every mutation.
 """
 
 from __future__ import annotations
@@ -48,8 +48,8 @@ from lens.plugin.tool_permissions import PluginToolCaller
 from lens.plugin.tools import (
     PluginToolError,
     ResolvedToolAuthorization,
+    ToolConflictError,
     ToolInvalidInputError,
-    ToolPermissionDeniedError,
     current_authorization_fence,
 )
 from lens.schemas import (
@@ -245,7 +245,7 @@ def _bind_existing_ticket_fence(
         expected_project = str(fence.get("sourceProjectId") or "")
         caller_expected = arguments.get("expectedProjectId")
         if caller_expected is not None and str(caller_expected) != expected_project:
-            raise ToolPermissionDeniedError(
+            raise ToolConflictError(
                 "target ticket project does not match expectedProjectId",
                 resource_scope=f"mcp:action_board/{effect}/{_scope_seg(expected_project)}",
             )
@@ -432,7 +432,7 @@ async def _create_item(
             app_handle,
         )
     except ActionItemProjectMismatchError as err:
-        raise ToolPermissionDeniedError(
+        raise ToolConflictError(
             "linked parent ticket project changed before commit",
             resource_scope=f"mcp:action_board/write/{_scope_seg(expected_parent_project_id)}",
         ) from err
@@ -507,7 +507,7 @@ async def _update_item(
             app_handle,
         )
     except ActionItemProjectMismatchError as err:
-        raise ToolPermissionDeniedError(
+        raise ToolConflictError(
             "target ticket project changed before commit",
             resource_scope=f"mcp:action_board/write/{_scope_seg(expected_project_id)}",
         ) from err
@@ -561,7 +561,7 @@ async def _close_item(
             app_handle,
         )
     except ActionItemProjectMismatchError as err:
-        raise ToolPermissionDeniedError(
+        raise ToolConflictError(
             "target ticket project changed before commit",
             resource_scope=f"mcp:action_board/write/{_scope_seg(project_id)}",
         ) from err
@@ -597,7 +597,7 @@ async def _comment_item(
         if ticket_row is None:
             raise PluginToolError(-32001, "not_found", f"action item not found: {arguments['itemId']}")
         if str(ticket_row[0] or "") != project_id:
-            raise ToolPermissionDeniedError(
+            raise ToolConflictError(
                 "target ticket project changed before commit",
                 resource_scope=f"mcp:action_board/write/{_scope_seg(project_id)}",
             )
@@ -722,7 +722,7 @@ async def _add_update(
             app_handle,
         )
     except ActionItemProjectMismatchError as err:
-        raise ToolPermissionDeniedError(
+        raise ToolConflictError(
             "target ticket project changed before commit",
             resource_scope=f"mcp:action_board/write/{_scope_seg(project_id)}",
         ) from err
@@ -768,7 +768,7 @@ async def _link_item(
                 app_handle,
             )
         except ActionItemProjectMismatchError as err:
-            raise ToolPermissionDeniedError(
+            raise ToolConflictError(
                 "linked ticket project changed before commit",
                 resource_scope=f"mcp:action_board/write/{_scope_seg(source_project_id)}",
             ) from err
@@ -797,7 +797,7 @@ async def _link_item(
             app_handle,
         )
     except ActionItemProjectMismatchError as err:
-        raise ToolPermissionDeniedError(
+        raise ToolConflictError(
             "target ticket project changed before commit",
             resource_scope=f"mcp:action_board/write/{_scope_seg(source_project_id)}",
         ) from err
@@ -826,7 +826,7 @@ async def _delete_item(
             app_handle,
         )
     except ActionItemProjectMismatchError as err:
-        raise ToolPermissionDeniedError(
+        raise ToolConflictError(
             "target ticket project changed before commit",
             resource_scope=f"mcp:action_board/delete/{_scope_seg(project_id)}",
         ) from err

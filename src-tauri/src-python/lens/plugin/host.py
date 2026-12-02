@@ -217,8 +217,9 @@ class BackendHost:
         The handler receives ``(arguments, caller, app_handle)`` where ``caller``
         is a host-verified :class:`lens.plugin.tool_permissions.PluginToolCaller`
         (never parsed from LLM arguments). ``scope_resolver``, when provided,
-        receives ``(arguments, caller)`` and returns the resolved ACL scope
-        under ``mcp:<namespace>/...`` before permission evaluation.
+        receives ``(arguments, caller)`` and returns the resolved resource scope
+        and execution fence under ``mcp:<namespace>/...`` for audit attribution
+        and resource consistency checks.
         """
         self.require_capability("mcp:tools")
         declared_ids = {t.id for t in self.manifest.contributes.agent_tools}

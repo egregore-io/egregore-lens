@@ -379,8 +379,8 @@ def _mcp_caller_from_env() -> Any | None:
         return None
     from lens.plugin.tool_permissions import PluginToolCaller
 
-    raw_origin = (os.environ.get("LENS_MCP_ORIGIN") or "local").strip()
-    origin = "remote" if raw_origin == "remote" else "local"
+    raw_origin = (os.environ.get("LENS_MCP_ORIGIN") or "local").strip().lower()
+    origin = "local" if raw_origin == "local" else "remote"
     return PluginToolCaller(
         agent_id=agent_id,
         name=agent_name,
@@ -401,8 +401,9 @@ def _plugin_tool_descriptors() -> list[dict[str, Any]]:
 
     declare_environment()
     registry = default_tool_registry()
-    registered = registry.list_tools()
-    if registered:
+    caller = _mcp_caller_from_env()
+    registered = registry.list_tools(caller=caller, filter_denied=caller is not None)
+    if registered or registry.list_tools():
         return registered
     from lens.plugin.generated_schema import agent_tool_wire_name
     from lens.plugin.loader import _default_plugins_root
@@ -420,24 +421,23 @@ def _plugin_tool_descriptors() -> list[dict[str, Any]]:
         except Exception:
             continue
         for tool in manifest.contributes.agent_tools:
+            wire_name = agent_tool_wire_name(manifest.id, tool.id)
+            if caller is not None:
+                ev = registry.permissions.evaluate(
+                    caller,
+                    plugin_id=manifest.id,
+                    tool_name=wire_name,
+                    effect=tool.effect,
+                    resource_scope=tool.resource_scope,
+                )
+                if ev.decision != "allow":
+                    continue
             out.append({
-                "name": agent_tool_wire_name(manifest.id, tool.id),
+                "name": wire_name,
                 "description": tool.description,
                 "inputSchema": dict(tool.input_schema),
             })
     return out
-
-
-def _mcp_approval_timeout_s(explicit: float | None = None) -> float:
-    if explicit is not None:
-        return max(0.05, min(float(explicit), 600.0))
-    raw = (os.environ.get("LENS_MCP_APPROVAL_TIMEOUT_S") or "").strip()
-    if raw:
-        try:
-            return max(0.05, min(float(raw), 600.0))
-        except ValueError:
-            pass
-    return 120.0
 
 
 async def run_tool(
@@ -445,7 +445,6 @@ async def run_tool(
     arguments: dict[str, Any] | None = None,
     *,
     caller: Any | None = None,
-    approval_timeout_s: float | None = None,
 ) -> dict[str, Any]:
     spec = TOOL_SPECS.get(name)
     args = dict(arguments or {})
@@ -474,7 +473,6 @@ async def run_tool(
                 args,
                 resolved_caller,
                 app_handle=APP_HANDLE,
-                approval_timeout_s=_mcp_approval_timeout_s(approval_timeout_s),
             )
             return {
                 "ok": True,

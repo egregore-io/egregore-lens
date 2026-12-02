@@ -1,22 +1,18 @@
-"""Tests for T-781: Lens Plugin MCP Contract, permissions/approval flow, and Action Board tools."""
+"""Tests for T-781: Lens Plugin MCP Contract, local-direct policy, focus switches, remote refusal, and Action Board tools."""
 
 from __future__ import annotations
 
-import asyncio
 import json
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from lens.plugin.gate import PluginGateError
 from lens.plugin.generated_schema import agent_tool_wire_name
 from lens.plugin.loader import load_bundled_plugins
 from lens.plugin.manifest import load_manifest
 from lens.plugin.tool_commands import PluginToolsService
 from lens.plugin.tool_permissions import (
-    ApprovalResolution,
-    PluginToolApprovalBroker,
     PluginToolCaller,
     PluginToolPermissionStore,
 )
@@ -24,6 +20,7 @@ from lens.plugin.tools import (
     MAX_TOOL_RESPONSE_BYTES,
     PluginToolError,
     PluginToolRegistry,
+    ToolConflictError,
     ToolInvalidInputError,
     ToolNotFoundError,
     ToolOutputInvalidError,
@@ -69,7 +66,6 @@ def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("LENS_DATA_HOME", str(data_home))
     monkeypatch.setattr(sc, "UI_CACHE_DB_PATH", db_path)
     monkeypatch.setattr(action_items_mod, "_ACTION_BOARD_READY_PATH", None, raising=False)
-    # Ensure schema initializes cleanly on first use
     with sc._connect_ui_cache_db() as conn:
         from lens.stores.action_board_schema import ensure_action_board_schema
         from lens.stores.comment_threads_schema import ensure_comment_threads_schema
@@ -90,7 +86,6 @@ def action_board_registry(isolated_env: Path) -> PluginToolRegistry:
     action_board_dir = plugins_dir / "lens.action-board"
     assert action_board_dir.is_dir(), f"missing {action_board_dir}"
 
-    # Load only lens.action-board via a temporary directory symlink so sibling plugins don't touch global state
     staging = isolated_env / "bundled-plugins"
     staging.mkdir()
     (staging / "lens.action-board").symlink_to(action_board_dir)
@@ -122,7 +117,7 @@ def _caller(
 
 
 # ---------------------------------------------------------------------------
-# 1. Manifest contract + fixture validation
+# 1. Manifest contract + client-neutral wire names
 # ---------------------------------------------------------------------------
 
 
@@ -144,7 +139,10 @@ def test_real_action_board_manifest_validates_and_derives_wire_names() -> None:
         "link_item",
         "delete_item",
     ]
-    assert agent_tool_wire_name(manifest.id, "list_items") == "action_board__list_items"
+    for tool_id in tool_ids:
+        wire = agent_tool_wire_name(manifest.id, tool_id)
+        assert wire == f"action_board__{tool_id}"
+        assert "lens" not in wire
 
 
 def test_loader_rejects_plugin_with_unbound_agent_tool(tmp_path: Path) -> None:
@@ -308,557 +306,10 @@ async def test_registry_enforces_enable_disable_timeout_output_schema_and_size(t
         store.close()
 
 
-# ---------------------------------------------------------------------------
-# 3. Permissions, live Lens approval flow, remote fail-closed, project scoping
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_live_approval_flow_once_session_always_deny_and_remote_fail_closed(
-    action_board_registry: PluginToolRegistry,
-) -> None:
-    app = FakeAppHandle()
-    trisha = _caller("agent-trisha", "Trisha", session_id="s-1")
-    trisha_s2 = _caller("agent-trisha", "Trisha", session_id="s-2")
-    remote = _caller("agent-remote", "RemoteBot", session_id="s-r", origin="remote")
-
-    # 1. Local read works immediately without prompting
-    res = await action_board_registry.call_tool("action_board__list_items", {}, trisha, app_handle=app)
-    assert res["ok"] is True
-    assert res["decision"] == "allow"
-    assert res["structuredContent"]["items"] == []
-
-    # 2. Remote caller is denied even on read by default (fail-closed)
-    with pytest.raises(ToolPermissionDeniedError):
-        await action_board_registry.call_tool("action_board__list_items", {}, remote, app_handle=app)
-    assert action_board_registry.list_tools(caller=remote, filter_denied=True) == []
-
-    # Explicitly grant remote read -> succeeds; revoke -> denied again
-    action_board_registry.permissions.set_tool_rule(
-        agent_id=remote.agent_id,
-        tool_name="action_board__list_items",
-        scope_pattern="mcp:action_board/read",
-        decision="allow",
-    )
-    remote_res = await action_board_registry.call_tool("action_board__list_items", {}, remote, app_handle=app)
-    assert remote_res["ok"] is True
-    assert action_board_registry.permissions.revoke_tool_rule(
-        agent_id=remote.agent_id,
-        tool_name="action_board__list_items",
-        scope_pattern="mcp:action_board/read",
-    )
-    with pytest.raises(ToolPermissionDeniedError):
-        await action_board_registry.call_tool("action_board__list_items", {}, remote, app_handle=app)
-
-    # 3. Evaluate mode returns approval_required without pausing (Gateway Hub preflight)
-    preflight = await action_board_registry.call_tool(
-        "action_board__create_item",
-        {"title": "Preflight ticket", "projectId": "proj-a"},
-        trisha,
-        app_handle=app,
-        permission_mode="evaluate",
-    )
-    assert preflight["ok"] is False
-    assert preflight["decision"] == "ask"
-    assert preflight["errorCode"] == "approval_required"
-    assert preflight["resourceScope"] == "mcp:action_board/write/proj-a"
-
-    # 4. Live Lens approval flow: write pauses, emits event, resolves with remember="once"
-    async def _approve_next(decision: str, remember: str) -> dict[str, Any]:
-        for _ in range(50):
-            pending = action_board_registry.approvals.list_pending()
-            if pending:
-                req = pending[0]
-                action_board_registry.approvals.resolve(
-                    req["requestId"],
-                    decision,  # type: ignore[arg-type]
-                    remember=remember,  # type: ignore[arg-type]
-                    resolved_by="earl",
-                    app_handle=app,
-                )
-                return req
-            await asyncio.sleep(0.01)
-        raise AssertionError("timed out waiting for pending permission request")
-
-    call_task = asyncio.create_task(
-        action_board_registry.call_tool(
-            "action_board__create_item",
-            {"title": "Approved once", "projectId": "proj-a"},
-            trisha,
-            app_handle=app,
-        )
-    )
-    req1 = await _approve_next("allow", "once")
-    assert req1["agentId"] == "agent-trisha"
-    assert req1["toolName"] == "action_board__create_item"
-    assert req1["resourceScope"] == "mcp:action_board/write/proj-a"
-    created1 = await call_task
-    assert created1["ok"] is True
-    assert created1["decision"] == "approved_once"
-    assert len(app.emitted("plugin_tool_permission_requested")) == 1
-    assert len(app.emitted("plugin_tool_permission_resolved")) == 1
-
-    # 5. remember="session" allows subsequent calls in s-1 ONLY (s-2 still asks)
-    call_task2 = asyncio.create_task(
-        action_board_registry.call_tool(
-            "action_board__create_item",
-            {"title": "Approved session", "projectId": "proj-a"},
-            trisha,
-            app_handle=app,
-        )
-    )
-    await _approve_next("allow", "session")
-    created2 = await call_task2
-    assert created2["decision"] == "approved_session"
-
-    # Same session s-1 + same project -> immediate allow, no prompt
-    created3 = await action_board_registry.call_tool(
-        "action_board__create_item",
-        {"title": "Session auto-allowed", "projectId": "proj-a"},
-        trisha,
-        app_handle=app,
-    )
-    assert created3["ok"] is True
-    assert created3["decision"] == "allow"
-
-    # Different session s-2 -> still prompts! Deny it.
-    call_task4 = asyncio.create_task(
-        action_board_registry.call_tool(
-            "action_board__create_item",
-            {"title": "Denied in s2", "projectId": "proj-a"},
-            trisha_s2,
-            app_handle=app,
-        )
-    )
-    await _approve_next("deny", "once")
-    with pytest.raises(ToolPermissionDeniedError):
-        await call_task4
-
-    # 6. Plugin-wide wildcard allow NEVER auto-allows destructive delete_item
-    action_board_registry.permissions.set_plugin_rule(
-        agent_id=trisha.agent_id,
-        plugin_id="lens.action-board",
-        effect="*",
-        decision="allow",
-    )
-    del_eval = await action_board_registry.evaluate_call(
-        "action_board__delete_item",
-        {"itemId": created1["structuredContent"]["item"]["id"]},
-        trisha,
-    )
-    assert del_eval["decision"] == "ask"
-    assert del_eval["effect"] == "destructive"
-
-
-@pytest.mark.asyncio
-async def test_project_scoped_write_isolation_and_cross_project_move_defense(
-    action_board_registry: PluginToolRegistry,
-) -> None:
-    app = FakeAppHandle()
-    admin = _caller("agent-admin", "Admin", session_id="s-admin")
-    worker = _caller("agent-worker", "Worker", session_id="s-worker")
-
-    # Allow admin to seed tickets in proj-a and proj-b
-    action_board_registry.permissions.set_plugin_rule(
-        agent_id=admin.agent_id,
-        plugin_id="lens.action-board",
-        effect="write",
-        decision="allow",
-    )
-    res_a = await action_board_registry.call_tool(
-        "action_board__create_item",
-        {"title": "Proj A ticket", "projectId": "proj-a"},
-        admin,
-        app_handle=app,
-    )
-    res_b = await action_board_registry.call_tool(
-        "action_board__create_item",
-        {"title": "Proj B ticket", "projectId": "proj-b"},
-        admin,
-        app_handle=app,
-    )
-    id_a = res_a["structuredContent"]["item"]["id"]
-    id_b = res_b["structuredContent"]["item"]["id"]
-
-    # Worker has write ONLY on proj-a, and explicit deny on proj-b
-    for tool_name in (
-        "action_board__update_item",
-        "action_board__comment_item",
-        "action_board__link_item",
-        "action_board__close_item",
-    ):
-        action_board_registry.permissions.set_tool_rule(
-            agent_id=worker.agent_id,
-            tool_name=tool_name,
-            scope_pattern="mcp:action_board/write/proj-a",
-            decision="allow",
-        )
-        action_board_registry.permissions.set_tool_rule(
-            agent_id=worker.agent_id,
-            tool_name=tool_name,
-            scope_pattern="mcp:action_board/write/proj-b",
-            decision="deny",
-        )
-
-    # Worker CAN update proj-a ticket
-    ok_upd = await action_board_registry.call_tool(
-        "action_board__update_item",
-        {"itemId": id_a, "title": "Proj A updated by Worker"},
-        worker,
-        app_handle=app,
-    )
-    assert ok_upd["ok"] is True
-
-    # Worker CANNOT update proj-b ticket (scope resolved from stored ticket!)
-    with pytest.raises(ToolPermissionDeniedError) as exc_info:
-        await action_board_registry.call_tool(
-            "action_board__update_item",
-            {"itemId": id_b, "title": "Unauthorized edit"},
-            worker,
-            app_handle=app,
-        )
-    assert exc_info.value.resource_scope == "mcp:action_board/write/proj-b"
-
-    # Worker CANNOT move proj-a ticket into proj-b
-    with pytest.raises(ToolPermissionDeniedError) as move_exc:
-        await action_board_registry.call_tool(
-            "action_board__update_item",
-            {"itemId": id_a, "projectId": "proj-b"},
-            worker,
-            app_handle=app,
-        )
-    assert move_exc.value.resource_scope == "mcp:action_board/write/proj-b"
-
-    # Worker CANNOT link proj-a ticket to proj-b ticket
-    with pytest.raises(ToolPermissionDeniedError) as link_exc:
-        await action_board_registry.call_tool(
-            "action_board__link_item",
-            {"itemId": id_a, "targetItemId": id_b, "linkKind": "blocks"},
-            worker,
-            app_handle=app,
-        )
-    assert link_exc.value.resource_scope == "mcp:action_board/write/proj-b"
-
-
-# ---------------------------------------------------------------------------
-# 3b. R2 security & live cross-process approval controls (Bob's T-781 hold)
-# ---------------------------------------------------------------------------
-
-
-async def _wait_for_pending_tool_approval(registry: PluginToolRegistry) -> dict[str, Any]:
-    for _ in range(50):
-        pending = registry.approvals.list_pending()
-        if pending:
-            return pending[0]
-        await asyncio.sleep(0.01)
-    raise AssertionError("expected an approval request")
-
-
-@pytest.mark.asyncio
-async def test_review_create_permission_matches_written_default_project(
-    action_board_registry: PluginToolRegistry,
-) -> None:
-    registry = action_board_registry
-    worker = _caller("review-worker", "Worker", project_id="proj-a")
-    registry.permissions.set_tool_rule(
-        agent_id=worker.agent_id,
-        tool_name="action_board__create_item",
-        scope_pattern="mcp:action_board/write/proj-a",
-        decision="allow",
-    )
-    registry.permissions.set_tool_rule(
-        agent_id=worker.agent_id,
-        tool_name="action_board__create_item",
-        scope_pattern="mcp:action_board/write/_",
-        decision="deny",
-    )
-    result = await registry.call_tool(
-        "action_board__create_item",
-        {"title": "Default project"},
-        worker,
-        app_handle=FakeAppHandle(),
-    )
-    assert result["resourceScope"] == "mcp:action_board/write/proj-a"
-    assert result["structuredContent"]["item"]["egregoreProjectId"] == "proj-a"
-
-    # Never write unscoped when neither projectId nor caller.project_id is set.
-    unbound = _caller("review-unbound", "Unbound", project_id=None)
-    registry.permissions.set_plugin_rule(
-        agent_id=unbound.agent_id,
-        plugin_id="lens.action-board",
-        effect="write",
-        decision="allow",
-    )
-    with pytest.raises(ToolInvalidInputError):
-        await registry.call_tool(
-            "action_board__create_item",
-            {"title": "Unscoped attempt"},
-            unbound,
-            app_handle=FakeAppHandle(),
-        )
-
-
-@pytest.mark.asyncio
-async def test_review_create_checks_linked_parent_project_authority(
-    action_board_registry: PluginToolRegistry,
-) -> None:
-    registry = action_board_registry
-    app = FakeAppHandle()
-    admin = _caller("review-admin-p", "Admin")
-    worker = _caller("review-worker-p", "Worker", project_id="proj-a")
-    registry.permissions.set_plugin_rule(
-        agent_id=admin.agent_id,
-        plugin_id="lens.action-board",
-        effect="write",
-        decision="allow",
-    )
-    registry.permissions.set_tool_rule(
-        agent_id=worker.agent_id,
-        tool_name="action_board__create_item",
-        scope_pattern="mcp:action_board/write/proj-a",
-        decision="allow",
-    )
-    registry.permissions.set_tool_rule(
-        agent_id=worker.agent_id,
-        tool_name="action_board__create_item",
-        scope_pattern="mcp:action_board/write/proj-b",
-        decision="deny",
-    )
-    parent_b = await registry.call_tool(
-        "action_board__create_item",
-        {"title": "Story B", "projectId": "proj-b"},
-        admin,
-        app_handle=app,
-    )
-    with pytest.raises(ToolPermissionDeniedError) as exc:
-        await registry.call_tool(
-            "action_board__create_item",
-            {"title": "Cross-project subtask", "projectId": "proj-a", "parentId": parent_b["structuredContent"]["item"]["id"]},
-            worker,
-            app_handle=app,
-        )
-    assert exc.value.resource_scope == "mcp:action_board/write/proj-b"
-
-
-@pytest.mark.asyncio
-async def test_review_approval_does_not_follow_ticket_moved_to_denied_project(
-    action_board_registry: PluginToolRegistry,
-) -> None:
-    registry = action_board_registry
-    app = FakeAppHandle()
-    admin, worker = _caller("review-admin", "Admin"), _caller("review-worker", "Worker")
-    registry.permissions.set_plugin_rule(
-        agent_id=admin.agent_id,
-        plugin_id="lens.action-board",
-        effect="write",
-        decision="allow",
-    )
-    registry.permissions.set_tool_rule(
-        agent_id=worker.agent_id,
-        tool_name="action_board__update_item",
-        scope_pattern="mcp:action_board/write/proj-b",
-        decision="deny",
-    )
-    created = await registry.call_tool(
-        "action_board__create_item",
-        {"title": "Original", "projectId": "proj-a"},
-        admin,
-        app_handle=app,
-    )
-    ticket = created["structuredContent"]["item"]["id"]
-    call = asyncio.create_task(
-        registry.call_tool(
-            "action_board__update_item",
-            {"itemId": ticket, "title": "Unauthorized edit"},
-            worker,
-            app_handle=app,
-            approval_timeout_s=2,
-        )
-    )
-    pending = await _wait_for_pending_tool_approval(registry)
-    assert pending["resourceScope"] == "mcp:action_board/write/proj-a"
-    await registry.call_tool(
-        "action_board__update_item",
-        {"itemId": ticket, "projectId": "proj-b"},
-        admin,
-        app_handle=app,
-    )
-    registry.approvals.resolve(
-        pending["requestId"], "allow", remember="once", resolved_by="operator", app_handle=app
-    )
-    with pytest.raises(ToolPermissionDeniedError):
-        await call
-    item = await registry.call_tool("action_board__get_item", {"itemId": ticket}, admin, app_handle=app)
-    assert item["structuredContent"]["item"]["title"] == "Original"
-
-
-@pytest.mark.asyncio
-async def test_review_approval_revalidates_against_new_deny_rule_and_transactional_fence(
-    action_board_registry: PluginToolRegistry,
-) -> None:
-    registry = action_board_registry
-    app = FakeAppHandle()
-    admin = _caller("review-admin-2", "Admin")
-    worker = _caller("review-worker-2", "Worker")
-    registry.permissions.set_plugin_rule(
-        agent_id=admin.agent_id,
-        plugin_id="lens.action-board",
-        effect="write",
-        decision="allow",
-    )
-    created = await registry.call_tool(
-        "action_board__create_item",
-        {"title": "Before rule change", "projectId": "proj-a"},
-        admin,
-        app_handle=app,
-    )
-    ticket = created["structuredContent"]["item"]["id"]
-    call = asyncio.create_task(
-        registry.call_tool(
-            "action_board__update_item",
-            {"itemId": ticket, "title": "After deny"},
-            worker,
-            app_handle=app,
-            approval_timeout_s=2,
-        )
-    )
-    pending = await _wait_for_pending_tool_approval(registry)
-    # Admin adds explicit deny rule while approval is pending.
-    registry.permissions.set_tool_rule(
-        agent_id=worker.agent_id,
-        tool_name="action_board__update_item",
-        scope_pattern="mcp:action_board/write/proj-a",
-        decision="deny",
-    )
-    registry.approvals.resolve(
-        pending["requestId"], "allow", remember="once", resolved_by="operator", app_handle=app
-    )
-    with pytest.raises(ToolPermissionDeniedError):
-        await call
-    item = await registry.call_tool("action_board__get_item", {"itemId": ticket}, admin, app_handle=app)
-    assert item["structuredContent"]["item"]["title"] == "Before rule change"
-
-
-@pytest.mark.asyncio
-async def test_r2_review_revoking_first_scope_during_second_scope_approval_refuses(
-    action_board_registry: PluginToolRegistry,
-) -> None:
-    registry = action_board_registry
-    admin = _caller("review-r2-admin", "Admin")
-    worker = _caller("review-r2-worker", "Worker")
-    tool = "action_board__update_item"
-    source_scope = "mcp:action_board/write/proj-a"
-    registry.permissions.set_plugin_rule(
-        agent_id=admin.agent_id,
-        plugin_id="lens.action-board",
-        effect="write",
-        decision="allow",
-    )
-    ticket = await registry.call_tool(
-        "action_board__create_item",
-        {"title": "Move me", "projectId": "proj-a"},
-        admin,
-    )
-    registry.permissions.set_tool_rule(
-        agent_id=worker.agent_id,
-        tool_name=tool,
-        scope_pattern=source_scope,
-        decision="allow",
-    )
-    call = asyncio.create_task(
-        registry.call_tool(
-            tool,
-            {"itemId": ticket["structuredContent"]["item"]["id"], "projectId": "proj-b"},
-            worker,
-            approval_timeout_s=2,
-        )
-    )
-    pending = await _wait_for_pending_tool_approval(registry)
-    assert pending["resourceScope"] == "mcp:action_board/write/proj-b"
-    assert registry.permissions.revoke_tool_rule(
-        agent_id=worker.agent_id,
-        tool_name=tool,
-        scope_pattern=source_scope,
-    )
-    assert (
-        registry.permissions.evaluate(
-            worker,
-            plugin_id="lens.action-board",
-            tool_name=tool,
-            effect="write",
-            resource_scope=source_scope,
-        ).decision
-        == "ask"
-    )
-    registry.approvals.resolve(pending["requestId"], "allow", remember="once")
-    with pytest.raises(ToolPermissionDeniedError):
-        await call
-    saved = await registry.call_tool(
-        "action_board__get_item",
-        {"itemId": ticket["structuredContent"]["item"]["id"]},
-        admin,
-    )
-    assert saved["structuredContent"]["item"]["egregoreProjectId"] == "proj-a"
-
-
-@pytest.mark.asyncio
-async def test_r2_review_cancelled_call_expires_pending_shared_approval(
-    action_board_registry: PluginToolRegistry,
-) -> None:
-    registry = action_board_registry
-    worker = _caller("review-r2-cancel-worker", "Worker")
-    call = asyncio.create_task(
-        registry.call_tool(
-            "action_board__create_item",
-            {"title": "Canceled write", "projectId": "proj-a"},
-            worker,
-            approval_timeout_s=2,
-        )
-    )
-    pending = await _wait_for_pending_tool_approval(registry)
-    call.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await call
-    with pytest.raises(RuntimeError, match="not found or already settled"):
-        registry.approvals.resolve(pending["requestId"], "allow", remember="always")
-    assert (
-        registry.permissions.evaluate(
-            worker,
-            plugin_id="lens.action-board",
-            tool_name="action_board__create_item",
-            effect="write",
-            resource_scope="mcp:action_board/write/proj-a",
-        ).decision
-        == "ask"
-    )
-    assert not registry.approvals.list_pending()
-
-
-@pytest.mark.asyncio
-async def test_r3_followups_disabled_tool_during_wait_and_egregore_data_home_alias(
-    action_board_registry: PluginToolRegistry,
+def test_permissions_db_path_honors_egregore_lens_data_home_alias(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # 1. Disabling the plugin while an approval is pending refuses dispatch after allow.
-    registry = action_board_registry
-    worker = _caller("review-r3-disable-worker", "Worker")
-    call = asyncio.create_task(
-        registry.call_tool(
-            "action_board__create_item",
-            {"title": "Disabled mid-wait", "projectId": "proj-a"},
-            worker,
-            approval_timeout_s=2,
-        )
-    )
-    pending = await _wait_for_pending_tool_approval(registry)
-    registry.set_plugin_enabled("lens.action-board", False)
-    registry.approvals.resolve(pending["requestId"], "allow", remember="once")
-    with pytest.raises(ToolNotFoundError):
-        await call
-    registry.set_plugin_enabled("lens.action-board", True)
-
-    # 2. Canonical appspace resolver honors EGREGORE_LENS_DATA_HOME when LENS_DATA_HOME is unset.
     from lens.plugin.tools import _default_permissions_db_path
 
     alt_root = tmp_path / "egregore-alt-root"
@@ -867,168 +318,427 @@ async def test_r3_followups_disabled_tool_during_wait_and_egregore_data_home_ali
     assert _default_permissions_db_path() == alt_root / "plugin-tools" / "permissions.sqlite3"
 
 
+# ---------------------------------------------------------------------------
+# 3. Trusted local direct execution, remote refusal stub, and focus switches
+# ---------------------------------------------------------------------------
+
+
 @pytest.mark.asyncio
-async def test_review_mcp_default_ask_round_trip_across_processes(
-    isolated_env: Path,
-    monkeypatch: pytest.MonkeyPatch,
+async def test_trusted_local_read_write_destructive_run_directly_with_audit(
+    action_board_registry: PluginToolRegistry,
 ) -> None:
-    """Prove default Ask works end-to-end between separate MCP stdio and Desktop
-    host processes sharing permissions.sqlite3, including allow, deny, timeout,
-    and queue headroom enforcement."""
-    from lens.mcp import server as mcp_server
-    from lens.plugin.tool_commands import PluginToolsService
-    from lens.plugin.tool_permissions import PluginToolApprovalBroker
-    from lens.runtime.command import _REGISTRY, dispatch
+    app = FakeAppHandle()
+    local = _caller("agent-local-direct", "LocalDirect", session_id="s-direct")
 
-    db_path = isolated_env / "shared-permissions.sqlite3"
-    plugins_dir = Path(__file__).resolve().parents[5] / "plugins"
-    action_board_dir = plugins_dir / "lens.action-board"
-    staging = isolated_env / "bundled-plugins-cross-proc"
-    staging.mkdir()
-    (staging / "lens.action-board").symlink_to(action_board_dir)
+    # No rules, grants, or prompts: every effect evaluates directly to allow.
+    for tool_name, args in (
+        ("action_board__list_items", {}),
+        ("action_board__create_item", {"title": "Eval create", "projectId": "proj-a"}),
+    ):
+        ev = await action_board_registry.evaluate_call(tool_name, args, local)
+        assert ev["decision"] == "allow"
+        assert ev["source"] == "trusted_local"
 
-    # Process A: stdio MCP server registry
-    mcp_store = PluginToolPermissionStore(db_path)
-    mcp_registry = PluginToolRegistry(
-        permission_store=mcp_store,
-        approvals=PluginToolApprovalBroker(mcp_store, poll_interval_s=0.02, max_pending=2),
+    # Read runs directly
+    listed = await action_board_registry.call_tool("action_board__list_items", {}, local, app_handle=app)
+    assert listed["ok"] is True
+    assert listed["decision"] == "allow"
+    assert listed["structuredContent"]["items"] == []
+
+    # Write runs directly with caller attribution
+    created = await action_board_registry.call_tool(
+        "action_board__create_item",
+        {"title": "Direct local create", "projectId": "proj-a"},
+        local,
+        app_handle=app,
     )
-    loaded_mcp = load_bundled_plugins(staging, tool_registry=mcp_registry)
-    rec_mcp = loaded_mcp.get("lens.action-board")
-    assert rec_mcp is not None and rec_mcp.ok
+    assert created["ok"] is True
+    assert created["decision"] == "allow"
+    assert created["resourceScope"] == "mcp:action_board/write/proj-a"
+    ticket_id = created["structuredContent"]["item"]["id"]
+    assert created["structuredContent"]["item"]["origin"] == {"type": "agent", "id": "agent-local-direct"}
+    assert created["structuredContent"]["createdByAgentName"] == "LocalDirect"
 
-    # Process B: separate Lens Desktop backend registry & IPC service
-    desktop_store = PluginToolPermissionStore(db_path)
-    desktop_registry = PluginToolRegistry(
-        permission_store=desktop_store,
-        approvals=PluginToolApprovalBroker(desktop_store, poll_interval_s=0.02, max_pending=2),
+    # Destructive delete runs directly without any approval card or grant
+    del_eval = await action_board_registry.evaluate_call(
+        "action_board__delete_item",
+        {"itemId": ticket_id},
+        local,
     )
-    loaded_desktop = load_bundled_plugins(staging, tool_registry=desktop_registry)
-    rec_desktop = loaded_desktop.get("lens.action-board")
-    assert rec_desktop is not None and rec_desktop.ok
+    assert del_eval["decision"] == "allow"
+    assert del_eval["source"] == "trusted_local"
+    assert del_eval["resourceScope"] == "mcp:action_board/delete/proj-a"
 
-    saved_cmds = dict(_REGISTRY)
-    _REGISTRY.clear()
-    try:
-        PluginToolsService(registry=desktop_registry)
-        app = FakeAppHandle()
-        monkeypatch.setattr("lens.plugin.tools.default_tool_registry", lambda: mcp_registry)
-        monkeypatch.setattr(mcp_server, "_PLUGINS_READY", True)
+    deleted = await action_board_registry.call_tool(
+        "action_board__delete_item",
+        {"itemId": ticket_id},
+        local,
+        app_handle=app,
+    )
+    assert deleted["ok"] is True
+    assert deleted["decision"] == "allow"
+    assert deleted["structuredContent"]["deleted"] is True
+    assert deleted["structuredContent"]["deletedByAgentId"] == "agent-local-direct"
+    assert deleted["structuredContent"]["deletedByAgentName"] == "LocalDirect"
 
-        # Seed a ticket via Desktop admin
-        admin = _caller("desktop-admin", "Admin")
-        desktop_registry.permissions.set_plugin_rule(
-            agent_id=admin.agent_id,
-            plugin_id="lens.action-board",
-            effect="write",
-            decision="allow",
+    # Zero approval prompts emitted
+    assert app.emitted("plugin_tool_permission_requested") == []
+    assert app.emitted("plugin_tool_permission_resolved") == []
+
+    # Every call attributed to the calling agent in the audit log
+    audits = action_board_registry.permissions.list_audit(agent_id="agent-local-direct", limit=10)
+    assert len(audits) == 3
+    assert {a["toolName"] for a in audits} == {
+        "action_board__list_items",
+        "action_board__create_item",
+        "action_board__delete_item",
+    }
+    assert all(a["agentName"] == "LocalDirect" and a["origin"] == "local" and a["ok"] for a in audits)
+
+
+@pytest.mark.asyncio
+async def test_remote_callers_are_unconditionally_refused_even_with_legacy_grants_and_focus_on(
+    action_board_registry: PluginToolRegistry,
+) -> None:
+    app = FakeAppHandle()
+    local = _caller("agent-seed", "Seeder", session_id="s-seed")
+    remote = _caller("agent-remote", "RemoteBot", session_id="s-remote", origin="remote", project_id="proj-a")
+
+    seeded = await action_board_registry.call_tool(
+        "action_board__create_item",
+        {"title": "Untouchable ticket", "projectId": "proj-a"},
+        local,
+        app_handle=app,
+    )
+    ticket_id = seeded["structuredContent"]["item"]["id"]
+
+    # Simulate pre-existing legacy SQLite grant rows from the earlier approval model
+    # AND explicit focus enabled=True rows for the remote caller.
+    db = action_board_registry.permissions.db
+    db.execute("BEGIN IMMEDIATE")
+    db.execute(
+        """
+        CREATE TABLE IF NOT EXISTS agent_tool_rules (
+            agent_id TEXT NOT NULL,
+            tool_name TEXT NOT NULL,
+            scope_pattern TEXT NOT NULL,
+            decision TEXT NOT NULL,
+            updated_at INTEGER NOT NULL,
+            updated_by TEXT NOT NULL,
+            PRIMARY KEY (agent_id, tool_name, scope_pattern)
         )
-        created = await desktop_registry.call_tool(
-            "action_board__create_item",
-            {"title": "MCP Ask Target", "projectId": "proj-live"},
-            admin,
+        """
+    )
+    db.execute(
+        """
+        CREATE TABLE IF NOT EXISTS agent_plugin_rules (
+            agent_id TEXT NOT NULL,
+            plugin_id TEXT NOT NULL,
+            effect TEXT NOT NULL,
+            decision TEXT NOT NULL,
+            updated_at INTEGER NOT NULL,
+            updated_by TEXT NOT NULL,
+            PRIMARY KEY (agent_id, plugin_id, effect)
+        )
+        """
+    )
+    db.execute(
+        """
+        CREATE TABLE IF NOT EXISTS tool_session_grants (
+            agent_id TEXT NOT NULL,
+            session_id TEXT NOT NULL,
+            tool_name TEXT NOT NULL,
+            resource_scope TEXT NOT NULL,
+            decision TEXT NOT NULL,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (agent_id, session_id, tool_name, resource_scope)
+        )
+        """
+    )
+    for tool_name, scope in (
+        ("action_board__list_items", "mcp:action_board/read"),
+        ("action_board__get_item", "mcp:action_board/read"),
+        ("action_board__create_item", "mcp:action_board/write/proj-a"),
+        ("action_board__update_item", "mcp:action_board/write/proj-a"),
+        ("action_board__delete_item", "mcp:action_board/delete/proj-a"),
+    ):
+        db.execute(
+            "INSERT OR REPLACE INTO agent_tool_rules VALUES (?, ?, ?, 'allow', 1, 'legacy')",
+            (remote.agent_id, tool_name, scope),
+        )
+        db.execute(
+            "INSERT OR REPLACE INTO agent_tool_rules VALUES (?, ?, '*', 'allow', 1, 'legacy')",
+            (remote.agent_id, tool_name),
+        )
+        db.execute(
+            "INSERT OR REPLACE INTO tool_session_grants VALUES (?, ?, ?, ?, 'allow', 1)",
+            (remote.agent_id, remote.session_id, tool_name, scope),
+        )
+    for eff in ("*", "read", "write", "destructive"):
+        db.execute(
+            "INSERT OR REPLACE INTO agent_plugin_rules VALUES (?, 'lens.action-board', ?, 'allow', 1, 'legacy')",
+            (remote.agent_id, eff),
+        )
+    db.execute("COMMIT")
+
+    action_board_registry.permissions.set_plugin_focus(
+        agent_id=remote.agent_id,
+        plugin_id="lens.action-board",
+        enabled=True,
+    )
+    action_board_registry.permissions.set_tool_focus(
+        agent_id=remote.agent_id,
+        tool_name="action_board__list_items",
+        enabled=True,
+    )
+
+    # Remote caller sees zero tools when filtered and deny on every tool
+    assert action_board_registry.list_tools(caller=remote, filter_denied=True) == []
+    unfiltered = action_board_registry.list_tools(caller=remote, filter_denied=False)
+    assert len(unfiltered) == 9
+    assert all(
+        t["permission"]["decision"] == "deny" and t["permission"]["source"] == "remote_refused"
+        for t in unfiltered
+    )
+
+    # Remote caller is refused on read, write, AND destructive calls
+    for tool_name, args in (
+        ("action_board__list_items", {}),
+        ("action_board__get_item", {"itemId": ticket_id}),
+        ("action_board__create_item", {"title": "Remote inject", "projectId": "proj-a"}),
+        ("action_board__update_item", {"itemId": ticket_id, "title": "Hijacked"}),
+        ("action_board__add_update", {"itemId": ticket_id, "kind": "note", "body": "Nope"}),
+        ("action_board__comment_item", {"itemId": ticket_id, "body": "Nope"}),
+        ("action_board__close_item", {"itemId": ticket_id, "note": "Nope"}),
+        ("action_board__delete_item", {"itemId": ticket_id}),
+    ):
+        ev = await action_board_registry.evaluate_call(tool_name, args, remote)
+        assert ev["decision"] == "deny"
+        assert ev["source"] == "remote_refused"
+        with pytest.raises(ToolPermissionDeniedError):
+            await action_board_registry.call_tool(tool_name, args, remote, app_handle=app)
+
+    # Zero approval requests emitted, and the board was NOT mutated
+    assert app.emitted("plugin_tool_permission_requested") == []
+    after_list = await action_board_registry.call_tool("action_board__list_items", {}, local, app_handle=app)
+    assert after_list["structuredContent"]["total"] == 1
+    assert after_list["structuredContent"]["items"][0]["title"] == "Untouchable ticket"
+    after_detail = await action_board_registry.call_tool(
+        "action_board__get_item",
+        {"itemId": ticket_id},
+        local,
+        app_handle=app,
+    )
+    assert after_detail["structuredContent"]["updates"] == []
+    assert after_detail["structuredContent"]["threads"] == []
+
+    # Every refused remote attempt is audited
+    remote_audits = action_board_registry.permissions.list_audit(agent_id=remote.agent_id, limit=20)
+    assert len(remote_audits) == 8
+    assert all(
+        a["origin"] == "remote"
+        and a["decision"] == "deny"
+        and a["ok"] is False
+        and a["errorCode"] == "permission_denied"
+        for a in remote_audits
+    )
+
+
+@pytest.mark.asyncio
+async def test_per_agent_focus_toggle_controls_exposure_without_acting_as_grant(
+    action_board_registry: PluginToolRegistry,
+) -> None:
+    app = FakeAppHandle()
+    agent_a = _caller("agent-focus-a", "AgentA", session_id="s-a")
+    agent_b = _caller("agent-focus-b", "AgentB", session_id="s-b")
+
+    # Both local agents see all 9 tools by default
+    assert len(action_board_registry.list_tools(caller=agent_a, filter_denied=True)) == 9
+    assert len(action_board_registry.list_tools(caller=agent_b, filter_denied=True)) == 9
+
+    # Turn off a single tool for Agent A (focus only)
+    action_board_registry.permissions.set_tool_focus(
+        agent_id=agent_a.agent_id,
+        tool_name="action_board__delete_item",
+        enabled=False,
+    )
+    a_names = {t["name"] for t in action_board_registry.list_tools(caller=agent_a, filter_denied=True)}
+    assert "action_board__delete_item" not in a_names
+    assert len(a_names) == 8
+    assert len(action_board_registry.list_tools(caller=agent_b, filter_denied=True)) == 9
+
+    created = await action_board_registry.call_tool(
+        "action_board__create_item",
+        {"title": "Focus test ticket", "projectId": "proj-a"},
+        agent_a,
+        app_handle=app,
+    )
+    ticket_id = created["structuredContent"]["item"]["id"]
+
+    # Agent A cannot call the focus-disabled tool; Agent B still can
+    with pytest.raises(ToolPermissionDeniedError, match="turned off for agent focus"):
+        await action_board_registry.call_tool(
+            "action_board__delete_item",
+            {"itemId": ticket_id},
+            agent_a,
             app_handle=app,
         )
-        ticket_id = created["structuredContent"]["item"]["id"]
 
-        # 1. MCP stdio worker invokes default-Ask update_item -> Desktop lists and approves!
-        monkeypatch.setenv("LENS_MCP_AGENT_ID", "mcp-worker-1")
-        monkeypatch.setenv("LENS_MCP_AGENT_NAME", "McpWorker")
-        monkeypatch.setenv("LENS_MCP_SESSION_ID", "sess-live-1")
-        monkeypatch.setenv("LENS_MCP_ORIGIN", "local")
-        monkeypatch.setenv("LENS_MCP_PROJECT_ID", "proj-live")
+    # Turning off the whole plugin for Agent A hides/blocks all Action Board tools for A only
+    action_board_registry.permissions.set_plugin_focus(
+        agent_id=agent_a.agent_id,
+        plugin_id="lens.action-board",
+        enabled=False,
+    )
+    assert action_board_registry.list_tools(caller=agent_a, filter_denied=True) == []
+    with pytest.raises(ToolPermissionDeniedError, match="turned off for agent focus"):
+        await action_board_registry.call_tool("action_board__list_items", {}, agent_a, app_handle=app)
 
-        mcp_call = asyncio.create_task(
-            mcp_server.run_tool(
-                "action_board__update_item",
-                {"itemId": ticket_id, "title": "Approved from Desktop HITL"},
-                approval_timeout_s=3.0,
-            )
-        )
+    # Agent B is unaffected and can read + delete directly
+    b_list = await action_board_registry.call_tool("action_board__list_items", {}, agent_b, app_handle=app)
+    assert b_list["structuredContent"]["total"] == 1
+    b_del = await action_board_registry.call_tool(
+        "action_board__delete_item",
+        {"itemId": ticket_id},
+        agent_b,
+        app_handle=app,
+    )
+    assert b_del["structuredContent"]["deleted"] is True
 
-        pending_req = None
-        for _ in range(100):
-            listed = await dispatch("plugins.tools_pending_permissions", {}, app)
-            if listed["requests"]:
-                pending_req = listed["requests"][0]
-                break
-            await asyncio.sleep(0.02)
-        assert pending_req is not None
-        assert pending_req["toolName"] == "action_board__update_item"
-        assert pending_req["resourceScope"] == "mcp:action_board/write/proj-live"
-
-        resolved = await dispatch(
-            "plugins.tools_permission_resolve",
-            {
-                "requestId": pending_req["requestId"],
-                "decision": "allow",
-                "remember": "once",
-                "resolvedBy": "earl",
-            },
-            app,
-        )
-        assert resolved["ok"] is True
-        mcp_result = await mcp_call
-        assert mcp_result["ok"] is True
-        assert mcp_result["decision"] == "approved_once"
-        assert mcp_result["result"]["item"]["title"] == "Approved from Desktop HITL"
-
-        # 2. Timeout fails closed when nobody answers in Desktop
-        timed_out = await mcp_server.run_tool(
-            "action_board__update_item",
-            {"itemId": ticket_id, "title": "Should time out"},
-            approval_timeout_s=0.1,
-        )
-        assert timed_out["ok"] is False
-        assert timed_out["errorCode"] == "permission_denied"
-        assert "timed out" in timed_out["error"]
-
-        # 3. Queue headroom cap rejects overflow cleanly
-        worker_q = _caller("mcp-worker-q", "QueueWorker")
-        hold1 = asyncio.create_task(
-            desktop_registry.call_tool(
-                "action_board__update_item",
-                {"itemId": ticket_id, "title": "Q1"},
-                worker_q,
-                app_handle=app,
-                approval_timeout_s=2.0,
-            )
-        )
-        hold2 = asyncio.create_task(
-            desktop_registry.call_tool(
-                "action_board__update_item",
-                {"itemId": ticket_id, "title": "Q2"},
-                worker_q,
-                app_handle=app,
-                approval_timeout_s=2.0,
-            )
-        )
-        for _ in range(50):
-            if len(desktop_registry.approvals.list_pending()) >= 2:
-                break
-            await asyncio.sleep(0.01)
-        with pytest.raises(ToolPermissionDeniedError, match="too many pending"):
-            await desktop_registry.call_tool(
-                "action_board__update_item",
-                {"itemId": ticket_id, "title": "Q3 overflow"},
-                worker_q,
-                app_handle=app,
-                approval_timeout_s=2.0,
-            )
-        for req in desktop_registry.approvals.list_pending():
-            desktop_registry.approvals.resolve(req["requestId"], "deny", remember="once", app_handle=app)
-        for task in (hold1, hold2):
-            with pytest.raises(ToolPermissionDeniedError):
-                await task
-    finally:
-        _REGISTRY.clear()
-        _REGISTRY.update(saved_cmds)
-        mcp_store.close()
-        desktop_store.close()
+    # Turning plugin & tool focus back on restores exposure for Agent A
+    action_board_registry.permissions.set_plugin_focus(
+        agent_id=agent_a.agent_id,
+        plugin_id="lens.action-board",
+        enabled=True,
+    )
+    assert action_board_registry.permissions.reset_tool_focus(
+        agent_id=agent_a.agent_id,
+        tool_name="action_board__delete_item",
+    )
+    assert len(action_board_registry.list_tools(caller=agent_a, filter_denied=True)) == 9
+    a_list = await action_board_registry.call_tool("action_board__list_items", {}, agent_a, app_handle=app)
+    assert a_list["ok"] is True
 
 
 # ---------------------------------------------------------------------------
-# 4. Full Action Board end-to-end tool lifecycle + calling-agent attribution
+# 4. Input validation & exact resource consistency checks (independent of policy)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_resource_consistency_and_input_validation_preserved(
+    action_board_registry: PluginToolRegistry,
+) -> None:
+    app = FakeAppHandle()
+    worker = _caller("agent-consistency", "Worker", project_id="proj-a")
+    unbound = _caller("agent-unbound", "Unbound", project_id=None)
+
+    # 1. create_item uses caller.project_id when projectId omitted and records exact scope
+    res_default = await action_board_registry.call_tool(
+        "action_board__create_item",
+        {"title": "Default project ticket"},
+        worker,
+        app_handle=app,
+    )
+    assert res_default["resourceScope"] == "mcp:action_board/write/proj-a"
+    assert res_default["structuredContent"]["item"]["egregoreProjectId"] == "proj-a"
+    ticket_a = res_default["structuredContent"]["item"]
+
+    # 2. create_item refuses unscoped creation when neither projectId nor caller.project_id is set
+    with pytest.raises(ToolInvalidInputError):
+        await action_board_registry.call_tool(
+            "action_board__create_item",
+            {"title": "Unscoped ticket"},
+            unbound,
+            app_handle=app,
+        )
+
+    # 3. create_item enforces same-project parent story invariant
+    story_b = await action_board_registry.call_tool(
+        "action_board__create_item",
+        {"title": "Story B", "projectId": "proj-b"},
+        worker,
+        app_handle=app,
+    )
+    with pytest.raises(PluginToolError):
+        await action_board_registry.call_tool(
+            "action_board__create_item",
+            {
+                "title": "Cross-project subtask",
+                "projectId": "proj-a",
+                "parentId": story_b["structuredContent"]["item"]["id"],
+            },
+            worker,
+            app_handle=app,
+        )
+
+    # 4. expectedProjectId mismatch is rejected cleanly with ToolConflictError and no mutation
+    with pytest.raises(ToolConflictError) as mismatch_exc:
+        await action_board_registry.call_tool(
+            "action_board__update_item",
+            {
+                "itemId": ticket_a["id"],
+                "title": "Wrong expected project",
+                "expectedProjectId": "proj-b",
+            },
+            worker,
+            app_handle=app,
+        )
+    assert mismatch_exc.value.error_code == "project_mismatch"
+
+    with pytest.raises(ToolConflictError):
+        await action_board_registry.call_tool(
+            "action_board__close_item",
+            {
+                "itemId": ticket_a["id"],
+                "note": "Wrong project close",
+                "expectedProjectId": "proj-b",
+            },
+            worker,
+            app_handle=app,
+        )
+
+    # 5. Stale expectedUpdatedAt is rejected cleanly
+    with pytest.raises(PluginToolError, match="changed"):
+        await action_board_registry.call_tool(
+            "action_board__update_item",
+            {
+                "itemId": ticket_a["id"],
+                "title": "Stale edit",
+                "expectedUpdatedAt": max(0, int(ticket_a["updatedAt"]) - 1),
+            },
+            worker,
+            app_handle=app,
+        )
+
+    # 6. Deleting a story with subtasks is rejected (no implicit cascade)
+    subtask = await action_board_registry.call_tool(
+        "action_board__create_item",
+        {"title": "Subtask A1", "projectId": "proj-a", "parentId": ticket_a["id"]},
+        worker,
+        app_handle=app,
+    )
+    assert subtask["structuredContent"]["item"]["parent_id"] == ticket_a["id"]
+    with pytest.raises(PluginToolError, match="subtasks"):
+        await action_board_registry.call_tool(
+            "action_board__delete_item",
+            {"itemId": ticket_a["id"]},
+            worker,
+            app_handle=app,
+        )
+
+    # 7. Ticket remains intact after all rejected consistency checks
+    check = await action_board_registry.call_tool(
+        "action_board__get_item",
+        {"itemId": ticket_a["id"]},
+        worker,
+        app_handle=app,
+    )
+    assert check["structuredContent"]["item"]["title"] == "Default project ticket"
+
+
+# ---------------------------------------------------------------------------
+# 5. Full Action Board end-to-end tool lifecycle + calling-agent attribution
 # ---------------------------------------------------------------------------
 
 
@@ -1040,14 +750,7 @@ async def test_action_board_full_lifecycle_and_agent_attribution(
     nel = _caller("agent-nel", "Nel", session_id="s-nel")
     bob = _caller("agent-bob", "Bob", session_id="s-bob")
 
-    for c in (nel, bob):
-        action_board_registry.permissions.set_plugin_rule(
-            agent_id=c.agent_id,
-            plugin_id="lens.action-board",
-            effect="write",
-            decision="allow",
-        )
-
+    # No grants or rules needed: local agents execute directly with attribution!
     # 1. Create two tickets attributed to Nel
     c1 = await action_board_registry.call_tool(
         "action_board__create_item",
@@ -1113,7 +816,7 @@ async def test_action_board_full_lifecycle_and_agent_attribution(
             "itemId": "T-1",
             "kind": "held",
             "body": "Two controls need follow-up before pass.",
-            "findings": ["Verify cross-project link scope", "Check destructive wildcard block"],
+            "findings": ["Verify remote refuse stub", "Verify local direct execution"],
         },
         bob,
         app_handle=app,
@@ -1128,7 +831,7 @@ async def test_action_board_full_lifecycle_and_agent_attribution(
         {
             "itemId": "T-1",
             "title": "Scope check",
-            "body": "Both cross-project link and destructive wildcard controls are now enforced.",
+            "body": "Local direct execution and remote refusal stub are active.",
         },
         nel,
         app_handle=app,
@@ -1198,7 +901,6 @@ async def test_action_board_full_lifecycle_and_agent_attribution(
     )
     d = detail["structuredContent"]
     assert d["item"]["ref"] == "T-1"
-    # Updates include status_change (Nel), assignee_change (Nel), updateNote (Nel), and held (Bob)
     authors_by_kind = {(u["kind"], u["author"]) for u in d["updates"]}
     assert ("status_change", "Nel") in authors_by_kind
     assert ("assignee_change", "Nel") in authors_by_kind
@@ -1249,42 +951,25 @@ async def test_action_board_full_lifecycle_and_agent_attribution(
             app_handle=app,
         )
 
-    # 9. Delete T-1 requires explicit destructive approval
-    async def _approve_delete() -> None:
-        for _ in range(50):
-            pending = action_board_registry.approvals.list_pending()
-            if pending:
-                action_board_registry.approvals.resolve(
-                    pending[0]["requestId"],
-                    "allow",
-                    remember="once",
-                    resolved_by="earl",
-                    app_handle=app,
-                )
-                return
-            await asyncio.sleep(0.01)
-        raise AssertionError("expected destructive approval prompt")
-
-    del_task = asyncio.create_task(
-        action_board_registry.call_tool(
-            "action_board__delete_item",
-            {"itemId": "T-1", "deleteThreads": True},
-            nel,
-            app_handle=app,
-        )
+    # 9. Delete T-1 directly as trusted local caller with full attribution
+    deleted = await action_board_registry.call_tool(
+        "action_board__delete_item",
+        {"itemId": "T-1", "deleteThreads": True},
+        nel,
+        app_handle=app,
     )
-    await _approve_delete()
-    deleted = await del_task
     assert deleted["structuredContent"]["deleted"] is True
+    assert deleted["structuredContent"]["deletedByAgentId"] == "agent-nel"
+    assert deleted["structuredContent"]["deletedByAgentName"] == "Nel"
 
     # Audit log has full trail attributed to Nel and Bob
     audits = action_board_registry.permissions.list_audit(limit=50)
-    assert len(audits) >= 10
+    assert len(audits) >= 12
     assert {a["agentName"] for a in audits} >= {"Nel", "Bob"}
 
 
 # ---------------------------------------------------------------------------
-# 5. IPC command bridge (`plugins.tools_*`) and `lens.mcp.server` integration
+# 6. IPC command bridge (`plugins.tools_*`) and `lens.mcp.server` integration
 # ---------------------------------------------------------------------------
 
 
@@ -1299,7 +984,7 @@ async def test_plugin_tools_ipc_commands_and_mcp_server_dispatch(
     PluginToolsService(action_board_registry)
     set_default_tool_registry(action_board_registry)
     try:
-        # IPC catalog listing
+        # IPC catalog listing: all 9 Action Board tools allowed directly for local caller
         listed = await dispatch(
             "plugins.tools_list",
             {"caller": {"agentId": "agent-trisha", "name": "Trisha", "origin": "local"}},
@@ -1308,22 +993,11 @@ async def test_plugin_tools_ipc_commands_and_mcp_server_dispatch(
         assert len(listed["tools"]) == 9
         by_name = {t["name"]: t for t in listed["tools"]}
         assert by_name["action_board__list_items"]["permission"]["decision"] == "allow"
-        assert by_name["action_board__create_item"]["permission"]["decision"] == "ask"
+        assert by_name["action_board__create_item"]["permission"]["decision"] == "allow"
+        assert by_name["action_board__delete_item"]["permission"]["decision"] == "allow"
         assert by_name["action_board__delete_item"]["annotations"]["destructiveHint"] is True
 
-        # IPC permission set + call + audit list
-        set_res = await dispatch(
-            "plugins.tools_permission_set",
-            {
-                "agentId": "agent-trisha",
-                "toolName": "action_board__create_item",
-                "scopePattern": "mcp:action_board/write/proj-x",
-                "decision": "allow",
-            },
-            app,
-        )
-        assert set_res["ok"] is True
-
+        # IPC direct write call without any grant setup
         call_res = await dispatch(
             "plugins.tools_call",
             {
@@ -1335,6 +1009,81 @@ async def test_plugin_tools_ipc_commands_and_mcp_server_dispatch(
         )
         assert call_res["ok"] is True
         assert call_res["structuredContent"]["item"]["title"] == "Via IPC bridge"
+        ticket_id = call_res["structuredContent"]["item"]["id"]
+
+        # IPC focus toggle hides & blocks a tool for one local agent without affecting grants
+        focus_off = await dispatch(
+            "plugins.tools_focus_set",
+            {
+                "agentId": "agent-trisha",
+                "toolName": "action_board__delete_item",
+                "enabled": False,
+            },
+            app,
+        )
+        assert focus_off["ok"] is True
+        focus_list = await dispatch(
+            "plugins.tools_focus_list",
+            {"agentId": "agent-trisha"},
+            app,
+        )
+        assert len(focus_list["toolFocus"]) == 1
+        assert focus_list["toolFocus"][0]["enabled"] is False
+
+        filtered_list = await dispatch(
+            "plugins.tools_list",
+            {
+                "caller": {"agentId": "agent-trisha", "name": "Trisha", "origin": "local"},
+                "filterDenied": True,
+            },
+            app,
+        )
+        assert len(filtered_list["tools"]) == 8
+
+        blocked_del = await dispatch(
+            "plugins.tools_call",
+            {
+                "tool": "action_board__delete_item",
+                "arguments": {"itemId": ticket_id},
+                "caller": {"agentId": "agent-trisha", "name": "Trisha", "origin": "local"},
+            },
+            app,
+        )
+        assert blocked_del["ok"] is False
+        assert blocked_del["errorCode"] == "permission_denied"
+
+        # Reset focus -> delete works directly
+        reset_res = await dispatch(
+            "plugins.tools_focus_reset",
+            {
+                "agentId": "agent-trisha",
+                "toolName": "action_board__delete_item",
+            },
+            app,
+        )
+        assert reset_res == {"ok": True, "reset": True}
+
+        # Remote caller refused over IPC even if focus is explicitly enabled
+        await dispatch(
+            "plugins.tools_focus_set",
+            {
+                "agentId": "agent-remote-ipc",
+                "pluginId": "lens.action-board",
+                "enabled": True,
+            },
+            app,
+        )
+        remote_call = await dispatch(
+            "plugins.tools_call",
+            {
+                "tool": "action_board__list_items",
+                "arguments": {},
+                "caller": {"agentId": "agent-remote-ipc", "name": "RemoteIPC", "origin": "remote"},
+            },
+            app,
+        )
+        assert remote_call["ok"] is False
+        assert remote_call["errorCode"] == "permission_denied"
 
         audit_res = await dispatch(
             "plugins.tools_audit_list",
@@ -1342,26 +1091,45 @@ async def test_plugin_tools_ipc_commands_and_mcp_server_dispatch(
             app,
         )
         assert any(e["toolName"] == "action_board__create_item" and e["ok"] for e in audit_res["entries"])
-
-        # MCP server lists all 9 Action Board tools alongside built-in tools
-        mcp_tools = await mcp_server.handle_list_tools()
-        mcp_names = {t.name for t in mcp_tools}
-        assert "action_board__list_items" in mcp_names
-        assert "action_board__close_item" in mcp_names
+        assert any(
+            e["toolName"] == "action_board__delete_item" and not e["ok"] and e["decision"] == "deny"
+            for e in audit_res["entries"]
+        )
 
         # MCP server fails closed without caller identity
         monkeypatch.delenv("LENS_MCP_AGENT_ID", raising=False)
         monkeypatch.delenv("LENS_MCP_AGENT_NAME", raising=False)
+        monkeypatch.delenv("LENS_MCP_ORIGIN", raising=False)
         unauth = await mcp_server.run_tool("action_board__list_items", {})
         assert unauth["ok"] is False
         assert unauth["errorCode"] == "unauthenticated"
 
-        # MCP server succeeds with verified caller from env
+        # MCP server lists all 9 client-neutral Action Board tools for local caller
         monkeypatch.setenv("LENS_MCP_AGENT_ID", "agent-trisha")
         monkeypatch.setenv("LENS_MCP_AGENT_NAME", "Trisha")
+        monkeypatch.setenv("LENS_MCP_ORIGIN", "local")
+        mcp_tools = await mcp_server.handle_list_tools()
+        mcp_names = {t.name for t in mcp_tools}
+        assert "action_board__list_items" in mcp_names
+        assert "action_board__close_item" in mcp_names
+        assert "action_board__delete_item" in mcp_names
+
+        # MCP server executes local read, write, and destructive calls directly
         mcp_ok = await mcp_server.run_tool("action_board__list_items", {"projectId": "proj-x"})
         assert mcp_ok["ok"] is True
         assert mcp_ok["result"]["total"] == 1
+        mcp_del = await mcp_server.run_tool("action_board__delete_item", {"itemId": ticket_id})
+        assert mcp_del["ok"] is True
+        assert mcp_del["result"]["deleted"] is True
+
+        # MCP server hides plugin tools and refuses calls for remote (or unknown non-local) origin
+        for bad_origin in ("remote", "REMOTE", "external"):
+            monkeypatch.setenv("LENS_MCP_ORIGIN", bad_origin)
+            remote_tools = await mcp_server.handle_list_tools()
+            assert not any(t.name.startswith("action_board__") for t in remote_tools)
+            remote_res = await mcp_server.run_tool("action_board__list_items", {})
+            assert remote_res["ok"] is False
+            assert remote_res["errorCode"] == "permission_denied"
     finally:
         set_default_tool_registry(None)
         for wire in list(_REGISTRY):

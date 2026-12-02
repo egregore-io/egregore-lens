@@ -34,9 +34,7 @@ export type RuntimeEvent =
   | { kind: "sessions.changed"; payload: Record<string, unknown> }
   | { kind: "projects.changed"; payload: Record<string, unknown> }
   | { kind: "action_items.changed"; payload: Record<string, unknown> }
-  | { kind: "comment_threads.changed"; payload: Record<string, unknown> }
-  | { kind: "plugin_tool.permission_requested"; payload: Record<string, unknown> }
-  | { kind: "plugin_tool.permission_resolved"; payload: Record<string, unknown> };
+  | { kind: "comment_threads.changed"; payload: Record<string, unknown> };
 
 function asRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value)
@@ -84,10 +82,6 @@ export function decodeRuntimeEvent(event: BaseEvent): RuntimeEvent | null {
       return { kind: "action_items.changed", payload: asRecord(e.value) };
     case "comment_threads_changed":
       return { kind: "comment_threads.changed", payload: asRecord(e.value) };
-    case "plugin_tool_permission_requested":
-      return { kind: "plugin_tool.permission_requested", payload: asRecord(e.value) };
-    case "plugin_tool_permission_resolved":
-      return { kind: "plugin_tool.permission_resolved", payload: asRecord(e.value) };
     default:
       return null;
   }

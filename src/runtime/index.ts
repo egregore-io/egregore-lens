@@ -18,9 +18,7 @@ export type {
   LensSessionsRuntime,
   LensWindowsRuntime,
   LensWorkspaceRuntime,
-  PendingPluginToolPermissionRequest,
   PluginInteropWireCommandId,
-  ResolvePluginToolPermissionArgs,
 } from "./LensRuntimeContract";
 export type {
   ArtifactRootOptions,

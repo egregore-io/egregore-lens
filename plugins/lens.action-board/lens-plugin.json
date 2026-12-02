@@ -326,7 +326,7 @@
       {
         "id": "delete_item",
         "title": "Delete an Action Board ticket",
-        "description": "Permanently delete an Action Board ticket (requires explicit operator approval).",
+        "description": "Permanently delete an Action Board ticket, attributed to the calling agent.",
         "command": "action_board.delete_item",
         "effect": "destructive",
         "resourceScope": "mcp:action_board/delete/{projectId}",

@@ -1,11 +1,12 @@
 """Lens Plugin Tool Registry — manifest-driven MCP tool host (T-781).
 
 Scans validated ``contributes.agentTools`` from enabled plugins, derives
-unforgeable wire names (``<namespace>__<id>``), validates inputs/outputs
-against the strict manifest schemas, resolves exact ACL resource scopes,
-enforces per-agent permissions and the Lens approval flow, injects trusted
-caller identity (never from LLM arguments), enforces ``timeoutMs`` and the
-256 KiB response size ceiling, and appends audit records.
+client-neutral wire names (``<namespace>__<id>``), validates inputs/outputs
+against the strict manifest schemas, refuses remote callers, honors per-agent
+focus switches for local agents, resolves exact resource scopes and execution
+fences for resource consistency, injects trusted caller identity (never from
+LLM arguments), enforces ``timeoutMs`` and the 256 KiB response size ceiling,
+and appends caller-attributed audit records.
 """
 
 from __future__ import annotations
@@ -14,12 +15,11 @@ import asyncio
 import contextvars
 import inspect
 import json
-import os
 import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Literal
+from typing import Any, Awaitable, Callable
 
 from lens.json_safety import to_jsonable
 from lens.plugin.gate import PluginGateError
@@ -30,7 +30,6 @@ from lens.plugin.generated_schema import (
 )
 from lens.plugin.interop_schema import validate_value
 from lens.plugin.tool_permissions import (
-    PluginToolApprovalBroker,
     PluginToolCaller,
     PluginToolPermissionStore,
     ToolEffect,
@@ -40,14 +39,15 @@ MAX_TOOL_RESPONSE_BYTES = 256 * 1024
 _SCOPE_PLACEHOLDER_RE = re.compile(r"\{([a-zA-Z0-9_]+)\}")
 _SAFE_SCOPE_SEG_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 
+
 @dataclass(frozen=True)
 class ResolvedToolAuthorization:
-    """Server-captured authorization scopes and execution fence for one call.
+    """Server-captured resource scopes and execution fence for one call.
 
-    ``scopes`` are the exact ACL resource scopes checked before execution (and
-    re-checked after any interactive approval wait). ``fence`` carries
-    server-captured row identities and project constraints that the handler
-    must enforce inside its write transaction — never trusted from caller args.
+    ``scopes`` are the exact resolved resource scopes recorded in audit entries.
+    ``fence`` carries server-captured row identities and project constraints
+    that handlers enforce inside their write transactions independently of
+    approval policy.
     """
 
     scopes: tuple[str, ...]
@@ -61,7 +61,7 @@ _CURRENT_TOOL_FENCE: contextvars.ContextVar[dict[str, Any] | None] = contextvars
 
 
 def current_authorization_fence() -> dict[str, Any]:
-    """Return a shallow copy of the active server-captured authorization fence."""
+    """Return a shallow copy of the active server-captured resource fence."""
     fence = _CURRENT_TOOL_FENCE.get()
     return dict(fence) if isinstance(fence, dict) else {}
 
@@ -97,6 +97,12 @@ class ToolPermissionDeniedError(PluginToolError):
     def __init__(self, message: str, *, resource_scope: str):
         self.resource_scope = resource_scope
         super().__init__(-32003, "permission_denied", message)
+
+
+class ToolConflictError(PluginToolError):
+    def __init__(self, message: str, *, resource_scope: str):
+        self.resource_scope = resource_scope
+        super().__init__(-32009, "project_mismatch", message)
 
 
 class ToolTimeoutError(PluginToolError):
@@ -181,10 +187,8 @@ class PluginToolRegistry:
     def __init__(
         self,
         permission_store: PluginToolPermissionStore | None = None,
-        approvals: PluginToolApprovalBroker | None = None,
     ):
         self.permissions = permission_store or PluginToolPermissionStore(_default_permissions_db_path())
-        self.approvals = approvals or PluginToolApprovalBroker(self.permissions)
         self._tools: dict[str, RegisteredPluginTool] = {}
         self._plugin_tools: dict[str, list[str]] = {}
         self._disabled_plugins: set[str] = set()
@@ -373,7 +377,7 @@ class PluginToolRegistry:
                     effect=tool.effect,
                     resource_scope=tool.resource_scope,
                 )
-                if filter_denied and evaluation.decision == "deny":
+                if filter_denied and evaluation.decision != "allow":
                     continue
                 evaluation_dict = evaluation.to_dict()
             out.append(tool.descriptor(evaluation=evaluation_dict))
@@ -396,15 +400,40 @@ class PluginToolRegistry:
             validate_value(tool.input_schema, args)
         except ValueError as err:
             raise ToolInvalidInputError(str(err)) from err
+
+        access = self.permissions.evaluate(
+            verified,
+            plugin_id=tool.plugin_id,
+            tool_name=tool.wire_name,
+            effect=tool.effect,
+            resource_scope=tool.resource_scope,
+        )
+        if access.decision != "allow":
+            return {
+                "tool": tool.wire_name,
+                "pluginId": tool.plugin_id,
+                "effect": tool.effect,
+                "resourceScopes": [tool.resource_scope],
+                **access.to_dict(),
+                "resourceScope": tool.resource_scope,
+            }
+
         auth = await self._resolve_authorization(tool, args, verified)
         scopes = list(auth.scopes)
-        primary_scope, evaluation = self._evaluate_scopes(verified, tool, scopes)
+        primary_scope = scopes[0]
+        resolved_eval = self.permissions.evaluate(
+            verified,
+            plugin_id=tool.plugin_id,
+            tool_name=tool.wire_name,
+            effect=tool.effect,
+            resource_scope=primary_scope,
+        )
         return {
             "tool": tool.wire_name,
             "pluginId": tool.plugin_id,
             "effect": tool.effect,
             "resourceScopes": scopes,
-            **evaluation.to_dict(),
+            **resolved_eval.to_dict(),
             "resourceScope": primary_scope,
         }
 
@@ -442,41 +471,6 @@ class PluginToolRegistry:
             fence={},
         )
 
-    async def _resolve_scopes(
-        self,
-        tool: RegisteredPluginTool,
-        arguments: dict[str, Any],
-        caller: PluginToolCaller,
-    ) -> list[str]:
-        return list((await self._resolve_authorization(tool, arguments, caller)).scopes)
-
-    def _evaluate_scopes(
-        self,
-        caller: PluginToolCaller,
-        tool: RegisteredPluginTool,
-        scopes: list[str],
-    ) -> tuple[str, Any]:
-        evals = [
-            (
-                scope,
-                self.permissions.evaluate(
-                    caller,
-                    plugin_id=tool.plugin_id,
-                    tool_name=tool.wire_name,
-                    effect=tool.effect,
-                    resource_scope=scope,
-                ),
-            )
-            for scope in scopes
-        ]
-        for scope, ev in evals:
-            if ev.decision == "deny":
-                return scope, ev
-        for scope, ev in evals:
-            if ev.decision == "ask":
-                return scope, ev
-        return evals[0]
-
     async def call_tool(
         self,
         tool_name: str,
@@ -484,8 +478,6 @@ class PluginToolRegistry:
         caller: PluginToolCaller,
         *,
         app_handle: Any = None,
-        permission_mode: Literal["enforce", "evaluate"] = "enforce",
-        approval_timeout_s: float = 120.0,
     ) -> dict[str, Any]:
         started = time.monotonic()
         verified = caller.validated()
@@ -500,205 +492,39 @@ class PluginToolRegistry:
         except ValueError as err:
             raise ToolInvalidInputError(str(err)) from err
 
-        pre_auth = await self._resolve_authorization(tool, args, verified)
-        scopes = list(pre_auth.scopes)
-        resolved_scope, evaluation = self._evaluate_scopes(verified, tool, scopes)
-        effective_decision: str = evaluation.decision
-        active_auth = pre_auth
-
-        if evaluation.decision == "deny":
+        # Remote refusal and per-agent focus exposure check run before any
+        # board reads or mutations; local callers never pause for approval.
+        access = self.permissions.evaluate(
+            verified,
+            plugin_id=tool.plugin_id,
+            tool_name=tool.wire_name,
+            effect=tool.effect,
+            resource_scope=tool.resource_scope,
+        )
+        if access.decision != "allow":
             elapsed_ms = int((time.monotonic() - started) * 1000)
             self.permissions.record_audit(
                 caller=verified,
                 plugin_id=tool.plugin_id,
                 tool_name=tool.wire_name,
                 effect=tool.effect,
-                resource_scope=resolved_scope,
+                resource_scope=tool.resource_scope,
                 decision="deny",
                 ok=False,
                 duration_ms=elapsed_ms,
                 error_code="permission_denied",
             )
             raise ToolPermissionDeniedError(
-                f"agent {verified.name!r} is denied {tool.wire_name} ({resolved_scope}): {evaluation.reason}",
-                resource_scope=resolved_scope,
+                f"agent {verified.name!r} is denied {tool.wire_name} ({tool.resource_scope}): {access.reason}",
+                resource_scope=tool.resource_scope,
             )
 
-        if evaluation.decision == "ask":
-            if permission_mode == "evaluate":
-                elapsed_ms = int((time.monotonic() - started) * 1000)
-                self.permissions.record_audit(
-                    caller=verified,
-                    plugin_id=tool.plugin_id,
-                    tool_name=tool.wire_name,
-                    effect=tool.effect,
-                    resource_scope=resolved_scope,
-                    decision="ask",
-                    ok=False,
-                    duration_ms=elapsed_ms,
-                    error_code="approval_required",
-                )
-                return {
-                    "ok": False,
-                    "decision": "ask",
-                    "errorCode": "approval_required",
-                    "error": evaluation.reason,
-                    "tool": tool.wire_name,
-                    "pluginId": tool.plugin_id,
-                    "resourceScope": resolved_scope,
-                }
-            # Every scope that requires approval must receive an explicit
-            # call-specific approval; keep pre-allowed scopes SEPARATE so if an
-            # earlier rule is revoked during the wait, revalidation catches it.
-            explicitly_approved_scopes: set[str] = set()
-            for scope in scopes:
-                ev = self.permissions.evaluate(
-                    verified,
-                    plugin_id=tool.plugin_id,
-                    tool_name=tool.wire_name,
-                    effect=tool.effect,
-                    resource_scope=scope,
-                )
-                if ev.decision == "allow":
-                    continue
-                if ev.decision == "deny":
-                    elapsed_ms = int((time.monotonic() - started) * 1000)
-                    self.permissions.record_audit(
-                        caller=verified,
-                        plugin_id=tool.plugin_id,
-                        tool_name=tool.wire_name,
-                        effect=tool.effect,
-                        resource_scope=scope,
-                        decision="deny",
-                        ok=False,
-                        duration_ms=elapsed_ms,
-                        error_code="permission_denied",
-                    )
-                    raise ToolPermissionDeniedError(
-                        f"agent {verified.name!r} is denied {tool.wire_name} ({scope}): {ev.reason}",
-                        resource_scope=scope,
-                    )
-                approval = await self.approvals.request_approval(
-                    caller=verified,
-                    plugin_id=tool.plugin_id,
-                    tool_name=tool.wire_name,
-                    title=tool.title,
-                    description=tool.description,
-                    effect=tool.effect,
-                    resource_scope=scope,
-                    arguments=args,
-                    app_handle=app_handle,
-                    timeout_s=approval_timeout_s,
-                )
-                if approval.decision != "allow":
-                    elapsed_ms = int((time.monotonic() - started) * 1000)
-                    self.permissions.record_audit(
-                        caller=verified,
-                        plugin_id=tool.plugin_id,
-                        tool_name=tool.wire_name,
-                        effect=tool.effect,
-                        resource_scope=scope,
-                        decision="deny",
-                        ok=False,
-                        duration_ms=elapsed_ms,
-                        error_code="permission_denied",
-                    )
-                    raise ToolPermissionDeniedError(
-                        f"approval denied for {tool.wire_name} ({scope}): {approval.reason}",
-                        resource_scope=scope,
-                    )
-                explicitly_approved_scopes.add(scope)
-                effective_decision = f"approved_{approval.remember}"
+        auth = await self._resolve_authorization(tool, args, verified)
+        scopes = list(auth.scopes)
+        resolved_scope = ", ".join(scopes) if len(scopes) > 1 else scopes[0]
+        effective_decision = "allow"
 
-            # Recheck tool lifetime in case the plugin was disabled/unregistered
-            # while awaiting interactive approval.
-            if self.get_tool(tool.wire_name) is not tool:
-                elapsed_ms = int((time.monotonic() - started) * 1000)
-                self.permissions.record_audit(
-                    caller=verified,
-                    plugin_id=tool.plugin_id,
-                    tool_name=tool.wire_name,
-                    effect=tool.effect,
-                    resource_scope=resolved_scope,
-                    decision="deny",
-                    ok=False,
-                    duration_ms=elapsed_ms,
-                    error_code="tool_not_found",
-                )
-                raise ToolNotFoundError(tool.wire_name)
-
-            # Revalidate target identity, scopes, and EVERY scope's current
-            # authorization AFTER waiting for approval:
-            # - A current deny always wins.
-            # - A scope whose earlier rule was revoked during the wait (now ask)
-            #   is refused unless it actually received call-specific approval.
-            # - Any scope/fence drift (e.g. ticket moved) is refused.
-            post_auth = await self._resolve_authorization(tool, args, verified)
-            post_scopes = list(post_auth.scopes)
-            if post_auth.scopes != pre_auth.scopes or post_auth.fence != pre_auth.fence:
-                post_primary = post_scopes[0]
-                elapsed_ms = int((time.monotonic() - started) * 1000)
-                self.permissions.record_audit(
-                    caller=verified,
-                    plugin_id=tool.plugin_id,
-                    tool_name=tool.wire_name,
-                    effect=tool.effect,
-                    resource_scope=post_primary,
-                    decision="deny",
-                    ok=False,
-                    duration_ms=elapsed_ms,
-                    error_code="stale_scope",
-                )
-                raise ToolPermissionDeniedError(
-                    f"target resource scope changed while awaiting approval for {tool.wire_name} ({post_primary})",
-                    resource_scope=post_primary,
-                )
-            for scope in post_scopes:
-                post_ev = self.permissions.evaluate(
-                    verified,
-                    plugin_id=tool.plugin_id,
-                    tool_name=tool.wire_name,
-                    effect=tool.effect,
-                    resource_scope=scope,
-                )
-                if post_ev.decision == "deny":
-                    elapsed_ms = int((time.monotonic() - started) * 1000)
-                    self.permissions.record_audit(
-                        caller=verified,
-                        plugin_id=tool.plugin_id,
-                        tool_name=tool.wire_name,
-                        effect=tool.effect,
-                        resource_scope=scope,
-                        decision="deny",
-                        ok=False,
-                        duration_ms=elapsed_ms,
-                        error_code="permission_denied",
-                    )
-                    raise ToolPermissionDeniedError(
-                        f"agent {verified.name!r} is denied {tool.wire_name} ({scope}): {post_ev.reason}",
-                        resource_scope=scope,
-                    )
-                if post_ev.decision == "ask" and scope not in explicitly_approved_scopes:
-                    elapsed_ms = int((time.monotonic() - started) * 1000)
-                    self.permissions.record_audit(
-                        caller=verified,
-                        plugin_id=tool.plugin_id,
-                        tool_name=tool.wire_name,
-                        effect=tool.effect,
-                        resource_scope=scope,
-                        decision="deny",
-                        ok=False,
-                        duration_ms=elapsed_ms,
-                        error_code="permission_denied",
-                    )
-                    raise ToolPermissionDeniedError(
-                        f"authorization for {tool.wire_name} ({scope}) changed while awaiting approval",
-                        resource_scope=scope,
-                    )
-            active_auth = post_auth
-            resolved_scope = ", ".join(post_scopes) if len(post_scopes) > 1 else post_scopes[0]
-
-        fence_token = _CURRENT_TOOL_FENCE.set(active_auth.fence)
+        fence_token = _CURRENT_TOOL_FENCE.set(auth.fence)
         try:
             call_result = tool.handler(dict(args), verified, app_handle)
             if inspect.isawaitable(call_result):

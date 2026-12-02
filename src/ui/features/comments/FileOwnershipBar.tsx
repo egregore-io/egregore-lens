@@ -14,6 +14,9 @@ export type FileOwnershipBarProps = {
   ownerTarget: CommentDeliveryTarget | null;
   pmTarget: CommentDeliveryTarget | null;
   unsentCount: number;
+  freshCount?: number;
+  retryCount?: number;
+  otherOwnerCount?: number;
   lastBatchSent: { count: number; ownerLabel: string; humanLocal: boolean } | null;
   batchSending: boolean;
   batchError: string | null;
@@ -30,6 +33,9 @@ export function FileOwnershipBar({
   ownerTarget,
   pmTarget,
   unsentCount,
+  freshCount,
+  retryCount = 0,
+  otherOwnerCount = 0,
   lastBatchSent,
   batchSending,
   batchError,
@@ -149,24 +155,52 @@ export function FileOwnershipBar({
   }
 
   // Agent owner
+  const effectiveFresh = freshCount ?? unsentCount;
+  const effectiveRetry = retryCount;
+  const effectiveOther = otherOwnerCount;
+  const isRetryOnly = effectiveFresh === 0 && effectiveRetry > 0;
+  const isOtherOnly = effectiveFresh === 0 && effectiveRetry === 0 && effectiveOther > 0;
+  const actionCount = isRetryOnly ? effectiveRetry : effectiveFresh;
+  const actionPlural = actionCount === 1 ? "comment" : "comments";
+  const freshDraftWord = effectiveFresh === 1 ? "draft" : "drafts";
+
   const storageProvenance =
     ownership?.source === "mockup_owner"
       ? "Synced from legacy .mockup-owner"
       : "Stored in Lens for this file";
-  const sendDisabled = batchSending || !canDeliver || !ownerTarget;
+  const sendDisabled = batchSending || !canDeliver || !ownerTarget || isOtherOnly;
   const unlinkedReason = !ownerTarget
     ? `Owner not found — ${display} is not linked to this project. Pick an owner to send.`
     : null;
+  const provenanceNote =
+    unlinkedReason ??
+    (isOtherOnly
+      ? "Already started for another agent — retry from each comment's thread"
+      : effectiveFresh > 0 && effectiveRetry > 0
+        ? "Already-started comments stay on their own thread Retry"
+        : storageProvenance);
+  const badgeText = !ownerTarget
+    ? `${unsentCount} ${draftWord} · owner not found`
+    : isOtherOnly
+      ? `${effectiveOther} started for another agent`
+      : isRetryOnly
+        ? `${effectiveRetry} to retry`
+        : effectiveRetry > 0
+          ? `${effectiveFresh} ${freshDraftWord} · ${effectiveRetry} to retry`
+          : `${effectiveFresh} ${freshDraftWord}`;
+  const buttonText = batchSending
+    ? `${isRetryOnly ? "Retrying" : "Sending"} ${actionCount} ${actionPlural}…`
+    : isOtherOnly
+      ? "Retry from thread"
+      : isRetryOnly
+        ? `Retry ${effectiveRetry} ${actionPlural} to ${display}`
+        : `Send ${effectiveFresh} ${actionPlural} to ${display}`;
 
   return (
     <div className="lens-file-batch-bar" data-state={ownerTarget ? "draft" : "unassigned"}>
       <div className="lens-file-batch-meta">
-        <span className="lens-file-batch-badge">
-          {!ownerTarget ? `${unsentCount} ${draftWord} · owner not found` : `${unsentCount} ${draftWord}`}
-        </span>
-        <span className="lens-file-batch-provenance">
-          {unlinkedReason ?? storageProvenance}
-        </span>
+        <span className="lens-file-batch-badge">{badgeText}</span>
+        <span className="lens-file-batch-provenance">{provenanceNote}</span>
       </div>
       <div className="lens-file-batch-actions">
         {!ownerTarget ? (
@@ -186,9 +220,7 @@ export function FileOwnershipBar({
             disabled={sendDisabled}
             onClick={onSendBatch}
           >
-            {batchSending
-              ? `Sending ${unsentCount} ${plural}…`
-              : `Send ${unsentCount} ${plural} to ${display}`}
+            {buttonText}
           </button>
         )}
       </div>

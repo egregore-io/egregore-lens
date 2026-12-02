@@ -243,6 +243,9 @@ export function useFileReaderComments({
       ownerTarget={ownership.ownerTarget}
       pmTarget={ownership.pmTarget}
       unsentCount={ownership.unsent.length}
+      freshCount={ownership.freshCount}
+      retryCount={ownership.retryCount}
+      otherOwnerCount={ownership.otherOwnerCount}
       lastBatchSent={ownership.lastBatchSent}
       batchSending={ownership.batchSending}
       batchError={ownership.batchError}

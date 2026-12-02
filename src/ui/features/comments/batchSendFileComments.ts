@@ -54,6 +54,50 @@ export type FileBatchSendResult = {
   skippedMismatchedAliases: string[];
 };
 
+export type PartitionedFileComments = {
+  /** Fresh drafts with no prior admission/claim: eligible for a new batch send. */
+  freshItems: UnsentFileComment[];
+  /** Already-frozen 1-recipient entries for this exact owner (either an existing batch or an individual claim). */
+  frozenSameOwner: UnsentFileComment[];
+  /** Already-frozen entries targeting another agent or multi-recipient set. */
+  mismatchedItems: UnsentFileComment[];
+};
+
+/**
+ * Partition unsent file comments by dispatch ownership before any admission or
+ * batch send so individually-claimed retries never mix with fresh drafts under
+ * a new combined key and the file bar displays exact action counts.
+ */
+export function partitionUnsentFileComments(
+  items: readonly UnsentFileComment[],
+  target: CommentDeliveryTarget | null,
+): PartitionedFileComments {
+  const freshItems: UnsentFileComment[] = [];
+  const frozenSameOwner: UnsentFileComment[] = [];
+  const mismatchedItems: UnsentFileComment[] = [];
+  for (const item of items) {
+    const { entry } = item;
+    if (entry.delivery.length === 0) {
+      freshItems.push(item);
+      continue;
+    }
+    const frozen = entry.delivery[0];
+    if (frozen.state === "accepted_by_bus") continue;
+    const matchesTarget =
+      Boolean(target) &&
+      entry.delivery.length === 1 &&
+      Boolean(frozen.threadRecipientId) &&
+      Boolean(frozen.recipient) &&
+      sameRecipient(frozen.recipient!, target!.recipient);
+    if (matchesTarget) {
+      frozenSameOwner.push(item);
+    } else {
+      mismatchedItems.push(item);
+    }
+  }
+  return { freshItems, frozenSameOwner, mismatchedItems };
+}
+
 /** Fallback unsent projection from margin marks when `port.listFileUnsent` is unavailable. */
 export function unsentFileComments(marks: readonly FileCommentMark[]): UnsentFileComment[] {
   const pending: UnsentFileComment[] = [];
@@ -310,38 +354,22 @@ export async function sendFileCommentsBatch({
     };
   };
 
-  // 1) Replay any existing durable batch for already-frozen members FIRST,
+  // 1) Partition by dispatch ownership BEFORE any admission or batch call.
+  // Replay any existing durable batch for already-frozen members FIRST,
   // bypassing standalone `entry_admit` (which rightly refuses batch-owned
-  // snapshots). This lets file-bar Retry recover unsettled or receipt-lost
-  // batches without ever granting a standalone dispatch key.
-  const skippedMismatchedAliases: string[] = [];
-  const eligibleItems: UnsentFileComment[] = [];
-  const frozenMembers: { entryRecipientId: string; threadId: string; entryId: string }[] = [];
-
-  for (const item of items) {
-    const { thread, entry } = item;
-    if (entry.delivery.length > 0) {
-      const frozen = entry.delivery[0];
-      const matchesTarget =
-        entry.delivery.length === 1 &&
-        Boolean(frozen.threadRecipientId) &&
-        Boolean(frozen.recipient) &&
-        sameRecipient(frozen.recipient!, target.recipient);
-      if (!matchesTarget) {
-        skippedMismatchedAliases.push(thread.alias);
-        continue;
-      }
-      if (frozen.state === "accepted_by_bus") continue;
-      if (frozen.snapshotId) {
-        frozenMembers.push({
-          entryRecipientId: frozen.snapshotId,
-          threadId: thread.id,
-          entryId: entry.id,
-        });
-      }
-    }
-    eligibleItems.push(item);
-  }
+  // snapshots). If no existing batch owns those frozen members, they are
+  // individually claimed — never bundle them with fresh drafts under a new
+  // combined key; let independent fresh drafts send cleanly while keeping the
+  // standalone-claim fence intact.
+  const { freshItems, frozenSameOwner, mismatchedItems } = partitionUnsentFileComments(
+    items,
+    target,
+  );
+  const skippedMismatchedAliases: string[] = mismatchedItems.map((item) => item.thread.alias);
+  const frozenMembers = frozenSameOwner.flatMap(({ thread, entry }) => {
+    const snapshotId = entry.delivery[0]?.snapshotId;
+    return snapshotId ? [{ entryRecipientId: snapshotId, threadId: thread.id, entryId: entry.id }] : [];
+  });
 
   if (frozenMembers.length > 0) {
     const existing = await port.prepareDeliveryBatch({
@@ -355,6 +383,32 @@ export async function sendFileCommentsBatch({
     if (existing.replayed && existing.batch) {
       return dispatchBatch(existing.batch, skippedMismatchedAliases);
     }
+  }
+
+  let eligibleItems: UnsentFileComment[];
+  if (freshItems.length > 0) {
+    // Preserve the standalone-claim fence: keep individually claimed items out
+    // of the new batch so unrelated fresh drafts can still send cleanly.
+    for (const item of frozenSameOwner) {
+      skippedMismatchedAliases.push(item.thread.alias);
+    }
+    eligibleItems = freshItems;
+  } else if (frozenSameOwner.length === 1) {
+    // One standalone-claimed item alone reuses its exact standalone key.
+    eligibleItems = frozenSameOwner;
+  } else if (frozenSameOwner.length > 1) {
+    return {
+      status: "refused",
+      sentCount: 0,
+      admittedCount: 0,
+      error: `${frozenSameOwner.map((item) => item.thread.alias).join(", ")} already started sending individually. Retry each from its thread.`,
+      skippedMismatchedAliases: [
+        ...skippedMismatchedAliases,
+        ...frozenSameOwner.map((item) => item.thread.alias),
+      ],
+    };
+  } else {
+    eligibleItems = [];
   }
 
   if (!eligibleItems.length) {

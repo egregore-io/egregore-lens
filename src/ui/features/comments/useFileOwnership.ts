@@ -17,6 +17,7 @@ import type {
   CommentsPort,
 } from "@/ports/comments/CommentsPort";
 import {
+  partitionUnsentFileComments,
   sendFileCommentsBatch,
   unsentFileComments,
   type FileBatchSendResult,
@@ -77,6 +78,12 @@ export type FileOwnershipController = {
   pmTarget: CommentDeliveryTarget | null;
   /** All open, unsent local user comments on this file (including earlier drafts on multi-entry threads). */
   unsent: readonly UnsentFileComment[];
+  /** Fresh unadmitted drafts eligible for a new batch send. */
+  freshCount: number;
+  /** Already-frozen same-owner attempts (existing batch or individual claim) awaiting retry. */
+  retryCount: number;
+  /** Already-frozen attempts started for a different agent. */
+  otherOwnerCount: number;
   /** Number of comments already sent in the latest batch round (cleared when new drafts appear or file changes). */
   lastBatchSent: { count: number; ownerLabel: string; humanLocal: boolean; entryIds: readonly string[] } | null;
   batchSending: boolean;
@@ -275,6 +282,10 @@ export function useFileOwnership({
 
   const fallbackUnsent = useMemo(() => unsentFileComments(marks), [marks]);
   const unsent = own.listedUnsent ?? fallbackUnsent;
+  const unsentPartition = useMemo(
+    () => partitionUnsentFileComments(unsent, ownerTarget),
+    [ownerTarget, unsent],
+  );
 
   // Clear "sent" banner only when a genuinely new unsent draft appears (not
   // before the post-send refresh finishes, and not for local Earl saves).
@@ -435,6 +446,9 @@ export function useFileOwnership({
     ownerTarget,
     pmTarget,
     unsent,
+    freshCount: unsentPartition.freshItems.length,
+    retryCount: unsentPartition.frozenSameOwner.length,
+    otherOwnerCount: unsentPartition.mismatchedItems.length,
     lastBatchSent: own.lastBatchSent,
     batchSending: own.batchSending,
     batchError: own.batchError,

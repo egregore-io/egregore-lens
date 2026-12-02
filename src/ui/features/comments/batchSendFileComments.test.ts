@@ -508,6 +508,40 @@ describe("batchSendFileComments (T-660)", () => {
     expect(send.mock.calls[1]![1].text).toBe(send.mock.calls[0]![1].text);
   });
 
+  it("R4 review: one refused individual send does not block an unrelated file-bar draft", async () => {
+    const port = makePort();
+    const prepare = vi.mocked(port.prepareDeliveryBatch!);
+    const originalPrepare = prepare.getMockImplementation()!;
+    const individuallyClaimed = "snap-t1";
+    prepare.mockImplementation(async (args) => {
+      // Mirror the production key fence: the prior individual reservation
+      // cannot join a multi-member key even after a known offline refusal.
+      if (!args.replayOnly && args.members.length > 1
+        && args.members.some((member) => member.entryRecipientId === individuallyClaimed)) {
+        throw new Error("One or more comments already have a claimed individual send attempt. Retry from that thread instead of bundling into a new batch.");
+      }
+      return originalPrepare(args);
+    });
+    const refused = makeMark("t1", "TH-1", "First, tried individually offline", 10, {
+      delivery: [{
+        snapshotId: individuallyClaimed, threadRecipientId: "rec-t1", recipientLabel: "Trisha",
+        targetId: "a_trisha", recipient: targetTrisha.recipient, state: "failed",
+        detail: "Gateway disconnected before send", messageId: null,
+      }],
+    });
+    const fresh = makeMark("t2", "TH-2", "Second, unrelated draft", 20);
+    const send = vi.fn<CommentDelivery["send"]>(async () => ({
+      status: "accepted", providerId: "lens.nexus", messageId: "m_fresh",
+    }));
+    const outcome = await sendFileCommentsBatch({
+      path: "/repo/brief.md", port, target: targetTrisha, delivery: makeDelivery(send),
+      items: unsentFileComments([refused, fresh]),
+    });
+    expect(outcome.status).toBe("accepted");
+    expect(outcome.sentCount).toBe(1);
+    expect(send.mock.calls.map(([, request]) => request.key)).toContain("lens-comment:snap-t2");
+  });
+
   it("R3 review: long but valid command paths cannot cause post-admission size refusal", async () => {
     const path = "/home/earl/Projects/product/docs/workbench/implementation/architecture.md";
     const install = "/home/earl/Projects/" + "workspace-folder/".repeat(9) + "egregore-lens";

@@ -291,6 +291,9 @@ function Harness({
         ownerTarget={ownership.ownerTarget}
         pmTarget={ownership.pmTarget}
         unsentCount={ownership.unsent.length}
+        freshCount={ownership.freshCount}
+        retryCount={ownership.retryCount}
+        otherOwnerCount={ownership.otherOwnerCount}
         lastBatchSent={ownership.lastBatchSent}
         batchSending={ownership.batchSending}
         batchError={ownership.batchError}
@@ -350,6 +353,49 @@ describe("FileOwnerChip + FileOwnershipBar + useFileOwnership (T-660)", () => {
     await waitFor(() => expect(captured.current?.askerLinkId).toBe(nelTarget.linkId));
     expect(captured.current?.projectManagerLinkId).toBeNull();
     expect(captured.current?.assigneeLinkId).toBeNull();
+  });
+
+  it("shows exact Send vs Retry counts when an individually refused comment sits alongside a fresh draft (T-660 R5)", async () => {
+    const initial: CommentFileOwnershipView = {
+      path: "/repo/plan.md",
+      storageKind: "record",
+      owner: { kind: "agent", id: "nel", label: "nel", recipient: nelTarget.recipient },
+      source: "record",
+      projectId: "proj-1",
+    };
+    const refusedMark = makeDraftMark("t1", "TH-1", "Tried offline", 10);
+    refusedMark.latest!.delivery = [{
+      snapshotId: "snap-refused",
+      threadRecipientId: "rec-t1",
+      recipientLabel: "nel",
+      targetId: "a_nel",
+      recipient: nelTarget.recipient,
+      state: "failed",
+      detail: "offline",
+      messageId: null,
+    }];
+    const freshMark = makeDraftMark("t2", "TH-2", "Fresh draft", 20);
+
+    const { unmount } = render(
+      <Harness
+        initialOwnership={initial}
+        marks={[refusedMark, freshMark]}
+        send={vi.fn(async () => ({ status: "accepted" as const, providerId: "lens.nexus", messageId: "m-1" }))}
+      />,
+    );
+    expect(await screen.findByRole("button", { name: "Send 1 comment to @nel" })).toBeTruthy();
+    expect(screen.getByText(/1 draft · 1 to retry/i)).toBeTruthy();
+    unmount();
+
+    render(
+      <Harness
+        initialOwnership={initial}
+        marks={[refusedMark]}
+        send={vi.fn(async () => ({ status: "accepted" as const, providerId: "lens.nexus", messageId: "m-2" }))}
+      />,
+    );
+    expect(await screen.findByRole("button", { name: "Retry 1 comment to @nel" })).toBeTruthy();
+    expect(screen.getByText(/1 to retry/i)).toBeTruthy();
   });
 
   it("shows Owner chip, changes owner with one click, and sends all unsent drafts in ONE batch", async () => {

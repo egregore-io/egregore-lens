@@ -303,6 +303,40 @@ def test_t660_r4_pre_dispatch_claims_guard_receipt_lost_standalone_and_pending_b
     assert replayed.batch.message_body == "Pending batch body"
 
 
+def test_r4_review_known_individual_refusal_still_blocks_mixed_file_bar_payload(store, monkeypatch):
+    md, _, rec, first, second, entry_a, _, entry_b = _setup_file_with_admitted_entries(store, monkeypatch)
+
+    def claim(entry, thread, *, for_batch):
+        row = _run(comment_recipient_add_impl(CommentRecipientAddArgs(thread_id=thread.id, recipient=rec), None))
+        admitted = _run(comment_entry_admit_impl(CommentEntryAdmitArgs(
+            entry_id=entry.id, recipients=[{"thread_recipient_id": row.id, "label": "Trisha"}], for_batch=for_batch,
+        ), None))
+        return CommentDeliveryBatchMemberInput(
+            entry_recipient_id=admitted.recipients[0].snapshot_id, thread_id=thread.id, entry_id=entry.id,
+        )
+
+    refused = claim(entry_a, first, for_batch=False)
+    _run(comment_receipt_record_impl(CommentReceiptArgs(
+        entry_recipient_id=refused.entry_recipient_id, state="failed", detail="Gateway disconnected before send",
+    ), None))
+    unsent = _run(comment_file_unsent_list_impl(CommentFileUnsentListArgs(path=str(md)), None))
+    assert {entry_a.id, entry_b.id}.issubset(row.entry.id for row in unsent.items)
+    fresh = claim(entry_b, second, for_batch=True)
+    existing = _run(comment_batch_prepare_impl(CommentDeliveryBatchPrepareArgs(
+        path=str(md), recipient=rec, recipient_label="Trisha", message_body="",
+        members=[refused], replay_only=True,
+    ), None))
+    assert existing.batch is None
+    with pytest.raises(RuntimeError, match="claimed individual send"):
+        _run(comment_batch_prepare_impl(CommentDeliveryBatchPrepareArgs(
+            path=str(md), recipient=rec, recipient_label="Trisha", message_body="Both notes", members=[refused, fresh],
+        ), None))
+    only_fresh = _run(comment_batch_prepare_impl(CommentDeliveryBatchPrepareArgs(
+        path=str(md), recipient=rec, recipient_label="Trisha", message_body="Only fresh note", members=[fresh],
+    ), None))
+    assert [row.entry_id for row in only_fresh.batch.members] == [entry_b.id]
+
+
 def test_file_unsent_list_returns_all_earlier_unsent_entries_and_batch_receipt_atomic(store, monkeypatch):
     md, link, rec, t1, t2, e1a, e1b, e2 = _setup_file_with_admitted_entries(store, monkeypatch)
 

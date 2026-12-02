@@ -192,7 +192,6 @@ class PluginToolPermissionStore:
         self._lock = RLock()
         self.path = path
         self.db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
-        self._session_grants: dict[tuple[str, str, str, str], Literal["allow", "deny"]] = {}
         self._init_schema()
 
     def _init_schema(self) -> None:
@@ -218,6 +217,45 @@ class PluginToolPermissionStore:
                 updated_by TEXT NOT NULL,
                 PRIMARY KEY (agent_id, plugin_id, effect)
             )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS tool_session_grants (
+                agent_id TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                tool_name TEXT NOT NULL,
+                resource_scope TEXT NOT NULL,
+                decision TEXT NOT NULL CHECK(decision IN ('allow', 'deny')),
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY (agent_id, session_id, tool_name, resource_scope)
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS tool_permission_requests (
+                request_id TEXT PRIMARY KEY,
+                agent_id TEXT NOT NULL,
+                agent_name TEXT NOT NULL,
+                session_id TEXT,
+                origin TEXT NOT NULL,
+                plugin_id TEXT NOT NULL,
+                tool_name TEXT NOT NULL,
+                title TEXT NOT NULL,
+                description TEXT NOT NULL,
+                effect TEXT NOT NULL,
+                resource_scope TEXT NOT NULL,
+                arguments_preview TEXT NOT NULL,
+                status TEXT NOT NULL CHECK(status IN ('pending', 'resolved', 'expired')),
+                decision TEXT CHECK(decision IN ('allow', 'deny') OR decision IS NULL),
+                remember TEXT CHECK(remember IN ('once', 'session', 'always') OR remember IS NULL),
+                resolved_by TEXT,
+                reason TEXT,
+                created_at_ms INTEGER NOT NULL,
+                expires_at_ms INTEGER NOT NULL,
+                resolved_at_ms INTEGER
+            )
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS idx_tool_permission_requests_status
+                ON tool_permission_requests (status, expires_at_ms)
             """,
             """
             CREATE TABLE IF NOT EXISTS tool_audit_log (
@@ -316,12 +354,21 @@ class PluginToolPermissionStore:
                 "DELETE FROM agent_tool_rules WHERE agent_id = ? AND tool_name = ? AND scope_pattern = ?",
                 (agent, tool, scope),
             ).rowcount
+            if scope == "*":
+                self.db.execute(
+                    "DELETE FROM tool_session_grants WHERE agent_id = ? AND tool_name = ?",
+                    (agent, tool),
+                )
+            else:
+                self.db.execute(
+                    "DELETE FROM tool_session_grants WHERE agent_id = ? AND tool_name = ? AND resource_scope = ?",
+                    (agent, tool, scope),
+                )
             self.db.execute("COMMIT")
         except Exception:
-            self.db.execute("ROLLBACK")
+            if self.db.in_transaction:
+                self.db.execute("ROLLBACK")
             raise
-        for key in [k for k in self._session_grants if k[0] == agent and k[2] == tool and (scope == "*" or k[3] == scope)]:
-            self._session_grants.pop(key, None)
         return deleted > 0
 
     @_locked
@@ -396,16 +443,40 @@ class PluginToolPermissionStore:
         resource_scope: str,
         decision: Literal["allow", "deny"] = "allow",
     ) -> None:
-        self._session_grants[(agent_id, session_id, tool_name, resource_scope)] = decision
+        now_ms = int(time.time() * 1000)
+        self._begin()
+        try:
+            self.db.execute(
+                """
+                INSERT INTO tool_session_grants (agent_id, session_id, tool_name, resource_scope, decision, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(agent_id, session_id, tool_name, resource_scope)
+                DO UPDATE SET decision = excluded.decision, updated_at = excluded.updated_at
+                """,
+                (agent_id, session_id, tool_name, resource_scope, decision, now_ms),
+            )
+            self.db.execute("COMMIT")
+        except Exception:
+            if self.db.in_transaction:
+                self.db.execute("ROLLBACK")
+            raise
 
     @_locked
     def clear_session_grants(self, agent_id: str, session_id: str | None = None) -> None:
-        for key in [
-            k
-            for k in self._session_grants
-            if k[0] == agent_id and (session_id is None or k[1] == session_id)
-        ]:
-            self._session_grants.pop(key, None)
+        self._begin()
+        try:
+            if session_id is None:
+                self.db.execute("DELETE FROM tool_session_grants WHERE agent_id = ?", (agent_id,))
+            else:
+                self.db.execute(
+                    "DELETE FROM tool_session_grants WHERE agent_id = ? AND session_id = ?",
+                    (agent_id, session_id),
+                )
+            self.db.execute("COMMIT")
+        except Exception:
+            if self.db.in_transaction:
+                self.db.execute("ROLLBACK")
+            raise
 
     @_locked
     def evaluate(
@@ -427,12 +498,16 @@ class PluginToolPermissionStore:
 
         # 2. Session-scoped grant from earlier "Allow this session" approval
         if caller.session_id:
-            session_decision = self._session_grants.get(
-                (caller.agent_id, caller.session_id, tool_name, resource_scope)
-            )
-            if session_decision is not None:
+            session_row = self.db.execute(
+                """
+                SELECT decision FROM tool_session_grants
+                WHERE agent_id = ? AND session_id = ? AND tool_name = ? AND resource_scope = ?
+                """,
+                (caller.agent_id, caller.session_id, tool_name, resource_scope),
+            ).fetchone()
+            if session_row is not None:
                 return PermissionEvaluation(
-                    session_decision,
+                    str(session_row[0]),
                     "session_grant",
                     "approved for this session",
                     resource_scope,
@@ -517,16 +592,24 @@ class PluginToolPermissionStore:
 
         tool_rows = self.db.execute(tool_sql, tool_params).fetchall()
         plugin_rows = self.db.execute(plugin_sql, plugin_params).fetchall()
+        session_sql = (
+            "SELECT agent_id, session_id, tool_name, resource_scope, decision "
+            "FROM tool_session_grants"
+        )
+        session_params: list[Any] = []
+        if agent_id:
+            session_sql += " WHERE agent_id = ?"
+            session_params.append(agent_id)
+        session_sql += " ORDER BY agent_id, session_id, tool_name, resource_scope"
         session_rows = [
             {
-                "agentId": a,
-                "sessionId": s,
-                "toolName": t,
-                "resourceScope": sc,
-                "decision": dec,
+                "agentId": str(r[0]),
+                "sessionId": str(r[1]),
+                "toolName": str(r[2]),
+                "resourceScope": str(r[3]),
+                "decision": str(r[4]),
             }
-            for (a, s, t, sc), dec in sorted(self._session_grants.items())
-            if not agent_id or a == agent_id
+            for r in self.db.execute(session_sql, session_params).fetchall()
         ]
         return {
             "toolRules": [
@@ -651,6 +734,291 @@ class PluginToolPermissionStore:
         ]
 
     @_locked
+    def enqueue_permission_request(
+        self,
+        request: PendingToolPermissionRequest,
+        *,
+        max_pending: int = _MAX_PENDING_REQUESTS,
+    ) -> bool:
+        """Persist a pending approval request atomically across processes.
+
+        Expires stale pending rows first and enforces ``max_pending`` headroom
+        inside the same ``BEGIN IMMEDIATE`` transaction.
+        """
+        now_ms = int(time.time() * 1000)
+        self._begin()
+        try:
+            self.db.execute(
+                """
+                UPDATE tool_permission_requests
+                SET status = 'expired',
+                    decision = 'deny',
+                    remember = 'once',
+                    resolved_by = 'timeout',
+                    reason = 'approval timed out',
+                    resolved_at_ms = ?
+                WHERE status = 'pending' AND expires_at_ms <= ?
+                """,
+                (now_ms, now_ms),
+            )
+            (pending_count,) = self.db.execute(
+                "SELECT COUNT(*) FROM tool_permission_requests WHERE status = 'pending'"
+            ).fetchone()
+            if int(pending_count) >= max_pending:
+                self.db.execute("COMMIT")
+                return False
+            self.db.execute(
+                """
+                INSERT INTO tool_permission_requests (
+                    request_id, agent_id, agent_name, session_id, origin,
+                    plugin_id, tool_name, title, description, effect,
+                    resource_scope, arguments_preview, status,
+                    created_at_ms, expires_at_ms
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
+                """,
+                (
+                    request.request_id,
+                    request.agent_id,
+                    request.agent_name,
+                    request.session_id,
+                    request.origin,
+                    request.plugin_id,
+                    request.tool_name,
+                    request.title,
+                    request.description,
+                    request.effect,
+                    request.resource_scope,
+                    request.arguments_preview,
+                    request.created_at_ms,
+                    request.expires_at_ms,
+                ),
+            )
+            self.db.execute("COMMIT")
+            return True
+        except Exception:
+            if self.db.in_transaction:
+                self.db.execute("ROLLBACK")
+            raise
+
+    @_locked
+    def list_pending_requests(self, *, now_ms: int | None = None) -> list[dict[str, Any]]:
+        ts = int(time.time() * 1000) if now_ms is None else now_ms
+        self._begin()
+        try:
+            self.db.execute(
+                """
+                UPDATE tool_permission_requests
+                SET status = 'expired',
+                    decision = 'deny',
+                    remember = 'once',
+                    resolved_by = 'timeout',
+                    reason = 'approval timed out',
+                    resolved_at_ms = ?
+                WHERE status = 'pending' AND expires_at_ms <= ?
+                """,
+                (ts, ts),
+            )
+            rows = self.db.execute(
+                """
+                SELECT request_id, agent_id, agent_name, session_id, origin,
+                       plugin_id, tool_name, title, description, effect,
+                       resource_scope, arguments_preview, created_at_ms, expires_at_ms
+                FROM tool_permission_requests
+                WHERE status = 'pending' AND expires_at_ms > ?
+                ORDER BY created_at_ms ASC, request_id ASC
+                """,
+                (ts,),
+            ).fetchall()
+            self.db.execute("COMMIT")
+        except Exception:
+            if self.db.in_transaction:
+                self.db.execute("ROLLBACK")
+            raise
+        return [
+            {
+                "requestId": str(r[0]),
+                "agentId": str(r[1]),
+                "agentName": str(r[2]),
+                "sessionId": None if r[3] is None else str(r[3]),
+                "origin": str(r[4]),
+                "pluginId": str(r[5]),
+                "toolName": str(r[6]),
+                "title": str(r[7]),
+                "description": str(r[8]),
+                "effect": str(r[9]),
+                "resourceScope": str(r[10]),
+                "argumentsPreview": str(r[11]),
+                "createdAtMs": int(r[12]),
+                "expiresAtMs": int(r[13]),
+            }
+            for r in rows
+        ]
+
+    @_locked
+    def get_permission_request_state(self, request_id: str) -> dict[str, Any] | None:
+        row = self.db.execute(
+            """
+            SELECT status, decision, remember, resolved_by, reason
+            FROM tool_permission_requests
+            WHERE request_id = ?
+            """,
+            (request_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        return {
+            "status": str(row[0]),
+            "decision": None if row[1] is None else str(row[1]),
+            "remember": None if row[2] is None else str(row[2]),
+            "resolvedBy": None if row[3] is None else str(row[3]),
+            "reason": None if row[4] is None else str(row[4]),
+        }
+
+    @_locked
+    def resolve_permission_request(
+        self,
+        request_id: str,
+        decision: Literal["allow", "deny"],
+        *,
+        remember: RememberScope = "once",
+        resolved_by: str = "operator",
+        reason: str = "",
+    ) -> dict[str, Any] | None:
+        """Atomically settle one pending request and persist any remembered rule."""
+        now_ms = int(time.time() * 1000)
+        resolved_reason = reason or ("approved by operator" if decision == "allow" else "denied by operator")
+        self._begin()
+        try:
+            row = self.db.execute(
+                """
+                SELECT agent_id, session_id, tool_name, resource_scope, status, expires_at_ms
+                FROM tool_permission_requests
+                WHERE request_id = ?
+                """,
+                (request_id,),
+            ).fetchone()
+            if row is None or str(row[4]) != "pending" or int(row[5]) <= now_ms:
+                if row is not None and str(row[4]) == "pending" and int(row[5]) <= now_ms:
+                    self.db.execute(
+                        """
+                        UPDATE tool_permission_requests
+                        SET status = 'expired',
+                            decision = 'deny',
+                            remember = 'once',
+                            resolved_by = 'timeout',
+                            reason = 'approval timed out',
+                            resolved_at_ms = ?
+                        WHERE request_id = ? AND status = 'pending'
+                        """,
+                        (now_ms, request_id),
+                    )
+                self.db.execute("COMMIT")
+                return None
+
+            agent_id = str(row[0])
+            session_id = None if row[1] is None else str(row[1])
+            tool_name = str(row[2])
+            resource_scope = str(row[3])
+
+            updated = self.db.execute(
+                """
+                UPDATE tool_permission_requests
+                SET status = 'resolved',
+                    decision = ?,
+                    remember = ?,
+                    resolved_by = ?,
+                    reason = ?,
+                    resolved_at_ms = ?
+                WHERE request_id = ? AND status = 'pending'
+                """,
+                (decision, remember, resolved_by, resolved_reason, now_ms, request_id),
+            ).rowcount
+            if updated == 0:
+                self.db.execute("COMMIT")
+                return None
+
+            if remember == "always":
+                self.db.execute(
+                    """
+                    INSERT INTO agent_tool_rules (agent_id, tool_name, scope_pattern, decision, updated_at, updated_by)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(agent_id, tool_name, scope_pattern)
+                    DO UPDATE SET decision = excluded.decision, updated_at = excluded.updated_at, updated_by = excluded.updated_by
+                    """,
+                    (agent_id, tool_name, resource_scope, decision, now_ms, resolved_by),
+                )
+            elif remember == "session" and decision == "allow" and session_id:
+                self.db.execute(
+                    """
+                    INSERT INTO tool_session_grants (agent_id, session_id, tool_name, resource_scope, decision, updated_at)
+                    VALUES (?, ?, ?, ?, 'allow', ?)
+                    ON CONFLICT(agent_id, session_id, tool_name, resource_scope)
+                    DO UPDATE SET decision = excluded.decision, updated_at = excluded.updated_at
+                    """,
+                    (agent_id, session_id, tool_name, resource_scope, now_ms),
+                )
+            self.db.execute("COMMIT")
+            return {
+                "requestId": request_id,
+                "toolName": tool_name,
+                "agentId": agent_id,
+                "resourceScope": resource_scope,
+                "decision": decision,
+                "remember": remember,
+                "resolvedBy": resolved_by,
+                "reason": resolved_reason,
+            }
+        except Exception:
+            if self.db.in_transaction:
+                self.db.execute("ROLLBACK")
+            raise
+
+    @_locked
+    def expire_permission_request_if_pending(self, request_id: str) -> dict[str, Any] | None:
+        """Mark ``request_id`` expired if still pending; otherwise return its settled state."""
+        now_ms = int(time.time() * 1000)
+        self._begin()
+        try:
+            updated = self.db.execute(
+                """
+                UPDATE tool_permission_requests
+                SET status = 'expired',
+                    decision = 'deny',
+                    remember = 'once',
+                    resolved_by = 'timeout',
+                    reason = 'approval timed out',
+                    resolved_at_ms = ?
+                WHERE request_id = ? AND status = 'pending'
+                """,
+                (now_ms, request_id),
+            ).rowcount
+            if updated > 0:
+                self.db.execute("COMMIT")
+                return None
+            row = self.db.execute(
+                """
+                SELECT status, decision, remember, resolved_by, reason
+                FROM tool_permission_requests
+                WHERE request_id = ?
+                """,
+                (request_id,),
+            ).fetchone()
+            self.db.execute("COMMIT")
+            if row is None:
+                return None
+            return {
+                "status": str(row[0]),
+                "decision": None if row[1] is None else str(row[1]),
+                "remember": None if row[2] is None else str(row[2]),
+                "resolvedBy": None if row[3] is None else str(row[3]),
+                "reason": None if row[4] is None else str(row[4]),
+            }
+        except Exception:
+            if self.db.in_transaction:
+                self.db.execute("ROLLBACK")
+            raise
+
+    @_locked
     def close(self) -> None:
         self.db.close()
 
@@ -662,23 +1030,48 @@ ApprovalPromptHook = Callable[
 
 
 class PluginToolApprovalBroker:
-    """In-process Lens permission flow coordinator for pausing tool calls on ``ask``."""
+    """SQLite-backed Lens permission flow coordinator for pausing tool calls on ``ask``.
+
+    Works seamlessly both in-process (instant ``asyncio.Future`` wakeup + AG-UI
+    event push) and cross-process (stdio ``lens.mcp.server`` enqueues in the
+    shared ``tool_permissions.db`` while the desktop Lens HITL queue lists and
+    resolves via ``plugins.tools_pending_permissions`` /
+    ``plugins.tools_permission_resolve``).
+    """
 
     def __init__(
         self,
         store: PluginToolPermissionStore,
         *,
         on_request: ApprovalPromptHook | None = None,
+        poll_interval_s: float = 0.05,
+        max_pending: int = _MAX_PENDING_REQUESTS,
     ):
         self.store = store
         self._on_request = on_request
+        self._poll_interval_s = max(0.01, float(poll_interval_s))
+        self._max_pending = max(1, int(max_pending))
         self._pending: dict[str, tuple[PendingToolPermissionRequest, asyncio.Future[ApprovalResolution]]] = {}
 
     def set_prompt_hook(self, hook: ApprovalPromptHook | None) -> None:
         self._on_request = hook
 
     def list_pending(self) -> list[dict[str, Any]]:
-        return [req.to_dict() for req, _ in self._pending.values()]
+        return self.store.list_pending_requests()
+
+    @staticmethod
+    def _resolution_from_state(state: dict[str, Any]) -> ApprovalResolution:
+        decision = "allow" if state.get("decision") == "allow" else "deny"
+        raw_remember = state.get("remember")
+        remember: RememberScope = (
+            raw_remember if raw_remember in _VALID_REMEMBER else "once"  # type: ignore[assignment]
+        )
+        return ApprovalResolution(
+            decision=decision,
+            remember=remember,
+            reason=str(state.get("reason") or ("approved by operator" if decision == "allow" else "denied by operator")),
+            resolved_by=str(state.get("resolvedBy") or "operator"),
+        )
 
     async def request_approval(
         self,
@@ -694,8 +1087,6 @@ class PluginToolApprovalBroker:
         app_handle: Any = None,
         timeout_s: float = 120.0,
     ) -> ApprovalResolution:
-        if len(self._pending) >= _MAX_PENDING_REQUESTS:
-            return ApprovalResolution("deny", "once", "too many pending permission requests", "host")
         now_ms = int(time.time() * 1000)
         bounded_timeout = max(0.05, min(float(timeout_s), 600.0))
         request = PendingToolPermissionRequest(
@@ -714,17 +1105,22 @@ class PluginToolApprovalBroker:
             created_at_ms=now_ms,
             expires_at_ms=now_ms + int(bounded_timeout * 1000),
         )
+        if not self.store.enqueue_permission_request(request, max_pending=self._max_pending):
+            return ApprovalResolution("deny", "once", "too many pending permission requests", "host")
+
         loop = asyncio.get_running_loop()
         future: asyncio.Future[ApprovalResolution] = loop.create_future()
         self._pending[request.request_id] = (request, future)
         if app_handle is not None:
             emit_change(app_handle, "plugin_tool_permission_requested", request.to_dict())
 
+        deadline = time.monotonic() + bounded_timeout
         try:
             if self._on_request is not None:
                 hook_result = self._on_request(request)
                 if asyncio.iscoroutine(hook_result):
-                    hook_result = await asyncio.wait_for(hook_result, timeout=bounded_timeout)
+                    remaining = max(0.001, deadline - time.monotonic())
+                    hook_result = await asyncio.wait_for(hook_result, timeout=remaining)
                 if hook_result is not None and not future.done():
                     self.resolve(
                         request.request_id,
@@ -734,10 +1130,25 @@ class PluginToolApprovalBroker:
                         reason=hook_result.reason,
                         app_handle=app_handle,
                     )
-            resolution = await asyncio.wait_for(future, timeout=bounded_timeout)
-            return resolution
+
+            while True:
+                if future.done():
+                    return future.result()
+                state = self.store.get_permission_request_state(request.request_id)
+                if state is not None and state["status"] != "pending":
+                    return self._resolution_from_state(state)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise asyncio.TimeoutError
+                wait_slice = min(self._poll_interval_s, remaining)
+                try:
+                    return await asyncio.wait_for(asyncio.shield(future), timeout=wait_slice)
+                except asyncio.TimeoutError:
+                    continue
         except asyncio.TimeoutError:
-            self._pending.pop(request.request_id, None)
+            settled = self.store.expire_permission_request_if_pending(request.request_id)
+            if settled is not None and settled["status"] == "resolved":
+                return self._resolution_from_state(settled)
             if app_handle is not None:
                 emit_change(
                     app_handle,
@@ -767,46 +1178,28 @@ class PluginToolApprovalBroker:
             raise ValueError(f"decision must be 'allow' or 'deny', got {decision!r}")
         if remember not in _VALID_REMEMBER:
             raise ValueError(f"remember must be 'once', 'session', or 'always', got {remember!r}")
-        entry = self._pending.get(request_id)
-        if entry is None:
-            raise RuntimeError(f"permission request not found or already settled: {request_id}")
-        request, future = entry
-        if remember == "always":
-            self.store.set_tool_rule(
-                agent_id=request.agent_id,
-                tool_name=request.tool_name,
-                scope_pattern=request.resource_scope,
-                decision=decision,
-                updated_by=resolved_by,
-            )
-        elif remember == "session" and decision == "allow":
-            if request.session_id:
-                self.store.grant_session(
-                    agent_id=request.agent_id,
-                    session_id=request.session_id,
-                    tool_name=request.tool_name,
-                    resource_scope=request.resource_scope,
-                    decision="allow",
-                )
-        resolution = ApprovalResolution(
-            decision=decision,
+        payload = self.store.resolve_permission_request(
+            request_id,
+            decision,
             remember=remember,
-            reason=reason or ("approved by operator" if decision == "allow" else "denied by operator"),
             resolved_by=resolved_by,
+            reason=reason,
         )
-        if not future.done():
-            future.set_result(resolution)
-        self._pending.pop(request_id, None)
-        payload = {
-            "requestId": request_id,
-            "toolName": request.tool_name,
-            "agentId": request.agent_id,
-            "resourceScope": request.resource_scope,
-            "decision": decision,
-            "remember": remember,
-            "resolvedBy": resolved_by,
-            "reason": resolution.reason,
-        }
+        if payload is None:
+            self._pending.pop(request_id, None)
+            raise RuntimeError(f"permission request not found or already settled: {request_id}")
+        entry = self._pending.pop(request_id, None)
+        if entry is not None:
+            _request, future = entry
+            if not future.done():
+                future.set_result(
+                    ApprovalResolution(
+                        decision=decision,
+                        remember=remember,
+                        reason=payload["reason"],
+                        resolved_by=resolved_by,
+                    )
+                )
         if app_handle is not None:
             emit_change(app_handle, "plugin_tool_permission_resolved", payload)
         return payload

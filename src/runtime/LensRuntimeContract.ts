@@ -316,11 +316,42 @@ export interface LensArtifactsRuntime {
 
 export type PluginInteropWireCommandId = `plugins.interop_${string}`;
 
+export interface PendingPluginToolPermissionRequest {
+  requestId: string;
+  agentId: string;
+  agentName: string;
+  sessionId: string | null;
+  origin: "local" | "remote";
+  pluginId: string;
+  toolName: string;
+  title: string;
+  description: string;
+  effect: "read" | "write" | "destructive";
+  resourceScope: string;
+  argumentsPreview: string;
+  createdAtMs: number;
+  expiresAtMs: number;
+}
+
+export interface ResolvePluginToolPermissionArgs {
+  requestId: string;
+  decision: "allow" | "deny";
+  remember?: "once" | "session" | "always";
+  resolvedBy?: string;
+  reason?: string;
+}
+
 export interface LensPluginsRuntime {
   invokeInterop(
     command: PluginInteropWireCommandId,
     args: Record<string, unknown>,
   ): Promise<unknown>;
+  listPendingToolPermissions?(): Promise<{
+    requests: PendingPluginToolPermissionRequest[];
+  }>;
+  resolveToolPermission?(
+    args: ResolvePluginToolPermissionArgs,
+  ): Promise<{ ok: boolean; resolution?: Record<string, unknown> }>;
 }
 
 export type LensImageAttachmentWriteInput = {

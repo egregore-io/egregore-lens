@@ -1,6 +1,8 @@
 import type {
   LensPluginsRuntime,
+  PendingPluginToolPermissionRequest,
   PluginInteropWireCommandId,
+  ResolvePluginToolPermissionArgs,
 } from "../LensRuntimeContract";
 import { invokeBackend } from "../transports/nativeBackend";
 
@@ -17,5 +19,27 @@ export const pluginInteropRuntime: LensPluginsRuntime = {
       );
     }
     return invokeBackend<unknown>(command, args);
+  },
+  listPendingToolPermissions(): Promise<{
+    requests: PendingPluginToolPermissionRequest[];
+  }> {
+    return invokeBackend<{ requests: PendingPluginToolPermissionRequest[] }>(
+      "plugins.tools_pending_permissions",
+      {},
+    );
+  },
+  resolveToolPermission(
+    args: ResolvePluginToolPermissionArgs,
+  ): Promise<{ ok: boolean; resolution?: Record<string, unknown> }> {
+    return invokeBackend<{ ok: boolean; resolution?: Record<string, unknown> }>(
+      "plugins.tools_permission_resolve",
+      {
+        requestId: args.requestId,
+        decision: args.decision,
+        remember: args.remember ?? "once",
+        ...(args.resolvedBy ? { resolvedBy: args.resolvedBy } : {}),
+        ...(args.reason ? { reason: args.reason } : {}),
+      },
+    );
   },
 };

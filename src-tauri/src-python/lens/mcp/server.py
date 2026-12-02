@@ -426,11 +426,24 @@ def _plugin_tool_descriptors() -> list[dict[str, Any]]:
     return out
 
 
+def _mcp_approval_timeout_s(explicit: float | None = None) -> float:
+    if explicit is not None:
+        return max(0.05, min(float(explicit), 600.0))
+    raw = (os.environ.get("LENS_MCP_APPROVAL_TIMEOUT_S") or "").strip()
+    if raw:
+        try:
+            return max(0.05, min(float(raw), 600.0))
+        except ValueError:
+            pass
+    return 120.0
+
+
 async def run_tool(
     name: str,
     arguments: dict[str, Any] | None = None,
     *,
     caller: Any | None = None,
+    approval_timeout_s: float | None = None,
 ) -> dict[str, Any]:
     spec = TOOL_SPECS.get(name)
     args = dict(arguments or {})
@@ -457,6 +470,7 @@ async def run_tool(
                 args,
                 resolved_caller,
                 app_handle=APP_HANDLE,
+                approval_timeout_s=_mcp_approval_timeout_s(approval_timeout_s),
             )
             return {
                 "ok": True,

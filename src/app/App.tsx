@@ -12,6 +12,7 @@ import { WindowStoreProvider } from "@/stores/workbench/windows";
 import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { ControlRequestsHost } from "@/ui/features/chat/ControlRequests";
 import { ToastHost } from "@/ui/features/notifications/ToastHost";
+import { usePluginToolPermissionWaitingSource } from "@/stores/attention/pluginToolPermissions";
 import { useHookRequestPluginActivation } from "@/plugin/registerManifestPlugins";
 import { useOpenWaitingAgentRequest } from "@/ui/extensions/projects-dashboard/waitingRequestNavigation";
 import { usePresentedWaitingAgentRequests } from "@/ui/extensions/projects-dashboard/projectWaitingRequests";
@@ -29,6 +30,7 @@ const appTestRuntime = createAppTestRuntime();
 
 function WorkbenchToasts({ startBackgroundRequests = false }: { startBackgroundRequests?: boolean }) {
   useHookRequestPluginActivation(startBackgroundRequests);
+  usePluginToolPermissionWaitingSource(startBackgroundRequests);
   const requests = usePresentedWaitingAgentRequests();
   const onOpenRequest = useOpenWaitingAgentRequest();
   return <ToastHost waiting={{ requests, onOpenRequest }} />;

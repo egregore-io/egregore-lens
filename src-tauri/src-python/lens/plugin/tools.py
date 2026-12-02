@@ -11,12 +11,13 @@ caller identity (never from LLM arguments), enforces ``timeoutMs`` and the
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import inspect
 import json
 import os
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Literal
 
@@ -39,8 +40,38 @@ MAX_TOOL_RESPONSE_BYTES = 256 * 1024
 _SCOPE_PLACEHOLDER_RE = re.compile(r"\{([a-zA-Z0-9_]+)\}")
 _SAFE_SCOPE_SEG_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 
+@dataclass(frozen=True)
+class ResolvedToolAuthorization:
+    """Server-captured authorization scopes and execution fence for one call.
+
+    ``scopes`` are the exact ACL resource scopes checked before execution (and
+    re-checked after any interactive approval wait). ``fence`` carries
+    server-captured row identities and project constraints that the handler
+    must enforce inside its write transaction — never trusted from caller args.
+    """
+
+    scopes: tuple[str, ...]
+    fence: dict[str, Any] = field(default_factory=dict)
+
+
+_CURRENT_TOOL_FENCE: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
+    "lens_plugin_tool_fence",
+    default=None,
+)
+
+
+def current_authorization_fence() -> dict[str, Any]:
+    """Return a shallow copy of the active server-captured authorization fence."""
+    fence = _CURRENT_TOOL_FENCE.get()
+    return dict(fence) if isinstance(fence, dict) else {}
+
+
+ScopeResolverResult = ResolvedToolAuthorization | str | list[str] | tuple[str, ...]
 ToolHandler = Callable[[dict[str, Any], PluginToolCaller, Any], Any | Awaitable[Any]]
-ScopeResolver = Callable[[dict[str, Any], PluginToolCaller], str | list[str] | tuple[str, ...] | Awaitable[str | list[str] | tuple[str, ...]]]
+ScopeResolver = Callable[
+    [dict[str, Any], PluginToolCaller],
+    ScopeResolverResult | Awaitable[ScopeResolverResult],
+]
 
 
 class PluginToolError(RuntimeError):
@@ -367,7 +398,8 @@ class PluginToolRegistry:
             validate_value(tool.input_schema, args)
         except ValueError as err:
             raise ToolInvalidInputError(str(err)) from err
-        scopes = await self._resolve_scopes(tool, args, verified)
+        auth = await self._resolve_authorization(tool, args, verified)
+        scopes = list(auth.scopes)
         primary_scope, evaluation = self._evaluate_scopes(verified, tool, scopes)
         return {
             "tool": tool.wire_name,
@@ -378,17 +410,26 @@ class PluginToolRegistry:
             "resourceScope": primary_scope,
         }
 
-    async def _resolve_scopes(
+    async def _resolve_authorization(
         self,
         tool: RegisteredPluginTool,
         arguments: dict[str, Any],
         caller: PluginToolCaller,
-    ) -> list[str]:
+    ) -> ResolvedToolAuthorization:
         if tool.scope_resolver is not None:
             resolved = tool.scope_resolver(arguments, caller)
             if inspect.isawaitable(resolved):
                 resolved = await resolved
-            raw_scopes = [resolved] if isinstance(resolved, str) else list(resolved) if isinstance(resolved, (list, tuple)) else []
+            fence: dict[str, Any] = {}
+            if isinstance(resolved, ResolvedToolAuthorization):
+                raw_scopes = list(resolved.scopes)
+                fence = dict(resolved.fence)
+            elif isinstance(resolved, str):
+                raw_scopes = [resolved]
+            elif isinstance(resolved, (list, tuple)):
+                raw_scopes = list(resolved)
+            else:
+                raw_scopes = []
             if not raw_scopes:
                 raise ToolInvalidInputError("resolved tool resourceScope is empty")
             scopes: list[str] = []
@@ -397,8 +438,19 @@ class PluginToolRegistry:
                     raise ToolInvalidInputError("resolved tool resourceScope is outside plugin namespace")
                 if scope not in scopes:
                     scopes.append(scope)
-            return scopes
-        return [_resolve_scope_template(tool.resource_scope, arguments, caller)]
+            return ResolvedToolAuthorization(scopes=tuple(scopes), fence=fence)
+        return ResolvedToolAuthorization(
+            scopes=(_resolve_scope_template(tool.resource_scope, arguments, caller),),
+            fence={},
+        )
+
+    async def _resolve_scopes(
+        self,
+        tool: RegisteredPluginTool,
+        arguments: dict[str, Any],
+        caller: PluginToolCaller,
+    ) -> list[str]:
+        return list((await self._resolve_authorization(tool, arguments, caller)).scopes)
 
     def _evaluate_scopes(
         self,
@@ -450,9 +502,11 @@ class PluginToolRegistry:
         except ValueError as err:
             raise ToolInvalidInputError(str(err)) from err
 
-        scopes = await self._resolve_scopes(tool, args, verified)
+        pre_auth = await self._resolve_authorization(tool, args, verified)
+        scopes = list(pre_auth.scopes)
         resolved_scope, evaluation = self._evaluate_scopes(verified, tool, scopes)
         effective_decision: str = evaluation.decision
+        active_auth = pre_auth
 
         if evaluation.decision == "deny":
             elapsed_ms = int((time.monotonic() - started) * 1000)
@@ -496,6 +550,7 @@ class PluginToolRegistry:
                     "resourceScope": resolved_scope,
                 }
             # Every scope that requires approval must be approved.
+            approved_scopes: set[str] = set()
             for scope in scopes:
                 ev = self.permissions.evaluate(
                     verified,
@@ -505,6 +560,7 @@ class PluginToolRegistry:
                     resource_scope=scope,
                 )
                 if ev.decision == "allow":
+                    approved_scopes.add(scope)
                     continue
                 if ev.decision == "deny":
                     elapsed_ms = int((time.monotonic() - started) * 1000)
@@ -552,9 +608,54 @@ class PluginToolRegistry:
                         f"approval denied for {tool.wire_name} ({scope}): {approval.reason}",
                         resource_scope=scope,
                     )
+                approved_scopes.add(scope)
                 effective_decision = f"approved_{approval.remember}"
-            resolved_scope = ", ".join(scopes) if len(scopes) > 1 else scopes[0]
 
+            # Revalidate target identity, scopes, and current permission rules
+            # AFTER waiting for approval so a resource moved into another/denied
+            # project (or newly denied by an admin rule) cannot reuse a stale
+            # approval from before the wait.
+            post_auth = await self._resolve_authorization(tool, args, verified)
+            post_scopes = list(post_auth.scopes)
+            post_primary, post_eval = self._evaluate_scopes(verified, tool, post_scopes)
+            if post_eval.decision == "deny":
+                elapsed_ms = int((time.monotonic() - started) * 1000)
+                self.permissions.record_audit(
+                    caller=verified,
+                    plugin_id=tool.plugin_id,
+                    tool_name=tool.wire_name,
+                    effect=tool.effect,
+                    resource_scope=post_primary,
+                    decision="deny",
+                    ok=False,
+                    duration_ms=elapsed_ms,
+                    error_code="permission_denied",
+                )
+                raise ToolPermissionDeniedError(
+                    f"agent {verified.name!r} is denied {tool.wire_name} ({post_primary}): {post_eval.reason}",
+                    resource_scope=post_primary,
+                )
+            if post_auth.scopes != pre_auth.scopes or post_auth.fence != pre_auth.fence or not set(post_scopes).issubset(approved_scopes):
+                elapsed_ms = int((time.monotonic() - started) * 1000)
+                self.permissions.record_audit(
+                    caller=verified,
+                    plugin_id=tool.plugin_id,
+                    tool_name=tool.wire_name,
+                    effect=tool.effect,
+                    resource_scope=post_primary,
+                    decision="deny",
+                    ok=False,
+                    duration_ms=elapsed_ms,
+                    error_code="stale_scope",
+                )
+                raise ToolPermissionDeniedError(
+                    f"target resource scope changed while awaiting approval for {tool.wire_name} ({post_primary})",
+                    resource_scope=post_primary,
+                )
+            active_auth = post_auth
+            resolved_scope = ", ".join(post_scopes) if len(post_scopes) > 1 else post_scopes[0]
+
+        fence_token = _CURRENT_TOOL_FENCE.set(active_auth.fence)
         try:
             call_result = tool.handler(dict(args), verified, app_handle)
             if inspect.isawaitable(call_result):
@@ -601,6 +702,8 @@ class PluginToolRegistry:
                 error_code="handler_error",
             )
             raise PluginToolError(-32000, "handler_error", str(err)) from err
+        finally:
+            _CURRENT_TOOL_FENCE.reset(fence_token)
 
         structured = to_jsonable(call_result)
         if tool.output_schema is not None:

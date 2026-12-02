@@ -541,6 +541,365 @@ async def test_project_scoped_write_isolation_and_cross_project_move_defense(
 
 
 # ---------------------------------------------------------------------------
+# 3b. R2 security & live cross-process approval controls (Bob's T-781 hold)
+# ---------------------------------------------------------------------------
+
+
+async def _wait_for_pending_tool_approval(registry: PluginToolRegistry) -> dict[str, Any]:
+    for _ in range(50):
+        pending = registry.approvals.list_pending()
+        if pending:
+            return pending[0]
+        await asyncio.sleep(0.01)
+    raise AssertionError("expected an approval request")
+
+
+@pytest.mark.asyncio
+async def test_review_create_permission_matches_written_default_project(
+    action_board_registry: PluginToolRegistry,
+) -> None:
+    registry = action_board_registry
+    worker = _caller("review-worker", "Worker", project_id="proj-a")
+    registry.permissions.set_tool_rule(
+        agent_id=worker.agent_id,
+        tool_name="action_board__create_item",
+        scope_pattern="mcp:action_board/write/proj-a",
+        decision="allow",
+    )
+    registry.permissions.set_tool_rule(
+        agent_id=worker.agent_id,
+        tool_name="action_board__create_item",
+        scope_pattern="mcp:action_board/write/_",
+        decision="deny",
+    )
+    result = await registry.call_tool(
+        "action_board__create_item",
+        {"title": "Default project"},
+        worker,
+        app_handle=FakeAppHandle(),
+    )
+    assert result["resourceScope"] == "mcp:action_board/write/proj-a"
+    assert result["structuredContent"]["item"]["egregoreProjectId"] == "proj-a"
+
+    # Never write unscoped when neither projectId nor caller.project_id is set.
+    unbound = _caller("review-unbound", "Unbound", project_id=None)
+    registry.permissions.set_plugin_rule(
+        agent_id=unbound.agent_id,
+        plugin_id="lens.action-board",
+        effect="write",
+        decision="allow",
+    )
+    with pytest.raises(ToolInvalidInputError):
+        await registry.call_tool(
+            "action_board__create_item",
+            {"title": "Unscoped attempt"},
+            unbound,
+            app_handle=FakeAppHandle(),
+        )
+
+
+@pytest.mark.asyncio
+async def test_review_create_checks_linked_parent_project_authority(
+    action_board_registry: PluginToolRegistry,
+) -> None:
+    registry = action_board_registry
+    app = FakeAppHandle()
+    admin = _caller("review-admin-p", "Admin")
+    worker = _caller("review-worker-p", "Worker", project_id="proj-a")
+    registry.permissions.set_plugin_rule(
+        agent_id=admin.agent_id,
+        plugin_id="lens.action-board",
+        effect="write",
+        decision="allow",
+    )
+    registry.permissions.set_tool_rule(
+        agent_id=worker.agent_id,
+        tool_name="action_board__create_item",
+        scope_pattern="mcp:action_board/write/proj-a",
+        decision="allow",
+    )
+    registry.permissions.set_tool_rule(
+        agent_id=worker.agent_id,
+        tool_name="action_board__create_item",
+        scope_pattern="mcp:action_board/write/proj-b",
+        decision="deny",
+    )
+    parent_b = await registry.call_tool(
+        "action_board__create_item",
+        {"title": "Story B", "projectId": "proj-b"},
+        admin,
+        app_handle=app,
+    )
+    with pytest.raises(ToolPermissionDeniedError) as exc:
+        await registry.call_tool(
+            "action_board__create_item",
+            {"title": "Cross-project subtask", "projectId": "proj-a", "parentId": parent_b["structuredContent"]["item"]["id"]},
+            worker,
+            app_handle=app,
+        )
+    assert exc.value.resource_scope == "mcp:action_board/write/proj-b"
+
+
+@pytest.mark.asyncio
+async def test_review_approval_does_not_follow_ticket_moved_to_denied_project(
+    action_board_registry: PluginToolRegistry,
+) -> None:
+    registry = action_board_registry
+    app = FakeAppHandle()
+    admin, worker = _caller("review-admin", "Admin"), _caller("review-worker", "Worker")
+    registry.permissions.set_plugin_rule(
+        agent_id=admin.agent_id,
+        plugin_id="lens.action-board",
+        effect="write",
+        decision="allow",
+    )
+    registry.permissions.set_tool_rule(
+        agent_id=worker.agent_id,
+        tool_name="action_board__update_item",
+        scope_pattern="mcp:action_board/write/proj-b",
+        decision="deny",
+    )
+    created = await registry.call_tool(
+        "action_board__create_item",
+        {"title": "Original", "projectId": "proj-a"},
+        admin,
+        app_handle=app,
+    )
+    ticket = created["structuredContent"]["item"]["id"]
+    call = asyncio.create_task(
+        registry.call_tool(
+            "action_board__update_item",
+            {"itemId": ticket, "title": "Unauthorized edit"},
+            worker,
+            app_handle=app,
+            approval_timeout_s=2,
+        )
+    )
+    pending = await _wait_for_pending_tool_approval(registry)
+    assert pending["resourceScope"] == "mcp:action_board/write/proj-a"
+    await registry.call_tool(
+        "action_board__update_item",
+        {"itemId": ticket, "projectId": "proj-b"},
+        admin,
+        app_handle=app,
+    )
+    registry.approvals.resolve(
+        pending["requestId"], "allow", remember="once", resolved_by="operator", app_handle=app
+    )
+    with pytest.raises(ToolPermissionDeniedError):
+        await call
+    item = await registry.call_tool("action_board__get_item", {"itemId": ticket}, admin, app_handle=app)
+    assert item["structuredContent"]["item"]["title"] == "Original"
+
+
+@pytest.mark.asyncio
+async def test_review_approval_revalidates_against_new_deny_rule_and_transactional_fence(
+    action_board_registry: PluginToolRegistry,
+) -> None:
+    registry = action_board_registry
+    app = FakeAppHandle()
+    admin = _caller("review-admin-2", "Admin")
+    worker = _caller("review-worker-2", "Worker")
+    registry.permissions.set_plugin_rule(
+        agent_id=admin.agent_id,
+        plugin_id="lens.action-board",
+        effect="write",
+        decision="allow",
+    )
+    created = await registry.call_tool(
+        "action_board__create_item",
+        {"title": "Before rule change", "projectId": "proj-a"},
+        admin,
+        app_handle=app,
+    )
+    ticket = created["structuredContent"]["item"]["id"]
+    call = asyncio.create_task(
+        registry.call_tool(
+            "action_board__update_item",
+            {"itemId": ticket, "title": "After deny"},
+            worker,
+            app_handle=app,
+            approval_timeout_s=2,
+        )
+    )
+    pending = await _wait_for_pending_tool_approval(registry)
+    # Admin adds explicit deny rule while approval is pending.
+    registry.permissions.set_tool_rule(
+        agent_id=worker.agent_id,
+        tool_name="action_board__update_item",
+        scope_pattern="mcp:action_board/write/proj-a",
+        decision="deny",
+    )
+    registry.approvals.resolve(
+        pending["requestId"], "allow", remember="once", resolved_by="operator", app_handle=app
+    )
+    with pytest.raises(ToolPermissionDeniedError):
+        await call
+    item = await registry.call_tool("action_board__get_item", {"itemId": ticket}, admin, app_handle=app)
+    assert item["structuredContent"]["item"]["title"] == "Before rule change"
+
+
+@pytest.mark.asyncio
+async def test_review_mcp_default_ask_round_trip_across_processes(
+    isolated_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Prove default Ask works end-to-end between separate MCP stdio and Desktop
+    host processes sharing permissions.sqlite3, including allow, deny, timeout,
+    and queue headroom enforcement."""
+    from lens.mcp import server as mcp_server
+    from lens.plugin.tool_commands import PluginToolsService
+    from lens.plugin.tool_permissions import PluginToolApprovalBroker
+    from lens.runtime.command import _REGISTRY, dispatch
+
+    db_path = isolated_env / "shared-permissions.sqlite3"
+    plugins_dir = Path(__file__).resolve().parents[5] / "plugins"
+    action_board_dir = plugins_dir / "lens.action-board"
+    staging = isolated_env / "bundled-plugins-cross-proc"
+    staging.mkdir()
+    (staging / "lens.action-board").symlink_to(action_board_dir)
+
+    # Process A: stdio MCP server registry
+    mcp_store = PluginToolPermissionStore(db_path)
+    mcp_registry = PluginToolRegistry(
+        permission_store=mcp_store,
+        approvals=PluginToolApprovalBroker(mcp_store, poll_interval_s=0.02, max_pending=2),
+    )
+    loaded_mcp = load_bundled_plugins(staging, tool_registry=mcp_registry)
+    rec_mcp = loaded_mcp.get("lens.action-board")
+    assert rec_mcp is not None and rec_mcp.ok
+
+    # Process B: separate Lens Desktop backend registry & IPC service
+    desktop_store = PluginToolPermissionStore(db_path)
+    desktop_registry = PluginToolRegistry(
+        permission_store=desktop_store,
+        approvals=PluginToolApprovalBroker(desktop_store, poll_interval_s=0.02, max_pending=2),
+    )
+    loaded_desktop = load_bundled_plugins(staging, tool_registry=desktop_registry)
+    rec_desktop = loaded_desktop.get("lens.action-board")
+    assert rec_desktop is not None and rec_desktop.ok
+
+    saved_cmds = dict(_REGISTRY)
+    _REGISTRY.clear()
+    try:
+        PluginToolsService(registry=desktop_registry)
+        app = FakeAppHandle()
+        monkeypatch.setattr("lens.plugin.tools.default_tool_registry", lambda: mcp_registry)
+        monkeypatch.setattr(mcp_server, "_PLUGINS_READY", True)
+
+        # Seed a ticket via Desktop admin
+        admin = _caller("desktop-admin", "Admin")
+        desktop_registry.permissions.set_plugin_rule(
+            agent_id=admin.agent_id,
+            plugin_id="lens.action-board",
+            effect="write",
+            decision="allow",
+        )
+        created = await desktop_registry.call_tool(
+            "action_board__create_item",
+            {"title": "MCP Ask Target", "projectId": "proj-live"},
+            admin,
+            app_handle=app,
+        )
+        ticket_id = created["structuredContent"]["item"]["id"]
+
+        # 1. MCP stdio worker invokes default-Ask update_item -> Desktop lists and approves!
+        monkeypatch.setenv("LENS_MCP_AGENT_ID", "mcp-worker-1")
+        monkeypatch.setenv("LENS_MCP_AGENT_NAME", "McpWorker")
+        monkeypatch.setenv("LENS_MCP_SESSION_ID", "sess-live-1")
+        monkeypatch.setenv("LENS_MCP_ORIGIN", "local")
+        monkeypatch.setenv("LENS_MCP_PROJECT_ID", "proj-live")
+
+        mcp_call = asyncio.create_task(
+            mcp_server.run_tool(
+                "action_board__update_item",
+                {"itemId": ticket_id, "title": "Approved from Desktop HITL"},
+                approval_timeout_s=3.0,
+            )
+        )
+
+        pending_req = None
+        for _ in range(100):
+            listed = await dispatch("plugins.tools_pending_permissions", {}, app)
+            if listed["requests"]:
+                pending_req = listed["requests"][0]
+                break
+            await asyncio.sleep(0.02)
+        assert pending_req is not None
+        assert pending_req["toolName"] == "action_board__update_item"
+        assert pending_req["resourceScope"] == "mcp:action_board/write/proj-live"
+
+        resolved = await dispatch(
+            "plugins.tools_permission_resolve",
+            {
+                "requestId": pending_req["requestId"],
+                "decision": "allow",
+                "remember": "once",
+                "resolvedBy": "earl",
+            },
+            app,
+        )
+        assert resolved["ok"] is True
+        mcp_result = await mcp_call
+        assert mcp_result["ok"] is True
+        assert mcp_result["decision"] == "approved_once"
+        assert mcp_result["result"]["item"]["title"] == "Approved from Desktop HITL"
+
+        # 2. Timeout fails closed when nobody answers in Desktop
+        timed_out = await mcp_server.run_tool(
+            "action_board__update_item",
+            {"itemId": ticket_id, "title": "Should time out"},
+            approval_timeout_s=0.1,
+        )
+        assert timed_out["ok"] is False
+        assert timed_out["errorCode"] == "permission_denied"
+        assert "timed out" in timed_out["error"]
+
+        # 3. Queue headroom cap rejects overflow cleanly
+        worker_q = _caller("mcp-worker-q", "QueueWorker")
+        hold1 = asyncio.create_task(
+            desktop_registry.call_tool(
+                "action_board__update_item",
+                {"itemId": ticket_id, "title": "Q1"},
+                worker_q,
+                app_handle=app,
+                approval_timeout_s=2.0,
+            )
+        )
+        hold2 = asyncio.create_task(
+            desktop_registry.call_tool(
+                "action_board__update_item",
+                {"itemId": ticket_id, "title": "Q2"},
+                worker_q,
+                app_handle=app,
+                approval_timeout_s=2.0,
+            )
+        )
+        for _ in range(50):
+            if len(desktop_registry.approvals.list_pending()) >= 2:
+                break
+            await asyncio.sleep(0.01)
+        with pytest.raises(ToolPermissionDeniedError, match="too many pending"):
+            await desktop_registry.call_tool(
+                "action_board__update_item",
+                {"itemId": ticket_id, "title": "Q3 overflow"},
+                worker_q,
+                app_handle=app,
+                approval_timeout_s=2.0,
+            )
+        for req in desktop_registry.approvals.list_pending():
+            desktop_registry.approvals.resolve(req["requestId"], "deny", remember="once", app_handle=app)
+        for task in (hold1, hold2):
+            with pytest.raises(ToolPermissionDeniedError):
+                await task
+    finally:
+        _REGISTRY.clear()
+        _REGISTRY.update(saved_cmds)
+        mcp_store.close()
+        desktop_store.close()
+
+
+# ---------------------------------------------------------------------------
 # 4. Full Action Board end-to-end tool lifecycle + calling-agent attribution
 # ---------------------------------------------------------------------------
 

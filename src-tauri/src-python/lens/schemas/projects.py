@@ -440,6 +440,7 @@ class ActionItemUpdateAddArgs(BaseModel):
     author: str | None = None
     source: str = "ui"
     bus_message_id: str | None = None
+    expected_project_id: str | None = None
 
 
 class ActionItem(BaseModel):
@@ -567,6 +568,7 @@ class ActionItemDocumentAddArgs(BaseModel):
     target: str
     label: str = ""
     created_by: str = ""
+    expected_project_id: str | None = None
 
 
 class ActionItemDocumentRemoveArgs(BaseModel):
@@ -589,6 +591,8 @@ class ActionItemLinkAddArgs(BaseModel):
     target_item_id: str
     kind: ActionItemLinkKind
     created_by: str = ""
+    expected_source_project_id: str | None = None
+    expected_target_project_id: str | None = None
 
 
 class ActionItemLinkUpdateArgs(BaseModel):
@@ -607,6 +611,7 @@ class ActionItemsListResult(BaseModel):
 
 class ActionItemCreateArgs(BaseModel):
     item: ActionItem
+    expected_parent_project_id: str | None = None
 
 
 class ActionItemUpdateArgs(BaseModel):
@@ -619,6 +624,7 @@ class ActionItemUpdateArgs(BaseModel):
     id: str
     patch: dict[str, Any] = {}
     expected_project_id: str | None = None
+    expected_parent_project_id: str | None = None
     expected_updated_at: int | None = None
     update_note: str | None = None
     update_author: str | None = None
@@ -635,6 +641,7 @@ class ActionItemDeleteArgs(BaseModel):
 
     id: str
     delete_threads: bool = False
+    expected_project_id: str | None = None
 
 
 class ActionTrack(BaseModel):

@@ -222,8 +222,10 @@ export function WaitingAgentToast({
   const total = ordered.length;
   const select = (key: string) => setSelection({ ...current, active: key });
   const step = (direction: number) => select(ordered[(index + direction + total) % total]!.key);
-  const inline = (request.kind === "command" || request.kind === "edit") && request.quickActions
-    && (request.quickActions.allow || request.quickActions.deny);
+  const inline =
+    (request.kind === "command" || request.kind === "edit" || request.kind === "permission") &&
+    request.quickActions &&
+    (request.quickActions.allow || request.quickActions.deny);
   const guardedOpenProps = (action: "see" | "answer") => ({
     onPointerDown: () => pressGuard.beginPress(request.key, action),
     onMouseDown: () => pressGuard.beginPress(request.key, action),

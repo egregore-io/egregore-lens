@@ -6,6 +6,10 @@ import {
   ingestControlRequest,
   ingestControlResolved,
 } from "@/stores/controlRequests/controlRequests";
+import {
+  ingestPluginToolPermissionRequested,
+  ingestPluginToolPermissionResolved,
+} from "@/stores/attention/pluginToolPermissions";
 import { ingestAgentLaneFact } from "@/stores/session/agentLanes";
 import {
   LENS_ACTION_ITEMS_REFRESH_EVENT,
@@ -62,6 +66,12 @@ export function useGlobalAguiBridge(): void {
             break;
           case "control.resolved":
             ingestControlResolved(runtime.payload);
+            break;
+          case "plugin_tool.permission_requested":
+            ingestPluginToolPermissionRequested(runtime.payload);
+            break;
+          case "plugin_tool.permission_resolved":
+            ingestPluginToolPermissionResolved(runtime.payload);
             break;
           case "sessions.changed":
           case "projects.changed":

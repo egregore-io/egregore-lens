@@ -553,6 +553,15 @@ async def action_item_create_impl(
         if conn.execute("SELECT 1 FROM action_items WHERE id = ?", (item["id"],)).fetchone() is not None:
             raise RuntimeError(f"action item already exists: {item['id']}; change it with an update")
         if parent_id is not None:
+            if body.expected_parent_project_id is not None:
+                parent_row = conn.execute(
+                    "SELECT COALESCE(project_id, '') FROM action_items WHERE id = ?",
+                    (parent_id,),
+                ).fetchone()
+                if parent_row is None:
+                    raise RuntimeError(f"parent action item not found: {parent_id}")
+                if str(parent_row[0] or "") != body.expected_parent_project_id:
+                    raise ActionItemProjectMismatchError(parent_id)
             _require_story(conn, item["id"], item["egregoreProjectId"], parent_id)
         columns = ColumnsCache(conn)
         scope = columns.get(item_scope(item))
@@ -657,6 +666,16 @@ async def action_item_update_impl(
         if body.expected_updated_at is not None and previous["updatedAt"] != body.expected_updated_at:
             raise RuntimeError("This ticket changed. Review its latest version and try again.")
         patch = dict(body.patch or {})
+        if body.expected_parent_project_id is not None and patch.get("parent_id"):
+            parent_check_id = str(patch["parent_id"]).strip()
+            parent_row = conn.execute(
+                "SELECT COALESCE(project_id, '') FROM action_items WHERE id = ?",
+                (parent_check_id,),
+            ).fetchone()
+            if parent_row is None:
+                raise RuntimeError(f"parent action item not found: {parent_check_id}")
+            if str(parent_row[0] or "") != body.expected_parent_project_id:
+                raise ActionItemProjectMismatchError(parent_check_id)
         patch.pop("statusRaw", None)
         # Owned by the store: a client's echo (it sends whole items) is never a request.
         patch.pop("statusChangedAt", None)
@@ -767,6 +786,15 @@ async def action_item_delete_impl(
     if not action_id:
         raise RuntimeError("action item id cannot be empty")
     with _write_transaction() as conn:
+        if body.expected_project_id is not None:
+            row = conn.execute(
+                "SELECT COALESCE(project_id, '') FROM action_items WHERE id = ?",
+                (action_id,),
+            ).fetchone()
+            if row is None:
+                raise RuntimeError(f"action item not found: {action_id}")
+            if str(row[0] or "") != body.expected_project_id:
+                raise ActionItemProjectMismatchError(action_id)
         # No implicit cascade: a story's subtasks are detached or moved first.
         if _subtask_count(conn, action_id):
             raise RuntimeError("a story with subtasks cannot be deleted: detach or move its subtasks first")

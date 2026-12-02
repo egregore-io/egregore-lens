@@ -27,6 +27,56 @@ function tileTitle(row: TelemetryRow): string {
   return row.label;
 }
 
+function compactTokens(raw: string): string | null {
+  const match = raw.match(/([\d,]+)\s*tokens?/i);
+  if (!match) return null;
+  const n = Number(match[1]!.replaceAll(",", ""));
+  if (!Number.isFinite(n)) return null;
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n % 1_000_000 === 0 ? 0 : 1)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(n % 1_000 === 0 ? 0 : 1)}k`;
+  return String(n);
+}
+
+function tileSubline(row: TelemetryRow, observed: boolean, fullSummary: string): string {
+  if (!observed) return fullSummary;
+  if (row.id === "context") {
+    const usedDetail = row.details.find((d) => d.label === "Used")?.value;
+    const capDetail = row.details.find((d) => d.label === "Effective capacity")?.value;
+    const usedShort = usedDetail ? compactTokens(usedDetail) : null;
+    const capShort = capDetail ? compactTokens(capDetail) : null;
+    if (usedShort && capShort) return `${usedShort} / ${capShort}`;
+    return fullSummary;
+  }
+  if (row.id === "quota") {
+    const lower = fullSummary.toLowerCase();
+    if (lower.startsWith("five-hour") || lower.startsWith("5h")) return "5h window";
+    if (lower.startsWith("week") || lower.startsWith("7d")) return "7d window";
+    if (lower.startsWith("day") || lower.startsWith("24h")) return "24h window";
+    return fullSummary;
+  }
+  if (row.id === "usage") {
+    const outDetail = row.details.find((d) => d.label === "Output")?.value;
+    const outShort = outDetail ? compactTokens(outDetail) : null;
+    if (outShort) return `${outShort} out`;
+    if (/session/i.test(fullSummary)) return "session";
+    if (/turn/i.test(fullSummary)) return "turn";
+    return fullSummary;
+  }
+  return fullSummary;
+}
+
+function formatObservedAgo(observedAt: string): string {
+  // Preserve already-relative labels (e.g. "8s ago") and non-ISO test fixtures.
+  if (!/^\d{4}-\d{2}-\d{2}T/.test(observedAt)) return observedAt;
+  const parsed = Date.parse(observedAt);
+  if (!Number.isFinite(parsed)) return observedAt;
+  const diffMs = Date.now() - parsed;
+  if (diffMs < 0 || diffMs >= 86_400_000) return observedAt;
+  if (diffMs < 60_000) return `${Math.max(1, Math.round(diffMs / 1000))}s ago`;
+  if (diffMs < 3_600_000) return `${Math.floor(diffMs / 60_000)}m ago`;
+  return `${Math.floor(diffMs / 3_600_000)}h ago`;
+}
+
 function tilePrimaryMetric(row: TelemetryRow, observed: boolean): string {
   if (!observed) {
     if (row.status === "invalid") return "Invalid";
@@ -123,7 +173,9 @@ export function TelemetrySummary({
               ) : (
                 <span className="lens-brief-kpi-bar" aria-hidden="true" />
               )}
-              <span className="lens-brief-kpi-sub">{summary}</span>
+              <span className="lens-brief-kpi-sub">
+                {tileSubline(row, observed, summary)}
+              </span>
               <span className="lens-brief-kpi-freshness">
                 {freshnessLabels[row.freshness]}
               </span>
@@ -190,8 +242,8 @@ export function TelemetrySummary({
       {latestObserved || (onCompact && openId !== "context") ? (
         <div className="lens-brief-telemetry-foot">
           {latestObserved ? (
-            <span className="lens-brief-observed-line">
-              {`Observed ${latestObserved}`}
+            <span className="lens-brief-observed-line" title={`Observed ${latestObserved}`}>
+              {`Observed ${formatObservedAgo(latestObserved)}`}
             </span>
           ) : (
             <span className="lens-brief-observed-line" aria-hidden="true" />

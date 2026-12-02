@@ -477,30 +477,22 @@ export function AgentPeekCard({
         </div>
       </div>
 
-      {resolvedJobRole || data.authRole ? (
+      {resolvedJobRole ? (
         <div className="lens-agent-peek-roles" data-testid="agent-peek-roles-meta">
-          {resolvedJobRole ? (
-            <span className="lens-agent-peek-role-item">
-              <span className="lens-agent-peek-role-key">Job role</span>
-              <span
-                className="lens-agent-peek-role-dot"
-                style={{ backgroundColor: jobRoleColorVar(resolvedJobRole.color) }}
-                aria-hidden="true"
-              />
-              <JobRoleIcon
-                icon={resolvedJobRole.icon}
-                size={11}
-                style={{ color: jobRoleColorVar(resolvedJobRole.color) }}
-              />
-              <span className="lens-agent-peek-role-val">{resolvedJobRole.label}</span>
-            </span>
-          ) : null}
-          {data.authRole ? (
-            <span className="lens-agent-peek-role-item">
-              <span className="lens-agent-peek-role-key">Auth role</span>
-              <code className="lens-agent-peek-auth-code">{data.authRole}</code>
-            </span>
-          ) : null}
+          <span className="lens-agent-peek-role-item">
+            <span className="lens-agent-peek-role-key">Job role</span>
+            <span
+              className="lens-agent-peek-role-dot"
+              style={{ backgroundColor: jobRoleColorVar(resolvedJobRole.color) }}
+              aria-hidden="true"
+            />
+            <JobRoleIcon
+              icon={resolvedJobRole.icon}
+              size={11}
+              style={{ color: jobRoleColorVar(resolvedJobRole.color) }}
+            />
+            <span className="lens-agent-peek-role-val">{resolvedJobRole.label}</span>
+          </span>
         </div>
       ) : null}
 

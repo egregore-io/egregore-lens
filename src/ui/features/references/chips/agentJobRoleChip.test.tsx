@@ -80,7 +80,7 @@ describe("@agent chip jobRole metadata (T-646)", () => {
     });
     expect(chip.getAttribute("title")).toBe("nel · UI Specialist");
 
-    // Hover opens AgentPeekCard with separate Job role and Auth role metadata.
+    // Hover opens AgentPeekCard with Job role metadata and omits Gateway Auth role (Gate 4 A-107).
     fireEvent.pointerEnter(chip, { pointerType: "mouse" });
     fireEvent.pointerMove(chip, { pointerType: "mouse" });
 
@@ -88,8 +88,7 @@ describe("@agent chip jobRole metadata (T-646)", () => {
     await waitFor(() => {
       expect(rolesMeta.textContent).toContain("Job role");
       expect(rolesMeta.textContent).toContain("UI Specialist");
-      expect(rolesMeta.textContent).toContain("Auth role");
-      expect(rolesMeta.textContent).toContain("agent");
+      expect(rolesMeta.textContent).not.toContain("Auth role");
     });
   });
 });

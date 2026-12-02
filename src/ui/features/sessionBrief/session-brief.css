@@ -239,16 +239,22 @@
   }
   .lens-brief-live-subagent-name {
     font-weight: 500;
+    flex: 0 0 auto;
+    max-width: 65%;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    flex: 1;
   }
   .lens-brief-live-subagent-role {
     color: var(--lens-text-secondary);
-    font-size: 0.86em;
-    flex: none;
+    font-size: 0.84em;
+    flex: 1 1 0;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    text-align: right;
   }
   .lens-brief-live-subagent-elapsed {
     color: var(--lens-text-secondary);

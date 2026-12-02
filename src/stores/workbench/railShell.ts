@@ -1,72 +1,129 @@
 import { useSyncExternalStore } from "react";
+import type { LeftRailChromeMode, LeftRailDomain } from "@/ui/workbench/protocol";
 
-// Rail shell state for the collapsible-spine left rail (Earl 2026-07-05,
-// internal/design/left-rail-spine.html). The 46px icon spine + one domain
-// panel replace the old stacked nav-tree rail. Modes:
-//   "expanded" — spine + the active domain's panel
-//   "spine"    — spine only; the panel is collapsed away
-// Fully-hidden is NOT a mode here: it is the existing left-region close
-// (layout.closeRegion("left")), so File-menu toggle/persistence keep working.
+// Rail shell facade for the collapsible-spine left rail (T-639 Step 5).
 //
-// The domain is which panel the spine points at: sessions, the agents
-// libraries (profiles/scaffolds — for SETTING them; per-session state lives in
-// the session brief), the extension browser, or one pinned extension.
+// Persisted preference (`mode: "expanded" | "spine"`, `domain`) is owned by
+// `LayoutStore.regions.left.{chromeMode, railDomain}` inside the single
+// `egregore-lens.surface-tiling-layout.v1` key. Window-derived narrow/peek
+// state (`narrow`, `peek` below 1000px — v23 X-001) is ephemeral and never
+// persisted.
+//
+// When mounted under a non-ephemeral `LayoutStoreProvider`, mutations route
+// straight into `LayoutStore.setLeftRailChrome(...)`; standalone unit tests
+// without a mounted layout store keep clean in-memory state.
 
-export type RailShellMode = "spine" | "expanded";
-export type RailDomain = "sessions" | "agents" | "extensions" | `ext:${string}`;
+export type RailShellMode = LeftRailChromeMode;
+export type RailDomain = LeftRailDomain;
 
 export type RailShellState = {
   mode: RailShellMode;
   domain: RailDomain;
+  /** v23 X-001: the window is narrow, so the rail is held to its spine and
+   * the persisted mode is left untouched. */
+  narrow?: boolean;
+  /** While narrow, the panel is open as an overlay above the content. */
+  peek?: boolean;
 };
 
-const STORAGE_KEY = "lens.rail-shell.v1";
+/** Below this window width the workbench takes its narrow form: the left rail
+ * shows only its spine and the right rail steps aside (X-001). */
+export const NARROW_WORKBENCH_MAX_WIDTH = 999;
+const NARROW_QUERY = `(max-width: ${NARROW_WORKBENCH_MAX_WIDTH}px)`;
 
-function isMode(value: unknown): value is RailShellMode {
-  return value === "spine" || value === "expanded";
-}
+export type RailShellLayoutSink = {
+  setChrome(next: { chromeMode: RailShellMode; railDomain: RailDomain }): void;
+};
 
-function isDomain(value: unknown): value is RailDomain {
-  return (
-    value === "sessions" ||
-    value === "agents" ||
-    value === "extensions" ||
-    (typeof value === "string" && value.startsWith("ext:"))
-  );
-}
-
-function readPersisted(): RailShellState {
-  const fallback: RailShellState = { mode: "expanded", domain: "sessions" };
-  if (typeof window === "undefined") return fallback;
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return fallback;
-    const parsed = JSON.parse(raw) as Partial<RailShellState>;
-    return {
-      mode: isMode(parsed.mode) ? parsed.mode : fallback.mode,
-      domain: isDomain(parsed.domain) ? parsed.domain : fallback.domain,
-    };
-  } catch {
-    return fallback;
-  }
-}
-
-let state: RailShellState = readPersisted();
+let state: { mode: RailShellMode; domain: RailDomain } = {
+  mode: "expanded",
+  domain: "sessions",
+};
+let narrow = readNarrow();
+let peek = false;
+let effective: RailShellState = computeEffective();
+let layoutSink: RailShellLayoutSink | null = null;
 const listeners = new Set<() => void>();
 
-function setState(next: RailShellState) {
-  if (next.mode === state.mode && next.domain === state.domain) return;
-  state = next;
+function readNarrow(): boolean {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    return window.matchMedia(NARROW_QUERY).matches;
   } catch {
-    /* storage may be disabled — keep in-memory state */
+    return false;
   }
+}
+
+function computeEffective(): RailShellState {
+  if (!narrow) return { mode: state.mode, domain: state.domain };
+  return { mode: peek ? "expanded" : "spine", domain: state.domain, narrow: true, peek };
+}
+
+function emit() {
+  const next = computeEffective();
+  if (
+    next.mode === effective.mode &&
+    next.domain === effective.domain &&
+    next.narrow === effective.narrow &&
+    next.peek === effective.peek
+  ) {
+    return;
+  }
+  effective = next;
   for (const listener of listeners) listener();
 }
 
+function setState(next: { mode: RailShellMode; domain: RailDomain }) {
+  if (next.mode === state.mode && next.domain === state.domain) return;
+  state = { mode: next.mode, domain: next.domain };
+  layoutSink?.setChrome({ chromeMode: state.mode, railDomain: state.domain });
+  emit();
+}
+
+function setNarrow(next: boolean) {
+  if (next === narrow) return;
+  narrow = next;
+  peek = false;
+  emit();
+}
+
+if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+  try {
+    const query = window.matchMedia(NARROW_QUERY);
+    const onChange = () => setNarrow(query.matches);
+    if (typeof query.addEventListener === "function") query.addEventListener("change", onChange);
+    else query.addListener?.(onChange);
+  } catch {
+    /* no media queries (tests) — the workbench is never narrow */
+  }
+}
+
+/** Bind the active non-ephemeral LayoutStore as the persisted backing owner. */
+export function bindRailShellLayoutSink(
+  sink: RailShellLayoutSink | null,
+  initial?: { mode?: RailShellMode; domain?: RailDomain },
+): void {
+  layoutSink = sink;
+  if (initial) {
+    syncRailShellFromLayout({
+      mode: initial.mode ?? state.mode,
+      domain: initial.domain ?? state.domain,
+    });
+  }
+}
+
+/** Mirror committed LayoutStore left-rail chrome changes into subscribers. */
+export function syncRailShellFromLayout(next: {
+  mode: RailShellMode;
+  domain: RailDomain;
+}): void {
+  if (next.mode === state.mode && next.domain === state.domain) return;
+  state = { mode: next.mode, domain: next.domain };
+  emit();
+}
+
 export function getRailShellState(): RailShellState {
-  return state;
+  return effective;
 }
 
 export function subscribeRailShell(listener: () => void): () => void {
@@ -77,6 +134,19 @@ export function subscribeRailShell(listener: () => void): () => void {
 /** Open (or keep) the panel on `domain`. Clicking the ACTIVE domain's spine
  * icon while expanded collapses back to spine-only — the icon is a toggle. */
 export function activateRailDomain(domain: RailDomain) {
+  if (narrow) {
+    // Narrow: the spine icon opens/closes the panel as an overlay and never
+    // touches the persisted expanded/spine preference.
+    if (peek && state.domain === domain) {
+      peek = false;
+      emit();
+      return;
+    }
+    peek = true;
+    if (state.domain === domain) emit();
+    else setState({ mode: state.mode, domain });
+    return;
+  }
   if (state.mode === "expanded" && state.domain === domain) {
     setState({ ...state, mode: "spine" });
     return;
@@ -91,18 +161,41 @@ export function setRailDomain(domain: RailDomain) {
 }
 
 export function setRailShellMode(mode: RailShellMode) {
+  if (narrow) {
+    const nextPeek = mode === "expanded";
+    if (nextPeek === peek) return;
+    peek = nextPeek;
+    emit();
+    return;
+  }
   setState({ ...state, mode });
 }
 
+/** Close the narrow overlay panel (outside click, Esc, or a navigation). */
+export function closeRailPeek() {
+  if (!peek) return;
+  peek = false;
+  emit();
+}
+
 export function useRailShell(): RailShellState {
-  return useSyncExternalStore(subscribeRailShell, getRailShellState, () => state);
+  return useSyncExternalStore(subscribeRailShell, getRailShellState, () => effective);
 }
 
 /** Test hook: reset in-memory state (jsdom storage is per-test anyway). */
 export function resetRailShellForTests(next?: Partial<RailShellState>) {
+  layoutSink = null;
   state = {
     mode: next?.mode ?? "expanded",
     domain: next?.domain ?? "sessions",
   };
+  narrow = next?.narrow ?? false;
+  peek = next?.peek ?? false;
+  effective = computeEffective();
   for (const listener of listeners) listener();
+}
+
+/** Test hook: simulate the window crossing the narrow breakpoint. */
+export function setRailShellNarrowForTests(next: boolean) {
+  setNarrow(next);
 }

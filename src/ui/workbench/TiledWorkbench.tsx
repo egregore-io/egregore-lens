@@ -7,7 +7,6 @@ import {
 } from "@/stores/ai/scaffolds/scaffoldPortAdapter";
 import { useSessionStore } from "@/stores/session/sessions";
 import { useLayoutPort } from "@/stores/workbench/layout";
-import { useWindowPort } from "@/stores/workbench/windows";
 import { resolvePane } from "@/ui/workbench/routing";
 import { activeWorkbenchViewIdFromSnapshot } from "@/ui/workbench/routing/viewActivation";
 import { TiledLayout } from "@/ui/workbench/layout";
@@ -43,12 +42,10 @@ import type {
   SurfaceRenderContext,
 } from "@/ui/workbench/layout";
 
-// The tiling multiplexer render path. Left is now a rail contract over the
-// existing left-slot pane source; main/right/bottom render structural surfaces
-// through LayoutPort.
+// The tiling multiplexer render path. Left rail panes and chrome, plus
+// main/right/bottom tiled surfaces, all render from LayoutPort.
 export const TiledWorkbench = memo(function TiledWorkbench() {
   const port = useLayoutPort();
-  const windows = useWindowPort();
   const session = useSessionStore();
   const scaffoldState = useScaffoldStateStore();
   const {
@@ -60,6 +57,8 @@ export const TiledWorkbench = memo(function TiledWorkbench() {
     registerDefaultSurfaces();
   }, []);
 
+  const leftPanes = port.state.regions.left.leftPanes ?? [];
+  const activeLeftPaneId = port.state.regions.left.activeLeftPaneId ?? null;
   const chrome = useMemo(
     () => buildChromeContract({ layout: port.state }),
     [port.state],
@@ -73,7 +72,7 @@ export const TiledWorkbench = memo(function TiledWorkbench() {
   const activeViewComposition = activeViewCompositionForWorkbenchState(
     activeView,
     port.state,
-    windows.slots.left,
+    leftPanes,
   );
   const activeViewRail = activeViewComposition?.rails.left ?? null;
   const railContract = useMemo(
@@ -81,8 +80,8 @@ export const TiledWorkbench = memo(function TiledWorkbench() {
       buildRailContractFromPanes({
         id: "left",
         label: activeViewRail?.label,
-        panes: windows.slots.left,
-        activePaneId: windows.activePaneId,
+        panes: leftPanes,
+        activePaneId: activeLeftPaneId,
         header: chrome.header,
         regionChrome: regionChromeForWorkbenchChrome(chrome, "left"),
         ...(activeViewRail ? { composition: activeViewRail.composition } : {}),
@@ -90,20 +89,18 @@ export const TiledWorkbench = memo(function TiledWorkbench() {
           ? { exit: activeViewComposition.exit }
           : {}),
         actions: {
-          closePane: windows.closePane,
-          focusPane: windows.focusPane,
+          closePane: (paneId) => port.closeLeftRailPanes?.([paneId]),
+          focusPane: (paneId) => port.focusLeftRailPane?.(paneId),
           resize: (size) => port.resizeRegion("left", size),
         },
       }),
     [
+      activeLeftPaneId,
       activeViewComposition?.exit,
       activeViewRail,
       chrome,
+      leftPanes,
       port,
-      windows.activePaneId,
-      windows.closePane,
-      windows.focusPane,
-      windows.slots.left,
     ],
   );
 
@@ -252,7 +249,7 @@ export const TiledWorkbench = memo(function TiledWorkbench() {
     });
     return resolvePane(
       { ...pane, ["active"]: context.isActive },
-      windows.updatePaneParams,
+      port.updateLeftRailPaneParams,
       contract,
       context.contract,
     );

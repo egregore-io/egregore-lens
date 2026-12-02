@@ -1,7 +1,6 @@
 import { useCallback } from "react";
 import type {
   LayoutPort,
-  WindowPort,
   ExtensionRailContribution,
   ExtensionSurfaceContribution,
   RegisteredExtension,
@@ -15,7 +14,6 @@ import type {
 } from "@/ui/workbench/protocol";
 import { chatPaneBindingSurfaceId } from "@/ui/workbench/protocol";
 import type { PaneContextBinding } from "@/ui/workbench/protocol/paneContextBinding";
-import { useWindowPort } from "@/stores/workbench/windows";
 import { useLayoutPort, useLayoutPortOptional } from "@/stores/workbench/layout";
 import type { NavProvenance } from "@/ui/workbench/contracts/conformanceGate";
 import {
@@ -205,19 +203,18 @@ export function buildExtensionSurfaceOpenInputs(
 }
 
 export function useOpenExtensionSurface() {
-  const windows = useWindowPort();
   const layout = useLayoutPort();
-  return useSurfaceOpener(layout, windows);
+  return useSurfaceOpener(layout);
 }
 
 /** Embeddable controls can offer a tiled surface when their host provides a workbench layout. */
 export function useOpenTiledExtensionSurface() {
   const layout = useLayoutPortOptional();
-  const open = useSurfaceOpener(layout, null);
+  const open = useSurfaceOpener(layout);
   return layout ? open : null;
 }
 
-function useSurfaceOpener(layout: LayoutPort | null, windows: WindowPort | null) {
+function useSurfaceOpener(layout: LayoutPort | null) {
   return useCallback(
     (
       extensionId: string,
@@ -226,53 +223,38 @@ function useSurfaceOpener(layout: LayoutPort | null, windows: WindowPort | null)
       placement?: ExtensionSurfacePlacement,
     ) => {
       const match = getExtensionSurface(extensionId, surfaceId);
-      if (!match) return null;
+      if (!match || !layout) return null;
       const slot = placement?.slot ?? match.surface.preferredSlot;
       const chrome = placement?.chrome ?? match.surface.preferredChrome;
       const paneId = extensionPaneId(extensionId, surfaceId, slot);
-      if (shouldOpenAsTiledSurface(chrome)) {
-        if (!layout) return null;
-        const inputs = buildExtensionSurfaceOpenInputs({
-          extensionId,
-          surfaceId,
-          params,
-          chatBinding: placement?.chatBinding,
-          title: placement?.title ?? match.surface.label,
-          regionAffinity: slot,
-        });
-        if (inputs.length === 0) return null;
-        const openInputs =
-          placement?.navProvenance === undefined
-            ? inputs
-            : inputs.map((input) =>
-                input.regionAffinity === "main"
-                  ? { ...input, navProvenance: placement.navProvenance }
-                  : input,
-              );
-        const openedId = layout.openSurface(openInputs[0]!);
-        for (const input of openInputs.slice(1)) {
-          layout.openSurface(input);
-        }
-        if (openInputs.length > 1) layout.focusSurface(openedId);
-        return openedId || paneId;
-      }
-      if (!windows) return null;
-      windows.openPane({
-        chrome,
-        componentId: surfaceId,
-        extensionSurfaceId: surfaceId,
+      const inputs = buildExtensionSurfaceOpenInputs({
         extensionId,
-        focus: true,
-        id: paneId,
-        kind: "extension",
-        params,
-        slot: placement?.slot ?? match.surface.preferredSlot,
         surfaceId,
+        params,
+        chatBinding: placement?.chatBinding,
         title: placement?.title ?? match.surface.label,
+        regionAffinity: slot,
       });
-      return paneId;
+      if (inputs.length === 0) return null;
+      if (!shouldOpenAsTiledSurface(chrome)) {
+        return layout.openFloatingSurface(inputs[0]!) || paneId;
+      }
+      const openInputs =
+        placement?.navProvenance === undefined
+          ? inputs
+          : inputs.map((input) =>
+              input.regionAffinity === "main"
+                ? { ...input, navProvenance: placement.navProvenance }
+                : input,
+            );
+      const openedId = layout.openSurface(openInputs[0]!);
+      for (const input of openInputs.slice(1)) {
+        layout.openSurface(input);
+      }
+      if (openInputs.length > 1) layout.focusSurface(openedId);
+      return openedId || paneId;
     },
-    [layout, windows],
+    [layout],
   );
 }
 

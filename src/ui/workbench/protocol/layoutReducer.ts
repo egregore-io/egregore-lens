@@ -4,11 +4,14 @@ import {
   type FloatingDockTarget,
   type FloatingOverlay,
   type FloatingSnapAnchor,
+  type LeftRailChromeMode,
+  type LeftRailDomain,
   type MaximizedSurface,
   type OptionalRegionId,
   type RegionId,
   type RegionLayout,
   type SurfaceClosePolicy,
+  type SurfaceCompanionOwner,
   type SurfaceInstance,
   type SurfaceKind,
   type SurfaceOpenInput,
@@ -20,7 +23,15 @@ import {
   type TileSplit,
   type WorkbenchLayoutState,
 } from "./tiling";
-import type { SurfaceAssociation, WindowBounds } from "./panes";
+import {
+  defaultChromeForSlot,
+  type OpenPaneInput,
+  type PaneParams,
+  type SurfaceAssociation,
+  type WindowBounds,
+  type WorkbenchPane,
+} from "./panes";
+import { createDefaultLeftRailPanes } from "./defaultPanes";
 import {
   assertPaneContextCompatible,
   isPaneContextBinding,
@@ -972,8 +983,17 @@ export function createDefaultLayout(ids: IdFactory): WorkbenchLayoutState {
 
   const surfaces: Record<string, SurfaceInstance> = { [rootChat.id]: rootChat };
 
+  const defaultLeftPanes = createDefaultLeftRailPanes();
+  const defaultActiveLeftPaneId = defaultLeftPanes[0]?.id ?? null;
   const regions: Record<RegionId, RegionLayout> = {
-    left: { ...defaultRegionLayout("left"), mode: "open" },
+    left: {
+      ...defaultRegionLayout("left"),
+      mode: "open",
+      leftPanes: markActiveLeftPanes(defaultLeftPanes, defaultActiveLeftPaneId),
+      activeLeftPaneId: defaultActiveLeftPaneId,
+      chromeMode: "expanded",
+      railDomain: "sessions",
+    },
     main: {
       ...defaultRegionLayout("main"),
       mode: "open",
@@ -3180,4 +3200,222 @@ export function normalizeLayoutChatBindings(
   }
 
   return clearOrphanMaximized(removeUnreferencedSurfaces(next));
+}
+
+// --- Left-rail panes & chrome (T-639 Step 5) -------------------------------
+
+function markActiveLeftPanes(
+  panes: readonly WorkbenchPane[],
+  activePaneId: string | null,
+): WorkbenchPane[] {
+  return panes.map((pane) => ({
+    ...pane,
+    slot: "left" as const,
+    active: pane.id === activePaneId,
+  }));
+}
+
+function paneFromLeftRailInput(
+  input: OpenPaneInput,
+  paneId: string,
+): WorkbenchPane {
+  const shouldFocus = input.focus ?? true;
+  return {
+    ...input,
+    active: shouldFocus,
+    chrome: input.chrome ?? defaultChromeForSlot("left"),
+    closable: input.closable ?? true,
+    id: paneId,
+    params: input.params ?? {},
+    pinned: input.pinned ?? false,
+    slot: "left",
+  };
+}
+
+export function leftRailPanesOf(state: WorkbenchLayoutState): WorkbenchPane[] {
+  return state.regions.left.leftPanes ?? [];
+}
+
+export function openLeftRailPanes(
+  state: WorkbenchLayoutState,
+  inputs: readonly OpenPaneInput[],
+  closePaneIds: readonly string[] = [],
+  ids: IdFactory = (prefix) => `${prefix}-${Date.now().toString(36)}`,
+): { state: WorkbenchLayoutState; paneIds: string[] } {
+  const left = state.regions.left;
+  const closeSet = new Set(closePaneIds);
+  let nextPanes = (left.leftPanes ?? []).filter((pane) => !closeSet.has(pane.id));
+  let activePaneId =
+    left.activeLeftPaneId && !closeSet.has(left.activeLeftPaneId)
+      ? left.activeLeftPaneId
+      : null;
+
+  const paneIds: string[] = [];
+  for (const input of inputs) {
+    const paneId = input.id ?? ids("pane");
+    paneIds.push(paneId);
+    const pane = paneFromLeftRailInput(input, paneId);
+    nextPanes = nextPanes.filter((existing) => existing.id !== paneId);
+    nextPanes.push(pane);
+    if (input.focus ?? true) activePaneId = paneId;
+  }
+
+  if (!activePaneId || !nextPanes.some((pane) => pane.id === activePaneId)) {
+    activePaneId = nextPanes[0]?.id ?? null;
+  }
+  const marked = markActiveLeftPanes(nextPanes, activePaneId);
+  return {
+    paneIds,
+    state: withRegion(state, "left", {
+      ...cloneRegion(left),
+      leftPanes: marked,
+      activeLeftPaneId: activePaneId,
+    }),
+  };
+}
+
+export function closeLeftRailPanes(
+  state: WorkbenchLayoutState,
+  paneIds: readonly string[],
+): WorkbenchLayoutState {
+  if (paneIds.length === 0) return state;
+  const left = state.regions.left;
+  const current = left.leftPanes ?? [];
+  const remove = new Set(paneIds);
+  const nextPanes = current.filter((pane) => !remove.has(pane.id));
+  if (nextPanes.length === current.length) return state;
+  const activePaneId =
+    left.activeLeftPaneId && nextPanes.some((pane) => pane.id === left.activeLeftPaneId)
+      ? left.activeLeftPaneId
+      : nextPanes[0]?.id ?? null;
+  return withRegion(state, "left", {
+    ...cloneRegion(left),
+    leftPanes: markActiveLeftPanes(nextPanes, activePaneId),
+    activeLeftPaneId: activePaneId,
+  });
+}
+
+export function focusLeftRailPane(
+  state: WorkbenchLayoutState,
+  paneId: string,
+): WorkbenchLayoutState {
+  const left = state.regions.left;
+  const current = left.leftPanes ?? [];
+  if (!current.some((pane) => pane.id === paneId)) return state;
+  if (left.activeLeftPaneId === paneId && current.every((p) => p.active === (p.id === paneId))) {
+    return state;
+  }
+  return withRegion(state, "left", {
+    ...cloneRegion(left),
+    leftPanes: markActiveLeftPanes(current, paneId),
+    activeLeftPaneId: paneId,
+  });
+}
+
+export function updateLeftRailPaneParams(
+  state: WorkbenchLayoutState,
+  paneId: string,
+  params: PaneParams,
+  options?: SurfaceUpdateOptions,
+): WorkbenchLayoutState {
+  const left = state.regions.left;
+  const current = left.leftPanes ?? [];
+  if (!current.some((pane) => pane.id === paneId)) return state;
+  const nextPanes = current.map((pane) =>
+    pane.id === paneId
+      ? {
+          ...pane,
+          params: { ...pane.params, ...params },
+          ...(options?.title !== undefined ? { title: options.title } : {}),
+        }
+      : pane,
+  );
+  return withRegion(state, "left", {
+    ...cloneRegion(left),
+    leftPanes: nextPanes,
+  });
+}
+
+export function pinLeftRailPane(
+  state: WorkbenchLayoutState,
+  paneId: string,
+  pinned: boolean,
+): WorkbenchLayoutState {
+  const left = state.regions.left;
+  const current = left.leftPanes ?? [];
+  const target = current.find((pane) => pane.id === paneId);
+  if (!target || target.pinned === pinned) return state;
+  return withRegion(state, "left", {
+    ...cloneRegion(left),
+    leftPanes: current.map((pane) =>
+      pane.id === paneId ? { ...pane, pinned } : pane,
+    ),
+  });
+}
+
+export function setLeftRailChrome(
+  state: WorkbenchLayoutState,
+  patch: { chromeMode?: LeftRailChromeMode; railDomain?: LeftRailDomain },
+): WorkbenchLayoutState {
+  const left = state.regions.left;
+  const nextMode = patch.chromeMode ?? left.chromeMode ?? "expanded";
+  const nextDomain = patch.railDomain ?? left.railDomain ?? "sessions";
+  if (left.chromeMode === nextMode && left.railDomain === nextDomain) {
+    return state;
+  }
+  return withRegion(state, "left", {
+    ...cloneRegion(left),
+    chromeMode: nextMode,
+    railDomain: nextDomain,
+  });
+}
+
+export function healLeftRailPanes(
+  state: WorkbenchLayoutState,
+  companionOwnerOf?: (pane: WorkbenchPane) => SurfaceCompanionOwner | null,
+  options?: { allowEmpty?: boolean },
+): WorkbenchLayoutState {
+  const left = state.regions.left;
+  const current = left.leftPanes ?? [];
+  let changed = left.leftPanes === undefined;
+
+  let surviving = current;
+  if (companionOwnerOf && current.length > 0) {
+    const filtered = current.filter((pane) => {
+      const owner = companionOwnerOf(pane);
+      if (!owner) return true;
+      return regionShowsExtensionSurface(state, "main", owner);
+    });
+    if (filtered.length !== current.length) {
+      surviving = filtered;
+      changed = true;
+    }
+  }
+
+  if (!options?.allowEmpty && left.mode !== "closed" && surviving.length === 0) {
+    const defaults = createDefaultLeftRailPanes();
+    if (defaults.length > 0) {
+      surviving = defaults;
+      changed = true;
+    }
+  }
+
+  const nextActive =
+    left.activeLeftPaneId && surviving.some((pane) => pane.id === left.activeLeftPaneId)
+      ? left.activeLeftPaneId
+      : surviving[0]?.id ?? null;
+  if (nextActive !== (left.activeLeftPaneId ?? null)) {
+    changed = true;
+  }
+  if (
+    !changed &&
+    surviving.every((pane) => pane.slot === "left" && pane.active === (pane.id === nextActive))
+  ) {
+    return state;
+  }
+  return withRegion(state, "left", {
+    ...cloneRegion(left),
+    leftPanes: markActiveLeftPanes(surviving, nextActive),
+    activeLeftPaneId: nextActive,
+  });
 }

@@ -1,6 +1,10 @@
 import type {
   FloatingDockTarget,
+  LeftRailChromeMode,
+  LeftRailDomain,
+  OpenPaneInput,
   OptionalRegionId,
+  PaneParams,
   RegionId,
   SurfaceOpenInput,
   SurfaceUpdateOptions,
@@ -88,4 +92,21 @@ export type LayoutPort = {
     targetRegion: FloatingDockTarget,
   ): void;
   snapSurface(surfaceId: string, target: FloatingDockTarget): void;
+
+  // Left-rail panes and collapsible-spine chrome owned directly by LayoutStore
+  // (T-639 Step 5 — retires legacy WindowStore & separate railShell persistence).
+  // Always provided by LayoutStoreProvider; optional on the type for narrow test mocks.
+  openLeftRailPanes?(inputs: OpenPaneInput[], closePaneIds?: string[]): string[];
+  closeLeftRailPanes?(paneIds: string[]): void;
+  focusLeftRailPane?(paneId: string): void;
+  updateLeftRailPaneParams?(
+    paneId: string,
+    params: PaneParams,
+    options?: SurfaceUpdateOptions,
+  ): void;
+  pinLeftRailPane?(paneId: string, pinned: boolean): void;
+  setLeftRailChrome?(patch: {
+    chromeMode?: LeftRailChromeMode;
+    railDomain?: LeftRailDomain;
+  }): void;
 };

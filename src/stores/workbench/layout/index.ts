@@ -16,6 +16,8 @@ export {
 } from "./viewSlotLocks";
 export {
   deserializeLayout,
+  LEGACY_RAIL_SHELL_STORAGE_KEY,
+  migrateLegacyLeftRailOnBoot,
   serializeLayout,
   TILING_LAYOUT_STORAGE_KEY,
 } from "./persistence";

@@ -12,6 +12,7 @@ import type { LayoutPort } from "@/ports";
 import {
   clearOrphanMaximized,
   closeFloatingSurface as closeFloatingSurfaceOp,
+  closeLeftRailPanes as closeLeftRailPanesOp,
   cleanTransientRegions as cleanTransientRegionsOp,
   closeRegion as closeRegionOp,
   closeSurface as closeSurfaceOp,
@@ -23,38 +24,57 @@ import {
   findLeaf,
   floatSurface as floatSurfaceOp,
   focusFloatingSurface as focusFloatingSurfaceOp,
+  focusLeftRailPane as focusLeftRailPaneOp,
   focusSurface as focusSurfaceOp,
+  healLeftRailPanes,
   maximizeSurface as maximizeSurfaceOp,
   moveFloatingOverlay as moveFloatingOverlayOp,
   moveSurface as moveSurfaceOp,
   normalizeLayoutChatBindings,
   openFloatingSurface as openFloatingSurfaceOp,
+  openLeftRailPanes as openLeftRailPanesOp,
   openRegion as openRegionOp,
+  pinLeftRailPane as pinLeftRailPaneOp,
   replaceRegionSurface as replaceRegionSurfaceOp,
   openSurface as openSurfaceOp,
   resizeRegion as resizeRegionOp,
   resizeSplit as resizeSplitOp,
   restoreMaximizedSurface as restoreMaximizedSurfaceOp,
   restoreRegion as restoreRegionOp,
+  setLeftRailChrome as setLeftRailChromeOp,
   snapSurface as snapSurfaceOp,
   splitSurface as splitSurfaceOp,
   subscribeChatPaneBindingNormalizers,
+  updateLeftRailPaneParams as updateLeftRailPaneParamsOp,
   updateSurfaceParams as updateSurfaceParamsOp,
   type FloatingDockTarget,
   type IdFactory,
+  type LeftRailChromeMode,
+  type LeftRailDomain,
+  type OpenPaneInput,
   type OptionalRegionId,
+  type PaneParams,
   type RegionId,
+  type SurfaceCompanionOwner,
   type SurfaceOpenInput,
+  type SurfaceUpdateOptions,
   type TileDirection,
   type TilePlacement,
   type WindowBounds,
   type WorkbenchLayoutState,
+  type WorkbenchPane,
   assertLayoutCardinality,
   resolveSurfaceInstanceStateDefinition,
 } from "@/ui/workbench/protocol";
+import { getRegisteredExtensionSurface } from "@/stores/extensions/extensionHost";
 import { useWorkbenchEngine } from "@/stores/workbench/engine";
 import {
+  bindRailShellLayoutSink,
+  syncRailShellFromLayout,
+} from "@/stores/workbench/railShell";
+import {
   deserializeLayout,
+  migrateLegacyLeftRailOnBoot,
   serializeLayout,
   TILING_LAYOUT_STORAGE_KEY,
 } from "./persistence";
@@ -77,18 +97,34 @@ const SESSION_LAYOUT_PERSIST_DEBOUNCE_MS = 140;
 export const LAYOUT_SURFACE_CLOSED_EVENT = "lens:surface-closed";
 export const LAYOUT_MAIN_SURFACE_FOCUSED_EVENT = "lens:main-surface-focused";
 
+function leftRailCompanionOwnerOf(
+  pane: WorkbenchPane,
+): SurfaceCompanionOwner | null {
+  if (pane.kind !== "extension" || !pane.extensionId) return null;
+  const surfaceId = pane.extensionSurfaceId ?? pane.surfaceId;
+  if (!surfaceId) return null;
+  const companionOf = getRegisteredExtensionSurface(
+    pane.extensionId,
+    surfaceId,
+  )?.surface.companionOf;
+  return companionOf
+    ? { extensionId: pane.extensionId, extensionSurfaceId: companionOf }
+    : null;
+}
+
 /** Structural invariants applied to EVERY committed state: the active view's
- * slot locks, then the companion-surface contract. New invariants compose
- * here so no operation can skip them. */
+ * slot locks, the companion-surface contract, and left-rail companion healing.
+ * New invariants compose here so no operation can skip them. */
 function enforceLayoutInvariants(
   state: WorkbenchLayoutState,
   ids: IdFactory,
 ): WorkbenchLayoutState {
-  return clearOrphanMaximized(
-    assertLayoutCardinality(
-      enforceCompanionSurfaces(enforceViewSlotLocks(state, ids), ids),
-    ),
-  );
+  const locked = enforceViewSlotLocks(state, ids);
+  const companioned = enforceCompanionSurfaces(locked, ids);
+  const leftHealed = healLeftRailPanes(companioned, leftRailCompanionOwnerOf, {
+    allowEmpty: getActiveViewSlotLocks().left?.mode === "locked-closed",
+  });
+  return clearOrphanMaximized(assertLayoutCardinality(leftHealed));
 }
 
 function dispatchMainSurfaceFocused(
@@ -146,11 +182,39 @@ function hydrateInitialLayout(): WorkbenchLayoutState {
     const existing = deserializeLayout(
       window.localStorage.getItem(TILING_LAYOUT_STORAGE_KEY),
     );
-    if (existing) return existing;
+    if (existing) {
+      return migrateLegacyLeftRailOnBoot(
+        existing,
+        window.localStorage,
+        leftRailCompanionOwnerOf,
+      );
+    }
   } catch {
     // fall through to default
   }
-  return createDefaultLayout(layoutIds);
+  const fresh = createDefaultLayout(layoutIds);
+  const seedForMigration: WorkbenchLayoutState = {
+    ...fresh,
+    regions: {
+      ...fresh.regions,
+      left: {
+        ...fresh.regions.left,
+        leftPanes: undefined,
+        activeLeftPaneId: undefined,
+        chromeMode: undefined,
+        railDomain: undefined,
+      },
+    },
+  };
+  try {
+    return migrateLegacyLeftRailOnBoot(
+      seedForMigration,
+      window.localStorage,
+      leftRailCompanionOwnerOf,
+    );
+  } catch {
+    return fresh;
+  }
 }
 
 export function LayoutStoreProvider({
@@ -720,6 +784,77 @@ export function LayoutStoreProvider({
     [commitWithFilesRelocation],
   );
 
+  const openLeftRailPanes = useCallback(
+    (inputs: OpenPaneInput[], closePaneIds?: string[]) => {
+      let opened: string[] = [];
+      commit((prev) => {
+        const result = openLeftRailPanesOp(prev, inputs, closePaneIds, layoutIds);
+        opened = result.paneIds;
+        return result.state;
+      });
+      return opened;
+    },
+    [commit],
+  );
+
+  const closeLeftRailPanes = useCallback(
+    (paneIds: string[]) => {
+      commit((prev) => closeLeftRailPanesOp(prev, paneIds));
+    },
+    [commit],
+  );
+
+  const focusLeftRailPane = useCallback(
+    (paneId: string) => {
+      commit((prev) => focusLeftRailPaneOp(prev, paneId));
+    },
+    [commit],
+  );
+
+  const updateLeftRailPaneParams = useCallback(
+    (paneId: string, params: PaneParams, options?: SurfaceUpdateOptions) => {
+      commit((prev) => updateLeftRailPaneParamsOp(prev, paneId, params, options));
+    },
+    [commit],
+  );
+
+  const pinLeftRailPane = useCallback(
+    (paneId: string, pinned: boolean) => {
+      commit((prev) => pinLeftRailPaneOp(prev, paneId, pinned));
+    },
+    [commit],
+  );
+
+  const setLeftRailChrome = useCallback(
+    (patch: { chromeMode?: LeftRailChromeMode; railDomain?: LeftRailDomain }) => {
+      commit((prev) => setLeftRailChromeOp(prev, patch));
+    },
+    [commit],
+  );
+
+  useEffect(() => {
+    if (ephemeral) return;
+    const left = stateRef.current.regions.left;
+    bindRailShellLayoutSink(
+      { setChrome: setLeftRailChrome },
+      {
+        mode: left.chromeMode ?? "expanded",
+        domain: left.railDomain ?? "sessions",
+      },
+    );
+    return () => {
+      bindRailShellLayoutSink(null);
+    };
+  }, [ephemeral, setLeftRailChrome]);
+
+  useEffect(() => {
+    if (ephemeral) return;
+    syncRailShellFromLayout({
+      mode: state.regions.left.chromeMode ?? "expanded",
+      domain: state.regions.left.railDomain ?? "sessions",
+    });
+  }, [ephemeral, state.regions.left.chromeMode, state.regions.left.railDomain]);
+
   const getState = useCallback(() => stateRef.current, []);
 
   const value = useMemo<LayoutPort>(
@@ -751,6 +886,12 @@ export function LayoutStoreProvider({
       closeFloatingSurface,
       dockFloatingSurface,
       snapSurface,
+      openLeftRailPanes,
+      closeLeftRailPanes,
+      focusLeftRailPane,
+      updateLeftRailPaneParams,
+      pinLeftRailPane,
+      setLeftRailChrome,
     }),
     [
       state,
@@ -780,6 +921,12 @@ export function LayoutStoreProvider({
       closeFloatingSurface,
       dockFloatingSurface,
       snapSurface,
+      openLeftRailPanes,
+      closeLeftRailPanes,
+      focusLeftRailPane,
+      updateLeftRailPaneParams,
+      pinLeftRailPane,
+      setLeftRailChrome,
     ],
   );
 

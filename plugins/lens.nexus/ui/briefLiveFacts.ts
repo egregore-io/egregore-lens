@@ -23,6 +23,7 @@ import {
 } from "./telemetryBrief";
 
 export const EFFORT_LABELS: Readonly<Record<string, string>> = {
+  default: "Default",
   none: "None",
   minimal: "Minimal",
   low: "Low",

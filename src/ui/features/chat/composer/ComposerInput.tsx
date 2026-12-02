@@ -76,7 +76,7 @@ import {
 } from "@/ui/design/primitives";
 import { isImeComposing } from "@/ui/design/utils/composerKeys";
 import { ProviderLogo } from "@/ui/components/ProviderLogo";
-import { modelMarkKey } from "./modelMark";
+import { hasProviderMark, modelMarkKey } from "./modelMark";
 import type { ProviderUsageResult } from "@/ports";
 import { useUsage, type UsageAccount, type UsageWindow } from "@/ports/usage/UsagePort";
 import type { ProviderGroup } from "@/lib/types";
@@ -1373,6 +1373,9 @@ function ModelChip({
   const provider = desiredProvider ?? activeProvider;
   const desiredPending =
     desiredProvider !== null && desiredProvider !== activeProvider;
+  const checkedModelId = desiredPending
+    ? desiredProvider
+    : (profile.available && profile.activeChoiceId) ? profile.activeChoiceId : provider;
   const reasoningEffort =
     desiredModel?.reasoningEffort ?? activeModel?.reasoningEffort ?? "auto";
   const label = presentation?.label ?? (provider ? formatModelLabel(provider) : "—");
@@ -1501,11 +1504,14 @@ function ModelChip({
       </Tooltip>
     </TooltipProvider>
   );
-  const chipMark = modelMarkKey(modelBrand ?? provider ?? "", provider ?? "");
+  const chipMark = modelMarkKey(modelBrand ?? provider ?? "", provider ?? "", modelBrand);
   const modelLabel = (
     <>
-      {provider ? <ProviderLogo providerKey={chipMark} size={14} />
-        : !warning && <span aria-hidden>◆</span>}
+      {provider ? (
+        hasProviderMark(chipMark)
+          ? <ProviderLogo providerKey={chipMark} size={14} />
+          : <span className="lens-composer-model-mark lens-composer-model-mark-fallback" aria-hidden>◆</span>
+      ) : !warning && <span aria-hidden>◆</span>}
       {(provider || presentation?.label || !warning) && <span className="lens-composer-chip-model u-truncate">{label}</span>}
       {effortWord ? (
         // Visual only: the chip's title already states the effort, and its
@@ -1569,7 +1575,7 @@ function ModelChip({
   const enabledRows = () =>
     Array.from(listRef.current?.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]:not([data-disabled])') ?? []);
   const pickModel = (group: ProviderGroup, model: ProviderGroup["models"][number]) => {
-    if (modelListReadOnly || groupsStale || model.id === provider) return;
+    if (modelListReadOnly || groupsStale || model.id === checkedModelId) return;
     if (!gestureGuard.consumeModelActivation(model.id, model.catalogOffer)) return;
     fireUserAction(
       () =>
@@ -1718,14 +1724,17 @@ function ModelChip({
                       </DropdownMenuLabel>
                     ) : null}
                     {group.models.map((model) => {
-                      const mark = modelMarkKey(group.provider, model.id);
+                      const mark = modelMarkKey(group.provider, model.id, modelBrand);
                       const gap = !headed && !normalizedQuery && previousMark !== null && previousMark !== mark;
                       previousMark = mark;
+                      const versionText =
+                        model.version ??
+                        (model.id.trim().toLowerCase() !== model.label.trim().toLowerCase() ? model.id : undefined);
                       return (
                         <div key={model.id}>
                           {gap ? <div className="lens-composer-model-gap" aria-hidden /> : null}
                           <DropdownMenuCheckboxItem
-                            checked={model.id === provider}
+                            checked={model.id === checkedModelId}
                             disabled={
                               modelListReadOnly || groupsStale || !group.available || (inFlight && !chatScopedCatalog)
                             }
@@ -1749,13 +1758,19 @@ function ModelChip({
                             onCheckedChange={() => pickModel(group, model)}
                             className="lens-composer-model-row"
                           >
-                            <ProviderLogo providerKey={mark} size={14} className="lens-composer-model-mark" />
+                            {hasProviderMark(mark) ? (
+                              <ProviderLogo providerKey={mark} size={14} className="lens-composer-model-mark" />
+                            ) : (
+                              <span className="lens-composer-model-mark lens-composer-model-mark-fallback" aria-hidden>◆</span>
+                            )}
                             <span className="lens-composer-model-name u-truncate">
                               <Highlight text={model.label} query={normalizedQuery} />
                             </span>
-                            <span className="lens-composer-model-id u-truncate">
-                              <Highlight text={model.id} query={normalizedQuery} />
-                            </span>
+                            {versionText ? (
+                              <span className="lens-composer-model-id u-truncate" title={versionText}>
+                                <Highlight text={versionText} query={normalizedQuery} />
+                              </span>
+                            ) : null}
                             {headed && (model.attachment || model.reasoning || model.tool_call) ? (
                               <span className="lens-composer-model-caps" aria-hidden>
                                 {model.attachment && <Paperclip size={11} />}
@@ -1870,7 +1885,7 @@ function permissionCopy(choice: { id: string; label: string }): { label: string;
 }
 
 function levelLabel(label: string): string {
-  return label.replace(/^extra high$/i, "Extra");
+  return label;
 }
 
 type OptionOfferIdentity = string | ChatModelOptionControl["select"];
@@ -2066,8 +2081,6 @@ function optionPressHandlers(
   };
 }
 
-const PLACEHOLDER_LEVELS = ["Low", "Medium", "High", "Extra"];
-
 function ModelOptionsPanel({
   panelRef,
   options,
@@ -2082,6 +2095,7 @@ function ModelOptionsPanel({
   const reasoning = options.controls.find((control) => control.role === "reasoning");
   const others = options.controls.filter((control) => control !== reasoning);
   const planControl = planModeOf(options, confirmedPriorModeId)?.control;
+  const unavailableReason = options.reasoningUnavailableReason ?? "Effort levels are not reported by this harness.";
   return (
     <div ref={panelRef} className="lens-composer-model-options" data-testid="composer-model-options">
       <div className="lens-composer-model-opt">
@@ -2089,18 +2103,15 @@ function ModelOptionsPanel({
         {reasoning ? (
           <ModelOptionLevels control={reasoning} gestureGuard={gestureGuard} />
         ) : (
-          // Drawn but switched off, with the reason on hover and for readers.
+          // Honest unavailable notice instead of fake unclickable placeholder levels.
           <div
-            className="lens-composer-model-seg"
-            data-off="true"
+            className="lens-composer-model-effort-unavailable"
             role="note"
-            aria-label={options.reasoningUnavailableReason ?? "No effort levels"}
-            title={options.reasoningUnavailableReason ?? "No effort levels"}
+            aria-label={unavailableReason}
+            title={unavailableReason}
             data-testid="composer-model-effort-off"
           >
-            {PLACEHOLDER_LEVELS.map((level) => (
-              <span key={level} className="lens-composer-model-seg-item" aria-hidden>{level}</span>
-            ))}
+            {unavailableReason}
           </div>
         )}
       </div>

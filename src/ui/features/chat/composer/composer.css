@@ -528,6 +528,16 @@
     color: var(--lens-text-secondary);
   }
 
+  .lens-composer-model-mark-fallback {
+    display: inline-grid;
+    place-items: center;
+    width: 14px;
+    height: 14px;
+    font-size: 10px;
+    line-height: 1;
+    opacity: 0.7;
+  }
+
   .lens-composer-model-row[data-state="checked"] .lens-composer-model-mark {
     color: var(--lens-text-primary);
   }
@@ -547,19 +557,19 @@
     font-weight: 600;
   }
 
-  /* The id stays out of the way until the row is pointed at, highlighted
-     by keyboard, or the search is matching against it. */
+  /* Show model version/id visibly beside the model label; brighten on active/hover/search. */
   .lens-composer-model-id {
     flex: 0 1 auto;
     margin-left: auto;
     font: 400 var(--lens-text-micro) var(--lens-font-mono);
     color: var(--lens-text-muted);
-    opacity: 0;
+    opacity: 0.72;
     transition: opacity 0.15s;
   }
 
   .lens-composer-model-row:hover .lens-composer-model-id,
   .lens-composer-model-row[data-highlighted] .lens-composer-model-id,
+  .lens-composer-model-row[data-state="checked"] .lens-composer-model-id,
   .lens-composer-model-list[data-query="true"] .lens-composer-model-id {
     opacity: 1;
   }
@@ -685,6 +695,13 @@
   .lens-composer-model-seg[data-off="true"] .lens-composer-model-seg-item {
     opacity: 0.45;
     cursor: inherit;
+  }
+
+  .lens-composer-model-effort-unavailable {
+    font-size: var(--lens-text-micro);
+    line-height: 1.35;
+    color: var(--lens-text-muted);
+    padding: 3px var(--lens-space-1);
   }
 
   /* Permissions (and any other option): a quiet menu chip. */

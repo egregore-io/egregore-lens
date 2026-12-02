@@ -650,6 +650,9 @@ export type ChatProfileAddOnCapability = {
   /** Existing provider/harness artwork key. Display only: model ids and
    * selection authority remain unchanged. Omitted preserves qualified-id logos. */
   activeModelBrand?: string;
+  /** Catalog choice id corresponding to the active model when the reported id is
+   * an effort-suffixed or versioned form of a listed choice (presentation only). */
+  activeChoiceId?: string;
   /** Closed model chip for this chat. Labels and titles are display text.
    * A warning must be safe to show to the user. */
   presentation?: {

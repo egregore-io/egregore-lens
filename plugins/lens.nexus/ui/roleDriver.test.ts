@@ -73,6 +73,26 @@ describe("Nexus role driver", () => {
     expect(throws.ui.sendAgentDm).toHaveBeenCalledTimes(2);
   });
 
+  it("does not treat a refused retry as proof an earlier unknown note was not sent", async () => {
+    const sendAgentDm = vi.fn()
+      .mockResolvedValueOnce({ status: "unknown", reason: "receipt lost" })
+      .mockResolvedValueOnce({ status: "refused", reason: "retry disconnected before dispatch" });
+    const { ui } = makeUi({ sendAgentDm });
+    expect(await createNexusRoleDriver(ui).sendNote(trisha, "n", "k")).toMatchObject({ status: "unknown" });
+    expect(sendAgentDm).toHaveBeenCalledTimes(2);
+    expect(sendAgentDm.mock.calls[0][0].idempotencyKey).toBe(sendAgentDm.mock.calls[1][0].idempotencyKey);
+  });
+
+  it("a retry refused after a thrown first attempt is still unknown", async () => {
+    const sendAgentDm = vi.fn()
+      .mockRejectedValueOnce(new Error("socket closed"))
+      .mockResolvedValueOnce({ status: "refused", reason: "not connected" });
+    const { ui } = makeUi({ sendAgentDm });
+    const outcome = await createNexusRoleDriver(ui).sendNote(trisha, "n", "k");
+    expect(outcome).toMatchObject({ status: "unknown" });
+    expect(outcome.status === "unknown" && outcome.reason).toMatch(/socket closed; the retry was refused \(not connected\)/);
+  });
+
   it("reads the skill library and the project's jobs", async () => {
     const { ui, invoke } = makeUi();
     invoke.mockImplementation(async (command: string) =>

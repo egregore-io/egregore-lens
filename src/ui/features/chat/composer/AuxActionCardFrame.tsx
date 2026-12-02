@@ -15,6 +15,10 @@ import { cn } from "@/lib/utils";
 import { Button, IconButton } from "@/ui/design/primitives";
 import "./composer.css";
 
+export type AuxActionCardPressInput =
+  | { kind: "pointer" }
+  | { kind: "key"; key: " " | "Enter" };
+
 export type AuxActionCardPagerProps = {
   /** 0-based active item index. */
   index: number;
@@ -45,7 +49,10 @@ export type AuxActionCardPagerProps = {
   /** Optional external ref to preserve focus intent across parent re-renders or type switches. */
   pendingFocusRef?: MutableRefObject<"prev" | "next" | null>;
   /** Optional held-press start hook for request-identity press guards. */
-  onPressStart?: (direction: "prev" | "next") => void;
+  onPressStart?: (
+    direction: "prev" | "next",
+    input: AuxActionCardPressInput,
+  ) => void;
   /** Optional click activation gate; returning false suppresses the step. */
   canActivate?: (direction: "prev" | "next") => boolean;
   className?: string;
@@ -123,15 +130,21 @@ export function AuxActionCardPager({
   const pressStartProps = (direction: "prev" | "next") =>
     onPressStart
       ? {
-          onPointerDown: () => onPressStart(direction),
-          onMouseDown: () => onPressStart(direction),
+          onPointerDown: () => onPressStart(direction, { kind: "pointer" }),
+          onMouseDown: () => onPressStart(direction, { kind: "pointer" }),
           onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => {
-            if (event.key !== " " && event.key !== "Enter") return;
+            const key =
+              event.key === "Spacebar"
+                ? " "
+                : event.key === " " || event.key === "Enter"
+                  ? event.key
+                  : null;
+            if (!key) return;
             if (event.repeat) {
               event.preventDefault();
               return;
             }
-            onPressStart(direction);
+            onPressStart(direction, { kind: "key", key });
           },
         }
       : {};

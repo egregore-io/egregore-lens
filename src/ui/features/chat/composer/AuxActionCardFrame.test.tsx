@@ -304,7 +304,7 @@ describe("AuxActionCardFrame", () => {
     nextBtn.focus();
     fireEvent.pointerDown(nextBtn);
     fireEvent.click(nextBtn);
-    expect(onPressStart).toHaveBeenCalledWith("next");
+    expect(onPressStart).toHaveBeenCalledWith("next", { kind: "pointer" });
     expect(screen.getByText("1/3")).toBeTruthy();
 
     // Allowed steps keep buttons mounted and hand off focus cleanly at both boundaries.
@@ -338,7 +338,7 @@ describe("AuxActionCardFrame", () => {
     });
     nextBtn.dispatchEvent(initialSpace);
     expect(onPressStart).toHaveBeenCalledTimes(1);
-    expect(onPressStart).toHaveBeenCalledWith("next");
+    expect(onPressStart).toHaveBeenCalledWith("next", { kind: "key", key: " " });
 
     const repeatedSpace = new KeyboardEvent("keydown", {
       key: " ",

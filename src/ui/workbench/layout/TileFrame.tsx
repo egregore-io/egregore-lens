@@ -12,6 +12,7 @@ import { SurfaceMark } from "@/ui/workbench/frame/SurfaceMark";
 import { surfaceFramePolicyFor } from "@/ui/workbench/frame/surfaceFrameLayout";
 import type { SurfacePlacement } from "@/ui/workbench/frame/surfaceHeader";
 import { cn } from "@/lib/utils";
+import { CompanionControls } from "@/ui/workbench/frame/CompanionControls";
 
 // The tile's frame: the ONE surface frame (frame/SurfaceFrame) in a tiled
 // placement. It knows nothing about the surface's feature internals; the
@@ -27,6 +28,7 @@ export function TileFrame({
   seat = "tile",
   expanded,
   onFocus,
+  companionOf,
   children,
 }: {
   chrome?: RegionChromeContract;
@@ -41,6 +43,8 @@ export function TileFrame({
   /** Drawn in the expand (maximize) layer. */
   expanded?: boolean;
   onFocus: () => void;
+  /** v23 rail pair: this pane is the companion of that split (Swap and ×). */
+  companionOf?: string;
   children: ReactNode;
 }) {
   const handleMouseDownCapture = (event: ReactMouseEvent<HTMLElement>) => {
@@ -68,6 +72,11 @@ export function TileFrame({
       defaultMark={<SurfaceMark surface={surface} />}
       seat={seat}
       underAppHeader={underAppHeader}
+      companionControls={
+        companionOf ? (
+          <CompanionControls port={port} splitId={companionOf} surfaceId={surface.id} />
+        ) : undefined
+      }
       policy={(decl) =>
         surfaceFramePolicyFor({ port, surface, placement, decl, expanded })
       }

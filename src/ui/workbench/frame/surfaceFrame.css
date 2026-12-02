@@ -483,3 +483,11 @@
   max-height: min(28rem, calc(100vh - 80px));
   overflow: auto;
 }
+
+/* v23 rail pair: the companion's Swap and ×, always shown, quiet until hovered. */
+.lens-surface-frame-companion {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+}

@@ -319,7 +319,7 @@ export function TiledLayout({
                 <SplitHandle
                   axis="row"
                   // While widened for a pair, store the unwidened size so the
-                  // rail does not grow again on every drag.
+                  // rail is not widened twice on every drag.
                   onResizeRatio={(r) => port.resizeRegion("right", rightPairedSideBySide ? (1 - r) / 1.75 : 1 - r)}
                 />
               )}

@@ -333,3 +333,16 @@
   background: color-mix(in srgb, var(--lens-bg-hover) 86%, transparent);
   color: var(--lens-text-primary);
 }
+
+/* Hotfix (Earl, 2026-12-02: "the Projects tab is not clickable"): the app
+   header's edge slots are empty once their controls live in the title bar,
+   but they kept their rail-wide box and caught every press over the top of
+   the left rail (the spine's first buttons). They let presses through; only
+   content still rendered in them (no title bar) takes them. */
+.lens-app-shell .lens-app-header .lens-header-edge-slot {
+  pointer-events: none;
+}
+
+.lens-app-shell .lens-app-header .lens-header-edge-slot > * {
+  pointer-events: auto;
+}

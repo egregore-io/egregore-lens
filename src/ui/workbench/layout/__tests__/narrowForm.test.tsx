@@ -250,3 +250,17 @@ it("stacks both narrow overlays above the app header and below tooltips, toasts,
     }
   }
 });
+
+it("lets presses through the app header's empty edge slots (hotfix: the left rail's Projects button was covered)", () => {
+  // The edge slots keep a rail-wide box over the top of the left rail while
+  // their controls live in the title bar; only content still in them takes
+  // presses. Pinned on the stylesheet (jsdom has no hit-testing).
+  const plates = readFileSync(resolve(__dirname, "../plates.css"), "utf8");
+  const rule = (selector: string) => {
+    const at = plates.indexOf(`${selector} {`);
+    expect(at, selector).toBeGreaterThanOrEqual(0);
+    return plates.slice(at, plates.indexOf("}", at));
+  };
+  expect(rule(".lens-app-shell .lens-app-header .lens-header-edge-slot")).toMatch(/pointer-events:\s*none/);
+  expect(rule(".lens-app-shell .lens-app-header .lens-header-edge-slot > *")).toMatch(/pointer-events:\s*auto/);
+});

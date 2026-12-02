@@ -1687,3 +1687,32 @@ test("R1-3: moveSurface clears maximized when another surface in targetRegion is
   assert.equal(movedBack.maximized, null);
   assert.equal(movedBack.regions.right.activeSurfaceId, files);
 });
+
+test("T-639 Slice 4: floatSurface lifts a preserved previousTree surface keeping its ID and rail returnTo", () => {
+  const ids = createIdFactory();
+  const opened = openSurface(
+    createDefaultLayout(ids),
+    { kind: "context", title: "Context Explorer", regionAffinity: "right", placement: "tab" },
+    ids,
+  );
+  const withSibling = openSurface(
+    opened.state,
+    { kind: "files", title: "Files", regionAffinity: "right", placement: "tab" },
+    ids,
+  );
+  const closedRight = closeRegion(withSibling.state, "right");
+  assert.equal(closedRight.regions.right.mode, "closed");
+  assert.ok(surfaceIdsInTree(closedRight.regions.right.previousTree ?? null).includes(opened.surfaceId));
+
+  const floated = floatSurface(closedRight, opened.surfaceId, ids);
+  const overlay = floated.floating.find((o) => o.ref.surfaceId === opened.surfaceId);
+  assert.ok(overlay);
+  assert.equal(overlay.returnTo?.region, "right");
+  assert.equal(floated.activeSurfaceId, opened.surfaceId);
+  assert.equal(floated.regions.right.mode, "closed");
+  assert.equal(
+    surfaceIdsInTree(floated.regions.right.previousTree ?? null).includes(opened.surfaceId),
+    false,
+  );
+  assert.ok(surfaceIdsInTree(floated.regions.right.previousTree ?? null).includes(withSibling.surfaceId));
+});

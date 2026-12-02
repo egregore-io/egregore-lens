@@ -20,7 +20,7 @@ import aiohttp
 import httpx
 from lens_nexus.models.hook_requests import HOOK_FRAMES
 from lens_nexus.models.sessions import QueueTurnObservation, QueueSnapshot, QueueCommand, QueueReceipt, TerminalCommandReceipt
-from .occurrence import text_occurrence_id, tool_occurrence_id, generated_message_identity
+from .occurrence import text_occurrence_id, tool_occurrence_id
 from lens_nexus_plugin.pact.recording_gap import receipt_identity, validate_recording_gap
 
 from lens_nexus_plugin.pact.payload_bounds import (
@@ -3540,9 +3540,6 @@ class ObserveReader:
                     }
                     if occurrence is not None:
                         row["occurrenceId"] = occurrence
-                        if generated_message_identity(getattr(self, "_live_source_bound", None), identity,
-                                "user" if role == "operator" else channel, event.get("nexusMessageOrigin")):
-                            row["messageId"] = row["mid"] = occurrence
                     if channel == "reasoning":
                         row["channel"] = "reasoning"
                     if len(self._open_messages) > 64:
@@ -4220,9 +4217,6 @@ class _RecordingTurn:
                 row["channel"] = "reasoning"
             if text:
                 row.update(mid=source_id, sid=self.stream_id)
-                if occurrence and generated_message_identity(source, identity,
-                        "user" if event.get("role") == "user" else channel, event.get("nexusMessageOrigin")):
-                    row["messageId"] = row["mid"] = occurrence
                 self.open_text[bracket_key] = row_id
             else:
                 self.tool_rows[source_id] = row_id

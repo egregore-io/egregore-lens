@@ -151,9 +151,13 @@ export function operatorInput(row: NexusStreamRow): { clientMessageId?: string |
     return null;
   }
   if (row.role !== "operator") return null;
-  // The observer replaces a generated bracket ID with its occurrence ID.
-  const generated = row.messageId === row.occurrenceId && row.messageId?.startsWith("nexus-occurrence:v1:");
-  return { text: row.text, clientMessageId: generated ? null : row.messageId };
+  const id = typeof row.messageId === "string" ? row.messageId.trim() : "";
+  const synthetic =
+    !id ||
+    id.startsWith("nexus-occurrence:v1:") ||
+    id.startsWith("legacy:") ||
+    id.startsWith("legacy-block:");
+  return { text: row.text, clientMessageId: synthetic ? null : id };
 }
 
 export type NexusStreamCursor = {

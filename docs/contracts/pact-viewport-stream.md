@@ -716,3 +716,13 @@ queue implements this boundary.
 
 Candidate and activation evidence: `../superpowers/plans/2026-09-18-nexus-recording-restart.md`.
 One-time notice follow-up: `../superpowers/plans/2026-09-18-history-gap-notice-once.md`.
+
+## Producer-identity saved/live merge (December 2)
+
+Every producer-emitted renderable item (`user_input` via `clientMessageId`, assistant `text` and `thinking` via `itemId`, `tool_call` via `id`/`toolCallId`) carries one stable producer ID identically on both the live AG-UI stream and the saved `nexus.recording.hook.v1` record. `observe.py` preserves `row["messageId"]` / `row["mid"]` verbatim (never overwriting them with `nexus-occurrence:v1:...`, while keeping `occurrenceId` solely for PACT replay deduplication), and `sessionStreamStore` rejects synthetic prefixes (`nexus-occurrence:v1:`, `legacy:`, `legacy-block:`).
+
+`sessionConversationRows` anchors live and saved rows strictly by `(kind, producerId)` with zero text-overlap heuristics:
+- Monotone ID matches delimit ordered intervals; non-monotone ID matches suppress the duplicate saved copy so no producer ID renders twice.
+- Within each mixed interval, emitted saved rows and live rows are merged stably preserving each source's internal order and provable cross-source chronology (`when > 0`) rather than forcing later saved rows ahead of earlier live rows.
+- At a shared non-tool anchor, the live representative (`key`, `messageId`, `occurrenceId`, `projection`) is always preserved; when the saved projection has longer text (or equal/longer text for a settled live row), only the body (and unknown `when`) is attached to that live row so item-level reply affordances and keyed UI state remain intact. Affirmative `markdownSettled` proof is bound to exact bytes: it carries over from the live row only when the saved body is byte-identical, and otherwise requires fresh affirmative proof on the saved row itself.
+- Unread history gaps (`historyBreaks`) carried past invisible, suppressed, or hidden evidence saved records (such as `turn_end`, `commands`, or `plan`) propagate forward to the next actually drawn saved row, shared anchor (including live tool rows), or drawn live continuation on an invisible right-window tail without moving backwards across content.

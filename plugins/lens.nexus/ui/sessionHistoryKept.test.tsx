@@ -144,7 +144,7 @@ it("joins native and live rows at a shared tool and resets cleanly to a disjoint
   await ui.bootstrapSession(target, authority.sessionId, true, authority);
   const overlapRows = ui.sessionConversationRows(target, "me", authority);
   expect(overlapRows.map(row => row.key)).toEqual([uncertain!.id, "before-observed-tool", "observed-tool", afterAnchor!.id]);
-  expect(overlapRows[0]?.evidence?.entry.record).toEqual(uncertain!.evidence.entry.record);
+  expect(overlapRows[0]?.tool?.id).toBe(uncertain!.evidence.entry.record.payload.event.document.data.id);
   expect(overlapRows[3]?.body).toBe(afterAnchor!.evidence.entry.record.payload.event.document.data.text);
   expect(overlapRows.filter(row => row.tool?.id === id)).toHaveLength(1);
 

@@ -378,8 +378,11 @@ export function resolveJobRole(
       custom: false,
     };
   }
-  const lower = trimmed.toLowerCase();
-  const byLabel = roles.find((role) => role.label.trim().toLowerCase() === lower);
+  if (isRetiredJobRoleId(trimmed)) {
+    return null;
+  }
+  const lowered = trimmed.toLowerCase();
+  const byLabel = roles.find((role) => role.label.trim().toLowerCase() === lowered);
   if (byLabel) {
     return {
       id: byLabel.id,
@@ -388,9 +391,6 @@ export function resolveJobRole(
       color: byLabel.color,
       custom: false,
     };
-  }
-  if (isRetiredJobRoleId(trimmed)) {
-    return null;
   }
   return {
     id: trimmed,

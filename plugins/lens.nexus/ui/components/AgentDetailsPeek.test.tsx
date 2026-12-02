@@ -912,6 +912,7 @@ describe("T-638 rail agent details-only hover peek & context menu", () => {
     const base = makeSnapshot(Date.now());
     const snapshot: NexusSnapshot = {
       ...base,
+      runtimes: base.runtimes.map((runtime) => ({ ...runtime, subagents: [] })),
       members: [
         {
           ...base.members[0]!,
@@ -943,19 +944,19 @@ describe("T-638 rail agent details-only hover peek & context menu", () => {
     } as unknown as NexusUi;
 
     const Rail = makeRailSection(ui);
-    render(<Rail />);
-
+    render(<><Rail /><button type="button">Next workbench control</button></>);
     const row = screen.getByRole("button", { name: /rook/i });
-
-    // 1. Open peek on hover, open DropdownMenu via keyboard Enter, then Escape -> closes menu and returns focus to Job role button.
-    fireEvent.pointerEnter(row, { pointerType: "mouse" });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(400);
-    });
-
+    act(() => row.focus());
     const roleTrigger = screen.getByRole<HTMLButtonElement>("button", { name: "Job role" });
     expect(roleTrigger.tabIndex).toBe(0);
-    roleTrigger.focus();
+    // jsdom doesn't run native Tab's default action. Run it for the mounted
+    // controls in this fixture (all are zero-tabindex DOM-order candidates).
+    if (fireEvent.keyDown(row, { key: "Tab" })) {
+      const controls = Array.from(document.querySelectorAll<HTMLElement>("button, a[href], [tabindex]"))
+        .filter((item) => item.tabIndex === 0 && !item.hasAttribute("disabled") && !item.closest("[hidden]"));
+      act(() => controls[controls.indexOf(row) + 1]?.focus());
+    }
+    expect(document.activeElement).toBe(roleTrigger);
     fireEvent.keyDown(roleTrigger, { key: "Enter" });
     const menu = screen.getByRole("menu");
     expect(menu).toBeTruthy();

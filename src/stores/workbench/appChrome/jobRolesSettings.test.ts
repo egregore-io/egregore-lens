@@ -49,6 +49,15 @@ describe("jobRolesSettings", () => {
     expect(readJobRoles()).toEqual(DEFAULT_JOB_ROLES);
   });
 
+  it("review: reusing a one-word label does not silently reassign a retired role", () => {
+    deleteJobRole("reviewer");
+    expect(resolveJobRole(readJobRoles(), "reviewer")).toBeNull();
+    const replacement = addJobRole({ label: "Reviewer" });
+    expect(replacement.id).not.toBe("reviewer");
+    expect(resolveJobRole(readJobRoles(), replacement.id)?.id).toBe(replacement.id);
+    expect(resolveJobRole(readJobRoles(), "reviewer")).toBeNull();
+  });
+
   it("preserves an explicit empty list [] when all roles are deleted and supports legacy array storage", () => {
     for (const role of readJobRoles()) {
       deleteJobRole(role.id);

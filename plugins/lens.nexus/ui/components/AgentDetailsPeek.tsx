@@ -590,6 +590,7 @@ export function AgentDetailsPeek({
   const openTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const triggerWrapRef = useRef<HTMLSpanElement | null>(null);
+  const contentWrapRef = useRef<HTMLDivElement | null>(null);
   const triggerHoveredRef = useRef(false);
   const triggerFocusedRef = useRef(false);
   const contentHoveredRef = useRef(false);
@@ -709,6 +710,18 @@ export function AgentDetailsPeek({
               scheduleClose();
             }
           }}
+          onKeyDown={(event) => {
+            if (effectiveOpen && event.key === "Tab" && !event.shiftKey) {
+              const first = contentWrapRef.current?.querySelector<HTMLElement>(
+                "button:not(:disabled), a[href], input:not(:disabled), [tabindex]:not([tabindex='-1'])",
+              );
+              if (first) {
+                event.preventDefault();
+                clearCloseTimer();
+                first.focus({ preventScroll: true });
+              }
+            }
+          }}
           onContextMenu={() => {
             clearTimers();
             triggerHoveredRef.current = false;
@@ -754,6 +767,31 @@ export function AgentDetailsPeek({
               scheduleClose();
             }
           }}
+          onKeyDown={(event) => {
+            if (event.key !== "Tab" || roleMenuOpen) return;
+            const controls = Array.from(
+              contentWrapRef.current?.querySelectorAll<HTMLElement>(
+                "button:not(:disabled), a[href], input:not(:disabled), [tabindex]:not([tabindex='-1'])",
+              ) ?? [],
+            ).filter((el) => !el.closest("[hidden],[inert]"));
+            const index = controls.indexOf(document.activeElement as HTMLElement);
+            const next = controls[index + (event.shiftKey ? -1 : 1)];
+            if (next) {
+              event.preventDefault();
+              next.focus({ preventScroll: true });
+              return;
+            }
+            if (event.shiftKey) {
+              event.preventDefault();
+              suppressFocusOpenRef.current = true;
+              triggerWrapRef.current
+                ?.querySelector<HTMLElement>(
+                  "button:not(:disabled), [tabindex]:not([tabindex='-1']), a[href]",
+                )
+                ?.focus({ preventScroll: true });
+              suppressFocusOpenRef.current = false;
+            }
+          }}
           onEscapeKeyDown={(event) => {
             if (roleMenuOpen) {
               event.preventDefault();
@@ -785,10 +823,12 @@ export function AgentDetailsPeek({
             }
           }}
         >
-          <AgentDetailsPeekBody
-            {...bodyProps}
-            onRoleMenuOpenChange={setRoleMenuOpen}
-          />
+          <div ref={contentWrapRef}>
+            <AgentDetailsPeekBody
+              {...bodyProps}
+              onRoleMenuOpenChange={setRoleMenuOpen}
+            />
+          </div>
         </PopoverContent>
       ) : null}
     </Popover>

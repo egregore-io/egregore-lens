@@ -4,7 +4,7 @@ import { createDefaultLayout, createIdFactory, openSurface, registerPaneContribu
 import { surfaceFramePolicyFor } from "../surfaceFrameLayout";
 import { surfaceFrameActions } from "../surfaceFrameActions";
 
-it("refuses a singleton split and an occupied move destination before dispatch", () => {
+it("refuses an occupied move destination before dispatch; a rail singleton's Split opens a New pane picker, never a copy", () => {
   registerPaneContribution({ id: "frame-singleton", kind: "native", title: "Singleton", cardinality: 1, Render: () => null });
   const ids = createIdFactory();
   const page = { kind: "page" as const, params: { contributionId: "frame-singleton" } };
@@ -19,13 +19,42 @@ it("refuses a singleton split and an occupied move destination before dispatch",
   const actions = surfaceFrameActions(surfaceFramePolicyFor({
     port, surface: rail.state.surfaces[rail.surfaceId]!, placement: "rail", decl: null,
   }));
-  for (const id of ["split-right", "split-down", "move-to-main"]) {
+  const move = actions.find((candidate) => candidate.id === "move-to-main")!;
+  expect(move.enabled).toBe(false);
+  expect(move.reason).toBeTruthy();
+  move.run();
+  expect(port.moveSurface).not.toHaveBeenCalled();
+  // The rail's Split pairs with another tab or, alone, a New pane picker: it
+  // never duplicates the one-per-region surface (Bob, gate 1 code hold 5).
+  for (const id of ["split-right", "split-down"]) {
     const action = actions.find((candidate) => candidate.id === id)!;
-    expect(action.enabled, id).toBe(false);
-    expect(action.reason).toBeTruthy();
+    expect(action.enabled, id).toBe(true);
     action.run();
   }
-  expect(port.moveSurface).not.toHaveBeenCalled();
+  expect(port.splitSurface).toHaveBeenCalledTimes(2);
+  for (const call of port.splitSurface.mock.calls) {
+    expect(call[0]).toBe(rail.surfaceId);
+    expect(call[2]).toMatchObject({ kind: "picker", regionAffinity: "right" });
+  }
+});
+
+it("still refuses a singleton's Split where it would duplicate the pane (main)", () => {
+  registerPaneContribution({ id: "frame-singleton-main", kind: "native", title: "Singleton", cardinality: 1, Render: () => null });
+  const ids = createIdFactory();
+  const main = openSurface(createDefaultLayout(ids), { kind: "page" as const, params: { contributionId: "frame-singleton-main" }, regionAffinity: "main", navProvenance: markNavDriven("to") }, ids);
+  const port = {
+    state: main.state,
+    closeSurface: vi.fn(), splitSurface: vi.fn(), moveSurface: vi.fn(),
+    restoreMaximizedSurface: vi.fn(), maximizeSurface: vi.fn(), floatSurface: vi.fn(),
+    closeFloatingSurface: vi.fn(), dockFloatingSurface: vi.fn(),
+  };
+  const actions = surfaceFrameActions(surfaceFramePolicyFor({
+    port, surface: main.state.surfaces[main.surfaceId]!, placement: "main", decl: null,
+  }));
+  const split = actions.find((candidate) => candidate.id === "split-right")!;
+  expect(split.enabled).toBe(false);
+  expect(split.reason).toBe("one per region");
+  split.run();
   expect(port.splitSurface).not.toHaveBeenCalled();
 });
 

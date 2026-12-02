@@ -151,7 +151,9 @@ function describe(
 ): { label: string; icon: LucideIcon; reason?: string } {
   const { placement } = input;
   const splitReason = input.exclusive ? (placement === "rail" ? "one ticket per rail" : "this surface holds its region")
-    : input.singleton ? "one per region" : undefined;
+    // The right rail's Split pairs with another tab or a New pane picker and
+    // never duplicates the source, so a one-per-region surface may use it there.
+    : input.singleton && placement !== "rail" ? "one per region" : undefined;
   switch (id) {
     case "expand":
       return input.expanded

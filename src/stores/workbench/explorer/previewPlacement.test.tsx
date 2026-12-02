@@ -11,6 +11,7 @@ import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { createSurfaceStateStore } from "@/stores/workbench/engine/surfaceStateSlice";
 import { LayoutStoreProvider, setActiveViewSlotLocks, useLayoutPort } from "@/stores/workbench/layout";
 import { WindowStoreProvider } from "@/stores/workbench/windows";
+import { setRailShellNarrowForTests } from "@/stores/workbench/railShell";
 import { usePaneActivationEvents } from "@/ui/workbench/routing/paneActivation";
 import { openFileInApp } from "@/ui/features/references/chips/referenceSource";
 import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
@@ -337,6 +338,8 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
 
   it.each([
     "preview placement",
+    "narrow resize text",
+    "narrow dismiss reopen text",
     "pair",
     "pair-text",
     "pair-text-confirm-save",
@@ -351,6 +354,8 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
     "close-suspended-discards",
   ] as const)("preserves the live dirty edit and grant during %s", async (operation) => {
     const isTextOp =
+      operation === "narrow resize text" ||
+      operation === "narrow dismiss reopen text" ||
       operation === "pair-text" ||
       operation === "pair-text-confirm-save" ||
       operation === "swap-out-text" ||
@@ -538,7 +543,31 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
       );
       expect(dom.textContent).toContain("unsaved text");
 
-      if (operation === "pair-text-confirm-save") {
+      if (operation === "narrow resize text") {
+        try {
+          act(() => setRailShellNarrowForTests(true));
+          expect(port.getState!().regions.right.mode).toBe("open");
+          act(() => setRailShellNarrowForTests(false));
+        } finally {
+          act(() => setRailShellNarrowForTests(false));
+        }
+      } else if (operation === "narrow dismiss reopen text") {
+        try {
+          act(() => setRailShellNarrowForTests(true));
+          // Reveal the stepped-aside rail with an explicit open of the same
+          // pane, dismiss it with Escape, reveal it again, then widen.
+          act(() => { port.openSurface({ kind: "files", title: "Files", regionAffinity: "right", placement: "tab", surfaceId: filesId }); });
+          expect(document.querySelector('.lens-tiled-side[data-narrow-overlay="true"]')).not.toBeNull();
+          fireEvent.keyDown(window, { key: "Escape" });
+          expect(document.querySelector('.lens-tiled-side[data-narrow-stashed="true"]')).not.toBeNull();
+          expect(dom.isConnected).toBe(true);
+          act(() => { port.openSurface({ kind: "files", title: "Files", regionAffinity: "right", placement: "tab", surfaceId: filesId }); });
+          expect(document.querySelector('.lens-tiled-side[data-narrow-overlay="true"]')).not.toBeNull();
+          act(() => setRailShellNarrowForTests(false));
+        } finally {
+          act(() => setRailShellNarrowForTests(false));
+        }
+      } else if (operation === "pair-text-confirm-save") {
         fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
         expect(screen.getByRole("button", { name: "Save file" })).toBeTruthy();
         act(() => port.pairSurface!(contextId, filesId, "row"));

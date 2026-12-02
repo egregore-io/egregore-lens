@@ -1,3 +1,4 @@
+import { notifySurfaceOpenRequested } from "./surfaceReveal";
 import {
   createContext,
   useCallback,
@@ -377,6 +378,9 @@ export function LayoutStoreProvider({
       const result = openSurfaceOp(before, input, layoutIds);
       const next = commitSync(result.state);
       dispatchMainSurfaceFocused(before, next, result.surfaceId);
+      // An explicit open is a reveal intent even when the surface is already
+      // the selected one (the narrow form brings a stepped-aside rail back).
+      notifySurfaceOpenRequested({ surfaceId: result.surfaceId });
       return result.surfaceId;
     },
     [commitSync],
@@ -534,6 +538,7 @@ export function LayoutStoreProvider({
     (regionId: OptionalRegionId) => {
       uiDebug("layout", `openRegion ${regionId}`);
       commit((prev) => openRegionOp(prev, regionId, layoutIds));
+      notifySurfaceOpenRequested({ regionId });
     },
     [commit],
   );
@@ -711,6 +716,7 @@ export function LayoutStoreProvider({
     (regionId: OptionalRegionId) => {
       uiDebug("layout", `restoreRegion ${regionId}`);
       commit((prev) => restoreRegionOp(prev, regionId, layoutIds));
+      notifySurfaceOpenRequested({ regionId });
     },
     [commit],
   );

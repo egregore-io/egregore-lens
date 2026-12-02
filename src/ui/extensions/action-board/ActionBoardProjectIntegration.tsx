@@ -227,6 +227,7 @@ export function ActionBoardProjectIntegrationView({
         rowCap={mode === "summary" ? 5 : undefined}
         onOpen={(id, target, from) => void openTicket(id, target, from)}
         onMove={move}
+        onRefreshAfterWrite={onRefresh}
       />
     );
   }

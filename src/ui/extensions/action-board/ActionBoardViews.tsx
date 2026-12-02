@@ -44,6 +44,7 @@ import { ActionCardFace, ActionItemMeta } from "./ActionBoardCard";
 import { BoardTicketCard } from "./ActionBoardTicketCard";
 import { useListContext } from "./ActionBoardList";
 import { listSignals } from "./actionBoardListModel";
+import { BoardRowMenu, useBoardRowCloseHost } from "./ActionBoardRowMenu";
 import type { TicketTarget } from "./actionBoardTicketOpen";
 
 export function EmptyActionBoard({
@@ -263,6 +264,7 @@ export function TickTickActionList({
   const [error, setError] = useState<string | null>(null);
   const attempt = boardAttempt(setError);
   const move = moveOrRefuse(attempt, onMove);
+  const rowClose = useBoardRowCloseHost({ items: whole, onError: setError });
   const groups = statusColumns(cards, scope)
     .map((group) => ({ ...group, items: [...group.items].sort(byTriageOrder) }))
     .filter((group) => group.items.length > 0);
@@ -272,6 +274,7 @@ export function TickTickActionList({
   return (
     <div className="lens-board-triage">
       {error ? <p className="lens-board-columns-error" role="alert">{error}</p> : null}
+      {rowClose.noticeBanner}
       {groups.map((group) => (
         <section
           key={group.status}
@@ -315,6 +318,8 @@ export function TickTickActionList({
                   selected={selectedId === item.id}
                   onMove={move}
                   onSelect={onSelect}
+                  onCloseTicket={rowClose.openClose}
+                  onReopenTicket={rowClose.openReopen}
                 />
                 {/* The open task stays right under its row; then the story's subtasks (reveal, open, add) here in the list. */}
                 {inline?.openId === item.id && inline.content}
@@ -335,6 +340,7 @@ export function TickTickActionList({
           ))}
         </section>
       ))}
+      {rowClose.dialog}
     </div>
   );
 }
@@ -346,6 +352,8 @@ export function TriageRow({
   item,
   onMove,
   onSelect,
+  onCloseTicket,
+  onReopenTicket,
   projectColor,
   selected,
 }: {
@@ -355,6 +363,8 @@ export function TriageRow({
   /** A refusal rejects: the board says why. A null status: no done-kind destination (refused). */
   onMove: (id: string, status: ActionStatus | null | BoardGestureRefused, intent: BoardIntent) => void | Promise<void>;
   onSelect: (id: string) => void;
+  onCloseTicket?: (item: ActionItem) => void;
+  onReopenTicket?: (item: ActionItem) => void;
   projectColor: string | null;
   selected: boolean;
 }) {
@@ -424,6 +434,9 @@ export function TriageRow({
         </>
       )}
       <ActionItemMeta item={item} />
+      {onCloseTicket && onReopenTicket ? (
+        <BoardRowMenu item={item} onCloseTicket={onCloseTicket} onReopenTicket={onReopenTicket} />
+      ) : null}
     </ClickableRow>
   );
 }

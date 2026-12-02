@@ -218,6 +218,21 @@ export {
 // where a project's task comments can be sent, built by the extension host
 // from the project's linked agents and their provider (C35). Not a plugin grant.
 export { useProjectCommentDelivery } from "@/stores/extensions/commentDelivery";
+export {
+  isTicketClosed,
+  useTicketCloseAction,
+  type TicketCloseOutcome,
+  type TicketCloseSubject,
+  type TicketLifecycleResult,
+  type TicketNotificationNotice,
+  type TicketOwnerResolution,
+  type TicketUpdateFn,
+} from "@/stores/extensions/ticketClose";
+export {
+  TicketCloseDialog,
+  TicketCloseNoticeBanner,
+  TicketClosePanel,
+} from "@/ui/features/tickets/TicketCloseControls";
 import "@/ui/features/explorer/ExplorerSurface.css";
 export { requestFleetChatWindow } from "@/ui/features/chat/fleetChatEvents";
 export {

@@ -9,7 +9,7 @@
 // Something missing shows its missing state; something unreadable shows
 // nothing more than the chip already says.
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactElement } from "react";
-import { Check, MessageSquareWarning } from "lucide-react";
+import { Check, CheckCircle2, MessageSquareWarning, RotateCcw } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
 import { Identicon } from "@/ui/design/primitives";
@@ -20,6 +20,8 @@ import { PriorityGlyph } from "@/ui/extensions/action-board/ActionBoardShared";
 import { PRIORITY_LABEL } from "@/ui/extensions/action-board/actionBoardModel";
 import { updateKindSpec } from "@/ui/extensions/action-board/ActionBoardLatestUpdateMark";
 import { ticketBrief } from "@/stores/actionables/actionables";
+import { useTicketCloseAction } from "@/stores/extensions/ticketClose";
+import { TicketCloseNoticeBanner, TicketClosePanel } from "@/ui/features/tickets/TicketCloseControls";
 import { useLensRuntimeOptional, type ActionDecision, type PersistedActionItem } from "@/runtime";
 import type { ActionItemLatestUpdate } from "@/runtime/types/projects";
 import { useReferenceProjectName } from "../useProjectReferenceScope";
@@ -34,8 +36,9 @@ import {
 } from "../references";
 import { PeekMessageBody } from "./PeekMessageBody";
 import { decodePeekMessageText } from "./peekMessageContent";
-import { useReferenceData, type ReferenceDataState } from "./referenceData";
+import { refreshReferenceData, useReferenceData, type ReferenceDataState } from "./referenceData";
 import {
+  aliasKey,
   useAliasData,
   filePeekLoader,
   scopedPeekLoader,
@@ -51,7 +54,7 @@ import { PeekDiscussion } from "./PeekDiscussion";
 import { PeekFoot as Foot } from "./PeekFoot";
 import { AgentPeekCard } from "./AgentPeekCard";
 import { ChannelPeekCard } from "./ChannelPeekCard";
-import type { PeekActions, PeekTarget } from "./ReferencePeek";
+import { usePeekKeepOpen, type PeekActions, type PeekTarget } from "./ReferencePeek";
 
 type CardProps = {
   target: PeekTarget;
@@ -363,6 +366,28 @@ function TicketBody({ alias, task, ...props }: CardProps & { alias: string; task
     ? props.expanded && Boolean(description.trim())
     : hasParts || Boolean(description.trim());
 
+  const setPeekKeepOpen = usePeekKeepOpen();
+  const [closeOpen, setCloseOpen] = useState(false);
+  const closeTriggerRef = useRef<HTMLButtonElement>(null);
+  const closeAction = useTicketCloseAction({
+    ticket: task,
+    onCommitted: (saved) => {
+      refreshReferenceData(aliasKey(alias), { kind: "task", task: saved });
+      if (saved.ref && saved.ref !== alias) {
+        refreshReferenceData(aliasKey(saved.ref), { kind: "task", task: saved });
+      }
+    },
+  });
+
+  useEffect(() => {
+    setCloseOpen(false);
+  }, [task.id, closed]);
+
+  useEffect(() => {
+    setPeekKeepOpen(closeOpen);
+    return () => setPeekKeepOpen(false);
+  }, [closeOpen, setPeekKeepOpen]);
+
   return (
     <>
       <div className="lens-peek-row">
@@ -372,6 +397,38 @@ function TicketBody({ alias, task, ...props }: CardProps & { alias: string; task
             <span className="lens-peek-scope">{task.ref || alias}</span>
             <span className={`lens-peek-state ${STAGE_CLASS[stage] ?? ""}`}>{ticketStatusLabel(task)}</span>
             <span className="lens-peek-when">{formatRelativeTime(task.updatedAt)}</span>
+            {closeAction.available ? (
+              closed ? (
+                <button
+                  type="button"
+                  className="lens-peek-ticket-close-btn"
+                  aria-label="Reopen ticket"
+                  title="Reopen ticket"
+                  disabled={closeAction.busy}
+                  onClick={() => void closeAction.reopenTicket()}
+                >
+                  <RotateCcw aria-hidden="true" />
+                  <span>{closeAction.busy ? "Reopening…" : "Reopen"}</span>
+                </button>
+              ) : (
+                <button
+                  ref={closeTriggerRef}
+                  type="button"
+                  className="lens-peek-ticket-close-btn"
+                  aria-label="Close ticket"
+                  title="Close or abandon ticket"
+                  aria-expanded={closeOpen}
+                  disabled={closeAction.busy}
+                  onClick={() => {
+                    closeAction.clearFeedback();
+                    setCloseOpen((open) => !open);
+                  }}
+                >
+                  <CheckCircle2 aria-hidden="true" />
+                  <span>Close</span>
+                </button>
+              )
+            ) : null}
           </div>
           <div className={props.expanded ? "lens-peek-title" : "lens-peek-title lens-peek-title-clamp"}>
             {task.title}
@@ -424,6 +481,36 @@ function TicketBody({ alias, task, ...props }: CardProps & { alias: string; task
         </div>
       ) : null}
       <TicketLatestUpdate task={task} />
+      {closeOpen && !closed ? (
+        <TicketClosePanel
+          compact
+          ticketLabel={task.ref ? `${task.ref} · ${task.title}` : task.title}
+          owner={closeAction.owner}
+          busy={closeAction.busy}
+          error={closeAction.error}
+          onSubmit={async (outcome, note) => {
+            const result = await closeAction.closeTicket(outcome, note);
+            if (result.ok) setCloseOpen(false);
+          }}
+          onCancel={() => {
+            closeAction.clearFeedback();
+            setCloseOpen(false);
+            closeTriggerRef.current?.focus({ preventScroll: true });
+          }}
+        />
+      ) : null}
+      {!closeOpen && closeAction.error ? (
+        <p className="lens-ticket-close-error lens-peek-note" role="alert">
+          {closeAction.error}
+        </p>
+      ) : null}
+      <TicketCloseNoticeBanner
+        compact
+        notice={closeAction.notice}
+        retrying={closeAction.retryingNotify}
+        onRetry={closeAction.retryNotify}
+        onDismiss={closeAction.clearFeedback}
+      />
       <PeekDiscussion
         key={task.id}
         subject={{ kind: "task", taskId: task.id, alias: task.ref || alias, title: task.title }}

@@ -1,0 +1,228 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { CheckCircle2, MoreHorizontal, RotateCcw } from "lucide-react";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+  IconButton,
+} from "@/ui/design/primitives";
+import {
+  TicketCloseDialog,
+  TicketCloseNoticeBanner,
+  isTicketClosed,
+  useTicketCloseAction,
+  type TicketUpdateFn,
+} from "@/ui/extensions/host";
+import {
+  captureBoardIntent,
+  dispatchBoardGesture,
+  type BoardIntent,
+} from "./actionBoardColumns";
+import { actionDisplayTitle, type ActionItem } from "./actionBoardModel";
+import { gestureVisit, updateActionBoardItem } from "./actionBoardStore";
+
+export function BoardRowMenu({
+  item,
+  onCloseTicket,
+  onReopenTicket,
+}: {
+  item: ActionItem;
+  onCloseTicket: (item: ActionItem) => void;
+  onReopenTicket: (item: ActionItem) => void;
+}) {
+  const title = actionDisplayTitle(item);
+  const closed = isTicketClosed(item);
+  return (
+    <span
+      className="lens-abl-row-menu"
+      onClick={(event) => event.stopPropagation()}
+      onKeyDown={(event) => event.stopPropagation()}
+    >
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <IconButton
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            className="lens-abl-row-menu-btn"
+            aria-label={`More actions for ${title}`}
+            title="More actions"
+          >
+            <MoreHorizontal aria-hidden="true" className="lens-abl-i" />
+          </IconButton>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent
+          align="end"
+          onClick={(event) => event.stopPropagation()}
+          onKeyDown={(event) => event.stopPropagation()}
+        >
+          {closed ? (
+            <DropdownMenuItem onSelect={() => onReopenTicket(item)}>
+              <RotateCcw aria-hidden="true" className="lens-abl-i" />
+              Reopen
+            </DropdownMenuItem>
+          ) : (
+            <DropdownMenuItem onSelect={() => onCloseTicket(item)}>
+              <CheckCircle2 aria-hidden="true" className="lens-abl-i" />
+              Close…
+            </DropdownMenuItem>
+          )}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </span>
+  );
+}
+
+type PendingRowAction = {
+  nonce: number;
+  kind: "close" | "reopen" | "reopen-notice";
+  item: ActionItem;
+  intent: BoardIntent;
+};
+
+export function useBoardRowCloseHost({
+  items,
+  onAfterWrite,
+  onError,
+}: {
+  items: readonly ActionItem[];
+  onAfterWrite?: () => void | Promise<unknown>;
+  onError?: (message: string | null) => void;
+}) {
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
+  const callbacksRef = useRef({ onAfterWrite, onError });
+  callbacksRef.current = { onAfterWrite, onError };
+
+  const [pending, setPending] = useState<PendingRowAction | null>(null);
+  const [boardError, setBoardError] = useState<string | null>(null);
+  const nonceRef = useRef(0);
+  const reopenRunRef = useRef<number>(0);
+  const pendingRef = useRef(pending);
+  pendingRef.current = pending;
+
+  const performUpdate: TicketUpdateFn = useCallback((id, patch, options) => {
+    const active = pendingRef.current;
+    const intent = active && active.item.id === id
+      ? active.intent
+      : captureBoardIntent(options.expectedProjectId ?? "", id);
+    return dispatchBoardGesture(
+      intent,
+      () => updateActionBoardItem(id, patch, gestureVisit(intent), options),
+      {
+        currentScope: () => {
+          const found = itemsRef.current.find((candidate) => candidate.id === id);
+          return found ? found.egregoreProjectId || "" : null;
+        },
+      },
+    );
+  }, []);
+
+  const closeAction = useTicketCloseAction({
+    ticket: pending?.item ?? null,
+    performUpdate,
+    onCommitted: () => {
+      void callbacksRef.current.onAfterWrite?.();
+    },
+  });
+
+  const openClose = useCallback((item: ActionItem) => {
+    nonceRef.current += 1;
+    setBoardError(null);
+    callbacksRef.current.onError?.(null);
+    setPending({
+      nonce: nonceRef.current,
+      kind: "close",
+      item,
+      intent: captureBoardIntent(item.egregoreProjectId || "", item.id),
+    });
+  }, []);
+
+  const openReopen = useCallback((item: ActionItem) => {
+    nonceRef.current += 1;
+    setBoardError(null);
+    callbacksRef.current.onError?.(null);
+    setPending({
+      nonce: nonceRef.current,
+      kind: "reopen",
+      item,
+      intent: captureBoardIntent(item.egregoreProjectId || "", item.id),
+    });
+  }, []);
+
+  // Execute one-click Reopen once the ticket's owner link state has settled.
+  useEffect(() => {
+    if (!pending || pending.kind !== "reopen") return;
+    if (closeAction.owner.status === "loading") return;
+    if (reopenRunRef.current === pending.nonce) return;
+    reopenRunRef.current = pending.nonce;
+    const runNonce = pending.nonce;
+    void closeAction.reopenTicket().then((result) => {
+      if (pendingRef.current?.nonce !== runNonce) return;
+      if (result.ok) {
+        if (result.notice) {
+          setPending((current) =>
+            current && current.nonce === runNonce ? { ...current, kind: "reopen-notice" } : current,
+          );
+        } else {
+          setPending(null);
+        }
+      }
+    });
+  }, [closeAction, pending]);
+
+  // Surface a reopen error directly on the board and clear the hidden reopen target.
+  useEffect(() => {
+    if (!pending || pending.kind !== "reopen" || !closeAction.error) return;
+    setBoardError(closeAction.error);
+    callbacksRef.current.onError?.(closeAction.error);
+    setPending(null);
+  }, [closeAction.error, pending]);
+
+  const dismissNotice = useCallback(() => {
+    setBoardError(null);
+    closeAction.clearFeedback();
+    setPending((current) => (current?.kind === "reopen-notice" ? null : current));
+  }, [closeAction]);
+
+  const activeReopenNotice = pending?.kind === "reopen-notice" ? closeAction.notice : null;
+
+  const noticeBanner = (
+    <>
+      {boardError && !callbacksRef.current.onError ? (
+        <p className="lens-board-columns-error" role="alert">
+          {boardError}
+        </p>
+      ) : null}
+      <TicketCloseNoticeBanner
+        notice={activeReopenNotice}
+        retrying={closeAction.retryingNotify}
+        onRetry={async () => {
+          const ok = await closeAction.retryNotify();
+          if (ok) setPending(null);
+        }}
+        onDismiss={dismissNotice}
+      />
+    </>
+  );
+
+  const dialog = (
+    <TicketCloseDialog
+      ticket={pending?.kind === "close" ? pending.item : null}
+      owner={closeAction.owner}
+      busy={closeAction.busy}
+      retryingNotify={closeAction.retryingNotify}
+      error={closeAction.error}
+      notice={closeAction.notice}
+      onSubmit={closeAction.closeTicket}
+      onRetryNotify={closeAction.retryNotify}
+      onClose={() => {
+        closeAction.clearFeedback();
+        setPending(null);
+      }}
+    />
+  );
+
+  return { openClose, openReopen, dialog, noticeBanner };
+}

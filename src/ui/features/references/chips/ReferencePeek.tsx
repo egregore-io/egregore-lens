@@ -78,6 +78,12 @@ const PeekDiscussion = createContext<{
   discardReply: RefObject<(() => void) | null> | null;
 }>({ discussionOpen: false, setDiscussionOpen: () => {}, discardReply: null });
 
+const PeekKeepOpen = createContext<(keepOpen: boolean) => void>(() => {});
+
+export function usePeekKeepOpen() {
+  return useContext(PeekKeepOpen);
+}
+
 export function usePeekDiscussion() {
   return useContext(PeekDiscussion);
 }
@@ -199,6 +205,7 @@ export function ReferencePeek({
   }, [expandedGrant, currentGrant]);
   const [focusInputRequest, setFocusInputRequest] = useState(0);
   const [discussionOpen, setDiscussionOpen] = useState(false);
+  const [actionOpen, setActionOpen] = useState(false);
   const [editing, setEditing] = useState(false);
   const discardReply = useRef<(() => void) | null>(null);
   const isAgentPeek = target.kind === "scoped" && target.style === "agent";
@@ -209,7 +216,7 @@ export function ReferencePeek({
   const isChannelPeek = useSyncExternalStore(subscribeScopedReferences, readChannelSession, readChannelSession);
   const opensFullOnHover = isAgentPeek || isChannelPeek;
   const interactive = target.kind === "ticket" || target.kind === "decision" || target.kind === "question" || isAgentPeek || isChannelPeek;
-  const pinned = opensFullOnHover ? editing : interactive && (popout || discussionOpen || expanded || editing);
+  const pinned = opensFullOnHover ? editing : interactive && (popout || discussionOpen || actionOpen || expanded || editing);
   const content = useRef<HTMLDivElement>(null);
   const returnFocus = useRef<HTMLElement | null>(null);
   const pendingPopoutFocus = useRef(false);
@@ -219,6 +226,7 @@ export function ReferencePeek({
     setPopout(false);
     setExpandedGrant(null);
     setDiscussionOpen(false);
+    setActionOpen(false);
     setEditing(false);
     setOpen(false);
     setTrigger(null);
@@ -454,7 +462,7 @@ export function ReferencePeek({
           }
           const keepDraft = interactive && (hasDraft(content.current) || (insideCard && !!next?.matches(textFields)));
           setEditing(keepDraft);
-          if (!insideCard && !(interactive && (discussionOpen || expanded || keepDraft))) close();
+          if (!insideCard && !(interactive && (discussionOpen || actionOpen || expanded || keepDraft))) close();
         }}
         onKeyDown={(event) => {
           if (event.key === "Escape") {
@@ -494,9 +502,11 @@ export function ReferencePeek({
       >
         <div ref={content}>
           <InsidePeek.Provider value>
-            <PeekDiscussion.Provider value={{ discussionOpen, setDiscussionOpen, discardReply }}>
-              {body}
-            </PeekDiscussion.Provider>
+            <PeekKeepOpen.Provider value={setActionOpen}>
+              <PeekDiscussion.Provider value={{ discussionOpen, setDiscussionOpen, discardReply }}>
+                {body}
+              </PeekDiscussion.Provider>
+            </PeekKeepOpen.Provider>
           </InsidePeek.Provider>
         </div>
       </HoverCardContent>

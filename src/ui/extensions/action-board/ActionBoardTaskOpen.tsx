@@ -77,7 +77,7 @@ export type TaskOwnerControl = {
 
 /** Status, type, priority, owner, age and Edit, on one line that wraps as a whole. */
 export function TaskMetaLine({
-  item, status, busy, editBusy, dirty, owner, showStatus = true, onStatusChange, onEdit, onOpenOwn, editActions, metadata,
+  item, status, busy, editBusy, dirty, owner, showStatus = true, onStatusChange, onEdit, onOpenOwn, editActions, lifecycleAction, metadata,
 }: {
   item: ActionItem;
   /** The status shown (the stored one). */
@@ -96,6 +96,8 @@ export function TaskMetaLine({
   onOpenOwn?: (() => void) | null;
   /** Editing in place: Save, Cancel and More fields stand where Edit was. */
   editActions?: ReactNode;
+  /** Operator-only Close / Reopen control. */
+  lifecycleAction?: ReactNode;
   metadata?: ReactNode;
 }) {
   const type = typeMark(item);
@@ -177,6 +179,7 @@ export function TaskMetaLine({
           <Clock aria-hidden="true" className="lens-project-action-glyph" />
           {age}
         </span>}
+        {lifecycleAction}
         {dirty ? <Pill tone="amber">Unsaved</Pill> : null}
         {onOpenOwn ? (
           <IconButton className="lens-task-icon" title="Open in its own tab" aria-label="Open in its own tab" size="icon-xs" variant="ghost" onClick={onOpenOwn}>

@@ -100,6 +100,21 @@ describe("a click on a row", () => {
     release();
   });
 
+  it("double-click opens the dialog; its second click opens nothing again (v27 C-118)", () => {
+    const items = [ticket("todo", { title: "First" })];
+    registerTicketPopupOverlay();
+    const release = registerOverlayHostMount();
+    render(<Tab items={items} />);
+    const row = screen.getByRole("button", { name: "Open T-1 First" });
+    fireEvent.click(row, { detail: 1 });
+    expect(openInRail).toHaveBeenCalledTimes(1);
+    fireEvent.click(row, { detail: 2 });
+    expect(openInRail).toHaveBeenCalledTimes(1);
+    fireEvent.doubleClick(row);
+    expect(readTicketPopup()).toMatchObject({ taskId: "t1", taskRef: "T-1" });
+    release();
+  });
+
   it("opens the parent crumb in the rail independently of the child", () => {
     const story = ticket("todo", { id: "s", title: "Story" });
     const child = ticket("in_review", { parent_id: "s", title: "Kid", labels: ["type:bug", "infra"] });

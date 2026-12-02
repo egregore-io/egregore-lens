@@ -8,7 +8,7 @@ import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
 import { createTestRuntime } from "@/runtime/implementations/testRuntime";
 import { domainActionItemsRuntime } from "@/runtime/agui/__tests__/fakeActionItemsBackend";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { countedActionItems as storeCounted, countsInMetrics as storeCountsInMetrics } from "@/stores/actionColumns/actionColumns";
+import { countedActionItems as storeCounted, countsInMetrics as storeCountsInMetrics } from "@/ui/extensions/host";
 import { __actionColumnsTest, builtInColumns, countsInMetrics } from "./actionBoardColumns";
 import { EMPTY_DRAFT, type ActionItem } from "./actionBoardModel";
 import { summaryCounts, filterListItems, EMPTY_LIST_FILTER, statusGroups, type ListContext } from "./actionBoardListModel";

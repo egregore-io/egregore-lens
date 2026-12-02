@@ -52,7 +52,7 @@ import { PriorityGlyph, StatusRing, TicketTags } from "./ActionBoardShared";
 import { TaskTypeGlyph } from "./ActionBoardTaskOpen";
 import { semanticDestination } from "./ActionBoardViews";
 import { linkActivation } from "@/ui/design/utils/linkActivation";
-import { ticketTargetOf, type TicketTarget } from "./actionBoardTicketOpen";
+import { isRepeatTicketClick, openTicketOnDoubleClick, ticketTargetOf, type TicketTarget } from "./actionBoardTicketOpen";
 import "./action-board-list.css";
 import "./action-board-i2.css";
 
@@ -667,6 +667,9 @@ const ListRow = memo(function ListRow({
   const age = timeInStatusMs(item, now);
   const done = isDone(item);
   const open = (event: ReactMouseEvent<HTMLElement>) => {
+    // The second click of a double-click opens nothing here: the double-click
+    // opens the dialog (v27 C-118).
+    if (isRepeatTicketClick(event)) return;
     if ((event.target as Element).closest("button, a, input, [role='menu']")) return;
     if (pick) pick.onToggle();
     else onOpen(item.id, ticketTargetOf(event), event.currentTarget);
@@ -686,6 +689,10 @@ const ListRow = memo(function ListRow({
       data-picking={pick ? "true" : undefined}
       data-has-menu={onCloseTicket && onReopenTicket ? "true" : undefined}
       onClick={open}
+      onDoubleClick={(event) => {
+        if (pick || (event.target as Element).closest("button, a, input, [role='menu']")) return;
+        openTicketOnDoubleClick(item.id, onOpen, event.currentTarget);
+      }}
       onAuxClick={(event) => { if (event.button === 1) open(event); }}
       onMouseDown={(event) => { if (event.button === 1) event.preventDefault(); }}
       onKeyDown={(event) => {

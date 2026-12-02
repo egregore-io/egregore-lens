@@ -143,6 +143,9 @@ export {
   actionColumnOf,
   columnsFor as actionColumnsFor,
   countedActionItems,
+  // The one counting rule (story 4): a column out of metrics and Ideas never count.
+  countsInMetrics,
+  type MetricsItem,
   builtInColumns as builtInActionColumns,
   firstColumnOfKind as firstActionColumnOfKind,
   isDone as isActionItemDone,

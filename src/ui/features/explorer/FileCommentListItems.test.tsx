@@ -271,6 +271,76 @@ describe("comments on one list item", () => {
     expect(lastPlace(onFocus)).toMatchObject({ block: { start: 1, end: 1, kind: "list_item", part: true }, threadAlias: "TH-1" });
   });
 
+  it("T-777: waits for the matching file preview revision before transitioning an outdated panel back to placed", async () => {
+    const before = "1. Audit\n2. Send invoice";
+    const after = "1. Send invoice";
+    const onFocus = vi.fn();
+    const drifted = thread(before, "TH-1", 1, 1, { block: "list_item", state: "drifted" });
+    const view = render(<Reader doc={after} marks={[drifted]} onFocus={onFocus} />);
+    fireEvent.click(await screen.findByRole("button", { name: /1 comment.*outdated/ }));
+    expect(lastPlace(onFocus)).toMatchObject({ originalOnly: true, threadAlias: "TH-1" });
+    const callsAfterOpen = onFocus.mock.calls.length;
+
+    // Restored mark arrives before the preview has refreshed (still showing `after`):
+    // must remain originalOnly and never briefly activate `1. Send invoice`.
+    const restored = thread(before, "TH-1", 1, 1, { block: "list_item", state: "placed" });
+    view.rerender(<Reader doc={after} marks={[restored]} onFocus={onFocus} />);
+    expect(onFocus.mock.calls.length).toBe(callsAfterOpen);
+    expect(lastPlace(onFocus)).toMatchObject({ originalOnly: true, threadAlias: "TH-1" });
+
+    // Once the preview refreshes to `before`, it transitions cleanly to the restored item.
+    view.rerender(<Reader doc={before} marks={[restored]} onFocus={onFocus} />);
+    await waitFor(() => expect(lastPlace(onFocus).originalOnly).toBeUndefined());
+    expect(lastPlace(onFocus)).toMatchObject({
+      block: { start: 1, end: 1, kind: "list_item", part: true },
+      placement: { startLine: 1, endLine: 1, anchor: "1. Audit" },
+      threadAlias: "TH-1",
+    });
+  });
+
+  it("T-777: waits for updated preview DOM when contents change ahead of an async DOM re-render", async () => {
+    const before = "- Audit scheduled\n- Invoice scheduled";
+    const onFocus = vi.fn();
+    const restored = thread(before, "TH-1", 1, 1, { block: "list_item", quote: "scheduled", state: "placed" });
+    const focusOriginal: FileCommentFocus = {
+      kind: "place",
+      path: PATH,
+      block: { start: 1, end: 1, kind: "list_item" },
+      blocks: [],
+      originalOnly: true,
+      placement: { startLine: 1, endLine: 1, block: "list_item", anchor: "- Audit scheduled", quote: "scheduled" },
+      threadAlias: "TH-1",
+      threadAliases: ["TH-1"],
+      intent: "open",
+    };
+
+    // Simulate contents already updated to `before` while rendered DOM still holds `after`.
+    const view = render(
+      <FileCommentMarks path={PATH} contents={before} marks={[restored]} focus={focusOriginal} onFocus={onFocus}>
+        <ul data-source-start="1" data-source-end="1" data-block-kind="list">
+          <li data-source-part-start="1" data-source-part-end="1" data-block-kind="list_item">Invoice scheduled</li>
+        </ul>
+      </FileCommentMarks>,
+    );
+    expect(onFocus).not.toHaveBeenCalled();
+
+    // Once the DOM catches up with `before`, focus transitions out of originalOnly.
+    view.rerender(
+      <FileCommentMarks path={PATH} contents={before} marks={[restored]} focus={focusOriginal} onFocus={onFocus}>
+        <ul data-source-start="1" data-source-end="2" data-block-kind="list">
+          <li data-source-part-start="1" data-source-part-end="1" data-block-kind="list_item">Audit scheduled</li>
+          <li data-source-part-start="2" data-source-part-end="2" data-block-kind="list_item">Invoice scheduled</li>
+        </ul>
+      </FileCommentMarks>,
+    );
+    await waitFor(() => expect(onFocus).toHaveBeenCalledWith(expect.objectContaining({
+      kind: "place",
+      threadAlias: "TH-1",
+      block: expect.objectContaining({ start: 1, end: 1, kind: "list_item", part: true }),
+    })));
+    expect(lastPlace(onFocus).originalOnly).toBeUndefined();
+  });
+
   it("opens a change-log thread link on non-blank blockless Markdown via original-only fallback", async () => {
     const onFocus = vi.fn();
     const mark = thread("- Audit", "TH-1", 1, 1, { block: "list_item", state: "placed" });

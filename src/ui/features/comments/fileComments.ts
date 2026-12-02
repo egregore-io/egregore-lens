@@ -427,3 +427,71 @@ export function threadInBlock(
 export function lineLabel(start: number, end: number): string {
   return start === end ? `L${start}` : `L${start}–${end}`;
 }
+
+const ORDERED_LIST_MARKER = /^(\s*(?:>\s?)*)([0-9]{1,9})([.)])(?=\s|$)/;
+
+function normalizeAnchorSpaces(line: string): string {
+  return line.trim().replace(/\s+/g, " ");
+}
+
+/**
+ * True when `location`'s saved anchor text matches `lines` at
+ * `location.startLine..location.endLine` (exact, whitespace-normalized, or
+ * renumbered ordered-list marker for a `list_item` whose ordinal is not
+ * quoted). Prevents a restored anchor arriving ahead of a preview refresh from
+ * switching an open `originalOnly` panel onto a stale block.
+ */
+export function anchorMatchesShownLines(
+  lines: readonly string[],
+  location: {
+    startLine: number;
+    endLine: number;
+    anchor: string;
+    block?: CommentFileBlockKind;
+    quote?: string;
+  },
+): boolean {
+  const { startLine, endLine, anchor, block, quote } = location;
+  if (startLine < 1 || endLine < startLine || endLine > lines.length) return false;
+  const target = sourceLines(anchor);
+  while (target.length > 1 && target[target.length - 1] === "") target.pop();
+  if (!target.length) return false;
+  const shown = lines.slice(startLine - 1, endLine);
+  if (shown.length < target.length) return false;
+  const slice = shown.slice(0, target.length);
+  if (slice.every((line, index) => line === target[index])) return true;
+  const normalTarget = target.map(normalizeAnchorSpaces);
+  const normalSlice = slice.map(normalizeAnchorSpaces);
+  if (normalSlice.every((line, index) => line === normalTarget[index])) return true;
+  if (block === "list_item") {
+    const marker = ORDERED_LIST_MARKER.exec(target[0] ?? "");
+    const quoteAt = quote ? anchor.indexOf(quote) : -1;
+    const digitsStart = marker ? marker[1].length : -1;
+    const digitsEnd = marker ? digitsStart + marker[2].length : -1;
+    const quotedNumber = Boolean(
+      quote && marker && quoteAt >= 0 && quoteAt < digitsEnd && quoteAt + quote.length > digitsStart,
+    );
+    if (marker && !quotedNumber) {
+      const targetHead = normalTarget[0].replace(ORDERED_LIST_MARKER, "$1#$3");
+      const sliceHead = normalSlice[0].replace(ORDERED_LIST_MARKER, "$1#$3");
+      if (sliceHead === targetHead && normalSlice.slice(1).every((line, index) => line === normalTarget[index + 1])) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * True when a rendered DOM section holds the comparable text of `anchor`,
+ * guarding against async preview DOM that has not yet re-rendered after
+ * `contents` changed.
+ */
+export function renderedElementMatchesAnchor(element: Element | null, anchor: string): boolean {
+  if (!element) return false;
+  const target = sourceLines(anchor);
+  while (target.length > 1 && target[target.length - 1] === "") target.pop();
+  const expected = comparableLines(target, 1, target.length, true).join("");
+  if (!expected) return true;
+  return comparableText(element.textContent ?? "").includes(expected);
+}

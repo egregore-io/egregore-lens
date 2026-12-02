@@ -59,6 +59,7 @@ import {
   SOURCE_START_ATTRIBUTE,
   SOURCE_TABLE_END_ATTRIBUTE,
   SOURCE_TABLE_START_ATTRIBUTE,
+  anchorMatchesShownLines,
   detachedListItem,
   blockForLine,
   blockKey,
@@ -68,6 +69,7 @@ import {
   readSourceBlock,
   readSourcePart,
   readSourceRow,
+  renderedElementMatchesAnchor,
   sectionName,
   selectionPlacement,
   sourceLines,
@@ -649,11 +651,24 @@ export function FileCommentMarks({
     if (current.kind !== "place") return;
     if (current.originalOnly) {
       // If an outdated/original-only panel's thread returns to a live block,
-      // transition back to its placed section automatically.
+      // wait until the shown preview source and rendered DOM prove the restored
+      // anchor before leaving original-only mode.
       const thread = current.threadAlias ? locate(current.threadAlias) : null;
-      if (thread && thread.state !== "drifted" && layout.length) {
+      if (
+        thread
+        && thread.state === "placed"
+        && layout.length
+        && anchorMatchesShownLines(lines, thread)
+      ) {
         const home = threadHome(layout, thread, contentHash);
-        const next = home ? focusFor(followSection(home), current.threadAlias) : null;
+        const homeCovers = home !== null
+          && home.start <= thread.startLine
+          && thread.endLine <= home.end
+          && (thread.block !== "list_item" || (Boolean(home.part) && home.kind === "list_item"));
+        const homeElement = home ? contentRef.current?.querySelector(sectionSelector(home)) ?? null : null;
+        const next = home && homeCovers && renderedElementMatchesAnchor(homeElement, thread.anchor)
+          ? focusFor(followSection(home), current.threadAlias)
+          : null;
         if (next) onFocus(next);
       }
       return;
@@ -700,7 +715,7 @@ export function FileCommentMarks({
     // Not proved, lost, or unknown here: kept as chosen; the panel asks to choose again.
     if (sameBlocks && current.choice.proved === false && current.choice.provedOn === contents) return;
     onFocus({ ...current, blocks, choice: { provedOn: contents, id: current.choice.id, proved: false } });
-  }, [blocks, contentHash, contents, focusFor, followSection, layout.length, layout, marks, onFocus, path, prove, store]);
+  }, [blocks, contentHash, contents, focusFor, followSection, layout.length, layout, lines, marks, onFocus, path, prove, store]);
 
   /** The person opened a section (a mark, an add mark, highlighted words): their pick. */
   const open = (section: MeasuredBlock, threadAlias?: string) => {

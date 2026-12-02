@@ -418,3 +418,56 @@ export {
   type RunningSubagentItem,
   type SubagentParentSource,
 } from "@/ui/features/subagents";
+
+// T-646 Roles tab: the one shared role list, this project's role setup, the
+// role-switch seat the agent runtime fills, and the project skill files.
+export {
+  addJobRole,
+  deleteJobRole,
+  readJobRoles,
+  resetJobRoles,
+  resetJobRolesStoreForTest,
+  resolveJobRole,
+  updateJobRole,
+  useJobRoles,
+  type JobRoleDefinition,
+} from "@/stores/workbench/appChrome/jobRolesSettings";
+export {
+  BASE_SKILL,
+  addBaseSkill,
+  addRoleJob,
+  addRoleSkill,
+  bootLine,
+  createRoleJob,
+  diffHunks,
+  jobInfo,
+  lineDiff,
+  planRoleSwitch,
+  readProjectRoles,
+  removeBaseSkill,
+  removeRoleJob,
+  removeRoleSkill,
+  resetProjectRolesStoreForTest,
+  roleSetup,
+  roleSkillFile,
+  setRoleJobRun,
+  skillsLoadedFor,
+  switchAgentRole,
+  useProjectRoles,
+  useRoleAgentDriver,
+  type ProjectJobRow,
+  type ProjectRoleSetup,
+  type ProjectRolesState,
+  type RoleAgentDriver,
+  type RoleAgentRef,
+  type RoleJob,
+  type RoleJobKind,
+  type RoleJobRun,
+  type RoleSkillEntry,
+} from "@/stores/roles";
+export {
+  readProjectSkillFile,
+  readProjectSkillFileVersion,
+  saveProjectSkillFile,
+  type ProjectSkillFile,
+} from "@/runtime/implementations/projectSkillFiles";

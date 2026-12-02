@@ -2,18 +2,16 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  readJobRoles,
-  resetJobRolesStoreForTest,
-} from "@/stores/workbench/appChrome/jobRolesSettings";
-import {
   addRoleJob,
   addRoleSkill,
   createRoleJob,
   readProjectRoles,
+  resetJobRolesStoreForTest,
   resetProjectRolesStoreForTest,
+  readJobRoles,
   type RoleAgentDriver,
-} from "@/stores/roles";
-import type { ProjectSkillFile } from "@/runtime/implementations/projectSkillFiles";
+} from "@/ui/extensions/host";
+import type { ProjectSkillFile } from "@/ui/extensions/host";
 import { RolesView } from "./RolesView";
 import type { RolesAgent } from "./RolesAgents";
 
@@ -41,17 +39,18 @@ vi.mock("@/runtime/implementations/projectSkillFiles", () => ({
 }));
 
 const P = "lens";
+const GW = "http://127.0.0.1:7777";
 
 const AGENTS: RolesAgent[] = [
-  { agentId: "a-trisha", name: "trisha", jobRole: "pm", activity: "idle", online: true },
-  { agentId: "a-quill", name: "quill", jobRole: "builder-ui", activity: "working", online: true },
-  { agentId: "a-pliny", name: "Pliny", jobRole: null, activity: null, online: true },
+  { agentId: "a-trisha", name: "trisha", gatewayUrl: GW, jobRole: "pm", activity: "idle", online: true },
+  { agentId: "a-quill", name: "quill", gatewayUrl: GW, jobRole: "builder-ui", activity: "working", online: true },
+  { agentId: "a-pliny", name: "Pliny", gatewayUrl: null, jobRole: null, activity: null, online: true },
 ];
 
 function makeDriver(): RoleAgentDriver & { setJobRole: ReturnType<typeof vi.fn>; sendNote: ReturnType<typeof vi.fn> } {
   return {
     setJobRole: vi.fn(async () => undefined),
-    sendNote: vi.fn(async () => undefined),
+    sendNote: vi.fn(async () => ({ status: "accepted" as const })),
     listSkills: vi.fn(async () => [
       { name: "code-review", description: "Review a diff" },
       { name: "board-pm", description: "Keep the board current" },
@@ -181,7 +180,7 @@ describe("Roles tab", () => {
     // Deleting a held role leaves its agents with no role.
     fireEvent.click(screen.getByRole("button", { name: /Delete/ }));
     await screen.findByText("Deleted Lead. trisha now has no role.");
-    expect(driver.setJobRole).toHaveBeenCalledWith({ agentId: "a-trisha", name: "trisha" }, null);
+    expect(driver.setJobRole).toHaveBeenCalledWith({ agentId: "a-trisha", name: "trisha", gatewayUrl: GW }, null, { expected: "pm" });
     expect(driver.sendNote).not.toHaveBeenCalled();
     expect(readJobRoles().some((r) => r.id === "pm")).toBe(false);
 
@@ -268,7 +267,8 @@ describe("Roles tab", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Switch role" }));
     await screen.findByText("trisha is now Reviewer.");
     expect(driver.setJobRole).toHaveBeenCalledTimes(1);
-    expect(driver.setJobRole).toHaveBeenCalledWith({ agentId: "a-trisha", name: "trisha" }, "reviewer");
+    expect(driver.setJobRole).toHaveBeenCalledWith({ agentId: "a-trisha", name: "trisha", gatewayUrl: GW }, "reviewer", { expected: "pm" });
+    expect(driver.sendNote.mock.calls[0][0]).toEqual({ agentId: "a-trisha", name: "trisha", gatewayUrl: GW });
     expect(driver.sendNote).toHaveBeenCalledTimes(1);
     const recent = screen.getByLabelText("Recent role changes");
     expect(within(recent).getByText("trisha: PM → Reviewer")).toBeTruthy();
@@ -285,6 +285,30 @@ describe("Roles tab", () => {
     expect(within(dialog).getByTestId("roles-switch-note").textContent).toBe(
       "You no longer have a role. Load skills: lens-projects, nexus-bus, lens-commands",
     );
+    expect((within(dialog).getByRole("button", { name: "Switch role" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("an unconfirmed note is not undone; the operator is told and the change says so", async () => {
+    const driver = makeDriver();
+    driver.sendNote.mockResolvedValue({ status: "unknown", reason: "no receipt" });
+    renderView(driver);
+    fireEvent.click(within(nav()).getByRole("button", { name: /^Agents/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Role for trisha: PM" }));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Reviewer/ }));
+    fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Switch role" }));
+    const status = await screen.findByRole("status");
+    expect(status.textContent).toMatch(/trisha is now Reviewer\. .*could not confirm the note .*It may have arrived/);
+    expect(driver.setJobRole).toHaveBeenCalledTimes(1);
+    expect(screen.getByLabelText("Recent role changes").textContent).toContain("note not confirmed");
+  });
+
+  it("an agent whose project link names no Gateway cannot be switched", async () => {
+    renderView();
+    fireEvent.click(within(nav()).getByRole("button", { name: /^Agents/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Role for Pliny: No role" }));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Reviewer/ }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/Pliny's project link names no Gateway/)).toBeTruthy();
     expect((within(dialog).getByRole("button", { name: "Switch role" }) as HTMLButtonElement).disabled).toBe(true);
   });
 });

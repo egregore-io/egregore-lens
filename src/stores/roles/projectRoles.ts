@@ -43,6 +43,8 @@ export type RoleChange = Readonly<{
   at: number;
   by: string;
   note: string;
+  /** "unknown": the role changed but Nexus could not confirm the note. */
+  noteStatus: "accepted" | "unknown";
 }>;
 
 export type ProjectRolesState = Readonly<{
@@ -129,6 +131,7 @@ function normalizeChange(input: unknown): RoleChange | null {
     at: r.at,
     by: str(r.by),
     note: str(r.note),
+    noteStatus: r.noteStatus === "unknown" ? "unknown" : "accepted",
   };
 }
 

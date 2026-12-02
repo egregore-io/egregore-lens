@@ -1,4 +1,4 @@
-import { BASE_SKILL, roleSkillFile } from "@/stores/roles";
+import { BASE_SKILL, roleSkillFile } from "@/ui/extensions/host";
 
 export function relativeTime(at: number, now: number = Date.now()): string {
   const seconds = Math.max(0, Math.round((now - at) / 1000));

@@ -19,6 +19,7 @@ import {
   registerRoleAgentDriver,
   readRoleAgentDriver,
   resetRoleAgentDriverForTest,
+  RoleChangedElsewhereError,
   switchAgentRole,
   type RoleAgentDriver,
 } from "./roleAgentDriver";
@@ -131,38 +132,74 @@ describe("switchAgentRole", () => {
     resetRoleAgentDriverForTest();
   });
 
+  const GW = "http://127.0.0.1:7777";
+  const agent = { agentId: "a1", name: "quill", gatewayUrl: GW };
+
   function driver(overrides: Partial<RoleAgentDriver> = {}) {
     const setJobRole = vi.fn(async () => undefined);
-    const sendNote = vi.fn(async () => undefined);
+    const sendNote = vi.fn(async () => ({ status: "accepted" as const }));
     return { setJobRole, sendNote, ...overrides } as RoleAgentDriver & {
       setJobRole: ReturnType<typeof vi.fn>;
       sendNote: ReturnType<typeof vi.fn>;
     };
   }
 
-  it("sets the role, sends exactly one note and records the change", async () => {
+  const base = {
+    projectId: P, agent, fromRaw: "builder-ui", from: { id: "builder-ui", label: "Builder UI" },
+    to: { id: "reviewer", label: "Reviewer" }, by: "Earl",
+  };
+
+  it("sets the role fenced on what was shown, sends exactly one note on the same identity, records it", async () => {
     const d = driver();
-    const agent = { agentId: "a1", name: "quill" };
-    const result = await switchAgentRole({
-      projectId: P, agent, fromRaw: "builder-ui", from: { id: "builder-ui", label: "Builder UI" },
-      to: { id: "reviewer", label: "Reviewer" }, by: "Earl", driver: d, now: () => 1000,
-    });
-    expect(d.setJobRole).toHaveBeenCalledTimes(1);
-    expect(d.setJobRole).toHaveBeenCalledWith(agent, "reviewer");
+    const result = await switchAgentRole({ ...base, driver: d, now: () => 1000 });
+    expect(d.setJobRole).toHaveBeenCalledExactlyOnceWith(agent, "reviewer", { expected: "builder-ui" });
     expect(d.sendNote).toHaveBeenCalledTimes(1);
+    expect(d.sendNote.mock.calls[0][0]).toEqual(agent);
     expect(d.sendNote.mock.calls[0][1]).toMatch(/^You're now Reviewer\. Load skills: /);
-    expect(result.change).toMatchObject({ fromLabel: "Builder UI", toLabel: "Reviewer", by: "Earl", at: 1000 });
+    expect(result.note).toBe("accepted");
+    expect(result.warning).toBeNull();
+    expect(result.change).toMatchObject({ fromLabel: "Builder UI", toLabel: "Reviewer", by: "Earl", at: 1000, noteStatus: "accepted" });
     expect(readProjectRoles(P).changes).toHaveLength(1);
   });
 
-  it("puts the old role back when the note cannot be sent", async () => {
-    const d = driver({ sendNote: vi.fn(async () => { throw new Error("offline"); }) });
-    await expect(switchAgentRole({
-      projectId: P, agent: { agentId: "a1", name: "quill" }, fromRaw: "PM", from: { id: "pm", label: "PM" },
-      to: null, by: "Earl", driver: d,
-    })).rejects.toThrow(/keeps its old role/);
-    expect(d.setJobRole.mock.calls).toEqual([[{ agentId: "a1", name: "quill" }, null], [{ agentId: "a1", name: "quill" }, "PM"]]);
+  it("a refused note puts the old role back, fenced on the value just written", async () => {
+    const d = driver({ sendNote: vi.fn(async () => ({ status: "refused" as const, reason: "agent gone" })) });
+    await expect(switchAgentRole({ ...base, fromRaw: "PM", from: { id: "pm", label: "PM" }, to: null, driver: d }))
+      .rejects.toThrow(/refused, so quill keeps its old role\. agent gone/);
+    expect(d.setJobRole.mock.calls).toEqual([
+      [agent, null, { expected: "PM" }],
+      [agent, "PM", { expected: null }],
+    ]);
     expect(readProjectRoles(P).changes).toHaveLength(0);
+  });
+
+  it("a refusal never overwrites a role changed elsewhere meanwhile", async () => {
+    const setJobRole = vi.fn()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new RoleChangedElsewhereError("changed"));
+    const d = driver({ setJobRole, sendNote: vi.fn(async () => ({ status: "refused" as const, reason: "no" })) });
+    await expect(switchAgentRole({ ...base, driver: d })).rejects.toThrow(/changed again meanwhile, so it was left as it is now/);
+  });
+
+  it("an unknown or failed delivery is not undone: the change is recorded as unconfirmed and the operator is told", async () => {
+    for (const sendNote of [
+      vi.fn(async () => ({ status: "unknown" as const, reason: "no receipt" })),
+      vi.fn(async () => { throw new Error("socket closed"); }),
+    ]) {
+      resetProjectRolesStoreForTest();
+      const d = driver({ sendNote });
+      const result = await switchAgentRole({ ...base, driver: d });
+      expect(d.setJobRole).toHaveBeenCalledTimes(1);
+      expect(result.note).toBe("unknown");
+      expect(result.warning).toMatch(/could not confirm the note .* It may have arrived/);
+      expect(readProjectRoles(P).changes[0].noteStatus).toBe("unknown");
+    }
+  });
+
+  it("an agent with no Gateway on its link is refused before anything is written", async () => {
+    const d = driver();
+    await expect(switchAgentRole({ ...base, agent: { ...agent, gatewayUrl: "" }, driver: d })).rejects.toThrow(/no Gateway/);
+    expect(d.setJobRole).not.toHaveBeenCalled();
   });
 
   it("the driver seat holds one registered runtime", () => {

@@ -6,15 +6,16 @@ import type {
   ProjectJobRow,
   RoleAgentDriver,
   RoleAgentRef,
+  RoleNoteOutcome,
   RoleSkillEntry,
 } from "@/stores/roles";
-import { bootLine, readProjectRoles } from "@/stores/roles";
+import { RoleChangedElsewhereError, bootLine, readProjectRoles } from "@/stores/roles";
 import type { SessionSkillsResult } from "./composerCommands";
 import { loopSchedule, type LoopsList } from "./loopsApi";
 import type { NexusSnapshot } from "./store";
 
 export type RoleDriverUi = {
-  store: { getSnapshot(): NexusSnapshot };
+  store: { getSnapshot(): NexusSnapshot; refresh(): Promise<unknown> };
   ctx: { backend: { invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> } };
   setAgentJobRole(agentRef: string, jobRole: string | null, expectedGatewayUrl?: string): Promise<void>;
   sendAgentDm(input: {
@@ -30,37 +31,56 @@ function connectedGateway(snapshot: NexusSnapshot): string | null {
   return snapshot.status?.connected === true ? snapshot.status.gatewayUrl?.trim() || null : null;
 }
 
-function rosterName(snapshot: NexusSnapshot, agent: RoleAgentRef): string {
-  return snapshot.members.find((member) => member.agentId === agent.agentId)?.name ?? agent.name;
+/** The roster row of exactly this agent on exactly its captured Gateway, or
+ *  a refusal: a call is never redirected to whatever Gateway is current. */
+function pinned(snapshot: NexusSnapshot, agent: RoleAgentRef) {
+  if (!agent.gatewayUrl || connectedGateway(snapshot) !== agent.gatewayUrl) {
+    return { refused: `${agent.name} is linked on another Gateway than the one Nexus is connected to; nothing was changed.` };
+  }
+  const member = snapshot.members.find((row) => row.agentId === agent.agentId);
+  if (!member) return { refused: `${agent.name} is not on this Gateway's roster; nothing was changed.` };
+  return { member };
 }
+
+const NOTE_LOST = "Nexus did not confirm the note";
 
 export function createNexusRoleDriver(ui: RoleDriverUi): RoleAgentDriver {
   return {
-    async setJobRole(agent, roleId) {
-      const gateway = connectedGateway(ui.store.getSnapshot());
-      await ui.setAgentJobRole(agent.agentId, roleId, gateway ?? undefined);
+    async setJobRole(agent, roleId, fence) {
+      // Fence: re-read the roster and write only if the stored role is still
+      // the one this write was decided against.
+      await ui.store.refresh();
+      const found = pinned(ui.store.getSnapshot(), agent);
+      if ("refused" in found) throw new Error(found.refused);
+      const stored = found.member.jobRole?.trim() || null;
+      if (stored !== (fence.expected?.trim() || null)) {
+        throw new RoleChangedElsewhereError(
+          `${agent.name}'s role was changed elsewhere since this page read it; nothing was written.`,
+        );
+      }
+      await ui.setAgentJobRole(agent.agentId, roleId, agent.gatewayUrl);
     },
-    async sendNote(agent, message, idempotencyKey) {
-      const snapshot = ui.store.getSnapshot();
-      const gatewayUrl = connectedGateway(snapshot);
-      if (!gatewayUrl) throw new Error("Nexus is not connected; nothing was sent.");
-      const input = { agentId: agent.agentId, name: rosterName(snapshot, agent), message, idempotencyKey, gatewayUrl };
+    async sendNote(agent, message, idempotencyKey): Promise<RoleNoteOutcome> {
+      const found = pinned(ui.store.getSnapshot(), agent);
+      if ("refused" in found) return { status: "refused", reason: found.refused };
+      const input = { agentId: agent.agentId, name: found.member.name, message, idempotencyKey, gatewayUrl: agent.gatewayUrl };
       // An unknown answer may have been sent; the same key makes one retry safe.
+      let last = NOTE_LOST;
       for (let attempt = 0; attempt < 2; attempt += 1) {
         let raw: unknown;
         try {
           raw = await ui.sendAgentDm(input);
         } catch (error) {
-          if (attempt === 1) throw error;
+          last = error instanceof Error ? error.message : String(error);
           continue;
         }
         const answer = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
-        if (answer.status === "accepted") return;
-        if (answer.status === "refused") {
-          throw new Error(typeof answer.reason === "string" && answer.reason ? answer.reason : "Nexus did not send the note.");
-        }
+        const reason = typeof answer.reason === "string" && answer.reason.trim() ? answer.reason : null;
+        if (answer.status === "accepted") return { status: "accepted" };
+        if (answer.status === "refused") return { status: "refused", reason: reason ?? "Nexus did not send the note" };
+        last = reason ?? NOTE_LOST;
       }
-      throw new Error("Nexus did not confirm the note.");
+      return { status: "unknown", reason: last };
     },
     async listSkills(): Promise<readonly RoleSkillEntry[]> {
       const result = await ui.ctx.backend.invoke<SessionSkillsResult>("session_skills", { harness: "claude" });
@@ -99,4 +119,15 @@ export function createNexusRoleDriver(ui: RoleDriverUi): RoleAgentDriver {
 export function launchBootLine(projectId: string | null | undefined, jobRoleId?: string | null): string {
   const project = projectId?.trim();
   return bootLine(readProjectRoles(project || ""), project ? jobRoleId?.trim() || null : null);
+}
+
+/**
+ * The launch's one first prompt: the boot line, then (after a blank line) the
+ * operator's own prompt when one was typed. Both ride the exact launch, so
+ * the prompt can never reach another agent or be lost after a successful
+ * launch.
+ */
+export function launchFirstPrompt(bootLineText: string, operatorPrompt: string | null | undefined): string {
+  const typed = operatorPrompt?.trim();
+  return typed ? `${bootLineText}\n\n${typed}` : bootLineText;
 }

@@ -2,7 +2,23 @@ import { useSyncExternalStore } from "react";
 import { readProjectRoles, recordRoleChange, type RoleChange, type RoleJobKind } from "./projectRoles";
 import { planRoleSwitch, type RoleSwitchPlan } from "./roleLoads";
 
-export type RoleAgentRef = Readonly<{ agentId: string; name: string }>;
+/**
+ * One agent, pinned at admission: its stable id, its name, and the Gateway
+ * its project link was made on. Every call of a role switch (the role write,
+ * the note, a compensation) uses this same captured identity; nothing
+ * re-resolves "the current Gateway".
+ */
+export type RoleAgentRef = Readonly<{ agentId: string; name: string; gatewayUrl: string }>;
+
+/** A note's delivery, read once: "accepted" (Nexus gave a receipt),
+ *  "refused" (nothing was sent), "unknown" (it may have been sent). */
+export type RoleNoteOutcome =
+  | Readonly<{ status: "accepted" }>
+  | Readonly<{ status: "refused" | "unknown"; reason: string }>;
+
+/** Thrown by a fenced role write when the stored role is no longer the one
+ *  the write was decided against. Nothing was written. */
+export class RoleChangedElsewhereError extends Error {}
 
 export type RoleSkillEntry = Readonly<{ name: string; description: string }>;
 
@@ -23,10 +39,16 @@ export type ProjectJobRow = Readonly<{
  * auth roles.
  */
 export type RoleAgentDriver = Readonly<{
-  setJobRole(agent: RoleAgentRef, roleId: string | null): Promise<void>;
-  /** One message to the agent. The runtime delivers it now when the agent
-   *  is idle, after its current turn when it is working. */
-  sendNote(agent: RoleAgentRef, message: string, idempotencyKey: string): Promise<void>;
+  /**
+   * Writes the agent's Lens job role on `agent.gatewayUrl` only, and only if
+   * the stored value is still `fence.expected` (else RoleChangedElsewhereError,
+   * nothing written).
+   */
+  setJobRole(agent: RoleAgentRef, roleId: string | null, fence: Readonly<{ expected: string | null }>): Promise<void>;
+  /** One message to the agent on `agent.gatewayUrl`. The runtime delivers it
+   *  now when the agent is idle, after its current turn when it is working.
+   *  Never throws for a delivery answer: the outcome says what happened. */
+  sendNote(agent: RoleAgentRef, message: string, idempotencyKey: string): Promise<RoleNoteOutcome>;
   /** The skills available on this machine, for the Add skill picker. */
   listSkills?(): Promise<readonly RoleSkillEntry[]>;
   /** This project's jobs as the runtime knows them. */
@@ -63,18 +85,36 @@ export function useRoleAgentDriver(): RoleAgentDriver | null {
 
 export type RoleSide = Readonly<{ id: string; label: string }> | null;
 
-export type RoleSwitchResult = Readonly<{ change: RoleChange; plan: RoleSwitchPlan }>;
+export type RoleSwitchResult = Readonly<{
+  change: RoleChange;
+  plan: RoleSwitchPlan;
+  /** "accepted", or "unknown" when the role changed but Nexus could not
+   *  confirm the note: it may have arrived. */
+  note: "accepted" | "unknown";
+  /** Plain words for the operator when the note is unconfirmed. */
+  warning: string | null;
+}>;
+
+function message(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
 
 /**
- * Switches one agent's role in one project. The role and the note go
- * together: the role is set, then exactly one note is sent; if the note
- * cannot be sent the previous role is put back, so the agent is never left
- * between two roles. The project records who changed what and when.
+ * Switches one agent's role in one project. The agent identity and Gateway
+ * are captured once by the caller (`agent`) and used for every call. The
+ * role write is fenced on the value the operator saw (`fromRaw`). Then
+ * exactly one note is sent:
+ * - accepted: the change is recorded;
+ * - refused (nothing was sent): the role is put back, fenced on the value
+ *   just written, so a later change by someone else is never overwritten;
+ * - unknown (it may have been sent): nothing is undone; the change is
+ *   recorded as unconfirmed and the operator is told.
  */
 export async function switchAgentRole(input: {
   projectId: string;
   agent: RoleAgentRef;
-  /** The raw stored value, restored as-is if the note fails. */
+  /** The raw stored value the operator saw: the fence for the write and the
+   *  value a compensation restores. */
   fromRaw: string | null;
   from: RoleSide;
   to: RoleSide;
@@ -83,7 +123,9 @@ export async function switchAgentRole(input: {
   driver: RoleAgentDriver;
   now?: () => number;
 }): Promise<RoleSwitchResult> {
-  const { projectId, agent, driver } = input;
+  const { projectId, driver } = input;
+  const agent: RoleAgentRef = Object.freeze({ ...input.agent });
+  if (!agent.gatewayUrl) throw new Error(`${agent.name} has no Gateway on its project link; nothing was changed.`);
   const state = readProjectRoles(projectId);
   const plan = planRoleSwitch({
     state,
@@ -92,36 +134,49 @@ export async function switchAgentRole(input: {
     toLabel: input.to?.label ?? null,
     ownJobs: input.ownJobs,
   });
+  const written = input.to?.id ?? null;
   const at = (input.now ?? Date.now)();
-  await driver.setJobRole(agent, input.to?.id ?? null);
+  await driver.setJobRole(agent, written, { expected: input.fromRaw });
+  let outcome: RoleNoteOutcome;
   try {
-    await driver.sendNote(agent, plan.note, `lens-role-switch:${projectId}:${agent.agentId}:${at}`);
+    outcome = await driver.sendNote(agent, plan.note, `lens-role-switch:${projectId}:${agent.agentId}:${at}`);
   } catch (error) {
-    let restored = true;
-    try {
-      await driver.setJobRole(agent, input.fromRaw);
-    } catch {
-      restored = false;
-    }
-    const reason = error instanceof Error ? error.message : String(error);
-    throw new Error(
-      restored
-        ? `The note could not be sent, so ${agent.name} keeps its old role. ${reason}`
-        : `The note could not be sent and the old role could not be put back. ${reason}`,
-    );
+    // A throw is not a refusal: the note may have gone.
+    outcome = { status: "unknown", reason: message(error) };
   }
+  if (outcome.status === "refused") {
+    try {
+      await driver.setJobRole(agent, input.fromRaw, { expected: written });
+    } catch (error) {
+      throw new Error(
+        error instanceof RoleChangedElsewhereError
+          ? `The note was refused (${outcome.reason}). ${agent.name}'s role was changed again meanwhile, so it was left as it is now.`
+          : `The note was refused (${outcome.reason}) and the old role could not be put back: ${message(error)}`,
+      );
+    }
+    throw new Error(`The note was refused, so ${agent.name} keeps its old role. ${outcome.reason}`);
+  }
+  const unknown = outcome.status === "unknown";
   const change = recordRoleChange(projectId, {
     agentId: agent.agentId,
     agentName: agent.name,
     fromRoleId: input.from?.id ?? null,
     fromLabel: input.from?.label ?? "No role",
-    toRoleId: input.to?.id ?? null,
+    toRoleId: written,
     toLabel: input.to?.label ?? "No role",
     at,
     by: input.by,
     note: plan.note,
+    noteStatus: unknown ? "unknown" : "accepted",
   });
-  return { change, plan };
+  return {
+    change,
+    plan,
+    note: unknown ? "unknown" : "accepted",
+    warning: unknown
+      ? `${agent.name}'s role changed, but Nexus could not confirm the note (${outcome.status === "unknown" ? outcome.reason : ""}). It may have arrived; check ${agent.name}'s session before sending it again.`
+      : null,
+  };
 }
 
 export function resetRoleAgentDriverForTest(): void {

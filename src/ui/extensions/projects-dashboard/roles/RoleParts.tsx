@@ -3,8 +3,8 @@ import { BookOpen, Copy, Plus, Puzzle, User, X } from "lucide-react";
 import { Button } from "@/ui/design/primitives/controls";
 import { Popover, PopoverContent, PopoverTrigger } from "@/ui/design/primitives/overlays";
 import { JobRoleIcon, jobRoleColorVar } from "@/ui/design/patterns/badges/jobRoleVisuals";
-import type { JobRoleDefinition } from "@/stores/workbench/appChrome/jobRolesSettings";
-import type { RoleSkillEntry } from "@/stores/roles";
+import type { JobRoleDefinition } from "@/ui/extensions/host";
+import type { RoleSkillEntry } from "@/ui/extensions/host";
 
 export type SkillLibrary =
   | { state: "loading" }

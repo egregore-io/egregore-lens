@@ -11,7 +11,8 @@ import type { NexusUi } from "../runtime";
 import { NewAgentModal } from "./NewAgentModal";
 import { addBaseSkill, addRoleSkill, resetProjectRolesStoreForTest } from "@/stores/roles";
 
-// R-012: every launch's first prompt is the one boot line naming the skills.
+// R-012: every launch's first prompt starts with the one boot line naming the
+// skills; a typed prompt follows it in the same launch.
 const BOOT = "Load skills: lens-projects, nexus-bus, lens-commands";
 
 afterEach(() => {
@@ -115,16 +116,15 @@ describe("NewAgentModal — launch option contract", () => {
           const expected = {
             kind,
             name: "launch-contract-agent",
-            initialPrompt: BOOT,
+            initialPrompt: withPrompt ? `${BOOT}\n\nRead <var.cwd>.\nKeep Unicode: λ` : BOOT,
             ...(headless ? { headless: true } : {}),
           };
           expect(invoke).toHaveBeenCalledWith("agent_launch", expected);
           expect(onLaunched).not.toHaveBeenCalled();
           finish({ name: "launch-contract-agent", sessionId: "s_launch_probe" });
           await vi.waitFor(() => expect(onLaunched).toHaveBeenCalledExactlyOnceWith("launch-contract-agent"));
-          // The operator's own prompt follows the boot line as one DM.
-          if (withPrompt) expect(send).toHaveBeenCalledExactlyOnceWith("dm", "launch-contract-agent", "Read <var.cwd>.\nKeep Unicode: λ");
-          else expect(send).not.toHaveBeenCalled();
+          // The operator's prompt rides the same exact launch: no second send.
+          expect(send).not.toHaveBeenCalled();
 
           // The optional composed gate consumes actual modal output, not a
           // second hand-written request that could drift from this component.
@@ -199,7 +199,7 @@ describe("NewAgentModal — scenarios", () => {
     });
   });
 
-  it("initial prompt is progressive disclosure and follows the boot line as a DM", async () => {
+  it("initial prompt is progressive disclosure and rides the launch after the boot line", async () => {
     const { ui, invoke, send } = makeUi();
     renderModal(ui);
 
@@ -217,10 +217,10 @@ describe("NewAgentModal — scenarios", () => {
       expect(invoke).toHaveBeenCalledWith("agent_launch", {
         kind: "claude",
         name: "ada",
-        initialPrompt: BOOT,
+        initialPrompt: `${BOOT}\n\nRead the plan.`,
       });
     });
-    await vi.waitFor(() => expect(send).toHaveBeenCalledExactlyOnceWith("dm", "ada", "Read the plan."));
+    expect(send).not.toHaveBeenCalled();
   });
 
   it("join-on-boot adds the launched agent to each selected channel", async () => {

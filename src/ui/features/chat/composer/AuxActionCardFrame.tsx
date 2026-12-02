@@ -126,9 +126,12 @@ export function AuxActionCardPager({
           onPointerDown: () => onPressStart(direction),
           onMouseDown: () => onPressStart(direction),
           onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => {
-            if (event.key === " " || event.key === "Enter") {
-              onPressStart(direction);
+            if (event.key !== " " && event.key !== "Enter") return;
+            if (event.repeat) {
+              event.preventDefault();
+              return;
             }
+            onPressStart(direction);
           },
         }
       : {};

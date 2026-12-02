@@ -228,9 +228,12 @@ export function WaitingAgentToast({
     onPointerDown: () => pressGuard.beginPress(request.key, action),
     onMouseDown: () => pressGuard.beginPress(request.key, action),
     onKeyDown: (event: ReactKeyboardEvent) => {
-      if (event.key === " " || event.key === "Enter") {
-        pressGuard.beginPress(request.key, action);
+      if (event.key !== " " && event.key !== "Enter") return;
+      if (event.repeat) {
+        event.preventDefault();
+        return;
       }
+      pressGuard.beginPress(request.key, action);
     },
     onClick: () => {
       if (!pressGuard.consumeClick(request.key, action)) return;

@@ -99,7 +99,6 @@ function makeRealLayoutPort(initialState: WorkbenchLayoutState): LayoutPort & {
     moveFloatingOverlay() {},
     closeFloatingSurface() {},
     snapSurface() {},
-    openNativeSurfaceWindow: async () => {},
   };
 }
 

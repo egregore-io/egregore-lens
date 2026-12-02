@@ -10,12 +10,6 @@ import type {
   WorkbenchLayoutState,
 } from "@/ui/workbench/protocol";
 
-export type NativeSurfaceWindowInput = {
-  surfaceId: string;
-  title?: string;
-  bounds?: Partial<WindowBounds>;
-};
-
 // ---------------------------------------------------------------------------
 // LayoutPort - the ONLY owner of structural tiled layout.
 //
@@ -94,6 +88,4 @@ export type LayoutPort = {
     targetRegion: FloatingDockTarget,
   ): void;
   snapSurface(surfaceId: string, target: FloatingDockTarget): void;
-
-  openNativeSurfaceWindow(input: NativeSurfaceWindowInput): Promise<void>;
 };

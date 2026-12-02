@@ -10,7 +10,6 @@ export function pickLayoutCommands(port: LayoutPort): SurfaceContractLayoutActio
     closeSurface: port.closeSurface,
     splitSurface: port.splitSurface,
     floatSurface: port.floatSurface,
-    openNativeSurfaceWindow: port.openNativeSurfaceWindow,
   };
 }
 
@@ -24,7 +23,6 @@ export function useLayoutCommands(port: LayoutPort): SurfaceContractLayoutAction
       port.closeSurface,
       port.splitSurface,
       port.floatSurface,
-      port.openNativeSurfaceWindow,
     ],
   );
 }

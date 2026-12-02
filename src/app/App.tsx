@@ -4,7 +4,6 @@ import "@/ui/workbench/views";
 import "@/ui/workbench/overlays/register";
 import "@/ui/extensions/bundled";
 import { WorkbenchShell } from "@/ui/workbench/chrome";
-import { NativePaneWindow } from "@/ui/workbench/chrome/NativePaneWindow";
 import { TilingSmokeHarness } from "@/ui/workbench/TilingSmokeHarness";
 import { ChatSimHarness } from "@/app/ChatSimHarness";
 import { WireApp } from "@/testing/wire/WireApp";
@@ -40,7 +39,6 @@ export default function App() {
     typeof window !== "undefined"
       ? new URLSearchParams(window.location.search)
       : null;
-  const nativePaneWindow = search?.get("window") === "pane";
 
   // Backend-free layout smoke harness (browser smoke matrix).
   if (search?.get("tiling-smoke") === "1") {
@@ -83,11 +81,8 @@ export default function App() {
         <WindowStoreProvider>
           <SessionStoreProvider>
             <TooltipProvider>
-              {nativePaneWindow ? (
-                <><NativePaneWindow /><ToastHost /></>
-              ) : (
-                <><UsageMonitorHost /><WorkbenchShell toasts={<WorkbenchToasts startBackgroundRequests />} /></>
-              )}
+              <UsageMonitorHost />
+              <WorkbenchShell toasts={<WorkbenchToasts startBackgroundRequests />} />
               <ControlRequestsHost />
             </TooltipProvider>
           </SessionStoreProvider>

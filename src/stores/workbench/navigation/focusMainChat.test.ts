@@ -96,7 +96,6 @@ function makeRealLayoutPort(initialState: WorkbenchLayoutState): LayoutPort & {
       state = dockFloatingSurface(state, surfaceId, regionId, ids);
     },
     snapSurface() {},
-    openNativeSurfaceWindow: async () => {},
   };
 }
 

@@ -2121,34 +2121,55 @@ export function floatSurface(
   const surface = state.surfaces[surfaceId];
   if (!surface || surface.closePolicy === "locked") return state;
   const regionId = findSurfaceRegion(state, surfaceId);
-  if (!regionId) return state;
+  const preservedRegionId = regionId
+    ? null
+    : ((["right", "bottom", "left"] as const).find((id) => {
+        const candidate = state.regions[id];
+        return (
+          candidate.mode !== "open" &&
+          Boolean(candidate.previousTree && findLeaf(candidate.previousTree, surfaceId))
+        );
+      }) ?? null);
+  const effectiveRegionId = regionId ?? preservedRegionId;
+  if (!effectiveRegionId) return state;
 
-  const region = cloneRegion(state.regions[regionId]);
-  const sourceLeaf = region.tree ? findLeaf(region.tree, surfaceId) : null;
+  const region = cloneRegion(state.regions[effectiveRegionId]);
+  const sourceTree = regionId ? region.tree : (region.previousTree ?? null);
+  const sourceLeaf = sourceTree ? findLeaf(sourceTree, surfaceId) : null;
   const tabIndex = sourceLeaf
     ? leafSurfaceIds(sourceLeaf).indexOf(surfaceId)
     : -1;
   const returnTo: FloatingSnapAnchor = {
-    region: regionId === "left" ? "main" : regionId,
+    region: effectiveRegionId === "left" ? "main" : effectiveRegionId,
     ...(sourceLeaf ? { leafId: sourceLeaf.id } : {}),
     ...(tabIndex >= 0 ? { tabIndex } : {}),
   };
 
-  const nextTree = region.tree ? closeLeaf(region.tree, surfaceId) : null;
   let next: WorkbenchLayoutState;
-  if (nextTree === null && isOptionalRegion(regionId)) {
-    next = withRegion(state, regionId, {
-      ...region,
-      mode: "closed",
-      tree: null,
-      previousTree: null,
-      activeSurfaceId: null,
-    });
+  if (regionId) {
+    const nextTree = region.tree ? closeLeaf(region.tree, surfaceId) : null;
+    if (nextTree === null && isOptionalRegion(regionId)) {
+      next = withRegion(state, regionId, {
+        ...region,
+        mode: "closed",
+        tree: null,
+        previousTree: null,
+        activeSurfaceId: null,
+      });
+    } else {
+      next = withRegion(state, regionId, {
+        ...region,
+        tree: nextTree,
+        activeSurfaceId: firstSurfaceId(nextTree),
+      });
+    }
   } else {
-    next = withRegion(state, regionId, {
+    const nextPrevious = region.previousTree
+      ? closeLeaf(region.previousTree, surfaceId)
+      : null;
+    next = withRegion(state, effectiveRegionId, {
       ...region,
-      tree: nextTree,
-      activeSurfaceId: firstSurfaceId(nextTree),
+      previousTree: nextPrevious,
     });
   }
 
@@ -2165,7 +2186,7 @@ export function floatSurface(
     ...(next.maximized?.surfaceId === surfaceId ? { maximized: null } : {}),
     floating: [...next.floating, overlay],
     activeSurfaceId: surfaceId,
-    activeRegionId: regionId,
+    activeRegionId: effectiveRegionId,
   }, ids);
 }
 

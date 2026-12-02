@@ -486,46 +486,6 @@
     letter-spacing: 0.025em;
     color: var(--lens-text-muted);
   }
-
-  /* ------------------------------------------------------------------ */
-  /* Native pane window (NativePaneWindow.tsx)                           */
-  /* ------------------------------------------------------------------ */
-
-  .lens-shell-pane-titlebar {
-    display: flex;
-    height: var(--lens-size-titlebar);
-    flex-shrink: 0;
-    user-select: none;
-    align-items: center;
-    border-bottom: var(--lens-border-width) solid var(--lens-border-subtle);
-    background-color: var(--lens-bg-secondary);
-  }
-
-  .lens-shell-pane-title {
-    padding-inline: var(--lens-space-3);
-    font-size: var(--lens-text-xs);
-    line-height: 1.35;
-    font-weight: 500;
-    color: var(--lens-text-muted);
-  }
-
-  .lens-shell-pane-window-button {
-    height: var(--lens-space-8);
-    min-height: var(--lens-space-8);
-    width: 36px;
-    min-width: 36px;
-    border-radius: 0;
-    color: var(--lens-text-muted);
-  }
-
-  .lens-shell-pane-window-button:hover {
-    background-color: var(--lens-bg-hover);
-    color: var(--lens-text-primary);
-  }
-
-  .lens-shell-pane-main {
-    overflow: hidden;
-  }
 }
 
 @layer lens-features {

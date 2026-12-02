@@ -71,7 +71,6 @@ function mockPort(state: WorkbenchLayoutState): LayoutPort {
     closeFloatingSurface: vi.fn(),
     dockFloatingSurface: vi.fn(),
     snapSurface: vi.fn(),
-    openNativeSurfaceWindow: vi.fn(async () => {}),
   };
 }
 
@@ -392,9 +391,8 @@ describe("keyboard reachability", () => {
     for (const key of ["Ctrl+K Ctrl+M", "Ctrl+\\", "Ctrl+Shift+\\", "Ctrl+K Ctrl+T", "Ctrl+K Ctrl+F", "Ctrl+K Ctrl+L", "Ctrl+W"]) {
       expect(text, key).toContain(key);
     }
-    const detach = within(menu).getByRole("menuitem", { name: /Pop out to its own window/ });
-    expect(detach.getAttribute("aria-disabled")).toBe("true");
-    expect(detach.textContent).toContain("a separate window cannot return this pane");
+    expect(within(menu).queryByRole("menuitem", { name: /Pop out to its own window/ })).toBeNull();
+    expect(within(menu).getByRole("menuitem", { name: /Pop out/ })).toBeTruthy();
     expect(text).toMatch(/in the right rail/i);
     expect(text).not.toMatch(/dock/i);
   });

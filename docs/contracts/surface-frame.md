@@ -33,6 +33,12 @@ surface supplies only its INDIVIDUAL items, as data. One row, about 36 px:
   corner capsule. It draws no second row of its own. When two rail panes
   are paired in a split, each draws its own row; an expanded rail pane
   draws its own row too, so Restore is on it.
+- v23 rail pair: Split right / Split down in the right rail pair the pane
+  with another open tab of its stack (the next, else the previous) instead
+  of opening a copy; with no other tab the second pane is the New pane
+  picker. The second pane (the companion) carries Swap (trade with the
+  showing tab beside it) and × (back to the tab strip; it is not closed).
+  The rail widens while the pair sits side by side.
 - A surface never draws expand, split, pop out, dock or close.
 
 ## Invariants

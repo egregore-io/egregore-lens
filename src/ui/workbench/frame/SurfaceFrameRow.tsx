@@ -398,6 +398,8 @@ export type SurfaceFrameRowProps = Omit<HTMLAttributes<HTMLElement>, "title"> & 
   showIdentity?: boolean;
   /** Controls drawn just before the corner capsule (v23: the main chat's ⓘ Brief). */
   beforeCapsule?: ReactNode;
+  /** v23 rail pair: the companion's Swap and ×, drawn just before the capsule. */
+  companionControls?: ReactNode;
 };
 
 export function SurfaceFrameRow({
@@ -414,6 +416,7 @@ export function SurfaceFrameRow({
   onTitleDoubleClick,
   showIdentity = true,
   beforeCapsule,
+  companionControls,
   className,
   ...rowProps
 }: SurfaceFrameRowProps) {
@@ -492,6 +495,11 @@ export function SurfaceFrameRow({
       {beforeCapsule ? (
         <div className="lens-surface-frame-before-capsule" data-frame-before-capsule>
           {beforeCapsule}
+        </div>
+      ) : null}
+      {companionControls ? (
+        <div className="lens-surface-frame-companion" data-frame-companion>
+          {companionControls}
         </div>
       ) : null}
       {rowActions.length > 0 || hasMenu ? (

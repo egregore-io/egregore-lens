@@ -13,6 +13,7 @@ import {
 } from "@/stores/workbench/explorer/previewPlacement";
 import {
   cardinalOccupant,
+  findLeaf,
   isTileLeaf,
   regionHasExclusiveOccupant,
   singletonReturnConflict,
@@ -29,6 +30,7 @@ type FramePort = Pick<
   | "state"
   | "closeSurface"
   | "splitSurface"
+  | "pairSurface"
   | "moveSurface"
   | "maximizeSurface"
   | "restoreMaximizedSurface"
@@ -66,6 +68,34 @@ export function placementOfTiledSurface(port: Pick<LayoutPort, "state">, surface
   }
   if (state.floating.some((overlay) => overlay.ref.surfaceId === surfaceId)) return "overlay";
   return null;
+}
+
+/**
+ * v23 rail split (register A-010, A-011, B-080, B-081): in the right rail,
+ * Split right / Split down pair the pane with ANOTHER open tab of its stack
+ * (the next tab, else the previous one) instead of opening a copy of it.
+ * With no other tab, the second pane is the New pane picker: the prompt to
+ * open one. Elsewhere a split still opens a copy, as before.
+ */
+export function railSplit(
+  port: Pick<FramePort, "state" | "splitSurface" | "pairSurface">,
+  sourceSurfaceId: string,
+  direction: "row" | "column",
+): void {
+  const leaf = findLeaf(port.state.regions.right.tree, sourceSurfaceId);
+  const stack = leaf ? (leaf.tabSurfaceIds?.length ? leaf.tabSurfaceIds : [leaf.surfaceId]) : [];
+  const at = stack.indexOf(sourceSurfaceId);
+  const companion = at >= 0 ? (stack[at + 1] ?? stack[at - 1]) : undefined;
+  if (companion && port.pairSurface) {
+    port.pairSurface(sourceSurfaceId, companion, direction);
+    return;
+  }
+  port.splitSurface(sourceSurfaceId, direction, {
+    kind: "picker",
+    title: "New pane",
+    placement: "tab",
+    regionAffinity: "right",
+  });
 }
 
 function regionOf(port: Pick<LayoutPort, "state">, surfaceId: string): Exclude<RegionId, "left"> | null {
@@ -188,11 +218,13 @@ export function surfaceFramePolicyFor({
     },
     "split-right": () => {
       restoreHiddenOwner();
-      port.splitSurface(surface.id, "row", surfaceOpenInputFromInstance(surface));
+      if (regionId === "right") railSplit(port, surface.id, "row");
+      else port.splitSurface(surface.id, "row", surfaceOpenInputFromInstance(surface));
     },
     "split-down": () => {
       restoreHiddenOwner();
-      port.splitSurface(surface.id, "column", surfaceOpenInputFromInstance(surface));
+      if (regionId === "right") railSplit(port, surface.id, "column");
+      else port.splitSurface(surface.id, "column", surfaceOpenInputFromInstance(surface));
     },
     "move-to-main": () => {
       restoreHiddenOwner();

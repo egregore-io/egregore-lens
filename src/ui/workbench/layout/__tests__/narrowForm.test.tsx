@@ -95,15 +95,15 @@ it("dismisses the right overlay on a press outside it", () => {
 
 it("widens the right rail while two of its panes sit side by side, and only then", () => {
   const harness = mount();
-  const flex = () => harness.side()?.style.flex ?? "";
-  const base = flex();
+  const sideFlex = () => harness.side()?.style.flex ?? "";
+  const base = sideFlex();
   const right = harness.layout.state.regions.right;
   expect(base).toBe(`0 0 ${right.size * 100}%`);
   act(() => {
     harness.layout.splitSurface(right.activeSurfaceId!, "row", { kind: "terminal", title: "Terminal B", regionAffinity: "right" });
   });
   expect(harness.side()?.dataset.railPair).toBe("row");
-  expect(flex()).toBe(`0 0 ${Math.min(right.size * 1.75, 0.58) * 100}%`);
+  expect(sideFlex()).toBe(`0 0 ${Math.min(right.size * 1.75, 0.58) * 100}%`);
   // The saved size is unchanged.
   expect(harness.layout.state.regions.right.size).toBe(right.size);
 });

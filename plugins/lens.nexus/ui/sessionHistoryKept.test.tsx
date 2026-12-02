@@ -480,8 +480,8 @@ it("T-604: keeps recently opened exact session observers warm (LRU bounded, flus
     await ui.store.refresh();
     invoke.mockClear();
 
-    // Release 6 exact observers -> all stay warm (0 observe_stop calls).
-    for (let i = 0; i < 6; i += 1) {
+    // Release 5 exact observers -> all stay warm (0 observe_stop calls).
+    for (let i = 0; i < 5; i += 1) {
       const rel = ui.retainSessionObserver(`agent-${i}`, `s_${i}`, {
         agentId: `a_${i}`,
         sessionId: `s_${i}`,
@@ -498,8 +498,8 @@ it("T-604: keeps recently opened exact session observers warm (LRU bounded, flus
       sessionId: "s_0",
       gatewayUrl: gateway,
     });
-    // Opening & releasing agent-6 + agent-7 exceeds cap (6) -> evicts oldest warm (agent-1).
-    for (const i of [6, 7]) {
+    // Opening & releasing agent-5 + agent-6 exceeds cap (5) -> evicts oldest warm (agent-1).
+    for (const i of [5, 6]) {
       const rel = ui.retainSessionObserver(`agent-${i}`, `s_${i}`, {
         agentId: `a_${i}`,
         sessionId: `s_${i}`,
@@ -520,7 +520,7 @@ it("T-604: keeps recently opened exact session observers warm (LRU bounded, flus
     const stopped = invoke.mock.calls
       .filter(([verb]) => verb === "observe_stop")
       .map(([, args]) => (args as { name?: string }).name);
-    expect(stopped.length).toBeGreaterThanOrEqual(5);
+    expect(stopped).toHaveLength(5);
     hold0();
     await Promise.resolve();
   } finally {

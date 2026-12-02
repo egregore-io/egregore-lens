@@ -15,6 +15,8 @@ import {
 import type { WorkspaceFileReadResult } from "@/lib/types";
 import { useLensRuntimeOptional } from "@/runtime";
 import {
+  clearSurfacePreserving,
+  isSurfacePreserving,
   useFileEditing,
   type ChatSide,
   type FileEditWriter,
@@ -140,6 +142,7 @@ export function FileViewer({
   onDiscardBinaryFileEdit,
   onBinaryFileSaved,
   surfaceId = null,
+  sessionId = null,
   cwd = null,
   previewPlacement,
   activeChatSide = "left",
@@ -158,6 +161,7 @@ export function FileViewer({
   projectRoot?: string | null;
   projectId?: string | null;
   surfaceId?: string | null;
+  sessionId?: string | null;
   cwd?: string | null;
   openPaths: readonly string[];
   activePath: string | null;
@@ -288,6 +292,8 @@ export function FileViewer({
   const MAX_PDF_EDIT_BYTES = 50 * 1024 * 1024;
   const pdfOversize = Boolean(isPdfFile && file && file.size_bytes > MAX_PDF_EDIT_BYTES);
   const fileEditing = useFileEditing({
+    surfaceId,
+    sessionId,
     canEdit: canEditFile && !versionPreview && !isPdfFile && !isBinarySeated,
     file,
     openEdit: onOpenFileEdit,
@@ -297,6 +303,8 @@ export function FileViewer({
     owner: fileEditOwner,
   });
   const pdfEditing = useBinaryPdfEditing({
+    surfaceId,
+    sessionId,
     enabled: Boolean(isPdfFile && canEditFile && !versionPreview && !pdfOversize),
     file: isPdfFile ? file : null,
     selectedPath: isPdfFile ? activePath : null,
@@ -312,6 +320,7 @@ export function FileViewer({
   });
   const binaryEditing = useBinaryFileEditing({
     surfaceId,
+    sessionId,
     file,
     seatedEditor,
     canEdit: canEditFile && !versionPreview && isBinarySeated,
@@ -322,6 +331,13 @@ export function FileViewer({
     onDiscardBinaryFileEdit,
     onBinaryFileSaved,
   });
+  // Clear relocation/suspension markers once every child editor hook (and
+  // PdfFileViewer, whose mount effect runs before FileViewer's) has hydrated.
+  useEffect(() => {
+    if (surfaceId && isSurfacePreserving(surfaceId)) {
+      clearSurfacePreserving(surfaceId);
+    }
+  }, [surfaceId]);
   const activeEditor = isBinarySeated ? binaryEditing : isPdfFile ? pdfEditing : fileEditing;
   const activeEditing = activeEditor.editing;
   const activeDirty = activeEditor.dirty;
@@ -1092,6 +1108,7 @@ export function FileViewer({
         </div>
       ) : fileType === "pdf" ? (
         <PdfFileViewer
+          surfaceId={surfaceId}
           file={displayedFile}
           projectRoot={projectRoot}
           projectId={projectId}

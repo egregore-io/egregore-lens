@@ -181,6 +181,7 @@ export function ExplorerSurface({
           projectRoot={activeProjectRoot}
           projectId={activeProjectId}
           surfaceId={surfaceId}
+          sessionId={explorer.sessionId}
           cwd={explorer.workingDir ?? activeProjectRoot}
           renderReview={(file, kind) => (
             <Suspense fallback={<div role="status" aria-label="Opening file review" />}>

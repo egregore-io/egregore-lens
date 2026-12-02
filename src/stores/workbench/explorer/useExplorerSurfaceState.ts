@@ -44,8 +44,11 @@ import type { SurfaceInstanceStateContract } from "@/ui/workbench/contracts";
 import { readFilesSurfaceState } from "@/ui/features/files/filesSurfaceState";
 import {
   clearRelocatedSnapshots,
-  isSurfaceRelocating,
+  clearSurfacePreserving,
+  isRelocatedSnapshotValidForSession,
+  isSurfacePreserving,
   peekRelocatedExplorerSnapshot,
+  retireSuspendedFilesSurface,
   saveRelocatedExplorerSnapshot,
   usePreviewPlacementMode,
 } from "./previewPlacement";
@@ -179,10 +182,23 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
   const surfaceId = binding.surfaceId ?? null;
   const surfaceIdRef = useRef(surfaceId);
   surfaceIdRef.current = surfaceId;
+  const sessionIdRef = useRef(sessionId);
+  sessionIdRef.current = sessionId;
   const initialRelocatedRef = useRef<ReturnType<typeof peekRelocatedExplorerSnapshot>>(
-    surfaceId && isSurfaceRelocating(surfaceId)
-      ? peekRelocatedExplorerSnapshot(surfaceId)
-      : null,
+    (() => {
+      if (!surfaceId || !isSurfacePreserving(surfaceId)) return null;
+      const candidate = peekRelocatedExplorerSnapshot(surfaceId);
+      if (!candidate) return null;
+      if (!isRelocatedSnapshotValidForSession(candidate.sessionId, sessionId)) {
+        // Non-pinned Files tab was hidden across a main-session switch:
+        // retire the stale session's visit & any suspended binary grant, while
+        // letting useFileEditing surface any unsaved text as a Copy/Discard
+        // retired draft without carrying the old writer into the new session.
+        retireSuspendedFilesSurface(surfaceId, { keepTextDraftForRecovery: true });
+        return null;
+      }
+      return candidate;
+    })(),
   );
   const [activeFile, setActiveFile] = useState<WorkspaceFileReadResult | null>(
     () => initialRelocatedRef.current?.activeFile ?? null,
@@ -228,26 +244,35 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
       previewCache,
       selectedPaths: [...selectedPathsRef.current.entries()],
       fileVisit,
+      sessionId,
     });
-  }, [activeFile, fileVisit, previewCache, surfaceId]);
+  }, [activeFile, fileVisit, previewCache, sessionId, surfaceId]);
+
+  useEffect(() => {
+    if (surfaceId && isSurfacePreserving(surfaceId)) {
+      clearSurfacePreserving(surfaceId);
+    }
+  }, [surfaceId]);
 
   // Reads for a file visit. The selected-path record and every publication of
   // the result belong to that visit only: a read that returns after the user
   // moved on changes nothing.
   // Unmounting retires every pending completion of this pane (unless relocating
-  // across layout regions, in which case state transfers intact to the new mount).
+  // across layout regions or suspended as a background tab, in which case state
+  // transfers intact to the next mount).
   const paneAliveRef = useRef(true);
   useEffect(() => {
     paneAliveRef.current = true;
     return () => {
       const currentSurfaceId = surfaceIdRef.current;
-      if (currentSurfaceId && isSurfaceRelocating(currentSurfaceId)) {
+      if (currentSurfaceId && isSurfacePreserving(currentSurfaceId)) {
         saveRelocatedExplorerSnapshot(currentSurfaceId, {
           visitId: visitIdRef.current,
           activeFile: activeFileRef.current,
           previewCache: previewCacheRef.current,
           selectedPaths: [...selectedPathsRef.current.entries()],
           fileVisit: fileVisitRef.current,
+          sessionId: sessionIdRef.current,
         });
         return;
       }
@@ -537,8 +562,6 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
   // backend about THIS session: a cached files map, a `{}` read or a session id
   // proves neither binding nor writability.
   const fileEditWriter: FileEditWriter | null = sessionId ? null : "workspace";
-  const sessionIdRef = useRef(sessionId);
-  sessionIdRef.current = sessionId;
 
   // The workspace route alone: the exact bytes of the path the user selected in
   // this visit, admitted by the host, and their grant.

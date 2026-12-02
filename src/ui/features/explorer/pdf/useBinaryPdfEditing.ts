@@ -4,6 +4,13 @@ import { useLensRuntimeOptional } from "@/runtime";
 import { createUserActionId, emitUserAction } from "@/stores/userActions";
 import { toast as showToast } from "@/stores/toasts";
 import type { FileSaveOutcome } from "@/stores/workbench/explorer";
+import {
+  clearRelocatedPdfEditSnapshot,
+  isRelocatedSnapshotValidForSession,
+  isSurfacePreserving,
+  peekRelocatedPdfEditSnapshot,
+  saveRelocatedPdfEditSnapshot,
+} from "@/stores/workbench/explorer/previewPlacement";
 import { sha256Hex } from "./pdfSha256";
 
 export interface PdfBaselineInfo {
@@ -78,6 +85,8 @@ function baselineMatchesGrant(
 }
 
 export function useBinaryPdfEditing({
+  surfaceId,
+  sessionId,
   enabled,
   file,
   selectedPath,
@@ -87,6 +96,8 @@ export function useBinaryPdfEditing({
   onOpenPath,
   onAfterSave,
 }: {
+  surfaceId?: string | null;
+  sessionId?: string | null;
   enabled: boolean;
   file: WorkspaceFileReadResult | null;
   /** The exact path spelled by the user in Files (distinct from resolved file.path for symlinks). */
@@ -101,17 +112,43 @@ export function useBinaryPdfEditing({
   onAfterSave?: () => void;
 }) {
   const runtime = useLensRuntimeOptional();
-  const [grant, setGrant] = useState<BinaryGrantBinding | null>(null);
+  const initialRelocatedRef = useRef(
+    (() => {
+      if (!surfaceId || !isSurfacePreserving(surfaceId)) return null;
+      const candidate = peekRelocatedPdfEditSnapshot(surfaceId);
+      if (!candidate) return null;
+      if (!isRelocatedSnapshotValidForSession(candidate.sessionId, sessionId)) {
+        clearRelocatedPdfEditSnapshot(surfaceId);
+        return null;
+      }
+      return candidate;
+    })(),
+  );
+  const initial = initialRelocatedRef.current;
+
+  const [grant, setGrant] = useState<BinaryGrantBinding | null>(
+    () => initial?.grant ?? null,
+  );
   const [opening, setOpening] = useState(false);
-  const [dirty, setDirty] = useState(false);
-  const [structuralDirty, setStructuralDirty] = useState(false);
-  const [confirmingSave, setConfirmingSave] = useState(false);
+  const [dirty, setDirty] = useState(() => initial?.dirty ?? false);
+  const [structuralDirty, setStructuralDirty] = useState(
+    () => initial?.structuralDirty ?? false,
+  );
+  const [confirmingSave, setConfirmingSave] = useState(
+    () => initial?.confirmingSave ?? false,
+  );
   const [savePending, setSavePending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(() => initial?.error ?? null);
   const [openError, setOpenError] = useState<string | null>(null);
-  const [hasDigitalSignature, setHasDigitalSignature] = useState(false);
-  const [signedWriteConsentKey, setSignedWriteConsentKey] = useState<string | null>(null);
-  const [signedDecisionRequired, setSignedDecisionRequired] = useState(false);
+  const [hasDigitalSignature, setHasDigitalSignature] = useState(
+    () => initial?.hasDigitalSignature ?? false,
+  );
+  const [signedWriteConsentKey, setSignedWriteConsentKey] = useState<string | null>(
+    () => initial?.signedWriteConsentKey ?? null,
+  );
+  const [signedDecisionRequired, setSignedDecisionRequired] = useState(
+    () => initial?.signedDecisionRequired ?? false,
+  );
   const [attemptId, setAttemptId] = useState(0);
 
   // Never send a numeric selection counter as a host admission token.
@@ -120,7 +157,8 @@ export function useBinaryPdfEditing({
   const filePath = file?.path ?? null;
 
   const bridgeRef = useRef<PdfEditorBridge | null>(null);
-  const grantRef = useRef<BinaryGrantBinding | null>(null);
+  const grantRef = useRef<BinaryGrantBinding | null>(initial?.grant ?? null);
+  grantRef.current = grant;
   const actionIdRef = useRef<string | null>(null);
   const savePendingRef = useRef(false);
   const saveTokenRef = useRef(0);
@@ -130,9 +168,37 @@ export function useBinaryPdfEditing({
   const errorRef = useRef<string | null>(null);
   const openErrorRef = useRef<string | null>(null);
   const genRef = useRef(0);
-  const mutationRevisionRef = useRef(0);
-  const hasDigitalSignatureRef = useRef(false);
-  const signedWriteConsentKeyRef = useRef<string | null>(null);
+  const mutationRevisionRef = useRef(initial?.mutationRevision ?? 0);
+  const hasDigitalSignatureRef = useRef(initial?.hasDigitalSignature ?? false);
+  const signedWriteConsentKeyRef = useRef<string | null>(
+    initial?.signedWriteConsentKey ?? null,
+  );
+  const surfaceIdRef = useRef(surfaceId ?? null);
+  surfaceIdRef.current = surfaceId ?? null;
+  const sessionIdRef = useRef(sessionId);
+  sessionIdRef.current = sessionId;
+  const runtimeRef = useRef(runtime);
+  runtimeRef.current = runtime;
+  const pdfStateRef = useRef({
+    grant,
+    dirty,
+    structuralDirty,
+    confirmingSave,
+    error,
+    hasDigitalSignature,
+    signedWriteConsentKey,
+    signedDecisionRequired,
+  });
+  pdfStateRef.current = {
+    grant,
+    dirty,
+    structuralDirty,
+    confirmingSave,
+    error,
+    hasDigitalSignature,
+    signedWriteConsentKey,
+    signedDecisionRequired,
+  };
   const filePathRef = useRef(filePath);
   filePathRef.current = filePath;
   const fileRef = useRef(file);
@@ -161,24 +227,108 @@ export function useBinaryPdfEditing({
     editing && hasDigitalSignature && !hasValidSignedWriteConsent,
   );
 
-  // Retire all pending work on unmount.
+  // Keep the host-owned PDF edit handoff snapshot up to date while editing.
+  useEffect(() => {
+    if (!surfaceId) return;
+    if (grant) {
+      const discardFn = runtimeRef.current?.workspace?.discardBinaryFileEdit;
+      saveRelocatedPdfEditSnapshot(surfaceId, {
+        grant,
+        dirty,
+        structuralDirty,
+        confirmingSave,
+        error,
+        hasDigitalSignature,
+        signedWriteConsentKey,
+        signedDecisionRequired,
+        mutationRevision: mutationRevisionRef.current,
+        sessionId,
+        onDiscard: discardFn
+          ? () => {
+              void discardFn(grant.grantId, grant.visitId ?? grant.owner ?? "").catch(() => {});
+            }
+          : undefined,
+      });
+    } else if (!isSurfacePreserving(surfaceId)) {
+      clearRelocatedPdfEditSnapshot(surfaceId);
+    }
+  }, [
+    confirmingSave,
+    dirty,
+    error,
+    grant,
+    hasDigitalSignature,
+    sessionId,
+    signedDecisionRequired,
+    signedWriteConsentKey,
+    structuralDirty,
+    surfaceId,
+  ]);
+
+  // Retire all pending work on unmount; preserve PDF edit session across layout
+  // relocations and background-tab hides.
   useEffect(() => {
     return () => {
       genRef.current += 1;
       openTokenRef.current += 1;
       saveTokenRef.current += 1;
+      const sid = surfaceIdRef.current;
+      if (!sid) return;
+      if (isSurfacePreserving(sid)) {
+        const cur = pdfStateRef.current;
+        if (cur.grant) {
+          const capturedGrant = cur.grant;
+          const discardFn = runtimeRef.current?.workspace?.discardBinaryFileEdit;
+          saveRelocatedPdfEditSnapshot(sid, {
+            grant: capturedGrant,
+            dirty: cur.dirty,
+            structuralDirty: cur.structuralDirty,
+            confirmingSave: cur.confirmingSave,
+            error: cur.error,
+            hasDigitalSignature: cur.hasDigitalSignature,
+            signedWriteConsentKey: cur.signedWriteConsentKey,
+            signedDecisionRequired: cur.signedDecisionRequired,
+            mutationRevision: mutationRevisionRef.current,
+            sessionId: sessionIdRef.current,
+            onDiscard: discardFn
+              ? () => {
+                  void discardFn(
+                    capturedGrant.grantId,
+                    capturedGrant.visitId ?? capturedGrant.owner ?? "",
+                  ).catch(() => {});
+                }
+              : undefined,
+          });
+        }
+        return;
+      }
+      clearRelocatedPdfEditSnapshot(sid);
     };
   }, []);
 
   // Reset digital-signature detection whenever the displayed file path changes.
+  const prevSigPathRef = useRef(filePath);
   useEffect(() => {
+    if (prevSigPathRef.current === filePath) return;
+    prevSigPathRef.current = filePath;
     hasDigitalSignatureRef.current = false;
     setHasDigitalSignature(false);
   }, [filePath]);
 
   // Local generation fence: reset active edit session whenever the file path,
-  // selection visit, or pane admission owner changes.
+  // selection visit, or pane admission owner actually changes (skipping initial
+  // mount so hydrated relocation/suspension state survives remount).
+  const prevTargetRef = useRef({ filePath, visit, resolvedOwner });
   useEffect(() => {
+    const prev = prevTargetRef.current;
+    if (
+      prev.filePath === filePath &&
+      prev.visit === visit &&
+      prev.resolvedOwner === resolvedOwner
+    ) {
+      return;
+    }
+    prevTargetRef.current = { filePath, visit, resolvedOwner };
     genRef.current += 1;
     openTokenRef.current += 1;
     openingRef.current = false;

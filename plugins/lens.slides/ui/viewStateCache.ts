@@ -1,11 +1,24 @@
 import type { SlideZoom } from "./types";
 
+export type SlidesPendingTextDraft = {
+  dataPath: string;
+  slideIndex: number;
+  text: string;
+};
+
+export type SlidesPendingNotesDraft = {
+  slideIndex: number;
+  notes: string;
+};
+
 export type SlidesViewState = {
   activeSlideIndex: number;
   zoom: SlideZoom;
   filmstripOpen: boolean;
   notesOpen: boolean;
   selectedDataPath: string | null;
+  inlineTextDraft?: SlidesPendingTextDraft | null;
+  notesDraft?: SlidesPendingNotesDraft | null;
 };
 
 const MAX_CACHE_ENTRIES = 32;
@@ -54,6 +67,8 @@ export function setCachedSlidesViewState(
     viewStateCache.set(readKey, {
       ...state,
       selectedDataPath: null,
+      inlineTextDraft: null,
+      notesDraft: null,
     });
   }
   while (viewStateCache.size > MAX_CACHE_ENTRIES) {

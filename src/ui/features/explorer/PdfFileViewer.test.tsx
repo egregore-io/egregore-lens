@@ -3,11 +3,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { PDFDocument, StandardFonts } from "@cantoo/pdf-lib";
 import { LensRuntimeProvider, createTestRuntime } from "@/runtime";
+import { clearRelocatedSnapshots, markSurfaceRelocating } from "@/stores/workbench/explorer";
 import { FileViewer } from "./FileViewer";
 import { PdfFileViewer } from "./PdfFileViewer";
 import { buildPageViewportGeometry } from "./pdf/pdfDocumentModel";
 import { sha256Hex } from "./pdf/pdfSha256";
 import type { PdfEditorBridge } from "./pdf/useBinaryPdfEditing";
+
+vi.mock("pdfjs-dist/legacy/build/pdf.worker.mjs?url", () => ({ default: "/pdf.worker.mjs" }));
 
 // jsdom cannot spawn pdf.js's ESM web worker; back pdfjs.getDocument with real @cantoo/pdf-lib parsing.
 const pdfjsMockControl: { nextLoadGate: (() => Promise<void>) | null } = {
@@ -110,6 +113,58 @@ const baseProps = {
 };
 
 describe("PdfFileViewer + FileViewer binary edit integration (T-584)", () => {
+  it("keeps the inserted PDF page visibly rendered after a Files relayout remount", async () => {
+    const surfaceId = "review-pdf-rebind";
+    const bytes = await makeTestPdfBytes(2);
+    const inserted = await makeTestPdfBytes(1);
+    const context = vi.spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockReturnValue({} as CanvasRenderingContext2D);
+    const runtime = createTestRuntime({
+      workspace: {
+        ...createTestRuntime().workspace,
+        readBinaryFile: vi.fn().mockResolvedValue(bytes),
+      },
+    });
+    const viewer = (
+      <LensRuntimeProvider runtime={runtime}>
+        <PdfFileViewer
+          surfaceId={surfaceId}
+          editable
+          file={{
+            path: "/repo/contract.pdf",
+            contents: "",
+            lines: 0,
+            tokens: 0,
+            size_bytes: bytes.byteLength,
+            truncated: false,
+            binary: true,
+          }}
+        />
+      </LensRuntimeProvider>
+    );
+    try {
+      const first = render(viewer);
+      await screen.findByText(/Pages · 2/i);
+      const input = first.container.querySelector<HTMLInputElement>('input[type="file"]')!;
+      const pick = new File([], "inserted.pdf", { type: "application/pdf" });
+      Object.defineProperty(pick, "arrayBuffer", { value: async () => inserted.buffer });
+      fireEvent.change(input, { target: { files: [pick] } });
+      await screen.findByText(/Pages · 3/i);
+      const insertedCanvas = () => screen.getByLabelText("contract.pdf page 2") as HTMLCanvasElement;
+      await waitFor(() => expect(insertedCanvas().width).toBeGreaterThan(300));
+      const width = insertedCanvas().width;
+      markSurfaceRelocating(surfaceId);
+      first.unmount();
+      render(viewer);
+      await screen.findByText(/Pages · 3/i);
+      await waitFor(() => expect(insertedCanvas().width).toBe(width));
+    } finally {
+      cleanup();
+      clearRelocatedSnapshots(surfaceId);
+      context.mockRestore();
+    }
+  });
+
   it("enables editing tools immediately for normal PDFs and blocks > 50 MiB PDFs with an explicit cap reason", async () => {
     const bytes = await makeTestPdfBytes();
     const runtime = createTestRuntime({

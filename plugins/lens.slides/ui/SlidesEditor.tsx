@@ -197,8 +197,12 @@ export function SlidesEditor({
     () => initialCached?.selectedDataPath ?? null,
   );
 
-  const [inlineTextDraft, setInlineTextDraft] = useState<PendingTextEdit | null>(null);
-  const [notesDraft, setNotesDraft] = useState<PendingNotesEdit | null>(null);
+  const [inlineTextDraft, setInlineTextDraft] = useState<PendingTextEdit | null>(() =>
+    binarySession?.grantId ? initialCached?.inlineTextDraft ?? null : null,
+  );
+  const [notesDraft, setNotesDraft] = useState<PendingNotesEdit | null>(() =>
+    binarySession?.grantId ? initialCached?.notesDraft ?? null : null,
+  );
   const [failedStageError, setFailedStageError] = useState<string | null>(null);
   const [failedStageUnknown, setFailedStageUnknown] = useState(false);
   const [openPopover, setOpenPopover] = useState<"toolbar" | "zoom" | null>(null);
@@ -213,8 +217,12 @@ export function SlidesEditor({
   const opChainRef = useRef<Promise<void>>(Promise.resolve());
   const pendingAddFirstSlideRef = useRef(false);
 
-  const pendingTextRef = useRef<PendingTextEdit | null>(null);
-  const pendingNotesRef = useRef<PendingNotesEdit | null>(null);
+  const pendingTextRef = useRef<PendingTextEdit | null>(
+    binarySession?.grantId ? initialCached?.inlineTextDraft ?? null : null,
+  );
+  const pendingNotesRef = useRef<PendingNotesEdit | null>(
+    binarySession?.grantId ? initialCached?.notesDraft ?? null : null,
+  );
   const failedStageRef = useRef<FailedStageState | null>(null);
   const pendingTextTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingNotesTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -236,6 +244,20 @@ export function SlidesEditor({
   activeSlideIndexRef.current = activeSlideIndex;
   const selectedDataPathRef = useRef(selectedDataPath);
   selectedDataPathRef.current = selectedDataPath;
+  const latestViewportRef = useRef({
+    activeSlideIndex,
+    zoom,
+    filmstripOpen,
+    notesOpen,
+    selectedDataPath,
+  });
+  latestViewportRef.current = {
+    activeSlideIndex,
+    zoom,
+    filmstripOpen,
+    notesOpen,
+    selectedDataPath,
+  };
   const savingRef = useRef(saving);
   savingRef.current = saving;
   const dirtyRef = useRef(dirty);
@@ -297,6 +319,14 @@ export function SlidesEditor({
     return () => {
       mountedRef.current = false;
       requestEpochRef.current += 1;
+      const target = activeTargetRef.current;
+      if (target.grantId && (pendingTextRef.current || pendingNotesRef.current)) {
+        setCachedSlidesViewState(target.path, target.grantId, {
+          ...latestViewportRef.current,
+          inlineTextDraft: pendingTextRef.current,
+          notesDraft: pendingNotesRef.current,
+        });
+      }
       if (pendingTextTimerRef.current !== null) {
         clearTimeout(pendingTextTimerRef.current);
         pendingTextTimerRef.current = null;
@@ -324,8 +354,8 @@ export function SlidesEditor({
     return () => observer.disconnect();
   }, []);
 
-  // Persist lightweight viewport state so placement flips (Auto / Left / Right / Pinned)
-  // feel 100% continuous.
+  // Persist lightweight viewport state (plus grant-scoped un-staged drafts) so
+  // placement flips or tab suspension feel 100% continuous.
   useEffect(() => {
     setCachedSlidesViewState(file.path, binarySession?.grantId ?? null, {
       activeSlideIndex,
@@ -333,12 +363,16 @@ export function SlidesEditor({
       filmstripOpen,
       notesOpen,
       selectedDataPath,
+      inlineTextDraft: binarySession?.grantId ? inlineTextDraft : null,
+      notesDraft: binarySession?.grantId ? notesDraft : null,
     });
   }, [
     activeSlideIndex,
     binarySession?.grantId,
     file.path,
     filmstripOpen,
+    inlineTextDraft,
+    notesDraft,
     notesOpen,
     selectedDataPath,
     zoom,
@@ -842,6 +876,9 @@ export function SlidesEditor({
     );
   }, [clearPendingTimers, cwd, isTargetStillCurrent, reportDirty, visitId]);
 
+  const flushPendingEditsRef = useRef(flushPendingEdits);
+  flushPendingEditsRef.current = flushPendingEdits;
+
   // Inspect presentation whenever (file.path, binarySession?.grantId, binarySession?.stagedPath) changes.
   useEffect(() => {
     clearPendingTimers(true);
@@ -859,6 +896,16 @@ export function SlidesEditor({
       setFilmstripOpen(cached.filmstripOpen);
       setNotesOpen(cached.notesOpen);
       setSelectedDataPath(cached.selectedDataPath);
+      if (captured.grantId) {
+        if (cached.inlineTextDraft) {
+          pendingTextRef.current = cached.inlineTextDraft;
+          setInlineTextDraft(cached.inlineTextDraft);
+        }
+        if (cached.notesDraft) {
+          pendingNotesRef.current = cached.notesDraft;
+          setNotesDraft(cached.notesDraft);
+        }
+      }
     } else {
       setActiveSlideIndex(0);
       setSelectedDataPath(null);
@@ -901,7 +948,25 @@ export function SlidesEditor({
         setSelectedDataPath(nextPath);
 
         if (captured.grantId) {
-          reportDirty(res.undoDepth > 0, res.undoDepth);
+          const hasPendingText = Boolean(pendingTextRef.current);
+          const hasPendingNotes = Boolean(pendingNotesRef.current);
+          const hasPendingDraft = hasPendingText || hasPendingNotes;
+          reportDirty(
+            res.undoDepth > 0 || hasPendingDraft,
+            res.undoDepth > 0 ? res.undoDepth : hasPendingDraft ? 1 : 0,
+          );
+          if (hasPendingText && pendingTextTimerRef.current === null) {
+            pendingTextTimerRef.current = setTimeout(() => {
+              pendingTextTimerRef.current = null;
+              void flushPendingEditsRef.current();
+            }, TEXT_DEBOUNCE_MS);
+          }
+          if (hasPendingNotes && pendingNotesTimerRef.current === null) {
+            pendingNotesTimerRef.current = setTimeout(() => {
+              pendingNotesTimerRef.current = null;
+              void flushPendingEditsRef.current();
+            }, NOTES_DEBOUNCE_MS);
+          }
         }
 
         // Complete deferred "Add first slide" flow when user clicked it in Read mode.

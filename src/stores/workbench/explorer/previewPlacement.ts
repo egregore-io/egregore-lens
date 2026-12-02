@@ -105,6 +105,65 @@ export type RelocatedExplorerSnapshot = {
   previewCache: Record<string, WorkspaceFileReadResult>;
   selectedPaths: Array<[string, string]>;
   fileVisit: number;
+  /** Bound session ID when captured; non-pinned suspended snapshots fence against cross-session rehydration. */
+  sessionId?: string | null;
+};
+
+export type RelocatedTextEditSnapshot = {
+  editingPath: string | null;
+  binding: unknown;
+  draft: string;
+  confirmingSave: boolean;
+  error: string | null;
+  actionId?: string | null;
+  keptDrafts: Array<{
+    id: string;
+    path: string;
+    name: string;
+    text: string;
+    pending: boolean;
+  }>;
+  sessionId?: string | null;
+};
+
+export type RelocatedPdfEditSnapshot = {
+  grant: {
+    grantId: string;
+    filePath: string;
+    selectedPath: string;
+    visitId: string | null;
+    owner: string | null;
+    baselineSha256: string | null;
+    baselineSizeBytes: number | null;
+  } | null;
+  dirty: boolean;
+  structuralDirty: boolean;
+  confirmingSave: boolean;
+  error: string | null;
+  hasDigitalSignature: boolean;
+  signedWriteConsentKey: string | null;
+  signedDecisionRequired: boolean;
+  mutationRevision: number;
+  sessionId?: string | null;
+  /** Best-effort grant discard callback if a suspended PDF tab is closed without remounting. */
+  onDiscard?: () => void;
+};
+
+export type RelocatedPdfViewerSnapshot = {
+  filePath: string;
+  editedBase?: {
+    bytes: Uint8Array;
+    sha256: string;
+    diskSha256: string;
+  };
+  snapshot: unknown;
+  savedBaseline: unknown;
+  undoStack: unknown[];
+  redoStack: unknown[];
+  editRevision: number;
+  extraSources: Array<[string, Uint8Array]>;
+  activePageIdx: number;
+  originalNumPages: number;
 };
 
 export type RelocatedBinaryEditSnapshot = {
@@ -119,11 +178,18 @@ export type RelocatedBinaryEditSnapshot = {
   confirmingSave: boolean;
   validationError: { title?: string; message: string; errors?: readonly string[] } | null;
   saveError: string | null;
+  sessionId?: string | null;
+  /** Best-effort grant discard callback used if a suspended (background) Files tab is closed without remounting. */
+  onDiscard?: () => void;
 };
 
 const relocatingSurfaces = new Map<string, ReturnType<typeof setTimeout> | null>();
+const suspendedSurfaces = new Set<string>();
 const relocatedExplorerSnapshots = new Map<string, RelocatedExplorerSnapshot>();
+const relocatedTextEditSnapshots = new Map<string, RelocatedTextEditSnapshot>();
 const relocatedBinaryEditSnapshots = new Map<string, RelocatedBinaryEditSnapshot>();
+const relocatedPdfEditSnapshots = new Map<string, RelocatedPdfEditSnapshot>();
+const relocatedPdfViewerSnapshots = new Map<string, RelocatedPdfViewerSnapshot>();
 
 export function markSurfaceRelocating(surfaceId: string): void {
   const existing = relocatingSurfaces.get(surfaceId);
@@ -144,6 +210,144 @@ export function clearSurfaceRelocating(surfaceId: string | null | undefined): vo
   const timer = relocatingSurfaces.get(surfaceId);
   if (timer) clearTimeout(timer);
   relocatingSurfaces.delete(surfaceId);
+}
+
+/**
+ * Mark a Files surface as suspended (still alive in layout, e.g. hidden as a
+ * background tab or in a collapsed region) so its unmount preserves visit +
+ * binary staging state until the tab is re-shown or genuinely closed.
+ */
+export function markSurfaceSuspended(surfaceId: string): void {
+  suspendedSurfaces.add(surfaceId);
+}
+
+export function isSurfaceSuspended(surfaceId: string | null | undefined): boolean {
+  return Boolean(surfaceId && suspendedSurfaces.has(surfaceId));
+}
+
+export function clearSurfaceSuspended(surfaceId: string | null | undefined): void {
+  if (!surfaceId) return;
+  suspendedSurfaces.delete(surfaceId);
+}
+
+export function isSurfacePreserving(surfaceId: string | null | undefined): boolean {
+  return isSurfaceRelocating(surfaceId) || isSurfaceSuspended(surfaceId);
+}
+
+export function clearSurfacePreserving(surfaceId: string | null | undefined): void {
+  clearSurfaceRelocating(surfaceId);
+  clearSurfaceSuspended(surfaceId);
+}
+
+/**
+ * Fence non-pinned suspended Files snapshots by bound session so a tab hidden
+ * across a main-session switch never rehydrates the old session's visit/draft.
+ * Pinned placement explicitly survives session switches.
+ */
+export function isRelocatedSnapshotValidForSession(
+  snapshotSessionId: string | null | undefined,
+  currentSessionId: string | null | undefined,
+): boolean {
+  if (getPreviewPlacement() === "pinned") return true;
+  if (snapshotSessionId === undefined || currentSessionId === undefined) return true;
+  return snapshotSessionId === currentSessionId;
+}
+
+/**
+ * Retire a suspended background Files surface when it is removed from layout
+ * without remounting (or invalidated by a non-pinned cross-session switch),
+ * discarding any held binary/PDF staging grants so nothing leaks.
+ */
+export function retireSuspendedFilesSurface(
+  surfaceId: string | null | undefined,
+  options?: { keepTextDraftForRecovery?: boolean },
+): void {
+  if (!surfaceId) return;
+  const wasSuspended = suspendedSurfaces.has(surfaceId);
+  const binarySnapshot = relocatedBinaryEditSnapshots.get(surfaceId);
+  const pdfSnapshot = relocatedPdfEditSnapshots.get(surfaceId);
+  if (options?.keepTextDraftForRecovery && relocatedTextEditSnapshots.has(surfaceId)) {
+    relocatedExplorerSnapshots.delete(surfaceId);
+    relocatedBinaryEditSnapshots.delete(surfaceId);
+    relocatedPdfEditSnapshots.delete(surfaceId);
+    relocatedPdfViewerSnapshots.delete(surfaceId);
+  } else {
+    clearRelocatedSnapshots(surfaceId);
+  }
+  if (wasSuspended) {
+    binarySnapshot?.onDiscard?.();
+    pdfSnapshot?.onDiscard?.();
+  }
+}
+
+export function saveRelocatedTextEditSnapshot(
+  surfaceId: string,
+  snapshot: RelocatedTextEditSnapshot,
+): void {
+  relocatedTextEditSnapshots.set(surfaceId, snapshot);
+}
+
+export function peekRelocatedTextEditSnapshot(
+  surfaceId: string | null | undefined,
+): RelocatedTextEditSnapshot | null {
+  if (!surfaceId) return null;
+  return relocatedTextEditSnapshots.get(surfaceId) ?? null;
+}
+
+export function clearRelocatedTextEditSnapshot(
+  surfaceId: string | null | undefined,
+): void {
+  if (!surfaceId) return;
+  relocatedTextEditSnapshots.delete(surfaceId);
+}
+
+export function clearRelocatedBinaryEditSnapshot(
+  surfaceId: string | null | undefined,
+): void {
+  if (!surfaceId) return;
+  relocatedBinaryEditSnapshots.delete(surfaceId);
+}
+
+export function saveRelocatedPdfEditSnapshot(
+  surfaceId: string,
+  snapshot: RelocatedPdfEditSnapshot,
+): void {
+  relocatedPdfEditSnapshots.set(surfaceId, snapshot);
+}
+
+export function peekRelocatedPdfEditSnapshot(
+  surfaceId: string | null | undefined,
+): RelocatedPdfEditSnapshot | null {
+  if (!surfaceId) return null;
+  return relocatedPdfEditSnapshots.get(surfaceId) ?? null;
+}
+
+export function clearRelocatedPdfEditSnapshot(
+  surfaceId: string | null | undefined,
+): void {
+  if (!surfaceId) return;
+  relocatedPdfEditSnapshots.delete(surfaceId);
+}
+
+export function saveRelocatedPdfViewerSnapshot(
+  surfaceId: string,
+  snapshot: RelocatedPdfViewerSnapshot,
+): void {
+  relocatedPdfViewerSnapshots.set(surfaceId, snapshot);
+}
+
+export function peekRelocatedPdfViewerSnapshot(
+  surfaceId: string | null | undefined,
+): RelocatedPdfViewerSnapshot | null {
+  if (!surfaceId) return null;
+  return relocatedPdfViewerSnapshots.get(surfaceId) ?? null;
+}
+
+export function clearRelocatedPdfViewerSnapshot(
+  surfaceId: string | null | undefined,
+): void {
+  if (!surfaceId) return;
+  relocatedPdfViewerSnapshots.delete(surfaceId);
 }
 
 export function saveRelocatedExplorerSnapshot(
@@ -195,8 +399,12 @@ export function peekRelocatedBinaryEditSnapshot(
 export function clearRelocatedSnapshots(surfaceId: string | null | undefined): void {
   if (!surfaceId) return;
   clearSurfaceRelocating(surfaceId);
+  suspendedSurfaces.delete(surfaceId);
   relocatedExplorerSnapshots.delete(surfaceId);
+  relocatedTextEditSnapshots.delete(surfaceId);
   relocatedBinaryEditSnapshots.delete(surfaceId);
+  relocatedPdfEditSnapshots.delete(surfaceId);
+  relocatedPdfViewerSnapshots.delete(surfaceId);
 }
 
 // --- Pure layout inspection & placement helpers ------------------------------
@@ -700,7 +908,11 @@ export function resetPreviewPlacementForTest(): void {
     if (timer) clearTimeout(timer);
   }
   relocatingSurfaces.clear();
+  suspendedSurfaces.clear();
   relocatedExplorerSnapshots.clear();
+  relocatedTextEditSnapshots.clear();
   relocatedBinaryEditSnapshots.clear();
+  relocatedPdfEditSnapshots.clear();
+  relocatedPdfViewerSnapshots.clear();
   for (const listener of [...placementListeners]) listener();
 }

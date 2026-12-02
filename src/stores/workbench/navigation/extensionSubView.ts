@@ -1,16 +1,19 @@
 // Generic sub-view bridge for extension surfaces (C-005; design agreed with
 // vega, 2026-12-02). A surface whose own view state should join Back/Forward
 // (the Control Center's tab and Nerve Center page) registers an adapter keyed
-// by (extensionId, extensionSurfaceId):
+// by its exact surface INSTANCE id (a tiled split can mount two instances of
+// one contribution; derivation reads the main surface's own adapter):
 //   - get(): its current sub-view, or null for its default view. Derivation
 //     reads it so the nav head and the derived view agree (the default view is
 //     always "no subView", so initial open, remount and record share one key).
 //   - the surface records a ref with `subView` on USER changes only; a restore
 //     never records.
-// Realizing a ref (Back, Forward, `to`) hands its subView to restore(). The
-// request is kept until the owning surface takes it, because the surface may
-// not have its new params yet (Back across a project switch) or may not be
-// mounted at all; the surface takes it only when the params match its own.
+// Realizing a ref (Back, Forward, `to`) hands its subView to the surface as a
+// request keyed by (extensionId, extensionSurfaceId). It is kept until the
+// instance navigation realized (the main region's active one) takes it,
+// because that instance may not have its new params yet (Back across a
+// project switch) or may not be mounted; it takes it only when the params
+// match its own.
 //
 // Sub-view values never become surface params, so restorableParams, remount
 // to the default view and surface matching are unaffected.
@@ -39,27 +42,21 @@ function nonEmpty(subView: ExtensionSubView | null | undefined): ExtensionSubVie
   return subView && Object.keys(subView).length > 0 ? subView : null;
 }
 
-/** Register a surface's adapter; returns the unregister (call on unmount). */
+/** Register a surface instance's adapter; returns the unregister (call on
+ *  unmount, or when the instance stops being the main view). */
 export function registerExtensionSubView(
-  extensionId: string,
-  extensionSurfaceId: string,
+  surfaceInstanceId: string,
   adapter: ExtensionSubViewAdapter,
 ): () => void {
-  const key = keyOf(extensionId, extensionSurfaceId);
-  adapters.set(key, adapter);
+  adapters.set(surfaceInstanceId, adapter);
   return () => {
-    if (adapters.get(key) === adapter) adapters.delete(key);
+    if (adapters.get(surfaceInstanceId) === adapter) adapters.delete(surfaceInstanceId);
   };
 }
 
-/** Derivation hook: the registered surface's current sub-view, if any. */
-export function extensionSubViewFor(ref: {
-  kind: string;
-  extensionId?: string;
-  extensionSurfaceId?: string;
-}): ExtensionSubView | null {
-  if (ref.kind !== "extension-surface" || !ref.extensionId || !ref.extensionSurfaceId) return null;
-  return nonEmpty(adapters.get(keyOf(ref.extensionId, ref.extensionSurfaceId))?.get() ?? null);
+/** Derivation hook: that exact surface instance's current sub-view, if any. */
+export function extensionSubViewFor(surfaceInstanceId: string): ExtensionSubView | null {
+  return nonEmpty(adapters.get(surfaceInstanceId)?.get() ?? null);
 }
 
 /** Called when navigation realizes an extension-surface ref. */

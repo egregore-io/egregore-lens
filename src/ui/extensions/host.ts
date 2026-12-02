@@ -99,6 +99,15 @@ export {
 // navigation.to/record/reconcile — this is the sanctioned seam, exposed here
 // so extension UI never imports @/stores directly.
 export { useNavigation, useNavigationOptional } from "@/stores/workbench/navigation/NavigationProvider";
+// Generic extension sub-view (C-005): a surface's own view state in Back/Forward.
+export {
+  extensionSubViewFor,
+  registerExtensionSubView,
+  requestExtensionSubView,
+  subscribeExtensionSubViewRequests,
+  takeExtensionSubViewRequest,
+  type ExtensionSubView,
+} from "@/stores/workbench/navigation/extensionSubView";
 export type { ViewRef } from "@/stores/workbench/navigation/viewRef";
 export { isSlotStateAllowed, useLayoutPortOptional } from "@/stores/workbench/layout";
 // The centralized modal overlay host seam (L7 / T-639 Step 6): extensions

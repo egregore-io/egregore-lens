@@ -1,7 +1,7 @@
 // The Control Center's own view in Back/Forward (C-005): its tab and, on the
 // Nerve Center tab, the page shown. Overview with no page is the default view
 // and has no sub-view (extensionSubView.ts: the default is always "none").
-import type { ExtensionSubView } from "@/stores/workbench/navigation/extensionSubView";
+import type { ExtensionSubView } from "@/ui/extensions/host";
 import type { ProjectWikiKind } from "../project-wiki/projectWikiModel";
 import { PROJECT_DASHBOARD_TABS, type ActiveProjectDashboardTab } from "./projectDashboardTabs";
 

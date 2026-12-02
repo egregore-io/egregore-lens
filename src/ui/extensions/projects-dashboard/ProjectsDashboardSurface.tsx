@@ -94,7 +94,7 @@ import {
   registerExtensionSubView,
   subscribeExtensionSubViewRequests,
   takeExtensionSubViewRequest,
-} from "@/stores/workbench/navigation/extensionSubView";
+} from "@/ui/extensions/host";
 import { PROJECTS_DASHBOARD_SURFACE_ID, dashboardPlaceFromSubView, dashboardSubView } from "./projectsDashboardSubView";
 import { ProjectNerveCenterTab, type NerveCenterPage, type NerveCenterTarget } from "./ProjectNerveCenterTab";
 import { isWorkspaceResource, type FolderLinkOutcome } from "./projectWorkspaces";
@@ -363,14 +363,18 @@ export function ProjectsDashboardSurface({
   );
   const dashboardPlaceRef = useRef(dashboardPlace);
   dashboardPlaceRef.current = dashboardPlace;
+  // Keyed by this exact instance: derivation reads the main view's own
+  // adapter, so a second instance (a split) never answers for it.
+  const surfaceInstanceId = contract.identity?.surfaceId ?? null;
   useEffect(() => {
-    if (!inMain) return undefined;
-    return registerExtensionSubView(extension.id, PROJECTS_DASHBOARD_SURFACE_ID, {
+    if (!inMain || !surfaceInstanceId) return undefined;
+    return registerExtensionSubView(surfaceInstanceId, {
       get: () => dashboardPlaceRef.current,
     });
-  }, [extension.id, inMain]);
+  }, [inMain, surfaceInstanceId]);
   const placeProjectId = scope.kind === "project" ? scope.projectId : null;
   const restoredPlaceKey = useRef<string | null>(null);
+  const recordedPlaceKey = useRef<string | null>(null);
   useEffect(() => {
     if (!inMain || !placeProjectId) return undefined;
     const currentProjectId = placeProjectId;
@@ -382,7 +386,10 @@ export function ProjectsDashboardSurface({
       );
       if (!request) return;
       const place = dashboardPlaceFromSubView(request.subView);
-      restoredPlaceKey.current = JSON.stringify([currentProjectId, dashboardSubView(place)]);
+      // Mark only a restore that changes the place: a no-op restore (Overview
+      // already open) must not swallow the user's next real change.
+      const key = JSON.stringify([currentProjectId, dashboardSubView(place)]);
+      restoredPlaceKey.current = key !== recordedPlaceKey.current ? key : null;
       setBoardTarget(null);
       setDashboardTabState({ visit: projectGeneration, tab: place.tab });
       setNerveState({ visit: projectGeneration, target: {}, page: place.page });
@@ -390,7 +397,6 @@ export function ProjectsDashboardSurface({
     take();
     return subscribeExtensionSubViewRequests(extension.id, PROJECTS_DASHBOARD_SURFACE_ID, take);
   }, [extension.id, inMain, placeProjectId, projectGeneration]);
-  const recordedPlaceKey = useRef<string | null>(null);
   useEffect(() => {
     if (!inMain || !placeProjectId) {
       recordedPlaceKey.current = null;
@@ -402,10 +408,11 @@ export function ProjectsDashboardSurface({
     // The first place of a visit is what opened it (already in history).
     if (previous === null || previous === key) return;
     if (JSON.parse(previous)[0] !== placeProjectId) return;
-    if (restoredPlaceKey.current === key) {
-      restoredPlaceKey.current = null;
-      return;
-    }
+    // The change a restore made is not the user's: skip it once. Any other
+    // change retires a leftover marker and records.
+    const restored = restoredPlaceKey.current === key;
+    restoredPlaceKey.current = null;
+    if (restored) return;
     navigation.record({
       kind: "extension-surface",
       extensionId: extension.id,
@@ -1686,4 +1693,3 @@ function errorMessage(error: unknown, fallback: string) {
   if (error instanceof Error && error.message) return error.message;
   return fallback;
 }
-

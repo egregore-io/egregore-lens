@@ -1,6 +1,6 @@
 // A Control Center document in its own tab (plan, doc or report). Opening
 // another document from here, or from the Documents index, adds another tab.
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   addProjectPlanComment,
   getProjectPlanComments,
@@ -134,10 +134,19 @@ export function ProjectDocumentPane({
     };
   }, [planSlug, projectId]);
 
+  // The document the pane shows NOW: a reply or resolve that settles after
+  // the pane moved to another document must not land on it (the same pane is
+  // reused when its document changes).
+  const shownDocument = useRef({ projectId, planSlug });
+  shownDocument.current = { projectId, planSlug };
   const applyCommentResult = useCallback(
     (result: ProjectPlanCommentsResult) => {
+      // The stored count is the result's own plan; the pane shows it only if
+      // it is still the pane's document.
+      writePlanCommentCount(result.project_id || projectId, result.slug, result.open_count);
+      const shown = shownDocument.current;
+      if (result.slug !== shown.planSlug || (result.project_id && result.project_id !== shown.projectId)) return;
       setCommentState({ result, loading: false, error: "", submitting: "" });
-      writePlanCommentCount(projectId, result.slug, result.open_count);
     },
     [projectId],
   );
@@ -156,6 +165,7 @@ export function ProjectDocumentPane({
       })
         .then(applyCommentResult)
         .catch((err) => {
+          if (shownDocument.current.planSlug !== planSlug) return;
           setCommentState((current) => ({
             ...current,
             submitting: "",
@@ -184,6 +194,7 @@ export function ProjectDocumentPane({
           details: { comment_id: commentId, project_id: projectId, slug: planSlug },
           message: "Could not reply to comment.",
           setError: (message) => {
+            if (shownDocument.current.planSlug !== planSlug) return;
             setCommentState((current) => ({ ...current, submitting: "", error: message }));
           },
         });
@@ -200,6 +211,7 @@ export function ProjectDocumentPane({
       void resolveProjectPlanComment(projectId, "plans", planSlug, commentId, true, round)
         .then(applyCommentResult)
         .catch((err) => {
+          if (shownDocument.current.planSlug !== planSlug) return;
           setCommentState((current) => ({
             ...current,
             submitting: "",

@@ -620,7 +620,7 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
       activePage,
       marketplaceSubView: subViewForPage(marketplaceSubView, activePage),
       paramPolicy: buildParamPolicy,
-      extensionSubView: extensionSubViewFor,
+      extensionSubView: (surfaceInstanceId) => extensionSubViewFor(surfaceInstanceId),
       ...overrides,
     };
   }

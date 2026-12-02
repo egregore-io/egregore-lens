@@ -69,6 +69,7 @@ export function ProjectNerveCenterTab({
           </Button>
         </div>
         <ProjectDocumentPane
+          key={`${projectId}\u0000${page.kind}\u0000${page.slug}`}
           documentRef={{ projectId, kind: page.kind, slug: page.slug }}
           onOpenDocument={(next) => onPage({ kind: next.kind, slug: next.slug, ...(next.title ? { title: next.title } : {}) })}
         />

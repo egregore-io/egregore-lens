@@ -31,12 +31,15 @@ describe("extension sub-views in navigation (C-005)", () => {
 
   it("derives a surface's current sub-view from its adapter, none for its default, nothing after unregister", () => {
     let current: Record<string, string> | null = null;
-    const unregister = registerExtensionSubView("lens.projects", "projects-dashboard", { get: () => current });
-    expect(extensionSubViewFor(base)).toBeNull();
+    const unregister = registerExtensionSubView("cc-main", { get: () => current });
+    // A second instance of the same contribution (a split) has its own.
+    registerExtensionSubView("cc-split", { get: () => ({ tab: "decisions" }) });
+    expect(extensionSubViewFor("cc-main")).toBeNull();
     current = { tab: "threads" };
-    expect(extensionSubViewFor(base)).toEqual({ tab: "threads" });
+    expect(extensionSubViewFor("cc-main")).toEqual({ tab: "threads" });
+    expect(extensionSubViewFor("cc-split")).toEqual({ tab: "decisions" });
     unregister();
-    expect(extensionSubViewFor(base)).toBeNull();
+    expect(extensionSubViewFor("cc-main")).toBeNull();
   });
 
   it("keeps a restore request until the surface whose params match takes it", () => {

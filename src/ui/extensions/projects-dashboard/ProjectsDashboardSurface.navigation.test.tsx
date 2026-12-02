@@ -274,7 +274,7 @@ import {
   projectStatusDigest,
   readProjectDashboardLayout,
 } from "@/ui/extensions/host";
-import { extensionSubViewFor, requestExtensionSubView } from "@/stores/workbench/navigation/extensionSubView";
+import { extensionSubViewFor, requestExtensionSubView } from "@/ui/extensions/host";
 import { ProjectsDashboardSurface } from "./ProjectsDashboardSurface";
 
 /**
@@ -2838,6 +2838,7 @@ describe("ProjectsDashboardSurface navigation", () => {
             session: { available: false },
           },
           params: { projectId: "project-1" },
+          identity: { surfaceId: "cc-main", kind: "extension" },
         } as any}
         extension={{ id: "lens.projects" } as any}
         pane={{ params: { projectId: "project-1" } } as any}
@@ -2847,7 +2848,20 @@ describe("ProjectsDashboardSurface navigation", () => {
     const nerve = await screen.findByRole("tab", { name: "Nerve Center" });
     expect(mockRecord).not.toHaveBeenCalled();
     // Derivation sees the default view as no sub-view.
-    expect(extensionSubViewFor({ kind: "extension-surface", extensionId: "lens.projects", extensionSurfaceId: "projects-dashboard" })).toBeNull();
+    expect(extensionSubViewFor("cc-main")).toBeNull();
+    // Realizing a default Overview when the newly mounted project already shows it
+    // must not swallow a later deliberate Overview visit.
+    act(() => requestExtensionSubView({ extensionId: "lens.projects", extensionSurfaceId: "projects-dashboard", params: { projectId: "project-1" } }));
+    fireEvent.click(nerve);
+    expect(mockRecord).toHaveBeenLastCalledWith(expect.objectContaining({ subView: { tab: "nerve-center" } }));
+    mockRecord.mockClear();
+    fireEvent.click(screen.getByRole("tab", { name: "Overview" }));
+    expect(mockRecord).toHaveBeenLastCalledWith({
+      kind: "extension-surface",
+      extensionId: "lens.projects",
+      extensionSurfaceId: "projects-dashboard",
+      params: { projectId: "project-1" },
+    });
     fireEvent.click(nerve);
     expect(mockRecord).toHaveBeenLastCalledWith({
       kind: "extension-surface",
@@ -2856,7 +2870,7 @@ describe("ProjectsDashboardSurface navigation", () => {
       params: { projectId: "project-1" },
       subView: { tab: "nerve-center" },
     });
-    expect(extensionSubViewFor({ kind: "extension-surface", extensionId: "lens.projects", extensionSurfaceId: "projects-dashboard" }))
+    expect(extensionSubViewFor("cc-main"))
       .toEqual({ tab: "nerve-center" });
     // Back to Overview (as navigation realizes it): applied, not recorded.
     mockRecord.mockClear();

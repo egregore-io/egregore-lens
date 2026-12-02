@@ -23,7 +23,10 @@ export type DeriveViewStateInput = {
    * An extension surface's own sub-view (extensionSubView.ts), or null for its
    * default view. Optional: absent, refs carry no subView (as before).
    */
-  extensionSubView?: (ref: Extract<ViewRef, { kind: "extension-surface" }>) => Record<string, string | number | boolean> | null;
+  extensionSubView?: (
+    surfaceInstanceId: string,
+    ref: Extract<ViewRef, { kind: "extension-surface" }>,
+  ) => Record<string, string | number | boolean> | null;
 };
 
 /**
@@ -134,7 +137,7 @@ export function deriveViewState(input: DeriveViewStateInput): ViewState {
       extensionSurfaceId: surface.extensionSurfaceId,
       params: primitiveParams(surface.params ?? {}, allowed),
     };
-    const subView = surface.chatBinding ? null : extensionSubView?.(extRef) ?? null;
+    const subView = surface.chatBinding ? null : extensionSubView?.(surface.id, extRef) ?? null;
     return {
       ref: {
         ...extRef,

@@ -206,6 +206,146 @@ def test_command_service_store_uses_appspace_configured_as_sole_witness(monkeypa
     assert svc.store is fake_real_store
 
 
+def test_observe_park_reclaims_warm_overflow_fences_stale_releases_and_defers_leased_stop(
+    tmp_path, monkeypatch
+):
+    from types import SimpleNamespace
+    from lens_nexus_plugin import lane_history
+
+    monkeypatch.setattr(observe.ObserveReader, "_run", lambda self: None)
+    registry = observe.ObserveRegistry(max_readers=8)
+    be = object.__new__(backend_mod.NexusBackend)
+    be._observers = registry
+    be._session_source_generation = registry.source_generation
+    be._live_write_epoch = 0
+    be._live_writer_id = "test-writer"
+    be._host = SimpleNamespace(storage_dir=tmp_path, storage={})
+    be._scoped_bearer = lambda _url: "test"  # type: ignore[method-assign]
+    be._scoped_pair = lambda _url: (None, None)  # type: ignore[method-assign]
+    be._bind_session_stream_emitter = lambda _app: None  # type: ignore[method-assign]
+    be._channel_history_viewer = lambda _url: "viewer-1"  # type: ignore[method-assign]
+    be._will_await_cached_live_stream_id = lambda *_a, **_kw: False  # type: ignore[method-assign]
+    be._control_scope = None
+    url = "http://127.0.0.1:4242"
+
+    async def fake_cached_stream_id(*_args, **_kwargs):
+        return None
+
+    async def fake_fence(*_args, **_kwargs):
+        return None
+
+    async def fake_check_source(*_args, **_kwargs):
+        return None
+
+    async def fake_resolve_snapshot():
+        return (url, {"Authorization": "Bearer test"}, "test", None, registry.source_generation)
+
+    async def fake_nexus():
+        return SimpleNamespace(
+            configured_gateway=url,
+            sessions=SimpleNamespace(source_generation=registry.source_generation),
+        )
+
+    be._cached_live_stream_id = fake_cached_stream_id  # type: ignore[method-assign]
+    be._fence_observer_read = fake_fence  # type: ignore[method-assign]
+    be._check_captured_source = fake_check_source  # type: ignore[method-assign]
+    be._resolve_client_snapshot = fake_resolve_snapshot  # type: ignore[method-assign]
+    be._nexus = fake_nexus  # type: ignore[method-assign]
+    be._ws_protocols = lambda *_a, **_kw: ()  # type: ignore[method-assign]
+
+    async def exercise():
+        async def open_lane(idx: int, epoch: int = 1):
+            return await be.observe_tail(
+                backend_mod.NexusObserveArgs(
+                    name=f"lane-{idx}",
+                    agentId=f"aid-{idx}",
+                    sessionId=f"sess-{idx}",
+                    expectedGatewayUrl=url,
+                    observerEpoch=epoch,
+                ),
+                object(),
+            )
+
+        async def park_lane(idx: int, epoch: int = 1, source_gen: str | None = None):
+            return await be.observe_park(
+                backend_mod.NexusObserveArgs(
+                    name=f"lane-{idx}",
+                    agentId=f"aid-{idx}",
+                    sessionId=f"sess-{idx}",
+                    gateway=url,
+                    observerEpoch=epoch,
+                    sourceGeneration=source_gen,
+                ),
+                object(),
+            )
+
+        # 4 mounted active lanes stay open.
+        for i in range(4):
+            await open_lane(i, epoch=1)
+
+        # 5 lanes open, receive live rows, then close into warm state via observe_park.
+        # Total 4 active + 5 warm exceeds cap 8 -> oldest warm lane (lane-4) is reclaimed
+        # AFTER its live tail was durably checkpointed to SQLite.
+        for i in range(4, 9):
+            await open_lane(i, epoch=1)
+            r = registry.lookup(url, f"aid-{i}", f"sess-{i}")
+            assert r is not None
+            r._events.append(
+                {"id": f"ev-{i}", "role": "agent", "when": 100 + i, "text": f"checkpoint-{i}"}
+            )
+            await park_lane(i, epoch=1)
+
+        assert len(registry._readers) == 8
+        # All 4 mounted active lanes are preserved.
+        for i in range(4):
+            r = registry.lookup(url, f"aid-{i}", f"sess-{i}")
+            assert r is not None and not r._stop.is_set() and not r.parked
+        # Oldest warm lane (lane-4) was evicted to enforce cap 8, and its tail is durably saved.
+        assert registry.lookup(url, "aid-4", "sess-4") is None
+        saved = lane_history.LaneHistoryStore(tmp_path, url).read(("viewer-1", "aid-4", "sess-4"), "live")
+        assert isinstance(saved, dict) and any(row.get("text") == "checkpoint-4" for row in saved.get("events", []))
+
+        # Reopening a parked warm lane (lane-5) at epoch=2 unparks it; a late stale
+        # observe_park(epoch=1) or wrong sourceGeneration MUST NOT re-park it.
+        await open_lane(5, epoch=2)
+        r5 = registry.lookup(url, "aid-5", "sess-5")
+        assert r5 is not None and not r5.parked
+        await park_lane(5, epoch=1)
+        assert not r5.parked
+        await park_lane(5, epoch=2, source_gen="stale-gen")
+        assert not r5.parked
+
+        # Single unowned RPC acquisition on a closed lane (lane-99) is born parked,
+        # protected by its RPC lease, and immediately reaped upon exit when over cap.
+        r99_seen: list[observe.ObserveReader] = []
+
+        async def fake_session_reader_real():
+            r = await be._session_reader("lane-99", "sess-99", "aid-99")
+            r99_seen.append(r)
+            assert r.parked
+            return r
+
+        r99 = await fake_session_reader_real()
+        with backend_mod._lease_reader(r99, registry):
+            assert r99.has_pending_work()
+            # Explicit observe_stop during an active RPC lease defers stop until lease exit.
+            await be.observe_stop(
+                backend_mod.NexusObserveArgs(
+                    name="lane-99", agentId="aid-99", sessionId="sess-99", gateway=url
+                ),
+                object(),
+            )
+            assert not r99._stop.is_set()
+            assert registry.lookup(url, "aid-99", "sess-99") is None
+        # Once the RPC lease releases, the deferred stop completes cleanly.
+        assert r99._stop.is_set()
+
+    try:
+        asyncio.run(exercise())
+    finally:
+        registry.stop_all()
+
+
 def test_transcript_cache_hit_does_not_cancel_idle_retirement(tmp_path, monkeypatch):
     worker = ThreadPoolExecutor(max_workers=1)
     monkeypatch.setattr(artifact_reader, "_transcript_process_executor", worker)

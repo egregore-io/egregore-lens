@@ -454,6 +454,7 @@ export class NexusUi {
   private static readonly TRANSCRIPT_ROW_MUTATION_OPS = new Set<
     NexusSessionStreamMutation["op"]
   >(["upsert", "append_text", "append_tool_args", "remove", "settle"]);
+  private nextObserverMountEpoch = 0;
   private sessionObserverRefs = new Map<
     string,
     {
@@ -462,6 +463,7 @@ export class NexusUi {
       authority?: NexusSessionLaneAuthority;
       gateway?: string;
       count: number;
+      mountEpoch: number;
       historyFailureCurrent?: () => boolean;
     }
   >();
@@ -472,6 +474,7 @@ export class NexusUi {
       sessionId: string | null;
       authority: NexusSessionLaneAuthority;
       gateway?: string;
+      mountEpoch: number;
       timer: ReturnType<typeof setTimeout>;
     }
   >();
@@ -1731,6 +1734,27 @@ export class NexusUi {
       );
   }
 
+  private parkReleasedSessionObserver(entry: {
+    target: string;
+    sessionId: string | null;
+    authority: NexusSessionLaneAuthority;
+    gateway?: string;
+    mountEpoch: number;
+  }): void {
+    void this.ctx.backend
+      .invoke("observe_park", {
+        name: entry.target,
+        agentId: entry.authority.agentId,
+        ...(entry.sessionId ? { sessionId: entry.sessionId } : {}),
+        ...(entry.gateway ? { gateway: entry.gateway } : {}),
+        ...(this.sessionSourceGeneration
+          ? { sourceGeneration: this.sessionSourceGeneration }
+          : {}),
+        observerEpoch: entry.mountEpoch,
+      })
+      .catch(() => undefined);
+  }
+
   private flushWarmSessionObservers(
     predicate?: (entry: {
       target: string;
@@ -1797,6 +1821,7 @@ export class NexusUi {
         ...(exact ? { authority: exact } : {}),
         ...(gateway ? { gateway } : {}),
         count: 1,
+        mountEpoch: ++this.nextObserverMountEpoch,
       });
     }
     this.scheduleGatewayHistoryPoll();
@@ -1880,7 +1905,15 @@ export class NexusUi {
             sessionId: pending.sessionId,
             authority: pending.authority,
             ...(pending.gateway ? { gateway: pending.gateway } : {}),
+            mountEpoch: pending.mountEpoch,
             timer,
+          });
+          this.parkReleasedSessionObserver({
+            target: pending.target,
+            sessionId: pending.sessionId,
+            authority: pending.authority,
+            ...(pending.gateway ? { gateway: pending.gateway } : {}),
+            mountEpoch: pending.mountEpoch,
           });
           while (this.warmSessionObservers.size > NexusUi.WARM_OBSERVER_MAX) {
             const oldestKey = this.warmSessionObservers.keys().next().value;
@@ -2797,6 +2830,7 @@ export class NexusUi {
     const observeArgs = this.sessionReadArgs(target, authority);
     const tailRevision = this.observedTailRevisions.get(key);
     const probeToolId = gatewayHistory ? (this.newestSavedTool(key)?.id ?? null) : null;
+    const observerEpoch = this.sessionObserverRefs.get(key)?.mountEpoch;
     const observe = observeArgs
       ? this.readSessionSource<{
           events: NexusStreamRow[];
@@ -2813,6 +2847,7 @@ export class NexusUi {
         }>("observe_tail", { ...observeArgs,
           ...(tailRevision ? { ifTailUnchanged: tailRevision } : {}),
           ...(probeToolId ? { probeToolId } : {}),
+          ...(typeof observerEpoch === "number" ? { observerEpoch } : {}),
         })
       : Promise.reject(
           new Error("Live session read requires the exact selected agent and runtime session"),

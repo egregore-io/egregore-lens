@@ -523,6 +523,8 @@ class ObserveReader:
         self._lock = threading.Lock()
         self._active_leases = 0
         self._parked = False
+        self._mount_epoch = 0
+        self._pending_stop = False
         self._stop = threading.Event()
         self.live = False
         # Per-socket queue hydration state. queue.err is only socket-fatal
@@ -753,12 +755,45 @@ class ObserveReader:
             self._active_leases = getattr(self, "_active_leases", 0) + 1
 
     def release_lease(self) -> None:
+        should_stop = False
         lock = getattr(self, "_lock", None)
         if lock is None:
             self._active_leases = max(0, getattr(self, "_active_leases", 0) - 1)
-            return
+            if self._active_leases == 0 and getattr(self, "_pending_stop", False):
+                self._pending_stop = False
+                should_stop = True
+        else:
+            with lock:
+                self._active_leases = max(0, getattr(self, "_active_leases", 0) - 1)
+                if self._active_leases == 0 and getattr(self, "_pending_stop", False):
+                    self._pending_stop = False
+                    should_stop = True
+        if should_stop:
+            self.stop()
+            self.release_buffers()
+
+    def has_active_lease(self) -> bool:
+        lock = getattr(self, "_lock", None)
+        if lock is None:
+            return getattr(self, "_active_leases", 0) > 0
         with lock:
-            self._active_leases = max(0, getattr(self, "_active_leases", 0) - 1)
+            return getattr(self, "_active_leases", 0) > 0
+
+    def defer_stop_until_unleased(self) -> bool:
+        """If an RPC lease is active, defer stop/buffer-release until the last lease exits."""
+        lock = getattr(self, "_lock", None)
+        if lock is None:
+            if getattr(self, "_active_leases", 0) > 0:
+                self._pending_stop = True
+                self._parked = True
+                return True
+            return False
+        with lock:
+            if getattr(self, "_active_leases", 0) > 0:
+                self._pending_stop = True
+                self._parked = True
+                return True
+            return False
 
     @contextmanager
     def lease(self):
@@ -791,21 +826,38 @@ class ObserveReader:
         with lock:
             return bool(getattr(self, "_parked", False))
 
-    def mark_parked(self) -> None:
+    @property
+    def mount_epoch(self) -> int:
         lock = getattr(self, "_lock", None)
         if lock is None:
-            self._parked = True
-            return
+            return int(getattr(self, "_mount_epoch", 0))
         with lock:
-            self._parked = True
+            return int(getattr(self, "_mount_epoch", 0))
 
-    def mark_active(self) -> None:
+    def mark_parked(self, *, expected_mount_epoch: int | None = None) -> bool:
+        lock = getattr(self, "_lock", None)
+        if lock is None:
+            if expected_mount_epoch is not None and getattr(self, "_mount_epoch", 0) > expected_mount_epoch:
+                return False
+            self._parked = True
+            return True
+        with lock:
+            if expected_mount_epoch is not None and getattr(self, "_mount_epoch", 0) > expected_mount_epoch:
+                return False
+            self._parked = True
+            return True
+
+    def mark_active(self, *, mount_epoch: int | None = None) -> None:
         lock = getattr(self, "_lock", None)
         if lock is None:
             self._parked = False
+            if mount_epoch is not None and mount_epoch > getattr(self, "_mount_epoch", 0):
+                self._mount_epoch = mount_epoch
             return
         with lock:
             self._parked = False
+            if mount_epoch is not None and mount_epoch > getattr(self, "_mount_epoch", 0):
+                self._mount_epoch = mount_epoch
 
     def is_evictable(self) -> bool:
         """Only positively parked, idle, unleased readers with no pending work may be evicted."""
@@ -4816,6 +4868,9 @@ class ObserveRegistry:
         protocols: tuple[str, ...] = (),
         expected_agent_id: str | None = None,
         initial_last_stream_id: str | None = None,
+        *,
+        acquire_active: bool = True,
+        mount_epoch: int | None = None,
     ) -> ObserveReader:
         evicted: list[ObserveReader] = []
         with self._lock:
@@ -4837,9 +4892,10 @@ class ObserveRegistry:
                 ):
                     if hasattr(self._readers, "move_to_end"):
                         self._readers.move_to_end(key)
-                    mark_active = getattr(reader, "mark_active", None)
-                    if callable(mark_active):
-                        mark_active()
+                    if acquire_active:
+                        mark_active = getattr(reader, "mark_active", None)
+                        if callable(mark_active):
+                            mark_active(mount_epoch=mount_epoch)
                     return reader
                 self._invalidate_reader(reader)
                 self._readers.pop(key, None)
@@ -4861,9 +4917,10 @@ class ObserveRegistry:
                     matched_key, matched_reader = matches[0]
                     if hasattr(self._readers, "move_to_end"):
                         self._readers.move_to_end(matched_key)
-                    mark_active = getattr(matched_reader, "mark_active", None)
-                    if callable(mark_active):
-                        mark_active()
+                    if acquire_active:
+                        mark_active = getattr(matched_reader, "mark_active", None)
+                        if callable(mark_active):
+                            mark_active(mount_epoch=mount_epoch)
                     return matched_reader
                 if len(matches) > 1:
                     raise RuntimeError(
@@ -4894,6 +4951,16 @@ class ObserveRegistry:
             )
             reader._source_active = active
             reader.source_generation = generation
+            if acquire_active:
+                mark_active = getattr(reader, "mark_active", None)
+                if callable(mark_active):
+                    mark_active(mount_epoch=mount_epoch)
+            else:
+                mark_parked = getattr(reader, "mark_parked", None)
+                if callable(mark_parked):
+                    mark_parked()
+                else:
+                    setattr(reader, "_parked", True)
             self._readers[key] = reader
         for old_reader in evicted:
             self._invalidate_reader(old_reader)
@@ -4902,17 +4969,36 @@ class ObserveRegistry:
                 release()
         return reader
 
+    def reap_parked(self) -> int:
+        """Evict any positively parked idle unleased readers above capacity."""
+        with self._lock:
+            evicted = self._evict_overflow_locked(reserve_slot=False)
+        for old_reader in evicted:
+            self._invalidate_reader(old_reader)
+            release = getattr(old_reader, "release_buffers", None)
+            if callable(release):
+                release()
+        return len(evicted)
+
     def park(
         self,
         name: str,
         expected_session_id: str | None = None,
         expected_agent_id: str | None = None,
         base_url: str | None = None,
+        *,
+        expected_source_generation: str | None = None,
+        expected_mount_epoch: int | None = None,
     ) -> bool:
         """Mark one matching reader as positively parked and reap parked overflow."""
         evicted: list[ObserveReader] = []
         parked_any = False
         with self._lock:
+            if (
+                expected_source_generation is not None
+                and expected_source_generation != self.source_generation
+            ):
+                return False
             require_unbound = (
                 expected_agent_id is None and expected_session_id is None
             )
@@ -4956,9 +5042,15 @@ class ObserveRegistry:
                     "stable agentId and sessionId are required"
                 )
             _key, reader = matches[0]
+            if (
+                expected_source_generation is not None
+                and getattr(reader, "source_generation", None) != expected_source_generation
+            ):
+                return False
             mark_parked = getattr(reader, "mark_parked", None)
             if callable(mark_parked):
-                mark_parked()
+                if not mark_parked(expected_mount_epoch=expected_mount_epoch):
+                    return False
             else:
                 setattr(reader, "_parked", True)
             parked_any = True
@@ -5023,7 +5115,9 @@ class ObserveRegistry:
             key, reader = matches[0]
             self._readers.pop(key, None)
         if reader is not None:
-            self._invalidate_reader(reader)
+            defer = getattr(reader, "defer_stop_until_unleased", None)
+            if not (callable(defer) and defer()):
+                self._invalidate_reader(reader)
 
     def stop_reader(self, target_reader: ObserveReader) -> bool:
         removed = False
@@ -5039,7 +5133,9 @@ class ObserveRegistry:
                         removed = True
                         break
         if removed:
-            self._invalidate_reader(target_reader)
+            defer = getattr(target_reader, "defer_stop_until_unleased", None)
+            if not (callable(defer) and defer()):
+                self._invalidate_reader(target_reader)
         return removed
 
     def rename(

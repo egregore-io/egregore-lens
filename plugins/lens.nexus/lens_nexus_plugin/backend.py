@@ -17,7 +17,7 @@ import asyncio
 import base64
 from collections import OrderedDict
 from collections.abc import Callable
-from contextlib import asynccontextmanager, closing, nullcontext
+from contextlib import asynccontextmanager, closing, contextmanager, nullcontext
 import json
 import logging
 import os
@@ -34,10 +34,19 @@ import httpx
 _REAL_ASYNC_CLIENT = httpx.AsyncClient
 
 
-def _lease_reader(reader: Any):
+@contextmanager
+def _lease_reader(reader: Any, observers: Any = None):
     """Borrow an ObserveReader across an async RPC so parked eviction cannot stop it mid-wait."""
     lease = getattr(reader, "lease", None)
-    return lease() if callable(lease) else nullcontext(reader)
+    if not callable(lease):
+        yield reader
+        return
+    with lease():
+        yield reader
+    if observers is not None and getattr(reader, "parked", False):
+        reap = getattr(observers, "reap_parked", None)
+        if callable(reap):
+            reap()
 
 from lens.plugin import BackendHost, PluginCommandError
 from lens_nexus import Nexus, NexusAuth
@@ -3409,14 +3418,27 @@ class NexusBackend:
             )
             if initial_last_stream_id is not None:
                 ensure_kwargs["initial_last_stream_id"] = initial_last_stream_id
-            return self._observers.ensure(
+            lookup = getattr(self._observers, "lookup", None)
+            existing = (
+                lookup(url, expected_agent_id, expected_session_id)
+                if exact and callable(lookup)
+                else None
+            )
+            was_parked = True if existing is None else bool(getattr(existing, "parked", False))
+            reader = self._observers.ensure(
                 url,
                 headers,
                 name,
                 expected_session_id,
                 **ensure_kwargs,
             )
-        return self._observers.ensure(url, headers, name, protocols=protocols)
+            if was_parked:
+                mark_parked = getattr(reader, "mark_parked", None)
+                if callable(mark_parked):
+                    mark_parked()
+            return reader
+        reader = self._observers.ensure(url, headers, name, protocols=protocols)
+        return reader
 
     async def prompt(
         self, body: NexusPromptArgs, app_handle: "AppHandle"
@@ -4019,7 +4041,7 @@ class NexusBackend:
             body.name or body.agent_id, body.session_id, body.agent_id,
             **({"expected_gateway_url": body.expected_gateway_url} if body.expected_gateway_url is not None else {}),
         )
-        with _lease_reader(reader):
+        with _lease_reader(reader, self._observers):
             if generation != self._session_source_generation or scope != self._submission_scope(gateway):
                 raise RuntimeError("redirect source changed before dispatch")
             client_message_id = (
@@ -4101,7 +4123,7 @@ class NexusBackend:
             body.name or body.agent_id, body.session_id, body.agent_id,
             **({"expected_gateway_url": body.expected_gateway_url} if body.expected_gateway_url is not None else {}),
         )
-        with _lease_reader(reader):
+        with _lease_reader(reader, self._observers):
             client_message_id = (
                 body.client_message_id or f"interrupt_{uuid.uuid4().hex}"
             )
@@ -4161,7 +4183,7 @@ class NexusBackend:
             body.name or body.agent_id, body.session_id, body.agent_id,
             **({"expected_gateway_url": body.expected_gateway_url} if body.expected_gateway_url is not None else {}),
         )
-        with _lease_reader(reader):
+        with _lease_reader(reader, self._observers):
             reader.send_queue_mutation(
                 body.action,
                 client_mutation_id=body.client_mutation_id,
@@ -4220,7 +4242,7 @@ class NexusBackend:
             body.name, body.session_id, body.agent_id,
             **({"expected_gateway_url": body.expected_gateway_url} if body.expected_gateway_url is not None else {}),
         )
-        with _lease_reader(reader):
+        with _lease_reader(reader, self._observers):
             cached = reader.catalog()
             if cached is not None:
                 # v1 catalog is static per harness — the first answer stays right.
@@ -4395,7 +4417,7 @@ class NexusBackend:
     ) -> NexusOkResult:
         if reader is None:
             reader = await self._session_command_reader(body)
-        with _lease_reader(reader):
+        with _lease_reader(reader, self._observers):
             if generation is not None and generation != self._session_source_generation:
                 # The operator source this action was taken under was retired while its reader was being
                 # acquired: never send it with the replacement source's authority, and never retry it.
@@ -4711,7 +4733,10 @@ class NexusBackend:
             if body.session_id or body.agent_id
             else self._observers.ensure(url, headers, body.name, protocols=protocols)
         )
-        with _lease_reader(reader):
+        mark_active = getattr(reader, "mark_active", None)
+        if callable(mark_active):
+            mark_active(mount_epoch=body.observer_epoch)
+        with _lease_reader(reader, self._observers):
             raw_events, snapshot_stream_id, stream_id_cleared = self._snapshot_reader_tail(
                 reader
             )
@@ -4908,6 +4933,98 @@ class NexusBackend:
             delivered=[NexusNativeQueuedItem.model_validate(item) for item in delivered],
             complete=complete,
         )
+
+    async def observe_park(
+        self, body: NexusObserveArgs, app_handle: "AppHandle"
+    ) -> NexusOkResult:
+        """Mark a released warm observer as positively parked and checkpoint its tail.
+
+        wire: nexus.observe_park
+        """
+        generation = self._session_source_generation
+        if body.source_generation is not None and body.source_generation != generation:
+            return NexusOkResult()
+        park_gateway = body.gateway or body.expected_gateway_url
+        target_reader = None
+        raw_events: list[dict[str, Any]] = []
+        snapshot_stream_id: str | None = None
+        stream_id_cleared = False
+        writer_id: str | None = None
+        write_epoch: int | None = None
+        if body.session_id and body.agent_id and park_gateway:
+            lookup = getattr(self._observers, "lookup", None)
+            target_reader = (
+                lookup(park_gateway, body.agent_id, body.session_id)
+                if callable(lookup)
+                else None
+            )
+            if target_reader is not None:
+                if (
+                    body.source_generation is not None
+                    and getattr(target_reader, "source_generation", None) != body.source_generation
+                ):
+                    return NexusOkResult()
+                if (
+                    body.observer_epoch is not None
+                    and getattr(target_reader, "mount_epoch", 0) > body.observer_epoch
+                ):
+                    return NexusOkResult()
+                with _lease_reader(target_reader):
+                    raw_events, snapshot_stream_id, stream_id_cleared = (
+                        self._snapshot_reader_tail(target_reader)
+                    )
+                    if raw_events or stream_id_cleared:
+                        writer_id, write_epoch = self._next_live_write_token()
+                        storage_dir = getattr(getattr(self, "_host", None), "storage_dir", None)
+                        viewer = self._channel_history_viewer(park_gateway)
+                        if storage_dir is not None and viewer:
+                            agent_id = body.agent_id
+                            session_id = body.session_id
+
+                            def current():
+                                return (
+                                    generation == self._session_source_generation
+                                    and self._channel_history_viewer(park_gateway) == viewer
+                                )
+
+                            try:
+                                serialized = [
+                                    NexusObserveEvent.model_validate(event).model_dump(
+                                        by_alias=True
+                                    )
+                                    for event in raw_events
+                                ]
+                                await asyncio.to_thread(
+                                    lane_history.keep_live,
+                                    lane_history.LaneHistoryStore(storage_dir, park_gateway),
+                                    (viewer, agent_id, session_id),
+                                    serialized,
+                                    None,
+                                    current,
+                                    last_stream_id=snapshot_stream_id,
+                                    clear_stream_id=(snapshot_stream_id is None and stream_id_cleared),
+                                    writer_id=writer_id,
+                                    write_epoch=write_epoch,
+                                )
+                            except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
+                                logger.exception("observed lane checkpoint on park unavailable")
+        if generation != self._session_source_generation:
+            return NexusOkResult()
+        park_fn = getattr(self._observers, "park", None)
+        if callable(park_fn):
+            park_kwargs: dict[str, Any] = {
+                "expected_agent_id": body.agent_id,
+                "base_url": park_gateway,
+            }
+            if body.source_generation is not None:
+                park_kwargs["expected_source_generation"] = body.source_generation
+            if body.observer_epoch is not None:
+                park_kwargs["expected_mount_epoch"] = body.observer_epoch
+            if body.session_id:
+                park_fn(body.name, body.session_id, **park_kwargs)
+            else:
+                park_fn(body.name, **park_kwargs)
+        return NexusOkResult()
 
     async def observe_stop(
         self, body: NexusObserveArgs, app_handle: "AppHandle"
@@ -5325,6 +5442,7 @@ def register(host: BackendHost) -> None:
     host.command(backend.dm_agent)
     host.command(backend.notify_quota)
     host.command(backend.list_active_agents)
+    host.command(backend.observe_park)
     host.command(backend.observe_stop)
     host.command(backend.terminal_attach)
     host.command(backend.terminal_start)

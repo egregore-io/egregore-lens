@@ -1047,6 +1047,10 @@ class NexusObserveArgs(_GatewaySelectorArgs):
     agent_id: str | None = Field(default=None, alias="agentId")
     session_id: str | None = Field(default=None, alias="sessionId")
     gateway: str | None = None
+    source_generation: StrictStr | None = Field(
+        default=None, alias="sourceGeneration", max_length=256
+    )
+    observer_epoch: int | None = Field(default=None, alias="observerEpoch", ge=0)
     # Optional original submission selector for queue_snapshot only, never a resend.
     client_message_id: str | None = Field(default=None, alias="clientMessageId")
 

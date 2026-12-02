@@ -22,6 +22,13 @@ import {
 } from "lucide-react";
 import { Button } from "@/ui/design/primitives";
 import { useLensRuntimeOptional } from "@/runtime";
+import {
+  clearRelocatedPdfViewerSnapshot,
+  isSurfacePreserving,
+  peekRelocatedPdfViewerSnapshot,
+  saveRelocatedPdfViewerSnapshot,
+  type RelocatedPdfViewerSnapshot,
+} from "@/stores/workbench/explorer";
 import type { WorkspaceFileReadResult } from "@/lib/types";
 import {
   applyPdfEditsToBytes,
@@ -55,6 +62,7 @@ const ZOOM_PX: Record<ZoomMode, number> = {
 };
 
 export interface PdfFileViewerProps {
+  surfaceId?: string | null;
   file: WorkspaceFileReadResult;
   editable?: boolean;
   saving?: boolean;
@@ -73,6 +81,7 @@ export interface PdfFileViewerProps {
 }
 
 export function PdfFileViewer({
+  surfaceId = null,
   file,
   editable = false,
   saving = false,
@@ -91,6 +100,15 @@ export function PdfFileViewer({
 }: PdfFileViewerProps) {
   const runtime = useLensRuntimeOptional();
   const title = useMemo(() => fileName(file.path), [file.path]);
+  const initialRelocated = useMemo<RelocatedPdfViewerSnapshot | null>(() => {
+    if (!surfaceId || !isSurfacePreserving(surfaceId)) return null;
+    const snap = peekRelocatedPdfViewerSnapshot(surfaceId);
+    if (!snap || snap.filePath !== file.path) return null;
+    return snap;
+    // Only seed on initial mount; subsequent file.path changes load fresh.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const pendingRelocatedRestoreRef = useRef<RelocatedPdfViewerSnapshot | null>(initialRelocated);
 
   const [loadState, setLoadState] = useState<"loading" | "ready" | "encrypted" | "error">("loading");
   const [reloadingBaseline, setReloadingBaseline] = useState(false);
@@ -105,20 +123,38 @@ export function PdfFileViewer({
   const [extraPdfDocs, setExtraPdfDocs] = useState<Map<string, pdfjs.PDFDocumentProxy>>(() => new Map());
   const baseBytesRef = useRef<Uint8Array | null>(null);
   const baseSha256Ref = useRef<string | null>(null);
-  const extraSourcesRef = useRef<Map<string, Uint8Array>>(new Map());
+  const extraSourcesRef = useRef<Map<string, Uint8Array>>(
+    new Map(initialRelocated?.extraSources ?? []),
+  );
   const initialFormValuesRef = useRef<Record<string, string | boolean>>({});
-  const originalNumPagesRef = useRef(0);
+  const originalNumPagesRef = useRef(initialRelocated?.originalNumPages ?? 0);
   const pageViewportsRef = useRef<Map<string, PdfPageViewportGeometry>>(new Map());
 
   const [formFields, setFormFields] = useState<PdfFormFieldMeta[]>([]);
-  const [savedBaseline, setSavedBaseline] = useState<PdfEditSnapshot>(() => createInitialSnapshot(0));
-  const [snapshot, setSnapshot] = useState<PdfEditSnapshot>(() => createInitialSnapshot(0));
-  const [undoStack, setUndoStack] = useState<PdfEditSnapshot[]>([]);
-  const [redoStack, setRedoStack] = useState<PdfEditSnapshot[]>([]);
-  const [editRevision, setEditRevision] = useState(0);
+  const [savedBaseline, setSavedBaseline] = useState<PdfEditSnapshot>(() =>
+    initialRelocated
+      ? cloneSnapshot(initialRelocated.savedBaseline as PdfEditSnapshot)
+      : createInitialSnapshot(0),
+  );
+  const [snapshot, setSnapshot] = useState<PdfEditSnapshot>(() =>
+    initialRelocated
+      ? cloneSnapshot(initialRelocated.snapshot as PdfEditSnapshot)
+      : createInitialSnapshot(0),
+  );
+  const [undoStack, setUndoStack] = useState<PdfEditSnapshot[]>(() =>
+    initialRelocated
+      ? (initialRelocated.undoStack as PdfEditSnapshot[]).map(cloneSnapshot)
+      : [],
+  );
+  const [redoStack, setRedoStack] = useState<PdfEditSnapshot[]>(() =>
+    initialRelocated
+      ? (initialRelocated.redoStack as PdfEditSnapshot[]).map(cloneSnapshot)
+      : [],
+  );
+  const [editRevision, setEditRevision] = useState(() => initialRelocated?.editRevision ?? 0);
 
   const [railOpen, setRailOpen] = useState(true);
-  const [activePageIdx, setActivePageIdx] = useState(0);
+  const [activePageIdx, setActivePageIdx] = useState(() => initialRelocated?.activePageIdx ?? 0);
   const [zoom, setZoom] = useState<ZoomMode>("fit");
   const [tool, setTool] = useState<PdfTool>("select");
   const [swatch, setSwatch] = useState<HighlightSwatch>("yellow");
@@ -150,6 +186,18 @@ export function PdfFileViewer({
   canMutateRef.current = canMutate;
   const editRevisionRef = useRef(editRevision);
   editRevisionRef.current = editRevision;
+  const undoStackRef = useRef(undoStack);
+  undoStackRef.current = undoStack;
+  const redoStackRef = useRef(redoStack);
+  redoStackRef.current = redoStack;
+  const activePageIdxRef = useRef(activePageIdx);
+  activePageIdxRef.current = activePageIdx;
+  const filePathRef = useRef(file.path);
+  filePathRef.current = file.path;
+  const editableRef = useRef(editable);
+  editableRef.current = editable;
+  const surfaceIdRef = useRef(surfaceId);
+  surfaceIdRef.current = surfaceId;
   const onDigitalSignatureDetectedRef = useRef(onDigitalSignatureDetected);
   onDigitalSignatureDetectedRef.current = onDigitalSignatureDetected;
 
@@ -232,12 +280,20 @@ export function PdfFileViewer({
             editRevisionRef.current === options.expectedSnapshotRevision);
         if (options.resetSnapshot && noNewerEdits) {
           pageViewportsRef.current.clear();
-          const initSnap = createInitialSnapshot(doc.numPages, initialForms);
-          setSavedBaseline(cloneSnapshot(initSnap));
-          setSnapshot(initSnap);
-          setUndoStack([]);
-          setRedoStack([]);
-          setActivePageIdx((cur) => Math.max(0, Math.min(cur, Math.max(0, doc.numPages - 1))));
+          const pendingRestore = pendingRelocatedRestoreRef.current;
+          if (pendingRestore && pendingRestore.filePath === filePathRef.current) {
+            pendingRelocatedRestoreRef.current = null;
+            extraSourcesRef.current = new Map(pendingRestore.extraSources);
+            setActivePageIdx((cur) => Math.max(0, Math.min(cur, Math.max(0, doc.numPages - 1))));
+          } else {
+            pendingRelocatedRestoreRef.current = null;
+            const initSnap = createInitialSnapshot(doc.numPages, initialForms);
+            setSavedBaseline(cloneSnapshot(initSnap));
+            setSnapshot(initSnap);
+            setUndoStack([]);
+            setRedoStack([]);
+            setActivePageIdx((cur) => Math.max(0, Math.min(cur, Math.max(0, doc.numPages - 1))));
+          }
         }
         setLoadState("ready");
         setPasswordError(null);
@@ -352,11 +408,19 @@ export function PdfFileViewer({
           activePdfDocRef.current = doc;
           setPdfDoc(doc);
           originalNumPagesRef.current = doc.numPages;
-          const initSnap = createInitialSnapshot(doc.numPages, {});
-          setSavedBaseline(cloneSnapshot(initSnap));
-          setSnapshot(initSnap);
-          setUndoStack([]);
-          setRedoStack([]);
+          const pendingRestore = pendingRelocatedRestoreRef.current;
+          if (pendingRestore && pendingRestore.filePath === filePathRef.current) {
+            pendingRelocatedRestoreRef.current = null;
+            extraSourcesRef.current = new Map(pendingRestore.extraSources);
+            setActivePageIdx((cur) => Math.max(0, Math.min(cur, Math.max(0, doc.numPages - 1))));
+          } else {
+            pendingRelocatedRestoreRef.current = null;
+            const initSnap = createInitialSnapshot(doc.numPages, {});
+            setSavedBaseline(cloneSnapshot(initSnap));
+            setSnapshot(initSnap);
+            setUndoStack([]);
+            setRedoStack([]);
+          }
           setLoadState("ready");
           setPasswordError(null);
           setStatusMsg(`Page 1 of ${doc.numPages}`);
@@ -411,6 +475,63 @@ export function PdfFileViewer({
     onDirtyChange?.(isDirty, isStructural, editRevision);
   }, [isDirty, isStructural, editRevision, onDirtyChange]);
 
+  // Preserve in-memory PDF edit snapshot across Files surface relocation or suspension.
+  useEffect(() => {
+    if (!surfaceId) return;
+    if (editable) {
+      saveRelocatedPdfViewerSnapshot(surfaceId, {
+        filePath: file.path,
+        snapshot: cloneSnapshot(snapshot),
+        savedBaseline: cloneSnapshot(savedBaseline),
+        undoStack: undoStack.map(cloneSnapshot),
+        redoStack: redoStack.map(cloneSnapshot),
+        editRevision,
+        extraSources: Array.from(extraSourcesRef.current.entries()),
+        activePageIdx,
+        originalNumPages: originalNumPagesRef.current,
+      });
+    } else if (!isSurfacePreserving(surfaceId)) {
+      clearRelocatedPdfViewerSnapshot(surfaceId);
+    }
+  }, [
+    activePageIdx,
+    editRevision,
+    editable,
+    file.path,
+    redoStack,
+    savedBaseline,
+    snapshot,
+    surfaceId,
+    undoStack,
+  ]);
+
+  useEffect(
+    () => () => {
+      const sid = surfaceIdRef.current;
+      if (!sid) return;
+      if (isSurfacePreserving(sid)) {
+        if (pendingRelocatedRestoreRef.current) {
+          saveRelocatedPdfViewerSnapshot(sid, pendingRelocatedRestoreRef.current);
+        } else if (editableRef.current) {
+          saveRelocatedPdfViewerSnapshot(sid, {
+            filePath: filePathRef.current,
+            snapshot: cloneSnapshot(snapshotRef.current),
+            savedBaseline: cloneSnapshot(savedBaselineRef.current),
+            undoStack: undoStackRef.current.map(cloneSnapshot),
+            redoStack: redoStackRef.current.map(cloneSnapshot),
+            editRevision: editRevisionRef.current,
+            extraSources: Array.from(extraSourcesRef.current.entries()),
+            activePageIdx: activePageIdxRef.current,
+            originalNumPages: originalNumPagesRef.current,
+          });
+        }
+      } else {
+        clearRelocatedPdfViewerSnapshot(sid);
+      }
+    },
+    [],
+  );
+
   // Register C30 save/discard/baseline bridge for useBinaryPdfEditing.
   useEffect(() => {
     if (!onRegisterBridge) return;
@@ -424,8 +545,10 @@ export function PdfFileViewer({
           ready: loadStateRef.current === "ready" && !reloadingBaselineRef.current,
         };
       },
-      reloadBaseline: async (bytes: Uint8Array, sha256: string) =>
-        openBytesIntoViewerRef.current(bytes, sha256, { resetSnapshot: true }),
+      reloadBaseline: async (bytes: Uint8Array, sha256: string) => {
+        pendingRelocatedRestoreRef.current = null;
+        return openBytesIntoViewerRef.current(bytes, sha256, { resetSnapshot: true });
+      },
       serializeForSave: async () => {
         const base = baseBytesRef.current;
         if (!base) return null;

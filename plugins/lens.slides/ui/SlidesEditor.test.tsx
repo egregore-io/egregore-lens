@@ -2200,4 +2200,80 @@ describe("T-519 Bob hold controls — stage failure retention & export completen
       expect(screen.getByTestId("slides-editor").getAttribute("data-mode")).toBe("read"),
     );
   });
+
+  it("R3: preserves un-staged debounced speaker-notes draft across unmount/remount on the same grant and flushes it on Save", async () => {
+    clearSlidesViewStateCacheForTest();
+    const backend = createFakeSlidesBackend();
+    const deck = makeDeckFile("/decks/unstaged-reloc.pptx");
+    const onDirtyChange = vi.fn();
+    let validateFn: (() => Promise<{ valid: boolean; errors?: readonly string[] }>) | null = null;
+    const binarySession: BinaryEditSession = {
+      grantId: "grant-unstaged-1",
+      stagedPath: "/tmp/staging/grant-unstaged-1.pptx",
+      sha256: "sha-unstaged-1",
+      sizeBytes: deck.size_bytes,
+    };
+
+    const renderEditor = () =>
+      render(
+        <SlidesEditor
+          file={deck}
+          visitId="visit-unstaged"
+          mode="edit"
+          dirty={false}
+          saving={false}
+          binarySession={binarySession}
+          onDirtyChange={onDirtyChange}
+          onValidationErrorChange={vi.fn()}
+          onEditCapabilityChange={vi.fn()}
+          onStatusChange={vi.fn()}
+          registerBeforeSaveValidate={(fn) => {
+            validateFn = fn;
+          }}
+          registerDiscardHandler={vi.fn()}
+          registerExportPdfHandler={vi.fn()}
+          onOpenDefault={vi.fn()}
+          onRequestModeChange={vi.fn()}
+          invoke={backend.invoke}
+        />,
+      );
+
+    const mount1 = renderEditor();
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /Notes/i })).toBeTruthy();
+    });
+    // Open speaker notes drawer and type WITHOUT waiting for the 400ms debounce to flush.
+    fireEvent.click(screen.getByRole("button", { name: /Notes/i }));
+    const notesArea = await screen.findByLabelText("Speaker notes");
+    fireEvent.change(notesArea, {
+      target: { value: "Unstaged note typed right before tab hide" },
+    });
+    expect(backend.calls.filter((c) => c.verb === "apply_ops")).toHaveLength(0);
+
+    // Unmount immediately (simulates pair/swap/float-dock hiding the pane before debounce fires).
+    mount1.unmount();
+    expect(backend.calls.filter((c) => c.verb === "apply_ops")).toHaveLength(0);
+
+    // Remount on the same grant: typed notes draft & dirty state MUST still be present!
+    onDirtyChange.mockClear();
+    const mount2 = renderEditor();
+    const restoredNotes = (await screen.findByLabelText("Speaker notes")) as HTMLTextAreaElement;
+    await waitFor(() => {
+      expect(restoredNotes.value).toBe("Unstaged note typed right before tab hide");
+    });
+    await waitFor(() => {
+      expect(onDirtyChange).toHaveBeenCalledWith(true, expect.any(Number));
+    });
+
+    // Save validation flushes the restored un-staged draft cleanly into staged OOXML.
+    expect(validateFn).toBeTypeOf("function");
+    await act(async () => {
+      const res = await validateFn!();
+      expect(res.valid).toBe(true);
+    });
+    expect(backend.getStagedSlides()[0]?.notes).toBe(
+      "Unstaged note typed right before tab hide",
+    );
+    mount2.unmount();
+  });
 });

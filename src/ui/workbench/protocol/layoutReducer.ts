@@ -1981,7 +1981,7 @@ export function unpairSurface(
 
   const merged: TileLeaf = {
     ...partner,
-    surfaceId: companionSurfaceId,
+    surfaceId: partner.surfaceId,
     tabSurfaceIds: [
       ...new Set([...leafSurfaceIds(partner), ...leafSurfaceIds(companionLeaf)]),
     ],
@@ -1990,12 +1990,12 @@ export function unpairSurface(
   let next = withRegion(state, regionId, {
     ...cloneRegion(region),
     tree,
-    activeSurfaceId: companionSurfaceId,
+    activeSurfaceId: partner.surfaceId,
   });
   next = {
     ...next,
     activeRegionId: regionId,
-    activeSurfaceId: companionSurfaceId,
+    activeSurfaceId: partner.surfaceId,
   };
   if (next.maximized) next = clearMaximizedState(next);
   return next;

@@ -186,7 +186,7 @@ describe("swapSplitCompanion", () => {
     expect(afterSplit.sizes).toEqual([0.3, 0.7]);
   });
 
-  it("unpairSurface clears a rail split and returns the companion to partner tabs without closing it (B-083)", () => {
+  it("unpairSurface clears a rail split, keeps primary selected, and returns companion to partner tabs without closing it (B-083)", () => {
     const { ids, state, a, b, c } = buildRightRailWithThreeTabs();
     const paired = pairSurfaces(state, a, b, "row", ids);
     expect(leaves(paired.regions.right.tree)).toHaveLength(2);
@@ -196,8 +196,11 @@ describe("swapSplitCompanion", () => {
     expect(leaves(unpaired.regions.right.tree)).toHaveLength(1);
     expect(surfaceIdsInTree(unpaired.regions.right.tree)).toEqual([a, c, b]);
     expect(unpaired.surfaces[b]).toBeDefined();
-    expect(unpaired.regions.right.activeSurfaceId).toBe(b);
-    expect(unpaired.activeSurfaceId).toBe(b);
+    expect(
+      unpaired.regions.right.tree?.type === "leaf" && unpaired.regions.right.tree.surfaceId,
+    ).toBe(a);
+    expect(unpaired.regions.right.activeSurfaceId).toBe(a);
+    expect(unpaired.activeSurfaceId).toBe(a);
 
     // No-op when not in a split of two leaves.
     expect(unpairSurface(unpaired, b)).toBe(unpaired);
@@ -294,6 +297,7 @@ describe("LayoutStoreProvider pairSurface / swapSplitCompanion / unpairSurface w
     expect(port!.state.regions.right.tree?.type).toBe("leaf");
     expect(surfaceIdsInTree(port!.state.regions.right.tree)).toContain(c);
     expect(port!.state.surfaces[c]).toBeDefined();
-    expect(port!.state.regions.right.activeSurfaceId).toBe(c);
+    expect(port!.state.regions.right.activeSurfaceId).toBe(a);
+    expect(port!.state.activeSurfaceId).toBe(a);
   });
 });

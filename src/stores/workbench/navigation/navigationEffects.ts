@@ -30,7 +30,8 @@ export type NavigationEffectDeps = {
     surfaceId?: string;
     chatBinding?: ChatPaneBinding;
     paneContextBinding?: PaneContextBinding;
-  }): void;
+    /** The instance navigation realized (opened, moved or focused), when known. */
+  }): string | void;
   openAppPage(page: AppPageId): void;
   openTerminalSurface(entry: {
     terminalBinding: TerminalPaneBinding;
@@ -70,7 +71,7 @@ export function createNavigationEffects(deps: NavigationEffectDeps): NavigationE
               ref.extensionSurfaceId,
             );
           deps.closePane();
-          deps.openExtensionSurface({
+          const realizedSurfaceId = deps.openExtensionSurface({
             extensionId: ref.extensionId,
             extensionSurfaceId: ref.extensionSurfaceId,
             params: ref.params,
@@ -87,7 +88,11 @@ export function createNavigationEffects(deps: NavigationEffectDeps): NavigationE
               extensionSurfaceId: ref.extensionSurfaceId,
               params: ref.params,
               ...(ref.subView ? { subView: ref.subView } : {}),
-              ...(ref.surfaceId ? { surfaceId: ref.surfaceId } : {}),
+              // The seat navigation actually realized takes the restore: not
+              // the ref's old seat (it may be floated or closed, and history
+              // opens a separate tiled seat then), and not any same-project
+              // sibling.
+              ...(typeof realizedSurfaceId === "string" ? { surfaceId: realizedSurfaceId } : {}),
             });
           }
           return;

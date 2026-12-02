@@ -82,5 +82,10 @@ describe("extension sub-views in navigation (C-005)", () => {
     expect(requestDep).toHaveBeenCalledWith({ ...entry, subView: { tab: "decisions" } });
     effects.enterView({ ...base });
     expect(requestDep).toHaveBeenLastCalledWith(entry);
+    // The seat navigation realized takes it, not the ref's old (floated or
+    // closed) seat.
+    (deps.openExtensionSurface as ReturnType<typeof vi.fn>).mockReturnValueOnce("cc-tiled");
+    effects.enterView({ ...base, subView: { tab: "threads" }, surfaceId: "cc-float" });
+    expect(requestDep).toHaveBeenLastCalledWith({ ...entry, subView: { tab: "threads" }, surfaceId: "cc-tiled" });
   });
 });

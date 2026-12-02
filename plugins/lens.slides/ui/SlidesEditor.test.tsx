@@ -2276,4 +2276,106 @@ describe("T-519 Bob hold controls — stage failure retention & export completen
     );
     mount2.unmount();
   });
+
+  it("acknowledges an already-staged blur draft on remount so Undo followed by Save does not restage it", async () => {
+    clearSlidesViewStateCacheForTest();
+    const backend = createFakeSlidesBackend();
+    let releaseApply!: () => void;
+    let applyDispatched = false;
+    const gatedInvoke = asInvoke((async (verb: string, args: Record<string, unknown>) => {
+      if (verb === "apply_ops" && !applyDispatched) {
+        applyDispatched = true;
+        await new Promise<void>((resolve) => {
+          releaseApply = resolve;
+        });
+      }
+      return backend.invoke(verb, args);
+    }) as (...args: never[]) => unknown);
+    const deck = makeDeckFile("/decks/blur-stage-race.pptx");
+    let validateFn: (() => Promise<{ valid: boolean; errors?: readonly string[] }>) | null = null;
+    const binarySession: BinaryEditSession = {
+      grantId: "grant-blur-race",
+      stagedPath: "/tmp/staging/grant-blur-race.pptx",
+      sha256: "sha-blur-race",
+      sizeBytes: deck.size_bytes,
+    };
+
+    const renderEditor = () =>
+      render(
+        <SlidesEditor
+          file={deck}
+          visitId="visit-blur-race"
+          mode="edit"
+          dirty={false}
+          saving={false}
+          binarySession={binarySession}
+          onDirtyChange={vi.fn()}
+          onValidationErrorChange={vi.fn()}
+          onEditCapabilityChange={vi.fn()}
+          onStatusChange={vi.fn()}
+          registerBeforeSaveValidate={(fn) => {
+            validateFn = fn;
+          }}
+          registerDiscardHandler={vi.fn()}
+          registerExportPdfHandler={vi.fn()}
+          onOpenDefault={vi.fn()}
+          onRequestModeChange={vi.fn()}
+          invoke={gatedInvoke}
+        />,
+      );
+
+    // 1. Open notes, type a draft, then blur so staging dispatches while pane unmounts.
+    const mount1 = renderEditor();
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /Notes/i })).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Notes/i }));
+    const notesArea = await screen.findByLabelText("Speaker notes");
+    fireEvent.change(notesArea, {
+      target: { value: "Staged during hide" },
+    });
+    // Trigger blur (starts staging), wait until apply_ops is in flight, then unmount before it resolves.
+    fireEvent.blur(notesArea);
+    await waitFor(() => expect(applyDispatched).toBe(true));
+    mount1.unmount();
+    // Release the in-flight blur stage so it lands on the backend while hidden.
+    await act(async () => {
+      releaseApply();
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(backend.getStagedSlides()[0]?.notes).toBe("Staged during hide");
+    });
+    const applyCountAfterBlur = backend.calls.filter((c) => c.verb === "apply_ops").length;
+    expect(applyCountAfterBlur).toBe(1);
+
+    // 2. Remount on the same grant: inspect reconciles the cached draft against the
+    //    already-staged slide notes instead of scheduling a duplicate restage.
+    const mount2 = renderEditor();
+    const restoredNotes = (await screen.findByLabelText("Speaker notes")) as HTMLTextAreaElement;
+    await waitFor(() => {
+      expect(restoredNotes.value).toBe("Staged during hide");
+    });
+    // Undo reverts the staged note back to the original value.
+    fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+    await waitFor(() => {
+      expect(backend.getStagedSlides()[0]?.notes).toBe("Slide 1 opening notes.");
+    });
+    const applyCountAfterUndo = backend.calls.filter((c) => c.verb === "apply_ops").length;
+
+    // Save validation must NOT restage the undone blur draft!
+    expect(validateFn).toBeTypeOf("function");
+    await act(async () => {
+      const res = await validateFn!();
+      expect(res.valid).toBe(true);
+    });
+    expect(backend.getStagedSlides()[0]?.notes).toBe("Slide 1 opening notes.");
+    expect(backend.calls.filter((c) => c.verb === "apply_ops")).toHaveLength(applyCountAfterUndo);
+    expect(
+      backend.calls.filter(
+        (c) => c.verb === "apply_ops" && JSON.stringify(c.args).includes("set_notes"),
+      ),
+    ).toHaveLength(1);
+    mount2.unmount();
+  });
 });

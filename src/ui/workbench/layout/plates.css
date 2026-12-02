@@ -1,0 +1,237 @@
+/*
+ * v23 plates (redesign Iteration 1, register B-004 to B-006).
+ *
+ * The tiled workbench is a lit STAGE; the left rail, the centre and the right
+ * rail (and the bottom dock) are separate PLATES on it, --lens-plate-gap apart,
+ * told apart by tone and a top rim light rather than hairlines. The region
+ * split handles ARE the gaps: they stay draggable and light up in the accent
+ * on hover. Glass vs Matte is purely token-driven (foundations tokens.css,
+ * :root[data-surface]); nothing here branches on the finish.
+ *
+ * Unlayered on purpose, like tiling.css, so it outranks the layered slot
+ * backdrops in app/styles/projects.css that it replaces.
+ */
+
+.lens-tiled-root {
+  box-sizing: border-box;
+  padding: var(--lens-plate-gap);
+  background: var(--lens-stage-bg);
+}
+
+/* --- Plates ------------------------------------------------------------ */
+
+.lens-tiled-root > .lens-tiled-rail,
+.lens-tiled-content-row > .lens-tiled-main,
+.lens-tiled-content-row > .lens-tiled-side,
+.lens-tiled-content > .lens-tiled-dock {
+  position: relative;
+  border-radius: var(--lens-plate-radius);
+  box-shadow: var(--lens-plate-lift);
+  overflow: hidden;
+}
+
+/* The rim is drawn ABOVE the pane content (an inset shadow on the plate itself
+   would sit under any pane that paints its own fill). */
+.lens-tiled-root > .lens-tiled-rail::after,
+.lens-tiled-content-row > .lens-tiled-main::after,
+.lens-tiled-content-row > .lens-tiled-side::after,
+.lens-tiled-content > .lens-tiled-dock::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  border-radius: inherit;
+  box-shadow: var(--lens-plate-rim);
+  background: none;
+  width: auto;
+  pointer-events: none;
+}
+
+/* Each plate re-points the background tokens at its own tone, so every pane
+   inside that paints "the background" paints the plate. */
+.lens-tiled-root > .lens-tiled-rail {
+  --plate-tone: var(--lens-plate-rail);
+}
+
+.lens-tiled-content-row > .lens-tiled-main {
+  --plate-tone: var(--lens-plate-center);
+}
+
+.lens-tiled-content-row > .lens-tiled-side,
+.lens-tiled-content > .lens-tiled-dock {
+  --plate-tone: var(--lens-plate-side);
+}
+
+.lens-tiled-root > .lens-tiled-rail,
+.lens-tiled-content-row > .lens-tiled-main,
+.lens-tiled-content-row > .lens-tiled-side,
+.lens-tiled-content > .lens-tiled-dock,
+.lens-tiled-root .lens-tile-maximized-layer {
+  --lens-bg-primary: var(--plate-tone);
+  --lens-chrome-bg: var(--plate-tone);
+  --lens-side-panel-bg: var(--plate-tone);
+  background: var(--lens-plate-top-light), var(--plate-tone);
+}
+
+.lens-tiled-content-row > .lens-tiled-main,
+.lens-tiled-root .lens-tile-maximized-layer {
+  --plate-tone: var(--lens-plate-center);
+}
+
+.lens-tiled-content > .lens-tiled-dock {
+  border-top: 0;
+}
+
+/* The old slot edge lines are gone: plates are separated by the gap. */
+.lens-tiled-content-row > .lens-tiled-side::before {
+  content: none;
+}
+
+/* Pane fills inside a plate step aside so the plate's tone reads. */
+.lens-tiled-root [data-lens-slot]:not(.lens-tiled-rail, .lens-tiled-side, .lens-tiled-dock),
+.lens-tiled-root .lens-tile-frame,
+.lens-tiled-root .lens-rail-tile-frame {
+  background: transparent;
+}
+
+/* The maximized layer covers the whole content area: it becomes one plate. */
+.lens-tiled-root .lens-tile-maximized-layer {
+  border-radius: var(--lens-plate-radius);
+  box-shadow: var(--lens-plate-rim), var(--lens-plate-lift);
+}
+
+/* --- Region gaps (the region split handles) ----------------------------- */
+
+.lens-tiled-root > .lens-tile-split-handle-row,
+.lens-tiled-content-row > .lens-tile-split-handle-row {
+  width: var(--lens-plate-gap);
+  background: transparent;
+}
+
+.lens-tiled-content > .lens-tile-split-handle-column {
+  height: var(--lens-plate-gap);
+  background: transparent;
+}
+
+/* A 2px accent line in the middle of the gap, on deliberate hover or focus
+   (the 350ms intent delay from tiling.css still applies to the fill). */
+.lens-tiled-root > .lens-tile-split-handle-row::before,
+.lens-tiled-content-row > .lens-tile-split-handle-row::before,
+.lens-tiled-content > .lens-tile-split-handle-column::before {
+  content: "";
+  position: absolute;
+  border-radius: var(--lens-radius-full);
+  background: transparent;
+  transition: background-color 120ms ease;
+}
+
+.lens-tiled-root > .lens-tile-split-handle-row::before,
+.lens-tiled-content-row > .lens-tile-split-handle-row::before {
+  top: var(--lens-plate-radius);
+  bottom: var(--lens-plate-radius);
+  left: calc(50% - 1px);
+  width: 2px;
+}
+
+.lens-tiled-content > .lens-tile-split-handle-column::before {
+  left: var(--lens-plate-radius);
+  right: var(--lens-plate-radius);
+  top: calc(50% - 1px);
+  height: 2px;
+}
+
+.lens-tiled-root > .lens-tile-split-handle-row:is(:hover, :focus-visible),
+.lens-tiled-content-row > .lens-tile-split-handle-row:is(:hover, :focus-visible),
+.lens-tiled-content > .lens-tile-split-handle-column:is(:hover, :focus-visible) {
+  background: transparent;
+}
+
+.lens-tiled-root > .lens-tile-split-handle-row:is(:hover, :focus-visible)::before,
+.lens-tiled-content-row > .lens-tile-split-handle-row:is(:hover, :focus-visible)::before,
+.lens-tiled-content > .lens-tile-split-handle-column:is(:hover, :focus-visible)::before {
+  background: var(--lens-accent);
+  transition-delay: 350ms;
+}
+
+/* Tile splits inside one plate keep a hairline; it, too, turns accent. */
+.lens-tile-split > .lens-tile-split-handle:is(:hover, :focus-visible) {
+  background: var(--lens-accent);
+}
+
+/* --- "Where you are" in the left rail ------------------------------------ */
+
+/* A selected row in the left rail: accent wash and a 3px bar at the plate's
+   inner edge (v23 B-006). Other selected rows elsewhere keep their neutral
+   selection. */
+.lens-tiled-rail .lens-styled-row[data-selected] {
+  position: relative;
+  --row-surface: var(--lens-accent-wash);
+  box-shadow: none;
+}
+
+.lens-tiled-rail .lens-styled-row[data-selected]::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: 0;
+  inset-block: var(--lens-space-2);
+  width: 3px;
+  border-radius: 0 var(--lens-radius-xs) var(--lens-radius-xs) 0;
+  background: var(--lens-accent);
+  pointer-events: none;
+}
+
+/* --- App header over the plates ------------------------------------------ */
+
+/* The header row sits on the plate tops: no band of its own, no divider.
+   (shell-base.css paints it with a layered !important var(--lens-chrome-bg),
+   which an unlayered rule cannot beat; re-pointing the token can.) */
+.lens-app-shell .lens-app-header {
+  --lens-chrome-bg: transparent;
+  inset-block-start: var(--lens-plate-gap);
+}
+
+.lens-app-shell .lens-app-header .lens-header-divider {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lens-tiled-root > .lens-tile-split-handle-row::before,
+  .lens-tiled-content-row > .lens-tile-split-handle-row::before,
+  .lens-tiled-content > .lens-tile-split-handle-column::before {
+    transition: none;
+  }
+}
+
+/* --- Narrow form (X-001) --------------------------------------------------- */
+
+/* While narrow the left plate is the spine; when its panel is opened it
+   floats above the centre as a lifted plate, and this spacer keeps the
+   spine's place so nothing underneath moves. */
+.lens-tiled-rail-spacer {
+  flex: 0 0 auto;
+  width: 46px;
+  margin-inline-end: var(--lens-plate-gap);
+}
+
+.lens-tiled-root > .lens-tiled-rail[data-narrow-overlay="true"] {
+  position: absolute;
+  z-index: 40;
+  inset-block: var(--lens-plate-gap);
+  inset-inline-start: var(--lens-plate-gap);
+  width: min(320px, calc(100% - 2 * var(--lens-plate-gap)));
+  box-shadow: var(--lens-shadow-elevated, var(--lens-plate-lift));
+}
+
+/* The right rail comes back as a floating plate at the right edge. */
+.lens-tiled-content-row > .lens-tiled-side[data-narrow-overlay="true"] {
+  position: absolute;
+  z-index: 40;
+  inset-block: 0;
+  inset-inline-end: 0;
+  width: min(420px, calc(100% - 48px));
+  box-shadow: var(--lens-shadow-elevated, var(--lens-plate-lift));
+}
+
+.lens-tiled-root {
+  position: relative;
+}

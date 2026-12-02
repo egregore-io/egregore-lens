@@ -131,7 +131,17 @@ export function AppHeader() {
     : null;
   const mainPane = mainSurface ? surfaceToPane(mainSurface, true) : null;
   const mainContribution = mainPane ? resolvePaneContribution(mainPane) : null;
-  const mainContributionId = mainPane ? paneContributionIdForPane(mainPane) : null;
+  // The ⓘ / rail-toggle inspect gesture names the main surface's own
+  // contribution: an extension surface by its extensionSurfaceId (e.g.
+  // "nexus-conversation", which the Nexus plugin claims). The pane bridge
+  // reports every extension surface as "extension", so no plugin ever claimed
+  // the gesture and the brief did not open (Earl, 2026-12-02).
+  const mainContributionId =
+    mainSurface?.kind === "extension" && mainSurface.extensionSurfaceId
+      ? mainSurface.extensionSurfaceId
+      : mainPane
+        ? paneContributionIdForPane(mainPane)
+        : null;
   const mainPaneSessionId =
     mainPane?.kind === "chat"
       ? resolveChatPaneSessionId({

@@ -123,6 +123,12 @@ export const readProjectDashboardLayout: ProjectsRuntime["readDashboardLayout"] 
   getLensRuntime().projects.readDashboardLayout(...args);
 export const writeProjectDashboardLayout: ProjectsRuntime["writeDashboardLayout"] = (...args) =>
   getLensRuntime().projects.writeDashboardLayout(...args);
+export const readProjectSkillFile: ProjectsRuntime["readSkillFile"] = (...args) =>
+  getLensRuntime().projects.readSkillFile(...args);
+export const readProjectSkillFileVersion: ProjectsRuntime["readSkillFileVersion"] = (...args) =>
+  getLensRuntime().projects.readSkillFileVersion(...args);
+export const saveProjectSkillFile: ProjectsRuntime["saveSkillFile"] = (...args) =>
+  getLensRuntime().projects.saveSkillFile(...args);
 export const openProjectWorkspaceFolder: ProjectsRuntime["openWorkspaceFolder"] = (...args) =>
   getLensRuntime().projects.openWorkspaceFolder(...args);
 export const projectGitChanges: ProjectsRuntime["gitChanges"] = (...args) =>

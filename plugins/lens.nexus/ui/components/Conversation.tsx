@@ -116,6 +116,7 @@ const NO_DELETED_SUB = () => () => undefined;
 const NO_DELETED_VERSION = () => 0;
 let nextLifecycleWatchWitnessSeq = 0;
 import { LaneInbox, useLaneInboxState } from "../LaneInbox";
+import { useLaneTerminalDoor } from "../laneHeader";
 
 /** The Lens window is visible and focused: what is on screen is being seen. */
 function windowAttended(): boolean {
@@ -778,9 +779,15 @@ function makeLiveConversation(ui: NexusUi) {
     const composerTelemetry = useMemo(() => mode === "session"
       ? buildComposerTelemetry(runtimeSnapshot, status?.connected === true)
       : undefined, [mode, runtimeSnapshot, status?.connected]);
-    const composerWorkingDirectory = useMemo(() => mode === "session"
-      ? buildComposerWorkingDirectory(runtimeSnapshot, status?.connected === true)
-      : undefined, [mode, runtimeSnapshot, status?.connected]);
+    const laneTerminalDoor = useLaneTerminalDoor();
+    const composerWorkingDirectory = useMemo(() => {
+      if (mode !== "session") return undefined;
+      const base = buildComposerWorkingDirectory(runtimeSnapshot, status?.connected === true);
+      if (!base) return undefined;
+      const member = sessionAuthority ? ui.memberForAgent(target, sessionAuthority) : ui.memberForAgent(target);
+      const project = member?.project?.trim() || null;
+      return project ? { ...base, project } : base;
+    }, [mode, runtimeSnapshot, sessionAuthority, status?.connected, target, ui]);
     const composerRuntimeMode = useMemo(
       () =>
         mode === "session" &&
@@ -2140,6 +2147,47 @@ function makeLiveConversation(ui: NexusUi) {
             : {}),
           ...(composerWorkingDirectory ? { workingDirectory: composerWorkingDirectory } : {}),
           ...(composerRuntimeMode ? { runtimeMode: composerRuntimeMode } : {}),
+          ...(mode === "session" && laneTerminalDoor?.headed
+            ? {
+                terminalDoor: {
+                  label: laneTerminalDoor.label,
+                  disabledReason: laneTerminalDoor.disabledReason,
+                  onOpen: laneTerminalDoor.openTerminal,
+                },
+              }
+            : {}),
+          ...(mode === "session"
+            ? {
+                compactAction: {
+                  label: "Compact",
+                  disabledReason:
+                    phase === "compacting" || phase === "requested"
+                      ? "Compaction already in progress"
+                      : support === "unsupported"
+                        ? "This agent cannot compact from Lens"
+                        : null,
+                  run: () => {
+                    submitCompact("/compact", {});
+                  },
+                },
+                inspectBrief: () => {
+                  if (surfaceRole !== "side" && typeof ui.openAgentBrief === "function") {
+                    ui.openAgentBrief(displayTarget, sessionAuthority);
+                    return;
+                  }
+                  setBrief(displayTarget);
+                  setBriefFromChat(true);
+                },
+              }
+            : {}),
+          ...(mode === "thread"
+            ? {
+                channelFooter: {
+                  name: displayTarget,
+                  description: null,
+                },
+              }
+            : {}),
           ...(mode === "session" ? { commands, onCompact: submitCompact, onCompactRefused: refuseCompact } : {}),
           controlRequests,
           ...(mode === "session"

@@ -82,7 +82,9 @@ function membersItem(thread: NexusThread, openDialog: (dialog: MemberDialog) => 
       </DropdownMenu>
     </div>
   );
-  return { id: "members", label: "Members", fold: 3, content, menuContent };
+  // v23 B-130 / A-170: keep channel header quiet at rest (#channel only);
+  // full member list and add/remove controls stay one step away in ⋯ and Brief.
+  return { id: "members", label: "Members", fold: "always", content, menuContent };
 }
 
 /** The channel owns its membership dialog across row/menu transitions. */

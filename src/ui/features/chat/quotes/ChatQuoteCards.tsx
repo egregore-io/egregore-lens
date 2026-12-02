@@ -1,7 +1,8 @@
 // Quotes as Lens draws them: the chips waiting in the chat bar, and the
 // quote cards at the top of a sent message.
 import { createContext, useContext } from "react";
-import { X } from "lucide-react";
+import { CornerUpLeft, X } from "lucide-react";
+import { toast } from "@/stores/toasts";
 import {
   quoteExcerpt,
   quotePlaceLabel,
@@ -9,6 +10,7 @@ import {
   type ChatQuote,
   type ParsedChatQuote,
 } from "./chatQuotes";
+import type { ChatMessageReplyTarget, ParsedChatReply } from "./chatReplies";
 import "./chat-quotes.css";
 
 /** How a quote card reaches the message it quotes in the open transcript. */
@@ -149,6 +151,79 @@ export function ChatItemReplyTray({
         );
       })}
     </div>
+  );
+}
+
+/** v23 A-097 / B-123: single compact "Replying to {author}: {first line}" chip above composer. */
+export function ChatReplyChip({
+  reply,
+  onClear,
+}: {
+  reply: ChatMessageReplyTarget | null | undefined;
+  onClear?: () => void;
+}) {
+  if (!reply) return null;
+  return (
+    <div
+      className="lens-chat-reply-chip"
+      data-testid="chat-reply-chip"
+      role="status"
+      aria-label={`Replying to ${reply.author}: ${reply.excerpt}`}
+    >
+      <CornerUpLeft aria-hidden="true" className="lens-chat-reply-chip-icon" />
+      <span className="lens-chat-reply-chip-prefix">Replying to</span>
+      <span className="lens-chat-reply-chip-author">{reply.author}</span>
+      <span className="lens-chat-reply-chip-sep" aria-hidden="true">:</span>
+      <span className="lens-chat-reply-chip-text" title={reply.excerpt}>
+        {reply.excerpt}
+      </span>
+      {onClear ? (
+        <button
+          type="button"
+          className="lens-chat-quote-chip-remove"
+          aria-label={`Cancel reply to ${reply.author}`}
+          title="Cancel reply (Esc)"
+          onClick={onClear}
+        >
+          <X aria-hidden="true" size={12} />
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+/** v23 A-098 / A-099 / B-124: compact quoted header on a sent reply bubble; jumps & flashes original. */
+export function ChatMessageReplyHeader({
+  reply,
+}: {
+  reply: ParsedChatReply | null | undefined;
+}) {
+  const navigation = useContext(ChatQuoteNavigationContext);
+  if (!reply) return null;
+  const canJump = Boolean(reply.messageId && navigation.canReveal(reply.messageId));
+  const handleJump = () => {
+    if (reply.messageId && navigation.canReveal(reply.messageId)) {
+      navigation.reveal(reply.messageId);
+      return;
+    }
+    toast({
+      kind: "info",
+      message: "Original message is not loaded in this view.",
+    });
+  };
+  return (
+    <button
+      type="button"
+      className="lens-chat-reply-header"
+      data-testid="chat-message-reply-header"
+      data-jumpable={canJump ? "true" : "false"}
+      title={canJump ? `Jump to ${reply.author}'s message` : "Original message is not loaded in this view"}
+      onClick={handleJump}
+    >
+      <CornerUpLeft aria-hidden="true" className="lens-chat-reply-header-icon" />
+      <span className="lens-chat-reply-header-author">{reply.author}</span>
+      <span className="lens-chat-reply-header-text">{reply.excerpt}</span>
+    </button>
   );
 }
 

@@ -2,49 +2,125 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type KeyboardEvent,
 } from "react";
-import { Loader } from "lucide-react";
+import { Loader, PanelRight, Play, SquareTerminal, Trash2 } from "lucide-react";
 import {
   Input,
   SkeletonList,
 } from "@/ui/design/primitives";
 import { AsyncListBoundary } from "@/ui/design/patterns";
 import { useScaffoldPortForSurface } from "@/stores/ai/scaffolds";
+import { useLayoutPortOptional } from "@/stores/workbench/layout";
 import { surfaceUserActionError } from "@/stores/userActions";
+import {
+  useSurfaceFramePlacement,
+  useSurfaceHeader,
+  type SurfaceHeaderDeclaration,
+  type SurfaceHeaderItem,
+} from "@/ui/workbench/frame/surfaceHeader";
 import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
 import type { ShellCommandEntry, ShellState } from "@/lib/types";
 import "../scaffolds.css";
 
 // Shell scaffold UI counterpart. Renders the scaffold's `command_history`
 // as a terminal transcript and exposes a live prompt at the bottom that
-// invokes `shell.execute` on Enter. Both agent-issued and user-issued
+// invokes `shell.execute` on Enter or Run. Both agent-issued and user-issued
 // commands appear in the same stream — `source === "external"` marks the
 // user-driven ones with a small "you" tag.
 //
-// Dual-use: oversee toggle is presentational for now. Once egregore
-// surfaces a non-context-bleed read channel, "detached" will route
-// through that instead of `shell.execute`.
+// v23 A-028..A-031: opens as a floating local shell with Clear, Run, Dock to
+// right rail, and an explicit footer clarifying this is the user's own shell,
+// never the agent's terminal.
 
 export function ShellSurface({
   contract,
   pane,
+  paneId,
 }: Partial<PaneContributionRenderProps>) {
   const scaffolds = useScaffoldPortForSurface(contract, pane, "shell");
+  const layout = useLayoutPortOptional();
+  const placement = useSurfaceFramePlacement();
   const data = scaffolds.getScaffold("shell");
   const state = data?.state as ShellState | undefined;
   const history = state?.command_history ?? [];
-  const cwd = state?.current_directory ?? "~";
+  const paramCwd =
+    typeof pane?.params?.cwd === "string" && pane.params.cwd.trim()
+      ? pane.params.cwd.trim()
+      : null;
+  const cwd = state?.current_directory ?? paramCwd ?? "~";
   const loading = data?.status === "loading";
+  const hasNativeShell = data != null;
 
   const [draft, setDraft] = useState("");
   const [running, setRunning] = useState(false);
+  // v23 A-031: local Clear empties displayed output without deleting persisted scaffold history.
+  const [clearedCount, setClearedCount] = useState(0);
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   // Stick-to-bottom unless the user scrolled up to read.
   const stickRef = useRef(true);
+
+  const effectiveClear = clearedCount > history.length ? 0 : clearedCount;
+  const visibleHistory = useMemo(
+    () => (effectiveClear > 0 ? history.slice(effectiveClear) : history),
+    [history, effectiveClear],
+  );
+
+  const handleClear = useCallback(() => {
+    setClearedCount(history.length);
+    inputRef.current?.focus();
+  }, [history.length]);
+
+  const floatingOverlayId = useMemo(() => {
+    if (!layout || placement !== "overlay") return null;
+    const surfaceId = paneId ?? pane?.id ?? null;
+    if (surfaceId) {
+      const exact = layout.state.floating.find((item) => item.ref.surfaceId === surfaceId)?.id;
+      if (exact) return exact;
+    }
+    return (
+      layout.state.floating.find(
+        (item) => layout.state.surfaces[item.ref.surfaceId]?.kind === "shell",
+      )?.id ?? null
+    );
+  }, [layout, pane?.id, paneId, placement]);
+
+  const headerDecl = useMemo<SurfaceHeaderDeclaration>(() => {
+    const items: SurfaceHeaderItem[] = [
+      {
+        id: "clear-shell",
+        label: "Clear",
+        kind: "tool",
+        display: "text",
+        icon: <Trash2 aria-hidden="true" />,
+        disabled: visibleHistory.length === 0 ? "Nothing to clear" : null,
+        onSelect: handleClear,
+      },
+    ];
+    if (floatingOverlayId && layout) {
+      items.push({
+        id: "dock-right",
+        label: "Dock to right rail",
+        kind: "tool",
+        display: "icon",
+        icon: <PanelRight aria-hidden="true" />,
+        onSelect: () => layout.dockFloatingSurface(floatingOverlayId, "right"),
+      });
+    }
+    return {
+      identity: {
+        mark: <SquareTerminal aria-hidden="true" />,
+        title: "Shell",
+        crumb: shorten(cwd),
+      },
+      items,
+    };
+  }, [cwd, floatingOverlayId, handleClear, layout, visibleHistory.length]);
+  useSurfaceHeader(headerDecl);
 
   const onScroll = () => {
     const el = scrollRef.current;
@@ -57,11 +133,11 @@ export function ShellSurface({
     const el = scrollRef.current;
     if (!el || !stickRef.current) return;
     el.scrollTop = el.scrollHeight;
-  }, [history.length, running]);
+  }, [visibleHistory.length, running]);
 
   const submit = useCallback(async () => {
     const command = draft.trim();
-    if (!command || running) return;
+    if (!command || running || !hasNativeShell) return;
     setDraft("");
     setRunning(true);
     try {
@@ -82,18 +158,26 @@ export function ShellSurface({
       // Refocus so the user can keep typing without re-clicking.
       inputRef.current?.focus();
     }
-  }, [scaffolds, draft, running]);
+  }, [scaffolds, draft, running, hasNativeShell]);
 
   const onKey = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
-      submit();
+      void submit();
     }
   };
+
+  const canRun = hasNativeShell && draft.trim().length > 0 && !running;
+  const runDisabledReason = !hasNativeShell
+    ? "Local shell execution requires an active native shell session"
+    : running
+      ? "Command running"
+      : "Enter a command to run";
 
   return (
     <div
       className="lens-scaffold-shell-root"
+      data-testid="lens-shell-surface"
       onClick={() => inputRef.current?.focus()}
     >
       <div
@@ -103,12 +187,12 @@ export function ShellSurface({
       >
         <AsyncListBoundary
           loading={loading}
-          isEmpty={history.length === 0}
+          isEmpty={visibleHistory.length === 0}
           loadingFallback={<SkeletonList rows={3} rowHeight={28} />}
           emptyFallback={null}
         >
-          {history.map((entry, i) => (
-            <CommandBlock key={i} entry={entry} />
+          {visibleHistory.map((entry, i) => (
+            <CommandBlock key={effectiveClear + i} entry={entry} />
           ))}
         </AsyncListBoundary>
 
@@ -116,10 +200,22 @@ export function ShellSurface({
           cwd={cwd}
           draft={draft}
           running={running}
+          canRun={canRun}
+          hasNativeShell={hasNativeShell}
+          runDisabledReason={runDisabledReason}
           onChange={setDraft}
           onKey={onKey}
+          onRun={() => { void submit(); }}
           inputRef={inputRef}
         />
+      </div>
+      <div className="lens-scaffold-shell-footer" data-testid="lens-shell-footer">
+        <span className="lens-scaffold-shell-footer-note">
+          Your own shell, not the agent&apos;s terminal
+        </span>
+        <span className="lens-scaffold-shell-footer-cwd" title={cwd}>
+          {shorten(cwd)}
+        </span>
       </div>
     </div>
   );
@@ -169,15 +265,23 @@ function LivePrompt({
   cwd,
   draft,
   running,
+  canRun,
+  hasNativeShell,
+  runDisabledReason,
   onChange,
   onKey,
+  onRun,
   inputRef,
 }: {
   cwd: string;
   draft: string;
   running: boolean;
+  canRun: boolean;
+  hasNativeShell: boolean;
+  runDisabledReason: string;
   onChange: (v: string) => void;
   onKey: (e: KeyboardEvent<HTMLInputElement>) => void;
+  onRun: () => void;
   inputRef: React.MutableRefObject<HTMLInputElement | null>;
 }) {
   // Auto-focus the live prompt when the surface mounts so the user can
@@ -197,14 +301,34 @@ function LivePrompt({
         value={draft}
         onChange={(e) => onChange(e.target.value)}
         onKeyDown={onKey}
+        placeholder={
+          hasNativeShell
+            ? "Run a command…"
+            : "Connect a native session shell to run commands here"
+        }
         spellCheck={false}
         autoCapitalize="off"
         autoCorrect="off"
-        disabled={running}
+        disabled={running || !hasNativeShell}
         className="lens-scaffold-shell-input"
       />
-      {running && (
+      {running ? (
         <Loader className="lens-scaffold-shell-loader" />
+      ) : (
+        <button
+          type="button"
+          className="lens-scaffold-shell-run-btn"
+          disabled={!canRun}
+          title={canRun ? "Run command (Enter)" : runDisabledReason}
+          aria-label="Run command"
+          onClick={(e) => {
+            e.stopPropagation();
+            onRun();
+          }}
+        >
+          <Play aria-hidden="true" />
+          <span>Run</span>
+        </button>
       )}
     </div>
   );

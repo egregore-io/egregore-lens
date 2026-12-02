@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { Check, Copy } from "lucide-react";
+import { useContext, useState, type MouseEvent } from "react";
+import { Check, Copy, CornerUpLeft, Quote } from "lucide-react";
 import { AssistantMarkdown } from "@/ui/features/chat/rendering/xmlRenderers";
 import {
   NexusAttachmentCards,
@@ -12,12 +12,18 @@ import {
   type ChatItemAuthor,
 } from "@/ui/features/chat/rows/ChatMessageItem";
 import type { SpecialChatRowRendererProps } from "@/ui/features/chat/rendering/chatRenderTypes";
-import { ChatMessageQuotes } from "@/ui/features/chat/quotes/ChatQuoteCards";
+import { ChatMessageQuotes, ChatMessageReplyHeader } from "@/ui/features/chat/quotes/ChatQuoteCards";
 import {
   listItemAnswerProof,
   listItemRowProof,
   parseQuotedMessage,
 } from "@/ui/features/chat/quotes/chatQuotes";
+import {
+  ChatRowActionsContext,
+  INERT_CHAT_ROW_ACTIONS,
+  parseReplyMessage,
+} from "@/ui/features/chat/quotes/chatReplies";
+import { CHAT_ROW_ATTRIBUTE } from "@/ui/features/chat/quotes/messageSelection";
 import {
   LIST_ITEM_REPLY_COMPONENTS,
   ListItemReplyBlock,
@@ -51,10 +57,11 @@ export function ChannelMessageTurn({
   const details = nexusAuthorFromMetadata(metadata, author);
   const nexus = nexusRowFromMetadata(metadata, details);
   const attachmentRefs = parseNexusAttachmentRefs(content);
-  // A post that opens with quotes shows them as quote cards above its text.
-  const { quotes, body: visibleContent } = parseQuotedMessage(
+  const { reply, body: afterReply } = parseReplyMessage(
     stripNexusAttachmentBlock(content),
   );
+  // A post that opens with quotes shows them as quote cards above its text.
+  const { quotes, body: visibleContent } = parseQuotedMessage(afterReply);
   // An agent's whole post in a channel or a DM may offer a reply per list
   // item; anything unproved renders as before. A post that may become
   // answerable always draws through the reply overrides, which show buttons
@@ -89,6 +96,7 @@ export function ChannelMessageTurn({
         className="nxw-row"
         dataTestId="channel-message"
       >
+        <ChatMessageReplyHeader reply={reply} />
         <ChatMessageQuotes quotes={quotes} />
         {visibleContent ? (
           <div className="markdown-body u-min-w-0 nxw-markdown">
@@ -128,12 +136,35 @@ function ChannelMessageSocial({
   content: string;
   nexus: NexusRowDetails;
 }) {
+  const rowActions = useContext(ChatRowActionsContext);
   const [reacted, setReacted] = useState(false);
   const [copied, setCopied] = useState(false);
   const copyMessage = async () => {
     await copyTextToClipboard(content);
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1400);
+  };
+  const handleReply = (event: MouseEvent<HTMLButtonElement>) => {
+    const rowId = event.currentTarget
+      .closest(`[${CHAT_ROW_ATTRIBUTE}]`)
+      ?.getAttribute(CHAT_ROW_ATTRIBUTE);
+    if (rowActions !== INERT_CHAT_ROW_ACTIONS) {
+      rowActions.replyToRow(rowId ?? nexus.messageId, {
+        messageId: nexus.messageId || rowId || null,
+        author: author?.name ?? nexus.author,
+        authorKind: author?.kind === "human" ? "human" : "agent",
+        excerpt: parseQuotedMessage(parseReplyMessage(stripNexusAttachmentBlock(content)).body).body,
+      });
+    }
+    dispatchReply(author, nexus);
+  };
+  const handleQuote = (event: MouseEvent<HTMLButtonElement>) => {
+    const rowId = event.currentTarget
+      .closest(`[${CHAT_ROW_ATTRIBUTE}]`)
+      ?.getAttribute(CHAT_ROW_ATTRIBUTE);
+    if (rowId && rowActions !== INERT_CHAT_ROW_ACTIONS) {
+      rowActions.quoteRow(rowId);
+    }
   };
   return (
     <div className="nxw-content">
@@ -151,23 +182,25 @@ function ChannelMessageSocial({
         <button
           type="button"
           className="nxw-act"
-          data-nx-react={author?.name ?? ""}
-          title="Add reaction"
-          aria-label="Add reaction"
-          onClick={() => setReacted((value) => !value)}
-        >
-          +
-        </button>
-        <button
-          type="button"
-          className="nxw-act"
           data-nx-reply={author?.name ?? ""}
-          title="Reply in thread"
-          aria-label="Reply in thread"
-          onClick={() => dispatchReply(author, nexus)}
+          title="Reply"
+          aria-label="Reply to message"
+          onClick={handleReply}
         >
-          ↩
+          <CornerUpLeft className="nxw-act-icon" aria-hidden="true" />
         </button>
+        {rowActions !== INERT_CHAT_ROW_ACTIONS ? (
+          <button
+            type="button"
+            className="nxw-act"
+            data-nx-quote={nexus.messageId}
+            title="Quote"
+            aria-label="Quote message"
+            onClick={handleQuote}
+          >
+            <Quote className="nxw-act-icon" aria-hidden="true" />
+          </button>
+        ) : null}
         <button
           type="button"
           className="nxw-act"
@@ -183,6 +216,16 @@ function ChannelMessageSocial({
           ) : (
             <Copy className="nxw-act-icon" />
           )}
+        </button>
+        <button
+          type="button"
+          className="nxw-act"
+          data-nx-react={author?.name ?? ""}
+          title="Add reaction"
+          aria-label="Add reaction"
+          onClick={() => setReacted((value) => !value)}
+        >
+          +
         </button>
         <button
           type="button"

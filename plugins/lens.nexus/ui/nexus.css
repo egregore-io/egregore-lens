@@ -3060,11 +3060,78 @@ button.nx-project-link-main:focus-visible {
   font-size: 11px;
 }
 
+.nx-lane-back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px 0 5px;
+  margin-right: 4px;
+  border: 1px solid var(--lens-border-subtle);
+  border-radius: var(--lens-radius-xs, 6px);
+  background: var(--lens-bg-secondary);
+  color: var(--lens-text-primary);
+  font-size: var(--lens-text-micro, 11px);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.nx-lane-back-btn:hover,
+.nx-lane-back-btn:focus-visible {
+  background: var(--lens-bg-hover);
+}
+
+.nx-lane-back-btn svg {
+  width: 12px;
+  height: 12px;
+}
+
+.nx-lane-terminal-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px 0 6px;
+  margin-right: 6px;
+  border: 1px solid var(--lens-border-subtle);
+  border-radius: var(--lens-radius-xs, 6px);
+  background: var(--lens-bg-secondary);
+  color: var(--lens-text-primary);
+  font: 500 12px var(--lens-font-ui);
+  cursor: pointer;
+}
+
+.nx-lane-terminal-back:hover,
+.nx-lane-terminal-back:focus-visible {
+  background: var(--lens-bg-hover);
+}
+
+.nx-lane-terminal-back svg {
+  width: 12px;
+  height: 12px;
+}
+
+.nx-terminal-confirm-dialog {
+  max-width: 420px;
+}
+
+.nx-terminal-confirm-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--lens-text-xs, 13px);
+  color: var(--lens-text-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+
 .nx-lane-terminal {
   display: flex;
   flex-direction: column;
   height: 100%;
   min-height: 0;
+  box-sizing: border-box;
+  padding-top: var(--lens-header-height, 0px);
 }
 
 .nx-lane-terminal-strip {

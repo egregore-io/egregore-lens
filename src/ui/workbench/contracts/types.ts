@@ -560,11 +560,36 @@ export type ChatComposerContract = {
   workingDirectory?: {
     path: string | null;
     status: "reported" | "unavailable";
+    /** Optional project display name bound to this lane/session (v23 A-051). */
+    project?: string | null;
+    /** Optional git branch/worktree label bound to this cwd (v23 A-053). */
+    branch?: string | null;
   };
   /** Read-only, adapter-reported session runtime presentation ("headed" or
    * "headless"). Omitted when unknown, disconnected, retired, or not a
    * runtime-backed session. Display evidence only. */
   runtimeMode?: "headed" | "headless";
+  /** v23 A-056: interactive Monitor door into a headed agent's live terminal.
+   * Present ONLY for headed agents that support attach; omitted for headless. */
+  terminalDoor?: {
+    label: string;
+    disabledReason?: string | null;
+    onOpen(): void;
+  };
+  /** v23 A-049: direct Compact action inside the Context ring popover that
+   * preserves the composer draft and attachments. */
+  compactAction?: {
+    label?: string;
+    disabledReason?: string | null;
+    run(): Promise<void> | void;
+  };
+  /** v23 A-050: direct Open Brief action inside the Context ring popover. */
+  inspectBrief?: () => void;
+  /** v23 A-171: quiet channel scope description rendered under a channel composer. */
+  channelFooter?: {
+    name: string;
+    description?: string | null;
+  };
   submit(input: ChatInput): Promise<void> | void;
   /** Ordinary Send while active. Omission retains legacy steer-if-available;
    * "submit" delegates to submit regardless of the displayed activity bit.

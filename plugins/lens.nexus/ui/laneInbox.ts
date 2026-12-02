@@ -441,7 +441,7 @@ export function groupItems(
   if (category !== "notification") {
     const held = rest.filter((item) => item.delivery === "held");
     if (held.length) {
-      groups.push({ key: "held", label: `Held, ${owner} is busy`, tone: "wait", items: held });
+      groups.push({ key: "held", label: `Held · ${owner} is busy, delivered when the turn ends`, tone: "wait", items: held });
       groups.push({ key: "delivered", label: "Delivered", tone: "plain", items: rest.filter((item) => item.delivery !== "held") });
       return groups.filter((group) => group.items.length);
     }

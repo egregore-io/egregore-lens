@@ -8,10 +8,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { NexusMember, NexusRuntime } from "./model";
-import { buildLaneHeader, laneState, LaneDetailsCard } from "./laneHeader";
+import { buildLaneHeader, laneState, LaneDetailsCard, useLaneTerminalDoor } from "./laneHeader";
 import { agentTerminalEndpoint } from "./terminalEndpoint";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  window.localStorage.removeItem("lens.terminalDoor.skipConfirm");
+});
 
 const member = (over: Partial<NexusMember> = {}): NexusMember => ({
   agentId: "a_trisha",
@@ -53,27 +56,18 @@ function header(over: Partial<Parameters<typeof buildLaneHeader>[0]> = {}) {
 
 const item = (decl: ReturnType<typeof header>, id: string) => decl.items?.find((candidate) => candidate.id === id);
 
-describe("the lane's terminal item", () => {
-  it("is offered only for a headed agent (runtime capabilities say attach)", () => {
-    expect(item(header(), "face")).toBeTruthy();
+describe("the lane's terminal door (v23 A-056..A-063, B-117..B-121)", () => {
+  it("retires the header Chat | Terminal toggle in favor of the composer monitor door", () => {
+    expect(item(header(), "face")).toBeUndefined();
     expect(item(header({ runtime: runtime({ transport: "acp", capabilities: ["prompt", "observe"] }) }), "face")).toBeUndefined();
     expect(item(header({ runtime: null }), "face")).toBeUndefined();
   });
 
-  it("flips the lane between Chat and Terminal", () => {
+  it("shows a leading ← Chat button and '{agent} · Terminal' title when on the terminal face", () => {
     const setFace = vi.fn();
-    const decl = header({ setFace });
-    const face = item(decl, "face")!;
-    expect(face.kind).toBe("tool");
-    expect(face.options?.map((o) => [o.id, o.selected])).toEqual([["chat", true], ["terminal", false]]);
-    face.options!.find((o) => o.id === "terminal")!.onSelect();
-    expect(setFace).toHaveBeenCalledWith("terminal");
-  });
-
-  it("is disabled with a reason when the agent is offline", () => {
-    const decl = header({ member: member({ presence: "offline" }), runtime: runtime({ presence: "offline" }) });
-    const terminal = item(decl, "face")!.options!.find((o) => o.id === "terminal")!;
-    expect(terminal.disabled).toMatch(/offline/i);
+    const decl = header({ face: "terminal", setFace });
+    expect(decl.identity?.title).toBe("trisha · Terminal");
+    expect(decl.identity?.leading).toBeTruthy();
   });
 
   it("uses the same endpoint as the existing Open terminal path", () => {
@@ -110,44 +104,49 @@ describe("the lane's identity and state", () => {
     expect(laneState(member({ presence: "offline" }), false, "waiting").id).toBe("offline");
   });
 
-  it("rests on avatar and name: harness one step away in ⋯, state a quiet dot, inbox seated in the header (v23 A-001, A-002)", () => {
+  it("rests on avatar and name: harness one step away in ⋯, state a quiet dot, centered [ >_ | inbox ] seat (v23 A-020, B-114)", () => {
     const decl = header();
     expect(item(decl, "harness")).toMatchObject({ fold: "always" });
     expect(item(decl, "state")).toMatchObject({ display: "icon" });
-    expect(item(decl, "inbox")).toMatchObject({ kind: "tool" });
+    expect(item(decl, "chat-tools")).toMatchObject({ kind: "center" });
   });
 
   it("keys the header's inbox seat by the tile, so two tiles of one agent each get their own (gate 1 C1)", () => {
-    const first = item(header({ inboxSlotKey: "surface-a" }), "inbox");
-    const second = item(header({ inboxSlotKey: "surface-b" }), "inbox");
-    const owner = (entry: typeof first) => (entry?.content as { props: { owner: string } }).props.owner;
+    const first = item(header({ inboxSlotKey: "surface-a" }), "chat-tools");
+    const second = item(header({ inboxSlotKey: "surface-b" }), "chat-tools");
+    const owner = (entry: typeof first) => {
+      const rendered = render(<>{entry?.content}</>);
+      const slot = rendered.container.querySelector(".nx-inbox-header-slot");
+      const key = slot?.getAttribute("data-owner") ?? "";
+      rendered.unmount();
+      return key;
+    };
     expect(owner(first)).toBe("surface-a");
     expect(owner(second)).toBe("surface-b");
   });
 
-  it("shows the working time and offers interrupt only while working", () => {
+  it("omits working elapsed from header and offers interrupt only while working (v23 A-167)", () => {
     expect(item(header(), "interrupt")).toBeUndefined();
     const working = header({ turnActive: true, workingSince: 0, now: 125_000 });
-    expect(item(working, "state")).toMatchObject({ label: "working", state: "2m" });
+    expect(item(working, "state")).toMatchObject({ label: "working" });
+    expect(item(working, "state")?.state).toBeUndefined();
     expect(item(working, "interrupt")).toMatchObject({ kind: "tool" });
   });
 });
 
 describe("the details card", () => {
-  it("is details only: name, harness, state, model, folder, session; no attach", () => {
+  it("is details only: name, harness, state, session; no duplicate model/folder or attach (v23 A-163, A-166)", () => {
     render(<LaneDetailsCard name="trisha" avatarSeed="trisha" harness="Claude Code" headed state="working 2m"
-      model="claude-fable-5-2" folder="/home/user/.nexus/agents/a_trisha" session="s_trisha" />);
+      session="s_trisha" />);
     const card = screen.getByTestId("nexus-lane-details");
     const text = card.textContent ?? "";
     expect(text).toContain("trisha");
     expect(text).toContain("Claude Code");
     expect(text).toContain("headed");
-    expect(text).toContain("claude-fable-5-2");
-    expect(text).toContain("/home/user/.nexus/agents/a_trisha");
     expect(text).toContain("s_trisha");
     expect(text.toLowerCase()).not.toContain("attach");
-    expect(within(card).getAllByRole("button", { name: /^Copy / })).toHaveLength(3);
-    fireEvent.click(within(card).getByRole("button", { name: "Copy folder" }));
+    expect(within(card).getAllByRole("button", { name: /^Copy / })).toHaveLength(1);
+    fireEvent.click(within(card).getByRole("button", { name: "Copy session" }));
   });
 });
 
@@ -191,7 +190,32 @@ function fakeUi(presence = "online", transport = "pty"): NexusUi {
 }
 
 function Chat() {
-  return <div data-testid="chat-face">chat</div>;
+  const door = useLaneTerminalDoor();
+  return (
+    <div data-testid="chat-face">
+      chat
+      {door?.headed ? (
+        <button
+          type="button"
+          data-testid="composer-monitor-door"
+          disabled={Boolean(door.disabledReason)}
+          title={door.disabledReason ?? door.label}
+          onClick={door.openTerminal}
+        >
+          {door.label}
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+async function openTerminalThroughDoor() {
+  const door = await screen.findByTestId("composer-monitor-door");
+  fireEvent.click(door);
+  const dialog = screen.queryByRole("dialog", { name: /Open .* terminal\?/i });
+  if (dialog) {
+    fireEvent.click(within(dialog).getByRole("button", { name: "Open terminal" }));
+  }
 }
 
 function renderLane(ui: NexusUi, params: Record<string, unknown>, chatBinding?: SurfaceRenderProps["chatBinding"]) {
@@ -206,12 +230,36 @@ function renderLane(ui: NexusUi, params: Record<string, unknown>, chatBinding?: 
 describe("the lane in its frame", () => {
   afterEach(() => resetSurfaceHeadersForTest());
 
-  it("flips between Chat and Terminal in place, keeping the chat mounted", async () => {
+  it("opens terminal through confirmation dialog, keeps chat mounted, and returns via ← Chat, Esc, or Detach", async () => {
     renderLane(fakeUi(), { mode: "session", target: "trisha" });
-    const switcher = await screen.findByRole("group", { name: "Chat | Terminal" });
-    fireEvent.click(within(switcher).getByRole("button", { name: /^Terminal/ }));
+    const door = await screen.findByTestId("composer-monitor-door");
+    door.focus();
+    fireEvent.click(door);
+    const dialog = screen.getByRole("dialog", { name: "Open trisha's terminal?" });
+    // Cancel closes the dialog and restores focus without opening the terminal.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByTestId("terminal-pane-stub")).toBeNull();
+
+    // Opening with "Don't ask again" persists preference and mounts the terminal while keeping chat mounted.
+    fireEvent.click(door);
+    const secondDialog = screen.getByRole("dialog", { name: "Open trisha's terminal?" });
+    fireEvent.click(within(secondDialog).getByRole("checkbox", { name: /Don't ask again/i }));
+    fireEvent.click(within(secondDialog).getByRole("button", { name: "Open terminal" }));
     expect((await screen.findByTestId("terminal-pane-stub")).textContent).toBe('session:["http://gw","a_trisha","s_trisha"]');
     expect(screen.getByTestId("chat-face").closest("[hidden]")).not.toBeNull();
+    expect(screen.getAllByRole("button", { name: "Back to chat" }).length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByTestId("nexus-lane-terminal-clear")).toBeTruthy();
+
+    // Esc returns to chat.
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByTestId("terminal-pane-stub")).toBeNull();
+    expect(screen.getByTestId("chat-face").closest("[hidden]")).toBeNull();
+
+    // Next click skips confirmation because "Don't ask again" was saved.
+    fireEvent.click(door);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(await screen.findByTestId("terminal-pane-stub")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /detach/i }));
     expect(screen.queryByTestId("terminal-pane-stub")).toBeNull();
     expect(screen.getByTestId("chat-face").closest("[hidden]")).toBeNull();
@@ -240,7 +288,7 @@ describe("the lane in its frame", () => {
     renderLane(ui, { mode: "session", target: "trisha", ...params }, binding);
     expect(ui.ctx.backend.invoke).not.toHaveBeenCalled();
     expect(screen.queryByRole("button", { name: "Interrupt trisha" })).toBeNull();
-    expect(screen.queryByRole("group", { name: "Chat | Terminal" })).toBeNull();
+    expect(screen.queryByTestId("composer-monitor-door")).toBeNull();
   });
 
   it("withholds controls when a failed roster read retains the previous Gateway's members", () => {
@@ -303,10 +351,10 @@ describe("the lane in its frame", () => {
   it("offers no terminal for an agent that is not headed", async () => {
     renderLane(fakeUi("online", "acp"), { mode: "session", target: "trisha" });
     await screen.findByRole("img", { name: /^idle/ });
-    expect(screen.queryByRole("group", { name: "Chat | Terminal" })).toBeNull();
+    expect(screen.queryByTestId("composer-monitor-door")).toBeNull();
   });
 
-  it("a channel declares its name and members", () => {
+  it("a channel declares its name and folds Members into ⋯ (v23 B-130)", () => {
     const Framed = makeFramedConversation(fakeUi(), Chat);
     render(
       <SurfaceFrame frameKey="ch-1" placement="split" title="# Nexus" policy={() => ({ placement: "split", title: "# Nexus", handlers: {} })}>
@@ -315,7 +363,10 @@ describe("the lane in its frame", () => {
     );
     const row = document.querySelector<HTMLElement>("[data-surface-frame-row]")!;
     expect(within(row).getByText("Nexus")).toBeTruthy();
-    expect(within(row).getByRole("button", { name: "Members (1)" })).toBeTruthy();
+    expect(within(row).queryByRole("button", { name: "Members (1)" })).toBeNull();
+    const more = within(row).getByRole("button", { name: /More for Nexus/i });
+    fireEvent.keyDown(more, { key: "ArrowDown" });
+    expect(screen.getByRole("menuitem", { name: "Members" })).toBeTruthy();
   });
 });
 
@@ -328,8 +379,7 @@ it("keeps the selected terminal and can flip back to it during a proved Gateway 
   ui.store.getSnapshot = () => snapshot;
   ui.store.subscribe = listener => { listeners.add(listener); return () => listeners.delete(listener); };
   renderLane(ui, {mode:"session", target:"trisha", gatewayUrl:"http://gw", agentId:"a_trisha", sessionId:"s_trisha"});
-  const switcher = await screen.findByRole("group", {name:"Chat | Terminal"});
-  fireEvent.click(within(switcher).getByRole("button", {name:/^Terminal/}));
+  await openTerminalThroughDoor();
   const terminal = await screen.findByTestId("terminal-pane-stub");
   act(() => {
     snapshot = {...online, gatewayOffline:true, status:{...online.status!, connected:false, writeAuthenticated:false}};
@@ -337,10 +387,9 @@ it("keeps the selected terminal and can flip back to it during a proved Gateway 
   });
   expect(screen.queryByTestId("terminal-pane-stub")).toBe(terminal);
   expect(screen.queryByRole("button", {name:"Interrupt trisha"})).toBeNull();
-  const offlineSwitcher = screen.getByRole("group", {name:"Chat | Terminal"});
-  fireEvent.click(within(offlineSwitcher).getByRole("button", {name:"Chat"}));
+  fireEvent.click(screen.getAllByRole("button", { name: "Back to chat" })[0]!);
   expect(screen.queryByTestId("terminal-pane-stub")).toBeNull();
-  fireEvent.click(within(offlineSwitcher).getByRole("button", {name:/^Terminal/}));
+  await openTerminalThroughDoor();
   expect(await screen.findByTestId("terminal-pane-stub")).toBeTruthy();
 });
 
@@ -360,7 +409,7 @@ it.each(["source", "viewer", "session"])("retires a held terminal on %s replacem
     <Framed {...({params:values,active:true,updateParams:()=>{}} as unknown as SurfaceRenderProps)} />
   </SurfaceFrame>;
   const view = render(pane(params));
-  fireEvent.click(within(await screen.findByRole("group", {name:"Chat | Terminal"})).getByRole("button", {name:/^Terminal/}));
+  await openTerminalThroughDoor();
   await screen.findByTestId("terminal-pane-stub");
   act(() => {
     snapshot = {...online,gatewayOffline:true,status:{...online.status!,connected:false}};
@@ -391,7 +440,7 @@ it("keeps an authenticated daemon terminal when stale-PID Gateway status clears 
   ui.store.getSnapshot = () => snapshot;
   ui.store.subscribe = listener => {listeners.add(listener); return () => listeners.delete(listener);};
   renderLane(ui, {mode:"session",target:"trisha",gatewayUrl:"http://gw",agentId:"a_trisha",sessionId:"s_trisha"});
-  fireEvent.click(within(await screen.findByRole("group", {name:"Chat | Terminal"})).getByRole("button", {name:/^Terminal/}));
+  await openTerminalThroughDoor();
   const terminal = await screen.findByTestId("terminal-pane-stub");
   act(() => {
     viewer = null;
@@ -410,7 +459,7 @@ it.each(["legacy pair, same source", "different offline source"])("review %s", a
   ui.store.getSnapshot=()=>snap; ui.store.subscribe=f=>{listeners.add(f);return ()=>listeners.delete(f)};
   let viewer:string|null="viewer A"; Object.defineProperty(ui.store,"cacheAuthority",{get:()=>viewer});
   renderLane(ui,{mode:"session",target:"trisha",agentId:"a_trisha",sessionId:"s_trisha",...(scenario==="different offline source"?{gatewayUrl:"http://gw"}:{})});
-  fireEvent.click(within(await screen.findByRole("group",{name:"Chat | Terminal"})).getByRole("button",{name:/^Terminal/}));
+  await openTerminalThroughDoor();
   const old=await screen.findByTestId("terminal-pane-stub");
   act(()=>{viewer=null;snap={...initial,members:[],status:{configured:false,connected:false,offlineGatewayUrl:scenario==="different offline source"?"http://gw-b":"http://gw"}};for(const fn of listeners) fn()});
   if(scenario==="different offline source") expect(screen.queryByTestId("terminal-pane-stub")).toBeNull();
@@ -434,22 +483,22 @@ it.each(["fresh capability", "explicit reselect"])("same-name session replacemen
       ? {transport:"acp", capabilities:["prompt","observe"]} : {})})]};
   }) as typeof ui.ctx.backend.invoke);
   renderLane(ui, {mode:"session",target:"trisha"});
-  fireEvent.click(within(await screen.findByRole("group", {name:"Chat | Terminal"})).getByRole("button",{name:/^Terminal/}));
+  await openTerminalThroughDoor();
   expect(await screen.findByTestId("terminal-pane-stub")).toBeTruthy();
   const publish = (s: typeof initial) => { snap=s; for (const fn of listeners) fn(); };
   await act(async () => publish({...initial,members:[member({sessionId:"s_new"})]}));
   expect(screen.queryByTestId("terminal-pane-stub")).toBeNull();
   if (scenario === "fresh capability") {
-    const offered = screen.queryByRole("button", {name:/^Terminal/});
+    const offered = screen.queryByTestId("composer-monitor-door");
     if (offered) fireEvent.click(offered);
     const premature = screen.queryByTestId("terminal-pane-stub")?.textContent ?? null;
     await act(async () => release());
     expect(premature).toBeNull();
   } else {
     await act(async () => release());
-    await screen.findByRole("group",{name:"Chat | Terminal"});
+    await screen.findByTestId("composer-monitor-door");
     await act(async () => publish(initial));
-    await screen.findByRole("group",{name:"Chat | Terminal"});
+    await screen.findByTestId("composer-monitor-door");
     expect(screen.queryByTestId("terminal-pane-stub")).toBeNull();
   }
 });

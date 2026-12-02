@@ -172,7 +172,7 @@ describe("ChannelMessageTurn social layer", () => {
       fireEvent.click(screen.getByRole("button", { name: "Add reaction" }));
       expect(document.querySelector(".nxw-react")?.textContent).toContain("1");
 
-      fireEvent.click(screen.getByRole("button", { name: "Reply in thread" }));
+      fireEvent.click(screen.getByRole("button", { name: "Reply to message" }));
       expect(events).toEqual([
         {
           messageId: "m_1234",

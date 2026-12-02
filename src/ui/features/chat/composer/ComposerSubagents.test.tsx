@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
 import { ChatContractProvider } from "../chatContractContext";
@@ -41,7 +41,7 @@ describe("Composer subagents bar", () => {
     expect(screen.queryByTestId("composer-subagents-trigger")).toBeNull();
   });
 
-  it("shows slim running count trigger and opens drill-down popover with Escape focus restore", () => {
+  it("omits the duplicate subagents strip from the composer even while subagents are running (v23 A-164)", () => {
     const now = Date.now();
     const onOpenBriefTasks = vi.fn();
     mountComposer(
@@ -66,26 +66,7 @@ describe("Composer subagents bar", () => {
       onOpenBriefTasks,
     );
 
-    const trigger = screen.getByTestId("composer-subagents-trigger");
-    expect(trigger.textContent).toBe("2 subagents running");
-    expect(trigger.textContent).not.toContain("waiting");
-    expect(trigger.textContent).not.toContain("finished");
-
-    fireEvent.click(trigger);
-
-    expect(screen.getByText("research")).toBeTruthy();
-    expect(screen.getByText("Check bridge schemas")).toBeTruthy();
-    expect(screen.getByText("gpt-5-codex")).toBeTruthy();
-    expect(screen.getByText("3m 14s")).toBeTruthy();
-    expect(screen.getByText("verifier")).toBeTruthy();
-    expect(screen.getByText("12s")).toBeTruthy();
-
-    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
-    expect(screen.queryByRole("list")).toBeNull();
-    expect(document.activeElement).toBe(trigger);
-
-    fireEvent.click(trigger);
-    fireEvent.click(screen.getByRole("button", { name: "Brief" }));
-    expect(onOpenBriefTasks).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId("composer-subagents-trigger")).toBeNull();
+    expect(screen.getByTestId("input-card")).toBeTruthy();
   });
 });

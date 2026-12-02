@@ -174,13 +174,23 @@ function CommandIcon({
   );
 }
 
-export function SlashCommandMarker({ metadata }: SpecialChatRowRendererProps) {
+function formatCommandClock(timestamp: number | null | undefined): string | null {
+  if (typeof timestamp !== "number" || !Number.isFinite(timestamp) || timestamp <= 0) {
+    return null;
+  }
+  const date = new Date(timestamp);
+  if (Number.isNaN(date.getTime())) return null;
+  return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+}
+
+export function SlashCommandMarker({ metadata, timestamp }: SpecialChatRowRendererProps) {
   const payload = readSlashCommand(metadata);
   if (!payload) return null;
 
   const { command, args, detail, phase } = payload;
   const detailText = defaultDetailFor(command, args, detail, phase);
   const label = detailText ? `/${command} ${detailText}` : `/${command}`;
+  const clock = formatCommandClock(timestamp);
 
   return (
     <div
@@ -204,6 +214,12 @@ export function SlashCommandMarker({ metadata }: SpecialChatRowRendererProps) {
         <span className="nx-cmd-chip">/{command}</span>
         {detailText ? (
           <span className="nx-slash-cmd-detail">{detailText}</span>
+        ) : null}
+        {clock ? (
+          <>
+            <span className="nx-compact-marker-dot" aria-hidden="true" />
+            <span className="nx-compact-marker-meta">{clock}</span>
+          </>
         ) : null}
       </div>
     </div>

@@ -10,7 +10,14 @@ export type NativeChoice = NativeValue & {
   alias?: boolean;
   offerKey?: string;
 };
-export type NativeModelObservation = { kind: "configured" | "responseReported"; modelId: string; source: string; observedAt: number; effort?: string };
+export type NativeModelObservation = {
+  kind: "configured" | "responseReported";
+  modelId: string;
+  source: string;
+  observedAt: number;
+  effort?: string;
+  choiceId?: string;
+};
 export type NativeSwitchFact = { modelId: string; observedAt: number; requestedModelId?: string; effort?: string; requestId?: number; bindingId?: string };
 export type NativeSwitchWait = "waiting_for_turn" | "waiting_for_composer";
 export type NativeSwitchFacts = { wait?: NativeSwitchWait; requested?: NativeSwitchFact; sent?: NativeSwitchFact; confirmed?: NativeSwitchFact; rejected?: NativeSwitchFact; unconfirmed?: NativeSwitchFact };
@@ -50,6 +57,7 @@ export type AcpModelCatalog = {
   displayModels: NativeValue[];
   choices: NativeChoice[];
   effortAvailability?: EffortAvailability;
+  effortReason?: string;
   readOnlyReason: string | null;
 };
 
@@ -87,7 +95,8 @@ function validReportedActive(value: unknown): boolean {
   const report = object(value);
   return report !== null && (report.kind === "configured" || report.kind === "responseReported")
     && text(report.modelId) && text(report.source) && Number.isSafeInteger(report.observedAt)
-    && (report.effort === undefined || typeof report.effort === "string");
+    && (report.effort === undefined || report.effort === null || typeof report.effort === "string")
+    && (report.choiceId === undefined || report.choiceId === null || text(report.choiceId));
 }
 
 function switchFacts(value: unknown): NativeSwitchFacts {
@@ -139,22 +148,38 @@ export function parseAcpModelCatalog(
 
   const choices: NativeChoice[] = [];
   const headed = object(payload.modelCatalog);
-  const topEffortAvailability = payload.effortAvailability ?? headed?.effortAvailability;
-  if (topEffortAvailability !== undefined && topEffortAvailability !== null && !isEffortAvailability(topEffortAvailability)) {
+  const rawPayloadEffortAvailability = payload.effortAvailability;
+  const rawHeadedEffortAvailability = headed?.effortAvailability;
+  if (
+    (rawPayloadEffortAvailability !== undefined && rawPayloadEffortAvailability !== null && !isEffortAvailability(rawPayloadEffortAvailability))
+    || (rawHeadedEffortAvailability !== undefined && rawHeadedEffortAvailability !== null && !isEffortAvailability(rawHeadedEffortAvailability))
+  ) {
     return null;
   }
+  const topEffortAvailability: EffortAvailability | undefined =
+    rawHeadedEffortAvailability === "unavailable" || rawHeadedEffortAvailability === "unsupported"
+      ? rawHeadedEffortAvailability
+      : rawPayloadEffortAvailability === "unavailable" || rawPayloadEffortAvailability === "unsupported"
+        ? rawPayloadEffortAvailability
+        : isEffortAvailability(rawHeadedEffortAvailability)
+          ? rawHeadedEffortAvailability
+          : isEffortAvailability(rawPayloadEffortAvailability)
+            ? rawPayloadEffortAvailability
+            : undefined;
   if (payload.backend === "headed" && headed) {
     if (!text(headed.source) || !Array.isArray(headed.options)
       || (headed.globalDefaultRisk !== undefined && typeof headed.globalDefaultRisk !== "boolean")
-      || (headed.note !== undefined && typeof headed.note !== "string")) return null;
+      || (headed.note !== undefined && headed.note !== null && typeof headed.note !== "string")
+      || (headed.effortReason !== undefined && headed.effortReason !== null && typeof headed.effortReason !== "string")) return null;
     for (const raw of headed.options) {
       const option = object(raw);
       if (!option || !text(option.modelId) || typeof option.name !== "string"
         || !Array.isArray(option.efforts) || !option.efforts.every(v => typeof v === "string")
-        || (option.alias !== undefined && typeof option.alias !== "boolean")
+        || (option.alias !== undefined && option.alias !== null && typeof option.alias !== "boolean")
+        || (option.description !== undefined && option.description !== null && typeof option.description !== "string")
         || (option.effortAvailability !== undefined && option.effortAvailability !== null && !isEffortAvailability(option.effortAvailability))
-        || (option.resolvedModelId !== undefined && option.resolvedModelId !== null && typeof option.resolvedModelId !== "string")
-        || (option.resolvedModel !== undefined && option.resolvedModel !== null && typeof option.resolvedModel !== "string")) return null;
+        || (option.resolvedModelId !== undefined && option.resolvedModelId !== null && !text(option.resolvedModelId))
+        || (option.resolvedModel !== undefined && option.resolvedModel !== null && !text(option.resolvedModel))) return null;
       const resolvedModelId = text(option.resolvedModelId)
         ? option.resolvedModelId
         : text(option.resolvedModel)
@@ -274,6 +299,7 @@ export function parseAcpModelCatalog(
     current: displayed(currentId, displayModels), displayModels,
     effort: displayed(effort?.currentValue, values(effort ?? null)), options, choices: uniqueChoices,
     ...(isEffortAvailability(topEffortAvailability) ? { effortAvailability: topEffortAvailability } : {}),
+    ...(text(headed?.effortReason) ? { effortReason: headed.effortReason } : {}),
     readOnlyReason: uniqueChoices.length ? null : payload.reason === "native_model_configuration_unverified"
       ? "Model switching is disabled until it is verified for this agent."
       : "Switching models from Lens is not wired for this agent yet",

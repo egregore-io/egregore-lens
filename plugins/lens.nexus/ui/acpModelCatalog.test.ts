@@ -666,4 +666,56 @@ describe("composer model options (T3-style effort column)", () => {
     expect(haikuProfile.modelOptions?.controls).toEqual([]);
     expect(haikuProfile.modelOptions?.reasoningUnavailableReason).toMatch(/doesn't support effort/i);
   });
+
+  it("T-817 review: does not assign the catalog's Sonnet effort to a runtime-observed Opus alias", () => {
+    const payload = {
+      ...r8aFixture,
+      modelCatalog: { ...r8aFixture.modelCatalog, options: [
+        { modelId: "opus", name: "Opus", alias: true, resolvedModelId: "claude-opus-4-6", efforts: ["low", "high"] },
+        { modelId: "sonnet", name: "Sonnet", alias: true, resolvedModelId: "claude-sonnet-4-6", efforts: ["low", "high"] },
+      ] },
+      reportedActive: { ...r8aFixture.reportedActive, modelId: "claude-sonnet-4-6", effort: "high" },
+    };
+    const { profile } = profileFor(payload, { runtimeSnapshot: observed("responseReported", "claude-opus-4-6") });
+    expect(profile.activeChoiceId).toBe("opus");
+    expect(profile.modelOptions?.controls[0]?.current).toBeNull();
+  });
+
+  it("T-817 review: explicit unavailability vetoes retained effort buttons", () => {
+    const payload = {
+      ...r8aFixture,
+      modelCatalog: { ...r8aFixture.modelCatalog, options: [
+        { modelId: "opus", name: "Opus", alias: true, resolvedModelId: "claude-opus-4-1", efforts: ["low", "high"], effortAvailability: "unavailable" },
+      ] },
+    };
+    const { profile } = profileFor(payload);
+    expect(profile.modelOptions?.controls).toEqual([]);
+    expect(profile.modelOptions?.reasoningUnavailableReason).toMatch(/unavailable/i);
+  });
+
+  it("uses same-snapshot reportedActive.choiceId as exact evidence and surfaces effortReason (T-817 R2)", () => {
+    const payload = {
+      ...r8aFixture,
+      modelCatalog: {
+        ...r8aFixture.modelCatalog,
+        effortReason: "Custom model has no effort probe",
+        options: [
+          { modelId: "default", name: "Default", resolvedModelId: "claude-opus-4-6", efforts: ["low", "high"], effortAvailability: "available" },
+          { modelId: "opus", name: "Opus", resolvedModelId: "claude-opus-4-6", efforts: ["low", "high"], effortAvailability: "available" },
+        ],
+      },
+      reportedActive: { ...r8aFixture.reportedActive, modelId: "claude-opus-4-6", choiceId: "default", effort: "high" },
+    };
+    const { profile } = profileFor(payload);
+    expect(profile.activeChoiceId).toBe("default");
+    expect(profile.modelOptions?.controls[0]?.current).toBe("high");
+
+    const vetoed = {
+      ...payload,
+      modelCatalog: { ...payload.modelCatalog, effortAvailability: "unavailable" },
+    };
+    const { profile: vetoedProfile } = profileFor(vetoed);
+    expect(vetoedProfile.modelOptions?.controls).toEqual([]);
+    expect(vetoedProfile.modelOptions?.reasoningUnavailableReason).toBe("Custom model has no effort probe");
+  });
 });

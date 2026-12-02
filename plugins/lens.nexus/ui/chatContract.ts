@@ -819,7 +819,7 @@ export function createNexusSessionModelProfile(options: {
     ...(catalog && catalogCurrent && !catalogError ? {
       modelOptions: sessionModelOptions({
         catalog,
-        modelId: headedMatch?.choice.id ?? configured?.id ?? activeId ?? null,
+        modelId: configured?.id ?? activeId ?? null,
         observedEffort: headedMatch?.effort ?? undefined,
         busyReason: nativeBusy ? "Wait for the model change to finish." : undefined,
         isRuntimeCurrent: () => catalogRuntimeCurrent(catalog.runtimeId, readRuntimeSnapshot()),
@@ -905,21 +905,30 @@ export function sessionModelOptions(input: {
 }): ChatModelOptions {
   const { catalog, modelId, observedEffort, busyReason } = input;
   const bindingKey = catalog.bindingKey;
-  const modelLabel = modelId
-    ? catalog.displayModels.find(model => model.id === modelId)?.label ?? modelId : undefined;
+  const headedResolved = catalog.backend === "headed" ? resolveHeadedActiveChoice(catalog, modelId) : null;
+  const modelLabel = headedResolved?.choice.label
+    ?? (modelId ? catalog.displayModels.find(model => model.id === modelId)?.label ?? modelId : undefined);
   const controls: ChatModelOptionControl[] = [];
   let reasoningUnavailableReason: string | undefined;
   if (catalog.backend === "headed") {
-    const resolved = resolveHeadedActiveChoice(catalog, modelId);
+    const resolved = headedResolved;
     const choice = resolved?.choice;
     const efforts = choice?.efforts ?? [];
     const configureNative = input.configureNative;
-    if (choice && efforts.length > 0 && configureNative) {
-      const current = observedEffort
-        ?? resolved?.effort
-        ?? (catalog.reported?.modelId === choice.id && catalog.reported.effort
-          ? catalog.reported.effort
-          : catalog.switchFacts.confirmed?.modelId === choice.id ? catalog.switchFacts.confirmed.effort ?? null : null);
+    const effectiveAvailability =
+      choice?.effortAvailability === "unavailable" || choice?.effortAvailability === "unsupported"
+        ? choice.effortAvailability
+        : catalog.effortAvailability === "unavailable" || catalog.effortAvailability === "unsupported"
+          ? catalog.effortAvailability
+          : choice?.effortAvailability ?? catalog.effortAvailability;
+    if (effectiveAvailability === "unsupported") {
+      reasoningUnavailableReason =
+        catalog.effortReason ?? `${modelLabel ?? input.programLabel ?? "This model"} doesn't support effort levels.`;
+    } else if (effectiveAvailability === "unavailable") {
+      reasoningUnavailableReason =
+        catalog.effortReason ?? `Effort levels are unavailable for ${modelLabel ?? input.programLabel ?? "this session"} right now.`;
+    } else if (choice && efforts.length > 0 && configureNative) {
+      const current = observedEffort ?? resolved?.effort ?? null;
       controls.push({
         id: "effort", label: "Reasoning", role: "reasoning",
         ...(choice.offerKey ? { offerKey: choice.offerKey } : {}),
@@ -934,10 +943,6 @@ export function sessionModelOptions(input: {
           return configureNative(choice, effort);
         },
       });
-    } else if ((choice?.effortAvailability ?? catalog.effortAvailability) === "unsupported") {
-      reasoningUnavailableReason = `${modelLabel ?? input.programLabel ?? "This model"} doesn't support effort levels.`;
-    } else if ((choice?.effortAvailability ?? catalog.effortAvailability) === "unavailable") {
-      reasoningUnavailableReason = `Effort levels are unavailable for ${modelLabel ?? input.programLabel ?? "this session"} right now.`;
     } else if (catalog.choices.length > 0 && catalog.choices.every(value => !value.efforts?.length)) {
       reasoningUnavailableReason = `${input.programLabel ?? "This agent"} doesn't tell Lens its effort levels, so effort can't be set from here yet.`;
     } else if (!choice) {
@@ -1031,11 +1036,23 @@ function resolveHeadedActiveChoice(
   activeId: string | null,
 ): { choice: NativeChoice; effort: string | null; aliasMatch: boolean } | null {
   if (!activeId || catalog.backend !== "headed") return null;
+  const sameReport = catalog.reported?.modelId === activeId ? catalog.reported : null;
+  // Exact same-snapshot choiceId evidence from reportedActive (e.g. Claude statusline).
+  if (sameReport?.choiceId) {
+    const byChoiceId = catalog.choices.find((value) => value.id === sameReport.choiceId);
+    if (byChoiceId) {
+      return {
+        choice: byChoiceId,
+        effort: sameReport.effort ?? null,
+        aliasMatch: byChoiceId.id !== activeId,
+      };
+    }
+  }
   const exact = catalog.choices.find((value) => value.id === activeId);
   if (exact) {
     const effort =
-      catalog.reported?.modelId === exact.id && catalog.reported.effort
-        ? catalog.reported.effort
+      sameReport?.effort
+        ? sameReport.effort
         : catalog.switchFacts.confirmed?.modelId === exact.id
           ? catalog.switchFacts.confirmed.effort ?? null
           : null;
@@ -1049,14 +1066,13 @@ function resolveHeadedActiveChoice(
   if (suffixed.length === 1) {
     const { choice, level } = suffixed[0]!;
     const reportedEffort =
-      (catalog.reported?.modelId === choice.id || catalog.reported?.modelId === activeId) && catalog.reported.effort
-        ? catalog.reported.effort
-        : null;
+      (sameReport?.effort ?? (catalog.reported?.modelId === choice.id ? catalog.reported.effort : null)) ?? null;
     return { choice, effort: reportedEffort ?? level, aliasMatch: false };
   }
   // Explicit resolvedModelId match (e.g. Claude CLI initialize rows and "default").
   // When both an explicit row and "default" resolve to the same concrete model,
   // prefer the explicit non-default choice so exactly one row is highlighted.
+  // Effort is attached ONLY when catalog.reported belongs to this exact activeId.
   const resolvedMatches = catalog.choices.filter((choice) => choice.resolvedModelId === activeId);
   if (resolvedMatches.length > 0) {
     const explicit = resolvedMatches.filter((choice) => choice.id !== "default");
@@ -1064,12 +1080,13 @@ function resolveHeadedActiveChoice(
     if (chosen) {
       return {
         choice: chosen,
-        effort: catalog.reported?.effort ?? null,
+        effort: sameReport?.effort ?? null,
         aliasMatch: chosen.id !== activeId,
       };
     }
   }
   // Unambiguous family-alias match when a headed harness reports a versioned model id.
+  // Effort is attached ONLY when catalog.reported belongs to this exact activeId.
   const aliasMatches = catalog.choices.filter((choice) => {
     if (!choice.alias || !choice.id.trim()) return false;
     const token = new RegExp(`(?:^|[-_/:])${escapeRegExp(choice.id)}(?:$|[-_/:])`, "i");
@@ -1078,7 +1095,7 @@ function resolveHeadedActiveChoice(
   if (aliasMatches.length === 1) {
     return {
       choice: aliasMatches[0]!,
-      effort: catalog.reported?.effort ?? null,
+      effort: sameReport?.effort ?? null,
       aliasMatch: true,
     };
   }

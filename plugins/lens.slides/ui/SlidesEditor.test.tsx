@@ -17,6 +17,11 @@ import type {
 } from "@/runtime/types/workspace";
 import { FileViewer } from "@/ui/features/explorer/FileViewer";
 import {
+  clearRelocatedSnapshots,
+  markSurfaceSuspended,
+  saveRelocatedBinaryEditSnapshot,
+} from "@/stores/workbench/explorer";
+import {
   getFileEditorForPath,
   registerFileEditor,
   resetFileEditorsForTest,
@@ -2277,7 +2282,7 @@ describe("T-519 Bob hold controls — stage failure retention & export completen
     mount2.unmount();
   });
 
-  it.each(["ready", "inspecting"] as const)("acknowledges an already-staged blur draft on remount (%s)", async (phase) => {
+  it.each(["ready", "inspecting", "host Save while inspecting"] as const)("acknowledges an already-staged blur draft on remount (%s)", async (phase) => {
     clearSlidesViewStateCacheForTest();
     const backend = createFakeSlidesBackend();
     let releaseApply!: () => void;
@@ -2360,7 +2365,68 @@ describe("T-519 Bob hold controls — stage failure retention & export completen
 
     // 2. Remount on the same grant: inspect reconciles the cached draft against the
     //    already-staged slide notes instead of scheduling a duplicate restage.
-    holdInspect = phase === "inspecting";
+    holdInspect = phase !== "ready";
+    if (phase === "host Save while inspecting") {
+      const surfaceId = "review-pending-slides-inspect";
+      markSurfaceSuspended(surfaceId);
+      saveRelocatedBinaryEditSnapshot(surfaceId, {
+        ...binarySession,
+        path: deck.path,
+        visitId: "visit-blur-race",
+        dirty: true,
+        editCount: 1,
+        confirmingSave: false,
+        validationError: null,
+        saveError: null,
+      });
+      registerFileEditor({
+        id: "lens.slides:slides",
+        pluginId: "lens.slides",
+        title: "Slides",
+        extensions: [".pptx"],
+        binaryCapable: true,
+        maxEditBytes: FIFTY_MIB,
+        Component: (props) => <SlidesEditor {...props} invoke={gatedInvoke} />,
+      });
+      const host = render(
+        <FileViewer
+          surfaceId={surfaceId}
+          file={deck}
+          openPaths={[deck.path]}
+          activePath={deck.path}
+          loading={false}
+          error={null}
+          treeOpen={false}
+          onToggleTree={vi.fn()}
+          onSelectFile={vi.fn()}
+          onCloseFile={vi.fn()}
+          canEditFile
+          fileVisit={1}
+          fileEditOwner="visit-blur-race"
+          onBeginBinaryFileEdit={vi.fn()}
+          onSaveBinaryFileEdit={vi.fn()}
+          onDiscardBinaryFileEdit={vi.fn()}
+        />,
+      );
+      try {
+        await waitFor(() => expect(releaseInspect).toBeTypeOf("function"));
+        const early = screen.queryByRole<HTMLButtonElement>("button", { name: "Save changes" });
+        const clickedEarly = Boolean(early && !early.disabled);
+        if (clickedEarly) fireEvent.click(early!);
+        await act(async () => releaseInspect());
+        await screen.findByTestId("slides-canvas");
+        if (!clickedEarly) fireEvent.click(await screen.findByRole("button", { name: "Save changes" }));
+        await waitFor(() => expect(backend.calls.filter((c) => c.verb === "validate")).toHaveLength(1));
+        await waitFor(() => expect(screen.queryByRole("button", { name: /Validating/ })).toBeNull());
+        const firstClickConfirmed = Boolean(screen.queryByRole("button", { name: "Save file" }));
+        expect(firstClickConfirmed).toBe(true);
+        expect(backend.calls.filter((c) => c.verb === "apply_ops")).toHaveLength(1);
+      } finally {
+        host.unmount();
+        clearRelocatedSnapshots(surfaceId);
+      }
+      return;
+    }
     const mount2 = renderEditor();
     if (holdInspect) {
       await waitFor(() => {
@@ -2402,5 +2468,72 @@ describe("T-519 Bob hold controls — stage failure retention & export completen
       ),
     ).toHaveLength(1);
     mount2.unmount();
+  });
+
+  it("refuses Save validation when edit-mode inspect fails after a prior Read-mode deck", async () => {
+    clearSlidesViewStateCacheForTest();
+    const backend = createFakeSlidesBackend();
+    const deck = makeDeckFile("/tmp/project/stale-inspect-deck.pptx");
+    const binarySession: BinaryEditSession = {
+      grantId: "g-stale-inspect",
+      stagedPath: "/tmp/staged/stale-inspect.pptx",
+      sha256: "abc123",
+      sizeBytes: deck.size_bytes,
+    };
+
+    const failingEditInvoke = asInvoke((async (verb: string, args: Record<string, unknown> = {}) => {
+      if (verb === "inspect" && args.grant_id) {
+        throw new Error("staged deck inspect failed");
+      }
+      return backend.invoke(verb, args);
+    }) as (...args: never[]) => unknown);
+
+    let validateFn: (() => Promise<{ valid: boolean; errors?: readonly string[] }>) | null = null;
+    const baseProps: SeatedFileEditorProps = {
+      file: deck,
+      cwd: "/tmp/project",
+      visitId: "visit-stale-inspect",
+      mode: "read",
+      binarySession: null,
+      dirty: false,
+      saving: false,
+      onDirtyChange: vi.fn(),
+      onValidationErrorChange: vi.fn(),
+      onEditCapabilityChange: vi.fn(),
+      onStatusChange: vi.fn(),
+      registerBeforeSaveValidate: (fn) => {
+        validateFn = fn;
+      },
+      registerDiscardHandler: vi.fn(),
+      registerExportPdfHandler: vi.fn(),
+      onOpenDefault: vi.fn(),
+      onRequestModeChange: vi.fn(),
+    };
+
+    // 1. Mount in Read mode so deckRef.current is populated.
+    const view = render(<SlidesEditor {...baseProps} invoke={failingEditInvoke} />);
+    await screen.findByTestId("slides-canvas");
+
+    // 2. Transition into Edit mode where inspect rejects; Save validation must fail closed
+    //    instead of reusing the stale Read-mode deckRef.
+    view.rerender(
+      <SlidesEditor
+        {...baseProps}
+        mode="edit"
+        binarySession={binarySession}
+        dirty
+        invoke={failingEditInvoke}
+      />,
+    );
+    await waitFor(() => {
+      expect(screen.getByText(/staged deck inspect failed/i)).toBeTruthy();
+      expect(validateFn).toBeTypeOf("function");
+    });
+
+    const outcome = await validateFn!();
+    expect(outcome.valid).toBe(false);
+    expect(outcome.errors?.[0]).toMatch(/still loading or failed to inspect/i);
+    expect(backend.calls.filter((c) => c.verb === "validate")).toHaveLength(0);
+    view.unmount();
   });
 });

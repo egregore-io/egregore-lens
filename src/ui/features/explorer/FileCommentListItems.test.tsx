@@ -203,12 +203,12 @@ describe("comments on one list item", () => {
     expect(screen.getByRole("button", { name: "Comment on this item (L3–5)" })).toBeTruthy();
   });
 
-  it("leaves a drifted item detached when its former text moves down four lines", async () => {
+  it("keeps a drifted (outdated) item visible in the margin pinned near its old position", async () => {
     const edited = NUMBERED.replace("1. **Ratify", "1. **A new first item?**\n   New.\n   Yes.\n\n1. **Ratify");
     const marks = [thread(NUMBERED, "TH-2", 7, 9, { block: "list_item", state: "drifted" })];
     render(<Reader doc={edited} marks={marks} />);
-    await screen.findByRole("button", { name: "Comment on this item (L11–13)" });
-    expect(screen.queryByRole("button", { name: /^1 comment on this item/ })).toBeNull();
+    const mark = await screen.findByRole("button", { name: /^1 comment on this item \(L7–9\), its text changed or is gone, outdated$/ });
+    expect(mark.getAttribute("data-drift")).toBe("drifted");
   });
 
   it("comments on the innermost item of a nested list, and on the parent with its sub-list", async () => {
@@ -224,6 +224,72 @@ describe("comments on one list item", () => {
     expect(lastPlace(onFocus).placement).toEqual(expect.objectContaining({ startLine: 1, endLine: 3, block: "list_item" }));
     fireEvent.click(screen.getByRole("button", { name: "Comment on this item (L4)" }));
     expect(lastPlace(onFocus).placement).toEqual(expect.objectContaining({ startLine: 4, endLine: 4 }));
+  });
+
+  it("review control: a removed item's thread stays visible without highlighting the next item", async () => {
+    const before = "1. Audit\n2. Send invoice";
+    const after = "1. Send invoice";
+    const mark = thread(before, "TH-1", 1, 1, { block: "list_item", state: "drifted" });
+    const { container } = render(<Reader doc={after} marks={[mark]} />);
+    fireEvent.click(await screen.findByRole("button", { name: /1 comment.*outdated/ }));
+    expect(container.querySelector(".lens-file-comments-active")).toBeNull();
+    // Surviving item remains independently commentable.
+    expect(screen.getByRole("button", { name: "Comment on this item (L1)" })).toBeTruthy();
+  });
+
+  it("R2 review: an outdated quoted comment never paints matching words in replacement text", async () => {
+    const highlights = new Map<string, unknown>();
+    vi.stubGlobal("CSS", { ...globalThis.CSS, highlights });
+    vi.stubGlobal("Highlight", class { constructor(..._ranges: Range[]) {} });
+    try {
+      const before = "- Audit scheduled\n- Invoice scheduled";
+      const after = "- Invoice scheduled";
+      const mark = thread(before, "TH-1", 1, 1, { block: "list_item", quote: "scheduled", state: "drifted" });
+      const view = render(<Reader doc={after} marks={[mark]} />);
+      try {
+        fireEvent.click(await screen.findByRole("button", { name: /1 comment.*outdated/ }));
+        expect(highlights.has("lens-file-comment-pending")).toBe(false);
+      } finally {
+        view.unmount();
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("transitions an open outdated fallback panel back to placed when its exact text returns", async () => {
+    const before = "1. Audit\n2. Send invoice";
+    const after = "1. Send invoice";
+    const onFocus = vi.fn();
+    const drifted = thread(before, "TH-1", 1, 1, { block: "list_item", state: "drifted" });
+    const view = render(<Reader doc={after} marks={[drifted]} onFocus={onFocus} />);
+    fireEvent.click(await screen.findByRole("button", { name: /1 comment.*outdated/ }));
+    expect(lastPlace(onFocus)).toMatchObject({ originalOnly: true, threadAlias: "TH-1" });
+    const restored = thread(before, "TH-1", 1, 1, { block: "list_item", state: "placed" });
+    view.rerender(<Reader doc={before} marks={[restored]} onFocus={onFocus} />);
+    await waitFor(() => expect(lastPlace(onFocus).originalOnly).toBeUndefined());
+    expect(lastPlace(onFocus)).toMatchObject({ block: { start: 1, end: 1, kind: "list_item", part: true }, threadAlias: "TH-1" });
+  });
+
+  it("opens a change-log thread link on non-blank blockless Markdown via original-only fallback", async () => {
+    const onFocus = vi.fn();
+    const mark = thread("- Audit", "TH-1", 1, 1, { block: "list_item", state: "placed" });
+    render(
+      <FileCommentMarks
+        path={PATH}
+        contents="---\ntitle: frontmatter only\n---"
+        marks={[mark]}
+        focus={{ kind: "thread", path: PATH, threadAlias: "TH-1" }}
+        onFocus={onFocus}
+      >
+        <div />
+      </FileCommentMarks>,
+    );
+    await waitFor(() => expect(onFocus).toHaveBeenCalledWith(expect.objectContaining({
+      kind: "place",
+      originalOnly: true,
+      threadAlias: "TH-1",
+    })));
   });
 
   it("does the same for a bulleted list and a task list", async () => {
@@ -277,9 +343,10 @@ describe("comments on one list item", () => {
   });
 });
 
-describe("explicit item comments on a changed revision", () => {
-  const original = "# Plan\n\n- Verify\n\n---\n\n- Verify\n\n---\n\n- Verify";
-  it("hides a placed badge immediately on a changed or unavailable digest and never revives observed drift after undo", async () => {
+describe("explicit item comments stay visible across edits until closed", () => {
+  const original = "# Plan\n\n- Verify\n\n---\n\n- Confirm\n\n---\n\n- Ship";
+
+  it("keeps an item badge visible when contentHash changes or is unavailable and when outdated", async () => {
     const capture = "sha256:" + "1".repeat(64);
     const item = thread(original, "TH-1", 3, 3, { block: "list_item", contentHash: capture });
     const badge = { name: /1 comment on this item \(L3\)/ };
@@ -288,41 +355,65 @@ describe("explicit item comments on a changed revision", () => {
     expect(view.container.querySelector(".lens-file-comments-active")).not.toBeNull();
     for (const contentHash of ["sha256:" + "2".repeat(64), null]) {
       view.rerender(<Reader doc={original} contentHash={contentHash} marks={[item]} />);
-      expect(screen.queryByRole("button", badge)).toBeNull();
-      expect(view.container.querySelector(".lens-file-comments-active")).toBeNull();
+      expect(screen.getByRole("button", badge)).toBeTruthy();
+      expect(view.container.querySelector(".lens-file-comments-active")).not.toBeNull();
     }
     const drifted = thread(original, "TH-1", 3, 3, { block: "list_item", state: "drifted", contentHash: capture });
     view.rerender(<Reader doc={original} contentHash={capture} marks={[drifted]} />);
-    expect(screen.queryByRole("button", badge)).toBeNull();
+    const outdated = screen.getByRole("button", { name: /1 comment on this item \(L3\), its text changed or is gone, outdated/ });
+    expect(outdated.getAttribute("data-drift")).toBe("drifted");
   });
 
-  it("keeps an unsent explicit item's captured digest when the displayed bytes change", async () => {
+  it("re-anchors a list item on line insertion above and line deletion, and keeps it pinned when anchor text is removed", async () => {
+    // Line insertion above moves "- Confirm" from L7 to L9.
+    const inserted = "# Plan\n\nIntro line\n\n- Verify\n\n---\n\n- Confirm\n\n---\n\n- Ship";
+    const movedDown = thread(original, "TH-1", 7, 7, { block: "list_item" });
+    movedDown.thread.location = { ...movedDown.thread.location!, startLine: 9, endLine: 9, state: "placed" };
+    const view = render(<Reader doc={inserted} marks={[movedDown]} />);
+    expect(await screen.findByRole("button", { name: "1 comment on this item (L9)" })).toBeTruthy();
+
+    // Line deletion above moves "- Confirm" up to L3.
+    const deletedAbove = "# Plan\n\n- Confirm\n\n- Ship";
+    const movedUp = thread(original, "TH-1", 7, 7, { block: "list_item" });
+    movedUp.thread.location = { ...movedUp.thread.location!, startLine: 3, endLine: 3, state: "placed" };
+    view.rerender(<Reader doc={deletedAbove} marks={[movedUp]} />);
+    expect(await screen.findByRole("button", { name: "1 comment on this item (L3)" })).toBeTruthy();
+
+    // Anchor text completely removed: stays visible as outdated pinned near old position without hijacking the surviving paragraph.
+    const removedAnchor = "# Plan\n\nOnly heading and summary remain.";
+    const outdated = thread(original, "TH-1", 7, 7, { block: "list_item", state: "drifted", changeAlias: "FC-1" });
+    outdated.thread.location = { ...outdated.thread.location!, startLine: 3, endLine: 3, state: "drifted", changeAlias: "FC-1" };
+    view.rerender(<Reader doc={removedAnchor} marks={[outdated]} />);
+    const pinned = await screen.findByRole("button", { name: /1 comment on this item \(L7\), its text changed or is gone, outdated/ });
+    expect(pinned.getAttribute("data-drift")).toBe("drifted");
+    expect(screen.getByRole("button", { name: "Comment on this paragraph (L3)" })).toBeTruthy();
+  });
+
+  it("keeps an outdated thread visible even when the entire file is emptied", async () => {
+    const onFocus = vi.fn();
+    const outdated = thread(original, "TH-1", 3, 3, { block: "list_item", state: "drifted", changeAlias: "FC-1" });
+    render(<Reader doc="" marks={[outdated]} onFocus={onFocus} />);
+    const mark = await screen.findByRole("button", { name: /1 comment on this item \(L3\), its text changed or is gone, outdated/ });
+    expect(mark.getAttribute("data-drift")).toBe("drifted");
+    fireEvent.click(mark);
+    expect(lastPlace(onFocus)).toMatchObject({ originalOnly: true, threadAlias: "TH-1", threadAliases: ["TH-1"] });
+  });
+
+  it("re-proves an unsent item choice across unrelated edits and invalidates it only when the item's own text changes", async () => {
     const capture = "sha256:" + "1".repeat(64);
     const changed = "sha256:" + "2".repeat(64);
     const onFocus = vi.fn();
     const view = render(<Reader doc={original} contentHash={capture} onFocus={onFocus} />);
     fireEvent.click(await screen.findByRole("button", { name: "Comment on this item (L3)" }));
     expect(lastPlace(onFocus).placement.contentHash).toBe(capture);
-    view.rerender(<Reader doc={original} contentHash={changed} onFocus={onFocus} />);
+    // Unrelated footer edit keeps the item's exact text proved.
+    view.rerender(<Reader doc={original + "\n\nFooter."} contentHash={changed} onFocus={onFocus} />);
+    await waitFor(() => expect(lastPlace(onFocus).choice?.proved).toBe(true));
+    await waitFor(() => expect(lastPlace(onFocus).placement.contentHash).toBe(changed));
+    // Editing the item's own text invalidates the unsent draft's proof until re-picked.
+    view.rerender(<Reader doc={original.replace("- Verify", "- Rewritten")} contentHash={changed} onFocus={onFocus} />);
     await waitFor(() => expect(lastPlace(onFocus).choice?.proved).toBe(false));
-    expect(lastPlace(onFocus).placement.contentHash).toBe(capture);
     fireEvent.click(screen.getByRole("button", { name: "Comment on this item (L3)" }));
     expect(lastPlace(onFocus).placement.contentHash).toBe(changed);
-  });
-
-  it.each([
-    ["deleting an indistinguishable list", "# Plan\n\n- Verify\n\n---\n\n- Verify"],
-    ["appending an unrelated footer", original + "\n\nRelease notes."],
-  ])("removes the open item's mark and highlight after %s", async (_label, changed) => {
-    const item = thread(original, "TH-1", 3, 3, { block: "list_item" });
-    const whole = thread(original, "TH-2", 3, 3);
-    const view = render(<Reader doc={original} marks={[item, whole]} />);
-    fireEvent.click(await screen.findByRole("button", { name: /1 comment on this item \(L3\)/ }));
-    expect(view.container.querySelector(".lens-file-comments-active")).not.toBeNull();
-    const drifted = thread(original, "TH-1", 3, 3, { block: "list_item", state: "drifted", changeAlias: "FC-1" });
-    view.rerender(<Reader doc={changed} marks={[drifted, whole]} />);
-    await waitFor(() => expect(screen.queryByRole("button", { name: /comment on this item \(L3\)/ })).toBeNull());
-    expect(view.container.querySelector(".lens-file-comments-active")).toBeNull();
-    expect(screen.getByRole("button", { name: /1 comment on this list \(L3\)/ })).toBeTruthy();
   });
 });

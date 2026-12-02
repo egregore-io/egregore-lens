@@ -76,7 +76,7 @@ export type FileCommentPanelProps = {
    * when a new comment is saved, not against what was shown); null or a
    * failure is unreadable.
    */
-  readSaved?: () => Promise<{ contents: string; truncated: boolean } | null>;
+  readSaved?: () => Promise<{ contents: string; truncated: boolean; contentHash?: string | null } | null>;
   onClose: () => void;
   /** Open another view of this file's comments (its change log entry). */
   onFocus: (focus: FileCommentFocus) => void;
@@ -177,8 +177,7 @@ export function FileCommentPanel({
   }, [focus.choices, port]);
   const notRows = focus.rendered && !rowsOfOneTable(blocks, placement) ? CODE_LINE_REFUSALS.changed : null;
   const originalOnly = focus.originalOnly;
-  const itemUnavailable = placement.block === "list_item" && (!placement.contentHash || placement.contentHash !== contentHash);
-  const itemRefusal = originalOnly || itemUnavailable
+  const itemRefusal = originalOnly
     ? "Choose an item in the complete, current saved file to start a new discussion."
     : null;
   const newThreadBlocked = itemRefusal || unproved || (focus.exact
@@ -201,8 +200,9 @@ export function FileCommentPanel({
       ? async () => {
           const taken = latest.current.focus;
           if (!held(taken, latest.current.contents, latest.current.port)) return CODE_LINE_REFUSALS.changed;
-          let saved: { contents: string; truncated: boolean } | null = null;
-          if (taken.exact) {
+          const verifySaved = taken.exact || (taken.placement.block === "list_item" && Boolean(readSaved));
+          let saved: { contents: string; truncated: boolean; contentHash?: string | null } | null = null;
+          if (verifySaved) {
             if (!readSaved) return CODE_LINE_REFUSALS.unreadable;
             try {
               saved = await readSaved();
@@ -214,11 +214,17 @@ export function FileCommentPanel({
           const same = now.focus.choice?.id === taken.choice?.id && held(now.focus, now.contents, now.port)
             && samePlacement(now.focus.placement, taken.placement);
           if (!same) return CODE_LINE_REFUSALS.changed;
-          if (!taken.exact) return null;
+          if (!verifySaved) return null;
           if (!saved) return CODE_LINE_REFUSALS.unreadable;
-          if (taken.rendered && (saved.contents !== now.contents || saved.truncated !== now.cut)) {
-            return CODE_LINE_REFUSALS.changed;
+          if (taken.rendered || taken.placement.block === "list_item") {
+            if (saved.contents !== now.contents || saved.truncated !== now.cut) {
+              return CODE_LINE_REFUSALS.changed;
+            }
+            if (taken.placement.contentHash && saved.contentHash && taken.placement.contentHash !== saved.contentHash) {
+              return CODE_LINE_REFUSALS.changed;
+            }
           }
+          if (!taken.exact) return null;
           return codeLineRefusal(saved.contents, taken.placement, { truncated: saved.truncated });
         }
       : undefined),
@@ -280,7 +286,7 @@ export function FileCommentPanel({
             <span className="lens-file-comment-drift-head">
               <StateIcon aria-hidden="true" />
               <span>{thread.alias}</span>
-              <span className="lens-comments-sr-only">{drifted ? "drifted" : "edited"}</span>
+              <span className="lens-file-comment-drift-word">{drifted ? "Outdated" : "Edited"}</span>
               {location.changeAlias ? (
                 <button
                   type="button"
@@ -293,6 +299,9 @@ export function FileCommentPanel({
               ) : null}
             </span>
             <blockquote className="lens-file-comment-drift-anchor">{location.anchor}</blockquote>
+            {location.quote && location.quote !== location.anchor ? (
+              <q className="lens-file-comment-panel-quote" title={location.quote}>{location.quote}</q>
+            ) : null}
           </div>
         );
       })}

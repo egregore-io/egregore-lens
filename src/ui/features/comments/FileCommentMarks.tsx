@@ -48,6 +48,7 @@ import { exactLinesPlacement } from "./codeLineComments";
 import { keepChoice, lineMap, newChoiceStore, type Choice, type ChoiceStore, type Span } from "./fileCommentChoices";
 import { caretAt, findTextRange, paintHighlight } from "./fileCommentHighlights";
 import {
+  BLOCK_KIND_ATTRIBUTE,
   SOURCE_BLOCK_SELECTOR,
   SOURCE_END_ATTRIBUTE,
   SOURCE_PART_END_ATTRIBUTE,
@@ -105,7 +106,7 @@ type PendingSelection = {
 };
 
 /** A margin control: its section, where it is drawn, and whether at its section's bottom edge. */
-type GutterItem = { section: MeasuredBlock; top: number; edge?: "end" };
+type GutterItem = { section: MeasuredBlock; top: number; edge?: "end"; outdated?: readonly FileCommentMark[] };
 
 export const SAVED_HIGHLIGHT = "lens-file-comment";
 export const PENDING_HIGHLIGHT = "lens-file-comment-pending";
@@ -326,6 +327,37 @@ export function FileCommentMarks({
     return () => observer.disconnect();
   }, [measure]);
 
+  useEffect(() => {
+    const content = contentRef.current;
+    if (!content || typeof MutationObserver === "undefined") return;
+    const isOverlay = (node: Node | null) =>
+      node instanceof Element && Boolean(node.closest(".lens-file-comments-gutter, .lens-file-comments-active, .lens-file-comment-select"));
+    const observer = new MutationObserver((records) => {
+      const relevant = records.some((record) => {
+        if (isOverlay(record.target)) return false;
+        if (record.type === "attributes") return true;
+        return [...record.addedNodes, ...record.removedNodes].some((node) => !isOverlay(node));
+      });
+      if (relevant) measure();
+    });
+    observer.observe(content, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: [
+        SOURCE_START_ATTRIBUTE,
+        SOURCE_END_ATTRIBUTE,
+        BLOCK_KIND_ATTRIBUTE,
+        SOURCE_PART_START_ATTRIBUTE,
+        SOURCE_PART_END_ATTRIBUTE,
+        SOURCE_ROW_ATTRIBUTE,
+        SOURCE_TABLE_START_ATTRIBUTE,
+        SOURCE_TABLE_END_ATTRIBUTE,
+      ],
+    });
+    return () => observer.disconnect();
+  }, [measure]);
+
   // Controls never overlap: the margin learns a control's height once one is drawn.
   useLayoutEffect(() => {
     const sample = contentRef.current?.querySelector(".lens-file-comments-gutter > button");
@@ -335,16 +367,22 @@ export function FileCommentMarks({
 
   // A comment belongs to the section its text is in now (a table row when it
   // starts on one, a table inside a quote for a range from its header row).
-  const byBlock = useMemo(() => {
+  // Even if the file is emptied (no measured blocks), keep unplaced marks
+  // pinned at the top of the margin so no thread is ever hidden on an edit.
+  const { byBlock, unplaced } = useMemo(() => {
     const groups = new Map<string, FileCommentMark[]>();
+    const loose: FileCommentMark[] = [];
     for (const mark of marks) {
       const location = mark.thread.location;
       if (!location || location.path !== path) continue;
       const home = threadHome(layout, location, contentHash);
-      if (!home) continue;
-      groups.set(home.key, [...(groups.get(home.key) ?? []), mark]);
+      if (home) {
+        groups.set(home.key, [...(groups.get(home.key) ?? []), mark]);
+      } else {
+        loose.push(mark);
+      }
     }
-    return groups;
+    return { byBlock: groups, unplaced: loose };
   }, [contentHash, layout, marks, path]);
 
   const blocks = useMemo<SourceBlock[]>(() => layout.map(entryOf), [layout]);
@@ -433,10 +471,6 @@ export function FileCommentMarks({
     store.provedOn = lines;
     for (const choice of store.choices.values()) {
       if (choice.lost) continue;
-      if (choice.stored === "list_item" && choice.contentHash !== (contentHash ?? undefined)) {
-        Object.assign(choice, { proved: false, lost: true });
-        continue;
-      }
       let start = choice.start;
       let end = choice.end;
       if (map) {
@@ -458,6 +492,10 @@ export function FileCommentMarks({
       if (!layout.length) continue;
       const structure = structureAt(choice, start, end);
       choice.proved = structure !== null;
+      if (choice.proved && choice.stored === "list_item") {
+        if (contentHash) choice.contentHash = contentHash;
+        else delete choice.contentHash;
+      }
       if (structure?.table) choice.table = structure.table;
     }
   }, [contentHash, layout.length, lines, store, structureAt]);
@@ -567,21 +605,70 @@ export function FileCommentMarks({
     const current = focusRef.current;
     if (!current || current.path !== path) return;
     const locate = (alias: string) => marks.find((mark) => mark.thread.alias === alias)?.thread.location ?? null;
+    const originalFocusFor = (
+      location: NonNullable<FileCommentMark["thread"]["location"]>,
+      threadAlias: string,
+      aliases: readonly string[] = [threadAlias],
+    ): PlaceFocus => ({
+      kind: "place",
+      path,
+      block: { start: location.placedStartLine, end: location.placedEndLine, kind: location.block },
+      blocks: [],
+      originalOnly: true,
+      placement: {
+        startLine: location.placedStartLine,
+        endLine: location.placedEndLine,
+        block: location.block,
+        anchor: location.anchor,
+        ...(location.quote ? { quote: location.quote } : {}),
+      },
+      threadAlias,
+      threadAliases: aliases,
+      intent: "open",
+    });
     if (current.kind === "thread") {
-      if (!layout.length) return;
-      // Another view (the change log) asked for a thread: open its section.
+      // Another view (the change log) asked for a thread: open its section, or
+      // the honest original-only panel when outdated or when Markdown has no blocks.
       const location = locate(current.threadAlias);
-      const home = location ? threadHome(layout, location, contentHash) : null;
-      const next = home ? focusFor(followSection(home), current.threadAlias) : null;
-      if (next) onFocus(next);
+      if (!location) return;
+      if (location.state === "drifted") {
+        onFocus(originalFocusFor(location, current.threadAlias));
+        return;
+      }
+      if (layout.length) {
+        const home = threadHome(layout, location, contentHash);
+        const next = home ? focusFor(followSection(home), current.threadAlias) : originalFocusFor(location, current.threadAlias);
+        if (next) onFocus(next);
+        return;
+      }
+      if (!contentRef.current?.querySelector(SOURCE_BLOCK_SELECTOR)) {
+        onFocus(originalFocusFor(location, current.threadAlias));
+      }
       return;
     }
-    if (current.kind !== "place" || !current.choice) return;
+    if (current.kind !== "place") return;
+    if (current.originalOnly) {
+      // If an outdated/original-only panel's thread returns to a live block,
+      // transition back to its placed section automatically.
+      const thread = current.threadAlias ? locate(current.threadAlias) : null;
+      if (thread && thread.state !== "drifted" && layout.length) {
+        const home = threadHome(layout, thread, contentHash);
+        const next = home ? focusFor(followSection(home), current.threadAlias) : null;
+        if (next) onFocus(next);
+      }
+      return;
+    }
+    if (!current.choice) return;
     const sameBlocks = current.blocks.length === blocks.length
       && current.blocks.every((entry, index) => sameSection(entry, blocks[index]));
-    const thread = current.threadAlias && layout.length ? locate(current.threadAlias) : null;
+    const thread = current.threadAlias ? locate(current.threadAlias) : null;
     const { exact: _exact, rendered: _rendered, choice: _choice, ...rest } = current;
     if (thread) {
+      if (thread.state === "drifted") {
+        onFocus(originalFocusFor(thread, current.threadAlias!));
+        return;
+      }
+      if (!layout.length) return;
       // Opened on a thread: the display follows the thread by its alias. A
       // new draft in that panel keeps the panel's own pick, held or not by
       // that pick's own proof: following never picks, proves or revives.
@@ -672,7 +759,11 @@ export function FileCommentMarks({
       if (home && range) found.push({ range, section: home, alias: mark.thread.alias });
     }
     highlighted.current = found;
-    const pendingQuote = focus?.kind === "place" && focus.path === path ? focus.placement.quote : undefined;
+    const focusedLocation = focus?.kind === "place" && focus.path === path && focus.threadAlias
+      ? marks.find((mark) => mark.thread.alias === focus.threadAlias)?.thread.location
+      : null;
+    const outdatedFocus = focus?.kind === "place" && (Boolean(focus.originalOnly) || focusedLocation?.state === "drifted");
+    const pendingQuote = focus?.kind === "place" && focus.path === path && !outdatedFocus ? focus.placement.quote : undefined;
     const pendingElement = pendingQuote && focus?.kind === "place" ? elementFor(focus.block) : null;
     const pending = pendingElement && pendingQuote ? findTextRange(content, pendingQuote, pendingElement) : null;
     const clearSaved = paintHighlight(SAVED_HIGHLIGHT, found.map((entry) => entry.range));
@@ -686,7 +777,10 @@ export function FileCommentMarks({
   // Opening a comment keeps its section in view while the panel takes its room.
   const shown = useRef<string | null>(null);
   useEffect(() => {
-    if (focus?.kind !== "place" || focus.path !== path) {
+    const focusedLocation = focus?.kind === "place" && focus.path === path && focus.threadAlias
+      ? marks.find((mark) => mark.thread.alias === focus.threadAlias)?.thread.location
+      : null;
+    if (focus?.kind !== "place" || focus.path !== path || focus.originalOnly || focusedLocation?.state === "drifted") {
       shown.current = null;
       return;
     }
@@ -699,7 +793,7 @@ export function FileCommentMarks({
       contentRef.current?.querySelector(selector)?.scrollIntoView?.({ block: "nearest" });
     }, 80);
     return () => window.clearTimeout(timer);
-  }, [focus, path]);
+  }, [focus, marks, path]);
 
   // Selected words inside one section offer a Comment button beside them.
   const [selection, setSelection] = useState<PendingSelection | null>(null);
@@ -844,13 +938,14 @@ export function FileCommentMarks({
   // control that would overlap the one above it moves down just clear of it.
   const items = useMemo<GutterItem[]>(() => {
     const inside = new Map<string, MeasuredBlock[]>();
+    const topBlocks: MeasuredBlock[] = [];
     for (const entry of layout) {
       if (entry.parent) inside.set(entry.parent, [...(inside.get(entry.parent) ?? []), entry]);
+      else topBlocks.push(entry);
     }
     const edgeOf = (section: MeasuredBlock) => section.top + section.height - controlHeight / 4;
     const out: GutterItem[] = [];
-    for (const entry of layout) {
-      if (entry.parent) continue;
+    for (const entry of topBlocks) {
       const parts = inside.get(entry.key) ?? [];
       const atEnd = parts.some((part) => (part.row || part.part) && part.start === entry.start);
       if (!atEnd) out.push({ section: entry, top: entry.top });
@@ -858,6 +953,30 @@ export function FileCommentMarks({
         out.push(part.inner ? { section: part, top: edgeOf(part), edge: "end" } : { section: part, top: part.top });
       }
       if (atEnd) out.push({ section: entry, top: edgeOf(entry), edge: "end" });
+    }
+    if (unplaced.length > 0) {
+      const byLine = new Map<number, FileCommentMark[]>();
+      for (const mark of unplaced) {
+        const line = mark.thread.location!.startLine;
+        byLine.set(line, [...(byLine.get(line) ?? []), mark]);
+      }
+      for (const [line, group] of [...byLine.entries()].sort((a, b) => a[0] - b[0])) {
+        const firstLocation = group[0]!.thread.location!;
+        const near = blockForLine(topBlocks, line);
+        const top = near ? near.top : 0;
+        out.push({
+          section: {
+            start: firstLocation.placedStartLine,
+            end: firstLocation.placedEndLine,
+            kind: firstLocation.block,
+            key: `outdated:${line}`,
+            top,
+            height: 0,
+          },
+          top,
+          outdated: group,
+        });
+      }
     }
     if (controlHeight > 0) {
       let floor = -Infinity;
@@ -867,7 +986,7 @@ export function FileCommentMarks({
       }
     }
     return out;
-  }, [controlHeight, layout]);
+  }, [controlHeight, layout, unplaced]);
 
   const track = (event: ReactPointerEvent<HTMLDivElement>) => {
     const content = contentRef.current;
@@ -897,15 +1016,17 @@ export function FileCommentMarks({
 
   const placed = focus?.kind === "place" && focus.path === path ? focus : null;
   // The section the panel is open on (its marks show as active).
-  const active = placed ? layout.find((entry) => sameSection(entry, placed.block)) ?? null : null;
+  const active = placed && !placed.originalOnly ? layout.find((entry) => sameSection(entry, placed.block)) ?? null : null;
   // What is highlighted: the open thread's lines, else the lines being
   // commented on, as rows when they are rows (not all of their table), else
-  // the section the panel is open on.
+  // the section the panel is open on. An outdated/original-only thread never
+  // washes an unrelated surviving block or item.
   const wash = ((): { top: number; height: number } | null => {
-    if (!placed) return null;
+    if (!placed || placed.originalOnly) return null;
     const location = placed.threadAlias
       ? marks.find((mark) => mark.thread.alias === placed.threadAlias)?.thread.location
       : null;
+    if (location?.state === "drifted") return null;
     const chosen = location && location.path === path ? location : placed.placement;
     const first = chosen.block === "table" ? rowAt(chosen.startLine) : null;
     if (first) {
@@ -970,9 +1091,44 @@ export function FileCommentMarks({
           />
         ) : null}
         <div className="lens-file-comments-gutter" role="group" aria-label="Comments in the margin">
-          {items.map(({ section, top, edge }) => {
-            const threads = byBlock.get(section.key);
+          {items.map(({ section, top, edge, outdated }) => {
             const style = { top } as CSSProperties;
+            if (outdated?.length) {
+              const aliases = outdated.map((mark) => mark.thread.alias);
+              const firstLocation = outdated[0]!.thread.location!;
+              return (
+                <BlockMark
+                  key={section.key}
+                  section={section}
+                  threads={outdated}
+                  active={Boolean(placed?.originalOnly && placed.threadAlias && aliases.includes(placed.threadAlias))}
+                  style={style}
+                  onMouseDown={() => undefined}
+                  onOpen={() => {
+                    const alias = firstOpen(outdated) ?? aliases[0]!;
+                    const target = outdated.find((mark) => mark.thread.alias === alias)?.thread.location ?? firstLocation;
+                    onFocus({
+                      kind: "place",
+                      path,
+                      block: { start: target.placedStartLine, end: target.placedEndLine, kind: target.block },
+                      blocks: [],
+                      originalOnly: true,
+                      placement: {
+                        startLine: target.placedStartLine,
+                        endLine: target.placedEndLine,
+                        block: target.block,
+                        anchor: target.anchor,
+                        ...(target.quote ? { quote: target.quote } : {}),
+                      },
+                      threadAlias: alias,
+                      threadAliases: aliases,
+                      intent: "open",
+                    });
+                  }}
+                />
+              );
+            }
+            const threads = byBlock.get(section.key);
             // Shift-click on a row would also extend the document's text selection.
             const keepSelection = (event: ReactMouseEvent) => {
               if (event.shiftKey && section.row) event.preventDefault();
@@ -1091,7 +1247,7 @@ function BlockMark({
     `${count} ${count === 1 ? "comment" : "comments"} on this ${sectionName(section)} (${lineLabel(section.start, section.end)})`,
   ];
   if (!openThreads.length) label.push("resolved");
-  if (drift === "drifted") label.push("its text changed or is gone");
+  if (drift === "drifted") label.push("its text changed or is gone, outdated");
   if (drift === "edited") label.push("its text was edited");
   if (latest) label.push(latest.author.kind === "user" ? "last from you" : `last from ${latest.author.label || "an agent"}`);
   const Icon = drift === "drifted"

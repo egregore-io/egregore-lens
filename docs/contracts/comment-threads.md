@@ -158,20 +158,17 @@ derived from the subject at creation that never changes afterwards.
   placed; `quote` (1 to 2000) the exact selected words of a highlight.
   A whole list and a single list item retain distinct kinds even when they
   span identical lines. Existing whole-list subjects keep the `list` kind.
-  An explicit list-item discussion belongs to the file revision shown when
-  the item was picked. The reader passes the SHA-256 digest of the saved
-  file bytes in `contentHash` for this placement on a complete text read.
-  A new item without a captured revision is drifted. The captured range includes
-  the item's continuation lines and nested content. Reopening that revision
-  preserves placement.
-  A timestamp-only touch preserves it too. After an observed content
-  change, the item is marked `drifted`, including when only an unrelated
-  footer changed. Lens retains the original range, excerpt, quote, thread
-  and change history. Restoring the original bytes after observed drift
-  leaves the thread drifted. The file observer has no edit mapping that
-  would identify a surviving item across revisions.
-  For other block kinds the existing relocation rules apply. A change to
-  a number inside fenced code counts as an edit when the quote is lost.
+  The captured range of a `list_item` includes the item's continuation lines
+  and nested content; `contentHash` records the SHA-256 digest of the saved
+  file bytes when known.
+  A thread only goes away when explicitly closed: on any file edit, every
+  block kind (including `list_item`) re-anchors by its saved anchor text
+  (lines inserted above or deleted elsewhere follow the item, including
+  ordered-list renumbering). If the anchor text was rewritten or removed, the
+  thread stays visible as `edited` or `drifted` (shown as Outdated with its
+  original excerpt and quote), pinned near its old position or in the panel;
+  it is never hidden or dropped. A change to a number inside fenced code
+  counts as an edit when the quote is lost.
   The Files code view places the same subject on lines chosen in its
   line-number gutter: `block` `code` (`block` for a Markdown or HTML file's
   source view) and the chosen lines' text as `anchor`.
@@ -197,19 +194,32 @@ derived from the subject at creation that never changes afterwards.
   `placed` (the anchor text is at those lines), `edited` (a rewritten version
   of it is) or `drifted` (gone or heavily rewritten; the lines are only near
   where it was). A comment is never dropped.
-  - `comments.file_observe {path}` is the one verb that reads a file, and
-    only a file that has `file` threads. Against the file's baseline
-    (`file_comment_baselines`, the last observed text, replaced on every
-    change; no version history is kept) a change marks explicit item comments
-    as described above and relocates other comments by anchor text (exact
-    lines nearest to where the old line went,
-    then whitespace-insensitive, then the most similar window, else drifted),
-    records ONE `file_change_log` entry (`FC-<n>`: the file's modification
-    time, a bounded unified diff of the affected lines, added/removed counts,
-    the comments it moved; `author` only when actually known, never guessed),
-    links each edited or drifted comment to it (`change_id`) and emits
-    `comment_threads_changed` with `change: "file_changed"`. A file of more
-    than 2 MiB is not compared.
+  - Opening the first `file` thread on a path with no baseline yet performs one
+    bounded (<= 2 MiB) read of that file and seeds `file_comment_baselines`
+    only when the on-disk bytes match the thread's captured `contentHash` (or,
+    when no `contentHash` was supplied, the captured anchor lines match
+    `startLine`–`endLine`), so an edit made while Lens is closed or before
+    `comments.file_observe` runs still diffs from that snapshot.
+  - `comments.file_observe {path}` observes a commented file against its
+    persisted baseline (`file_comment_baselines`, the last observed text,
+    replaced on every change; no version history is kept; files > 2 MiB are not
+    compared, and uncommented files are never read or remembered). On a change,
+    it relocates every comment position-first by diffing the baseline to the
+    new lines on canonical line keys (normalizing ordered-list ordinals for
+    `list_item` unless the ordinal is explicitly quoted): live anchors carry
+    their current proved span across `equal` mappings (refusing arbitrary
+    diff ties when an edit introduces an indistinguishable unclaimed twin),
+    then local replacement hunks and unique unclaimed moves, and classify
+    `placed` vs `edited` afterward against the original anchor or proved quote
+    (leaving already-`drifted` anchors detached unless the exact original
+    revision returns or a unique in-place restoration occurs under the same
+    heading). Text matching is used only as a fallback when no prior baseline
+    exists. It records ONE `file_change_log` entry (`FC-<n>`: the file's
+    modification time, a bounded unified diff of the affected lines,
+    added/removed counts, the comments it moved; `author` only when actually
+    known, never guessed), links each edited or drifted comment to it
+    (`change_id`) and emits `comment_threads_changed` with `change:
+    "file_changed"`.
   - `comments.file_changes_list {path, limit?, before?}` pages the entries,
     newest first.
   - Agent messages for a `file` thread use the same envelope with `source:

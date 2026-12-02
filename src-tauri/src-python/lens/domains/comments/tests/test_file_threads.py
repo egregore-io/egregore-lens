@@ -312,6 +312,13 @@ def test_a_highlight_follows_its_words_when_its_section_is_edited_around_them(do
     # A comment on the whole section, with no words of its own, is found as edited.
     assert anchor_of(doc, whole.id).state == "edited"
 
+    # R5 review: once the quote has been proved at L5, a later unrelated
+    # footer edit must neither widen its current span nor say it was edited.
+    write(doc, answered + "\nUnrelated footer.\n", 8_000_000_000)
+    assert observe(doc).change is not None
+    placed = anchor_of(doc, words.id)
+    assert (placed.start_line, placed.end_line, placed.state, placed.change_ref) == (5, 5, "placed", None)
+
 
 ROWS_DOC = """# Release plan
 
@@ -321,6 +328,21 @@ ROWS_DOC = """# Release plan
 | Run the smoke tests | Grace Hopper |
 | Publish release notes | Linus Torvalds |
 """
+
+
+def test_r5_review_a_located_quote_stays_placed_after_unrelated_edit(doc):
+    old = "Review the migration plan tomorrow.\n"
+    write(doc, old, 4_000_000_000)
+    thread = open_file_thread(file_subject(doc, 1, 1, old.rstrip(), "paragraph", quote="migration plan"))
+    observe(doc)
+    edited = old.replace("tomorrow", "today")
+    write(doc, edited, 5_000_000_000)
+    observe(doc)
+    assert anchor_of(doc, thread.id).state == "placed"
+    write(doc, edited + "\nUnrelated footer.\n", 6_000_000_000)
+    observe(doc)
+    current = anchor_of(doc, thread.id)
+    assert (current.start_line, current.end_line, current.state, current.change_ref) == (1, 1, "placed", None)
 BUILD_ROW = "| Build the installer | Ada Lovelace |"
 SMOKE_ROW = "| Run the smoke tests | Grace Hopper |"
 NOTES_ROW = "| Publish release notes | Linus Torvalds |"
@@ -441,14 +463,14 @@ def test_code_section_with_changed_number_links_to_the_actual_edit(doc):
         assert (anchor.state, anchor.change_ref) == ("edited", change.ref)
 
 
-@pytest.mark.parametrize("edit", ["unrelated-footer", "delete-identical-item", "line-endings", "same-stat"])
-def test_external_item_edit_drifts_at_original_range_and_undo_does_not_recover(doc, store, edit):
-    item = "- Verify\n  recorded value"
-    original = f"# Plan\n\n{item}\n\n---\n\n{item}"
+def test_list_item_reanchors_across_edits_and_keeps_outdated_quote_when_removed(doc, store):
+    first_item = "- Verify\n  recorded value"
+    second_item = "- Confirm\n  release checklist"
+    original = f"# Plan\n\n{first_item}\n\n---\n\n{second_item}"
     write(doc, original, 4_000_000_000)
     version = "sha256:" + hashlib.sha256(doc.read_bytes()).hexdigest()
-    first = open_file_thread(file_subject(doc, 3, 4, item, "list_item", contentHash=version))
-    picked = file_subject(doc, 8, 9, item, "list_item", quote="Verify", contentHash=version)
+    first = open_file_thread(file_subject(doc, 3, 4, first_item, "list_item", contentHash=version))
+    picked = file_subject(doc, 8, 9, second_item, "list_item", quote="Confirm", contentHash=version)
     second = open_file_thread(picked)
     append(second.id, "Check both entries.", kind="note")
     assert not observe(doc).changed
@@ -457,32 +479,62 @@ def test_external_item_edit_drifts_at_original_range_and_undo_does_not_recover(d
     assert changes(doc) == []
     assert all(t.file_anchor.state == "placed" for t in list_file_threads(doc))
 
-    changed_text = {
-        "unrelated-footer": original + "\n\nFooter.",
-        "delete-identical-item": original.split("\n\n---")[0],
-        "line-endings": original.replace("\n", "\r\n"),
-        "same-stat": original.replace("# Plan", "# plan"),
-    }[edit]
-    write(doc, changed_text, 5_000_000_000 if edit == "same-stat" else 6_000_000_000)
+    # 1. Unrelated footer edit keeps both items placed at their lines.
+    write(doc, original + "\n\nFooter.", 6_000_000_000)
+    assert observe(doc).change is not None
+    assert (anchor_of(doc, first.id).start_line, anchor_of(doc, first.id).end_line, anchor_of(doc, first.id).state) == (3, 4, "placed")
+    assert (anchor_of(doc, second.id).start_line, anchor_of(doc, second.id).end_line, anchor_of(doc, second.id).state) == (8, 9, "placed")
+
+    # 2. Line insertion above moves both items down and keeps them placed.
+    write(doc, "Intro line 1\nIntro line 2\n\n" + original, 7_000_000_000)
+    assert observe(doc).change is not None
+    assert (anchor_of(doc, first.id).start_line, anchor_of(doc, first.id).end_line, anchor_of(doc, first.id).state) == (6, 7, "placed")
+    assert (anchor_of(doc, second.id).start_line, anchor_of(doc, second.id).end_line, anchor_of(doc, second.id).state) == (11, 12, "placed")
+
+    # 3. Line deletion above moves both items up; deleting the second item's text marks only it drifted (outdated).
+    write(doc, f"# Plan\n{first_item}\n\nDone.", 8_000_000_000)
     change = observe(doc).change
     assert change is not None
-    assert {m.thread_id for m in change.moved} == {first.id, second.id}
-    write(doc, original, 7_000_000_000)
-    undo = observe(doc).change
-    assert undo is not None and undo.moved == []
-    for thread in list_file_threads(doc):
-        anchor = thread.file_anchor
-        assert (anchor.start_line, anchor.end_line, anchor.state, anchor.change_id) == (
-            thread.subject["startLine"], thread.subject["endLine"], "drifted", change.id,
-        )
-    # The CLI opens the store in a fresh process.
+    assert (anchor_of(doc, first.id).start_line, anchor_of(doc, first.id).end_line, anchor_of(doc, first.id).state) == (2, 3, "placed")
+    second_anchor = anchor_of(doc, second.id)
+    assert second_anchor.state == "drifted"
+    assert second_anchor.change_id == change.id
+
+    # The CLI still sees the outdated thread with its original anchor, quote, and open notes.
     history = cli(store["home"], "history", second.ref)
     assert history.returncode == 0, history.stderr
     context, note = [json.loads(line) for line in history.stdout.splitlines()]
-    assert (context["start_line"], context["end_line"], context["anchor"], context["quote"], context["drifted"]) == (
-        8, 9, item, "Verify", True,
-    )
+    assert (context["anchor"], context["quote"], context["drifted"]) == (second_item, "Confirm", True)
     assert note["payload"]["content"] == "Check both entries."
+
+
+def test_preexisting_drifted_list_item_heals_on_next_observe(doc, store):
+    from lens.domains.comments import file_threads as ft
+
+    item = "- Sweep remaining tickets"
+    original = f"# Sweep\n{item}\n"
+    shifted = f"# Sweep\n\nIntro\n\n{item}\n"
+    write(doc, original, 4_000_000_000)
+    version = "sha256:" + hashlib.sha256(doc.read_bytes()).hexdigest()
+    thread = open_file_thread(file_subject(doc, 2, 2, item, "list_item", contentHash=version))
+    assert not observe(doc).changed
+    write(doc, shifted, 5_000_000_000)
+    assert observe(doc).changed
+    # Simulate an existing DB left drifted at stale lines by an older Lens build before upgrade.
+    with sqlite3.connect(store["db"]) as conn:
+        conn.execute(
+            "UPDATE file_comment_anchors SET start_line = 2, end_line = 2, state = 'drifted' WHERE thread_id = ?",
+            (thread.id,),
+        )
+    ft._HEALED_BASELINES.clear()
+    assert anchor_of(doc, thread.id).state == "drifted"
+
+    # Next observe heals the drifted list_item back to its real lines even without a new edit.
+    assert observe(doc).changed
+    healed = anchor_of(doc, thread.id)
+    assert (healed.start_line, healed.end_line, healed.state) == (5, 5, "placed")
+    # Subsequent polls on the same unchanged file are no-ops.
+    assert not observe(doc).changed
 
 
 def test_item_polls_and_timestamp_touches_leave_saved_baseline_content_alone(doc, store):
@@ -503,7 +555,7 @@ def test_item_polls_and_timestamp_touches_leave_saved_baseline_content_alone(doc
     assert anchor_of(doc, thread.id).state == "placed"
 
 
-def test_preexisting_item_without_capture_hash_uses_its_saved_baseline(doc, store):
+def test_preexisting_item_without_capture_hash_relocates_across_edits(doc, store):
     old = "- Audit"
     write(doc, old, 4_000_000_000)
     digest = "sha256:" + hashlib.sha256(doc.read_bytes()).hexdigest()
@@ -515,10 +567,82 @@ def test_preexisting_item_without_capture_hash_uses_its_saved_baseline(doc, stor
         conn.execute("UPDATE comment_threads SET subject_json = ? WHERE id = ?", (json.dumps(subject), thread.id))
     assert not observe(doc).changed
     assert anchor_of(doc, thread.id).state == "placed"
-    write(doc, old + "\n\nNotes", 6_000_000_000)
-    change = observe(doc).change
+    write(doc, "# Header\n\n" + old + "\n\nNotes", 6_000_000_000)
+    observe(doc)
     anchor = anchor_of(doc, thread.id)
-    assert (anchor.start_line, anchor.end_line, anchor.state, anchor.change_ref) == (1, 1, "drifted", change.ref)
+    assert (anchor.start_line, anchor.end_line, anchor.state) == (3, 3, "placed")
+
+
+def test_review_renumbering_does_not_move_thread_to_other_section(doc):
+    old = "# First\n\n1. Audit\n2. Follow up\n\n# Second\n\n1. Scope\n2. Follow up"
+    write(doc, old, 4_000_000_000)
+    digest = "sha256:" + hashlib.sha256(doc.read_bytes()).hexdigest()
+    thread = open_file_thread(file_subject(doc, 4, 4, "2. Follow up", "list_item", contentHash=digest))
+    observe(doc)
+    write(doc, old.replace("1. Audit\n2. Follow up", "1. Audit\n2. Plan\n3. Follow up"), 5_000_000_000)
+    observe(doc)
+    anchor = anchor_of(doc, thread.id)
+    assert (anchor.start_line, anchor.state) == (5, "placed")
+    # Subsequent unchanged poll keeps the proved occurrence placed.
+    assert not observe(doc).changed
+    assert (anchor_of(doc, thread.id).start_line, anchor_of(doc, thread.id).state) == (5, "placed")
+
+
+def test_review_deleted_duplicate_item_does_not_attach_to_other_section(doc):
+    old = "# First\n\n1. Audit\n2. Follow up\n\n# Second\n\n1. Scope\n2. Follow up"
+    write(doc, old, 4_000_000_000)
+    digest = "sha256:" + hashlib.sha256(doc.read_bytes()).hexdigest()
+    thread = open_file_thread(file_subject(doc, 4, 4, "2. Follow up", "list_item", contentHash=digest))
+    observe(doc)
+    write(doc, old.replace("1. Audit\n2. Follow up", "1. Audit"), 5_000_000_000)
+    observe(doc)
+    assert anchor_of(doc, thread.id).state == "drifted"
+
+
+def test_review_delayed_capture_cannot_claim_placed_on_already_observed_new_revision(doc):
+    old = "# Plan\n\n- Audit"
+    write(doc, old, 4_000_000_000)
+    digest = "sha256:" + hashlib.sha256(doc.read_bytes()).hexdigest()
+    open_file_thread(file_subject(doc, 1, 1, "# Plan", "heading"))
+    observe(doc)
+    write(doc, "# Plan\n\n- Send invoice", 5_000_000_000)
+    observe(doc)
+    thread = open_file_thread(file_subject(doc, 3, 3, "- Audit", "list_item", contentHash=digest))
+    assert anchor_of(doc, thread.id).state == "drifted"
+    observe(doc)
+    assert anchor_of(doc, thread.id).state == "drifted"
+
+
+def test_legacy_healing_keeps_repeated_ambiguous_items_drifted(doc, store):
+    from lens.domains.comments import file_threads as ft
+
+    repeated = "# First\n\n- Follow up\n\n# Second\n\n- Follow up\n"
+    write(doc, repeated, 4_000_000_000)
+    version = "sha256:" + hashlib.sha256(doc.read_bytes()).hexdigest()
+    thread = open_file_thread(file_subject(doc, 3, 3, "- Follow up", "list_item", contentHash=version))
+    assert not observe(doc).changed
+    write(doc, "# Intro\n\n" + repeated, 5_000_000_000)
+    observe(doc)
+    with sqlite3.connect(store["db"]) as conn:
+        conn.execute(
+            "UPDATE file_comment_anchors SET start_line = 3, end_line = 3, state = 'drifted' WHERE thread_id = ?",
+            (thread.id,),
+        )
+    ft._HEALED_BASELINES.clear()
+    observe(doc)
+    assert anchor_of(doc, thread.id).state == "drifted"
+
+
+def test_same_stat_external_edit_on_tracked_item_file_is_detected(doc):
+    old = "# Plan\n\n- Audit"
+    write(doc, old, 4_000_000_000)
+    digest = "sha256:" + hashlib.sha256(doc.read_bytes()).hexdigest()
+    thread = open_file_thread(file_subject(doc, 3, 3, "- Audit", "list_item", contentHash=digest))
+    assert not observe(doc).changed
+    # Rewrite same byte length with identical mtime.
+    write(doc, "# Plan\n\n- Check", 4_000_000_000)
+    assert observe(doc).changed
+    assert anchor_of(doc, thread.id).state == "drifted"
 
 
 def test_legacy_whole_list_keeps_its_existing_relocation_behavior(doc):
@@ -531,3 +655,162 @@ def test_legacy_whole_list_keeps_its_existing_relocation_behavior(doc):
     (current,) = list_file_threads(doc)
     assert (current.id, current.subject["block"]) == (whole.id, "list")
     assert (current.file_anchor.start_line, current.file_anchor.state) == (3, "placed")
+
+
+def test_r2_review_a_new_item_in_another_section_cannot_adopt_an_outdated_thread(doc):
+    old = "# First\n\n- Follow up\n\n# Second\n\n- Scope\n"
+    write(doc, old, 4_000_000_000)
+    digest = "sha256:" + hashlib.sha256(doc.read_bytes()).hexdigest()
+    thread = open_file_thread(file_subject(doc, 3, 3, "- Follow up", "list_item", contentHash=digest))
+    observe(doc)
+    deleted = old.replace("\n- Follow up", "", 1)
+    write(doc, deleted, 5_000_000_000)
+    observe(doc)
+    assert anchor_of(doc, thread.id).state == "drifted"
+    write(doc, deleted + "- Follow up\n", 6_000_000_000)
+    observe(doc)
+    assert anchor_of(doc, thread.id).state == "drifted"
+
+
+def test_r2_review_in_place_restoration_returns_outdated_item_to_placed(doc):
+    old = "# First\n\n- Follow up\n\n# Second\n\n- Scope\n"
+    write(doc, old, 4_000_000_000)
+    digest = "sha256:" + hashlib.sha256(doc.read_bytes()).hexdigest()
+    thread = open_file_thread(file_subject(doc, 3, 3, "- Follow up", "list_item", contentHash=digest))
+    observe(doc)
+    deleted = old.replace("\n- Follow up", "", 1)
+    write(doc, deleted, 5_000_000_000)
+    observe(doc)
+    assert anchor_of(doc, thread.id).state == "drifted"
+    # Restoring the deleted item in-place under # First (even with a footer edit) returns it to placed.
+    write(doc, old + "\nFooter.\n", 6_000_000_000)
+    observe(doc)
+    anchor = anchor_of(doc, thread.id)
+    assert (anchor.start_line, anchor.state) == (3, "placed")
+
+
+def test_r3_review_an_edited_item_keeps_its_thread_when_the_old_label_is_reused(doc):
+    item = "- Follow up the invoice"
+    before = f"# First\n\n{item}\n\n# Second\n\n- Scope\n"
+    write(doc, before, 4_000_000_000)
+    digest = "sha256:" + hashlib.sha256(doc.read_bytes()).hexdigest()
+    thread = open_file_thread(file_subject(doc, 3, 3, item, "list_item", contentHash=digest))
+    observe(doc)
+    edited = before.replace(item, item + "s")
+    write(doc, edited, 5_000_000_000)
+    observe(doc)
+    anchor = anchor_of(doc, thread.id)
+    assert (anchor.start_line, anchor.state) == (3, "edited")
+    write(doc, edited + item + "\n", 6_000_000_000)
+    observe(doc)
+    anchor = anchor_of(doc, thread.id)
+    assert (anchor.start_line, anchor.state) == (3, "edited")
+
+
+def test_r3_review_reverting_an_edited_item_in_place_returns_it_to_placed(doc):
+    item = "- Follow up the invoice"
+    before = f"# First\n\n{item}\n\n# Second\n\n- Scope\n"
+    write(doc, before, 4_000_000_000)
+    digest = "sha256:" + hashlib.sha256(doc.read_bytes()).hexdigest()
+    thread = open_file_thread(file_subject(doc, 3, 3, item, "list_item", contentHash=digest))
+    observe(doc)
+    edited = before.replace(item, item + "s")
+    write(doc, edited, 5_000_000_000)
+    observe(doc)
+    assert (anchor_of(doc, thread.id).start_line, anchor_of(doc, thread.id).state) == (3, "edited")
+    # Reverting the edited item in-place (even with another section changed) returns it to placed at L3.
+    write(doc, before + "- Follow up the invoice\n", 6_000_000_000)
+    observe(doc)
+    anchor = anchor_of(doc, thread.id)
+    assert (anchor.start_line, anchor.state) == (3, "placed")
+
+
+@pytest.mark.parametrize("inserted", ["1. Update staging API", "1. Update staging UI"])
+def test_r4_review_renumbered_edited_occurrence_survives_similar_preceding_insert(doc, inserted):
+    anchor = "1. Update staging API"
+    before = f"# Work\n\n{anchor}\n2. Ship\n"
+    write(doc, before, 4_000_000_000)
+    digest = "sha256:" + hashlib.sha256(doc.read_bytes()).hexdigest()
+    thread = open_file_thread(file_subject(doc, 3, 3, anchor, "list_item", contentHash=digest))
+    observe(doc)
+    write(doc, before.replace("staging", "production"), 5_000_000_000)
+    observe(doc)
+    edited = anchor_of(doc, thread.id)
+    assert (edited.start_line, edited.state) == (3, "edited")
+    write(doc, f"# Work\n\n{inserted}\n2. Update production API\n3. Ship\n", 6_000_000_000)
+    observe(doc)
+    after = anchor_of(doc, thread.id)
+    assert (after.start_line, after.state) == (4, "edited")
+
+
+def test_r4_review_same_hunk_preceding_insert_and_further_edit_keeps_edited_occurrence(doc):
+    anchor = "1. Update staging API"
+    before = f"# Work\n\n{anchor}\n2. Ship\n"
+    write(doc, before, 4_000_000_000)
+    digest = "sha256:" + hashlib.sha256(doc.read_bytes()).hexdigest()
+    thread = open_file_thread(file_subject(doc, 3, 3, anchor, "list_item", contentHash=digest))
+    observe(doc)
+    write(doc, before.replace("staging", "production"), 5_000_000_000)
+    observe(doc)
+    assert (anchor_of(doc, thread.id).start_line, anchor_of(doc, thread.id).state) == (3, "edited")
+    # Insert original label above AND edit the already-edited item in one save.
+    write(doc, f"# Work\n\n{anchor}\n2. Update production API v2\n3. Ship\n", 6_000_000_000)
+    observe(doc)
+    after = anchor_of(doc, thread.id)
+    assert (after.start_line, after.state) == (4, "edited")
+
+
+def test_first_thread_seeds_baseline_so_offline_edit_before_observe_diffs_by_position(doc):
+    before = "# First\n\n- Follow up\n\n# Second\n\n- Follow up\n"
+    write(doc, before, 4_000_000_000)
+    digest = "sha256:" + hashlib.sha256(doc.read_bytes()).hexdigest()
+    # Open thread without calling observe() first (simulates Lens closing before poll).
+    thread = open_file_thread(file_subject(doc, 3, 3, "- Follow up", "list_item", contentHash=digest))
+    # External edit deletes # First's item while # Second's twin remains.
+    write(doc, before.replace("\n- Follow up", "", 1), 5_000_000_000)
+    assert observe(doc).changed
+    assert anchor_of(doc, thread.id).state == "drifted"
+
+
+def test_edited_paragraph_also_keeps_position_when_old_text_is_added_elsewhere(doc):
+    old_para = "Ship the staging API on Friday."
+    before = f"# First\n\n{old_para}\n\n# Second\n\nNotes.\n"
+    write(doc, before, 4_000_000_000)
+    thread = open_file_thread(file_subject(doc, 3, 3, old_para, "paragraph"))
+    edited = before.replace("staging", "production")
+    write(doc, edited, 5_000_000_000)
+    observe(doc)
+    assert (anchor_of(doc, thread.id).start_line, anchor_of(doc, thread.id).state) == (3, "edited")
+    write(doc, edited + "\n" + old_para + "\n", 6_000_000_000)
+    observe(doc)
+    assert (anchor_of(doc, thread.id).start_line, anchor_of(doc, thread.id).state) == (3, "edited")
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("# Work\n\n1. Follow up\n2. Ship\n", "# Work\n\n1. Follow up\n2. Follow up\n3. Ship\n"),
+        ("# Work\n\n1. Follow up\n", "# Work\n\n1. Follow up\n2. Follow up\n"),
+    ],
+    ids=["middle-of-list", "end-of-file"],
+)
+def test_ambiguous_inserted_twin_keeps_thread_outdated_instead_of_taking_diff_tie(doc, before, after):
+    write(doc, before, 4_000_000_000)
+    digest = "sha256:" + hashlib.sha256(doc.read_bytes()).hexdigest()
+    thread = open_file_thread(file_subject(doc, 3, 3, "1. Follow up", "list_item", contentHash=digest))
+    observe(doc)
+    write(doc, after, 5_000_000_000)
+    observe(doc)
+    assert anchor_of(doc, thread.id).state == "drifted"
+
+
+def test_unambiguous_twin_inserted_in_another_section_keeps_original_placed(doc):
+    before = "# First\n\n1. Audit\n2. Follow up\n\n# Second\n\n1. Scope\n"
+    write(doc, before, 4_000_000_000)
+    digest = "sha256:" + hashlib.sha256(doc.read_bytes()).hexdigest()
+    thread = open_file_thread(file_subject(doc, 4, 4, "2. Follow up", "list_item", contentHash=digest))
+    observe(doc)
+    write(doc, before + "2. Follow up\n", 5_000_000_000)
+    observe(doc)
+    anchor = anchor_of(doc, thread.id)
+    assert (anchor.start_line, anchor.state) == (4, "placed")

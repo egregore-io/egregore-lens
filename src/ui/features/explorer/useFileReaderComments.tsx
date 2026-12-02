@@ -109,7 +109,7 @@ export function useFileReaderComments({
     if (!path) return null;
     const read = (await refreshFile(path)) as Partial<WorkspaceFileReadResult> | null | undefined;
     return read && read.path === path && typeof read.contents === "string" && read.binary !== true
-      ? { contents: read.contents, truncated: read.truncated === true }
+      ? { contents: read.contents, truncated: read.truncated === true, contentHash: read.content_hash ?? null }
       : null;
   }, [path, refreshFile]);
   const current = focus && focus.path === path ? focus : null;

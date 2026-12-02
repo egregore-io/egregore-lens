@@ -97,15 +97,15 @@ export function codeLineRefusal(
     ?? (text === placement.anchor ? null : CODE_LINE_REFUSALS.changed);
 }
 
-export function codeLineThreads(marks: readonly FileCommentMark[], contentHash?: string | null): CodeLineThread[] {
+export function codeLineThreads(marks: readonly FileCommentMark[], _contentHash?: string | null): CodeLineThread[] {
   const threads: CodeLineThread[] = [];
   for (const { thread, latest } of marks) {
     const location = thread.location;
-    if (!location || detachedListItem(location, contentHash)) continue;
+    if (!location) continue;
     const drift = location.state === "placed" ? undefined : location.state;
     const label = [`${thread.alias} on ${lineLabel(location.startLine, location.endLine)}`];
     if (thread.state !== "open") label.push("resolved");
-    if (drift === "drifted") label.push("its text changed or is gone");
+    if (drift === "drifted") label.push("its text changed or is gone, outdated");
     if (drift === "edited") label.push("its text was edited");
     if (latest) label.push(latest.author.kind === "user" ? "last from you" : `last from ${latest.author.label || "an agent"}`);
     threads.push({

@@ -46,6 +46,7 @@ import type { RectBounds } from "./review/reviewCardPosition";
 import type { ReviewAnchor } from "./review/reviewTypes";
 import {
   clearRelocatedPdfViewerSnapshot,
+  isRelocatedSnapshotValidForSession,
   isSurfacePreserving,
   peekRelocatedPdfViewerSnapshot,
   saveRelocatedPdfViewerSnapshot,
@@ -158,6 +159,7 @@ function cloneUndoEntry(entry: PdfViewerUndoEntry): PdfViewerUndoEntry {
 
 export interface PdfFileViewerProps {
   surfaceId?: string | null;
+  sessionId?: string | null;
   file: WorkspaceFileReadResult;
   projectRoot?: string | null;
   projectId?: string | null;
@@ -233,6 +235,7 @@ function useActiveProjectIdSafe(): string | null {
 
 export function PdfFileViewer({
   surfaceId = null,
+  sessionId = null,
   file,
   projectRoot: _projectRoot = null,
   projectId: propProjectId = null,
@@ -263,10 +266,15 @@ export function PdfFileViewer({
   const commentsPort = useRuntimeCommentsPort();
   const fallbackActiveProjectId = useActiveProjectIdSafe();
   const title = useMemo(() => fileName(file.path), [file.path]);
+  const draftSessionIdRef = useRef(sessionId);
   const initialRelocated = useMemo<RelocatedPdfViewerSnapshot | null>(() => {
     if (!surfaceId || !isSurfacePreserving(surfaceId)) return null;
     const snap = peekRelocatedPdfViewerSnapshot(surfaceId);
-    if (!snap || snap.filePath !== file.path) return null;
+    if (
+      !snap ||
+      snap.filePath !== file.path ||
+      !isRelocatedSnapshotValidForSession(snap.sessionId, sessionId)
+    ) return null;
     return snap;
     // Only seed on initial mount; subsequent file.path changes load fresh.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1075,6 +1083,7 @@ export function PdfFileViewer({
     if (editable) {
       saveRelocatedPdfViewerSnapshot(surfaceId, pendingRelocatedRestoreRef.current ?? {
         filePath: file.path,
+        sessionId: draftSessionIdRef.current,
         editedBase: relocatedEditedBase(),
         snapshot: cloneSnapshot(snapshot),
         savedBaseline: cloneSnapshot(savedBaseline),
@@ -1112,6 +1121,7 @@ export function PdfFileViewer({
         } else if (editableRef.current) {
           saveRelocatedPdfViewerSnapshot(sid, {
             filePath: filePathRef.current,
+            sessionId: draftSessionIdRef.current,
             editedBase: relocatedEditedBase(),
             snapshot: cloneSnapshot(snapshotRef.current),
             savedBaseline: cloneSnapshot(savedBaselineRef.current),

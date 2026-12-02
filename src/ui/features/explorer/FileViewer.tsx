@@ -1109,6 +1109,7 @@ export function FileViewer({
       ) : fileType === "pdf" ? (
         <PdfFileViewer
           surfaceId={surfaceId}
+          sessionId={sessionId}
           file={displayedFile}
           projectRoot={projectRoot}
           projectId={projectId}

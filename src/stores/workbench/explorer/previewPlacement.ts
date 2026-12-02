@@ -151,6 +151,7 @@ export type RelocatedPdfEditSnapshot = {
 
 export type RelocatedPdfViewerSnapshot = {
   filePath: string;
+  sessionId?: string | null;
   editedBase?: {
     bytes: Uint8Array;
     sha256: string;

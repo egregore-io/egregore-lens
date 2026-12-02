@@ -12,7 +12,7 @@ import {
   type RoleJob,
   type RoleJobKind,
   type RoleJobRun,
-} from "@/stores/roles";
+} from "@/ui/extensions/host";
 import { SectionHead } from "./RoleParts";
 
 const RUN_OPTIONS: readonly [RoleJobRun, string, string][] = [

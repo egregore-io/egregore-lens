@@ -4,7 +4,7 @@ import { Button } from "@/ui/design/primitives/controls";
 import { Popover, PopoverContent, PopoverTrigger } from "@/ui/design/primitives/overlays";
 import { Identicon } from "@/ui/design/primitives/display";
 import { ModalDialog } from "@/ui/design/patterns/frames";
-import type { JobRoleDefinition } from "@/stores/workbench/appChrome/jobRolesSettings";
+import type { JobRoleDefinition } from "@/ui/extensions/host";
 import {
   jobInfo,
   planRoleSwitch,
@@ -14,13 +14,15 @@ import {
   type ProjectRolesState,
   type RoleAgentDriver,
   type RoleJob,
-} from "@/stores/roles";
+} from "@/ui/extensions/host";
 import { RoleSwatch, SectionHead } from "./RoleParts";
 import { relativeTime } from "./rolesFormat";
 
 export type RolesAgent = Readonly<{
   agentId: string;
   name: string;
+  /** The Gateway of the agent's project link; null on a legacy link. */
+  gatewayUrl: string | null;
   /** The stored `metadata.lens.jobRole` value, as-is. */
   jobRole: string | null;
   activity: "working" | "waiting" | "idle" | null;
@@ -104,6 +106,11 @@ function SwitchDialog({
   onClose: (done: string | null) => void;
 }) {
   const { agent, from, to } = ask;
+  const blocked = !driver
+    ? "The Nexus plugin is not running, so no role can be changed now."
+    : !agent.gatewayUrl
+      ? `${agent.name}'s project link names no Gateway, so its role cannot be changed here.`
+      : null;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const plan = planRoleSwitch({ state, fromRoleId: from?.id ?? null, toRoleId: to?.id ?? null, toLabel: to?.label ?? null, ownJobs });
@@ -117,13 +124,14 @@ function SwitchDialog({
   const when = (name: string) => jobInfo(catalogue, name).when;
 
   async function confirm() {
-    if (!driver) return;
+    if (!driver || !agent.gatewayUrl) return;
     setBusy(true);
     setError(null);
     try {
-      await switchAgentRole({
+      const result = await switchAgentRole({
         projectId,
-        agent: { agentId: agent.agentId, name: agent.name },
+        // Captured once here and used for the write, the note and any undo.
+        agent: { agentId: agent.agentId, name: agent.name, gatewayUrl: agent.gatewayUrl },
         fromRaw: agent.jobRole,
         from: from ? { id: from.id, label: from.label } : null,
         to: to ? { id: to.id, label: to.label } : null,
@@ -131,7 +139,8 @@ function SwitchDialog({
         ownJobs,
         driver,
       });
-      onClose(to ? `${agent.name} is now ${to.label}.` : `${agent.name} has no role.`);
+      const done = to ? `${agent.name} is now ${to.label}.` : `${agent.name} has no role.`;
+      onClose(result.warning ? `${done} ${result.warning}` : done);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
       setBusy(false);
@@ -150,8 +159,8 @@ function SwitchDialog({
           <Button
             variant="primary"
             onClick={() => void confirm()}
-            disabled={busy || !driver}
-            title={driver ? undefined : "The Nexus plugin is not running, so no role can be changed now."}
+            disabled={busy || blocked !== null}
+            title={blocked ?? undefined}
           >
             {busy ? "Switching…" : "Switch role"}
           </Button>
@@ -187,7 +196,7 @@ function SwitchDialog({
             ? `${agent.name} is idle. The note arrives now.`
             : `${agent.name} is offline. The note waits until it is back.`}
       </p>
-      {!driver ? <p className="lens-roles-error">The Nexus plugin is not running, so no role can be changed now.</p> : null}
+      {blocked ? <p className="lens-roles-error">{blocked}</p> : null}
       {error ? <p className="lens-roles-error" role="alert">{error}</p> : null}
     </ModalDialog>
   );
@@ -285,7 +294,7 @@ export function AgentsPane({
               <div className="lens-roles-row-mid">
                 <span className="lens-roles-row-title">{change.agentName}: {change.fromLabel} → {change.toLabel}</span>
                 <span className="lens-roles-row-sub">
-                  {relativeTime(change.at)} · by {change.by} · note sent: “{change.note}”
+                  {relativeTime(change.at)} · by {change.by} · {change.noteStatus === "unknown" ? "note not confirmed" : "note sent"}: “{change.note}”
                 </span>
               </div>
             </li>

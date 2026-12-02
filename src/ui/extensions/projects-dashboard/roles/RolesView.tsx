@@ -17,7 +17,7 @@ import {
   updateJobRole,
   useJobRoles,
   type JobRoleDefinition,
-} from "@/stores/workbench/appChrome/jobRolesSettings";
+} from "@/ui/extensions/host";
 import {
   BASE_SKILL,
   addBaseSkill,
@@ -31,7 +31,7 @@ import {
   type ProjectJobRow,
   type RoleAgentDriver,
   type RoleJob,
-} from "@/stores/roles";
+} from "@/ui/extensions/host";
 import { BootLine, RoleSwatch, SectionHead, SkillSection, type SkillLibrary } from "./RoleParts";
 import { RoleJobsSection } from "./RoleJobs";
 import { AgentsPane, type RolesAgent } from "./RolesAgents";
@@ -250,7 +250,11 @@ export function RolesView({
     deleteJobRole(role.id);
     setSelection("agents");
     if (driver) {
-      await Promise.allSettled(held.map((agent) => driver.setJobRole({ agentId: agent.agentId, name: agent.name }, null)));
+      // Each holder is cleared on its own link's Gateway, fenced on the role
+      // this page showed; one changed elsewhere meanwhile is left alone.
+      await Promise.allSettled(held.map((agent) => agent.gatewayUrl
+        ? driver.setJobRole({ agentId: agent.agentId, name: agent.name, gatewayUrl: agent.gatewayUrl }, null, { expected: agent.jobRole })
+        : Promise.resolve()));
     }
     setStatus(held.length
       ? `Deleted ${role.label}. ${held.map((a) => a.name).join(", ")} now ${held.length > 1 ? "have" : "has"} no role.`

@@ -6,8 +6,8 @@ import {
   readProjectSkillFileVersion,
   saveProjectSkillFile,
   type ProjectSkillFile,
-} from "@/runtime/implementations/projectSkillFiles";
-import { diffHunks, lineDiff } from "@/stores/roles";
+} from "@/ui/extensions/host";
+import { diffHunks, lineDiff } from "@/ui/extensions/host";
 import { relativeTime } from "./rolesFormat";
 
 type Load =

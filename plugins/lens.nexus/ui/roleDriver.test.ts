@@ -1,18 +1,24 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { resetProjectRolesStoreForTest, addRoleSkill } from "@/stores/roles";
+import { RoleChangedElsewhereError, resetProjectRolesStoreForTest, addRoleSkill } from "@/stores/roles";
 import type { NexusSnapshot } from "./store";
-import { createNexusRoleDriver, launchBootLine, type RoleDriverUi } from "./roleDriver";
+import { createNexusRoleDriver, launchBootLine, launchFirstPrompt, type RoleDriverUi } from "./roleDriver";
 
-const snapshot = {
-  status: { configured: true, connected: true, gatewayUrl: "http://127.0.0.1:7777" },
-  members: [{ name: "trisha", agentId: "a-trisha" }],
-} as unknown as NexusSnapshot;
+const GW = "http://127.0.0.1:7777";
+let snapshot: NexusSnapshot;
+function setSnapshot(gatewayUrl: string, jobRole: string | null = "pm") {
+  snapshot = {
+    status: { configured: true, connected: true, gatewayUrl },
+    members: [{ name: "trisha", agentId: "a-trisha", jobRole }],
+  } as unknown as NexusSnapshot;
+}
+setSnapshot(GW);
+const trisha = { agentId: "a-trisha", name: "x", gatewayUrl: GW };
 
 function makeUi(overrides: Partial<RoleDriverUi> = {}) {
   const invoke = vi.fn();
   const ui: RoleDriverUi = {
-    store: { getSnapshot: () => snapshot },
+    store: { getSnapshot: () => snapshot, refresh: vi.fn(async () => undefined) },
     ctx: { backend: { invoke } },
     setAgentJobRole: vi.fn(async () => undefined),
     sendAgentDm: vi.fn(async () => ({ status: "accepted", messageId: "m1" })),
@@ -21,34 +27,50 @@ function makeUi(overrides: Partial<RoleDriverUi> = {}) {
   return { ui, invoke };
 }
 
-afterEach(() => resetProjectRolesStoreForTest());
+afterEach(() => {
+  resetProjectRolesStoreForTest();
+  setSnapshot(GW);
+});
 
 describe("Nexus role driver", () => {
-  it("sets the Lens job role on the current Gateway, never an auth role", async () => {
+  it("sets the Lens job role on the agent's own captured Gateway, fenced on the shown value", async () => {
     const { ui } = makeUi();
-    await createNexusRoleDriver(ui).setJobRole({ agentId: "a-trisha", name: "trisha" }, "reviewer");
-    expect(ui.setAgentJobRole).toHaveBeenCalledWith("a-trisha", "reviewer", "http://127.0.0.1:7777");
+    await createNexusRoleDriver(ui).setJobRole(trisha, "reviewer", { expected: "pm" });
+    expect(ui.store.refresh).toHaveBeenCalled();
+    expect(ui.setAgentJobRole).toHaveBeenCalledWith("a-trisha", "reviewer", GW);
   });
 
-  it("sends the note as one operator DM with the idempotency key", async () => {
+  it("refuses a write when the role changed elsewhere, or when Nexus is on another Gateway", async () => {
     const { ui } = makeUi();
-    await createNexusRoleDriver(ui).sendNote({ agentId: "a-trisha", name: "x" }, "You're now PM. Load skills: a", "k1");
+    const driver = createNexusRoleDriver(ui);
+    await expect(driver.setJobRole(trisha, "reviewer", { expected: "designer" })).rejects.toBeInstanceOf(RoleChangedElsewhereError);
+    setSnapshot("http://10.0.0.2:7777");
+    await expect(driver.setJobRole(trisha, "reviewer", { expected: "pm" })).rejects.toThrow(/another Gateway/);
+    expect(ui.setAgentJobRole).not.toHaveBeenCalled();
+    expect(await driver.sendNote(trisha, "n", "k")).toMatchObject({ status: "refused" });
+    expect(ui.sendAgentDm).not.toHaveBeenCalled();
+  });
+
+  it("sends the note as one operator DM on the captured Gateway with the idempotency key", async () => {
+    const { ui } = makeUi();
+    expect(await createNexusRoleDriver(ui).sendNote(trisha, "You're now PM. Load skills: a", "k1")).toEqual({ status: "accepted" });
     expect(ui.sendAgentDm).toHaveBeenCalledExactlyOnceWith({
-      agentId: "a-trisha", name: "trisha", message: "You're now PM. Load skills: a", idempotencyKey: "k1",
-      gatewayUrl: "http://127.0.0.1:7777",
+      agentId: "a-trisha", name: "trisha", message: "You're now PM. Load skills: a", idempotencyKey: "k1", gatewayUrl: GW,
     });
   });
 
-  it("a refused note throws; an unknown answer is retried once with the same key", async () => {
+  it("a refusal is reported as refused; unknown and throws are retried once with the same key, then unknown", async () => {
     const refused = makeUi({ sendAgentDm: vi.fn(async () => ({ status: "refused", reason: "agent gone" })) });
-    await expect(createNexusRoleDriver(refused.ui).sendNote({ agentId: "a", name: "a" }, "n", "k")).rejects.toThrow("agent gone");
+    expect(await createNexusRoleDriver(refused.ui).sendNote(trisha, "n", "k")).toEqual({ status: "refused", reason: "agent gone" });
     const unknown = vi.fn()
       .mockResolvedValueOnce({ status: "unknown" })
       .mockResolvedValueOnce({ status: "accepted", messageId: "m" });
     const retry = makeUi({ sendAgentDm: unknown });
-    await createNexusRoleDriver(retry.ui).sendNote({ agentId: "a", name: "a" }, "n", "k");
-    expect(unknown).toHaveBeenCalledTimes(2);
+    expect(await createNexusRoleDriver(retry.ui).sendNote(trisha, "n", "k")).toEqual({ status: "accepted" });
     expect(unknown.mock.calls[0][0].idempotencyKey).toBe(unknown.mock.calls[1][0].idempotencyKey);
+    const throws = makeUi({ sendAgentDm: vi.fn(async () => { throw new Error("socket closed"); }) });
+    expect(await createNexusRoleDriver(throws.ui).sendNote(trisha, "n", "k")).toEqual({ status: "unknown", reason: "socket closed" });
+    expect(throws.ui.sendAgentDm).toHaveBeenCalledTimes(2);
   });
 
   it("reads the skill library and the project's jobs", async () => {
@@ -73,5 +95,10 @@ describe("Nexus role driver", () => {
     addRoleSkill("lens", "pm", "board-pm");
     expect(launchBootLine(null)).toBe("Load skills: lens-projects, nexus-bus, lens-commands");
     expect(launchBootLine("lens", "pm")).toBe("Load skills: lens-projects, nexus-bus, lens-commands, role-pm, board-pm");
+  });
+
+  it("the launch's first prompt is the boot line, then the operator's own prompt", () => {
+    expect(launchFirstPrompt("Load skills: a", "  ")).toBe("Load skills: a");
+    expect(launchFirstPrompt("Load skills: a", "Read the plan.")).toBe("Load skills: a\n\nRead the plan.");
   });
 });

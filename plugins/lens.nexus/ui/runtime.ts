@@ -63,6 +63,7 @@ import {
   findExactRuntimeForMember,
   isRuntimeCompactionLive,
 } from "./components/CompactingStrip";
+import type { NexusSlashCommandPayload } from "./components/SlashCommandMarker";
 import {
   CHANNEL_WINDOW,
   ChannelLanes,
@@ -194,8 +195,9 @@ type HistoryRow = {
   evidence?: RecordingEvidence;
   projection?: "live-aggregate";
   key: string;
-  channel?: "reasoning" | "compaction" | null;
+  channel?: "reasoning" | "compaction" | "command" | null;
   compaction?: NexusCompactionEpisode | null;
+  slashCommand?: NexusSlashCommandPayload | null;
   occurrenceId?: string | null;
   messageId?: string | null;
   author: string;
@@ -3880,12 +3882,16 @@ export class NexusUi {
     // Saved rows after an unread stretch of history: one divider each, drawn
     // between the windows, never a seamless run of old and new rows.
     const breaks = this.sessionStream.historyBreaks(key);
-    if (state.followingHistory) return this.historyFollowRows(target, me, authority, events, breaks);
+    if (state.followingHistory) {
+      return foldBareCompactBubbles(this.historyFollowRows(target, me, authority, events, breaks));
+    }
     const saved = events.filter(event => event.evidence);
     const live = events.filter(event => !event.evidence);
     if (!saved.some(event => savedHookDocument(event))) {
-      return dedupeCompactionHistoryRows(
-        events.map(event => this.conversationRow(target, me, authority, state, event, breaks.has(rowIdentity(event)))),
+      return foldBareCompactBubbles(
+        dedupeCompactionHistoryRows(
+          events.map(event => this.conversationRow(target, me, authority, state, event, breaks.has(rowIdentity(event)))),
+        ),
       );
     }
     // Anchor live and saved rows strictly by producer-stamped stable ID across
@@ -4118,7 +4124,7 @@ export class NexusUi {
       scanSaved = end.saved + 1;
       scanLive = end.live + 1;
     }
-    return dedupeCompactionHistoryRows(result);
+    return foldBareCompactBubbles(dedupeCompactionHistoryRows(result));
   }
 
   /** Read the moments preceding an offer without mounting a lane or starting an observer. */
@@ -4196,10 +4202,13 @@ export class NexusUi {
       when: event.when,
       summary: null,
       body: event.text,
-      ...(event.channel === "reasoning" || event.channel === "compaction"
+      ...(event.channel === "reasoning" ||
+      event.channel === "compaction" ||
+      event.channel === "command"
         ? { channel: event.channel }
         : {}),
       ...(event.compaction ? { compaction: event.compaction } : {}),
+      ...(event.slashCommand ? { slashCommand: event.slashCommand } : {}),
       presence:
         event.role === "operator"
           ? null
@@ -8648,6 +8657,69 @@ function dedupeCompactionHistoryRows(rows: HistoryRow[]): HistoryRow[] {
     out.push(emitted);
     if (key !== null) keyedIndex.set(key, nextIdx);
     recentCompactionIndices.push(nextIdx);
+  }
+  return out;
+}
+
+const BARE_COMPACT_RE = /^\/compact$/i;
+
+function isBareCompactBubble(row: HistoryRow): boolean {
+  return (
+    Boolean(row.mine) &&
+    !row.tool &&
+    !row.evidence &&
+    !row.channel &&
+    BARE_COMPACT_RE.test(row.body.trim())
+  );
+}
+
+/**
+ * T-650: Fold bare `/compact` operator bubbles into an immediately following
+ * affirmatively-matched manual compaction episode (`compaction.trigger === "manual"`),
+ * preserving any `gapBefore` boundary. Automatic (`trigger: "auto"`) or unlabelled
+ * compactions never absorb a bare `/compact` request and never have a manual trigger
+ * invented from adjacency alone. `/compact <note>` bubbles stay visible.
+ */
+function foldBareCompactBubbles(rows: HistoryRow[]): HistoryRow[] {
+  let hasBareCompact = false;
+  for (const row of rows) {
+    if (isBareCompactBubble(row)) {
+      hasBareCompact = true;
+      break;
+    }
+  }
+  if (!hasBareCompact) return rows;
+
+  const work = [...rows];
+  const out: HistoryRow[] = [];
+  for (let i = 0; i < work.length; i += 1) {
+    const row = work[i]!;
+    if (!isBareCompactBubble(row)) {
+      out.push(row);
+      continue;
+    }
+    let compactionIndex = -1;
+    for (let j = i + 1; j < work.length; j += 1) {
+      const candidate = work[j]!;
+      if (candidate.gapBefore) break;
+      if (candidate.evidence) continue;
+      if (
+        candidate.channel === "compaction" &&
+        candidate.compaction?.trigger === "manual"
+      ) {
+        compactionIndex = j;
+      }
+      break;
+    }
+    if (compactionIndex >= 0) {
+      const target = work[compactionIndex]!;
+      work[compactionIndex] = {
+        ...target,
+        ...(row.gapBefore ? { gapBefore: true } : {}),
+      };
+      continue;
+    }
+    out.push(row);
   }
   return out;
 }

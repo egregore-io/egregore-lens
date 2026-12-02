@@ -69,7 +69,11 @@ export function CompactionTranscriptMarker({ metadata }: SpecialChatRowRendererP
 
   if (episode.phase === "started") {
     return (
-      <div className="nx-compact-marker-row">
+      <div
+        className="nx-compact-marker-row nx-event-sep"
+        role="separator"
+        aria-label="Compacting"
+      >
         <div
           className="nx-compact-marker"
           data-testid="nexus-compaction-marker"
@@ -91,7 +95,11 @@ export function CompactionTranscriptMarker({ metadata }: SpecialChatRowRendererP
   }
 
   return (
-    <div className="nx-compact-marker-row">
+    <div
+      className="nx-compact-marker-row nx-event-sep"
+      role="separator"
+      aria-label="Context compacted"
+    >
       <div
         className="nx-compact-marker"
         data-testid="nexus-compaction-marker"

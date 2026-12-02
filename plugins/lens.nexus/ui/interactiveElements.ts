@@ -92,7 +92,12 @@ function rowSetId(row: NexusConversationRow): string {
 }
 
 function readRow(row: NexusConversationRow, mode: ConversationMode): AskUserSet | AskUserMarker | null {
-  if (row.evidence || row.channel === "reasoning") return null;
+  if (
+    row.evidence ||
+    row.channel === "reasoning" ||
+    row.channel === "compaction" ||
+    row.channel === "command"
+  ) return null;
   if (row.tool) return row.mine ? null : readTool(row.tool);
   if (typeof row.body !== "string") return null;
   if (row.body.trimStart().startsWith("{")) {

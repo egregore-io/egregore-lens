@@ -252,7 +252,7 @@ const plugin: LensPlugin = {
         // Thread lanes get the THREAD brief — same shared renderer, thread
         // contract (traffic strip + Members tab), never the agent brief.
         event.preventDefault();
-        ui.openThreadBrief(lane.target, lane.gatewayUrl);
+        ui.openThreadBrief(lane.target, lane.gatewayUrl, lane.threadId);
         return;
       }
       event.preventDefault();

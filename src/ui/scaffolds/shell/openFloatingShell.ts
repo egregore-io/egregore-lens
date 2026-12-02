@@ -54,9 +54,9 @@ export function openFloatingShell(
   const vw = typeof window !== "undefined" && window.innerWidth > 0 ? window.innerWidth : 1280;
   const vh = typeof window !== "undefined" && window.innerHeight > 0 ? window.innerHeight : 800;
   const width = Math.min(520, Math.max(320, vw - 140));
-  const height = Math.min(300, Math.max(200, Math.round(vh * 0.36)));
+  const height = Math.min(280, Math.max(190, Math.round(vh * 0.34)));
   const x = Math.max(84, Math.round((vw - width) / 2));
-  const y = Math.max(180, vh - height - 148);
+  const y = Math.max(96, vh - height - 210);
   return layout.openFloatingSurface(
     {
       kind: "shell",

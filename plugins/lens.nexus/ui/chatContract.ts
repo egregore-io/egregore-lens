@@ -662,6 +662,7 @@ export function buildNexusChatContract(options: {
         options.mode,
         options.target,
         options.replyTarget,
+        options.inFlight,
       ),
       inFlight: options.inFlight,
       // Until exact daemon auto admission is supported, Send always uses the
@@ -1264,9 +1265,11 @@ function composerPlaceholder(
   mode: ConversationMode,
   target: string,
   replyTarget: NexusReplyTarget | null | undefined,
+  inFlight = false,
 ): string {
   if (replyTarget) return `Reply to ${replyTarget.author} in thread…`;
   if (mode === "session") {
+    if (inFlight) return `Queue a follow-up for ${target}…`;
     return `Prompt session — injects a turn into ${target}'s session…`;
   }
   if (mode === "dm") return `DM ${target}…`;

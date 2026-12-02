@@ -223,10 +223,22 @@ export function TicketChip({ alias, written = alias, referenceKind = "ticket" }:
   const railAvailable = useContext(ReferenceRailAvailable);
   const onBoard = inActionBoard && railAvailable;
   const source: SourceTarget = { kind: "ticket", alias };
+  const openRailTicket = (from?: HTMLElement | null) => {
+    activation.engage();
+    if (openTicketAnywhere(alias, "rail", from ?? null) === "fallback") {
+      if (context.layout) openTaskTab(context.layout, alias);
+      else openPopup(from ?? null);
+    }
+  };
   return (
     <ReferencePeek
       target={{ kind: "ticket", alias }}
-      actions={{ label: "Go to Action Board", open: () => void goToSource(source, context) }}
+      actions={{
+        label: "Go to Action Board",
+        open: () => void goToSource(source, context),
+        openMain: () => openPopup(null),
+        openRail: () => openRailTicket(null),
+      }}
       label={`${alias} preview`}
       anchor="text"
     >
@@ -243,13 +255,7 @@ export function TicketChip({ alias, written = alias, referenceKind = "ticket" }:
           onBoard={onBoard}
           onPointerEnter={activation.engage}
           onFocus={activation.engage}
-          openRail={(from) => {
-            activation.engage();
-            if (openTicketAnywhere(alias, "rail", from) === "fallback") {
-              if (context.layout) openTaskTab(context.layout, alias);
-              else openPopup(from ?? null);
-            }
-          }}
+          openRail={(from) => openRailTicket(from)}
           openPopup={(from) => {
             activation.engage();
             openPopup(from);

@@ -36,7 +36,10 @@ import {
 import { cn } from "@/lib/utils";
 import { isImeComposing } from "@/ui/design/utils/composerKeys";
 import { formatDuration } from "@/ui/design/utils/duration";
-import { Button, IconButton, Input, Spinner } from "@/ui/design/primitives";
+import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
+import { Button, IconButton, Identicon, Input, Spinner } from "@/ui/design/primitives";
+import type { AgentHealthAlert } from "@/ports/attention";
+import { useAgentHealthAlerts } from "@/stores/attention";
 import type { FileBlock, FileManagerState, ToolCallChip } from "@/lib/types";
 import { useChatPort } from "@/stores/session/sessions";
 import type {
@@ -75,6 +78,7 @@ import {
   ChatQuoteTray,
   ChatReplyChip,
 } from "../quotes/ChatQuoteCards";
+import { parseReplyMessage } from "../quotes/chatReplies";
 import { useChatQuoteTraySlot } from "../quotes/chatAuxQuoteContext";
 import {
   ComposerStopProvider,
@@ -212,21 +216,28 @@ interface AuxiliaryChatBarProps {
 
 const SETTLED_RETIRE_MS = 2800;
 
-type ControlRequestSectionItem = {
-  key: string;
-  entry: Pick<
-    ControlRequestEntry,
-    | "key"
-    | "requestId"
-    | "purpose"
-    | "metadata"
-    | "audience"
-    | "allowedActions"
-    | "sessionId"
-  > & { answering?: boolean };
-  presentation?: ControlRequestContract["presentation"];
-  respond(action: string, payload?: Record<string, unknown>): Promise<unknown>;
-};
+type ControlRequestSectionItem =
+  | {
+      kind?: "control";
+      key: string;
+      entry: Pick<
+        ControlRequestEntry,
+        | "key"
+        | "requestId"
+        | "purpose"
+        | "metadata"
+        | "audience"
+        | "allowedActions"
+        | "sessionId"
+      > & { answering?: boolean };
+      presentation?: ControlRequestContract["presentation"];
+      respond(action: string, payload?: Record<string, unknown>): Promise<unknown>;
+    }
+  | {
+      kind: "health";
+      key: string;
+      alert: AgentHealthAlert;
+    };
 
 function useControlRequestPager(
   requests: readonly ControlRequestSectionItem[],
@@ -292,6 +303,70 @@ function ControlRequestActionSection({
 }) {
   const pendingPagerFocusRef = useRef<"prev" | "next" | null>(null);
   if (!pager.activeRequest) return null;
+  if (pager.activeRequest.kind === "health") {
+    const { alert } = pager.activeRequest;
+    return (
+      <AuxActionCardFrame
+        className="lens-composer-auxbar-perm"
+        headerClassName="lens-composer-auxbar-perm-head u-row u-gap-2"
+        trailingClassName="lens-composer-auxbar-perm-meta u-row u-shrink-0"
+        data-request-key={alert.key}
+        data-request-kind="health"
+        data-testid="auxbar-health-alert"
+        expanded={false}
+        leading={
+          <span className="lens-composer-auxbar-control-kicker u-shrink-0">
+            <span className="lens-aux-needs-dot" aria-hidden="true" />
+            <span className="lens-aux-health-avatar" aria-hidden="true">
+              <Identicon seed={alert.agent.seed ?? alert.agent.name} />
+            </span>
+            <span>{alert.agent.name}</span>
+          </span>
+        }
+        title={
+          <span
+            className="lens-composer-auxbar-label u-min-w-0 u-flex-1 u-truncate"
+            title={alert.detail ? `${alert.title} — ${alert.detail}` : alert.title}
+          >
+            {alert.title}
+          </span>
+        }
+        meta={
+          <span className="lens-composer-auxbar-meta">
+            {formatRelativeTime(alert.sinceMs)}
+          </span>
+        }
+        pager={
+          <AuxActionCardPager
+            index={pager.activeIndex}
+            count={pager.queueCount}
+            onPrev={pager.onPrev}
+            onNext={pager.onNext}
+            prevLabel="Previous request"
+            nextLabel="Next request"
+            pendingFocusRef={pendingPagerFocusRef}
+            className="lens-composer-auxbar-pager"
+            countClassName="lens-composer-auxbar-pager-count"
+            buttonClassName="lens-composer-auxbar-icon-btn"
+            iconClassName="lens-composer-icon-sm"
+          />
+        }
+        actions={
+          alert.open ? (
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              className="lens-composer-auxbar-control-btn lens-composer-auxbar-control-btn-primary"
+              onClick={() => alert.open?.()}
+            >
+              Open
+            </Button>
+          ) : null
+        }
+      />
+    );
+  }
   return (
     <ControlRequestRow
       entry={pager.activeRequest.entry}
@@ -387,33 +462,64 @@ function ContractAuxiliaryChatBar({
       ? contract.addOns.queue
       : null;
   const controls = contract.addOns.controlRequests;
-  const controlItems = useMemo<ControlRequestSectionItem[]>(
-    () =>
-      controls.available
-        ? selectVisibleControlRequestsForSession(
-            controls.requests,
-            contract.core.identity.sessionId ?? null,
-          ).map((request) => ({
-            key: request.key,
-            entry: { ...request, requestId: request.id },
-            presentation: request.presentation,
-            respond: request.respond,
-          }))
-        : [],
-    [controls, contract.core.identity.sessionId],
-  );
-  const settledNotice = controls.available
-    ? (controls.settledNotice ?? null)
-    : null;
+  const allHealthAlerts = useAgentHealthAlerts();
+  // Pliny T-480 ruling (A-chat.md): fold actionable agent health alerts into
+  // the single Needs You card after blocked approvals/questions, oldest first.
+  // Match strictly on durable agentId and (on source-witnessed lanes) the exact
+  // proved Gateway URL — never fall back to display name or sessionId, and
+  // never infer recovery ("is back") from alert disappearance alone.
+  const laneHealthAlerts = useMemo(() => {
+    const identity = contract.core.identity;
+    const laneAgentId = identity.agentId?.trim();
+    if (!laneAgentId) return [];
+    const sourceWitnessed = Boolean(identity.sourceKeyNow || identity.sourceKey);
+    const provedSourceKey =
+      identity.sourceKey &&
+      (!identity.sourceKeyNow || identity.sourceKeyNow() === identity.sourceKey)
+        ? identity.sourceKey
+        : null;
+    return allHealthAlerts
+      .filter((alert) => {
+        if (!alert.open) return false;
+        const alertTargetId = alert.runtimeLink?.targetId?.trim();
+        if (!alertTargetId || alertTargetId !== laneAgentId) return false;
+        if (sourceWitnessed) {
+          const alertSource = alert.runtimeLink?.source?.trim();
+          if (!provedSourceKey || !alertSource) return false;
+          if (!provedSourceKey.startsWith(`${alertSource}#`)) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => a.sinceMs - b.sinceMs);
+  }, [allHealthAlerts, contract.core.identity]);
+
+  const controlItems = useMemo<ControlRequestSectionItem[]>(() => {
+    const base: ControlRequestSectionItem[] = controls.available
+      ? selectVisibleControlRequestsForSession(
+          controls.requests,
+          contract.core.identity.sessionId ?? null,
+        ).map((request) => ({
+          kind: "control" as const,
+          key: request.key,
+          entry: { ...request, requestId: request.id },
+          presentation: request.presentation,
+          respond: request.respond,
+        }))
+      : [];
+    const health: ControlRequestSectionItem[] = laneHealthAlerts.map((alert) => ({
+      kind: "health" as const,
+      key: `health:${alert.key}`,
+      alert,
+    }));
+    return [...base, ...health];
+  }, [controls, contract.core.identity.sessionId, laneHealthAlerts]);
+  const settledNotice = controls.available ? (controls.settledNotice ?? null) : null;
   const controlPager = useControlRequestPager(controlItems, settledNotice);
   const inFlight = contract.core.lifecycle.inFlight;
   const elapsed = useElapsed(Boolean(showWorkingState && inFlight));
   const stopCoordinator = useComposerStopCoordinator(contract);
-  const showWorkingRow =
-    showWorkingState &&
-    inFlight &&
-    !controlPager.hasVisibleSurface &&
-    !(runtimeQueue && runtimeQueue.pendingMessages.length > 0);
+  const showWorkingRow = showWorkingState && inFlight;
+  const elapsedLabel = formatDuration(elapsed, { underMinute: "seconds" });
 
   return (
     <ComposerStopProvider coordinator={stopCoordinator}>
@@ -444,13 +550,15 @@ function ContractAuxiliaryChatBar({
           />
         ) : null}
         {showWorkingRow ? (
-          <div className="lens-composer-auxbar-primary u-row u-gap-2">
-            <AuxIcon state="working" />
+          <div
+            className="lens-composer-auxbar-primary lens-composer-auxbar-working u-row u-gap-2"
+            data-testid="auxbar-working-strip"
+          >
+            <span className="lens-aux-working-dot" aria-hidden="true" />
             <div className="lens-composer-auxbar-toggle">
               <span className="lens-composer-auxbar-label u-min-w-0 u-truncate">
-                {`Working for ${formatDuration(elapsed)}`}
+                {`Working for ${elapsedLabel}`}
               </span>
-              <span className="lens-composer-auxbar-meta">agent active</span>
             </div>
             {contract.core.composer.stop ? (
               <div className="lens-composer-auxbar-actions u-row u-shrink-0">
@@ -464,6 +572,7 @@ function ContractAuxiliaryChatBar({
                   size="xs"
                   className="lens-composer-auxbar-stop"
                   title="Stop the running turn"
+                  aria-label="Stop"
                 >
                   <Square className="lens-composer-icon-sm" />
                   <span>Stop</span>
@@ -753,36 +862,74 @@ function DurableQueueRows({ queue }: { queue: RuntimeQueueCapability }) {
         (message.state ?? "queued") === "queued" && message.mode !== "redirect",
     )
     .map((message) => message.id);
+  let queuedCount = 0;
+  let inProgressCount = 0;
+  let attentionCount = 0;
+  for (const message of queue.pendingMessages) {
+    const evidence = message.deliveryEvidence;
+    const state = message.state ?? "queued";
+    const uncertain =
+      evidence === "ack_pending_uncertain" ||
+      evidence === "terminal_uncertain";
+    if (uncertain || state === "failed") {
+      attentionCount += 1;
+    } else if (
+      evidence === "native_queued" ||
+      (!evidence && state === "queued")
+    ) {
+      queuedCount += 1;
+    } else {
+      inProgressCount += 1;
+    }
+  }
+  const queueSummary =
+    attentionCount > 0
+      ? queuedCount > 0
+        ? `${queuedCount} queued · ${attentionCount} need attention`
+        : inProgressCount > 0
+          ? `${inProgressCount} in progress · ${attentionCount} need attention`
+          : `${attentionCount} ${attentionCount === 1 ? "message needs" : "messages need"} attention`
+      : queuedCount > 0
+        ? inProgressCount > 0
+          ? `${queuedCount} queued · ${inProgressCount} in progress`
+          : `${queuedCount} queued · sent when this turn ends`
+        : `${inProgressCount} ${inProgressCount === 1 ? "message" : "messages"} in progress`;
   return (
     <div
       className="lens-composer-auxbar-queue u-stack"
       data-testid="durable-command-queue"
     >
-      {hasNativeQueued && sendQueuedNow ? (
-        <Button
-          type="button"
-          disabled={sending || Boolean(sendNowDisabledReason)}
-          onClick={() => {
-            if (sendingRef.current || sendNowDisabledReason) return;
-            sendingRef.current = true;
-            setSending(true);
-            void runUserAction(sendQueuedNow, {
-              area: "composer.queue",
-              action: "send_now",
-              message: "Could not send queued messages now.",
-            }).finally(() => {
-              sendingRef.current = false;
-              setSending(false);
-            });
-          }}
-          variant="ghost"
-          size="xs"
-          className="lens-composer-auxbar-send-all"
-          title={sendNowDisabledReason ?? "Send all queued messages for this agent"}
-        >
-          {sending ? "Sending…" : "Send queued now"}
-        </Button>
-      ) : null}
+      <div className="lens-composer-auxbar-queue-head u-row">
+        <span className="lens-composer-auxbar-queue-summary">
+          {queueSummary}
+        </span>
+        {hasNativeQueued && sendQueuedNow ? (
+          <Button
+            type="button"
+            disabled={sending || Boolean(sendNowDisabledReason)}
+            onClick={() => {
+              if (sendingRef.current || sendNowDisabledReason) return;
+              sendingRef.current = true;
+              setSending(true);
+              void runUserAction(sendQueuedNow, {
+                area: "composer.queue",
+                action: "send_now",
+                message: "Could not send queued messages now.",
+              }).finally(() => {
+                sendingRef.current = false;
+                setSending(false);
+              });
+            }}
+            variant="ghost"
+            size="xs"
+            className="lens-composer-auxbar-send-all"
+            aria-label={sending ? "Sending…" : "Send queued now"}
+            title={sendNowDisabledReason ?? "Send all queued messages for this agent"}
+          >
+            {sending ? "Sending…" : "Send now"}
+          </Button>
+        ) : null}
+      </div>
       {queue.pendingMessages.map((message) => {
         const mutableIndex = mutableIds.indexOf(message.id);
         return (
@@ -917,7 +1064,11 @@ function DurableQueueRow({
       : nativeQueued
         ? "queued"
         : state;
-  const waited = useQueuedWait(nativeQueued ? message.timestamp : null);
+  const isQueuedWaiting =
+    nativeQueued || (!message.deliveryEvidence && state === "queued");
+  const waited = useQueuedWait(isQueuedWaiting ? (message.timestamp ?? null) : null);
+  const parsedReply = parseReplyMessage(message.content);
+  const displayContent = parsedReply.reply ? parsedReply.body : message.content;
   const uncertain =
     message.deliveryEvidence === "reconciling" ||
     message.deliveryEvidence === "ack_pending_uncertain" ||
@@ -1042,9 +1193,14 @@ function DurableQueueRow({
       ) : (
         <span
           className="lens-composer-queue-text u-min-w-0 u-flex-1"
-          title={message.content}
+          title={displayContent}
         >
-          {message.content}
+          {parsedReply.reply ? (
+            <span className="lens-composer-queue-reply-badge" title={`Replying to ${parsedReply.reply.author}`}>
+              {`↩ ${parsedReply.reply.author} · `}
+            </span>
+          ) : null}
+          {displayContent}
         </span>
       )}
       <span
@@ -1989,6 +2145,7 @@ function ControlRequestRow({
       expanded
       leading={
         <span className="lens-composer-auxbar-control-kicker u-shrink-0">
+          <span className="lens-aux-needs-dot" aria-hidden="true" />
           <KickerIcon className="lens-composer-auxbar-kicker-icon" aria-hidden="true" />
           <span>{kicker}</span>
         </span>

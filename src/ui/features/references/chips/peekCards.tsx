@@ -9,7 +9,7 @@
 // Something missing shows its missing state; something unreadable shows
 // nothing more than the chip already says.
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactElement } from "react";
-import { Check, CheckCircle2, MessageSquareWarning, RotateCcw } from "lucide-react";
+import { Check, CheckCircle2, Copy, ExternalLink, MessageSquareWarning, RotateCcw } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
 import { Identicon } from "@/ui/design/primitives";
@@ -456,6 +456,9 @@ function TicketBody({ alias, task, ...props }: CardProps & { alias: string; task
               </span>
             ) : null}
             {task.project ? <span>{task.project}</span> : null}
+            {task.dueDate?.trim() ? (
+              <span className="lens-peek-due">{`due ${task.dueDate.trim()}`}</span>
+            ) : null}
           </div>
         </div>
       </div>
@@ -521,6 +524,34 @@ function TicketBody({ alias, task, ...props }: CardProps & { alias: string; task
         onRetry={closeAction.retryNotify}
         onDismiss={closeAction.clearFeedback}
       />
+      {props.actions.openMain || props.actions.openRail ? (
+        <div className="lens-peek-quick-actions" data-testid="ticket-peek-actions">
+          {props.actions.openMain ? (
+            <button
+              type="button"
+              className="lens-peek-btn lens-peek-btn-primary"
+              onClick={() => {
+                props.onClose?.();
+                props.actions.openMain?.();
+              }}
+            >
+              Open
+            </button>
+          ) : null}
+          {props.actions.openRail ? (
+            <button
+              type="button"
+              className="lens-peek-btn"
+              onClick={() => {
+                props.onClose?.();
+                props.actions.openRail?.();
+              }}
+            >
+              Open in rail
+            </button>
+          ) : null}
+        </div>
+      ) : null}
       <PeekDiscussion
         key={task.id}
         subject={{ kind: "task", taskId: task.id, alias: task.ref || alias, title: task.title }}
@@ -634,6 +665,49 @@ function DecisionRows({ decision, interactive = false }: { decision: ActionDecis
 
 // ---- file ------------------------------------------------------------------
 
+const FILE_LANGUAGE_BY_EXT: Record<string, string> = {
+  ts: "TypeScript",
+  tsx: "TypeScript",
+  mts: "TypeScript",
+  cts: "TypeScript",
+  js: "JavaScript",
+  jsx: "JavaScript",
+  mjs: "JavaScript",
+  cjs: "JavaScript",
+  py: "Python",
+  rs: "Rust",
+  go: "Go",
+  css: "CSS",
+  scss: "SCSS",
+  html: "HTML",
+  htm: "HTML",
+  json: "JSON",
+  md: "Markdown",
+  mdx: "MDX",
+  yml: "YAML",
+  yaml: "YAML",
+  toml: "TOML",
+  sql: "SQL",
+  sh: "Shell",
+  bash: "Shell",
+  zsh: "Shell",
+  svg: "SVG",
+  png: "PNG image",
+  jpg: "JPEG image",
+  jpeg: "JPEG image",
+  webp: "WebP image",
+  pdf: "PDF",
+};
+
+function fileLanguageLabel(path: string, isFolder: boolean): string | null {
+  if (isFolder) return "Folder";
+  const base = path.split("/").pop() ?? path;
+  const dot = base.lastIndexOf(".");
+  if (dot <= 0 || dot === base.length - 1) return null;
+  const ext = base.slice(dot + 1).toLowerCase();
+  return FILE_LANGUAGE_BY_EXT[ext] ?? ext.toUpperCase();
+}
+
 function sizeText(bytes: number | null | undefined): string | null {
   if (typeof bytes !== "number") return null;
   if (bytes < 1024) return `${bytes} B`;
@@ -657,6 +731,7 @@ function FilePeekCard({
   // A permission or a user gesture belongs to this visit, even for a small text preview.
   const runtime = useLensRuntimeOptional();
   const [reply, setReply] = useState<{ path: string; expanded: boolean; state: ReferenceDataState<FilePeek> } | null>(null);
+  const [copiedPath, setCopiedPath] = useState(false);
   const { expanded } = props;
   const target = useRef<string | null>(null);
   useEffect(() => {
@@ -695,6 +770,18 @@ function FilePeekCard({
   const data = state.status === "ready" ? state.data : null;
   const type = data?.type === "folder" ? "folder" : fileMarkType(path);
   const size = data && data.type !== "folder" ? sizeText(data.size) : null;
+  const language = fileLanguageLabel(path, data?.type === "folder");
+  const canOpenExternal = Boolean(runtime?.workspace?.openDefaultApplication);
+  const handleCopyPath = () => {
+    void navigator.clipboard?.writeText(path).then(() => {
+      setCopiedPath(true);
+      window.setTimeout(() => setCopiedPath(false), 1400);
+    }).catch(() => {});
+  };
+  const handleOpenExternal = () => {
+    if (!runtime?.workspace?.openDefaultApplication) return;
+    void runtime.workspace.openDefaultApplication(path);
+  };
   return (
     <>
       <div className="lens-peek-row">
@@ -706,12 +793,49 @@ function FilePeekCard({
             {size ? <span className="lens-peek-when">{size}</span> : null}
           </div>
           <div className="lens-peek-path" title={path}><bdi>{folder}</bdi></div>
+          {language ? (
+            <div className="lens-peek-meta" data-testid="file-peek-meta">
+              <span>{language}</span>
+            </div>
+          ) : null}
         </div>
       </div>
       {currentReply?.expanded !== expanded ? <Loading /> : data
         ? <FileBody data={data} path={path} line={line} />
         : <div className="lens-peek-note">Preview unavailable.</div>}
-      <Foot {...props} />
+      <div className="lens-peek-quick-actions" data-testid="file-peek-actions">
+        {props.actions.open ? (
+          <button
+            type="button"
+            className="lens-peek-btn lens-peek-btn-primary"
+            onClick={() => {
+              props.onClose?.();
+              props.actions.open?.();
+            }}
+          >
+            Open in app
+          </button>
+        ) : null}
+        {canOpenExternal ? (
+          <button
+            type="button"
+            className="lens-peek-btn"
+            onClick={handleOpenExternal}
+          >
+            <ExternalLink aria-hidden="true" />
+            <span>Open external</span>
+          </button>
+        ) : null}
+        <button
+          type="button"
+          className="lens-peek-btn"
+          onClick={handleCopyPath}
+        >
+          {copiedPath ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+          <span>{copiedPath ? "Copied" : "Copy path"}</span>
+        </button>
+      </div>
+      <Foot {...props} actions={{ ...props.actions, open: undefined }} />
     </>
   );
 }

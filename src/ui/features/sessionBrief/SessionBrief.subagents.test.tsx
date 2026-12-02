@@ -35,7 +35,7 @@ describe("SessionBrief running subagents", () => {
     expect(screen.queryByTestId("session-brief-subagents-bar")).toBeNull();
   });
 
-  it("shows slim summary bar that activates Tasks tab and renders model, who, task, and elapsed", () => {
+  it("shows live subagents inline in Live turn card with model, who, task detail, and elapsed (A-156..A-158)", () => {
     const now = Date.now();
     render(
       <SessionBrief
@@ -53,14 +53,12 @@ describe("SessionBrief running subagents", () => {
       />,
     );
 
-    const bar = screen.getByTestId("session-brief-subagents-bar");
-    expect(bar.textContent).toBe("1 subagent running");
-    fireEvent.click(bar);
-
-    expect(screen.getByTestId("session-brief").getAttribute("data-tab")).toBe("tasks");
+    expect(screen.queryByTestId("session-brief-subagents-bar")).toBeNull();
+    expect(screen.getByTestId("session-brief-live-turn")).toBeTruthy();
     expect(screen.getByText("researcher")).toBeTruthy();
-    expect(screen.getByText(/Inspect gateway subagents/)).toBeTruthy();
     expect(screen.getByText("claude-sonnet-4-5")).toBeTruthy();
     expect(screen.getByText("3m 14s")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /researcher/i }));
+    expect(screen.getByText(/Inspect gateway subagents/)).toBeTruthy();
   });
 });

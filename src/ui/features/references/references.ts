@@ -211,10 +211,13 @@ export type AgentPeekSession = Readonly<{
 export type ChannelPeekLiveState = Readonly<{
   name: string;
   members: number;
+  memberNames?: readonly string[];
   messages: readonly ReferencePeekMessage[];
   canSend?: boolean;
   cannotSendReason?: string | null;
   send?: (text: string) => Promise<void>;
+  openMain?: () => void;
+  openRail?: () => void;
 }>;
 
 /** Live subscription handle owned by an interactive channel peek while the card is open. */

@@ -3248,6 +3248,10 @@ export function makeThreadBriefSurface(ui: NexusUi) {
       typeof params.gatewayUrl === "string" && params.gatewayUrl
         ? params.gatewayUrl
         : undefined;
+    const threadId =
+      typeof params.threadId === "string" && params.threadId
+        ? params.threadId
+        : undefined;
     useEffect(() => {
       const onParams = (event: Event) => {
         if (event instanceof CustomEvent && event.detail) {
@@ -3261,7 +3265,12 @@ export function makeThreadBriefSurface(ui: NexusUi) {
     if (!target) return null;
     return (
       <div className="nx-side" data-testid="nexus-thread-brief-surface">
-        <ThreadBrief ui={ui} name={target} gatewayUrl={gatewayUrl} />
+        <ThreadBrief
+          ui={ui}
+          name={target}
+          gatewayUrl={gatewayUrl}
+          threadId={threadId}
+        />
       </div>
     );
   };

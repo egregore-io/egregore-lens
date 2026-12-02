@@ -257,6 +257,8 @@ def _relocate_all(
             block=subject.get("block"),
             capture_hash=capture_hash,
             current_hash=current_hash,
+            current_state=state,
+            placed_start_line=int(subject["startLine"]),
         )
         if (placement.start_line, placement.end_line, placement.state) == (start, end, state):
             continue

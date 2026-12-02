@@ -197,6 +197,7 @@ def relocate(
     old_lines: list[str] | None, new_lines: list[str],
     *, quote: str | None = None, block: str | None = None,
     capture_hash: str | None = None, current_hash: str | None = None,
+    current_state: str = "placed", placed_start_line: int | None = None,
 ) -> Placement:
     """Locate ``anchor`` (last at ``start_line``-``end_line`` of ``old_lines``) in ``new_lines``.
 
@@ -269,6 +270,32 @@ def relocate(
                         mapped_spans.append((j1 + (sub_start - i1), j1 + (sub_end - i1)))
                     else:
                         mapped_spans.append((j1, j2))
+            if current_state == "drifted":
+                # An already-outdated item never rebinds to a newly added
+                # same-label item under another heading; it restores only on
+                # exact revision recovery or in-place restoration at its old
+                # position under the same heading.
+                original_idx = (placed_start_line if placed_start_line is not None else start_line) - 1
+                if (
+                    capture_hash is not None
+                    and current_hash is not None
+                    and capture_hash == current_hash
+                    and 0 <= original_idx <= total - height
+                    and matches_item(original_idx)
+                ):
+                    return at(original_idx, "placed")
+                old_heading = _heading_at(old_lines, old_idx)
+                restored = [
+                    i for i in indices
+                    if matches_item(i)
+                    and not all(pos in claimed_by_other for pos in range(i, i + height))
+                    and abs((i + 1) - hint) <= 1
+                    and _heading_at(new_lines, i) == old_heading
+                ]
+                if len(restored) == 1:
+                    return at(restored[0], "placed")
+                start = _clamp(hint, 1, last)
+                return Placement(start, _clamp(start + extent - 1, start, last), "drifted")
             if direct_equal is not None and 0 <= direct_equal <= total - height and matches_item(direct_equal):
                 return at(direct_equal, "placed")
             if mapped_spans:

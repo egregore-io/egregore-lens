@@ -237,6 +237,26 @@ describe("comments on one list item", () => {
     expect(screen.getByRole("button", { name: "Comment on this item (L1)" })).toBeTruthy();
   });
 
+  it("R2 review: an outdated quoted comment never paints matching words in replacement text", async () => {
+    const highlights = new Map<string, unknown>();
+    vi.stubGlobal("CSS", { ...globalThis.CSS, highlights });
+    vi.stubGlobal("Highlight", class { constructor(..._ranges: Range[]) {} });
+    try {
+      const before = "- Audit scheduled\n- Invoice scheduled";
+      const after = "- Invoice scheduled";
+      const mark = thread(before, "TH-1", 1, 1, { block: "list_item", quote: "scheduled", state: "drifted" });
+      const view = render(<Reader doc={after} marks={[mark]} />);
+      try {
+        fireEvent.click(await screen.findByRole("button", { name: /1 comment.*outdated/ }));
+        expect(highlights.has("lens-file-comment-pending")).toBe(false);
+      } finally {
+        view.unmount();
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("transitions an open outdated fallback panel back to placed when its exact text returns", async () => {
     const before = "1. Audit\n2. Send invoice";
     const after = "1. Send invoice";

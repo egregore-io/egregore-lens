@@ -759,7 +759,11 @@ export function FileCommentMarks({
       if (home && range) found.push({ range, section: home, alias: mark.thread.alias });
     }
     highlighted.current = found;
-    const pendingQuote = focus?.kind === "place" && focus.path === path ? focus.placement.quote : undefined;
+    const focusedLocation = focus?.kind === "place" && focus.path === path && focus.threadAlias
+      ? marks.find((mark) => mark.thread.alias === focus.threadAlias)?.thread.location
+      : null;
+    const outdatedFocus = focus?.kind === "place" && (Boolean(focus.originalOnly) || focusedLocation?.state === "drifted");
+    const pendingQuote = focus?.kind === "place" && focus.path === path && !outdatedFocus ? focus.placement.quote : undefined;
     const pendingElement = pendingQuote && focus?.kind === "place" ? elementFor(focus.block) : null;
     const pending = pendingElement && pendingQuote ? findTextRange(content, pendingQuote, pendingElement) : null;
     const clearSaved = paintHighlight(SAVED_HIGHLIGHT, found.map((entry) => entry.range));
@@ -773,7 +777,10 @@ export function FileCommentMarks({
   // Opening a comment keeps its section in view while the panel takes its room.
   const shown = useRef<string | null>(null);
   useEffect(() => {
-    if (focus?.kind !== "place" || focus.path !== path) {
+    const focusedLocation = focus?.kind === "place" && focus.path === path && focus.threadAlias
+      ? marks.find((mark) => mark.thread.alias === focus.threadAlias)?.thread.location
+      : null;
+    if (focus?.kind !== "place" || focus.path !== path || focus.originalOnly || focusedLocation?.state === "drifted") {
       shown.current = null;
       return;
     }
@@ -786,7 +793,7 @@ export function FileCommentMarks({
       contentRef.current?.querySelector(selector)?.scrollIntoView?.({ block: "nearest" });
     }, 80);
     return () => window.clearTimeout(timer);
-  }, [focus, path]);
+  }, [focus, marks, path]);
 
   // Selected words inside one section offer a Comment button beside them.
   const [selection, setSelection] = useState<PendingSelection | null>(null);

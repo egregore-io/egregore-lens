@@ -633,3 +633,35 @@ def test_legacy_whole_list_keeps_its_existing_relocation_behavior(doc):
     (current,) = list_file_threads(doc)
     assert (current.id, current.subject["block"]) == (whole.id, "list")
     assert (current.file_anchor.start_line, current.file_anchor.state) == (3, "placed")
+
+
+def test_r2_review_a_new_item_in_another_section_cannot_adopt_an_outdated_thread(doc):
+    old = "# First\n\n- Follow up\n\n# Second\n\n- Scope\n"
+    write(doc, old, 4_000_000_000)
+    digest = "sha256:" + hashlib.sha256(doc.read_bytes()).hexdigest()
+    thread = open_file_thread(file_subject(doc, 3, 3, "- Follow up", "list_item", contentHash=digest))
+    observe(doc)
+    deleted = old.replace("\n- Follow up", "", 1)
+    write(doc, deleted, 5_000_000_000)
+    observe(doc)
+    assert anchor_of(doc, thread.id).state == "drifted"
+    write(doc, deleted + "- Follow up\n", 6_000_000_000)
+    observe(doc)
+    assert anchor_of(doc, thread.id).state == "drifted"
+
+
+def test_r2_review_in_place_restoration_returns_outdated_item_to_placed(doc):
+    old = "# First\n\n- Follow up\n\n# Second\n\n- Scope\n"
+    write(doc, old, 4_000_000_000)
+    digest = "sha256:" + hashlib.sha256(doc.read_bytes()).hexdigest()
+    thread = open_file_thread(file_subject(doc, 3, 3, "- Follow up", "list_item", contentHash=digest))
+    observe(doc)
+    deleted = old.replace("\n- Follow up", "", 1)
+    write(doc, deleted, 5_000_000_000)
+    observe(doc)
+    assert anchor_of(doc, thread.id).state == "drifted"
+    # Restoring the deleted item in-place under # First (even with a footer edit) returns it to placed.
+    write(doc, old + "\nFooter.\n", 6_000_000_000)
+    observe(doc)
+    anchor = anchor_of(doc, thread.id)
+    assert (anchor.start_line, anchor.state) == (3, "placed")

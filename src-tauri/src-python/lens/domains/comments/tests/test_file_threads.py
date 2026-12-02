@@ -833,6 +833,31 @@ def test_r2_review_in_place_restoration_returns_outdated_item_to_placed(doc):
     assert (anchor.start_line, anchor.state) == (3, "placed")
 
 
+def test_t782_outdated_item_cannot_reattach_under_neighboring_identical_heading(doc):
+    old = "# Notes\n- Follow up\n# Notes\n- Scope\n"
+    write(doc, old, 4_000_000_000)
+    digest = "sha256:" + hashlib.sha256(doc.read_bytes()).hexdigest()
+    thread = open_file_thread(file_subject(doc, 2, 2, "- Follow up", "list_item", contentHash=digest))
+    observe(doc)
+    deleted = "# Notes\n# Notes\n- Scope\n"
+    write(doc, deleted, 5_000_000_000)
+    observe(doc)
+    assert anchor_of(doc, thread.id).state == "drifted"
+
+    # Adding an equal item right under the SECOND `# Notes` (within 1 line of the hint) must keep it drifted.
+    neighbor_added = "# Notes\n# Notes\n- Follow up\n- Scope\n"
+    write(doc, neighbor_added, 6_000_000_000)
+    observe(doc)
+    assert anchor_of(doc, thread.id).state == "drifted"
+
+    # Restoring it under the FIRST `# Notes` (even with the second `# Notes` intact) returns it to placed.
+    restored_first = "# Notes\n- Follow up\n# Notes\n- Follow up\n- Scope\n"
+    write(doc, restored_first, 7_000_000_000)
+    observe(doc)
+    anchor = anchor_of(doc, thread.id)
+    assert (anchor.start_line, anchor.state) == (2, "placed")
+
+
 def test_r3_review_an_edited_item_keeps_its_thread_when_the_old_label_is_reused(doc):
     item = "- Follow up the invoice"
     before = f"# First\n\n{item}\n\n# Second\n\n- Scope\n"

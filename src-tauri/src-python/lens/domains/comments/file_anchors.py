@@ -138,12 +138,17 @@ def comparable_lines(lines: list[str], *, tags: bool = False) -> list[str]:
 _HEADING = re.compile(r"^\s*#{1,6}\s+(.+?)\s*#*\s*$")
 
 
-def _heading_at(lines: list[str], index: int) -> str | None:
-    """Nearest Markdown ATX heading above ``index`` (ignoring fenced code blocks)."""
+def _heading_occurrence_at(lines: list[str], index: int) -> tuple[str, int, int] | None:
+    """Nearest Markdown ATX heading above ``index`` as ``(title, line_index, ordinal)``.
+
+    ``ordinal`` counts earlier headings with the same normalized title so two
+    adjacent sections sharing a title (e.g. two ``# Notes``) remain distinct.
+    """
     fence: str | None = None
-    heading: str | None = None
+    heading: tuple[str, int, int] | None = None
+    counts: dict[str, int] = {}
     limit = min(max(index, 0), len(lines))
-    for text in lines[:limit]:
+    for line_idx, text in enumerate(lines[:limit]):
         opens = _FENCE.match(text)
         if fence is not None:
             if opens and opens.group(1)[0] == fence[0] and len(opens.group(1)) >= len(fence):
@@ -154,7 +159,10 @@ def _heading_at(lines: list[str], index: int) -> str | None:
             continue
         match = _HEADING.match(text)
         if match:
-            heading = _normal(match.group(1))
+            title = _normal(match.group(1))
+            ordinal = counts.get(title, 0)
+            counts[title] = ordinal + 1
+            heading = (title, line_idx, ordinal)
     return heading
 
 
@@ -291,11 +299,15 @@ def relocate(
         old_occurrence_keys = old_keys[old_idx:old_end]
         opcodes = difflib.SequenceMatcher(None, old_keys, new_keys, autojunk=False).get_opcodes()
         claimed_by_other: set[int] = set()
+        old_to_new: dict[int, int] = {}
+        new_to_old: dict[int, int] = {}
         mapped_spans: list[tuple[int, int]] = []
         direct_equal: int | None = None
         for tag, i1, i2, j1, j2 in opcodes:
             if tag == "equal":
                 for offset in range(i2 - i1):
+                    old_to_new[i1 + offset] = j1 + offset
+                    new_to_old[j1 + offset] = i1 + offset
                     if not (old_idx <= i1 + offset < old_end):
                         claimed_by_other.add(j1 + offset)
                 if i1 <= old_idx and old_end <= i2 and old_end - old_idx == span_len:
@@ -317,11 +329,26 @@ def relocate(
             orig_start = original_idx + 1
             orig_extent = max(height, current_span)
             return Placement(orig_start, _clamp(orig_start + orig_extent - 1, orig_start, last), "placed")
-        old_heading = _heading_at(old_lines, old_idx)
+        old_heading = _heading_occurrence_at(old_lines, old_idx)
         old_before, old_after = _neighbor_lines(old_keys, old_idx, old_end)
 
+        def same_heading_section(new_heading: tuple[str, int, int] | None) -> bool:
+            if old_heading is None and new_heading is None:
+                return True
+            if old_heading is None or new_heading is None:
+                return False
+            old_title, old_h_idx, old_ord = old_heading
+            new_title, new_h_idx, new_ord = new_heading
+            if old_title != new_title:
+                return False
+            if old_h_idx in old_to_new:
+                return old_to_new[old_h_idx] == new_h_idx
+            if new_h_idx in new_to_old:
+                return new_to_old[new_h_idx] == old_h_idx
+            return old_ord == new_ord
+
         def context_score(idx: int) -> tuple[int, int]:
-            same_heading = int(_heading_at(new_lines, idx) == old_heading)
+            same_heading = int(same_heading_section(_heading_occurrence_at(new_lines, idx)))
             before, after = _neighbor_lines(new_keys, idx, idx + span_len)
             neighbors = int(before == old_before) + int(after == old_after)
             return (same_heading, neighbors)
@@ -343,13 +370,13 @@ def relocate(
             # An already-outdated anchor has no live line in old_lines and
             # never rebinds by label alone; it restores only on exact revision
             # recovery (above) or unique in-place restoration at its mapped
-            # drift point under the same heading.
+            # drift point under the same heading occurrence.
             restored = [
                 i for i in indices
                 if matches_item(i)
                 and not all(pos in claimed_by_other for pos in range(i, i + height))
                 and abs((i + 1) - hint) <= 1
-                and _heading_at(new_lines, i) == old_heading
+                and same_heading_section(_heading_occurrence_at(new_lines, i))
             ]
             if len(restored) == 1:
                 return at(restored[0], "placed")

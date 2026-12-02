@@ -14,7 +14,8 @@ import {
   type SurfaceOpenRequest,
 } from "@/stores/workbench/layout/surfaceReveal";
 import { workbenchShortcutOwner } from "@/ui/workbench/overlays/workbenchShortcutOwner";
-import { setNarrowRightRailStashed } from "@/stores/workbench/layout/narrowRightRail";
+import { NARROW_RIGHT_RAIL_HIDE_REQUESTED, setNarrowRightRailStashed } from "@/stores/workbench/layout/narrowRightRail";
+import { registerTitlebarSlot } from "@/ui/workbench/chrome/titlebarSlots";
 import { RegionFrame } from "./RegionFrame";
 import { RailRegion, type RenderRailPane } from "./RailRegion";
 import { SplitHandle } from "./SplitHandle";
@@ -241,15 +242,20 @@ export function TiledLayout({
       if (railOverlayRef.current?.contains(target)) return;
       if (sideOverlayRef.current?.contains(target)) return;
       // Portaled menus and dialogs opened from inside an overlay are not
-      // "outside" it.
-      if (target instanceof Element && target.closest("[data-radix-popper-content-wrapper], [role=menu], [role=dialog]")) return;
+      // "outside" it, and the title bar's Show/Hide owns its whole gesture.
+      if (target instanceof Element && target.closest("[data-radix-popper-content-wrapper], [role=menu], [role=dialog], [data-narrow-rail-control]")) return;
       dismiss();
+    };
+    const onHideRequested = () => {
+      if (rightOverlay) setRightSuppressedKey(rightKey);
     };
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener(NARROW_RIGHT_RAIL_HIDE_REQUESTED, onHideRequested);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener(NARROW_RIGHT_RAIL_HIDE_REQUESTED, onHideRequested);
     };
   }, [leftOverlay, rightOverlay, rightKey]);
   const mainActiveSurfaceId = main.activeSurfaceId;
@@ -402,6 +408,14 @@ export function TiledLayout({
                       : { flex: `0 0 ${rightFlexPercent}%` }
                 }
               >
+                {rightOverlay ? (
+                  // The rail's tab strip and frame controls (from the app
+                  // header) sit here while the overlay shows.
+                  <div
+                    className="lens-narrow-rail-header"
+                    ref={(node) => registerTitlebarSlot("narrow-rail", node)}
+                  />
+                ) : null}
                 <RegionFrame
                   chrome={rightChrome}
                   header={chrome.header}

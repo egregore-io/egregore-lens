@@ -33,17 +33,21 @@ export function HeaderSideControls({
       }}
     >
       <div className="lens-header-side-content">
-        <div
-          className="lens-header-side-tab-area"
-          data-visible={sideOpen || freezeSideHeader ? "true" : "false"}
-        >
-          {children}
-        </div>
+        {/* While the narrow right overlay shows, the strip sits at its top
+            (the header keeps no width for the rail then). */}
+        <TitlebarPortal slot="narrow-rail">
+          <div
+            className="lens-header-side-tab-area"
+            data-visible={sideOpen || freezeSideHeader ? "true" : "false"}
+          >
+            {children}
+          </div>
+        </TitlebarPortal>
         {/* v23: the side-panel toggle sits in the title bar (no control on a
             plate's corner); in place when there is no title bar. */}
         <TitlebarPortal slot="end">
         {sideOpen || freezeSideHeader ? (
-          <div className="lens-header-pill-group lens-header-side-actions">
+          <div className="lens-header-pill-group lens-header-side-actions" data-narrow-rail-control="">
             {/* One expand per pane: the frame row's expand (Earl 2026-11-25,
                 surface header notes 7); the panel-wide maximize is gone. */}
             <HeaderIcon title="Hide side panel" onClick={onToggleSide}>
@@ -51,7 +55,7 @@ export function HeaderSideControls({
             </HeaderIcon>
           </div>
         ) : (
-          <div className="lens-header-pill-group lens-header-side-actions">
+          <div className="lens-header-pill-group lens-header-side-actions" data-narrow-rail-control="">
             <HeaderIcon title="Show side panel" onClick={onToggleSide}>
               <RightPanelToggleIcon open={sideOpen} />
             </HeaderIcon>

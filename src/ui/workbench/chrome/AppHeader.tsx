@@ -77,7 +77,7 @@ import { appPageViewRef } from "@/stores/workbench/navigation/appPageViewRef";
 import { newPanePickerOpenInput } from "./newPanePickerOpenInput";
 import { FILES_SURFACE_ID } from "@/ui/features/files/filesSurface";
 import "./chrome.css";
-import { useNarrowRightRailStashed } from "@/stores/workbench/layout/narrowRightRail";
+import { requestNarrowRightRailHide, useNarrowRightRailStashed } from "@/stores/workbench/layout/narrowRightRail";
 import { notifySurfaceOpenRequested } from "@/stores/workbench/layout/surfaceReveal";
 
 // Window-spanning top bar at the Shell level (above the layout tree). One
@@ -176,9 +176,15 @@ export function AppHeader() {
   }, [layout, mainSurface]);
   // Tiled regions are the single source of truth; consult slot locks before
   // opening or closing a region.
+  const narrowShell = useRailShell().narrow === true;
   const onToggleSide = () => {
     if (rightStashed) {
       notifySurfaceOpenRequested({ regionId: "right" });
+      return;
+    }
+    // Narrow: Hide only steps the overlay aside; the region and its panes stay.
+    if (narrowShell && sideOpen) {
+      requestNarrowRightRailHide();
       return;
     }
     // Opening the rail lands on the session brief for session-backed chats.

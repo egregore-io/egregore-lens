@@ -20,6 +20,7 @@ import { useSurfaceFrameHotkeys } from "@/ui/workbench/frame/useSurfaceFrameHotk
 import { resetRailShellForTests, setRailShellNarrowForTests } from "@/stores/workbench/railShell";
 import { TiledLayout } from "../layout/TiledLayout";
 import { AppHeader } from "./AppHeader";
+import { registerTitlebarSlot } from "./titlebarSlots";
 
 const EXTENSION = "lens.t598.tab-menu";
 const runtime = createTestRuntime();
@@ -126,6 +127,87 @@ it("reads a stepped-aside narrow rail as closed: Show side panel reveals it with
     expect(rail()?.dataset.narrowOverlay).toBe("true");
     expect(layout.state.regions.right.mode).toBe("open");
   } finally {
+    act(() => resetRailShellForTests());
+  }
+});
+
+function mountNarrowRail() {
+  let layout!: Layout;
+  function PaneLayout() {
+    return <TiledLayout port={useLayoutPort()} renderSurface={(surface) => <div>{surface.title} pane</div>} />;
+  }
+  const view = render(
+    <Shell onLayout={(current) => { layout = current; }}>
+      <div data-test-titlebar-end ref={(node) => registerTitlebarSlot("end", node)} />
+      <PaneLayout />
+      <AppHeader />
+    </Shell>,
+  );
+  act(() => {
+    layout.openSurface({ kind: "logs", title: "Pointer Logs", regionAffinity: "right", placement: "tab" });
+  });
+  act(() => setRailShellNarrowForTests(true));
+  const rail = () => view.container.querySelector<HTMLElement>(".lens-tiled-side");
+  const titlebar = within(view.container.querySelector<HTMLElement>("[data-test-titlebar-end]")!);
+  const click = (button: HTMLElement) => {
+    fireEvent.pointerDown(button, { button: 0 });
+    fireEvent.pointerUp(button, { button: 0 });
+    fireEvent.click(button);
+  };
+  return { view, layout: () => layout, rail, titlebar, click };
+}
+
+it("R3 review: clicking the real titlebar Hide action stashes the narrow overlay", () => {
+  const harness = mountNarrowRail();
+  try {
+    harness.click(harness.titlebar.getByTitle("Show side panel"));
+    expect(harness.rail()?.dataset.narrowOverlay).toBe("true");
+    harness.click(harness.titlebar.getByTitle("Hide side panel"));
+    expect(harness.rail()?.hidden).toBe(true);
+    expect(harness.titlebar.getByTitle("Show side panel")).toBeTruthy();
+    expect(harness.layout().state.regions.right.mode).toBe("open");
+  } finally {
+    harness.view.unmount();
+    act(() => resetRailShellForTests());
+  }
+});
+
+it("R3 review: the visible narrow overlay has a usable frame row without reserving main inset", () => {
+  const harness = mountNarrowRail();
+  try {
+    harness.click(harness.titlebar.getByTitle("Show side panel"));
+    const rail = harness.rail()!;
+    expect(rail.dataset.narrowOverlay).toBe("true");
+    const inset = document.documentElement.style.getPropertyValue("--side-panel-width-px");
+    expect(inset).toBe("0px");
+    const seat = harness.view.container.querySelector(".lens-header-rail-seat");
+    const outerWidth = seat?.closest<HTMLElement>(".lens-app-header")?.style.getPropertyValue("--lens-header-side-width");
+    // A tile-local row is fine; an external row is fine only if it does not
+    // depend solely on the intentionally zero in-flow inset.
+    expect(
+      Boolean(rail.querySelector(".lens-surface-frame-row")) ||
+      Boolean(seat && outerWidth && !outerWidth.includes("--side-panel-width-px")),
+    ).toBe(true);
+  } finally {
+    harness.view.unmount();
+    act(() => resetRailShellForTests());
+  }
+});
+
+it("seats the rail's tab strip at the top of the narrow overlay while it shows, and back in the header after", () => {
+  const harness = mountNarrowRail();
+  try {
+    harness.click(harness.titlebar.getByTitle("Show side panel"));
+    const rail = harness.rail()!;
+    const strip = rail.querySelector(".lens-narrow-rail-header .lens-header-side-tab-area");
+    expect(strip).not.toBeNull();
+    expect(within(strip as HTMLElement).getByText("Pointer Logs")).toBeTruthy();
+    harness.click(harness.titlebar.getByTitle("Hide side panel"));
+    expect(harness.rail()?.querySelector(".lens-narrow-rail-header")).toBeNull();
+    act(() => setRailShellNarrowForTests(false));
+    expect(harness.view.container.querySelector(".lens-header-side-slot .lens-header-side-tab-area")).not.toBeNull();
+  } finally {
+    harness.view.unmount();
     act(() => resetRailShellForTests());
   }
 });

@@ -2058,14 +2058,16 @@ it("identity review: a matched saved copy keeps the live reply's stable identity
   const { ui } = setupCustom({ memberAgent: "codex" });
   await ui.store.refresh();
   const key = ui.sessionLaneKey("trisha", authority);
-  const live = [{ id: "live-1", messageId: "producer-1", role: "agent", when: 10, text: "1. First option.", settled: true }];
+  const live = [{ id: "live-1", messageId: "producer-1", role: "agent", when: 10, text: "1. First option.", settled: true, sourceSeq: 10 }];
   ui.sessionStream.seed(key, live as never, false, 0, {
     liveRowIds: ["live-1"],
     hasBefore: false,
     beforeCursor: null,
   });
+  ui.sessionStream.apply({ session: "trisha", laneKey: key, op: "settle", rowId: "live-1", sourceSeq: 10 });
   const original = ui.sessionConversationRows("trisha", "Earl", authority)[0]!;
   expect(original.messageId).toBe("producer-1");
+  expect(original.markdownSettled).toBe(true);
   const body = "1. First option.\n2. Second option.";
   const saved = [savedHookEvent(1, { kind: "text", data: { itemId: "producer-1", text: body } }, 10)];
   ui.sessionStream.seed(key, [...saved, ...live] as never, false, ui.sessionStream.getSnapshot(key).revision, {
@@ -2083,6 +2085,8 @@ it("identity review: a matched saved copy keeps the live reply's stable identity
   expect(rows[0]).toMatchObject({
     body, key: original.key, messageId: original.messageId, projection: original.projection,
   });
+  // The saved fragment has this item's ID, not a terminal proof for its changed bytes.
+  expect(rows[0]?.markdownSettled).not.toBe(true);
 });
 
 it("identity review: a same-length saved copy keeps the live reply's key, messageId, and settlement", async () => {
@@ -2090,13 +2094,15 @@ it("identity review: a same-length saved copy keeps the live reply's key, messag
   await ui.store.refresh();
   const key = ui.sessionLaneKey("trisha", authority);
   const text = "Exact same settled reply.";
-  const live = [{ id: "live-eq", messageId: "producer-eq", role: "agent", when: 10, text, settled: true }];
+  const live = [{ id: "live-eq", messageId: "producer-eq", role: "agent", when: 10, text, settled: true, sourceSeq: 10 }];
   ui.sessionStream.seed(key, live as never, false, 0, {
     liveRowIds: ["live-eq"],
     hasBefore: false,
     beforeCursor: null,
   });
+  ui.sessionStream.apply({ session: "trisha", laneKey: key, op: "settle", rowId: "live-eq", sourceSeq: 10 });
   const original = ui.sessionConversationRows("trisha", "Earl", authority)[0]!;
+  expect(original.markdownSettled).toBe(true);
   const saved = [savedHookEvent(1, { kind: "text", data: { itemId: "producer-eq", text } }, 10)];
   ui.sessionStream.seed(key, [...saved, ...live] as never, false, ui.sessionStream.getSnapshot(key).revision, {
     canonicalRowIds: saved.map(row => row.id),
@@ -2112,13 +2118,14 @@ it("identity review: a same-length saved copy keeps the live reply's key, messag
   expect(rows).toHaveLength(1);
   expect(rows[0]).toMatchObject({
     body: text,
+    markdownSettled: true,
     key: original.key,
     messageId: original.messageId,
     projection: original.projection,
   });
 });
 
-it("identity review: a shared tool preserves the saved unread gap carried past an invisible turn end", async () => {
+it.each(["turn_end", "commands"])("identity review: shared tool preserves the unread gap carried past invisible %s", async (kind) => {
   const { ui } = setupCustom({ memberAgent: "codex" });
   await ui.store.refresh();
   const key = ui.sessionLaneKey("trisha", authority);
@@ -2129,11 +2136,12 @@ it("identity review: a shared tool preserves the saved unread gap carried past a
   });
   const tool = { id: "tool-gap", name: "Read", status: "completed", args: "{}", result: "ok" };
   const window2 = [
-    savedHookEvent(20, { kind: "turn_end", data: {} }, 20),
+    savedHookEvent(20, { kind, data: {} }, 20),
     savedHookEvent(21, { kind: "tool_call", data: tool }, 21),
   ];
   const live = [
     { id: "live-prompt", messageId: "prompt", role: "operator", when: 10, text: "Please check.", settled: true },
+    { id: "live-between", messageId: "live-only", role: "agent", when: 20.5, text: "Interleaved reply.", settled: true },
     { id: "live-tool", role: "tool", when: 21, text: "", tool },
   ];
   ui.sessionStream.seed(key, [...window2, ...live] as never, false, ui.sessionStream.getSnapshot(key).revision, {
@@ -2143,6 +2151,32 @@ it("identity review: a shared tool preserves the saved unread gap carried past a
   expect(ui.sessionStream.historyBreaks(key).has(window2[0]!.id)).toBe(true);
   const rows = ui.sessionConversationRows("trisha", "Earl", authority);
   expect(rows.filter(row => row.tool?.id === "tool-gap")).toEqual([expect.objectContaining({ gapBefore: true })]);
+  expect(rows.filter(row => row.messageId === "live-only")).toEqual([expect.not.objectContaining({ gapBefore: true })]);
+  expect(rows.filter(row => Boolean(row.evidence) && row.gapBefore === true)).toEqual([]);
+});
+
+it.each(["turn_end", "commands"])("identity review: invisible %s right-window tail carries the unread gap onto a drawn live continuation", async (kind) => {
+  const { ui } = setupCustom({ memberAgent: "codex" });
+  await ui.store.refresh();
+  const key = ui.sessionLaneKey("trisha", authority);
+  const window1 = [savedHookEvent(1, { kind: "user_input", data: { clientMessageId: "prompt-tail", text: "Start." } }, 10)];
+  ui.sessionStream.seed(key, window1 as never, false, 0, {
+    canonicalRowIds: window1.map(row => row.id), canonicalContent: window1 as never,
+    hasBefore: false, hasAfter: false, beforeCursor: null, headRootId: "file-tail", headRevision: 1,
+  });
+  const window2 = [savedHookEvent(20, { kind, data: {} }, 20)];
+  const live = [
+    { id: "live-prompt-tail", messageId: "prompt-tail", role: "operator", when: 10, text: "Start.", settled: true },
+    { id: "live-tail", messageId: "live-tail-reply", role: "agent", when: 25, text: "Live tail continuation.", settled: true },
+  ];
+  ui.sessionStream.seed(key, [...window2, ...live] as never, false, ui.sessionStream.getSnapshot(key).revision, {
+    canonicalRowIds: window2.map(row => row.id), canonicalContent: window2 as never, liveRowIds: live.map(row => row.id),
+    hasBefore: true, hasAfter: false, beforeCursor: { rowId: "20:20" }, headRootId: "file-tail", headRevision: 20,
+  });
+  expect(ui.sessionStream.historyBreaks(key).has(window2[0]!.id)).toBe(true);
+  const rows = ui.sessionConversationRows("trisha", "Earl", authority);
+  expect(rows.filter(row => row.messageId === "live-tail-reply")).toEqual([expect.objectContaining({ gapBefore: true })]);
+  expect(rows.filter(row => Boolean(row.evidence) && row.gapBefore === true)).toEqual([]);
 });
 
 it("T-659: waitingRequestContext returns the full coalesced unkeyed reply", async () => {

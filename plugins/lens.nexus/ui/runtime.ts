@@ -3980,10 +3980,27 @@ export class NexusUi {
     let scanSaved = 0;
     let scanLive = 0;
     let carriedGap = false;
+    let carriedGapWhen: number | null = null;
+    const isHiddenEvidenceRow = (row: HistoryRow): boolean =>
+      Boolean(row.evidence) || row.authorKind === "evidence";
+    const stripGap = (row: HistoryRow): HistoryRow => {
+      if (!row.gapBefore) return row;
+      const { gapBefore: _removed, ...rest } = row;
+      return rest;
+    };
+    const recordCarriedGap = (when: number): void => {
+      if (!carriedGap) {
+        carriedGap = true;
+        carriedGapWhen = when > 0 ? when : null;
+      } else if (carriedGapWhen === null && when > 0) {
+        carriedGapWhen = when;
+      }
+    };
     for (const end of intervals) {
       // Collect emitted saved rows in [scanSaved, end.saved), carrying any
-      // unread gap across suppressed or non-emitting saved events (such as
-      // invisible turn_end records) forward to the next actually emitted row.
+      // unread gap across suppressed, invisible (`turn_end`), or hidden
+      // evidence (`commands`, `plan`) records forward to the next actually
+      // drawn saved row, shared anchor, or trailing live continuation.
       const savedSlice: HistoryRow[] = [];
       for (let i = scanSaved; i < end.saved; i++) {
         const savedEvent = saved[i]!;
@@ -3991,7 +4008,12 @@ export class NexusUi {
         const hasBreak =
           breaks.has(rowIdentity(savedEvent)) || Boolean(projected?.gapBefore);
         if (suppressedSavedIndices.has(i) || !projected) {
-          if (hasBreak) carriedGap = true;
+          if (hasBreak) recordCarriedGap(savedEvent.when);
+          continue;
+        }
+        if (isHiddenEvidenceRow(projected)) {
+          if (hasBreak) recordCarriedGap(savedEvent.when);
+          savedSlice.push(stripGap(projected));
           continue;
         }
         const row =
@@ -4001,11 +4023,31 @@ export class NexusUi {
               : { ...projected, gapBefore: true }
             : projected;
         carriedGap = false;
+        carriedGapWhen = null;
         savedSlice.push(row);
       }
       const liveSlice: HistoryRow[] = [];
       for (let j = scanLive; j < end.live; j++) {
         liveSlice.push(raw(live[j]!));
+      }
+      // If the right-window tail ended on invisible/hidden saved records after
+      // an unread break (no drawn saved row and no shared anchor after them),
+      // carry the gap onto the first drawn live continuation not provably
+      // earlier than the gap record (never moving a divider backwards).
+      if (end.live === live.length && carriedGap) {
+        const firstDrawnLive = liveSlice.findIndex(
+          (row) =>
+            !isHiddenEvidenceRow(row) &&
+            !(row.when > 0 && carriedGapWhen !== null && row.when < carriedGapWhen),
+        );
+        if (firstDrawnLive >= 0) {
+          const targetLive = liveSlice[firstDrawnLive]!;
+          liveSlice[firstDrawnLive] = targetLive.gapBefore
+            ? targetLive
+            : { ...targetLive, gapBefore: true };
+          carriedGap = false;
+          carriedGapWhen = null;
+        }
       }
       // Stable two-pointer merge: preserves each source's internal order and
       // orders cross-source rows by provable timestamp (when > 0) instead of
@@ -4042,10 +4084,20 @@ export class NexusUi {
           !liveRow.tool &&
           (savedRow.body.length > liveRow.text.length ||
             (!liveIncomplete && savedRow.body.length >= liveRow.text.length));
+        const savedTextMatchesLive =
+          savedRow !== undefined && savedRow.body === liveProjected.body;
         const merged: HistoryRow = preferSavedBody
           ? {
               ...liveProjected,
               body: savedRow.body,
+              // Settlement proof belongs to exact rendered bytes: carry live
+              // settlement only when saved bytes are identical, else require
+              // affirmative proof on the saved row itself.
+              markdownSettled: savedTextMatchesLive
+                ? liveProjected.markdownSettled
+                : savedRow.markdownSettled === true
+                  ? true
+                  : undefined,
               ...(liveProjected.when <= 0 && savedRow.when > 0
                 ? { when: savedRow.when }
                 : {}),
@@ -4056,6 +4108,7 @@ export class NexusUi {
           breaks.has(rowIdentity(savedEvent)) ||
           Boolean(savedRow?.gapBefore);
         carriedGap = false;
+        carriedGapWhen = null;
         result.push(
           hasAnchorGap && !merged.gapBefore
             ? { ...merged, gapBefore: true }

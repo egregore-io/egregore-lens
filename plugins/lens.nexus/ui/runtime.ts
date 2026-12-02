@@ -778,10 +778,16 @@ export class NexusUi {
             ])
           : null;
       this.agentLifecycle.syncAuthority(lifecycleAuthorityKey);
-      if (status?.connected === true && status.gatewayUrl) {
+      if (
+        !gatewayOffline &&
+        !this.store.replacingPublishedAuthority &&
+        status?.connected === true &&
+        status.gatewayUrl
+      ) {
         this.agentLifecycle.reconcileCanonicalRuntimes(
           status.gatewayUrl,
           snapshot.runtimes,
+          { authoritativeFleet: snapshot.runtimesAuthoritative === true },
         );
       }
       const nextHistorySource = JSON.stringify([status?.gatewayUrl, status?.recordingMode]);

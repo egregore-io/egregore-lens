@@ -740,17 +740,26 @@ export class AgentLifecycleTracker {
 
   /**
    * Reconcile terminal `"resumed"` banners against canonical runtime evidence:
-   * only clear `"resumed"` once canonical runtime provides positive post-operation
-   * freshness/rebind proof (observed non-live transition since submit, cold start,
-   * or strictly newer startedAt / lastHeartbeat / modelReport.reportRevision).
-   * A pre-restart held active runtime object can never clear the rebound wait.
+   * - Absence only counts as observed non-live when `authoritativeFleet: true`
+   *   (a fresh, un-truncated Gateway fleet inventory). Single-lane updates from
+   *   another open pane (`authoritativeFleet: false`, the default) never mark
+   *   unrelated targets as stopped.
+   * - While an operation is still pre-rebind (`phase !== "resumed"`), advance
+   *   the old-incarnation heartbeat/revision watermark so heartbeats published
+   *   by the still-running old process during `waiting_for_idle` cannot later
+   *   clear `"resumed"` when replayed.
+   * - When the old incarnation's `startedAt` is known, require a strictly newer
+   *   incarnation (`startedAt > baselineStartedAt`) rather than letting a late
+   *   sample from the old incarnation satisfy rebound.
    */
   reconcileCanonicalRuntimes(
     gatewayUrl: string | null | undefined,
     runtimes: readonly NexusRuntime[],
+    options: { authoritativeFleet?: boolean } = {},
   ): void {
     const normalizedGateway = normalizeGatewayUrl(gatewayUrl ?? "");
     if (!normalizedGateway) return;
+    const authoritativeFleet = options.authoritativeFleet === true;
 
     for (const row of runtimes) {
       if (!row.agentId || !row.runtimeId) continue;
@@ -770,28 +779,72 @@ export class AgentLifecycleTracker {
         (row) => row.agentId === op.agentId && row.runtimeId === op.sessionId,
       );
       const baseline = this.operationBaselines.get(key);
-      if (!runtime || !isRuntimeLiveForLifecycle(null, runtime)) {
+      if (!runtime) {
+        if (authoritativeFleet && baseline) {
+          baseline.sawNonLiveSinceSubmit = true;
+        }
+        continue;
+      }
+      if (!isRuntimeLiveForLifecycle(null, runtime)) {
         if (baseline) {
           baseline.sawNonLiveSinceSubmit = true;
         }
         continue;
       }
-      if (op.phase !== "resumed") continue;
 
       const current = runtimeFreshnessOf(runtime);
-      const provedFreshAfterOperation = Boolean(
-        baseline &&
-          (baseline.sawNonLiveSinceSubmit ||
-            !baseline.baselineLive ||
-            (current.startedAt !== null &&
-              (baseline.baselineStartedAt === null ||
-                current.startedAt > baseline.baselineStartedAt)) ||
-            (current.lastHeartbeat !== null &&
+      if (op.phase !== "resumed") {
+        if (baseline) {
+          const sameIncarnation =
+            baseline.baselineStartedAt === null ||
+            current.startedAt === null ||
+            current.startedAt <= baseline.baselineStartedAt;
+          if (sameIncarnation) {
+            if (baseline.baselineStartedAt === null && current.startedAt !== null) {
+              baseline.baselineStartedAt = current.startedAt;
+            }
+            if (
+              current.lastHeartbeat !== null &&
               (baseline.baselineLastHeartbeat === null ||
-                current.lastHeartbeat > baseline.baselineLastHeartbeat)) ||
-            (current.reportRevision !== null &&
+                current.lastHeartbeat > baseline.baselineLastHeartbeat)
+            ) {
+              baseline.baselineLastHeartbeat = current.lastHeartbeat;
+            }
+            if (
+              current.reportRevision !== null &&
               (baseline.baselineReportRevision === null ||
-                current.reportRevision > baseline.baselineReportRevision))),
+                current.reportRevision > baseline.baselineReportRevision)
+            ) {
+              baseline.baselineReportRevision = current.reportRevision;
+            }
+          }
+        }
+        continue;
+      }
+
+      if (!baseline) continue;
+      const newerIncarnation =
+        current.startedAt !== null &&
+        (baseline.baselineStartedAt === null ||
+          current.startedAt > baseline.baselineStartedAt);
+      const sameKnownOldIncarnation =
+        baseline.baselineStartedAt !== null &&
+        current.startedAt !== null &&
+        current.startedAt <= baseline.baselineStartedAt;
+      const newerHeartbeatOrRevision =
+        !sameKnownOldIncarnation &&
+        ((current.lastHeartbeat !== null &&
+          (baseline.baselineLastHeartbeat === null ||
+            current.lastHeartbeat > baseline.baselineLastHeartbeat)) ||
+          (current.reportRevision !== null &&
+            (baseline.baselineReportRevision === null ||
+              current.reportRevision > baseline.baselineReportRevision)));
+      const provedFreshAfterOperation = Boolean(
+        newerIncarnation ||
+          (!sameKnownOldIncarnation &&
+            (baseline.sawNonLiveSinceSubmit ||
+              !baseline.baselineLive ||
+              newerHeartbeatOrRevision)),
       );
       if (provedFreshAfterOperation) {
         this.operations.delete(key);

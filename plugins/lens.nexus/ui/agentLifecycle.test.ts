@@ -424,6 +424,75 @@ describe("T-795 AgentLifecycleTracker", () => {
     expect(tracker.getOperation(GATEWAY, "a_rook", "s_rook")).toBeNull();
   });
 
+  it.each(["old-process heartbeat while waiting for idle", "another open pane's snapshot"])(
+    "R2 review: %s cannot satisfy the restart rebound wait",
+    async (scenario) => {
+      vi.useFakeTimers();
+      const target = { gatewayUrl: GATEWAY, agentId: "a_rook", sessionId: "s_rook" };
+      const status = {
+        commandId: "cmd_rebound", agentId: target.agentId, sessionId: target.sessionId,
+        action: "restart" as const,
+      };
+      const transport: LifecycleTransport = {
+        submit: vi.fn(async () => ({
+          commandId: status.commandId, status: "pending", createdAt: 100, revision: 1, seq: 1,
+        })),
+        readStatus: vi.fn<LifecycleTransport["readStatus"]>()
+          .mockResolvedValueOnce({ ...status, phase: "waiting_for_idle", revision: 2 })
+          .mockResolvedValueOnce({ ...status, phase: "resumed", revision: 3 }),
+      };
+      const tracker = new AgentLifecycleTracker(transport, { activePollMs: 50, waitingPollMs: 50 });
+      const old = { ...RUNTIME_LIVE, startedAt: 100, lastHeartbeat: 110 };
+      tracker.reconcileCanonicalRuntimes(GATEWAY, [old]);
+      await tracker.submit(target, "restart", CONTEXT);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(tracker.getOperation(GATEWAY, target.agentId, target.sessionId)?.phase).toBe("waiting_for_idle");
+
+      const held = scenario.startsWith("old-process") ? { ...old, lastHeartbeat: 120 } : old;
+      tracker.reconcileCanonicalRuntimes(GATEWAY, scenario.startsWith("old-process")
+        ? [held]
+        : [{ ...RUNTIME_LIVE, agentId: "a_other", runtimeId: "s_other" }]);
+      await vi.advanceTimersByTimeAsync(50);
+      expect(tracker.getOperation(GATEWAY, target.agentId, target.sessionId)?.phase).toBe("resumed");
+      tracker.reconcileCanonicalRuntimes(GATEWAY, [held]);
+      expect(tracker.getOperation(GATEWAY, target.agentId, target.sessionId)?.phase).toBe("resumed");
+      tracker.reconcileCanonicalRuntimes(GATEWAY, [{ ...held, startedAt: 200, lastHeartbeat: 210 }]);
+      expect(tracker.getOperation(GATEWAY, target.agentId, target.sessionId)).toBeNull();
+    },
+  );
+
+  it("treats absence as stop evidence only on authoritativeFleet snapshots while still rejecting stale old-incarnation replays", async () => {
+    vi.useFakeTimers();
+    const target = { gatewayUrl: GATEWAY, agentId: "a_rook", sessionId: "s_rook" };
+    const status = {
+      commandId: "cmd_fleet", agentId: target.agentId, sessionId: target.sessionId,
+      action: "restart" as const,
+    };
+    const transport: LifecycleTransport = {
+      submit: vi.fn(async () => ({
+        commandId: status.commandId, status: "pending", createdAt: 100, revision: 1, seq: 1,
+      })),
+      readStatus: vi.fn<LifecycleTransport["readStatus"]>()
+        .mockResolvedValueOnce({ ...status, phase: "stopping", revision: 2 })
+        .mockResolvedValueOnce({ ...status, phase: "resumed", revision: 3 }),
+    };
+    const tracker = new AgentLifecycleTracker(transport, { activePollMs: 50, waitingPollMs: 50 });
+    const old = { ...RUNTIME_LIVE, startedAt: 100, lastHeartbeat: 110 };
+    tracker.reconcileCanonicalRuntimes(GATEWAY, [old], { authoritativeFleet: true });
+    await tracker.submit(target, "restart", CONTEXT);
+    await vi.advanceTimersByTimeAsync(0);
+    // Authoritative empty fleet proves old process exited.
+    tracker.reconcileCanonicalRuntimes(GATEWAY, [], { authoritativeFleet: true });
+    await vi.advanceTimersByTimeAsync(50);
+    expect(tracker.getOperation(GATEWAY, target.agentId, target.sessionId)?.phase).toBe("resumed");
+    // Even after authoritative exit, a stale cached replay with the old startedAt must NOT clear rebound.
+    tracker.reconcileCanonicalRuntimes(GATEWAY, [old], { authoritativeFleet: false });
+    expect(tracker.getOperation(GATEWAY, target.agentId, target.sessionId)?.phase).toBe("resumed");
+    // A positively newer incarnation clears rebound.
+    tracker.reconcileCanonicalRuntimes(GATEWAY, [{ ...RUNTIME_LIVE, startedAt: 200, lastHeartbeat: 210 }]);
+    expect(tracker.getOperation(GATEWAY, target.agentId, target.sessionId)).toBeNull();
+  });
+
   it("resumes polling an already-known commandId after unknown instead of minting a duplicate, while Stop still preempts", async () => {
     vi.useFakeTimers();
     const keys: string[] = [];

@@ -727,9 +727,11 @@ function makeLiveConversation(ui: NexusUi) {
       ) {
         return;
       }
-      ui.agentLifecycle?.reconcileCanonicalRuntimes(expectedRuntimeGateway, [
-        runtimeSnapshot.runtime,
-      ]);
+      ui.agentLifecycle?.reconcileCanonicalRuntimes(
+        expectedRuntimeGateway,
+        [runtimeSnapshot.runtime],
+        { authoritativeFleet: false },
+      );
     }, [
       expectedRuntimeGateway,
       mode,

@@ -12,6 +12,7 @@ vi.mock("@/ui/extensions/host", async (load) => ({
   useOpenTaskTabReplacing: () => openInRail,
 }));
 
+import { registerOverlayHostMount } from "@/ui/extensions/host";
 import { ticketHeaderDeclaration } from "./actionBoardTicketHeader";
 import {
   closeTicketPopupToOrigin,
@@ -19,7 +20,6 @@ import {
   keepTicketTabOpen,
   openTicketPopup,
   readTicketPopup,
-  registerTicketPopupHost,
   resetTicketOpenForTest,
   useOpenTicket,
 } from "./actionBoardTicketOpen";
@@ -89,21 +89,31 @@ describe("the ticket's header items", () => {
 
 describe("closing the pop-out puts the ticket back where it came from", () => {
   it("from the rail: the rail tab opens again with the ticket", () => {
-    registerTicketPopupHost("board");
-    const origin = { surfaceId: "rail-tab", focus: vi.fn() };
-    openTicketPopup(ticket, origin);
-    expect(readTicketPopup()).toMatchObject({ taskId: "t156", origin });
-    act(() => closeTicketPopupToOrigin(readTicketPopup()!));
-    expect(origin.focus).toHaveBeenCalledOnce();
-    expect(readTicketPopup()).toBeNull();
+    registerTicketPopupOverlay();
+    const release = registerOverlayHostMount();
+    try {
+      const origin = { surfaceId: "rail-tab", focus: vi.fn() };
+      openTicketPopup(ticket, origin);
+      expect(readTicketPopup()).toMatchObject({ taskId: "t156", origin });
+      act(() => closeTicketPopupToOrigin(readTicketPopup()!));
+      expect(origin.focus).toHaveBeenCalledOnce();
+      expect(readTicketPopup()).toBeNull();
+    } finally {
+      release();
+    }
   });
 
   it("from the board (Ctrl+click): it just closes", () => {
-    registerTicketPopupHost("board");
-    openTicketPopup(ticket);
-    act(() => closeTicketPopupToOrigin(readTicketPopup()!));
-    expect(openInRail).not.toHaveBeenCalled();
-    expect(readTicketPopup()).toBeNull();
+    registerTicketPopupOverlay();
+    const release = registerOverlayHostMount();
+    try {
+      openTicketPopup(ticket);
+      act(() => closeTicketPopupToOrigin(readTicketPopup()!));
+      expect(openInRail).not.toHaveBeenCalled();
+      expect(readTicketPopup()).toBeNull();
+    } finally {
+      release();
+    }
   });
 });
 
@@ -130,11 +140,13 @@ vi.mock("./ActionBoardSurface", () => ({
   ActionBoardTicketDetail: ({ taskId }: { taskId: string }) => <div data-testid="ticket-body">{taskId}</div>,
 }));
 
-import { ActionBoardTicketPopupHost } from "./ActionBoardTicketPopup";
+import { OverlayHost } from "@/ui/workbench/overlays/OverlayHost";
+import { registerTicketPopupOverlay } from "./ActionBoardTicketPopup";
 
 describe("the pop-up", () => {
   it("has the frame's close and no dock; close returns it to the rail it came from", async () => {
-    render(<ActionBoardTicketPopupHost />);
+    registerTicketPopupOverlay();
+    render(<OverlayHost />);
     const origin = { surfaceId: "rail-tab", focus: vi.fn() };
     act(() => void openTicketPopup(ticket, origin));
     const dialog = await screen.findByRole("dialog");
@@ -148,7 +160,8 @@ describe("the pop-up", () => {
   });
 
   it("Esc closes it back the same way", async () => {
-    render(<ActionBoardTicketPopupHost />);
+    registerTicketPopupOverlay();
+    render(<OverlayHost />);
     const origin = { surfaceId: "rail-tab", focus: vi.fn() };
     act(() => void openTicketPopup(ticket, origin));
     await screen.findByRole("dialog");
@@ -157,7 +170,8 @@ describe("the pop-up", () => {
   });
 
   it("ignores a held close key reaching the popup until W is pressed again", async () => {
-    render(<ActionBoardTicketPopupHost />);
+    registerTicketPopupOverlay();
+    render(<OverlayHost />);
     const origin = { surfaceId: "rail-tab", focus: vi.fn() };
     act(() => void openTicketPopup(ticket, origin));
     const dialog = await screen.findByRole("dialog");

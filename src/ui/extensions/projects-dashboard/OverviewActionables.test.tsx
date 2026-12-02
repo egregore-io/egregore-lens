@@ -17,6 +17,7 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => ({
 const senders = vi.hoisted(() => ({current: null as unknown}));
 vi.mock("./DecisionDiscussSlot", () => ({ useDecisionCardSender: () => senders.current }));
 
+import { OverlayHost } from "@/ui/workbench/overlays/OverlayHost";
 import { OverviewActionablesBlock, useOverviewActionables } from "./OverviewActionables";
 import type { ProjectOpenDecisions } from "./useProjectOpenDecisions";
 
@@ -65,7 +66,12 @@ describe("the Overview's Actionables", () => {
     const owned = decisions();
     function Block() {
       const actionables = useOverviewActionables({ projectId: "p1", actions, actionsUnavailable: false, decisions: owned, discussionThreads: threads });
-      return <OverviewActionablesBlock actionables={actionables} decisions={owned} onOpenActionBoardTab={onOpenActionBoardTab} />;
+      return (
+        <>
+          <OverviewActionablesBlock actionables={actionables} decisions={owned} onOpenActionBoardTab={onOpenActionBoardTab} />
+          <OverlayHost />
+        </>
+      );
     }
     render(<Block />);
     // Hand check 2026-11-25 (rail closed: it opened in the Action Board tab's detail): a ticket
@@ -110,7 +116,7 @@ it("keeps the Widget decision outcome warning and Retry after the popup closes",
     const owned = {...decisions(),notice,setNotice,view:{state:"current" as const,decisions:recorded?[]:[decision],openTotal:recorded?0:1,readAt:now},
       answer:async (_d: unknown,_a: unknown,once?:()=>Promise<void>) => {await once?.();setRecorded(true);return {ok:true as const,revision:2};}};
     const actionables=useOverviewActionables({projectId:"p1",actions:[],actionsUnavailable:false,decisions:owned,discussionThreads:[]});
-    return <OverviewActionablesBlock actionables={actionables} decisions={owned} onOpenActionBoardTab={()=>{}} />;
+    return <><OverviewActionablesBlock actionables={actionables} decisions={owned} onOpenActionBoardTab={()=>{}} /><OverlayHost /></>;
   }
   render(<Widget />);
   fireEvent.click(screen.getByRole("button",{name:/Open D-45/}));

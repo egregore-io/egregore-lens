@@ -13,6 +13,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   __resetOverlaysForTest,
+  closeOverlayKind,
   openOverlay,
   peekTopModalOverlay,
 } from "@/stores/workbench/overlays/overlayStore";
@@ -20,10 +21,8 @@ import {
   __resetOverlayRegistryForTest,
   registerOverlay,
 } from "@/ui/workbench/overlays/overlayRegistry";
-import {
-  buildEscapeCoordinator,
-  registerFloatingEscapeDismissal,
-} from "@/ui/workbench/overlays/escapeCoordinator";
+import { OverlayHost } from "@/ui/workbench/overlays/OverlayHost";
+import { registerFloatingEscapeDismissal } from "@/ui/workbench/overlays/escapeCoordinator";
 import {
   closeTicketPopup,
   openTicketPopup,
@@ -42,11 +41,10 @@ vi.mock("@/ui/extensions/projects-dashboard/ProjectNeedsYouPanel", () => ({
   ),
 }));
 
-import { ActionBoardTicketPopupHost } from "@/ui/extensions/action-board/ActionBoardTicketPopup";
+import { registerTicketPopupOverlay } from "@/ui/extensions/action-board/ActionBoardTicketPopup";
 import {
   openReferenceOverlay,
   readReferenceOverlay,
-  ReferenceOverlayRoot,
   resetReferenceOverlayForTests,
 } from "./referenceOverlay";
 
@@ -63,11 +61,12 @@ function dispatchEscape(target: EventTarget, init: KeyboardEventInit = {}): Keyb
   return event;
 }
 
-describe("ReferenceOverlayRoot + ActionBoardTicketPopupHost Escape precedence over floating chat", () => {
+describe("Centralized OverlayHost Escape precedence over floating chat", () => {
   beforeEach(() => {
     __resetOverlaysForTest();
     resetReferenceOverlayForTests();
     closeTicketPopup();
+    registerTicketPopupOverlay();
   });
 
   afterEach(() => {
@@ -79,12 +78,11 @@ describe("ReferenceOverlayRoot + ActionBoardTicketPopupHost Escape precedence ov
   });
 
   it("closes a mounted Decision reference dialog on first Escape and leaves the background float open until second Escape", () => {
-    const teardownCoordinator = buildEscapeCoordinator();
     const floatClose = vi.fn();
     const unregisterFloat = registerFloatingEscapeDismissal(floatClose);
 
     try {
-      render(<ReferenceOverlayRoot />);
+      render(<OverlayHost />);
 
       act(() => {
         expect(openReferenceOverlay({ kind: "decision", alias: "D-46" })).toBe(true);
@@ -110,17 +108,15 @@ describe("ReferenceOverlayRoot + ActionBoardTicketPopupHost Escape precedence ov
       expect(floatClose).toHaveBeenCalledTimes(1);
     } finally {
       unregisterFloat();
-      teardownCoordinator();
     }
   });
 
   it("closes a mounted Action Board ticket popup on first Escape and leaves the background float open until second Escape", async () => {
-    const teardownCoordinator = buildEscapeCoordinator();
     const floatClose = vi.fn();
     const unregisterFloat = registerFloatingEscapeDismissal(floatClose);
 
     try {
-      render(<ActionBoardTicketPopupHost />);
+      render(<OverlayHost />);
 
       act(() => {
         expect(openTicketPopup({ id: "task-594", ref: "T-594" })).toBe(true);
@@ -144,17 +140,15 @@ describe("ReferenceOverlayRoot + ActionBoardTicketPopupHost Escape precedence ov
       expect(floatClose).toHaveBeenCalledTimes(1);
     } finally {
       unregisterFloat();
-      teardownCoordinator();
     }
   });
 
   it("keeps Ctrl/Cmd+W closing the ticket popup without dismissing the background float", async () => {
-    const teardownCoordinator = buildEscapeCoordinator();
     const floatClose = vi.fn();
     const unregisterFloat = registerFloatingEscapeDismissal(floatClose);
 
     try {
-      render(<ActionBoardTicketPopupHost />);
+      render(<OverlayHost />);
       act(() => {
         expect(openTicketPopup({ id: "task-594", ref: "T-594" })).toBe(true);
       });
@@ -165,22 +159,15 @@ describe("ReferenceOverlayRoot + ActionBoardTicketPopupHost Escape precedence ov
       expect(floatClose).not.toHaveBeenCalled();
     } finally {
       unregisterFloat();
-      teardownCoordinator();
     }
   });
 
   it("closes stacked Decision dialog -> Ticket popup -> background float strictly one surface per Escape", async () => {
-    const teardownCoordinator = buildEscapeCoordinator();
     const floatClose = vi.fn();
     const unregisterFloat = registerFloatingEscapeDismissal(floatClose);
 
     try {
-      render(
-        <>
-          <ActionBoardTicketPopupHost />
-          <ReferenceOverlayRoot />
-        </>,
-      );
+      render(<OverlayHost />);
 
       act(() => {
         expect(openTicketPopup({ id: "task-594", ref: "T-594" })).toBe(true);
@@ -208,24 +195,22 @@ describe("ReferenceOverlayRoot + ActionBoardTicketPopupHost Escape precedence ov
       expect(floatClose).toHaveBeenCalledTimes(1);
     } finally {
       unregisterFloat();
-      teardownCoordinator();
     }
   });
 
-  it("preserves host-managed dismissible and non-dismissible overlay precedence ahead of portaled dialogs and float", () => {
-    const teardownCoordinator = buildEscapeCoordinator();
+  it("preserves LIFO dismissible and non-dismissible overlay precedence ahead of underlying dialogs and float", () => {
     const floatClose = vi.fn();
     const unregisterFloat = registerFloatingEscapeDismissal(floatClose);
     registerOverlay("create-project", () => null, { escape: false, backdrop: false });
     registerOverlay("command-palette", () => null, { escape: true, backdrop: true });
 
     try {
-      render(<ReferenceOverlayRoot />);
+      render(<OverlayHost />);
       act(() => {
         expect(openReferenceOverlay({ kind: "decision", alias: "D-46" })).toBe(true);
       });
 
-      // Non-dismissible host modal blocks fall-through to both Decision dialog and float.
+      // Non-dismissible host modal on top blocks fall-through to both Decision dialog and float.
       act(() => {
         openOverlay({ kind: "create-project" });
       });
@@ -236,11 +221,11 @@ describe("ReferenceOverlayRoot + ActionBoardTicketPopupHost Escape precedence ov
 
       // Dismissible host modal on top closes first; Decision dialog and float remain open.
       act(() => {
-        __resetOverlaysForTest();
+        closeOverlayKind("create-project");
         openOverlay({ kind: "command-palette" });
       });
       dispatchEscape(window);
-      expect(peekTopModalOverlay()).toBeNull();
+      expect(peekTopModalOverlay()?.ref.kind).toBe("reference-overlay");
       expect(readReferenceOverlay()?.kind).toBe("decision");
       expect(floatClose).not.toHaveBeenCalled();
 
@@ -254,17 +239,15 @@ describe("ReferenceOverlayRoot + ActionBoardTicketPopupHost Escape precedence ov
       expect(floatClose).toHaveBeenCalledTimes(1);
     } finally {
       unregisterFloat();
-      teardownCoordinator();
     }
   });
 
   it("preserves local defaultPrevented (editor/popover) and IME composition guards inside a mounted Decision dialog", () => {
-    const teardownCoordinator = buildEscapeCoordinator();
     const floatClose = vi.fn();
     const unregisterFloat = registerFloatingEscapeDismissal(floatClose);
 
     try {
-      render(<ReferenceOverlayRoot />);
+      render(<OverlayHost />);
       act(() => {
         expect(openReferenceOverlay({ kind: "decision", alias: "D-46" })).toBe(true);
       });
@@ -292,7 +275,6 @@ describe("ReferenceOverlayRoot + ActionBoardTicketPopupHost Escape precedence ov
       expect(floatClose).not.toHaveBeenCalled();
     } finally {
       unregisterFloat();
-      teardownCoordinator();
     }
   });
 });

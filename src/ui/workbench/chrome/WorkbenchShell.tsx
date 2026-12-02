@@ -59,7 +59,6 @@ import type { LayoutPort } from "@/ports";
 import { buildExtensionSurfaceOpenInputs } from "@/stores/extensions/extensionStore";
 import { resolveEphemeralSurface } from "@/ui/workbench/surfaces/SurfaceResolver";
 import { surfaceToPane } from "@/ui/workbench/surfaces/surfacePaneBridge";
-import { ReferenceOverlayRoot } from "@/ui/features/references/chips/referenceOverlay";
 
 export function WorkbenchShell({ toasts }: { toasts?: ReactNode }) {
   const { activeProfileName, sessionCycle, sessionTitle } = useAppChromePort();
@@ -657,8 +656,6 @@ function WorkbenchShellFrame({
         ) : null}
       </div>
       <OverlayHost />
-      {/* References (a ticket, decision or message clicked anywhere) open over the window. */}
-      <ReferenceOverlayRoot />
       {import.meta.env.DEV && isDevInspectorEnabled() && <DevInspector />}
     </div>
   );

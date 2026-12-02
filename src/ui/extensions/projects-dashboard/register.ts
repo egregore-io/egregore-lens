@@ -10,6 +10,7 @@ import { registerProjectDashboardWidgets } from "./ProjectDashboardWidgets";
 import { ProjectsHomeItemSurface } from "./ProjectsHomeItem";
 import { CliProxySurface } from "./usage/CliProxyPage";
 import { ProjectsDashboardSurface } from "./ProjectsDashboardSurface";
+import { registerOverviewDecisionOverlay } from "./OverviewActionables";
 
 export const PROJECTS_EXTENSION_META: ExtensionMeta = {
   id: "lens.projects",
@@ -21,6 +22,7 @@ export const PROJECTS_EXTENSION_META: ExtensionMeta = {
 };
 
 export function registerProjectsExtension(host: ExtensionHost): void {
+  registerOverviewDecisionOverlay();
   registerProjectDashboardWidgets(host);
   host.surfaces.register({
     id: "projects-dashboard",

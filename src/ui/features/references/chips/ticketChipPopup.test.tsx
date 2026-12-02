@@ -13,7 +13,8 @@ import {
 } from "@/runtime/agui/__tests__/fakeActionItemsBackend";
 import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
-import { buildEscapeCoordinator } from "@/ui/workbench/overlays/escapeCoordinator";
+import { __resetOverlaysForTest } from "@/stores/workbench/overlays/overlayStore";
+import { OverlayHost } from "@/ui/workbench/overlays/OverlayHost";
 import { registerBundledExtension } from "@/ui/extensions/host";
 import {
   ACTION_BOARD_EXTENSION_META,
@@ -27,12 +28,12 @@ import {
   readTicketPopup,
   resetTicketOpenForTest,
 } from "@/ui/extensions/action-board/actionBoardTicketOpen";
-import { ActionBoardTicketPopupHost } from "@/ui/extensions/action-board/ActionBoardTicketPopup";
+import { registerTicketPopupOverlay } from "@/ui/extensions/action-board/ActionBoardTicketPopup";
 import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown";
 import { ChatTicketReferenceTarget, ReferenceScope, TicketReferenceTarget } from "../ReferenceScope";
 import { registerScopedReferenceKind } from "../references";
 import { resetReferenceDataForTests } from "./referenceData";
-import { ReferenceOverlayRoot, resetReferenceOverlayForTests } from "./referenceOverlay";
+import { resetReferenceOverlayForTests } from "./referenceOverlay";
 
 const navToSpy = vi.hoisted(() => vi.fn());
 
@@ -79,16 +80,16 @@ describe("T-510 ticket chip click outside Action Board opens ActionBoardTicketPo
   const scopedOpened: unknown[] = [];
   let layout!: ReturnType<typeof useLayoutPort>;
   let extensionDispose: (() => Promise<void>) | null = null;
-  let teardownEscape: (() => void) | null = null;
 
   beforeEach(() => {
     window.localStorage.clear();
+    __resetOverlaysForTest();
     resetReferenceDataForTests();
     resetReferenceOverlayForTests();
     resetTicketOpenForTest();
+    registerTicketPopupOverlay();
     navToSpy.mockClear();
     scopedOpened.length = 0;
-    teardownEscape = buildEscapeCoordinator();
     for (const [kind, grammar, names] of [
       ["t.nexus/agent", { type: "sigil-name", sigil: "@" }, { neon: "a_neon" }],
       ["t.nexus/channel", { type: "sigil-name", sigil: "#" }, { Nexus: "g\n#Nexus" }],
@@ -117,8 +118,7 @@ describe("T-510 ticket chip click outside Action Board opens ActionBoardTicketPo
       await extensionDispose();
       extensionDispose = null;
     }
-    teardownEscape?.();
-    teardownEscape = null;
+    __resetOverlaysForTest();
     resetReferenceDataForTests();
     resetReferenceOverlayForTests();
     resetTicketOpenForTest();
@@ -191,7 +191,7 @@ describe("T-510 ticket chip click outside Action Board opens ActionBoardTicketPo
         <LayoutStoreProvider ephemeral>
           <CaptureLayout>
             <ReferenceScope value={{ gateway: "g" }}>
-              <ReferenceOverlayRoot />
+              <OverlayHost />
               <StreamdownMarkdown content="Check T-242 with @neon in &Nexus and T-243 and T-999" />
             </ReferenceScope>
           </CaptureLayout>
@@ -813,8 +813,7 @@ describe("T-510 ticket chip click outside Action Board opens ActionBoardTicketPo
           <ChatTicketReferenceTarget.Provider value="popup">
             <TicketReferenceTarget.Provider value="popup">
               <ReferenceScope value={{ gateway: "g" }}>
-                <ReferenceOverlayRoot />
-                <ActionBoardTicketPopupHost />
+                <OverlayHost />
                 <div className="lens-chat-message" data-testid="chat-message-surface">
                   <StreamdownMarkdown content="Please inspect T-242 in the popup." />
                 </div>

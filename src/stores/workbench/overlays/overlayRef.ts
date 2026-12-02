@@ -5,21 +5,29 @@
 export type OverlayRef =
   | { kind: "command-palette" }
   | { kind: "session-search" }
-  | { kind: "create-project" };
+  | { kind: "create-project" }
+  | { kind: "ticket-popup"; taskId: string; taskRef?: string | null; version: number }
+  | { kind: "reference-overlay"; seq: number }
+  | { kind: "overview-decision"; decisionId: string; version: number };
 
-export type OverlayBand = "floating" | "modal";
+// Floating pop-outs live in LayoutStore (FloatingSurfaceLayer); OverlayHost is
+// strictly the single centralized modal host.
+export type OverlayBand = "modal";
 
 export function overlayBand(ref: OverlayRef): OverlayBand {
   switch (ref.kind) {
     case "command-palette":
     case "session-search":
     case "create-project":
+    case "ticket-popup":
+    case "reference-overlay":
+    case "overview-decision":
       return "modal";
   }
 }
 
-// Stable identity for de-dupe (opening the same overlay twice focuses the
-// existing instance) and React keys. Include the discriminating props.
+// Stable identity for de-dupe (opening the same overlay twice focuses/updates
+// the existing instance) and React keys.
 export function overlayRefKey(ref: OverlayRef): string {
   switch (ref.kind) {
     case "command-palette":
@@ -28,5 +36,11 @@ export function overlayRefKey(ref: OverlayRef): string {
       return "session-search";
     case "create-project":
       return "create-project";
+    case "ticket-popup":
+      return "ticket-popup";
+    case "reference-overlay":
+      return "reference-overlay";
+    case "overview-decision":
+      return "overview-decision";
   }
 }

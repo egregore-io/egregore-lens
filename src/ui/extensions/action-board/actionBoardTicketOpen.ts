@@ -4,10 +4,20 @@
 // remembered preference); Ctrl+click or a middle click asks for the pop-up.
 // In the rail, the board keeps one ticket tab and swaps it as another ticket
 // is clicked; a ticket's row or card stays collapsed and is outlined as the
-// open one. The pop-up is a dedicated overlay over the board (one at a time,
-// drawn by the board instance that opened it: see ActionBoardTicketPopup).
+// open one. The pop-up renders through the single centralized OverlayHost
+// (kind: "ticket-popup", one at a time, centered dimmed-backdrop modal).
 import { useCallback, useEffect, useSyncExternalStore, type MouseEvent as ReactMouseEvent } from "react";
-import { registerTicketOpener, useOpenTaskTabReplacing, type PersistedActionItem } from "@/ui/extensions/host";
+import {
+  closeOverlayKind,
+  getOverlay,
+  isOverlayHostMounted,
+  openOverlay,
+  registerTicketOpener,
+  subscribeOverlayHostMount,
+  useOpenTaskTabReplacing,
+  type CloseOverlayOptions,
+  type PersistedActionItem,
+} from "@/ui/extensions/host";
 import { alternateLinkTarget } from "@/ui/design/utils/linkActivation";
 import type { ActionItem } from "./actionBoardModel";
 import { readActionBoardItems } from "./actionBoardStore";
@@ -58,13 +68,13 @@ const railDoors: RailDoor[] = [];
 function openInRailDoor(door: RailDoor, id: string, taskRef: string, from: Element | null, threadId?: string): "rail" | "fallback" {
   const surfaceId = threadId ? door(taskRef, railTab, threadId) : door(taskRef, railTab);
   if (!surfaceId) return "fallback";
-  closeTicketPopup();
+  closeTicketPopup({ restoreFocus: false });
   railTab = surfaceId;
   publishTicketOpenCue({ taskId: id, taskRef, target: "rail", from, surfaceId });
   return "rail";
 }
 
-// --- The pop-up -------------------------------------------------------------
+// --- The pop-up (hosted by the centralized OverlayHost) ---------------------
 
 type TicketPopupOrigin = {
   surfaceId: string;
@@ -81,7 +91,6 @@ export type TicketPopupOptions = {
 export type TicketPopupState = Readonly<{
   taskId: string;
   taskRef: string | null;
-  host: string;
   origin?: TicketPopupOrigin;
   outsideBoard?: boolean;
   initialTask?: PersistedActionItem | ActionItem;
@@ -91,7 +100,6 @@ export type TicketPopupState = Readonly<{
 let popup: TicketPopupState | null = null;
 let popupVersion = 0;
 const popupListeners = new Set<() => void>();
-const hosts: string[] = [];
 
 function setPopup(next: TicketPopupState | null) {
   popup = next;
@@ -117,19 +125,18 @@ export function useTicketPopup(): TicketPopupState | null {
   return useSyncExternalStore(subscribeTicketPopup, readTicketPopup, readTicketPopup);
 }
 
-/** A place that can draw the pop-up (a board instance, the widget, a rail tab); the latest mounted draws it. */
-export function registerTicketPopupHost(id: string): () => void {
-  hosts.push(id);
-  if (popup && !hosts.includes(popup.host)) setPopup({ ...popup, host: id });
-  return () => {
-    const index = hosts.lastIndexOf(id);
-    if (index >= 0) hosts.splice(index, 1);
-    if (popup?.host === id) setPopup(hosts.length ? { ...popup, host: hosts[hosts.length - 1]! } : null);
-  };
+/** True when the centralized OverlayHost is mounted and can draw the ticket pop-up. */
+export function hasTicketPopupHost(): boolean {
+  return isOverlayHostMounted() && getOverlay("ticket-popup") !== null;
 }
 
-export function hasTicketPopupHost(except?: string): boolean {
-  return hosts.some((host) => host !== except);
+/** Reactive hook returning whether the centralized modal host can draw the ticket pop-up. */
+export function useHasTicketPopupHost(): boolean {
+  return useSyncExternalStore(
+    subscribeOverlayHostMount,
+    hasTicketPopupHost,
+    hasTicketPopupHost,
+  );
 }
 
 export function openTicketPopup(
@@ -137,11 +144,18 @@ export function openTicketPopup(
   origin?: TicketPopupOrigin,
   options?: TicketPopupOptions,
 ): boolean {
-  const host = hosts[hosts.length - 1];
-  if (!host) return false;
+  if (!hasTicketPopupHost()) return false;
   const outsideBoard = options?.outsideBoard ?? (origin ? false : Boolean(popup?.outsideBoard));
   const incomingReturnFocus = options?.returnFocusTo;
   const insidePopup = Boolean(incomingReturnFocus && incomingReturnFocus.closest(".lens-ticket-popup"));
+  const activeOutsidePopup =
+    typeof document !== "undefined" &&
+    document.activeElement instanceof HTMLElement &&
+    document.activeElement !== document.body &&
+    document.activeElement !== document.documentElement &&
+    !document.activeElement.closest(".lens-ticket-popup")
+      ? document.activeElement
+      : null;
   const returnFocusTo =
     insidePopup && popup?.returnFocusTo !== undefined
       ? popup.returnFocusTo
@@ -149,22 +163,49 @@ export function openTicketPopup(
         ? incomingReturnFocus
         : origin
           ? undefined
-          : popup?.returnFocusTo;
-  setPopup({
+          : popup?.returnFocusTo ?? activeOutsidePopup;
+  const nextPopup: TicketPopupState = {
     taskId: ticket.id,
     taskRef: ticket.ref ?? null,
-    host,
     ...(origin ? { origin } : {}),
     ...(outsideBoard ? { outsideBoard: true } : {}),
     ...(options?.initialTask ? { initialTask: options.initialTask } : {}),
     ...(returnFocusTo !== undefined ? { returnFocusTo } : {}),
-  });
+  };
+  setPopup(nextPopup);
+  openOverlay(
+    {
+      kind: "ticket-popup",
+      taskId: nextPopup.taskId,
+      taskRef: nextPopup.taskRef,
+      version: popupVersion,
+    },
+    {
+      replace: true,
+      returnFocusTo: nextPopup.origin ? null : (nextPopup.returnFocusTo ?? null),
+      onClose: () => {
+        if (popup !== nextPopup) return;
+        setPopup(null);
+        if (nextPopup.origin) {
+          nextPopup.origin.focus();
+          publishTicketOpenCue({
+            taskId: nextPopup.taskId,
+            taskRef: nextPopup.taskRef,
+            target: "origin",
+            from: null,
+            surfaceId: nextPopup.origin.surfaceId,
+          });
+        }
+      },
+    },
+  );
   return true;
 }
 
 /** Open a linked ticket in the popup and draw its cue from the activating element. */
 export function openLinkedTicketPopup(ticket: Pick<ActionItem, "id" | "ref">, from: Element | null): boolean {
-  if (!openTicketPopup(ticket)) return false;
+  const fromEl = from instanceof HTMLElement ? from : undefined;
+  if (!openTicketPopup(ticket, undefined, fromEl !== undefined ? { returnFocusTo: fromEl } : undefined)) return false;
   publishTicketOpenCue({ taskId: ticket.id, taskRef: ticket.ref ?? null, target: "popup", from, surfaceId: null });
   return true;
 }
@@ -172,7 +213,11 @@ export function openLinkedTicketPopup(ticket: Pick<ActionItem, "id" | "ref">, fr
 /** A surface-launched popup keeps its pane mounted and returns focus to it. */
 export function closeTicketPopupToOrigin(current: TicketPopupState, from: Element | null = null): void {
   if (popup !== current) return;
-  closeTicketPopup();
+  setPopup(null);
+  closeOverlayKind("ticket-popup", {
+    skipOnClose: true,
+    restoreFocus: !current.origin,
+  });
   if (current.origin) {
     current.origin.focus();
     publishTicketOpenCue({
@@ -192,8 +237,13 @@ export function isTicketTabKept(surfaceId: string): boolean {
   return railTab !== surfaceId;
 }
 
-export function closeTicketPopup(): void {
-  if (popup) setPopup(null);
+export function closeTicketPopup(options?: Pick<CloseOverlayOptions, "restoreFocus">): void {
+  if (!popup) return;
+  setPopup(null);
+  closeOverlayKind("ticket-popup", {
+    skipOnClose: true,
+    ...(options?.restoreFocus !== undefined ? { restoreFocus: options.restoreFocus } : {}),
+  });
 }
 
 // --- The one action ---------------------------------------------------------
@@ -240,8 +290,8 @@ export function useOpenTicket({ items, onOpened, fallback }: OpenTicketOptions):
  * (a ticket link, a decision card, the inbox): `openTicket(id, target)`.
  * Ordinary links open the rail. Explicit popup gestures use the same entry point.
  * `id` is the ticket's id or its alias (`T-25`), read from the board's store.
- * "popup" opens the dedicated pop-up where a mounted host can draw it, else
- * the rail; "rail" (the default) opens the ticket's own rail tab through a
+ * "popup" opens the dedicated pop-up where the centralized modal host is mounted,
+ * else the rail; "rail" (the default) opens the ticket's own rail tab through a
  * mounted board's door, swapping the board's rail tab. Returns where it went;
  * "fallback" when it could open nowhere (unknown ticket, no board mounted):
  * the caller keeps its own way to open it.
@@ -257,7 +307,7 @@ export function openTicket(id: string, target: TicketTarget = "rail", from: Elem
 }
 
 // Every entry point that cannot import the board (the dashboard's Actionables) opens through it.
-registerTicketOpener(openTicket, closeTicketPopup);
+registerTicketOpener(openTicket, () => closeTicketPopup({ restoreFocus: false }));
 
 /** Tests only. */
 export function resetTicketOpenForTest(): void {
@@ -265,7 +315,7 @@ export function resetTicketOpenForTest(): void {
   railDoors.length = 0;
   popup = null;
   popupVersion = 0;
-  hosts.length = 0;
+  closeOverlayKind("ticket-popup", { skipOnClose: true, restoreFocus: false });
   cueListeners.clear();
   popupListeners.clear();
 }

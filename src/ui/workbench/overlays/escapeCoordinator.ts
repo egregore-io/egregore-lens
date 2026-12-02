@@ -145,11 +145,11 @@ export function hasRegisteredModalEscapeDismissal(): boolean {
 }
 
 /**
- * True iff `overlayId` is currently the topmost active modal layer across both
- * `OverlayHost` and any inline modal dialog registered via `bindModalEscapeDismissal`.
+ * True iff `overlayId` is currently the topmost `OverlayHost` modal layer —
+ * the exact same top witness used by `buildEscapeCoordinator` Step 1 and
+ * `OverlayHost` backdrop fencing.
  */
 export function isTopModalLayer(overlayId: string): boolean {
-  if (modalEscapeStack.length > 0) return false;
   return peekTopModalOverlay()?.id === overlayId;
 }
 

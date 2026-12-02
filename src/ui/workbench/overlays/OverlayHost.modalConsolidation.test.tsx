@@ -214,6 +214,46 @@ describe("T-639 Step 6 — single centralized modal host (OverlayHost)", () => {
     expect(peekTopModalOverlay()?.ref.kind).toBe("command-palette");
   });
 
+  it("raises a replaced mounted singleton's DOM band above a later modal and fences background scrim clicks", () => {
+    render(<OverlayHost />);
+    act(() => {
+      openOverlay({ kind: "ticket-popup", taskId: "t1", taskRef: "T-1", version: 1 });
+    });
+    act(() => {
+      openOverlay({ kind: "command-palette" });
+    });
+    const order = () =>
+      Array.from(document.querySelectorAll<HTMLElement>("[data-overlay-kind]")).map(
+        (el) => el.dataset.overlayKind,
+      );
+    expect(order()).toEqual(["ticket-popup", "command-palette"]);
+
+    // Clicking the background ticket-popup scrim while command-palette is on top must NOT dismiss it.
+    const backgroundBand = document.querySelector<HTMLElement>('[data-overlay-kind="ticket-popup"]')!;
+    expect(backgroundBand.dataset.overlayTop).toBe("false");
+    fireEvent.mouseDown(backgroundBand);
+    fireEvent.pointerDown(backgroundBand);
+    expect(order()).toEqual(["ticket-popup", "command-palette"]);
+
+    // Replacing the mounted ticket singleton moves BOTH store top AND DOM paint order to top.
+    act(() => {
+      openOverlay(
+        { kind: "ticket-popup", taskId: "t2", taskRef: "T-2", version: 2 },
+        { replace: true },
+      );
+    });
+    expect(peekTopModalOverlay()?.ref.kind).toBe("ticket-popup");
+    expect(order()).toEqual(["command-palette", "ticket-popup"]);
+    expect(document.querySelector<HTMLElement>('[data-overlay-kind="ticket-popup"]')?.dataset.overlayTop).toBe("true");
+    expect(document.querySelector<HTMLElement>('[data-overlay-kind="command-palette"]')?.dataset.overlayTop).toBe("false");
+
+    // Clicking the now-background command-palette scrim must NOT dismiss it; Escape closes ticket-popup first.
+    fireEvent.pointerDown(document.querySelector<HTMLElement>('[data-overlay-kind="command-palette"]')!);
+    expect(order()).toEqual(["command-palette", "ticket-popup"]);
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(order()).toEqual(["command-palette"]);
+  });
+
   it("removes all three legacy modal createPortal hosts and ReferenceOverlayRoot from source", () => {
     const root = process.cwd();
     const ticketPopupSrc = readFileSync(resolve(root, "src/ui/extensions/action-board/ActionBoardTicketPopup.tsx"), "utf8");

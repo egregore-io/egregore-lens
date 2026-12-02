@@ -213,16 +213,25 @@ export function ReferenceTicketOpener() {
  * and trigger focus restoration are owned by OverlayHost + escapeCoordinator.
  */
 export function ReferenceOverlayModal({
+  overlayRef,
   overlayId,
   close,
 }: OverlayRenderProps<"reference-overlay">) {
   const { target, ticketError: error } = useSyncExternalStore(subscribe, readSnapshot, readSnapshot);
   if (target?.kind === "decision") {
-    return <DecisionOverlay alias={target.alias} overlayId={overlayId} close={close} />;
+    return (
+      <DecisionOverlay
+        key={overlayRef.seq}
+        alias={target.alias}
+        overlayId={overlayId}
+        close={close}
+      />
+    );
   }
   if (target?.kind === "message") {
     return (
       <MessageOverlay
+        key={overlayRef.seq}
         reference={target.reference}
         entry={target.entry}
         scope={target.scope}
@@ -234,6 +243,7 @@ export function ReferenceOverlayModal({
   if (target?.kind === "ticket" && error && error.alias === target.alias) {
     return (
       <ReferenceOverlayShell
+        key={overlayRef.seq}
         label={`Ticket ${error.alias}`}
         mark={<TicketMark status={null} scope="" />}
         title={error.alias}

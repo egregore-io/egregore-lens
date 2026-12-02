@@ -21,7 +21,7 @@ import {
   type OverlayComponent,
   type OverlayDismissal,
 } from "./overlayRegistry";
-import { buildEscapeCoordinator } from "./escapeCoordinator";
+import { buildEscapeCoordinator, isTopModalLayer } from "./escapeCoordinator";
 import "./overlays.css";
 
 // L7 I1 — single-mount counter. OverlayHost owns the one escape coordinator over
@@ -44,6 +44,7 @@ function OverlayBandItem({
   dismissal,
   bandClassName,
   bandPlacement,
+  isTop,
   close,
 }: {
   instance: OverlayInstance;
@@ -51,6 +52,7 @@ function OverlayBandItem({
   dismissal: OverlayDismissal | null;
   bandClassName?: string;
   bandPlacement?: "center" | "sheet";
+  isTop: boolean;
   close: (options?: CloseOverlayOptions) => void;
 }) {
   const bandRef = useRef<HTMLDivElement | null>(null);
@@ -87,9 +89,14 @@ function OverlayBandItem({
     };
   }, [instance.id]);
 
+  // Fence scrim dismissal strictly to the true topmost modal band (same top
+  // witness used by Escape and focus trapping) so background bands cannot
+  // dismiss out of order.
   const handleBackdropDismiss = dismissal?.backdrop
     ? (event: { target: EventTarget | null; currentTarget: EventTarget | null }) => {
-        if (event.target === event.currentTarget) close();
+        if (event.target === event.currentTarget && isTopModalLayer(instance.id)) {
+          close();
+        }
       }
     : undefined;
 
@@ -100,6 +107,7 @@ function OverlayBandItem({
       data-band={instance.band}
       data-overlay-kind={instance.ref.kind}
       data-overlay-id={instance.id}
+      data-overlay-top={isTop ? "true" : "false"}
       {...(bandPlacement ? { "data-placement": bandPlacement } : {})}
       onMouseDown={handleBackdropDismiss}
       onPointerDown={handleBackdropDismiss}
@@ -189,44 +197,56 @@ export function OverlayHost() {
     return buildEscapeCoordinator({ getExclusiveRegionExit });
   }, []);
 
+  const bands =
+    stack.length > 0 && typeof document !== "undefined"
+      ? createPortal(
+          <>
+            {stack.map((instance, index) => {
+              // The registry stores components typed to the full OverlayRef union, so
+              // `overlayRef={instance.ref}` (an OverlayRef) is directly assignable —
+              // no cast needed. The prop is NOT named `ref` (React reserves that).
+              const Component = getOverlay(instance.ref.kind);
+              if (!Component) {
+                // L7 I4 makes this unreachable in normal flow: openOverlay hard-rejects
+                // unregistered kinds before they reach the stack. Throw on drift so a
+                // registry/state desync never silently renders nothing.
+                throw new Error(
+                  `[overlay-gate] OverlayHost: instance kind "${instance.ref.kind}"` +
+                    ` has no registered component but reached the render stack.` +
+                    ` This is a registry/state desync — the I4 gate should have rejected it at openOverlay.`,
+                );
+              }
+
+              const dismissal = getDismissal(instance.ref.kind);
+              const bandMeta = getOverlayBandMeta(instance.ref.kind);
+              const close = (options?: CloseOverlayOptions) =>
+                closeOverlay(instance.id, options);
+
+              // All modal bands render as keyed siblings inside ONE document.body
+              // portal so reordering a replaced singleton reorders the real DOM
+              // nodes in lockstep with the stack (paint order === Escape order).
+              return (
+                <OverlayBandItem
+                  key={instance.id}
+                  instance={instance}
+                  Component={Component}
+                  dismissal={dismissal}
+                  isTop={index === stack.length - 1}
+                  {...(bandMeta?.bandClassName ? { bandClassName: bandMeta.bandClassName } : {})}
+                  {...(bandMeta?.bandPlacement ? { bandPlacement: bandMeta.bandPlacement } : {})}
+                  close={close}
+                />
+              );
+            })}
+          </>,
+          document.body,
+        )
+      : null;
+
   return (
     <>
       <ReferenceTicketOpener />
-      {stack.map((instance) => {
-        // The registry stores components typed to the full OverlayRef union, so
-        // `overlayRef={instance.ref}` (an OverlayRef) is directly assignable —
-        // no cast needed. The prop is NOT named `ref` (React reserves that).
-        const Component = getOverlay(instance.ref.kind);
-        if (!Component) {
-          // L7 I4 makes this unreachable in normal flow: openOverlay hard-rejects
-          // unregistered kinds before they reach the stack. Throw on drift so a
-          // registry/state desync never silently renders nothing.
-          throw new Error(
-            `[overlay-gate] OverlayHost: instance kind "${instance.ref.kind}"` +
-              ` has no registered component but reached the render stack.` +
-              ` This is a registry/state desync — the I4 gate should have rejected it at openOverlay.`,
-          );
-        }
-
-        const dismissal = getDismissal(instance.ref.kind);
-        const bandMeta = getOverlayBandMeta(instance.ref.kind);
-        const close = (options?: CloseOverlayOptions) =>
-          closeOverlay(instance.id, options);
-
-        // createPortal's third argument is the React key for reconciliation.
-        return createPortal(
-          <OverlayBandItem
-            instance={instance}
-            Component={Component}
-            dismissal={dismissal}
-            {...(bandMeta?.bandClassName ? { bandClassName: bandMeta.bandClassName } : {})}
-            {...(bandMeta?.bandPlacement ? { bandPlacement: bandMeta.bandPlacement } : {})}
-            close={close}
-          />,
-          document.body,
-          instance.id,
-        );
-      })}
+      {bands}
     </>
   );
 }

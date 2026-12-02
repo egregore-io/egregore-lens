@@ -2193,7 +2193,7 @@ describe("conversation", () => {
     const view = render(<Conversation params={{ mode: "session", target: "hugo",
       agentId: "a1", sessionId: "s_475" }} updateParams={() => {}} active />);
     await screen.findByText("new saved reply");
-    expect(screen.getByTestId("recording-gap-banner").textContent).toContain("Some earlier output may be missing");
+    expect((await screen.findByTestId("recording-gap-banner")).textContent).toContain("Some earlier output may be missing");
     expect(screen.queryByTestId("recording-warning-banner")).toBeNull();
     expect(ctx.fail).not.toHaveBeenCalled();
     // The full conversation expires too; precise clock boundaries live in the component test.

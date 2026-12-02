@@ -15,6 +15,7 @@ import {
   type NexusAgentLaunchResult,
 } from "../model";
 import { HarnessMark } from "../shared";
+import { launchBootLine } from "../roleDriver";
 
 const HARNESSES: readonly LaunchableHarness[] = [
   "claude",
@@ -63,7 +64,9 @@ export function NewAgentModal({
       ...(role.trim() ? { role: role.trim() } : {}),
       ...(cwd.trim() ? { cwd: cwd.trim() } : {}),
       ...(project.trim() ? { project: project.trim() } : {}),
-      ...(prompt.trim() ? { initialPrompt: prompt.trim() } : {}),
+      // R-012: the first thing the agent gets is the one boot line naming the
+      // skills to load; the operator's own prompt follows it as a DM.
+      initialPrompt: launchBootLine(project),
       ...(headless ? { headless: true } : {}),
     } satisfies NexusAgentLaunchArgs;
     try {
@@ -71,6 +74,14 @@ export function NewAgentModal({
         "agent_launch",
         body,
       );
+      if (prompt.trim()) {
+        try {
+          await ui.send("dm", result.name, prompt.trim());
+        } catch (err) {
+          // The launch stands; the prompt that did not go is reported.
+          ui.ctx.fail("nexus.agent_launch.initial_prompt", err);
+        }
+      }
       // Join-on-boot: best-effort per channel, AFTER the launch succeeded.
       for (const channel of joined) {
         try {

@@ -1,0 +1,431 @@
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { ArrowRight, Pencil, Plus, Trash2 } from "lucide-react";
+import { Button } from "@/ui/design/primitives/controls";
+import { Popover, PopoverContent, PopoverTrigger } from "@/ui/design/primitives/overlays";
+import { Identicon } from "@/ui/design/primitives/display";
+import {
+  JOB_ROLE_COLORS,
+  JOB_ROLE_ICONS,
+  JobRoleIcon,
+  jobRoleColorVar,
+} from "@/ui/design/patterns/badges/jobRoleVisuals";
+import {
+  addJobRole,
+  deleteJobRole,
+  resetJobRoles,
+  resolveJobRole,
+  updateJobRole,
+  useJobRoles,
+  type JobRoleDefinition,
+} from "@/stores/workbench/appChrome/jobRolesSettings";
+import {
+  BASE_SKILL,
+  addBaseSkill,
+  addRoleSkill,
+  bootLine,
+  removeBaseSkill,
+  removeRoleSkill,
+  roleSetup,
+  roleSkillFile,
+  useProjectRoles,
+  type ProjectJobRow,
+  type RoleAgentDriver,
+  type RoleJob,
+} from "@/stores/roles";
+import { BootLine, RoleSwatch, SectionHead, SkillSection, type SkillLibrary } from "./RoleParts";
+import { RoleJobsSection } from "./RoleJobs";
+import { AgentsPane, type RolesAgent } from "./RolesAgents";
+import { SkillFilePanel } from "./SkillFilePanel";
+import { BASE_SKILL_STARTING_TEXT, roleSkillStartingText } from "./rolesFormat";
+import "./roles.css";
+
+type Selection = "base" | "agents" | string;
+
+function useSkillLibrary(driver: RoleAgentDriver | null): SkillLibrary {
+  const [library, setLibrary] = useState<SkillLibrary>({ state: "loading" });
+  useEffect(() => {
+    if (!driver?.listSkills) {
+      setLibrary({ state: "unavailable", reason: "The skill library is read through the Nexus plugin, which is not running." });
+      return;
+    }
+    let live = true;
+    setLibrary({ state: "loading" });
+    driver.listSkills().then(
+      (skills) => { if (live) setLibrary({ state: "ready", skills }); },
+      (error) => {
+        if (live) setLibrary({ state: "unavailable", reason: `Could not read this machine's skills: ${error instanceof Error ? error.message : String(error)}` });
+      },
+    );
+    return () => { live = false; };
+  }, [driver]);
+  return library;
+}
+
+function useProjectJobRows(driver: RoleAgentDriver | null, projectId: string, agentNames: readonly string[]) {
+  const [rows, setRows] = useState<readonly ProjectJobRow[] | null>(null);
+  const key = agentNames.join("\u0000");
+  useEffect(() => {
+    if (!driver?.listProjectJobs) {
+      setRows(null);
+      return;
+    }
+    let live = true;
+    driver.listProjectJobs(projectId, key ? key.split("\u0000") : []).then(
+      (next) => { if (live) setRows(next); },
+      () => { if (live) setRows(null); },
+    );
+    return () => { live = false; };
+  }, [driver, projectId, key]);
+  return rows;
+}
+
+function nextRoleLabel(roles: readonly JobRoleDefinition[]): string {
+  const taken = new Set(roles.map((role) => role.label.toLowerCase()));
+  if (!taken.has("new role")) return "New role";
+  let n = 2;
+  while (taken.has(`new role ${n}`)) n += 1;
+  return `New role ${n}`;
+}
+
+function LookPicker({ role }: { role: JobRoleDefinition }) {
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <button type="button" className="lens-roles-swatch-btn" aria-label={`Change ${role.label}'s icon and colour`} title="Change icon and colour">
+          <RoleSwatch role={role} large />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent align="start" className="lens-roles-pop" aria-label="Icon and colour">
+        <div className="lens-roles-pop-title">Colour</div>
+        <div className="lens-roles-grid">
+          {JOB_ROLE_COLORS.map((color) => (
+            <button
+              key={color.id}
+              type="button"
+              className="lens-roles-hue"
+              aria-label={`${color.label} colour`}
+              aria-pressed={role.color === color.id}
+              style={{ backgroundColor: color.token }}
+              onClick={() => updateJobRole(role.id, { color: color.id })}
+            />
+          ))}
+        </div>
+        <div className="lens-roles-pop-title">Icon</div>
+        <div className="lens-roles-grid">
+          {JOB_ROLE_ICONS.map((icon) => (
+            <button
+              key={icon.id}
+              type="button"
+              className="lens-roles-ico"
+              aria-label={`${icon.label} icon`}
+              aria-pressed={role.icon === icon.id}
+              style={{ color: role.icon === icon.id ? jobRoleColorVar(role.color) : undefined }}
+              onClick={() => updateJobRole(role.id, { icon: icon.id })}
+            >
+              <JobRoleIcon icon={icon.id} size={13} />
+            </button>
+          ))}
+        </div>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+function RoleTitle({ role, renaming, setRenaming }: { role: JobRoleDefinition; renaming: boolean; setRenaming: (on: boolean) => void }) {
+  const [value, setValue] = useState(role.label);
+  const [error, setError] = useState<string | null>(null);
+  const input = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    setValue(role.label);
+    setError(null);
+    if (renaming) requestAnimationFrame(() => input.current?.select());
+  }, [renaming, role.label]);
+  function commit() {
+    const next = value.trim();
+    if (next && next !== role.label) {
+      try {
+        updateJobRole(role.id, { label: next });
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+        return;
+      }
+    }
+    setRenaming(false);
+  }
+  function onKey(event: KeyboardEvent<HTMLInputElement>) {
+    if (event.key === "Enter") commit();
+    if (event.key === "Escape") setRenaming(false);
+  }
+  if (renaming) {
+    return (
+      <>
+        <input
+          ref={input}
+          className="lens-roles-rename"
+          aria-label="Role name"
+          value={value}
+          autoFocus
+          onChange={(event) => setValue(event.target.value)}
+          onKeyDown={onKey}
+          onBlur={commit}
+        />
+        {error ? <p className="lens-roles-error" role="alert">{error}</p> : null}
+      </>
+    );
+  }
+  return (
+    <h1 className="lens-roles-title">
+      {role.label}
+      <Button size="icon-xs" variant="quiet" aria-label={`Rename ${role.label}`} title="Rename" onClick={() => setRenaming(true)}>
+        <Pencil size={12} aria-hidden="true" />
+      </Button>
+    </h1>
+  );
+}
+
+/**
+ * The Control Center's Roles tab body for one project (T-646). The role list
+ * is the shared catalogue; skills, Jobs and skill files are this project's.
+ * A role only preloads; it never changes what an agent may do.
+ */
+export function RolesView({
+  projectId,
+  projectName,
+  agents,
+  driver,
+  by = "you",
+}: {
+  projectId: string;
+  projectName: string;
+  agents: readonly RolesAgent[];
+  driver: RoleAgentDriver | null;
+  by?: string;
+}) {
+  const roles = useJobRoles();
+  const state = useProjectRoles(projectId);
+  const [selection, setSelection] = useState<Selection>("base");
+  const [renaming, setRenaming] = useState(false);
+  const [status, setStatus] = useState<string | null>(null);
+  const library = useSkillLibrary(driver);
+  const jobRows = useProjectJobRows(driver, projectId, agents.map((agent) => agent.name));
+
+  const roleOf = useMemo(() => (agent: RolesAgent): JobRoleDefinition | null => {
+    const resolved = resolveJobRole(roles, agent.jobRole);
+    return resolved && !resolved.custom ? roles.find((role) => role.id === resolved.id) ?? null : null;
+  }, [roles]);
+  const holders = (roleId: string) => agents.filter((agent) => roleOf(agent)?.id === roleId);
+  const noRole = agents.filter((agent) => !roleOf(agent));
+
+  const catalogue = useMemo<RoleJob[]>(() => {
+    const out: RoleJob[] = [...state.jobs];
+    for (const row of jobRows ?? []) {
+      if (!out.some((job) => job.name === row.name)) out.push({ name: row.name, kind: row.kind, when: row.when, summary: row.summary });
+    }
+    return out;
+  }, [jobRows, state.jobs]);
+  const ownJobsOf = (agent: RolesAgent) =>
+    (jobRows ?? []).filter((row) => row.target === agent.name).map((row) => row.name);
+
+  const selectedRole = selection !== "base" && selection !== "agents"
+    ? roles.find((role) => role.id === selection) ?? null
+    : null;
+  useEffect(() => {
+    if (selection !== "base" && selection !== "agents" && !selectedRole) setSelection("base");
+  }, [selection, selectedRole]);
+  const shownSelection = useRef(selection);
+  useEffect(() => {
+    if (shownSelection.current === selection) return;
+    shownSelection.current = selection;
+    setStatus(null);
+  }, [selection]);
+
+  function addRole() {
+    const role = addJobRole({ label: nextRoleLabel(roles), icon: "tag", color: JOB_ROLE_COLORS[roles.length % (JOB_ROLE_COLORS.length - 1)].id });
+    setSelection(role.id);
+    setRenaming(true);
+  }
+
+  async function removeRole(role: JobRoleDefinition) {
+    const held = holders(role.id);
+    deleteJobRole(role.id);
+    setSelection("agents");
+    if (driver) {
+      await Promise.allSettled(held.map((agent) => driver.setJobRole({ agentId: agent.agentId, name: agent.name }, null)));
+    }
+    setStatus(held.length
+      ? `Deleted ${role.label}. ${held.map((a) => a.name).join(", ")} now ${held.length > 1 ? "have" : "has"} no role.`
+      : `Deleted ${role.label}.`);
+  }
+
+  const nav = (
+    <nav className="lens-roles-nav" aria-label="Roles">
+      <div className="lens-roles-nav-head">Every agent</div>
+      <button type="button" className="lens-roles-item" aria-current={selection === "base" ? "page" : undefined} onClick={() => setSelection("base")}>
+        <RoleSwatch kind="base" />
+        <span className="lens-roles-item-label">Base skill</span>
+        <span className="lens-roles-item-count">{agents.length}</span>
+      </button>
+      <button type="button" className="lens-roles-item" aria-current={selection === "agents" ? "page" : undefined} onClick={() => setSelection("agents")}>
+        <RoleSwatch kind="none" />
+        <span className="lens-roles-item-label">Agents</span>
+        {noRole.length ? <span className="lens-roles-item-count" title={`${noRole.length} with no role`}>{noRole.length} no role</span> : null}
+      </button>
+      <div className="lens-roles-nav-head">
+        Roles <span className="lens-roles-count">{roles.length}</span>
+        <span className="lens-roles-spacer" />
+        <Button size="icon-xs" variant="quiet" aria-label="Add a role" title="Add a role" onClick={addRole}>
+          <Plus size={12} aria-hidden="true" />
+        </Button>
+      </div>
+      {roles.map((role) => (
+        <button
+          key={role.id}
+          type="button"
+          className="lens-roles-item"
+          aria-current={selection === role.id ? "page" : undefined}
+          onClick={() => {
+            setSelection(role.id);
+            setRenaming(false);
+          }}
+        >
+          <RoleSwatch role={role} />
+          <span className="lens-roles-item-label">{role.label}</span>
+          {holders(role.id).length ? <span className="lens-roles-item-count">{holders(role.id).length}</span> : null}
+        </button>
+      ))}
+      <button
+        type="button"
+        className="lens-roles-reset"
+        onClick={() => {
+          resetJobRoles();
+          setStatus("Roles reset to the nine defaults.");
+        }}
+      >
+        Reset to the nine defaults
+      </button>
+    </nav>
+  );
+
+  let detail;
+  if (selection === "agents") {
+    detail = (
+      <AgentsPane
+        projectId={projectId}
+        projectName={projectName}
+        agents={agents}
+        roles={roles}
+        roleOf={roleOf}
+        state={state}
+        ownJobsOf={ownJobsOf}
+        catalogue={catalogue}
+        driver={driver}
+        by={by}
+        onStatus={setStatus}
+      />
+    );
+  } else if (selectedRole) {
+    const role = selectedRole;
+    const setup = roleSetup(state, role.id);
+    const held = holders(role.id);
+    detail = (
+      <>
+        <div className="lens-roles-head">
+          <LookPicker role={role} />
+          <div className="lens-roles-head-mid">
+            <RoleTitle role={role} renaming={renaming} setRenaming={setRenaming} />
+            <p className="lens-roles-sub">A role never limits what an agent can do. It only preloads these skills.</p>
+          </div>
+          <Button
+            size="sm"
+            variant="outline"
+            title={held.length ? `${held.length} agent${held.length > 1 ? "s" : ""} will have no role` : "No agents have this role"}
+            onClick={() => void removeRole(role)}
+          >
+            <Trash2 size={12} aria-hidden="true" /> Delete
+          </Button>
+        </div>
+        <BootLine label={`A ${role.label} is sent`} line={bootLine(state, role.id)} />
+        <SkillSection
+          title={`Skills this role preloads in ${projectName}`}
+          locked={[{ name: roleSkillFile(role.id), description: "This role's own skill file, edited below", tip: "Always loaded with this role" }]}
+          skills={setup.skills}
+          library={library}
+          removeLabel="Stop preloading. The agent can still load it itself."
+          onAdd={(name) => addRoleSkill(projectId, role.id, name)}
+          onRemove={(name) => removeRoleSkill(projectId, role.id, name)}
+        />
+        <RoleJobsSection
+          projectId={projectId}
+          projectName={projectName}
+          roleId={role.id}
+          roleLabel={role.label}
+          setup={setup}
+          catalogue={catalogue}
+        />
+        <p className="lens-roles-note">
+          Skills are on top of the base skill and what every agent preloads (
+          {[BASE_SKILL, ...state.baseSkills].join(", ")}).
+        </p>
+        <SkillFilePanel
+          projectId={projectId}
+          name={roleSkillFile(role.id)}
+          defaultBody={roleSkillStartingText(role.id, role.label)}
+        />
+        <SectionHead title="Agents with this role" count={held.length}>
+          <Button size="sm" variant="outline" onClick={() => setSelection("agents")}>
+            Assign <ArrowRight size={12} aria-hidden="true" />
+          </Button>
+        </SectionHead>
+        {held.length ? (
+          <div className="lens-roles-who">
+            {held.map((agent) => (
+              <span key={agent.agentId} className="lens-roles-who-agent">
+                <Identicon seed={agent.name} className="lens-roles-avatar" />
+                {agent.name}
+              </span>
+            ))}
+          </div>
+        ) : (
+          <p className="lens-roles-empty">No agent has this role yet.</p>
+        )}
+      </>
+    );
+  } else {
+    detail = (
+      <>
+        <div className="lens-roles-head">
+          <RoleSwatch kind="base" large />
+          <div className="lens-roles-head-mid">
+            <h1 className="lens-roles-title">Base skill</h1>
+            <p className="lens-roles-sub">Every agent in {projectName} loads this on boot, with or without a role.</p>
+          </div>
+        </div>
+        <BootLine label="An agent with no role is sent" line={bootLine(state, null)} />
+        <SkillFilePanel projectId={projectId} name={BASE_SKILL} defaultBody={BASE_SKILL_STARTING_TEXT} />
+        <SkillSection
+          title="Also preloaded for every agent"
+          locked={[{ name: BASE_SKILL, description: "The base skill: how agents work in a Lens project", tip: "Always loaded in this project" }]}
+          skills={state.baseSkills}
+          library={library}
+          removeLabel="Stop preloading. Applies the next time an agent loads its skills."
+          onAdd={(name) => addBaseSkill(projectId, name)}
+          onRemove={(name) => removeBaseSkill(projectId, name)}
+        />
+      </>
+    );
+  }
+
+  return (
+    <div className="lens-roles-scope" data-testid="project-roles-tab">
+      <div className="lens-roles">
+      {nav}
+      <div className="lens-roles-detail">
+        {status ? (
+          <p className="lens-roles-status" role="status">{status}</p>
+        ) : null}
+        {detail}
+      </div>
+      </div>
+    </div>
+  );
+}

@@ -1054,6 +1054,7 @@ describe("dashboard", () => {
         kind: "codex",
         name: "ada",
         role: "reviewer",
+        initialPrompt: "Load skills: lens-projects, nexus-bus, lens-commands",
       }),
     );
     await waitFor(() =>

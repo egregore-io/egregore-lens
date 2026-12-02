@@ -2427,11 +2427,21 @@ class NexusBackend:
         """Resolve one bus message by id — feeds the nexus tool-chip
         envelope (who sent it, via what lane, the full body).
         wire: nexus.read_message → GET /api/v1/messages/:id"""
+        if (
+            body.expected_source_generation is not None
+            and body.expected_source_generation != self._session_source_generation
+        ):
+            raise PluginCommandError("Gateway source generation changed before read", kind="upstream")
         if body.expected_gateway_url:
             client, _gateway, _auth = await self._captured_source(body.expected_gateway_url)
         else:
             client = await self._nexus()
         message = await client.messages.read(body.id)
+        if (
+            body.expected_source_generation is not None
+            and body.expected_source_generation != self._session_source_generation
+        ):
+            raise PluginCommandError("Gateway source generation changed during read", kind="upstream")
         return NexusReadMessageResult.model_validate(
             message.model_dump(by_alias=True)
         )

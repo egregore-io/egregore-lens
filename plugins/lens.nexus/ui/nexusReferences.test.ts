@@ -271,6 +271,25 @@ describe("messages read by id are kept bounded (reviewer P2)", () => {
     unsub?.();
   });
 
+  it("review R2: a retained full-ID index cannot start a read during unproved same-Gateway sign-in", () => {
+    const initial = snapshotOf();
+    let snapshot = initial;
+    const store = { getSnapshot: () => snapshot, subscribe: () => () => undefined };
+    const calls: string[] = [];
+    const create = api.createNexusReferenceOwners as unknown as (deps: unknown) => { message: Owner };
+    const { message } = create({
+      store,
+      messages: new api.NexusLoadedMessages(),
+      readMessage: async (id: string) => { calls.push(id); return null; },
+    });
+    const retained = message.index({ gateway: G });
+    expect(retained).not.toBeNull();
+    snapshot = { ...initial, sourceEpoch: (initial.sourceEpoch ?? 0) + 1, rosterEpoch: null };
+    expect(message.index({ gateway: G })).toBeNull();
+    retained?.get("11111111111111111111111111111111");
+    expect(calls).toEqual([]);
+  });
+
   it("retires queued and cached readMessage work when authority/sourceEpoch changes on the same Gateway", async () => {
     let epoch = 1;
     let operatorName = "alice";

@@ -254,7 +254,11 @@ function scopeKey(scope: ReferenceScope): string {
 const title = (mode: "thread" | "dm", target: string) => (mode === "thread" ? `# ${target}` : `✉ ${target}`);
 
 /** One bus message read by id through the existing `read_message` verb. */
-export type ReadMessage = (id: string, expectedGatewayUrl?: string) => Promise<{
+export type ReadMessage = (
+  id: string,
+  expectedGatewayUrl?: string,
+  expectedSourceGeneration?: string,
+) => Promise<{
   from?: string | null;
   scope?: string | null;
   thread?: string | null;
@@ -287,7 +291,13 @@ export function createNexusReferenceOwners(deps: {
   type ReadOne = NonNullable<Awaited<ReturnType<ReadMessage>>>;
   const readById = new Map<string, ReadOne | null>();
   const reading = new Set<string>();
-  const readQueue: Array<{ key: string; id: string; gateway: string; authority: string }> = [];
+  const readQueue: Array<{
+    key: string;
+    id: string;
+    gateway: string;
+    authority: string;
+    sourceGeneration?: string;
+  }> = [];
   let activeReads = 0;
   let notifyScheduled = false;
   const readListeners = new Set<() => void>();
@@ -296,11 +306,11 @@ export function createNexusReferenceOwners(deps: {
   const currentReadAuthority = (gateway: string): string | null => {
     const snapshot = store.getSnapshot();
     const status = snapshot.status;
-    if (status?.connected !== true || status.gatewayUrl !== gateway) return null;
-    if (snapshot.rosterEpoch != null && snapshot.rosterEpoch !== (snapshot.sourceEpoch ?? 0)) return null;
+    if (readGateway(snapshot) !== gateway || !status) return null;
     return JSON.stringify([
       gateway,
       snapshot.sourceEpoch ?? 0,
+      status.sourceGeneration ?? null,
       status.writeAuthenticated === true,
       status.localOperatorName ?? null,
       status.localOperatorProject ?? null,
@@ -343,7 +353,7 @@ export function createNexusReferenceOwners(deps: {
         // Bounded: the oldest answers go first (a message read again is read once more).
         while (readById.size > READ_BY_ID_MAX) readById.delete(readById.keys().next().value as string);
       };
-      void readMessage(next.id, next.gateway)
+      void readMessage(next.id, next.gateway, next.sourceGeneration)
         .then((message) => keep(message && typeof message.body === "string" ? message : null))
         .catch(() => keep(null))
         .finally(() => {
@@ -363,8 +373,11 @@ export function createNexusReferenceOwners(deps: {
     const key = `${authority}\n${id}`;
     if (readById.has(key) || reading.has(key)) return;
     if (readQueue.length >= READ_BY_ID_MAX_QUEUED) return;
+    const rawGeneration = store.getSnapshot().status?.sourceGeneration;
+    const sourceGeneration =
+      typeof rawGeneration === "string" && rawGeneration.trim() ? rawGeneration : undefined;
     reading.add(key);
-    readQueue.push({ key, id, gateway, authority });
+    readQueue.push({ key, id, gateway, authority, sourceGeneration });
     drainReads();
   };
   const readMessageOf = (gateway: string, id: string) => {

@@ -670,13 +670,15 @@ describe("reference chip bridge budget & lazy resolution (T-662)", () => {
     expect(pendingClick.tabIndex).toBe(0);
     expect(lookupCalls).toEqual([]);
 
-    // Focusing wakes the deferred lookup without needing IntersectionObserver.
+    // Focusing wakes the deferred lookup without needing IntersectionObserver
+    // and preserves keyboard focus onto the resolved button before Enter.
     act(() => {
       pendingFocus.focus();
     });
     await waitFor(() => {
       expect(screen.getByRole("button", { name: "TH-44" })).toBeTruthy();
     });
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "TH-44" }));
     expect(lookupCalls).toContain("TH-44");
 
     // Clicking an unresolved DiscussionChip before intersection/queue wakes it

@@ -1,4 +1,11 @@
-import type { KeyboardEvent, MouseEvent, ReactNode } from "react";
+import {
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  type KeyboardEvent,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
 import { lensRuntimeVisitFor, useLensRuntimeOptional } from "@/runtime";
 import { useLayoutPortOptional } from "@/stores/workbench/layout";
 import { openDiscussionReference } from "../openDiscussionReference";
@@ -15,6 +22,9 @@ export function DiscussionChip({ written, children }: { written: string; childre
   const runtime = useLensRuntimeOptional();
   const visit = lensRuntimeVisitFor(runtime);
   const activation = useChipActivation();
+  const pendingNodeRef = useRef<HTMLElement | null>(null);
+  const readyNodeRef = useRef<HTMLElement | null>(null);
+  const restoreFocusOnReadyRef = useRef(false);
   const key = visit !== null ? `ref:discussion:${visit}:${written}` : null;
   const state = useReferenceData<DiscussionReference>(
     key && layout ? key : null,
@@ -29,6 +39,39 @@ export function DiscussionChip({ written, children }: { written: string; childre
       retryNonce: activation.engageNonce,
     },
   );
+  const isReady = Boolean(layout && state?.status === "ready");
+  if (
+    isReady &&
+    pendingNodeRef.current !== null &&
+    typeof document !== "undefined" &&
+    document.activeElement === pendingNodeRef.current
+  ) {
+    restoreFocusOnReadyRef.current = true;
+  }
+  const setPendingNode = useCallback(
+    (node: HTMLSpanElement | null) => {
+      pendingNodeRef.current = node;
+      activation.ref(node);
+    },
+    [activation.ref],
+  );
+  const setReadyNode = useCallback(
+    (node: HTMLElement | null) => {
+      readyNodeRef.current = node;
+      activation.ref(node);
+    },
+    [activation.ref],
+  );
+  useLayoutEffect(() => {
+    if (!isReady || !restoreFocusOnReadyRef.current) return;
+    restoreFocusOnReadyRef.current = false;
+    const target = readyNodeRef.current;
+    if (!target || typeof document === "undefined") return;
+    const active = document.activeElement;
+    if (active === null || active === document.body || active === document.documentElement) {
+      target.focus({ preventScroll: true });
+    }
+  }, [isReady]);
   if (!layout || state?.status === "missing") {
     return <span>{children}</span>;
   }
@@ -50,7 +93,7 @@ export function DiscussionChip({ written, children }: { written: string; childre
     };
     return (
       <span
-        ref={activation.ref}
+        ref={setPendingNode}
         tabIndex={0}
         onPointerEnter={activation.engage}
         onFocus={activation.engage}
@@ -73,7 +116,7 @@ export function DiscussionChip({ written, children }: { written: string; childre
       actions={{ label: "Open discussion", open }} label={`${written} preview`}>
       <ReferenceMenu source={{ kind: "discussion", written, expected: discussion }} link={written} id={discussion.threadId}>
         <ReferenceChip
-          ref={activation.ref}
+          ref={setReadyNode}
           kind="discussion"
           referenceKind="discussion"
           written={written}

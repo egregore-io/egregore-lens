@@ -937,6 +937,29 @@ def test_thread_load_review_cached_history_must_retire_with_viewer_during_offloa
         assert result.entries == []
 
 
+def test_thread_load_r2_read_message_refuses_a_previous_login_generation_on_the_same_gateway(monkeypatch):
+    backend = _backend(monkeypatch)
+    gateway = "http://localhost:19999"
+    message_id = "m_" + "1" * 32
+    before = backend._session_source_generation
+    backend._session_source_generation = "successor-login"
+    requests = []
+
+    def response(request):
+        requests.append(request.url.path)
+        return httpx.Response(200, json={"id": message_id, "scope": "thread", "thread": "ops", "body": "new viewer body"})
+
+    _mock_async_client(monkeypatch, response)
+    body = bridge_models_module.NexusReadMessageArgs.model_validate({
+        "id": message_id,
+        "expectedGatewayUrl": gateway,
+        "expectedSourceGeneration": before,
+    })
+    with pytest.raises(backend_module.PluginCommandError, match="source"):
+        _run(backend.read_message(body, None))
+    assert requests == []
+
+
 def test_thread_load_review_pool_key_matches_built_client_across_gateway_change(monkeypatch):
     backend = _backend(monkeypatch)
     a, b = "http://localhost:19999", "http://localhost:20000"

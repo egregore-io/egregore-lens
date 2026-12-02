@@ -314,10 +314,11 @@ const plugin: LensPlugin = {
         store: ui.store,
         messages: loadedMessagesOf(ui),
         // A full message id written anywhere is read by id (the existing read_message verb).
-        readMessage: (id, expectedGatewayUrl) =>
+        readMessage: (id, expectedGatewayUrl, expectedSourceGeneration) =>
           ctx.backend.invoke("read_message", {
             id,
             ...(expectedGatewayUrl ? { expectedGatewayUrl } : {}),
+            ...(expectedSourceGeneration ? { expectedSourceGeneration } : {}),
           }),
         agentPeek: ui,
         channelPeek: ui,

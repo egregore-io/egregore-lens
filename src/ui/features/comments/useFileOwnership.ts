@@ -286,23 +286,29 @@ export function useFileOwnership({
     }
   }, [own.lastBatchSent, publish, unsent, visit]);
 
-  // Wrap CommentDelivery so individual composers in FileCommentPanel default to
-  // the file's resolved agent owner and never auto-ping an unintended agent when
-  // ownership is settled as Earl, Unassigned, or Owner not found.
+  // Wrap CommentDelivery so individual composers in FileCommentPanel default
+  // ONLY to the file's resolved agent owner once ownership is known. While the
+  // owner read is pending or failed, or when settled as Earl / Unassigned /
+  // unlinked, automatic routing stays disabled so a new thread never defaults
+  // to the PM; ambient PM/assignee defaults are also cleared when an exact
+  // agent owner is known so removing that owner from a thread cannot fall back
+  // to the PM or assignee.
   const ownerDelivery = useMemo<CommentDelivery | null>(() => {
     if (!delivery) return null;
-    if (ownerTarget) {
-      return { ...delivery, askerLinkId: ownerTarget.linkId };
-    }
-    if (own.ownership !== null) {
+    if (own.ownership !== null && ownerTarget) {
       return {
         ...delivery,
-        askerLinkId: null,
+        askerLinkId: ownerTarget.linkId,
         projectManagerLinkId: null,
         assigneeLinkId: null,
       };
     }
-    return delivery;
+    return {
+      ...delivery,
+      askerLinkId: null,
+      projectManagerLinkId: null,
+      assigneeLinkId: null,
+    };
   }, [delivery, own.ownership, ownerTarget]);
 
   const setOwner = useCallback(
@@ -357,19 +363,24 @@ export function useFileOwnership({
     }));
   }, [owner?.label, publish, unsent, visit]);
 
+  const batchSendingRef = useRef(false);
   const sendBatch = useCallback(async (): Promise<FileBatchSendResult | null> => {
     const { port: sender, path: shown } = visit;
     if (!sender || !shown || !delivery || !ownerTarget || !canDeliver(sender)) {
       return null;
     }
-    if (own.batchSending) return null;
-    const pending =
-      typeof sender.listFileUnsent === "function"
-        ? await sender.listFileUnsent(shown)
-        : unsentFileComments(marks);
-    if (!pending.length) return null;
+    if (batchSendingRef.current || own.batchSending) return null;
+    batchSendingRef.current = true;
     publish(visit, (current) => ({ ...current, batchSending: true, batchError: null }));
     try {
+      const pending =
+        typeof sender.listFileUnsent === "function"
+          ? await sender.listFileUnsent(shown)
+          : unsentFileComments(marks);
+      if (!pending.length) {
+        publish(visit, (current) => ({ ...current, batchSending: false }));
+        return null;
+      }
       const result = await sendFileCommentsBatch({
         path: shown,
         items: pending,
@@ -410,6 +421,8 @@ export function useFileOwnership({
         error: message,
         skippedMismatchedAliases: [],
       };
+    } finally {
+      batchSendingRef.current = false;
     }
   }, [delivery, marks, onCommentsUpdated, own.batchSending, owner, ownerTarget, publish, readUnsent, visit]);
 

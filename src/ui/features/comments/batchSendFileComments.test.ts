@@ -332,6 +332,32 @@ describe("batchSendFileComments (T-660)", () => {
     );
   });
 
+  it("R2 review: real envelope overhead must be checked before freezing a near-limit batch", async () => {
+    const path = "/home/user/Projects/product/docs/workbench/implementation/architecture.md";
+    const command = "python3 -I /home/user/Projects/egregore-project/egregore-lens/src-tauri/src-python/lens/domains/comments/lens_thread.py --home /home/user/.local/share/egregore-lens";
+    const port = makePort();
+    const original = vi.mocked(port.admitForDelivery).getMockImplementation()!;
+    vi.mocked(port.admitForDelivery).mockImplementation(async (...args) => {
+      const admission = await original(...args);
+      return { ...admission, recipients: admission.recipients.map((recipient) => ({
+        ...recipient,
+        message: JSON.stringify({
+          type: "message-thread",
+          payload: { at: `${path}:10`, reply: `${command} reply TH-1 "<your reply>"`, history: `${command} history TH-1` },
+        }),
+      })) };
+    });
+    const send = vi.fn<CommentDelivery["send"]>();
+    const outcome = await sendFileCommentsBatch({
+      path, port, target: targetTrisha, delivery: makeDelivery(send),
+      items: unsentFileComments([1, 2, 3].map((n) => makeMark(`t${n}`, `TH-${n}`, "x".repeat(6400), n))),
+    });
+    expect(outcome.status).toBe("refused");
+    expect(send).not.toHaveBeenCalled();
+    expect(port.admitForDelivery).not.toHaveBeenCalled();
+    expect(port.addRecipient).not.toHaveBeenCalled();
+  });
+
   it("admits each unsent comment, delivers ONE Nexus batch with valid key, and records ONE atomic batch receipt", async () => {
     const port = makePort();
     const send = vi.fn<CommentDelivery["send"]>(async () => ({

@@ -145,7 +145,7 @@ def _validate_owner_input(owner: CommentFileOwner) -> CommentFileOwner:
         recipient = CommentRecipientIdentity(
             project_id=single_line_text(recipient.project_id, "project_id", max_len=128, required=True),
             kind=single_line_text(recipient.kind, "recipient kind", max_len=64, required=True),
-            source=single_line_text(recipient.source, "recipient source", max_len=64, required=True),
+            source=single_line_text(recipient.source, "recipient source", max_len=512, required=True),
             target_id=single_line_text(recipient.target_id, "recipient target_id", max_len=256, required=True),
         )
     return CommentFileOwner(kind=owner.kind, id=owner_id, label=owner_label, recipient=recipient)
@@ -472,7 +472,7 @@ async def comment_batch_prepare_impl(
     rec = CommentRecipientIdentity(
         project_id=single_line_text(body.recipient.project_id, "project_id", max_len=128, required=True),
         kind=single_line_text(body.recipient.kind, "recipient kind", max_len=64, required=True),
-        source=single_line_text(body.recipient.source, "recipient source", max_len=64, required=True),
+        source=single_line_text(body.recipient.source, "recipient source", max_len=512, required=True),
         target_id=single_line_text(body.recipient.target_id, "recipient target_id", max_len=256, required=True),
     )
     message_body = body.message_body if isinstance(body.message_body, str) else ""
@@ -565,6 +565,30 @@ async def comment_batch_prepare_impl(
         idem_key = compute_batch_idempotency_key(snapshot_ids)
         if not _BATCH_KEY_RE.fullmatch(idem_key):
             raise RuntimeError("Computed batch delivery key is not valid.")
+
+        # Inverse dispatch identity fence: a snapshot that already has an
+        # unconfirmed standalone attempt (`unknown`) must not be bundled under
+        # a different multi-member batch key.
+        for snap_id, _thread_id, _entry_id in members:
+            if idem_key == f"lens-comment:{snap_id}":
+                continue
+            standalone_unknown = conn.execute(
+                """
+                SELECT 1 FROM comment_entry_receipts
+                WHERE entry_recipient_id = ? AND state = 'unknown'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM comment_entry_receipts acc
+                      WHERE acc.entry_recipient_id = ? AND acc.state = 'accepted_by_bus'
+                  )
+                LIMIT 1
+                """,
+                (snap_id, snap_id),
+            ).fetchone()
+            if standalone_unknown is not None:
+                raise RuntimeError(
+                    "One or more comments already have an unconfirmed individual send attempt. "
+                    "Retry from that thread instead of bundling into a new batch."
+                )
 
         # If a previously failed batch had this exact key & member set, reopen it cleanly.
         prior_failed = conn.execute(
@@ -707,24 +731,31 @@ async def comment_batch_record_receipt_impl(
             if foreign_batch is not None:
                 raise RuntimeError(f"message {message_id} already belongs to another comment delivery batch")
 
-        stored_state = "pending" if body.state == "not_sent" else body.state
+        # Historic uncertainty is sticky: a local pre-dispatch failure on a
+        # retry never resolves an earlier unknown send attempt, and must not
+        # downgrade the batch to `failed` (which would drop it from overlap
+        # recovery and allow a new key to be minted on reconnect).
+        sticky_unknown = batch.state == "unknown" and body.state in ("failed", "not_sent")
+        effective_receipt_state = "unknown" if sticky_unknown else body.state
+        stored_state = "unknown" if sticky_unknown else ("pending" if body.state == "not_sent" else body.state)
+        stored_detail = detail or batch.detail if sticky_unknown else detail
         conn.execute(
             """
             UPDATE comment_delivery_batches
             SET state = ?, provider_id = ?, message_id = ?, detail = ?, updated_at = ?
             WHERE id = ?
             """,
-            (stored_state, provider_id, message_id, detail, now, batch_id),
+            (stored_state, provider_id, message_id, stored_detail, now, batch_id),
         )
 
         for member in batch.members:
             appended = _append_snapshot_receipt_in_tx(
                 conn,
                 member.entry_recipient_id,
-                body.state,
+                effective_receipt_state,
                 provider_id,
                 message_id,
-                detail,
+                stored_detail,
                 now,
             )
             if appended:

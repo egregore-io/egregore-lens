@@ -101,6 +101,29 @@ async def comment_entry_admit_impl(body: CommentEntryAdmitArgs, app_handle: "App
             discussion, thread.subject_kind, number - 1, content,
             home=appspace.LENS_DATA_HOME, location=location,
         )
+        snapshots = threads._snapshots(conn, [args.entry_id])[args.entry_id]
+        # Shared dispatch identity fence (T-660): never hand out a standalone
+        # lens-comment:<snapshotId> dispatch grant for a comment already bound
+        # to an unsettled durable batch with a distinct batch key.
+        snapshot_ids = [snapshot.id for snapshot in snapshots]
+        if snapshot_ids:
+            marks = ", ".join("?" for _ in snapshot_ids)
+            active_batches = conn.execute(
+                f"""
+                SELECT m.entry_recipient_id, b.id, b.idempotency_key, b.state
+                FROM comment_delivery_batch_members m
+                JOIN comment_delivery_batches b ON b.id = m.batch_id
+                WHERE m.entry_recipient_id IN ({marks})
+                  AND b.state IN ('pending', 'unknown')
+                """,
+                snapshot_ids,
+            ).fetchall()
+            for snap_id, _batch_id, idem_key, _bstate in active_batches:
+                if str(idem_key) != f"lens-comment:{snap_id}":
+                    raise RuntimeError(
+                        f"This comment belongs to an unsettled file delivery batch ({idem_key}). "
+                        "Retry from the file bar to replay that batch instead of sending individually."
+                    )
         recipients = [
             CommentDeliveryRecipient(
                 snapshot_id=snapshot.id,
@@ -109,7 +132,7 @@ async def comment_entry_admit_impl(body: CommentEntryAdmitArgs, app_handle: "App
                 delivery_state=snapshot.delivery.state if snapshot.delivery else None,
                 message=message,
             )
-            for snapshot in threads._snapshots(conn, [args.entry_id])[args.entry_id]
+            for snapshot in snapshots
         ]
     if not replayed:
         event = threads._event(thread, "admitted", entryId=args.entry_id)

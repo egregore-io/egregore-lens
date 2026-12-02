@@ -21,10 +21,12 @@ import { receiptFor, sameRecipient, sendThrough } from "./useCommentThreads";
 
 export const COMMENT_BATCH_MESSAGE_MAX = 20_000;
 const C35_IDEMPOTENCY_KEY = /^[A-Za-z0-9._:-]{1,128}$/;
-// Conservative per-item overhead for `at`, `Reply: ...`, and `History: ...` lines
-// used for pre-admission bound checks before any C39 admission is frozen.
-const SINGLE_ENVELOPE_MIN_OVERHEAD = 180;
-const BATCH_ITEM_MIN_OVERHEAD = 140;
+// Safe upper-bound per-item envelope overhead accounting for absolute file
+// location (`at`), full `python3 -I .../lens_thread.py --home ...` reply and
+// history commands, and JSON envelope framing (lens_thread.py:68-103) so
+// near-limit batches refuse before freezing any C39 recipient or admission.
+const SINGLE_ENVELOPE_SAFE_OVERHEAD = 700;
+const BATCH_ITEM_SAFE_OVERHEAD = 600;
 
 export type UnsentFileComment = {
   thread: CommentThreadView;
@@ -209,19 +211,19 @@ export function batchIdempotencyKey(items: readonly Pick<AdmittedBatchItem, "sna
   return `lens-comment-batch:${sha256Hex(ids.join("\n"))}`;
 }
 
-/** Pre-admission size estimate so oversized batches refuse before freezing any C39 admission. */
+/** Pre-admission size upper bound so near-limit batches refuse before freezing any C39 admission. */
 export function estimateBatchMessageLength(
   path: string,
   items: readonly UnsentFileComment[],
 ): number {
   if (items.length === 0) return 0;
   if (items.length === 1) {
-    return items[0].entry.body.length + path.length + SINGLE_ENVELOPE_MIN_OVERHEAD;
+    return JSON.stringify(items[0].entry.body).length + path.length + SINGLE_ENVELOPE_SAFE_OVERHEAD;
   }
   let total = `${items.length} file comments on ${path} (reply per thread):\n\n`.length;
   for (let i = 0; i < items.length; i += 1) {
     const item = items[i];
-    total += `${i + 1}. ${item.thread.alias}\n`.length + item.entry.body.length + BATCH_ITEM_MIN_OVERHEAD;
+    total += `${i + 1}. ${item.thread.alias} (${path})\n`.length + item.entry.body.length + BATCH_ITEM_SAFE_OVERHEAD;
   }
   return total;
 }

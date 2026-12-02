@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
+import { defaultDecision } from "./recipientDecision";
 import type {
   CommentDelivery,
   CommentDeliveryTarget,
@@ -118,6 +119,7 @@ function Harness({
   targets = [nelTarget, peetaTarget],
   send,
   onOwnerDelivery,
+  readOwner,
 }: {
   initialOwnership: CommentFileOwnershipView;
   marks: FileCommentMark[];
@@ -125,6 +127,7 @@ function Harness({
   targets?: readonly CommentDeliveryTarget[];
   send: CommentDelivery["send"];
   onOwnerDelivery?: (delivery: CommentDelivery | null) => void;
+  readOwner?: () => Promise<CommentFileOwnershipView>;
 }) {
   const [open, setOpen] = useState(false);
   const [liveMarks, setLiveMarks] = useState<FileCommentMark[]>(marks);
@@ -231,7 +234,7 @@ function Harness({
           return batch;
         },
       ),
-      getFileOwner: vi.fn(async () => current),
+      getFileOwner: vi.fn(readOwner ?? (async () => current)),
       setFileOwner: vi.fn(async (path, nextOwner) => {
         current = {
           path,
@@ -300,6 +303,52 @@ function Harness({
 }
 
 describe("FileOwnerChip + FileOwnershipBar + useFileOwnership (T-660)", () => {
+  it.each(["pending", "failed"])("R2 review: %s owner read never preselects the PM in a new thread", async (phase) => {
+    const readOwner = vi.fn((): Promise<CommentFileOwnershipView> => phase === "failed"
+      ? Promise.reject(new Error("Owner read failed"))
+      : new Promise(() => {}));
+    const captured: { current: CommentDelivery | null } = { current: null };
+    render(
+      <Harness
+        initialOwnership={{
+          path: "/repo/brief.md",
+          storageKind: "record",
+          source: "record",
+          owner: { id: "nel", label: "nel", kind: "agent", recipient: nelTarget.recipient },
+          projectId: "proj-1",
+        }}
+        marks={[makeDraftMark("t1", "TH-1", "Private note", 10)]}
+        send={vi.fn()}
+        readOwner={readOwner}
+        onOwnerDelivery={(d) => { captured.current = d; }}
+      />,
+    );
+    expect(readOwner).toHaveBeenCalled();
+    if (phase === "failed") await screen.findByRole("alert");
+    expect(defaultDecision(captured.current, null).targets?.map((t) => t.linkId) ?? []).toEqual([]);
+  });
+
+  it("clears ambient PM and assignee defaults when exact agent owner is settled", async () => {
+    const captured: { current: CommentDelivery | null } = { current: null };
+    render(
+      <Harness
+        initialOwnership={{
+          path: "/repo/brief.md",
+          storageKind: "record",
+          source: "record",
+          owner: { id: "nel", label: "nel", kind: "agent", recipient: nelTarget.recipient },
+          projectId: "proj-1",
+        }}
+        marks={[makeDraftMark("t1", "TH-1", "Note", 10)]}
+        send={vi.fn()}
+        onOwnerDelivery={(d) => { captured.current = d; }}
+      />,
+    );
+    await waitFor(() => expect(captured.current?.askerLinkId).toBe(nelTarget.linkId));
+    expect(captured.current?.projectManagerLinkId).toBeNull();
+    expect(captured.current?.assigneeLinkId).toBeNull();
+  });
+
   it("shows Owner chip, changes owner with one click, and sends all unsent drafts in ONE batch", async () => {
     const send = vi.fn<CommentDelivery["send"]>(async () => ({
       status: "accepted" as const,

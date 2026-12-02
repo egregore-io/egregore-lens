@@ -155,6 +155,16 @@ export function TiledLayout({
     ? rightOverlay || rightHasMaximized
     : rightVisible || rightHasMaximized;
 
+  // v23 rail split (B-080): two rail panes side by side need room, so the
+  // rail widens while its root is a row split (1.75x, at most 58% of the
+  // content row). Visual only: the saved rail size is unchanged, and it
+  // returns to that size when the pair closes.
+  const rightPairedSideBySide =
+    right.tree?.type === "split" && right.tree.direction === "row";
+  const rightFlexPercent = rightPairedSideBySide
+    ? Math.min(right.size * 1.75, 0.58) * 100
+    : right.size * 100;
+
   const rootRef = useRef<HTMLDivElement>(null);
   const railOverlayRef = useRef<HTMLDivElement | null>(null);
   const sideOverlayRef = useRef<HTMLDivElement | null>(null);
@@ -308,7 +318,9 @@ export function TiledLayout({
               {rightOverlay ? null : (
                 <SplitHandle
                   axis="row"
-                  onResizeRatio={(r) => port.resizeRegion("right", 1 - r)}
+                  // While widened for a pair, store the unwidened size so the
+                  // rail does not grow again on every drag.
+                  onResizeRatio={(r) => port.resizeRegion("right", rightPairedSideBySide ? (1 - r) / 1.75 : 1 - r)}
                 />
               )}
               <div
@@ -320,7 +332,8 @@ export function TiledLayout({
                 data-lens-slot="side"
                 data-region="right-wrap"
                 data-narrow-overlay={rightOverlay ? "true" : undefined}
-                style={rightOverlay ? undefined : { flex: `0 0 ${right.size * 100}%` }}
+                data-rail-pair={rightPairedSideBySide ? "row" : undefined}
+                style={rightOverlay ? undefined : { flex: `0 0 ${rightFlexPercent}%` }}
               >
                 <RegionFrame
                   chrome={rightChrome}

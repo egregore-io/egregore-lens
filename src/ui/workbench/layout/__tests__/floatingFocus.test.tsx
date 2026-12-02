@@ -10,6 +10,7 @@ import { createDefaultLayout, createIdFactory, floatSurface, openFloatingSurface
 import { buildEscapeCoordinator } from "@/ui/workbench/overlays/escapeCoordinator";
 import { useSurfaceFrameHotkeys } from "@/ui/workbench/frame/useSurfaceFrameHotkeys";
 import { SurfaceTabMenu } from "@/ui/workbench/frame/SurfaceTabMenu";
+import { RailStripSeat } from "@/ui/workbench/frame/SurfaceFrameRailSeat";
 import { TiledLayout } from "../TiledLayout";
 
 beforeEach(() => {
@@ -43,6 +44,7 @@ function mountPanes(placement: "tab" | "split" = "tab", floatTerminal = false) {
         </SurfaceTabMenu>
       )}
       <TiledLayout port={layout} renderSurface={surface => <input aria-label={surface.title} />} />
+      <RailStripSeat port={layout} />
     </>;
   }
   render(
@@ -64,7 +66,8 @@ it.each([
   ["chord", "Escape"],
 ])("moves actual focus through %s Pop out and %s return without touching the sibling", async (entry, close) => {
   const panes = mountPanes();
-  const row = document.querySelector<HTMLElement>('[data-surface-frame="rail"]')!;
+  // v23: the lone rail pane's controls are seated in the tab strip.
+  const row = document.querySelector<HTMLElement>('[data-seat="rail-strip"]')!;
   if (entry === "row") {
     const button = within(row).getByRole("button", { name: "Pop out" });
     button.focus();

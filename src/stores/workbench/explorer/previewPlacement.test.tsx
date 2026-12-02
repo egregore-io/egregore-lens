@@ -16,6 +16,7 @@ import { openFileInApp } from "@/ui/features/references/chips/referenceSource";
 import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
 import { filesSurfaceState } from "@/ui/features/files/filesSurfaceState";
 import { TiledLayout } from "@/ui/workbench/layout/TiledLayout";
+import { RailStripSeat } from "@/ui/workbench/frame/SurfaceFrameRailSeat";
 import { SurfaceFrameHeaderSeat } from "@/ui/workbench/frame/SurfaceFrameHeaderSeat";
 import {
   findLeaf,
@@ -478,16 +479,20 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
     function WorkbenchHarness() {
       port = useLayoutPort();
       return (
-        <TiledLayout
-          port={port}
-          renderSurface={(surface) =>
-            surface.kind === "files" ? (
-              <FilesHarness surface={surface} />
-            ) : (
-              <div data-testid="chat-pane">{surface.title}</div>
-            )
-          }
-        />
+        <>
+          <TiledLayout
+            port={port}
+            renderSurface={(surface) =>
+              surface.kind === "files" ? (
+                <FilesHarness surface={surface} />
+              ) : (
+                <div data-testid="chat-pane">{surface.title}</div>
+              )
+            }
+          />
+          {/* As the app header does: a lone rail pane's row sits in the tab strip. */}
+          <RailStripSeat port={port} />
+        </>
       );
     }
 
@@ -1069,6 +1074,7 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
               )
             }
           />
+          <RailStripSeat port={port} />
         </>
       );
     }
@@ -1224,6 +1230,7 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
               )
             }
           />
+          <RailStripSeat port={port} />
         </>
       );
     }
@@ -1248,9 +1255,12 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
     const filesId = port.state.floating[0]!.ref.surfaceId;
 
     const clickFrameMoreAction = async (actionId: string) => {
-      const row = document.querySelector<HTMLElement>(
+      // In the rail the row is seated in the tab strip (v23), tagged with the id.
+      const row = (document.querySelector<HTMLElement>(
         `[data-surface-id="${filesId}"] [data-surface-frame-row]`,
-      )!;
+      ) ?? document.querySelector<HTMLElement>(
+        `[data-surface-frame-row][data-surface-id-seated="${filesId}"]`,
+      ))!;
       const more = row.querySelector<HTMLElement>('button[data-frame-action="more"]')!;
       fireEvent.keyDown(more, { key: "Enter" });
       const menu = await screen.findByRole("menu");

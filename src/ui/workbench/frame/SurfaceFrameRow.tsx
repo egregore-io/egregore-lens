@@ -393,6 +393,9 @@ export type SurfaceFrameRowProps = Omit<HTMLAttributes<HTMLElement>, "title"> & 
   generalAlwaysVisible?: boolean;
   /** Double-clicking the title expands. */
   onTitleDoubleClick?: () => void;
+  /** v23 rail strip seat: the tab already names the pane, so the row draws
+   *  only its items and the corner capsule. */
+  showIdentity?: boolean;
 };
 
 export function SurfaceFrameRow({
@@ -407,6 +410,7 @@ export function SurfaceFrameRow({
   extraTools,
   generalAlwaysVisible = false,
   onTitleDoubleClick,
+  showIdentity = true,
   className,
   ...rowProps
 }: SurfaceFrameRowProps) {
@@ -447,6 +451,7 @@ export function SurfaceFrameRow({
       data-general-visible={generalAlwaysVisible ? "true" : undefined}
       {...rowProps}
     >
+      {showIdentity ? (
       <div className="lens-surface-frame-identity" data-frame-identity>
         {useFallback ? (
           identityFallback
@@ -464,6 +469,7 @@ export function SurfaceFrameRow({
           </>
         )}
       </div>
+      ) : null}
       {leftItems.length > 0 ? (
         <div className="lens-surface-frame-items" data-frame-items="item">
           {leftItems.map((item) => (

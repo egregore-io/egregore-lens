@@ -54,6 +54,7 @@ import {
   useWorkbenchViewSlotLocks,
 } from "@/ui/workbench/routing";
 import { SurfaceFrameHeaderSeat } from "@/ui/workbench/frame/SurfaceFrameHeaderSeat";
+import { SurfaceFrameRailSeat, railStripSeatSurface } from "@/ui/workbench/frame/SurfaceFrameRailSeat";
 import { SurfaceTabStripMenu, useRailTabKeepOpen } from "@/ui/workbench/frame/SurfaceTabMenu";
 import { runSurfaceFrameAction } from "@/ui/workbench/frame/useSurfaceFrameHotkeys";
 import { paneTabShortcutTarget, paneTabStripShortcuts } from "@/ui/design/patterns/navigation/tabShortcuts";
@@ -357,6 +358,9 @@ export function AppHeader() {
     : rightSurfaces
   ).filter((surface) => surface.presentation !== "inspector");
   // The strip renders with panes open OR whenever a session owns main — the
+  // v23 rail header: a lone rail pane's row sits at the end of the tab strip
+  // (TiledRegion seats it there, so the pane draws no row of its own).
+  const railSeatSurface = sideOpen ? railStripSeatSurface(layout) : null;
   // ⓘ must be reachable on a session even when the right region is closed
   // (its default state); it stays absent on non-session views with no panes.
   const rightPaneTabs =
@@ -688,6 +692,11 @@ export function AppHeader() {
             sideOpen={sideOpen}
           >
             {rightPaneTabs}
+            {railSeatSurface ? (
+              <div className="lens-header-rail-seat">
+                <SurfaceFrameRailSeat surface={railSeatSurface} port={layout} />
+              </div>
+            ) : null}
           </HeaderSideControls>
         )}
       </div>

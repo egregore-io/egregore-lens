@@ -18,7 +18,10 @@ import type { RolesAgent } from "./RolesAgents";
 const files = new Map<string, ProjectSkillFile>();
 const bodies = new Map<string, string>();
 
-vi.mock("@/runtime/implementations/projectSkillFiles", () => ({
+// Skill files reach the tab through the extension host (the Projects runtime
+// port); only those three reads and writes are replaced here.
+vi.mock("@/ui/extensions/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/ui/extensions/host")>()),
   readProjectSkillFile: vi.fn(async (project_id: string, name: string) =>
     files.get(name) ?? { project_id, name, path: `/p/${name}/SKILL.md`, exists: false, body: "", versions: [] }),
   readProjectSkillFileVersion: vi.fn(async (project_id: string, name: string, version_id: string) =>

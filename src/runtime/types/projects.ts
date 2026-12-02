@@ -99,3 +99,9 @@ export type {
   ActionTrackUpdateInput,
   PersistedActionItem,
 } from "../implementations/tauriDomains";
+
+export type {
+  ProjectSkillFile,
+  ProjectSkillFileVersion,
+  ProjectSkillFileVersionBody,
+} from "../implementations/projectSkillFiles";

@@ -3,6 +3,7 @@ import { fileReview } from "./fileReview";
 import { pluginInteropRuntime } from "./pluginInterop";
 import * as ipc from "./tauriCommands";
 import * as domain from "./tauriDomains";
+import * as skillFiles from "./projectSkillFiles";
 import type { LensRuntimeContract } from "../LensRuntimeContract";
 import {
   hasBackendBridge,
@@ -114,6 +115,9 @@ export function createTauriPythonRuntime(): LensRuntimeContract {
       indexDocs: domain.indexProjectDocs,
       readDashboardLayout: domain.readProjectDashboardLayout,
       writeDashboardLayout: domain.writeProjectDashboardLayout,
+      readSkillFile: skillFiles.readProjectSkillFile,
+      readSkillFileVersion: skillFiles.readProjectSkillFileVersion,
+      saveSkillFile: skillFiles.saveProjectSkillFile,
       openWorkspaceFolder: domain.openProjectWorkspaceFolder,
       gitChanges: domain.projectGitChanges,
       statusDigest: domain.projectStatusDigest,

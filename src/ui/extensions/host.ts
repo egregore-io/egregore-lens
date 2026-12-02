@@ -465,9 +465,10 @@ export {
   type RoleJobRun,
   type RoleSkillEntry,
 } from "@/stores/roles";
+// Skill files reach extensions through the Projects runtime port.
 export {
   readProjectSkillFile,
   readProjectSkillFileVersion,
   saveProjectSkillFile,
-  type ProjectSkillFile,
-} from "@/runtime/implementations/projectSkillFiles";
+} from "@/stores/extensions/extensionRuntime";
+export type { ProjectSkillFile } from "@/runtime/types/projects";

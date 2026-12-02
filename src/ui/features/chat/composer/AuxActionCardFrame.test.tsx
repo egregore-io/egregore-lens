@@ -267,4 +267,65 @@ describe("AuxActionCardFrame", () => {
     view.rerender(<PagerHarness count={1} format="of" />);
     expect(screen.queryByRole("button", { name: "Next item" })).toBeNull();
   });
+
+  it("supports labeled variant with mounted buttons, boundary focus handoff, and press guard gating", () => {
+    let allowNext = true;
+    const onPressStart = vi.fn();
+
+    function LabeledPagerHarness() {
+      const [index, setIndex] = useState(0);
+      return (
+        <AuxActionCardPager
+          variant="labeled"
+          index={index}
+          count={3}
+          onPrev={index > 0 ? () => setIndex((i) => i - 1) : undefined}
+          onNext={index < 2 ? () => setIndex((i) => i + 1) : undefined}
+          prevLabel="Previous"
+          nextLabel="Next"
+          prevTitle="Previous question"
+          nextTitle="Next question"
+          countAriaLabel={`Question ${index + 1} of 3`}
+          onPressStart={onPressStart}
+          canActivate={(dir) => (dir === "next" ? allowNext : true)}
+        />
+      );
+    }
+
+    render(<LabeledPagerHarness />);
+    const prevBtn = screen.getByRole("button", { name: "Previous" }) as HTMLButtonElement;
+    const nextBtn = screen.getByRole("button", { name: "Next" }) as HTMLButtonElement;
+    expect(prevBtn.disabled).toBe(true);
+    expect(nextBtn.disabled).toBe(false);
+    expect(screen.getByLabelText("Question 1 of 3").textContent).toBe("1/3");
+
+    // Blocked activation does not advance or move focus.
+    allowNext = false;
+    nextBtn.focus();
+    fireEvent.pointerDown(nextBtn);
+    fireEvent.click(nextBtn);
+    expect(onPressStart).toHaveBeenCalledWith("next");
+    expect(screen.getByText("1/3")).toBeTruthy();
+
+    // Allowed steps keep buttons mounted and hand off focus cleanly at both boundaries.
+    allowNext = true;
+    fireEvent.click(nextBtn);
+    expect(screen.getByText("2/3")).toBeTruthy();
+    expect(document.activeElement).toBe(nextBtn);
+
+    fireEvent.click(nextBtn);
+    expect(screen.getByText("3/3")).toBeTruthy();
+    expect(nextBtn.isConnected).toBe(true);
+    expect(nextBtn.disabled).toBe(true);
+    expect(document.activeElement).toBe(prevBtn);
+
+    fireEvent.click(prevBtn);
+    expect(screen.getByText("2/3")).toBeTruthy();
+    expect(document.activeElement).toBe(prevBtn);
+
+    fireEvent.click(prevBtn);
+    expect(screen.getByText("1/3")).toBeTruthy();
+    expect(prevBtn.disabled).toBe(true);
+    expect(document.activeElement).toBe(nextBtn);
+  });
 });

@@ -869,10 +869,10 @@ it("renders form question cards with single/multi/_other, bool/text/number, requ
   expect(screen.getByText("Which database should store state?")).toBeTruthy();
   expect(screen.getByText("ACID relational store")).toBeTruthy();
   expect(screen.getByText("Embedded file store")).toBeTruthy();
-
-  const accept = screen.getByRole("button", { name: "Accept" }) as HTMLButtonElement;
-  expect(accept.disabled).toBe(true);
-  expect(accept.classList.contains("lens-composer-auxbar-control-btn-primary")).toBe(true);
+  expect(screen.getByText("1/5")).toBeTruthy();
+  expect((screen.getByRole("button", { name: "Previous" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.queryByRole("button", { name: "Accept" })).toBeNull();
+  expect(screen.queryByRole("checkbox", { name: "Auth" })).toBeNull();
 
   // Single-select chip and _other are mutually exclusive: typing _other clears chip, clicking chip clears _other.
   const pgRadio = screen.getByRole("radio", { name: "PostgreSQL" });
@@ -891,7 +891,10 @@ it("renders form question cards with single/multi/_other, bool/text/number, requ
   expect(pgRadio.getAttribute("aria-checked")).toBe("true");
   expect(dbOther.value).toBe("");
 
-  // Multi-select allows chips AND _other simultaneously.
+  // Multi-select allows chips AND _other simultaneously on page 2/5.
+  fireEvent.click(screen.getByRole("button", { name: "Next" }));
+  expect(screen.getByText("2/5")).toBeTruthy();
+  expect(screen.queryByRole("radio", { name: "PostgreSQL" })).toBeNull();
   const auth = screen.getByRole("checkbox", { name: "Auth" });
   expect(auth.querySelector(".lens-composer-auxbar-choice-mark > svg")).toBeTruthy();
   fireEvent.click(auth);
@@ -899,15 +902,31 @@ it("renders form question cards with single/multi/_other, bool/text/number, requ
   fireEvent.click(screen.getByRole("checkbox", { name: "Logging" }));
   fireEvent.change(screen.getByLabelText("Features (Other)"), { target: { value: "Rate limiting" } });
 
-  // Required bool and number keep Accept disabled until filled.
+  // Required bool (3/5) and number (4/5) keep Accept disabled on the last page (5/5) until filled.
+  fireEvent.click(screen.getByRole("button", { name: "Next" }));
+  expect(screen.getByText("3/5")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Next" }));
+  expect(screen.getByText("4/5")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Next" }));
+  expect(screen.getByText("5/5")).toBeTruthy();
+  expect((screen.getByRole("button", { name: "Next" }) as HTMLButtonElement).disabled).toBe(true);
+  const accept = screen.getByRole("button", { name: "Accept" }) as HTMLButtonElement;
   expect(accept.disabled).toBe(true);
+  expect(accept.classList.contains("lens-composer-auxbar-control-btn-primary")).toBe(true);
+
+  fireEvent.click(screen.getByRole("button", { name: "Previous" }));
+  fireEvent.click(screen.getByRole("button", { name: "Previous" }));
+  expect(screen.getByText("3/5")).toBeTruthy();
   fireEvent.click(screen.getByRole("radio", { name: "Yes" }));
-  expect(accept.disabled).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "Next" }));
+  expect(screen.getByText("4/5")).toBeTruthy();
   fireEvent.change(screen.getByLabelText("Retries"), { target: { value: "3" } });
-  expect(accept.disabled).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "Next" }));
+  expect(screen.getByText("5/5")).toBeTruthy();
+  expect((screen.getByRole("button", { name: "Accept" }) as HTMLButtonElement).disabled).toBe(false);
 
   // Blank optional text field omitted from payload.
-  fireEvent.click(accept);
+  fireEvent.click(screen.getByRole("button", { name: "Accept" }));
   expect(respond).toHaveBeenCalledWith("accept", {
     question_0: "PostgreSQL",
     question_1: ["Auth", "Logging"],
@@ -1023,5 +1042,211 @@ it("isolates form drafts, guards held presses across q1 -> q2 replacement, and b
   expect(q2.respond).not.toHaveBeenCalled();
 
   dualView.unmount();
+  view.unmount();
+});
+
+it("pages multi-question cards in chat with keyboard-safe focus, exact requestIdentity resets, unpaired _other grouping, and safe clamping", () => {
+  const makeQuestionReq = (
+    id: string,
+    fields: NonNullable<NonNullable<ControlRequestContract["presentation"]>["formPrompt"]>["fields"],
+    respond = vi.fn(async () => {}),
+    key = `lane:${id}`,
+  ): ControlRequestContract => ({
+    ...request("plugin", respond),
+    id,
+    key,
+    purpose: "elicitation_form",
+    allowedActions: ["accept", "decline"],
+    presentation: {
+      kind: "form",
+      kicker: "Neon · claude",
+      title: "Architecture questions",
+      actionLabels: { accept: "Send", decline: "Decline" },
+      actionTones: { accept: "primary", decline: "danger" },
+      formPrompt: { fields },
+    },
+  });
+
+  // Negative case 1: single-question card renders directly with no pager.
+  const singleReq = makeQuestionReq("single-1", [
+    {
+      id: "question_0",
+      label: "Storage",
+      type: "single",
+      options: [{ value: "pg", label: "PostgreSQL" }],
+      otherField: { id: "question_0_other", label: "Storage (Other)" },
+    },
+  ]);
+  const singleView = render(chat([singleReq]));
+  expect(screen.getByText("Storage")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Previous" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Next" })).toBeNull();
+  expect(screen.queryByText("1/1")).toBeNull();
+  expect(screen.getByRole("button", { name: "Send" })).toBeTruthy();
+  singleView.unmount();
+
+  // Negative case 2: single question with unpaired <id>_other write-in companion stays unpaged.
+  const unpairedSingleReq = makeQuestionReq("single-unpaired", [
+    {
+      id: "question_0",
+      label: "Storage",
+      type: "single",
+      options: [{ value: "pg", label: "PostgreSQL" }],
+    },
+    {
+      id: "question_0_other",
+      label: "Storage (Other)",
+      type: "text",
+      writeIn: true,
+    },
+  ]);
+  const unpairedView = render(chat([unpairedSingleReq]));
+  expect(screen.getByText("Storage")).toBeTruthy();
+  expect(screen.getByLabelText("Storage (Other)")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Previous" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Next" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Send" })).toBeTruthy();
+  unpairedView.unmount();
+
+  // Positive case: 4-question card pages 1/4 -> 4/4, keeps buttons mounted & focus safe,
+  // preserves answers, clamps on shrink, and resets on exact requestIdentity change even with same key.
+  const respond4 = vi.fn(async () => {});
+  const fourFields = [
+    {
+      id: "question_0",
+      label: "Database",
+      type: "single" as const,
+      options: [
+        { value: "PostgreSQL", label: "PostgreSQL" },
+        { value: "SQLite", label: "SQLite" },
+      ],
+      otherField: { id: "question_0_other", label: "Database (Other)" },
+    },
+    {
+      id: "question_1",
+      label: "Cache",
+      type: "single" as const,
+      options: [
+        { value: "Redis", label: "Redis" },
+        { value: "None", label: "None" },
+      ],
+      otherField: { id: "question_1_other", label: "Cache (Other)" },
+    },
+    {
+      id: "question_2",
+      label: "Signals",
+      type: "multi" as const,
+      options: [
+        { value: "Metrics", label: "Metrics" },
+        { value: "Traces", label: "Traces" },
+      ],
+      otherField: { id: "question_2_other", label: "Signals (Other)" },
+    },
+    {
+      id: "question_3",
+      label: "Owner",
+      type: "text" as const,
+      required: true,
+    },
+  ];
+  const sharedKey = "lane:shared-dedupe";
+  const reqA = makeQuestionReq("multi-a", fourFields, respond4, sharedKey);
+  const reqASuccessorSameKey = makeQuestionReq("multi-a-next", fourFields.slice(0, 2), vi.fn(async () => {}), sharedKey);
+
+  const view = render(chat([reqA]));
+  const prevBtn = screen.getByRole("button", { name: "Previous" }) as HTMLButtonElement;
+  const nextBtn = screen.getByRole("button", { name: "Next" }) as HTMLButtonElement;
+  expect(screen.getByText("1/4")).toBeTruthy();
+  expect(screen.getByText("Database")).toBeTruthy();
+  expect(screen.queryByText("Cache")).toBeNull();
+  expect(prevBtn.disabled).toBe(true);
+  expect(nextBtn.disabled).toBe(false);
+  expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+
+  // Answer Q1, advance to Q2 via Next (focus stays on Next), answer Q2 with Other,
+  // press Enter to advance to Q3 (focus moves into Q3 rather than dropping to body).
+  fireEvent.click(screen.getByRole("radio", { name: "SQLite" }));
+  nextBtn.focus();
+  fireEvent.click(nextBtn);
+  expect(screen.getByText("2/4")).toBeTruthy();
+  expect(nextBtn.isConnected).toBe(true);
+  expect(document.activeElement).toBe(nextBtn);
+
+  const cacheOther = screen.getByLabelText("Cache (Other)") as HTMLInputElement;
+  cacheOther.focus();
+  fireEvent.change(cacheOther, { target: { value: "In-memory" } });
+  fireEvent.keyDown(cacheOther, { key: "Enter" });
+  expect(screen.getByText("3/4")).toBeTruthy();
+  expect(document.activeElement).toBe(screen.getByRole("checkbox", { name: "Metrics" }));
+  expect(respond4).not.toHaveBeenCalled();
+
+  // Go back to 2/4 and 1/4: Previous keeps focus in middle, then hands off to Next at start boundary.
+  prevBtn.focus();
+  fireEvent.click(prevBtn);
+  expect(screen.getByText("2/4")).toBeTruthy();
+  expect(document.activeElement).toBe(prevBtn);
+  expect((screen.getByLabelText("Cache (Other)") as HTMLInputElement).value).toBe("In-memory");
+
+  fireEvent.click(prevBtn);
+  expect(screen.getByText("1/4")).toBeTruthy();
+  expect(prevBtn.disabled).toBe(true);
+  expect(document.activeElement).toBe(nextBtn);
+  expect(screen.getByRole("radio", { name: "SQLite" }).getAttribute("aria-checked")).toBe("true");
+
+  // Jump forward to 3/4 and 4/4: Next stays mounted (disabled) and hands off focus to Previous.
+  fireEvent.click(nextBtn);
+  fireEvent.click(nextBtn);
+  expect(screen.getByText("3/4")).toBeTruthy();
+  fireEvent.click(screen.getByRole("checkbox", { name: "Traces" }));
+  nextBtn.focus();
+  fireEvent.click(nextBtn);
+  expect(screen.getByText("4/4")).toBeTruthy();
+  expect(nextBtn.isConnected).toBe(true);
+  expect(nextBtn.disabled).toBe(true);
+  expect(document.activeElement).toBe(prevBtn);
+
+  const sendBtn = screen.getByRole("button", { name: "Send" }) as HTMLButtonElement;
+  expect(sendBtn.disabled).toBe(true);
+  fireEvent.change(screen.getByLabelText("Owner"), { target: { value: "Earl" } });
+  expect(sendBtn.disabled).toBe(false);
+  fireEvent.click(sendBtn);
+  expect(respond4).toHaveBeenCalledWith("accept", {
+    question_0: "SQLite",
+    question_1_other: "In-memory",
+    question_2: ["Traces"],
+    question_3: "Earl",
+  });
+
+  // Shrinking fields on the same requestIdentity clamps cleanly from 4/4 to 2/2 and keeps focus inside the card.
+  const ownerInput = screen.getByLabelText("Owner") as HTMLInputElement;
+  ownerInput.focus();
+  const shrunkReqA = makeQuestionReq("multi-a", fourFields.slice(0, 2), respond4, sharedKey);
+  view.rerender(chat([shrunkReqA]));
+  expect(screen.getByText("2/2")).toBeTruthy();
+  expect(screen.getByText("Cache")).toBeTruthy();
+  expect(document.activeElement).not.toBe(document.body);
+
+  // Switching to a successor request with the SAME entry.key but a NEW id resets page to 1/2 and clears answers.
+  // Also verifies held press on Previous/Next cannot leak across requestIdentity replacement.
+  const prevBeforeReplace = screen.getByRole("button", { name: "Previous" });
+  fireEvent.pointerDown(prevBeforeReplace);
+  fireEvent.mouseDown(prevBeforeReplace);
+  view.rerender(chat([reqASuccessorSameKey]));
+  expect(screen.getByText("1/2")).toBeTruthy();
+  expect(screen.getByText("Database")).toBeTruthy();
+  expect((screen.getByRole("button", { name: "Previous" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.getByRole("radio", { name: "SQLite" }).getAttribute("aria-checked")).toBe("false");
+
+  // Releasing the stale press onto the new request's Next button must not advance the new request.
+  fireEvent.click(screen.getByRole("button", { name: "Next" }));
+  expect(screen.getByText("1/2")).toBeTruthy();
+
+  // Shrinking a 2-question card down to 1 question unmounts the pager without dropping focus to body.
+  const nextOnNew = screen.getByRole("button", { name: "Next" });
+  nextOnNew.focus();
+  view.rerender(chat([makeQuestionReq("multi-a-next", fourFields.slice(0, 1), vi.fn(async () => {}), sharedKey)]));
+  expect(screen.queryByRole("button", { name: "Next" })).toBeNull();
+  expect(document.activeElement).not.toBe(document.body);
+
   view.unmount();
 });

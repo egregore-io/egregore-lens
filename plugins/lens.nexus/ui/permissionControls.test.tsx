@@ -1849,13 +1849,20 @@ it("auto-watches a claude lane end-to-end into AuxiliaryChatBar, answers a Slice
     expect(screen.getByText("Which database should we use?")).toBeTruthy();
     expect(screen.getByText("ACID relational store")).toBeTruthy();
     expect(screen.getByText("Embedded file store")).toBeTruthy();
-    const acceptBtn = screen.getByRole("button", { name: "Accept" }) as HTMLButtonElement;
-    expect(acceptBtn.disabled).toBe(true);
+    expect(screen.getByText("1/3")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Accept" })).toBeNull();
 
     fireEvent.click(screen.getByRole("radio", { name: "PostgreSQL" }));
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    expect(screen.getByText("2/3")).toBeTruthy();
     fireEvent.click(screen.getByRole("checkbox", { name: "Auth" }));
     fireEvent.click(screen.getByRole("checkbox", { name: "Logging" }));
     fireEvent.change(screen.getByLabelText("Features (Other)"), { target: { value: "Rate limiting" } });
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    expect(screen.getByText("3/3")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Next" }) as HTMLButtonElement).disabled).toBe(true);
+    const acceptBtn = screen.getByRole("button", { name: "Accept" }) as HTMLButtonElement;
+    expect(acceptBtn.disabled).toBe(false);
     fireEvent.change(screen.getByLabelText("Notes"), { target: { value: "Ship today" } });
     expect(acceptBtn.disabled).toBe(false);
 

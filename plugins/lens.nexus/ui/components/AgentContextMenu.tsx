@@ -13,6 +13,10 @@ import {
   ContextMenuSeparator,
 } from "@/ui/design/primitives/overlays";
 import type { NexusMember } from "../model";
+import type {
+  AgentLifecycleOperation,
+  RuntimeLifecycleAction,
+} from "../agentLifecycle";
 import {
   isRosterCurrentForAuthority,
   type DestructiveAgentConsent,
@@ -112,6 +116,12 @@ export type AgentLifecycleUi = {
     currentName: string,
     consent: DestructiveAgentConsent,
   ): Promise<void>;
+  runAgentLifecycleAction?(
+    member: Pick<NexusMember, "agentId" | "sessionId" | "kind" | "agent" | "name">,
+    action: RuntimeLifecycleAction,
+  ): Promise<AgentLifecycleOperation | null>;
+  subscribeAgentLifecycle?(listener: () => void): () => void;
+  getAgentLifecycleSnapshot?(): ReadonlyMap<string, AgentLifecycleOperation>;
 };
 
 export function agentMenuAuthorityKey(
@@ -473,16 +483,29 @@ export function useAgentMenuActions(
 export function AgentContextMenuContent({
   onOpenInMain,
   onOpenInRail,
+  onRestart,
+  restartDisabled = false,
+  onStop,
+  stopDisabled = false,
+  onResume,
+  resumeDisabled = false,
   onRename,
   onKill,
   onDelete,
 }: {
   onOpenInMain?: () => void;
   onOpenInRail?: () => void;
+  onRestart?: () => void;
+  restartDisabled?: boolean;
+  onStop?: () => void;
+  stopDisabled?: boolean;
+  onResume?: () => void;
+  resumeDisabled?: boolean;
   onRename: () => void;
   onKill: () => void;
   onDelete: () => void;
 }) {
+  const hasLifecycleActions = Boolean(onRestart || onStop || onResume);
   return (
     <ContextMenuContent>
       {onOpenInMain ? (
@@ -496,6 +519,22 @@ export function AgentContextMenuContent({
         </ContextMenuItem>
       ) : null}
       {onOpenInMain || onOpenInRail ? <ContextMenuSeparator /> : null}
+      {onRestart ? (
+        <ContextMenuItem onSelect={onRestart} disabled={restartDisabled}>
+          Restart agent
+        </ContextMenuItem>
+      ) : null}
+      {onStop ? (
+        <ContextMenuItem onSelect={onStop} disabled={stopDisabled}>
+          Stop agent
+        </ContextMenuItem>
+      ) : null}
+      {onResume ? (
+        <ContextMenuItem onSelect={onResume} disabled={resumeDisabled}>
+          Resume agent
+        </ContextMenuItem>
+      ) : null}
+      {hasLifecycleActions ? <ContextMenuSeparator /> : null}
       <ContextMenuItem onSelect={onRename}>Rename agent</ContextMenuItem>
       <ContextMenuItem onSelect={onKill}>Kill runtime</ContextMenuItem>
       <ContextMenuSeparator />

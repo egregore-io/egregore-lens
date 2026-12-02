@@ -18,6 +18,14 @@ import { RailUnreadTracker } from "./railUnread";
 import { LaneInboxReads } from "./laneInboxReads";
 import { HookRequestStore } from "./hookRequests";
 import {
+  AgentLifecycleTracker,
+  canUseAgentLifecycleControls,
+  resolveAgentLifecycleTarget,
+  type AgentLifecycleOperation,
+  type LifecycleAuthorityContext,
+  type RuntimeLifecycleAction,
+} from "./agentLifecycle";
+import {
   exactAgentSideChatBinding,
   exactThreadSideChatBinding,
   NEXUS_CONVERSATION_RESOLVER_ID,
@@ -370,6 +378,7 @@ export class NexusUi {
   /** Read state of the lane inbox in agents' session lanes (T-248). */
   readonly inbox: LaneInboxReads;
   readonly hookRequests: HookRequestStore;
+  readonly agentLifecycle: AgentLifecycleTracker;
   readonly sessionStream: NexusSessionStreamStore;
   readonly sessionModels = new NexusSessionModelState();
   private identityListeners = new Set<() => void>();
@@ -707,6 +716,21 @@ export class NexusUi {
   constructor(readonly ctx: PluginContext) {
     this.store = new NexusStore(ctx);
     this.hookRequests = new HookRequestStore(ctx, () => this.store.refresh());
+    this.agentLifecycle = new AgentLifecycleTracker(
+      {
+        submit: (args) =>
+          this.ctx.backend.invoke("agent_lifecycle_submit", args),
+        readStatus: (args) =>
+          this.ctx.backend.invoke("agent_lifecycle_status", args),
+      },
+      {
+        onTerminal: () => {
+          if (!this.disposed) {
+            void this.store.refresh();
+          }
+        },
+      },
+    );
     this.unread = new RailUnreadTracker({
       invoke: (command, args) => this.ctx.backend.invoke(command, args),
       store: this.store,
@@ -743,6 +767,23 @@ export class NexusUi {
       const snapshot = this.store.getSnapshot();
       this.hookRequests.reconcile(snapshot);
       const { status, sourceEpoch, gatewayOffline } = snapshot;
+      const lifecycleAuthorityKey =
+        !gatewayOffline && canUseAgentLifecycleControls(status) && status?.gatewayUrl
+          ? JSON.stringify([
+              status.gatewayUrl,
+              sourceEpoch ?? 0,
+              status.sourceGeneration ?? null,
+              status.localOperatorName ?? null,
+              status.localOperatorProject ?? null,
+            ])
+          : null;
+      this.agentLifecycle.syncAuthority(lifecycleAuthorityKey);
+      if (status?.connected === true && status.gatewayUrl) {
+        this.agentLifecycle.reconcileCanonicalRuntimes(
+          status.gatewayUrl,
+          snapshot.runtimes,
+        );
+      }
       const nextHistorySource = JSON.stringify([status?.gatewayUrl, status?.recordingMode]);
       const viewer = this.store.cacheAuthority;
       if (viewer !== undefined) this.retiredColdViewers.clear();
@@ -871,6 +912,7 @@ export class NexusUi {
     this.composerCompactListeners.clear();
     this.reconcileOfflineRetry();
     this.hookRequests.dispose();
+    this.agentLifecycle.disposeAll();
     this.unread.dispose();
     this.sessionStream.dispose();
     if (this.gatewayHistoryTimer !== null) clearTimeout(this.gatewayHistoryTimer);
@@ -5709,6 +5751,71 @@ export class NexusUi {
       this.ctx.fail(`nexus.rename_agent(${stableSource})`, error);
       throw error;
     }
+  }
+
+  subscribeAgentLifecycle = (listener: () => void): (() => void) =>
+    this.agentLifecycle.subscribe(listener);
+
+  getAgentLifecycleSnapshot = (): ReadonlyMap<string, AgentLifecycleOperation> =>
+    this.agentLifecycle.getSnapshot();
+
+  /** Submit an exact-target T-795 operator lifecycle action (restart|stop|resume). */
+  async runAgentLifecycleAction(
+    member: Pick<NexusMember, "agentId" | "sessionId" | "kind" | "agent" | "name">,
+    action: RuntimeLifecycleAction,
+  ): Promise<AgentLifecycleOperation | null> {
+    if (this.disposed) {
+      throw new Error("Session runtime was disposed.");
+    }
+    if (this.sessionLoginPending) {
+      throw new Error("Sign-in is in progress; agent lifecycle action cancelled.");
+    }
+    this.assertGatewayOnline();
+    const snapshot = this.store.getSnapshot();
+    if (!isRosterCurrentForAuthority(snapshot)) {
+      throw new Error("Roster is refreshing after an authority change; try again.");
+    }
+    if (!canUseAgentLifecycleControls(snapshot.status)) {
+      const err = new Error(
+        "Operator lifecycle authority required (verified human admin with agent:lifecycle scope).",
+      );
+      this.ctx.fail(`nexus.agent_lifecycle(${action})`, err);
+      throw err;
+    }
+    const target = resolveAgentLifecycleTarget(snapshot.status?.gatewayUrl, member);
+    if (!target) {
+      const err = new Error(
+        `Cannot ${action} agent without exact agentId and sessionId.`,
+      );
+      this.ctx.fail(`nexus.agent_lifecycle(${action})`, err);
+      throw err;
+    }
+    const status = snapshot.status!;
+    const operatorName = status.localOperatorName?.trim() || "";
+    const operatorProject = status.localOperatorProject?.trim() || "";
+    const sourceGeneration = status.sourceGeneration?.trim() || "";
+    const context: LifecycleAuthorityContext = {
+      authorityKey: JSON.stringify([
+        status.gatewayUrl,
+        snapshot.sourceEpoch ?? 0,
+        status.sourceGeneration ?? null,
+        status.localOperatorName ?? null,
+        status.localOperatorProject ?? null,
+      ]),
+      gatewayUrl: target.gatewayUrl,
+      ...(operatorName && operatorProject
+        ? {
+            expectedOperator: {
+              localOperatorName: operatorName,
+              localOperatorProject: operatorProject,
+            },
+          }
+        : {}),
+      ...(sourceGeneration
+        ? { expectedSourceGeneration: sourceGeneration }
+        : {}),
+    };
+    return await this.agentLifecycle.submit(target, action, context);
   }
 
   /** Stop the live process while preserving the daemon-owned identity. */

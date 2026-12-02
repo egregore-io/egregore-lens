@@ -559,3 +559,21 @@ channels, lane messages and unsent drafts without submitting them.
 Enforcement: topic socket EOF and real isolated loopback disconnect tests,
 reader replacement/auth-generation gates, store status-confirmation controls,
 and mounted idle-loss/draft/recovery checks.
+
+### Operator runtime lifecycle (T-795)
+
+`AgentsResource.submit_lifecycle` and `AgentsResource.lifecycle_status` (exposed
+through `nexus.agent_lifecycle_submit` and `nexus.agent_lifecycle_status`)
+implement Nexus's exact-target operator lifecycle contract (`POST
+/api/v1/agents/:agentId/lifecycle` with strict `{sessionId, action}` JSON body,
+optional bounded `Idempotency-Key` header, and HTTP `202` generic receipt; `GET
+/api/v1/agents/:agentId/lifecycle/:commandId?sessionId=...` with exact target
+validation and `extra="forbid"` bounded `RuntimeLifecycleStatus`). Both commands
+and `status.agentLifecycleAuthorized` fail closed unless the requester is proved
+to be a human Admin principal with `agent:lifecycle` or `admin:*` scope (via
+verified local-operator control credentials or `/api/v1/whoami`), enforce
+captured Gateway/operator/`sourceGeneration` zero-await dispatch fences, and
+preserve `supervisionReport` + `stoppedAt` on runtime rows. No RSS or
+memory-freed fields are claimed or parsed. Enforcement:
+`test_agent_lifecycle_t795.py`, `agentLifecycle.test.ts`, and
+`RailSection.lifecycle.test.tsx`.

@@ -1,12 +1,19 @@
 import { parseRuntimeModelReport, type RuntimeModelReport } from "./runtimeTelemetry";
 import { normalizeNexusSubagents, type NexusSubagent } from "@/ui/features/subagents";
 
+export type RuntimeSupervisionReport = {
+  state?: string;
+  reason?: string;
+  detail?: string;
+};
+
 export type RuntimeSnapshotRow = {
   runtimeId: string; agentId: string; harness: string;
   cwd?: string; transport?: string;
   presence: "online" | "busy" | "offline" | "needs_setup" | "not_responding"; active: boolean;
   startedAt: number; stoppedAt?: number; lastHeartbeat?: number;
   modelReport?: RuntimeModelReport;
+  supervisionReport?: RuntimeSupervisionReport;
   subagents?: NexusSubagent[];
 };
 export type RuntimeUnavailableReason = "unauthorized" | "notFound" | "unavailable" | "invalidSnapshot";
@@ -50,6 +57,14 @@ function row(value: unknown): RuntimeSnapshotRow {
   for (const key of ["stoppedAt", "lastHeartbeat"] as const)
     if (wire[key] != null) parsed[key] = number(wire[key], key);
   if (wire.modelReport != null) parsed.modelReport = parseRuntimeModelReport(wire.modelReport);
+  if (wire.supervisionReport != null) {
+    const sup = object(wire.supervisionReport);
+    const parsedSup: RuntimeSupervisionReport = {};
+    for (const key of ["state", "reason", "detail"] as const) {
+      if (sup[key] != null) parsedSup[key] = text(sup[key], `supervisionReport.${key}`);
+    }
+    parsed.supervisionReport = parsedSup;
+  }
   if (wire.subagents != null) {
     const subagents = normalizeNexusSubagents(wire.subagents);
     if (subagents) parsed.subagents = subagents;

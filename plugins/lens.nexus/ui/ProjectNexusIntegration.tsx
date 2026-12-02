@@ -9,6 +9,13 @@ import { ConfirmDialog } from "@/ui/design/patterns/frames";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger, Popover, PopoverContent, PopoverTrigger } from "@/ui/design/primitives/overlays";
 import { useProjectWidgetSlots } from "@/ui/design/primitives/projectWidgetSlots";
 import {
+  agentLifecycleTargetKey,
+  exactRuntimeForAgentLifecycle,
+  resolveAgentLifecycleAvailability,
+  type AgentLifecycleOperation,
+  type RuntimeLifecycleAction,
+} from "./agentLifecycle";
+import {
   AgentContextMenuContent,
   AgentLifecycleDialog,
   agentMenuAuthorityKey,
@@ -189,6 +196,12 @@ export type ProjectNexusUi = {
     currentName: string,
     consent: DestructiveAgentConsent,
   ): Promise<void>;
+  runAgentLifecycleAction?(
+    member: Pick<NexusMember, "agentId" | "sessionId" | "kind" | "agent" | "name">,
+    action: RuntimeLifecycleAction,
+  ): Promise<AgentLifecycleOperation | null>;
+  subscribeAgentLifecycle?(listener: () => void): () => void;
+  getAgentLifecycleSnapshot?(): ReadonlyMap<string, AgentLifecycleOperation>;
 };
 
 export type NexusLinkResolution =
@@ -1667,6 +1680,10 @@ type LinkRowProps = ProjectNexusLinkEntry & {
   onRemove?: (label: string) => void;
 };
 
+const EMPTY_PROJECT_LIFECYCLE_OPS: ReadonlyMap<string, AgentLifecycleOperation> =
+  new Map();
+const NOOP_PROJECT_LIFECYCLE_SUB = () => () => {};
+
 function LinkedAgentRow({
   snapshot,
   ui,
@@ -1721,6 +1738,11 @@ function LinkedAgentRow({
   const cached = resolution.state === "resolved" && resolution.cached;
   const gateway = resolution.state === "resolved" && !cached ? resolution.gatewayUrl : null;
   const waitingRequests = useLaneWaitingCount(agentAttentionEndpoint(gateway, member));
+  const lifecycleOps = useSyncExternalStore(
+    ui.subscribeAgentLifecycle ?? NOOP_PROJECT_LIFECYCLE_SUB,
+    ui.getAgentLifecycleSnapshot ?? (() => EMPTY_PROJECT_LIFECYCLE_OPS),
+    () => EMPTY_PROJECT_LIFECYCLE_OPS,
+  );
   const waitingOnYou = waitingRequests > 0;
   const presence = cached ? "unavailable" : member ? (isLivePresence(member.presence) ? "online" : member.presence) : resolution.state;
   const compactTitle = compacting
@@ -1758,20 +1780,66 @@ function LinkedAgentRow({
     );
   }
 
+  const exactRuntime = member
+    ? findExactRuntimeForMember(snapshot.runtimes, member)
+    : null;
+  const exactLifecycleRuntime = member
+    ? exactRuntimeForAgentLifecycle(member, snapshot.runtimes)
+    : null;
+  const lifecycleOp =
+    gateway && member?.agentId && member.sessionId
+      ? (lifecycleOps.get(
+          agentLifecycleTargetKey(gateway, member.agentId, member.sessionId),
+        ) ?? null)
+      : null;
+  const lifecycleAvail = resolveAgentLifecycleAvailability({
+    status: snapshot.status,
+    offline: !agentMenuEnabled || Boolean(cached),
+    member,
+    runtime: exactLifecycleRuntime,
+    operation: lifecycleOp,
+  });
+  const canInvokeLifecycle = Boolean(
+    lifecycleAvail.authorized && ui.runAgentLifecycleAction && member,
+  );
+
   const contextMenu =
     agentMenuEnabled && member && !cached ? (
       <AgentContextMenuContent
         onOpenInMain={() => onOpenAgentInMain(member, gateway)}
         onOpenInRail={() => onOpenAgentInRail(member, gateway)}
+        onRestart={
+          canInvokeLifecycle && lifecycleAvail.canRestart
+            ? () => {
+                void ui
+                  .runAgentLifecycleAction!(member, "restart")
+                  .catch(() => undefined);
+              }
+            : undefined
+        }
+        onStop={
+          canInvokeLifecycle && lifecycleAvail.canStop
+            ? () => {
+                void ui
+                  .runAgentLifecycleAction!(member, "stop")
+                  .catch(() => undefined);
+              }
+            : undefined
+        }
+        onResume={
+          canInvokeLifecycle && lifecycleAvail.canResume
+            ? () => {
+                void ui
+                  .runAgentLifecycleAction!(member, "resume")
+                  .catch(() => undefined);
+              }
+            : undefined
+        }
         onRename={() => onRenameAgent(member)}
         onKill={() => onKillAgent(member)}
         onDelete={() => onDeleteAgent(member)}
       />
     ) : undefined;
-
-  const exactRuntime = member
-    ? findExactRuntimeForMember(snapshot.runtimes, member)
-    : null;
   const liveSubagents =
     member && !cached && isLivePresence(member.presence)
       ? resolveAgentLiveSubagents({ runtime: exactRuntime ?? undefined, member })

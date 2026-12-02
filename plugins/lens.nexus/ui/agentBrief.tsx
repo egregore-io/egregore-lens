@@ -28,6 +28,7 @@ import { requestExplorerFileOpen } from "@/stores/workbench/explorer";
 import { FILES_SURFACE_ID } from "@/ui/features/files/filesSurface";
 import { requestPaneActivation } from "@/ui/workbench/routing";
 import type { SessionArtifactGroup } from "@/runtime/implementations/tauriCommands";
+import { isOperatorStoppedRuntime } from "./agentLifecycle";
 import type { NexusUi, NexusSessionLaneAuthority } from "./runtime";
 import { avatarForMember, type NexusAvatar } from "./store";
 import type { NexusMember, NexusRuntime, NexusSubagent, NexusThread } from "./model";
@@ -619,11 +620,13 @@ function buildAgentBriefContract({
         }
       : null;
 
+  const operatorStopped = isOperatorStoppedRuntime(runtime);
   const runtimeStopped = Boolean(
-    runtimePhase === "ready" && exactRuntime && runtime &&
-      (runtime.active === false ||
-        (runtime as { stoppedAt?: number | null }).stoppedAt != null ||
-        runtime.presence === "offline"),
+    operatorStopped ||
+      (runtimePhase === "ready" && exactRuntime && runtime &&
+        (runtime.active === false ||
+          (runtime as { stoppedAt?: number | null }).stoppedAt != null ||
+          runtime.presence === "offline")),
   );
   const heroActivity = runtimeStopped ? "stopped"
     : liveFacts.compactionActive || liveFacts.turnActive ? "active" : undefined;
@@ -728,7 +731,11 @@ function buildAgentBriefContract({
         id: "profile",
         title: "Profile",
         rows: [
-          { label: "Model", value: liveFacts.model.displayModel, mono: true },
+          {
+            label: runtimeStopped ? "Model (last known)" : "Model",
+            value: liveFacts.model.displayModel,
+            mono: true,
+          },
           { label: "Reasoning", value: liveFacts.model.effortLabel },
           ...(liveFacts.model.pendingSwitch
             ? [{ label: "Model switch", value: liveFacts.model.pendingSwitch }]
@@ -766,6 +773,9 @@ function buildAgentBriefContract({
           { label: "Harness", value: descriptor?.name ?? harness },
           { label: "Heartbeat", value: relTime(lastSeen) },
           { label: "Started", value: absTime(runtime?.startedAt) },
+          ...(operatorStopped
+            ? [{ label: "Supervision", value: "Stopped by operator" }]
+            : []),
           { label: "Runtimes", value: runtimes ? runtimes.length : "…" },
           ...(liveFacts.compactionLabel
             ? []

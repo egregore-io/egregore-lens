@@ -70,6 +70,24 @@ the current daemon name used only for a legacy roster row lacking an agent id.
 14. Historical PACT files are not renamed, deleted, or rewritten by any
     context action. Live identity deletion does not claim to erase external
     durable history.
+15. Operator Restart, Stop, and Resume (T-795) are gated strictly on a
+    backend-verified human Admin principal with `agent:lifecycle` (or covering
+    `admin:*`) scope (`status.agentLifecycleAuthorized === true`);
+    `status.writeAuthenticated` alone is insufficient and agent credentials with
+    admin tier are never treated as human. Actions address exact immutable
+    `(agentId, sessionId)` via `POST /api/v1/agents/:agentId/lifecycle` (strict
+    `{sessionId, action}` body, optional bounded `Idempotency-Key` header,
+    generic `202` acceptance receipt) and poll
+    `GET /api/v1/agents/:agentId/lifecycle/:commandId?sessionId=...` with target
+    matching and monotonic `revision`. Restart waits automatically for safe idle
+    with truthful closed `reason` labels (no force bypass); Stop runs
+    independently to preempt/cancel an active Restart (`cancelled`/`superseded`);
+    Resume appears when stopped/operator-stopped (`supervisionReport.reason:
+    "operator_stop"` distinguishes operator stop from offline) as a guarded
+    attempt. Lens retains canonical `(agentId, sessionId)` in open session
+    panes, keeps last-known model evidence labeled as history while stopped,
+    never infers `Ready` from `202`/`done`/`resumed`, and never fabricates
+    memory-freed/RSS numbers (no RSS/result field exists in this contract).
 
 ## Enforcement
 

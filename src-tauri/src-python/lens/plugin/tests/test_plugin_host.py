@@ -21,6 +21,8 @@ REPO_PLUGINS = Path(__file__).resolve().parents[5] / "plugins"
 NEXUS_COMMANDS = {
     "add_thread_member",
     "agent_launch",
+    "agent_lifecycle_status",
+    "agent_lifecycle_submit",
     "agent_runtimes",
     "agent_show",
     "channel_roster",

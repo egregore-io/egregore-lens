@@ -5,8 +5,31 @@ from typing import Any
 from urllib.parse import quote
 
 from ..errors import NexusError, NexusProtocolError, NexusUpstreamError, parse_gateway_error
-from ..models import Agent, AgentEnvelope, Ok, Runtime, RuntimesPage
+from ..models import (
+    Agent,
+    AgentEnvelope,
+    Ok,
+    Runtime,
+    RuntimeLifecycleAction,
+    RuntimeLifecycleReceipt,
+    RuntimeLifecycleStatus,
+    RuntimesPage,
+)
 from .base import Resource
+
+_VALID_OPERATOR_LIFECYCLE_ACTIONS = frozenset({"restart", "stop", "resume"})
+
+
+def _validate_exact_token(value: str, field: str) -> str:
+    if (
+        not isinstance(value, str)
+        or not value
+        or len(value) > 256
+        or value != value.strip()
+        or any(ord(ch) < 32 or ord(ch) == 127 for ch in value)
+    ):
+        raise NexusError(f"Invalid {field}", kind="user")
+    return value
 
 
 AGENT_NOT_FOUND_MESSAGE = "That agent no longer exists"
@@ -126,6 +149,76 @@ class AgentsResource(Resource):
 
     async def delete(self, agent: str) -> Ok:
         return await self._lifecycle(agent, "delete")
+
+    async def submit_lifecycle(
+        self,
+        agent_id: str,
+        session_id: str,
+        action: RuntimeLifecycleAction,
+        *,
+        idempotency_key: str | None = None,
+    ) -> RuntimeLifecycleReceipt:
+        exact_agent_id = _validate_exact_token(agent_id, "agentId")
+        exact_session_id = _validate_exact_token(session_id, "sessionId")
+        if action not in _VALID_OPERATOR_LIFECYCLE_ACTIONS:
+            raise NexusError(f"Unsupported lifecycle action: {action}", kind="user")
+        headers: dict[str, str] | None = None
+        if idempotency_key is not None:
+            exact_key = _validate_exact_token(idempotency_key, "Idempotency-Key")
+            headers = {"Idempotency-Key": exact_key}
+        transport = await self._transport()
+        payload = await transport.post(
+            f"/api/v1/agents/{quote(exact_agent_id, safe='')}/lifecycle",
+            {"sessionId": exact_session_id, "action": action},
+            headers=headers,
+            expected_status=202,
+        )
+        try:
+            return RuntimeLifecycleReceipt.model_validate(payload)
+        except Exception as error:
+            raise NexusProtocolError(
+                "Nexus Gateway returned an invalid lifecycle acceptance receipt"
+            ) from error
+
+    async def lifecycle_status(
+        self,
+        agent_id: str,
+        command_id: str,
+        session_id: str,
+        *,
+        expected_action: RuntimeLifecycleAction | None = None,
+    ) -> RuntimeLifecycleStatus:
+        exact_agent_id = _validate_exact_token(agent_id, "agentId")
+        exact_command_id = _validate_exact_token(command_id, "commandId")
+        exact_session_id = _validate_exact_token(session_id, "sessionId")
+        if (
+            expected_action is not None
+            and expected_action not in _VALID_OPERATOR_LIFECYCLE_ACTIONS
+        ):
+            raise NexusError(
+                f"Unsupported lifecycle action: {expected_action}", kind="user"
+            )
+        transport = await self._transport()
+        payload = await transport.get(
+            f"/api/v1/agents/{quote(exact_agent_id, safe='')}/lifecycle/{quote(exact_command_id, safe='')}",
+            params={"sessionId": exact_session_id},
+        )
+        try:
+            parsed = RuntimeLifecycleStatus.model_validate(payload)
+        except Exception as error:
+            raise NexusProtocolError(
+                "Nexus Gateway returned an invalid lifecycle status response"
+            ) from error
+        if (
+            parsed.command_id != exact_command_id
+            or parsed.agent_id != exact_agent_id
+            or parsed.session_id != exact_session_id
+            or (expected_action is not None and parsed.action != expected_action)
+        ):
+            raise NexusProtocolError(
+                "Nexus Gateway lifecycle status target mismatch"
+            )
+        return parsed
 
     async def _lifecycle(self, agent: str, action: str) -> Ok:
         transport = await self._transport()

@@ -148,6 +148,7 @@ function sourceAuthorityKey(status: NexusStatus | null): string | null {
   return JSON.stringify([
     status.gatewayUrl,
     status.writeAuthenticated === true,
+    status.agentLifecycleAuthorized === true,
     status.localOperatorName ?? null,
     status.localOperatorProject ?? null,
     normalizedSourceGeneration(status),

@@ -54,6 +54,14 @@ import {
   type NexusRuntime,
   type NexusSubagent,
 } from "../model";
+import {
+  agentLifecycleTargetKey,
+  exactRuntimeForAgentLifecycle,
+  formatAgentLifecycleStatus,
+  resolveAgentLifecycleAvailability,
+  type AgentLifecycleDisplay,
+  type AgentLifecycleOperation,
+} from "../agentLifecycle";
 import { SubagentListPopover } from "@/ui/features/subagents";
 import { Identicon } from "../identicon";
 import { AgentWaitingMark, Presence } from "../shared";
@@ -87,6 +95,10 @@ type DeleteState = {
   error: string | null;
 } | null;
 
+const EMPTY_LIFECYCLE_OPS: ReadonlyMap<string, AgentLifecycleOperation> =
+  new Map();
+const NOOP_LIFECYCLE_SUB = () => () => {};
+
 export function makeRailSection(ui: NexusUi) {
   return function NexusRailSection() {
     const snapshot = useNexusSnapshot(ui.store);
@@ -104,6 +116,11 @@ export function makeRailSection(ui: NexusUi) {
       ),
       () => streamVersionRef.current,
       () => 0,
+    );
+    const lifecycleOps = useSyncExternalStore(
+      ui.subscribeAgentLifecycle ?? NOOP_LIFECYCLE_SUB,
+      ui.getAgentLifecycleSnapshot ?? (() => EMPTY_LIFECYCLE_OPS),
+      () => EMPTY_LIFECYCLE_OPS,
     );
     // Rows peek at their agent or channel on the connected Gateway (Earl: every chip peeks).
     const peekGateway = snapshot.status?.connected === true ? snapshot.status.gatewayUrl ?? null : null;
@@ -458,6 +475,31 @@ export function makeRailSection(ui: NexusUi) {
                   capturedSourceEpoch,
                   member,
                 });
+              const exactLifecycleRuntime = exactRuntimeForAgentLifecycle(
+                member,
+                snapshot.runtimes,
+              );
+              const lifecycleOp =
+                peekGateway && member.agentId && member.sessionId
+                  ? (lifecycleOps.get(
+                      agentLifecycleTargetKey(
+                        peekGateway,
+                        member.agentId,
+                        member.sessionId,
+                      ),
+                    ) ?? null)
+                  : null;
+              const lifecycleAvail = resolveAgentLifecycleAvailability({
+                status: snapshot.status,
+                offline: agentActionsDisabled,
+                member,
+                runtime: exactLifecycleRuntime,
+                operation: lifecycleOp,
+              });
+              const lifecycleDisplay = formatAgentLifecycleStatus(lifecycleOp);
+              const canInvokeLifecycle = Boolean(
+                lifecycleAvail.authorized && ui.runAgentLifecycleAction,
+              );
               return (
               <AgentRow
                 key={`${member.agentId ?? "agent"}:${member.sessionId}`}
@@ -472,6 +514,8 @@ export function makeRailSection(ui: NexusUi) {
                 compaction={activeCompaction}
                 waitingCount={waitingCount}
                 subagents={subagents}
+                lifecycleDisplay={agentActionsDisabled ? null : lifecycleDisplay}
+                operatorStopped={!agentActionsDisabled && lifecycleAvail.isOperatorStopped}
                 renaming={agentActionsDisabled ? null : agentMenu.agentRenaming}
                 onOpen={() => {
                   if (offline) {
@@ -499,6 +543,33 @@ export function makeRailSection(ui: NexusUi) {
                     });
                   }
                 }}
+                onRestart={
+                  canInvokeLifecycle && lifecycleAvail.canRestart
+                    ? () => {
+                        void ui
+                          .runAgentLifecycleAction!(member, "restart")
+                          .catch(() => undefined);
+                      }
+                    : undefined
+                }
+                onStop={
+                  canInvokeLifecycle && lifecycleAvail.canStop
+                    ? () => {
+                        void ui
+                          .runAgentLifecycleAction!(member, "stop")
+                          .catch(() => undefined);
+                      }
+                    : undefined
+                }
+                onResume={
+                  canInvokeLifecycle && lifecycleAvail.canResume
+                    ? () => {
+                        void ui
+                          .runAgentLifecycleAction!(member, "resume")
+                          .catch(() => undefined);
+                      }
+                    : undefined
+                }
                 onRename={() => agentMenu.startRename(member)}
                 onKill={() => agentMenu.startKill(member)}
                 onDelete={() => agentMenu.startDelete(member)}
@@ -837,10 +908,15 @@ function AgentRow({
   compaction = null,
   waitingCount = 0,
   subagents = [],
+  lifecycleDisplay = null,
+  operatorStopped = false,
   renaming,
   onOpen,
   onOpenInMain,
   onOpenInRail,
+  onRestart,
+  onStop,
+  onResume,
   onRename,
   onKill,
   onDelete,
@@ -860,10 +936,15 @@ function AgentRow({
   compaction?: NexusCompactionEpisode | null;
   waitingCount?: number;
   subagents?: readonly NexusSubagent[];
+  lifecycleDisplay?: AgentLifecycleDisplay | null;
+  operatorStopped?: boolean;
   renaming: AgentRenameState;
   onOpen: () => void;
   onOpenInMain: () => void;
   onOpenInRail: () => void;
+  onRestart?: () => void;
+  onStop?: () => void;
+  onResume?: () => void;
   onRename: () => void;
   onKill: () => void;
   onDelete: () => void;
@@ -960,7 +1041,23 @@ function AgentRow({
               <span className="nx-sess-sub">
                 {member.agent} / {shortSession(member.sessionId)}
               </span>
-              {!readOnly && member.currentWork?.trim() ? (
+              {!readOnly && lifecycleDisplay ? (
+                <span
+                  className={`nx-rail-lifecycle-badge nx-rail-lifecycle-badge--${lifecycleDisplay.tone}`}
+                  data-testid={`nexus-rail-lifecycle-${member.agentId ?? member.name}`}
+                  title={lifecycleDisplay.detailLabel}
+                >
+                  {lifecycleDisplay.shortLabel}
+                </span>
+              ) : !readOnly && operatorStopped ? (
+                <span
+                  className="nx-rail-lifecycle-badge nx-rail-lifecycle-badge--done"
+                  data-testid={`nexus-rail-lifecycle-${member.agentId ?? member.name}`}
+                  title="Stopped by operator"
+                >
+                  Stopped
+                </span>
+              ) : !readOnly && member.currentWork?.trim() ? (
                 <span className="nx-sess-activity">
                   {agentActivityLine(member)}
                 </span>
@@ -974,6 +1071,9 @@ function AgentRow({
           <AgentContextMenuContent
             onOpenInMain={onOpenInMain}
             onOpenInRail={onOpenInRail}
+            onRestart={onRestart}
+            onStop={onStop}
+            onResume={onResume}
             onRename={onRename}
             onKill={onKill}
             onDelete={onDelete}

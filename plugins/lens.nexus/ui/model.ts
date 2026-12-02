@@ -57,6 +57,12 @@ export function memberIdentity(member: NexusMember): string {
   return member.identity || member.name;
 }
 
+export type NexusSupervisionReport = {
+  state?: string | null;
+  reason?: string | null;
+  detail?: string | null;
+};
+
 export type NexusRuntime = {
   // Live rows carry runtimeId/agentId/active and no name (re-pinned 2026-07-05).
   name?: string | null;
@@ -75,6 +81,8 @@ export type NexusRuntime = {
   model?: string | null;
   /** Canonical optional report; decode before using IPC data as display evidence. */
   modelReport?: unknown;
+  /** Optional daemon supervision report (`reason: "operator_stop"` distinguishes operator stop). */
+  supervisionReport?: NexusSupervisionReport | null;
   subagents?: readonly NexusSubagent[];
 };
 
@@ -229,6 +237,10 @@ export type NexusStatus = {
    * (nexus_human + nexus_csrf) pair or a bearer for the CURRENT gateway.
    * Absent (older backend) reads as false — fail closed toward sign-in. */
   writeAuthenticated?: boolean;
+  /** True ONLY when backend verified a human Admin principal with
+   * `agent:lifecycle` (or covering `admin:*`) scope. `writeAuthenticated`
+   * alone is insufficient for T-795 operator lifecycle controls. */
+  agentLifecycleAuthorized?: boolean;
   /** Opaque backend source generation witness for the current Gateway/auth scope. */
   sourceGeneration?: string | null;
 };

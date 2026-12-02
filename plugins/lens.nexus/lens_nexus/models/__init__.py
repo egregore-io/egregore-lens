@@ -1,4 +1,16 @@
-from .agents import Agent, AgentEnvelope, Runtime, RuntimesPage
+from .agents import (
+    Agent,
+    AgentEnvelope,
+    Runtime,
+    RuntimeLifecycleAction,
+    RuntimeLifecycleJournalStatus,
+    RuntimeLifecyclePhase,
+    RuntimeLifecycleReason,
+    RuntimeLifecycleReceipt,
+    RuntimeLifecycleStatus,
+    RuntimesPage,
+    SupervisionReport,
+)
 from .common import Ok, Status, WireModel
 from .events import Event, ToolCall
 from .identity import Identity, Member, MembersPage
@@ -60,7 +72,14 @@ __all__ = [
     "TerminalCommandReceipt",
     "QueueSnapshot",
     "Runtime",
+    "RuntimeLifecycleAction",
+    "RuntimeLifecycleJournalStatus",
+    "RuntimeLifecyclePhase",
+    "RuntimeLifecycleReason",
+    "RuntimeLifecycleReceipt",
+    "RuntimeLifecycleStatus",
     "RuntimesPage",
+    "SupervisionReport",
     "SearchPage",
     "SessionModelCatalog",
     "SessionModelCatalogAvailability",

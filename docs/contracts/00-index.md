@@ -214,6 +214,17 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 ## Update log
 
+- 2026-12-02 — T-795 updates [C27](./nexus-agent-context-actions.md) and
+  [C32](./nexus-python-client-boundary.md#operator-runtime-lifecycle-t-795):
+  adds operator-only Restart, Stop, and Resume controls gated on verified human
+  Admin + `agent:lifecycle`/`admin:*` scope (`agentLifecycleAuthorized`, never
+  `writeAuthenticated` alone), exact `(agentId, sessionId)` POST/GET lifecycle
+  routes with optional `Idempotency-Key`, monotonic revision polling,
+  independent Stop preemption of waiting Restart, `supervisionReport`
+  (`operator_stop`) preservation, history-labeled stopped model evidence, no
+  inferred `Ready` from `202`/`resumed`, and no fabricated RSS/memory-freed
+  claims.
+
 - 2026-11-30 — T-481 / T-510 / T-613: [Agent & channel peek cards](./agent-peek-chat.md) updates `@agent`/`#channel` chips so click always navigates directly while hover opens the full interactive peek, renders `<HarnessIcon />` instead of a text harness word in the peek header, reuses `queueProjection` / exact submission identity so agent replies and active or native-queued pending sends are never dropped; T-510 renders the `340px` structured task pop-out card on ticket click outside Action Board (with `ticketBrief` dated-heading parsing, latest non-status update summary, and cold-load focus onto `"Go to Action Board"` without stealing focus); T-613 keeps the collapsed `46px` left-rail spine visible with unclipped `<`/`>` navigation controls and disables/refuses left-rail toggles during locked Settings/Coding Mode takeovers ([titlebar-chip.md](./titlebar-chip.md)).
 
 - 2026-11-30 — T-594 updates [L7 I2](./overlay-host.md#3-invariants-testable-statements--each-becomes-a-conformance-test):

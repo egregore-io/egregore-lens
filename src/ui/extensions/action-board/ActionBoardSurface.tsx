@@ -676,6 +676,7 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
                         openId={selectedId}
                         onOpen={openTicket}
                         onMove={moveAction}
+                        onCreateSubtask={createSubtask}
                       />
                     ) : (
                       <KanbanBoard
@@ -948,6 +949,7 @@ function ActionBoardControls({
           <select aria-label="Group by" value={grouping}
             onChange={(event) => setActionRoute({ group: listGrouping(event.target.value), view: "list" })}>
             <option value="status">Status</option>
+            <option value="story">Stories</option>
             <option value="assignee">Assignee</option>
             <option value="priority">Priority</option>
           </select>

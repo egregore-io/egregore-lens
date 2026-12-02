@@ -108,7 +108,7 @@ describe("a click on a row", () => {
     expect(row.closest("[data-group]")?.getAttribute("data-group")).toBe("in_review");
     expect(within(row).getByText("infra")).toBeTruthy();
     expect(within(row).queryByText("type:bug")).toBeNull();
-    fireEvent.click(within(row).getByRole("button", { name: /parent T-1/i }));
+    fireEvent.click(within(row).getByRole("button", { name: /story T-1/i }));
     expect(openInRail).toHaveBeenCalledOnce();
     expect(openInRail).toHaveBeenCalledWith("T-1", null);
   });
@@ -241,7 +241,7 @@ describe("the Board card", () => {
     const card = screen.getByRole("button", { name: "Open T-2 Child" });
     expect(card.closest("[data-column]")?.getAttribute("data-column")).toBe("in_progress");
     expect(within(card).getByText("gateway")).toBeTruthy();
-    const crumb = within(card).getByRole("button", { name: /parent T-1/i });
+    const crumb = within(card).getByRole("button", { name: /story T-1/i });
     fireEvent.click(crumb);
     fireEvent.click(crumb, { metaKey: true });
     fireEvent(crumb, new MouseEvent("auxclick", { bubbles: true, button: 1 }));

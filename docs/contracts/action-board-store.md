@@ -501,6 +501,34 @@ the same verbs):
   ticket's column `kind` beside its `status` id (a custom column's id says
   nothing on its own).
 
+## Kinds and Group into a story (redesign iteration 2)
+
+Ruling 2 (Earl, 2 Dec 2026): epic, story and ticket are one record with a
+kind. There is no story table.
+
+- **Kind.** `ActionItem.kind` is `epic`, `story` or `ticket` (in `item_json`;
+  a row from before the field, or any other value, reads `ticket`). An
+  explicit unknown kind on create or update is refused. Every kind has the
+  same core (column, owner, discussion, links, subtasks by `parent_id`, one
+  level, as above).
+- **What holds subtasks.** For grouping and progress a record is a story when
+  its kind is `story` or `epic`, or when it has subtasks on the board (an
+  older parent ticket). Progress for Group by Stories (C-105): subtasks in a
+  review or done column, out of those not dropped.
+- **Group into a story** (C-107): `projects.action_items_group_into_story
+  {project_id, title, item_ids, status?}` → `{story, items}`, bound as
+  `actionItems.groupIntoStory` (optional on the runtime: a runtime without it
+  refuses in the board with nothing sent). One write transaction creates a
+  record of kind `story` (title 1 to 300 characters, the given column of the
+  project's board or its start column) and sets each picked ticket's
+  `parent_id` to it. Each ticket keeps its id, alias, column, updates and
+  discussion. Refused as a whole, writing and sending nothing, when no ticket
+  or a repeated one is given, or a ticket is missing, of another project, in
+  Ideas, a story or epic, or has subtasks of its own. On commit it emits one
+  `action_items_changed {id: <story>, created: true, grouped: [ids]}`. The
+  renderer store applies the answer only on the visit it was sent on
+  (`groupActionBoardItemsIntoStory`).
+
 ## Comment threads on tasks
 
 Discussions about a task are core [comment threads](./comment-threads.md)

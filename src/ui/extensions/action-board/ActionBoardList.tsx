@@ -1,4 +1,4 @@
-import { Button, IconButton } from "@/ui/design/primitives";
+import { Button, IconButton, Input } from "@/ui/design/primitives";
 import { TicketPresenter } from "@/ui/design/patterns";
 // Each ticket occupies its own row in the current project grouping.
 import { blockedTitle } from "./ActionBoardBlockedMark";
@@ -6,7 +6,7 @@ import { QuickAddButton, QuickAddForm, type QuickCreate } from "./ActionBoardCre
 import { BoardRowMenu, useBoardRowCloseHost } from "./ActionBoardRowMenu";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import {
-  Ban, ChevronDown, ChevronRight, Clock, Eye, Filter, Flag, MessageCircle, Tag, User, UserRound, X,
+  Ban, ChevronDown, ChevronRight, Clock, Eye, Filter, Flag, Layers, MessageCircle, Plus, Tag, User, UserRound, X,
 } from "lucide-react";
 import { Identicon } from "@/ui/design/primitives";
 import { cn } from "@/lib/utils";
@@ -35,6 +35,7 @@ import {
   listSignals,
   subtaskProgress,
   statusGroups,
+  storyGroups,
   priorityGroups,
   summaryCounts,
   timeInStatusMs,
@@ -45,8 +46,8 @@ import {
   type NeedsYouReason,
   type SummaryFilter,
 } from "./actionBoardListModel";
-import { BoardGestureRefused, NO_DONE_COLUMN, captureBoardIntent, isDone, itemKind, reportBoardGesture, useActionColumnsRevision, useActionColumnScopes, type BoardIntent } from "./actionBoardColumns";
-import { backendRefusalText } from "./actionBoardStore";
+import { BoardGestureRefused, NO_DONE_COLUMN, captureBoardIntent, dispatchBoardGesture, isDone, itemKind, reportBoardGesture, useActionColumnsRevision, useActionColumnScopes, type BoardIntent } from "./actionBoardColumns";
+import { backendRefusalText, gestureVisit, groupActionBoardItemsIntoStory } from "./actionBoardStore";
 import { PriorityGlyph, StatusRing, TicketTags } from "./ActionBoardShared";
 import { TaskTypeGlyph } from "./ActionBoardTaskOpen";
 import { semanticDestination } from "./ActionBoardViews";
@@ -55,10 +56,10 @@ import { ticketTargetOf, type TicketTarget } from "./actionBoardTicketOpen";
 import "./action-board-list.css";
 import "./action-board-i2.css";
 
-export type ListGrouping = "status" | "assignee" | "priority";
+export type ListGrouping = "status" | "story" | "assignee" | "priority";
 
 export function listGrouping(value: unknown): ListGrouping {
-  return value === "assignee" || value === "priority" ? value : "status";
+  return value === "assignee" || value === "priority" || value === "story" ? value : "status";
 }
 
 // --- Folds, remembered per board in this browser (the List view's own key) --
@@ -150,6 +151,8 @@ export type ActionBoardListProps = {
   variant?: "tab" | "widget";
   /** Widget: the most rows drawn per group before "N more". */
   rowCap?: number;
+  /** Group by Stories: Add subtask at the end of each story (C-106). */
+  onCreateSubtask?(story: ActionItem, title: string, intent: BoardIntent): Promise<void>;
 };
 
 /** What a list or board reads for its marks: the clock, the scope and each ticket's discussion. */
@@ -168,7 +171,7 @@ export function useListContext(scope: string | null): ListContext {
 }
 
 export function ActionBoardList({
-  items, allItems, scope = null, grouping = "status", openId, onOpen, onMove, onRefreshAfterWrite, onQuickCreate, search = "", hideSummary = false, hideEmptyGroups = false, variant = "tab", rowCap,
+  items, allItems, scope = null, grouping = "status", openId, onOpen, onMove, onRefreshAfterWrite, onQuickCreate, onCreateSubtask, search = "", hideSummary = false, hideEmptyGroups = false, variant = "tab", rowCap,
 }: ActionBoardListProps) {
   // The board's own tickets: a project board counts and offers only its project's (the store holds every project's).
   const whole = useMemo(() => {
@@ -185,11 +188,26 @@ export function ActionBoardList({
 
   const kept = useMemo(() => filterListItems(items, filter, ctx), [items, filter, ctx]);
   const includeEmpty = Boolean(onQuickCreate && !hideEmptyGroups && !search.trim() && !listFilterActive(filter));
+  const filtering = Boolean(search.trim()) || listFilterActive(filter) || items.length !== whole.length;
   const groups = useMemo(() => {
     if (grouping === "assignee") return assigneeGroups(kept);
     if (grouping === "priority") return priorityGroups(kept);
+    if (grouping === "story") return storyGroups(kept, whole, filtering);
     return statusGroups(kept, ctx, includeEmpty);
-  }, [grouping, kept, ctx, includeEmpty, columnsRevision]);
+  }, [grouping, kept, whole, filtering, ctx, includeEmpty, columnsRevision]);
+  // Group into a story (C-107): the loose tickets picked, and the story's name.
+  const [picking, setPicking] = useState<{ intent: BoardIntent; ids: ReadonlySet<string>; title: string } | null>(null);
+  const [addingSubtask, setAddingSubtask] = useState<{ story: string; intent: BoardIntent } | null>(null);
+  const canGroup = Boolean(onMove && scope !== null && variant === "tab");
+  const createStory = () => {
+    if (!picking || !picking.title.trim() || picking.ids.size === 0) return;
+    const { intent, ids, title } = picking;
+    setError(null);
+    const pending = dispatchBoardGesture(intent, () => groupActionBoardItemsIntoStory(
+      { project_id: scope ?? "", title: title.trim(), item_ids: [...ids] }, gestureVisit(intent),
+    )).then(() => setPicking(null));
+    reportBoardGesture(intent, pending, setError, backendRefusalText);
+  };
   const counts = useMemo(() => summaryCounts(whole, ctx), [whole, ctx]);
   const signals = useMemo(() => listSignals(ctx), [ctx]);
   const byId = useMemo(() => new Map(whole.map((item) => [item.id, item])), [whole]);
@@ -241,7 +259,13 @@ export function ActionBoardList({
         const shown = capped && !expanded.has(group.id) ? group.rows.slice(0, rowCap) : group.rows;
         return (
           <section key={group.id} className="lens-abl-group" data-group={group.id} data-kind={group.kind} data-folded={folded || undefined}>
-            <GroupHeader group={group} folded={folded} scope={scope} onToggle={() => folds.toggle(group)}
+            <GroupHeader group={group} folded={folded} scope={scope} onToggle={() => folds.toggle(group)} onOpen={openRow}
+              grouping={group.kind === "loose" && canGroup ? (
+                <GroupIntoStory picking={picking} count={group.rows.length}
+                  onStart={() => { if (folded) folds.toggle(group); setPicking({ intent: captureBoardIntent(scope ?? "", ""), ids: new Set(), title: "" }); }}
+                  onTitle={(title) => setPicking((current) => current && { ...current, title })}
+                  onCreate={createStory} onCancel={() => setPicking(null)} />
+              ) : null}
               quickAdd={onQuickCreate && group.status && group.kind === "status" && group.status !== "__unplaced" ? <QuickAddButton name={group.label}
                 open={adding?.target === group.status} onToggle={() => {
                   if (folded) folds.toggle(group);
@@ -253,10 +277,25 @@ export function ActionBoardList({
             {folded ? null : (
               <div className="lens-abl-body">
                 {shown.map(item => (
-                  <ListRow key={item.id} item={item} parent={item.parent_id ? byId.get(item.parent_id) : undefined}
-                    widgetSubtasks={widgetStories?.get(item.id)} widget={variant === "widget"}
+                  <ListRow key={item.id} item={item} parent={item.parent_id && group.kind !== "story" ? byId.get(item.parent_id) : undefined}
+                    widgetSubtasks={widgetStories?.get(item.id)} widget={variant === "widget"} level={group.kind === "story" ? 1 : 0}
+                    pick={group.kind === "loose" && picking ? {
+                      checked: picking.ids.has(item.id),
+                      onToggle: () => setPicking((current) => current && { ...current, ids: toggled(current.ids, item.id) }),
+                    } : undefined}
                     selected={openId === item.id} groupedByStatus={group.kind === "status"} {...rowProps} />
                 ))}
+                {group.kind === "story" && group.story && onCreateSubtask ? (
+                  <AddSubtaskRow story={group.story}
+                    open={addingSubtask?.story === group.story.id}
+                    onOpen={() => setAddingSubtask({ story: group.story!.id, intent: captureBoardIntent(group.story!.egregoreProjectId || "", group.story!.id) })}
+                    onClose={() => setAddingSubtask(null)}
+                    onCreate={(title) => {
+                      const intent = addingSubtask?.intent ?? captureBoardIntent(group.story!.egregoreProjectId || "", group.story!.id);
+                      setError(null);
+                      reportBoardGesture(intent, onCreateSubtask(group.story!, title, intent), setError, backendRefusalText);
+                    }} />
+                ) : null}
                 {capped && !expanded.has(group.id) ? (
                   <MoreLine label={`${group.rows.length - rowCap!} more`} onClick={() => setExpanded(current => toggled(current, group.id))} />
                 ) : null}
@@ -280,7 +319,16 @@ function toggled(set: ReadonlySet<string>, key: string): ReadonlySet<string> {
 
 // --- Header pieces ------------------------------------------------------------
 
-function GroupHeader({ group, folded, scope, onToggle, quickAdd }: { quickAdd?: ReactNode; group: ListGroup; folded: boolean; scope: string | null; onToggle(): void }) {
+function GroupHeader({ group, folded, scope, onToggle, onOpen, quickAdd, grouping }: {
+  quickAdd?: ReactNode;
+  grouping?: ReactNode;
+  group: ListGroup;
+  folded: boolean;
+  scope: string | null;
+  onToggle(): void;
+  onOpen?: RowProps["onOpen"];
+}) {
+  if (group.kind === "story" && group.story) return <StoryHeader group={group} story={group.story} folded={folded} onToggle={onToggle} onOpen={onOpen} />;
   const lead = group.status ? <StatusRing status={group.status} scope={scope ?? ""} />
     : group.priority ? <PriorityGlyph quiet priority={group.priority} />
     : group.assignee ? <Identicon tone="neutral" seed={isPersonAssignee(group.assignee) ? "You" : group.assignee} className="lens-abl-av" />
@@ -301,7 +349,105 @@ function GroupHeader({ group, folded, scope, onToggle, quickAdd }: { quickAdd?: 
       <span className="lens-abl-gc">{group.rows.length}</span>
       {group.uncounted ? <UncountedTag /> : null}
       {quickAdd}
+      {grouping}
     </header>
+  );
+}
+
+/** A story's header (Group by Stories): its chip, title, progress and owner; the title opens the story. */
+function StoryHeader({ group, story, folded, onToggle, onOpen }: {
+  group: ListGroup;
+  story: ActionItem;
+  folded: boolean;
+  onToggle(): void;
+  onOpen?: RowProps["onOpen"];
+}) {
+  const progress = group.progress;
+  const title = actionDisplayTitle(story);
+  return (
+    <header className="lens-abl-gh lens-board-story-head" onClick={onToggle}>
+      <Button variant="quiet" size="xs" type="button" className="lens-abl-gcar" aria-expanded={!folded}
+        aria-label={`${folded ? "Unfold" : "Fold"} ${title}`}
+        onClick={(event) => { event.stopPropagation(); onToggle(); }}>
+        <ChevronRight aria-hidden="true" />
+      </Button>
+      <span className="lens-board-story-chip" data-kind={story.kind}>{story.ref ?? (story.kind === "epic" ? "Epic" : "Story")}</span>
+      <button type="button" className="lens-board-story-title" title={`Open ${title}`}
+        onClick={(event) => { event.stopPropagation(); onOpen?.(story.id, ticketTargetOf(event), event.currentTarget); }}>
+        {title}
+      </button>
+      {progress ? (
+        <span className="lens-board-story-progress" role="img" aria-label={`${progress.done} of ${progress.total} subtasks in review or done`}
+          title={`${progress.done} of ${progress.total} subtasks in review or done`}>
+          <i><b style={{ inlineSize: `${Math.round((progress.done / progress.total) * 100)}%` }} /></i>
+          {progress.done}/{progress.total}
+        </span>
+      ) : <span className="lens-board-story-progress" data-empty="true">no subtasks</span>}
+      <Owner item={story} reviewing={false} />
+    </header>
+  );
+}
+
+/** "Not in a story": Group into a story… then pick tickets, name the story, Create. */
+function GroupIntoStory({ picking, count, onStart, onTitle, onCreate, onCancel }: {
+  picking: { ids: ReadonlySet<string>; title: string } | null;
+  count: number;
+  onStart(): void;
+  onTitle(title: string): void;
+  onCreate(): void;
+  onCancel(): void;
+}) {
+  if (!picking) {
+    return (
+      <Button variant="outline" size="xs" type="button" className="lens-board-group-story" disabled={count === 0}
+        title="Pick tickets, name the story: they become its subtasks and keep their history"
+        onClick={(event) => { event.stopPropagation(); onStart(); }}>
+        <Layers aria-hidden="true" className="lens-abl-i" />Group into a story…
+      </Button>
+    );
+  }
+  const ready = picking.title.trim() && picking.ids.size > 0;
+  return (
+    <span className="lens-board-group-story-form" role="group" aria-label="Group into a story" onClick={(event) => event.stopPropagation()}>
+      <Input autoFocus aria-label="Story name" placeholder="Name the story" maxLength={300} value={picking.title}
+        onChange={(event) => onTitle(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && ready) onCreate();
+          if (event.key === "Escape") { event.stopPropagation(); onCancel(); }
+        }} />
+      <span className="lens-board-group-story-n">{picking.ids.size} picked</span>
+      <Button variant="primary" size="xs" type="button" disabled={!ready} onClick={onCreate}>Create story</Button>
+      <Button variant="ghost" size="xs" type="button" onClick={onCancel}>Cancel</Button>
+    </span>
+  );
+}
+
+/** The last line of a story (C-106): Add subtask, then a title and Enter. */
+function AddSubtaskRow({ story, open, onOpen, onClose, onCreate }: {
+  story: ActionItem;
+  open: boolean;
+  onOpen(): void;
+  onClose(): void;
+  onCreate(title: string): void;
+}) {
+  if (!open) {
+    return (
+      <Button variant="quiet" size="xs" type="button" className="lens-board-add-subtask" onClick={onOpen}>
+        <Plus aria-hidden="true" className="lens-abl-i" />Add subtask
+      </Button>
+    );
+  }
+  return (
+    <span className="lens-board-add-subtask lens-board-add-subtask-form">
+      <Plus aria-hidden="true" className="lens-abl-i" />
+      <Input autoFocus aria-label={`New subtask of ${actionDisplayTitle(story)}`} placeholder="Subtask title, then Enter" maxLength={300}
+        onKeyDown={(event) => {
+          const title = event.currentTarget.value.trim();
+          if (event.key === "Enter" && title) { event.currentTarget.value = ""; onCreate(title); }
+          if (event.key === "Escape") { event.stopPropagation(); onClose(); }
+        }}
+        onBlur={(event) => { if (!event.currentTarget.value.trim()) onClose(); }} />
+    </span>
   );
 }
 
@@ -456,14 +602,19 @@ function FilterMenu(props: FilterMenuProps) {
 
 // --- The row ----------------------------------------------------------------------
 
+/**
+ * The story mark (C-108): a subtask's story, as one chip on list rows and
+ * Kanban cards alike (the same component). Click opens the story.
+ */
 export function ParentCrumb({ parent, onOpen }: { parent?: ActionItem; onOpen: RowProps["onOpen"] }) {
   if (!parent) return null;
   const ref = parent.ref || actionDisplayTitle(parent);
   return (
-    <Button variant="quiet" size="xs" type="button" className="lens-abl-crumb" aria-label={`Open parent ${ref}`}
-      title={`Part of ${ref} · ${actionDisplayTitle(parent)} (${statusLabel(parent.status, parent)})`}
+    <Button variant="quiet" size="xs" type="button" className="lens-abl-crumb lens-board-story-chip" data-kind={parent.kind}
+      aria-label={`Open story ${ref}`}
+      title={`Story ${ref} · ${actionDisplayTitle(parent)} (${statusLabel(parent.status, parent)})`}
       {...linkActivation((alternate, from) => onOpen(parent.id, alternate ? "popup" : "rail", from))}>
-      {ref}<ChevronRight aria-hidden="true" />
+      {ref}
     </Button>
   );
 }
@@ -483,13 +634,17 @@ type RowProps = {
   onCloseTicket?(item: ActionItem, invoker?: HTMLElement | null): void;
   onReopenTicket?(item: ActionItem): void;
   onMoveToIdeas?(item: ActionItem): void;
+  /** Indent: 1 for a subtask under its story (Group by Stories). */
+  level?: 0 | 1;
+  /** Picking tickets for Group into a story: a click picks instead of opening. */
+  pick?: { checked: boolean; onToggle(): void };
 };
 
 const KIND_WORD: Record<string, string> = { review: "In review", active: "In progress", waiting: "Blocked", not_started: "Not started", done: "Done", dropped: "Dropped" };
 
 /** One ticket: the same cells in the same order on every line; an empty field leaves its slot empty. */
 const ListRow = memo(function ListRow({
-  item, now, signals, discussions, selected, groupedByStatus, widget, widgetSubtasks, parent, onOpen, onMove, onCloseTicket, onReopenTicket, onMoveToIdeas,
+  item, now, signals, discussions, selected, groupedByStatus, widget, widgetSubtasks, parent, onOpen, onMove, onCloseTicket, onReopenTicket, onMoveToIdeas, level = 0, pick,
 }: RowProps) {
   const title = actionDisplayTitle(item);
   const kind = itemKind(item);
@@ -506,7 +661,8 @@ const ListRow = memo(function ListRow({
   const done = isDone(item);
   const open = (event: ReactMouseEvent<HTMLElement>) => {
     if ((event.target as Element).closest("button, a, input, [role='menu']")) return;
-    onOpen(item.id, ticketTargetOf(event), event.currentTarget);
+    if (pick) pick.onToggle();
+    else onOpen(item.id, ticketTargetOf(event), event.currentTarget);
   };
   return (
     <TicketPresenter
@@ -519,7 +675,8 @@ const ListRow = memo(function ListRow({
       selected={selected}
       data-you={reason ? "true" : undefined}
       data-kind={kind}
-      data-level="0"
+      data-level={level}
+      data-picking={pick ? "true" : undefined}
       data-has-menu={onCloseTicket && onReopenTicket ? "true" : undefined}
       onClick={open}
       onAuxClick={(event) => { if (event.button === 1) open(event); }}
@@ -531,7 +688,10 @@ const ListRow = memo(function ListRow({
       }}
     >
       <span className="lens-abl-st" data-status-group={groupedByStatus || undefined}>
-        {onMove ? (
+        {pick ? (
+          <input type="checkbox" className="lens-board-pick" aria-label={`Pick ${item.ref ? `${item.ref} ` : ""}${title}`}
+            checked={pick.checked} onChange={pick.onToggle} />
+        ) : onMove ? (
           <IconButton type="button" title={blocked ? blocker : done ? "Reopen" : "Mark done"} data-blocked={blocked || undefined}
             aria-description={blocked ? blocker : undefined} aria-label={done ? `Reopen ${title}` : `Mark ${title} done`}
             onClick={() => onMove(item)}>

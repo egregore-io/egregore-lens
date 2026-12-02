@@ -113,3 +113,41 @@
     .lens-board-idea-acts { opacity: 1; }
   }
 }
+
+@layer lens-features {
+  /* ---------- Stories (Group by Stories, the story mark) ---------- */
+  .lens-board-story-chip,
+  .lens-abl .lens-abl-crumb.lens-board-story-chip,
+  .lens-abc .lens-abl-crumb.lens-board-story-chip {
+    display: inline-flex; align-items: center; flex: 0 0 auto; block-size: 18px; padding: 0 var(--lens-space-1);
+    border: 1px solid var(--lens-border-default); border-radius: var(--lens-radius-xs);
+    background: var(--lens-surface-subtle); color: var(--lens-text-secondary);
+    font: var(--lens-text-micro) var(--lens-font-mono); white-space: nowrap;
+  }
+  .lens-board-story-head { gap: var(--lens-space-2); }
+  .lens-board-story-head .lens-board-story-chip { block-size: 20px; font-size: var(--lens-text-xs); }
+  .lens-board-story-title {
+    flex: 1 1 auto; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    border: 0; background: transparent; padding: 0; color: var(--lens-text-primary); font: inherit; font-weight: 600; text-align: start; cursor: pointer;
+  }
+  .lens-board-story-title:hover { text-decoration: underline; }
+  .lens-board-story-progress {
+    display: inline-flex; align-items: center; gap: var(--lens-space-1); flex: 0 0 auto;
+    font: var(--lens-text-micro) var(--lens-font-mono); color: var(--lens-text-muted); font-variant-numeric: tabular-nums;
+  }
+  .lens-board-story-progress i { display: block; inline-size: 48px; block-size: 4px; border-radius: var(--lens-radius-full); background: var(--lens-border-default); overflow: hidden; }
+  .lens-board-story-progress b { display: block; block-size: 100%; border-radius: var(--lens-radius-full); background: var(--lens-good); }
+  .lens-abl-row[data-level="1"] { padding-inline-start: calc(var(--pad) + var(--lens-space-5)); }
+  .lens-abl .lens-board-add-subtask {
+    display: flex; align-items: center; gap: var(--lens-space-2); inline-size: 100%;
+    min-block-size: 32px; padding-inline: calc(var(--pad) + var(--lens-space-5)) var(--pad);
+    color: var(--lens-text-muted); justify-content: flex-start;
+  }
+  .lens-board-add-subtask-form input { flex: 1; min-inline-size: 0; }
+  .lens-board-group-story { margin-inline-start: auto; }
+  .lens-board-group-story-form { display: inline-flex; align-items: center; gap: var(--lens-space-2); margin-inline-start: auto; min-inline-size: 0; }
+  .lens-board-group-story-form input { inline-size: 14rem; min-inline-size: 0; }
+  .lens-board-group-story-n { font-size: var(--lens-text-xs); color: var(--lens-text-muted); white-space: nowrap; }
+  .lens-board-pick { inline-size: 14px; block-size: 14px; margin: 0; accent-color: var(--lens-text-primary); }
+  .lens-abl-row[data-picking] { cursor: pointer; }
+}

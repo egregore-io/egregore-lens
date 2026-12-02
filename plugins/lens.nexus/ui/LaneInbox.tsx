@@ -20,6 +20,7 @@
 // panel's own top occlusion and docked composer, measured, never assumed.
 import { createPortal } from "react-dom";
 import { useInboxHeaderSlot } from "./inboxHeaderSlot";
+import { useSurfaceFrameKey } from "@/ui/workbench/frame/surfaceHeader";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from "react";
 import {
   AlarmClock,
@@ -745,7 +746,9 @@ export function LaneInbox({
   );
 
   // v23 A-002: in the lane header when it offers a seat, else over the transcript.
-  const headerSlot = useInboxHeaderSlot(owner);
+  // Keyed by this tile's frame, so two tiles of one agent each get their own.
+  const frameKey = useSurfaceFrameKey();
+  const headerSlot = useInboxHeaderSlot(frameKey ?? owner);
   const seatTab = (tab: ReactNode) => (headerSlot ? createPortal(tab, headerSlot) : tab);
 
   return (

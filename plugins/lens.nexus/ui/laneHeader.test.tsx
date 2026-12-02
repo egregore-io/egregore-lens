@@ -117,6 +117,14 @@ describe("the lane's identity and state", () => {
     expect(item(decl, "inbox")).toMatchObject({ kind: "tool" });
   });
 
+  it("keys the header's inbox seat by the tile, so two tiles of one agent each get their own (gate 1 C1)", () => {
+    const first = item(header({ inboxSlotKey: "surface-a" }), "inbox");
+    const second = item(header({ inboxSlotKey: "surface-b" }), "inbox");
+    const owner = (entry: typeof first) => (entry?.content as { props: { owner: string } }).props.owner;
+    expect(owner(first)).toBe("surface-a");
+    expect(owner(second)).toBe("surface-b");
+  });
+
   it("shows the working time and offers interrupt only while working", () => {
     expect(item(header(), "interrupt")).toBeUndefined();
     const working = header({ turnActive: true, workingSince: 0, now: 125_000 });

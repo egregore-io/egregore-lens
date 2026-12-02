@@ -1740,6 +1740,149 @@ export function splitSurface(
   return { state: next, surfaceId: surface.id };
 }
 
+/** Swap two distinct surface IDs in place across a tile tree (no surfaces added or lost). */
+function swapSurfaceIdsInTree(
+  tree: TileNode,
+  firstId: string,
+  secondId: string,
+): TileNode {
+  if (tree.type === "leaf") {
+    const hasFirst = leafHasSurface(tree, firstId);
+    const hasSecond = leafHasSurface(tree, secondId);
+    if (!hasFirst && !hasSecond) return tree;
+    const swap = (id: string) =>
+      id === firstId ? secondId : id === secondId ? firstId : id;
+    return {
+      ...tree,
+      surfaceId: swap(tree.surfaceId),
+      ...(tree.tabSurfaceIds
+        ? { tabSurfaceIds: tree.tabSurfaceIds.map(swap) }
+        : {}),
+    };
+  }
+  const child0 = swapSurfaceIdsInTree(tree.children[0], firstId, secondId);
+  const child1 = swapSurfaceIdsInTree(tree.children[1], firstId, secondId);
+  if (child0 === tree.children[0] && child1 === tree.children[1]) return tree;
+  return { ...tree, children: [child0, child1] };
+}
+
+/**
+ * Pair an existing surface (`sourceSurfaceId`) with another open surface
+ * (`companionSurfaceId`) in the SAME region by moving the companion out of its
+ * tab slot into a new split leaf beside `sourceSurfaceId`. No new surface is
+ * created. Returns `state` unchanged if either surface is missing, equal, or
+ * sits in a different region.
+ */
+export function pairSurfaces(
+  state: WorkbenchLayoutState,
+  sourceSurfaceId: string,
+  companionSurfaceId: string,
+  direction: TileDirection,
+  ids: IdFactory,
+): WorkbenchLayoutState {
+  if (!sourceSurfaceId || !companionSurfaceId) return state;
+  if (sourceSurfaceId === companionSurfaceId) return state;
+  if (!state.surfaces[sourceSurfaceId] || !state.surfaces[companionSurfaceId]) {
+    return state;
+  }
+  const sourceRegionId = findSurfaceRegion(state, sourceSurfaceId);
+  const companionRegionId = findSurfaceRegion(state, companionSurfaceId);
+  if (!sourceRegionId || !companionRegionId || sourceRegionId !== companionRegionId) {
+    return state;
+  }
+  const region = cloneRegion(state.regions[sourceRegionId]);
+  if (!region.tree) return state;
+
+  const detached = closeLeaf(region.tree, companionSurfaceId);
+  if (!detached || !findLeaf(detached, sourceSurfaceId)) return state;
+
+  const companionLeaf: TileLeaf = {
+    id: ids("leaf"),
+    type: "leaf",
+    surfaceId: companionSurfaceId,
+  };
+  const sourceTree = activateSurfaceInTree(detached, sourceSurfaceId);
+  const tree = splitLeaf(
+    sourceTree,
+    sourceSurfaceId,
+    direction,
+    companionLeaf,
+    ids("split"),
+    "after",
+  );
+  if (tree === sourceTree) return state;
+
+  let next = withRegion(state, sourceRegionId, {
+    ...region,
+    tree,
+    activeSurfaceId: companionSurfaceId,
+  });
+  next = {
+    ...next,
+    activeRegionId: sourceRegionId,
+    activeSurfaceId: companionSurfaceId,
+  };
+  if (next.maximized) next = clearMaximizedState(next);
+  return ensureMainInvariant(next, ids);
+}
+
+/**
+ * Swap the companion (second) leaf of `splitId` to show `nextSurfaceId`
+ * (an existing open surface in the same region). The displaced companion
+ * surface moves back into `nextSurfaceId`'s previous tab slot so no surface is
+ * lost or duplicated. Returns `state` unchanged if `splitId` is missing, its
+ * second branch is not a leaf, or `nextSurfaceId` is missing / in another region.
+ */
+export function swapSplitCompanion(
+  state: WorkbenchLayoutState,
+  splitId: string,
+  nextSurfaceId: string,
+  ids?: IdFactory,
+): WorkbenchLayoutState {
+  if (!splitId || !nextSurfaceId || !state.surfaces[nextSurfaceId]) return state;
+
+  let targetRegionId: RegionId | null = null;
+  let split: TileSplit | null = null;
+  for (const regionId of TILING_REGION_IDS) {
+    const candidate = findSplitById(state.regions[regionId].tree, splitId);
+    if (candidate) {
+      targetRegionId = regionId;
+      split = candidate;
+      break;
+    }
+  }
+  if (!targetRegionId || !split) return state;
+
+  const companionLeaf = split.children[1];
+  if (companionLeaf.type !== "leaf") return state;
+  if (findSurfaceRegion(state, nextSurfaceId) !== targetRegionId) return state;
+
+  const region = cloneRegion(state.regions[targetRegionId]);
+  if (!region.tree) return state;
+
+  let tree: TileNode;
+  if (leafHasSurface(companionLeaf, nextSurfaceId)) {
+    if (companionLeaf.surfaceId === nextSurfaceId) return state;
+    tree = activateSurfaceInTree(region.tree, nextSurfaceId);
+  } else {
+    tree = swapSurfaceIdsInTree(region.tree, companionLeaf.surfaceId, nextSurfaceId);
+  }
+  if (tree === region.tree) return state;
+
+  let next = withRegion(state, targetRegionId, {
+    ...region,
+    tree,
+    activeSurfaceId: nextSurfaceId,
+  });
+  next = {
+    ...next,
+    activeRegionId: targetRegionId,
+    activeSurfaceId: nextSurfaceId,
+  };
+  if (next.maximized) next = clearMaximizedState(next);
+  return ids ? ensureMainInvariant(next, ids) : next;
+}
+
 export function closeSurface(
   state: WorkbenchLayoutState,
   surfaceId: string,

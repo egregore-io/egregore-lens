@@ -852,6 +852,13 @@ function ActionBoardControls({
     [filter, grouping, routeProject, routeProjectId, search, view, writeParams],
   );
 
+  // Track Overview (a project chosen on the global board) shows no view:
+  // choosing one, Ideas included, leaves it for All tasks, as on the project tab.
+  const overview = Boolean(routeProjectId) && trackTab === "overview";
+  const chooseView = (next: ActionView) => {
+    if (overview) writeParams({ filter, project: routeProject, projectId: routeProjectId, q: search, view: next, group: grouping, track: "all" });
+    else setActionRoute({ view: next });
+  };
   return (
     <SectionHeaderCount
       className="lens-board-header-controls u-row u-flex-1 u-min-w-0 u-gap-3"
@@ -873,8 +880,8 @@ function ActionBoardControls({
           onChange={(event) => setActionRoute({ q: event.target.value })}
         />
       </div>
-      <IdeasDoor view={view} count={ideaCount} onChoose={(next) => setActionRoute({ view: next })} />
-      <ActionBoardViewToggles toggles={VIEW_TOGGLES} view={view} onChoose={(id) => setActionRoute({ view: id })} />
+      <IdeasDoor view={overview ? "list" : view} count={ideaCount} onChoose={chooseView} />
+      <ActionBoardViewToggles toggles={VIEW_TOGGLES} view={view} onChoose={chooseView} />
     </SectionHeaderCount>
   );
 }

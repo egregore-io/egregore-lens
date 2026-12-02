@@ -176,6 +176,15 @@ export async function createWtermGhosttyAdapter(
   let initialized = false;
   let failed = false;
   let checking = false;
+  let paintPending = false;
+  const paintWaiters = new Set<() => void>();
+  const settlePaintWaiters = () => {
+    paintPending = false;
+    if (paintWaiters.size === 0) return;
+    const waiters = [...paintWaiters];
+    paintWaiters.clear();
+    for (const resolve of waiters) resolve();
+  };
   function guard<T>(operation: () => T): T | undefined {
     if (failed) return;
     if (checking) return operation();
@@ -194,8 +203,15 @@ export async function createWtermGhosttyAdapter(
       return operation();
     } catch (error) {
       failed = true;
-      if (!initialized || !options.onError) throw error;
-      options.onError(error);
+      if (!initialized || !options.onError) {
+        settlePaintWaiters();
+        throw error;
+      }
+      try {
+        options.onError(error);
+      } finally {
+        settlePaintWaiters();
+      }
     } finally {
       console.log = log;
       checking = false;
@@ -204,9 +220,25 @@ export async function createWtermGhosttyAdapter(
 
   // WTerm 0.3.4 calls these from RAF and its synchronized-output timeout,
   // outside write/resize. Keep the private integration local to the adapter.
-  const render = terminal["_doRender"].bind(terminal);
-  terminal["_doRender"] = () => { guard(render); };
   const terminalInternal = terminal as unknown as Record<string, unknown>;
+  const updatePaintPending = () => {
+    if (
+      terminalInternal["rafId"] != null ||
+      terminalInternal["_synchronizedOutputState"] === "held"
+    ) {
+      paintPending = true;
+    }
+  };
+  const render = terminal["_doRender"].bind(terminal);
+  terminal["_doRender"] = () => {
+    const rendered = guard(() => {
+      render();
+      return true;
+    });
+    if (rendered) {
+      settlePaintWaiters();
+    }
+  };
   if (typeof terminalInternal["_setupRenderer"] === "function") {
     const setupRenderer = (
       terminalInternal["_setupRenderer"] as (cols: number, rows: number) => void
@@ -224,6 +256,7 @@ export async function createWtermGhosttyAdapter(
       const wasAlternate = core.usingAltScreen();
       write(normalized);
       if (wasAlternate !== core.usingAltScreen()) invalidateAll();
+      updatePaintPending();
     });
   };
   const resize = terminal.resize.bind(terminal);
@@ -232,6 +265,7 @@ export async function createWtermGhosttyAdapter(
     guard(() => {
       invalidateAll();
       resize(cols, rows);
+      updatePaintPending();
     });
   };
   await guard(() => terminal.init());
@@ -267,8 +301,15 @@ export async function createWtermGhosttyAdapter(
     },
     dispose() {
       failed = true;
+      settlePaintWaiters();
       terminal.destroy();
       disposeGhosttyCore(core);
+    },
+    waitForPendingPaint() {
+      if (failed || !paintPending) return undefined;
+      return new Promise<void>((resolve) => {
+        paintWaiters.add(resolve);
+      });
     },
     snapshotText() {
       const internal = core as unknown as GhosttyCoreInternal;

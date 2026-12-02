@@ -317,13 +317,20 @@ or until the fresh source confirms readiness under §9.
 To prevent pinned `ghostty-vt` WASM page-integrity traps (`UnmarkedStyleRow`,
 `MissingHyperlinkData`) on v1 adopted and v2 mux snapshots, the engine adapter normalizes
 incoming VT streams before WASM parsing: bounding distinct SGR styles below Ghostty's
-per-page StyleSet capacity-growth threshold, stripping unused OSC 8 hyperlinks, and
-rewriting `ESC c` (RIS) into a safe primary-screen reset. If a restored snapshot still
-faults during standard recovery (after engine initialization succeeds), the pane
-escalates once to a bounded `safe-redraw` recovery phase (stripping SGR/hyperlink/REP
-hazards while remaining silent on input and resize until ready) so restore does not leave
-the pane blank; a failure during `safe-redraw` or engine initialization ends recovery
-regardless of elapsed time.
+per-page StyleSet capacity-growth threshold, preserving safe OSC 8 hyperlinks within
+Ghostty's zero-reallocation per-page hyperlink budget while dropping overflowing link tags
+(keeping their visible label text), and clearing active/primary styled cells before
+emitting real `ESC c` (RIS) so full VT/input mode reset semantics (such as bracketed paste
+and scroll regions) remain intact. Recovery remains active (keeping input and resize muted)
+until both source readiness under §9 and any scheduled deferred WTerm paint succeed. If a
+restored snapshot still faults during standard recovery (including on its first deferred
+paint after source readiness, after engine initialization succeeds), the pane escalates
+once to a bounded `safe-redraw` recovery phase (stripping SGR/hyperlink/REP hazards while
+remaining silent on input and resize until ready and painted) so restore does not leave
+the pane blank. Once escalated, that fallback engine instance deliberately stays in
+`safe-redraw` mode for its lifetime so the fallback WASM instance remains at `style_id = 0`
+and cannot re-trap mid-session (a fresh pane mount starts in `normal` mode); a failure
+during `safe-redraw` or engine initialization ends recovery regardless of elapsed time.
 
 Full-screen clears and alternate-screen changes repaint the affected grid from Ghostty's
 current cells, including when a control sequence crosses output chunks. Ghostty owns

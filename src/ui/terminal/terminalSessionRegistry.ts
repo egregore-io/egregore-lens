@@ -863,6 +863,12 @@ class TerminalView {
       // Fresh attachments can deliver output during start(), before readiness is confirmed.
       if (this.recovering && readiness) await readiness;
       if (this.disposed || this.faultQueued || this.mountGeneration !== mountGen) return;
+      // Fence recovery exit on any deferred WTerm paint scheduled by the restored screen
+      // so a first post-readiness paint fault can escalate once to safe-redraw and input/
+      // resize stay muted through the entire recovery boundary.
+      const pendingPaint = this.recovering ? engine.waitForPendingPaint?.() : undefined;
+      if (pendingPaint) await pendingPaint;
+      if (this.disposed || this.faultQueued || this.mountGeneration !== mountGen) return;
       this.recoveryPhase = "idle";
     } catch (error) {
       this.replaying = false;

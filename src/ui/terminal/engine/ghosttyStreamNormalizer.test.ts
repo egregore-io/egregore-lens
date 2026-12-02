@@ -55,7 +55,7 @@ async function runRealGhostty(
   cols: number,
   rows: number,
   chunks: Array<string | Uint8Array>,
-): Promise<{ error: Error | null; logs: string[]; text: string }> {
+): Promise<{ error: Error | null; logs: string[]; text: string; bracketedPaste: boolean | null; linkUri?: string }> {
   const wasmPath = path.join(
     process.cwd(),
     "node_modules/@wterm/ghostty/wasm/ghostty-vt.wasm",
@@ -104,7 +104,13 @@ async function runRealGhostty(
     }
     text = lines.join("\n").replace(/\n+$/u, "");
   }
-  return { error, logs, text };
+  return {
+    error,
+    logs,
+    text,
+    bracketedPaste: error ? null : core.bracketedPaste(),
+    linkUri: error ? undefined : core.getCell(0, 0).linkUri,
+  };
 }
 
 describe("GhosttyStreamNormalizer", () => {
@@ -162,6 +168,33 @@ describe("GhosttyStreamNormalizer", () => {
     expect(fixedRis.text).toContain("ALT SCREEN");
   });
 
+  it("keeps a single short OSC 8 link actionable in normal terminal output", async () => {
+    const uri = "https://x.test";
+    const stream = `\x1b]8;;${uri}\x07Docs\x1b]8;;\x07`;
+    const raw = await runRealGhostty(40, 24, [stream]);
+    expect(raw.error).toBeNull();
+    expect(raw.linkUri).toBe(uri);
+
+    const normalized = await runRealGhostty(40, 24, [new GhosttyStreamNormalizer().process(stream)]);
+    expect(normalized.error).toBeNull();
+    expect(normalized.text).toBe("Docs");
+    expect(normalized.linkUri).toBe(uri);
+  });
+
+  it("preserves terminal reset semantics after a scroll region and bracketed paste were enabled", async () => {
+    const stream = "\x1b[5;20r\x1b[?6h\x1b[?2004hbefore\x1bcready";
+    const raw = await runRealGhostty(40, 24, [stream]);
+    expect(raw.error).toBeNull();
+    expect(raw.text).toBe("ready");
+    expect(raw.bracketedPaste).toBe(false);
+
+    const normalizer = new GhosttyStreamNormalizer();
+    const normalized = await runRealGhostty(40, 24, [normalizer.process(stream)]);
+    expect(normalized.error).toBeNull();
+    expect({ text: normalized.text, bracketedPaste: normalized.bracketedPaste })
+      .toEqual({ text: raw.text, bracketedPaste: raw.bracketedPaste });
+  });
+
   it("handles chunk-split SGR, OSC 8, RIS, non-OSC-8 notices, and multi-byte UTF-8 without corruption", () => {
     const normalizer = new GhosttyStreamNormalizer("normal");
     const encoder = new TextEncoder();
@@ -173,6 +206,10 @@ describe("GhosttyStreamNormalizer", () => {
       encoder.encode("\x1b]8;;https://ex"),
       encoder.encode("ample.com\x1b"),
       encoder.encode("\\LinkText\x1b]8;;\x07"),
+      encoder.encode("\x1b]8;;https://second.example\x07Second\x1b]8;;\x07"),
+      encoder.encode("\x1b]8;;https://over"),
+      encoder.encode("flow.example\x1b"),
+      encoder.encode("\\OverflowText\x1b]8;;\x07"),
       encoder.encode("\x1b]80;keep-osc-80\x07"),
       encoder.encode("\x1b[38;2;12"),
       encoder.encode("3;45;67mRGB"),
@@ -193,12 +230,36 @@ describe("GhosttyStreamNormalizer", () => {
     const text = decoder.decode(combined);
 
     expect(text).toContain("\x1b]0;Nexus: bus message waiting: 1\x07");
-    expect(text).not.toContain("https://example.com");
-    expect(text).toContain("LinkText");
+    expect(text).toContain("\x1b]8;;https://example.com\x1b\\LinkText\x1b]8;;\x07");
+    expect(text).toContain("\x1b]8;;https://second.example\x07Second\x1b]8;;\x07");
+    expect(text).not.toContain("https://overflow.example");
+    expect(text).toContain("OverflowText");
     expect(text).toContain("\x1b]80;keep-osc-80\x07");
     expect(text).toContain("\x1b[0;38;2;123;45;67mRGB你好世界");
-    expect(text).not.toContain("\x1bc");
-    expect(text).toContain("\x1b[?1049l\x1b[H\x1b[2J\x1b[3J\x1b[?25hAfterReset");
+    expect(text).toContain("\x1b[0m\x1b[2J\x1b[3J\x1b[?1049l\x1b[0m\x1b[2J\x1b[3J\x1bcAfterReset");
+  });
+
+  it("bounds an oversized single OSC 8 link label without triggering page capacity growth or UnmarkedStyleRow", async () => {
+    const uri = "https://x.test/long";
+    const stream = `line0\r\n  \x1b[31mstyled\x1b[0m\r\n\x1b]8;;${uri}\x07${"a".repeat(1_000)}\x1b]8;;\x07`;
+    const raw = await runRealGhostty(100, 24, [stream]);
+    expect(raw.error).not.toBeNull();
+    expect(raw.logs.some((line) => line.includes("row not marked as styled"))).toBe(true);
+
+    const normalized = await runRealGhostty(100, 24, [new GhosttyStreamNormalizer("normal").process(stream)]);
+    expect(normalized.error).toBeNull();
+    expect(normalized.logs.filter((line) => line.includes("integrity"))).toEqual([]);
+    expect(normalized.logs.filter((line) => line.includes("adjusting page capacity"))).toEqual([]);
+    expect(normalized.text).toContain("a".repeat(100));
+  });
+
+  it("resets SGR after leaving alt-screen before RIS even when saved SGR had background color", async () => {
+    const stream = "\x1b[41m\x1b7  bgstyled\r\n  row1\x1b[?1049h\x1b[32malt\x1b[?2004h\x1bc\x1b[?1049hAFTER";
+    const normalized = await runRealGhostty(40, 24, [new GhosttyStreamNormalizer("normal").process(stream)]);
+    expect(normalized.error).toBeNull();
+    expect(normalized.logs.filter((line) => line.includes("integrity"))).toEqual([]);
+    expect(normalized.bracketedPaste).toBe(false);
+    expect(normalized.text).toContain("AFTER");
   });
 
   it("re-emits SGR cleanly after ?1049l and ESC 8 restore", () => {

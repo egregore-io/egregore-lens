@@ -15,11 +15,14 @@
  * characters split across chunks:
  * - `"normal"` mode preserves exact truecolor/256-color/attribute SGR styles up to a
  *   strict per-instance budget (`MAX_EXACT_STYLES = 76`) and maps any overflow styles
- *   into a fixed 19-entry ANSI fallback set (`76 + 19 = 95 < 104`), strips unused
- *   OSC 8 hyperlinks, and rewrites `ESC c` (RIS) to a safe primary-screen reset.
- * - `"safe-redraw"` mode (bounded fallback if a snapshot still faults during recovery)
- *   strips all SGR styles, OSC 8 hyperlinks, and `CSI b` repeat sequences, and rewrites
- *   `ESC c` safely so Ghostty stays at `style_id = 0` and renders the live screen.
+ *   into a fixed 19-entry ANSI fallback set (`76 + 19 = 95 < 104`), preserves safe
+ *   OSC 8 hyperlinks within Ghostty's zero-reallocation per-page hyperlink budget
+ *   (dropping overflowing tags while keeping label text), and clears styled cells
+ *   before emitting real `ESC c` (RIS) so full VT/input mode reset semantics stay intact.
+ * - `"safe-redraw"` mode (bounded fallback if a snapshot still faults during recovery;
+ *   deliberately stays active for that fallback engine instance's lifetime so the WASM
+ *   instance remains at `style_id = 0`) strips all SGR styles, OSC 8 hyperlinks, and
+ *   `CSI b` repeat sequences, and clears screens before real `ESC c` (RIS).
  */
 
 export type GhosttyStreamMode = "normal" | "safe-redraw";
@@ -84,12 +87,27 @@ function isDefaultSgr(state: SgrState): boolean {
 // bold/dim/inverse) guarantees total distinct styles <= 95 < 104 for the entire
 // lifetime of a GhosttyCore instance.
 export const GHOSTTY_MAX_EXACT_STYLES = 76;
+// Ghostty's initial per-page hyperlink storage holds 2 distinct entries, 64 hyperlinked
+// cells, and 2,048 URI/id string bytes before invoking Page.adjustCapacity. Staying
+// strictly below each limit preserves normal clickable links with zero capacity growth.
+export const GHOSTTY_MAX_HYPERLINK_ENTRIES = 2;
+export const GHOSTTY_MAX_HYPERLINK_CELLS = 56;
+export const GHOSTTY_MAX_HYPERLINK_STRING_BYTES = 1_536;
 const MAX_CSI_BUF = 512;
 const MAX_OSC_BUF = 8_192;
 const MAX_ST_STRING_BUF = 8_192;
 
-const SAFE_RIS_NORMAL = new TextEncoder().encode("\x1b[0m\x1b[?1049l\x1b[H\x1b[2J\x1b[3J\x1b[?25h");
-const SAFE_RIS_PLAIN = new TextEncoder().encode("\x1b[?1049l\x1b[H\x1b[2J\x1b[3J\x1b[?25h");
+// Clear styled cells on active and primary screens (resetting SGR *after* leaving
+// ?1049 so any saved SGR cannot survive into primary erase), then emit real ESC c
+// (RIS) so Ghostty natively resets all VT input/terminal modes (bracketed paste,
+// scroll region, origin mode, cursor, charsets, etc.).
+const SAFE_RIS_NORMAL = new TextEncoder().encode(
+  "\x1b[0m\x1b[2J\x1b[3J\x1b[?1049l\x1b[0m\x1b[2J\x1b[3J\x1bc",
+);
+const SAFE_RIS_PLAIN = new TextEncoder().encode(
+  "\x1b[2J\x1b[3J\x1b[?1049l\x1b[2J\x1b[3J\x1bc",
+);
+const OSC8_CLOSE = new TextEncoder().encode("\x1b]8;;\x07");
 
 const ANSI16_RGB: readonly [number, number, number][] = [
   [0, 0, 0],       // 0 black (30)
@@ -350,6 +368,7 @@ type ParserState =
   | "st_string_esc";
 
 const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder();
 
 export class GhosttyStreamNormalizer {
   private readonly mode: GhosttyStreamMode;
@@ -360,6 +379,11 @@ export class GhosttyStreamNormalizer {
   private altSavedSgr: SgrState = createDefaultSgr();
   private readonly exactStyles = new Set<string>();
   private lastEmittedSgr = "\x1b[0m";
+  private activeHyperlink = false;
+  private hyperlinkEntries = 0;
+  private hyperlinkStringBytes = 0;
+  private hyperlinkedCells = 0;
+  private readonly explicitHyperlinkKeys = new Set<string>();
 
   constructor(mode: GhosttyStreamMode = "normal") {
     this.mode = mode;
@@ -423,6 +447,91 @@ export class GhosttyStreamNormalizer {
     return next === 0x3b || next === 0x07 || next === 0x1b; // ';', BEL, or ESC
   }
 
+  private closeActiveHyperlink(out: number[]): void {
+    if (!this.activeHyperlink) return;
+    this.emitBytes(OSC8_CLOSE, out);
+    this.activeHyperlink = false;
+  }
+
+  private handleCompleteOsc(out: number[], terminatorLen: number): void {
+    if (!this.isOsc8Buffer()) {
+      this.emitBytes(this.buf, out);
+      return;
+    }
+    if (this.mode === "safe-redraw") {
+      return;
+    }
+
+    const contentEnd = this.buf.length - terminatorLen;
+    if (contentEnd <= 3 || this.buf[3] !== 0x3b) {
+      // Malformed/bare OSC 8 close.
+      this.closeActiveHyperlink(out);
+      return;
+    }
+
+    let secondSemi = -1;
+    for (let i = 4; i < contentEnd; i += 1) {
+      if (this.buf[i] === 0x3b) {
+        secondSemi = i;
+        break;
+      }
+    }
+    if (secondSemi === -1) {
+      this.closeActiveHyperlink(out);
+      return;
+    }
+
+    const uriStart = secondSemi + 1;
+    const uriLen = contentEnd - uriStart;
+    if (uriLen === 0) {
+      // Standard OSC 8 close: preserve original terminator only when closing an active link.
+      if (this.activeHyperlink) {
+        this.emitBytes(this.buf, out);
+        this.activeHyperlink = false;
+      }
+      return;
+    }
+
+    let explicitId = "";
+    if (secondSemi > 4) {
+      let params = "";
+      for (let i = 4; i < secondSemi; i += 1) {
+        params += String.fromCharCode(this.buf[i]!);
+      }
+      for (const pair of params.split(":")) {
+        if (pair.startsWith("id=") && pair.length > 3) {
+          explicitId = pair.slice(3);
+          break;
+        }
+      }
+    }
+
+    const dedupKey = explicitId
+      ? `${explicitId}\0${textDecoder.decode(new Uint8Array(this.buf.slice(uriStart, contentEnd)))}`
+      : null;
+    const isExistingExplicit = dedupKey !== null && this.explicitHyperlinkKeys.has(dedupKey);
+    const neededEntries = isExistingExplicit ? 0 : 1;
+    const neededStringBytes = isExistingExplicit ? 0 : uriLen + (secondSemi - 4);
+
+    if (
+      this.hyperlinkedCells < GHOSTTY_MAX_HYPERLINK_CELLS &&
+      this.hyperlinkEntries + neededEntries <= GHOSTTY_MAX_HYPERLINK_ENTRIES &&
+      this.hyperlinkStringBytes + neededStringBytes <= GHOSTTY_MAX_HYPERLINK_STRING_BYTES
+    ) {
+      if (neededEntries > 0) {
+        this.hyperlinkEntries += 1;
+        this.hyperlinkStringBytes += neededStringBytes;
+        if (dedupKey !== null) this.explicitHyperlinkKeys.add(dedupKey);
+      }
+      this.activeHyperlink = true;
+      this.emitBytes(this.buf, out);
+    } else {
+      // Budget reached: close any active hyperlink before dropping this open tag so
+      // subsequent label text renders cleanly without triggering Page.adjustCapacity.
+      this.closeActiveHyperlink(out);
+    }
+  }
+
   private handleCompleteCsi(out: number[]): void {
     // buf = [0x1b, 0x5b, ...params/intermediates, final]
     const finalByte = this.buf[this.buf.length - 1]!;
@@ -442,9 +551,21 @@ export class GhosttyStreamNormalizer {
     }
 
     // In safe-redraw mode, drop CSI b (REP), which can trigger Ghostty's
-    // InvalidSpacerTailLocation on wide-character boundaries.
-    if (this.mode === "safe-redraw" && finalByte === 0x62 && /^[0-9;]*$/.test(body)) {
-      return;
+    // InvalidSpacerTailLocation on wide-character boundaries. In normal mode,
+    // bound repeated hyperlinked cells below Ghostty's hyperlink_bytes threshold.
+    if (finalByte === 0x62 && /^[0-9;]*$/.test(body)) {
+      if (this.mode === "safe-redraw") {
+        return;
+      }
+      if (this.activeHyperlink) {
+        const repeatCount = Math.max(1, parseIntOrZero(body.split(";")[0]));
+        const worstCaseCells = repeatCount * 2;
+        if (this.hyperlinkedCells + worstCaseCells > GHOSTTY_MAX_HYPERLINK_CELLS) {
+          this.closeActiveHyperlink(out);
+        } else {
+          this.hyperlinkedCells += worstCaseCells;
+        }
+      }
     }
 
     // Track alt-screen SGR save/restore (?1049h / ?1049l) and DECSC/DECRC (?1048h/l).
@@ -469,6 +590,16 @@ export class GhosttyStreamNormalizer {
           this.buf.push(b);
           this.state = "esc";
         } else {
+          if (this.activeHyperlink && b >= 0x20 && b !== 0x7f) {
+            const cellCost = b < 0x80 ? 1 : b >= 0xc0 ? 2 : 0;
+            if (cellCost > 0) {
+              if (this.hyperlinkedCells + cellCost > GHOSTTY_MAX_HYPERLINK_CELLS) {
+                this.closeActiveHyperlink(out);
+              } else {
+                this.hyperlinkedCells += cellCost;
+              }
+            }
+          }
           out.push(b);
         }
         return;
@@ -487,12 +618,20 @@ export class GhosttyStreamNormalizer {
           this.buf.push(b);
           this.state = "st_string";
         } else if (b === 0x63) {
-          // RIS (ESC c): Ghostty's fullReset leaves cell style_ids on unmarked rows,
-          // causing UnmarkedStyleRow on subsequent screen switches. Rewrite safely.
+          // RIS (ESC c): Ghostty's fullReset leaves stale style_ids on unmarked rows if
+          // styled cells exist when RIS runs, causing UnmarkedStyleRow on subsequent
+          // screen switches. Clear active/primary screens first, then emit real ESC c so
+          // Ghostty resets all VT/input modes natively (bracketed paste, scroll region, etc.).
+          this.closeActiveHyperlink(out);
           this.sgr = createDefaultSgr();
           this.savedSgr = createDefaultSgr();
           this.altSavedSgr = createDefaultSgr();
           this.lastEmittedSgr = "\x1b[0m";
+          this.exactStyles.clear();
+          this.hyperlinkEntries = 0;
+          this.hyperlinkStringBytes = 0;
+          this.hyperlinkedCells = 0;
+          this.explicitHyperlinkKeys.clear();
           this.emitBytes(
             this.mode === "safe-redraw" ? SAFE_RIS_PLAIN : SAFE_RIS_NORMAL,
             out,
@@ -570,9 +709,7 @@ export class GhosttyStreamNormalizer {
       case "osc":
         if (b === 0x07) {
           this.buf.push(b);
-          if (!this.isOsc8Buffer()) {
-            this.emitBytes(this.buf, out);
-          }
+          this.handleCompleteOsc(out, 1);
           this.buf.length = 0;
           this.state = "ground";
         } else if (b === 0x1b) {
@@ -582,6 +719,7 @@ export class GhosttyStreamNormalizer {
           this.buf.push(b);
           if (this.buf.length >= MAX_OSC_BUF) {
             if (this.isOsc8Buffer()) {
+              this.closeActiveHyperlink(out);
               this.buf.length = 0;
               this.state = "osc_drop";
             } else {
@@ -597,9 +735,7 @@ export class GhosttyStreamNormalizer {
         if (b === 0x5c) {
           // ST: ESC \
           this.buf.push(b);
-          if (!this.isOsc8Buffer()) {
-            this.emitBytes(this.buf, out);
-          }
+          this.handleCompleteOsc(out, 2);
           this.buf.length = 0;
           this.state = "ground";
         } else {

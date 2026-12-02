@@ -446,6 +446,121 @@ it.each<"v1-adopted" | "v2">(["v1-adopted", "v2"])(
   },
 );
 
+it("T-664: escalates when the first deferred paint faults after the provider acknowledges readiness", async () => {
+  const originalWrite = GhosttyCore.prototype.writeRaw;
+  const originalGetCell = GhosttyCore.prototype.getCell;
+  const paintFaults = new WeakSet<GhosttyCore>();
+  const fault = () => console.log("[ghostty-vt]", "page integrity violation y=1 x=2 row not marked as styled");
+  const writeRaw = vi.spyOn(GhosttyCore.prototype, "writeRaw").mockImplementation(function (this: GhosttyCore, data) {
+    const text = new TextDecoder().decode(data);
+    if (text.includes("initial fault")) fault();
+    originalWrite.call(this, data);
+    if (text.includes("deferred fault") && text.includes("\x1b[0;31m")) paintFaults.add(this);
+  });
+  const getCell = vi.spyOn(GhosttyCore.prototype, "getCell").mockImplementation(function (this: GhosttyCore, row, col) {
+    if (paintFaults.delete(this)) fault();
+    return originalGetCell.call(this, row, col);
+  });
+  const endpoint = {
+    providerId: "lens.plugins.nexus.terminal",
+    endpointId: 'session:["http://gateway","agent","after-ack"]',
+    writable: true,
+    resizePty: false,
+  };
+  const connect = vi.fn(async (): Promise<TerminalConnection> => {
+    const attempt = connect.mock.calls.length;
+    let output: ((data: Uint8Array) => void) | undefined;
+    return {
+      replayStrategy: "fresh-connection",
+      onOutput(listener) {
+        output = listener;
+        return () => { output = undefined; };
+      },
+      async start() {
+        output!(new TextEncoder().encode(attempt === 1
+          ? "initial fault"
+          : "\x1b[31mdeferred fault"));
+      },
+      write: vi.fn(), resize: vi.fn(), close: vi.fn(),
+    };
+  });
+  registerTerminalProvider(endpoint.providerId, { connect });
+  const view = render(<TerminalPane pane={{
+    id: "terminal-after-ack", kind: "terminal", slot: "main", chrome: "main", active: true,
+    title: "Terminal", terminalBinding: { endpoint },
+  }} />);
+  try {
+    await waitFor(() => expect(
+      connect.mock.calls.length === 3 || !!view.queryByRole("alert"),
+    ).toBe(true));
+    expect(view.queryByRole("alert")).toBeNull();
+    expect(connect).toHaveBeenCalledTimes(3);
+    await waitFor(() => expect(renderedScreen(view.container)).toContain("deferred fault"));
+  } finally {
+    view.unmount();
+    clearTerminalSessionsForTest();
+    clearTerminalProvidersForTest();
+    getCell.mockRestore();
+    writeRaw.mockRestore();
+  }
+});
+
+it("T-664: fails closed when safe-redraw also faults on its first deferred paint after readiness", async () => {
+  const originalWrite = GhosttyCore.prototype.writeRaw;
+  const originalGetCell = GhosttyCore.prototype.getCell;
+  const paintFaults = new WeakSet<GhosttyCore>();
+  const fault = () => console.log("[ghostty-vt]", "page integrity violation y=1 x=2 row not marked as styled");
+  const writeRaw = vi.spyOn(GhosttyCore.prototype, "writeRaw").mockImplementation(function (this: GhosttyCore, data) {
+    const text = new TextDecoder().decode(data);
+    if (text.includes("initial fault")) fault();
+    originalWrite.call(this, data);
+    if (text.includes("always paint fault")) paintFaults.add(this);
+  });
+  const getCell = vi.spyOn(GhosttyCore.prototype, "getCell").mockImplementation(function (this: GhosttyCore, row, col) {
+    if (paintFaults.delete(this)) fault();
+    return originalGetCell.call(this, row, col);
+  });
+  const endpoint = {
+    providerId: "lens.plugins.nexus.terminal",
+    endpointId: 'session:["http://gateway","agent","after-ack-safe-fail"]',
+    writable: true,
+    resizePty: false,
+  };
+  const connect = vi.fn(async (): Promise<TerminalConnection> => {
+    const attempt = connect.mock.calls.length;
+    let output: ((data: Uint8Array) => void) | undefined;
+    return {
+      replayStrategy: "fresh-connection",
+      onOutput(listener) {
+        output = listener;
+        return () => { output = undefined; };
+      },
+      async start() {
+        output!(new TextEncoder().encode(attempt === 1
+          ? "initial fault"
+          : "\x1b[31malways paint fault"));
+      },
+      write: vi.fn(), resize: vi.fn(), close: vi.fn(),
+    };
+  });
+  registerTerminalProvider(endpoint.providerId, { connect });
+  const view = render(<TerminalPane pane={{
+    id: "terminal-after-ack-safe-fail", kind: "terminal", slot: "main", chrome: "main", active: true,
+    title: "Terminal", terminalBinding: { endpoint },
+  }} />);
+  try {
+    await waitFor(() => expect(view.queryByRole("alert")).not.toBeNull());
+    expect(view.getByRole("alert").textContent).toContain("Terminal screen recovery failed");
+    expect(connect).toHaveBeenCalledTimes(3);
+  } finally {
+    view.unmount();
+    clearTerminalSessionsForTest();
+    clearTerminalProvidersForTest();
+    getCell.mockRestore();
+    writeRaw.mockRestore();
+  }
+});
+
 it.each(["frame", "other field"])("keeps focus on the %s when the popped-out WTerm finishes loading", async (target) => {
   const view = render(<>
     <input aria-label="Other field" />

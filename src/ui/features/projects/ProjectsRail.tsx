@@ -1,4 +1,9 @@
-import { PROJECTS_CENTER_TITLE } from "@/ui/extensions/projects-dashboard/projectsDashboardNavigation";
+import {
+  PROJECTS_CENTER_TITLE,
+  projectsDashboardViewRef,
+} from "@/ui/extensions/projects-dashboard/projectsDashboardNavigation";
+import type { DashboardPlace } from "@/ui/extensions/projects-dashboard/projectsDashboardSubView";
+import { useNavigationOptional } from "@/stores/workbench/navigation/NavigationProvider";
 import { ProjectsNeedsBadge } from "@/ui/extensions/projects-dashboard/ProjectsNeedsBadge";
 import { useEffect, useSyncExternalStore } from "react";
 import {
@@ -56,6 +61,10 @@ import {
 import { ProjectsRailSections } from "./rail/ProjectsRailSections";
 import { projectDashboardProjectId } from "./rail/projectRailScope";
 import { useProjectsRailModel } from "./rail/useProjectsRailModel";
+import {
+  SessionProjectLinksProvider,
+  useProjectLinkIndex,
+} from "./rail/projectLinkIndex";
 import { projectAccentStyle, projectIconForValue } from "./projectRailData";
 import { RailSpine } from "./RailSpine";
 import {
@@ -132,6 +141,9 @@ export function ProjectsRail({
 }: Pick<PaneContributionRenderProps, "railContract"> = {}) {
   const rail = useProjectsRailModel();
   const layout = useLayoutPort();
+  const navigation = useNavigationOptional();
+  // T-33: every project's links and sources (a session in several projects).
+  const linkIndex = useProjectLinkIndex(rail.projects, rail.sessions);
   const shell = useRailShell();
   // Subscribe to extension registry mutations so enabling/disabling a plugin
   // (e.g. lens.cli-manager or lens.nexus) updates destinations & footer live.
@@ -232,6 +244,12 @@ export function ProjectsRail({
     );
   };
 
+  // C-015: a project's own Control Center place (Overview, a Nerve Center page).
+  const openProjectPlace = (projectId: string, place: DashboardPlace) => {
+    finishNarrowNav();
+    navigation?.to(projectsDashboardViewRef(projectId, place));
+  };
+
   const openNexusDashboard = (params?: Record<string, string>) => {
     finishNarrowNav();
     rail.openRailSurface("lens.nexus", "nexus", params ?? {}, {
@@ -290,6 +308,12 @@ export function ProjectsRail({
       bands={["sessions"]}
       homePaneId={activeMainSurfaceId}
       activeAncestorIds={rail.activeAncestorIds}
+      allSessions={rail.sessions}
+      onOpenProjectPlace={openProjectPlace}
+      onOpenFiles={() => {
+        finishNarrowNav();
+        rail.openFilesSurface();
+      }}
       activeDashboardProjectId={
         projectsConsoleActive
           ? projectDashboardProjectId(activeMainSurface)
@@ -595,6 +619,13 @@ export function ProjectsRail({
   };
 
   return (
+    <SessionProjectLinksProvider
+      value={{
+        index: linkIndex,
+        projects: rail.projects,
+        currentProjectId: rail.activeProjectRailScope?.project.id ?? null,
+      }}
+    >
     <div
       className="lens-projects-rail lens-rail-root lens-rail-shell"
       data-rail-mode={shell.mode}
@@ -925,5 +956,6 @@ export function ProjectsRail({
         onCancel={rail.cancelSessionPrompt}
       />
     </div>
+    </SessionProjectLinksProvider>
   );
 }

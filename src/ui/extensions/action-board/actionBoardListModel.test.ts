@@ -187,7 +187,8 @@ describe("the summary strip", () => {
       ticket("blocked"), ticket("blocked", { parent_id: "t1" }),
       ticket("in_progress", { statusChangedAt: NOW - 2 * 24 * HOUR }), ticket("done", owner("earl")),
     ];
-    expect(summaryCounts(rows, ctx())).toEqual({ needYou: 1, inReview: 2, blocked: 2, stale: 2 });
+    // C-097: "All" counts the stories and tickets every total counts (the subtask is under its story).
+    expect(summaryCounts(rows, ctx())).toEqual({ all: 5, uncounted: 0, needYou: 1, inReview: 2, blocked: 2, stale: 2 });
   });
 });
 

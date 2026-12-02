@@ -41,7 +41,7 @@ import {
   subscribeActionBoardItems,
 } from "./actionBoardStore";
 
-import { statusLabel } from "./actionBoardModel";
+import { statusLabel, type ActionItem } from "./actionBoardModel";
 
 type ActionBoardFilter =
   | "all"
@@ -380,6 +380,15 @@ function useActionBoardCounts(): ActionBoardCounts {
 }
 
 function readActionBoardCounts(): ActionBoardCounts {
+  try {
+    return countActionBoardItems(readActionBoardItems());
+  } catch {
+    return countActionBoardItems([]);
+  }
+}
+
+/** The scope rail's counts, by the one counting rule (`countedActionItems`: subtasks, Ideas and uncounted columns out). */
+export function countActionBoardItems(parsed: readonly ActionItem[]): ActionBoardCounts {
   const empty: ActionBoardCounts = {
     all: 0,
     today: 0,
@@ -395,8 +404,7 @@ function readActionBoardCounts(): ActionBoardCounts {
     projectIds: {},
     projectNames: {},
   };
-  try {
-    const parsed = readActionBoardItems();
+  {
     const today = toDateKey(new Date());
     const weekEnd = toDateKey(addDays(new Date(), 7));
     // Totals count stories and standalone tickets, never subtasks too.
@@ -424,8 +432,6 @@ function readActionBoardCounts(): ActionBoardCounts {
       if (project)
         empty.projectNames[project] = (empty.projectNames[project] ?? 0) + 1;
     }
-    return empty;
-  } catch {
     return empty;
   }
 }

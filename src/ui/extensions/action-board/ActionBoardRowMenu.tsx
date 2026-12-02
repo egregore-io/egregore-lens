@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { CheckCircle2, MoreHorizontal, RotateCcw } from "lucide-react";
+import { CheckCircle2, MoreHorizontal, RotateCcw, Sparkles } from "lucide-react";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -17,19 +17,28 @@ import {
 import {
   captureBoardIntent,
   dispatchBoardGesture,
+  reportBoardGesture,
   type BoardIntent,
 } from "./actionBoardColumns";
+import { moveToIdeas } from "./ActionBoardIdeas";
 import { actionDisplayTitle, type ActionItem } from "./actionBoardModel";
-import { gestureVisit, updateActionBoardItem } from "./actionBoardStore";
+import { backendRefusalText, gestureVisit, updateActionBoardItem } from "./actionBoardStore";
 
+/**
+ * A ticket's row or card menu: Close… (Done or Abandon, with an optional
+ * note) or Reopen, through the shared close controls; and Move to Ideas
+ * (ruling 3: off the board and out of every count).
+ */
 export function BoardRowMenu({
   item,
   onCloseTicket,
   onReopenTicket,
+  onMoveToIdeas,
 }: {
   item: ActionItem;
   onCloseTicket: (item: ActionItem, invoker?: HTMLElement | null) => void;
   onReopenTicket: (item: ActionItem) => void;
+  onMoveToIdeas?: (item: ActionItem) => void;
 }) {
   const title = actionDisplayTitle(item);
   const closed = isTicketClosed(item);
@@ -82,6 +91,12 @@ export function BoardRowMenu({
               Close…
             </DropdownMenuItem>
           )}
+          {onMoveToIdeas ? (
+            <DropdownMenuItem title="Takes it off the board and out of every count" onSelect={() => onMoveToIdeas(item)}>
+              <Sparkles aria-hidden="true" className="lens-abl-i" />
+              Move to Ideas
+            </DropdownMenuItem>
+          ) : null}
         </DropdownMenuContent>
       </DropdownMenu>
     </span>
@@ -242,5 +257,15 @@ export function useBoardRowCloseHost({
     />
   );
 
-  return { openClose, openReopen, dialog, noticeBanner };
+  const sendToIdeas = useCallback((item: ActionItem) => {
+    const intent = captureBoardIntent(item.egregoreProjectId || "", item.id);
+    setBoardError(null);
+    callbacksRef.current.onError?.(null);
+    reportBoardGesture(intent, moveToIdeas(item, intent), (message) => {
+      setBoardError(message);
+      callbacksRef.current.onError?.(message);
+    }, backendRefusalText);
+  }, []);
+
+  return { openClose, openReopen, moveToIdeas: sendToIdeas, dialog, noticeBanner };
 }

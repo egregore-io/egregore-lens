@@ -1,0 +1,115 @@
+/* Action Board, redesign iteration 2: Ideas, "not counted", the project
+   toolbar, Stories grouping and Group into a story. Tokens only. */
+
+@layer lens-features {
+  /* ---------- "not counted": a column switched out of metrics, and Ideas ---------- */
+  .lens-board-uncounted {
+    display: inline-flex; align-items: center; flex: 0 0 auto;
+    padding: 0 var(--lens-space-1);
+    border: 1px solid var(--lens-border-default); border-radius: var(--lens-radius-xs);
+    font: var(--lens-text-micro) var(--lens-font-mono); color: var(--lens-text-muted);
+    white-space: nowrap;
+  }
+
+  /* ---------- the Ideas door (toolbar) ---------- */
+  .lens-board-ideas-door {
+    display: inline-flex; align-items: center; gap: var(--lens-space-1); flex: 0 0 auto;
+    block-size: 26px; padding: 0 var(--lens-space-2);
+    border: 1px solid var(--lens-border-subtle); border-radius: var(--lens-radius-pill);
+    background: transparent; color: var(--lens-text-secondary); font-size: var(--lens-text-xs); cursor: pointer;
+  }
+  .lens-board-ideas-door svg { inline-size: 12px; block-size: 12px; }
+  .lens-board-ideas-door b { font: 600 var(--lens-text-micro) var(--lens-font-mono); color: var(--lens-text-muted); }
+  .lens-board-ideas-door:hover { border-color: var(--lens-border-default); color: var(--lens-text-primary); }
+  .lens-board-ideas-door[aria-pressed="true"] { border-color: var(--lens-border-strong); background: var(--lens-bg-active); color: var(--lens-text-primary); }
+
+  /* ---------- Ideas ---------- */
+  .lens-board-ideas {
+    display: flex; flex-direction: column; gap: var(--lens-space-3);
+    max-inline-size: 860px; margin-inline: auto; padding: var(--lens-space-5) var(--lens-space-5) var(--lens-space-8);
+  }
+  .lens-board-ideas-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--lens-space-2); min-inline-size: 0; }
+  .lens-board-ideas-head h2 { margin: 0; font-size: var(--lens-text-base); font-weight: 600; color: var(--lens-text-primary); }
+  .lens-board-ideas-count { font: var(--lens-text-xs) var(--lens-font-mono); color: var(--lens-text-muted); }
+  .lens-board-ideas-sub { margin-inline-start: auto; font-size: var(--lens-text-xs); color: var(--lens-text-muted); }
+  .lens-board-ideas-new {
+    display: flex; align-items: center; gap: var(--lens-space-2); block-size: 40px; padding: 0 var(--lens-space-3);
+    border: 1px solid var(--lens-border-subtle); border-radius: var(--lens-radius-md);
+    background: var(--lens-surface-inset); color: var(--lens-text-muted);
+  }
+  .lens-board-ideas-new:focus-within { border-color: var(--lens-border-focus); }
+  .lens-board-ideas-new svg { inline-size: 14px; block-size: 14px; flex: 0 0 auto; }
+  .lens-board-ideas-new input {
+    flex: 1; min-inline-size: 0; block-size: 100%; border: 0; background: transparent; outline: none;
+    color: var(--lens-text-primary); font: inherit; font-size: var(--lens-text-sm);
+  }
+  .lens-board-ideas-new kbd {
+    padding: 0 var(--lens-space-1); border: 1px solid var(--lens-border-default); border-radius: var(--lens-radius-xs);
+    font: var(--lens-text-micro) var(--lens-font-mono); color: var(--lens-text-muted);
+  }
+  .lens-board-ideas-list { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
+  .lens-board-idea {
+    position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center;
+    column-gap: var(--lens-space-3); padding: var(--lens-space-1) var(--lens-space-1) var(--lens-space-1) 0;
+    border-block-end: 1px solid var(--lens-border-subtle);
+  }
+  .lens-board-idea-main {
+    display: flex; align-items: center; gap: var(--lens-space-2); min-inline-size: 0; min-block-size: 36px;
+    padding: var(--lens-space-1) var(--lens-space-2); border: 0; border-radius: var(--lens-radius-sm);
+    background: transparent; color: var(--lens-text-primary); font-size: var(--lens-text-sm); text-align: start; cursor: pointer;
+  }
+  .lens-board-idea-main:hover { background: var(--lens-bg-hover); }
+  .lens-board-idea-dot { inline-size: 7px; block-size: 7px; flex: 0 0 auto; border: 1.5px solid var(--lens-text-muted); border-radius: var(--lens-radius-full); }
+  .lens-board-idea-title { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .lens-board-idea[data-open] .lens-board-idea-title { white-space: normal; }
+  .lens-board-idea-meta { display: inline-flex; align-items: center; gap: var(--lens-space-2); font-size: var(--lens-text-xs); color: var(--lens-text-muted); white-space: nowrap; }
+  .lens-board-idea-ref { font-family: var(--lens-font-mono); }
+  .lens-board-idea-project { padding: 0 var(--lens-space-1); border: 1px solid var(--lens-border-subtle); border-radius: var(--lens-radius-xs); }
+  .lens-board-idea-acts { display: inline-flex; align-items: center; gap: var(--lens-space-1); opacity: 0; }
+  .lens-board-idea:hover .lens-board-idea-acts,
+  .lens-board-idea:focus-within .lens-board-idea-acts,
+  .lens-board-idea[data-open] .lens-board-idea-acts { opacity: 1; }
+  .lens-board-idea-acts svg { inline-size: 12px; block-size: 12px; }
+  .lens-board-idea-body { grid-column: 1 / -1; display: flex; flex-direction: column; gap: var(--lens-space-1); padding: 0 var(--lens-space-1) var(--lens-space-2) var(--lens-space-6); }
+  .lens-board-idea-hint { font-size: var(--lens-text-xs); color: var(--lens-text-muted); }
+  .lens-board-idea-promote {
+    position: absolute; z-index: 30; inset-block-start: calc(100% - 4px); inset-inline-end: 0; inline-size: 280px;
+    display: flex; flex-direction: column; gap: var(--lens-space-1); padding: var(--lens-space-2);
+    border: 1px solid var(--lens-border-strong); border-radius: var(--lens-radius-md);
+    background: var(--lens-surface-raised); box-shadow: var(--lens-shadow-popover);
+  }
+  .lens-board-idea-promote-h { padding: var(--lens-space-1) var(--lens-space-1) 0; font-size: var(--lens-text-micro); letter-spacing: 0.06em; text-transform: uppercase; color: var(--lens-text-muted); }
+  .lens-board-idea-kind {
+    display: flex; align-items: center; gap: var(--lens-space-2); inline-size: 100%; padding: var(--lens-space-1) var(--lens-space-2);
+    border: 0; border-radius: var(--lens-radius-sm); background: transparent; color: var(--lens-text-secondary); font-size: var(--lens-text-xs); text-align: start; cursor: pointer;
+  }
+  .lens-board-idea-kind svg { inline-size: 13px; block-size: 13px; }
+  .lens-board-idea-kind em { margin-inline-start: auto; font-style: normal; color: var(--lens-text-muted); }
+  .lens-board-idea-kind:hover { background: var(--lens-bg-hover); }
+  .lens-board-idea-kind[aria-checked="true"] { background: var(--lens-bg-active); color: var(--lens-text-primary); }
+  .lens-board-idea-cols { display: flex; flex-wrap: wrap; gap: var(--lens-space-1); padding: 0 var(--lens-space-1); }
+  .lens-board-idea-col {
+    block-size: 24px; padding: 0 var(--lens-space-2); border: 1px solid var(--lens-border-subtle); border-radius: var(--lens-radius-pill);
+    background: transparent; color: var(--lens-text-secondary); font-size: var(--lens-text-xs); cursor: pointer;
+  }
+  .lens-board-idea-col[aria-checked="true"] { border-color: var(--lens-border-strong); background: var(--lens-bg-active); color: var(--lens-text-primary); }
+  .lens-board-idea-promote-foot { display: flex; justify-content: flex-end; gap: var(--lens-space-1); padding-block-start: var(--lens-space-1); }
+  .lens-board-ideas-empty {
+    display: flex; flex-direction: column; align-items: center; gap: var(--lens-space-1); padding: var(--lens-space-6);
+    color: var(--lens-text-muted); font-size: var(--lens-text-xs);
+  }
+  .lens-board-ideas-empty svg { inline-size: 16px; block-size: 16px; }
+  .lens-board-ideas-empty b { color: var(--lens-text-secondary); font-weight: 600; }
+
+  /* ---------- a card's menu (Close, Reopen, Move to Ideas) ---------- */
+  .lens-board-kanban-card.lens-abc-wrap { position: relative; }
+  .lens-board-card-menu { position: absolute; inset-block-start: var(--lens-space-1); inset-inline-end: var(--lens-space-1); opacity: 0; }
+  .lens-board-kanban-card:hover .lens-board-card-menu,
+  .lens-board-kanban-card:focus-within .lens-board-card-menu { opacity: 1; }
+
+  @media (max-width: 900px) {
+    .lens-board-idea { grid-template-columns: minmax(0, 1fr) auto; }
+    .lens-board-idea-meta { display: none; }
+    .lens-board-idea-acts { opacity: 1; }
+  }
+}

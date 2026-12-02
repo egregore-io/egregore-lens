@@ -53,6 +53,7 @@ import { semanticDestination } from "./ActionBoardViews";
 import { linkActivation } from "@/ui/design/utils/linkActivation";
 import { ticketTargetOf, type TicketTarget } from "./actionBoardTicketOpen";
 import "./action-board-list.css";
+import "./action-board-i2.css";
 
 export type ListGrouping = "status" | "assignee" | "priority";
 
@@ -226,6 +227,7 @@ export function ActionBoardList({
     onMove: onMove ? move : undefined,
     onCloseTicket: onMove ? rowClose.openClose : undefined,
     onReopenTicket: onMove ? rowClose.openReopen : undefined,
+    onMoveToIdeas: onMove ? rowClose.moveToIdeas : undefined,
   };
   const list = (
     <div className="lens-abl" data-variant={variant} data-grouping={grouping}>
@@ -297,8 +299,16 @@ function GroupHeader({ group, folded, scope, onToggle, quickAdd }: { quickAdd?: 
         </PeekFor>
       ) : <>{lead}{label}</>}
       <span className="lens-abl-gc">{group.rows.length}</span>
+      {group.uncounted ? <UncountedTag /> : null}
       {quickAdd}
     </header>
+  );
+}
+
+/** A column switched out of metrics: its tickets are here, counted nowhere. */
+export function UncountedTag() {
+  return (
+    <span className="lens-board-uncounted" title="Left out of every count and metric">not counted</span>
   );
 }
 
@@ -337,6 +347,12 @@ export function SummaryAndFilters({ counts, filter, setFilter, items, variant }:
     <div className="lens-abl lens-abl-filters">
       <div className="lens-abl-tb2" role="toolbar" aria-label="Summary and filters">
         <div className="lens-abl-sum">
+          <Button variant="quiet" size="xs" type="button" className="lens-abl-smc lens-abl-all" aria-pressed={filter.summary === null}
+            aria-label={`All: ${counts.all} counted`}
+            title={counts.uncounted ? `${counts.uncounted} more in columns left out of metrics` : "Every counted ticket"}
+            onClick={() => setFilter({ ...filter, summary: null })}>
+            <span className="lens-abl-w">All</span><b>{counts.all}</b>
+          </Button>
           {chip("you", <UserRound className="lens-abl-human-avatar" aria-hidden="true" />, counts.needYou, "need you")}
           {chip("review", <Eye aria-hidden="true" className="lens-abl-i" />, counts.inReview, "in review")}
           {chip("blocked", <Ban aria-hidden="true" className="lens-abl-i" />, counts.blocked, "blocked", "lens-abl-s-blk")}
@@ -466,13 +482,14 @@ type RowProps = {
   onMove?(item: ActionItem): void;
   onCloseTicket?(item: ActionItem, invoker?: HTMLElement | null): void;
   onReopenTicket?(item: ActionItem): void;
+  onMoveToIdeas?(item: ActionItem): void;
 };
 
 const KIND_WORD: Record<string, string> = { review: "In review", active: "In progress", waiting: "Blocked", not_started: "Not started", done: "Done", dropped: "Dropped" };
 
 /** One ticket: the same cells in the same order on every line; an empty field leaves its slot empty. */
 const ListRow = memo(function ListRow({
-  item, now, signals, discussions, selected, groupedByStatus, widget, widgetSubtasks, parent, onOpen, onMove, onCloseTicket, onReopenTicket,
+  item, now, signals, discussions, selected, groupedByStatus, widget, widgetSubtasks, parent, onOpen, onMove, onCloseTicket, onReopenTicket, onMoveToIdeas,
 }: RowProps) {
   const title = actionDisplayTitle(item);
   const kind = itemKind(item);
@@ -546,7 +563,7 @@ const ListRow = memo(function ListRow({
       <span className="lens-abl-age lens-metadata-signal" data-stale={stale || undefined}
         title={`${KIND_WORD[kind] ?? statusLabel(item.status, item)} for ${formatAge(age)}${stale ? " · stale" : ""}`}>{formatAge(age)}</span>
       {onCloseTicket && onReopenTicket ? (
-        <BoardRowMenu item={item} onCloseTicket={onCloseTicket} onReopenTicket={onReopenTicket} />
+        <BoardRowMenu item={item} onCloseTicket={onCloseTicket} onReopenTicket={onReopenTicket} onMoveToIdeas={onMoveToIdeas} />
       ) : null}
     </TicketPresenter>
   );

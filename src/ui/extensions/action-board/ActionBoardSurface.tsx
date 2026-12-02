@@ -2,9 +2,11 @@ import {
   BoardGestureRefused,
   boardIntentCurrent,
   captureBoardIntent,
+  countedActionItems,
   dispatchBoardGesture,
   isDone,
   isOpen as isOpenTicket,
+  onBoard,
   reportBoardGesture,
   useActionColumnScopes,
   useActionColumnsRevision,
@@ -13,7 +15,7 @@ import {
 import { useFilteredActionItems } from "./useBoardFilter";
 import "./action-board.css";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { Columns3, CalendarDays, Group, List, ListTree, Plus, Search } from "lucide-react";
+import { Columns3, CalendarDays, Group, List, ListTree, Plus, Search, Sparkles } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Input } from "@/ui/design/primitives";
 import { SectionHeaderCount } from "@/ui/design/patterns";
@@ -37,7 +39,6 @@ import {
 import { CaptureIncompleteError, createActionPatchesWithAssistant, createAssistantItems } from "./actionBoardAssistant";
 import {
   EMPTY_DRAFT,
-  countedItems,
   actionDisplayTitle,
   filterTitle,
   getActionBoardRouteState,
@@ -96,6 +97,7 @@ import { createBoardTicket } from "./ActionBoardCreation";
 import { projectIconForValue } from "./ActionBoardRail";
 import { ActionBoardAssistantBar } from "./ActionBoardAssistantBar";
 import { ActionBoardProjectsView } from "./ActionBoardProjectsView";
+import { ActionBoardIdeas, ideasOf } from "./ActionBoardIdeas";
 import {
   draftConflicts,
   markDraftSaved,
@@ -235,7 +237,9 @@ export function ActionBoardSurface({
 }
 
 function ActionBoard({ params, setParams, selection, openDetail, lockedProject, openItemId, openThreadId, inMain = true }: ActionBoardInstance) {
-  const [items, setItems] = usePersistentActionItems();
+  const [storeItems, setItems] = usePersistentActionItems();
+  // Ideas are on no board view (ruling 3): the board's items are the rest.
+  const items = useMemo(() => storeItems.filter(onBoard), [storeItems]);
   // The items as last rendered, for a write that patches one of them.
   const itemsRef = useRef(items);
   itemsRef.current = items;
@@ -564,6 +568,8 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
     return projectItems.filter((item) => trackTab === "none" ? !item.trackId : item.trackId === trackTab);
   }, [projectItems, quickCreateView, trackTab]);
   const summaryTasks = routeProjectId && trackTab === "overview" ? [] : quickCreateView ? trackItems : projectsView ? items : filteredItems;
+  // Ideas of the board shown: its project's, the loose tickets' on "No project", else every project's.
+  const ideaScope = lockedProject?.id ?? (routeProjectId || (filter === "noproject" ? "" : null));
   const grouping = listGrouping(params.group);
 
   useTicketOpenCue();
@@ -622,7 +628,14 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
                 />
               ) : null}
               <TaskDiscussionSummaries tasks={summaryTasks}>
-                {routeProjectId && trackTab === "overview" ? null : projectsView ? (
+                {routeProjectId && trackTab === "overview" ? null : view === "ideas" ? (
+                  <ActionBoardIdeas
+                    ideas={ideasOf(storeItems, ideaScope)}
+                    scope={ideaScope}
+                    projectName={lockedProject?.name ?? routeProject}
+                    projectLabel={(id) => projects.find((project) => project.id === id)?.name ?? ""}
+                  />
+                ) : projectsView ? (
                   <ActionBoardProjectsView
                     items={items}
                     tracks={tracksApi.tracks}
@@ -851,7 +864,8 @@ function ActionBoardControls({
   lockedProject: LockedProject | null;
 }) {
   const openSurface = useOpenTiledExtensionSurface();
-  const [items] = usePersistentActionItems();
+  const [storeItems] = usePersistentActionItems();
+  const items = useMemo(() => storeItems.filter(onBoard), [storeItems]);
   const route = boardRoute(params, lockedProject);
   const { filter, routeProject, routeProjectId, routeTrack, search, view } = route;
   const { tracks } = useActionBoardTracks(Boolean(routeProjectId));
@@ -862,8 +876,11 @@ function ActionBoardControls({
   // Filters that read kinds run again when the boards' columns land (C37).
   const filteredItems = useFilteredActionItems(items, { filter, routeProject, routeProjectId, search, track: trackTab });
   const grouping = listGrouping(params.group);
-  const openCount = lockedProject ? items.filter((item) =>
-    item.egregoreProjectId === lockedProject.id && isOpenTicket(item)).length : 0;
+  // The header counts by the one rule (Ideas and uncounted columns out).
+  const openCount = lockedProject ? countedActionItems(items.filter((item) =>
+    item.egregoreProjectId === lockedProject.id)).filter(isOpenTicket).length : 0;
+  const ideaScope = lockedProject?.id ?? (routeProjectId || (filter === "noproject" ? "" : null));
+  const ideaCount = ideasOf(storeItems, ideaScope).length;
 
   const setActionRoute = useCallback(
     (
@@ -912,7 +929,7 @@ function ActionBoardControls({
       title={routeProject || filterTitle(filter)}
       titleAs={lockedProject ? "h2" : "h1"}
       titleClassName="lens-board-header-title u-min-w-0 u-truncate"
-      count={lockedProject ? `${openCount} open` : countedItems(filteredItems, items).length}
+      count={lockedProject ? `${openCount} open` : countedActionItems(filteredItems, items).length}
       countClassName="lens-board-header-count"
     >
       <div className="lens-board-search-wrap u-relative">
@@ -936,6 +953,13 @@ function ActionBoardControls({
           </select>
         </label>
       )}
+      <button type="button" className="lens-board-ideas-door" aria-pressed={view === "ideas"}
+        title="Not yet tickets. Never counted anywhere."
+        onClick={() => setActionRoute({ view: view === "ideas" ? "list" : "ideas" })}>
+        <Sparkles aria-hidden="true" />
+        <span>Ideas</span>
+        <b>{ideaCount}</b>
+      </button>
       <ActionBoardViewToggles
         toggles={toggles}
         view={view}

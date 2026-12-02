@@ -163,7 +163,8 @@ describe("the summary strip and groups", () => {
     expect(screen.getByText("Ticket 1")).toBeTruthy();
     fireEvent.click(toolbar.getByRole("button", { name: "Clear filters" }));
     expect(document.querySelectorAll(".lens-abl-row")).toHaveLength(3);
-    expect(toolbar.queryAllByRole("button", { pressed: true })).toHaveLength(0);
+    // C-097: with no quick filter chosen, "All" is the pressed pill.
+    expect(toolbar.queryAllByRole("button", { pressed: true }).map((button) => button.getAttribute("aria-label"))).toEqual(["All: 3 counted"]);
   });
 
   it("highlights only the selected quick filter and clears it on a second click", () => {
@@ -177,7 +178,8 @@ describe("the summary strip and groups", () => {
       expect(toolbar.queryAllByRole("button", { pressed: true })).toEqual([chip]);
     }
     fireEvent.click(toolbar.getByRole("button", { name: /stale/ }));
-    expect(toolbar.queryAllByRole("button", { pressed: true })).toHaveLength(0);
+    // C-097: clearing the quick filter presses "All" again.
+    expect(toolbar.queryAllByRole("button", { pressed: true }).map((button) => button.getAttribute("aria-label"))).toEqual(["All: 2 counted"]);
     expect(screen.getByText("Ticket 1")).toBeTruthy();
   });
 

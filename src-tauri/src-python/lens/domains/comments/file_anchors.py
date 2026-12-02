@@ -296,6 +296,51 @@ def relocate(
                     return at(restored[0], "placed")
                 start = _clamp(hint, 1, last)
                 return Placement(start, _clamp(start + extent - 1, start, last), "drifted")
+            if current_state == "edited":
+                # Once bound to an edited occurrence, keep following that
+                # occurrence (or an in-place revert back to the original text);
+                # never jump to a newly added match of the old text elsewhere.
+                original_idx = (placed_start_line if placed_start_line is not None else start_line) - 1
+                if (
+                    capture_hash is not None
+                    and current_hash is not None
+                    and capture_hash == current_hash
+                    and 0 <= original_idx <= total - height
+                    and matches_item(original_idx)
+                ):
+                    return at(original_idx, "placed")
+                if direct_equal is not None and 0 <= direct_equal <= total - height:
+                    return at(direct_equal, "placed" if matches_item(direct_equal) else "edited")
+                if mapped_spans:
+                    span_start = min(s for s, _ in mapped_spans)
+                    span_end = max(e for _, e in mapped_spans)
+                    local_matches = [
+                        i for i in range(max(0, span_start), min(total - height + 1, span_end - height + 1))
+                        if matches_item(i)
+                    ]
+                    if local_matches:
+                        return at(nearest(local_matches), "placed")
+                    if span_end > span_start:
+                        local_excluded = set(range(total)) - set(range(max(0, span_start), min(total, span_end)))
+                        similar = _most_similar(
+                            "\n".join(target), height, new_lines, hint - 1,
+                            excluded=claimed_by_other | local_excluded,
+                        )
+                        if similar is not None:
+                            index, size = similar
+                            start = index + 1
+                            return Placement(start, _clamp(start + max(size, extent) - 1, start, last), "edited")
+                old_edited = old_lines[old_idx:old_end]
+                if len(old_edited) == height:
+                    moved_edited = [
+                        i for i in indices
+                        if new_lines[i:i + height] == old_edited
+                        and not all(pos in claimed_by_other for pos in range(i, i + height))
+                    ]
+                    if len(moved_edited) == 1:
+                        return at(moved_edited[0], "edited")
+                start = _clamp(hint, 1, last)
+                return Placement(start, _clamp(start + extent - 1, start, last), "drifted")
             if direct_equal is not None and 0 <= direct_equal <= total - height and matches_item(direct_equal):
                 return at(direct_equal, "placed")
             if mapped_spans:

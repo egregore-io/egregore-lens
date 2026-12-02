@@ -665,3 +665,39 @@ def test_r2_review_in_place_restoration_returns_outdated_item_to_placed(doc):
     observe(doc)
     anchor = anchor_of(doc, thread.id)
     assert (anchor.start_line, anchor.state) == (3, "placed")
+
+
+def test_r3_review_an_edited_item_keeps_its_thread_when_the_old_label_is_reused(doc):
+    item = "- Follow up the invoice"
+    before = f"# First\n\n{item}\n\n# Second\n\n- Scope\n"
+    write(doc, before, 4_000_000_000)
+    digest = "sha256:" + hashlib.sha256(doc.read_bytes()).hexdigest()
+    thread = open_file_thread(file_subject(doc, 3, 3, item, "list_item", contentHash=digest))
+    observe(doc)
+    edited = before.replace(item, item + "s")
+    write(doc, edited, 5_000_000_000)
+    observe(doc)
+    anchor = anchor_of(doc, thread.id)
+    assert (anchor.start_line, anchor.state) == (3, "edited")
+    write(doc, edited + item + "\n", 6_000_000_000)
+    observe(doc)
+    anchor = anchor_of(doc, thread.id)
+    assert (anchor.start_line, anchor.state) == (3, "edited")
+
+
+def test_r3_review_reverting_an_edited_item_in_place_returns_it_to_placed(doc):
+    item = "- Follow up the invoice"
+    before = f"# First\n\n{item}\n\n# Second\n\n- Scope\n"
+    write(doc, before, 4_000_000_000)
+    digest = "sha256:" + hashlib.sha256(doc.read_bytes()).hexdigest()
+    thread = open_file_thread(file_subject(doc, 3, 3, item, "list_item", contentHash=digest))
+    observe(doc)
+    edited = before.replace(item, item + "s")
+    write(doc, edited, 5_000_000_000)
+    observe(doc)
+    assert (anchor_of(doc, thread.id).start_line, anchor_of(doc, thread.id).state) == (3, "edited")
+    # Reverting the edited item in-place (even with another section changed) returns it to placed at L3.
+    write(doc, before + "- Follow up the invoice\n", 6_000_000_000)
+    observe(doc)
+    anchor = anchor_of(doc, thread.id)
+    assert (anchor.start_line, anchor.state) == (3, "placed")

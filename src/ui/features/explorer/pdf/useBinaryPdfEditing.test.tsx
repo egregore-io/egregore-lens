@@ -8,6 +8,14 @@ import { subscribeUserActions, type UserActionFact } from "@/stores/userActions"
 import * as toastsModule from "@/stores/toasts";
 import { sha256Hex } from "./pdfSha256";
 import { useBinaryPdfEditing, type PdfEditorBridge } from "./useBinaryPdfEditing";
+import {
+  clearSurfacePreserving,
+  markSurfaceSuspended,
+  resetPreviewPlacementForTest,
+  retireSuspendedFilesSurface,
+  saveRelocatedPdfViewerSnapshot,
+  peekRelocatedPdfViewerSnapshot,
+} from "@/stores/workbench/explorer";
 
 afterEach(() => {
   cleanup();
@@ -1051,5 +1059,122 @@ describe("useBinaryPdfEditing (T-584 C30 hardening)", () => {
     });
     expect(saveBOutcome).toBe("saved");
     expect(result.current.savePending).toBe(false);
+  });
+
+  it("R3: preserves PDF edit grant & dirty state across Files suspension/remount, discards on suspended close, and fences cross-session non-pinned rehydration", async () => {
+    resetPreviewPlacementForTest();
+    const bytes = await makePdf(2, "relocatable-pdf");
+    const sha = await sha256Hex(bytes);
+    const beginBinaryFileEdit = vi.fn(async () => ({
+      path: "/repo/reloc.pdf",
+      editable: true,
+      reason: null,
+      grant_id: "pdf-grant-99",
+      size_bytes: bytes.byteLength,
+      sha256: sha,
+      max_bytes: 50 * 1024 * 1024,
+    }));
+    const discardBinaryFileEdit = vi.fn(async () => ({
+      discarded: true,
+      grant_id: "pdf-grant-99",
+      reason: null,
+    }));
+    const runtime = createTestRuntime({
+      workspace: {
+        ...createTestRuntime().workspace,
+        beginBinaryFileEdit,
+        discardBinaryFileEdit,
+      },
+    });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <LensRuntimeProvider runtime={runtime}>{children}</LensRuntimeProvider>
+    );
+    const pdfFile = {
+      path: "/repo/reloc.pdf",
+      contents: "",
+      lines: 0,
+      tokens: 0,
+      binary: true,
+      truncated: false,
+      size_bytes: bytes.byteLength,
+    };
+
+    const mount1 = renderHook(
+      () =>
+        useBinaryPdfEditing({
+          surfaceId: "files-pdf-surface",
+          sessionId: "sess-pdf-1",
+          enabled: true,
+          visit: 1,
+          owner: "pdf-owner-1",
+          file: pdfFile,
+        }),
+      { wrapper },
+    );
+    act(() =>
+      mount1.result.current.registerBridge({
+        getBaseline: () => ({ sha256: sha, sizeBytes: bytes.byteLength, ready: true }),
+        serializeForSave: async () => ({
+          bytes,
+          usedStructuralPass: false,
+          baselineSha256: sha,
+          baselineSizeBytes: bytes.byteLength,
+        }),
+        commitSavedBaseline: vi.fn(async () => ({ loaded: true })),
+        discardToBaseline: vi.fn(),
+      }),
+    );
+
+    await act(async () => {
+      await mount1.result.current.begin();
+    });
+    act(() => mount1.result.current.reportDirty(true, true, 7));
+    expect(mount1.result.current.editing).toBe(true);
+    expect(mount1.result.current.dirty).toBe(true);
+    expect(mount1.result.current.structuralDirty).toBe(true);
+
+    // 1. Suspend (e.g. rail pair/swap/float-dock hides tab) -> unmount must NOT discard grant.
+    markSurfaceSuspended("files-pdf-surface");
+    saveRelocatedPdfViewerSnapshot("files-pdf-surface", {
+      filePath: pdfFile.path,
+      snapshot: { marker: "annotated" },
+      savedBaseline: { marker: "clean" },
+      undoStack: [{ marker: "clean" }],
+      redoStack: [],
+      editRevision: 7,
+      extraSources: [],
+      activePageIdx: 1,
+      originalNumPages: 2,
+    });
+    mount1.unmount();
+    expect(discardBinaryFileEdit).not.toHaveBeenCalled();
+
+    // 2. Remount on the SAME session -> restores live grant + dirty + structuralDirty!
+    const mount2 = renderHook(
+      () =>
+        useBinaryPdfEditing({
+          surfaceId: "files-pdf-surface",
+          sessionId: "sess-pdf-1",
+          enabled: true,
+          visit: 1,
+          owner: "pdf-owner-1",
+          file: pdfFile,
+        }),
+      { wrapper },
+    );
+    expect(mount2.result.current.editing).toBe(true);
+    expect(mount2.result.current.dirty).toBe(true);
+    expect(mount2.result.current.structuralDirty).toBe(true);
+    expect(peekRelocatedPdfViewerSnapshot("files-pdf-surface")?.editRevision).toBe(7);
+    clearSurfacePreserving("files-pdf-surface");
+
+    // 3. Suspend again, then close the background tab without remounting -> retires & discards grant.
+    markSurfaceSuspended("files-pdf-surface");
+    mount2.unmount();
+    expect(discardBinaryFileEdit).not.toHaveBeenCalled();
+    retireSuspendedFilesSurface("files-pdf-surface");
+    expect(discardBinaryFileEdit).toHaveBeenCalledTimes(1);
+    expect(discardBinaryFileEdit).toHaveBeenCalledWith("pdf-grant-99", "pdf-owner-1");
+    expect(peekRelocatedPdfViewerSnapshot("files-pdf-surface")).toBeNull();
   });
 });

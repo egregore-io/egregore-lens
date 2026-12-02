@@ -6,6 +6,7 @@ import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
 import { resetRailShellForTests, setRailShellNarrowForTests } from "@/stores/workbench/railShell";
 import { createDefaultLayout, createIdFactory, openSurface } from "@/ui/workbench/protocol";
+import { useSurfaceFrameHotkeys } from "@/ui/workbench/frame/useSurfaceFrameHotkeys";
 import { TiledLayout } from "../TiledLayout";
 
 // X-001: a narrow window must collapse the rails instead of clipping them.
@@ -22,15 +23,22 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function mount() {
+function mount(hotkeys = false) {
   const ids = createIdFactory();
   const logs = openSurface(createDefaultLayout(ids), {
     kind: "logs", title: "Logs A", regionAffinity: "right", placement: "tab",
   }, ids);
   let layout!: ReturnType<typeof useLayoutPort>;
+  function Hotkeys() {
+    useSurfaceFrameHotkeys(useLayoutPort());
+    return null;
+  }
   function Workbench() {
     layout = useLayoutPort();
-    return <TiledLayout port={layout} renderSurface={(surface) => <div>{surface.title}</div>} />;
+    return <>
+      {hotkeys ? <Hotkeys /> : null}
+      <TiledLayout port={layout} renderSurface={(surface) => <div>{surface.title}</div>} />
+    </>;
   }
   const view = render(
     <LensRuntimeProvider runtime={createTestRuntime()}>
@@ -79,6 +87,38 @@ it("brings the right rail back as an overlay when a pane is opened into it while
   act(() => { fireEvent.keyDown(window, { key: "Escape" }); });
   expect(harness.side()).toBeNull();
   expect(harness.layout.state.regions.right.mode).toBe("open");
+});
+
+it("R2 review: Ctrl+W after narrowing cannot close a stashed right pane", () => {
+  const harness = mount(true);
+  const right = harness.layout.state.regions.right.activeSurfaceId!;
+  act(() => harness.layout.focusSurface(right));
+  expect(harness.layout.state.activeSurfaceId).toBe(right);
+  act(() => setRailShellNarrowForTests(true));
+  expect(harness.stashed()).not.toBeNull();
+
+  // A hidden and inert pane cannot own DOM focus; the body is the keyboard's fallback.
+  fireEvent.keyDown(document.body, { key: "w", ctrlKey: true });
+  expect(harness.layout.state.surfaces[right]).toBeDefined();
+});
+
+it("R2 review: a hidden rail does not reserve its former in-flow header width", () => {
+  const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    if (this.matches(".lens-tiled-root")) return new DOMRect(0, 0, 736, 500);
+    if (this.matches(".lens-tiled-side") && !this.hidden) return new DOMRect(520, 0, 216, 500);
+    return new DOMRect();
+  });
+  const width = () => document.documentElement.style.getPropertyValue("--side-panel-width-px");
+  try {
+    const harness = mount();
+    expect(parseInt(width(), 10)).toBeGreaterThanOrEqual(216);
+    act(() => setRailShellNarrowForTests(true));
+    expect(harness.stashed()).not.toBeNull();
+    expect(width()).toBe("0px");
+  } finally {
+    rect.mockRestore();
+    document.documentElement.style.removeProperty("--side-panel-width-px");
+  }
 });
 
 it("dismisses the right overlay on a press outside it", () => {

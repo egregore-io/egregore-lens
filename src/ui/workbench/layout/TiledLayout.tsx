@@ -14,6 +14,7 @@ import {
   type SurfaceOpenRequest,
 } from "@/stores/workbench/layout/surfaceReveal";
 import { workbenchShortcutOwner } from "@/ui/workbench/overlays/workbenchShortcutOwner";
+import { setNarrowRightRailStashed } from "@/stores/workbench/layout/narrowRightRail";
 import { RegionFrame } from "./RegionFrame";
 import { RailRegion, type RenderRailPane } from "./RailRegion";
 import { SplitHandle } from "./SplitHandle";
@@ -177,6 +178,29 @@ export function TiledLayout({
   const rightOverlay = narrow && rightVisible && !rightHasMaximized && rightKey !== rightSuppressedKey;
   // Narrow and stepped aside: still mounted, but hidden and inert.
   const rightStashed = narrow && rightVisible && !rightOverlay && !rightHasMaximized;
+  // Hand the keyboard back to main when the rail leaves the screen (stepping
+  // aside on narrowing, Escape, a press outside): focus leaves it and main's
+  // pane becomes the active one, so Ctrl+W and pane keys never act on a pane
+  // that is not on screen.
+  const handBackFromRight = () => {
+    const side = sideRef.current;
+    if (side && document.activeElement instanceof HTMLElement && side.contains(document.activeElement)) {
+      document.activeElement.blur();
+    }
+    const state = port.getState ? port.getState() : port.state;
+    const active = state.activeSurfaceId;
+    const mainActive = state.regions.main.activeSurfaceId;
+    if (active && mainActive && active !== mainActive && surfaceIdsInTree(state.regions.right.tree).includes(active)) {
+      port.focusSurface?.(mainActive);
+    }
+  };
+  const handBackRef = useRef(handBackFromRight);
+  handBackRef.current = handBackFromRight;
+  useLayoutEffect(() => {
+    setNarrowRightRailStashed(rightStashed);
+    if (rightStashed) handBackRef.current();
+  }, [rightStashed]);
+  useEffect(() => () => setNarrowRightRailStashed(false), []);
   const showRight = rightVisible || rightHasMaximized;
 
   // v23 rail split (B-080): two rail panes side by side need room, so the
@@ -197,21 +221,8 @@ export function TiledLayout({
     if (!leftOverlay && !rightOverlay) return;
     const dismiss = () => {
       if (leftOverlay) closeRailPeek();
-      if (rightOverlay) {
-        setRightSuppressedKey(rightKey);
-        // Retire the hidden rail's keyboard ownership: focus leaves it and the
-        // main pane becomes the active one again.
-        const side = sideOverlayRef.current;
-        if (side && document.activeElement instanceof HTMLElement && side.contains(document.activeElement)) {
-          document.activeElement.blur();
-        }
-        const state = port.getState ? port.getState() : port.state;
-        const active = state.activeSurfaceId;
-        const mainActive = state.regions.main.activeSurfaceId;
-        if (active && mainActive && surfaceIdsInTree(state.regions.right.tree).includes(active)) {
-          port.focusSurface?.(mainActive);
-        }
-      }
+      // The stash effect hands the keyboard back to main once it is hidden.
+      if (rightOverlay) setRightSuppressedKey(rightKey);
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
@@ -240,7 +251,7 @@ export function TiledLayout({
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("pointerdown", onPointerDown, true);
     };
-  }, [leftOverlay, rightOverlay, rightKey, port]);
+  }, [leftOverlay, rightOverlay, rightKey]);
   const mainActiveSurfaceId = main.activeSurfaceId;
   const previousMainActive = useRef(mainActiveSurfaceId);
   useEffect(() => {
@@ -292,7 +303,8 @@ export function TiledLayout({
   const railRef = useRef<HTMLDivElement | null>(null);
   const sideRef = useRef<HTMLDivElement | null>(null);
   // Overlays float above the centre: the header keeps the centre's full width.
-  usePublishRegionWidths(railRef, sideRef, showLeft && !leftOverlay, showRight && !rightOverlay);
+  // A stepped-aside rail is hidden (zero width) and reserves no header room.
+  usePublishRegionWidths(railRef, sideRef, showLeft && !leftOverlay, showRight && !rightOverlay && !rightStashed);
   // Memoized so chrome.header keeps a stable identity across non-layout
   // re-renders — it flows by reference through regionChromeForWorkbenchChrome
   // into every tiled surface's render context, where surfaceContractFor keys on

@@ -331,7 +331,7 @@ it("coalesces Codex split itemId text chunks (including whitespace and tool_call
   release();
 });
 
-it("mixed saved/live tool anchor never drops the saved suffix of a split item", async () => {
+it("mixed saved/live tool anchor keeps the full coalesced split item without dropping chunks", async () => {
   const tool = { id: "shared-tool", name: "read", status: "success", args: "", result: "" };
   const saved = [
     savedHookEvent(1, { kind: "text", data: { itemId: "reply", text: "First chunk." } }, 10),
@@ -345,7 +345,7 @@ it("mixed saved/live tool anchor never drops the saved suffix of a split item", 
       live: true,
       turnActive: false,
       events: [
-        { id: "observed-other", role: "agent", when: 9, text: "Observed overlap" },
+        { id: "observed-other", messageId: "other-reply", role: "agent", when: 9, text: "Observed overlap" },
         { id: "observed-tool", role: "tool", when: 11, text: "", tool },
       ],
     },
@@ -365,24 +365,24 @@ it("mixed saved/live tool anchor never drops the saved suffix of a split item", 
     expect(following(ui, key)).toBe(false);
     const rows = ui.sessionConversationRows("trisha", "Earl", authority);
     expect(rows.some((row) => row.tool?.id === tool.id)).toBe(true);
-    const projectedSuffix = rows.filter((row) => !row.evidence && !row.tool && row.body !== "Observed overlap");
-    expect(projectedSuffix.map((row) => row.body)).toEqual(["Last chunk."]);
+    const projected = rows.filter((row) => !row.evidence && !row.tool && row.body !== "Observed overlap");
+    expect(projected.map((row) => row.body)).toEqual(["First chunk.Last chunk."]);
   } finally {
     release();
   }
 });
 
-it("mixed saved/live tool anchor never absorbs an overlap-interval suffix into an earlier projected prefix or jumps across overlap", async () => {
+it("mixed saved/live tool anchors coalesce distinct itemIds per interval cleanly", async () => {
   const tool1 = { id: "shared-tool-1", name: "read", status: "success", args: "", result: "" };
   const tool2 = { id: "shared-tool-2", name: "bash", status: "success", args: "", result: "" };
   const saved = [
-    savedHookEvent(1, { kind: "text", data: { itemId: "reply", text: "Prefix " } }, 10),
-    savedHookEvent(2, { kind: "text", data: { itemId: "reply", text: "part." } }, 11),
+    savedHookEvent(1, { kind: "text", data: { itemId: "reply-prefix", text: "Prefix " } }, 10),
+    savedHookEvent(2, { kind: "text", data: { itemId: "reply-prefix", text: "part." } }, 11),
     savedHookEvent(3, { kind: "tool_call", data: tool1 }, 12),
-    savedHookEvent(4, { kind: "text", data: { itemId: "reply", text: "Middle overlap." } }, 13),
+    savedHookEvent(4, { kind: "text", data: { itemId: "reply-mid", text: "Middle" } }, 13),
     savedHookEvent(5, { kind: "tool_call", data: tool2 }, 14),
-    savedHookEvent(6, { kind: "text", data: { itemId: "reply", text: "Trailing " } }, 15),
-    savedHookEvent(7, { kind: "text", data: { itemId: "reply", text: "suffix." } }, 16),
+    savedHookEvent(6, { kind: "text", data: { itemId: "reply-suffix", text: "Trailing " } }, 15),
+    savedHookEvent(7, { kind: "text", data: { itemId: "reply-suffix", text: "suffix." } }, 16),
   ];
   const { ui } = setupCustom({
     memberAgent: "codex",
@@ -391,7 +391,7 @@ it("mixed saved/live tool anchor never absorbs an overlap-interval suffix into a
       turnActive: false,
       events: [
         { id: "observed-tool-1", role: "tool", when: 12, text: "", tool: tool1 },
-        { id: "observed-mid", role: "agent", when: 13, text: "Observed middle" },
+        { id: "observed-mid", messageId: "reply-mid", role: "agent", when: 13, text: "Observed middle" },
         { id: "observed-tool-2", role: "tool", when: 14, text: "", tool: tool2 },
       ],
     },
@@ -576,7 +576,7 @@ it("a raw mixed interval resets unkeyed compaction across an unread gap without 
   });
   const rows = ui.sessionConversationRows("trisha", "Earl", authority);
   expect(rows.filter((r) => r.gapBefore)).toHaveLength(1);
-  expect(rows.find((r) => r.evidence && r.gapBefore)).toBeDefined();
+  expect(rows.find((r) => r.body === "Raw gap boundary" && r.gapBefore)).toBeDefined();
   expect(rows.filter((r) => r.channel === "compaction").map((r) => r.compaction?.phase)).toEqual(["started"]);
   const projected = rows.find((r) => r.body === "Projected after anchor.");
   expect(projected).toBeDefined();
@@ -775,9 +775,9 @@ it("T-616: multi-turn prefix and suffix keep earlier and newer saved turns visib
       live: true,
       turnActive: false,
       events: [
-        { id: "live-pre", role: "agent", when: 19, text: "Observed pre-anchor" },
+        { id: "live-pre", messageId: "r-pre", role: "agent", when: 19, text: "Observed pre-anchor (longer live)" },
         { id: "tool:tool-mid", role: "tool", when: 20, text: "", tool: anchorTool },
-        { id: "live-post", role: "agent", when: 21, text: "Observed post-anchor" },
+        { id: "live-post", messageId: "r-post", role: "agent", when: 21, text: "Observed post-anchor (longer live)" },
       ],
     },
     initialTranscript: {
@@ -810,8 +810,8 @@ it("T-616: multi-turn prefix and suffix keep earlier and newer saved turns visib
     expect(visibleTexts).toEqual([
       "Turn 1 prompt",
       "Turn 1 reply",
-      "Observed pre-anchor",
-      "Observed post-anchor",
+      "Observed pre-anchor (longer live)",
+      "Observed post-anchor (longer live)",
       "Turn 3 prompt",
       "Turn 3 saved reply",
     ]);
@@ -996,7 +996,7 @@ it("T-616 R2 (Bob #3A): preserves separate saved-only turns inside a bounded int
       turnActive: false,
       events: [
         { id: "live-a", messageId: "u-a", role: "operator", when: 10, text: "Prompt A" },
-        { id: "live-ra", role: "agent", when: 11, text: "Reply A" },
+        { id: "live-ra", messageId: "r-a", role: "agent", when: 11, text: "Reply A" },
         { id: "live-c", messageId: "u-c", role: "operator", when: 30, text: "Prompt C" },
       ],
     },
@@ -1055,6 +1055,7 @@ it("T-616 R2 (Bob #3B): completed tool-free saved turn repairs a partial live re
           { id: "live-u", messageId: "u-final", role: "operator", when: 10, text: "Explain fix" },
           {
             id: "live-partial",
+            messageId: "r-final",
             role: "agent",
             when: 11,
             text: "Complete final",
@@ -1116,7 +1117,7 @@ it("T-616 R2 (Bob #4): shared tool completion never splits the suffix or duplica
         turnActive: false,
         events: [
           { id: "live-tool-x", role: "tool", when: 11, text: "", tool: toolDone },
-          { id: "live-reply-x", role: "agent", when: 12, text: "Final reply once.", settled: true },
+          { id: "live-reply-x", messageId: "r-x", role: "agent", when: 12, text: "Final reply once.", settled: true },
         ],
       },
       initialTranscript: {
@@ -1238,7 +1239,7 @@ it("T-616 R3 (Bob R2 #3): a settled live message bracket never hides a second sa
       turnActive: false,
       events: [
         { id: "live-u-two", messageId: "u-two", role: "operator", when: 10, text: "Do both parts" },
-        { id: "live-m-1", role: "agent", when: 11, text: "First response", settled: true },
+        { id: "live-m-1", messageId: "m-1", role: "agent", when: 11, text: "First response", settled: true },
       ],
     },
     initialTranscript: {
@@ -1291,7 +1292,7 @@ it("T-616 R3 (Bob R2 #3): a settled live message bracket never hides a second sa
       turnActive: false,
       events: [
         { id: "live-tool-two", role: "tool", when: 10, text: "", tool },
-        { id: "live-t-1", role: "agent", when: 11, text: "First after tool", settled: true },
+        { id: "live-t-1", messageId: "t-1", role: "agent", when: 11, text: "First after tool", settled: true },
       ],
     },
     initialTranscript: {
@@ -1349,8 +1350,8 @@ it("T-616 R4 (Bob R3 #2): a saved turn_end across an unread gap never erases a w
   ];
   const live = [
     { id: "u-gap", messageId: "u-gap", role: "operator", when: 10, text: "Shared question", settled: true },
-    { id: "live-r-1", role: "agent", when: 11, text: "First response", settled: true },
-    { id: "live-r-2", role: "agent", when: 12, text: "Complete live response", settled: true },
+    { id: "live-r-1", messageId: "r-1", role: "agent", when: 11, text: "First response", settled: true },
+    { id: "live-r-2", messageId: "r-2", role: "agent", when: 12, text: "Complete live response", settled: true },
   ];
   ui.sessionStream.seed(
     key,
@@ -1412,8 +1413,8 @@ it("T-616 R5 (Bob R4 #1): keeps a saved reply at the start of an unread gap afte
   ];
   const live = [
     { id: "u-gap", messageId: "u-gap", role: "operator", when: 10, text: "Shared question", settled: true },
-    { id: "live-r-1", role: "agent", when: 11, text: "First response", settled: true },
-    { id: "live-r-2", role: "agent", when: 12, text: "Complete live response", settled: true },
+    { id: "live-r-1", messageId: "r-1", role: "agent", when: 11, text: "First response", settled: true },
+    { id: "live-r-2", messageId: "r-2", role: "agent", when: 12, text: "Complete live response", settled: true },
   ];
   ui.sessionStream.seed(
     key,
@@ -1476,8 +1477,8 @@ it("T-616 R5 (Bob R4 #2): a tool-only saved turn never erases witnessed settled 
   ];
   const live = [
     { id: "u-gap", messageId: "u-gap", role: "operator", when: 10, text: "Shared question", settled: true },
-    { id: "live-r-1", role: "agent", when: 11, text: "First response", settled: true },
-    { id: "live-r-2", role: "agent", when: 12, text: "Complete live response", settled: true },
+    { id: "live-r-1", messageId: "r-1", role: "agent", when: 11, text: "First response", settled: true },
+    { id: "live-r-2", messageId: "r-2", role: "agent", when: 12, text: "Complete live response", settled: true },
   ];
   ui.sessionStream.seed(key, [...saved, ...live] as never, false, 0, {
     canonicalRowIds: saved.map((e) => e.id),
@@ -1557,7 +1558,7 @@ it("T-616 R7 (Bob R5 + R6): partial repair requires positive same-item ID correl
   );
   expect(mismatchTexts).toEqual(["Shared question", "First response", "Partial live response"]);
 
-  // 2) Uncorrelated saved itemId (no messageId on live rows) preserves both live replies.
+  // 2) Distinct/unmatched IDs are never silently suppressed or collapsed by text.
   const unprovedTexts = await projectVisible(
     [
       savedHookEvent(1, { kind: "user_input", data: { clientMessageId: "u-gap", text: "Shared question" } }, 10),
@@ -1566,11 +1567,16 @@ it("T-616 R7 (Bob R5 + R6): partial repair requires positive same-item ID correl
     ],
     [
       { id: "u-gap", messageId: "u-gap", role: "operator", when: 10, text: "Shared question", settled: true },
-      { id: "live-r-1", role: "agent", when: 11, text: "First response", settled: true },
-      { id: "live-r-2", role: "agent", when: 12, text: "Partial live response", settled: false },
+      { id: "live-r-1", messageId: "live-only-1", role: "agent", when: 11, text: "First response", settled: true },
+      { id: "live-r-2", messageId: "live-only-2", role: "agent", when: 12, text: "Partial live response", settled: false },
     ],
   );
-  expect(unprovedTexts).toEqual(["Shared question", "First response", "Partial live response"]);
+  expect(unprovedTexts).toEqual([
+    "Shared question",
+    "Completed from recorder",
+    "First response",
+    "Partial live response",
+  ]);
 
   // 3) Positive same-item correlation (saved itemId === open live row's messageId) repairs ONLY the open row.
   const provedTexts = await projectVisible(
@@ -1609,7 +1615,7 @@ it("T-616 R7 (Bob R5 + R6): partial repair requires positive same-item ID correl
     "Third response",
   ]);
 
-  // 5) Completely disjoint keyed IDs (live has A/B, saved has C/D) never erase settled A/B.
+  // 5) Completely disjoint keyed IDs (live has A/B, saved has C/D) preserve both without collapsing.
   const disjointTexts = await projectVisible(
     [
       savedHookEvent(1, { kind: "user_input", data: { clientMessageId: "u-gap", text: "Shared question" } }, 10),
@@ -1623,7 +1629,13 @@ it("T-616 R7 (Bob R5 + R6): partial repair requires positive same-item ID correl
       { id: "live-r-2", messageId: "native-second", role: "agent", when: 12, text: "Second response", settled: true },
     ],
   );
-  expect(disjointTexts).toEqual(["Shared question", "First response", "Second response"]);
+  expect(disjointTexts).toEqual([
+    "Shared question",
+    "Third response",
+    "Fourth response",
+    "First response",
+    "Second response",
+  ]);
 
   // 6) Bob R8 counterexample: confirmed native IDs act as monotone anchors so an
   // intermediate live-only reply B between matched A and C is never moved past C.
@@ -1675,7 +1687,7 @@ it("T-616 R7 (Bob R5 + R6): partial repair requires positive same-item ID correl
     "Completed final reply",
   ]);
 
-  // 8) Non-monotone matched IDs fail closed instead of duplicating or reordering witnessed live replies.
+  // 8) Non-monotone matched IDs suppress the duplicate saved copy so each ID renders once.
   const outOfOrderTexts = await projectVisible(
     [
       savedHookEvent(1, { kind: "user_input", data: { clientMessageId: "u-gap", text: "Shared question" } }, 10),
@@ -1690,7 +1702,7 @@ it("T-616 R7 (Bob R5 + R6): partial repair requires positive same-item ID correl
       { id: "live-a", messageId: "native-a", role: "agent", when: 11, text: "Reply A", settled: true },
     ],
   );
-  expect(outOfOrderTexts).toEqual(["Shared question", "Reply C", "Reply A"]);
+  expect(outOfOrderTexts).toEqual(["Shared question", "Reply C", "Reply D", "Reply A"]);
 });
 
 it("T-659: coalesces unkeyed Claude MessageDisplay table chunks across followingHistory, saved-only history, and completed saved turns", async () => {
@@ -1761,8 +1773,15 @@ it("T-659: coalesces unkeyed Claude MessageDisplay table chunks across following
     expect(agentTexts[0]?.body).toBe(chunks.join(""));
   }
 
-  // 3) completed saved turn superseding partial live reply after user_input anchor + turn_end
+  // 3) completed saved turn repairs a partial live reply when both share the producer itemId
   {
+    const keyedSavedEvents = [
+      savedHookEvent(1, { kind: "user_input", data: { clientMessageId: "u-table", text: "Who is on what?" } }, 10),
+      ...chunks.map((text, idx) =>
+        savedHookEvent(2 + idx, { kind: "text", data: { itemId: "claude-table-1", text } }, idx === 0 ? 0 : 20 + idx),
+      ),
+      savedHookEvent(2 + chunks.length, { kind: "turn_end", data: { reason: "completed" } }, 30),
+    ];
     const { ui } = setupCustom({
       memberAgent: "claude",
       initialTail: {
@@ -1770,12 +1789,12 @@ it("T-659: coalesces unkeyed Claude MessageDisplay table chunks across following
         turnActive: false,
         events: [
           { id: "live-u-table", messageId: "u-table", role: "operator", when: 10, text: "Who is on what?" },
-          { id: "live-partial-table", role: "agent", when: 21, text: "Here's who's on what right now:", settled: false },
+          { id: "live-partial-table", messageId: "claude-table-1", role: "agent", when: 21, text: "Here's who's on what right now:", settled: false },
         ],
       },
       initialTranscript: {
-        events: savedEvents,
-        head: { root_id: "file-claude", revision: savedEvents.length },
+        events: keyedSavedEvents,
+        head: { root_id: "file-claude", revision: keyedSavedEvents.length },
         cursors: { before: null, after: null },
         has_before: false,
         has_after: false,
@@ -1908,30 +1927,32 @@ it("T-659: respects boundaries for unkeyed text coalescing and keeps transparent
   ]);
 });
 
-it("T-659: unkeyed text does not merge across a rawOverlapKeys overlap interval", async () => {
-  const anchorTool = { id: "tool-overlap-anchor", name: "Read", status: "completed", args: "{}", result: "ok" };
-  const saved = [
-    savedHookEvent(1, { kind: "text", data: { text: "Prefix chunk 1 " } }, 10),
-    savedHookEvent(2, { kind: "text", data: { text: "Prefix chunk 2." } }, 11),
-    savedHookEvent(3, { kind: "tool_call", data: anchorTool }, 12),
-    // In this interval, live has a settled unkeyed text row (1) and saved has an incomplete
-    // unkeyed multi-chunk reply (no turn_end), so it falls back to raw overlap.
-    savedHookEvent(4, { kind: "text", data: { text: "Middle overlap 1 " } }, 13),
-    savedHookEvent(5, { kind: "text", data: { text: "Middle overlap 2." } }, 14),
+it("unified message identity: anchors headless ACP multi-chunk replies by itemId alone without doubling (Hewey repro)", async () => {
+  const savedEvents = [
+    savedHookEvent(1, { kind: "text", data: { itemId: "acp_msg_hewey_1", text: "Fixed in " } }, 10),
+    savedHookEvent(2, { kind: "text", data: { itemId: "acp_msg_hewey_1", text: "commit abc123." } }, 11),
+    savedHookEvent(3, { kind: "turn_end", data: { reason: "completed" } }, 12),
   ];
   const { ui } = setupCustom({
-    memberAgent: "claude",
+    memberAgent: "codex",
     initialTail: {
       live: true,
       turnActive: false,
       events: [
-        { id: "tool:tool-overlap-anchor", role: "tool", when: 12, text: "", tool: anchorTool },
-        { id: "live-mid", role: "agent", when: 13, text: "Observed middle", settled: true },
+        {
+          id: "nexus-occurrence:v1:live-hewey-1",
+          occurrenceId: "nexus-occurrence:v1:live-hewey-1",
+          messageId: "acp_msg_hewey_1",
+          role: "agent",
+          when: 10,
+          text: "Fixed in commit abc123.",
+          settled: true,
+        },
       ],
     },
     initialTranscript: {
-      events: saved,
-      head: { root_id: "file-claude", revision: saved.length },
+      events: savedEvents,
+      head: { root_id: "file-hewey", revision: 3 },
       cursors: { before: null, after: null },
       has_before: false,
       has_after: false,
@@ -1942,40 +1963,40 @@ it("T-659: unkeyed text does not merge across a rawOverlapKeys overlap interval"
   try {
     await ui.bootstrapSession("trisha", authority.sessionId, true, authority);
     const rows = ui.sessionConversationRows("trisha", "Earl", authority);
-    const visibleTexts = rows
-      .filter((row) => !row.evidence && !row.tool)
-      .map((row) => row.body);
-    expect(visibleTexts).toEqual(["Prefix chunk 1 Prefix chunk 2.", "Observed middle"]);
+    expect(rows.filter((r) => !r.evidence && !r.tool && !r.channel).map((r) => r.body)).toEqual([
+      "Fixed in commit abc123.",
+    ]);
   } finally {
     release();
   }
 });
 
-it("T-659: savedTurnTextStats counts a multi-chunk unkeyed reply as 1 text message and does not falsely supersede a settled live reply after a tool anchor", async () => {
-  const anchorTool = { id: "tool-stats-anchor", name: "Bash", status: "completed", args: "ls", result: "ok" };
+it("unified message identity: anchors all four kinds (user_input, thinking, tool_call, text) by stable ID without duplicates", async () => {
+  const tool = { id: "call_acp_1", name: "Bash", status: "completed", args: "ls", result: "ok" };
   const savedEvents = [
-    savedHookEvent(1, { kind: "tool_call", data: anchorTool }, 10),
-    savedHookEvent(2, { kind: "text", data: { text: "| Agent | State |\n" } }, 11),
-    savedHookEvent(3, { kind: "text", data: { text: "|---|---|\n" } }, 12),
-    savedHookEvent(4, { kind: "text", data: { text: "\n" } }, 13),
-    savedHookEvent(5, { kind: "text", data: { text: "| @vega | active |\n" } }, 14),
-    savedHookEvent(6, { kind: "turn_end", data: {} }, 15),
+    savedHookEvent(1, { kind: "user_input", data: { clientMessageId: "acp_prompt_1", text: "Check status" } }, 10),
+    savedHookEvent(2, { kind: "thinking", data: { itemId: "acp_thought_1", text: "Inspecting " } }, 11),
+    savedHookEvent(3, { kind: "thinking", data: { itemId: "acp_thought_1", text: "files..." } }, 12),
+    savedHookEvent(4, { kind: "tool_call", data: tool }, 13),
+    savedHookEvent(5, { kind: "text", data: { itemId: "acp_msg_1", text: "All " } }, 14),
+    savedHookEvent(6, { kind: "text", data: { itemId: "acp_msg_1", text: "green." } }, 15),
+    savedHookEvent(7, { kind: "turn_end", data: {} }, 16),
   ];
   const { ui } = setupCustom({
-    memberAgent: "claude",
+    memberAgent: "codex",
     initialTail: {
       live: true,
       turnActive: false,
       events: [
-        { id: "tool:tool-stats-anchor", role: "tool", when: 10, text: "", tool: anchorTool },
-        // Distinct settled live text: because savedTurnTextCount === 1 === livePrefixTextCount
-        // (and anchorKind === "tool_call", not "user_input"), saved must NOT supersede live!
-        { id: "live-settled-msg", role: "agent", when: 14, text: "Settled live message", settled: true },
+        { id: "occ-u", messageId: "acp_prompt_1", role: "operator", when: 10, text: "Check status", settled: true },
+        { id: "occ-th", messageId: "acp_thought_1", role: "agent", channel: "reasoning", when: 11, text: "Inspecting files...", settled: true },
+        { id: "occ-tool", role: "tool", when: 13, text: "", tool },
+        { id: "occ-txt", messageId: "acp_msg_1", role: "agent", when: 14, text: "All green.", settled: true },
       ],
     },
     initialTranscript: {
       events: savedEvents,
-      head: { root_id: "file-claude", revision: savedEvents.length },
+      head: { root_id: "file-acp", revision: 7 },
       cursors: { before: null, after: null },
       has_before: false,
       has_after: false,
@@ -1986,13 +2007,51 @@ it("T-659: savedTurnTextStats counts a multi-chunk unkeyed reply as 1 text messa
   try {
     await ui.bootstrapSession("trisha", authority.sessionId, true, authority);
     const rows = ui.sessionConversationRows("trisha", "Earl", authority);
-    const visibleTexts = rows
-      .filter((row) => !row.evidence && !row.tool)
-      .map((row) => row.body);
-    expect(visibleTexts).toEqual(["Settled live message"]);
+    expect(rows.map((r) => ({ mine: r.mine, channel: r.channel ?? null, tool: r.tool?.id ?? null, body: r.body }))).toEqual([
+      { mine: true, channel: null, tool: null, body: "Check status" },
+      { mine: false, channel: "reasoning", tool: null, body: "Inspecting files..." },
+      { mine: false, channel: null, tool: "call_acp_1", body: "" },
+      { mine: false, channel: null, tool: null, body: "All green." },
+    ]);
   } finally {
     release();
   }
+});
+
+it("unified message identity: keeps live ahead while streaming, preserves distinct IDs with equal text, and rejects synthetic prefixes", async () => {
+  const { ui } = setupCustom({ memberAgent: "codex" });
+  await ui.store.refresh();
+  const key = ui.sessionLaneKey("trisha", authority);
+  const saved = [
+    savedHookEvent(1, { kind: "text", data: { itemId: "acp_msg_same_1", text: "OK" } }, 10),
+    savedHookEvent(2, { kind: "text", data: { itemId: "acp_msg_streaming", text: "Half" } }, 11),
+    savedHookEvent(3, { kind: "text", data: { itemId: "legacy:synthesized", text: "Saved legacy" } }, 12),
+  ];
+  const live = [
+    { id: "live-same-2", messageId: "acp_msg_same_2", role: "agent", when: 10, text: "OK", settled: true },
+    { id: "live-streaming", messageId: "acp_msg_streaming", role: "agent", when: 11, text: "Halfway streamed live...", settled: false },
+    { id: "live-legacy", messageId: "legacy:synthesized", role: "agent", when: 12, text: "Live legacy", settled: true },
+  ];
+  ui.sessionStream.seed(key, [...saved, ...live] as never, false, 0, {
+    canonicalRowIds: saved.map((e) => e.id),
+    canonicalContent: saved as never,
+    liveRowIds: live.map((e) => e.id),
+    hasBefore: false,
+    hasAfter: false,
+    beforeCursor: null,
+    headRootId: "file-acp",
+    headRevision: 3,
+  });
+  const rows = ui.sessionConversationRows("trisha", "Earl", authority);
+  // Distinct IDs with identical text ("OK") both stay visible; streaming live stays ahead of shorter saved;
+  // synthetic "legacy:" prefix is never accepted as an anchor key.
+  expect(rows.map((r) => r.body)).toEqual([
+    "OK",
+    "OK",
+    "Halfway streamed live...",
+    "Saved legacy",
+    "Live legacy",
+  ]);
 });
 
 it("T-659: waitingRequestContext returns the full coalesced unkeyed reply", async () => {

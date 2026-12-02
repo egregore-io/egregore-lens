@@ -1418,13 +1418,57 @@ class NexusBackend:
         if len(pool) >= 8:
             oldest_key = next(iter(pool))
             evicted = pool.pop(oldest_key, None)
-            if evicted is not None and not evicted.is_closed:
-                try:
-                    asyncio.get_running_loop().create_task(evicted.aclose())
-                except RuntimeError:
-                    pass
+            if evicted is not None:
+                self._retire_pooled_client(evicted)
         pool[pool_key] = client
         return client, url
+
+    def _acquire_pooled_client_lease(self, client: httpx.AsyncClient) -> None:
+        inflight = getattr(self, "_http_pool_inflight", None)
+        if inflight is None:
+            inflight = self._http_pool_inflight = {}
+        cid = id(client)
+        inflight[cid] = inflight.get(cid, 0) + 1
+
+    def _release_pooled_client_lease(self, client: httpx.AsyncClient) -> None:
+        inflight = getattr(self, "_http_pool_inflight", None)
+        if not inflight:
+            return
+        cid = id(client)
+        remaining = inflight.get(cid, 0) - 1
+        if remaining > 0:
+            inflight[cid] = remaining
+            return
+        inflight.pop(cid, None)
+        retired = getattr(self, "_http_pool_retired", None)
+        if retired is not None and cid in retired:
+            retired.discard(cid)
+            if not client.is_closed:
+                try:
+                    loop = asyncio.get_running_loop()
+                    if not loop.is_closed():
+                        loop.create_task(client.aclose())
+                except RuntimeError:
+                    pass
+
+    def _retire_pooled_client(self, client: httpx.AsyncClient) -> None:
+        """Close an evicted/cleared pooled client once any active borrower releases it."""
+        if client.is_closed:
+            return
+        inflight = getattr(self, "_http_pool_inflight", None)
+        cid = id(client)
+        if inflight and inflight.get(cid, 0) > 0:
+            retired = getattr(self, "_http_pool_retired", None)
+            if retired is None:
+                retired = self._http_pool_retired = set()
+            retired.add(cid)
+            return
+        try:
+            loop = asyncio.get_running_loop()
+            if not loop.is_closed():
+                loop.create_task(client.aclose())
+        except RuntimeError:
+            pass
 
     def _evict_pooled_client(self, client: httpx.AsyncClient) -> None:
         """Drop only this failed pooled client entry without closing unrelated in-flight clients."""
@@ -1434,6 +1478,7 @@ class NexusBackend:
         for key, entry in list(pool.items()):
             if entry is client:
                 pool.pop(key, None)
+                self._retire_pooled_client(entry)
 
     def _clear_http_pool(self) -> None:
         pool = getattr(self, "_http_pool", None)
@@ -1441,13 +1486,8 @@ class NexusBackend:
             return
         clients = list(pool.values())
         pool.clear()
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            loop = None
         for client in clients:
-            if loop is not None and not loop.is_closed():
-                loop.create_task(client.aclose())
+            self._retire_pooled_client(client)
 
     async def _get(
         self,
@@ -1495,7 +1535,11 @@ class NexusBackend:
             return await http_client.get(path, params=params or {})
         try:
             if pooled:
-                response = await _dispatch(client)
+                self._acquire_pooled_client_lease(client)
+                try:
+                    response = await _dispatch(client)
+                finally:
+                    self._release_pooled_client_lease(client)
             else:
                 async with client:
                     response = await _dispatch(client)

@@ -467,3 +467,33 @@ class ProfileBootstrap:
         self.heal_shell_tool_management()
         self.heal_default_profile_scaffolds()
         self.recover_session_data_into_default()
+        self._schedule_missing_egregore_sync()
+
+    def _schedule_missing_egregore_sync(self) -> None:
+        """Ensure bootstrapped Lens profiles project to Egregore even after a cold restart."""
+        if not self.store.sync_to_egregore or "egregore" in sys.modules:
+            return
+        store = self.store
+
+        def _sync_missing() -> None:
+            try:
+                eg_profiles = store._egregore_profiles()
+            except Exception:
+                logger.debug("[profile] deferred egregore sync unavailable", exc_info=True)
+                return
+            for sp_id in store.scaffold_profile_ids():
+                try:
+                    eg_profiles.scaffold_profile.get(sp_id)
+                except FileNotFoundError:
+                    data = store.read_scaffold_profile(sp_id)
+                    if data is not None:
+                        store.sync_scaffold_profile(sp_id, data)
+            for pid in store.profile_ids():
+                try:
+                    eg_profiles.agent_profile.get(pid)
+                except FileNotFoundError:
+                    data = store.read_profile(pid)
+                    if data is not None:
+                        store.sync_agent_profile(pid, data)
+
+        appspace.register_on_egregore_configured(_sync_missing)

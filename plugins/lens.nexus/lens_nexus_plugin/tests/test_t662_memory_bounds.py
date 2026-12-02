@@ -5,7 +5,8 @@ from __future__ import annotations
 import asyncio
 import threading
 import time
-from concurrent.futures import ProcessPoolExecutor
+from collections import OrderedDict
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 
 import pytest
 
@@ -81,6 +82,94 @@ def test_observe_buffer_and_dedupe_bounds_are_tightened():
     assert observe._SEEN_EVENT_LIMIT <= 2048
     assert observe._SETTLED_ID_LIMIT <= 1024
     assert observe._MAX_OBSERVE_READERS >= 1
+
+
+def test_overflow_does_not_stop_unsettled_running_turns_or_leased_readers(monkeypatch):
+    monkeypatch.setattr(threading.Thread, "start", lambda self: None)
+    registry = observe.ObserveRegistry(max_readers=2)
+    first = _make_reader(registry, 0, turn_active=True)
+    second = _make_reader(registry, 1, turn_active=True)
+    try:
+        # A read-only peek on another lane must not stop a current turn.
+        third = _make_reader(registry, 2)
+        assert not first._stop.is_set()
+        assert not second._stop.is_set()
+        assert registry.lookup("http://127.0.0.1:4242", "aid-0", "sess-0") is first
+        assert registry.lookup("http://127.0.0.1:4242", "aid-1", "sess-1") is second
+        assert registry.lookup("http://127.0.0.1:4242", "aid-2", "sess-2") is third
+
+        # Active leases also protect an idle reader from eviction until released.
+        first.turn_active = False
+        second.turn_active = False
+        with first.lease(), second.lease(), third.lease():
+            fourth = _make_reader(registry, 3)
+            assert not first._stop.is_set()
+            assert not second._stop.is_set()
+            assert not third._stop.is_set()
+            assert registry.lookup("http://127.0.0.1:4242", "aid-3", "sess-3") is fourth
+
+        # Once idle and unleased, subsequent ensure reaps overflow back within cap.
+        _make_reader(registry, 4)
+        assert len(registry._readers) == 2
+        assert first._stop.is_set()
+    finally:
+        registry.stop_all()
+
+
+def test_transcript_cache_hit_does_not_cancel_idle_retirement(tmp_path, monkeypatch):
+    worker = ThreadPoolExecutor(max_workers=1)
+    monkeypatch.setattr(artifact_reader, "_transcript_process_executor", worker)
+    monkeypatch.setattr(artifact_reader, "_transcript_idle_timer", None)
+    monkeypatch.setattr(artifact_reader, "_transcript_cache", OrderedDict())
+    monkeypatch.setattr(artifact_reader, "_transcript_inflight", {})
+    monkeypatch.setattr(artifact_reader, "_EXECUTOR_IDLE_S", 0.03)
+    reads = []
+
+    def read(*args):
+        reads.append(args)
+        return 1, {"rows": []}
+
+    monkeypatch.setattr(artifact_reader, "_read_transcript_worker", read)
+
+    async def exercise():
+        read_page = artifact_reader.session_transcript_rows_streamed
+        assert await read_page(tmp_path, "one") == {"rows": []}
+        assert await read_page(tmp_path, "one") == {"rows": []}
+        assert len(reads) == 1
+        await asyncio.sleep(0.2)
+        assert artifact_reader._transcript_process_executor is None
+
+    try:
+        asyncio.run(exercise())
+    finally:
+        timer = artifact_reader._transcript_idle_timer
+        if timer is not None:
+            timer.cancel()
+        worker.shutdown()
+
+
+def test_stale_idle_timer_does_not_retire_replacement_executor(monkeypatch):
+    retired_calls: list[str] = []
+
+    class FakeExecutor:
+        def __init__(self, label: str) -> None:
+            self.label = label
+
+        def shutdown(self, *, wait: bool = True, cancel_futures: bool = False) -> None:
+            retired_calls.append(self.label)
+
+    old_exec = FakeExecutor("old")
+    new_exec = FakeExecutor("new")
+    monkeypatch.setattr(artifact_reader, "_transcript_process_executor", new_exec)
+    monkeypatch.setattr(artifact_reader, "_transcript_inflight", {})
+
+    artifact_reader._retire_idle_executor("transcript", old_exec)
+    assert artifact_reader._transcript_process_executor is new_exec
+    assert retired_calls == []
+
+    artifact_reader._retire_idle_executor("transcript", new_exec)
+    assert artifact_reader._transcript_process_executor is None
+    assert retired_calls == ["new"]
 
 
 def test_artifact_reader_cache_bounds_and_idle_executor_retirement(monkeypatch):
@@ -173,5 +262,15 @@ def test_health_cache_is_bounded_and_http_pool_closes_evicted_clients(monkeypatc
         await asyncio.sleep(0)
         assert len(be._http_pool) == 8
         assert closed == ["client-0", "client-1"]
+
+        # A leased pooled client is NOT closed while evicted in-flight; it closes upon lease release.
+        borrowed = next(iter(be._http_pool.values()))
+        be._acquire_pooled_client_lease(borrowed)
+        await be._pooled_client()
+        await asyncio.sleep(0)
+        assert borrowed.is_closed is False
+        be._release_pooled_client_lease(borrowed)
+        await asyncio.sleep(0)
+        assert borrowed.is_closed is True
 
     asyncio.run(exercise_pool())

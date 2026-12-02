@@ -14,6 +14,7 @@ import time
 import uuid
 from copy import deepcopy
 from collections import OrderedDict, deque
+from contextlib import contextmanager
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -520,6 +521,7 @@ class ObserveReader:
         self._pending_mutations: dict[str, dict[str, Any]] = {}
         self._queued_mutation_ids: set[str] = set()
         self._lock = threading.Lock()
+        self._active_leases = 0
         self._stop = threading.Event()
         self.live = False
         # Per-socket queue hydration state. queue.err is only socket-fatal
@@ -741,19 +743,48 @@ class ObserveReader:
         self._stop.set()
         self._input_queue.put(None)
 
-    def has_pending_work(self) -> bool:
-        """Return True if this reader holds unacknowledged writes or unrecorded turns."""
+    def acquire_lease(self) -> None:
         lock = getattr(self, "_lock", None)
         if lock is None:
-            return False
+            self._active_leases = getattr(self, "_active_leases", 0) + 1
+            return
+        with lock:
+            self._active_leases = getattr(self, "_active_leases", 0) + 1
+
+    def release_lease(self) -> None:
+        lock = getattr(self, "_lock", None)
+        if lock is None:
+            self._active_leases = max(0, getattr(self, "_active_leases", 0) - 1)
+            return
+        with lock:
+            self._active_leases = max(0, getattr(self, "_active_leases", 0) - 1)
+
+    @contextmanager
+    def lease(self):
+        self.acquire_lease()
+        try:
+            yield self
+        finally:
+            self.release_lease()
+
+    def has_pending_work(self) -> bool:
+        """Return True if this reader has active leases, unacknowledged writes, or unrecorded turns."""
+        lock = getattr(self, "_lock", None)
+        if lock is None:
+            return getattr(self, "_active_leases", 0) > 0
         with lock:
             return bool(
-                getattr(self, "_pending_inputs", None)
+                getattr(self, "_active_leases", 0) > 0
+                or getattr(self, "_pending_inputs", None)
                 or getattr(self, "_pending_mutations", None)
                 or getattr(self, "_pending_command_ids", None)
                 or getattr(self, "_pending_record_rows", None)
                 or getattr(self, "_pending_record_turns", None)
             )
+
+    def is_evictable(self) -> bool:
+        """Only parked, idle, unleased readers with no pending work may be evicted."""
+        return not getattr(self, "turn_active", False) and not self.has_pending_work()
 
     def release_buffers(self) -> None:
         """Drop retained event/dedupe buffers after eviction or registry shutdown."""
@@ -4611,28 +4642,30 @@ class ObserveRegistry:
         self.source_generation = uuid.uuid4().hex
 
     def _evict_overflow_locked(self) -> list[ObserveReader]:
-        """Evict least-recently-used readers to stay within ``self._max_readers``.
+        """Evict least-recently-used idle readers to stay within ``self._max_readers``.
 
-        Never evicts readers with pending outbound inputs/mutations/commands or
-        unrecorded turns; prefers idle readers over active-turn readers.
+        Never evicts readers with an active turn, an active RPC/mount lease,
+        pending outbound inputs/mutations/commands, or unrecorded turns. If all
+        current readers are live/busy, allow temporary overshoot rather than
+        stopping an active lane.
         """
         evicted: list[ObserveReader] = []
         while len(self._readers) >= self._max_readers:
             victim_key = None
-            active_fallback_key = None
             for candidate_key, candidate in self._readers.items():
-                has_pending = getattr(candidate, "has_pending_work", None)
-                if callable(has_pending) and has_pending():
-                    continue
-                if not getattr(candidate, "turn_active", False):
-                    victim_key = candidate_key
-                    break
-                if active_fallback_key is None:
-                    active_fallback_key = candidate_key
-            chosen = victim_key if victim_key is not None else active_fallback_key
-            if chosen is None:
+                is_evictable = getattr(candidate, "is_evictable", None)
+                if callable(is_evictable):
+                    if not is_evictable():
+                        continue
+                else:
+                    has_pending = getattr(candidate, "has_pending_work", None)
+                    if (callable(has_pending) and has_pending()) or getattr(candidate, "turn_active", False):
+                        continue
+                victim_key = candidate_key
                 break
-            reader = self._readers.pop(chosen, None)
+            if victim_key is None:
+                break
+            reader = self._readers.pop(victim_key, None)
             if reader is not None:
                 evicted.append(reader)
         return evicted

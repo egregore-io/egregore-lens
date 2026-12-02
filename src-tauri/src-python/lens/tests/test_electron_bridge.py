@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+import pytest
+
 from lens import electron_bridge
 
 
@@ -344,7 +346,8 @@ def test_deferred_bus_subscribe_does_not_import_egregore_until_boot(monkeypatch)
             sys.modules["egregore.core.appspace.bus"] = saved_bus
 
 
-def test_lens_runtime_app_import_does_not_eagerly_import_egregore(tmp_path) -> None:
+@pytest.mark.parametrize("renderer_boot", [False, True])
+def test_lens_runtime_app_import_does_not_eagerly_import_egregore(tmp_path, renderer_boot) -> None:
     import os
     import subprocess
     import sys
@@ -358,20 +361,36 @@ def test_lens_runtime_app_import_does_not_eagerly_import_egregore(tmp_path) -> N
         "PYTHONPATH": str(lens_src),
     }
     (tmp_path / "home").mkdir(parents=True, exist_ok=True)
-    proc = subprocess.run(
+    script = "\n".join(
         [
-            sys.executable,
-            "-c",
-            (
-                "import sys; "
-                "import lens.runtime.app; "
-                "from lens.domains.scaffolds import registry; "
-                "assert 'egregore' not in sys.modules, 'egregore eagerly imported'; "
-                "assert 'any_llm' not in sys.modules, 'any_llm eagerly imported'; "
-                "assert 'openai' not in sys.modules, 'openai eagerly imported'; "
-                "assert 'anthropic' not in sys.modules, 'anthropic eagerly imported'"
+            "import sys",
+            "import lens.runtime.app",
+            "from lens.domains.scaffolds import registry",
+            "assert 'egregore' not in sys.modules, 'egregore eagerly imported'",
+            "assert 'any_llm' not in sys.modules, 'any_llm eagerly imported'",
+            "assert 'openai' not in sys.modules, 'openai eagerly imported'",
+            "assert 'anthropic' not in sys.modules, 'anthropic eagerly imported'",
+            *(
+                [
+                    "import asyncio",
+                    "lens.runtime.app.construct_services()",
+                    "assert 'egregore' not in sys.modules, 'services eagerly imported egregore'",
+                    "from lens.runtime.command import dispatch",
+                    "result = asyncio.run(dispatch('profile.get_active_profile', {}, None))",
+                    "assert result is not None",
+                    "assert 'egregore' not in sys.modules, 'renderer boot profile read loaded egregore'",
+                    "if result.matched_profile_id:",
+                    "    applied = asyncio.run(dispatch('profile.apply_profile', {'profile_id': result.matched_profile_id}, None))",
+                    "    assert applied is not None",
+                    "assert 'egregore' not in sys.modules, 'renderer boot profile apply loaded egregore'",
+                ]
+                if renderer_boot
+                else []
             ),
-        ],
+        ]
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", script],
         env=env,
         capture_output=True,
         text=True,

@@ -111,7 +111,10 @@ def _cancel_idle_timer_locked(kind: str) -> None:
             _transcript_idle_timer = None
 
 
-def _retire_idle_executor(kind: str) -> None:
+def _retire_idle_executor(
+    kind: str,
+    expected_executor: ProcessPoolExecutor | None = None,
+) -> None:
     global _artifact_process_executor, _transcript_process_executor
     global _artifact_idle_timer, _transcript_idle_timer
     if kind == "artifact":
@@ -119,6 +122,11 @@ def _retire_idle_executor(kind: str) -> None:
             if _artifact_inflight:
                 return
         with _artifact_executor_lock:
+            if (
+                expected_executor is not None
+                and _artifact_process_executor is not expected_executor
+            ):
+                return
             _artifact_idle_timer = None
             executor, _artifact_process_executor = _artifact_process_executor, None
     else:
@@ -126,19 +134,38 @@ def _retire_idle_executor(kind: str) -> None:
             if _transcript_inflight:
                 return
         with _transcript_executor_lock:
+            if (
+                expected_executor is not None
+                and _transcript_process_executor is not expected_executor
+            ):
+                return
             _transcript_idle_timer = None
             executor, _transcript_process_executor = _transcript_process_executor, None
     if executor is not None:
         executor.shutdown(wait=False, cancel_futures=False)
 
 
-def _schedule_idle_retirement(kind: str) -> None:
+def _schedule_idle_retirement(
+    kind: str,
+    expected_executor: ProcessPoolExecutor | None = None,
+) -> None:
     global _artifact_idle_timer, _transcript_idle_timer
     delay = max(0.01, float(_EXECUTOR_IDLE_S))
     lock = _artifact_executor_lock if kind == "artifact" else _transcript_executor_lock
     with lock:
+        current = (
+            _artifact_process_executor
+            if kind == "artifact"
+            else _transcript_process_executor
+        )
+        if current is None:
+            _cancel_idle_timer_locked(kind)
+            return
+        target = expected_executor if expected_executor is not None else current
+        if current is not target:
+            return
         _cancel_idle_timer_locked(kind)
-        timer = threading.Timer(delay, _retire_idle_executor, args=(kind,))
+        timer = threading.Timer(delay, _retire_idle_executor, args=(kind, target))
         timer.daemon = True
         if kind == "artifact":
             _artifact_idle_timer = timer
@@ -323,7 +350,8 @@ async def _coalesced_read(
     cache: OrderedDict,
     inflight: dict[tuple[int, tuple[Any, ...]], asyncio.Future],
     lock: threading.Lock,
-    executor: ProcessPoolExecutor,
+    executor: ProcessPoolExecutor | None = None,
+    executor_factory: Callable[[], ProcessPoolExecutor] | None = None,
     call: Callable[[], tuple[int, dict[str, Any]]],
     cache_limit: int,
 ) -> tuple[int, dict[str, Any]]:
@@ -333,15 +361,23 @@ async def _coalesced_read(
     loop = asyncio.get_running_loop()
     inflight_key = (id(loop), key)
     future = None
+    active_executor: ProcessPoolExecutor | None = executor
+    scheduled_new_work = False
     try:
         with lock:
             future = inflight.get(inflight_key)
             if future is None:
-                future = loop.run_in_executor(executor, call)
+                if active_executor is None:
+                    if executor_factory is None:
+                        raise RuntimeError("projection read requires an executor")
+                    active_executor = executor_factory()
+                future = loop.run_in_executor(active_executor, call)
                 inflight[inflight_key] = future
+                scheduled_new_work = True
         value = await asyncio.shield(future)
     except BrokenProcessPool as exc:
-        _discard_broken_executor(executor)
+        if active_executor is not None:
+            _discard_broken_executor(active_executor)
         raise RuntimeError(
             "PACT history reader process stopped (time/memory limit or native failure); "
             "saved history was not changed. Retry history to open a new reader."
@@ -351,10 +387,11 @@ async def _coalesced_read(
             with lock:
                 if inflight.get(inflight_key) is future:
                     inflight.pop(inflight_key, None)
-        if cache is _artifact_cache:
-            _schedule_idle_retirement("artifact")
-        elif cache is _transcript_cache:
-            _schedule_idle_retirement("transcript")
+        if scheduled_new_work and active_executor is not None:
+            if cache is _artifact_cache:
+                _schedule_idle_retirement("artifact", active_executor)
+            elif cache is _transcript_cache:
+                _schedule_idle_retirement("transcript", active_executor)
     error = value[1].get(_ERROR_KEY)
     if isinstance(error, str):
         raise RuntimeError(error)
@@ -401,7 +438,7 @@ async def session_artifact_groups_streamed(
             cache=_artifact_cache,
             inflight=_artifact_inflight,
             lock=_artifact_state_lock,
-            executor=_artifact_executor(),
+            executor_factory=_artifact_executor,
             call=call,
             cache_limit=_ARTIFACT_CACHE_LIMIT,
         )
@@ -481,7 +518,7 @@ async def session_transcript_rows_streamed(
             cache=_transcript_cache,
             inflight=_transcript_inflight,
             lock=_transcript_state_lock,
-            executor=_transcript_executor(),
+            executor_factory=_transcript_executor,
             call=call,
             cache_limit=_TRANSCRIPT_CACHE_LIMIT,
         )

@@ -115,6 +115,13 @@ it("reads a stepped-aside narrow rail as closed: Show side panel reveals it with
     const rail = () => view.container.querySelector<HTMLElement>(".lens-tiled-side");
     expect(rail()?.hidden).toBe(true);
     expect(view.queryByTitle("Hide side panel")).toBeNull();
+    // Nothing of the stepped-aside rail is drawn in the header (gate 1 N1): its
+    // tab strip, Brief tile and + sit in a hidden tab area, with no seat and no
+    // reserved width.
+    const tabArea = view.container.querySelector<HTMLElement>(".lens-header-side-tab-area");
+    expect(tabArea?.dataset.visible).toBe("false");
+    expect(view.container.querySelector(".lens-header-rail-seat")).toBeNull();
+    expect(document.documentElement.style.getPropertyValue("--side-panel-width-px") || "0px").toBe("0px");
     fireEvent.click(view.getByTitle("Show side panel"));
     expect(rail()?.dataset.narrowOverlay).toBe("true");
     expect(layout.state.regions.right.mode).toBe("open");

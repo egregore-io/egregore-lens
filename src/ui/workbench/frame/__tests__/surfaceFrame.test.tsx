@@ -113,7 +113,7 @@ function generalLabels(row: HTMLElement): string[] {
 }
 
 describe("the general header: same controls in every placement, by policy", () => {
-  it("a split pane in main draws its own row: expand, more, close", () => {
+  it("a split pane in main draws its own row: split right, expand, pop out, more, close", () => {
     const { ids } = layoutWith();
     let { state } = layoutWith();
     state = splitSurface(state, state.activeSurfaceId, "row", { kind: "chat", sessionId: "s2", title: "Second" }, ids).state;
@@ -130,7 +130,9 @@ describe("the general header: same controls in every placement, by policy", () =
     const rows = [...document.querySelectorAll<HTMLElement>('[data-surface-frame-row="split"]')];
     expect(rows).toHaveLength(2);
     // The root chat is locked (close greyed in the menu, not drawn); its copy closes.
-    expect(rows.map(generalLabels)).toEqual([["expand", "more"], ["expand", "more", "close"]]);
+    // v23 capsule order: split right, expand, pop out, ⋯, close.
+    // The locked main lane cannot float (no Pop out) and has no Close.
+    expect(rows.map(generalLabels)).toEqual([["split-right", "expand", "more"], ["split-right", "expand", "pop-out", "more", "close"]]);
   });
 
   it("alone in main, the tile draws no row: the app header seat draws it", () => {
@@ -152,10 +154,11 @@ describe("the general header: same controls in every placement, by policy", () =
     const seat = document.querySelector<HTMLElement>('[data-seat="header"]')!;
     expect(seat.dataset.surfaceFrameRow).toBe("main");
     // The main lane is locked: close is not drawn; the menu greys it.
-    expect(generalLabels(seat)).toEqual(["expand", "more"]);
+    // The last centre tile cannot float, so Pop out is left out of its capsule.
+    expect(generalLabels(seat)).toEqual(["split-right", "expand", "more"]);
   });
 
-  it("a right-rail tab draws pop out, expand, more, close", () => {
+  it("a right-rail tab draws split right, expand, pop out, more, close", () => {
     const ids = createIdFactory();
     let state = createDefaultLayout(ids);
     state = openSurface(state, { kind: "files", title: "Files", regionAffinity: "right", placement: "tab" }, ids).state;
@@ -171,7 +174,7 @@ describe("the general header: same controls in every placement, by policy", () =
       />,
     );
     const row = document.querySelector<HTMLElement>('[data-surface-frame-row="rail"]')!;
-    expect(generalLabels(row)).toEqual(["pop-out", "expand", "more", "close"]);
+    expect(generalLabels(row)).toEqual(["split-right", "expand", "pop-out", "more", "close"]);
   });
 
   it("remounts the scrollable body when switching surfaces in the same leaf so scrollTop never leaks", () => {

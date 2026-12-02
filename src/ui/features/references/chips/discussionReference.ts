@@ -1,4 +1,8 @@
 import {
+  LENS_ACTION_ITEMS_REFRESH_EVENT,
+  LENS_PROJECTS_REFRESH_EVENT,
+} from "@/lib/protocol";
+import {
   lensRuntimeVisit,
   lensRuntimeVisitFor,
   type CommentEntry,
@@ -6,6 +10,7 @@ import {
   type RefLookupResult,
 } from "@/runtime";
 import { referenceKind } from "../references";
+import { onReferenceDataInvalidate, onReferenceDataResetForTests } from "./referenceData";
 
 export type DiscussionReference = Readonly<{
   ownerKind: "task" | "decision";
@@ -25,21 +30,51 @@ const runtimes = new WeakMap<DiscussionReference, LensRuntimeContract>();
 // Share owner (T-*/D-*) lookups across sibling TH-* discussion chips within one
 // runtime visit (short TTL) so a DM with dozens of TH-* chips on the same tasks
 // doesn't issue duplicate `projects.ref_lookup` calls for the same owner.
+// Invalidate immediately on board/project refresh or reference cache reset so
+// deleted or updated owners are never served from a stale promise.
 const OWNER_CACHE_TTL_MS = 60_000;
 const OWNER_CACHE_MAX = 256;
 type OwnerLookupEntry = { at: number; promise: Promise<RefLookupResult | null> };
-const ownerLookupCache = new WeakMap<LensRuntimeContract, Map<string, OwnerLookupEntry>>();
+type OwnerCacheBucket = { epoch: number; entries: Map<string, OwnerLookupEntry> };
+const ownerLookupCache = new WeakMap<LensRuntimeContract, OwnerCacheBucket>();
+let ownerCacheEpoch = 0;
+let ownerRefreshListening = false;
+
+function invalidateOwnerLookupCache(): void {
+  ownerCacheEpoch += 1;
+}
+
+onReferenceDataInvalidate((prefixes) => {
+  if (prefixes.some((p) => "ref:discussion:".startsWith(p) || p.startsWith("ref:discussion:"))) {
+    invalidateOwnerLookupCache();
+  }
+});
+onReferenceDataResetForTests(invalidateOwnerLookupCache);
+
+function listenForOwnerChanges(): void {
+  if (ownerRefreshListening || typeof window === "undefined") return;
+  ownerRefreshListening = true;
+  window.addEventListener(LENS_ACTION_ITEMS_REFRESH_EVENT, invalidateOwnerLookupCache);
+  window.addEventListener(LENS_PROJECTS_REFRESH_EVENT, invalidateOwnerLookupCache);
+}
 
 function lookupOwnerCached(
   runtime: LensRuntimeContract,
   visit: number,
   ownerRef: string,
+  fresh = false,
 ): Promise<RefLookupResult | null> {
-  let cache = ownerLookupCache.get(runtime);
-  if (!cache) {
-    cache = new Map();
-    ownerLookupCache.set(runtime, cache);
+  listenForOwnerChanges();
+  if (fresh) {
+    return runtime.projects.lookupRef(ownerRef).catch(() => null);
   }
+  const epoch = ownerCacheEpoch;
+  let bucket = ownerLookupCache.get(runtime);
+  if (!bucket || bucket.epoch !== epoch) {
+    bucket = { epoch, entries: new Map() };
+    ownerLookupCache.set(runtime, bucket);
+  }
+  const cache = bucket.entries;
   const key = `${visit}\0${ownerRef}`;
   const existing = cache.get(key);
   const now = Date.now();
@@ -48,7 +83,7 @@ function lookupOwnerCached(
   }
   const promise = runtime.projects.lookupRef(ownerRef).catch(() => {
     // Do not poison cache on transient transport failure.
-    if (cache?.get(key)?.promise === promise) cache.delete(key);
+    if (cache.get(key)?.promise === promise) cache.delete(key);
     return null;
   });
   cache.set(key, { at: now, promise });
@@ -80,6 +115,7 @@ export async function loadDiscussionReference(
   written: string,
   runtime: LensRuntimeContract | null | undefined,
   signal?: AbortSignal,
+  options?: { fresh?: boolean },
 ): Promise<DiscussionReference | null> {
   const grammar = referenceKind("discussion");
   if (signal?.aborted || grammar?.exact(written)?.text !== written) return null;
@@ -102,7 +138,7 @@ export async function loadDiscussionReference(
     if (grammar.exact(compound)?.text !== compound) return null;
     if (slash >= 0 && written.slice(0, slash) !== ownerRef) return null;
 
-    const owner = await lookupOwnerCached(runtime, visit, ownerRef);
+    const owner = await lookupOwnerCached(runtime, visit, ownerRef, Boolean(options?.fresh));
     if (!current(visit, signal) || owner?.ref !== ownerRef || owner.kind !== kind || !onlyRecord(owner, kind)) return null;
     const record = owner[kind];
     if (!record || record.id !== ownerId || record.ref !== ownerRef) return null;

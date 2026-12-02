@@ -1097,6 +1097,7 @@ class NexusReconcileNativeQueuedResult(_Camel):
 
 class NexusReadMessageArgs(_Camel):
     id: str
+    expected_gateway_url: str | None = Field(default=None, alias="expectedGatewayUrl")
 
 
 class NexusReadMessageResult(_Camel):

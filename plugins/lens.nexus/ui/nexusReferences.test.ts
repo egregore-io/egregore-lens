@@ -270,4 +270,54 @@ describe("messages read by id are kept bounded (reviewer P2)", () => {
     expect(message.index({ gateway: G })?.get(token(8))).toBeDefined();
     unsub?.();
   });
+
+  it("retires queued and cached readMessage work when authority/sourceEpoch changes on the same Gateway", async () => {
+    let epoch = 1;
+    let operatorName = "alice";
+    const dispatched: Array<{ id: string; gateway?: string }> = [];
+    const resolvers: Array<() => void> = [];
+    const store = {
+      getSnapshot: () => ({
+        ...snapshotOf(),
+        sourceEpoch: epoch,
+        rosterEpoch: epoch,
+        status: {
+          connected: true,
+          gatewayUrl: G,
+          writeAuthenticated: true,
+          localOperatorName: operatorName,
+          localOperatorProject: "lens",
+        },
+      }),
+      subscribe: () => () => undefined,
+    };
+    const create = api.createNexusReferenceOwners as unknown as (deps: unknown) => { message: Owner };
+    const message = create({
+      store,
+      messages: new api.NexusLoadedMessages(),
+      readMessage: async (id: string, expectedGatewayUrl?: string) => {
+        dispatched.push({ id, gateway: expectedGatewayUrl });
+        await new Promise<void>((resolve) => { resolvers.push(resolve); });
+        return { from: "paul", scope: "thread", thread: "lens", body: `secret for ${operatorName}`, createdAt: 1 };
+      },
+    }).message;
+
+    const token = (n: number) => n.toString(16).padStart(32, "0");
+    // Queue 5 IDs under alice (2 in-flight, 3 queued).
+    for (let n = 1; n <= 5; n += 1) message.index({ gateway: G })?.get(token(n));
+    expect(dispatched).toHaveLength(2);
+    expect(dispatched.every((call) => call.gateway === G)).toBe(true);
+
+    // Same-Gateway operator sign-in advances sourceEpoch & operatorName.
+    epoch = 2;
+    operatorName = "bob";
+
+    // Complete the 2 old in-flight reads; queued IDs 3..5 must NOT dispatch and old answers must NOT populate bob's cache.
+    for (const resolve of resolvers.splice(0)) resolve();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(dispatched).toHaveLength(2);
+    expect(message.index({ gateway: G })?.get(token(1))).toBeUndefined();
+    // That read triggered a fresh bob-scoped lookup for token(1), not alice's cached answer.
+    expect(dispatched).toHaveLength(3);
+  });
 });

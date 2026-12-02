@@ -1,4 +1,4 @@
-import type { MouseEvent, ReactNode } from "react";
+import type { KeyboardEvent, MouseEvent, ReactNode } from "react";
 import { lensRuntimeVisitFor, useLensRuntimeOptional } from "@/runtime";
 import { useLayoutPortOptional } from "@/stores/workbench/layout";
 import { openDiscussionReference } from "../openDiscussionReference";
@@ -29,12 +29,33 @@ export function DiscussionChip({ written, children }: { written: string; childre
       retryNonce: activation.engageNonce,
     },
   );
-  if (!layout || state?.status !== "ready") {
+  if (!layout || state?.status === "missing") {
+    return <span>{children}</span>;
+  }
+  if (state?.status !== "ready") {
+    const checkAndOpen = () => {
+      activation.engage();
+      void openDiscussionReference(written, layout, undefined, runtime);
+    };
+    const onPendingClick = (event: MouseEvent) => {
+      event.preventDefault();
+      event.stopPropagation();
+      checkAndOpen();
+    };
+    const onPendingKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault();
+      event.stopPropagation();
+      checkAndOpen();
+    };
     return (
       <span
         ref={activation.ref}
+        tabIndex={0}
         onPointerEnter={activation.engage}
         onFocus={activation.engage}
+        onClick={onPendingClick}
+        onKeyDown={onPendingKeyDown}
       >
         {children}
       </span>

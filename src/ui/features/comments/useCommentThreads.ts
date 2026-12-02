@@ -209,6 +209,7 @@ export type CommentPanelState = {
    * remains; `true` or `null` otherwise.
    */
   hasOlderMatch: boolean | null;
+  probingOlderMatch: boolean;
   loadingOlderThreads: boolean;
   /** No port, or the subject is gone (not found, deleted with its threads). */
   unavailable: boolean;
@@ -326,6 +327,7 @@ function initialState(identity: string, port: CommentsPort | null): CommentPanel
     threads: [],
     olderThreads: null,
     hasOlderMatch: null,
+    probingOlderMatch: false,
     loadingOlderThreads: false,
     unavailable: !port,
     storeUnavailable: null,
@@ -874,24 +876,33 @@ export function useCommentThreads(
     ) => {
       const probeSeq = ++controller.probeSeq;
       if (!matches) {
-        if (storeRef.current.hasOlderMatch !== null) {
-          apply(controller, (state) => ({ ...state, hasOlderMatch: null }));
+        if (storeRef.current.hasOlderMatch !== null || storeRef.current.probingOlderMatch) {
+          apply(controller, (state) => ({ ...state, hasOlderMatch: null, probingOlderMatch: false }));
         }
         return;
       }
       if (cursor === null) {
-        if (storeRef.current.hasOlderMatch !== false) {
-          apply(controller, (state) => ({ ...state, hasOlderMatch: false }));
+        if (storeRef.current.hasOlderMatch !== false || storeRef.current.probingOlderMatch) {
+          apply(controller, (state) => ({ ...state, hasOlderMatch: false, probingOlderMatch: false }));
         }
         return;
       }
-      if (resetUnknown && storeRef.current.hasOlderMatch !== null) {
-        apply(controller, (state) => ({ ...state, hasOlderMatch: null }));
-      }
+      apply(controller, (state) => {
+        const nextHasOlderMatch = resetUnknown ? null : state.hasOlderMatch;
+        if (state.probingOlderMatch && state.hasOlderMatch === nextHasOlderMatch) return state;
+        return { ...state, hasOlderMatch: nextHasOlderMatch, probingOlderMatch: true };
+      });
       void probeOlderMatch(controller, cursor, matches).then((hasOlderMatch) => {
         if (controller.disposed || probeSeq !== controller.probeSeq) return;
-        if (filterRef.current !== matches || storeRef.current.olderThreads !== cursor) return;
-        apply(controller, (state) => (state.hasOlderMatch === hasOlderMatch ? state : { ...state, hasOlderMatch }));
+        if (filterRef.current !== matches || storeRef.current.olderThreads !== cursor) {
+          apply(controller, (state) => (state.probingOlderMatch ? { ...state, probingOlderMatch: false } : state));
+          return;
+        }
+        apply(controller, (state) =>
+          state.hasOlderMatch === hasOlderMatch && !state.probingOlderMatch
+            ? state
+            : { ...state, hasOlderMatch, probingOlderMatch: false },
+        );
       });
     },
     [apply, probeOlderMatch],
@@ -1153,10 +1164,14 @@ export function useCommentThreads(
     if (!controller || controller.disposed || controller.identity !== identity) return;
     controller.olderThreadsSeq += 1;
     controller.probeSeq += 1;
-    if (storeRef.current.loadingOlderThreads || storeRef.current.hasOlderMatch !== null) {
+    if (
+      storeRef.current.loadingOlderThreads ||
+      storeRef.current.hasOlderMatch !== null ||
+      storeRef.current.probingOlderMatch
+    ) {
       apply(controller, (state) =>
-        state.loadingOlderThreads || state.hasOlderMatch !== null
-          ? { ...state, loadingOlderThreads: false, hasOlderMatch: null }
+        state.loadingOlderThreads || state.hasOlderMatch !== null || state.probingOlderMatch
+          ? { ...state, loadingOlderThreads: false, hasOlderMatch: null, probingOlderMatch: false }
           : state,
       );
     }
@@ -1235,6 +1250,7 @@ export function useCommentThreads(
             return {
               ...state,
               loadingOlderThreads: willContinue,
+              probingOlderMatch: !willContinue && Boolean(matches && nextCursor !== null),
               olderThreads: nextCursor,
               hasOlderMatch: nextCursor === null ? false : state.hasOlderMatch,
               threads: [...state.threads, ...nextThreads],
@@ -1259,7 +1275,12 @@ export function useCommentThreads(
           cursor = nextCursor;
         }
         if (seq !== controller.olderThreadsSeq) return;
-        apply(controller, (state) => (state.loadingOlderThreads ? { ...state, loadingOlderThreads: false } : state));
+        const willProbe = Boolean(filter && storeRef.current.olderThreads !== null);
+        apply(controller, (state) =>
+          state.loadingOlderThreads || state.probingOlderMatch !== willProbe
+            ? { ...state, loadingOlderThreads: false, probingOlderMatch: willProbe }
+            : state,
+        );
         const ids = storeRef.current.threads
           .filter(
             (thread) =>
@@ -1277,6 +1298,7 @@ export function useCommentThreads(
         apply(controller, (state) => ({
           ...state,
           loadingOlderThreads: false,
+          probingOlderMatch: false,
           loadError: isStoreRefusal(problem)
             ? state.loadError
             : notice("Could not load older comment threads.", problem),

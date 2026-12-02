@@ -1297,12 +1297,15 @@ class NexusBackend:
         self._control_auth_stopped = True
         self._control_auth_error = f"Gateway control authentication unavailable: HTTP {status}"
 
-    async def _client(self) -> tuple[httpx.AsyncClient, str]:
+    async def _resolve_client_snapshot(
+        self,
+    ) -> tuple[str, dict[str, str], str | None, tuple[str, str] | None, str]:
+        generation = self._session_source_generation
         url, source = await self._resolve_gateway()
         logger.debug("nexus gateway resolved: %s (source=%s)", url, source)
         _assert_loopback(url)
         await self._ensure_local_operator_auth((url, source))
-        headers = {}
+        headers: dict[str, str] = {}
         bearer = self._scoped_bearer(url)
         if bearer:
             headers["Authorization"] = f"Bearer {bearer}"
@@ -1327,8 +1330,17 @@ class NexusBackend:
             # else: local-operator lane — presenting a stale nexus_human
             # without its CSRF twin would select the browser-cookie lane
             # server-side and get rejected; the bearer alone is the identity.
-        hooks = {}
         scope = self._control_scope
+        return url, headers, bearer, scope, generation
+
+    def _build_async_client(
+        self,
+        url: str,
+        headers: dict[str, str],
+        bearer: str | None,
+        scope: tuple[str, str] | None,
+    ) -> httpx.AsyncClient:
+        hooks = {}
         if scope is not None and bearer:
             async def check_request(request):
                 await self._check_control_scope(scope, bearer)
@@ -1349,42 +1361,64 @@ class NexusBackend:
                 await response.aread()
                 await self._check_control_scope(scope, bearer)
             hooks = {"request": [check_request], "response": [check_response]}
-        return (
-            httpx.AsyncClient(base_url=url, headers=headers, timeout=_TIMEOUT_S,
-                              **({"event_hooks": hooks, "trust_env": False, "follow_redirects": False} if hooks else {})),
-            url,
+        return httpx.AsyncClient(
+            base_url=url,
+            headers=headers,
+            timeout=_TIMEOUT_S,
+            **({"event_hooks": hooks, "trust_env": False, "follow_redirects": False} if hooks else {}),
         )
 
+    async def _client(self) -> tuple[httpx.AsyncClient, str]:
+        url, headers, bearer, scope, _generation = await self._resolve_client_snapshot()
+        return self._build_async_client(url, headers, bearer, scope), url
+
     async def _pooled_client(self) -> tuple[httpx.AsyncClient, str]:
-        """Reuse one keep-alive AsyncClient per (loop, url, headers, control_scope)."""
-        url, source = await self._resolve_gateway()
-        _assert_loopback(url)
-        await self._ensure_local_operator_auth((url, source))
-        headers: dict[str, str] = {}
-        bearer = self._scoped_bearer(url)
-        if bearer:
-            headers["Authorization"] = f"Bearer {bearer}"
-        cookie_token, csrf_token = self._scoped_pair(url)
-        if cookie_token:
-            if csrf_token:
-                headers["Cookie"] = f"nexus_human={cookie_token}; nexus_csrf={csrf_token}"
-                headers["x-nexus-csrf"] = csrf_token
-            elif not bearer:
-                headers["Cookie"] = f"nexus_human={cookie_token}"
-        scope = self._control_scope
+        """Reuse one keep-alive AsyncClient per exact immutable (loop, generation, url, headers, control_scope)."""
+        url, headers, bearer, scope, generation = await self._resolve_client_snapshot()
+        if self._session_source_generation != generation:
+            raise PluginCommandError("Gateway HTTP source changed during client resolution", kind="user")
+        if scope is not None and bearer and (
+            self._control_scope != scope or self._scoped_bearer(url) != bearer
+        ):
+            raise PluginCommandError("Gateway control HTTP scope changed during client resolution", kind="user")
         loop_id = id(asyncio.get_running_loop())
-        pool_key = (loop_id, url, tuple(sorted(headers.items())), scope if (scope is not None and bearer) else None)
+        pool_key = (
+            loop_id,
+            generation,
+            url,
+            tuple(sorted(headers.items())),
+            scope if (scope is not None and bearer) else None,
+        )
         pool = getattr(self, "_http_pool", None)
         if pool is None:
             pool = self._http_pool = {}
         cached = pool.get(pool_key)
         if cached is not None and not cached.is_closed:
-            return cached, url
-        client, url = await self._client()
+            if str(cached.base_url).rstrip("/") == url.rstrip("/"):
+                return cached, url
+            pool.pop(pool_key, None)
+        client = self._build_async_client(url, headers, bearer, scope)
+        if self._session_source_generation != generation or (
+            scope is not None and bearer and (
+                self._control_scope != scope or self._scoped_bearer(url) != bearer
+            )
+        ):
+            await client.aclose()
+            raise PluginCommandError("Gateway HTTP source changed before pool publication", kind="user")
         if len(pool) >= 8:
-            self._clear_http_pool()
+            oldest_key = next(iter(pool))
+            pool.pop(oldest_key, None)
         pool[pool_key] = client
         return client, url
+
+    def _evict_pooled_client(self, client: httpx.AsyncClient) -> None:
+        """Drop only this failed pooled client entry without closing unrelated in-flight clients."""
+        pool = getattr(self, "_http_pool", None)
+        if not pool:
+            return
+        for key, entry in list(pool.items()):
+            if entry is client:
+                pool.pop(key, None)
 
     def _clear_http_pool(self) -> None:
         pool = getattr(self, "_http_pool", None)
@@ -1452,7 +1486,7 @@ class NexusBackend:
                     response = await _dispatch(client)
         except httpx.HTTPError as err:
             if pooled:
-                self._clear_http_pool()
+                self._evict_pooled_client(client)
             _invalidate_gateway_health(url)  # contract §2: failure invalidates
             raise _GatewayOffline(
                 f"nexus gateway unreachable at {url}: {err}", url, kind="upstream"
@@ -1760,9 +1794,13 @@ class NexusBackend:
         """Lens's kept copy of a channel on the captured Gateway, for the
         proved operator (T-200). Never contacts the Gateway; empty when the
         operator is unproved or nothing is kept."""
-        _client, gateway, _auth = await self._captured_source(body.expected_gateway_url)
+        _client, gateway, auth = await self._captured_source(body.expected_gateway_url)
+        generation = self._session_source_generation
         viewer = self._channel_history_viewer(gateway)
         if viewer is None:
+            return NexusHistoryResult(entries=[])
+        is_current = self._channel_history_current(gateway, auth, generation, viewer)
+        if not is_current():
             return NexusHistoryResult(entries=[])
         limit = body.limit or CHANNEL_HISTORY_LIMIT
         try:
@@ -1771,6 +1809,8 @@ class NexusBackend:
             )
         except Exception:  # noqa: BLE001 — an unreadable copy is no copy
             logger.exception("channel history copy read failed for %s", body.name)
+            return NexusHistoryResult(entries=[])
+        if not is_current():
             return NexusHistoryResult(entries=[])
         return NexusHistoryResult.model_validate({"entries": rows})
 
@@ -1803,6 +1843,7 @@ class NexusBackend:
         client, gateway, auth = await self._captured_thread(
             body.name, body.expected_gateway_url, app_handle)
         generation = self._session_source_generation
+        viewer = self._channel_history_viewer(gateway)
         limit = max(1, min(int(body.limit or CHANNEL_HISTORY_LIMIT), CHANNEL_HISTORY_LIMIT))
         anchor = body.anchor
         mode = "replace"
@@ -1824,19 +1865,21 @@ class NexusBackend:
         else:
             page = await client.threads.history(body.name, limit=limit)
             entries = [entry.model_dump(by_alias=True) for entry in page.entries]
-        viewer = self._channel_history_viewer(gateway)
         stored = False
         if viewer is not None:
             current = self._channel_history_current(gateway, auth, generation, viewer)
-            try:
-                store = ChannelHistoryStore(self._host.storage_dir)
-                stored = (
-                    await asyncio.to_thread(store.merge_after, viewer, body.name, entries, current=current)
-                    if mode == "append"
-                    else await asyncio.to_thread(store.reconcile_window, viewer, body.name, entries, limit=limit, current=current)
-                )
-            except Exception:  # noqa: BLE001 — keeping a copy never fails the read
-                logger.exception("channel history copy write failed for %s", body.name)
+            if current():
+                try:
+                    store = ChannelHistoryStore(self._host.storage_dir)
+                    stored = (
+                        await asyncio.to_thread(store.merge_after, viewer, body.name, entries, current=current)
+                        if mode == "append"
+                        else await asyncio.to_thread(store.reconcile_window, viewer, body.name, entries, limit=limit, current=current)
+                    )
+                except Exception:  # noqa: BLE001 — keeping a copy never fails the read
+                    logger.exception("channel history copy write failed for %s", body.name)
+            if not current():
+                raise PluginCommandError("Gateway source changed while persisting thread history", kind="upstream")
         result = NexusHistoryResult.model_validate({
             "gatewayUrl": gateway, "mode": mode, "entries": entries, "stored": stored,
         })
@@ -2384,7 +2427,11 @@ class NexusBackend:
         """Resolve one bus message by id — feeds the nexus tool-chip
         envelope (who sent it, via what lane, the full body).
         wire: nexus.read_message → GET /api/v1/messages/:id"""
-        message = await (await self._nexus()).messages.read(body.id)
+        if body.expected_gateway_url:
+            client, _gateway, _auth = await self._captured_source(body.expected_gateway_url)
+        else:
+            client = await self._nexus()
+        message = await client.messages.read(body.id)
         return NexusReadMessageResult.model_validate(
             message.model_dump(by_alias=True)
         )

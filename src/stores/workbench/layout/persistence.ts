@@ -1,13 +1,19 @@
 import {
+  createDefaultLeftRailPanes,
+  healLeftRailPanes,
   normalizeLayoutChatBindings,
   surfaceIdsInTree,
   type FloatingOverlay,
   type FloatingSnapAnchor,
+  type LeftRailChromeMode,
+  type LeftRailDomain,
   type RegionId,
   type RegionLayout,
+  type SurfaceCompanionOwner,
   type SurfaceInstance,
   type TileNode,
   type WorkbenchLayoutState,
+  type WorkbenchPane,
 } from "@/ui/workbench/protocol";
 import {
   defaultDetachableForKind,
@@ -35,6 +41,139 @@ import { registeredSurfaceDefinition } from "@/ui/workbench/protocol/surfaceDefi
 // ---------------------------------------------------------------------------
 
 export const TILING_LAYOUT_STORAGE_KEY = "egregore-lens.surface-tiling-layout.v1";
+export const LEGACY_RAIL_SHELL_STORAGE_KEY = "lens.rail-shell.v1";
+
+function isLeftRailChromeMode(value: unknown): value is LeftRailChromeMode {
+  return value === "spine" || value === "expanded";
+}
+
+function isLeftRailDomain(value: unknown): value is LeftRailDomain {
+  return (
+    value === "sessions" ||
+    value === "agents" ||
+    value === "extensions" ||
+    (typeof value === "string" && value.startsWith("ext:"))
+  );
+}
+
+function isPersistedLeftPane(value: unknown): value is WorkbenchPane {
+  if (!value || typeof value !== "object") return false;
+  const pane = value as Partial<WorkbenchPane>;
+  return (
+    typeof pane.id === "string" &&
+    pane.id.length > 0 &&
+    typeof pane.title === "string" &&
+    typeof pane.kind === "string"
+  );
+}
+
+function normalizeLeftRegion(left: RegionLayout): RegionLayout {
+  let changed = false;
+  let leftPanes = left.leftPanes;
+  if (leftPanes !== undefined) {
+    if (!Array.isArray(leftPanes)) {
+      leftPanes = undefined;
+      changed = true;
+    } else {
+      const filtered = leftPanes
+        .filter(isPersistedLeftPane)
+        .map((pane) => (pane.slot === "left" ? pane : { ...pane, slot: "left" as const }));
+      if (
+        filtered.length !== leftPanes.length ||
+        filtered.some((pane, idx) => pane !== leftPanes![idx])
+      ) {
+        leftPanes = filtered;
+        changed = true;
+      }
+    }
+  }
+  const activeLeftPaneId =
+    typeof left.activeLeftPaneId === "string"
+      ? left.activeLeftPaneId
+      : left.activeLeftPaneId === null
+        ? null
+        : undefined;
+  if (activeLeftPaneId !== left.activeLeftPaneId) changed = true;
+
+  const chromeMode = isLeftRailChromeMode(left.chromeMode)
+    ? left.chromeMode
+    : undefined;
+  if (chromeMode !== left.chromeMode) changed = true;
+
+  const railDomain = isLeftRailDomain(left.railDomain)
+    ? left.railDomain
+    : undefined;
+  if (railDomain !== left.railDomain) changed = true;
+
+  if (!changed) return left;
+  const next: RegionLayout = { ...left };
+  if (leftPanes === undefined) delete next.leftPanes;
+  else next.leftPanes = leftPanes;
+  if (activeLeftPaneId === undefined) delete next.activeLeftPaneId;
+  else next.activeLeftPaneId = activeLeftPaneId;
+  if (chromeMode === undefined) delete next.chromeMode;
+  else next.chromeMode = chromeMode;
+  if (railDomain === undefined) delete next.railDomain;
+  else next.railDomain = railDomain;
+  return next;
+}
+
+/**
+ * One-way read-only boot migration for pre-Step-5 left-rail state.
+ * Backfills default left-rail panes (`projects`) when absent from
+ * `egregore-lens.surface-tiling-layout.v1`, reads `lens.rail-shell.v1` once
+ * (read-only) if `chromeMode`/`railDomain` are absent, and drops any stranded
+ * companion whose owner is not in `main`.
+ */
+export function migrateLegacyLeftRailOnBoot(
+  layout: WorkbenchLayoutState,
+  storage: Pick<Storage, "getItem"> | null,
+  companionOwnerOf?: (pane: WorkbenchPane) => SurfaceCompanionOwner | null,
+): WorkbenchLayoutState {
+  let left = normalizeLeftRegion(layout.regions.left);
+
+  if (left.leftPanes === undefined) {
+    const panes = createDefaultLeftRailPanes();
+    const activeId = panes[0]?.id ?? null;
+    left = {
+      ...left,
+      leftPanes: panes,
+      activeLeftPaneId: activeId,
+    };
+  }
+
+  if (left.chromeMode === undefined || left.railDomain === undefined) {
+    let migratedMode: LeftRailChromeMode | undefined;
+    let migratedDomain: LeftRailDomain | undefined;
+    try {
+      const rawRailShell = storage?.getItem(LEGACY_RAIL_SHELL_STORAGE_KEY);
+      if (rawRailShell) {
+        const parsed = JSON.parse(rawRailShell) as { mode?: unknown; domain?: unknown };
+        if (isLeftRailChromeMode(parsed.mode)) migratedMode = parsed.mode;
+        if (isLeftRailDomain(parsed.domain)) migratedDomain = parsed.domain;
+      }
+    } catch {
+      // Corrupt legacy rail-shell storage falls back to defaults.
+    }
+    left = {
+      ...left,
+      chromeMode: left.chromeMode ?? migratedMode ?? "expanded",
+      railDomain: left.railDomain ?? migratedDomain ?? "sessions",
+    };
+  }
+
+  const withLeft: WorkbenchLayoutState =
+    left === layout.regions.left
+      ? layout
+      : {
+          ...layout,
+          regions: {
+            ...layout.regions,
+            left,
+          },
+        };
+  return healLeftRailPanes(withLeft, companionOwnerOf);
+}
 
 const REGION_IDS: readonly RegionId[] = ["left", "main", "right", "bottom"];
 const DEFAULT_RIGHT_SPLIT_SIZES = [0.6, 0.4] as const;
@@ -201,12 +340,14 @@ function normalizePersistedLayout(
           activeSurfaceId: null,
         }
       : withTree;
+  const left = normalizeLeftRegion(state.regions.left);
   const floating = normalizeFloatingOverlays(state.floating, surfaces);
   const surfacesChanged = surfaces !== state.surfaces;
+  const leftChanged = left !== state.regions.left;
   const rightChanged = nextRight !== right;
   const bottomChanged = bottom !== state.regions.bottom;
   const floatingChanged = floating !== state.floating;
-  if (!surfacesChanged && !rightChanged && !bottomChanged && !floatingChanged) {
+  if (!surfacesChanged && !leftChanged && !rightChanged && !bottomChanged && !floatingChanged) {
     return normalizeLayoutChatBindings(state);
   }
 
@@ -225,6 +366,7 @@ function normalizePersistedLayout(
     floating,
     regions: {
       ...state.regions,
+      left,
       right: nextRight,
       bottom,
     },

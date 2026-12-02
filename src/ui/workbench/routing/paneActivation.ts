@@ -1,12 +1,10 @@
 import { useEffect, useRef } from "react";
 import {
   createPaneInputFromContribution,
-  findWorkbenchPane,
   getPaneContribution,
   paneContributionIdForPane,
   surfaceIdsInTree,
 } from "@/ui/workbench/protocol";
-import { useWindowPort } from "@/stores/workbench/windows";
 import { isSlotStateAllowed, useLayoutPort } from "@/stores/workbench/layout";
 import { uiDebug } from "@/lib/uiLog";
 import type {
@@ -15,7 +13,6 @@ import type {
   SurfaceKind,
   SurfaceUpdateOptions,
   WorkbenchPane,
-  WorkbenchPaneState,
   WorkbenchSlotId,
 } from "@/ui/workbench/protocol";
 import { FILES_SURFACE_ID } from "@/ui/features/files/filesSurface";
@@ -80,25 +77,25 @@ export function requestPaneActivation(
 }
 
 export function usePaneActivationEvents(): void {
-  const windows = useWindowPort();
   const tiledLayout = useLayoutPort();
-  // Port identities change with every layout state update; the handler reads
+  // Port identity changes with every layout state update; the handler reads
   // through this ref so the window listener registers exactly once.
-  const portsRef = useRef({ tiledLayout, windows });
-  portsRef.current = { tiledLayout, windows };
+  const layoutRef = useRef(tiledLayout);
+  layoutRef.current = tiledLayout;
 
   useEffect(() => {
     const handleActivatePane = (event: Event) => {
       if (!(event instanceof CustomEvent)) return;
-      const { tiledLayout, windows } = portsRef.current;
+      const tiledLayout = layoutRef.current;
       const paneId = stringValue(event.detail?.paneId);
       const fallback = stringValue(event.detail?.fallback);
       const targetId = paneId ?? fallback;
       if (!targetId) return;
 
+      const leftPanes = tiledLayout.state.regions.left.leftPanes ?? [];
       const pane =
-        findPane(windows, targetId) ??
-        findPane(windows, fallback ?? undefined) ??
+        findLeftPane(leftPanes, targetId) ??
+        findLeftPane(leftPanes, fallback ?? undefined) ??
         createPaneInput(targetId);
       if (!pane) return;
 
@@ -194,15 +191,18 @@ export function usePaneActivationEvents(): void {
         "pane-activation",
         `activate "${targetId}" slot=${paneInput.slot}`,
       );
-      const existingPaneId = "id" in paneInput ? paneInput.id : null;
-      const activePaneId = existingPaneId ?? windows.openPane(paneInput);
       revealSlot(paneInput.slot, tiledLayout);
-      windows.focusPane(activePaneId);
+      if (paneInput.slot === "left") {
+        const existingLeft = findLeftPane(leftPanes, targetId);
+        const activePaneId =
+          existingLeft?.id ?? tiledLayout.openLeftRailPanes?.([paneInput])[0];
+        if (activePaneId) tiledLayout.focusLeftRailPane?.(activePaneId);
+      }
     };
 
     const handleSurfaceParamsUpdate = (event: Event) => {
       if (!(event instanceof CustomEvent)) return;
-      const { tiledLayout } = portsRef.current;
+      const tiledLayout = layoutRef.current;
       const surfaceId = stringValue(event.detail?.surfaceId);
       const params = event.detail?.params;
       const options = event.detail?.options;
@@ -245,11 +245,12 @@ function createPaneInput(paneId: string): OpenPaneInput | null {
   return createPaneInputFromContribution(contribution);
 }
 
-function findPane(state: WorkbenchPaneState, paneId?: string) {
+function findLeftPane(panes: readonly WorkbenchPane[], paneId?: string) {
   if (!paneId) return null;
-  return findWorkbenchPane(
-    state,
-    (pane) => pane.id === paneId || paneContributionIdForPane(pane) === paneId,
+  return (
+    panes.find(
+      (pane) => pane.id === paneId || paneContributionIdForPane(pane) === paneId,
+    ) ?? null
   );
 }
 

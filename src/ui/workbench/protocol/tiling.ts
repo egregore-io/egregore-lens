@@ -2,6 +2,7 @@ import type {
   FloatingWindowState,
   SurfaceAssociation,
   WindowBounds,
+  WorkbenchPane,
 } from "./panes";
 import type { ChatPaneBinding } from "./chatPaneBinding";
 import type { ContextScopeBinding } from "./contextScopeBinding";
@@ -154,6 +155,9 @@ export type RegionCapabilities = {
   tile: boolean;
 };
 
+export type LeftRailChromeMode = "spine" | "expanded";
+export type LeftRailDomain = "sessions" | "agents" | "extensions" | `ext:${string}`;
+
 export type RegionLayout = {
   id: RegionId;
   mode: RegionMode;
@@ -162,6 +166,14 @@ export type RegionLayout = {
   previousTree?: TileNode | null;
   activeSurfaceId: string | null;
   size: number;
+  /** Left-region rail panes folded from legacy WindowStore (T-639 Step 5). */
+  leftPanes?: WorkbenchPane[];
+  /** Active pane id inside the left rail (T-639 Step 5). */
+  activeLeftPaneId?: string | null;
+  /** Persisted expanded/spine preference for the collapsible left rail. */
+  chromeMode?: LeftRailChromeMode;
+  /** Persisted active spine domain for the left rail. */
+  railDomain?: LeftRailDomain;
 };
 
 /** A floating overlay always references a tiled SURFACE. (Pane-floating was a

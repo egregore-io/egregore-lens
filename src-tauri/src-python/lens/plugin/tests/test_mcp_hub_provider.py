@@ -946,3 +946,308 @@ async def test_electron_bridge_mcp_hub_provider_lifecycle_hooks(
     finally:
         await electron_bridge._stop_mcp_hub_providers()
     assert get_mcp_hub_provider_host() is None
+
+
+# ---------------------------------------------------------------------------
+# 5. R2 controls: pull backpressure, admission deadline, sandbox data-home
+#    isolation, 403 displacement fencing, tilde expansion, wire-name validation
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_pull_preserves_hub_queue_until_execution_capacity(
+    tmp_path: Path,
+    action_board_registry: PluginToolRegistry,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import lens.plugin.mcp_hub_provider as provider
+
+    state_dir = tmp_path / "mcp-hub-capacity"
+    base_url = "http://127.0.0.1:4120"
+    _write_hub_state(state_dir, admin_base_url=base_url, admin_token="adm_test", pid=6001)
+    hub = FakeMcpHub(base_url=base_url, admin_token="adm_test")
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def held_read(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        started.set()
+        await release.wait()
+        return {"content": [], "isError": False}
+
+    monkeypatch.setattr(provider, "execute_hub_invocation", held_read)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(hub.handle), trust_env=False) as client:
+        host = McpHubProviderHost(
+            action_board_registry,
+            state_dir=state_dir,
+            poll_wait_ms=100,
+            max_concurrent_invocations=1,
+            http_client=client,
+        )
+        try:
+            assert await host.reconcile_once()
+            registration = host.active_registrations["action_board"]
+            for i in (1, 2):
+                hub.enqueue_invocation(
+                    "action_board",
+                    {
+                        "requestId": f"req_read_{i}",
+                        "providerId": "action_board",
+                        "registrationId": registration,
+                        "toolId": "list_items",
+                        "arguments": {},
+                        "caller": _verified_caller(),
+                        "timeoutMs": 15000,
+                    },
+                )
+            await asyncio.wait_for(started.wait(), timeout=1.0)
+            await asyncio.sleep(0.05)
+            # Request 2 MUST remain in the Hub queue while the single execution slot is held.
+            assert hub.poll_queues["action_board"].qsize() == 1
+        finally:
+            release.set()
+            await host.stop()
+
+
+@pytest.mark.asyncio
+async def test_admission_deadline_refuses_expired_write_before_execution(
+    action_board_registry: PluginToolRegistry,
+) -> None:
+    local_caller = _verified_caller(agent_id="a_nel_deadline", name="nel", origin="local")
+    expired = await execute_hub_invocation(
+        action_board_registry,
+        provider_id="action_board",
+        tool_id="create_item",
+        arguments={"projectId": "proj-deadline", "title": "Must not commit after deadline"},
+        raw_caller=local_caller,
+        timeout_ms=5000,
+        deadline_at_ms=1000,
+        now_ms=lambda: 1005,
+    )
+    assert expired["error"]["code"] == "timeout"
+
+    # Also test enqueuedAtMs + timeoutMs fallback.
+    expired_enq = await execute_hub_invocation(
+        action_board_registry,
+        provider_id="action_board",
+        tool_id="create_item",
+        arguments={"projectId": "proj-deadline", "title": "Must not commit after enqueue timeout"},
+        raw_caller=local_caller,
+        timeout_ms=500,
+        enqueued_at_ms=1000,
+        now_ms=lambda: 1600,
+    )
+    assert expired_enq["error"]["code"] == "timeout"
+
+    # Confirm zero tickets were written to the board.
+    listed = await execute_hub_invocation(
+        action_board_registry,
+        provider_id="action_board",
+        tool_id="list_items",
+        arguments={"projectId": "proj-deadline"},
+        raw_caller=local_caller,
+    )
+    assert listed["isError"] is False
+    assert listed["structuredContent"]["total"] == 0
+
+
+@pytest.mark.asyncio
+async def test_parallel_lens_data_home_does_not_implicitly_publish_to_shared_default_hub(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    action_board_registry: PluginToolRegistry,
+) -> None:
+    from lens.plugin.mcp_hub_provider import check_mcp_hub_publish_eligibility
+
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    monkeypatch.delenv("EGREGORE_LENS_DATA_HOME", raising=False)
+    monkeypatch.delenv("NEXUS_HOME", raising=False)
+    monkeypatch.delenv("LENS_MCP_HUB_STATE_DIR", raising=False)
+    monkeypatch.delenv("LENS_MCP_HUB_ALLOW_ALT_DATA_HOME", raising=False)
+    monkeypatch.delenv("LENS_DISABLE_MCP_HUB_PROVIDER", raising=False)
+
+    # Alternate sandbox LENS_DATA_HOME with shared default ~/.nexus/mcp-hub -> REFUSED.
+    sandbox_data = tmp_path / "sandbox-data"
+    sandbox_data.mkdir()
+    monkeypatch.setenv("LENS_DATA_HOME", str(sandbox_data))
+    eligible, reason = check_mcp_hub_publish_eligibility()
+    assert eligible is False
+    assert "alternate LENS_DATA_HOME" in reason
+    assert await start_mcp_hub_providers(registry=action_board_registry) is None
+
+    # Isolating NEXUS_HOME makes the sandbox eligible for its own isolated hub.
+    monkeypatch.setenv("NEXUS_HOME", str(tmp_path / "isolated-nexus"))
+    eligible_iso, _ = check_mcp_hub_publish_eligibility()
+    assert eligible_iso is True
+
+    # Default LENS_DATA_HOME with shared default hub is eligible.
+    monkeypatch.delenv("NEXUS_HOME", raising=False)
+    monkeypatch.delenv("LENS_DATA_HOME", raising=False)
+    eligible_def, _ = check_mcp_hub_publish_eligibility()
+    assert eligible_def is True
+
+
+@pytest.mark.asyncio
+async def test_displaced_publisher_403_does_not_fight_until_hub_restarts(
+    tmp_path: Path,
+    action_board_registry: PluginToolRegistry,
+) -> None:
+    state_dir = tmp_path / "mcp-hub-displaced"
+    base_url = "http://127.0.0.1:4125"
+    _write_hub_state(state_dir, admin_base_url=base_url, admin_token="adm_disp", pid=7001)
+    hub = FakeMcpHub(base_url=base_url, admin_token="adm_disp")
+    client = httpx.AsyncClient(transport=httpx.MockTransport(hub.handle), trust_env=False)
+
+    host = McpHubProviderHost(
+        action_board_registry,
+        state_dir=state_dir,
+        lease_ttl_sec=10,
+        heartbeat_interval_sec=0.04,
+        poll_wait_ms=100,
+        initial_retry_sec=0.04,
+        max_retry_sec=0.1,
+        http_client=client,
+    )
+    try:
+        host.start()
+        for _ in range(50):
+            if "action_board" in host.active_registrations:
+                break
+            await asyncio.sleep(0.02)
+        assert len(hub.register_calls) == 1
+
+        # Simulate another publisher taking ownership of action_board on the SAME hub pid.
+        hub.providers["action_board"]["providerToken"] = "nxprov_other_owner"
+        for _ in range(50):
+            if "action_board" not in host.active_registrations:
+                break
+            await asyncio.sleep(0.02)
+        assert "action_board" not in host.active_registrations
+
+        # Wait across multiple supervisor cycles: displaced host MUST NOT fight/re-register.
+        await asyncio.sleep(0.2)
+        assert len(hub.register_calls) == 1
+        assert "action_board" not in host.active_registrations
+
+        # Once the hub actually restarts with a new pid, clean registration resumes.
+        hub.reset_for_restart(base_url=base_url, admin_token="adm_disp")
+        _write_hub_state(state_dir, admin_base_url=base_url, admin_token="adm_disp", pid=7002)
+        await host.reconcile_once()
+        assert "action_board" in host.active_registrations
+        assert len(hub.register_calls) == 2
+    finally:
+        await host.stop()
+        await client.aclose()
+
+
+def test_tilde_expansion_and_hub_wire_name_boundary(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    action_board_registry: PluginToolRegistry,
+) -> None:
+    from lens.plugin.mcp_hub_provider import build_provider_tool_specs
+    from lens.plugin.tools import ProviderCatalogSnapshot
+
+    fake_home = tmp_path / "u_home"
+    fake_home.mkdir()
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.delenv("LENS_MCP_HUB_STATE_DIR", raising=False)
+    monkeypatch.setenv("NEXUS_HOME", "~/.nexus-custom")
+    assert resolve_hub_state_dir() == fake_home / ".nexus-custom" / "mcp-hub"
+
+    # Incompatible tool ids (containing '__' or >64 wire chars) are skipped individually.
+    valid_tool = action_board_registry._tools["action_board__list_items"]
+    bad_double = type(valid_tool)(**{**valid_tool.__dict__, "tool_id": "bad__name"})
+    bad_long = type(valid_tool)(**{**valid_tool.__dict__, "tool_id": "x" * 60})
+    snap = ProviderCatalogSnapshot(
+        provider_id="action_board",
+        display_name="Action Board",
+        version="0.1.0",
+        tools=(valid_tool, bad_double, bad_long),
+    )
+    specs = build_provider_tool_specs(snap)
+    assert [s["id"] for s in specs] == ["list_items"]
+
+
+@pytest.mark.asyncio
+async def test_electron_bridge_main_sigterm_unregisters_provider(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    action_board_registry: PluginToolRegistry,
+) -> None:
+    """Sending real SIGTERM to electron_bridge.main() unwinds and DELETEs registered providers."""
+    import io
+    import os
+    import signal
+    import sys
+    import threading
+    from lens import electron_bridge
+    import lens.plugin.mcp_hub_provider as provider_mod
+    import lens.runtime.app as runtime_app
+
+    state_dir = tmp_path / "mcp-hub-sigterm"
+    base_url = "http://127.0.0.1:4130"
+    _write_hub_state(state_dir, admin_base_url=base_url, admin_token="adm_sig", pid=8001)
+    hub = FakeMcpHub(base_url=base_url, admin_token="adm_sig")
+    client = httpx.AsyncClient(transport=httpx.MockTransport(hub.handle), trust_env=False)
+
+    # Fake blocking stdin that does NOT hit EOF on its own, proving SIGTERM alone unwinds cleanly.
+    unblock_stdin = threading.Event()
+
+    class _BlockingStdin(io.StringIO):
+        def readline(self, *_args: Any, **_kwargs: Any) -> str:
+            unblock_stdin.wait(timeout=5.0)
+            return ""
+
+    monkeypatch.setattr(sys, "stdin", _BlockingStdin())
+    monkeypatch.setattr(runtime_app, "construct_services", lambda: None)
+
+    async def _noop_reply_door(_app: Any) -> None:
+        return None
+
+    monkeypatch.setattr(electron_bridge, "_start_comment_reply_door", _noop_reply_door)
+    monkeypatch.setenv("LENS_MCP_HUB_STATE_DIR", str(state_dir))
+    monkeypatch.delenv("LENS_DISABLE_MCP_HUB_PROVIDER", raising=False)
+
+    orig_host_cls = provider_mod.McpHubProviderHost
+
+    def _patched_host(*args: Any, **kwargs: Any) -> McpHubProviderHost:
+        kwargs["registry"] = action_board_registry
+        kwargs["http_client"] = client
+        kwargs["poll_wait_ms"] = 100
+        kwargs["heartbeat_interval_sec"] = 5.0
+        return orig_host_cls(*args, **kwargs)
+
+    monkeypatch.setattr(provider_mod, "McpHubProviderHost", _patched_host)
+    await stop_mcp_hub_providers()
+
+    main_task = asyncio.create_task(electron_bridge.main())
+    try:
+        for _ in range(80):
+            if "action_board" in hub.providers:
+                break
+            await asyncio.sleep(0.02)
+        assert "action_board" in hub.providers
+        reg_id = hub.providers["action_board"]["registrationId"]
+
+        # Deliver real POSIX SIGTERM while stdin is still open and blocked.
+        os.kill(os.getpid(), signal.SIGTERM)
+        await asyncio.wait_for(main_task, timeout=2.0)
+
+        assert "action_board" not in hub.providers
+        assert any(
+            u["providerId"] == "action_board" and u["registrationId"] == reg_id
+            for u in hub.unregisters
+        )
+    finally:
+        unblock_stdin.set()
+        if not main_task.done():
+            main_task.cancel()
+            try:
+                await main_task
+            except asyncio.CancelledError:
+                pass
+        await stop_mcp_hub_providers()
+        await client.aclose()

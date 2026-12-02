@@ -116,6 +116,7 @@ function loadMain(extraEnv = {}) {
     "./browserGuestSecurity.cjs": { installBrowserGuestSecurity() {} },
     "./terminalPtyHost.cjs": {},
     "./pendingInvokes.cjs": require("./pendingInvokes.cjs"),
+    "./bridgeShutdown.cjs": require("./bridgeShutdown.cjs"),
     "./storageFlush.cjs": {
       installStorageFlush() { calls.push(["installStorageFlush"]); },
     },

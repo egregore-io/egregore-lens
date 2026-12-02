@@ -26,6 +26,10 @@ const { installBrowserGuestSecurity } = require("./browserGuestSecurity.cjs");
 const { createTerminalPtyHost } = require("./terminalPtyHost.cjs");
 const { PendingInvokeRegistry } = require("./pendingInvokes.cjs");
 const { installStorageFlush } = require("./storageFlush.cjs");
+const {
+  stopChildGracefully,
+  installGracefulBridgeQuit,
+} = require("./bridgeShutdown.cjs");
 const { openExternalWebUrl } = require("./openExternal.cjs");
 const { exportSlidesPdf } = require("./exportSlidesPdf.cjs");
 
@@ -116,11 +120,27 @@ class PythonBridge {
     });
   }
 
+  isRunning() {
+    return Boolean(
+      this.child &&
+        this.child.exitCode === null &&
+        this.child.signalCode === null,
+    );
+  }
+
   stop() {
     if (!this.child) return;
     this.pending.rejectAll(new Error("Python bridge stopped"));
     this.child.kill();
     this.child = null;
+  }
+
+  async stopGracefully(timeoutMs = 1500) {
+    const child = this.child;
+    if (!child) return;
+    this.child = null;
+    this.pending.rejectAll(new Error("Python bridge stopped"));
+    await stopChildGracefully(child, { timeoutMs });
   }
 
   invoke(command, args) {
@@ -526,9 +546,7 @@ app.on("activate", () => {
   }
 });
 
-app.on("before-quit", () => {
-  bridge.stop();
-});
+installGracefulBridgeQuit({ app, bridge });
 
 app.on("will-quit", () => {
   void artifactServers.stopAll();

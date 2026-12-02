@@ -354,9 +354,30 @@ async def read_stdin(app_handle: ElectronAppHandle) -> None:
     loop = asyncio.get_running_loop()
     scheduler = InvokeScheduler(app_handle)
     scheduler.start()
+    line_queue: asyncio.Queue[str] = asyncio.Queue()
+
+    def _stdin_reader() -> None:
+        while True:
+            try:
+                line = sys.stdin.readline()
+            except Exception:
+                line = ""
+            try:
+                loop.call_soon_threadsafe(line_queue.put_nowait, line)
+            except RuntimeError:
+                return
+            if line == "":
+                return
+
+    reader_thread = threading.Thread(
+        target=_stdin_reader,
+        name="electron-bridge-stdin-reader",
+        daemon=True,
+    )
+    reader_thread.start()
     try:
         while True:
-            line = await loop.run_in_executor(None, sys.stdin.readline)
+            line = await line_queue.get()
             if line == "":
                 return
             try:
@@ -389,9 +410,25 @@ async def main() -> None:
     app_handle = ElectronAppHandle()
     await _start_comment_reply_door(app_handle)
     await _start_mcp_hub_providers(app_handle)
+    stdin_task = asyncio.create_task(read_stdin(app_handle), name="electron-bridge-stdin")
+    loop = asyncio.get_running_loop()
+    installed_signals: list[int] = []
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            loop.add_signal_handler(sig, stdin_task.cancel)
+            installed_signals.append(sig)
+        except (NotImplementedError, RuntimeError, ValueError):
+            pass
     try:
-        await read_stdin(app_handle)
+        await stdin_task
+    except asyncio.CancelledError:
+        logger.info("[electron-bridge] shutdown signal received; draining providers")
     finally:
+        for sig in installed_signals:
+            try:
+                loop.remove_signal_handler(sig)
+            except (NotImplementedError, RuntimeError, ValueError):
+                pass
         await _stop_mcp_hub_providers()
 
 

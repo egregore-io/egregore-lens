@@ -536,6 +536,7 @@ class PluginToolRegistry:
         caller: PluginToolCaller,
         *,
         app_handle: Any = None,
+        timeout_ms_override: int | None = None,
     ) -> dict[str, Any]:
         started = time.monotonic()
         verified = caller.validated()
@@ -582,11 +583,15 @@ class PluginToolRegistry:
         resolved_scope = ", ".join(scopes) if len(scopes) > 1 else scopes[0]
         effective_decision = "allow"
 
+        effective_timeout_ms = tool.timeout_ms
+        if timeout_ms_override is not None:
+            effective_timeout_ms = min(tool.timeout_ms, max(1, int(timeout_ms_override)))
+
         fence_token = _CURRENT_TOOL_FENCE.set(auth.fence)
         try:
             call_result = tool.handler(dict(args), verified, app_handle)
             if inspect.isawaitable(call_result):
-                call_result = await asyncio.wait_for(call_result, timeout=tool.timeout_ms / 1000.0)
+                call_result = await asyncio.wait_for(call_result, timeout=effective_timeout_ms / 1000.0)
         except asyncio.TimeoutError as err:
             elapsed_ms = int((time.monotonic() - started) * 1000)
             self.permissions.record_audit(
@@ -600,7 +605,7 @@ class PluginToolRegistry:
                 duration_ms=elapsed_ms,
                 error_code="timeout",
             )
-            raise ToolTimeoutError(tool.wire_name, tool.timeout_ms) from err
+            raise ToolTimeoutError(tool.wire_name, effective_timeout_ms) from err
         except PluginToolError as err:
             elapsed_ms = int((time.monotonic() - started) * 1000)
             self.permissions.record_audit(

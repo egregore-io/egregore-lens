@@ -118,6 +118,7 @@ def insert_anchor(conn: Any, thread_id: str, subject: dict[str, Any], now: float
         "SELECT content_hash, content FROM file_comment_baselines WHERE path = ?",
         (subject["path"],),
     ).fetchone()
+    disk_snapshot: tuple[str, str] | None = None
     if baseline is None:
         # Seed the bounded last-seen snapshot immediately on first thread
         # creation so an edit made while Lens is closed or before file_observe
@@ -127,6 +128,7 @@ def insert_anchor(conn: Any, thread_id: str, subject: dict[str, Any], now: float
             stat, data = read
             digest = "sha256:" + hashlib.sha256(data).hexdigest()
             text = data.decode("utf-8", errors="replace")
+            disk_snapshot = (digest, text)
             capture_hash = subject.get("contentHash")
             matches_disk = False
             if isinstance(capture_hash, str):
@@ -150,8 +152,9 @@ def insert_anchor(conn: Any, thread_id: str, subject: dict[str, Any], now: float
                     (subject["path"], digest, text, stat.st_size, stat.st_mtime_ns, now),
                 )
                 baseline = (digest, text)
-    if baseline is not None:
-        base_hash, base_content = str(baseline[0]), str(baseline[1])
+    compare = baseline if baseline is not None else disk_snapshot
+    if compare is not None:
+        base_hash, base_content = str(compare[0]), str(compare[1])
         capture_hash = subject.get("contentHash")
         if subject.get("block") == "list_item":
             base_lines = split_lines(base_content)

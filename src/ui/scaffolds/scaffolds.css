@@ -937,6 +937,69 @@
     animation: lens-spinner-rotate 1s linear infinite;
   }
 
+  .lens-scaffold-shell-run-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex: none;
+    height: 22px;
+    padding: 0 8px;
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-xs);
+    background: var(--lens-bg-secondary);
+    color: var(--lens-text-primary);
+    font-family: var(--lens-font-ui);
+    font-size: var(--lens-text-micro);
+    font-weight: 500;
+    cursor: pointer;
+    transition: background-color var(--lens-duration-fast) var(--lens-easing-standard);
+  }
+
+  .lens-scaffold-shell-run-btn:hover:not(:disabled) {
+    background: var(--lens-bg-hover);
+  }
+
+  .lens-scaffold-shell-run-btn:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+
+  .lens-scaffold-shell-run-btn svg {
+    width: 11px;
+    height: 11px;
+  }
+
+  .lens-scaffold-shell-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--lens-space-2);
+    flex: none;
+    padding: var(--lens-space-1) var(--lens-space-3);
+    border-top: 1px solid var(--lens-border-subtle);
+    background: color-mix(in srgb, var(--lens-bg-secondary) 72%, transparent);
+    font-family: var(--lens-font-ui);
+    font-size: var(--lens-text-micro);
+    color: var(--lens-text-muted);
+  }
+
+  .lens-scaffold-shell-footer-note {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .lens-scaffold-shell-footer-cwd {
+    flex: none;
+    font-family: var(--lens-font-code);
+    color: var(--lens-text-faint);
+    max-width: 45%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   /* ------------------------------------------------------------------ */
   /* OverseeToggle                                                       */
   /* ------------------------------------------------------------------ */

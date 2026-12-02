@@ -125,6 +125,23 @@ function ToolCallRowImpl({
           </span>
         </div>
         <span className="lens-tool-row-kind-tag u-shrink-0">{kind}</span>
+        {canReveal ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            className="lens-tool-row-raw-btn u-shrink-0"
+            data-testid="tool-row-raw-payload-btn"
+            aria-pressed={isRaw && showBody}
+            title={isRaw && showBody ? "Hide raw payload" : "Show raw payload"}
+            onClick={() => {
+              if (isRaw && showBody) hideRaw();
+              else revealRaw();
+            }}
+          >
+            {isRaw && showBody ? "Hide raw" : "Raw payload"}
+          </Button>
+        ) : null}
         {/* The status word IS the options menu (parallax pattern); every
             item acts immediately — nothing needs a second click. */}
         <DropdownMenu>

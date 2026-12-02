@@ -8,7 +8,12 @@ import {
   type CSSProperties,
   type ReactNode,
 } from "react";
+import { Code2 } from "lucide-react";
+import { useLensRuntimeOptional } from "@/runtime";
 import { toast } from "@/stores/toasts";
+import { useLayoutPortOptional } from "@/stores/workbench/layout/layoutStore";
+import { fileLoader } from "@/ui/features/references/chips/referenceLoaders";
+import { openFileInApp } from "@/ui/features/references/chips/referenceSource";
 import { javascript } from "@codemirror/lang-javascript";
 import { markdown } from "@codemirror/lang-markdown";
 import { python } from "@codemirror/lang-python";
@@ -17,6 +22,7 @@ import { classHighlighter, highlightTree } from "@lezer/highlight";
 
 type ChatCodeBlockProps = ComponentProps<"code"> & {
   "data-block"?: string | boolean;
+  "data-filename"?: string;
   node?: unknown;
 };
 
@@ -34,9 +40,9 @@ export function ChatCodeBlock(props: ChatCodeBlockProps) {
     className,
     node,
     "data-block": dataBlock,
+    "data-filename": explicitFileName,
     ...codeProps
   } = props;
-  void node;
 
   const [copied, setCopied] = useState(false);
   const copyTimer = useRef<number | null>(null);
@@ -47,7 +53,35 @@ export function ChatCodeBlock(props: ChatCodeBlockProps) {
     [],
   );
 
+  const runtime = useLensRuntimeOptional();
+  const layout = useLayoutPortOptional();
   const languageName = languageNameFromClass(className);
+  const fileName = fileNameFromFence(explicitFileName, className, node);
+  const [verifiedPath, setVerifiedPath] = useState<string | null>(null);
+  useEffect(() => {
+    if (!fileName || !runtime?.workspace?.readFile) {
+      setVerifiedPath(null);
+      return;
+    }
+    const controller = new AbortController();
+    void fileLoader(fileName, runtime)(controller.signal).then((result) => {
+      if (controller.signal.aborted) return;
+      if (
+        result.status === "ready" &&
+        typeof result.data.resolvedPath === "string" &&
+        result.data.resolvedPath.trim().length > 0
+      ) {
+        setVerifiedPath(result.data.resolvedPath.trim());
+      } else {
+        setVerifiedPath(null);
+      }
+    });
+    return () => controller.abort();
+  }, [fileName, runtime]);
+  const openVerifiedFile = () => {
+    if (!verifiedPath) return;
+    openFileInApp(verifiedPath, layout);
+  };
   const code = childrenToText(children).replace(/\n$/, "");
 
   const copyCode = async () => {
@@ -75,8 +109,25 @@ export function ChatCodeBlock(props: ChatCodeBlockProps) {
   return (
     <div className="lens-chat-code" data-language={languageName || undefined}>
       <div className="lens-chat-code__head">
-        <span aria-hidden="true" className="lens-chat-code__dot" />
-        <span className="lens-chat-code__lang">{languageName || "code"}</span>
+        <span
+          className="lens-chat-code__lang"
+          data-has-filename={fileName ? "true" : undefined}
+          title={fileName ?? undefined}
+        >
+          {fileName || languageName || "code"}
+        </span>
+        {verifiedPath ? (
+          <button
+            className="lens-chat-code__copy lens-chat-code__open"
+            data-testid="chat-code-open-file"
+            title={`Open ${fileName}`}
+            onClick={openVerifiedFile}
+            type="button"
+          >
+            <Code2 aria-hidden="true" size={12} />
+            <span>Open</span>
+          </button>
+        ) : null}
         <button
           className="lens-chat-code__copy"
           onClick={() => void copyCode()}
@@ -188,6 +239,23 @@ function childrenToText(children: ReactNode): string {
 function languageNameFromClass(className: string | undefined): string {
   const match = /\blanguage-([\w+-]+)/.exec(className ?? "");
   return match?.[1]?.toLowerCase() ?? "";
+}
+
+function fileNameFromFence(
+  explicit: string | undefined,
+  className: string | undefined,
+  node: unknown,
+): string | null {
+  if (explicit && explicit.trim()) return explicit.trim();
+  const classMatch = /\blanguage-[\w+-]+:([^\s]+)/.exec(className ?? "");
+  if (classMatch?.[1]) return classMatch[1].trim();
+  if (node && typeof node === "object") {
+    const data = (node as { data?: { meta?: unknown } }).data;
+    const meta = typeof data?.meta === "string" ? data.meta : "";
+    const metaMatch = /(?:^|\s)(?:title|file|path)=["']?([^\s"']+)["']?/.exec(meta);
+    if (metaMatch?.[1]) return metaMatch[1].trim();
+  }
+  return null;
 }
 
 function languageForName(name: string): Language | null {

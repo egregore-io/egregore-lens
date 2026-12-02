@@ -70,12 +70,14 @@ export type PaneActivationOptions = {
 export function requestPaneActivation(
   paneId: string,
   options: PaneActivationOptions = {},
-): void {
+): string | undefined {
+  const resolution: { surfaceId?: string } = {};
   window.dispatchEvent(
     new CustomEvent(ACTIVATE_PANE_EVENT, {
-      detail: { paneId, ...options },
+      detail: { paneId, ...options, __resolution: resolution },
     }),
   );
+  return resolution.surfaceId;
 }
 
 export function usePaneActivationEvents(): void {
@@ -101,6 +103,16 @@ export function usePaneActivationEvents(): void {
         createPaneInput(targetId);
       if (!pane) return;
 
+      const resolveSurface = (id: string | undefined) => {
+        if (
+          id &&
+          event.detail?.__resolution &&
+          typeof event.detail.__resolution === "object"
+        ) {
+          (event.detail.__resolution as { surfaceId?: string }).surfaceId = id;
+        }
+      };
+
       const paneInput = applyActivationOptions(pane, event.detail);
       const surfaceKind = surfaceKindForActivatedPane(targetId);
       const explicitSlot =
@@ -113,6 +125,7 @@ export function usePaneActivationEvents(): void {
         );
         if (floatingFiles) {
           tiledLayout.focusFloatingSurface(floatingFiles.id);
+          resolveSurface(floatingFiles.ref.surfaceId);
           return;
         }
         for (const regionId of ["right", "main", "bottom"] as const) {
@@ -133,14 +146,17 @@ export function usePaneActivationEvents(): void {
             // An explicit reveal: lifts the narrow form's stepped-aside rail
             // (focus alone does not), without refreshing the Files bindings.
             notifySurfaceOpenRequested({ surfaceId: existingId });
+            resolveSurface(existingId);
             return;
           }
-          tiledLayout.openSurface({
-            kind: "files",
-            placement: "tab",
-            regionAffinity: regionId,
-            title: paneInput.title,
-          });
+          resolveSurface(
+            tiledLayout.openSurface({
+              kind: "files",
+              placement: "tab",
+              regionAffinity: regionId,
+              title: paneInput.title,
+            }),
+          );
           return;
         }
         // No open region holds Files. A file click opens in the right rail,
@@ -155,12 +171,14 @@ export function usePaneActivationEvents(): void {
         const rightClaimed = right.mode === "open" && regionHoldsExclusiveSurface(tiledLayout.state.surfaces, right.tree ?? null);
         if (!isSlotStateAllowed("right", true) || rightClaimed) {
           uiDebug("pane-activation", `activate "${targetId}" via floating files window (right rail ${rightClaimed ? "claimed" : "locked"})`);
-          tiledLayout.openFloatingSurface({
-            kind: "files",
-            title: paneInput.title || "Files",
-            regionAffinity: "right",
-            closePolicy: "close-leaf",
-          });
+          resolveSurface(
+            tiledLayout.openFloatingSurface({
+              kind: "files",
+              title: paneInput.title || "Files",
+              regionAffinity: "right",
+              closePolicy: "close-leaf",
+            }),
+          );
           return;
         }
         // The rail must not open behind another region's expanded pane.
@@ -184,27 +202,30 @@ export function usePaneActivationEvents(): void {
             revealSlot(paneInput.slot, tiledLayout);
             tiledLayout.focusSurface(existingId);
             notifySurfaceOpenRequested({ surfaceId: existingId });
+            resolveSurface(existingId);
             return;
           }
         }
         // `exclusive` rides the surface region-claim contract: the surface
         // owns the whole panel instead of joining the tab stack.
         // Pin the surfaceId so the close-surface exit has a stable target.
-        tiledLayout.openSurface({
-          kind: surfaceKind,
-          placement: "tab",
-          regionAffinity: paneInput.slot,
-          ...(exclusive ? { regionClaim: "exclusive" as const } : {}),
-          ...(exclusive
-            ? {
-                surfaceId: targetId,
-                exit: { kind: "close-surface" as const, surfaceId: targetId },
-              }
-            : {}),
-          params:
-            surfaceKind === "page" ? { contributionId: targetId } : undefined,
-          title: paneInput.title,
-        });
+        resolveSurface(
+          tiledLayout.openSurface({
+            kind: surfaceKind,
+            placement: "tab",
+            regionAffinity: paneInput.slot,
+            ...(exclusive ? { regionClaim: "exclusive" as const } : {}),
+            ...(exclusive
+              ? {
+                  surfaceId: targetId,
+                  exit: { kind: "close-surface" as const, surfaceId: targetId },
+                }
+              : {}),
+            params:
+              surfaceKind === "page" ? { contributionId: targetId } : undefined,
+            title: paneInput.title,
+          }),
+        );
         return;
       }
       uiDebug(

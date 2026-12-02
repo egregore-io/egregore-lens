@@ -237,24 +237,45 @@
     color: var(--lens-text-faint);
   }
 
+  .markdown-body .lens-chat-code__lang[data-has-filename="true"] {
+    text-transform: none;
+    letter-spacing: 0.01em;
+    color: var(--lens-text-secondary);
+  }
+
   .markdown-body .lens-chat-code__copy,
   .markdown-body .lens-chat-table__copy {
     appearance: none;
     background: transparent;
     border: 0;
     cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    white-space: nowrap;
+    flex-shrink: 0;
     font-family: var(--lens-font-code);
     font-size: var(--lens-text-micro);
     font-weight: 600;
     letter-spacing: 0.07em;
     text-transform: uppercase;
     color: var(--lens-text-faint);
-    padding: 0.1rem 0.2rem;
+    padding: 0.1rem 0.25rem;
     border-radius: var(--lens-radius-xs);
   }
 
   .markdown-body .lens-chat-code__copy {
     margin-left: auto;
+  }
+
+  .markdown-body .lens-chat-code__open {
+    margin-left: auto;
+    text-transform: none;
+    letter-spacing: 0.01em;
+  }
+
+  .markdown-body .lens-chat-code__open + .lens-chat-code__copy {
+    margin-left: 0.35rem;
   }
 
   .markdown-body .lens-chat-code__copy:hover,

@@ -503,6 +503,15 @@ export function makeRailSection(ui: NexusUi) {
                     if (!target) return;
                     ui.openAgentSession(target.name, target.authority);
                   }}
+                  onOpenBrief={
+                    typeof ui.openAgentBrief === "function"
+                      ? () => {
+                          const target = offline ? { name: member.name, authority: exactAuthority } : resolveMenuOpenTarget();
+                          if (!target) return;
+                          ui.openAgentBrief(target.name, target.authority);
+                        }
+                      : undefined
+                  }
                   onOpenInMain={() => {
                     const target = resolveMenuOpenTarget();
                     if (!target) return;
@@ -1054,6 +1063,7 @@ function AgentRow({
   operatorStopped = false,
   renaming,
   onOpen,
+  onOpenBrief,
   onOpenInMain,
   onOpenInRail,
   onOpenDetails,
@@ -1085,6 +1095,7 @@ function AgentRow({
   operatorStopped?: boolean;
   renaming: AgentRenameState;
   onOpen: () => void;
+  onOpenBrief?: () => void;
   onOpenInMain: () => void;
   onOpenInRail: () => void;
   onOpenDetails?: () => void;
@@ -1281,6 +1292,7 @@ function AgentRow({
           align="end"
           side="right"
           stopPropagationOnTrigger
+          onOpenBriefTasks={onOpenBrief}
           testId={`nexus-rail-subagents-${member.name}`}
         />
       ) : null}

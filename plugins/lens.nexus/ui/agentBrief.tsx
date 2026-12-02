@@ -581,7 +581,6 @@ function buildAgentBriefContract({
   const joinedThreads = threads.filter((thread) =>
     thread.members.includes(name),
   );
-  const cwd = runtime?.cwd ?? null;
   const capabilities = runtime?.capabilities ?? [];
   const runLifecycle = async (verb: LifecycleVerb) => {
     try {
@@ -640,13 +639,8 @@ function buildAgentBriefContract({
         node: <Identicon name={avatar.seed} />,
       },
       status: agentBriefHeroStatus(presence, unavailable, member, lastSeen, heroActivity),
-      // Reported state only: absent telemetry renders as "not reported".
-      // No switcher — there is no real model-switch command, and a picker
-      // that writes local storage would fabricate state the runtime never
-      // acknowledged.
-      model: { id: liveFacts.model.displayModel ?? "not reported" },
-      project: member?.project ?? projectFromCwd(cwd),
-      worktree: worktreeFromCwd(cwd),
+      // v23 A-163 / A-166 (One home per fact): current model/effort and
+      // project/folder live in the composer, not duplicated in the Brief hero.
       ...(liveFacts.model.pendingSwitch
         ? { meta: [{ label: "Switch", value: liveFacts.model.pendingSwitch }] }
         : {}),
@@ -731,26 +725,18 @@ function buildAgentBriefContract({
         id: "profile",
         title: "Profile",
         rows: [
-          {
-            label: runtimeStopped ? "Model (last known)" : "Model",
-            value: liveFacts.model.displayModel,
-            mono: true,
-          },
-          { label: "Reasoning", value: liveFacts.model.effortLabel },
           ...(liveFacts.model.pendingSwitch
             ? [{ label: "Model switch", value: liveFacts.model.pendingSwitch }]
             : []),
           { label: "Role", value: member?.role ?? "unassigned" },
-          { label: "Project", value: member?.project ?? projectFromCwd(cwd) },
           {
             label: "Identity",
             value: member ? memberIdentity(member) : name,
             mono: true,
           },
-          {
-            label: "Worktrees",
-            value: cwd ? `${worktreeFromCwd(cwd)} · current` : "—",
-          },
+          ...(joinedThreads.length > 0
+            ? [{ label: "Channels", value: joinedThreads.map((thread) => `#${thread.name}`).join(", ") }]
+            : []),
         ],
       },
       {
@@ -789,11 +775,6 @@ function buildAgentBriefContract({
               }]),
         ],
         storage: [
-          {
-            label: "Folder",
-            value: cwd ?? "—",
-            mono: true,
-          },
           {
             label: "Lifecycle",
             value:
@@ -905,19 +886,6 @@ function runtimesChanged(
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => window.setTimeout(resolve, ms));
-}
-
-function projectFromCwd(cwd: string | null | undefined): string {
-  if (!cwd) return "—";
-  const parts = cwd.split("/").filter(Boolean);
-  const projects = parts.lastIndexOf("Projects");
-  if (projects >= 0 && parts[projects + 1]) return parts[projects + 1]!;
-  return parts.at(-1) ?? "—";
-}
-
-function worktreeFromCwd(cwd: string | null | undefined): string {
-  if (!cwd) return "—";
-  return cwd.split("/").filter(Boolean).at(-1) ?? "—";
 }
 
 function harnessLogoText(harness: string): string {

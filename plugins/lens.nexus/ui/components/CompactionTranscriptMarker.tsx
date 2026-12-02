@@ -94,6 +94,8 @@ export function CompactionTranscriptMarker({ metadata }: SpecialChatRowRendererP
     );
   }
 
+  const endedClock = formatClockTime(episode.endedAt);
+
   return (
     <div
       className="nx-compact-marker-row nx-event-sep"
@@ -107,11 +109,20 @@ export function CompactionTranscriptMarker({ metadata }: SpecialChatRowRendererP
         title={completedCompactionTooltip(episode)}
       >
         <FoldIcon />
+        {episode.trigger === "manual" ? (
+          <span className="nx-cmd-chip">/compact</span>
+        ) : null}
         <span className="nx-compact-marker-label">Context compacted</span>
-        {episode.trigger ? (
+        {episode.trigger && episode.trigger !== "manual" ? (
           <>
             <span className="nx-compact-marker-dot" aria-hidden="true" />
             <span className="nx-compact-marker-meta">{episode.trigger}</span>
+          </>
+        ) : null}
+        {endedClock ? (
+          <>
+            <span className="nx-compact-marker-dot" aria-hidden="true" />
+            <span className="nx-compact-marker-meta">{endedClock}</span>
           </>
         ) : null}
       </div>

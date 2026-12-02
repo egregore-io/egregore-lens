@@ -335,7 +335,7 @@ describe("the panel", () => {
     expect(row("m_held").dataset.delivery).toBe("held");
     expect(row("m_held").querySelector(".nx-inbox-when")!.textContent).toBe("1m");
     expect(row("m_held").querySelector(".nx-inbox-av-wait")).not.toBeNull();
-    expect(screen.getByText("Held, trisha is busy")).toBeTruthy();
+    expect(screen.getByText("Held · trisha is busy, delivered when the turn ends")).toBeTruthy();
     fireEvent.click(row("m_held"));
     expect(screen.getByTestId("nexus-inbox-detail").textContent).toContain("held 1m, trisha is busy");
     fireEvent.click(screen.getByRole("tab", { name: /Notifications/ }));

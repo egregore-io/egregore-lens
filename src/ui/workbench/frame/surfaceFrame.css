@@ -122,6 +122,95 @@
   flex: 0 0 auto;
 }
 
+.lens-surface-frame-leading {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+}
+
+/* v23 B-114 / A-002: centered chat tools ([ >_ | inbox ]) live in the middle
+   of a 3-zone header so left identity and right controls never collide. */
+.lens-surface-frame-zone-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.lens-surface-frame-zone-right {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.lens-surface-frame-center {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  opacity: 0.72;
+  transition: opacity var(--lens-duration-fast, 120ms) var(--lens-easing-standard, ease);
+}
+
+.lens-surface-frame-row:hover .lens-surface-frame-center,
+.lens-surface-frame-row:focus-within .lens-surface-frame-center,
+.lens-surface-frame-center:has([aria-pressed="true"]),
+.lens-surface-frame-center:has([aria-expanded="true"]) {
+  opacity: 1;
+}
+
+.lens-surface-frame-center-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 26px;
+  padding: 0 3px;
+  border: 1px solid var(--lens-border-subtle);
+  border-radius: var(--lens-radius-full, 999px);
+  background: color-mix(in srgb, var(--lens-bg-secondary) 78%, transparent);
+}
+
+.lens-surface-frame-center-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--lens-radius-full, 999px);
+  background: transparent;
+  color: var(--lens-text-muted);
+  cursor: pointer;
+  transition:
+    background-color var(--lens-duration-fast, 120ms) var(--lens-easing-standard, ease),
+    color var(--lens-duration-fast, 120ms) var(--lens-easing-standard, ease);
+}
+
+.lens-surface-frame-center-btn:hover,
+.lens-surface-frame-center-btn:focus-visible,
+.lens-surface-frame-center-btn[aria-pressed="true"] {
+  background: var(--lens-bg-hover);
+  color: var(--lens-text-primary);
+}
+
+.lens-surface-frame-center-btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+.lens-surface-frame-center-sep {
+  width: 1px;
+  height: 12px;
+  background: var(--lens-border-subtle);
+  flex: none;
+}
+
 .lens-surface-frame-spacer {
   flex: 1 1 auto;
   min-width: 4px;

@@ -73,6 +73,7 @@ import { AuxNoticeStrip, type AuxNoticeStripTone } from "./AuxNoticeStrip";
 import {
   ChatItemReplyTray,
   ChatQuoteTray,
+  ChatReplyChip,
 } from "../quotes/ChatQuoteCards";
 import { useChatQuoteTraySlot } from "../quotes/chatAuxQuoteContext";
 import {
@@ -80,8 +81,8 @@ import {
   useComposerStopCoordinator,
 } from "./composerStopContext";
 import { ProjectScopeBar } from "./ProjectScopeBar";
-import { WorkingDirectoryScopeBar } from "./WorkingDirectoryScopeBar";
-import { SubagentListPopover, liveSubagentsOf } from "@/ui/features/subagents";
+import { ChannelScopeFooter, WorkingDirectoryScopeBar } from "./WorkingDirectoryScopeBar";
+import { useSurfaceFramePlacement } from "@/ui/workbench/frame/surfaceHeader";
 import "./composer.css";
 
 /** T-479: the write-in box on every question card, in place of the harness description. */
@@ -323,7 +324,7 @@ function AuxQuoteBand({ chatId }: { chatId: string }) {
     !canClaim ||
     !quoteSlot ||
     quoteSlot.claimedBy !== claimantId ||
-    (quoteSlot.quotes.length === 0 && quoteSlot.items.length === 0)
+    (!quoteSlot.replyTarget && quoteSlot.quotes.length === 0 && quoteSlot.items.length === 0)
   ) {
     return null;
   }
@@ -334,6 +335,10 @@ function AuxQuoteBand({ chatId }: { chatId: string }) {
       data-aux-quote-band=""
       data-testid="auxbar-quote-band"
     >
+      <ChatReplyChip
+        reply={quoteSlot.replyTarget}
+        onClear={quoteSlot.clearReply}
+      />
       <ChatQuoteTray
         onRemove={quoteSlot.removeQuote}
         quotes={quoteSlot.quotes}
@@ -343,31 +348,6 @@ function AuxQuoteBand({ chatId }: { chatId: string }) {
         onAdvance={quoteSlot.advanceItem}
         onAnswer={quoteSlot.setItemAnswer}
         onRemove={quoteSlot.removeItem}
-      />
-    </div>
-  );
-}
-
-function LiveSubagentsRow({
-  items,
-  onOpenBriefTasks,
-}: {
-  items: ReturnType<typeof liveSubagentsOf>;
-  onOpenBriefTasks?: () => void;
-}) {
-  if (items.length === 0) return null;
-  return (
-    <div
-      className="lens-composer-subagents-row"
-      data-testid="composer-subagents-row"
-    >
-      <SubagentListPopover
-        items={items}
-        triggerVariant="bar"
-        side="top"
-        align="start"
-        onOpenBriefTasks={onOpenBriefTasks}
-        testId="composer-subagents-trigger"
       />
     </div>
   );
@@ -426,11 +406,6 @@ function ContractAuxiliaryChatBar({
     ? (controls.settledNotice ?? null)
     : null;
   const controlPager = useControlRequestPager(controlItems, settledNotice);
-  const subagentsAddOn = contract.addOns.subagents;
-  const liveSubagents = useMemo(
-    () => liveSubagentsOf(subagentsAddOn?.items),
-    [subagentsAddOn?.items],
-  );
   const inFlight = contract.core.lifecycle.inFlight;
   const elapsed = useElapsed(Boolean(showWorkingState && inFlight));
   const stopCoordinator = useComposerStopCoordinator(contract);
@@ -497,15 +472,13 @@ function ContractAuxiliaryChatBar({
             ) : null}
           </div>
         ) : null}
-        <LiveSubagentsRow
-          items={liveSubagents}
-          onOpenBriefTasks={subagentsAddOn?.onOpenBriefTasks}
-        />
         {children}
         {contract.core.composer.workingDirectory ? (
           <WorkingDirectoryScopeBar
             directory={contract.core.composer.workingDirectory}
           />
+        ) : contract.core.composer.channelFooter ? (
+          <ChannelScopeFooter channel={contract.core.composer.channelFooter} />
         ) : null}
       </div>
     </ComposerStopProvider>
@@ -524,13 +497,9 @@ function SessionAuxiliaryChatBar({
   pressGuard,
 }: AuxiliaryChatBarProps & { pressGuard: ControlPressGuard }) {
   const contract = useChatContract();
+  const placement = useSurfaceFramePlacement();
   const chat = useChatPort();
   const { sessionId } = chat;
-  const subagentsAddOn = contract.addOns.subagents;
-  const liveSubagents = useMemo(
-    () => liveSubagentsOf(subagentsAddOn?.items),
-    [subagentsAddOn?.items],
-  );
   const { inFlight, pendingMessages: pending, toolCalls } = chat;
   const runtime = useLensRuntime();
   const scaffolds = useScaffoldPort();
@@ -754,14 +723,9 @@ function SessionAuxiliaryChatBar({
           </>
         )}
 
-        <LiveSubagentsRow
-          items={liveSubagents}
-          onOpenBriefTasks={subagentsAddOn?.onOpenBriefTasks}
-        />
-
         {children}
 
-        <ProjectScopeBar />
+        {placement !== "rail" ? <ProjectScopeBar /> : null}
       </div>
     </ComposerStopProvider>
   );

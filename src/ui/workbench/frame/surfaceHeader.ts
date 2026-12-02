@@ -46,8 +46,8 @@ export type SurfaceHeaderItem = Readonly<{
   /** Short secondary text after the label ("2m", "edited"). */
   state?: string;
   tone?: SurfaceHeaderTone;
-  /** "item" sits beside identity; "tool" sits at the right end. Both are muted. */
-  kind?: "item" | "tool";
+  /** "item" sits beside identity; "center" sits centered in wide/floating headers (omitted in rail); "tool" sits at the right end. */
+  kind?: "item" | "center" | "tool";
   /** "chip" (bordered), "text" (plain) or "icon" (the label is only the name). */
   display?: "chip" | "text" | "icon";
   /** The action; absent means the item only informs. */
@@ -73,6 +73,8 @@ export type SurfaceHeaderItem = Readonly<{
 }>;
 
 export type SurfaceHeaderIdentity = Readonly<{
+  /** Optional leading control before the mark (v23 A-060: ← Chat while terminal face is open). */
+  leading?: ReactNode;
   /** The leading mark (an avatar, a file glyph); the frame's default otherwise. */
   mark?: ReactNode;
   title?: string;

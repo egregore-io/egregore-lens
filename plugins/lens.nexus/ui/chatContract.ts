@@ -403,6 +403,10 @@ export function buildNexusChatContract(options: {
   subagents?: NexusComposerSubagents;
   workingDirectory?: NexusComposerWorkingDirectory;
   runtimeMode?: NexusSessionRuntimeMode;
+  terminalDoor?: Parameters<ChatPlaneContract["buildConversation"]>[0]["composer"]["terminalDoor"];
+  compactAction?: Parameters<ChatPlaneContract["buildConversation"]>[0]["composer"]["compactAction"];
+  inspectBrief?: Parameters<ChatPlaneContract["buildConversation"]>[0]["composer"]["inspectBrief"];
+  channelFooter?: Parameters<ChatPlaneContract["buildConversation"]>[0]["composer"]["channelFooter"];
   controlRequests?: ChatControlRequestsAddOnCapability;
   pagination?: {
     hasBefore: boolean;
@@ -670,6 +674,18 @@ export function buildNexusChatContract(options: {
         : {}),
       ...(options.mode === "session" && options.runtimeMode
         ? { runtimeMode: options.runtimeMode }
+        : {}),
+      ...(options.mode === "session" && options.terminalDoor
+        ? { terminalDoor: options.terminalDoor }
+        : {}),
+      ...(options.mode === "session" && options.compactAction
+        ? { compactAction: options.compactAction }
+        : {}),
+      ...(options.mode === "session" && options.inspectBrief
+        ? { inspectBrief: options.inspectBrief }
+        : {}),
+      ...(options.mode === "thread" && options.channelFooter
+        ? { channelFooter: options.channelFooter }
         : {}),
       ...(options.prepareSubmit
         ? { prepareSubmit: options.prepareSubmit }

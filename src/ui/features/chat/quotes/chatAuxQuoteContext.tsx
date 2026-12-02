@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import type { ChatItemReply, ChatQuote } from "./chatQuotes";
+import type { ChatMessageReplyTarget } from "./chatReplies";
 
 export type ChatAuxQuoteSlot = {
   /** Exact chatId of the owning ChatPanel; AuxiliaryChatBar verifies a match before claiming. */
@@ -15,8 +16,10 @@ export type ChatAuxQuoteSlot = {
   /** Unique per-panel owner instance id (isolates split panes even on the same chatId). */
   ownerId: string;
   quotes: readonly ChatQuote[];
+  replyTarget?: ChatMessageReplyTarget | null;
   items: readonly ChatItemReply[];
   removeQuote(id: string): void;
+  clearReply?(): void;
   setItemAnswer(id: string, answer: string): void;
   removeItem(id: string): void;
   advanceItem(id: string): void;
@@ -44,8 +47,10 @@ export function useChatAuxQuoteSlotState({
   chatId,
   ownerId,
   quotes,
+  replyTarget = null,
   items,
   removeQuote,
+  clearReply,
   setItemAnswer,
   removeItem,
   advanceItem,
@@ -53,8 +58,10 @@ export function useChatAuxQuoteSlotState({
   chatId: string;
   ownerId: string;
   quotes: readonly ChatQuote[];
+  replyTarget?: ChatMessageReplyTarget | null;
   items: readonly ChatItemReply[];
   removeQuote(id: string): void;
+  clearReply?(): void;
   setItemAnswer(id: string, answer: string): void;
   removeItem(id: string): void;
   advanceItem(id: string): void;
@@ -84,8 +91,10 @@ export function useChatAuxQuoteSlotState({
       chatId,
       ownerId,
       quotes,
+      replyTarget,
       items,
       removeQuote,
+      clearReply,
       setItemAnswer,
       removeItem,
       advanceItem,
@@ -97,11 +106,13 @@ export function useChatAuxQuoteSlotState({
       chatId,
       claim,
       claimedBy,
+      clearReply,
       items,
       ownerId,
       quotes,
       removeItem,
       removeQuote,
+      replyTarget,
       setItemAnswer,
     ],
   );

@@ -21,19 +21,18 @@ import { useSessionStore } from "@/stores/session/sessions";
 import { useLensRuntime, type SessionToolInfo } from "@/runtime";
 import { scaffoldDisplayName } from "@/ui/features/chat/scaffoldNames";
 import { isSlotStateAllowed, useLayoutPort } from "@/stores/workbench/layout";
+import { isShellSurfaceOpen, openFloatingShell } from "@/ui/scaffolds/shell/openFloatingShell";
 import { requestNoteOpen } from "@/stores/workbench/notes";
 import { requestPaneActivation } from "@/ui/workbench/routing";
 import type { InternalNotesState, NoteBlock } from "@/lib/types";
 
 export function HeaderBuiltInScaffoldsPill({ hidden = false }: { hidden?: boolean }) {
   const layout = useLayoutPort();
-  const dockOpen = layout.state.regions.bottom.mode === "open";
+  const shellOpen = isShellSurfaceOpen(layout);
   const sideOpen = layout.state.regions.right.mode === "open";
-  const toggleDock = () => {
-    const target = !dockOpen;
-    if (!isSlotStateAllowed("bottom", target)) return;
-    if (target) layout.restoreRegion("bottom");
-    else layout.closeRegion("bottom");
+  const openShell = () => {
+    if (!isSlotStateAllowed("right", true) && !isSlotStateAllowed("bottom", true)) return;
+    openFloatingShell(layout);
   };
 
   if (hidden) return null;
@@ -44,12 +43,12 @@ export function HeaderBuiltInScaffoldsPill({ hidden = false }: { hidden?: boolea
 
       <IconButton
         type="button"
-        title={dockOpen ? "Hide Shell" : "Open Shell"}
-        aria-label={dockOpen ? "Hide Shell" : "Open Shell"}
-        aria-pressed={dockOpen}
+        title={shellOpen ? "Focus Shell" : "Open Shell"}
+        aria-label={shellOpen ? "Focus Shell" : "Open Shell"}
+        aria-pressed={shellOpen}
         variant="ghost"
         size="icon-xs"
-        onClick={toggleDock}
+        onClick={openShell}
         className="lens-header-button"
       >
         <SquareTerminal className="lens-shell-glyph-sm" />

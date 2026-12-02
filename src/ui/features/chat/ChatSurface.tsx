@@ -1,9 +1,13 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
+import { SquareTerminal } from "lucide-react";
 import { Spinner } from "@/ui/design/primitives";
 import { useChatPort } from "@/stores/session/sessions";
+import { useLayoutPortOptional } from "@/stores/workbench/layout";
 import { useChatPaneContract } from "@/stores/session/chatPanes/useChatPaneContract";
 import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
 import { buildFooterStatusContract } from "@/ui/workbench/contracts";
+import { useSurfaceHeader, type SurfaceHeaderDeclaration } from "@/ui/workbench/frame/surfaceHeader";
+import { isShellSurfaceOpen, openFloatingShell } from "@/ui/scaffolds/shell/openFloatingShell";
 import { ChatPanel } from "./ChatPanel";
 import { useTurnStalled } from "@/stores/session/sessions/runtime/turnStallStore";
 import { useConciergeWikiMarkdown } from "./conciergeWikiLinks";
@@ -25,11 +29,41 @@ export function ChatSurface({
   paneId,
 }: Partial<PaneContributionRenderProps> = {}) {
   const chat = useChatPort();
+  const layout = useLayoutPortOptional();
   const {
     activeSessionMeta,
     chatHydrationStatus,
     overseerStatus,
   } = chat;
+  const shellOpen = layout ? isShellSurfaceOpen(layout) : false;
+  const chatHeaderDecl = useMemo<SurfaceHeaderDeclaration | null>(() => {
+    if (!layout) return null;
+    return {
+      items: [
+        {
+          id: "chat-tools",
+          label: "Chat tools",
+          kind: "center",
+          content: (
+            <div className="lens-surface-frame-center-pill" data-testid="chat-header-center-tools">
+              <button
+                type="button"
+                className="lens-surface-frame-center-btn"
+                aria-label={shellOpen ? "Focus Shell" : "Open Shell"}
+                aria-pressed={shellOpen}
+                title={shellOpen ? "Focus Shell (your own shell)" : "Open Shell (your own shell)"}
+                data-testid="chat-header-shell-btn"
+                onClick={() => openFloatingShell(layout)}
+              >
+                <SquareTerminal aria-hidden="true" />
+              </button>
+            </div>
+          ),
+        },
+      ],
+    };
+  }, [layout, shellOpen]);
+  useSurfaceHeader(chatHeaderDecl);
   const conciergeWikiMarkdown = useConciergeWikiMarkdown(
     isConciergeSession(activeSessionMeta) ? activeSessionMeta?.project_id : null,
   );

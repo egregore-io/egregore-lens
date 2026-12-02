@@ -65,6 +65,8 @@ export type ExplorerSurfaceStateInput =
       contextScopeBinding?: ContextScopeBinding;
       contextScopeSnapshot?: ContextScopeSnapshot;
       instanceState?: SurfaceInstanceStateContract;
+      /** Guard invoked before an external file-open request replaces the active file. */
+      onBeforeExternalOpen?: (path: string, run: () => void) => void;
       preferredScaffoldKey?: string;
       surfaceId?: string | null;
     }
@@ -455,16 +457,29 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
     [selectOpenFile],
   );
 
+  const onBeforeExternalOpenRef = useRef(input?.onBeforeExternalOpen);
+  onBeforeExternalOpenRef.current = input?.onBeforeExternalOpen;
+
   // Chat tool chips (and other surfaces) focus files here via the request
   // store; consume once handled so a remount doesn't replay a stale open.
   const openRequest = useExplorerFileOpenRequest();
   useEffect(() => {
     if (!openRequest) return;
+    if (openRequest.targetSurfaceId && openRequest.targetSurfaceId !== binding.surfaceId) {
+      return;
+    }
     // consume returns false on an already-handled nonce (StrictMode runs
     // effects twice) — don't fire a second read for the same request.
     if (!consumeExplorerFileOpenRequest(openRequest.nonce)) return;
-    void selectOpenFile(openRequest.path);
-  }, [openRequest, selectOpenFile]);
+    const run = () => {
+      void selectOpenFile(openRequest.path);
+    };
+    if (onBeforeExternalOpenRef.current) {
+      onBeforeExternalOpenRef.current(openRequest.path, run);
+      return;
+    }
+    run();
+  }, [binding.surfaceId, openRequest, selectOpenFile]);
 
   // Refs carry the freshest values across the awaited invoke below — other
   // opens/closes can land while it's in flight, and reading render-time

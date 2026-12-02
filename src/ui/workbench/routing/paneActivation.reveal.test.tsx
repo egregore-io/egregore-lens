@@ -14,6 +14,11 @@ import {
 import { WindowStoreProvider } from "@/stores/workbench/windows";
 import { resetRailShellForTests, setRailShellNarrowForTests } from "@/stores/workbench/railShell";
 import { openFileInApp } from "@/ui/features/references/chips/referenceSource";
+import {
+  consumeExplorerFileOpenRequest,
+  useExplorerFileOpenRequest,
+  type ExplorerFileOpenRequest,
+} from "@/stores/workbench/explorer/explorerOpenRequests";
 import { TiledLayout } from "@/ui/workbench/layout/TiledLayout";
 import { browserSurfaceState } from "@/ui/features/browser/browserSurfaceState";
 import { browserTabFromSource } from "@/ui/features/explorer/browserTabs";
@@ -283,5 +288,36 @@ describe("pane activation reveal", () => {
     act(() => openFileInApp("/repo/file.md"));
     expect(harness.layout.state.regions.right.mode).toBe("open");
     expect(harness.layout.state.maximized).toBeNull();
+  });
+
+  it("review: openFileInApp on a narrow stashed rail reveals the rail AND addresses the selected Files surface", () => {
+    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+    const harness = mountActivation(true);
+    let latestRequest: ExplorerFileOpenRequest | null = null;
+    function RequestProbe() {
+      latestRequest = useExplorerFileOpenRequest();
+      return null;
+    }
+    const probe = render(<RequestProbe />);
+    const side = () => harness.view.container.querySelector(".lens-tiled-side:not([hidden])");
+    try {
+      act(() => setRailShellNarrowForTests(true));
+      act(() => openFileInApp("/repo/first.md"));
+      const filesId = harness.layout.state.regions.right.activeSurfaceId;
+      expect(filesId).toBeTruthy();
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(side()).toBeNull();
+
+      act(() => openFileInApp("/repo/stashed-reopen.ts", harness.layout));
+      expect(side()).not.toBeNull();
+      expect(harness.layout.state.regions.right.activeSurfaceId).toBe(filesId);
+      expect(latestRequest).toMatchObject({
+        path: "/repo/stashed-reopen.ts",
+        targetSurfaceId: filesId!,
+      });
+    } finally {
+      if (latestRequest) consumeExplorerFileOpenRequest((latestRequest as ExplorerFileOpenRequest).nonce);
+      probe.unmount();
+    }
   });
 });

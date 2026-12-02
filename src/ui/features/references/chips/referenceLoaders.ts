@@ -178,7 +178,18 @@ async function probeFileMetadata(
   const flight = (async (): Promise<ProbeOutcome> => {
     try {
       const file = await read(path, null, 0);
-      return { status: "ready", data: { folder: false, size: typeof file?.size_bytes === "number" ? file.size_bytes : null } };
+      const canonicalPath =
+        typeof file?.path === "string" && file.path.trim()
+          ? file.path.trim()
+          : undefined;
+      return {
+        status: "ready",
+        data: {
+          folder: false,
+          size: typeof file?.size_bytes === "number" ? file.size_bytes : null,
+          ...(canonicalPath ? { resolvedPath: canonicalPath } : {}),
+        },
+      };
     } catch (error) {
       if (FOLDER_ERROR.test(message(error))) return { status: "ready", data: { folder: true, size: null } };
       const failure = fileFailure(error);

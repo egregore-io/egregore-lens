@@ -4,6 +4,7 @@ import type { LayoutPort } from "@/ports/layout/LayoutPort";
 import type { LensRuntimeContract } from "@/runtime";
 import { requestExplorerFileOpen } from "@/stores/workbench/explorer";
 import { requestPaneActivation } from "@/ui/workbench/routing";
+import { surfaceIdsInTree } from "@/ui/workbench/protocol";
 import { FILES_SURFACE_ID } from "@/ui/features/files/filesSurface";
 import { projectsDashboardViewRef } from "@/ui/extensions/projects-dashboard/projectsDashboardNavigation";
 import {
@@ -51,10 +52,40 @@ function afterClosing(): Promise<void> {
   });
 }
 
-/** Files, at that file. */
-export function openFileInApp(path: string): void {
-  requestPaneActivation(FILES_SURFACE_ID, { reveal: true });
-  requestExplorerFileOpen(path);
+function findExistingFilesSurfaceId(state: LayoutPort["state"]): string | undefined {
+  const floatingFiles = state.floating.find(
+    (overlay) => state.surfaces[overlay.ref.surfaceId]?.kind === "files",
+  );
+  if (floatingFiles) return floatingFiles.ref.surfaceId;
+  for (const regionId of ["right", "main", "bottom"] as const) {
+    const region = state.regions[regionId];
+    if (region.mode !== "open" || !region.tree) continue;
+    const filesId = surfaceIdsInTree(region.tree).find(
+      (id) => state.surfaces[id]?.kind === "files",
+    );
+    if (filesId) return filesId;
+  }
+  const rightPrev = state.regions.right.previousTree;
+  if (rightPrev) {
+    const filesId = surfaceIdsInTree(rightPrev).find(
+      (id) => state.surfaces[id]?.kind === "files",
+    );
+    if (filesId) return filesId;
+  }
+  return undefined;
+}
+
+/** Files, revealed through canonical pane activation, at that file. */
+export function openFileInApp(path: string, layout?: Pick<LayoutPort, "state"> | null): void {
+  const activatedSurfaceId = requestPaneActivation(FILES_SURFACE_ID, { reveal: true });
+  const targetSurfaceId =
+    activatedSurfaceId ??
+    (layout ? findExistingFilesSurfaceId(layout.state) : undefined);
+  if (targetSurfaceId) {
+    requestExplorerFileOpen(path, { targetSurfaceId });
+  } else {
+    requestExplorerFileOpen(path);
+  }
 }
 
 export function sourceLabel(target: SourceTarget): string {
@@ -85,7 +116,7 @@ export async function goToSource(target: SourceTarget, context: SourceContext): 
       : false;
   }
   if (target.kind === "file") {
-    openFileInApp(target.path);
+    openFileInApp(target.path, context.layout);
     return true;
   }
   if (target.kind === "scoped") return openScopedReference(target.reference, target.entry, target.scope);

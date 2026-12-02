@@ -57,6 +57,8 @@ import {
   EGREGORE_SESSION_RESOLVER_ID,
   egregoreSessionChatBinding,
   egregoreSessionIdFromTargetBinding,
+  isNameOnlyNexusChatBinding,
+  NEXUS_CONVERSATION_RESOLVER_ID,
   normalizeChatPaneBinding,
   type ChatPaneBinding,
 } from "./chatPaneBinding";
@@ -501,7 +503,6 @@ export function defaultClosePolicy(
 const NEXUS_PLUGIN_ID = "lens.nexus";
 const NEXUS_CONVERSATION_SURFACE_ID = "nexus-conversation";
 const NEXUS_LEGACY_SIDE_CHAT_SURFACE_ID = "nexus-side-chat";
-const NEXUS_CONVERSATION_RESOLVER_ID = "lens.nexus.conversation";
 
 function isLegacyNexusSideChat(surface: {
   kind: SurfaceKind;
@@ -640,6 +641,7 @@ function materializeSurface(
   region: RegionId,
   ids: IdFactory,
   isRootMain: boolean,
+  remappedFromSurfaceId?: string,
 ): SurfaceInstance {
   const checkedInput = enforceSurfaceOpenInputPolicy(normalizeSurfaceOpenInput(input));
   assertNavProvenance(region, checkedInput.navProvenance ?? { kind: "direct" });
@@ -730,6 +732,9 @@ function materializeSurface(
       : {}),
     detachable:
       checkedInput.detachable ?? defaultDetachableForSurface(checkedInput),
+    ...(remappedFromSurfaceId !== undefined
+      ? { remappedFromSurfaceId }
+      : {}),
   };
 }
 
@@ -1132,11 +1137,13 @@ export function openSurface(
     }
   }
 
+  const resolvedOpen = avoidSurfaceIdCollision(input, next.surfaces, ids);
   const surface = materializeSurface(
-    avoidSurfaceIdCollision(input, next.surfaces, ids),
+    resolvedOpen.input,
     regionId,
     ids,
     false,
+    resolvedOpen.remappedFromSurfaceId,
   );
   const leaf: TileLeaf = { id: ids("leaf"), type: "leaf", surfaceId: surface.id };
 
@@ -1331,37 +1338,48 @@ function avoidSurfaceIdCollision(
   input: SurfaceOpenInput,
   surfaces: Record<string, SurfaceInstance>,
   ids: IdFactory,
-): SurfaceOpenInput {
-  if (!input.surfaceId || !surfaces[input.surfaceId]) return input;
+): { input: SurfaceOpenInput; remappedFromSurfaceId?: string } {
+  if (!input.surfaceId || !surfaces[input.surfaceId]) return { input };
   const freshId = ids("surface");
   return {
-    ...input,
-    surfaceId: freshId,
-    ...(input.exit?.kind === "close-surface" &&
-    input.exit.surfaceId === input.surfaceId
-      ? { exit: { ...input.exit, surfaceId: freshId } }
-      : {}),
+    input: {
+      ...input,
+      surfaceId: freshId,
+      ...(input.exit?.kind === "close-surface" &&
+      input.exit.surfaceId === input.surfaceId
+        ? { exit: { ...input.exit, surfaceId: freshId } }
+        : {}),
+    },
+    remappedFromSurfaceId: input.surfaceId,
   };
 }
 
-function isNameOnlyNexusChatBinding(binding: ChatPaneBinding): boolean {
-  if (binding.resolverId !== NEXUS_CONVERSATION_RESOLVER_ID) return false;
-  if (binding.bindingRef !== undefined) return false;
-  const target = binding.target;
+function matchesCollisionRemappedUnboundExtension(
+  surface: SurfaceInstance,
+  input: SurfaceOpenInput,
+): boolean {
   if (
-    target.gatewayUrl !== undefined ||
-    target.agentId !== undefined ||
-    target.sessionId !== undefined ||
-    target.threadId !== undefined ||
-    target.me !== undefined
+    !input.surfaceId ||
+    input.chatBinding !== undefined ||
+    surface.chatBinding !== undefined ||
+    surface.remappedFromSurfaceId !== input.surfaceId ||
+    input.kind !== "extension" ||
+    surface.kind !== "extension" ||
+    !input.extensionId ||
+    !input.extensionSurfaceId ||
+    surface.extensionId !== input.extensionId ||
+    surface.extensionSurfaceId !== input.extensionSurfaceId
   ) {
     return false;
   }
-  return (
-    (target.mode === "thread" || target.mode === "dm" || target.mode === "session") &&
-    typeof target.target === "string" &&
-    target.target.trim().length > 0
-  );
+  if (
+    input.dedupeParams?.some(
+      (key) => !sameDurableValue(surface.params?.[key], input.params?.[key]),
+    )
+  ) {
+    return false;
+  }
+  return true;
 }
 
 function matchesProvedNameOnlyNexusConversation(
@@ -1436,10 +1454,12 @@ export function findCrossRegionMatch(
 ): { regionId: RegionId; surface: SurfaceInstance } | null {
   if (!input.surfaceId && !input.chatBinding) return null;
 
-  for (const overlay of state.floating) {
-    const surface = state.surfaces[overlay.ref.surfaceId];
-    if (surface && matchesCrossRegionSurface(surface, input)) {
-      return { regionId: surface.regionAffinity, surface };
+  if (!input.ignoreFloatingMatch) {
+    for (const overlay of state.floating) {
+      const surface = state.surfaces[overlay.ref.surfaceId];
+      if (surface && matchesCrossRegionSurface(surface, input)) {
+        return { regionId: surface.regionAffinity, surface };
+      }
     }
   }
 
@@ -1462,6 +1482,47 @@ export function findCrossRegionMatch(
         matchesCrossRegionSurface(surface, input)
       ) {
         return { regionId: region.id, surface };
+      }
+    }
+  }
+
+  // Fallback for an unbound deterministic extension pane whose explicit ID
+  // collided with a bound legacy singleton and was remapped (including when
+  // floated or parked in a closed optional rail).
+  if (
+    input.surfaceId &&
+    input.chatBinding === undefined &&
+    input.kind === "extension" &&
+    input.extensionId &&
+    input.extensionSurfaceId
+  ) {
+    if (!input.ignoreFloatingMatch) {
+      for (const overlay of state.floating) {
+        const surface = state.surfaces[overlay.ref.surfaceId];
+        if (surface && matchesCollisionRemappedUnboundExtension(surface, input)) {
+          return { regionId: surface.regionAffinity, surface };
+        }
+      }
+    }
+    for (const region of Object.values(state.regions)) {
+      for (const surfaceId of surfaceIdsInTree(region.tree)) {
+        const surface = state.surfaces[surfaceId];
+        if (surface && matchesCollisionRemappedUnboundExtension(surface, input)) {
+          return { regionId: region.id, surface };
+        }
+      }
+    }
+    for (const region of Object.values(state.regions)) {
+      if (region.id === "main" || region.mode === "open" || !region.previousTree) continue;
+      for (const surfaceId of surfaceIdsInTree(region.previousTree)) {
+        const surface = state.surfaces[surfaceId];
+        if (
+          surface &&
+          surface.regionAffinity === region.id &&
+          matchesCollisionRemappedUnboundExtension(surface, input)
+        ) {
+          return { regionId: region.id, surface };
+        }
       }
     }
   }
@@ -1600,18 +1661,20 @@ export function replaceRegionSurface(
     };
   }
   const region = cloneRegion(state.regions[regionId]);
+  const resolvedReplace = avoidSurfaceIdCollision(
+    {
+      ...input,
+      regionAffinity: regionId,
+    },
+    state.surfaces,
+    ids,
+  );
   const surface = materializeSurface(
-    avoidSurfaceIdCollision(
-      {
-        ...input,
-        regionAffinity: regionId,
-      },
-      state.surfaces,
-      ids,
-    ),
+    resolvedReplace.input,
     regionId,
     ids,
     regionId === "main" && input.kind === "chat",
+    resolvedReplace.remappedFromSurfaceId,
   );
   const leaf: TileLeaf = { id: ids("leaf"), type: "leaf", surfaceId: surface.id };
   let next = withRegion(state, regionId, {
@@ -2682,7 +2745,14 @@ export function openFloatingSurface(
   }
 
   const regionAffinity = input.regionAffinity ?? defaultRegionForKind(input.kind);
-  const surface = materializeSurface(input, regionAffinity, ids, false);
+  const resolvedFloat = avoidSurfaceIdCollision(input, baseState.surfaces, ids);
+  const surface = materializeSurface(
+    resolvedFloat.input,
+    regionAffinity,
+    ids,
+    false,
+    resolvedFloat.remappedFromSurfaceId,
+  );
   const overlay: FloatingOverlay = {
     id: ids("overlay"),
     ref: { type: "surface", surfaceId: surface.id },

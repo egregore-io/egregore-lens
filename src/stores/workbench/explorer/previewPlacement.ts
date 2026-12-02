@@ -354,10 +354,20 @@ export function settleInFlightTextSave(
     return;
   }
   // Settled while the Files surface was unmounted/hidden: reconcile the stored
-  // snapshot so remounting reflects the real outcome without stale dirty state.
+  // snapshot ONLY when exact edit identity (path, actionId, sessionId, owner) matches,
+  // so a late settlement from an earlier session never erases a new session's draft.
   inFlightTextSaves.delete(surfaceId);
   const snap = relocatedTextEditSnapshots.get(surfaceId);
   if (!snap || snap.editingPath !== record.editingPath) return;
+  const snapOwner =
+    (snap.binding as { owner?: string | null } | null | undefined)?.owner ?? null;
+  if (
+    snap.actionId !== record.actionId ||
+    (snap.sessionId ?? null) !== (record.sessionId ?? null) ||
+    snapOwner !== (record.owner ?? null)
+  ) {
+    return;
+  }
   if (settlement.outcome === "saved" || settlement.outcome === "uncertain") {
     if (snap.keptDrafts.length > 0) {
       relocatedTextEditSnapshots.set(surfaceId, {

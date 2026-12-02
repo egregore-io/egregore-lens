@@ -214,6 +214,7 @@ export function SlidesEditor({
 
   const mountedRef = useRef(true);
   const requestEpochRef = useRef(0);
+  const inspectPromiseRef = useRef<Promise<void>>(Promise.resolve());
   const opChainRef = useRef<Promise<void>>(Promise.resolve());
   const pendingAddFirstSlideRef = useRef(false);
 
@@ -741,6 +742,13 @@ export function SlidesEditor({
         flushingForValidationRef.current = true;
       }
       try {
+        await inspectPromiseRef.current;
+        if (!deckRef.current) {
+          return {
+            ok: false,
+            error: `Cannot ${actionLabel}: presentation is still loading or failed to inspect.`,
+          };
+        }
         await opChainRef.current;
         if (failedStageRef.current) {
           const suffix = failedStageRef.current.unknownStage
@@ -924,7 +932,7 @@ export function SlidesEditor({
       args.staged_path = binarySession.stagedPath;
     }
 
-    void invokeRef.current<SlidesInspectResult>("inspect", args).then(
+    const inspectTask = invokeRef.current<SlidesInspectResult>("inspect", args).then(
       (res) => {
         if (!isTargetStillCurrent(epoch, captured)) return;
         deckRef.current = res;
@@ -1038,6 +1046,10 @@ export function SlidesEditor({
         setLoading(false);
         setInspectError(errorText(cause, "Failed to inspect presentation."));
       },
+    );
+    inspectPromiseRef.current = inspectTask.then(
+      () => undefined,
+      () => undefined,
     );
   }, [
     binarySession?.grantId,

@@ -2277,17 +2277,26 @@ describe("T-519 Bob hold controls — stage failure retention & export completen
     mount2.unmount();
   });
 
-  it("acknowledges an already-staged blur draft on remount so Undo followed by Save does not restage it", async () => {
+  it.each(["ready", "inspecting"] as const)("acknowledges an already-staged blur draft on remount (%s)", async (phase) => {
     clearSlidesViewStateCacheForTest();
     const backend = createFakeSlidesBackend();
     let releaseApply!: () => void;
     let applyDispatched = false;
+    let holdInspect = false;
+    let releaseInspect!: () => void;
     const gatedInvoke = asInvoke((async (verb: string, args: Record<string, unknown>) => {
       if (verb === "apply_ops" && !applyDispatched) {
         applyDispatched = true;
         await new Promise<void>((resolve) => {
           releaseApply = resolve;
         });
+      }
+      if (verb === "inspect" && holdInspect) {
+        const inspected = await backend.invoke(verb, args);
+        await new Promise<void>((resolve) => {
+          releaseInspect = resolve;
+        });
+        return inspected;
       }
       return backend.invoke(verb, args);
     }) as (...args: never[]) => unknown);
@@ -2351,7 +2360,23 @@ describe("T-519 Bob hold controls — stage failure retention & export completen
 
     // 2. Remount on the same grant: inspect reconciles the cached draft against the
     //    already-staged slide notes instead of scheduling a duplicate restage.
+    holdInspect = phase === "inspecting";
     const mount2 = renderEditor();
+    if (holdInspect) {
+      await waitFor(() => {
+        expect(releaseInspect).toBeTypeOf("function");
+        expect(validateFn).toBeTypeOf("function");
+      });
+      let pendingValidation!: Promise<{ valid: boolean; errors?: readonly string[] }>;
+      await act(async () => {
+        pendingValidation = validateFn!();
+      });
+      await act(async () => {
+        releaseInspect();
+        await pendingValidation;
+      });
+      expect(backend.calls.filter((c) => c.verb === "apply_ops")).toHaveLength(1);
+    }
     const restoredNotes = (await screen.findByLabelText("Speaker notes")) as HTMLTextAreaElement;
     await waitFor(() => {
       expect(restoredNotes.value).toBe("Staged during hide");

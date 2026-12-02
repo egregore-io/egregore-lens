@@ -41,10 +41,14 @@ import {
   isFilesFloating,
   isSurfaceRelocating,
   markSurfaceSuspended,
+  peekRelocatedTextEditSnapshot,
+  registerInFlightTextSave,
   resetPreviewPlacementForTest,
   resolveActiveChatSide,
   resolvePreviewSide,
+  saveRelocatedTextEditSnapshot,
   setPreviewPlacement,
+  settleInFlightTextSave,
   usePreviewPlacement,
 } from "./previewPlacement";
 
@@ -147,6 +151,37 @@ afterEach(() => {
 });
 
 describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
+  it("does not reconcile a different session's same-path draft on late save settlement", () => {
+    const id = "files-rebound-while-saving";
+    const path = "/repo/shared.md";
+    const sessionA = {
+      editingPath: path,
+      binding: { owner: "visit-a" },
+      contents: "Save from A",
+      actionId: "action-a",
+      owner: "visit-a",
+      sessionId: "session-a",
+      keepEditing: false,
+      settled: false,
+      listeners: new Set<() => void>(),
+    };
+    registerInFlightTextSave(id, sessionA);
+    markSurfaceSuspended(id);
+    const sessionB = {
+      editingPath: path,
+      binding: { owner: "visit-b" },
+      draft: "Unsaved text from B",
+      actionId: "action-b",
+      sessionId: "session-b",
+      confirmingSave: false,
+      error: null,
+      keptDrafts: [],
+    };
+    saveRelocatedTextEditSnapshot(id, sessionB);
+    settleInFlightTextSave(id, sessionA, { outcome: "saved" });
+    expect(peekRelocatedTextEditSnapshot(id)).toEqual(sessionB);
+  });
+
   it("persists placement mode in localStorage and resolves Auto opposite the active chat", () => {
     expect(getPreviewPlacement()).toBe("auto");
     expect(resolvePreviewSide("auto", "left")).toBe("right");

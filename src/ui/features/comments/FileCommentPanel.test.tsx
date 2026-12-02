@@ -382,4 +382,84 @@ describe("file comment panel", () => {
     expect(panel.textContent).toContain("Closed paragraph thread 1");
     expect(within(panel).queryByRole("button", { name: "Show older comment threads" })).toBeNull();
   });
+
+  it("review control: keyboard focus remains in the panel after the last matching thread removes Show older", async () => {
+    for (let i = 0; i < 12; i += 1) await fileThread(3, 3, `Unrelated older thread ${i}`);
+    await fileThread(6, 6, "Last older thread for this section");
+    for (let i = 0; i < 12; i += 1) await fileThread(3, 3, `Unrelated newer thread ${i}`);
+    const port = createRuntimeCommentsPort(domainCommentsRuntime());
+    const all = await port.listThreads({ kind: "file", path: PATH }, { entryLimit: 1, threadLimit: 50 });
+    const marks = all.threads.map(({ thread, entries }) => ({ thread, latest: entries.at(-1) ?? null }));
+    render(<FileCommentPanel focus={focusOn(BLOCKS[2])} marks={marks} port={port} onClose={() => undefined} onFocus={() => undefined} />);
+    const panel = await screen.findByRole("complementary", { name: "File comments" });
+    const button = await within(panel).findByRole("button", { name: "Show older comment threads" });
+    button.focus();
+    expect(document.activeElement).toBe(button);
+    fireEvent.click(button, { detail: 0 });
+    expect((await within(panel).findByRole("article")).textContent).toContain("Last older thread for this section");
+    expect(within(panel).queryByRole("button", { name: "Show older comment threads" })).toBeNull();
+    expect(panel.contains(document.activeElement)).toBe(true);
+  });
+
+  it("review control: outdated margin placement cannot hide a reachable older thread", async () => {
+    const moved = await fileThread(6, 6, "An older thread whose anchor moved to the table");
+    for (let i = 0; i < 14; i += 1) await fileThread(3, 3, `Newer paragraph thread ${i}`);
+    await fileThread(6, 6, "Newest table thread");
+    const port = createRuntimeCommentsPort(domainCommentsRuntime());
+    const all = await port.listThreads({ kind: "file", path: PATH }, { entryLimit: 1, threadLimit: 50 });
+    // The independently refreshed panel reads the current store. The margin
+    // still shows its last snapshot, taken before that older anchor moved.
+    const marks = all.threads.map(({ thread, entries }) => ({
+      thread: thread.id === moved.id ? { ...thread, location: { ...thread.location!, startLine: 3, endLine: 3 } } : thread,
+      latest: entries.at(-1) ?? null,
+    }));
+    render(<FileCommentPanel focus={focusOn(BLOCKS[2])} marks={marks} port={port} onClose={() => undefined} onFocus={() => undefined} />);
+    const panel = await screen.findByRole("complementary", { name: "File comments" });
+    expect((await within(panel).findByRole("article")).textContent).toContain("Newest table thread");
+    fireEvent.click(within(panel).getByRole("button", { name: "Show older comment threads" }));
+    await waitFor(() => expect(within(panel).getAllByRole("article")).toHaveLength(2));
+    expect(panel.textContent).toContain("An older thread whose anchor moved to the table");
+  });
+
+  it("does not steal focus when the user moves elsewhere while Show older is loading", async () => {
+    for (let i = 0; i < 12; i += 1) await fileThread(3, 3, `Unrelated older thread ${i}`);
+    await fileThread(6, 6, "Last older thread for this section");
+    for (let i = 0; i < 12; i += 1) await fileThread(3, 3, `Unrelated newer thread ${i}`);
+    const basePort = createRuntimeCommentsPort(domainCommentsRuntime());
+    let releasePage!: () => void;
+    let held = false;
+    const port = {
+      ...basePort,
+      listThreads: async (...args: Parameters<typeof basePort.listThreads>) => {
+        const result = await basePort.listThreads(...args);
+        if (!held && args[1]?.olderThan !== undefined && (args[1]?.entryLimit ?? 20) > 1) {
+          held = true;
+          await new Promise<void>((resolve) => {
+            releasePage = resolve;
+          });
+        }
+        return result;
+      },
+    };
+    render(
+      <>
+        <button type="button">Outside control</button>
+        <FileCommentPanel focus={focusOn(BLOCKS[2])} marks={[]} port={port} onClose={() => undefined} onFocus={() => undefined} />
+      </>,
+    );
+    const panel = await screen.findByRole("complementary", { name: "File comments" });
+    const button = await within(panel).findByRole("button", { name: "Show older comment threads" });
+    const outside = screen.getByRole("button", { name: "Outside control" });
+    button.focus();
+    fireEvent.click(button, { detail: 0 });
+    await waitFor(() => expect(held).toBe(true));
+    outside.focus();
+    expect(document.activeElement).toBe(outside);
+    await act(async () => {
+      releasePage();
+    });
+    expect((await within(panel).findByRole("article")).textContent).toContain("Last older thread for this section");
+    expect(within(panel).queryByRole("button", { name: "Show older comment threads" })).toBeNull();
+    expect(document.activeElement).toBe(outside);
+  });
 });

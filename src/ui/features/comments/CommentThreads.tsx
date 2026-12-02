@@ -224,7 +224,7 @@ function CommentThreadsPanel({
       ? seatOwner
       : null;
   const port = givenPort === undefined ? (sharedOwner ? sharedOwner.port : runtimePort) : givenPort;
-  const threads = useCommentThreads(port, subject);
+  const threads = useCommentThreads(port, subject, "panel", threadFilter);
   const { identity, state } = threads;
   // Per-scope UI state: a new thread's draft, the selected reply thread and
   // an open new-thread composer belong to one part of the subject.
@@ -289,6 +289,8 @@ function CommentThreadsPanel({
   const panelRef = useRef<HTMLElement>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
   const infoRef = useRef<ExplainButtonHandle>(null);
+  const olderTriggerRef = useRef<HTMLButtonElement>(null);
+  const olderFocusRef = useRef<{ owner: PanelOwner; idsBefore: Set<string>; release: () => void } | null>(null);
   // The actual owner, as the hook owns it: this port instance and this
   // subject. A new port on the same subject is a new owner.
   const owner = useMemo<PanelOwner>(() => ({ port, identity }), [port, identity]);
@@ -302,7 +304,73 @@ function CommentThreadsPanel({
   const showOlderThreads =
     canPage &&
     state.olderThreads !== null &&
+    state.hasOlderMatch !== false &&
     (!hasOlderThreads || hasOlderThreads(loadedThreads, state.olderThreads));
+  const dropOlderFocus = useCallback(() => {
+    const pending = olderFocusRef.current;
+    if (!pending) return;
+    olderFocusRef.current = null;
+    pending.release();
+  }, []);
+  const requestOlderThreads = useCallback(() => {
+    dropOlderFocus();
+    const trigger = olderTriggerRef.current;
+    if (trigger && document.activeElement === trigger) {
+      const cancel = () => dropOlderFocus();
+      const onKey = (event: KeyboardEvent) => {
+        if (event.key === "Tab") cancel();
+      };
+      const onFocusIn = (event: FocusEvent) => {
+        if (event.target !== trigger) cancel();
+      };
+      window.addEventListener("keydown", onKey, true);
+      window.addEventListener("pointerdown", cancel, true);
+      window.addEventListener("focusin", onFocusIn, true);
+      window.addEventListener("blur", cancel);
+      const release = () => {
+        window.removeEventListener("keydown", onKey, true);
+        window.removeEventListener("pointerdown", cancel, true);
+        window.removeEventListener("focusin", onFocusIn, true);
+        window.removeEventListener("blur", cancel);
+      };
+      olderFocusRef.current = {
+        owner,
+        idsBefore: new Set(visibleThreads.map((entry) => entry.thread.id)),
+        release,
+      };
+    }
+    void threads.loadOlderThreads(threadFilter);
+  }, [dropOlderFocus, owner, threadFilter, threads, visibleThreads]);
+  useEffect(() => () => dropOlderFocus(), [dropOlderFocus, owner]);
+  useLayoutEffect(() => {
+    const pending = olderFocusRef.current;
+    if (!pending) return;
+    if (pending.owner !== owner) {
+      dropOlderFocus();
+      return;
+    }
+    if (state.loadingOlderThreads) return;
+    dropOlderFocus();
+    if (!document.hasFocus()) return;
+    const activeEl = document.activeElement;
+    const lost = !activeEl || activeEl === document.body || activeEl === olderTriggerRef.current;
+    if (!lost) return;
+    if (!showOlderThreads) {
+      const added = visibleThreads.find((entry) => !pending.idsBefore.has(entry.thread.id));
+      const item = added
+        ? [...(panelRef.current?.querySelectorAll<HTMLElement>("[data-thread-id]") ?? [])]
+            .find((node) => node.getAttribute("data-thread-id") === added.thread.id)
+        : undefined;
+      const target =
+        item?.querySelector<HTMLElement>("summary, button:not([disabled]), [tabindex]:not([tabindex='-1'])")
+        ?? titleRef.current;
+      if (target) focusWithRing(target);
+      return;
+    }
+    if (activeEl === document.body && olderTriggerRef.current) {
+      focusWithRing(olderTriggerRef.current);
+    }
+  }, [dropOlderFocus, owner, showOlderThreads, state.loadingOlderThreads, visibleThreads]);
   const canWrite = !readOnly && !unavailable && canPage && port !== null;
   const newKey = commentDraftKey(local, null);
   // What the panel is on now, for an answer that arrives after an await.
@@ -939,7 +1007,7 @@ function CommentThreadsPanel({
           )
         : undefined;
     return (
-      <li key={thread.id} className="lens-comments-thread-item">
+      <li key={thread.id} className="lens-comments-thread-item" data-thread-id={thread.id}>
         <CommentThreadCard
           preview={compact}
           initiallyExpanded={entry === initial}
@@ -1159,7 +1227,7 @@ function CommentThreadsPanel({
         {others.length ? (
           <ul className="lens-comments-card-others" aria-label="Other comment threads">
             {others.map(({ thread }) => (
-              <li key={thread.id}>
+              <li key={thread.id} data-thread-id={thread.id}>
                 <button type="button" className="lens-comments-card-earlier" aria-label={`Show comment thread ${thread.alias}`}
                   onClick={() => selectReply(thread.id)}>
                   <ChevronRight aria-hidden="true" className="lens-comments-mark-icon" />
@@ -1171,8 +1239,8 @@ function CommentThreadsPanel({
           </ul>
         ) : null}
         {showOlderThreads ? (
-          <button type="button" className="lens-comments-card-earlier" disabled={state.loadingOlderThreads}
-            onClick={() => void threads.loadOlderThreads(threadFilter)}>
+          <button ref={olderTriggerRef} type="button" className="lens-comments-card-earlier" disabled={state.loadingOlderThreads}
+            onClick={requestOlderThreads}>
             {state.loadingOlderThreads ? "Loading older comment threads" : "Show older comment threads"}
           </button>
         ) : null}
@@ -1269,11 +1337,12 @@ function CommentThreadsPanel({
       ) : null}
       {showOlderThreads ? (
         <Button
+          ref={olderTriggerRef}
           variant="ghost"
           size="xs"
           className="lens-comments-more"
           disabled={state.loadingOlderThreads}
-          onClick={() => void threads.loadOlderThreads(threadFilter)}
+          onClick={requestOlderThreads}
         >
           {state.loadingOlderThreads ? "Loading older comment threads" : "Show older comment threads"}
         </Button>

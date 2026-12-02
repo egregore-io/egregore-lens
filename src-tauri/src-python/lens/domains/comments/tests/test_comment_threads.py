@@ -322,6 +322,9 @@ def test_comments_domain_registers_only_the_safe_verbs() -> None:
         "comments.file_changes_list",
         "comments.file_owner_get",
         "comments.file_owner_set",
+        "comments.file_unsent_list",
+        "comments.batch_prepare",
+        "comments.batch_record_receipt",
     }, "no edit, delete, relay or agent-reply wire exists"
 
 

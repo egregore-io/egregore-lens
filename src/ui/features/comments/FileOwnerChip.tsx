@@ -1,8 +1,9 @@
 // One-click File Owner chip + popover picker (T-660, matching file-ownership-v1.html).
 //
-// Shows the file's current owner (agent, Earl, or Unassigned) in the file
-// viewer header and lets the user change it with one click. Persists to YAML
-// front matter for Markdown files or to Lens SQLite for PDF/HTML/image/code.
+// Shows the file's synthetic comment-routing owner (agent, Earl, or Unassigned)
+// in the file viewer header and lets the user change it with one click. Persists
+// exclusively in Lens SQLite (plus read-only legacy .mockup-owner fallback) and
+// never mutates any file on disk.
 import "./file-ownership.css";
 import { Check, ChevronDown } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/ui/design/primitives";
@@ -11,7 +12,7 @@ import type {
   CommentFileOwnershipView,
   CommentFileOwnerView,
 } from "@/ports/comments/CommentsPort";
-import { formatOwnerDisplay, HUMAN_OWNER_EARL } from "./useFileOwnership";
+import { formatOwnerDisplay, HUMAN_OWNER_EARL, resolveOwnerTarget } from "./useFileOwnership";
 import { sameRecipient } from "./useCommentThreads";
 
 export type FileOwnerChipProps = {
@@ -20,7 +21,6 @@ export type FileOwnerChipProps = {
   pmLinkId: string | null;
   loading?: boolean;
   saving?: boolean;
-  /** Non-null when changing owner is temporarily disabled (e.g. unsaved dirty edits in Markdown). */
   disabledReason?: string | null;
   error?: string | null;
   open?: boolean;
@@ -33,7 +33,10 @@ function targetIsSelected(
   target: CommentDeliveryTarget,
 ): boolean {
   if (!owner || owner.kind !== "agent") return false;
-  if (owner.recipient && sameRecipient(owner.recipient, target.recipient)) return true;
+  // Exact persisted recipient: never highlight a namesake with a different identity.
+  if (owner.recipient) {
+    return sameRecipient(owner.recipient, target.recipient);
+  }
   const ownerHandle = owner.id.replace(/^@/, "").trim().toLowerCase();
   return (
     target.recipient.targetId.toLowerCase() === ownerHandle ||
@@ -54,19 +57,20 @@ export function FileOwnerChip({
   onSelectOwner,
 }: FileOwnerChipProps) {
   const owner = ownership?.owner ?? null;
-  const storageKind = ownership?.storageKind ?? "record";
-  const tone = !owner ? "warning" : owner.kind === "human" ? "human" : "agent";
+  const resolvedTarget = owner?.kind === "agent" ? resolveOwnerTarget(owner, targets) : null;
+  const ownerMissing = owner?.kind === "agent" && resolvedTarget === null;
+  const tone = !owner || ownerMissing ? "warning" : owner.kind === "human" ? "human" : "agent";
   const display = loading && !ownership ? "…" : formatOwnerDisplay(owner);
   const blocked = Boolean(disabledReason) || saving;
 
   const provenanceHint = !ownership
     ? "Reading file owner…"
-    : ownership.source === "frontmatter"
-      ? `YAML front matter (owner: ${owner?.id ?? "none"})`
+    : ownerMissing
+      ? "Owner not found in this project"
       : ownership.source === "mockup_owner"
-        ? `From .mockup-owner (${display})`
+        ? `From legacy .mockup-owner (${display})`
         : ownership.source === "record"
-          ? `Lens ownership record (${display})`
+          ? `Stored in Lens (${display})`
           : "No owner assigned";
 
   const choose = (next: CommentFileOwnerView | null) => {
@@ -183,24 +187,15 @@ export function FileOwnerChip({
         ) : null}
 
         <div className="lens-file-owner-popover-foot">
-          {storageKind === "frontmatter" ? (
-            <>
-              <div>
-                Writes to YAML front matter:{" "}
-                <code>owner: {owner ? owner.id : "(removed)"}</code>
-              </div>
-              <div>Changing owner updates pending drafts &amp; batch target.</div>
-            </>
-          ) : (
-            <>
-              <div>
-                Writes to <code>Lens ownership record</code>
-              </div>
-              <div>
-                Current record: <code>{owner ? display : "unassigned"}</code>
-              </div>
-            </>
-          )}
+          <div>
+            Stored in Lens for this file (never edits the file on disk).
+          </div>
+          <div>
+            Current record:{" "}
+            <code>
+              {!owner ? "unassigned" : ownerMissing ? `${display} (owner not found)` : display}
+            </code>
+          </div>
         </div>
       </PopoverContent>
     </Popover>

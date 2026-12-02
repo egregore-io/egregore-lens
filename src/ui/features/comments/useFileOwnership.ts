@@ -1,9 +1,11 @@
-// Per-file ownership state, owner-target resolution, and batch comment routing (T-660).
+// Per-file synthetic ownership state, exact owner-target resolution, and batch
+// comment routing (T-660).
 //
-// Everything belongs to one visit (port + path): stale reads from an earlier
-// file are ignored, changing a Markdown file's owner syncs YAML front matter
-// and refreshes the viewer, and batch send delivers all unsent file comments
-// in one Nexus notification with per-thread admission & receipts.
+// Ownership lives exclusively in Lens's own store (plus read-only legacy
+// .mockup-owner fallback) and never writes to any file on disk. When a stored
+// owner carries an exact recipient identity, resolution fails closed on missing
+// targets rather than retargeting to a namesake. Unsent comments are enumerated
+// across ALL open entries via `port.listFileUnsent`.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   CommentDelivery,
@@ -30,20 +32,28 @@ export const HUMAN_OWNER_EARL: CommentFileOwnerView = {
   recipient: null,
 };
 
+/**
+ * Resolve an agent file owner against the active project's linked targets.
+ * - Persisted exact recipient identity: MUST match that exact recipient; fails
+ *   closed (`null`) if retired/unlinked rather than guessing a namesake.
+ * - Unbound handle-only record (e.g. legacy `.mockup-owner`): matches only a
+ *   unique ID or unique label within the active project's linked targets.
+ */
 export function resolveOwnerTarget(
   owner: CommentFileOwnerView | null,
   targets: readonly CommentDeliveryTarget[],
 ): CommentDeliveryTarget | null {
   if (!owner || owner.kind !== "agent") return null;
   if (owner.recipient) {
-    const exact = targets.find((target) => sameRecipient(target.recipient, owner.recipient!));
-    if (exact) return exact;
+    return targets.find((target) => sameRecipient(target.recipient, owner.recipient!)) ?? null;
   }
   const needle = owner.id.replace(/^@/, "").trim().toLowerCase();
   if (!needle) return null;
   const byId = targets.filter((target) => target.recipient.targetId.toLowerCase() === needle);
   if (byId.length === 1) return byId[0];
-  const byLabel = targets.filter((target) => target.label.replace(/^@/, "").trim().toLowerCase() === needle);
+  const byLabel = targets.filter(
+    (target) => target.label.replace(/^@/, "").trim().toLowerCase() === needle,
+  );
   if (byLabel.length === 1) return byLabel[0];
   return null;
 }
@@ -61,17 +71,17 @@ export type FileOwnershipController = {
   loading: boolean;
   saving: boolean;
   error: string | null;
-  /** Resolved live linked target for an agent owner, or null when human/unassigned/unlinked. */
+  /** Resolved live linked target for an agent owner, or null when human/unassigned/not found. */
   ownerTarget: CommentDeliveryTarget | null;
   /** Project manager fallback target when linked in the active project. */
   pmTarget: CommentDeliveryTarget | null;
-  /** All open, unsent local user comments on this file. */
+  /** All open, unsent local user comments on this file (including earlier drafts on multi-entry threads). */
   unsent: readonly UnsentFileComment[];
   /** Number of comments already sent in the latest batch round (cleared when new drafts appear or file changes). */
   lastBatchSent: { count: number; ownerLabel: string; humanLocal: boolean; entryIds: readonly string[] } | null;
   batchSending: boolean;
   batchError: string | null;
-  /** Delivery wrapper whose default recipient follows the file owner (human/unassigned -> no auto-ping). */
+  /** Delivery wrapper whose default recipient follows the file owner (never auto-pings on Earl/unassigned/missing). */
   ownerDelivery: CommentDelivery | null;
   setOwner: (owner: CommentFileOwnerView | null) => Promise<boolean>;
   assignPm: () => Promise<boolean>;
@@ -84,29 +94,27 @@ type Visit = { readonly port: CommentsPort | null; readonly path: string | null 
 export function useFileOwnership({
   port,
   path,
-  contentHash,
   marks,
   delivery,
-  onFrontmatterSaved,
   onCommentsUpdated,
 }: {
   port: CommentsPort | null;
   path: string | null;
-  contentHash?: string | null;
   marks: readonly FileCommentMark[];
   delivery: CommentDelivery | null;
-  onFrontmatterSaved?: () => void;
   onCommentsUpdated?: () => void;
 }): FileOwnershipController {
   const visit = useMemo<Visit>(() => ({ port, path }), [port, path]);
   const live = useRef<Visit | null>(null);
-  const seq = useRef(0);
+  const ownerSeq = useRef(0);
+  const unsentSeq = useRef(0);
   const [state, setState] = useState<{
     visit: Visit | null;
     ownership: CommentFileOwnershipView | null;
     loading: boolean;
     saving: boolean;
     error: string | null;
+    listedUnsent: readonly UnsentFileComment[] | null;
     batchSending: boolean;
     batchError: string | null;
     lastBatchSent: { count: number; ownerLabel: string; humanLocal: boolean; entryIds: readonly string[] } | null;
@@ -116,6 +124,7 @@ export function useFileOwnership({
     loading: false,
     saving: false,
     error: null,
+    listedUnsent: null,
     batchSending: false,
     batchError: null,
     lastBatchSent: null,
@@ -129,6 +138,7 @@ export function useFileOwnership({
         loading: Boolean(port && path && typeof port.getFileOwner === "function"),
         saving: false,
         error: null,
+        listedUnsent: null,
         batchSending: false,
         batchError: null,
         lastBatchSent: null,
@@ -147,6 +157,7 @@ export function useFileOwnership({
                 loading: false,
                 saving: false,
                 error: null,
+                listedUnsent: null,
                 batchSending: false,
                 batchError: null,
                 lastBatchSent: null,
@@ -163,11 +174,11 @@ export function useFileOwnership({
       if (live.current !== ownerVisit || !reader || !shown || typeof reader.getFileOwner !== "function") {
         return;
       }
-      const mine = ++seq.current;
+      const mine = ++ownerSeq.current;
       publish(ownerVisit, (current) => ({ ...current, loading: true }));
       try {
         const result = await reader.getFileOwner(shown);
-        if (live.current !== ownerVisit || mine !== seq.current) return;
+        if (live.current !== ownerVisit || mine !== ownerSeq.current) return;
         publish(ownerVisit, (current) => ({
           ...current,
           ownership: result,
@@ -175,7 +186,7 @@ export function useFileOwnership({
           error: null,
         }));
       } catch (err) {
-        if (live.current !== ownerVisit || mine !== seq.current) return;
+        if (live.current !== ownerVisit || mine !== ownerSeq.current) return;
         publish(ownerVisit, (current) => ({
           ...current,
           loading: false,
@@ -186,14 +197,37 @@ export function useFileOwnership({
     [publish],
   );
 
+  const readUnsent = useCallback(
+    async (ownerVisit: Visit) => {
+      const { port: reader, path: shown } = ownerVisit;
+      if (live.current !== ownerVisit || !reader || !shown || typeof reader.listFileUnsent !== "function") {
+        return;
+      }
+      const mine = ++unsentSeq.current;
+      try {
+        const items = await reader.listFileUnsent(shown);
+        if (live.current !== ownerVisit || mine !== unsentSeq.current) return;
+        publish(ownerVisit, (current) => ({ ...current, listedUnsent: items }));
+      } catch {
+        // Keep previous list on transient read failure; marks fallback stays usable.
+      }
+    },
+    [publish],
+  );
+
   useEffect(() => {
     live.current = visit;
-    if (!visit.port || !visit.path || typeof visit.port.getFileOwner !== "function") {
+    if (!visit.port || !visit.path) {
       return () => {
         if (live.current === visit) live.current = null;
       };
     }
-    void readOwner(visit);
+    if (typeof visit.port.getFileOwner === "function") {
+      void readOwner(visit);
+    }
+    if (typeof visit.port.listFileUnsent === "function") {
+      void readUnsent(visit);
+    }
     let unsubscribe: () => void = () => undefined;
     try {
       unsubscribe = visit.port.subscribe((change) => {
@@ -201,8 +235,12 @@ export function useFileOwnership({
           change.subjectKind === null ||
           (change.subjectKind === "file" && change.subjectKey === visit.path);
         if (!mine) return;
-        if (change.change === "file_owner_changed" || change.change === "file_changed") {
+        if (change.change === "file_owner_changed") {
           void readOwner(visit);
+          return;
+        }
+        if (typeof visit.port?.listFileUnsent === "function") {
+          void readUnsent(visit);
         }
       });
     } catch {
@@ -216,19 +254,13 @@ export function useFileOwnership({
         // Ignore cleanup errors.
       }
     };
-  }, [readOwner, visit]);
+  }, [readOwner, readUnsent, visit]);
 
-  // Re-read front-matter owner when the displayed Markdown file's hash changes on disk.
-  const prevHash = useRef<string | null | undefined>(undefined);
+  // Refresh full unsent list whenever margin marks update (covers local appends/closes).
   useEffect(() => {
-    if (!visit.port || !visit.path) return;
-    if (prevHash.current !== undefined && contentHash && prevHash.current !== contentHash) {
-      if (own.ownership?.storageKind === "frontmatter" && own.ownership.contentHash !== contentHash) {
-        void readOwner(visit);
-      }
-    }
-    prevHash.current = contentHash;
-  }, [contentHash, own.ownership?.contentHash, own.ownership?.storageKind, readOwner, visit]);
+    if (!visit.port || !visit.path || typeof visit.port.listFileUnsent !== "function") return;
+    void readUnsent(visit);
+  }, [marks, readUnsent, visit]);
 
   const owner = own.ownership?.owner ?? null;
   const targets = delivery?.targets ?? [];
@@ -241,10 +273,11 @@ export function useFileOwnership({
     [delivery?.projectManagerLinkId, targets],
   );
 
-  const unsent = useMemo(() => unsentFileComments(marks), [marks]);
+  const fallbackUnsent = useMemo(() => unsentFileComments(marks), [marks]);
+  const unsent = own.listedUnsent ?? fallbackUnsent;
 
   // Clear "sent" banner only when a genuinely new unsent draft appears (not
-  // before the post-send marks refresh finishes, and not for local Earl saves).
+  // before the post-send refresh finishes, and not for local Earl saves).
   useEffect(() => {
     if (own.lastBatchSent === null) return;
     const hasNewDraft = unsent.some((item) => !own.lastBatchSent!.entryIds.includes(item.entry.id));
@@ -254,14 +287,14 @@ export function useFileOwnership({
   }, [own.lastBatchSent, publish, unsent, visit]);
 
   // Wrap CommentDelivery so individual composers in FileCommentPanel default to
-  // the file's agent owner (and never auto-ping an agent when owner is Earl or
-  // explicitly unassigned).
+  // the file's resolved agent owner and never auto-ping an unintended agent when
+  // ownership is settled as Earl, Unassigned, or Owner not found.
   const ownerDelivery = useMemo<CommentDelivery | null>(() => {
     if (!delivery) return null;
     if (ownerTarget) {
       return { ...delivery, askerLinkId: ownerTarget.linkId };
     }
-    if (owner?.kind === "human") {
+    if (own.ownership !== null) {
       return {
         ...delivery,
         askerLinkId: null,
@@ -270,7 +303,7 @@ export function useFileOwnership({
       };
     }
     return delivery;
-  }, [delivery, owner?.kind, ownerTarget]);
+  }, [delivery, own.ownership, ownerTarget]);
 
   const setOwner = useCallback(
     async (nextOwner: CommentFileOwnerView | null): Promise<boolean> => {
@@ -278,13 +311,7 @@ export function useFileOwnership({
       if (!writer || !shown || typeof writer.setFileOwner !== "function") return false;
       publish(visit, (current) => ({ ...current, saving: true, error: null, batchError: null }));
       try {
-        const expectedHash =
-          own.ownership?.storageKind === "frontmatter"
-            ? contentHash ?? own.ownership.contentHash ?? undefined
-            : undefined;
-        const result = await writer.setFileOwner(shown, nextOwner, {
-          ...(expectedHash ? { expectedContentHash: expectedHash } : {}),
-        });
+        const result = await writer.setFileOwner(shown, nextOwner);
         publish(visit, (current) => ({
           ...current,
           ownership: result,
@@ -292,9 +319,6 @@ export function useFileOwnership({
           error: null,
           lastBatchSent: null,
         }));
-        if (result.storageKind === "frontmatter") {
-          onFrontmatterSaved?.();
-        }
         return true;
       } catch (err) {
         publish(visit, (current) => ({
@@ -305,7 +329,7 @@ export function useFileOwnership({
         return false;
       }
     },
-    [contentHash, onFrontmatterSaved, own.ownership?.contentHash, own.ownership?.storageKind, publish, visit],
+    [publish, visit],
   );
 
   const assignPm = useCallback(async (): Promise<boolean> => {
@@ -339,7 +363,10 @@ export function useFileOwnership({
       return null;
     }
     if (own.batchSending) return null;
-    const pending = unsentFileComments(marks);
+    const pending =
+      typeof sender.listFileUnsent === "function"
+        ? await sender.listFileUnsent(shown)
+        : unsentFileComments(marks);
     if (!pending.length) return null;
     publish(visit, (current) => ({ ...current, batchSending: true, batchError: null }));
     try {
@@ -364,6 +391,9 @@ export function useFileOwnership({
               }
             : current.lastBatchSent,
       }));
+      if (typeof sender.listFileUnsent === "function") {
+        void readUnsent(visit);
+      }
       onCommentsUpdated?.();
       return result;
     } catch (err) {
@@ -381,7 +411,7 @@ export function useFileOwnership({
         skippedMismatchedAliases: [],
       };
     }
-  }, [delivery, marks, onCommentsUpdated, own.batchSending, owner, ownerTarget, publish, visit]);
+  }, [delivery, marks, onCommentsUpdated, own.batchSending, owner, ownerTarget, publish, readUnsent, visit]);
 
   return {
     path,

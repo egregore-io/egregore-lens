@@ -359,23 +359,25 @@ export function createFakeCommentsStore({
       }
       case "comments.file_owner_get": {
         const path = String(args.path ?? "");
-        const storage_kind = /\.(md|markdown|mdx)$/i.test(path) ? "frontmatter" : "record";
         await maybeHold(command);
-        return { path, storage_kind, owner: null, source: "none", project_id: null, content_hash: null };
+        return { path, storage_kind: "record", owner: null, source: "none", project_id: null };
       }
       case "comments.file_owner_set": {
         const path = String(args.path ?? "");
-        const storage_kind = /\.(md|markdown|mdx)$/i.test(path) ? "frontmatter" : "record";
         const owner = (args.owner as Record<string, unknown> | null) ?? null;
         await maybeHold(command);
         return {
           path,
-          storage_kind,
+          storage_kind: "record",
           owner,
-          source: owner ? storage_kind : "none",
+          source: owner ? "record" : "none",
           project_id: null,
-          content_hash: null,
         };
+      }
+      case "comments.file_unsent_list": {
+        const path = String(args.path ?? "");
+        await maybeHold(command);
+        return { path, items: [] };
       }
       case "comments.entries_list": {
         const thread = requireThread(command, args.thread_id);

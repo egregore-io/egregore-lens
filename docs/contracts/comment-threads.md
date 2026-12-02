@@ -763,3 +763,39 @@ required; addressed status binds to that delivered entry. The accepted file
 return and reply commit together. Speaker attribution uses the existing
 same-user local script provenance. Thread history includes the version,
 pending-send entry, and text-edit information used for review.
+
+## Synthetic file ownership and durable batch delivery (T-660)
+
+File ownership is synthetic comment-routing metadata stored exclusively in
+Lens's own SQLite database (`file_owners`, keyed by normalized absolute file
+path). Setting or clearing an owner never reads, writes, renames, or chmods
+any file on disk (so C30 workspace document mutation boundaries are untouched).
+When no `file_owners` row exists for a path, `comments.file_owner_get` performs
+a bounded read-only legacy fallback against an adjacent `.mockup-owner` file
+(non-symlink, at most 4,096 bytes). Explicitly clearing an owner stores an
+`owner_kind = 'none'` tombstone so legacy `.mockup-owner` values do not
+resurrect on subsequent reads.
+
+Batch delivery of unsent open file comments uses three additive verbs:
+
+- `comments.file_unsent_list`: enumerates every open `local_user` entry on a
+  file that has not yet been `accepted_by_bus`, including earlier unsent entries
+  on multi-entry threads (bounded to 200 items).
+- `comments.batch_prepare`: ratifies one immutable durable batch attempt
+  (`comment_delivery_batches` + `comment_delivery_batch_members`) over already
+  admitted snapshots of one exact recipient. It enforces the C35/Nexus 20,000-
+  character body limit and deterministic bounded idempotency key
+  (`lens-comment:<snapshot>` for a valid singleton, else
+  `lens-comment-batch:<sha256hex>`, matching `^[A-Za-z0-9._:-]{1,128}$`). If
+  any member already belongs to a `pending`, `unknown`, or `accepted_by_bus`
+  batch, that existing immutable batch is returned (`replayed: true`) so
+  retries replay the exact original batch key/body and accepted members can
+  never be resent under a singleton key.
+- `comments.batch_record_receipt`: atomically updates the durable batch record
+  and appends immutable `comment_entry_receipts` rows for every member snapshot
+  in one transaction. Provider `(provider_id, message_id)` exclusivity is
+  enforced against every snapshot and batch outside this batch's immutable
+  member set, preserving C39's single-recipient uniqueness invariant while
+  allowing one accepted batch DM to be linked to all of its members. Deleting a
+  subject's threads removes associated batch member rows in the same
+  transaction.

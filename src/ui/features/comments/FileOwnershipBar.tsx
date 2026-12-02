@@ -150,21 +150,19 @@ export function FileOwnershipBar({
 
   // Agent owner
   const storageProvenance =
-    ownership?.storageKind === "frontmatter"
-      ? `Synced from owner: ${owner.id} in front matter`
-      : ownership?.source === "mockup_owner"
-        ? "Synced from .mockup-owner"
-        : "Synced from Lens ownership record";
+    ownership?.source === "mockup_owner"
+      ? "Synced from legacy .mockup-owner"
+      : "Stored in Lens for this file";
   const sendDisabled = batchSending || !canDeliver || !ownerTarget;
   const unlinkedReason = !ownerTarget
-    ? `${display} is not linked to this project — pick a linked agent to send`
+    ? `Owner not found — ${display} is not linked to this project. Pick an owner to send.`
     : null;
 
   return (
     <div className="lens-file-batch-bar" data-state={ownerTarget ? "draft" : "unassigned"}>
       <div className="lens-file-batch-meta">
         <span className="lens-file-batch-badge">
-          {unsentCount} {draftWord}
+          {!ownerTarget ? `${unsentCount} ${draftWord} · owner not found` : `${unsentCount} ${draftWord}`}
         </span>
         <span className="lens-file-batch-provenance">
           {unlinkedReason ?? storageProvenance}

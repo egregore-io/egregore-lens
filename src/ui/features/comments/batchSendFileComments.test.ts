@@ -1,17 +1,19 @@
-// Unit tests for batch file comment delivery (T-660).
 import { describe, expect, it, vi } from "vitest";
 import type {
   CommentDelivery,
   CommentDeliveryTarget,
 } from "@/ports/comments/CommentDeliveryPort";
 import type {
+  CommentDeliveryBatchView,
   CommentEntryView,
+  CommentRecipientView,
   CommentThreadView,
   DeliveringCommentsPort,
 } from "@/ports/comments/CommentsPort";
 import type { FileCommentMark } from "./useFileComments";
 import {
   batchIdempotencyKey,
+  COMMENT_BATCH_MESSAGE_MAX,
   formatBatchCommentMessage,
   sendFileCommentsBatch,
   unsentFileComments,
@@ -19,15 +21,25 @@ import {
 
 const targetTrisha: CommentDeliveryTarget = {
   linkId: "link-trisha",
-  label: "trisha",
-  recipient: { projectId: "p1", kind: "nexus", source: "nexus", targetId: "a_trisha" },
+  label: "Trisha",
+  recipient: {
+    projectId: "proj-1",
+    kind: "nexus_agent",
+    source: "http://127.0.0.1:8788",
+    targetId: "a_trisha",
+  },
   state: "online",
 };
 
-const targetOther: CommentDeliveryTarget = {
+const targetBob: CommentDeliveryTarget = {
   linkId: "link-bob",
   label: "Bob",
-  recipient: { projectId: "p1", kind: "nexus", source: "nexus", targetId: "a_bob" },
+  recipient: {
+    projectId: "proj-1",
+    kind: "nexus_agent",
+    source: "http://127.0.0.1:8788",
+    targetId: "a_bob",
+  },
   state: "online",
 };
 
@@ -45,145 +57,292 @@ function makeMark(
   const thread: CommentThreadView = {
     id,
     alias,
-    state: options.state ?? "open",
-    title: null,
     subjectAlias: null,
-    entryCount: 1,
+    projectId: "proj-1",
+    title: null,
+    state: options.state ?? "open",
     createdAt,
     closedAt: null,
+    closedReason: null,
+    entryCount: 1,
     location: {
       path: "/repo/brief.md",
-      startLine: createdAt,
-      endLine: createdAt,
-      placedStartLine: createdAt,
-      placedEndLine: createdAt,
+      startLine: 10,
+      endLine: 10,
+      placedStartLine: 10,
+      placedEndLine: 10,
       block: "paragraph",
-      anchor: `Line ${createdAt}`,
+      anchor: "Some paragraph",
       state: "placed",
       changeAlias: null,
     },
   };
-  const latest: CommentEntryView = {
+  const entry: CommentEntryView = {
     id: `entry-${id}`,
     alias: `${alias}#1`,
-    number: 1,
     threadId: id,
-    author: { kind: options.provenance === "relay" ? "agent" : "user", label: "Earl" },
+    number: 1,
+    author: { kind: "user", label: "Earl" },
     provenance: options.provenance ?? "local",
     body,
     createdAt,
     delivery: options.delivery ?? [],
   };
-  return { thread, latest };
+  return { thread, latest: entry };
 }
 
-function makePort() {
-  const snapshots = new Map<string, string>();
-  const port = {
-    subjectKey: () => "/repo/brief.md",
+function makePort(options: {
+  recipientsByThread?: Record<string, CommentRecipientView[]>;
+} = {}): DeliveringCommentsPort {
+  const batches = new Map<string, CommentDeliveryBatchView>();
+  const snapshotToBatch = new Map<string, string>();
+  const providerMessageOwner = new Map<string, string>();
+  let batchSeq = 0;
+
+  return {
+    subjectKey: () => "file:/repo/brief.md",
     listThreads: vi.fn(),
     listEntries: vi.fn(),
     openThread: vi.fn(),
     appendComment: vi.fn(),
     closeThread: vi.fn(),
     reopenThread: vi.fn(),
-    listRecipients: vi.fn(async () => []),
-    addRecipient: vi.fn(async (threadId: string, recipient: CommentDeliveryTarget["recipient"]) => ({
+    listRecipients: vi.fn(async (threadId: string) =>
+      (options.recipientsByThread?.[threadId] ?? []).filter((row) => !row.removed),
+    ),
+    listRecipientContext: vi.fn(async (threadId: string) => ({
+      recipients: options.recipientsByThread?.[threadId] ?? [],
+      repliers: [],
+    })),
+    addRecipient: vi.fn(async (threadId: string, recipient) => ({
       id: `rec-${threadId}`,
-      threadId,
-      ...recipient,
-      addedAt: 1,
+      projectId: recipient.projectId,
+      kind: recipient.kind,
+      source: recipient.source,
+      targetId: recipient.targetId,
+      label: recipient.targetId,
       removed: false,
     })),
     removeRecipient: vi.fn(),
-    admitForDelivery: vi.fn(async (entryId: string, recipients: readonly { threadRecipientId: string; label: string }[]) => {
+    admitForDelivery: vi.fn(async (entryId: string, recipients) => {
       const threadId = entryId.replace(/^entry-/, "");
-      const alias = `TH-${threadId.replace(/^t/, "")}`;
-      const snapshotId = snapshots.get(entryId) ?? `snap-${threadId}`;
-      snapshots.set(entryId, snapshotId);
-      const message = JSON.stringify({
-        type: "message-thread",
-        source: "file-reader",
-        payload: {
-          id: alias,
-          type: "file",
-          seq: 0,
-          content: `body for ${alias}`,
-          at: `/repo/brief.md:${threadId.replace(/^t/, "")}`,
-          reply: `python3 -I lens_thread.py reply ${alias} "<your reply>"`,
-          history: `python3 -I lens_thread.py history ${alias}`,
-        },
-      });
       return {
         entryId,
-        entryAlias: `${alias}#1`,
+        entryAlias: `TH-${threadId}#1`,
         replayed: false,
         recipients: [
           {
-            snapshotId,
+            snapshotId: `snap-${threadId}`,
             recipient: targetTrisha.recipient,
-            label: recipients[0]!.label,
-            deliveryState: null,
-            message,
+            label: recipients[0].label,
+            deliveryState: "not_sent" as const,
+            message: JSON.stringify({
+              type: "message-thread",
+              payload: {
+                at: `/repo/brief.md, line 10`,
+                reply: `lens reply TH-${threadId}`,
+                history: `lens history TH-${threadId}`,
+              },
+            }),
           },
         ],
       };
     }),
     recordReceipt: vi.fn(async () => undefined),
-    subscribe: vi.fn(() => () => undefined),
-  } as unknown as DeliveringCommentsPort;
-  return port;
+    prepareDeliveryBatch: vi.fn<NonNullable<DeliveringCommentsPort["prepareDeliveryBatch"]>>(
+      async (args) => {
+        for (const member of args.members) {
+          const existingId = snapshotToBatch.get(member.entryRecipientId);
+          if (existingId) {
+            const existing = batches.get(existingId);
+            if (existing && existing.state !== "failed") {
+              return { batch: existing, replayed: true };
+            }
+          }
+        }
+        const id = `batch-${++batchSeq}`;
+        const idempotencyKey = batchIdempotencyKey(
+          args.members.map((m) => ({ snapshotId: m.entryRecipientId })),
+        );
+        const batch: CommentDeliveryBatchView = {
+          id,
+          path: args.path,
+          idempotencyKey,
+          recipient: args.recipient,
+          recipientLabel: args.recipientLabel,
+          messageBody: args.messageBody,
+          state: "pending",
+          providerId: null,
+          messageId: null,
+          detail: "",
+          members: args.members.map((m, ordinal) => ({ ordinal, ...m })),
+          createdAt: 100,
+          updatedAt: 100,
+        };
+        batches.set(id, batch);
+        for (const member of args.members) {
+          snapshotToBatch.set(member.entryRecipientId, id);
+        }
+        return { batch, replayed: false };
+      },
+    ),
+    recordBatchReceipt: vi.fn<NonNullable<DeliveringCommentsPort["recordBatchReceipt"]>>(
+      async (batchId, receipt) => {
+        const batch = batches.get(batchId);
+        if (!batch) throw new Error(`batch not found: ${batchId}`);
+        if (receipt.state === "accepted_by_bus") {
+          const owner = providerMessageOwner.get(receipt.messageId);
+          if (owner && owner !== batchId) {
+            throw new Error(`message ${receipt.messageId} already belongs to another batch`);
+          }
+          providerMessageOwner.set(receipt.messageId, batchId);
+          batch.state = "accepted_by_bus";
+          batch.providerId = receipt.providerId;
+          batch.messageId = receipt.messageId;
+        } else {
+          batch.state = receipt.state;
+          batch.detail = receipt.detail ?? "";
+        }
+        return batch;
+      },
+    ),
+    subscribe: () => () => undefined,
+  };
 }
 
-function makeDelivery(
-  sendImpl: CommentDelivery["send"] = vi.fn(async () => ({
-    status: "accepted" as const,
-    providerId: "lens.nexus",
-    messageId: "m_batch_1",
-  })),
-): CommentDelivery {
+function makeDelivery(send: CommentDelivery["send"]): CommentDelivery {
   return {
-    targets: [targetTrisha, targetOther],
+    targets: [targetTrisha, targetBob],
     projectManagerLinkId: targetTrisha.linkId,
     assigneeLinkId: null,
     unavailableReason: null,
-    send: sendImpl,
+    send,
   };
 }
 
 describe("batchSendFileComments (T-660)", () => {
-  it("selects only open unsent local comments in chronological order", () => {
-    const marks = [
-      makeMark("t3", "TH-3", "Third", 30),
-      makeMark("t1", "TH-1", "First", 10),
-      makeMark("t2", "TH-2", "Already sent", 20, {
-        delivery: [{
-          snapshotId: "s2",
-          threadRecipientId: "r2",
-          recipientLabel: "trisha",
+  it("selects only open local user comments not yet accepted by the bus", () => {
+    const draft1 = makeMark("t1", "TH-1", "First draft", 20);
+    const draft2 = makeMark("t2", "TH-2", "Second draft", 10);
+    const closed = makeMark("t3", "TH-3", "Closed draft", 5, { state: "closed" });
+    const agentReply = makeMark("t4", "TH-4", "Agent reply", 15, { provenance: "script" });
+    const sent = makeMark("t5", "TH-5", "Already sent", 25, {
+      delivery: [
+        {
+          snapshotId: "snap-5",
+          threadRecipientId: "rec-5",
+          recipientLabel: "Trisha",
           targetId: "a_trisha",
+          recipient: targetTrisha.recipient,
           state: "accepted_by_bus",
           detail: "",
-          messageId: "m2",
-        }],
-      }),
-      makeMark("t4", "TH-4", "Closed draft", 5, { state: "closed" }),
-      makeMark("t5", "TH-5", "Agent reply", 15, { provenance: "relay" }),
-    ];
-    expect(unsentFileComments(marks).map((item) => item.thread.alias)).toEqual(["TH-1", "TH-3"]);
+          messageId: "m-5",
+        },
+      ],
+    });
+    const failedRetryable = makeMark("t6", "TH-6", "Failed send", 30, {
+      delivery: [
+        {
+          snapshotId: "snap-6",
+          threadRecipientId: "rec-6",
+          recipientLabel: "Trisha",
+          targetId: "a_trisha",
+          recipient: targetTrisha.recipient,
+          state: "failed",
+          detail: "offline",
+          messageId: null,
+        },
+      ],
+    });
+
+    const pending = unsentFileComments([draft1, draft2, closed, agentReply, sent, failedRetryable]);
+    expect(pending.map((item) => item.thread.alias)).toEqual(["TH-2", "TH-1", "TH-6"]);
   });
 
-  it("admits multiple comments individually, sends ONE Nexus batch, and records receipts on every snapshot", async () => {
+  it("T-660 review: batch keys satisfy the production dm_agent contract", () => {
+    const item = {
+      threadId: "t1", threadAlias: "TH-1", entryId: "e1", snapshotId: "snap-1",
+      message: "Body", body: "Body", at: null, replyCommand: null, historyCommand: null,
+    };
+    const two = [item, { ...item, snapshotId: "snap-2" }];
+    expect(batchIdempotencyKey(two)).toMatch(/^[A-Za-z0-9._:-]{1,128}$/);
+    const five = Array.from({ length: 5 }, (_, n) => ({ ...item, snapshotId: String(n).repeat(32) }));
+    expect(batchIdempotencyKey(five)).toMatch(/^[A-Za-z0-9._:-]{1,128}$/);
+  });
+
+  it("refuses batches over the 20,000-character send limit BEFORE admitting any entry", async () => {
+    const port = makePort();
+    const send = vi.fn<CommentDelivery["send"]>();
+    const huge1 = makeMark("t1", "TH-1", "a".repeat(12_000), 10);
+    const huge2 = makeMark("t2", "TH-2", "b".repeat(10_000), 20);
+    const result = await sendFileCommentsBatch({
+      path: "/repo/brief.md",
+      items: unsentFileComments([huge1, huge2]),
+      port,
+      delivery: makeDelivery(send),
+      target: targetTrisha,
+    });
+    expect(result.status).toBe("refused");
+    expect(result.error).toContain(COMMENT_BATCH_MESSAGE_MAX.toLocaleString());
+    expect(port.addRecipient).not.toHaveBeenCalled();
+    expect(port.admitForDelivery).not.toHaveBeenCalled();
+    expect(port.prepareDeliveryBatch).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("uses full recipient context including removed tombstones when preparing expectedMembership", async () => {
+    const removedRow: CommentRecipientView = {
+      id: "rec-removed-1",
+      projectId: "proj-1",
+      kind: "nexus_agent",
+      source: "http://127.0.0.1:8788",
+      targetId: "a_old",
+      label: "Old",
+      removed: true,
+    };
+    const port = makePort({ recipientsByThread: { t1: [removedRow] } });
+    const send = vi.fn<CommentDelivery["send"]>(async () => ({
+      status: "accepted" as const,
+      providerId: "lens.nexus",
+      messageId: "m-tombstone",
+    }));
+    const mark = makeMark("t1", "TH-1", "With removed recipient", 10);
+
+    const result = await sendFileCommentsBatch({
+      path: "/repo/brief.md",
+      items: unsentFileComments([mark]),
+      port,
+      delivery: makeDelivery(send),
+      target: targetTrisha,
+    });
+
+    expect(result.status).toBe("accepted");
+    expect(port.listRecipientContext).toHaveBeenCalledWith("t1");
+    expect(port.addRecipient).toHaveBeenCalledWith("t1", targetTrisha.recipient, {
+      expectedLinks: [{ linkId: targetTrisha.linkId, recipient: targetTrisha.recipient }],
+      expectedMembership: { active: [], removed: ["rec-removed-1"] },
+    });
+    expect(port.admitForDelivery).toHaveBeenCalledWith(
+      "entry-t1",
+      [{ threadRecipientId: "rec-t1", label: "Trisha" }],
+      {
+        expectedLinks: [{ linkId: targetTrisha.linkId, recipient: targetTrisha.recipient }],
+        expectedMembership: { active: ["rec-t1"], removed: ["rec-removed-1"] },
+      },
+    );
+  });
+
+  it("admits each unsent comment, delivers ONE Nexus batch with valid key, and records ONE atomic batch receipt", async () => {
     const port = makePort();
     const send = vi.fn<CommentDelivery["send"]>(async () => ({
       status: "accepted" as const,
       providerId: "lens.nexus",
-      messageId: "m_batch_99",
+      messageId: "m-batch-1",
     }));
     const delivery = makeDelivery(send);
     const items = unsentFileComments([
-      makeMark("t1", "TH-1", "Check table rendering", 10),
-      makeMark("t2", "TH-2", "Verify file chip punctuation", 20),
+      makeMark("t1", "TH-1", "Clarify scope", 10),
+      makeMark("t2", "TH-2", "Add rollback plan", 20),
     ]);
 
     const result = await sendFileCommentsBatch({
@@ -201,86 +360,166 @@ describe("batchSendFileComments (T-660)", () => {
       error: null,
       skippedMismatchedAliases: [],
     });
-    expect(port.addRecipient).toHaveBeenCalledTimes(2);
-    expect(port.admitForDelivery).toHaveBeenCalledTimes(2);
     expect(send).toHaveBeenCalledTimes(1);
-    const [sentTarget, payload] = send.mock.calls[0]!;
+    const [sentTarget, sentPayload] = send.mock.calls[0]!;
+    const sentMsg = sentPayload.text;
+    const sentKey = sentPayload.key;
     expect(sentTarget).toBe(targetTrisha);
-    expect(payload.key).toBe("lens-comment-batch:snap-t1,snap-t2");
-    expect(payload.text).toContain("2 file comments on /repo/brief.md");
-    expect(payload.text).toContain("TH-1 (/repo/brief.md:1)");
-    expect(payload.text).toContain("Check table rendering");
-    expect(payload.text).toContain('lens_thread.py reply TH-1 "<your reply>"');
-    expect(payload.text).toContain("TH-2 (/repo/brief.md:2)");
-    expect(payload.text).toContain("Verify file chip punctuation");
-    expect(payload.text).toContain('lens_thread.py reply TH-2 "<your reply>"');
-    expect(port.recordReceipt).toHaveBeenCalledTimes(2);
-    expect(port.recordReceipt).toHaveBeenCalledWith("snap-t1", {
+    expect(sentKey).toMatch(/^[A-Za-z0-9._:-]{1,128}$/);
+    expect(sentKey).toBe(
+      batchIdempotencyKey([{ snapshotId: "snap-t1" }, { snapshotId: "snap-t2" }]),
+    );
+    expect(sentMsg).toContain("2 file comments on /repo/brief.md (reply per thread):");
+    expect(sentMsg).toContain("1. TH-1 (/repo/brief.md, line 10)");
+    expect(sentMsg).toContain("Clarify scope");
+    expect(sentMsg).toContain("Reply: lens reply TH-t1");
+    expect(sentMsg).toContain("2. TH-2 (/repo/brief.md, line 10)");
+    expect(sentMsg).toContain("Add rollback plan");
+    expect(sentMsg).toContain("Reply: lens reply TH-t2");
+
+    expect(port.prepareDeliveryBatch).toHaveBeenCalledTimes(1);
+    expect(port.recordBatchReceipt).toHaveBeenCalledTimes(1);
+    expect(port.recordBatchReceipt).toHaveBeenCalledWith("batch-1", {
       state: "accepted_by_bus",
       providerId: "lens.nexus",
-      messageId: "m_batch_99",
+      messageId: "m-batch-1",
     });
-    expect(port.recordReceipt).toHaveBeenCalledWith("snap-t2", {
-      state: "accepted_by_bus",
-      providerId: "lens.nexus",
-      messageId: "m_batch_99",
-    });
+    expect(port.recordReceipt).not.toHaveBeenCalled();
   });
 
-  it("records failed receipts honestly on send failure and skips frozen admissions for another agent", async () => {
+  it("T-660 review: retry must not send an already accepted batch member under a singleton key", async () => {
     const port = makePort();
-    const send = vi.fn(async () => ({
-      status: "refused" as const,
-      reason: "Nexus bus offline",
+    const send = vi.fn<CommentDelivery["send"]>(async () => ({
+      status: "accepted" as const,
+      providerId: "lens.nexus",
+      messageId: "m_batch",
     }));
     const delivery = makeDelivery(send);
-    const items = unsentFileComments([
-      makeMark("t1", "TH-1", "Fresh note", 10),
-      makeMark("t2", "TH-2", "Frozen for Bob", 20, {
-        delivery: [{
+    const first = makeMark("t1", "TH-1", "First", 10);
+    const second = makeMark("t2", "TH-2", "Second", 20);
+    const run = (marks: FileCommentMark[]) =>
+      sendFileCommentsBatch({
+        path: "/repo/brief.md",
+        items: unsentFileComments(marks),
+        port,
+        delivery,
+        target: targetTrisha,
+      });
+
+    const firstOutcome = await run([first, second]);
+    expect(firstOutcome.status).toBe("accepted");
+    expect(send).toHaveBeenCalledTimes(1);
+
+    // Even if stale UI state marks only `first` accepted and retries `[second]`,
+    // the durable batch store recognises `snap-t2` as already accepted and sends NOTHING!
+    first.latest!.delivery = [
+      {
+        snapshotId: "snap-t1",
+        threadRecipientId: "rec-t1",
+        recipientLabel: "trisha",
+        targetId: "a_trisha",
+        recipient: targetTrisha.recipient,
+        state: "accepted_by_bus",
+        detail: "",
+        messageId: "m_batch",
+      },
+    ];
+    const retryOutcome = await run([first, second]);
+    expect(retryOutcome.status).toBe("accepted");
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it("replays the exact immutable batch key and body when retrying an unknown outcome", async () => {
+    const port = makePort();
+    let calls = 0;
+    const send = vi.fn<CommentDelivery["send"]>(async () => {
+      calls += 1;
+      if (calls === 1) {
+        return { status: "unknown" as const, reason: "Gateway timed out" };
+      }
+      return { status: "accepted" as const, providerId: "lens.nexus", messageId: "m_recovered" };
+    });
+    const delivery = makeDelivery(send);
+    const first = makeMark("t1", "TH-1", "First", 10);
+    const second = makeMark("t2", "TH-2", "Second", 20);
+
+    const unknownResult = await sendFileCommentsBatch({
+      path: "/repo/brief.md",
+      items: unsentFileComments([first, second]),
+      port,
+      delivery,
+      target: targetTrisha,
+    });
+    expect(unknownResult.status).toBe("unknown");
+
+    // Retry with only `second` passed in: durable batch replays the original 2-member key and body!
+    const recovered = await sendFileCommentsBatch({
+      path: "/repo/brief.md",
+      items: unsentFileComments([second]),
+      port,
+      delivery,
+      target: targetTrisha,
+    });
+    expect(recovered.status).toBe("accepted");
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls[1]![1].key).toBe(send.mock.calls[0]![1].key);
+    expect(send.mock.calls[1]![1].text).toBe(send.mock.calls[0]![1].text);
+  });
+
+  it("skips comments already admitted to another agent without mutating their admission", async () => {
+    const port = makePort();
+    const send = vi.fn<CommentDelivery["send"]>(async () => ({
+      status: "accepted" as const,
+      providerId: "lens.nexus",
+      messageId: "m-2",
+    }));
+    const delivery = makeDelivery(send);
+    const bobStarted = makeMark("t1", "TH-1", "Started for Bob", 10, {
+      delivery: [
+        {
           snapshotId: "snap-bob",
           threadRecipientId: "rec-bob",
           recipientLabel: "Bob",
           targetId: "a_bob",
-          recipient: targetOther.recipient,
+          recipient: targetBob.recipient,
           state: "failed",
           detail: "offline",
           messageId: null,
-        }],
-      }),
-    ]);
+        },
+      ],
+    });
+    const fresh = makeMark("t2", "TH-2", "For Trisha", 20);
 
     const result = await sendFileCommentsBatch({
       path: "/repo/brief.md",
-      items,
+      items: unsentFileComments([bobStarted, fresh]),
       port,
       delivery,
       target: targetTrisha,
     });
 
-    expect(result.status).toBe("refused");
-    expect(result.sentCount).toBe(0);
-    expect(result.admittedCount).toBe(1);
-    expect(result.error).toBe("Nexus bus offline");
-    expect(result.skippedMismatchedAliases).toEqual(["TH-2"]);
+    expect(result.status).toBe("accepted");
+    expect(result.sentCount).toBe(1);
+    expect(result.skippedMismatchedAliases).toEqual(["TH-1"]);
     expect(port.admitForDelivery).toHaveBeenCalledTimes(1);
-    expect(port.recordReceipt).toHaveBeenCalledWith("snap-t1", {
-      state: "failed",
-      detail: "Nexus bus offline",
-    });
+    expect(port.admitForDelivery).toHaveBeenCalledWith(
+      "entry-t2",
+      [{ threadRecipientId: "rec-t2", label: "Trisha" }],
+      expect.anything(),
+    );
   });
 
-  it("formats single-item batches as the exact canonical message with single-item key", () => {
+  it("preserves the single-comment envelope verbatim when only one comment is batched", () => {
     const item = {
       threadId: "t1",
       threadAlias: "TH-1",
       entryId: "e1",
       snapshotId: "snap-1",
       message: '{"type":"message-thread"}',
-      body: "Solo",
-      at: "/repo/brief.md:1",
-      replyCommand: null,
-      historyCommand: null,
+      body: "Solo note",
+      at: "/repo/brief.md, line 1",
+      replyCommand: "lens reply TH-1",
+      historyCommand: "lens history TH-1",
     };
     expect(formatBatchCommentMessage("/repo/brief.md", [item])).toBe('{"type":"message-thread"}');
     expect(batchIdempotencyKey([item])).toBe("lens-comment:snap-1");

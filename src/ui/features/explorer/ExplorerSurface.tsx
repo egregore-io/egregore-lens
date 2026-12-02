@@ -71,11 +71,9 @@ export function ExplorerSurface({
     refreshCurrentFile: explorer.refreshFile,
     closeDeletedFile: explorer.closeOpenFile,
   });
-  const [fileEditDirty, setFileEditDirty] = useState(false);
   const comments = useFileReaderComments({
     file: explorer.activeFile,
     historical: Boolean(versions.preview),
-    dirty: fileEditDirty,
     refreshFile: explorer.refreshFile,
   });
   const [treeWidthPx, setTreeWidthPx] = useState(TREE_DEFAULT_WIDTH_PX);
@@ -222,7 +220,6 @@ export function ExplorerSurface({
           fileComments={comments.margin}
           ownerControl={comments.ownerControl}
           ownershipBar={comments.ownershipBar}
-          onEditDirtyChange={setFileEditDirty}
           treeResizeHandle={
             sidePaneOpen ? (
               <ResizeHandle

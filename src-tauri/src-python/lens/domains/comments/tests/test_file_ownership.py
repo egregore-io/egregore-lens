@@ -1,164 +1,355 @@
-"""File ownership storage (YAML front matter for Markdown, Lens SQLite record for other files)."""
+"""Tests for synthetic file ownership, all-unsent listing, and durable batch delivery (T-660)."""
 from __future__ import annotations
 
-import hashlib
+import asyncio
+import re
 from pathlib import Path
-from typing import Any
 
 import pytest
 
+from lens.domains.comments.delivery import comment_entry_admit_impl, comment_receipt_record_impl
 from lens.domains.comments.file_ownership import (
+    comment_batch_prepare_impl,
+    comment_batch_record_receipt_impl,
     comment_file_owner_get_impl,
     comment_file_owner_set_impl,
-    read_frontmatter_owner,
-    write_frontmatter_owner,
+    comment_file_unsent_list_impl,
+    compute_batch_idempotency_key,
 )
-from lens.domains.comments.tests.test_comment_admission import (  # noqa: F401 - fixtures
-    _FakeHandle,
-    project,
-    run,
-    store,
+from lens.domains.comments.threads import (
+    comment_entry_append_impl,
+    comment_recipient_add_impl,
+    comment_thread_open_impl,
 )
-from lens.domains.comments.tests.test_file_threads import _record, link_folder, write
+from lens.domains.comments.tests.test_comment_admission import GATEWAY, identity, link as add_project_link, project
+from lens.domains.comments.tests.test_file_threads import link_folder, store, write  # noqa: F401
 from lens.schemas import (
+    CommentDeliveryBatchMemberInput,
+    CommentDeliveryBatchPrepareArgs,
+    CommentDeliveryBatchReceiptArgs,
+    CommentEntryAdmitArgs,
+    CommentEntryAppendArgs,
     CommentFileOwner,
     CommentFileOwnerGetArgs,
     CommentFileOwnerSetArgs,
+    CommentFileUnsentListArgs,
+    CommentReceiptArgs,
+    CommentRecipientAddArgs,
     CommentRecipientIdentity,
+    CommentThreadOpenArgs,
 )
 
-
-def get_owner(path: Path) -> Any:
-    return run(comment_file_owner_get_impl(CommentFileOwnerGetArgs(path=str(path)), _FakeHandle()))
+_C35_KEY = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 
 
-def set_owner(
-    path: Path,
-    owner: CommentFileOwner | None,
-    *,
-    expected_content_hash: str | None = None,
-) -> Any:
-    return run(
-        comment_file_owner_set_impl(
-            CommentFileOwnerSetArgs(
-                path=str(path),
-                owner=owner,
-                expected_content_hash=expected_content_hash,
-            ),
-            _FakeHandle(),
-        )
-    )
+def _run(coro):
+    return asyncio.run(coro)
 
 
-def test_frontmatter_owner_read_write_preserves_other_keys_and_crlf():
-    text = "---\r\nticket: T-660\r\nowner: trisha\r\nstatus: review\r\n---\r\n\r\n# Brief\r\n"
-    assert read_frontmatter_owner(text) == "trisha"
-    updated = write_frontmatter_owner(text, "nel")
-    assert updated == "---\r\nticket: T-660\r\nowner: nel\r\nstatus: review\r\n---\r\n\r\n# Brief\r\n"
-    cleared = write_frontmatter_owner(updated, None)
-    assert cleared == "---\r\nticket: T-660\r\nstatus: review\r\n---\r\n\r\n# Brief\r\n"
-    assert read_frontmatter_owner(cleared) is None
+def _record(store_dict):
+    return lambda _app, channel, payload: store_dict["events"].append((channel, payload))
 
 
-def test_frontmatter_owner_prepends_when_missing_and_removes_empty_wrapper():
-    plain = "# Plain doc\n\nBody.\n"
-    assert read_frontmatter_owner(plain) is None
-    with_owner = write_frontmatter_owner(plain, "trisha")
-    assert with_owner == "---\nowner: trisha\n---\n\n# Plain doc\n\nBody.\n"
-    assert read_frontmatter_owner(with_owner) == "trisha"
-    assert write_frontmatter_owner(with_owner, None) == plain
+def get_owner(path: Path):
+    return _run(comment_file_owner_get_impl(CommentFileOwnerGetArgs(path=str(path)), None))
 
 
-def test_markdown_file_ownership_syncs_frontmatter_and_rejects_stale_hash(store, monkeypatch):
+def set_owner(path: Path, owner: CommentFileOwner | None):
+    return _run(comment_file_owner_set_impl(CommentFileOwnerSetArgs(path=str(path), owner=owner), None))
+
+
+def test_t660_review_change_owner_never_mutates_markdown_or_nested_yaml(store, monkeypatch):
     monkeypatch.setattr("lens.domains.comments.file_ownership.emit_change", _record(store))
-    monkeypatch.setattr("lens.domains.projects.folders.emit_change", lambda *_args: None)
-    folder = store["tmp"] / "repo"
-    folder.mkdir()
-    p = project("Lens")
-    link_folder(p.id, folder)
-    md = folder / "brief.md"
-    write(md, "---\nticket: T-660\nowner: trisha\n---\n\n# Brief\n", 1_000_000_000)
+    md = store["tmp"] / "brief.md"
+    bare = "---\nmetadata:\n  owner: upstream-team\n---\n\n# Brief\n"
+    write(md, bare, 1_000_000_000)
 
     initial = get_owner(md)
-    assert initial.storage_kind == "frontmatter"
-    assert initial.source == "frontmatter"
-    assert initial.project_id == p.id
-    assert initial.owner is not None and (initial.owner.kind, initial.owner.id) == ("agent", "trisha")
-    assert initial.content_hash == "sha256:" + hashlib.sha256(md.read_bytes()).hexdigest()
+    assert initial.storage_kind == "record"
+    assert initial.source == "none"
+    assert initial.owner is None
 
-    # Change to linked agent @nel with exact recipient identity
-    rec = CommentRecipientIdentity(project_id=p.id, kind="nexus", source="nexus", target_id="a_nel")
-    changed = set_owner(
-        md,
-        CommentFileOwner(kind="agent", id="nel", label="nel", recipient=rec),
-        expected_content_hash=initial.content_hash,
+    saved = set_owner(md, CommentFileOwner(kind="human", id="earl", label="Earl"))
+    assert saved.storage_kind == "record"
+    assert saved.source == "record"
+    assert saved.owner is not None and saved.owner.id == "earl"
+    # Synthetic owner NEVER modifies the file on disk!
+    assert md.read_text(encoding="utf-8") == bare
+
+    cleared = set_owner(md, None)
+    assert cleared.owner is None
+    assert cleared.source == "none"
+    assert md.read_text(encoding="utf-8") == bare
+
+
+def test_t660_review_owner_chip_never_mutates_readonly_workspace_document(store, monkeypatch):
+    monkeypatch.setattr("lens.domains.comments.file_ownership.emit_change", _record(store))
+    md = store["tmp"] / "readonly.md"
+    md.write_text("---\nowner: nel\n---\n\n# Brief\n", encoding="utf-8")
+    md.chmod(0o444)
+    original = md.read_bytes()
+
+    saved = set_owner(md, CommentFileOwner(kind="human", id="earl", label="Earl"))
+    assert saved.owner is not None and saved.owner.id == "earl"
+    assert md.read_bytes() == original
+    assert (md.stat().st_mode & 0o777) == 0o444
+
+
+def test_synthetic_owner_persists_exact_recipient_and_tombstones_mockup_owner(store, monkeypatch):
+    monkeypatch.setattr("lens.domains.comments.file_ownership.emit_change", _record(store))
+    mockup_dir = store["tmp"] / "mockups"
+    mockup_dir.mkdir()
+    (mockup_dir / ".mockup-owner").write_text("nel\n", encoding="utf-8")
+    html = mockup_dir / "v1.html"
+    html.write_text("<h1>Mockup</h1>", encoding="utf-8")
+
+    # Legacy .mockup-owner fallback is read-only before any Lens record exists.
+    initial = get_owner(html)
+    assert initial.storage_kind == "record"
+    assert initial.source == "mockup_owner"
+    assert initial.owner is not None
+    assert initial.owner.id == "nel"
+    assert initial.owner.recipient is None
+
+    # Assigning an agent persists exact recipient metadata in Lens SQLite.
+    proj = project("Mockups")
+    rec = CommentRecipientIdentity(
+        project_id=proj.id,
+        kind="nexus_agent",
+        source=GATEWAY,
+        target_id="a_bob",
     )
-    assert changed.source == "frontmatter"
-    assert changed.owner is not None and changed.owner.recipient == rec
-    assert "owner: nel\n" in md.read_text(encoding="utf-8")
-    assert "ticket: T-660\n" in md.read_text(encoding="utf-8")
-    assert store["events"][-1] == (
-        "comment_threads_changed",
-        {"threadId": None, "subjectKind": "file", "subjectKey": str(md), "change": "file_owner_changed"},
+    saved = set_owner(html, CommentFileOwner(kind="agent", id="bob", label="Bob", recipient=rec))
+    assert saved.source == "record"
+    assert saved.owner is not None and saved.owner.recipient == rec
+    assert (mockup_dir / ".mockup-owner").read_text(encoding="utf-8") == "nel\n"
+
+    # Clearing stores an explicit tombstone so .mockup-owner does NOT resurrect!
+    cleared = set_owner(html, None)
+    assert cleared.owner is None
+    assert cleared.source == "none"
+    after_clear = get_owner(html)
+    assert after_clear.owner is None
+    assert after_clear.source == "none"
+
+
+def test_compute_batch_idempotency_key_satisfies_c35_and_nexus_bounds():
+    assert _C35_KEY.fullmatch(compute_batch_idempotency_key(["snap-1"]))
+    assert compute_batch_idempotency_key(["snap-1"]) == "lens-comment:snap-1"
+    two = compute_batch_idempotency_key(["snap-2", "snap-1"])
+    assert two == compute_batch_idempotency_key(["snap-1", "snap-2"])
+    assert _C35_KEY.fullmatch(two)
+    five = compute_batch_idempotency_key([str(i) * 32 for i in range(5)])
+    assert _C35_KEY.fullmatch(five)
+    fifty = compute_batch_idempotency_key([f"snap-{i:04d}-{'a' * 24}" for i in range(50)])
+    assert _C35_KEY.fullmatch(fifty)
+
+
+def _setup_file_with_admitted_entries(store_dict, monkeypatch):
+    monkeypatch.setattr("lens.domains.comments.threads.emit_change", _record(store_dict))
+    monkeypatch.setattr("lens.domains.comments.file_ownership.emit_change", _record(store_dict))
+    proj = project("Plan")
+    pid = proj.id
+    link_folder(pid, store_dict["tmp"])
+    link = add_project_link(pid, "a_trisha")
+    rec = identity(pid, "a_trisha")
+    md = store_dict["tmp"] / "plan.md"
+    write(md, "# Plan\n\nFirst paragraph.\n\nSecond paragraph.\n", 1_000_000_000)
+
+    t1 = _run(
+        comment_thread_open_impl(
+            CommentThreadOpenArgs(
+                subject={"kind": "file", "v": 1, "path": str(md), "startLine": 3, "endLine": 3, "block": "paragraph", "anchor": "First paragraph."},
+            ),
+            None,
+        )
     )
+    t2 = _run(
+        comment_thread_open_impl(
+            CommentThreadOpenArgs(
+                subject={"kind": "file", "v": 1, "path": str(md), "startLine": 5, "endLine": 5, "block": "paragraph", "anchor": "Second paragraph."},
+            ),
+            None,
+        )
+    )
+    e1a = _run(comment_entry_append_impl(CommentEntryAppendArgs(thread_id=t1.id, kind="note", body="Earlier draft on T1"), None))
+    e1b = _run(comment_entry_append_impl(CommentEntryAppendArgs(thread_id=t1.id, kind="note", body="Later draft on T1"), None))
+    e2 = _run(comment_entry_append_impl(CommentEntryAppendArgs(thread_id=t2.id, kind="note", body="Draft on T2"), None))
+    return md, link, rec, t1, t2, e1a, e1b, e2
 
-    # Re-reading preserves the exact linked recipient while front matter matches.
-    reread = get_owner(md)
-    assert reread.owner is not None and reread.owner.recipient == rec
 
-    # Stale content hash refuses write instead of clobbering external edit.
-    with pytest.raises(ValueError, match="File changed on disk"):
-        set_owner(
-            md,
-            CommentFileOwner(kind="human", id="earl", label="Earl"),
-            expected_content_hash=initial.content_hash,
+def test_file_unsent_list_returns_all_earlier_unsent_entries_and_batch_receipt_atomic(store, monkeypatch):
+    md, link, rec, t1, t2, e1a, e1b, e2 = _setup_file_with_admitted_entries(store, monkeypatch)
+
+    # All 3 open local user drafts are enumerated (including earlier e1a on t1!).
+    unsent = _run(comment_file_unsent_list_impl(CommentFileUnsentListArgs(path=str(md)), None))
+    assert [item.entry.id for item in unsent.items] == [e1a.id, e1b.id, e2.id]
+
+    # Admit e1b individually and accept it — e1a on the same thread MUST still remain unsent!
+    r1 = _run(comment_recipient_add_impl(CommentRecipientAddArgs(thread_id=t1.id, recipient=rec), None))
+    r2 = _run(comment_recipient_add_impl(CommentRecipientAddArgs(thread_id=t2.id, recipient=rec), None))
+    admit_1b = _run(
+        comment_entry_admit_impl(
+            CommentEntryAdmitArgs(entry_id=e1b.id, recipients=[{"thread_recipient_id": r1.id, "label": "Trisha"}]),
+            None,
+        )
+    )
+    _run(
+        comment_receipt_record_impl(
+            CommentReceiptArgs(
+                entry_recipient_id=admit_1b.recipients[0].snapshot_id,
+                state="accepted_by_bus",
+                provider_id="lens.nexus",
+                message_id="m_single_1b",
+            ),
+            None,
+        )
+    )
+    unsent_after = _run(comment_file_unsent_list_impl(CommentFileUnsentListArgs(path=str(md)), None))
+    assert [item.entry.id for item in unsent_after.items] == [e1a.id, e2.id]
+
+    # Now admit e1a and e2 and prepare ONE durable batch for both.
+    admit_1a = _run(
+        comment_entry_admit_impl(
+            CommentEntryAdmitArgs(entry_id=e1a.id, recipients=[{"thread_recipient_id": r1.id, "label": "Trisha"}]),
+            None,
+        )
+    )
+    admit_2 = _run(
+        comment_entry_admit_impl(
+            CommentEntryAdmitArgs(entry_id=e2.id, recipients=[{"thread_recipient_id": r2.id, "label": "Trisha"}]),
+            None,
+        )
+    )
+    snap_1a = admit_1a.recipients[0].snapshot_id
+    snap_2 = admit_2.recipients[0].snapshot_id
+
+    # >20,000-char body is refused before persisting a batch.
+    with pytest.raises(ValueError, match="20,000"):
+        _run(
+            comment_batch_prepare_impl(
+                CommentDeliveryBatchPrepareArgs(
+                    path=str(md),
+                    recipient=rec,
+                    recipient_label="Trisha",
+                    message_body="x" * 20_001,
+                    members=[
+                        CommentDeliveryBatchMemberInput(entry_recipient_id=snap_1a, thread_id=t1.id, entry_id=e1a.id),
+                        CommentDeliveryBatchMemberInput(entry_recipient_id=snap_2, thread_id=t2.id, entry_id=e2.id),
+                    ],
+                ),
+                None,
+            )
         )
 
-    # Assigning human Earl writes owner: earl and clears recipient.
-    human = set_owner(
-        md,
-        CommentFileOwner(kind="human", id="earl", label="Earl"),
-        expected_content_hash=changed.content_hash,
+    prepared = _run(
+        comment_batch_prepare_impl(
+            CommentDeliveryBatchPrepareArgs(
+                path=str(md),
+                recipient=rec,
+                recipient_label="Trisha",
+                message_body="2 comments on plan.md",
+                members=[
+                    CommentDeliveryBatchMemberInput(entry_recipient_id=snap_1a, thread_id=t1.id, entry_id=e1a.id),
+                    CommentDeliveryBatchMemberInput(entry_recipient_id=snap_2, thread_id=t2.id, entry_id=e2.id),
+                ],
+            ),
+            None,
+        )
     )
-    assert human.owner is not None and (human.owner.kind, human.owner.id, human.owner.label) == ("human", "earl", "Earl")
-    assert "owner: earl\n" in md.read_text(encoding="utf-8")
+    assert prepared.replayed is False
+    assert prepared.batch.state == "pending"
+    assert _C35_KEY.fullmatch(prepared.batch.idempotency_key)
 
-    # Clearing removes owner: from front matter.
-    cleared = set_owner(md, None, expected_content_hash=human.content_hash)
-    assert cleared.owner is None and cleared.source == "none"
-    assert "owner:" not in md.read_text(encoding="utf-8")
+    # Replaying with ONLY a single overlapping member returns the EXACT same immutable batch & key!
+    replayed = _run(
+        comment_batch_prepare_impl(
+            CommentDeliveryBatchPrepareArgs(
+                path=str(md),
+                recipient=rec,
+                recipient_label="Trisha",
+                message_body="different singleton body must be ignored",
+                members=[
+                    CommentDeliveryBatchMemberInput(entry_recipient_id=snap_2, thread_id=t2.id, entry_id=e2.id),
+                ],
+            ),
+            None,
+        )
+    )
+    assert replayed.replayed is True
+    assert replayed.batch.id == prepared.batch.id
+    assert replayed.batch.idempotency_key == prepared.batch.idempotency_key
+    assert replayed.batch.message_body == "2 comments on plan.md"
+    assert len(replayed.batch.members) == 2
 
+    # Attempting to claim an existing single-recipient message_id is still refused under C39!
+    with pytest.raises(RuntimeError, match="already belongs"):
+        _run(
+            comment_batch_record_receipt_impl(
+                CommentDeliveryBatchReceiptArgs(
+                    batch_id=prepared.batch.id,
+                    state="accepted_by_bus",
+                    provider_id="lens.nexus",
+                    message_id="m_single_1b",
+                ),
+                None,
+            )
+        )
 
-def test_non_markdown_ownership_uses_sqlite_record_and_reads_mockup_owner_fallback(store, monkeypatch):
-    monkeypatch.setattr("lens.domains.comments.file_ownership.emit_change", _record(store))
-    folder = store["tmp"] / "mockups"
-    folder.mkdir()
-    html = folder / "roles-v2.html"
-    html.write_text("<html><body>Mockup</body></html>", encoding="utf-8")
-    (folder / ".mockup-owner").write_text("@nel\n", encoding="utf-8")
+    # Recording ONE accepted batch receipt atomically links m_batch_1 to BOTH members!
+    accepted = _run(
+        comment_batch_record_receipt_impl(
+            CommentDeliveryBatchReceiptArgs(
+                batch_id=prepared.batch.id,
+                state="accepted_by_bus",
+                provider_id="lens.nexus",
+                message_id="m_batch_1",
+            ),
+            None,
+        )
+    )
+    assert accepted.state == "accepted_by_bus"
+    assert accepted.message_id == "m_batch_1"
 
-    # Without a SQLite record, falls back to adjacent .mockup-owner (read-only).
-    migrated = get_owner(html)
-    assert migrated.storage_kind == "record"
-    assert migrated.source == "mockup_owner"
-    assert migrated.owner is not None and (migrated.owner.kind, migrated.owner.id) == ("agent", "nel")
+    # Both entries are now accepted — unsent list is empty!
+    unsent_final = _run(comment_file_unsent_list_impl(CommentFileUnsentListArgs(path=str(md)), None))
+    assert unsent_final.items == []
 
-    # Setting an owner stores in SQLite without touching the HTML file bytes.
-    before_bytes = html.read_bytes()
-    updated = set_owner(html, CommentFileOwner(kind="agent", id="trisha", label="trisha"))
-    assert updated.storage_kind == "record" and updated.source == "record"
-    assert html.read_bytes() == before_bytes
-    assert get_owner(html).owner.id == "trisha"
-    assert get_owner(html).source == "record"
+    # Replaying batch_prepare after acceptance returns the accepted batch so no resend can occur.
+    replayed_accepted = _run(
+        comment_batch_prepare_impl(
+            CommentDeliveryBatchPrepareArgs(
+                path=str(md),
+                recipient=rec,
+                recipient_label="Trisha",
+                message_body="retry body",
+                members=[
+                    CommentDeliveryBatchMemberInput(entry_recipient_id=snap_2, thread_id=t2.id, entry_id=e2.id),
+                ],
+            ),
+            None,
+        )
+    )
+    assert replayed_accepted.replayed is True
+    assert replayed_accepted.batch.state == "accepted_by_bus"
 
-    # PDF file with no owner starts unassigned ("none").
-    pdf = folder / "spec.pdf"
-    pdf.write_bytes(b"%PDF-1.4\n%%EOF\n")
-    (folder / ".mockup-owner").unlink()
-    unowned = get_owner(pdf)
-    assert unowned.storage_kind == "record" and unowned.source == "none" and unowned.owner is None
-
-    # Assigning and clearing PDF owner works cleanly.
-    assigned = set_owner(pdf, CommentFileOwner(kind="human", id="earl", label="Earl"))
-    assert assigned.owner is not None and assigned.owner.kind == "human"
-    assert set_owner(pdf, None).owner is None
+    # An unrelated third comment still cannot steal m_batch_1 under C39!
+    e3 = _run(comment_entry_append_impl(CommentEntryAppendArgs(thread_id=t2.id, kind="note", body="Later note"), None))
+    admit_3 = _run(
+        comment_entry_admit_impl(
+            CommentEntryAdmitArgs(entry_id=e3.id, recipients=[{"thread_recipient_id": r2.id, "label": "Trisha"}]),
+            None,
+        )
+    )
+    with pytest.raises(RuntimeError, match="already belongs"):
+        _run(
+            comment_receipt_record_impl(
+                CommentReceiptArgs(
+                    entry_recipient_id=admit_3.recipients[0].snapshot_id,
+                    state="accepted_by_bus",
+                    provider_id="lens.nexus",
+                    message_id="m_batch_1",
+                ),
+                None,
+            )
+        )

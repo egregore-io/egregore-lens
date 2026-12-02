@@ -235,10 +235,16 @@ export interface LensCommentsRuntime {
   observeFile: typeof Domain.observeCommentFile;
   /** File reader: a commented file's change entries, newest first. */
   listFileChanges: typeof Domain.listCommentFileChanges;
-  /** File ownership: read owner and storage provenance. */
+  /** File ownership: read synthetic owner from Lens store. */
   getFileOwner?: typeof Domain.getCommentFileOwner;
-  /** File ownership: assign or clear owner (front matter or Lens record). */
+  /** File ownership: assign or clear synthetic owner in Lens store. */
   setFileOwner?: typeof Domain.setCommentFileOwner;
+  /** File batch delivery: enumerate all unsent open local user comments for a file. */
+  listFileUnsent?: typeof Domain.listCommentFileUnsent;
+  /** File batch delivery: ratify or replay one immutable durable batch attempt. */
+  prepareDeliveryBatch?: typeof Domain.prepareCommentDeliveryBatch;
+  /** File batch delivery: atomically link one delivery receipt to all batch members. */
+  recordBatchReceipt?: typeof Domain.recordCommentBatchReceipt;
 }
 
 export interface LensProfilesRuntime {

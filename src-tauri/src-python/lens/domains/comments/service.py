@@ -11,6 +11,10 @@ from lens.schemas.reviews import (
 )
 from lens.schemas import (
     CommentDecisionSummariesArgs,
+    CommentDeliveryBatch,
+    CommentDeliveryBatchPrepareArgs,
+    CommentDeliveryBatchPrepareResult,
+    CommentDeliveryBatchReceiptArgs,
     CommentEntriesListArgs,
     CommentEntriesListResult,
     CommentEntry,
@@ -24,6 +28,8 @@ from lens.schemas import (
     CommentFileOwnerGetArgs,
     CommentFileOwnerResult,
     CommentFileOwnerSetArgs,
+    CommentFileUnsentListArgs,
+    CommentFileUnsentListResult,
     CommentLatestEntry,
     CommentReceipt,
     CommentReceiptArgs,
@@ -175,6 +181,30 @@ class CommentsService(CommandService):
         """wire: comments.file_owner_set"""
         from lens.domains.comments.file_ownership import comment_file_owner_set_impl
         return await comment_file_owner_set_impl(body, app_handle)
+
+    @register_command
+    async def file_unsent_list(
+        self, body: CommentFileUnsentListArgs, app_handle: "AppHandle",
+    ) -> CommentFileUnsentListResult:
+        """wire: comments.file_unsent_list"""
+        from lens.domains.comments.file_ownership import comment_file_unsent_list_impl
+        return await comment_file_unsent_list_impl(body, app_handle)
+
+    @register_command
+    async def batch_prepare(
+        self, body: CommentDeliveryBatchPrepareArgs, app_handle: "AppHandle",
+    ) -> CommentDeliveryBatchPrepareResult:
+        """wire: comments.batch_prepare"""
+        from lens.domains.comments.file_ownership import comment_batch_prepare_impl
+        return await comment_batch_prepare_impl(body, app_handle)
+
+    @register_command
+    async def batch_record_receipt(
+        self, body: CommentDeliveryBatchReceiptArgs, app_handle: "AppHandle",
+    ) -> CommentDeliveryBatch:
+        """wire: comments.batch_record_receipt"""
+        from lens.domains.comments.file_ownership import comment_batch_record_receipt_impl
+        return await comment_batch_record_receipt_impl(body, app_handle)
 
     @register_command
     async def review_open(self, body: ReviewOpenArgs, app_handle: "AppHandle") -> ReviewFile:

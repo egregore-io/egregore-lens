@@ -89,6 +89,8 @@ export type FileCommentPanelProps = {
   fileOwner?: CommentFileOwnerView | null;
   /** True when file ownership has settled so an absent owner shows the no-owner guard pill. */
   fileOwnerSettled?: boolean;
+  /** True when an agent file owner resolves to a live linked target in this project. */
+  fileOwnerResolved?: boolean;
   onClose: () => void;
   /** Open another view of this file's comments (its change log entry). */
   onFocus: (focus: FileCommentFocus) => void;
@@ -125,7 +127,7 @@ function rowsOfOneTable(blocks: readonly SourceBlock[], placement: CommentFilePl
 }
 
 export function FileCommentPanel({
-  focus, marks, port, delivery, projectId, contents, contentHash, truncated, sourceBlocked, readSaved, fileOwner = null, fileOwnerSettled = false, onClose, onFocus,
+  focus, marks, port, delivery, projectId, contents, contentHash, truncated, sourceBlocked, readSaved, fileOwner = null, fileOwnerSettled = false, fileOwnerResolved = true, onClose, onFocus,
 }: FileCommentPanelProps) {
   const { block, blocks, placement, path, threadAlias } = focus;
   const subject = useMemo<CommentSubjectInput>(
@@ -283,11 +285,23 @@ export function FileCommentPanel({
       {fileOwnerSettled ? (
         <div
           className="lens-file-owner-draft-pill"
-          data-state={!fileOwner ? "warning" : fileOwner.kind === "human" ? "human" : "agent"}
+          data-state={
+            !fileOwner || (fileOwner.kind === "agent" && !fileOwnerResolved)
+              ? "warning"
+              : fileOwner.kind === "human"
+                ? "human"
+                : "agent"
+          }
         >
           <span
             className="lens-file-owner-dot"
-            data-state={!fileOwner ? "warning" : fileOwner.kind === "human" ? "human" : "agent"}
+            data-state={
+              !fileOwner || (fileOwner.kind === "agent" && !fileOwnerResolved)
+                ? "warning"
+                : fileOwner.kind === "human"
+                  ? "human"
+                  : "agent"
+            }
             aria-hidden="true"
           />
           <span>
@@ -295,7 +309,9 @@ export function FileCommentPanel({
               ? "Draft · needs owner"
               : fileOwner.kind === "human"
                 ? `Draft · local note (owner: ${fileOwner.label || "Earl"})`
-                : `Draft · goes to ${formatOwnerDisplay(fileOwner)}`}
+                : !fileOwnerResolved
+                  ? `Draft · owner not found (${formatOwnerDisplay(fileOwner)})`
+                  : `Draft · goes to ${formatOwnerDisplay(fileOwner)}`}
           </span>
         </div>
       ) : null}

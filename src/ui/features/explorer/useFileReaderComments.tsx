@@ -74,14 +74,11 @@ export function fileCommentProjectId({
 export function useFileReaderComments({
   file,
   historical,
-  dirty = false,
   refreshFile,
 }: {
   file: WorkspaceFileReadResult | null;
   /** An earlier version is shown: no comments on it. */
   historical: boolean;
-  /** True when the active file editor has unsaved edits (blocks front-matter owner writes). */
-  dirty?: boolean;
   refreshFile: (path: string) => Promise<unknown>;
 }): {
   margin: FileReaderComments | null;
@@ -120,10 +117,8 @@ export function useFileReaderComments({
   const ownership = useFileOwnership({
     port,
     path: ownerPath,
-    contentHash: file?.content_hash ?? null,
     marks: comments.marks,
     delivery,
-    onFrontmatterSaved: reload,
     onCommentsUpdated: comments.refresh,
   });
   useEffect(() => {
@@ -202,6 +197,7 @@ export function useFileReaderComments({
       readSaved={readSaved}
       fileOwner={ownership.ownership?.owner ?? null}
       fileOwnerSettled={Boolean(ownership.ownership)}
+      fileOwnerResolved={Boolean(ownership.ownerTarget)}
       onClose={close}
       onFocus={setFocus}
     />
@@ -228,10 +224,6 @@ export function useFileReaderComments({
     />
   ) : null;
   const ownershipSupported = Boolean(ownerPath && port && typeof port.getFileOwner === "function");
-  const ownerDisabledReason =
-    dirty && ownership.ownership?.storageKind === "frontmatter"
-      ? "Save or discard edits before changing front-matter owner"
-      : null;
   const ownerControl = ownershipSupported ? (
     <FileOwnerChip
       ownership={ownership.ownership}
@@ -239,7 +231,6 @@ export function useFileReaderComments({
       pmLinkId={delivery?.projectManagerLinkId ?? null}
       loading={ownership.loading}
       saving={ownership.saving}
-      disabledReason={ownerDisabledReason}
       error={ownership.error}
       open={ownerPickerOpen}
       onOpenChange={setOwnerPickerOpen}

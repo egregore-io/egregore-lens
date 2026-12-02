@@ -612,7 +612,7 @@ class CommentFileChangesListResult(BaseModel):
 
 
 class CommentFileOwner(BaseModel):
-    """Owner of a file: a linked/named agent or a human (e.g. Earl)."""
+    """Synthetic comment-routing owner of a file: a linked/named agent or a human (e.g. Earl)."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -623,7 +623,7 @@ class CommentFileOwner(BaseModel):
 
 
 class CommentFileOwnerGetArgs(BaseModel):
-    """``comments.file_owner_get``: read a file's owner and storage provenance."""
+    """``comments.file_owner_get``: read a file's synthetic owner from Lens's store."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -631,26 +631,101 @@ class CommentFileOwnerGetArgs(BaseModel):
 
 
 class CommentFileOwnerSetArgs(BaseModel):
-    """``comments.file_owner_set``: assign or clear a file's owner.
+    """``comments.file_owner_set``: assign or clear a file's synthetic owner in Lens SQLite.
 
-    Markdown files store ``owner:`` in YAML front matter (checked against
-    ``expected_content_hash`` when provided). Non-Markdown files store ownership
-    in Lens SQLite (``file_owners``).
+    Never reads or writes the file on disk.
     """
 
     model_config = ConfigDict(extra="forbid")
 
     path: str
     owner: CommentFileOwner | None = None
-    expected_content_hash: str | None = None
 
 
 class CommentFileOwnerResult(BaseModel):
     path: str
-    #: ``frontmatter`` for Markdown files; ``record`` for PDF/HTML/image/code.
-    storage_kind: str
+    #: Always ``record`` (stored in Lens SQLite; files on disk are never mutated).
+    storage_kind: str = "record"
     owner: CommentFileOwner | None = None
-    #: ``frontmatter`` | ``record`` | ``mockup_owner`` | ``none``.
+    #: ``record`` | ``mockup_owner`` | ``none``.
     source: str
     project_id: str | None = None
-    content_hash: str | None = None
+
+
+class CommentFileUnsentListArgs(BaseModel):
+    """``comments.file_unsent_list``: enumerate all unsent open local user comments for a file."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    path: str
+    limit: int = Field(default=200, ge=1, le=200)
+
+
+class CommentFileUnsentItem(BaseModel):
+    thread: CommentThread
+    entry: CommentEntry
+
+
+class CommentFileUnsentListResult(BaseModel):
+    path: str
+    items: list[CommentFileUnsentItem] = []
+
+
+class CommentDeliveryBatchMemberInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    entry_recipient_id: str
+    thread_id: str
+    entry_id: str
+
+
+class CommentDeliveryBatchMember(BaseModel):
+    ordinal: int
+    entry_recipient_id: str
+    thread_id: str
+    entry_id: str
+
+
+class CommentDeliveryBatchPrepareArgs(BaseModel):
+    """``comments.batch_prepare``: ratify or replay one immutable durable batch delivery attempt."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    path: str
+    recipient: CommentRecipientIdentity
+    recipient_label: str
+    message_body: str
+    members: list[CommentDeliveryBatchMemberInput]
+
+
+class CommentDeliveryBatch(BaseModel):
+    id: str
+    path: str
+    idempotency_key: str
+    recipient: CommentRecipientIdentity
+    recipient_label: str
+    message_body: str
+    state: str
+    provider_id: str | None = None
+    message_id: str | None = None
+    detail: str = ""
+    members: list[CommentDeliveryBatchMember] = []
+    created_at: int
+    updated_at: int
+
+
+class CommentDeliveryBatchPrepareResult(BaseModel):
+    batch: CommentDeliveryBatch
+    replayed: bool
+
+
+class CommentDeliveryBatchReceiptArgs(BaseModel):
+    """``comments.batch_record_receipt``: atomically link one delivery outcome to every member of a batch."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    batch_id: str
+    state: str
+    provider_id: str | None = None
+    message_id: str | None = None
+    detail: str = ""

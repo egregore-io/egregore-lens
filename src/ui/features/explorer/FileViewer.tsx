@@ -150,7 +150,6 @@ export function FileViewer({
   fileComments,
   ownerControl,
   ownershipBar,
-  onEditDirtyChange,
   renderReview,
 }: {
   renderReview?: (file: WorkspaceFileReadResult, kind: "pdf" | "image" | "html") => ReactNode;
@@ -225,8 +224,6 @@ export function FileViewer({
   ownerControl?: ReactNode;
   /** Optional Batch Send Bar shown below the file header when drafts are pending (T-660). */
   ownershipBar?: ReactNode;
-  /** Reports whether the active file editor currently has unsaved dirty changes. */
-  onEditDirtyChange?: (dirty: boolean) => void;
 }) {
   const [viewModesByPath, setViewModesByPath] = useState<Record<string, FileViewMode>>({});
   const [allowedRemoteHtmlByPath, setAllowedRemoteHtmlByPath] = useState<Record<string, boolean>>({});
@@ -951,9 +948,6 @@ export function FileViewer({
   const headerEditing = activeEditing;
   const headerDirty = activeDirty;
   const headerBusy = activeSavePending || activeOpening || activeValidating;
-  useEffect(() => {
-    onEditDirtyChange?.(headerDirty);
-  }, [headerDirty, onEditDirtyChange]);
   const [openFind, setOpenFind] = useState<(() => void) | null>(null);
   const onFindReady = useCallback((find: (() => void) | null) => setOpenFind(() => find), []);
   const onExportPdfAction = useMemo(

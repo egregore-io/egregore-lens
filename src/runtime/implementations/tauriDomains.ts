@@ -1092,11 +1092,54 @@ export interface CommentFileOwner {
 
 export interface CommentFileOwnerResult {
   path: string;
-  storage_kind: "frontmatter" | "record";
+  storage_kind: "record";
   owner: CommentFileOwner | null;
-  source: "frontmatter" | "record" | "mockup_owner" | "none";
+  source: "record" | "mockup_owner" | "none";
   project_id: string | null;
-  content_hash: string | null;
+}
+
+export interface CommentFileUnsentItem {
+  thread: CommentThread;
+  entry: CommentEntry;
+}
+
+export interface CommentFileUnsentListResult {
+  path: string;
+  items: CommentFileUnsentItem[];
+}
+
+export interface CommentDeliveryBatchMemberInput {
+  entry_recipient_id: string;
+  thread_id: string;
+  entry_id: string;
+}
+
+export interface CommentDeliveryBatchMember {
+  ordinal: number;
+  entry_recipient_id: string;
+  thread_id: string;
+  entry_id: string;
+}
+
+export interface CommentDeliveryBatch {
+  id: string;
+  path: string;
+  idempotency_key: string;
+  recipient: CommentRecipientIdentity;
+  recipient_label: string;
+  message_body: string;
+  state: "pending" | "accepted_by_bus" | "failed" | "unknown";
+  provider_id: string | null;
+  message_id: string | null;
+  detail: string;
+  members: CommentDeliveryBatchMember[];
+  created_at: number;
+  updated_at: number;
+}
+
+export interface CommentDeliveryBatchPrepareResult {
+  batch: CommentDeliveryBatch;
+  replayed: boolean;
 }
 
 /** An opaque project runtime-link identity; stored verbatim, never resolved. */
@@ -2503,21 +2546,52 @@ export async function listCommentFileChanges(
   };
 }
 
-/** Read a file's owner and storage provenance (YAML front matter for Markdown, Lens SQLite record otherwise). */
+/** Read a file's synthetic owner from Lens's store (with read-only legacy .mockup-owner fallback). */
 export function getCommentFileOwner(path: string): Promise<CommentFileOwnerResult> {
   return invokeBackend<CommentFileOwnerResult>("comments.file_owner_get", { path });
 }
 
-/** Assign or clear a file's owner (writes YAML front matter for Markdown or Lens SQLite record otherwise). */
+/** Assign or clear a file's synthetic owner in Lens's store (never mutates files on disk). */
 export function setCommentFileOwner(
   path: string,
   owner: CommentFileOwner | null,
-  options: { expected_content_hash?: string | null } = {},
 ): Promise<CommentFileOwnerResult> {
   return invokeBackend<CommentFileOwnerResult>("comments.file_owner_set", {
     path,
     owner,
+  });
+}
+
+/** Enumerate all unsent open local user comments for a file (including earlier drafts on multi-entry threads). */
+export function listCommentFileUnsent(
+  path: string,
+  options: { limit?: number } = {},
+): Promise<CommentFileUnsentListResult> {
+  return invokeBackend<CommentFileUnsentListResult>("comments.file_unsent_list", {
+    path,
     ...definedArgs(options),
+  });
+}
+
+/** Ratify or replay one immutable durable batch delivery attempt for admitted file comments. */
+export function prepareCommentDeliveryBatch(args: {
+  path: string;
+  recipient: CommentRecipientIdentity;
+  recipient_label: string;
+  message_body: string;
+  members: CommentDeliveryBatchMemberInput[];
+}): Promise<CommentDeliveryBatchPrepareResult> {
+  return invokeBackend<CommentDeliveryBatchPrepareResult>("comments.batch_prepare", args);
+}
+
+/** Atomically link one delivery outcome to every member snapshot of a durable batch. */
+export function recordCommentBatchReceipt(
+  batch_id: string,
+  receipt: CommentReceiptInput,
+): Promise<CommentDeliveryBatch> {
+  return invokeBackend<CommentDeliveryBatch>("comments.batch_record_receipt", {
+    batch_id,
+    ...receipt,
   });
 }
 

@@ -11,6 +11,7 @@ import { useProjectWidgetSlots } from "@/ui/design/primitives/projectWidgetSlots
 import {
   agentLifecycleTargetKey,
   exactRuntimeForAgentLifecycle,
+  formatAgentLifecycleStatus,
   resolveAgentLifecycleAvailability,
   type AgentLifecycleOperation,
   type RuntimeLifecycleAction,
@@ -1743,6 +1744,10 @@ function LinkedAgentRow({
     ui.getAgentLifecycleSnapshot ?? (() => EMPTY_PROJECT_LIFECYCLE_OPS),
     () => EMPTY_PROJECT_LIFECYCLE_OPS,
   );
+  const [lifecycleError, setLifecycleError] = useState<string | null>(null);
+  useEffect(() => {
+    setLifecycleError(null);
+  }, [gateway, cached, snapshot.sourceEpoch]);
   const waitingOnYou = waitingRequests > 0;
   const presence = cached ? "unavailable" : member ? (isLivePresence(member.presence) ? "online" : member.presence) : resolution.state;
   const compactTitle = compacting
@@ -1799,9 +1804,21 @@ function LinkedAgentRow({
     runtime: exactLifecycleRuntime,
     operation: lifecycleOp,
   });
+  const lifecycleDisplay = formatAgentLifecycleStatus(lifecycleOp);
   const canInvokeLifecycle = Boolean(
     lifecycleAvail.authorized && ui.runAgentLifecycleAction && member,
   );
+  const invokeLifecycleAction = (action: RuntimeLifecycleAction) => {
+    if (!member || !ui.runAgentLifecycleAction) return;
+    setLifecycleError(null);
+    void ui.runAgentLifecycleAction(member, action).catch((error: unknown) => {
+      const text =
+        error instanceof Error && error.message.trim()
+          ? error.message.trim()
+          : String(error ?? "Lifecycle action failed");
+      setLifecycleError(text);
+    });
+  };
 
   const contextMenu =
     agentMenuEnabled && member && !cached ? (
@@ -1810,29 +1827,17 @@ function LinkedAgentRow({
         onOpenInRail={() => onOpenAgentInRail(member, gateway)}
         onRestart={
           canInvokeLifecycle && lifecycleAvail.canRestart
-            ? () => {
-                void ui
-                  .runAgentLifecycleAction!(member, "restart")
-                  .catch(() => undefined);
-              }
+            ? () => invokeLifecycleAction("restart")
             : undefined
         }
         onStop={
           canInvokeLifecycle && lifecycleAvail.canStop
-            ? () => {
-                void ui
-                  .runAgentLifecycleAction!(member, "stop")
-                  .catch(() => undefined);
-              }
+            ? () => invokeLifecycleAction("stop")
             : undefined
         }
         onResume={
           canInvokeLifecycle && lifecycleAvail.canResume
-            ? () => {
-                void ui
-                  .runAgentLifecycleAction!(member, "resume")
-                  .catch(() => undefined);
-              }
+            ? () => invokeLifecycleAction("resume")
             : undefined
         }
         onRename={() => onRenameAgent(member)}
@@ -1877,6 +1882,32 @@ function LinkedAgentRow({
         {waitingOnYou && <span className="nx-agent-waiting-dot" aria-hidden="true" />}
       </span>
       <span className="nx-project-link-name">{label}</span>
+      {!cached && lifecycleDisplay ? (
+        <span
+          className={`nx-rail-lifecycle-badge nx-rail-lifecycle-badge--${lifecycleDisplay.tone}`}
+          data-testid={`projects-fleet-lifecycle-${member?.agentId ?? link.target_id}`}
+          title={lifecycleDisplay.detailLabel}
+        >
+          {lifecycleDisplay.shortLabel}
+        </span>
+      ) : !cached && lifecycleAvail.isOperatorStopped ? (
+        <span
+          className="nx-rail-lifecycle-badge nx-rail-lifecycle-badge--done"
+          data-testid={`projects-fleet-lifecycle-${member?.agentId ?? link.target_id}`}
+          title="Stopped by operator"
+        >
+          Stopped
+        </span>
+      ) : !cached && lifecycleError ? (
+        <span
+          className="nx-rail-lifecycle-badge nx-rail-lifecycle-badge--error"
+          data-testid={`projects-fleet-lifecycle-${member?.agentId ?? link.target_id}`}
+          role="alert"
+          title={lifecycleError}
+        >
+          {lifecycleError}
+        </span>
+      ) : null}
       {isManager && <span className="nx-project-pm" title="Project manager · Default recipient for project task comments">PM</span>}
       {compacting && (
         <span

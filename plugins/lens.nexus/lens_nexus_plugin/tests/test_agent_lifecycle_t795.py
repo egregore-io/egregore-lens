@@ -233,6 +233,27 @@ def test_portable_rejects_non_202_extra_result_fields_and_target_mismatches():
 # --- Plugin backend operator authority & dispatch fence tests ----------------
 
 
+def test_t795_review_restored_human_cookie_can_reprove_lifecycle_authority(monkeypatch, tmp_path):
+    monkeypatch.setattr(backend_module, "_legacy_config_path", lambda: tmp_path / "absent.json")
+    whoami_requests = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/whoami":
+            whoami_requests.append(request)
+            return httpx.Response(200, json={**WHOAMI_HUMAN_ADMIN, "scopes": ["agent:lifecycle"]})
+        if request.url.path == "/api/v1/capabilities":
+            return httpx.Response(200, json={"version": 1})
+        return httpx.Response(200, json={"ok": True})
+
+    backend, _ = _make_backend(monkeypatch, handler, {
+        "humanCookie": "persisted-human", "csrfToken": "persisted-csrf", "authGatewayUrl": GATEWAY,
+    })
+    status = asyncio.run(backend.status(NexusEmptyArgs(), None))
+    assert status.connected and status.write_authenticated
+    assert status.agent_lifecycle_authorized
+    assert any("nexus_human=persisted-human" in request.headers.get("cookie", "") for request in whoami_requests)
+
+
 @pytest.mark.parametrize(
     "whoami,expected_authorized",
     [

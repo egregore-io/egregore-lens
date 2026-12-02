@@ -644,17 +644,53 @@ const ACTIVE_POLL_MS = 1_000;
 const WAITING_POLL_MS = 2_000;
 const MAX_CONSECUTIVE_POLL_ERRORS = 4;
 
+type RuntimeFreshnessSnapshot = {
+  live: boolean;
+  startedAt: number | null;
+  lastHeartbeat: number | null;
+  reportRevision: number | null;
+};
+
+type OperationRuntimeBaseline = {
+  baselineLive: boolean;
+  baselineStartedAt: number | null;
+  baselineLastHeartbeat: number | null;
+  baselineReportRevision: number | null;
+  sawNonLiveSinceSubmit: boolean;
+};
+
+function extractReportRevision(runtime: NexusRuntime | null | undefined): number | null {
+  const report = runtime?.modelReport;
+  if (!report || typeof report !== "object") return null;
+  const rev = (report as { reportRevision?: unknown }).reportRevision;
+  return typeof rev === "number" && Number.isSafeInteger(rev) ? rev : null;
+}
+
+function runtimeFreshnessOf(runtime: NexusRuntime): RuntimeFreshnessSnapshot {
+  return {
+    live: isRuntimeLiveForLifecycle(null, runtime),
+    startedAt: typeof runtime.startedAt === "number" ? runtime.startedAt : null,
+    lastHeartbeat:
+      typeof runtime.lastHeartbeat === "number" ? runtime.lastHeartbeat : null,
+    reportRevision: extractReportRevision(runtime),
+  };
+}
+
 /**
  * Per-(gatewayUrl, agentId, sessionId) operator lifecycle controller.
  * - Retains exact (agentId, sessionId, action) across 202 acceptance receipts.
+ * - Reuses the frozen Idempotency-Key on retry after uncertain acceptance (lost 202)
+ *   and polls an already-known commandId rather than minting a second operation.
  * - Polls GET status with monotonic revision enforcement.
  * - Allows Stop to preempt/supersede an active Restart without blocking.
- * - Never auto-retries unknown outcomes or infers Ready from 202/resumed.
+ * - Requires positive post-operation runtime freshness/rebind proof before clearing `resumed`.
  */
 export class AgentLifecycleTracker {
   private readonly listeners = new Set<() => void>();
   private readonly operations = new Map<string, AgentLifecycleOperation>();
   private readonly polls = new Map<string, PollHandle>();
+  private readonly latestCanonicalRuntimes = new Map<string, RuntimeFreshnessSnapshot>();
+  private readonly operationBaselines = new Map<string, OperationRuntimeBaseline>();
   private authorityKey: string | null = null;
   private snapshotCache: ReadonlyMap<string, AgentLifecycleOperation> = new Map();
 
@@ -695,30 +731,71 @@ export class AgentLifecycleTracker {
   /** Cancel all pending polls and clear operations whenever Gateway/authority changes. */
   syncAuthority(nextAuthorityKey: string | null): void {
     if (this.authorityKey === nextAuthorityKey) return;
+    const hadAuthority = this.authorityKey !== null;
     this.authorityKey = nextAuthorityKey;
-    this.disposeAll();
+    if (hadAuthority || nextAuthorityKey === null) {
+      this.disposeAll();
+    }
   }
 
   /**
    * Reconcile terminal `"resumed"` banners against canonical runtime evidence:
-   * once canonical runtime confirms the exact (agentId, sessionId) is live,
-   * clear the transient `"awaiting runtime"` note so canonical status takes over.
+   * only clear `"resumed"` once canonical runtime provides positive post-operation
+   * freshness/rebind proof (observed non-live transition since submit, cold start,
+   * or strictly newer startedAt / lastHeartbeat / modelReport.reportRevision).
+   * A pre-restart held active runtime object can never clear the rebound wait.
    */
   reconcileCanonicalRuntimes(
     gatewayUrl: string | null | undefined,
     runtimes: readonly NexusRuntime[],
   ): void {
     const normalizedGateway = normalizeGatewayUrl(gatewayUrl ?? "");
-    if (!normalizedGateway || this.operations.size === 0) return;
+    if (!normalizedGateway) return;
+
+    for (const row of runtimes) {
+      if (!row.agentId || !row.runtimeId) continue;
+      const rowKey = agentLifecycleTargetKey(
+        normalizedGateway,
+        row.agentId,
+        row.runtimeId,
+      );
+      this.latestCanonicalRuntimes.set(rowKey, runtimeFreshnessOf(row));
+    }
+
+    if (this.operations.size === 0) return;
     let changed = false;
     for (const [key, op] of this.operations.entries()) {
       if (op.gatewayUrl !== normalizedGateway) continue;
-      if (op.phase !== "resumed") continue;
       const runtime = runtimes.find(
         (row) => row.agentId === op.agentId && row.runtimeId === op.sessionId,
       );
-      if (runtime && isRuntimeLiveForLifecycle(null, runtime)) {
+      const baseline = this.operationBaselines.get(key);
+      if (!runtime || !isRuntimeLiveForLifecycle(null, runtime)) {
+        if (baseline) {
+          baseline.sawNonLiveSinceSubmit = true;
+        }
+        continue;
+      }
+      if (op.phase !== "resumed") continue;
+
+      const current = runtimeFreshnessOf(runtime);
+      const provedFreshAfterOperation = Boolean(
+        baseline &&
+          (baseline.sawNonLiveSinceSubmit ||
+            !baseline.baselineLive ||
+            (current.startedAt !== null &&
+              (baseline.baselineStartedAt === null ||
+                current.startedAt > baseline.baselineStartedAt)) ||
+            (current.lastHeartbeat !== null &&
+              (baseline.baselineLastHeartbeat === null ||
+                current.lastHeartbeat > baseline.baselineLastHeartbeat)) ||
+            (current.reportRevision !== null &&
+              (baseline.baselineReportRevision === null ||
+                current.reportRevision > baseline.baselineReportRevision))),
+      );
+      if (provedFreshAfterOperation) {
         this.operations.delete(key);
+        this.operationBaselines.delete(key);
         changed = true;
       }
     }
@@ -732,6 +809,7 @@ export class AgentLifecycleTracker {
   ): void {
     const key = agentLifecycleTargetKey(gatewayUrl, agentId, sessionId);
     this.cancelPoll(key);
+    this.operationBaselines.delete(key);
     if (this.operations.delete(key)) {
       this.publish();
     }
@@ -741,6 +819,8 @@ export class AgentLifecycleTracker {
     for (const key of Array.from(this.polls.keys())) {
       this.cancelPoll(key);
     }
+    this.latestCanonicalRuntimes.clear();
+    this.operationBaselines.clear();
     if (this.operations.size > 0) {
       this.operations.clear();
       this.publish();
@@ -759,6 +839,7 @@ export class AgentLifecycleTracker {
       target.sessionId,
     );
     const existing = this.operations.get(key);
+    let reusedIdempotencyKey: string | null = null;
     if (existing && isActiveLifecyclePhase(existing.phase)) {
       // Only Stop may preempt an active Restart (independent of serial launch lane).
       if (!(action === "stop" && existing.action === "restart")) {
@@ -766,14 +847,46 @@ export class AgentLifecycleTracker {
       }
       // Supersede the previous Restart poll cleanly before dispatching Stop.
       this.cancelPoll(key);
+    } else if (existing && existing.phase === "unknown") {
+      if (action === "stop" && existing.action !== "stop") {
+        // Independent newer Stop preemption may mint its own fresh operation.
+        this.cancelPoll(key);
+      } else if (action === existing.action) {
+        if (existing.commandId !== null) {
+          // Already accepted with a known commandId: resume polling instead of
+          // minting a duplicate command.
+          this.startPolling(key, existing, context);
+          return existing;
+        }
+        // Lost 202 receipt after uncertain dispatch: retry the exact frozen
+        // request with the SAME Idempotency-Key so no second command is minted.
+        reusedIdempotencyKey = existing.idempotencyKey;
+        this.cancelPoll(key);
+      } else {
+        // Refuse a different non-Stop action while prior outcome is unconfirmed.
+        return existing;
+      }
     } else {
       this.cancelPoll(key);
     }
 
     const now = this.options.now ?? Date.now;
-    const idempotencyKey = (
-      this.options.generateKey ?? generateLifecycleIdempotencyKey
-    )(action);
+    const idempotencyKey =
+      reusedIdempotencyKey ??
+      (this.options.generateKey ?? generateLifecycleIdempotencyKey)(action);
+
+    if (!reusedIdempotencyKey || !this.operationBaselines.has(key)) {
+      const prior = this.latestCanonicalRuntimes.get(key);
+      this.operationBaselines.set(key, {
+        // Restart always targets a running process; if no prior sample was
+        // cached yet, still require positive post-restart freshness proof.
+        baselineLive: prior ? prior.live : action !== "resume",
+        baselineStartedAt: prior?.startedAt ?? null,
+        baselineLastHeartbeat: prior?.lastHeartbeat ?? null,
+        baselineReportRevision: prior?.reportRevision ?? null,
+        sawNonLiveSinceSubmit: false,
+      });
+    }
 
     const pending: AgentLifecycleOperation = {
       gatewayUrl: target.gatewayUrl,
@@ -819,7 +932,7 @@ export class AgentLifecycleTracker {
       }
       const message = error instanceof Error ? error.message : String(error ?? "Request failed");
       const rejected =
-        /\b40[01349]\b|not_running|forbidden|unauthorized|rejected|cancelled|scope changed/i.test(
+        /\b40[01349]\b|not_running|forbidden|unauthorized|Operator lifecycle authority required|Gateway session scope changed|Gateway operator changed|Sign-in is in progress|agent gateway no longer matches/i.test(
           message,
         );
       const settled: AgentLifecycleOperation = {

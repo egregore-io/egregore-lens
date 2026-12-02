@@ -1635,7 +1635,6 @@ class NexusBackend:
         url: str,
         *,
         captured_scope: tuple[str, NexusAuth] | None = None,
-        allow_cookie_probe: bool = True,
     ) -> bool:
         if getattr(self, "_login_in_progress", 0) > 0:
             return False
@@ -1652,17 +1651,30 @@ class NexusBackend:
         cached = cache.get(key)
         if cached is not None:
             return cached
-        bearer = auth.bearer if auth is not None else self._scoped_bearer(url)
-        if not allow_cookie_probe and not bearer:
-            # Cookie sessions prove principal during login()'s /api/v1/whoami read;
-            # fail closed on status() rather than issuing an unexpected probe.
-            return False
+        probe_scope = captured_scope
+        if probe_scope is None:
+            bearer = self._scoped_bearer(url)
+            cookie, csrf = self._scoped_pair(url)
+            probe_scope = (
+                url,
+                NexusAuth(
+                    bearer=bearer,
+                    human_cookie=cookie,
+                    csrf_token=csrf,
+                    gateway=url,
+                ),
+            )
         try:
             whoami = await self._get(
                 "/api/v1/whoami",
-                **({"captured_scope": captured_scope} if captured_scope is not None else {}),
+                captured_scope=probe_scope,
             )
         except Exception:  # noqa: BLE001 — fail closed when principal cannot be proved
+            return False
+        if (
+            getattr(self, "_login_in_progress", 0) > 0
+            or self._operator_lifecycle_cache_key(url, auth=auth) != key
+        ):
             return False
         authorized = self._is_verified_human_lifecycle_whoami(whoami)
         cache[key] = authorized
@@ -1683,9 +1695,7 @@ class NexusBackend:
             )
         write_auth = self._write_authenticated(url)
         lifecycle_authorized = (
-            await self._resolve_operator_lifecycle_authority(
-                url, allow_cookie_probe=False
-            )
+            await self._resolve_operator_lifecycle_authority(url)
             if portable.connected and write_auth
             else False
         )

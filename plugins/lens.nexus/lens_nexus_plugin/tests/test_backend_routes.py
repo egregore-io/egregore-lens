@@ -2521,7 +2521,8 @@ def test_delete_agent_rejects_stale_source_generation_during_and_after_same_gate
                     json={"ok": True},
                 )
             if request.url.path == "/api/v1/whoami":
-                whoami_entered.set()
+                if "nexus_human=new_cookie" in request.headers.get("cookie", ""):
+                    whoami_entered.set()
                 return httpx.Response(200, json={"name": "new-human"})
             if request.method == "DELETE" and request.url.path == "/api/v1/agents/a_hugo":
                 delete_requests.append(request)
@@ -2529,6 +2530,10 @@ def test_delete_agent_rejects_stale_source_generation_during_and_after_same_gate
             return httpx.Response(404, json={})
 
         _mock_async_client(monkeypatch, handler)
+
+        before_status = await backend.status(NexusEmptyArgs(), object())
+        old_generation = before_status.source_generation
+        assert old_generation
 
         # Wrap backend._get so we can pause right after cookie install inside login(),
         # while /api/v1/whoami is still pending.
@@ -2541,10 +2546,6 @@ def test_delete_agent_rejects_stale_source_generation_during_and_after_same_gate
             return await original_get(path, *args, **kwargs)
 
         monkeypatch.setattr(backend, "_get", gated_get)
-
-        before_status = await backend.status(NexusEmptyArgs(), object())
-        old_generation = before_status.source_generation
-        assert old_generation
 
         login_task = asyncio.create_task(
             backend.login(NexusLoginArgs(name="new-human", password="pw"), object())

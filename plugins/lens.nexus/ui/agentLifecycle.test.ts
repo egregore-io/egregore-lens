@@ -381,6 +381,115 @@ describe("T-795 AgentLifecycleTracker", () => {
     });
   });
 
+  it("review: a second lifecycle gesture after the 202 is lost cannot mint a second operation", async () => {
+    const keys: string[] = [];
+    const transport: LifecycleTransport = {
+      submit: vi.fn(async (args) => {
+        keys.push(args.idempotencyKey);
+        throw new Error("Gateway reply timed out after dispatch");
+      }),
+      readStatus: vi.fn(),
+    };
+    const tracker = new AgentLifecycleTracker(transport, { generateKey: () => `request-${keys.length + 1}` });
+    const target = { gatewayUrl: GATEWAY, agentId: "a_rook", sessionId: "s_rook" };
+    expect((await tracker.submit(target, "restart", CONTEXT)).phase).toBe("unknown");
+    await tracker.submit(target, "restart", CONTEXT);
+    expect(new Set(keys).size).toBe(1);
+  });
+
+  it("review: held active evidence from before a restart cannot clear the rebound wait", async () => {
+    vi.useFakeTimers();
+    const transport: LifecycleTransport = {
+      submit: vi.fn(async () => ({
+        commandId: "cmd_rebound", status: "pending", createdAt: 100, revision: 1, seq: 1,
+      })),
+      readStatus: vi.fn(async () => ({
+        commandId: "cmd_rebound", agentId: "a_rook", sessionId: "s_rook",
+        action: "restart", phase: "resumed", revision: 2,
+      })),
+    };
+    const tracker = new AgentLifecycleTracker(transport, { activePollMs: 50, waitingPollMs: 50 });
+    const heldBeforeRestart = { ...RUNTIME_LIVE };
+    tracker.reconcileCanonicalRuntimes(GATEWAY, [heldBeforeRestart]);
+    await tracker.submit({ gatewayUrl: GATEWAY, agentId: "a_rook", sessionId: "s_rook" }, "restart", CONTEXT);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tracker.getOperation(GATEWAY, "a_rook", "s_rook")?.phase).toBe("resumed");
+    tracker.reconcileCanonicalRuntimes(GATEWAY, [heldBeforeRestart]);
+    expect(tracker.getOperation(GATEWAY, "a_rook", "s_rook")?.phase).toBe("resumed");
+
+    // A genuinely fresh post-restart runtime (newer startedAt) clears the rebound wait.
+    tracker.reconcileCanonicalRuntimes(GATEWAY, [
+      { ...RUNTIME_LIVE, startedAt: 1700000009999 },
+    ]);
+    expect(tracker.getOperation(GATEWAY, "a_rook", "s_rook")).toBeNull();
+  });
+
+  it("resumes polling an already-known commandId after unknown instead of minting a duplicate, while Stop still preempts", async () => {
+    vi.useFakeTimers();
+    const keys: string[] = [];
+    let pollAttempt = 0;
+    const transport: LifecycleTransport = {
+      submit: vi.fn(async (args) => {
+        keys.push(args.idempotencyKey);
+        return {
+          commandId: args.action === "restart" ? "cmd_known" : "cmd_stop_preempt",
+          status: "pending",
+          createdAt: 100,
+          revision: 1,
+          seq: keys.length,
+        };
+      }),
+      readStatus: vi.fn(async (args) => {
+        pollAttempt += 1;
+        if (args.commandId === "cmd_known") {
+          return {
+            commandId: "cmd_known",
+            agentId: "a_rook",
+            sessionId: "s_rook",
+            action: "restart",
+            phase: pollAttempt === 1 ? "unknown" : "waiting_for_idle",
+            reason: pollAttempt === 1 ? "exit_unconfirmed" : "busy",
+            revision: pollAttempt,
+          };
+        }
+        return {
+          commandId: "cmd_stop_preempt",
+          agentId: "a_rook",
+          sessionId: "s_rook",
+          action: "stop",
+          phase: "stopped",
+          reason: "operator_stopped",
+          revision: 2,
+        };
+      }),
+    };
+    const tracker = new AgentLifecycleTracker(transport, {
+      activePollMs: 50,
+      waitingPollMs: 50,
+      generateKey: (action) => `${action}-${keys.length + 1}`,
+    });
+    const target = { gatewayUrl: GATEWAY, agentId: "a_rook", sessionId: "s_rook" };
+
+    await tracker.submit(target, "restart", CONTEXT);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tracker.getOperation(GATEWAY, "a_rook", "s_rook")?.phase).toBe("unknown");
+
+    // Second Restart with already-known commandId polls cmd_known instead of POSTing a second command.
+    await tracker.submit(target, "restart", CONTEXT);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(transport.submit).toHaveBeenCalledTimes(1);
+    expect(tracker.getOperation(GATEWAY, "a_rook", "s_rook")?.phase).toBe("waiting_for_idle");
+
+    // Independent Stop still preempts cleanly with its own key.
+    await tracker.submit(target, "stop", CONTEXT);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(transport.submit).toHaveBeenCalledTimes(2);
+    expect(tracker.getOperation(GATEWAY, "a_rook", "s_rook")).toMatchObject({
+      action: "stop",
+      phase: "stopped",
+    });
+  });
+
   it("never auto-retries unknown exit_unconfirmed and clears operations on authority change", async () => {
     vi.useFakeTimers();
     const transport: LifecycleTransport = {

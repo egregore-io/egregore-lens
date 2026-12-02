@@ -722,7 +722,6 @@ function makeLiveConversation(ui: NexusUi) {
       if (
         mode !== "session" ||
         !expectedRuntimeGateway ||
-        sessionLifecycleOp?.phase !== "resumed" ||
         runtimeSnapshot?.phase !== "ready" ||
         !runtimeSnapshot.runtime
       ) {

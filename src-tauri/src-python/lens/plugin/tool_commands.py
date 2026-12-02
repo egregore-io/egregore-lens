@@ -117,7 +117,15 @@ class PluginToolsService(CommandService):
     @register_command
     async def tools_call(self, body: ToolsCallArgs, app_handle: Any) -> dict[str, Any]:
         caller = body.caller.to_caller()
-        timeout_s = 120.0 if body.approvalTimeoutMs is None else body.approvalTimeoutMs / 1000.0
+        # Align desktop IPC approval wait strictly inside the Electron bridge
+        # invoke deadline so the broker expires cleanly (retiring the card)
+        # rather than racing Electron's worker cancellation.
+        from lens.electron_bridge import INVOKE_TIMEOUT_SECONDS
+
+        bridge_headroom_s = max(1.0, float(INVOKE_TIMEOUT_SECONDS) - 2.0)
+        default_timeout_s = min(25.0, bridge_headroom_s)
+        requested_s = default_timeout_s if body.approvalTimeoutMs is None else body.approvalTimeoutMs / 1000.0
+        timeout_s = max(0.05, min(requested_s, bridge_headroom_s))
         try:
             return await self.registry.call_tool(
                 body.tool,

@@ -974,6 +974,41 @@ class PluginToolPermissionStore:
             raise
 
     @_locked
+    def cancel_permission_request_if_pending(
+        self,
+        request_id: str,
+        *,
+        reason: str = "approval cancelled",
+    ) -> bool:
+        """Atomically retire a pending request when its caller cancels/aborts.
+
+        Prevents any subsequent stale ``resolve(..., remember='always')`` from
+        persisting a new grant for a call that is already gone.
+        """
+        now_ms = int(time.time() * 1000)
+        self._begin()
+        try:
+            updated = self.db.execute(
+                """
+                UPDATE tool_permission_requests
+                SET status = 'expired',
+                    decision = 'deny',
+                    remember = 'once',
+                    resolved_by = 'cancelled',
+                    reason = ?,
+                    resolved_at_ms = ?
+                WHERE request_id = ? AND status = 'pending'
+                """,
+                (reason, now_ms, request_id),
+            ).rowcount
+            self.db.execute("COMMIT")
+            return updated > 0
+        except Exception:
+            if self.db.in_transaction:
+                self.db.execute("ROLLBACK")
+            raise
+
+    @_locked
     def expire_permission_request_if_pending(self, request_id: str) -> dict[str, Any] | None:
         """Mark ``request_id`` expired if still pending; otherwise return its settled state."""
         now_ms = int(time.time() * 1000)
@@ -1161,6 +1196,23 @@ class PluginToolApprovalBroker:
                     },
                 )
             return ApprovalResolution("deny", "once", "approval timed out", "timeout")
+        except BaseException:
+            # Retire the shared SQLite pending row immediately on cancellation
+            # (e.g. Electron bridge deadline or MCP client cancel) so a stale
+            # "Always allow" click can never persist a new grant for a dead call.
+            retired = self.store.cancel_permission_request_if_pending(request.request_id)
+            if retired and app_handle is not None:
+                emit_change(
+                    app_handle,
+                    "plugin_tool_permission_resolved",
+                    {
+                        "requestId": request.request_id,
+                        "decision": "deny",
+                        "remember": "once",
+                        "reason": "approval cancelled",
+                    },
+                )
+            raise
         finally:
             self._pending.pop(request.request_id, None)
 

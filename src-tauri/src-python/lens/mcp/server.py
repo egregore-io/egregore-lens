@@ -396,8 +396,10 @@ def _plugin_tool_descriptors() -> list[dict[str, Any]]:
     """Return MCP tool descriptors from registered plugins, or (before plugin
     backends are loaded) from bundled manifest declarations without importing
     plugin backends, Egregore, or ``lens.runtime.app``."""
+    from lens.appspace import declare_environment
     from lens.plugin.tools import default_tool_registry
 
+    declare_environment()
     registry = default_tool_registry()
     registered = registry.list_tools()
     if registered:
@@ -449,8 +451,10 @@ async def run_tool(
     args = dict(arguments or {})
     APP_HANDLE.drain()
     if spec is None:
+        from lens.appspace import declare_environment
         from lens.plugin.tools import PluginToolError, default_tool_registry
 
+        declare_environment()
         registry = default_tool_registry()
         if registry.get_tool(name) is None:
             _ensure_plugin_tools()

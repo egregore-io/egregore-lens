@@ -740,6 +740,134 @@ async def test_review_approval_revalidates_against_new_deny_rule_and_transaction
 
 
 @pytest.mark.asyncio
+async def test_r2_review_revoking_first_scope_during_second_scope_approval_refuses(
+    action_board_registry: PluginToolRegistry,
+) -> None:
+    registry = action_board_registry
+    admin = _caller("review-r2-admin", "Admin")
+    worker = _caller("review-r2-worker", "Worker")
+    tool = "action_board__update_item"
+    source_scope = "mcp:action_board/write/proj-a"
+    registry.permissions.set_plugin_rule(
+        agent_id=admin.agent_id,
+        plugin_id="lens.action-board",
+        effect="write",
+        decision="allow",
+    )
+    ticket = await registry.call_tool(
+        "action_board__create_item",
+        {"title": "Move me", "projectId": "proj-a"},
+        admin,
+    )
+    registry.permissions.set_tool_rule(
+        agent_id=worker.agent_id,
+        tool_name=tool,
+        scope_pattern=source_scope,
+        decision="allow",
+    )
+    call = asyncio.create_task(
+        registry.call_tool(
+            tool,
+            {"itemId": ticket["structuredContent"]["item"]["id"], "projectId": "proj-b"},
+            worker,
+            approval_timeout_s=2,
+        )
+    )
+    pending = await _wait_for_pending_tool_approval(registry)
+    assert pending["resourceScope"] == "mcp:action_board/write/proj-b"
+    assert registry.permissions.revoke_tool_rule(
+        agent_id=worker.agent_id,
+        tool_name=tool,
+        scope_pattern=source_scope,
+    )
+    assert (
+        registry.permissions.evaluate(
+            worker,
+            plugin_id="lens.action-board",
+            tool_name=tool,
+            effect="write",
+            resource_scope=source_scope,
+        ).decision
+        == "ask"
+    )
+    registry.approvals.resolve(pending["requestId"], "allow", remember="once")
+    with pytest.raises(ToolPermissionDeniedError):
+        await call
+    saved = await registry.call_tool(
+        "action_board__get_item",
+        {"itemId": ticket["structuredContent"]["item"]["id"]},
+        admin,
+    )
+    assert saved["structuredContent"]["item"]["egregoreProjectId"] == "proj-a"
+
+
+@pytest.mark.asyncio
+async def test_r2_review_cancelled_call_expires_pending_shared_approval(
+    action_board_registry: PluginToolRegistry,
+) -> None:
+    registry = action_board_registry
+    worker = _caller("review-r2-cancel-worker", "Worker")
+    call = asyncio.create_task(
+        registry.call_tool(
+            "action_board__create_item",
+            {"title": "Canceled write", "projectId": "proj-a"},
+            worker,
+            approval_timeout_s=2,
+        )
+    )
+    pending = await _wait_for_pending_tool_approval(registry)
+    call.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await call
+    with pytest.raises(RuntimeError, match="not found or already settled"):
+        registry.approvals.resolve(pending["requestId"], "allow", remember="always")
+    assert (
+        registry.permissions.evaluate(
+            worker,
+            plugin_id="lens.action-board",
+            tool_name="action_board__create_item",
+            effect="write",
+            resource_scope="mcp:action_board/write/proj-a",
+        ).decision
+        == "ask"
+    )
+    assert not registry.approvals.list_pending()
+
+
+@pytest.mark.asyncio
+async def test_r3_followups_disabled_tool_during_wait_and_egregore_data_home_alias(
+    action_board_registry: PluginToolRegistry,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 1. Disabling the plugin while an approval is pending refuses dispatch after allow.
+    registry = action_board_registry
+    worker = _caller("review-r3-disable-worker", "Worker")
+    call = asyncio.create_task(
+        registry.call_tool(
+            "action_board__create_item",
+            {"title": "Disabled mid-wait", "projectId": "proj-a"},
+            worker,
+            approval_timeout_s=2,
+        )
+    )
+    pending = await _wait_for_pending_tool_approval(registry)
+    registry.set_plugin_enabled("lens.action-board", False)
+    registry.approvals.resolve(pending["requestId"], "allow", remember="once")
+    with pytest.raises(ToolNotFoundError):
+        await call
+    registry.set_plugin_enabled("lens.action-board", True)
+
+    # 2. Canonical appspace resolver honors EGREGORE_LENS_DATA_HOME when LENS_DATA_HOME is unset.
+    from lens.plugin.tools import _default_permissions_db_path
+
+    alt_root = tmp_path / "egregore-alt-root"
+    monkeypatch.delenv("LENS_DATA_HOME", raising=False)
+    monkeypatch.setenv("EGREGORE_LENS_DATA_HOME", str(alt_root))
+    assert _default_permissions_db_path() == alt_root / "plugin-tools" / "permissions.sqlite3"
+
+
+@pytest.mark.asyncio
 async def test_review_mcp_default_ask_round_trip_across_processes(
     isolated_env: Path,
     monkeypatch: pytest.MonkeyPatch,

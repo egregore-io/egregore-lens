@@ -1,8 +1,9 @@
 import "./ask-user.css";
 import { QuestionReference } from "../../references/chips/QuestionReference";
-import { useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { ChevronDown, Circle, CircleDot, MessageSquare, Square, SquareCheck } from "lucide-react";
 import { Button, Identicon, Input } from "@/ui/design/primitives";
+import { AuxActionCardPager } from "../composer/AuxActionCardFrame";
 import { AskUserThread } from "./AskUserThread";
 import { useAskUserState, type AskUserElementPayload, type AskUserInstance } from "./useAskUserState";
 import { postAskUserAnswers } from "./postAskUserAnswers";
@@ -101,6 +102,8 @@ function QuestionSection({
   discussion,
   readOnly,
   answer,
+  discussing,
+  onToggleDiscussing,
   onChange,
 }: {
   question: AskUserQuestion;
@@ -110,11 +113,12 @@ function QuestionSection({
   discussion: ReactNode;
   readOnly: boolean;
   answer: AskUserAnswers[string] | undefined;
+  discussing: boolean;
+  onToggleDiscussing(): void;
   onChange(next: AskUserQuestionDraft): void;
 }) {
   const questionId = useId();
   const [expanded, setExpanded] = useState(true);
-  const [discussing, setDiscussing] = useState(false);
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const otherRef = useRef<HTMLInputElement | null>(null);
   const otherChosen = draft.other !== null;
@@ -198,7 +202,14 @@ function QuestionSection({
         ) : null}
         <Button size="xs" variant="ghost" aria-label={`Discuss ${question.header}${count ? `, ${count} comments` : ""}`}
           title="Discuss" aria-expanded={discussing && expanded}
-          onClick={() => { setDiscussing(!(discussing && expanded)); setExpanded(true); }}>
+          onClick={() => {
+            if (!expanded) {
+              setExpanded(true);
+              if (!discussing) onToggleDiscussing();
+            } else {
+              onToggleDiscussing();
+            }
+          }}>
           <MessageSquare aria-hidden="true" />{count > 0 ? count : null}
         </Button>
       </div>
@@ -286,62 +297,138 @@ function AskUserBody({ instance }: InteractiveElementRenderProps<AskUserElementP
   const readOnly = phase !== "pending";
   const sendPrompt = readOnly ? undefined : instance.host.sendPrompt;
   const answered = Object.keys(answers).length;
+  const paged = !readOnly && set.questions.length > 1;
+  const maxPage = Math.max(0, set.questions.length - 1);
+  const [pageState, setPageState] = useState<{ key: string; index: number }>(() => ({ key, index: 0 }));
+  const [openDiscussions, setOpenDiscussions] = useState<Record<string, boolean>>({});
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const pendingPagerFocusRef = useRef<"prev" | "next" | null>(null);
+  const pendingQuestionFocusRef = useRef(false);
+
+  const pageIndex =
+    pageState.key === key ? Math.max(0, Math.min(pageState.index, maxPage)) : 0;
+  const isFirstPage = pageIndex === 0;
+  const isLastPage = pageIndex >= maxPage;
+
+  const goToPage = (nextIndex: number) => {
+    setPageState({
+      key,
+      index: Math.max(0, Math.min(nextIndex, maxPage)),
+    });
+  };
+
+  useLayoutEffect(() => {
+    if (!pendingQuestionFocusRef.current) return;
+    pendingQuestionFocusRef.current = false;
+    const focusable = rootRef.current?.querySelector<HTMLElement>(
+      '[role="radio"][tabindex="0"]:not(:disabled), [role="checkbox"][tabindex="0"]:not(:disabled), .lens-ask-other:not(:disabled)',
+    );
+    focusable?.focus();
+  }, [key, pageIndex]);
+
+  const visibleQuestions = paged ? [set.questions[pageIndex]!] : set.questions;
 
   function send() {
     if (!sendPrompt || !answered) return;
     void post(() => postAskUserAnswers(sendPrompt, key, set, answers));
   }
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-    if (event.key !== "Enter" || event.defaultPrevented || event.nativeEvent.isComposing ||
+    if (!sendPrompt || sending || event.key !== "Enter" || event.defaultPrevented || event.nativeEvent.isComposing ||
         event.altKey || event.metaKey || event.ctrlKey || event.shiftKey || event.repeat) return;
     const target = event.target as HTMLElement;
     if (!target.closest('[role="radio"], [role="checkbox"], .lens-ask-other')) return;
     event.preventDefault();
+    if (paged && !isLastPage) {
+      pendingQuestionFocusRef.current = true;
+      goToPage(pageIndex + 1);
+      return;
+    }
     send();
   }
 
   return (
-    <div className="lens-ask" data-phase={phase} data-testid="ask-user-element" onKeyDown={onKeyDown}>
-      {set.questions.map((question) => (
-        <QuestionSection
-          key={question.id}
-          question={question}
-          draft={drafts[question.id]!}
-          disabled={!sendPrompt || sending}
-          count={questionValue(threads, question.id)?.length ?? 0}
-          discussion={
-            <AskUserThread
-              set={set}
-              question={question}
-              agentName={agentName}
-              draftKey={key}
-              entries={questionValue(threads, question.id) ?? []}
-              sendPrompt={sending ? undefined : sendPrompt}
-            />
-          }
-          readOnly={readOnly}
-          answer={questionValue(answers, question.id)}
-          onChange={(next) => setAskUserQuestionDraft(key, question.id, next)}
-        />
-      ))}
-      {!sendPrompt ? null : (
+    <div
+      ref={rootRef}
+      className="lens-ask"
+      data-phase={phase}
+      data-paged={paged ? "true" : "false"}
+      data-testid="ask-user-element"
+      onKeyDown={onKeyDown}
+    >
+      {visibleQuestions.map((question) => {
+        const discussionKey = `${key}\u0000${question.id}`;
+        return (
+          <QuestionSection
+            key={question.id}
+            question={question}
+            draft={drafts[question.id]!}
+            disabled={!sendPrompt || sending}
+            count={questionValue(threads, question.id)?.length ?? 0}
+            discussing={Boolean(openDiscussions[discussionKey])}
+            onToggleDiscussing={() =>
+              setOpenDiscussions((prev) => ({
+                ...prev,
+                [discussionKey]: !prev[discussionKey],
+              }))
+            }
+            discussion={
+              <AskUserThread
+                set={set}
+                question={question}
+                agentName={agentName}
+                draftKey={key}
+                entries={questionValue(threads, question.id) ?? []}
+                sendPrompt={sending ? undefined : sendPrompt}
+              />
+            }
+            readOnly={readOnly}
+            answer={questionValue(answers, question.id)}
+            onChange={(next) => setAskUserQuestionDraft(key, question.id, next)}
+          />
+        );
+      })}
+      {!sendPrompt && !paged ? null : (
         <div className="lens-ask-footer">
-          <span className="lens-ask-hints" aria-hidden="true">
-            <kbd>1–4</kbd> choose · <kbd>Enter</kbd> send · <kbd>Esc</kbd> collapse
-          </span>
+          {sendPrompt ? (
+            <span className="lens-ask-hints" aria-hidden="true">
+              <kbd>1–4</kbd> choose · <kbd>Enter</kbd> {paged && !isLastPage ? "next" : "send"} · <kbd>Esc</kbd> collapse
+            </span>
+          ) : null}
           {failed ? (
             <span className="lens-ask-error" role="status">
               Could not send answers. Try again.
             </span>
           ) : null}
-          <Button
-            variant="primary"
-            size="sm"
-            disabled={answered === 0 || sending}
-            onClick={send}
-          >
-            {sending ? "Sending…" : "Send answers"}
-          </Button>
+          <div className="lens-ask-footer-actions">
+            {paged ? (
+              <AuxActionCardPager
+                variant="labeled"
+                format="of"
+                index={pageIndex}
+                count={set.questions.length}
+                onPrev={isFirstPage || sending ? undefined : () => goToPage(pageIndex - 1)}
+                onNext={isLastPage || sending ? undefined : () => goToPage(pageIndex + 1)}
+                prevLabel="Back"
+                nextLabel="Next"
+                prevTitle="Previous question"
+                nextTitle="Next question"
+                countAriaLabel={`Question ${pageIndex + 1} of ${set.questions.length}`}
+                pendingFocusRef={pendingPagerFocusRef}
+                className="lens-ask-pager"
+                nextButtonClassName={sendPrompt && !isLastPage ? "lens-ask-next-primary" : undefined}
+              />
+            ) : null}
+            {sendPrompt ? (
+              <Button
+                variant={paged && !isLastPage ? "ghost" : "primary"}
+                size="sm"
+                disabled={answered === 0 || sending}
+                onClick={send}
+              >
+                {sending ? "Sending…" : "Send answers"}
+              </Button>
+            ) : null}
+          </div>
         </div>
       )}
     </div>

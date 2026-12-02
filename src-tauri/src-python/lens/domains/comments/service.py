@@ -21,6 +21,9 @@ from lens.schemas import (
     CommentFileChangesListResult,
     CommentFileObserveArgs,
     CommentFileObserveResult,
+    CommentFileOwnerGetArgs,
+    CommentFileOwnerResult,
+    CommentFileOwnerSetArgs,
     CommentLatestEntry,
     CommentReceipt,
     CommentReceiptArgs,
@@ -156,6 +159,22 @@ class CommentsService(CommandService):
         """wire: comments.file_changes_list"""
         from lens.domains.comments.file_threads import comment_file_changes_list_impl
         return await comment_file_changes_list_impl(body, app_handle)
+
+    @register_command
+    async def file_owner_get(
+        self, body: CommentFileOwnerGetArgs, app_handle: "AppHandle",
+    ) -> CommentFileOwnerResult:
+        """wire: comments.file_owner_get"""
+        from lens.domains.comments.file_ownership import comment_file_owner_get_impl
+        return await comment_file_owner_get_impl(body, app_handle)
+
+    @register_command
+    async def file_owner_set(
+        self, body: CommentFileOwnerSetArgs, app_handle: "AppHandle",
+    ) -> CommentFileOwnerResult:
+        """wire: comments.file_owner_set"""
+        from lens.domains.comments.file_ownership import comment_file_owner_set_impl
+        return await comment_file_owner_set_impl(body, app_handle)
 
     @register_command
     async def review_open(self, body: ReviewOpenArgs, app_handle: "AppHandle") -> ReviewFile:

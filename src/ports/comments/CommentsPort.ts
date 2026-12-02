@@ -110,6 +110,24 @@ export type CommentFileChangesPageView = {
   olderChanges: number | null;
 };
 
+/** One file's owner: either a linked/named agent or a human (e.g. Earl). */
+export type CommentFileOwnerView = {
+  kind: "agent" | "human";
+  id: string;
+  label: string;
+  recipient?: CommentRecipientInput | null;
+};
+
+/** Resolved file ownership and where it is persisted. */
+export type CommentFileOwnershipView = {
+  path: string;
+  storageKind: "frontmatter" | "record";
+  owner: CommentFileOwnerView | null;
+  source: "frontmatter" | "record" | "mockup_owner" | "none";
+  projectId: string | null;
+  contentHash: string | null;
+};
+
 /**
  * What a thread is about, as the host knows it. `alias` and `title` on a task
  * are display hints for the subject chip only; they are never stored.
@@ -495,6 +513,14 @@ export interface CommentsPort {
     path: string,
     options?: { olderThan?: number; limit?: number },
   ): Promise<CommentFileChangesPageView>;
+  /** File ownership: read the file's owner and storage provenance. */
+  getFileOwner?(path: string): Promise<CommentFileOwnershipView>;
+  /** File ownership: assign or clear the file's owner (front matter or Lens record). */
+  setFileOwner?(
+    path: string,
+    owner: CommentFileOwnerView | null,
+    options?: { expectedContentHash?: string | null },
+  ): Promise<CommentFileOwnershipView>;
   /** Committed changes; the returned function is idempotent. */
   subscribe(listener: (change: CommentsChange) => void): () => void;
 }

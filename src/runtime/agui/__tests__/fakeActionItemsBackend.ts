@@ -208,6 +208,8 @@ export function domainCommentsRuntime(): LensCommentsRuntime {
     recordReceipt: domain.recordCommentReceipt,
     observeFile: domain.observeCommentFile,
     listFileChanges: domain.listCommentFileChanges,
+    getFileOwner: domain.getCommentFileOwner,
+    setFileOwner: domain.setCommentFileOwner,
   };
 }
 

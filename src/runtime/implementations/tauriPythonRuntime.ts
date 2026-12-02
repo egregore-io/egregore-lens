@@ -198,6 +198,8 @@ export function createTauriPythonRuntime(): LensRuntimeContract {
       recordReceipt: domain.recordCommentReceipt,
       observeFile: domain.observeCommentFile,
       listFileChanges: domain.listCommentFileChanges,
+      getFileOwner: domain.getCommentFileOwner,
+      setFileOwner: domain.setCommentFileOwner,
     },
     profiles: {
       list: domain.listProfiles,

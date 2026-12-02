@@ -13,10 +13,14 @@ import { useProjectCommentDelivery } from "@/stores/extensions/commentDelivery";
 import { useSessionStore } from "@/stores/session/sessions";
 import { useLayoutPort } from "@/stores/workbench/layout";
 import {
+  canDeliver,
   detachedListItem,
   FileChangeLog,
   FileCommentPanel,
+  FileOwnerChip,
+  FileOwnershipBar,
   useFileComments,
+  useFileOwnership,
   type FileCommentFocus,
   type FileReaderComments,
 } from "@/ui/features/comments/fileReader";
@@ -70,32 +74,75 @@ export function fileCommentProjectId({
 export function useFileReaderComments({
   file,
   historical,
+  dirty = false,
   refreshFile,
 }: {
   file: WorkspaceFileReadResult | null;
   /** An earlier version is shown: no comments on it. */
   historical: boolean;
+  /** True when the active file editor has unsaved edits (blocks front-matter owner writes). */
+  dirty?: boolean;
   refreshFile: (path: string) => Promise<unknown>;
-}): { margin: FileReaderComments | null; panel: ReactNode; close: () => void } {
+}): {
+  margin: FileReaderComments | null;
+  panel: ReactNode;
+  close: () => void;
+  ownerControl: ReactNode;
+  ownershipBar: ReactNode;
+} {
   const port = useRuntimeCommentsPort();
   const path = commentablePath(file, historical);
+  const ownerPath = !historical && file?.path?.startsWith("/") ? file.path : null;
   const reload = useCallback(() => {
-    if (path) void refreshFile(path).catch(() => undefined);
-  }, [path, refreshFile]);
+    const targetPath = path ?? ownerPath;
+    if (targetPath) void refreshFile(targetPath).catch(() => undefined);
+  }, [ownerPath, path, refreshFile]);
   const comments = useFileComments(port, path, reload);
   const activeProjectId = useActiveProjectId();
+  const [ownerProjectState, setOwnerProjectState] = useState<{ path: string | null; projectId: string | null; settled: boolean }>({
+    path: null,
+    projectId: null,
+    settled: false,
+  });
+  const effectiveFileProjectId =
+    comments.projectId ?? (ownerProjectState.path === ownerPath ? ownerProjectState.projectId : null);
+  const effectiveSettled =
+    comments.projectSettled || (path === null && ownerProjectState.path === ownerPath && ownerProjectState.settled);
   const projectId = fileCommentProjectId({
-    fileProjectId: comments.projectId,
-    settled: comments.projectSettled,
+    fileProjectId: effectiveFileProjectId,
+    settled: effectiveSettled,
     activeProjectId,
   });
   const projectDelivery = useProjectCommentDelivery({ projectId });
   // Outside every linked folder with no active project there are no agents:
   // comments are saved here only, with no send controls.
   const delivery: CommentDelivery | null = projectId ? projectDelivery : null;
+  const ownership = useFileOwnership({
+    port,
+    path: ownerPath,
+    contentHash: file?.content_hash ?? null,
+    marks: comments.marks,
+    delivery,
+    onFrontmatterSaved: reload,
+    onCommentsUpdated: comments.refresh,
+  });
+  useEffect(() => {
+    if (!ownerPath || !ownership.ownership || ownership.ownership.path !== ownerPath) return;
+    setOwnerProjectState((current) =>
+      current.path === ownerPath &&
+      current.projectId === ownership.ownership!.projectId &&
+      current.settled
+        ? current
+        : { path: ownerPath, projectId: ownership.ownership!.projectId, settled: true },
+    );
+  }, [ownerPath, ownership.ownership]);
+  const [ownerPickerOpen, setOwnerPickerOpen] = useState(false);
+  useEffect(() => {
+    setOwnerPickerOpen(false);
+  }, [ownerPath]);
   // A new thread on a file in no linked folder names the project whose
   // agents it offers; a linked folder's project is the backend's to find.
-  const subjectProjectId = comments.projectId ? null : projectId;
+  const subjectProjectId = effectiveFileProjectId ? null : projectId;
   const [focus, setFocus] = useState<FileCommentFocus | null>(null);
   // The code view's refusal of new exact-line comments (draft differs from the saved file).
   const [sourceBlocked, setSourceBlocked] = useState<string | null>(null);
@@ -146,13 +193,15 @@ export function useFileReaderComments({
       focus={panelFocus}
       marks={comments.marks}
       port={port}
-      delivery={delivery}
+      delivery={ownership.ownerDelivery ?? delivery}
       projectId={subjectProjectId}
       contents={file?.contents ?? null}
       contentHash={file?.content_hash}
       truncated={file?.truncated === true}
       sourceBlocked={sourceBlocked}
       readSaved={readSaved}
+      fileOwner={ownership.ownership?.owner ?? null}
+      fileOwnerSettled={Boolean(ownership.ownership)}
       onClose={close}
       onFocus={setFocus}
     />
@@ -178,5 +227,41 @@ export function useFileReaderComments({
       onOpenThread={(threadAlias) => setFocus({ kind: "thread", path: current.path, threadAlias })}
     />
   ) : null;
-  return { margin, panel, close };
+  const ownershipSupported = Boolean(ownerPath && port && typeof port.getFileOwner === "function");
+  const ownerDisabledReason =
+    dirty && ownership.ownership?.storageKind === "frontmatter"
+      ? "Save or discard edits before changing front-matter owner"
+      : null;
+  const ownerControl = ownershipSupported ? (
+    <FileOwnerChip
+      ownership={ownership.ownership}
+      targets={delivery?.targets ?? []}
+      pmLinkId={delivery?.projectManagerLinkId ?? null}
+      loading={ownership.loading}
+      saving={ownership.saving}
+      disabledReason={ownerDisabledReason}
+      error={ownership.error}
+      open={ownerPickerOpen}
+      onOpenChange={setOwnerPickerOpen}
+      onSelectOwner={(next) => void ownership.setOwner(next)}
+    />
+  ) : null;
+  const ownershipBar = ownershipSupported ? (
+    <FileOwnershipBar
+      ownership={ownership.ownership}
+      ownerTarget={ownership.ownerTarget}
+      pmTarget={ownership.pmTarget}
+      unsentCount={ownership.unsent.length}
+      lastBatchSent={ownership.lastBatchSent}
+      batchSending={ownership.batchSending}
+      batchError={ownership.batchError}
+      ownerError={ownership.error}
+      canDeliver={Boolean(port && canDeliver(port) && delivery)}
+      onSendBatch={() => void ownership.sendBatch()}
+      onSaveLocalForHuman={ownership.saveLocalForHuman}
+      onAssignPm={() => void ownership.assignPm()}
+      onOpenOwnerPicker={() => setOwnerPickerOpen(true)}
+    />
+  ) : null;
+  return { margin, panel, close, ownerControl, ownershipBar };
 }

@@ -609,3 +609,48 @@ class CommentFileChangesListResult(BaseModel):
     path: str
     changes: list[CommentFileChange] = []
     before: int | None = None
+
+
+class CommentFileOwner(BaseModel):
+    """Owner of a file: a linked/named agent or a human (e.g. Earl)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: str
+    id: str
+    label: str
+    recipient: CommentRecipientIdentity | None = None
+
+
+class CommentFileOwnerGetArgs(BaseModel):
+    """``comments.file_owner_get``: read a file's owner and storage provenance."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    path: str
+
+
+class CommentFileOwnerSetArgs(BaseModel):
+    """``comments.file_owner_set``: assign or clear a file's owner.
+
+    Markdown files store ``owner:`` in YAML front matter (checked against
+    ``expected_content_hash`` when provided). Non-Markdown files store ownership
+    in Lens SQLite (``file_owners``).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    path: str
+    owner: CommentFileOwner | None = None
+    expected_content_hash: str | None = None
+
+
+class CommentFileOwnerResult(BaseModel):
+    path: str
+    #: ``frontmatter`` for Markdown files; ``record`` for PDF/HTML/image/code.
+    storage_kind: str
+    owner: CommentFileOwner | None = None
+    #: ``frontmatter`` | ``record`` | ``mockup_owner`` | ``none``.
+    source: str
+    project_id: str | None = None
+    content_hash: str | None = None

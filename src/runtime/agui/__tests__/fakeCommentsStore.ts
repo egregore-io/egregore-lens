@@ -357,6 +357,26 @@ export function createFakeCommentsStore({
         await maybeHold(command);
         return { path: String(args.path ?? ""), changes: [], before: null };
       }
+      case "comments.file_owner_get": {
+        const path = String(args.path ?? "");
+        const storage_kind = /\.(md|markdown|mdx)$/i.test(path) ? "frontmatter" : "record";
+        await maybeHold(command);
+        return { path, storage_kind, owner: null, source: "none", project_id: null, content_hash: null };
+      }
+      case "comments.file_owner_set": {
+        const path = String(args.path ?? "");
+        const storage_kind = /\.(md|markdown|mdx)$/i.test(path) ? "frontmatter" : "record";
+        const owner = (args.owner as Record<string, unknown> | null) ?? null;
+        await maybeHold(command);
+        return {
+          path,
+          storage_kind,
+          owner,
+          source: owner ? storage_kind : "none",
+          project_id: null,
+          content_hash: null,
+        };
+      }
       case "comments.entries_list": {
         const thread = requireThread(command, args.thread_id);
         const limit = Number(args.limit ?? 50);

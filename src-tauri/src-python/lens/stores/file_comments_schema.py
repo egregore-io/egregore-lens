@@ -87,6 +87,23 @@ FILE_COMMENT_OBJECTS: tuple[tuple[str, str, str], ...] = (
         "idx_file_change_log_path",
         "CREATE INDEX IF NOT EXISTS idx_file_change_log_path ON file_change_log (path, ref_number)",
     ),
+    (
+        "table",
+        "file_owners",
+        """
+        CREATE TABLE IF NOT EXISTS file_owners (
+            path TEXT PRIMARY KEY,
+            owner_kind TEXT NOT NULL CHECK (owner_kind IN ('agent', 'human')),
+            owner_id TEXT NOT NULL,
+            owner_label TEXT NOT NULL,
+            project_id TEXT,
+            recipient_kind TEXT,
+            recipient_source TEXT,
+            recipient_target_id TEXT,
+            updated_at REAL NOT NULL
+        )
+        """,
+    ),
 )
 
 

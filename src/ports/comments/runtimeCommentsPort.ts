@@ -13,6 +13,8 @@ import {
   type CommentEntryPreview,
   type CommentEntryRecipient,
   type CommentFileChange,
+  type CommentFileOwner,
+  type CommentFileOwnerResult,
   type CommentLastSent,
   type CommentRecipientIdentity,
   type CommentReplier,
@@ -33,6 +35,8 @@ import {
   type CommentFileBlockKind,
   type CommentFileChangeView,
   type CommentFileLocationView,
+  type CommentFileOwnershipView,
+  type CommentFileOwnerView,
   type CommentProvenance,
   type CommentReceiptStateView,
   type CommentRecipientInput,
@@ -335,6 +339,30 @@ export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringC
           olderChanges: result.before,
         };
       }),
+    ...(typeof runtime.getFileOwner === "function"
+      ? {
+          getFileOwner: (path: string) =>
+            call(async () => fileOwnershipView(await runtime.getFileOwner!(path))),
+        }
+      : {}),
+    ...(typeof runtime.setFileOwner === "function"
+      ? {
+          setFileOwner: (
+            path: string,
+            owner: CommentFileOwnerView | null,
+            options: { expectedContentHash?: string | null } = {},
+          ) =>
+            call(async () =>
+              fileOwnershipView(
+                await runtime.setFileOwner!(path, owner ? fileOwnerWire(owner) : null, {
+                  ...(options.expectedContentHash !== undefined
+                    ? { expected_content_hash: options.expectedContentHash }
+                    : {}),
+                }),
+              ),
+            ),
+        }
+      : {}),
     subscribe: (listener) => subscribeToChanges(runtime, listener),
   };
 }
@@ -478,6 +506,53 @@ function fileChangeView(change: CommentFileChange): CommentFileChangeView {
       fromLines: [item.from_start, item.from_end],
       toLines: [item.to_start, item.to_end],
     })),
+  };
+}
+
+function fileOwnerWire(owner: CommentFileOwnerView): CommentFileOwner {
+  return {
+    kind: owner.kind,
+    id: owner.id,
+    label: owner.label,
+    recipient: owner.recipient
+      ? {
+          project_id: owner.recipient.projectId,
+          kind: owner.recipient.kind,
+          source: owner.recipient.source,
+          target_id: owner.recipient.targetId,
+        }
+      : null,
+  };
+}
+
+function fileOwnershipView(result: CommentFileOwnerResult): CommentFileOwnershipView {
+  const owner = result.owner
+    ? {
+        kind: result.owner.kind === "human" ? ("human" as const) : ("agent" as const),
+        id: result.owner.id,
+        label: result.owner.label,
+        recipient: result.owner.recipient
+          ? {
+              projectId: result.owner.recipient.project_id,
+              kind: result.owner.recipient.kind,
+              source: result.owner.recipient.source,
+              targetId: result.owner.recipient.target_id,
+            }
+          : null,
+      }
+    : null;
+  return {
+    path: result.path,
+    storageKind: result.storage_kind === "frontmatter" ? "frontmatter" : "record",
+    owner,
+    source:
+      result.source === "frontmatter" ||
+      result.source === "record" ||
+      result.source === "mockup_owner"
+        ? result.source
+        : "none",
+    projectId: typeof result.project_id === "string" && result.project_id ? result.project_id : null,
+    contentHash: typeof result.content_hash === "string" && result.content_hash ? result.content_hash : null,
   };
 }
 

@@ -235,6 +235,10 @@ export interface LensCommentsRuntime {
   observeFile: typeof Domain.observeCommentFile;
   /** File reader: a commented file's change entries, newest first. */
   listFileChanges: typeof Domain.listCommentFileChanges;
+  /** File ownership: read owner and storage provenance. */
+  getFileOwner?: typeof Domain.getCommentFileOwner;
+  /** File ownership: assign or clear owner (front matter or Lens record). */
+  setFileOwner?: typeof Domain.setCommentFileOwner;
 }
 
 export interface LensProfilesRuntime {

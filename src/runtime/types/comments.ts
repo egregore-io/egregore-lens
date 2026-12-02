@@ -19,6 +19,8 @@ export type {
   CommentFileChangesListResult,
   CommentFileMoved,
   CommentFileObserveResult,
+  CommentFileOwner,
+  CommentFileOwnerResult,
   CommentFileRange,
   CommentFileRangeSubject,
   CommentFileSubject,

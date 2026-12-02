@@ -1083,6 +1083,22 @@ export interface CommentFileChangesListResult {
   before: number | null;
 }
 
+export interface CommentFileOwner {
+  kind: "agent" | "human";
+  id: string;
+  label: string;
+  recipient?: CommentRecipientIdentity | null;
+}
+
+export interface CommentFileOwnerResult {
+  path: string;
+  storage_kind: "frontmatter" | "record";
+  owner: CommentFileOwner | null;
+  source: "frontmatter" | "record" | "mockup_owner" | "none";
+  project_id: string | null;
+  content_hash: string | null;
+}
+
 /** An opaque project runtime-link identity; stored verbatim, never resolved. */
 export interface CommentRecipientIdentity {
   project_id: string;
@@ -2485,6 +2501,24 @@ export async function listCommentFileChanges(
     changes: Array.isArray(result?.changes) ? result.changes : [],
     before: typeof result?.before === "number" ? result.before : null,
   };
+}
+
+/** Read a file's owner and storage provenance (YAML front matter for Markdown, Lens SQLite record otherwise). */
+export function getCommentFileOwner(path: string): Promise<CommentFileOwnerResult> {
+  return invokeBackend<CommentFileOwnerResult>("comments.file_owner_get", { path });
+}
+
+/** Assign or clear a file's owner (writes YAML front matter for Markdown or Lens SQLite record otherwise). */
+export function setCommentFileOwner(
+  path: string,
+  owner: CommentFileOwner | null,
+  options: { expected_content_hash?: string | null } = {},
+): Promise<CommentFileOwnerResult> {
+  return invokeBackend<CommentFileOwnerResult>("comments.file_owner_set", {
+    path,
+    owner,
+    ...definedArgs(options),
+  });
 }
 
 export async function updateProject(

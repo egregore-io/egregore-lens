@@ -20,7 +20,7 @@ import type { SessionMeta } from "@/runtime/types/sessions";
 import {
   liveSubagentsOf,
   normalizeNexusSubagents,
-} from "@/ui/extensions/host";
+} from "@/runtime/nexus/contract/subagents";
 
 /** A native Lens session in the Fleet. */
 export type ProjectFleetSessionMember = {

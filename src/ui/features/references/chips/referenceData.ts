@@ -185,6 +185,8 @@ export type AcquireOptions = {
   cancelIfQueued?: boolean;
   priority?: ReferenceLoadPriority;
   ttlMs?: number;
+  /** Optional shorter TTL for `missing` outcomes so newly created files recover promptly. */
+  missingTtlMs?: number;
 };
 
 export type UseReferenceDataOptions = AcquireOptions & {
@@ -204,11 +206,14 @@ export function acquireReferenceData<T>(key: string, loader: ReferenceLoader<T>,
   touch(key);
   const priority: ReferenceLoadPriority = options.priority ?? (options.abortOnRelease ? "high" : "normal");
   let joined: Flight | null = null;
-  if (!fresh(entries.get(key))) {
+  const existing = entries.get(key);
+  const retryUnavailable = priority === "high" && existing?.state.status === "unavailable";
+  if (!fresh(existing) || retryUnavailable) {
     let flight = flights.get(key);
     if (!flight) {
       const controller = new AbortController();
       const ttl = options.ttlMs ?? DEFAULT_TTL_MS;
+      const missingTtl = options.missingTtlMs;
       const dropOnClose = Boolean(options.abortOnRelease);
       const epoch = resetEpoch;
       const created: Flight = {
@@ -233,7 +238,12 @@ export function acquireReferenceData<T>(key: string, loader: ReferenceLoader<T>,
               if (epoch !== resetEpoch) return;
               if (flights.get(key) === created) flights.delete(key);
               if (controller.signal.aborted || created.cancelled) return;
-              const entryTtl = state.status === "unavailable" ? Math.min(ttl, UNAVAILABLE_TTL_MS) : ttl;
+              const entryTtl =
+                state.status === "unavailable"
+                  ? Math.min(ttl, UNAVAILABLE_TTL_MS)
+                  : state.status === "missing" && missingTtl !== undefined
+                    ? Math.min(ttl, missingTtl)
+                    : ttl;
               putEntry(key, state, entryTtl, dropOnClose);
               // Its peek already closed: a large payload is not kept.
               if ((readers.get(key) ?? 0) === 0 && entries.get(key)?.dropOnClose) removeEntry(key);
@@ -338,19 +348,24 @@ export function useReferenceData<T>(
   const entry = useSyncExternalStore(subscribe, snapshot, snapshot);
   const loaderRef = useRef(loader);
   loaderRef.current = loader;
-  const { abortOnRelease = false, cancelIfQueued = false, enabled = true, priority, ttlMs } = options;
+  const { abortOnRelease = false, cancelIfQueued = false, enabled = true, priority, ttlMs, missingTtlMs } = options;
   // An invalidation (a new generation) re-runs the read; an answer arriving does not.
   const generation = entry?.generation ?? 0;
   useEffect(() => {
     listenForChanges();
     if (!key || !enabled) return;
-    return acquireReferenceData(key, (signal) => loaderRef.current(signal), {
+    // Capture the loader for this (key, generation) at enqueue time so a
+    // deferred flight still runs the original target's loader even if this
+    // component rebinds to a different key while another subscriber holds it.
+    const capturedLoader = loaderRef.current;
+    return acquireReferenceData(key, capturedLoader, {
       abortOnRelease,
       cancelIfQueued,
       ...(priority === undefined ? {} : { priority }),
       ...(ttlMs === undefined ? {} : { ttlMs }),
+      ...(missingTtlMs === undefined ? {} : { missingTtlMs }),
     });
-  }, [key, enabled, abortOnRelease, cancelIfQueued, priority, ttlMs, generation]);
+  }, [key, enabled, abortOnRelease, cancelIfQueued, priority, ttlMs, missingTtlMs, generation]);
   if (!key) return null;
   if (!enabled) return (entry?.state as ReferenceDataState<T> | undefined) ?? null;
   return (entry?.state as ReferenceDataState<T> | undefined) ?? { status: "loading" };

@@ -8,7 +8,7 @@ import { AgentLaneOpened, InActionBoardHost, ReferenceRailAvailable, useReferenc
 import { ProjectFleetLanes, useFleetLane, type FleetIdentity } from "../ProjectFleetLanes";
 import { useLayoutPortOptional } from "@/stores/workbench/layout";
 import { useNavigationOptional } from "@/stores/workbench/navigation/NavigationProvider";
-import { useLensRuntimeOptional } from "@/runtime";
+import { lensRuntimeVisitFor, useLensRuntimeOptional } from "@/runtime";
 import { goToSource, openFileInApp, sourceLabel, type SourceTarget } from "./referenceSource";
 import { openReferenceOverlay, type OverlayTarget } from "./referenceOverlay";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/ui/design/primitives";
@@ -33,9 +33,9 @@ import { useChipActivation } from "./chipViewport";
 import { useReferenceData } from "./referenceData";
 import {
   FILE_METADATA_TTL_MS,
+  FILE_MISSING_TTL_MS,
   fileKey,
   fileLoaderWithCandidates,
-  normalizeExactCandidates,
   useAliasData,
   type FileFacts,
 } from "./referenceLoaders";
@@ -296,6 +296,8 @@ export function DecisionChip({ alias, written = alias, referenceKind = "decision
 
 export { openFileInApp } from "./referenceSource";
 
+const EMPTY_CANDIDATES: readonly string[] = [];
+
 /**
  * A local file: its name (and telling folder), a type mark, `:line` when one
  * is named; dashed when nothing is at the path now. Opens in Files.
@@ -327,16 +329,18 @@ export function FileChip({
 }) {
   const projectId = useReferenceScope()?.projectId ?? null;
   const runtime = useLensRuntimeOptional();
+  const visit = lensRuntimeVisitFor(runtime);
   const activation = useChipActivation();
-  const candidates = normalizeExactCandidates(path, exactCandidates);
+  const candidates = exactCandidates?.length ? exactCandidates : EMPTY_CANDIDATES;
   const state = useReferenceData<FileFacts>(
-    fileKey(path, candidates),
+    visit !== null ? fileKey(path, candidates, visit) : null,
     fileLoaderWithCandidates(path, candidates, runtime),
     {
       enabled: activation.active,
       priority: activation.engaged ? "high" : "normal",
       cancelIfQueued: true,
       ttlMs: FILE_METADATA_TTL_MS,
+      missingTtlMs: FILE_MISSING_TTL_MS,
     },
   );
   const hasRuntimeRead = Boolean(runtime?.workspace?.readFile);
@@ -358,7 +362,7 @@ export function FileChip({
   const effectiveWritten = absorbedSuffix && !written.endsWith(absorbedSuffix) ? `${written}${absorbedSuffix}` : written;
   const effectiveHref = resolvedPath
     ? effectivePath
-    : href && (candidates.includes(href) || Boolean(exactCandidates?.includes(href)))
+    : href && candidates.includes(href)
       ? path
       : (href ?? path);
   const missing = state?.status === "missing";

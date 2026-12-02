@@ -15,7 +15,11 @@ import {
   REFERENCE_MAX_CONCURRENT_LOADS,
   resetReferenceDataForTests,
 } from "./referenceData";
-import { FILE_METADATA_TTL_MS, fileKey, normalizeExactCandidates } from "./referenceLoaders";
+import {
+  FILE_METADATA_TTL_MS,
+  FILE_MISSING_TTL_MS,
+  fileKey,
+} from "./referenceLoaders";
 
 const require = createRequire(import.meta.url);
 const { PendingInvokeRegistry } = require("../../../../../electron/pendingInvokes.cjs") as {
@@ -208,45 +212,46 @@ afterEach(async () => {
 });
 
 describe("reference chip bridge budget & lazy resolution (T-662)", () => {
-  it("strips trailing ): . , from candidate keys and deduplicates shared per-path probes", async () => {
-    expect(
-      normalizeExactCandidates("/home/u/doc.md", [
-        "/home/u/doc.md.",
-        "/home/u/doc.md,",
-        "/home/u/doc.md):",
-      ]),
-    ).toEqual([]);
-    expect(fileKey("/home/u/doc.md", ["/home/u/doc.md."])).toBe("file:/home/u/doc.md");
-    expect(fileKey("/home/u/doc.md", ["/home/u/doc.md,"])).toBe("file:/home/u/doc.md");
-    expect(fileKey("/home/u/doc.md", ["/home/u/doc.md):"])).toBe("file:/home/u/doc.md");
-    // Preserves literal non-prose candidates like `!` and `)` while deduping trailing `,`/`.`/`):`.
-    expect(
-      normalizeExactCandidates("/home/u/doc.md", [
-        "/home/u/doc.md):",
-        "/home/u/doc.md).",
-        "/home/u/doc.md),",
-        "/home/u/doc.md)",
-      ]),
-    ).toEqual(["/home/u/doc.md)"]);
+  it("preserves distinct candidate identities while deduplicating identical actual per-path probes", async () => {
+    expect(fileKey("/home/u/doc.md", ["/home/u/doc.md."], 1)).not.toBe(
+      fileKey("/home/u/doc.md", undefined, 1),
+    );
+    expect(fileKey("/home/u/doc.md", ["/home/u/doc.md,"], 1)).not.toBe(
+      fileKey("/home/u/doc.md", ["/home/u/doc.md."], 1),
+    );
+    expect(fileKey("/home/u/doc.md", undefined, 1)).not.toBe(
+      fileKey("/home/u/doc.md", undefined, 2),
+    );
 
     const bridge = createBridgedRuntime(2);
     const path = "/home/user/Downloads/temp/handoff.md";
     render(
       <div>
-        <StreamdownMarkdown content={`See ${path}. Also ${path}, and (note, ${path}): and ${path} again.`} />
+        <StreamdownMarkdown
+          content={`See ${path}. Repeat ${path}. Also ${path}, and ${path}, and (note, ${path}): and ${path} again.`}
+        />
       </div>,
     );
 
-    await waitFor(() => expect(bridge.fileCalls.length).toBeGreaterThan(0));
+    await waitFor(() =>
+      expect(bridge.fileCalls.filter((called) => called === path)).toEqual([path]),
+    );
     await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 40));
+      await new Promise((resolve) => setTimeout(resolve, 60));
     });
 
-    // Never probes trailing `.`, `,`, or `):`, and probes the canonical path exactly once.
-    expect(bridge.fileCalls).not.toContain(`${path}.`);
-    expect(bridge.fileCalls).not.toContain(`${path},`);
-    expect(bridge.fileCalls).not.toContain(`${path}):`);
-    expect(bridge.fileCalls.filter((called) => called === path)).toEqual([path]);
+    // Every exact path probed (including literal punctuated candidates) is read AT MOST ONCE
+    // across all chips, and the canonical stripped path is shared across every variant.
+    const counts = new Map<string, number>();
+    for (const called of bridge.fileCalls) {
+      counts.set(called, (counts.get(called) ?? 0) + 1);
+    }
+    for (const [called, count] of counts) {
+      expect(count, `expected ${called} to be probed once`).toBe(1);
+    }
+    expect(counts.get(path)).toBe(1);
+    expect(counts.get(`${path}.`)).toBe(1);
+    expect(counts.get(`${path},`)).toBe(1);
   });
 
   it("keeps FileChip probes deduped across remounts (no abortOnRelease storm) and honors longer TTL", async () => {
@@ -319,6 +324,7 @@ describe("reference chip bridge budget & lazy resolution (T-662)", () => {
     // Advance 90s (past old 60s TTL, well inside 5m FILE_METADATA_TTL_MS) and remount: still cached.
     const nowSpy = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 90_000);
     expect(FILE_METADATA_TTL_MS).toBeGreaterThanOrEqual(300_000);
+    expect(FILE_MISSING_TTL_MS).toBeLessThan(FILE_METADATA_TTL_MS);
     remounted.unmount();
     render(
       <FileChip
@@ -333,6 +339,43 @@ describe("reference chip bridge budget & lazy resolution (T-662)", () => {
     });
     expect(readFile).toHaveBeenCalledTimes(1);
     nowSpy.mockRestore();
+  });
+
+  it("recovers promptly after transient unavailable errors on fresh interaction without pinning misses for 5m", async () => {
+    let available = false;
+    const readFile = vi.fn(async (path: string) => {
+      if (!available) throw new Error("Bridge temporarily busy");
+      return {
+        path,
+        automatic_preview: true,
+        contents: "",
+        lines: 0,
+        tokens: 0,
+        size_bytes: 42,
+        binary: false,
+      };
+    });
+    installLensRuntime(createTestRuntime({ workspace: { readFile } } as never));
+
+    const view = render(
+      <FileChip
+        path="/tmp/recover.md"
+        written="/tmp/recover.md"
+        exactCandidates={["/tmp/recover.md!"]}
+        trailingPunct="!"
+      />,
+    );
+    await waitFor(() => expect(readFile).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    const el = view.container.querySelector(".lens-refchip--file")!;
+    expect(el.hasAttribute("href")).toBe(false);
+
+    // Bridge recovers; hovering the chip retries immediately without waiting for cooldown.
+    available = true;
+    fireEvent.pointerEnter(el, { pointerType: "mouse" });
+    await waitFor(() => expect(el.getAttribute("href")).toBe("/tmp/recover.md!"));
   });
 
   it("defers off-screen File, Ticket, and Decision chips until viewport intersection or hover", async () => {
@@ -445,18 +488,25 @@ describe("reference chip bridge budget & lazy resolution (T-662)", () => {
     expect(writeResults).toHaveLength(16);
     expect(bridge.boardWriteResults).toHaveLength(16);
 
-    // Wait for all 60 unique file paths and 100 unique tickets + 60 unique decisions to drain.
+    // Wait for all 60 unique base file paths and 100 unique tickets + 60 unique decisions to drain.
     await waitFor(
       () => {
-        expect(new Set(bridge.fileCalls).size).toBe(60);
+        const baseFiles = new Set(bridge.fileCalls.filter((p) => p.endsWith(".md")));
+        expect(baseFiles.size).toBe(60);
         expect(new Set(bridge.aliasCalls).size).toBe(160);
       },
       { timeout: 10_000 },
     );
 
-    // Every duplicate/punctuated path collapsed to exactly 1 bridge call per unique path.
-    expect(bridge.fileCalls).toHaveLength(60);
-    expect(bridge.fileCalls.some((p) => p.endsWith(".") || p.endsWith(","))).toBe(false);
+    // Every exact probed path was read at most once across all 120 file chips.
+    const counts = new Map<string, number>();
+    for (const called of bridge.fileCalls) {
+      counts.set(called, (counts.get(called) ?? 0) + 1);
+    }
+    for (const [called, count] of counts) {
+      expect(count, `expected ${called} to be probed once`).toBe(1);
+    }
+    expect(bridge.fileCalls.filter((p) => p.endsWith(".md"))).toHaveLength(60);
     // Chip probes NEVER exceeded REFERENCE_MAX_CONCURRENT_LOADS (4), and total bridge pending stayed far below 96.
     expect(bridge.getMaxConcurrentChipInvokes()).toBeLessThanOrEqual(REFERENCE_MAX_CONCURRENT_LOADS);
     expect(bridge.getMaxPendingTotal()).toBeLessThan(96);

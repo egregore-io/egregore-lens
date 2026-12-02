@@ -22,7 +22,13 @@ import {
   type ReferencePeekData,
   type ScopedReferenceEntry,
 } from "../references";
-import { resetReferenceDataForTests } from "./referenceData";
+import { FileChip } from "./kindChips";
+import {
+  acquireReferenceData,
+  REFERENCE_MAX_CONCURRENT_LOADS,
+  referenceLoadQueueStats,
+  resetReferenceDataForTests,
+} from "./referenceData";
 
 const opened = vi.hoisted(() => ({ files: [] as string[] }));
 vi.mock("@/stores/workbench/explorer/explorerOpenRequests", async (original) => ({
@@ -495,6 +501,53 @@ describe("trailing punctuation and exact-file-exists resolution (T-655)", () => 
     fireEvent.click(bangChip);
     fireEvent.click(parenChip);
     expect(opened.files).toEqual(["/tmp/notes.md!", "/tmp/weird.md)"]);
+  });
+
+  it.each([",", "."])("opens the literal %s-suffixed file when both sibling files exist", async (suffix) => {
+    const base = "/tmp/notes.md";
+    const literal = base + suffix;
+    files[base] = { contents: "wrong sibling", size_bytes: 13 };
+    files[literal] = { contents: "intended file", size_bytes: 13 };
+    render(<StreamdownMarkdown content={`See ${literal}`} />);
+    await waitFor(() => expect(chip("file").dataset.chipState).toBe("ready"));
+    fireEvent.click(chip("file"));
+    expect(opened.files).toEqual([literal]);
+    expect(readFile).toHaveBeenCalledWith(literal, null, 0);
+  });
+
+  it("keeps a shared queued result bound to its original file when the first subscriber rebinds", async () => {
+    const a = "/tmp/a.md";
+    const b = "/tmp/b.md";
+    files[a + "!"] = { contents: "file a", size_bytes: 6 };
+    files[b + "!"] = { contents: "file b", size_bytes: 6 };
+    const unblock: Array<() => void> = [];
+    const releases = Array.from({ length: REFERENCE_MAX_CONCURRENT_LOADS }, (_, i) =>
+      acquireReferenceData(`blocker:${i}`, () =>
+        new Promise((resolve) => unblock.push(() => resolve({ status: "missing" }))),
+      ),
+    );
+    function Pair({ left }: { left: string }) {
+      return (
+        <>
+          <FileChip path={left} written={left} exactCandidates={[left + "!"]} />
+          <FileChip path={a} written={a} exactCandidates={[a + "!"]} />
+        </>
+      );
+    }
+    try {
+      const view = render(<Pair left={a} />);
+      expect(referenceLoadQueueStats().queued).toBe(1);
+      view.rerender(<Pair left={b} />);
+      expect(referenceLoadQueueStats().queued).toBe(2);
+      await act(async () => unblock.forEach((resolve) => resolve()));
+      await waitFor(() => expect(chips().every((el) => el.dataset.chipState === "ready")).toBe(true));
+      expect(chips().map((el) => el.getAttribute("href"))).toEqual([b + "!", a + "!"]);
+      chips().forEach((el) => fireEvent.click(el));
+      expect(opened.files).toEqual([b + "!", a + "!"]);
+    } finally {
+      unblock.forEach((resolve) => resolve());
+      releases.forEach((release) => release());
+    }
   });
 
   it("resolves literal punctuated filenames inside inline code spans when ONLY the exact file exists", async () => {

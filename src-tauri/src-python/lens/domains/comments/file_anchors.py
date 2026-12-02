@@ -504,6 +504,16 @@ def relocate(
         return Placement(start, _clamp(start + extent - 1, start, last), "drifted")
 
     if is_list_item:
+        # Without prior bytes, a differing capture_hash proves the file moved on
+        # since capture; uniqueness in the newer revision cannot prove that a
+        # surviving item is the captured occurrence (it may be a surviving twin).
+        if (
+            capture_hash is not None
+            and current_hash is not None
+            and capture_hash != current_hash
+        ):
+            start = _clamp(hint, 1, last)
+            return Placement(start, _clamp(start + extent - 1, start, last), "drifted")
         # Never guess between repeated occurrences unless the captured revision
         # matches the current file at the captured line.
         candidates = [i for i in indices if matches_item(i)]

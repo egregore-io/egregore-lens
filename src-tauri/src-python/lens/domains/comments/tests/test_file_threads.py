@@ -731,6 +731,32 @@ def test_review_delayed_capture_cannot_claim_placed_on_already_observed_new_revi
     assert anchor_of(doc, thread.id).state == "drifted"
 
 
+def test_t776_delayed_pick_cannot_adopt_surviving_twin_in_another_section(doc):
+    old = "# First\n\n- Follow up\n\n# Second\n\n- Follow up\n"
+    write(doc, old, 4_000_000_000)
+    digest = "sha256:" + hashlib.sha256(doc.read_bytes()).hexdigest()
+    open_file_thread(file_subject(doc, 1, 1, "# First", "heading"))
+    observe(doc)
+    write(doc, old.replace("\n- Follow up", "", 1), 5_000_000_000)
+    observe(doc)
+    thread = open_file_thread(file_subject(doc, 3, 3, "- Follow up", "list_item", contentHash=digest))
+    assert anchor_of(doc, thread.id).state == "drifted"
+    observe(doc)
+    assert anchor_of(doc, thread.id).state == "drifted"
+
+
+def test_t776_delayed_first_pick_without_baseline_cannot_adopt_surviving_twin(doc):
+    old = "# First\n\n- Follow up\n\n# Second\n\n- Follow up\n"
+    write(doc, old, 4_000_000_000)
+    digest = "sha256:" + hashlib.sha256(doc.read_bytes()).hexdigest()
+    # Intervening edit deletes # First's item before any thread or baseline exists.
+    write(doc, old.replace("\n- Follow up", "", 1), 5_000_000_000)
+    thread = open_file_thread(file_subject(doc, 3, 3, "- Follow up", "list_item", contentHash=digest))
+    assert anchor_of(doc, thread.id).state == "drifted"
+    observe(doc)
+    assert anchor_of(doc, thread.id).state == "drifted"
+
+
 def test_legacy_healing_keeps_repeated_ambiguous_items_drifted(doc, store):
     from lens.domains.comments import file_threads as ft
 

@@ -1100,9 +1100,18 @@ async def test_plugin_tools_ipc_commands_and_mcp_server_dispatch(
         assert any(e["toolName"] == "action_board__delete_item" and e["ok"] for e in audit_res["entries"])
 
         # MCP server omits plugin tools and fails closed without caller identity
-        monkeypatch.delenv("LENS_MCP_AGENT_ID", raising=False)
-        monkeypatch.delenv("LENS_MCP_AGENT_NAME", raising=False)
-        monkeypatch.delenv("LENS_MCP_ORIGIN", raising=False)
+        for key in (
+            "LENS_MCP_AGENT_ID",
+            "LENS_MCP_AGENT_NAME",
+            "LENS_MCP_ORIGIN",
+            "LENS_MCP_SESSION_ID",
+            "LENS_MCP_PROJECT_ID",
+            "NEXUS_AGENT_ID",
+            "NEXUS_NAME",
+            "NEXUS_SESSION_ID",
+            "NEXUS_PROJECT",
+        ):
+            monkeypatch.delenv(key, raising=False)
         no_caller_tools = await mcp_server.handle_list_tools()
         assert not any(t.name.startswith("action_board__") for t in no_caller_tools)
         unauth = await mcp_server.run_tool("action_board__list_items", {})
@@ -1186,7 +1195,17 @@ async def test_r4_stdio_does_not_advertise_plugin_tools_without_a_caller(
 ) -> None:
     from lens.mcp import server as mcp_server
 
-    for key in ("LENS_MCP_AGENT_ID", "LENS_MCP_AGENT_NAME", "LENS_MCP_ORIGIN"):
+    for key in (
+        "LENS_MCP_AGENT_ID",
+        "LENS_MCP_AGENT_NAME",
+        "LENS_MCP_ORIGIN",
+        "LENS_MCP_SESSION_ID",
+        "LENS_MCP_PROJECT_ID",
+        "NEXUS_AGENT_ID",
+        "NEXUS_NAME",
+        "NEXUS_SESSION_ID",
+        "NEXUS_PROJECT",
+    ):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("LENS_BUNDLED_PLUGINS_DIR", str(isolated_env / "bundled-plugins"))
     registry = (
@@ -1229,5 +1248,98 @@ async def test_r5_cold_manifest_discovery_respects_local_focus_hide(
         advertised = {tool.name for tool in await mcp_server.handle_list_tools()}
         assert "action_board__list_items" in advertised
         assert "action_board__delete_item" not in advertised
+    finally:
+        set_default_tool_registry(None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_name", [True, False], ids=["named-nexus-agent", "id-only-nexus-agent"])
+async def test_r6_inherited_nexus_env_advertises_and_executes_as_trusted_local_caller(
+    action_board_registry: PluginToolRegistry,
+    isolated_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    with_name: bool,
+) -> None:
+    from lens.mcp import server as mcp_server
+
+    for key in (
+        "LENS_MCP_AGENT_ID",
+        "LENS_MCP_AGENT_NAME",
+        "LENS_MCP_ORIGIN",
+        "LENS_MCP_SESSION_ID",
+        "LENS_MCP_ROLE",
+        "LENS_MCP_GATEWAY_URL",
+        "LENS_MCP_PROJECT_ID",
+        "NEXUS_AGENT_ID",
+        "NEXUS_NAME",
+        "NEXUS_SESSION_ID",
+        "NEXUS_PROJECT",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+    agent_id = "a_s_nel_live"
+    monkeypatch.setenv("NEXUS_AGENT_ID", agent_id)
+    if with_name:
+        monkeypatch.setenv("NEXUS_NAME", "nel")
+    monkeypatch.setenv("NEXUS_SESSION_ID", "s_nel_live")
+    monkeypatch.setenv("NEXUS_PROJECT", "proj-nexus")
+    monkeypatch.setenv("LENS_BUNDLED_PLUGINS_DIR", str(isolated_env / "bundled-plugins"))
+
+    # 1. Cold manifest discovery advertises Action Board tools for inherited Nexus local agent.
+    cold_registry = PluginToolRegistry(permission_store=action_board_registry.permissions)
+    set_default_tool_registry(cold_registry)
+    try:
+        cold_names = {tool.name for tool in await mcp_server.handle_list_tools()}
+        assert "action_board__list_items" in cold_names
+        assert "action_board__create_item" in cold_names
+    finally:
+        set_default_tool_registry(None)
+
+    # 2. Warm execution creates an item defaulting to NEXUS_PROJECT and records caller attribution.
+    set_default_tool_registry(action_board_registry)
+    try:
+        warm_names = {tool.name for tool in await mcp_server.handle_list_tools()}
+        assert "action_board__create_item" in warm_names
+
+        created = await mcp_server.run_tool(
+            "action_board__create_item",
+            {"title": "Created by inherited Nexus env"},
+        )
+        assert created["ok"] is True, created
+        assert created["resourceScope"] == "mcp:action_board/write/proj-nexus"
+        audit = action_board_registry.permissions.list_audit(agent_id=agent_id, limit=1)
+        assert audit[0]["agentId"] == agent_id
+        assert audit[0]["agentName"] == ("nel" if with_name else agent_id)
+        assert audit[0]["sessionId"] == "s_nel_live"
+        assert audit[0]["origin"] == "local"
+        assert audit[0]["ok"] is True
+
+        # 3. Explicit LENS_MCP_* overrides inherited NEXUS_* without leaking session/project.
+        monkeypatch.setenv("LENS_MCP_AGENT_ID", "agent-explicit")
+        monkeypatch.setenv("LENS_MCP_AGENT_NAME", "ExplicitCaller")
+        monkeypatch.setenv("LENS_MCP_ORIGIN", "local")
+        caller = mcp_server._mcp_caller_from_env()
+        assert caller is not None
+        assert caller.agent_id == "agent-explicit"
+        assert caller.name == "ExplicitCaller"
+        assert caller.session_id is None
+        assert caller.project_id is None
+
+        # 4. Space-containing NEXUS_PROJECT display name does not break unscoped reads.
+        monkeypatch.delenv("LENS_MCP_AGENT_ID", raising=False)
+        monkeypatch.delenv("LENS_MCP_AGENT_NAME", raising=False)
+        monkeypatch.setenv("NEXUS_PROJECT", "My Display Project")
+        listed = await mcp_server.run_tool("action_board__list_items", {})
+        assert listed["ok"] is True, listed
+
+        # 5. Explicit non-local origin refuses even when NEXUS_AGENT_ID is inherited.
+        monkeypatch.setenv("LENS_MCP_ORIGIN", "remote")
+        assert not any(
+            tool.name.startswith("action_board__")
+            for tool in await mcp_server.handle_list_tools()
+        )
+        refused = await mcp_server.run_tool("action_board__list_items", {})
+        assert refused["ok"] is False
+        assert refused["errorCode"] == "permission_denied"
     finally:
         set_default_tool_registry(None)

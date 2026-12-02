@@ -370,30 +370,69 @@ def _ensure_plugin_tools() -> None:
 def _mcp_caller_from_env() -> Any | None:
     """Build a host-verified PluginToolCaller from MCP host environment vars.
 
-    Trusted local launch path: the local host/launcher populates
-    ``LENS_MCP_AGENT_ID`` and ``LENS_MCP_AGENT_NAME`` (plus optional
-    ``LENS_MCP_SESSION_ID``, ``LENS_MCP_ROLE``, ``LENS_MCP_PROJECT_ID``, and
-    ``LENS_MCP_ORIGIN=local``) on the stdio server environment. Returns
-    ``None`` (fail-closed) when no trusted agent identity is provided by the
-    host process — never inferred from LLM arguments.
+    Trusted local launch paths (never inferred from LLM arguments):
+    1. Explicit MCP host identity: ``LENS_MCP_AGENT_ID`` and
+       ``LENS_MCP_AGENT_NAME`` (plus optional ``LENS_MCP_SESSION_ID``,
+       ``LENS_MCP_ROLE``, ``LENS_MCP_PROJECT_ID``, ``LENS_MCP_GATEWAY_URL``,
+       and ``LENS_MCP_ORIGIN`` defaulting to ``local``). When
+       ``LENS_MCP_AGENT_ID`` is set, explicit variables take precedence and do
+       not mix with inherited ``NEXUS_*`` variables.
+    2. Inherited Nexus local-agent environment: every agent process Nexus
+       launches carries ``NEXUS_AGENT_ID`` (plus optional ``NEXUS_NAME``,
+       ``NEXUS_SESSION_ID``, and ``NEXUS_PROJECT``), which the stdio MCP child
+       inherits. Treated as a trusted local caller unless ``LENS_MCP_ORIGIN``
+       explicitly marks it non-local.
+
+    Returns ``None`` (fail-closed) when no trusted agent identity is present or
+    when environment values fail caller validation.
     """
-    agent_id = (os.environ.get("LENS_MCP_AGENT_ID") or "").strip()
-    agent_name = (os.environ.get("LENS_MCP_AGENT_NAME") or "").strip()
-    if not agent_id or not agent_name:
-        return None
     from lens.plugin.tool_permissions import PluginToolCaller
 
     raw_origin = (os.environ.get("LENS_MCP_ORIGIN") or "local").strip().lower()
     origin = "local" if raw_origin == "local" else "remote"
-    return PluginToolCaller(
-        agent_id=agent_id,
-        name=agent_name,
-        session_id=(os.environ.get("LENS_MCP_SESSION_ID") or "").strip() or None,
-        role=(os.environ.get("LENS_MCP_ROLE") or "").strip() or None,
-        origin=origin,
-        gateway_url=(os.environ.get("LENS_MCP_GATEWAY_URL") or "").strip() or None,
-        project_id=(os.environ.get("LENS_MCP_PROJECT_ID") or "").strip() or None,
-    ).validated()
+
+    explicit_id = (os.environ.get("LENS_MCP_AGENT_ID") or "").strip()
+    if explicit_id:
+        explicit_name = (os.environ.get("LENS_MCP_AGENT_NAME") or "").strip()
+        if not explicit_name:
+            return None
+        try:
+            return PluginToolCaller(
+                agent_id=explicit_id,
+                name=explicit_name,
+                session_id=(os.environ.get("LENS_MCP_SESSION_ID") or "").strip() or None,
+                role=(os.environ.get("LENS_MCP_ROLE") or "").strip() or None,
+                origin=origin,
+                gateway_url=(os.environ.get("LENS_MCP_GATEWAY_URL") or "").strip() or None,
+                project_id=(os.environ.get("LENS_MCP_PROJECT_ID") or "").strip() or None,
+            ).validated()
+        except ValueError:
+            return None
+
+    nexus_id = (os.environ.get("NEXUS_AGENT_ID") or "").strip()
+    if not nexus_id:
+        return None
+    nexus_name = (os.environ.get("NEXUS_NAME") or "").strip() or nexus_id
+    from lens.plugin.tools import _SAFE_SCOPE_SEG_RE
+
+    raw_nexus_project = (os.environ.get("NEXUS_PROJECT") or "").strip()
+    nexus_project = (
+        raw_nexus_project
+        if raw_nexus_project and _SAFE_SCOPE_SEG_RE.fullmatch(raw_nexus_project)
+        else None
+    )
+    try:
+        return PluginToolCaller(
+            agent_id=nexus_id,
+            name=nexus_name,
+            session_id=(os.environ.get("NEXUS_SESSION_ID") or "").strip() or None,
+            role=(os.environ.get("LENS_MCP_ROLE") or "").strip() or None,
+            origin=origin,
+            gateway_url=(os.environ.get("LENS_MCP_GATEWAY_URL") or "").strip() or None,
+            project_id=nexus_project,
+        ).validated()
+    except ValueError:
+        return None
 
 
 def _plugin_tool_descriptors() -> list[dict[str, Any]]:

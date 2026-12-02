@@ -589,19 +589,16 @@ def test_list_item_reanchors_across_edits_and_keeps_outdated_quote_when_removed(
     assert note["payload"]["content"] == "Check both entries."
 
 
-def test_preexisting_drifted_list_item_heals_on_next_observe(doc, store):
+def test_preexisting_drifted_list_item_heals_only_on_exact_revision_recovery(doc, store):
     from lens.domains.comments import file_threads as ft
 
     item = "- Sweep remaining tickets"
     original = f"# Sweep\n{item}\n"
-    shifted = f"# Sweep\n\nIntro\n\n{item}\n"
     write(doc, original, 4_000_000_000)
     version = "sha256:" + hashlib.sha256(doc.read_bytes()).hexdigest()
     thread = open_file_thread(file_subject(doc, 2, 2, item, "list_item", contentHash=version))
     assert not observe(doc).changed
-    write(doc, shifted, 5_000_000_000)
-    assert observe(doc).changed
-    # Simulate an existing DB left drifted at stale lines by an older Lens build before upgrade.
+    # Simulate an existing DB left drifted on the exact captured revision by an older Lens build.
     with sqlite3.connect(store["db"]) as conn:
         conn.execute(
             "UPDATE file_comment_anchors SET start_line = 2, end_line = 2, state = 'drifted' WHERE thread_id = ?",
@@ -610,12 +607,52 @@ def test_preexisting_drifted_list_item_heals_on_next_observe(doc, store):
     ft._HEALED_BASELINES.clear()
     assert anchor_of(doc, thread.id).state == "drifted"
 
-    # Next observe heals the drifted list_item back to its real lines even without a new edit.
+    # Next observe heals the drifted list_item back to placed because the exact captured revision matches.
     assert observe(doc).changed
     healed = anchor_of(doc, thread.id)
-    assert (healed.start_line, healed.end_line, healed.state) == (5, 5, "placed")
+    assert (healed.start_line, healed.end_line, healed.state) == (2, 2, "placed")
     # Subsequent polls on the same unchanged file are no-ops.
     assert not observe(doc).changed
+
+
+def test_t775_outdated_comment_never_jumps_to_sole_surviving_duplicate_without_prior_bytes(doc, store):
+    from lens.domains.comments import file_threads as ft
+
+    original = "# First\n\n- Follow up\n\n# Second\n\n- Follow up\n"
+    after_delete = "# First\n\n# Second\n\n- Follow up\n"
+    write(doc, original, 4_000_000_000)
+    version = "sha256:" + hashlib.sha256(doc.read_bytes()).hexdigest()
+    thread = open_file_thread(file_subject(doc, 3, 3, "- Follow up", "list_item", contentHash=version))
+    assert not observe(doc).changed
+
+    # Delete # First's item -> thread legitimately becomes drifted (Outdated).
+    write(doc, after_delete, 5_000_000_000)
+    assert observe(doc).changed
+    assert anchor_of(doc, thread.id).state == "drifted"
+
+    # 1. Process restart (_HEALED_BASELINES cleared) on the unchanged file must NOT heal it onto # Second's survivor.
+    ft._HEALED_BASELINES.clear()
+    assert not observe(doc).changed
+    assert anchor_of(doc, thread.id).state == "drifted"
+
+    # 2. Missing baseline (legacy DB with no prior bytes) must also keep it drifted even when # Second's item is unique.
+    with sqlite3.connect(store["db"]) as conn:
+        conn.execute("DELETE FROM file_comment_baselines WHERE path = ?", (str(doc),))
+    ft._HEALED_BASELINES.clear()
+    observe(doc)
+    assert anchor_of(doc, thread.id).state == "drifted"
+
+    # 3. Also holds for hashless legacy Outdated items with a quote when prior bytes are missing.
+    no_hash = open_file_thread(file_subject(doc, 3, 3, "- Follow up", "list_item", quote="Follow up"))
+    with sqlite3.connect(store["db"]) as conn:
+        conn.execute(
+            "UPDATE file_comment_anchors SET start_line = 3, end_line = 3, state = 'drifted' WHERE thread_id = ?",
+            (no_hash.id,),
+        )
+        conn.execute("DELETE FROM file_comment_baselines WHERE path = ?", (str(doc),))
+    ft._HEALED_BASELINES.clear()
+    observe(doc)
+    assert anchor_of(doc, no_hash.id).state == "drifted"
 
 
 def test_item_polls_and_timestamp_touches_leave_saved_baseline_content_alone(doc, store):

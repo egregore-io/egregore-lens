@@ -485,6 +485,24 @@ def relocate(
         return Placement(start, _clamp(start + extent - 1, start, last), "drifted")
 
     # Fallback when no prior snapshot exists at all (old_lines is None).
+    if current_state == "drifted":
+        # Without prior bytes, an already-outdated thread must never reattach
+        # based on uniqueness in a different revision (which may be the only
+        # surviving duplicate in another section). Restore only on exact
+        # revision recovery at the captured line.
+        original_idx = (placed_start_line if placed_start_line is not None else start_line) - 1
+        if (
+            capture_hash is not None
+            and current_hash is not None
+            and capture_hash == current_hash
+            and matches_item(original_idx)
+        ):
+            orig_start = original_idx + 1
+            orig_extent = max(height, current_span)
+            return Placement(orig_start, _clamp(orig_start + orig_extent - 1, orig_start, last), "placed")
+        start = _clamp(hint, 1, last)
+        return Placement(start, _clamp(start + extent - 1, start, last), "drifted")
+
     if is_list_item:
         # Never guess between repeated occurrences unless the captured revision
         # matches the current file at the captured line.

@@ -212,9 +212,9 @@ derived from the subject at creation that never changes afterwards.
     then local replacement hunks and unique unclaimed moves, and classify
     `placed` vs `edited` afterward against the original anchor or proved quote
     (leaving already-`drifted` anchors detached unless the exact original
-    revision returns or a unique in-place restoration occurs under the same
-    heading). Text matching is used only as a fallback when no prior baseline
-    exists. It records ONE `file_change_log` entry (`FC-<n>`: the file's
+    revision returns or, with prior baseline bytes, a unique in-place
+    restoration occurs under the same heading). Text matching is used only as
+    a fallback for live anchors when no prior baseline exists. It records ONE `file_change_log` entry (`FC-<n>`: the file's
     modification time, a bounded unified diff of the affected lines,
     added/removed counts, the comments it moved; `author` only when actually
     known, never guessed), links each edited or drifted comment to it

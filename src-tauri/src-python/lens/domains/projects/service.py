@@ -5,6 +5,13 @@ import logging
 from typing import TYPE_CHECKING
 
 from lens.runtime.command import CommandService, register_command
+from lens.domains.projects.role_skills import (
+    ProjectSkillFile,
+    ProjectSkillFileArgs,
+    ProjectSkillFileSaveArgs,
+    ProjectSkillFileVersionArgs,
+    ProjectSkillFileVersionBody,
+)
 from lens.schemas import (
     ActionDecision,
     ActionDecisionAnswerArgs,
@@ -159,6 +166,24 @@ class ProjectsService(CommandService):
         """wire: projects.project_dashboard_layout_write"""
         from lens.domains.projects.dashboards import dashboard_layout_write_impl
         return await dashboard_layout_write_impl(body, app_handle)
+
+    @register_command
+    async def project_skill_file_read(self, body: ProjectSkillFileArgs, app_handle: "AppHandle") -> ProjectSkillFile:
+        """wire: projects.project_skill_file_read"""
+        from lens.domains.projects.role_skills import project_skill_file_read_impl
+        return await project_skill_file_read_impl(body, app_handle)
+
+    @register_command
+    async def project_skill_file_version(self, body: ProjectSkillFileVersionArgs, app_handle: "AppHandle") -> ProjectSkillFileVersionBody:
+        """wire: projects.project_skill_file_version"""
+        from lens.domains.projects.role_skills import project_skill_file_version_impl
+        return await project_skill_file_version_impl(body, app_handle)
+
+    @register_command
+    async def project_skill_file_save(self, body: ProjectSkillFileSaveArgs, app_handle: "AppHandle") -> ProjectSkillFile:
+        """wire: projects.project_skill_file_save"""
+        from lens.domains.projects.role_skills import project_skill_file_save_impl
+        return await project_skill_file_save_impl(body, app_handle)
 
     @register_command
     async def project_git_changes(self, body: ProjectGitChangesArgs, app_handle: "AppHandle") -> ProjectGitChangesResult:

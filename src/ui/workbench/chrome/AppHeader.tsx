@@ -77,6 +77,8 @@ import { appPageViewRef } from "@/stores/workbench/navigation/appPageViewRef";
 import { newPanePickerOpenInput } from "./newPanePickerOpenInput";
 import { FILES_SURFACE_ID } from "@/ui/features/files/filesSurface";
 import "./chrome.css";
+import { useNarrowRightRailStashed } from "@/stores/workbench/layout/narrowRightRail";
+import { notifySurfaceOpenRequested } from "@/stores/workbench/layout/surfaceReveal";
 
 // Window-spanning top bar at the Shell level (above the layout tree). One
 // continuous strip across rail + content + side, so the rail controls
@@ -105,7 +107,10 @@ export function AppHeader() {
     [layout.state],
   );
   const railOpen = leftRegion.mode === "open";
-  const sideOpen = rightRegion.mode === "open" && rightRegion.tree != null;
+  // A rail stepped aside by the narrow form reads as closed here: its toggle
+  // reveals it and no seated control acts on a pane that is not on screen.
+  const rightStashed = useNarrowRightRailStashed();
+  const sideOpen = rightRegion.mode === "open" && rightRegion.tree != null && !rightStashed;
 
   // THE header contract: title + right-zone items follow the active MAIN
   // surface's contribution. Settings/picker/etc. declare nothing, so the
@@ -172,6 +177,10 @@ export function AppHeader() {
   // Tiled regions are the single source of truth; consult slot locks before
   // opening or closing a region.
   const onToggleSide = () => {
+    if (rightStashed) {
+      notifySurfaceOpenRequested({ regionId: "right" });
+      return;
+    }
     // Opening the rail lands on the session brief for session-backed chats.
     // Extension chat surfaces receive the same cancelable inspect gesture so
     // their owning plugin can open its own brief without core naming it.
@@ -387,6 +396,7 @@ export function AppHeader() {
         onOpenSession={() => {
           if (inspectorSurface) {
             layout.focusSurface(inspectorSurface.id);
+            notifySurfaceOpenRequested({ surfaceId: inspectorSurface.id });
             return;
           }
           inspectSession();
@@ -395,6 +405,9 @@ export function AppHeader() {
         sessionSurfaceId={inspectorSurface?.id ?? null}
         sessionAvailable={inspectAvailable}
         onSelect={(id) => {
+          // Choosing a rail tab is an explicit reveal (the narrow form brings
+          // a stepped-aside rail back), unlike incidental focus.
+          notifySurfaceOpenRequested({ surfaceId: id });
           // Re-clicking the ALREADY-ACTIVE tab of an extension pane is an
           // INSPECT gesture (the side-panel tab chip drills into the pane's
           // subject, e.g. an agent brief). Generic contract — the event
@@ -663,8 +676,10 @@ export function AppHeader() {
                       title="Session brief"
                       data-active={inspectorActive ? "true" : undefined}
                       onClick={() => {
-                        if (inspectorSurface) layout.focusSurface(inspectorSurface.id);
-                        else inspectSession();
+                        if (inspectorSurface) {
+                          layout.focusSurface(inspectorSurface.id);
+                          notifySurfaceOpenRequested({ surfaceId: inspectorSurface.id });
+                        } else inspectSession();
                       }}
                     >
                       <Info className="lens-shell-glyph-sm" />

@@ -17,6 +17,8 @@ import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
 import { surfaceIdsInTree } from "@/ui/workbench/protocol";
 import { useSurfaceFrameHotkeys } from "@/ui/workbench/frame/useSurfaceFrameHotkeys";
+import { resetRailShellForTests, setRailShellNarrowForTests } from "@/stores/workbench/railShell";
+import { TiledLayout } from "../layout/TiledLayout";
 import { AppHeader } from "./AppHeader";
 
 const EXTENSION = "lens.t598.tab-menu";
@@ -66,6 +68,60 @@ function Shell({ children, onLayout }: { children: ReactNode; onLayout: (layout:
 const Icon: ComponentType<{ className?: string }> = ({ className }) => (
   <svg data-icon="ext-logo" className={className} />
 );
+
+it("R2 review: clicking the selected native rail tab reveals a stashed rail", () => {
+  let layout!: Layout;
+  function PaneLayout() {
+    return <TiledLayout port={useLayoutPort()} renderSurface={(surface) => <div>{surface.title} pane</div>} />;
+  }
+  const view = render(
+    <Shell onLayout={(current) => { layout = current; }}>
+      <PaneLayout />
+      <AppHeader />
+    </Shell>,
+  );
+  try {
+    act(() => {
+      layout.openSurface({ kind: "logs", title: "Review Logs", regionAffinity: "right", placement: "tab" });
+    });
+    act(() => setRailShellNarrowForTests(true));
+    const rail = () => view.container.querySelector<HTMLElement>(".lens-tiled-side");
+    expect(rail()?.hidden).toBe(true);
+    const tab = view.getByText("Review Logs");
+    fireEvent.click(tab);
+    expect(rail()?.dataset.narrowOverlay).toBe("true");
+    expect(rail()?.hidden).toBe(false);
+  } finally {
+    act(() => resetRailShellForTests());
+  }
+});
+
+it("reads a stepped-aside narrow rail as closed: Show side panel reveals it without closing or reopening the region", () => {
+  let layout!: Layout;
+  function PaneLayout() {
+    return <TiledLayout port={useLayoutPort()} renderSurface={(surface) => <div>{surface.title} pane</div>} />;
+  }
+  const view = render(
+    <Shell onLayout={(current) => { layout = current; }}>
+      <PaneLayout />
+      <AppHeader />
+    </Shell>,
+  );
+  try {
+    act(() => {
+      layout.openSurface({ kind: "logs", title: "Toggle Logs", regionAffinity: "right", placement: "tab" });
+    });
+    act(() => setRailShellNarrowForTests(true));
+    const rail = () => view.container.querySelector<HTMLElement>(".lens-tiled-side");
+    expect(rail()?.hidden).toBe(true);
+    expect(view.queryByTitle("Hide side panel")).toBeNull();
+    fireEvent.click(view.getByTitle("Show side panel"));
+    expect(rail()?.dataset.narrowOverlay).toBe("true");
+    expect(layout.state.regions.right.mode).toBe("open");
+  } finally {
+    act(() => resetRailShellForTests());
+  }
+});
 
 function mountRightRailTabs(names: readonly string[]) {
   registered.push(

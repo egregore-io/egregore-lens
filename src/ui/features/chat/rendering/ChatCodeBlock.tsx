@@ -11,9 +11,7 @@ import {
 import { Code2 } from "lucide-react";
 import { useLensRuntimeOptional } from "@/runtime";
 import { toast } from "@/stores/toasts";
-import { requestExplorerFileOpen } from "@/stores/workbench/explorer";
 import { useLayoutPortOptional } from "@/stores/workbench/layout/layoutStore";
-import { surfaceIdsInTree } from "@/ui/workbench/protocol";
 import { fileLoader } from "@/ui/features/references/chips/referenceLoaders";
 import { openFileInApp } from "@/ui/features/references/chips/referenceSource";
 import { javascript } from "@codemirror/lang-javascript";
@@ -82,21 +80,7 @@ export function ChatCodeBlock(props: ChatCodeBlockProps) {
   }, [fileName, runtime]);
   const openVerifiedFile = () => {
     if (!verifiedPath) return;
-    if (layout) {
-      for (const regionId of ["right", "main", "bottom"] as const) {
-        const region = layout.state.regions[regionId];
-        if (region.mode !== "open" || !region.tree) continue;
-        const filesId = surfaceIdsInTree(region.tree).find(
-          (id) => layout.state.surfaces[id]?.kind === "files",
-        );
-        if (filesId) {
-          layout.focusSurface(filesId);
-          requestExplorerFileOpen(verifiedPath, { targetSurfaceId: filesId });
-          return;
-        }
-      }
-    }
-    openFileInApp(verifiedPath);
+    openFileInApp(verifiedPath, layout);
   };
   const code = childrenToText(children).replace(/\n$/, "");
 

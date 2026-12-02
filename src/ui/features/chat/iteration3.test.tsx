@@ -498,4 +498,39 @@ describe("Iteration 3 transcript tool raw payload & code card Open (A-087, A-093
     fireEvent.click(await screen.findByTestId("chat-code-open-file"));
     expect(requestExplorerFileOpen).toHaveBeenCalledWith("/repo-a/src/app.ts");
   });
+
+  it("explicitly reveals an already-selected Files rail instead of only focusing it", async () => {
+    const previousRight = mockLayoutPort.state.regions.right;
+    Object.assign(mockLayoutPort.state.regions, {
+      right: {
+        mode: "open",
+        activeSurfaceId: "right-files",
+        tree: { type: "leaf", id: "files-leaf", surfaceId: "right-files" },
+      },
+    });
+    const surfaces = mockLayoutPort.state.surfaces as Record<string, unknown>;
+    surfaces["right-files"] = { id: "right-files", kind: "files", title: "Files" };
+    const revealCue = vi.fn();
+    window.addEventListener("lens:workbench-surface-open-requested", revealCue);
+    try {
+      mockReadFile.mockResolvedValueOnce({
+        path: "/repo/src/reveal.ts",
+        contents: "",
+        size: 1,
+        binary: false,
+        truncated: false,
+      });
+      render(<ChatCodeBlock className="language-ts:src/reveal.ts">{"const x = 1;"}</ChatCodeBlock>);
+      fireEvent.click(await screen.findByTestId("chat-code-open-file"));
+      expect(requestExplorerFileOpen).toHaveBeenCalledWith("/repo/src/reveal.ts", { targetSurfaceId: "right-files" });
+      const explicitlyRevealed =
+        requestPaneActivation.mock.calls.some(([, options]) => (options as { reveal?: boolean } | undefined)?.reveal === true) ||
+        revealCue.mock.calls.some(([event]) => (event as CustomEvent<{ surfaceId?: string; regionId?: string }>).detail.surfaceId === "right-files" || (event as CustomEvent<{ surfaceId?: string; regionId?: string }>).detail.regionId === "right");
+      expect(explicitlyRevealed).toBe(true);
+    } finally {
+      window.removeEventListener("lens:workbench-surface-open-requested", revealCue);
+      Object.assign(mockLayoutPort.state.regions, { right: previousRight });
+      delete surfaces["right-files"];
+    }
+  });
 });

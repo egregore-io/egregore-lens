@@ -129,13 +129,16 @@ async function harness(options: {
       }
       case "thread_metadata":
         return { metadata: {} };
-      case "dm_history":
+      case "dm_history": {
         await afterRoster();
+        const servedBy = options.gateway?.() ?? "http://gateway";
+        await options.historyGate?.(String(args?.name), servedBy, args?.expectedGatewayUrl as string | undefined);
         // A DM read bound to a Gateway is served only by that Gateway.
         if (args?.expectedGatewayUrl !== undefined && args.expectedGatewayUrl !== (options.gateway?.() ?? "http://gateway")) {
           throw new Error("dm gateway no longer matches the captured gateway");
         }
         return { entries: options.dms?.[String(args?.name)] ?? [] };
+      }
       case "post":
       case "dm":
         return options.post ? options.post(args ?? {}) : { ok: true };
@@ -1065,5 +1068,73 @@ describe("answering an agent's list item by item", () => {
     await waitFor(()=>expect(invoke.mock.calls.some(([verb,args])=>verb==="thread_history"&&args?.expectedGatewayUrl==="http://A")).toBe(true));
     await act(async()=>{await new Promise(resolve=>setTimeout(resolve,20));});
     expect(within(row).queryAllByRole("button",{name:/^Reply to item/})).toHaveLength(0);
+  });
+
+  it("ambient Nexus DM refuses whole-message Reply on retained unproved rows during Gateway switch", async () => {
+    let gateway = "http://A";
+    const dmsByGateway: Record<string, Entry[]> = {
+      "http://A": [entry("m_a1", "trisha", AT, "Secret from gateway A")],
+      "http://B": [entry("m_b1", "trisha", AT + 60_000, "Fresh message on gateway B")],
+    };
+    const holdGatewayB = deferred();
+    const refresh = vi.spyOn(NexusStore.prototype, "refresh");
+    const { Surface, invoke } = await harness({
+      gateway: () => gateway,
+      dms: {
+        get trisha() {
+          return dmsByGateway[gateway] ?? [];
+        },
+      },
+      historyGate: async (_name, servedBy) => {
+        if (servedBy === "http://B") {
+          await holdGatewayB.promise;
+        }
+      },
+    });
+    render(<Surface params={{ mode: "dm", target: "trisha" }} active updateParams={() => {}} />);
+
+    // Gateway A proved: Reply opens on Gateway A's row.
+    const rowA = await rowWith("Secret from gateway A");
+    const replyBtnA = await waitFor(() =>
+      within(rowA).getByRole("button", { name: "Reply to message" }),
+    );
+    fireEvent.click(replyBtnA);
+    expect(screen.getByTestId("chat-reply-chip")).toBeTruthy();
+
+    // Switch to Gateway B while Gateway B's DM history is still in flight (unproved):
+    // Gateway A's retained row stays on screen, pending Reply retires, and clicking
+    // Reply on the retained unproved row must NOT admit it as a native chat.
+    const store = refresh.mock.contexts[0] as NexusStore;
+    await act(async () => {
+      gateway = "http://B";
+      await store.refresh();
+    });
+    await waitFor(() => expect(screen.queryByTestId("chat-reply-chip")).toBeNull());
+    const retainedRow = await rowWith("Secret from gateway A");
+    fireEvent.click(within(retainedRow).getByRole("button", { name: "Reply to message" }));
+    expect(screen.queryByTestId("chat-reply-chip")).toBeNull();
+
+    // Sending plain text while unproved must not carry any quote from Gateway A.
+    const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
+    fireEvent.change(composer, { target: { value: "plain on B" } });
+    fireEvent.click(sendButton());
+    await waitFor(() => expect(sent(invoke, "dm")).toHaveLength(1));
+    expect(sent(invoke, "dm")[0]).toEqual({ name: "trisha", message: "plain on B" });
+
+    // Once Gateway B's DM history resolves, Reply works on Gateway B's proved row.
+    await act(async () => {
+      holdGatewayB.resolve();
+    });
+    const rowB = await rowWith("Fresh message on gateway B");
+    fireEvent.click(within(rowB).getByRole("button", { name: "Reply to message" }));
+    expect(screen.getByTestId("chat-reply-chip").textContent).toContain("Fresh message on gateway B");
+    fireEvent.change(composer, { target: { value: "reply on B" } });
+    fireEvent.click(sendButton());
+    await waitFor(() => expect(sent(invoke, "dm")).toHaveLength(2));
+    expect(sent(invoke, "dm")[1]).toEqual({
+      name: "trisha",
+      expectedGatewayUrl: "http://B",
+      message: "> Replying to trisha, message m_b1:\n> Fresh message on gateway B\n\nreply on B",
+    });
   });
 });

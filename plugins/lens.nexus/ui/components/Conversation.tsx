@@ -1983,7 +1983,7 @@ function makeLiveConversation(ui: NexusUi) {
     );
     const contractIdentity = useMemo(
       () =>
-        conversationIdentity && sourceKey
+        conversationIdentity
           ? { ...conversationIdentity, sourceKey, sourceKeyNow: liveSourceKey }
           : conversationIdentity,
       [conversationIdentity, liveSourceKey, sourceKey],

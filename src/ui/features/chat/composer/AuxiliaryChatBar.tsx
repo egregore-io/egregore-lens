@@ -465,39 +465,33 @@ function ContractAuxiliaryChatBar({
   const allHealthAlerts = useAgentHealthAlerts();
   // Pliny T-480 ruling (A-chat.md): fold actionable agent health alerts into
   // the single Needs You card after blocked approvals/questions, oldest first.
+  // Match strictly on durable agentId and (on source-witnessed lanes) the exact
+  // proved Gateway URL — never fall back to display name or sessionId, and
+  // never infer recovery ("is back") from alert disappearance alone.
   const laneHealthAlerts = useMemo(() => {
-    const laneAgent = contract.core.identity.agentId?.trim().toLowerCase();
-    const laneSession = contract.core.identity.sessionId?.trim();
-    if (!laneAgent && !laneSession) return [];
+    const identity = contract.core.identity;
+    const laneAgentId = identity.agentId?.trim();
+    if (!laneAgentId) return [];
+    const sourceWitnessed = Boolean(identity.sourceKeyNow || identity.sourceKey);
+    const provedSourceKey =
+      identity.sourceKey &&
+      (!identity.sourceKeyNow || identity.sourceKeyNow() === identity.sourceKey)
+        ? identity.sourceKey
+        : null;
     return allHealthAlerts
       .filter((alert) => {
         if (!alert.open) return false;
-        const alertName = alert.agent.name.trim().toLowerCase();
-        const alertTarget = alert.runtimeLink?.targetId?.trim();
-        if (laneSession && alertTarget && alertTarget === laneSession) return true;
-        if (laneAgent && alertName === laneAgent) return true;
-        return false;
+        const alertTargetId = alert.runtimeLink?.targetId?.trim();
+        if (!alertTargetId || alertTargetId !== laneAgentId) return false;
+        if (sourceWitnessed) {
+          const alertSource = alert.runtimeLink?.source?.trim();
+          if (!provedSourceKey || !alertSource) return false;
+          if (!provedSourceKey.startsWith(`${alertSource}#`)) return false;
+        }
+        return true;
       })
       .sort((a, b) => a.sinceMs - b.sinceMs);
-  }, [allHealthAlerts, contract.core.identity.agentId, contract.core.identity.sessionId]);
-
-  const prevHealthRef = useRef<readonly AgentHealthAlert[]>([]);
-  const [healthRecoveredNotice, setHealthRecoveredNotice] =
-    useState<ControlRequestSettledNotice | null>(null);
-  useEffect(() => {
-    const prev = prevHealthRef.current;
-    const currentKeys = new Set(laneHealthAlerts.map((a) => a.key));
-    const cleared = prev.find((a) => !currentKeys.has(a.key));
-    prevHealthRef.current = laneHealthAlerts;
-    if (cleared) {
-      setHealthRecoveredNotice({
-        key: `health-back:${cleared.key}:${Date.now()}`,
-        state: "lens",
-        summary: `${cleared.agent.name} is back`,
-        settledAtMs: Date.now(),
-      });
-    }
-  }, [laneHealthAlerts]);
+  }, [allHealthAlerts, contract.core.identity]);
 
   const controlItems = useMemo<ControlRequestSectionItem[]>(() => {
     const base: ControlRequestSectionItem[] = controls.available
@@ -519,9 +513,7 @@ function ContractAuxiliaryChatBar({
     }));
     return [...base, ...health];
   }, [controls, contract.core.identity.sessionId, laneHealthAlerts]);
-  const settledNotice =
-    (controls.available ? (controls.settledNotice ?? null) : null) ??
-    healthRecoveredNotice;
+  const settledNotice = controls.available ? (controls.settledNotice ?? null) : null;
   const controlPager = useControlRequestPager(controlItems, settledNotice);
   const inFlight = contract.core.lifecycle.inFlight;
   const elapsed = useElapsed(Boolean(showWorkingState && inFlight));
@@ -870,7 +862,16 @@ function DurableQueueRows({ queue }: { queue: RuntimeQueueCapability }) {
         (message.state ?? "queued") === "queued" && message.mode !== "redirect",
     )
     .map((message) => message.id);
-  const queuedCount = queue.pendingMessages.length;
+  const stillQueuedCount = queue.pendingMessages.filter(
+    (message) => (message.state ?? "queued") === "queued",
+  ).length;
+  const attentionCount = queue.pendingMessages.length - stillQueuedCount;
+  const queueSummary =
+    attentionCount === 0
+      ? `${stillQueuedCount} queued · sent when this turn ends`
+      : stillQueuedCount > 0
+        ? `${stillQueuedCount} queued · ${attentionCount} need attention`
+        : `${attentionCount} ${attentionCount === 1 ? "message needs" : "messages need"} attention`;
   return (
     <div
       className="lens-composer-auxbar-queue u-stack"
@@ -878,7 +879,7 @@ function DurableQueueRows({ queue }: { queue: RuntimeQueueCapability }) {
     >
       <div className="lens-composer-auxbar-queue-head u-row">
         <span className="lens-composer-auxbar-queue-summary">
-          {`${queuedCount} queued · sent when this turn ends`}
+          {queueSummary}
         </span>
         {hasNativeQueued && sendQueuedNow ? (
           <Button

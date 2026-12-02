@@ -9,9 +9,11 @@ import { registerAgentHealthSource } from "@/stores/attention";
 import type { AgentHealthAlert } from "@/ports/attention";
 import { SessionBrief, type SessionBriefContract } from "@/ui/features/sessionBrief";
 import { MarkdownPathLink } from "@/ui/features/chat/rendering/MarkdownPathLink";
+import { assertNavProvenance, type NavProvenance } from "@/ui/workbench/contracts/conformanceGate";
 
 const openSurface = vi.fn();
 const focusSurface = vi.fn();
+const requestPaneActivation = vi.fn();
 let mockRightBrowser = false;
 
 vi.mock("@/stores/workbench/layout/layoutStore", () => ({
@@ -23,13 +25,19 @@ vi.mock("@/stores/workbench/layout/layoutStore", () => ({
       regions: {
         right: {
           mode: mockRightBrowser ? "open" : "closed",
-          tree: mockRightBrowser ? { type: "leaf", surfaceIds: ["browser-1"] } : null,
+          tree: mockRightBrowser
+            ? { type: "leaf", id: "leaf-browser", surfaceId: "browser-1" }
+            : null,
         },
       },
     },
     openSurface,
     focusSurface,
   }),
+}));
+
+vi.mock("@/ui/workbench/routing", () => ({
+  requestPaneActivation: (...args: unknown[]) => requestPaneActivation(...args),
 }));
 
 const requestBrowserUrlOpen = vi.fn();
@@ -41,6 +49,7 @@ afterEach(() => {
   cleanup();
   openSurface.mockReset();
   focusSurface.mockReset();
+  requestPaneActivation.mockReset();
   requestBrowserUrlOpen.mockReset();
   mockRightBrowser = false;
 });
@@ -118,14 +127,24 @@ describe("Iteration 4: Queue band, Working strip, unified Needs You + T-480 heal
     expect(stop).toHaveBeenCalledTimes(1);
   });
 
-  it("folds actionable T-480 agent health alerts into the one Needs You pager after control requests and shows recovery receipt", () => {
+  it("folds actionable T-480 agent health alerts by durable agentId + Gateway and never fabricates recovery from absence", () => {
     let alerts: AgentHealthAlert[] = [
       {
         key: "health:quill:unreachable",
         kind: "unreachable",
         title: "quill stopped responding",
         agent: { name: "quill", harnessLabel: "Codex" },
+        runtimeLink: { kind: "nexus-agent", source: "https://gateway.example", targetId: "a_quill" },
         sinceMs: Date.now() - 60_000,
+        open: vi.fn(),
+      },
+      {
+        key: "health:other-gw:unreachable",
+        kind: "unreachable",
+        title: "other-gw quill stopped responding",
+        agent: { name: "quill", harnessLabel: "Codex" },
+        runtimeLink: { kind: "nexus-agent", source: "https://other.example", targetId: "a_quill" },
+        sinceMs: Date.now() - 90_000,
         open: vi.fn(),
       },
     ];
@@ -139,8 +158,16 @@ describe("Iteration 4: Queue band, Working strip, unified Needs You + T-480 heal
     });
 
     try {
+      const sourceKey = "https://gateway.example#1#session:a_quill/s_quill";
       const contract = createChatPlaneContract().buildConversation({
-        identity: { chatId: "session:quill", scope: "primary", agentId: "quill", sessionId: "s_quill" },
+        identity: {
+          chatId: "session:quill",
+          scope: "primary",
+          agentId: "a_quill",
+          sessionId: "s_quill",
+          sourceKey,
+          sourceKeyNow: () => sourceKey,
+        },
         transcript: { rows: [], messages: [] },
         composer: { submit: vi.fn() },
         addOns: {
@@ -171,19 +198,24 @@ describe("Iteration 4: Queue band, Working strip, unified Needs You + T-480 heal
         </ChatContractProvider>,
       );
 
-      // Blocked approval appears first (1/2), health alert second (2/2).
+      // Blocked approval appears first (1/2), matching-Gateway health alert second (2/2);
+      // wrong-Gateway health alert is excluded.
       expect(screen.getByText("1/2")).toBeTruthy();
       fireEvent.click(screen.getByRole("button", { name: "Next request" }));
       expect(screen.getByTestId("auxbar-health-alert")).toBeTruthy();
       expect(screen.getByText("quill stopped responding")).toBeTruthy();
+      expect(screen.queryByText("other-gw quill stopped responding")).toBeNull();
       fireEvent.click(screen.getByRole("button", { name: "Open" }));
       expect(alerts[0]!.open).toHaveBeenCalledTimes(1);
 
-      // Clear both the control request and the health alert -> shows "quill is back" receipt.
+      // Clearing the health alert (e.g. source retirement/disconnection) removes it
+      // cleanly without falsely announcing "quill is back" from absence alone.
       alerts = [];
       act(() => {
         for (const fn of listeners) fn();
       });
+      expect(screen.queryByTestId("auxbar-health-alert")).toBeNull();
+      expect(screen.queryByText(/is back/i)).toBeNull();
     } finally {
       unregister();
     }
@@ -191,7 +223,23 @@ describe("Iteration 4: Queue band, Working strip, unified Needs You + T-480 heal
 });
 
 describe("Iteration 4: Web links (A-129..A-132)", () => {
-  it("renders globe icon on HTTP(S) links and opens center when no Browser rail tab exists, else focuses Browser rail tab", () => {
+  it("does not bypass the main-surface navigation guard when no Browser rail is open", () => {
+    const rejected: unknown[] = [];
+    openSurface.mockImplementation((input: { regionAffinity: "main"; navProvenance?: NavProvenance }) => {
+      try {
+        assertNavProvenance(input.regionAffinity, input.navProvenance ?? { kind: "direct" });
+      } catch (error) {
+        rejected.push(error);
+      }
+    });
+    render(<MarkdownPathLink href="https://example.com/docs">Docs</MarkdownPathLink>);
+    fireEvent.click(screen.getByRole("link", { name: "Docs" }));
+    expect(rejected).toEqual([]);
+    expect(requestPaneActivation).toHaveBeenCalledWith("browser", { reveal: true });
+    expect(requestBrowserUrlOpen).toHaveBeenCalledWith("https://example.com/docs");
+  });
+
+  it("renders globe icon on HTTP(S) links and binds URL opens to the revealed Browser surface", () => {
     const view = render(
       <MarkdownPathLink href="http://127.0.0.1:8795/craft">
         Craft Study v8
@@ -200,12 +248,11 @@ describe("Iteration 4: Web links (A-129..A-132)", () => {
     const link = screen.getByRole("link", { name: "Craft Study v8" });
     expect(link.querySelector(".lens-web-link-globe")).not.toBeNull();
     fireEvent.click(link);
-    expect(openSurface).toHaveBeenCalledWith(
-      expect.objectContaining({ kind: "browser", regionAffinity: "main" }),
-    );
+    expect(openSurface).not.toHaveBeenCalled();
+    expect(requestPaneActivation).toHaveBeenCalledWith("browser", { reveal: true });
     expect(requestBrowserUrlOpen).toHaveBeenCalledWith("http://127.0.0.1:8795/craft");
 
-    openSurface.mockReset();
+    requestPaneActivation.mockReset();
     requestBrowserUrlOpen.mockReset();
     mockRightBrowser = true;
     view.rerender(
@@ -214,9 +261,11 @@ describe("Iteration 4: Web links (A-129..A-132)", () => {
       </MarkdownPathLink>,
     );
     fireEvent.click(screen.getByRole("link", { name: "linear.app/method" }));
-    expect(focusSurface).toHaveBeenCalledWith("browser-1");
     expect(openSurface).not.toHaveBeenCalled();
-    expect(requestBrowserUrlOpen).toHaveBeenCalledWith("https://linear.app/method");
+    expect(requestPaneActivation).toHaveBeenCalledWith("browser", { reveal: true });
+    expect(requestBrowserUrlOpen).toHaveBeenCalledWith("https://linear.app/method", {
+      targetSurfaceId: "browser-1",
+    });
   });
 });
 

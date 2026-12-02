@@ -579,9 +579,9 @@ function buildAgentBriefContract({
     hookRequests,
   });
   const lastSeen = runtime?.lastHeartbeat ?? runtime?.startedAt ?? null;
-  const joinedThreads = threads.filter((thread) =>
-    thread.members.includes(name),
-  );
+  const joinedThreads = liveSource
+    ? threads.filter((thread) => thread.members.includes(name))
+    : [];
   const capabilities = runtime?.capabilities ?? [];
   const runLifecycle = async (verb: LifecycleVerb) => {
     try {

@@ -10,7 +10,7 @@
   .lens-brief-kpi-grid {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: var(--lens-space-2);
+    gap: var(--lens-space-1);
   }
 
   .lens-brief-kpi-tile {
@@ -19,7 +19,7 @@
     align-items: flex-start;
     gap: 5px;
     min-width: 0;
-    padding: 9px 10px 8px;
+    padding: 8px 8px 7px;
     border-radius: var(--lens-radius-lg);
     border: 1px solid var(--lens-border-subtle);
     background: color-mix(in srgb, var(--lens-bg-secondary) 70%, transparent);

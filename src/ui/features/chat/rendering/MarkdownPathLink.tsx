@@ -15,6 +15,7 @@ import {
 import { cn } from "@/lib/utils";
 import { requestBrowserUrlOpen } from "@/stores/workbench/browser";
 import { useLayoutPortOptional } from "@/stores/workbench/layout/layoutStore";
+import { surfaceIdsInTree } from "@/ui/workbench/protocol";
 import { requestPaneActivation } from "@/ui/workbench/routing";
 import { BROWSER_SURFACE_ID } from "@/ui/features/browser/browserSurface";
 import { FileChip } from "@/ui/features/references/chips/kindChips";
@@ -78,42 +79,39 @@ export function MarkdownPathLink({
         </>
       );
     }
-    // v23 A-130: clicking a web link reuses an existing Browser rail tab if one
-    // is open, otherwise opens Browser in the center (main) area.
+    // v23 A-130: locate an existing right-rail Browser by actual tree
+    // membership (never regionAffinity) and always reveal/open through the
+    // canonical pane-activation door (never raw unbranded layout.openSurface
+    // into main, which fails the navigation conformance guard).
     const findRailBrowserId = (): string | null => {
       if (!layout) return null;
       const right = layout.state.regions.right;
       if (right.mode !== "open" || !right.tree) return null;
-      for (const [id, surface] of Object.entries(layout.state.surfaces)) {
-        if (surface.kind === "browser" && surface.regionAffinity === "right") {
-          return id;
-        }
-      }
-      return null;
+      const found = surfaceIdsInTree(right.tree).find(
+        (id) => layout.state.surfaces[id]?.kind === "browser",
+      );
+      return found ?? null;
     };
     const openInBrowserDefault = () => {
-      const existingRailBrowser = findRailBrowserId();
-      if (existingRailBrowser && layout) {
-        layout.focusSurface(existingRailBrowser);
+      const activatedSurfaceId = requestPaneActivation(BROWSER_SURFACE_ID, { reveal: true });
+      const targetSurfaceId = activatedSurfaceId ?? findRailBrowserId() ?? undefined;
+      if (targetSurfaceId) {
+        requestBrowserUrlOpen(webUrl, { targetSurfaceId });
+      } else {
         requestBrowserUrlOpen(webUrl);
-        return;
       }
-      if (layout) {
-        layout.openSurface({
-          kind: "browser",
-          placement: "tab",
-          regionAffinity: "main",
-          title: "Browser",
-        });
-        requestBrowserUrlOpen(webUrl);
-        return;
-      }
-      requestPaneActivation(BROWSER_SURFACE_ID, { reveal: true });
-      requestBrowserUrlOpen(webUrl);
     };
     const openInRail = () => {
-      requestPaneActivation(BROWSER_SURFACE_ID, { reveal: true });
-      requestBrowserUrlOpen(webUrl);
+      const activatedSurfaceId = requestPaneActivation(BROWSER_SURFACE_ID, {
+        reveal: true,
+        slot: "right",
+      });
+      const targetSurfaceId = activatedSurfaceId ?? findRailBrowserId() ?? undefined;
+      if (targetSurfaceId) {
+        requestBrowserUrlOpen(webUrl, { targetSurfaceId });
+      } else {
+        requestBrowserUrlOpen(webUrl);
+      }
     };
     const copyLink = () => {
       void navigator.clipboard?.writeText(webUrl).then(() => {

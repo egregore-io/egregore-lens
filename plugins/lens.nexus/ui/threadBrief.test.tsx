@@ -313,6 +313,32 @@ describe("ThreadBrief component", () => {
     expect(openConversation).toHaveBeenCalledWith("thread", "beta");
   });
 
+  it("View opens a channel with a matching durable thread ID and refuses deleted/missing-ID adoption", async () => {
+    const opts = {
+      snapshot: snapshot("https://a", {
+        threads: [{ name: "beta", threadId: "thread-beta", members: [], lastAt: null }],
+      }),
+      threadHistory: vi.fn(async () => [rowB]),
+    };
+    const { ui, openConversation, notify } = makeUi(opts);
+    render(<ThreadBrief ui={ui} name="beta" gatewayUrl="https://a" threadId="thread-beta" />);
+    await screen.findByText("fresh beta row");
+    fireEvent.click(screen.getByRole("button", { name: "View" }));
+    expect(openConversation).toHaveBeenCalledTimes(1);
+
+    // Deleting the channel or losing durable threadId proof refuses View.
+    openConversation.mockReset();
+    opts.snapshot = snapshot("https://a", {
+      threads: [{ name: "beta", members: [], lastAt: null }],
+    });
+    act(() => {
+      notify();
+    });
+    const viewBtn = screen.queryByRole("button", { name: "View" });
+    if (viewBtn) fireEvent.click(viewBtn);
+    expect(openConversation).not.toHaveBeenCalled();
+  });
+
   it("refreshes the same channel on conversationRevisions and preserves labeled last-known data on transient refresh failure", async () => {
     const rowA2 = {
       messageId: "m3",

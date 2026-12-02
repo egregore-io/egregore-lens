@@ -427,13 +427,27 @@ export function AppHeader() {
     headerContract.sideStrip.kind === "exclusive-chrome";
   // presentation:"inspector" surfaces (the session/agent brief) have NO
   // named tab — the ⓘ chip represents them (named tabs are for DM side
-  // chats; Earl 2026-07-05).
-  const inspectorSurface = rightSurfaces.find(
+  // chats; Earl 2026-07-05). Prefer the active inspector if multiple briefly
+  // coexist, and retire any superseded right-rail inspector so ⓘ always tracks
+  // the single current Brief.
+  const rightInspectorSurfaces = rightSurfaces.filter(
     (surface) => surface.presentation === "inspector",
   );
+  const inspectorSurface =
+    rightInspectorSurfaces.find(
+      (surface) => surface.id === rightRegion.activeSurfaceId,
+    ) ?? rightInspectorSurfaces[0];
   const inspectorActive =
     inspectorSurface != null &&
     rightRegion.activeSurfaceId === inspectorSurface.id;
+  useEffect(() => {
+    if (!inspectorActive || !inspectorSurface) return;
+    for (const other of rightInspectorSurfaces) {
+      if (other.id !== inspectorSurface.id) {
+        layout.closeSurface(other.id);
+      }
+    }
+  }, [inspectorActive, inspectorSurface, layout, rightInspectorSurfaces]);
   const rightPaneSurfaces = (rightHeldExclusive
     ? rightSurfaces.filter(
         (surface) =>

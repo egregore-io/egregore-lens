@@ -464,7 +464,7 @@ type RowProps = {
   parent?: ActionItem;
   onOpen(id: string, target: TicketTarget, from: Element | null): void;
   onMove?(item: ActionItem): void;
-  onCloseTicket?(item: ActionItem): void;
+  onCloseTicket?(item: ActionItem, invoker?: HTMLElement | null): void;
   onReopenTicket?(item: ActionItem): void;
 };
 

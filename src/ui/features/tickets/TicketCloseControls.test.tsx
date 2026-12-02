@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { forwardRef } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CommentDelivery, CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
@@ -16,6 +17,7 @@ import { ActionBoardList } from "@/ui/extensions/action-board/ActionBoardList";
 import { EMPTY_DRAFT, type ActionItem } from "@/ui/extensions/action-board/actionBoardModel";
 import { TickTickActionList } from "@/ui/extensions/action-board/ActionBoardViews";
 import { ReferenceText } from "@/ui/features/references/ReferenceLink";
+import { ReferencePeek, usePeekPopout } from "@/ui/features/references/chips/ReferencePeek";
 import { resetReferenceDataForTests } from "@/ui/features/references/chips/referenceData";
 
 const deliveryMocks = vi.hoisted(() => ({
@@ -376,6 +378,30 @@ describe("Seat 1: Ticket Card (ActionDetail)", () => {
 });
 
 describe("Seat 2: Board Row Menu (ActionBoardList & TickTickActionList)", () => {
+  it("review control: row close dialog keeps keyboard focus and returns it to the menu trigger on Escape", async () => {
+    const item = makeTicket();
+    render(
+      <>
+        <button type="button">Outside action</button>
+        <ActionBoardList items={[item]} scope="p1" openId={null} onOpen={vi.fn()} onMove={vi.fn()} />
+      </>,
+    );
+    const menu = screen.getByRole("button", { name: "More actions for Fix login timeout" });
+    menu.focus();
+    fireEvent.keyDown(menu, { key: "Enter" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Close/i }));
+    const dialog = await screen.findByRole("dialog", { name: /Close T-42/i });
+    const note = within(dialog).getByLabelText("Closing note (optional)");
+    act(() => note.focus());
+    act(() => screen.getByRole("button", { name: "Outside action" }).focus());
+    const contained = dialog.contains(document.activeElement);
+    act(() => note.focus());
+    fireEvent.keyDown(note, { key: "Escape" });
+    await waitFor(() => expect(dialog.isConnected).toBe(false));
+    expect({ contained, returned: document.activeElement === menu }).toEqual({ contained: true, returned: true });
+    expect(updateMock).not.toHaveBeenCalled();
+  });
+
   it("opens Close dialog from ActionBoardList row menu without opening the row, saves Abandon + note + notifies owner", async () => {
     const item = makeTicket();
     const onOpen = vi.fn();
@@ -470,6 +496,58 @@ describe("Seat 2: Board Row Menu (ActionBoardList & TickTickActionList)", () => 
 });
 
 describe("Seat 3: Ticket Peek (ReferenceText -> TicketPeek)", () => {
+  it("review control: Escape in the peek close panel cancels the form first and returns to Close", async () => {
+    render(<ReferenceText text="See T-42" />);
+    const chip = document.querySelector<HTMLElement>(".lens-refchip--ticket")!;
+    act(() => chip.focus());
+    const peek = await screen.findByRole("dialog", {}, { timeout: 2500 });
+    const close = await within(peek).findByRole("button", { name: "Close ticket" });
+    fireEvent.click(close);
+    const note = within(peek).getByLabelText("Closing note (optional)");
+    fireEvent.change(note, { target: { value: "Unsaved note" } });
+    fireEvent.keyDown(note, { key: "Escape" });
+    await waitFor(() => expect(within(peek).queryByLabelText("Closing note (optional)")).toBeNull());
+    expect(peek.isConnected).toBe(true);
+    expect(document.activeElement).toBe(close);
+    expect(updateMock).not.toHaveBeenCalled();
+
+    // A second Escape dismisses the peek itself and returns focus to the chip.
+    fireEvent.keyDown(close, { key: "Escape" });
+    await waitFor(() => expect(peek.isConnected).toBe(false));
+  });
+
+  it("Escape in a clicked Ticket Peek popout cancels the close form first without closing the popout", async () => {
+    const PopoutTrigger = forwardRef<HTMLButtonElement>(function PopoutTrigger(_props, ref) {
+      const popout = usePeekPopout();
+      return (
+        <button ref={ref} type="button" onClick={(event) => popout?.toggle(event.currentTarget)}>
+          T-42 popout
+        </button>
+      );
+    });
+    render(
+      <ReferencePeek target={{ kind: "ticket", alias: "T-42" }} actions={{}} label="T-42 preview" popoutOnClick>
+        <PopoutTrigger />
+      </ReferencePeek>,
+    );
+    const trigger = screen.getByRole("button", { name: "T-42 popout" });
+    fireEvent.click(trigger);
+    const peek = await screen.findByRole("dialog", {}, { timeout: 2500 });
+    const close = await within(peek).findByRole("button", { name: "Close ticket" });
+    fireEvent.click(close);
+    const note = within(peek).getByLabelText("Closing note (optional)");
+    fireEvent.change(note, { target: { value: "Draft in popout" } });
+    fireEvent.keyDown(note, { key: "Escape" });
+    await waitFor(() => expect(within(peek).queryByLabelText("Closing note (optional)")).toBeNull());
+    expect(peek.isConnected).toBe(true);
+    expect(document.activeElement).toBe(close);
+    expect(updateMock).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(close, { key: "Escape" });
+    await waitFor(() => expect(peek.isConnected).toBe(false));
+    expect(document.activeElement).toBe(trigger);
+  });
+
   it("closes as Done with optional note from Ticket Peek, updates peek to Reopen, and reopens back to Todo", async () => {
     render(<ReferenceText text="See T-42" />);
     const chip = document.querySelector<HTMLElement>(".lens-refchip--ticket")!;

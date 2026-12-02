@@ -79,9 +79,16 @@ const PeekDiscussion = createContext<{
 }>({ discussionOpen: false, setDiscussionOpen: () => {}, discardReply: null });
 
 const PeekKeepOpen = createContext<(keepOpen: boolean) => void>(() => {});
+const PeekCancelAction = createContext<RefObject<(() => boolean) | null> | null>(null);
 
 export function usePeekKeepOpen() {
   return useContext(PeekKeepOpen);
+}
+
+/** The mounted inline action panel registers how outer Escape dismisses it before closing the peek. */
+export function useCancelPeekAction(cancel: () => boolean) {
+  const cancelAction = useContext(PeekCancelAction);
+  useImperativeHandle(cancelAction, () => cancel, [cancel]);
 }
 
 export function usePeekDiscussion() {
@@ -208,6 +215,7 @@ export function ReferencePeek({
   const [actionOpen, setActionOpen] = useState(false);
   const [editing, setEditing] = useState(false);
   const discardReply = useRef<(() => void) | null>(null);
+  const cancelAction = useRef<(() => boolean) | null>(null);
   const isAgentPeek = target.kind === "scoped" && target.style === "agent";
   const readChannelSession = useCallback(
     () => target.kind === "scoped" && target.style === "channel" && hasScopedChannelPeekSession(target.reference),
@@ -374,6 +382,14 @@ export function ReferencePeek({
   const escape = (event: { preventDefault(): void; stopPropagation(): void }) => {
     event.preventDefault();
     event.stopPropagation();
+    if (actionOpen) {
+      const cancelled = cancelAction.current?.() ?? true;
+      if (cancelled) {
+        setActionOpen(false);
+        setEditing(false);
+      }
+      return;
+    }
     if (opensFullOnHover) {
       focusAnchor();
       close();
@@ -503,9 +519,11 @@ export function ReferencePeek({
         <div ref={content}>
           <InsidePeek.Provider value>
             <PeekKeepOpen.Provider value={setActionOpen}>
-              <PeekDiscussion.Provider value={{ discussionOpen, setDiscussionOpen, discardReply }}>
-                {body}
-              </PeekDiscussion.Provider>
+              <PeekCancelAction.Provider value={cancelAction}>
+                <PeekDiscussion.Provider value={{ discussionOpen, setDiscussionOpen, discardReply }}>
+                  {body}
+                </PeekDiscussion.Provider>
+              </PeekCancelAction.Provider>
             </PeekKeepOpen.Provider>
           </InsidePeek.Provider>
         </div>

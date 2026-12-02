@@ -363,7 +363,7 @@ export function TriageRow({
   /** A refusal rejects: the board says why. A null status: no done-kind destination (refused). */
   onMove: (id: string, status: ActionStatus | null | BoardGestureRefused, intent: BoardIntent) => void | Promise<void>;
   onSelect: (id: string) => void;
-  onCloseTicket?: (item: ActionItem) => void;
+  onCloseTicket?: (item: ActionItem, invoker?: HTMLElement | null) => void;
   onReopenTicket?: (item: ActionItem) => void;
   projectColor: string | null;
   selected: boolean;

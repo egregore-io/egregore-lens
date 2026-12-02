@@ -28,11 +28,13 @@ export function BoardRowMenu({
   onReopenTicket,
 }: {
   item: ActionItem;
-  onCloseTicket: (item: ActionItem) => void;
+  onCloseTicket: (item: ActionItem, invoker?: HTMLElement | null) => void;
   onReopenTicket: (item: ActionItem) => void;
 }) {
   const title = actionDisplayTitle(item);
   const closed = isTicketClosed(item);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const openingDialogRef = useRef(false);
   return (
     <span
       className="lens-abl-row-menu"
@@ -42,6 +44,7 @@ export function BoardRowMenu({
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <IconButton
+            ref={triggerRef}
             type="button"
             variant="ghost"
             size="icon-xs"
@@ -56,6 +59,12 @@ export function BoardRowMenu({
           align="end"
           onClick={(event) => event.stopPropagation()}
           onKeyDown={(event) => event.stopPropagation()}
+          onCloseAutoFocus={(event) => {
+            if (openingDialogRef.current) {
+              openingDialogRef.current = false;
+              event.preventDefault();
+            }
+          }}
         >
           {closed ? (
             <DropdownMenuItem onSelect={() => onReopenTicket(item)}>
@@ -63,7 +72,12 @@ export function BoardRowMenu({
               Reopen
             </DropdownMenuItem>
           ) : (
-            <DropdownMenuItem onSelect={() => onCloseTicket(item)}>
+            <DropdownMenuItem
+              onSelect={() => {
+                openingDialogRef.current = true;
+                onCloseTicket(item, triggerRef.current);
+              }}
+            >
               <CheckCircle2 aria-hidden="true" className="lens-abl-i" />
               Close…
             </DropdownMenuItem>
@@ -79,6 +93,7 @@ type PendingRowAction = {
   kind: "close" | "reopen" | "reopen-notice";
   item: ActionItem;
   intent: BoardIntent;
+  invoker: HTMLElement | null;
 };
 
 export function useBoardRowCloseHost({
@@ -127,7 +142,7 @@ export function useBoardRowCloseHost({
     },
   });
 
-  const openClose = useCallback((item: ActionItem) => {
+  const openClose = useCallback((item: ActionItem, invoker?: HTMLElement | null) => {
     nonceRef.current += 1;
     setBoardError(null);
     callbacksRef.current.onError?.(null);
@@ -136,6 +151,7 @@ export function useBoardRowCloseHost({
       kind: "close",
       item,
       intent: captureBoardIntent(item.egregoreProjectId || "", item.id),
+      invoker: invoker ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null),
     });
   }, []);
 
@@ -148,6 +164,7 @@ export function useBoardRowCloseHost({
       kind: "reopen",
       item,
       intent: captureBoardIntent(item.egregoreProjectId || "", item.id),
+      invoker: null,
     });
   }, []);
 
@@ -215,6 +232,7 @@ export function useBoardRowCloseHost({
       retryingNotify={closeAction.retryingNotify}
       error={closeAction.error}
       notice={closeAction.notice}
+      returnFocusTo={pending?.kind === "close" ? pending.invoker : null}
       onSubmit={closeAction.closeTicket}
       onRetryNotify={closeAction.retryNotify}
       onClose={() => {

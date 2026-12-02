@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { Ban, CheckCircle2, RotateCcw, X } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { DialogFrame } from "@/ui/design/patterns";
 import { Button, Input } from "@/ui/design/primitives";
 import { isImeComposing } from "@/ui/design/utils/composerKeys";
+import { bindModalEscapeDismissal } from "@/ui/workbench/overlays/escapeCoordinator";
 import {
   MAX_TICKET_CLOSE_NOTE_CHARS,
   type TicketCloseOutcome,
@@ -201,6 +203,7 @@ export function TicketCloseDialog({
   retryingNotify,
   error,
   notice,
+  returnFocusTo = null,
   onSubmit,
   onRetryNotify,
   onClose,
@@ -211,15 +214,27 @@ export function TicketCloseDialog({
   retryingNotify: boolean;
   error: string | null;
   notice: TicketNotificationNotice | null;
+  returnFocusTo?: HTMLElement | null;
   onSubmit: (outcome: TicketCloseOutcome, note: string) => Promise<TicketLifecycleResult>;
   onRetryNotify: () => Promise<boolean>;
   onClose: () => void;
 }) {
   const [settled, setSettled] = useState(false);
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     setSettled(false);
   }, [ticket?.id]);
+
+  useEffect(() => {
+    if (!ticket) return;
+    return bindModalEscapeDismissal(() => {
+      if (!busyRef.current) onCloseRef.current();
+    });
+  }, [ticket]);
 
   if (!ticket) return null;
   const ticketLabel = ticket.ref ? `${ticket.ref} · ${ticket.title || "Untitled action"}` : ticket.title || "Untitled action";
@@ -232,27 +247,18 @@ export function TicketCloseDialog({
   };
 
   return (
-    <div
-      className="lens-ticket-close-backdrop"
-      role="presentation"
-      onClick={() => {
+    <DialogFrame
+      open
+      placement="center"
+      overlayClassName="lens-ticket-close-backdrop"
+      panelClassName="lens-ticket-close-dialog"
+      ariaLabel={`Close ${ticket.ref ?? ticket.title ?? "ticket"}`}
+      returnFocusTo={returnFocusTo ?? null}
+      closeOnOverlayMouseDown={!busy}
+      onClose={() => {
         if (!busy) onClose();
       }}
-    >
-      <div
-        className="lens-ticket-close-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-label={`Close ${ticket.ref ?? ticket.title ?? "ticket"}`}
-        onClick={(event) => event.stopPropagation()}
-        onKeyDown={(event) => {
-          if (event.key === "Escape" && !busy) {
-            event.preventDefault();
-            event.stopPropagation();
-            onClose();
-          }
-        }}
-      >
+      header={
         <div className="lens-ticket-close-dialog-head">
           <span className="lens-ticket-close-dialog-title" title={ticketLabel}>
             Close {ticketLabel}
@@ -267,35 +273,46 @@ export function TicketCloseDialog({
             <X aria-hidden="true" />
           </button>
         </div>
-        {settled && notice ? (
-          <div className="lens-ticket-close-dialog-settled">
-            <TicketCloseNoticeBanner
-              notice={notice}
-              retrying={retryingNotify}
-              onRetry={async () => {
-                const ok = await onRetryNotify();
-                if (ok) onClose();
-              }}
-              onDismiss={onClose}
-            />
-            <div className="lens-ticket-close-foot">
-              <span />
-              <Button type="button" variant="primary" size="xs" onClick={onClose}>
-                Done
-              </Button>
-            </div>
-          </div>
-        ) : (
-          <TicketClosePanel
-            ticketLabel={ticketLabel}
-            owner={owner}
-            busy={busy}
-            error={error}
-            onSubmit={handleSubmit}
-            onCancel={onClose}
+      }
+      panelProps={{
+        onClick: (event) => event.stopPropagation(),
+        onKeyDown: (event) => {
+          if (event.key === "Escape" && !busy) {
+            event.preventDefault();
+            event.stopPropagation();
+            onClose();
+          }
+        },
+      }}
+    >
+      {settled && notice ? (
+        <div className="lens-ticket-close-dialog-settled">
+          <TicketCloseNoticeBanner
+            notice={notice}
+            retrying={retryingNotify}
+            onRetry={async () => {
+              const ok = await onRetryNotify();
+              if (ok) onClose();
+            }}
+            onDismiss={onClose}
           />
-        )}
-      </div>
-    </div>
+          <div className="lens-ticket-close-foot">
+            <span />
+            <Button type="button" variant="primary" size="xs" onClick={onClose}>
+              Done
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <TicketClosePanel
+          ticketLabel={ticketLabel}
+          owner={owner}
+          busy={busy}
+          error={error}
+          onSubmit={handleSubmit}
+          onCancel={onClose}
+        />
+      )}
+    </DialogFrame>
   );
 }

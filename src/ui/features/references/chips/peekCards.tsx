@@ -8,7 +8,7 @@
 // text; a description goes through the card's own safe Markdown renderer.
 // Something missing shows its missing state; something unreadable shows
 // nothing more than the chip already says.
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactElement } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactElement } from "react";
 import { Check, CheckCircle2, MessageSquareWarning, RotateCcw } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
@@ -54,7 +54,7 @@ import { PeekDiscussion } from "./PeekDiscussion";
 import { PeekFoot as Foot } from "./PeekFoot";
 import { AgentPeekCard } from "./AgentPeekCard";
 import { ChannelPeekCard } from "./ChannelPeekCard";
-import { usePeekKeepOpen, type PeekActions, type PeekTarget } from "./ReferencePeek";
+import { useCancelPeekAction, usePeekKeepOpen, type PeekActions, type PeekTarget } from "./ReferencePeek";
 
 type CardProps = {
   target: PeekTarget;
@@ -387,6 +387,16 @@ function TicketBody({ alias, task, ...props }: CardProps & { alias: string; task
     setPeekKeepOpen(closeOpen);
     return () => setPeekKeepOpen(false);
   }, [closeOpen, setPeekKeepOpen]);
+
+  const cancelCloseForm = useCallback(() => {
+    if (closeAction.busy) return false;
+    closeAction.clearFeedback();
+    setCloseOpen(false);
+    closeTriggerRef.current?.focus({ preventScroll: true });
+    return true;
+  }, [closeAction]);
+
+  useCancelPeekAction(cancelCloseForm);
 
   return (
     <>

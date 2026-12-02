@@ -176,6 +176,12 @@ export type SurfaceFrameContextValue = Readonly<{
 
 export const SurfaceFrameContext = createContext<SurfaceFrameContextValue | null>(null);
 
+/** The enclosing frame's key (the surface id), or null outside any frame. Two
+ *  tiles of the same agent have different keys. */
+export function useSurfaceFrameKey(): string | null {
+  return useContext(SurfaceFrameContext)?.key ?? null;
+}
+
 /** Where the surface is drawn now, or null outside any frame. */
 export function useSurfaceFramePlacement(): SurfacePlacement | null {
   return useContext(SurfaceFrameContext)?.placement ?? null;

@@ -289,3 +289,10 @@
   background: var(--lens-accent-wash);
   color: var(--lens-accent);
 }
+
+/* Gate 1 carried fix C2: the rail's edge of the app header is empty now that
+   the rail toggle and Back/Forward live in the title bar, so the rail's
+   content starts at the top of its plate (no band reserved for the header). */
+.lens-app-shell .lens-tiled-rail .lens-rail-frame.lens-header-offset {
+  padding-top: 0;
+}

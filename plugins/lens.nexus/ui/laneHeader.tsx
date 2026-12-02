@@ -27,6 +27,7 @@ import { Check, Copy, Gauge, MessageSquare, Square, SquareTerminal, Unplug } fro
 import { Identicon } from "@/ui/design/primitives";
 import { PresentationMarkView } from "@/ui/workbench/chrome/header/PresentationMark";
 import {
+  useSurfaceFrameKey,
   useSurfaceHeader,
   type SurfaceHeaderDeclaration,
   type SurfaceHeaderItem,
@@ -114,6 +115,7 @@ export function buildLaneHeader({
   avatarSeed,
   card,
   gatewayOffline = false,
+  inboxSlotKey,
 }: {
   member: NexusMember | null;
   runtime: NexusRuntime | null;
@@ -129,6 +131,8 @@ export function buildLaneHeader({
   /** Shown in the details card; accepted here so callers pass one record. */
   model?: string | null;
   card?: ReactNode;
+  /** Keys the header's inbox seat to this tile (two tiles of one agent differ). */
+  inboxSlotKey?: string;
 }): SurfaceHeaderDeclaration & { items: SurfaceHeaderItem[] } {
   const name = member?.name ?? avatarSeed;
   const state: LaneState = gatewayOffline ? {id:"unknown", label:"Gateway offline", tone:"neutral"} : laneState(member, turnActive, attention);
@@ -189,7 +193,7 @@ export function buildLaneHeader({
     id: "inbox",
     label: "Inbox",
     kind: "tool",
-    content: <InboxHeaderSlot owner={name} />,
+    content: <InboxHeaderSlot owner={inboxSlotKey ?? name} />,
   });
   if (headed) {
     const reason = offline ? `${name} is offline: no terminal session to show` : null;
@@ -452,8 +456,10 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
       session={member.sessionId || null}
     />
   ) : undefined;
+  const frameKey = useSurfaceFrameKey();
   const decl = member && authority && !sessionUnretained
     ? buildLaneHeader({
+        inboxSlotKey: frameKey ?? undefined,
         member,
         runtime,
         turnActive,

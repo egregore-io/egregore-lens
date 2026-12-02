@@ -22,6 +22,7 @@ and serves tool invocations over the hub's dynamic provider contract:
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import hmac
 import json
 import logging
@@ -109,10 +110,12 @@ def default_hub_state_dir() -> Path:
 
 
 def default_lens_data_home() -> Path:
-    """Return the default Lens data home ignoring ``LENS_DATA_HOME`` overrides."""
-    xdg = os.environ.get("XDG_DATA_HOME", "").strip()
-    if xdg:
-        return Path(os.path.expanduser(xdg)) / APPSPACE_NAME
+    """Return the canonical OS default Lens data home ignoring data-home env overrides.
+
+    Custom ``LENS_DATA_HOME``, ``EGREGORE_LENS_DATA_HOME``, and ``XDG_DATA_HOME``
+    roots are all treated as alternate data homes so parallel sandboxes cannot
+    implicitly publish into the shared default ``~/.nexus/mcp-hub``.
+    """
     return Path.home() / ".local" / "share" / APPSPACE_NAME
 
 
@@ -502,6 +505,8 @@ async def execute_hub_invocation(
             caller,
             app_handle=app_handle,
             timeout_ms_override=timeout_override_ms,
+            deadline_at_ms=parsed_deadline,
+            now_ms=now_ms,
         )
         return {
             "content": [{"type": "text", "text": result["text"]}],
@@ -572,6 +577,21 @@ def _extract_bearer(header_value: str | None) -> str | None:
     return token or None
 
 
+class _InvocationPermit:
+    """Per-invocation idempotent owner of a single execution/result slot."""
+
+    __slots__ = ("_semaphore", "_released")
+
+    def __init__(self, semaphore: asyncio.Semaphore) -> None:
+        self._semaphore = semaphore
+        self._released = False
+
+    def release(self, _done: asyncio.Task[None] | None = None) -> None:
+        if not self._released:
+            self._released = True
+            self._semaphore.release()
+
+
 @dataclass
 class _ProviderRegistration:
     provider_id: str
@@ -586,6 +606,7 @@ class _ProviderRegistration:
     lease_ttl_sec: int
     transport: TransportMode
     callback_token: str | None = None
+    last_lease_ok_mono: float = field(default_factory=time.monotonic)
     heartbeat_task: asyncio.Task[None] | None = None
     poll_task: asyncio.Task[None] | None = None
     in_flight_tasks: set[asyncio.Task[None]] = field(default_factory=set)
@@ -986,10 +1007,11 @@ class McpHubProviderHost:
             reg.catalog_digest = digest
             return True
 
-        if resp.status_code == _DISPLACED_STATUS:
+        if self._was_displaced_on_same_hub(reg, resp.status_code):
             logger.warning(
-                "[mcp-hub-provider] catalog update %s displaced by another publisher (HTTP 403); retiring without takeover loop",
+                "[mcp-hub-provider] catalog update %s displaced by another publisher (HTTP %s); retiring without takeover loop",
                 reg.provider_id,
+                resp.status_code,
             )
             await self._retire_displaced_registration(reg)
             return True
@@ -1038,12 +1060,14 @@ class McpHubProviderHost:
                 return
 
             if resp.status_code == 200:
+                reg.last_lease_ok_mono = time.monotonic()
                 continue
 
-            if resp.status_code == _DISPLACED_STATUS:
+            if self._was_displaced_on_same_hub(reg, resp.status_code):
                 logger.warning(
-                    "[mcp-hub-provider] heartbeat %s displaced by another publisher (HTTP 403); retiring without takeover loop",
+                    "[mcp-hub-provider] heartbeat %s displaced by another publisher (HTTP %s); retiring without takeover loop",
                     reg.provider_id,
+                    resp.status_code,
                 )
                 await self._retire_displaced_registration(reg)
                 return
@@ -1077,6 +1101,7 @@ class McpHubProviderHost:
             except asyncio.CancelledError:
                 return
 
+            permit = _InvocationPermit(self._invoke_semaphore)
             handed_off = False
             try:
                 if self._stopped:
@@ -1123,28 +1148,21 @@ class McpHubProviderHost:
                         logger.warning("[mcp-hub-provider] ignoring invocation with invalid requestId")
                         continue
 
-                    permit_released = False
-
-                    def _release_permit(_done: asyncio.Task[None] | None = None) -> None:
-                        nonlocal permit_released
-                        if not permit_released:
-                            permit_released = True
-                            self._invoke_semaphore.release()
-
                     task = asyncio.create_task(
-                        self._dispatch_polled_invocation(reg, request_id, payload, _release_permit),
+                        self._dispatch_polled_invocation(reg, request_id, payload, permit),
                         name=f"lens-mcp-hub-invoke-{reg.provider_id}-{request_id}",
                     )
                     handed_off = True
                     reg.in_flight_tasks.add(task)
                     task.add_done_callback(reg.in_flight_tasks.discard)
-                    task.add_done_callback(_release_permit)
+                    task.add_done_callback(permit.release)
                     continue
 
-                if resp.status_code == _DISPLACED_STATUS:
+                if self._was_displaced_on_same_hub(reg, resp.status_code):
                     logger.warning(
-                        "[mcp-hub-provider] poll %s displaced by another publisher (HTTP 403); retiring without takeover loop",
+                        "[mcp-hub-provider] poll %s displaced by another publisher (HTTP %s); retiring without takeover loop",
                         reg.provider_id,
+                        resp.status_code,
                     )
                     await self._retire_displaced_registration(reg)
                     return
@@ -1172,14 +1190,14 @@ class McpHubProviderHost:
                     return
             finally:
                 if not handed_off:
-                    self._invoke_semaphore.release()
+                    permit.release()
 
     async def _dispatch_polled_invocation(
         self,
         reg: _ProviderRegistration,
         request_id: str,
         payload: dict[str, Any],
-        release_permit: Callable[[], None],
+        permit: _InvocationPermit,
     ) -> None:
         try:
             outcome = await execute_hub_invocation(
@@ -1193,36 +1211,36 @@ class McpHubProviderHost:
                 deadline_at_ms=payload.get("deadlineAtMs"),
                 enqueued_at_ms=payload.get("enqueuedAtMs"),
             )
-        finally:
-            release_permit()
-        outcome["registrationId"] = reg.registration_id
-        try:
-            resp = await self._client.post(
-                f"{reg.hub_base_url}/providers/{reg.provider_id}/invocations/{request_id}/result",
-                headers={"Authorization": f"Bearer {reg.provider_token}"},
-                json=outcome,
-                timeout=DEFAULT_CONTROL_TIMEOUT_SEC,
-            )
-        except asyncio.CancelledError:
-            return
-        except httpx.HTTPError as err:
-            logger.debug(
-                "[mcp-hub-provider] submit result %s/%s failed: %s",
-                reg.provider_id,
-                request_id,
-                err,
-            )
-            return
+            outcome["registrationId"] = reg.registration_id
+            try:
+                resp = await self._client.post(
+                    f"{reg.hub_base_url}/providers/{reg.provider_id}/invocations/{request_id}/result",
+                    headers={"Authorization": f"Bearer {reg.provider_token}"},
+                    json=outcome,
+                    timeout=DEFAULT_CONTROL_TIMEOUT_SEC,
+                )
+            except asyncio.CancelledError:
+                return
+            except httpx.HTTPError as err:
+                logger.debug(
+                    "[mcp-hub-provider] submit result %s/%s failed: %s",
+                    reg.provider_id,
+                    request_id,
+                    err,
+                )
+                return
 
-        # 404 on /result means the individual request timed out on the hub side,
-        # NOT that the provider registration itself is dead.
-        if resp.status_code == _DISPLACED_STATUS:
-            await self._retire_displaced_registration(reg)
-        elif resp.status_code in _RESULT_STALE_STATUSES:
-            await self._invalidate_registration(
-                reg.provider_id,
-                expected_registration_id=reg.registration_id,
-            )
+            if self._was_displaced_on_same_hub(reg, resp.status_code):
+                await self._retire_displaced_registration(reg)
+            elif resp.status_code in _RESULT_STALE_STATUSES:
+                # 404 on /result means the individual request timed out on the hub side,
+                # NOT that the provider registration itself is dead.
+                await self._invalidate_registration(
+                    reg.provider_id,
+                    expected_registration_id=reg.registration_id,
+                )
+        finally:
+            permit.release()
 
     async def handle_http_callback(
         self,
@@ -1262,6 +1280,34 @@ class McpHubProviderHost:
         )
         outcome["registrationId"] = reg.registration_id
         return 200, outcome
+
+    def _was_displaced_on_same_hub(self, reg: _ProviderRegistration, status_code: int) -> bool:
+        """Return True when *status_code* indicates displacement by another publisher on the same live Hub.
+
+        - HTTP 403 on the same Hub fingerprint means our registration's token was
+          superseded by another publisher.
+        - HTTP 409/410 on the same Hub fingerprint while our lease has not yet
+          expired means an already-authenticated poll/heartbeat/catalog call was
+          terminated because another publisher replaced this registration (Hub
+          dynamic.rs returns 410 Gone to an active long-poll whose registration
+          was replaced). Genuine lease expiry after >= lease_ttl_sec or a Hub
+          restart (new pid / URL / admin token) still triggers clean re-register.
+        """
+        if status_code not in (_DISPLACED_STATUS, 409, 410):
+            return False
+        current = discover_hub(self._state_dir)
+        if current is None:
+            return False
+        same_hub = (
+            current.admin_base_url == reg.hub_base_url
+            and current.pid == reg.hub_pid
+            and hmac.compare_digest(current.admin_token, reg.discovery_admin_token)
+        )
+        if not same_hub:
+            return False
+        if status_code == _DISPLACED_STATUS:
+            return True
+        return (time.monotonic() - reg.last_lease_ok_mono) < reg.lease_ttl_sec
 
     async def _retire_displaced_registration(self, reg: _ProviderRegistration) -> None:
         self._displaced_hub_fingerprints[reg.provider_id] = (
@@ -1339,19 +1385,37 @@ _ACTIVE_HOST: McpHubProviderHost | None = None
 _ACTIVE_LOCK_FD: int | None = None
 
 
-def _acquire_publisher_lock() -> int | None:
-    """Acquire a non-blocking exclusive lock per Lens data home.
+def resolve_publisher_lock_path(state_dir: Path | None = None) -> Path:
+    """Return the canonical per-Hub exclusive publisher lock file path.
 
-    Prevents two Lens processes sharing the same data home from publishing
-    simultaneously and displacing each other's registrations.
+    Keyed by the resolved Hub state directory rather than ``LENS_DATA_HOME`` so
+    parallel Lens processes with distinct data roots targeting the same Hub
+    (default or non-default ``NEXUS_HOME``) contend on the exact same lock.
+    """
+    canonical_hub = resolve_hub_state_dir(state_dir).resolve()
+    hub_key = hashlib.sha256(str(canonical_hub).encode("utf-8")).hexdigest()[:24]
+    lock_root_env = os.environ.get("LENS_MCP_HUB_LOCK_DIR", "").strip()
+    if lock_root_env:
+        lock_root = Path(os.path.expanduser(lock_root_env))
+    else:
+        lock_root = Path.home() / ".cache" / APPSPACE_NAME / "mcp-hub-locks"
+    return lock_root / f"hub-{hub_key}.lock"
+
+
+def _acquire_publisher_lock(state_dir: Path | None = None) -> int | None:
+    """Acquire a non-blocking exclusive lock per canonical MCP Hub state dir.
+
+    Prevents parallel Lens processes (even with distinct ``LENS_DATA_HOME`` or
+    ``XDG_DATA_HOME`` roots) sharing the same Hub from publishing simultaneously
+    and displacing each other's registrations.
     """
     if fcntl is None:  # pragma: no cover - non-POSIX
         return -1
-    data_home = resolve_lens_data_home()
+    lock_path = resolve_publisher_lock_path(state_dir)
     try:
-        data_home.mkdir(parents=True, exist_ok=True)
-        lock_path = data_home / "mcp-hub-provider.lock"
-        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+        lock_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(lock_path, flags, 0o600)
     except OSError as err:
         logger.warning("[mcp-hub-provider] could not open publisher lock: %s", err)
         return None
@@ -1400,9 +1464,9 @@ async def start_mcp_hub_providers(
     if _ACTIVE_HOST is not None:
         return _ACTIVE_HOST
     if use_publisher_lock:
-        lock_fd = _acquire_publisher_lock()
+        lock_fd = _acquire_publisher_lock(state_dir=state_dir)
         if lock_fd is None:
-            logger.info("[mcp-hub-provider] another Lens instance already owns this data home's hub publisher lock")
+            logger.info("[mcp-hub-provider] another Lens instance already owns the hub publisher lock for %s", resolve_hub_state_dir(state_dir))
             return None
         _ACTIVE_LOCK_FD = lock_fd
     try:

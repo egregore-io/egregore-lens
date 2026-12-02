@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from pathlib import Path
 from typing import Any
 
@@ -144,7 +145,10 @@ class FakeMcpHub:
         self.submitted_results: dict[str, dict[str, Any]] = {}
         self.poll_queues: dict[str, asyncio.Queue[dict[str, Any] | None]] = {}
         self.result_events: dict[str, asyncio.Event] = {}
+        self.result_started_events: dict[str, asyncio.Event] = {}
+        self.result_release_events: dict[str, asyncio.Event] = {}
         self.expired_result_ids: set[str] = set()
+        self.poll_status_override: dict[str, int] = {}
         self.offline = False
 
     def enqueue_invocation(self, provider_id: str, payload: dict[str, Any] | None) -> asyncio.Event:
@@ -263,6 +267,9 @@ class FakeMcpHub:
 
             # POST /providers/:id/invocations/poll
             if method == "POST" and len(parts) == 4 and parts[2] == "invocations" and parts[3] == "poll":
+                override_status = self.poll_status_override.pop(pid, None)
+                if override_status is not None:
+                    return httpx.Response(override_status, json={"error": "poll registration closed"})
                 body = json.loads(request.content.decode("utf-8")) if request.content else {}
                 if body.get("registrationId") and body["registrationId"] != prov["registrationId"]:
                     return httpx.Response(409, json={"error": "stale registration"})
@@ -285,6 +292,12 @@ class FakeMcpHub:
             ):
                 req_id = parts[3]
                 body = json.loads(request.content.decode("utf-8"))
+                started_evt = self.result_started_events.get(req_id)
+                if started_evt is not None:
+                    started_evt.set()
+                release_evt = self.result_release_events.get(req_id)
+                if release_evt is not None:
+                    await release_evt.wait()
                 if body.get("registrationId") and body["registrationId"] != prov["registrationId"]:
                     return httpx.Response(409, json={"error": "stale registration"})
                 if req_id in self.expired_result_ids:
@@ -1250,4 +1263,340 @@ async def test_electron_bridge_main_sigterm_unregisters_provider(
             except asyncio.CancelledError:
                 pass
         await stop_mcp_hub_providers()
+        await client.aclose()
+
+
+# ---------------------------------------------------------------------------
+# 6. R3 controls: per-invocation permit accounting + bounded result sends,
+#    end-to-end scope+handler deadline enforcement, canonical Hub publisher
+#    locking across data roots / XDG_DATA_HOME, and HTTP 410 displacement
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_two_overlapping_reads_each_release_their_own_capacity(
+    tmp_path: Path,
+    action_board_registry: PluginToolRegistry,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import lens.plugin.mcp_hub_provider as provider
+
+    state_dir = tmp_path / "mcp-hub-capacity-reuse"
+    base_url = "http://127.0.0.1:4120"
+    _write_hub_state(state_dir, admin_base_url=base_url, admin_token="adm_test", pid=6001)
+    hub = FakeMcpHub(base_url=base_url, admin_token="adm_test")
+    entered = {i: asyncio.Event() for i in range(4)}
+    release = {i: asyncio.Event() for i in range(4)}
+
+    async def held_read(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        i = kwargs["arguments"]["probe"]
+        entered[i].set()
+        await release[i].wait()
+        return {"content": [], "isError": False}
+
+    monkeypatch.setattr(provider, "execute_hub_invocation", held_read)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(hub.handle), trust_env=False) as client:
+        host = McpHubProviderHost(
+            action_board_registry,
+            state_dir=state_dir,
+            poll_wait_ms=100,
+            max_concurrent_invocations=2,
+            http_client=client,
+        )
+        try:
+            assert await host.reconcile_once()
+            registration = host.active_registrations["action_board"]
+
+            def enqueue(i: int) -> asyncio.Event:
+                return hub.enqueue_invocation(
+                    "action_board",
+                    {
+                        "requestId": f"req_read_{i}",
+                        "providerId": "action_board",
+                        "registrationId": registration,
+                        "toolId": "list_items",
+                        "arguments": {"probe": i},
+                        "caller": _verified_caller(),
+                        "timeoutMs": 15000,
+                    },
+                )
+
+            result0, result1 = enqueue(0), enqueue(1)
+            await asyncio.wait_for(asyncio.gather(entered[0].wait(), entered[1].wait()), 1.0)
+            release[0].set()
+            await asyncio.wait_for(result0.wait(), 1.0)
+            release[1].set()
+            await asyncio.wait_for(result1.wait(), 1.0)
+            enqueue(2)
+            enqueue(3)
+            await asyncio.wait_for(entered[2].wait(), 1.0)
+            # Both prior handlers returned their own permits, so request 3 enters
+            # concurrently while request 2 is still held.
+            await asyncio.wait_for(entered[3].wait(), 0.5)
+        finally:
+            for event in release.values():
+                event.set()
+            await host.stop()
+
+
+@pytest.mark.asyncio
+async def test_outstanding_result_sends_are_bounded_by_invocation_capacity(
+    tmp_path: Path,
+    action_board_registry: PluginToolRegistry,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import lens.plugin.mcp_hub_provider as provider
+
+    state_dir = tmp_path / "mcp-hub-result-bound"
+    base_url = "http://127.0.0.1:4121"
+    _write_hub_state(state_dir, admin_base_url=base_url, admin_token="adm_test", pid=6002)
+    hub = FakeMcpHub(base_url=base_url, admin_token="adm_test")
+    result0_started = asyncio.Event()
+    result0_release = asyncio.Event()
+    hub.result_started_events["req_r_0"] = result0_started
+    hub.result_release_events["req_r_0"] = result0_release
+
+    entered_1 = asyncio.Event()
+
+    async def fast_read(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        if kwargs["arguments"].get("probe") == 1:
+            entered_1.set()
+        return {"content": [], "isError": False}
+
+    monkeypatch.setattr(provider, "execute_hub_invocation", fast_read)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(hub.handle), trust_env=False) as client:
+        host = McpHubProviderHost(
+            action_board_registry,
+            state_dir=state_dir,
+            poll_wait_ms=100,
+            max_concurrent_invocations=1,
+            http_client=client,
+        )
+        try:
+            assert await host.reconcile_once()
+            registration = host.active_registrations["action_board"]
+            res0 = hub.enqueue_invocation(
+                "action_board",
+                {
+                    "requestId": "req_r_0",
+                    "providerId": "action_board",
+                    "registrationId": registration,
+                    "toolId": "list_items",
+                    "arguments": {"probe": 0},
+                    "caller": _verified_caller(),
+                    "timeoutMs": 15000,
+                },
+            )
+            res1 = hub.enqueue_invocation(
+                "action_board",
+                {
+                    "requestId": "req_r_1",
+                    "providerId": "action_board",
+                    "registrationId": registration,
+                    "toolId": "list_items",
+                    "arguments": {"probe": 1},
+                    "caller": _verified_caller(),
+                    "timeoutMs": 15000,
+                },
+            )
+            await asyncio.wait_for(result0_started.wait(), 1.0)
+            await asyncio.sleep(0.05)
+            # While req_r_0's /result POST is still blocked in flight, req_r_1 stays queued.
+            assert not entered_1.is_set()
+            assert hub.poll_queues["action_board"].qsize() == 1
+
+            result0_release.set()
+            await asyncio.wait_for(asyncio.gather(res0.wait(), res1.wait()), 1.0)
+            assert entered_1.is_set()
+        finally:
+            result0_release.set()
+            await host.stop()
+
+
+@pytest.mark.asyncio
+async def test_handler_admission_rechecks_deadline_after_scope_resolution(
+    action_board_registry: PluginToolRegistry,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original_resolve = action_board_registry._resolve_authorization
+    list_tool = action_board_registry.get_tool("action_board__list_items")
+    assert list_tool is not None
+    handler_calls = 0
+    original_handler = list_tool.handler
+
+    async def spy_handler(*args: Any, **kwargs: Any) -> Any:
+        nonlocal handler_calls
+        handler_calls += 1
+        return await original_handler(*args, **kwargs)
+
+    async def delayed_scope(*args: Any) -> Any:
+        await asyncio.sleep(0.12)
+        return await original_resolve(*args)
+
+    monkeypatch.setattr(action_board_registry, "_resolve_authorization", delayed_scope)
+    action_board_registry._tools["action_board__list_items"] = type(list_tool)(
+        **{**list_tool.__dict__, "handler": spy_handler}
+    )
+
+    result = await execute_hub_invocation(
+        action_board_registry,
+        provider_id="action_board",
+        tool_id="list_items",
+        arguments={},
+        raw_caller=_verified_caller(),
+        deadline_at_ms=int(time.time() * 1000) + 60,
+        timeout_ms=15000,
+    )
+    assert result.get("error", {}).get("code") == "timeout"
+    assert handler_calls == 0
+
+    # Also verify that when scope consumes part of the budget, handler only gets the remainder.
+    async def short_scope(*args: Any) -> Any:
+        await asyncio.sleep(0.05)
+        return await original_resolve(*args)
+
+    async def slow_handler(*args: Any, **kwargs: Any) -> Any:
+        nonlocal handler_calls
+        handler_calls += 1
+        await asyncio.sleep(0.25)
+        return await original_handler(*args, **kwargs)
+
+    monkeypatch.setattr(action_board_registry, "_resolve_authorization", short_scope)
+    action_board_registry._tools["action_board__list_items"] = type(list_tool)(
+        **{**list_tool.__dict__, "handler": slow_handler}
+    )
+    partial = await execute_hub_invocation(
+        action_board_registry,
+        provider_id="action_board",
+        tool_id="list_items",
+        arguments={},
+        raw_caller=_verified_caller(),
+        deadline_at_ms=int(time.time() * 1000) + 100,
+        timeout_ms=15000,
+    )
+    assert partial.get("error", {}).get("code") == "timeout"
+    assert handler_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_shared_hub_publisher_lock_and_xdg_data_home_isolation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import os
+    from lens.plugin.mcp_hub_provider import (
+        _acquire_publisher_lock,
+        check_mcp_hub_publish_eligibility,
+        resolve_publisher_lock_path,
+    )
+
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.delenv("LENS_DATA_HOME", raising=False)
+    monkeypatch.delenv("EGREGORE_LENS_DATA_HOME", raising=False)
+    monkeypatch.delenv("NEXUS_HOME", raising=False)
+    monkeypatch.delenv("LENS_MCP_HUB_STATE_DIR", raising=False)
+    monkeypatch.delenv("LENS_MCP_HUB_ALLOW_ALT_DATA_HOME", raising=False)
+    monkeypatch.delenv("LENS_DISABLE_MCP_HUB_PROVIDER", raising=False)
+
+    # Custom XDG_DATA_HOME MUST NOT look like the canonical default data home for shared ~/.nexus/mcp-hub.
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "alt-xdg"))
+    eligible_xdg, _ = check_mcp_hub_publish_eligibility()
+    assert eligible_xdg is False
+
+    # Two distinct LENS_DATA_HOME + XDG_DATA_HOME roots inheriting the SAME non-default NEXUS_HOME
+    # MUST contend on the exact same canonical Hub publisher lock.
+    shared_nexus = tmp_path / "shared-nexus"
+    other_nexus = tmp_path / "other-nexus"
+    monkeypatch.setenv("NEXUS_HOME", str(shared_nexus))
+    monkeypatch.setenv("LENS_DATA_HOME", str(tmp_path / "lens-data-a"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg-a"))
+    lock_path_a = resolve_publisher_lock_path()
+
+    monkeypatch.setenv("LENS_DATA_HOME", str(tmp_path / "lens-data-b"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg-b"))
+    lock_path_b = resolve_publisher_lock_path()
+    assert lock_path_a == lock_path_b
+
+    fd_a = _acquire_publisher_lock()
+    assert fd_a is not None
+    try:
+        # Second Lens instance with a different data root targeting the same Hub is blocked by lock.
+        monkeypatch.setenv("LENS_DATA_HOME", str(tmp_path / "lens-data-c"))
+        assert _acquire_publisher_lock() is None
+
+        # A distinct Hub gets a distinct lock and succeeds independently.
+        monkeypatch.setenv("NEXUS_HOME", str(other_nexus))
+        fd_other = _acquire_publisher_lock()
+        assert fd_other is not None
+        if fd_other >= 0:
+            os.close(fd_other)
+    finally:
+        if fd_a >= 0:
+            os.close(fd_a)
+
+
+@pytest.mark.asyncio
+async def test_displaced_running_poll_410_retires_without_takeover_loop(
+    tmp_path: Path,
+    action_board_registry: PluginToolRegistry,
+) -> None:
+    state_dir = tmp_path / "mcp-hub-displaced-410"
+    base_url = "http://127.0.0.1:4126"
+    _write_hub_state(state_dir, admin_base_url=base_url, admin_token="adm_410", pid=7101)
+    hub = FakeMcpHub(base_url=base_url, admin_token="adm_410")
+    client = httpx.AsyncClient(transport=httpx.MockTransport(hub.handle), trust_env=False)
+
+    host = McpHubProviderHost(
+        action_board_registry,
+        state_dir=state_dir,
+        lease_ttl_sec=10,
+        heartbeat_interval_sec=5.0,
+        poll_wait_ms=100,
+        initial_retry_sec=0.04,
+        max_retry_sec=0.1,
+        http_client=client,
+    )
+    try:
+        host.start()
+        for _ in range(50):
+            if "action_board" in host.active_registrations:
+                break
+            await asyncio.sleep(0.02)
+        assert len(hub.register_calls) == 1
+
+        # Simulate Hub returning 410 Gone to an already-authenticated long-poll when
+        # another publisher replaces action_board on the SAME live Hub pid.
+        hub.poll_status_override["action_board"] = 410
+        for _ in range(50):
+            if "action_board" not in host.active_registrations:
+                break
+            await asyncio.sleep(0.02)
+        assert "action_board" not in host.active_registrations
+
+        # Across multiple supervisor cycles, displaced host MUST NOT fight in a re-register loop.
+        await asyncio.sleep(0.2)
+        assert len(hub.register_calls) == 1
+        assert "action_board" not in host.active_registrations
+
+        # Once the Hub actually restarts (new pid), clean registration resumes.
+        hub.reset_for_restart(base_url=base_url, admin_token="adm_410")
+        _write_hub_state(state_dir, admin_base_url=base_url, admin_token="adm_410", pid=7102)
+        await host.reconcile_once()
+        assert "action_board" in host.active_registrations
+        assert len(hub.register_calls) == 2
+
+        # Conversely, if our own lease genuinely expired (>= lease_ttl_sec ago), 410 DOES recover.
+        reg = host._registrations["action_board"]
+        reg.last_lease_ok_mono = time.monotonic() - (reg.lease_ttl_sec + 5.0)
+        hub.poll_status_override["action_board"] = 410
+        for _ in range(80):
+            if len(hub.register_calls) >= 3:
+                break
+            await asyncio.sleep(0.02)
+        assert len(hub.register_calls) == 3
+        assert "action_board" in host.active_registrations
+    finally:
+        await host.stop()
         await client.aclose()

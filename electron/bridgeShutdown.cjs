@@ -74,6 +74,15 @@ function installGracefulBridgeQuit({ app, bridge, timeoutMs = 1500 }) {
 
   app.on("before-quit", (event) => {
     if (stopped) return;
+    if (quitting) {
+      if (event && typeof event.preventDefault === "function") {
+        event.preventDefault();
+      }
+      return;
+    }
+    if (typeof bridge.beginShutdown === "function") {
+      bridge.beginShutdown();
+    }
     if (typeof bridge.isRunning === "function" && !bridge.isRunning()) {
       stopped = true;
       return;
@@ -81,7 +90,6 @@ function installGracefulBridgeQuit({ app, bridge, timeoutMs = 1500 }) {
     if (event && typeof event.preventDefault === "function") {
       event.preventDefault();
     }
-    if (quitting) return;
     quitting = true;
     Promise.resolve(bridge.stopGracefully(timeoutMs))
       .catch(() => {})

@@ -537,6 +537,8 @@ class PluginToolRegistry:
         *,
         app_handle: Any = None,
         timeout_ms_override: int | None = None,
+        deadline_at_ms: int | None = None,
+        now_ms: Callable[[], int] | None = None,
     ) -> dict[str, Any]:
         started = time.monotonic()
         verified = caller.validated()
@@ -578,34 +580,65 @@ class PluginToolRegistry:
                 resource_scope=tool.resource_scope,
             )
 
-        auth = await self._resolve_authorization(tool, args, verified)
-        scopes = list(auth.scopes)
-        resolved_scope = ", ".join(scopes) if len(scopes) > 1 else scopes[0]
-        effective_decision = "allow"
-
         effective_timeout_ms = tool.timeout_ms
         if timeout_ms_override is not None:
             effective_timeout_ms = min(tool.timeout_ms, max(1, int(timeout_ms_override)))
+        call_deadline_mono = started + (effective_timeout_ms / 1000.0)
 
-        fence_token = _CURRENT_TOOL_FENCE.set(auth.fence)
-        try:
-            call_result = tool.handler(dict(args), verified, app_handle)
-            if inspect.isawaitable(call_result):
-                call_result = await asyncio.wait_for(call_result, timeout=effective_timeout_ms / 1000.0)
-        except asyncio.TimeoutError as err:
+        def _remaining_budget_sec() -> float:
+            rem_mono = call_deadline_mono - time.monotonic()
+            if deadline_at_ms is not None:
+                current_ms = int(now_ms()) if now_ms is not None else int(time.time() * 1000)
+                rem_wall = (deadline_at_ms - current_ms) / 1000.0
+                return min(rem_mono, rem_wall)
+            return rem_mono
+
+        def _fail_timeout(scope_for_audit: str, cause: BaseException | None = None) -> None:
             elapsed_ms = int((time.monotonic() - started) * 1000)
             self.permissions.record_audit(
                 caller=verified,
                 plugin_id=tool.plugin_id,
                 tool_name=tool.wire_name,
                 effect=tool.effect,
-                resource_scope=resolved_scope,
-                decision=effective_decision,
+                resource_scope=scope_for_audit,
+                decision="allow",
                 ok=False,
                 duration_ms=elapsed_ms,
                 error_code="timeout",
             )
-            raise ToolTimeoutError(tool.wire_name, effective_timeout_ms) from err
+            if cause is not None:
+                raise ToolTimeoutError(tool.wire_name, effective_timeout_ms) from cause
+            raise ToolTimeoutError(tool.wire_name, effective_timeout_ms)
+
+        # Include scope resolution inside the overall timeout/deadline budget.
+        scope_budget_sec = _remaining_budget_sec()
+        if scope_budget_sec <= 0:
+            _fail_timeout(tool.resource_scope)
+        try:
+            auth = await asyncio.wait_for(
+                self._resolve_authorization(tool, args, verified),
+                timeout=scope_budget_sec,
+            )
+        except asyncio.TimeoutError as err:
+            _fail_timeout(tool.resource_scope, err)
+
+        scopes = list(auth.scopes)
+        resolved_scope = ", ".join(scopes) if len(scopes) > 1 else scopes[0]
+        effective_decision = "allow"
+
+        # Re-check remaining budget at actual handler entry so a deadline that
+        # expired during scope resolution never starts the tool handler.
+        handler_budget_sec = _remaining_budget_sec()
+        if handler_budget_sec <= 0:
+            _fail_timeout(resolved_scope)
+
+        fence_token = _CURRENT_TOOL_FENCE.set(auth.fence)
+        try:
+            call_result = tool.handler(dict(args), verified, app_handle)
+            if inspect.isawaitable(call_result):
+                call_result = await asyncio.wait_for(call_result, timeout=handler_budget_sec)
+        except asyncio.TimeoutError as err:
+            _fail_timeout(resolved_scope, err)
         except PluginToolError as err:
             elapsed_ms = int((time.monotonic() - started) * 1000)
             self.permissions.record_audit(

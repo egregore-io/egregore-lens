@@ -53,6 +53,209 @@ test("installGracefulBridgeQuit defers before-quit until bridge stops, then re-q
   assert.equal(stopCalls, 1);
 });
 
+test("repeat quit remains deferred while the detached child is still draining", async () => {
+  let beforeQuit;
+  let running = true;
+  let finishDrain;
+  let stopCalls = 0;
+  let quitCalls = 0;
+  const drain = new Promise((resolve) => {
+    finishDrain = resolve;
+  });
+  const app = {
+    on: (_, fn) => {
+      beforeQuit = fn;
+    },
+    quit() {
+      quitCalls += 1;
+      const ev = { prevented: false, preventDefault() { this.prevented = true; } };
+      beforeQuit(ev);
+      return ev;
+    },
+  };
+  const bridge = {
+    isRunning: () => running,
+    async stopGracefully() {
+      stopCalls += 1;
+      // PythonBridge clears its child reference before awaiting child exit.
+      running = false;
+      await drain;
+    },
+  };
+  installGracefulBridgeQuit({ app, bridge });
+  const ev = () => ({ prevented: false, preventDefault() { this.prevented = true; } });
+  const first = ev();
+  const second = ev();
+  try {
+    beforeQuit(first);
+    beforeQuit(second);
+    assert.equal(first.prevented, true);
+    assert.equal(second.prevented, true);
+    assert.equal(stopCalls, 1);
+    assert.equal(quitCalls, 0);
+  } finally {
+    finishDrain();
+  }
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(quitCalls, 1);
+  assert.equal(stopCalls, 1);
+});
+
+test("main.cjs PythonBridge permanently blocks renderer invoke restarts and identity-fences exits during graceful quit", async () => {
+  const EventEmitter = require("node:events");
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const vm = require("node:vm");
+
+  const listeners = new Map();
+  const ipcHandlers = new Map();
+  let readyCallback = null;
+  let quitCalls = 0;
+  const spawnedChildren = [];
+
+  class FakeChild extends EventEmitter {
+    constructor() {
+      super();
+      this.exitCode = null;
+      this.signalCode = null;
+      this.stdout = new EventEmitter();
+      this.stderr = new EventEmitter();
+      this.stdin = {
+        destroyed: false,
+        writableEnded: false,
+        end() {
+          this.writableEnded = true;
+        },
+        write(_data, _enc, cb) {
+          if (cb) cb(null);
+        },
+      };
+      this.signals = [];
+    }
+    kill(signal) {
+      this.signals.push(signal || "SIGTERM");
+    }
+  }
+
+  class FakeBrowserWindow {
+    static getAllWindows() {
+      return [];
+    }
+    constructor() {
+      this.webContents = { on() {} };
+    }
+    loadURL() {
+      return Promise.resolve();
+    }
+    loadFile() {
+      return Promise.resolve();
+    }
+    isDestroyed() {
+      return false;
+    }
+    destroy() {}
+  }
+
+  const electron = {
+    app: {
+      whenReady: () => ({
+        then(cb) {
+          readyCallback = cb;
+        },
+      }),
+      on(event, fn) {
+        const list = listeners.get(event) || [];
+        list.push(fn);
+        listeners.set(event, list);
+      },
+      quit() {
+        quitCalls += 1;
+        const ev = { prevented: false, preventDefault() { this.prevented = true; } };
+        for (const fn of listeners.get("before-quit") || []) fn(ev);
+        return ev;
+      },
+    },
+    BrowserWindow: FakeBrowserWindow,
+    ipcMain: { handle: (id, fn) => ipcHandlers.set(id, fn) },
+    dialog: {},
+    session: { defaultSession: { flushStorageData() {} } },
+    shell: {},
+  };
+
+  const inert = {
+    "./artifactServer.cjs": { createArtifactServerRegistry: () => ({ stopAll() {} }) },
+    "./browserGuestHost.cjs": { createBrowserGuestHost: () => ({}) },
+    "./browserGuestSecurity.cjs": { installBrowserGuestSecurity() {} },
+    "./terminalPtyHost.cjs": { createTerminalPtyHost: () => ({}) },
+    "./exportSlidesPdf.cjs": { exportSlidesPdf: () => ({}) },
+    "node:child_process": {
+      spawn() {
+        const child = new FakeChild();
+        spawnedChildren.push(child);
+        return child;
+      },
+    },
+    "node:readline": { createInterface: () => ({ on() {} }) },
+  };
+
+  vm.runInNewContext(
+    fs.readFileSync(path.join(__dirname, "main.cjs"), "utf8"),
+    {
+      require: (id) => (id === "electron" ? electron : inert[id] ?? require(id)),
+      __dirname,
+      URL,
+      URLSearchParams,
+      Buffer,
+      setTimeout,
+      clearTimeout,
+      console: { ...console, error() {} },
+      process: {
+        env: { NODE_ENV: "development" },
+        argv: [],
+        platform: process.platform,
+        stdout: { write() {} },
+        stderr: { write() {} },
+      },
+    },
+    { filename: "electron/main.cjs" },
+  );
+
+  readyCallback();
+  await Promise.resolve();
+  assert.equal(spawnedChildren.length, 1);
+  const firstChild = spawnedChildren[0];
+
+  const emitBeforeQuit = () => {
+    const ev = { prevented: false, preventDefault() { this.prevented = true; } };
+    for (const fn of listeners.get("before-quit") || []) fn(ev);
+    return ev;
+  };
+
+  const firstQuit = emitBeforeQuit();
+  assert.equal(firstQuit.prevented, true);
+  assert.deepEqual(firstChild.signals, ["SIGTERM"]);
+
+  // Second quit while first child is still draining MUST also be deferred.
+  const secondQuit = emitBeforeQuit();
+  assert.equal(secondQuit.prevented, true);
+
+  // Renderer IPC invoke during graceful drain MUST NOT spawn a replacement bridge.
+  const invokeHandler = ipcHandlers.get("lens:invoke");
+  assert.equal(typeof invokeHandler, "function");
+  await assert.rejects(
+    () => invokeHandler({}, { command: "workspace.ping", args: {} }),
+    /shutting down/i,
+  );
+  assert.equal(spawnedChildren.length, 1);
+
+  // When the draining child exits cleanly, quit finishes once without restarting.
+  firstChild.exitCode = 0;
+  firstChild.emit("exit", 0, null);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(quitCalls, 1);
+  assert.equal(spawnedChildren.length, 1);
+});
+
 test("stopChildGracefully lets a child send DELETE /providers/:id before exit on SIGTERM + stdin EOF", async () => {
   const received = [];
   const server = http.createServer((req, res) => {

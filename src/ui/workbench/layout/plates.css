@@ -235,3 +235,57 @@
 .lens-tiled-root {
   position: relative;
 }
+
+/* --- Gate 1 fixes ----------------------------------------------------------- */
+
+/* Fix 2: window-level controls live in the title bar (titlebarSlots.tsx), so
+   no control crosses a plate's corner; unboxed there. The header no longer
+   reserves room for them at either edge. */
+.lens-shell-titlebar-slot {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+}
+
+.lens-shell-titlebar-slot:empty {
+  display: none;
+}
+
+.lens-shell-titlebar-slot .lens-header-pill-group {
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.lens-app-shell .lens-app-header {
+  --lens-header-rail-closed-width: 0px;
+  --lens-header-side-closed-width: 0px;
+}
+
+/* Fix 1: the lone main pane's header row sits on the centre plate's top, so
+   it carries the plate's tone: content scrolling underneath is never legible
+   through it. Glass fades it into the transcript over its last few pixels;
+   Matte is solid. */
+.lens-app-shell .lens-app-header .lens-header-main-strip:has(> .lens-header-frame-seat) {
+  background: linear-gradient(to bottom, var(--lens-plate-center) 0, var(--lens-plate-center) 78%, transparent 100%);
+  border-start-start-radius: var(--lens-plate-radius);
+  border-start-end-radius: var(--lens-plate-radius);
+}
+
+:root[data-surface="matte"] .lens-app-shell .lens-app-header .lens-header-main-strip:has(> .lens-header-frame-seat) {
+  background: var(--lens-plate-center);
+}
+
+/* Fix 5: the chat's ⓘ Brief before the corner capsule, washed while the
+   Brief is showing ("where you are"). */
+.lens-surface-frame-before-capsule {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+}
+
+.lens-header-brief-button[data-active="true"] {
+  background: var(--lens-accent-wash);
+  color: var(--lens-accent);
+}

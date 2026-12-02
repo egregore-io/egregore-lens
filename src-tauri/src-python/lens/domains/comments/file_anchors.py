@@ -128,9 +128,38 @@ def comparable_lines(lines: list[str], *, tags: bool = False) -> list[str]:
     return out
 
 
-def find_quote(quote: str, lines: list[str], hint: int, *, keep_number: bool = False) -> tuple[int, int] | None:
-    """The 1-based lines holding ``quote`` (the copy nearest line ``hint``), or None."""
-    def nearest_span(needles: list[str], texts: list[str]) -> tuple[int, int] | None:
+_HEADING = re.compile(r"^\s*#{1,6}\s+(.+?)\s*#*\s*$")
+
+
+def _heading_at(lines: list[str], index: int) -> str | None:
+    """Nearest Markdown ATX heading above ``index`` (ignoring fenced code blocks)."""
+    fence: str | None = None
+    heading: str | None = None
+    limit = min(max(index, 0), len(lines))
+    for text in lines[:limit]:
+        opens = _FENCE.match(text)
+        if fence is not None:
+            if opens and opens.group(1)[0] == fence[0] and len(opens.group(1)) >= len(fence):
+                fence = None
+            continue
+        if opens:
+            fence = opens.group(1)
+            continue
+        match = _HEADING.match(text)
+        if match:
+            heading = _normal(match.group(1))
+    return heading
+
+
+def _neighbor_lines(lines: list[str], start: int, end: int) -> tuple[str | None, str | None]:
+    before = next((_normal(lines[i]) for i in range(start - 1, max(-1, start - 3), -1) if lines[i].strip()), None)
+    after = next((_normal(lines[i]) for i in range(end, min(len(lines), end + 2)) if lines[i].strip()), None)
+    return before, after
+
+
+def _find_quote_spans(quote: str, lines: list[str], *, keep_number: bool = False) -> list[tuple[int, int]]:
+    """All 1-based ``(start, end)`` line spans holding ``quote`` in ``lines``."""
+    def spans_for(needles: list[str], texts: list[str]) -> list[tuple[int, int]]:
         haystack = "".join(texts)
         line_of = [number for number, text in enumerate(texts, start=1) for _ in text]
         for needle in needles:
@@ -140,29 +169,34 @@ def find_quote(quote: str, lines: list[str], hint: int, *, keep_number: bool = F
                 spans.append((line_of[at], line_of[at + len(needle) - 1]))
                 at = haystack.find(needle, at + 1)
             if spans:
-                return min(spans, key=lambda span: (abs(span[0] - hint), span[0]))
-        return None
+                return spans
+        return []
 
     shown = comparable_text(quote)
     if keep_number and shown:
-        # A selected ordinal, or one inside literal code, is part of the
-        # quote. Keep the reader's whitespace/inline comparison without
-        # stripping that number as Markdown list syntax.
-        return nearest_span([shown], [comparable_text(line) for line in lines])
-    # A quote taken in the source view holds its lines' markers too.
+        return spans_for([shown], [comparable_text(line) for line in lines])
     source = "".join(comparable_lines(split_lines(quote)))
     needles = [needle for needle in dict.fromkeys((shown, source)) if needle]
     for tags in (False, True):
-        span = nearest_span(needles, comparable_lines(lines, tags=tags))
-        if span is not None:
-            return span
-    return None
+        spans = spans_for(needles, comparable_lines(lines, tags=tags))
+        if spans:
+            return spans
+    return []
+
+
+def find_quote(quote: str, lines: list[str], hint: int, *, keep_number: bool = False) -> tuple[int, int] | None:
+    """The 1-based lines holding ``quote`` (the copy nearest line ``hint``), or None."""
+    spans = _find_quote_spans(quote, lines, keep_number=keep_number)
+    if not spans:
+        return None
+    return min(spans, key=lambda span: (abs(span[0] - hint), span[0]))
 
 
 def relocate(
     anchor: str, start_line: int, end_line: int,
     old_lines: list[str] | None, new_lines: list[str],
     *, quote: str | None = None, block: str | None = None,
+    capture_hash: str | None = None, current_hash: str | None = None,
 ) -> Placement:
     """Locate ``anchor`` (last at ``start_line``-``end_line`` of ``old_lines``) in ``new_lines``.
 
@@ -192,25 +226,123 @@ def relocate(
     quoted_number = bool(quote and marker and 0 <= quote_at < marker.end(2)
                          and quote_at + len(quote) > marker.start(2))
     indices = range(total - height + 1)
+    normal_target = [_normal(line) for line in target]
+    normal_lines = [_normal(line) for line in new_lines]
+
+    if block == "list_item":
+        renumbered_target = (
+            [ORDERED_MARKER.sub(r"\1#\3", normal_target[0], count=1), *normal_target[1:]]
+            if marker and not quoted_number
+            else None
+        )
+
+        def matches_item(index: int) -> bool:
+            if new_lines[index:index + height] == target:
+                return True
+            if normal_lines[index:index + height] == normal_target:
+                return True
+            if renumbered_target is not None:
+                return [
+                    ORDERED_MARKER.sub(r"\1#\3", normal_lines[index], count=1),
+                    *normal_lines[index + 1:index + height],
+                ] == renumbered_target
+            return False
+
+        if old_lines is not None:
+            old_idx = max(0, min(start_line - 1, len(old_lines)))
+            old_end = min(len(old_lines), old_idx + height)
+            opcodes = difflib.SequenceMatcher(None, old_lines, new_lines, autojunk=False).get_opcodes()
+            claimed_by_other: set[int] = set()
+            mapped_spans: list[tuple[int, int]] = []
+            direct_equal: int | None = None
+            for tag, i1, i2, j1, j2 in opcodes:
+                if tag == "equal":
+                    for offset in range(i2 - i1):
+                        if not (old_idx <= i1 + offset < old_end):
+                            claimed_by_other.add(j1 + offset)
+                    if i1 <= old_idx and old_end <= i2 and old_end - old_idx == height:
+                        direct_equal = j1 + (old_idx - i1)
+                if i1 < old_end and i2 > old_idx:
+                    if tag == "equal":
+                        sub_start = max(i1, old_idx)
+                        sub_end = min(i2, old_end)
+                        mapped_spans.append((j1 + (sub_start - i1), j1 + (sub_end - i1)))
+                    else:
+                        mapped_spans.append((j1, j2))
+            if direct_equal is not None and 0 <= direct_equal <= total - height and matches_item(direct_equal):
+                return at(direct_equal, "placed")
+            if mapped_spans:
+                span_start = min(s for s, _ in mapped_spans)
+                span_end = max(e for _, e in mapped_spans)
+                local_matches = [
+                    i for i in range(max(0, span_start), min(total - height + 1, span_end - height + 1))
+                    if matches_item(i)
+                ]
+                if local_matches:
+                    return at(nearest(local_matches), "placed")
+            unclaimed = [
+                i for i in indices
+                if matches_item(i) and not all(pos in claimed_by_other for pos in range(i, i + height))
+            ]
+            if len(unclaimed) == 1:
+                return at(unclaimed[0], "placed")
+            if len(unclaimed) > 1:
+                old_heading = _heading_at(old_lines, old_idx)
+                old_before, old_after = _neighbor_lines(old_lines, old_idx, old_end)
+
+                def context_score(idx: int) -> tuple[int, int]:
+                    same_heading = int(old_heading is not None and _heading_at(new_lines, idx) == old_heading)
+                    before, after = _neighbor_lines(new_lines, idx, idx + height)
+                    neighbors = int(old_before is not None and before == old_before) + int(
+                        old_after is not None and after == old_after
+                    )
+                    return (same_heading, neighbors)
+
+                scored = sorted(((context_score(i), i) for i in unclaimed), key=lambda item: item[0], reverse=True)
+                if scored[0][0] > scored[1][0]:
+                    return at(scored[0][1], "placed")
+            if quote and quote.strip():
+                quote_spans = [
+                    span for span in _find_quote_spans(quote, new_lines, keep_number=quoted_number)
+                    if not all(pos in claimed_by_other for pos in range(span[0] - 1, span[1]))
+                ]
+                if len(quote_spans) == 1:
+                    return Placement(quote_spans[0][0], quote_spans[0][1], "placed")
+            similar = _most_similar("\n".join(target), height, new_lines, hint - 1, excluded=claimed_by_other)
+            if similar is not None:
+                index, size = similar
+                start = index + 1
+                return Placement(start, _clamp(start + max(size, extent) - 1, start, last), "edited")
+            start = _clamp(hint, 1, last)
+            return Placement(start, _clamp(start + extent - 1, start, last), "drifted")
+
+        # Without previous lines (initial observe, delayed capture check, or
+        # legacy healing), never guess between repeated occurrences unless the
+        # captured revision matches the current file at the captured line.
+        candidates = [i for i in indices if matches_item(i)]
+        if len(candidates) == 1:
+            return at(candidates[0], "placed")
+        if (
+            len(candidates) > 1
+            and capture_hash is not None
+            and current_hash is not None
+            and capture_hash == current_hash
+            and (start_line - 1) in candidates
+        ):
+            return at(start_line - 1, "placed")
+        if not candidates and quote and quote.strip():
+            quote_spans = _find_quote_spans(quote, new_lines, keep_number=quoted_number)
+            if len(quote_spans) == 1:
+                return Placement(quote_spans[0][0], quote_spans[0][1], "placed")
+        start = _clamp(hint, 1, last)
+        return Placement(start, _clamp(start + extent - 1, start, last), "drifted")
+
     exact = [i for i in indices if new_lines[i:i + height] == target]
     if exact:
         return at(nearest(exact), "placed")
-    normal_target = [_normal(line) for line in target]
-    normal_lines = [_normal(line) for line in new_lines]
     loose = [i for i in indices if normal_lines[i:i + height] == normal_target]
     if loose:
         return at(nearest(loose), "placed")
-    if block == "list_item" and marker and not quoted_number:
-        # Removing or inserting an earlier ordered list item renumbers later
-        # items (`2. Foo` -> `1. Foo`); keep the comment placed on its text.
-        renumbered_target = [ORDERED_MARKER.sub(r"\1#\3", normal_target[0], count=1), *normal_target[1:]]
-        renumbered = [
-            i for i in indices
-            if [ORDERED_MARKER.sub(r"\1#\3", normal_lines[i], count=1), *normal_lines[i + 1:i + height]]
-            == renumbered_target
-        ]
-        if renumbered:
-            return at(nearest(renumbered), "placed")
     if quote and quote.strip():
         numbered_code = block == "code" and any(ORDERED_MARKER.match(line) for line in split_lines(quote))
         words = find_quote(quote, new_lines, hint, keep_number=quoted_number or numbered_code)
@@ -225,7 +357,14 @@ def relocate(
     return Placement(start, _clamp(start + extent - 1, start, last), "drifted")
 
 
-def _most_similar(text: str, height: int, new_lines: list[str], hint_index: int) -> tuple[int, int] | None:
+def _most_similar(
+    text: str,
+    height: int,
+    new_lines: list[str],
+    hint_index: int,
+    *,
+    excluded: set[int] | None = None,
+) -> tuple[int, int] | None:
     matcher = difflib.SequenceMatcher(None, autojunk=False)
     matcher.set_seq2(text)  # b is cached; each window is a cheap a
     total = len(new_lines)
@@ -235,6 +374,8 @@ def _most_similar(text: str, height: int, new_lines: list[str], hint_index: int)
     best: tuple[tuple[float, int], int, int] | None = None
     for size in sorted({max(1, height + delta) for delta in (-1, 0, 1)}):
         for index in range(low, min(high, total - size + 1)):
+            if excluded and all(pos in excluded for pos in range(index, index + size)):
+                continue
             window = "\n".join(new_lines[index:index + size])
             if not window.strip():
                 continue

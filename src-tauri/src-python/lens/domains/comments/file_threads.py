@@ -110,12 +110,46 @@ def project_for_path(conn: Any, path: str) -> str | None:
 
 
 def insert_anchor(conn: Any, thread_id: str, subject: dict[str, Any], now: float) -> None:
+    start = int(subject["startLine"])
+    end = int(subject["endLine"])
+    state = "placed"
+    baseline = conn.execute(
+        "SELECT content_hash, content FROM file_comment_baselines WHERE path = ?",
+        (subject["path"],),
+    ).fetchone()
+    if baseline is not None:
+        base_hash, base_content = str(baseline[0]), str(baseline[1])
+        capture_hash = subject.get("contentHash")
+        if subject.get("block") == "list_item":
+            base_lines = split_lines(base_content)
+            target_lines = split_lines(subject["anchor"])
+            while len(target_lines) > 1 and target_lines[-1] == "":
+                target_lines.pop()
+            exact_at_capture = (
+                capture_hash == base_hash
+                and 1 <= start <= end <= len(base_lines)
+                and base_lines[start - 1:start - 1 + len(target_lines)] == target_lines
+            )
+            if not exact_at_capture:
+                quote = subject.get("quote")
+                placement = relocate(
+                    subject["anchor"],
+                    start,
+                    end,
+                    None,
+                    base_lines,
+                    quote=quote if isinstance(quote, str) else None,
+                    block="list_item",
+                    capture_hash=capture_hash if isinstance(capture_hash, str) else None,
+                    current_hash=base_hash,
+                )
+                start, end, state = placement.start_line, placement.end_line, placement.state
     conn.execute(
         """
         INSERT INTO file_comment_anchors (thread_id, path, start_line, end_line, state, change_id, updated_at)
-        VALUES (?, ?, ?, ?, 'placed', NULL, ?)
+        VALUES (?, ?, ?, ?, ?, NULL, ?)
         """,
-        (thread_id, subject["path"], subject["startLine"], subject["endLine"], now),
+        (thread_id, subject["path"], start, end, state, now),
     )
 
 
@@ -209,15 +243,20 @@ def _relocate_all(
         start = int(start if start is not None else subject["startLine"])
         end = int(end if end is not None else subject["endLine"])
         state = str(state or "placed")
+        capture_hash = subject.get("contentHash") if isinstance(subject.get("contentHash"), str) else None
+        is_item = subject.get("block") == "list_item"
         should_relocate = previous_hash != current_hash or (
-            heal_drifted_items and subject.get("block") == "list_item" and state == "drifted"
+            heal_drifted_items and is_item and state == "drifted"
         )
         if not should_relocate:
             continue
         quote = subject.get("quote")
         placement = relocate(
             subject["anchor"], start, end, old_lines, new_lines,
-            quote=quote if isinstance(quote, str) else None, block=subject.get("block"),
+            quote=quote if isinstance(quote, str) else None,
+            block=subject.get("block"),
+            capture_hash=capture_hash,
+            current_hash=current_hash,
         )
         if (placement.start_line, placement.end_line, placement.state) == (start, end, state):
             continue
@@ -261,9 +300,12 @@ async def comment_file_observe_impl(body: CommentFileObserveArgs, app_handle: "A
     path = absolute_path(body.path)
     with _comment_read() as conn:
         db_key = _db_key(conn)
-        tracked, has_drifted_items = conn.execute(
-            """SELECT count(*), max(CASE WHEN a.state = 'drifted' AND json_valid(t.subject_json)
-                       AND json_extract(t.subject_json, '$.block') = 'list_item' THEN 1 ELSE 0 END)
+        tracked, has_items, has_drifted_items = conn.execute(
+            """SELECT count(*),
+                      max(CASE WHEN json_valid(t.subject_json)
+                               AND json_extract(t.subject_json, '$.block') = 'list_item' THEN 1 ELSE 0 END),
+                      max(CASE WHEN a.state = 'drifted' AND json_valid(t.subject_json)
+                               AND json_extract(t.subject_json, '$.block') = 'list_item' THEN 1 ELSE 0 END)
                FROM comment_threads t
                LEFT JOIN file_comment_anchors a ON a.thread_id = t.id
                WHERE t.subject_kind = 'file' AND t.subject_key = ?""", (path,),
@@ -281,7 +323,7 @@ async def comment_file_observe_impl(body: CommentFileObserveArgs, app_handle: "A
     except OSError:
         return result.model_copy(update={"exists": False})
     needs_heal = bool(has_drifted_items) and (known is None or (db_key, path, str(known[2])) not in _HEALED_BASELINES)
-    if not needs_heal and known is not None and (int(known[0]), known[1]) == (stat.st_size, stat.st_mtime_ns):
+    if not has_items and not needs_heal and known is not None and (int(known[0]), known[1]) == (stat.st_size, stat.st_mtime_ns):
         return result
     read = _read_file(path)
     if read is None:
@@ -306,7 +348,8 @@ async def comment_file_observe_impl(body: CommentFileObserveArgs, app_handle: "A
         previous_hash = str(baseline[0]) if baseline is not None else None
         if previous_hash == digest:
             moved: list[dict[str, Any]] = []
-            if has_drifted_items and (db_key, path, digest) not in _HEALED_BASELINES:
+            heal = bool(has_drifted_items) and (db_key, path, digest) not in _HEALED_BASELINES
+            if heal:
                 new_lines = split_lines(data.decode("utf-8", errors="replace"))
                 moved = _relocate_all(
                     conn, path, None, new_lines, None, now, previous_hash, digest, heal_drifted_items=True,

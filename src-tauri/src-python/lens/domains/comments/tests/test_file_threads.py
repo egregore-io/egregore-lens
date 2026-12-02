@@ -551,6 +551,78 @@ def test_preexisting_item_without_capture_hash_relocates_across_edits(doc, store
     assert (anchor.start_line, anchor.end_line, anchor.state) == (3, 3, "placed")
 
 
+def test_review_renumbering_does_not_move_thread_to_other_section(doc):
+    old = "# First\n\n1. Audit\n2. Follow up\n\n# Second\n\n1. Scope\n2. Follow up"
+    write(doc, old, 4_000_000_000)
+    digest = "sha256:" + hashlib.sha256(doc.read_bytes()).hexdigest()
+    thread = open_file_thread(file_subject(doc, 4, 4, "2. Follow up", "list_item", contentHash=digest))
+    observe(doc)
+    write(doc, old.replace("1. Audit\n2. Follow up", "1. Audit\n2. Plan\n3. Follow up"), 5_000_000_000)
+    observe(doc)
+    anchor = anchor_of(doc, thread.id)
+    assert (anchor.start_line, anchor.state) == (5, "placed")
+    # Subsequent unchanged poll keeps the proved occurrence placed.
+    assert not observe(doc).changed
+    assert (anchor_of(doc, thread.id).start_line, anchor_of(doc, thread.id).state) == (5, "placed")
+
+
+def test_review_deleted_duplicate_item_does_not_attach_to_other_section(doc):
+    old = "# First\n\n1. Audit\n2. Follow up\n\n# Second\n\n1. Scope\n2. Follow up"
+    write(doc, old, 4_000_000_000)
+    digest = "sha256:" + hashlib.sha256(doc.read_bytes()).hexdigest()
+    thread = open_file_thread(file_subject(doc, 4, 4, "2. Follow up", "list_item", contentHash=digest))
+    observe(doc)
+    write(doc, old.replace("1. Audit\n2. Follow up", "1. Audit"), 5_000_000_000)
+    observe(doc)
+    assert anchor_of(doc, thread.id).state == "drifted"
+
+
+def test_review_delayed_capture_cannot_claim_placed_on_already_observed_new_revision(doc):
+    old = "# Plan\n\n- Audit"
+    write(doc, old, 4_000_000_000)
+    digest = "sha256:" + hashlib.sha256(doc.read_bytes()).hexdigest()
+    open_file_thread(file_subject(doc, 1, 1, "# Plan", "heading"))
+    observe(doc)
+    write(doc, "# Plan\n\n- Send invoice", 5_000_000_000)
+    observe(doc)
+    thread = open_file_thread(file_subject(doc, 3, 3, "- Audit", "list_item", contentHash=digest))
+    assert anchor_of(doc, thread.id).state == "drifted"
+    observe(doc)
+    assert anchor_of(doc, thread.id).state == "drifted"
+
+
+def test_legacy_healing_keeps_repeated_ambiguous_items_drifted(doc, store):
+    from lens.domains.comments import file_threads as ft
+
+    repeated = "# First\n\n- Follow up\n\n# Second\n\n- Follow up\n"
+    write(doc, repeated, 4_000_000_000)
+    version = "sha256:" + hashlib.sha256(doc.read_bytes()).hexdigest()
+    thread = open_file_thread(file_subject(doc, 3, 3, "- Follow up", "list_item", contentHash=version))
+    assert not observe(doc).changed
+    write(doc, "# Intro\n\n" + repeated, 5_000_000_000)
+    observe(doc)
+    with sqlite3.connect(store["db"]) as conn:
+        conn.execute(
+            "UPDATE file_comment_anchors SET start_line = 3, end_line = 3, state = 'drifted' WHERE thread_id = ?",
+            (thread.id,),
+        )
+    ft._HEALED_BASELINES.clear()
+    observe(doc)
+    assert anchor_of(doc, thread.id).state == "drifted"
+
+
+def test_same_stat_external_edit_on_tracked_item_file_is_detected(doc):
+    old = "# Plan\n\n- Audit"
+    write(doc, old, 4_000_000_000)
+    digest = "sha256:" + hashlib.sha256(doc.read_bytes()).hexdigest()
+    thread = open_file_thread(file_subject(doc, 3, 3, "- Audit", "list_item", contentHash=digest))
+    assert not observe(doc).changed
+    # Rewrite same byte length with identical mtime.
+    write(doc, "# Plan\n\n- Check", 4_000_000_000)
+    assert observe(doc).changed
+    assert anchor_of(doc, thread.id).state == "drifted"
+
+
 def test_legacy_whole_list_keeps_its_existing_relocation_behavior(doc):
     old = "1. Check the invoice"
     write(doc, old, 4_000_000_000)

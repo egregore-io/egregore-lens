@@ -226,6 +226,52 @@ describe("comments on one list item", () => {
     expect(lastPlace(onFocus).placement).toEqual(expect.objectContaining({ startLine: 4, endLine: 4 }));
   });
 
+  it("review control: a removed item's thread stays visible without highlighting the next item", async () => {
+    const before = "1. Audit\n2. Send invoice";
+    const after = "1. Send invoice";
+    const mark = thread(before, "TH-1", 1, 1, { block: "list_item", state: "drifted" });
+    const { container } = render(<Reader doc={after} marks={[mark]} />);
+    fireEvent.click(await screen.findByRole("button", { name: /1 comment.*outdated/ }));
+    expect(container.querySelector(".lens-file-comments-active")).toBeNull();
+    // Surviving item remains independently commentable.
+    expect(screen.getByRole("button", { name: "Comment on this item (L1)" })).toBeTruthy();
+  });
+
+  it("transitions an open outdated fallback panel back to placed when its exact text returns", async () => {
+    const before = "1. Audit\n2. Send invoice";
+    const after = "1. Send invoice";
+    const onFocus = vi.fn();
+    const drifted = thread(before, "TH-1", 1, 1, { block: "list_item", state: "drifted" });
+    const view = render(<Reader doc={after} marks={[drifted]} onFocus={onFocus} />);
+    fireEvent.click(await screen.findByRole("button", { name: /1 comment.*outdated/ }));
+    expect(lastPlace(onFocus)).toMatchObject({ originalOnly: true, threadAlias: "TH-1" });
+    const restored = thread(before, "TH-1", 1, 1, { block: "list_item", state: "placed" });
+    view.rerender(<Reader doc={before} marks={[restored]} onFocus={onFocus} />);
+    await waitFor(() => expect(lastPlace(onFocus).originalOnly).toBeUndefined());
+    expect(lastPlace(onFocus)).toMatchObject({ block: { start: 1, end: 1, kind: "list_item", part: true }, threadAlias: "TH-1" });
+  });
+
+  it("opens a change-log thread link on non-blank blockless Markdown via original-only fallback", async () => {
+    const onFocus = vi.fn();
+    const mark = thread("- Audit", "TH-1", 1, 1, { block: "list_item", state: "placed" });
+    render(
+      <FileCommentMarks
+        path={PATH}
+        contents="---\ntitle: frontmatter only\n---"
+        marks={[mark]}
+        focus={{ kind: "thread", path: PATH, threadAlias: "TH-1" }}
+        onFocus={onFocus}
+      >
+        <div />
+      </FileCommentMarks>,
+    );
+    await waitFor(() => expect(onFocus).toHaveBeenCalledWith(expect.objectContaining({
+      kind: "place",
+      originalOnly: true,
+      threadAlias: "TH-1",
+    })));
+  });
+
   it("does the same for a bulleted list and a task list", async () => {
     const onFocus = vi.fn();
     render(<Reader doc={TASKS} onFocus={onFocus} />);
@@ -313,13 +359,14 @@ describe("explicit item comments stay visible across edits until closed", () => 
     view.rerender(<Reader doc={deletedAbove} marks={[movedUp]} />);
     expect(await screen.findByRole("button", { name: "1 comment on this item (L3)" })).toBeTruthy();
 
-    // Anchor text completely removed: stays visible as outdated pinned near old position.
+    // Anchor text completely removed: stays visible as outdated pinned near old position without hijacking the surviving paragraph.
     const removedAnchor = "# Plan\n\nOnly heading and summary remain.";
     const outdated = thread(original, "TH-1", 7, 7, { block: "list_item", state: "drifted", changeAlias: "FC-1" });
     outdated.thread.location = { ...outdated.thread.location!, startLine: 3, endLine: 3, state: "drifted", changeAlias: "FC-1" };
     view.rerender(<Reader doc={removedAnchor} marks={[outdated]} />);
-    const pinned = await screen.findByRole("button", { name: /1 comment on this paragraph \(L3\), its text changed or is gone, outdated/ });
+    const pinned = await screen.findByRole("button", { name: /1 comment on this item \(L7\), its text changed or is gone, outdated/ });
     expect(pinned.getAttribute("data-drift")).toBe("drifted");
+    expect(screen.getByRole("button", { name: "Comment on this paragraph (L3)" })).toBeTruthy();
   });
 
   it("keeps an outdated thread visible even when the entire file is emptied", async () => {
@@ -342,6 +389,7 @@ describe("explicit item comments stay visible across edits until closed", () => 
     // Unrelated footer edit keeps the item's exact text proved.
     view.rerender(<Reader doc={original + "\n\nFooter."} contentHash={changed} onFocus={onFocus} />);
     await waitFor(() => expect(lastPlace(onFocus).choice?.proved).toBe(true));
+    await waitFor(() => expect(lastPlace(onFocus).placement.contentHash).toBe(changed));
     // Editing the item's own text invalidates the unsent draft's proof until re-picked.
     view.rerender(<Reader doc={original.replace("- Verify", "- Rewritten")} contentHash={changed} onFocus={onFocus} />);
     await waitFor(() => expect(lastPlace(onFocus).choice?.proved).toBe(false));

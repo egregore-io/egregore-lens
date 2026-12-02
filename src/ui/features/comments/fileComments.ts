@@ -373,6 +373,10 @@ export function threadHome<T extends Section>(
   location: { startLine: number; endLine: number; block?: CommentFileBlockKind; quote?: string; state?: string; contentHash?: string },
   _contentHash?: string | null,
 ): T | null {
+  // An outdated (drifted) thread's text is gone: it never claims whatever
+  // unrelated block or item now sits at its old line number; the margin pins
+  // an independent Outdated badge near its former position instead.
+  if (location.state === "drifted") return null;
   // A comment stored on another kind (a whole quote or list) is its block's,
   // even on the very lines of a table it holds.
   const tableKind = location.block === undefined || location.block === "table";

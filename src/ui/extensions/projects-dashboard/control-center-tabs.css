@@ -428,4 +428,31 @@
     color: var(--lens-text-secondary);
     font-size: var(--lens-text-xs);
   }
+
+  /* --- Threads tab (v27 C-010) ------------------------------------- */
+
+  .lens-threads-tab {
+    display: grid;
+    gap: var(--lens-space-3);
+    max-inline-size: 64rem;
+  }
+
+  .lens-threads-head h2 {
+    margin: 0;
+    font-size: var(--lens-text-xl);
+    font-weight: 500;
+  }
+
+  .lens-threads-head p {
+    margin: var(--lens-space-1) 0 0;
+    color: var(--lens-text-secondary);
+    font-size: var(--lens-text-sm);
+  }
+
+  .lens-threads-tab > .lens-projects-decisions {
+    padding: var(--lens-space-1) var(--lens-space-2);
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-lg);
+    background: var(--lens-bg-tertiary);
+  }
 }

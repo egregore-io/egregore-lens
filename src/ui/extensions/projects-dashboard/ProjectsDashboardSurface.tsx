@@ -1,7 +1,6 @@
 import {
   useCallback,
   useEffect,
-  useId,
   useInsertionEffect,
   useMemo,
   useRef,
@@ -14,7 +13,6 @@ import {
   Check,
   Code2,
   ArrowUpRight,
-  FolderOpen,
   LayoutGrid,
   MessageSquarePlus,
   MoreHorizontal,
@@ -53,19 +51,10 @@ import {
   useNavigation,
   useOpenExtensionSurface,
 } from "@/ui/extensions/host";
-import type {
-  PaneParams,
-  SurfaceOpenInput,
-} from "@/ui/workbench/protocol";
 import { isBackendTimeoutError } from "@/lib/backendTimeout";
 import { useLensRuntime, type LensRuntimeContract } from "@/runtime";
 import { RegionErrorBoundary } from "@/ui/workbench/layout/RegionErrorBoundary";
 import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
-import {
-  PROJECT_WIKI_CLOSED_EVENT,
-  projectWikiCompositionId,
-  type ProjectWikiClosedPayload,
-} from "../project-wiki/projectWikiEvents";
 import { projectDocumentOpenInput } from "../project-wiki/projectDocumentTabs";
 import { PROJECTS_CENTER_TITLE, projectsDashboardViewRef } from "./projectsDashboardNavigation";
 import { projectRefreshConcerns } from "./useProjectLinkedFleet";
@@ -76,9 +65,8 @@ import { ProjectCommentThreads, openDecisionThreadCount, projectCommentThreadRow
 import { ProjectOverviewAtAGlance, type GlanceHeaderContent } from "./ProjectOverviewAtAGlance";
 import { ProjectOverview } from "./ProjectOverview";
 import {
-  PROJECT_DASHBOARD_TABS,
+  projectDashboardStrip,
   projectDashboardTabForScopeChange,
-  projectDashboardTabLabel,
   projectIntegrationTabs,
   type ActiveProjectDashboardTab,
   type ProjectDashboardTab,
@@ -100,7 +88,7 @@ import {
   useProjectOpenDecisions,
   type ProjectOpenDecisions,
 } from "./useProjectOpenDecisions";
-import { CopyPathButton } from "./copyPathButton";
+import { ProjectNerveCenterTab, type NerveCenterPage, type NerveCenterTarget } from "./ProjectNerveCenterTab";
 import { isWorkspaceResource, type FolderLinkOutcome } from "./projectWorkspaces";
 import "./projects-dashboard.css";
 
@@ -110,8 +98,6 @@ const dashboardStorage = createExtensionStorage("projects-dashboard");
 export const CONTROL_CENTER_TITLE = "Control Center";
 /** The Control Center's documents panel (plans, docs, reports). */
 export const DOCUMENTS_TITLE = "Documents";
-const CLOSED_WIKI_PROJECTS_KEY = "project-wiki:closed:v1";
-type OpenExtensionSurface = ReturnType<typeof useOpenExtensionSurface>;
 
 export function ProjectsDashboardSurface({
   contract,
@@ -224,7 +210,6 @@ export function ProjectsDashboardSurface({
   const [error, setError] = useState<string>("");
   const [projectsListError, setProjectsListError] = useState<string>("");
   const [nerveRoot, setNerveRoot] = useState("");
-  const autoOpenedWikiProjects = useRef<Set<string>>(new Set());
   const sessionId = sessionCapability?.sessionId ?? null;
   const openExtensionSurface = useOpenExtensionSurface();
   const extensionRegistryRevision = useSyncExternalStore(
@@ -260,6 +245,28 @@ export function ProjectsDashboardSurface({
     dashboardTabState?.visit === projectGeneration
       ? dashboardTabState.tab
       : projectDashboardTabForScopeChange();
+  // The Nerve Center tab's place: an opener's target and the page shown.
+  // View state for this visit, like the tab itself.
+  const [nerveStateRaw, setNerveState] = useState<{
+    visit: ProjectVisit;
+    target: NerveCenterTarget;
+    page: NerveCenterPage | null;
+  } | null>(null);
+  const nerveState = nerveStateRaw?.visit === projectGeneration
+    ? nerveStateRaw
+    : { visit: projectGeneration, target: {}, page: null };
+  // Functional: the index clears an opener's target and then opens its page
+  // in one pass, so each change must build on the latest state.
+  const updateNerveState = useCallback(
+    (change: Partial<{ target: NerveCenterTarget; page: NerveCenterPage | null }>) =>
+      setNerveState((previous) => ({
+        ...(previous?.visit === projectGeneration
+          ? previous
+          : { visit: projectGeneration, target: {}, page: null }),
+        ...change,
+      })),
+    [projectGeneration],
+  );
   const [selectedActionId, setSelectedActionId] = useState<string | null>(null);
   const [selectedThreadState, setSelectedThreadState] = useState<{
     visit: ProjectVisit;
@@ -625,43 +632,8 @@ export function ProjectsDashboardSurface({
     };
   }, [scope.kind, scope.kind === "project" ? scope.projectId : ""]);
 
-  useEffect(() => {
-    if (scope.kind !== "project") return;
-    const projectId = scope.projectId;
-    if (autoOpenedWikiProjects.current.has(projectId)) return;
-    if (readClosedWikiProjects()[projectId]) return;
-    autoOpenedWikiProjects.current.add(projectId);
-    openProjectWikiSurface({
-      contract,
-      extensionId: extension.id,
-      fallbackOpenSurface: openExtensionSurface,
-      projectId,
-    });
-  }, [
-    contract,
-    extension.id,
-    openExtensionSurface,
-    scope.kind,
-    scope.kind === "project" ? scope.projectId : "",
-  ]);
-
-  useEffect(() => {
-    if (scope.kind !== "project") return;
-    const projectId = scope.projectId;
-    return contract.bus.subscribe<ProjectWikiClosedPayload>(
-      PROJECT_WIKI_CLOSED_EVENT,
-      (event) => {
-        if (event.compositionId !== projectWikiCompositionId(projectId)) return;
-        const eventProjectId = event.projectId ?? event.payload.projectId;
-        if (eventProjectId !== projectId) return;
-        const closed = readClosedWikiProjects();
-        dashboardStorage.writeJson(CLOSED_WIKI_PROJECTS_KEY, {
-          ...closed,
-          [projectId]: true,
-        });
-      },
-    );
-  }, [contract.bus, scope.kind, scope.kind === "project" ? scope.projectId : ""]);
+  // The documents index and its pages live in the Nerve Center tab (C-004),
+  // so no Documents tab is opened beside the Control Center on a visit.
 
   const selectedProject =
     projectDetail?.project ?? visibleProjects.find((project) => project.id === projectId);
@@ -703,21 +675,19 @@ export function ProjectsDashboardSurface({
       })
       .catch((err) => setError(errorMessage(err, "Could not open concierge.")));
   }, [scope, selectedProject?.name, sessionCapability]);
+  // Documents (the hero shortcut) and a plan named by an Overview tracker go
+  // to the Nerve Center tab; a plan opens as its page there.
   const openProjectWiki = useCallback(
     (slug?: string) => {
       if (scope.kind !== "project") return;
-      const projectId = scope.projectId;
-      clearClosedWikiProject(projectId);
-      autoOpenedWikiProjects.current.add(projectId);
-      openProjectWikiSurface({
-        contract,
-        extensionId: extension.id,
-        fallbackOpenSurface: openExtensionSurface,
-        projectId,
-        ...(slug ? { slug } : {}),
+      chooseDashboardTab("nerve-center");
+      setNerveState({
+        visit: projectGeneration,
+        target: slug ? { kind: "plans", slug } : {},
+        page: null,
       });
     },
-    [contract, extension.id, openExtensionSurface, scope],
+    [chooseDashboardTab, projectGeneration, scope.kind],
   );
   const openCodingMode = useCallback(async () => {
     if (scope.kind !== "project" || !projectDetail) return;
@@ -1068,21 +1038,31 @@ export function ProjectsDashboardSurface({
                 refreshProjectDetail={refreshVisitDetail}
               />
             ) : (
-              <ProjectMetrics sessionCount={projectSessions?.length ?? null} />
+              <ProjectNerveCenterTab
+                key={scope.projectId}
+                projectId={scope.projectId}
+                projectName={selectedProject?.name}
+                nerveRoot={nerveRoot}
+                target={nerveState.target}
+                page={nerveState.page}
+                onTarget={(target) => updateNerveState({ target })}
+                onPage={(page) => updateNerveState({ page })}
+                onOpenDocumentTab={(page) => {
+                  if (!contract.capabilities.layout.available) return;
+                  contract.capabilities.layout.openSurface(
+                    projectDocumentOpenInput({ projectId: scope.projectId, ...page }),
+                  );
+                }}
+                onOpenFolder={() => {
+                  openProjectWorkspaceFolder(scope.projectId).catch((err) =>
+                    setError(errorMessage(err, "Could not open the nerve center folder.")),
+                  );
+                }}
+              />
             )}
           </div>
         ) : null}
 
-        {scope.kind === "project" && nerveRoot ? (
-          <NerveCenterStrip
-            nerveRoot={nerveRoot}
-            onOpenFolder={() => {
-              openProjectWorkspaceFolder(scope.projectId).catch((err) =>
-                setError(errorMessage(err, "Could not open the nerve center folder.")),
-              );
-            }}
-          />
-        ) : null}
       </div>
     </div>
   );
@@ -1113,18 +1093,16 @@ function ProjectDashboardTabs({
     label: string;
     count?: ReturnType<typeof decisionsTabCount>;
     title?: string;
-  }> = [
-    ...PROJECT_DASHBOARD_TABS.map((tab) => ({
-      id: tab,
-      label: projectDashboardTabLabel(tab),
-      count: counts[tab],
-      title: tab === "threads" ? "Project comment threads" : undefined,
-    })),
-    ...integrationTabs.map((tab) => ({
-      id: tab.id,
-      label: tab.label,
-    })),
-  ];
+  }> = projectDashboardStrip(integrationTabs).map((item) =>
+    item.kind === "builtin"
+      ? {
+          id: item.id,
+          label: item.label,
+          count: counts[item.id],
+          title: item.id === "threads" ? "Project comment threads" : undefined,
+        }
+      : { id: item.id, label: item.label },
+  );
   return (
     <div className="lens-projects-tabs" role="tablist" aria-label={CONTROL_CENTER_TITLE}>
       {items.map((item, index) => (
@@ -1286,31 +1264,6 @@ function ProjectIntegrationTabView({
   );
 }
 
-function ProjectMetrics({ sessionCount }: { sessionCount: number | null }) {
-  return (
-    <section className="lens-projects-metrics" aria-label="Project metrics">
-      <article>
-        <span>Tokens · 24h</span>
-        <strong>—</strong>
-        <small>
-          24-hour token usage unavailable{sessionCount !== null &&
-            ` for ${sessionCount} project ${sessionCount === 1 ? "session" : "sessions"}`}
-        </small>
-      </article>
-      <article>
-        <span>Tool calls</span>
-        <strong>—</strong>
-        <small>Not reported by the current session projection</small>
-      </article>
-      <article>
-        <span>Context budget</span>
-        <strong>—</strong>
-        <small>Shown when the active provider reports a budget</small>
-      </article>
-    </section>
-  );
-}
-
 /**
  * The project page's Action Board tab: the official Action Board
  * contribution's host-only ProjectView (C35 "Project view"), under the same
@@ -1438,74 +1391,6 @@ function useSequencedProjectDetail(
       return detail;
     },
     [currentVisit, reads, setDetailState],
-  );
-}
-
-function openProjectWikiSurface({
-  contract,
-  extensionId,
-  fallbackOpenSurface,
-  projectId,
-  slug,
-}: {
-  contract: ExtensionSurfaceRenderProps["contract"];
-  extensionId: string;
-  fallbackOpenSurface: OpenExtensionSurface;
-  projectId: string;
-  /** A plan to show (a tracker row of the Overview); none opens the plans list. */
-  slug?: string;
-}): string | null {
-  // A plan opens in a tab of its own, beside the Control Center.
-  if (slug && contract.capabilities.layout.available) {
-    return contract.capabilities.layout.openSurface(
-      projectDocumentOpenInput({ projectId, kind: "plans", slug }),
-    );
-  }
-  const params: PaneParams = { projectId, kind: "plans", ...(slug ? { slug } : {}) };
-  const input: SurfaceOpenInput = {
-    kind: "extension",
-    extensionId,
-    extensionSurfaceId: "project-wiki",
-    params,
-    placement: "tab",
-    regionAffinity: "right",
-    title: DOCUMENTS_TITLE,
-  };
-  if (contract.capabilities.layout.available) {
-    return contract.capabilities.layout.openSurface(input);
-  }
-  return fallbackOpenSurface(extensionId, "project-wiki", params, {
-    chrome: "inspector",
-    slot: "right",
-    title: DOCUMENTS_TITLE,
-  });
-}
-
-const NERVE_CENTER_NOTE = "Shared by the fleet and every session's .internal";
-
-function NerveCenterStrip({
-  nerveRoot,
-  onOpenFolder,
-}: {
-  nerveRoot: string;
-  onOpenFolder: () => void;
-}) {
-  const noteId = useId();
-  // One compact line: the label, a copy of the path (shown in its tooltip,
-  // never printed) and Open folder; the explanation is the label's hover and
-  // the copy button's description.
-  return (
-    <footer className="lens-projects-nerve" role="group" aria-label="Nerve center">
-      <span title={NERVE_CENTER_NOTE}>Nerve center</span>
-      <CopyPathButton path={nerveRoot} name="nerve center" describedBy={noteId} />
-      <span id={noteId} hidden>
-        {NERVE_CENTER_NOTE}
-      </span>
-      <Button size="sm" variant="ghost" onClick={onOpenFolder}>
-        <FolderOpen className="lens-projects-button-icon" />
-        Open folder
-      </Button>
-    </footer>
   );
 }
 
@@ -1718,25 +1603,3 @@ function errorMessage(error: unknown, fallback: string) {
   return fallback;
 }
 
-function readClosedWikiProjects(): Record<string, boolean> {
-  const raw = dashboardStorage.readJson<unknown>(CLOSED_WIKI_PROJECTS_KEY, {});
-  const record = surfaceRecord(raw);
-  const closed: Record<string, boolean> = {};
-  for (const [projectId, value] of Object.entries(record ?? {})) {
-    if (typeof value === "boolean") closed[projectId] = value;
-  }
-  return closed;
-}
-
-function clearClosedWikiProject(projectId: string): void {
-  const closed = readClosedWikiProjects();
-  if (!closed[projectId]) return;
-  const next = { ...closed };
-  delete next[projectId];
-  dashboardStorage.writeJson(CLOSED_WIKI_PROJECTS_KEY, next);
-}
-
-function surfaceRecord(value: unknown): Record<string, unknown> | null {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  return value as Record<string, unknown>;
-}

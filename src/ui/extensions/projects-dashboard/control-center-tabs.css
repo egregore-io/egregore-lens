@@ -1,0 +1,117 @@
+@layer lens-features {
+  /* --- Nerve Center tab (v23 C-004) ---------------------------------- */
+
+  .lens-nerve-tab {
+    display: flex;
+    flex-direction: column;
+    min-block-size: 0;
+  }
+
+  .lens-nerve-tab .lens-project-wiki-header {
+    align-items: flex-start;
+    border-bottom: 0;
+    padding-block: var(--lens-space-4) var(--lens-space-2);
+  }
+
+  .lens-nerve-heading {
+    display: grid;
+    gap: var(--lens-space-1);
+    min-inline-size: 0;
+  }
+
+  .lens-nerve-purpose {
+    margin: 0;
+    max-inline-size: 60ch;
+    color: var(--lens-text-secondary);
+    font-size: var(--lens-text-sm);
+  }
+
+  .lens-nerve-folder {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-1);
+    margin-block-start: var(--lens-space-1);
+  }
+
+  .lens-nerve-page-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--lens-space-2);
+    padding: var(--lens-space-2) var(--lens-space-3);
+    border-bottom: 1px solid var(--lens-border-subtle);
+  }
+
+  /* --- Overview's Metrics section (ruling 8, v27) -------------------- */
+
+  .lens-projects-metrics-section {
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-lg);
+    background: var(--lens-bg-tertiary);
+  }
+
+  .lens-projects-metrics-summary {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    inline-size: 100%;
+    padding: var(--lens-space-3) var(--lens-space-4);
+    border: 0;
+    background: transparent;
+    color: var(--lens-text-primary);
+    font-size: var(--lens-text-sm);
+    text-align: start;
+    cursor: pointer;
+  }
+
+  .lens-projects-metrics-summary:focus-visible {
+    outline: 2px solid var(--lens-accent-ring, var(--lens-accent));
+    outline-offset: -2px;
+    border-radius: var(--lens-radius-lg);
+  }
+
+  .lens-projects-metrics-title {
+    font-weight: 500;
+  }
+
+  .lens-projects-metrics-window {
+    color: var(--lens-text-secondary);
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-projects-metrics-glance {
+    margin-inline-start: auto;
+    color: var(--lens-text-secondary);
+    font-size: var(--lens-text-xs);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .lens-projects-metrics-chevron {
+    flex: none;
+    inline-size: 14px;
+    block-size: 14px;
+    color: var(--lens-text-secondary);
+    transition: transform 160ms ease;
+  }
+
+  .lens-projects-metrics-section[data-open="true"] .lens-projects-metrics-chevron {
+    transform: rotate(180deg);
+  }
+
+  .lens-projects-metrics-section > .lens-projects-metrics {
+    margin: 0;
+    padding: 0 var(--lens-space-3) var(--lens-space-3);
+  }
+
+  .lens-projects-metrics-section > .lens-projects-metrics[hidden] {
+    display: none;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .lens-projects-metrics-chevron {
+      transition: none;
+    }
+  }
+}

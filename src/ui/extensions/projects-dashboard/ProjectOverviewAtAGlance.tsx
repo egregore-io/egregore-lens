@@ -8,6 +8,7 @@ import { OverviewActivity } from "./OverviewActivity";
 import { OverviewNeeds, useOverviewNeeds } from "./OverviewNeeds";
 import { OverviewManagerAvatar, OverviewRightColumn, useOverviewFleet } from "./OverviewRightColumn";
 import { projectOverviewTicketCounts } from "./projectOverviewCounts";
+import { ProjectMetricsSection } from "./ProjectMetricsSection";
 import "./project-glance.css";
 
 export type GlanceHeaderContent = { counts: ReactNode; manager: ReactNode; working: boolean };
@@ -37,6 +38,7 @@ export function ProjectOverviewAtAGlance(props: Props) {
     <div className="lens-glance-columns">
       <div className="lens-glance-stack">
         <OverviewNeeds needs={needs} />
+        <ProjectMetricsSection sessionCount={props.sessions?.length ?? null} />
         <OverviewActivity projectId={projectId} onOpenDecision={props.onOpenDecision} onOpenThread={props.onOpenThread} />
       </div>
       <div className="lens-glance-stack">

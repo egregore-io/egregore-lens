@@ -94,6 +94,7 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => ({
   MarkdownPathLink: ({ children, href }: { children: React.ReactNode; href?: string }) =>
     React.createElement("a", { href, "data-testid": "path-link" }, children),
   useOpenTaskTab: () => openTaskTabMock,
+  useOpenTaskTabOptional: () => openTaskTabMock,
   // No reference overlay is mounted here: a ticket link falls back to its rail tab.
   openReferenceOverlay: () => false,
   AssistantMarkdown: ({ content, referencePathsInCode }: { content: string; referencePathsInCode?: boolean }) =>

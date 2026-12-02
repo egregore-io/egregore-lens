@@ -53,14 +53,16 @@ export type LayoutPort = {
     newSurface: SurfaceOpenInput,
     placement?: TilePlacement,
   ): string;
-  /** Pair two existing surfaces in the same region into a split without duplicating either. */
+  /** Pair two existing rail surfaces in the same rail region into a split without duplicating either. */
   pairSurface?(
     sourceSurfaceId: string,
     companionSurfaceId: string,
     direction: TileDirection,
   ): void;
-  /** Swap the companion (second) leaf of a split with another open surface in the same region. */
+  /** Swap the companion (second) leaf of a rail split with another open surface in the same rail region. */
   swapSplitCompanion?(splitId: string, nextSurfaceId: string): void;
+  /** v23 rail pair (B-083): clear the pair, returning the companion to its partner's tabs without closing it. */
+  unpairSurface?(companionSurfaceId: string): void;
   closeSurface(surfaceId: string): void;
   moveSurface(
     surfaceId: string,

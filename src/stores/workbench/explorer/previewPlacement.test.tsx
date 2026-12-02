@@ -333,7 +333,16 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
     expect(findSurfaceRegion(port.state, pinnedFilesId)).toBe("right");
   });
 
-  it("renders Pinned tab chip and preserves 100% of live binary edit state + grant across Auto <-> Left <-> Right <-> Pinned remounts", async () => {
+  it.each([
+    "preview placement",
+    "pair",
+    "pair-source",
+    "swap",
+    "swap-out",
+    "unpair-companion",
+    "unpair-partner",
+    "close-suspended-discards",
+  ] as const)("preserves the live dirty binary edit and grant during %s", async (operation) => {
     const deck = deckFile();
     const onBeginBinaryFileEdit = vi.fn(async (path: string) => ({
       path,
@@ -448,13 +457,35 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
     );
 
     let filesId = "";
+    let contextId = "";
+    let logsId = "";
+    let splitId = "";
     act(() => {
+      if (operation !== "preview placement") {
+        contextId = port.openSurface({ kind: "context", title: "Context", regionAffinity: "right", placement: "tab" });
+        if (operation === "swap") {
+          logsId = port.openSurface({ kind: "logs", title: "Logs", regionAffinity: "right", placement: "tab" });
+          port.pairSurface!(contextId, logsId, "row");
+          splitId = port.getState!().regions.right.tree!.id;
+          port.focusSurface(contextId);
+        } else if (operation === "swap-out" || operation === "close-suspended-discards") {
+          logsId = port.openSurface({ kind: "logs", title: "Logs", regionAffinity: "right", placement: "tab" });
+        }
+      }
       filesId = port.openSurface({
         kind: "files",
         title: "Files",
         regionAffinity: "right",
+        ...(operation !== "preview placement" ? { placement: "tab" as const } : {}),
         closePolicy: "close-leaf",
       });
+      if (operation === "swap-out" || operation === "unpair-companion" || operation === "close-suspended-discards") {
+        port.pairSurface!(contextId, filesId, "row");
+        splitId = port.getState!().regions.right.tree!.id;
+      } else if (operation === "unpair-partner") {
+        port.pairSurface!(filesId, contextId, "row");
+        splitId = port.getState!().regions.right.tree!.id;
+      }
     });
 
     // Enter Edit mode and make 3 unsaved edits while docked on Right (Auto).
@@ -465,6 +496,86 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Apply 3 edits" }));
     expect(screen.getByText("Unsaved · 3 edits")).toBeTruthy();
+
+    if (operation === "pair" || operation === "swap") {
+      act(() => {
+        if (operation === "pair") port.pairSurface!(contextId, filesId, "row");
+        else port.swapSplitCompanion!(splitId, filesId);
+      });
+      const tree = port.getState!().regions.right.tree;
+      expect(tree?.type === "split" && tree.children[1].type === "leaf" && tree.children[1].surfaceId).toBe(filesId);
+      expect(onDiscardBinaryFileEdit).not.toHaveBeenCalled();
+      expect(screen.getByTestId("relocatable-slides").getAttribute("data-grant")).toBe("live-grant-42");
+      expect(screen.getByText("Unsaved · 3 edits")).toBeTruthy();
+      return;
+    }
+
+    if (operation === "pair-source") {
+      act(() => {
+        port.pairSurface!(filesId, contextId, "row");
+      });
+      const tree = port.getState!().regions.right.tree;
+      expect(tree?.type === "split" && tree.children[0].type === "leaf" && tree.children[0].surfaceId).toBe(filesId);
+      expect(onDiscardBinaryFileEdit).not.toHaveBeenCalled();
+      expect(screen.getByTestId("relocatable-slides").getAttribute("data-grant")).toBe("live-grant-42");
+      expect(screen.getByText("Unsaved · 3 edits")).toBeTruthy();
+      return;
+    }
+
+    if (operation === "swap-out") {
+      act(() => {
+        port.swapSplitCompanion!(splitId, logsId);
+      });
+      expect(onDiscardBinaryFileEdit).not.toHaveBeenCalled();
+      act(() => {
+        port.focusSurface(filesId);
+      });
+      expect(onDiscardBinaryFileEdit).not.toHaveBeenCalled();
+      expect(screen.getByTestId("relocatable-slides").getAttribute("data-grant")).toBe("live-grant-42");
+      expect(screen.getByText("Unsaved · 3 edits")).toBeTruthy();
+      return;
+    }
+
+    if (operation === "unpair-companion") {
+      act(() => {
+        port.unpairSurface!(filesId);
+      });
+      expect(port.getState!().regions.right.tree?.type).toBe("leaf");
+      expect(onDiscardBinaryFileEdit).not.toHaveBeenCalled();
+      expect(screen.getByTestId("relocatable-slides").getAttribute("data-grant")).toBe("live-grant-42");
+      expect(screen.getByText("Unsaved · 3 edits")).toBeTruthy();
+      return;
+    }
+
+    if (operation === "unpair-partner") {
+      act(() => {
+        port.unpairSurface!(contextId);
+      });
+      expect(port.getState!().regions.right.tree?.type).toBe("leaf");
+      expect(onDiscardBinaryFileEdit).not.toHaveBeenCalled();
+      act(() => {
+        port.focusSurface(filesId);
+      });
+      expect(onDiscardBinaryFileEdit).not.toHaveBeenCalled();
+      expect(screen.getByTestId("relocatable-slides").getAttribute("data-grant")).toBe("live-grant-42");
+      expect(screen.getByText("Unsaved · 3 edits")).toBeTruthy();
+      return;
+    }
+
+    if (operation === "close-suspended-discards") {
+      // Swap Files into background tabs (suspended), then close it without remounting:
+      // must cleanly discard the held binary staging grant so zero staging files leak.
+      act(() => {
+        port.swapSplitCompanion!(splitId, logsId);
+      });
+      expect(onDiscardBinaryFileEdit).not.toHaveBeenCalled();
+      act(() => {
+        port.closeSurface(filesId);
+      });
+      expect(onDiscardBinaryFileEdit).toHaveBeenCalledTimes(1);
+      expect(onDiscardBinaryFileEdit).toHaveBeenCalledWith("live-grant-42", expect.any(String));
+      return;
+    }
 
     // Flip placement: Auto (Right) -> Left (forces unmount in right + remount in main split!)
     fireEvent.click(screen.getByRole("button", { name: /Preview placement: Right · Auto/ }));

@@ -110,6 +110,11 @@ export {
 } from "@/stores/workbench/navigation/extensionSubView";
 export type { ViewRef } from "@/stores/workbench/navigation/viewRef";
 export { isSlotStateAllowed, useLayoutPortOptional } from "@/stores/workbench/layout";
+// The real workbench for extension integration tests (engine, layout store and
+// its port, the reference cache reset), so a test stays behind this boundary too.
+export { WorkbenchEngineProvider } from "@/stores/workbench/engine";
+export { LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
+export { resetReferenceDataForTests } from "@/ui/features/references/chips/referenceData";
 // The centralized modal overlay host seam (L7 / T-639 Step 6): extensions
 // register and open modals through OverlayHost via host.ts so extension UI
 // never imports @/stores directly or creates rogue document.body portals.

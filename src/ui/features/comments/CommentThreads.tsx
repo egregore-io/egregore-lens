@@ -62,6 +62,7 @@ import {
   type ExplainButtonHandle,
 } from "./CommentThreadParts";
 import {
+  isMentioned,
   MENTION_NOT_IN_SEND_TO,
   MENTION_NOT_ON_THREAD,
   MENTION_PENDING,
@@ -179,6 +180,9 @@ const MEMBERS_FAILED = "Lens could not read who this thread goes to.";
  */
 type Choice = CommentChoice;
 
+/** The recipients @mentions put in one draft's Send to, and whether a choice stood before them. */
+type MentionPicks = { hadChoice: boolean; added: readonly string[] };
+
 /** One recipient identity as a key. */
 function identityKey(recipient: CommentRecipientInput): string {
   return [recipient.projectId, recipient.kind, recipient.source, recipient.targetId].join("\u0000");
@@ -280,7 +284,29 @@ function CommentThreadsPanel({
   );
   const [acks, setAcks] = useState<Readonly<Record<string, string>>>({});
   // The agents a mention put in a draft's Send to (so removing the chip takes them out again).
-  const [mentionPicks, setMentionPicks] = useState<Readonly<Record<string, { hadChoice: boolean; added: readonly string[] }>>>({});
+  // Kept apart from the person's own Send to picks: a recipient here is
+  // mention-derived and leaves Send to when its @name leaves the text (by the
+  // chip's ×, Backspace or any rewrite). One the person ticks by hand is not.
+  const [mentionPicks, setMentionPicks] = useState<Readonly<Record<string, MentionPicks>>>({});
+  const mentionPicksRef = useRef(mentionPicks);
+  mentionPicksRef.current = mentionPicks;
+  /** Take mention-derived recipients out of a draft's Send to (the manual picks stay). */
+  const dropMentionPicks = useCallback((key: string, linkIds: readonly string[]) => {
+    const mentioned = mentionPicksRef.current[key];
+    const gone = linkIds.filter((id) => mentioned?.added.includes(id));
+    if (!mentioned || !gone.length) return;
+    const added = mentioned.added.filter((id) => !gone.includes(id));
+    setChoices((current) => {
+      const choice = current[key];
+      if (!choice) return current;
+      const rest = choice.filter((pick) => !gone.includes(pick.linkId));
+      // Back to no choice when only mentions had made one (the default decides again).
+      return rest.length === 0 && !mentioned.hadChoice ? withoutKey(current, key) : { ...current, [key]: rest };
+    });
+    const next = added.length ? { ...mentionPicksRef.current, [key]: { ...mentioned, added } } : withoutKey(mentionPicksRef.current, key);
+    mentionPicksRef.current = next;
+    setMentionPicks(next);
+  }, [setChoices]);
   const card = presentation === "card";
   const compact = presentation === "discussion" || card;
   // The card: earlier comments shown, per thread.
@@ -649,37 +675,36 @@ function CommentThreadsPanel({
         const base = choices[key] ?? defaults;
         if (base.some((pick) => pick.linkId === linkId)) return;
         setChoices((current) => ({ ...current, [key]: [...(current[key] ?? defaults), pickOf(target, entry)] }));
-        setMentionPicks((current) => ({
-          ...current,
-          [key]: { hadChoice: current[key]?.hadChoice ?? had, added: [...(current[key]?.added ?? []), linkId] },
-        }));
+        const current = mentionPicksRef.current;
+        const next = { ...current, [key]: { hadChoice: current[key]?.hadChoice ?? had, added: [...(current[key]?.added ?? []), linkId] } };
+        mentionPicksRef.current = next;
+        setMentionPicks(next);
       },
-      onRemove: (linkId) => {
-        const mentioned = mentionPicks[key];
-        if (!mentioned?.added.includes(linkId)) return;
-        const added = mentioned.added.filter((id) => id !== linkId);
-        setChoices((current) => {
-          const choice = current[key];
-          if (!choice) return current;
-          const rest = choice.filter((pick) => pick.linkId !== linkId);
-          // Back to no choice when only mentions had made one (the default decides again).
-          return rest.length === 0 && !mentioned.hadChoice ? withoutKey(current, key) : { ...current, [key]: rest };
-        });
-        setMentionPicks((current) => (added.length ? { ...current, [key]: { ...mentioned, added } } : withoutKey(current, key)));
-      },
+      // The chip's × also edits the text, which drops the pick (see `edit`); this covers a label the text cannot show.
+      onRemove: (linkId) => dropMentionPicks(key, [linkId]),
     };
   };
   const picker = (key: string, chosen: ComposerTarget, entry: CommentThreadState | null) => {
     // A stale choice keeps the control (even with no agent left), so it can be changed or made Save only.
     if (!deliveryOn || (!targets.length && !delivery.loading && !staleChoice(key))) return null;
     // A pick is bound to the exact identity and, on a thread with recipients, its registered row.
-    const choose = (linkIds: readonly string[]) => setChoices((current) => ({
-      ...current,
-      [key]: linkIds.flatMap((linkId): Choice[] => {
-        const target = targets.find((candidate) => candidate.linkId === linkId);
-        return target ? [pickOf(target, entry)] : [];
-      }),
-    }));
+    const choose = (linkIds: readonly string[]) => {
+      setChoices((current) => ({
+        ...current,
+        [key]: linkIds.flatMap((linkId): Choice[] => {
+          const target = targets.find((candidate) => candidate.linkId === linkId);
+          return target ? [pickOf(target, entry)] : [];
+        }),
+      }));
+      // A hand-made choice is the person's: mention picks it unticked are gone; any it ticks are manual.
+      const mentioned = mentionPicksRef.current[key];
+      if (mentioned) {
+        const added = mentioned.added.filter((id) => linkIds.includes(id));
+        const next = added.length ? { ...mentionPicksRef.current, [key]: { hadChoice: true, added } } : withoutKey(mentionPicksRef.current, key);
+        mentionPicksRef.current = next;
+        setMentionPicks(next);
+      }
+    };
     // On a thread with recipients, this comment is for some of them; on a
     // new thread or one with no recipient, any linked agent (it joins).
     // While who the thread goes to is not known, there is no one to pick, and
@@ -839,7 +864,17 @@ function CommentThreadsPanel({
   const edit = useCallback((key: string, text: string) => {
     setDrafts((current) => editCommentDraft(current, key, text));
     setAcks((current) => (key in current ? withoutKey(current, key) : current));
-  }, [setDrafts]);
+    // A mention edited out of the text (Backspace, select-all and retype, the chip's ×)
+    // takes the recipient it added out of Send to; hand-made picks stay.
+    const mentioned = mentionPicksRef.current[key];
+    if (mentioned) {
+      const gone = mentioned.added.filter((id) => {
+        const target = targetsRef.current.find((candidate) => candidate.linkId === id);
+        return !target || !isMentioned(text, target.label);
+      });
+      if (gone.length) dropMentionPicks(key, gone);
+    }
+  }, [dropMentionPicks, setDrafts]);
 
   // Saved, and (with a target) handed on to be sent: the row shows the send.
   const acknowledge = (key: string, entry: CommentEntryView | null, sending: boolean) => {
@@ -867,7 +902,10 @@ function CommentThreadsPanel({
     setDrafts((current) => settleCommentDraft(current, key, body, result.ok ? "saved" : "failed"));
     // The choice belonged to that draft: the next one starts from the default again.
     if (result.ok) setChoices((current) => (key in current ? withoutKey(current, key) : current));
-    if (result.ok) setMentionPicks((current) => (key in current ? withoutKey(current, key) : current));
+    if (result.ok && key in mentionPicksRef.current) {
+      mentionPicksRef.current = withoutKey(mentionPicksRef.current, key);
+      setMentionPicks(mentionPicksRef.current);
+    }
     if (result.ok) acknowledge(key, result.entry, chosen.length > 0);
   };
 
@@ -925,7 +963,10 @@ function CommentThreadsPanel({
       const threadKey = commentDraftKey(identity, result.threadId);
       setDrafts((current) => settleCommentDraft(current, newKey, body, "saved"));
       setChoices((current) => (newKey in current ? withoutKey(current, newKey) : current));
-      setMentionPicks((current) => (newKey in current ? withoutKey(current, newKey) : current));
+      if (newKey in mentionPicksRef.current) {
+        mentionPicksRef.current = withoutKey(mentionPicksRef.current, newKey);
+        setMentionPicks(mentionPicksRef.current);
+      }
       acknowledge(threadKey, result.entry, chosen.length > 0);
       setComposingNew((current) => (current === local ? null : current));
       focus.request(threadKey);

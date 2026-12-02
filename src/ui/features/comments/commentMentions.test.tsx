@@ -87,6 +87,20 @@ function type(field: HTMLTextAreaElement, value: string) {
   field.setSelectionRange(value.length, value.length);
 }
 
+async function nextFrame() {
+  await act(async () => {
+    await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
+  });
+}
+
+/** Tick an agent by hand in the open Send to checklist, once who the thread goes to is read. */
+async function tick(name: string) {
+  const box = await screen.findByRole<HTMLInputElement>("checkbox", { name });
+  await waitFor(() => expect(box.disabled).toBe(false));
+  fireEvent.click(box);
+
+}
+
 function optionNames(): string[] {
   return within(screen.getByRole("listbox", { name: "Mention an agent" }))
     .getAllByRole("option")
@@ -189,6 +203,49 @@ describe("@ in a ticket comment (acceptance: typing @ opens the list; a pick bec
 });
 
 describe("a mention never notifies on its own (ruling 4)", () => {
+  it("removing mention text with the keyboard removes its mention-only recipient", async () => {
+    await savedThread(TRISHA, BOB);
+    const host = delivery();
+    card(host);
+    const field = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Comment on TH-1" });
+    type(field, "ping @bo");
+    fireEvent.keyDown(field, { key: "Enter" });
+    expect(screen.getByRole("button", { name: "Send to bob" })).toBeTruthy();
+    type(field, "No ping needed");
+    expect(screen.queryByRole("group", { name: "Mentions" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Send to bob" })).toBeNull();
+  });
+  it("a recipient ticked by hand stays in Send to when its mention is edited out", async () => {
+    await savedThread(TRISHA, BOB);
+    card(delivery());
+    const field = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Comment on TH-1" });
+    // Bob by hand first; the mention then adds nobody new.
+    fireEvent.click(screen.getByRole("button", { name: /^Change recipient/ }));
+    await tick("bob");
+    type(field, "ping @bo");
+    fireEvent.keyDown(field, { key: "Enter" });
+    type(field, "No ping needed");
+    expect(screen.getByRole("button", { name: "Send to bob" })).toBeTruthy();
+  });
+
+  it("editing a mention out drops only the mention's recipient, not one ticked by hand after it", async () => {
+    await savedThread(TRISHA, BOB);
+    card(delivery());
+    const field = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Comment on TH-1" });
+    type(field, "ping @bo");
+    fireEvent.keyDown(field, { key: "Enter" });
+    expect(screen.getByRole("button", { name: "Send to bob" })).toBeTruthy();
+    // The pick puts the caret back in the field on the next frame; open Send to after it, as a person would.
+    await nextFrame();
+    fireEvent.click(screen.getByRole("button", { name: /^Change recipient/ }));
+    await tick("trisha");
+    expect(screen.getByRole("button", { name: /^Send to (bob and trisha|trisha and bob)$/ })).toBeTruthy();
+    // Backspace the mention away.
+    type(field, "ping @b");
+    expect(screen.getByRole("button", { name: "Send to trisha" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Send to .*bob/ })).toBeNull();
+  });
+
   it("Save only keeps the mention, notifies no one, and says so", async () => {
     await savedThread(TRISHA, BOB);
     const host = delivery();

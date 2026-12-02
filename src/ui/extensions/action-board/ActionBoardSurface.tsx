@@ -86,7 +86,7 @@ import {
   type BoardVisit,
 } from "./actionBoardStore";
 import type { ActionTrack } from "@/runtime/types/projects";
-import type { PersistedActionItem } from "@/ui/extensions/host";
+import type { PersistedActionItem, TicketUpdateFn } from "@/ui/extensions/host";
 import {
   ActionBoardTrackBar,
   ActionBoardTrackHeader,
@@ -1379,6 +1379,23 @@ function ActionBoardItemDetail({
     );
   }, [deleteState, finishDelete, selection]);
 
+  // Operator Close / Abandon / Reopen goes through the board's intent-fenced
+  // store writer and reconciles the detail draft immediately upon commit.
+  const lifecycleUpdate: TicketUpdateFn = useCallback(
+    async (id, patch, options) => {
+      const opened = selected && selected.id === id ? openedIntentFor(selected) : captureBoardIntent(options.expectedProjectId ?? "", id);
+      const persisted = await dispatchBoardGesture(
+        opened,
+        () => updateActionBoardItem(id, patch, gestureVisit(opened), options),
+        { currentScope: () => cachedItemScope(id) },
+      );
+      const saved = normalizeActionItem(persisted);
+      if (saved) session.update((current) => reconcileDraftEditor(current, saved));
+      return persisted;
+    },
+    [selected, session],
+  );
+
   // The owner changes through the board's own item update, as the status does.
   const assign = (id: string) => {
     if (!selected || changingOwner || id === editor.base.assignee.id) return;
@@ -1445,6 +1462,7 @@ function ActionBoardItemDetail({
       }}
       changingOwner={changingOwner}
       onAssign={assign}
+      onLifecycleUpdate={lifecycleUpdate}
       pathProgress={pathProgress}
       // The board adds subtasks to stories only (one level is stored today).
       onAddSubtask={selected && !selected.parent_id ? (title, intent) => createStorySubtask(selected, title, intent) : null}

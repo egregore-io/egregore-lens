@@ -3,6 +3,7 @@ import { TicketPresenter } from "@/ui/design/patterns";
 // Each ticket occupies its own row in the current project grouping.
 import { blockedTitle } from "./ActionBoardBlockedMark";
 import { QuickAddButton, QuickAddForm, type QuickCreate } from "./ActionBoardCreation";
+import { BoardRowMenu, useBoardRowCloseHost } from "./ActionBoardRowMenu";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import {
   Ban, ChevronDown, ChevronRight, Clock, Eye, Filter, Flag, MessageCircle, Tag, User, UserRound, X,
@@ -142,6 +143,8 @@ export type ActionBoardListProps = {
   onOpen(id: string, target: TicketTarget, from: Element | null): void;
   /** A refusal rejects: the list says why. */
   onMove?(id: string, status: ActionStatus, intent: BoardIntent): void | Promise<void>;
+  /** Optional refresh callback after a row-menu Close / Reopen commits. */
+  onRefreshAfterWrite?(): void | Promise<unknown>;
   /** The Overview widget: the list and the counts only (no filters). */
   variant?: "tab" | "widget";
   /** Widget: the most rows drawn per group before "N more". */
@@ -164,7 +167,7 @@ export function useListContext(scope: string | null): ListContext {
 }
 
 export function ActionBoardList({
-  items, allItems, scope = null, grouping = "status", openId, onOpen, onMove, onQuickCreate, search = "", hideSummary = false, hideEmptyGroups = false, variant = "tab", rowCap,
+  items, allItems, scope = null, grouping = "status", openId, onOpen, onMove, onRefreshAfterWrite, onQuickCreate, search = "", hideSummary = false, hideEmptyGroups = false, variant = "tab", rowCap,
 }: ActionBoardListProps) {
   // The board's own tickets: a project board counts and offers only its project's (the store holds every project's).
   const whole = useMemo(() => {
@@ -209,11 +212,26 @@ export function ActionBoardList({
     reportBoardGesture(intent, pending, setError, backendRefusalText);
   }, []);
 
-  const rowProps = { now, signals, discussions, onOpen: openRow, onMove: onMove ? move : undefined };
+  const rowClose = useBoardRowCloseHost({
+    items: whole,
+    onAfterWrite: onRefreshAfterWrite,
+    onError: setError,
+  });
+
+  const rowProps = {
+    now,
+    signals,
+    discussions,
+    onOpen: openRow,
+    onMove: onMove ? move : undefined,
+    onCloseTicket: onMove ? rowClose.openClose : undefined,
+    onReopenTicket: onMove ? rowClose.openReopen : undefined,
+  };
   const list = (
     <div className="lens-abl" data-variant={variant} data-grouping={grouping}>
       {!hideSummary && <SummaryAndFilters counts={counts} filter={filter} setFilter={setFilter} items={whole} variant={variant} />}
       {error ? <p className="lens-board-columns-error" role="alert">{error}</p> : null}
+      {rowClose.noticeBanner}
       {groups.length === 0 ? <p className="lens-abl-empty">{listFilterActive(filter) ? "No tickets match these filters." : "No tickets."}</p> : null}
       {groups.map((group) => {
         const folded = folds.isFolded(group);
@@ -245,6 +263,7 @@ export function ActionBoardList({
           </section>
         );
       })}
+      {rowClose.dialog}
     </div>
   );
   return <ProjectReferenceScope inActionBoard ticketTarget="rail" projectId={scope}>{list}</ProjectReferenceScope>;
@@ -445,13 +464,15 @@ type RowProps = {
   parent?: ActionItem;
   onOpen(id: string, target: TicketTarget, from: Element | null): void;
   onMove?(item: ActionItem): void;
+  onCloseTicket?(item: ActionItem, invoker?: HTMLElement | null): void;
+  onReopenTicket?(item: ActionItem): void;
 };
 
 const KIND_WORD: Record<string, string> = { review: "In review", active: "In progress", waiting: "Blocked", not_started: "Not started", done: "Done", dropped: "Dropped" };
 
 /** One ticket: the same cells in the same order on every line; an empty field leaves its slot empty. */
 const ListRow = memo(function ListRow({
-  item, now, signals, discussions, selected, groupedByStatus, widget, widgetSubtasks, parent, onOpen, onMove,
+  item, now, signals, discussions, selected, groupedByStatus, widget, widgetSubtasks, parent, onOpen, onMove, onCloseTicket, onReopenTicket,
 }: RowProps) {
   const title = actionDisplayTitle(item);
   const kind = itemKind(item);
@@ -482,6 +503,7 @@ const ListRow = memo(function ListRow({
       data-you={reason ? "true" : undefined}
       data-kind={kind}
       data-level="0"
+      data-has-menu={onCloseTicket && onReopenTicket ? "true" : undefined}
       onClick={open}
       onAuxClick={(event) => { if (event.button === 1) open(event); }}
       onMouseDown={(event) => { if (event.button === 1) event.preventDefault(); }}
@@ -523,6 +545,9 @@ const ListRow = memo(function ListRow({
       <Owner item={item} reviewing={kind === "review"} />
       <span className="lens-abl-age lens-metadata-signal" data-stale={stale || undefined}
         title={`${KIND_WORD[kind] ?? statusLabel(item.status, item)} for ${formatAge(age)}${stale ? " · stale" : ""}`}>{formatAge(age)}</span>
+      {onCloseTicket && onReopenTicket ? (
+        <BoardRowMenu item={item} onCloseTicket={onCloseTicket} onReopenTicket={onReopenTicket} />
+      ) : null}
     </TicketPresenter>
   );
 

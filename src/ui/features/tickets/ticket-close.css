@@ -1,0 +1,235 @@
+/* Operator ticket close (Done / Abandon) and reopen controls — compact current Lens style. */
+
+@layer lens-features {
+  .lens-ticket-close-panel {
+    display: flex;
+    flex-direction: column;
+    gap: var(--lens-space-2);
+    padding: var(--lens-space-2) var(--lens-space-3);
+    border: 1px solid var(--lens-border-default);
+    border-radius: var(--lens-radius-md);
+    background: var(--lens-bg-secondary);
+  }
+
+  .lens-ticket-close-panel-compact {
+    margin: var(--lens-space-2) var(--lens-space-2) 0;
+    padding: var(--lens-space-2);
+    gap: 6px;
+  }
+
+  .lens-ticket-close-outcomes {
+    display: inline-flex;
+    gap: 6px;
+  }
+
+  .lens-ticket-close-choice {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 26px;
+    padding: 0 9px;
+    border: 1px solid var(--lens-border-default);
+    border-radius: var(--lens-radius-md);
+    background: transparent;
+    color: var(--lens-text-secondary);
+    font-size: var(--lens-text-xs);
+    font-weight: 500;
+    cursor: pointer;
+  }
+
+  .lens-ticket-close-choice svg {
+    width: 13px;
+    height: 13px;
+    flex: none;
+  }
+
+  .lens-ticket-close-choice:hover:enabled {
+    border-color: var(--lens-border-strong);
+    background: var(--lens-bg-hover);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-ticket-close-choice[data-outcome="done"][aria-pressed="true"] {
+    border-color: color-mix(in srgb, var(--lens-good) 45%, transparent);
+    background: color-mix(in srgb, var(--lens-good) 12%, transparent);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-ticket-close-choice[data-outcome="done"][aria-pressed="true"] svg {
+    color: var(--lens-good);
+  }
+
+  .lens-ticket-close-choice[data-outcome="abandoned"][aria-pressed="true"] {
+    border-color: color-mix(in srgb, var(--lens-danger) 45%, transparent);
+    background: color-mix(in srgb, var(--lens-danger) 12%, transparent);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-ticket-close-choice[data-outcome="abandoned"][aria-pressed="true"] svg {
+    color: var(--lens-danger);
+  }
+
+  .lens-ticket-close-note {
+    font-size: var(--lens-text-xs);
+    height: 28px;
+  }
+
+  .lens-ticket-close-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--lens-space-2);
+    flex-wrap: wrap;
+  }
+
+  .lens-ticket-close-owner {
+    font-size: var(--lens-text-micro);
+    color: var(--lens-text-muted);
+    min-inline-size: 0;
+  }
+
+  .lens-ticket-close-owner[data-state="ambiguous"],
+  .lens-ticket-close-owner[data-state="unavailable"] {
+    color: var(--lens-warning);
+  }
+
+  .lens-ticket-close-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin-inline-start: auto;
+  }
+
+  .lens-ticket-close-error {
+    margin: 0;
+    font-size: var(--lens-text-xs);
+    color: var(--lens-danger);
+  }
+
+  .lens-ticket-close-notice {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    padding: 6px var(--lens-space-2);
+    border: 1px solid var(--lens-border-default);
+    border-radius: var(--lens-radius-md);
+    background: var(--lens-bg-secondary);
+    font-size: var(--lens-text-xs);
+    color: var(--lens-text-secondary);
+  }
+
+  .lens-ticket-close-notice[data-tone="warning"] {
+    border-color: color-mix(in srgb, var(--lens-warning) 45%, transparent);
+    background: color-mix(in srgb, var(--lens-warning) 10%, transparent);
+  }
+
+  .lens-ticket-close-notice-compact {
+    margin: var(--lens-space-2) var(--lens-space-2) 0;
+  }
+
+  .lens-ticket-close-notice-text {
+    flex: 1 1 auto;
+    min-inline-size: 0;
+  }
+
+  .lens-ticket-close-notice-dismiss {
+    display: inline-grid;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--lens-radius-sm);
+    background: transparent;
+    color: var(--lens-text-muted);
+    cursor: pointer;
+    flex: none;
+  }
+
+  .lens-ticket-close-notice-dismiss:hover {
+    background: var(--lens-bg-hover);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-ticket-close-notice-dismiss svg,
+  .lens-ticket-close-icon {
+    width: 13px;
+    height: 13px;
+  }
+
+  /* Modal host for board row menu Close */
+  .lens-ticket-close-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: var(--lens-z-modal);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: var(--lens-space-4);
+    background: color-mix(in srgb, var(--lens-bg-primary) 58%, transparent);
+  }
+
+  .lens-ticket-close-dialog {
+    width: min(420px, 100%);
+    display: flex;
+    flex-direction: column;
+    gap: var(--lens-space-2);
+    padding: var(--lens-space-3);
+    border: 1px solid var(--lens-border-strong);
+    border-radius: var(--lens-radius-lg);
+    background: var(--lens-bg-primary);
+    box-shadow: var(--lens-shadow-popover);
+  }
+
+  .lens-ticket-close-dialog-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--lens-space-2);
+  }
+
+  .lens-ticket-close-dialog-title {
+    font-size: var(--lens-text-sm);
+    font-weight: 600;
+    color: var(--lens-text-primary);
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .lens-ticket-close-dialog-settled {
+    display: flex;
+    flex-direction: column;
+    gap: var(--lens-space-2);
+  }
+
+  /* Ticket peek header trigger */
+  .lens-peek-ticket-close-btn {
+    margin-inline-start: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 22px;
+    padding: 0 7px;
+    border: 1px solid var(--lens-border-default);
+    border-radius: var(--lens-radius-sm);
+    background: transparent;
+    color: var(--lens-text-secondary);
+    font-size: var(--lens-text-micro);
+    font-weight: 500;
+    cursor: pointer;
+    flex: none;
+  }
+
+  .lens-peek-ticket-close-btn:hover:enabled {
+    border-color: var(--lens-border-strong);
+    background: var(--lens-bg-hover);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-peek-ticket-close-btn svg {
+    width: 12px;
+    height: 12px;
+  }
+}

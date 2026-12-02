@@ -403,34 +403,54 @@ def relocate(
                         )
                         if similar is not None:
                             index, size = similar
-                            if matches_item(index):
+                            if (
+                                matches_item(index)
+                                and index + height <= span_end
+                                and not any(pos in claimed_by_other for pos in range(index, index + height))
+                            ):
                                 return at(index, "placed")
                             if has_quote:
-                                restored_spans = _find_quote_spans(
-                                    quote or "",
-                                    new_lines[index:index + size],
-                                    keep_number=keep_quote_number,
-                                )
+                                restored_spans = [
+                                    (index + q_start, index + q_end)
+                                    for q_start, q_end in _find_quote_spans(
+                                        quote or "",
+                                        new_lines[index:index + size],
+                                        keep_number=keep_quote_number,
+                                    )
+                                    if span_start <= (index + q_start - 1)
+                                    and (index + q_end) <= span_end
+                                    and not any(
+                                        pos in claimed_by_other
+                                        for pos in range(index + q_start - 1, index + q_end)
+                                    )
+                                ]
                                 if len(restored_spans) == 1:
-                                    q_start, q_end = restored_spans[0]
-                                    return Placement(index + q_start, index + q_end, "placed")
-                                if restored_spans:
-                                    return at(index, "placed")
+                                    return Placement(restored_spans[0][0], restored_spans[0][1], "placed")
                             start = index + 1
                             return Placement(start, _clamp(start + max(size, extent) - 1, start, last), "edited")
-                    local_matches = [i for i in hunk_indices if matches_item(i)]
+                    local_matches = [
+                        i for i in hunk_indices
+                        if matches_item(i)
+                        and i + height <= span_end
+                        and not any(pos in claimed_by_other for pos in range(i, i + height))
+                    ]
                     if local_matches:
                         return at(nearest(local_matches), "placed")
                 else:
                     if not narrowed_quote:
-                        local_matches = [i for i in hunk_indices if matches_item(i)]
+                        local_matches = [
+                            i for i in hunk_indices
+                            if matches_item(i)
+                            and i + height <= span_end
+                            and not any(pos in claimed_by_other for pos in range(i, i + height))
+                        ]
                         if local_matches:
                             return at(nearest(local_matches), "placed")
                     if has_quote:
                         hunk_quote_spans = [
                             span for span in _find_quote_spans(quote or "", new_lines, keep_number=keep_quote_number)
                             if span_start <= span[0] - 1 and span[1] <= span_end
-                            and not all(pos in claimed_by_other for pos in range(span[0] - 1, span[1]))
+                            and not any(pos in claimed_by_other for pos in range(span[0] - 1, span[1]))
                         ]
                         if len(hunk_quote_spans) == 1:
                             return Placement(hunk_quote_spans[0][0], hunk_quote_spans[0][1], "placed")
@@ -457,7 +477,7 @@ def relocate(
         if current_state == "placed" and has_quote:
             quote_spans = [
                 span for span in _find_quote_spans(quote or "", new_lines, keep_number=keep_quote_number)
-                if not all(pos in claimed_by_other for pos in range(span[0] - 1, span[1]))
+                if not any(pos in claimed_by_other for pos in range(span[0] - 1, span[1]))
             ]
             if len(quote_spans) == 1:
                 return Placement(quote_spans[0][0], quote_spans[0][1], "placed")
@@ -522,7 +542,7 @@ def _most_similar(
     best: tuple[tuple[float, int], int, int] | None = None
     for size in sorted({max(1, height + delta) for delta in (-1, 0, 1)}):
         for index in range(low, min(high, total - size + 1)):
-            if excluded and all(pos in excluded for pos in range(index, index + size)):
+            if excluded and any(pos in excluded for pos in range(index, index + size)):
                 continue
             window = "\n".join(new_lines[index:index + size])
             if not window.strip():

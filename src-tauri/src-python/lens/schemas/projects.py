@@ -658,7 +658,8 @@ class ActionItemsGroupIntoStoryArgs(BaseModel):
     and makes every ticket of ``item_ids`` its subtask. Each ticket keeps its
     id, alias, history and discussion. Refused as a whole, writing nothing,
     when a ticket is missing, of another project, in Ideas, or a story with
-    subtasks of its own (one level)."""
+    subtasks of its own (one level), changed since ``expected_updated_at``,
+    or already in a story without ``expected_parent_ids`` naming it."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -666,6 +667,13 @@ class ActionItemsGroupIntoStoryArgs(BaseModel):
     title: StrictStr
     item_ids: list[StrictStr]
     status: StrictStr = ""
+    # The snapshot the person picked from: each ticket's ``updatedAt`` as
+    # seen. A ticket stored with another stamp is refused (a repeat submit
+    # included). Omitted for a ticket: not fenced.
+    expected_updated_at: dict[StrictStr, StrictInt] = {}
+    # Explicit intent to move a ticket out of the story it is in: its current
+    # parent id. Without it, a ticket that already has a story is refused.
+    expected_parent_ids: dict[StrictStr, StrictStr] = {}
 
 
 class ActionItemsGroupIntoStoryResult(BaseModel):

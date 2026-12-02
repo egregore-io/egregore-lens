@@ -176,11 +176,11 @@ BUILT_INS = [
 
 
 
-def _group(project: str, title: str, ids: list[str], status: str = "") -> Any:
+def _group(project: str, title: str, ids: list[str], status: str = "", **fences: Any) -> Any:
     from lens.domains.projects.action_items import action_items_group_into_story_impl
     from lens.schemas import ActionItemsGroupIntoStoryArgs
 
-    body = ActionItemsGroupIntoStoryArgs(project_id=project, title=title, item_ids=ids, status=status)
+    body = ActionItemsGroupIntoStoryArgs(project_id=project, title=title, item_ids=ids, status=status, **fences)
     return _run(action_items_group_into_story_impl(body, _FakeHandle()))
 
 
@@ -258,7 +258,8 @@ def test_group_into_a_story_creates_the_story_and_reparents_in_one_write(events:
     b = _create("B", egregoreProjectId=p)
     old_story = _create("Old", egregoreProjectId=p, kind="story")
     c = _create("C", egregoreProjectId=p, parent_id=old_story.id)
-    result = _group(p, "  New story  ", [a.id, b.id, c.id])
+    # Moving C out of its story is explicit intent: the write names its current story.
+    result = _group(p, "  New story  ", [a.id, b.id, c.id], expected_parent_ids={c.id: old_story.id})
     story = result.story
     assert (story.kind, story.title, story.status, story.egregoreProjectId) == ("story", "New story", "todo", p)
     assert story.ref and story.ref not in {a.ref, b.ref, c.ref}
@@ -270,6 +271,14 @@ def test_group_into_a_story_creates_the_story_and_reparents_in_one_write(events:
     assert events[-1][1] == {"id": story.id, "created": True, "grouped": [a.id, b.id, c.id]}
     # A chosen column is a column of the board.
     assert _group(p, "In flight", [_create("D", egregoreProjectId=p).id], status="in_progress").story.status == "in_progress"
+
+
+def test_grouping_advances_each_tickets_write_clock_at_same_millisecond(events: list, monkeypatch: pytest.MonkeyPatch) -> None:
+    p = _project("Group write ordering")
+    ticket = _create("A", egregoreProjectId=p)
+    monkeypatch.setattr("lens.domains.projects.action_items.time.time", lambda: ticket.updatedAt / 1000)
+    result = _group(p, "New story", [ticket.id])
+    assert result.items[0].updatedAt > ticket.updatedAt
 
 
 def test_group_into_a_story_refuses_as_a_whole(events: list) -> None:
@@ -299,3 +308,42 @@ def test_group_into_a_story_refuses_as_a_whole(events: list) -> None:
         _group(p, "Story", [a.id], status="nope")
     after = {item.id: (item.parent_id, item.updatedAt) for item in _list().values()}
     assert after == before
+
+
+def test_a_repeat_group_never_makes_a_second_story_or_moves_the_tickets(events: list) -> None:
+    p = _project("Repeat")
+    a = _create("A", egregoreProjectId=p)
+    b = _create("B", egregoreProjectId=p)
+    seen = {a.id: a.updatedAt, b.id: b.updatedAt}
+    first = _group(p, "Story", [a.id, b.id], expected_updated_at=seen)
+    before = {item.id: (item.parent_id, item.updatedAt) for item in _list().values()}
+    # The same submit again (the snapshot it was picked from is stale now).
+    with pytest.raises(RuntimeError, match="changed since you picked it"):
+        _group(p, "Story", [a.id, b.id], expected_updated_at=seen)
+    # Without the snapshot, a ticket already in a story is still refused.
+    with pytest.raises(RuntimeError, match="already in a story"):
+        _group(p, "Story", [a.id, b.id])
+    after = _list()
+    assert {item.id: (item.parent_id, item.updatedAt) for item in after.values()} == before
+    assert [item for item in after.values() if item.kind == "story"] == [after[first.story.id]]
+
+
+def test_grouping_refuses_a_ticket_changed_since_it_was_picked(events: list) -> None:
+    p = _project("Stale")
+    a = _create("A", egregoreProjectId=p)
+    picked = a.updatedAt
+    _update(a.id, {"title": "A, edited"})
+    with pytest.raises(RuntimeError, match="changed since you picked it"):
+        _group(p, "Story", [a.id], expected_updated_at={a.id: picked})
+    assert _list()[a.id].parent_id is None
+
+
+def test_reparenting_needs_the_current_story_as_intent(events: list) -> None:
+    p = _project("Reparent")
+    old = _create("Old", egregoreProjectId=p, kind="story")
+    sub = _create("Sub", egregoreProjectId=p, parent_id=old.id)
+    other = _create("Other", egregoreProjectId=p, kind="story")
+    with pytest.raises(RuntimeError, match="already in a story"):
+        _group(p, "New", [sub.id], expected_parent_ids={sub.id: other.id})
+    moved = _group(p, "New", [sub.id], expected_parent_ids={sub.id: old.id})
+    assert _list()[sub.id].parent_id == moved.story.id

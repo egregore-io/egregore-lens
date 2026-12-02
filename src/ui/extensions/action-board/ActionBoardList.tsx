@@ -195,19 +195,37 @@ export function ActionBoardList({
     if (grouping === "story") return storyGroups(kept, whole, filtering);
     return statusGroups(kept, ctx, includeEmpty);
   }, [grouping, kept, whole, filtering, ctx, includeEmpty, columnsRevision]);
-  // Group into a story (C-107): the loose tickets picked, and the story's name.
-  const [picking, setPicking] = useState<{ intent: BoardIntent; ids: ReadonlySet<string>; title: string } | null>(null);
+  // Group into a story (C-107): the loose tickets picked (each with the
+  // revision it was picked at), and the story's name. One submit at a time:
+  // a repeat while one is in flight sends nothing, and the write door
+  // refuses a ticket changed since it was picked, so a repeat never makes a
+  // second story or moves tickets out of the first.
+  const [picking, setPicking] = useState<{ intent: BoardIntent; picked: ReadonlyMap<string, number>; title: string } | null>(null);
+  const [grouping_, setGrouping] = useState(false);
+  const groupInFlight = useRef(false);
   const [addingSubtask, setAddingSubtask] = useState<{ story: string; intent: BoardIntent } | null>(null);
   const canGroup = Boolean(onMove && scope !== null && variant === "tab");
   const createStory = () => {
-    if (!picking || !picking.title.trim() || picking.ids.size === 0) return;
-    const { intent, ids, title } = picking;
+    if (!picking || !picking.title.trim() || picking.picked.size === 0 || groupInFlight.current) return;
+    const { intent, picked, title } = picking;
+    groupInFlight.current = true;
+    setGrouping(true);
     setError(null);
     const pending = dispatchBoardGesture(intent, () => groupActionBoardItemsIntoStory(
-      { project_id: scope ?? "", title: title.trim(), item_ids: [...ids] }, gestureVisit(intent),
-    )).then(() => setPicking(null));
+      {
+        project_id: scope ?? "",
+        title: title.trim(),
+        item_ids: [...picked.keys()],
+        expected_updated_at: Object.fromEntries(picked),
+      },
+      gestureVisit(intent),
+    )).then(() => setPicking(null)).finally(() => {
+      groupInFlight.current = false;
+      setGrouping(false);
+    });
     reportBoardGesture(intent, pending, setError, backendRefusalText);
   };
+
   const counts = useMemo(() => summaryCounts(whole, ctx), [whole, ctx]);
   const signals = useMemo(() => listSignals(ctx), [ctx]);
   const byId = useMemo(() => new Map(whole.map((item) => [item.id, item])), [whole]);
@@ -261,8 +279,8 @@ export function ActionBoardList({
           <section key={group.id} className="lens-abl-group" data-group={group.id} data-kind={group.kind} data-folded={folded || undefined}>
             <GroupHeader group={group} folded={folded} scope={scope} onToggle={() => folds.toggle(group)} onOpen={openRow}
               grouping={group.kind === "loose" && canGroup ? (
-                <GroupIntoStory picking={picking} count={group.rows.length}
-                  onStart={() => { if (folded) folds.toggle(group); setPicking({ intent: captureBoardIntent(scope ?? "", ""), ids: new Set(), title: "" }); }}
+                <GroupIntoStory picking={picking} count={group.rows.length} busy={grouping_}
+                  onStart={() => { if (folded) folds.toggle(group); setPicking({ intent: captureBoardIntent(scope ?? "", ""), picked: new Map(), title: "" }); }}
                   onTitle={(title) => setPicking((current) => current && { ...current, title })}
                   onCreate={createStory} onCancel={() => setPicking(null)} />
               ) : null}
@@ -280,8 +298,14 @@ export function ActionBoardList({
                   <ListRow key={item.id} item={item} parent={item.parent_id && group.kind !== "story" ? byId.get(item.parent_id) : undefined}
                     widgetSubtasks={widgetStories?.get(item.id)} widget={variant === "widget"} level={group.kind === "story" ? 1 : 0}
                     pick={group.kind === "loose" && picking ? {
-                      checked: picking.ids.has(item.id),
-                      onToggle: () => setPicking((current) => current && { ...current, ids: toggled(current.ids, item.id) }),
+                      checked: picking.picked.has(item.id),
+                      onToggle: () => setPicking((current) => {
+                        if (!current || grouping_) return current;
+                        const picked = new Map(current.picked);
+                        if (picked.has(item.id)) picked.delete(item.id);
+                        else picked.set(item.id, item.updatedAt);
+                        return { ...current, picked };
+                      }),
                     } : undefined}
                     selected={openId === item.id} groupedByStatus={group.kind === "status"} {...rowProps} />
                 ))}
@@ -389,9 +413,11 @@ function StoryHeader({ group, story, folded, onToggle, onOpen }: {
 }
 
 /** "Not in a story": Group into a story… then pick tickets, name the story, Create. */
-function GroupIntoStory({ picking, count, onStart, onTitle, onCreate, onCancel }: {
-  picking: { ids: ReadonlySet<string>; title: string } | null;
+function GroupIntoStory({ picking, count, busy, onStart, onTitle, onCreate, onCancel }: {
+  picking: { picked: ReadonlyMap<string, number>; title: string } | null;
   count: number;
+  /** A create is in flight: the form takes no second submit. */
+  busy: boolean;
   onStart(): void;
   onTitle(title: string): void;
   onCreate(): void;
@@ -406,7 +432,7 @@ function GroupIntoStory({ picking, count, onStart, onTitle, onCreate, onCancel }
       </Button>
     );
   }
-  const ready = picking.title.trim() && picking.ids.size > 0;
+  const ready = Boolean(picking.title.trim() && picking.picked.size > 0 && !busy);
   return (
     <span className="lens-board-group-story-form" role="group" aria-label="Group into a story" onClick={(event) => event.stopPropagation()}>
       <Input autoFocus aria-label="Story name" placeholder="Name the story" maxLength={300} value={picking.title}
@@ -415,9 +441,11 @@ function GroupIntoStory({ picking, count, onStart, onTitle, onCreate, onCancel }
           if (event.key === "Enter" && ready) onCreate();
           if (event.key === "Escape") { event.stopPropagation(); onCancel(); }
         }} />
-      <span className="lens-board-group-story-n">{picking.ids.size} picked</span>
-      <Button variant="primary" size="xs" type="button" disabled={!ready} onClick={onCreate}>Create story</Button>
-      <Button variant="ghost" size="xs" type="button" onClick={onCancel}>Cancel</Button>
+      <span className="lens-board-group-story-n">{picking.picked.size} picked</span>
+      <Button variant="primary" size="xs" type="button" disabled={!ready} aria-busy={busy || undefined} onClick={onCreate}>
+        {busy ? "Creating…" : "Create story"}
+      </Button>
+      <Button variant="ghost" size="xs" type="button" disabled={busy} onClick={onCancel}>Cancel</Button>
     </span>
   );
 }

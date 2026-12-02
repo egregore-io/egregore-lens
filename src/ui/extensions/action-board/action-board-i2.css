@@ -171,3 +171,10 @@
   .lens-board-segment .lens-board-view-btn { border-radius: var(--lens-radius-sm); }
   .lens-board-project-toolbar .lens-board-new-btn { flex: 0 0 auto; }
 }
+
+@layer lens-features {
+  /* A jot not confirmed yet: kept apart from the field until the store answers. */
+  .lens-board-idea[data-pending] .lens-board-idea-title { color: var(--lens-text-muted); }
+  .lens-board-idea[data-pending="failed"] .lens-board-idea-meta { color: var(--lens-warning); }
+  .lens-board-idea-acts[data-shown] { opacity: 1; }
+}

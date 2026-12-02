@@ -561,6 +561,10 @@ export interface ActionItemsGroupIntoStoryInput {
   item_ids: string[];
   /** The story's column; empty = the board's start column. */
   status?: string;
+  /** Each picked ticket's `updatedAt` as seen when picked: a ticket changed since is refused (a repeat submit included). */
+  expected_updated_at?: Record<string, number>;
+  /** Explicit intent to move a ticket out of its story: its current parent id. Without it, a ticket in a story is refused. */
+  expected_parent_ids?: Record<string, string>;
 }
 
 export interface ActionItemsGroupIntoStoryResult {
@@ -2084,6 +2088,8 @@ export async function groupActionItemsIntoStory(
     title: input.title,
     item_ids: input.item_ids,
     ...(input.status ? { status: input.status } : {}),
+    ...(input.expected_updated_at ? { expected_updated_at: input.expected_updated_at } : {}),
+    ...(input.expected_parent_ids ? { expected_parent_ids: input.expected_parent_ids } : {}),
   });
 }
 

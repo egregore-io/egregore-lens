@@ -117,6 +117,48 @@ describe("Ideas", () => {
     expect(created.args.item).toMatchObject({ title: "Agents react with an emoji", idea: true, egregoreProjectId: "p1" });
   });
 
+  // Bob's source hold (32dd21dd, P1): a refused save never erases the jot;
+  // newer typing in the field is kept apart from it.
+  it("keeps a jot whose save failed, apart from newer typing, and retries it", async () => {
+    renderTab();
+    fireEvent.click(await waitFor(() => tab().getByRole("button", { name: /Ideas/ })));
+    const bridge = window.lensElectron!;
+    const invoke = bridge.invoke.bind(bridge);
+    let refuse = true;
+    (bridge as { invoke: typeof invoke }).invoke = ((command: string, args?: Record<string, unknown>) =>
+      command === "projects.action_item_create" && refuse ? Promise.reject(new Error("store is busy")) : invoke(command, args)) as typeof invoke;
+    const input = tab().getByRole("textbox", { name: "New idea" }) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "First thought" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    fireEvent.change(input, { target: { value: "Second, still typing" } });
+    const unsaved = await waitFor(() => {
+      const list = tab().getByRole("list", { name: "Ideas not saved yet" });
+      expect(within(list).getByText("Not saved")).toBeTruthy();
+      return within(list);
+    });
+    expect(unsaved.getByText("First thought")).toBeTruthy();
+    expect(input.value).toBe("Second, still typing");
+    expect(tab().getByRole("alert").textContent).toContain("store is busy");
+    refuse = false;
+    fireEvent.click(unsaved.getByRole("button", { name: "Retry First thought" }));
+    await waitFor(() => expect(tab().queryByRole("list", { name: "Ideas not saved yet" })).toBeNull());
+    expect(tab().getByText("First thought")).toBeTruthy();
+    expect(input.value).toBe("Second, still typing");
+  });
+
+  // Bob's source hold (32dd21dd, P2): from Track Overview, the Ideas door opens Ideas.
+  it("opens Ideas from Track Overview", async () => {
+    backend.seedTrack({ project_id: "p1", name: "Design" });
+    renderTab();
+    const overview = await waitFor(() => within(tab().getByRole("tablist", { name: "Project tracks" })).getByRole("tab", { name: "Overview" }));
+    fireEvent.click(overview);
+    await waitFor(() => expect(tab().getByRole("region", { name: "Tracks overview" })).toBeTruthy());
+    fireEvent.click(tab().getByRole("button", { name: /Ideas/ }));
+    await waitFor(() => expect(tab().getByRole("heading", { name: "Ideas" })).toBeTruthy());
+    expect(tab().queryByRole("region", { name: "Tracks overview" })).toBeNull();
+    expect(tab().getByText("Pin a hover card")).toBeTruthy();
+  });
+
   it("promotes an idea to a story in a chosen column, and discards another", async () => {
     backend.table.set("i2", item("i2", { ref: "T-5", title: "Drop me", idea: true, updatedAt: 0 }));
     renderTab();

@@ -524,7 +524,15 @@ kind. There is no story table.
   `parent_id` to it. Each ticket keeps its id, alias, column, updates and
   discussion. Refused as a whole, writing and sending nothing, when no ticket
   or a repeated one is given, or a ticket is missing, of another project, in
-  Ideas, a story or epic, or has subtasks of its own. On commit it emits one
+  Ideas, a story or epic, or has subtasks of its own. It is fenced against
+  the snapshot the person picked from: `expected_updated_at {id: updatedAt}`
+  refuses a ticket changed since (a repeat submit included), and a ticket
+  already in a story is refused unless `expected_parent_ids {id: parent}`
+  names that story as explicit intent. A repeat therefore never makes a
+  second story or moves tickets out of the first. Each re-parented ticket's
+  `updatedAt` follows the store's monotonic rule, `max(now, previous + 1)`.
+  The board sends one create at a time (a repeat while one is in flight
+  sends nothing). On commit it emits one
   `action_items_changed {id: <story>, created: true, grouped: [ids]}`. The
   renderer store applies the answer only on the visit it was sent on
   (`groupActionBoardItemsIntoStory`).

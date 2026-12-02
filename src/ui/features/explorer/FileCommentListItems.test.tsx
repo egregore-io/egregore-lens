@@ -341,6 +341,85 @@ describe("comments on one list item", () => {
     expect(lastPlace(onFocus).originalOnly).toBeUndefined();
   });
 
+  it("T-783: preserves a scheduled scroll when marks refresh within the 80ms delay, and cancels it if drifted", () => {
+    vi.useFakeTimers();
+    const scrollIntoView = vi.fn();
+    const originalScroll = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollIntoView;
+    try {
+      const doc = "1. Audit\n2. Send invoice";
+      const placed1 = thread(doc, "TH-1", 1, 1, { block: "list_item", state: "placed" });
+      const placed2 = thread(doc, "TH-1", 1, 1, { block: "list_item", state: "placed" });
+      const focusPlaced: FileCommentFocus = {
+        kind: "place",
+        path: PATH,
+        block: { start: 1, end: 1, kind: "list_item", part: true },
+        blocks: [],
+        placement: { startLine: 1, endLine: 1, block: "list_item", anchor: "1. Audit" },
+        threadAlias: "TH-1",
+        threadAliases: ["TH-1"],
+        intent: "open",
+      };
+      const view = render(
+        <FileCommentMarks path={PATH} contents={doc} marks={[placed1]} focus={focusPlaced} onFocus={vi.fn()}>
+          <ol data-source-start="1" data-source-end="2" data-block-kind="list">
+            <li data-source-part-start="1" data-source-part-end="1" data-block-kind="list_item">Audit</li>
+            <li data-source-part-start="2" data-source-part-end="2" data-block-kind="list_item">Send invoice</li>
+          </ol>
+        </FileCommentMarks>,
+      );
+
+      // A marks refresh arrives at 30ms (inside the 80ms delay): scroll must still fire at 80ms.
+      vi.advanceTimersByTime(30);
+      view.rerender(
+        <FileCommentMarks path={PATH} contents={doc} marks={[placed2]} focus={focusPlaced} onFocus={vi.fn()}>
+          <ol data-source-start="1" data-source-end="2" data-block-kind="list">
+            <li data-source-part-start="1" data-source-part-end="1" data-block-kind="list_item">Audit</li>
+            <li data-source-part-start="2" data-source-part-end="2" data-block-kind="list_item">Send invoice</li>
+          </ol>
+        </FileCommentMarks>,
+      );
+      expect(scrollIntoView).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(55);
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+
+      // Conversely, opening another item that drifts within 80ms cancels the pending scroll.
+      scrollIntoView.mockClear();
+      const placedSecond = thread(doc, "TH-2", 2, 2, { block: "list_item", state: "placed" });
+      const driftedSecond = thread(doc, "TH-2", 2, 2, { block: "list_item", state: "drifted" });
+      const focusSecond: FileCommentFocus = {
+        ...focusPlaced,
+        block: { start: 2, end: 2, kind: "list_item", part: true },
+        placement: { startLine: 2, endLine: 2, block: "list_item", anchor: "2. Send invoice" },
+        threadAlias: "TH-2",
+        threadAliases: ["TH-2"],
+      };
+      view.rerender(
+        <FileCommentMarks path={PATH} contents={doc} marks={[placed2, placedSecond]} focus={focusSecond} onFocus={vi.fn()}>
+          <ol data-source-start="1" data-source-end="2" data-block-kind="list">
+            <li data-source-part-start="1" data-source-part-end="1" data-block-kind="list_item">Audit</li>
+            <li data-source-part-start="2" data-source-part-end="2" data-block-kind="list_item">Send invoice</li>
+          </ol>
+        </FileCommentMarks>,
+      );
+      vi.advanceTimersByTime(30);
+      view.rerender(
+        <FileCommentMarks path={PATH} contents={doc} marks={[placed2, driftedSecond]} focus={focusSecond} onFocus={vi.fn()}>
+          <ol data-source-start="1" data-source-end="2" data-block-kind="list">
+            <li data-source-part-start="1" data-source-part-end="1" data-block-kind="list_item">Audit</li>
+            <li data-source-part-start="2" data-source-part-end="2" data-block-kind="list_item">Send invoice</li>
+          </ol>
+        </FileCommentMarks>,
+      );
+      vi.advanceTimersByTime(100);
+      expect(scrollIntoView).not.toHaveBeenCalled();
+      view.unmount();
+    } finally {
+      Element.prototype.scrollIntoView = originalScroll;
+      vi.useRealTimers();
+    }
+  });
+
   it("opens a change-log thread link on non-blank blockless Markdown via original-only fallback", async () => {
     const onFocus = vi.fn();
     const mark = thread("- Audit", "TH-1", 1, 1, { block: "list_item", state: "placed" });

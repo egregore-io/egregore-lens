@@ -791,23 +791,39 @@ export function FileCommentMarks({
 
   // Opening a comment keeps its section in view while the panel takes its room.
   const shown = useRef<string | null>(null);
+  const scrollTimer = useRef<{ key: string; timer: number } | null>(null);
+  useEffect(() => () => {
+    if (scrollTimer.current !== null) {
+      window.clearTimeout(scrollTimer.current.timer);
+      scrollTimer.current = null;
+    }
+  }, []);
   useEffect(() => {
     const focusedLocation = focus?.kind === "place" && focus.path === path && focus.threadAlias
       ? marks.find((mark) => mark.thread.alias === focus.threadAlias)?.thread.location
       : null;
     if (focus?.kind !== "place" || focus.path !== path || focus.originalOnly || focusedLocation?.state === "drifted") {
+      if (scrollTimer.current !== null) {
+        window.clearTimeout(scrollTimer.current.timer);
+        scrollTimer.current = null;
+      }
       shown.current = null;
       return;
     }
     const kind = focus.block.row ? "row:" : focus.block.inner ? "table:" : focus.block.part ? "part:" : "";
     const key = `${kind}${blockKey(focus.block)}|${focus.threadAlias ?? ""}|${focus.placement.quote ?? ""}`;
-    if (key === shown.current) return;
-    shown.current = key;
+    if (key === shown.current || scrollTimer.current?.key === key) return;
+    if (scrollTimer.current !== null) {
+      window.clearTimeout(scrollTimer.current.timer);
+      scrollTimer.current = null;
+    }
     const selector = sectionSelector(focus.block);
     const timer = window.setTimeout(() => {
+      scrollTimer.current = null;
+      shown.current = key;
       contentRef.current?.querySelector(selector)?.scrollIntoView?.({ block: "nearest" });
     }, 80);
-    return () => window.clearTimeout(timer);
+    scrollTimer.current = { key, timer };
   }, [focus, marks, path]);
 
   // Selected words inside one section offer a Comment button beside them.

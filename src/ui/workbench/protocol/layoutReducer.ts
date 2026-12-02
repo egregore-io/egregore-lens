@@ -114,25 +114,64 @@ function leafSurfaceIds(leaf: TileLeaf): string[] {
   return [...new Set(ids)];
 }
 
+function insertTabAt(
+  existing: string[],
+  surfaceId: string,
+  tabIndex?: number,
+): string[] {
+  const deduped = existing.filter((id) => id !== surfaceId);
+  if (tabIndex === undefined || !Number.isInteger(tabIndex) || tabIndex < 0) {
+    return [...deduped, surfaceId];
+  }
+  const clamped = Math.min(tabIndex, deduped.length);
+  return [...deduped.slice(0, clamped), surfaceId, ...deduped.slice(clamped)];
+}
+
 function addTabToLeaf(
   node: TileNode,
   anchorSurfaceId: string,
   surfaceId: string,
+  tabIndex?: number,
 ): TileNode {
   if (node.type === "leaf") {
     if (!leafHasSurface(node, anchorSurfaceId)) return node;
     return {
       ...node,
-      tabSurfaceIds: [...new Set([...leafSurfaceIds(node), surfaceId])],
+      tabSurfaceIds: insertTabAt(leafSurfaceIds(node), surfaceId, tabIndex),
     };
   }
+  const child0 = addTabToLeaf(node.children[0], anchorSurfaceId, surfaceId, tabIndex);
+  const child1 = addTabToLeaf(node.children[1], anchorSurfaceId, surfaceId, tabIndex);
+  if (child0 === node.children[0] && child1 === node.children[1]) return node;
   return {
     ...node,
-    children: [
-      addTabToLeaf(node.children[0], anchorSurfaceId, surfaceId),
-      addTabToLeaf(node.children[1], anchorSurfaceId, surfaceId),
-    ] as [TileNode, TileNode],
+    children: [child0, child1] as [TileNode, TileNode],
   };
+}
+
+function insertTabIntoLeafById(
+  node: TileNode,
+  leafId: string,
+  surfaceId: string,
+  tabIndex?: number,
+): TileNode {
+  if (node.type === "leaf") {
+    if (node.id !== leafId) return node;
+    return {
+      ...node,
+      surfaceId,
+      tabSurfaceIds: insertTabAt(leafSurfaceIds(node), surfaceId, tabIndex),
+    };
+  }
+  const child0 = insertTabIntoLeafById(node.children[0], leafId, surfaceId, tabIndex);
+  if (child0 !== node.children[0]) {
+    return { ...node, children: [child0, node.children[1]] };
+  }
+  const child1 = insertTabIntoLeafById(node.children[1], leafId, surfaceId, tabIndex);
+  if (child1 !== node.children[1]) {
+    return { ...node, children: [node.children[0], child1] };
+  }
+  return node;
 }
 
 export function surfaceIdsInTree(node: TileNode | null): string[] {
@@ -2792,19 +2831,36 @@ export function dockFloatingSurface(
       sizes: [0.5, 0.5],
     };
   } else {
-    const active = target.activeSurfaceId;
-    const anchor =
-      active && active !== surfaceId && findLeaf(baseTree, active)
-        ? active
-        : firstSurfaceId(baseTree);
-    // Back into the right rail it is a TAB again, where it came from
-    // (surface frame: "closing a popped-out surface returns it to where it
-    // was"); main and bottom keep the side-by-side split.
-    tree = anchor
-      ? targetTreeRegion === "right"
-        ? addTabToLeaf(baseTree, anchor, surfaceId)
-        : splitLeaf(baseTree, anchor, "row", leaf, ids("split"))
-      : leaf;
+    const returnAnchor =
+      overlay.returnTo && overlay.returnTo.region === targetTreeRegion
+        ? overlay.returnTo
+        : null;
+    const restoredInSavedLeaf = returnAnchor?.leafId
+      ? insertTabIntoLeafById(baseTree, returnAnchor.leafId, surfaceId, returnAnchor.tabIndex)
+      : baseTree;
+    if (restoredInSavedLeaf !== baseTree) {
+      tree = restoredInSavedLeaf;
+    } else {
+      const active = target.activeSurfaceId;
+      const anchor =
+        active && active !== surfaceId && findLeaf(baseTree, active)
+          ? active
+          : firstSurfaceId(baseTree);
+      // Collapsed-leaf fallback: when the saved leaf no longer exists, append
+      // to the fallback right-rail leaf without splicing an unrelated leaf's
+      // tab order using the collapsed leaf's old index (only apply a legacy
+      // tabIndex when no leafId was recorded); main and bottom keep the
+      // side-by-side split.
+      const fallbackTabIndex = returnAnchor?.leafId ? undefined : returnAnchor?.tabIndex;
+      tree = anchor
+        ? targetTreeRegion === "right"
+          ? activateSurfaceInTree(
+              addTabToLeaf(baseTree, anchor, surfaceId, fallbackTabIndex),
+              surfaceId,
+            )
+          : splitLeaf(baseTree, anchor, "row", leaf, ids("split"))
+        : leaf;
+    }
   }
   next = withRegion(next, targetTreeRegion, {
     ...target,

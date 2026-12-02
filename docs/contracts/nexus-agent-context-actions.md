@@ -86,8 +86,15 @@ the current daemon name used only for a legacy roster row lacking an agent id.
     "operator_stop"` distinguishes operator stop from offline) as a guarded
     attempt. Lens retains canonical `(agentId, sessionId)` in open session
     panes, keeps last-known model evidence labeled as history while stopped,
-    never infers `Ready` from `202`/`done`/`resumed`, and never fabricates
-    memory-freed/RSS numbers (no RSS/result field exists in this contract).
+    never infers `Ready` from `202`/`done`/`resumed`/`memory`, and only displays
+    measured process-tree RSS freed from `status.memory` (`state: "available"`,
+    `method: "process_tree_rss"`, never fabricating `0 B` when unavailable or
+    synthesizing telemetry). Terminal `resumed` settles only on exact
+    `(agentId, sessionId)` + `status.reboundIncarnation.id === row.incarnation.id`
+    + authoritative native idle (`active === true && presence === "online"`),
+    keeping exact-watch evidence authoritative over delayed fleet polls on the
+    same incarnation and retiring settled RSS on stop, re-incarnation, or
+    higher-revision owner revocation.
 
 ## Enforcement
 

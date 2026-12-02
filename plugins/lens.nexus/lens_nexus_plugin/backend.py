@@ -1589,15 +1589,30 @@ class NexusBackend:
     def _is_verified_human_lifecycle_whoami(payload: object) -> bool:
         """True only when /api/v1/whoami proves a human Admin principal with
         absent agentId and `agent:lifecycle` or covering `admin:*` scope
-        (Nexus d0f0e67c: never infer human, never accept an agent credential
-        with admin tier, and never rely on `writeAuthenticated` alone)."""
+        (Nexus d0f0e67c: accepts canonical dotted entityKind such as
+        `local.human` / `external.human` / `trusted.human` consistent with
+        `locality`; never infers human, never accepts an agent credential with
+        admin tier, and never relies on `writeAuthenticated` alone)."""
         if not isinstance(payload, dict):
             return False
         if payload.get("kind") != "human":
             return False
+        locality = payload.get("locality")
+        valid_localities = ("local", "external", "trusted")
+        if locality is not None:
+            if not isinstance(locality, str) or locality not in valid_localities:
+                return False
         entity_kind = payload.get("entityKind")
-        if entity_kind is not None and entity_kind != "human":
-            return False
+        if entity_kind is not None:
+            if not isinstance(entity_kind, str):
+                return False
+            allowed_entity_kinds = (
+                {f"{locality}.human"}
+                if locality is not None
+                else {"human", *(f"{loc}.human" for loc in valid_localities)}
+            )
+            if entity_kind not in allowed_entity_kinds:
+                return False
         if payload.get("tier") != "admin":
             return False
         if payload.get("agentId") is not None:

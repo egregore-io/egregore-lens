@@ -221,9 +221,11 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
   `writeAuthenticated` alone), exact `(agentId, sessionId)` POST/GET lifecycle
   routes with optional `Idempotency-Key`, monotonic revision polling,
   independent Stop preemption of waiting Restart, `supervisionReport`
-  (`operator_stop`) preservation, history-labeled stopped model evidence, no
-  inferred `Ready` from `202`/`resumed`, and no fabricated RSS/memory-freed
-  claims.
+  (`operator_stop`) + `incarnation`/`incarnationRevision` preservation on fleet
+  and watch rows, `reboundIncarnation`-exact idle settling, history-labeled
+  stopped model evidence, no inferred `Ready` from `202`/`resumed`/`memory`, and
+  strict `status.memory` (`process_tree_rss` available / bounded unavailable,
+  never fabricated).
 
 - 2026-11-30 — T-481 / T-510 / T-613: [Agent & channel peek cards](./agent-peek-chat.md) updates `@agent`/`#channel` chips so click always navigates directly while hover opens the full interactive peek, renders `<HarnessIcon />` instead of a text harness word in the peek header, reuses `queueProjection` / exact submission identity so agent replies and active or native-queued pending sends are never dropped; T-510 renders the `340px` structured task pop-out card on ticket click outside Action Board (with `ticketBrief` dated-heading parsing, latest non-status update summary, and cold-load focus onto `"Go to Action Board"` without stealing focus); T-613 keeps the collapsed `46px` left-rail spine visible with unclipped `<`/`>` navigation controls and disables/refuses left-rail toggles during locked Settings/Coding Mode takeovers ([titlebar-chip.md](./titlebar-chip.md)).
 

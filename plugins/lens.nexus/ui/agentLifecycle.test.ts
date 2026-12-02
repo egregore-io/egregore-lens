@@ -383,7 +383,9 @@ describe("T-795 operator lifecycle authority & availability", () => {
 });
 
 describe("T-795 AgentLifecycleTracker", () => {
-  it("retains exact (agentId, sessionId), enforces monotonic revision, and clears resumed only on matching reboundIncarnation idle", async () => {
+  it.each(["stopped", "unknown owner"] as const)(
+    "retains exact (agentId, sessionId), settles matching idle, and clears memory on %s",
+    async (loss) => {
     vi.useFakeTimers();
     const responses = [
       { commandId: "cmd_1", agentId: "a_rook", sessionId: "s_rook", action: "restart", phase: "waiting_for_idle", reason: "busy", revision: 2 },
@@ -473,9 +475,77 @@ describe("T-795 AgentLifecycleTracker", () => {
     expect(settled?.memory.memoryFreedBytes).toBe(120 * 1024 * 1024);
     expect(formatAgentLifecycleStatus(null, settled)?.shortLabel).toBe("Restarted · 120 MB freed");
 
-    // If the runtime later stops (operator_stop), the settled memory badge clears so Stopped wins.
-    tracker.reconcileCanonicalRuntimes(GATEWAY, [RUNTIME_OPERATOR_STOPPED]);
+    // A legacy omitted/zero revision without incarnation does NOT falsely clear settled RSS.
+    tracker.reconcileCanonicalRuntimes(
+      GATEWAY,
+      [{ ...RUNTIME_LIVE, incarnation: undefined, incarnationRevision: 0 }],
+      { authoritativeFleet: true },
+    );
+    expect(tracker.getSettledResult(GATEWAY, "a_rook", "s_rook")?.memory.memoryFreedBytes).toBe(
+      120 * 1024 * 1024,
+    );
+
+    // If the runtime later stops (operator_stop) or receives a higher-revision owner revocation,
+    // the settled memory badge clears so stale RSS is retired and Stopped wins.
+    tracker.reconcileCanonicalRuntimes(
+      GATEWAY,
+      loss === "stopped"
+        ? [RUNTIME_OPERATOR_STOPPED]
+        : [{ ...RUNTIME_LIVE, incarnation: undefined, incarnationRevision: 5 }],
+      { authoritativeFleet: true },
+    );
     expect(tracker.getSettledResult(GATEWAY, "a_rook", "s_rook")).toBeNull();
+  });
+
+  it("review: a delayed fleet online sample cannot override the exact busy watch of the same rebound", async () => {
+    vi.useFakeTimers();
+    const target = { gatewayUrl: GATEWAY, agentId: "a_rook", sessionId: "s_rook" };
+    const transport: LifecycleTransport = {
+      submit: vi.fn(async () => ({ commandId: "cmd_review", status: "pending", createdAt: 100, revision: 1, seq: 1 })),
+      readStatus: vi.fn(async () => ({
+        commandId: "cmd_review", agentId: target.agentId, sessionId: target.sessionId,
+        action: "restart", phase: "resumed", reboundIncarnation: INC_NEW, revision: 2,
+      })),
+    };
+    const tracker = new AgentLifecycleTracker(transport);
+    await tracker.submit(target, "restart", CONTEXT);
+    await vi.advanceTimersByTimeAsync(0);
+    const rebound = { ...RUNTIME_LIVE, incarnation: INC_NEW, incarnationRevision: 2 };
+    tracker.reconcileCanonicalRuntimes(GATEWAY, [{ ...rebound, presence: "busy" }], { authoritativeFleet: false });
+    tracker.reconcileCanonicalRuntimes(GATEWAY, [rebound], { authoritativeFleet: true });
+    expect(tracker.getOperation(GATEWAY, target.agentId, target.sessionId)?.phase).toBe("resumed");
+
+    // Once the exact watch itself reports online, the rebound settles cleanly.
+    tracker.reconcileCanonicalRuntimes(GATEWAY, [rebound], { authoritativeFleet: false });
+    expect(tracker.getOperation(GATEWAY, target.agentId, target.sessionId)).toBeNull();
+  });
+
+  it("retires a superseded terminal resumed banner on out-of-band stop after rebound live", async () => {
+    vi.useFakeTimers();
+    const target = { gatewayUrl: GATEWAY, agentId: "a_rook", sessionId: "s_rook" };
+    const transport: LifecycleTransport = {
+      submit: vi.fn(async () => ({ commandId: "cmd_sup", status: "pending", createdAt: 100, revision: 1, seq: 1 })),
+      readStatus: vi.fn(async () => ({
+        commandId: "cmd_sup", agentId: target.agentId, sessionId: target.sessionId,
+        action: "restart", phase: "resumed", reboundIncarnation: INC_NEW, revision: 2,
+      })),
+    };
+    const tracker = new AgentLifecycleTracker(transport);
+    await tracker.submit(target, "restart", CONTEXT);
+    await vi.advanceTimersByTimeAsync(0);
+    // Rebound incarnation seen busy, then stopped out-of-band before ever going idle.
+    tracker.reconcileCanonicalRuntimes(
+      GATEWAY,
+      [{ ...RUNTIME_LIVE, presence: "busy", incarnation: INC_NEW, incarnationRevision: 2 }],
+      { authoritativeFleet: false },
+    );
+    expect(tracker.getOperation(GATEWAY, target.agentId, target.sessionId)?.phase).toBe("resumed");
+    tracker.reconcileCanonicalRuntimes(
+      GATEWAY,
+      [{ ...RUNTIME_OPERATOR_STOPPED, incarnation: INC_NEW, incarnationRevision: 3 }],
+      { authoritativeFleet: true },
+    );
+    expect(tracker.getOperation(GATEWAY, target.agentId, target.sessionId)).toBeNull();
   });
 
   it("allows Stop to preempt a waiting_for_idle Restart immediately with a fresh Idempotency-Key", async () => {

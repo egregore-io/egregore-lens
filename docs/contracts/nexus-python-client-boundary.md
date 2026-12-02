@@ -570,10 +570,14 @@ optional bounded `Idempotency-Key` header, and HTTP `202` generic receipt; `GET
 /api/v1/agents/:agentId/lifecycle/:commandId?sessionId=...` with exact target
 validation and `extra="forbid"` bounded `RuntimeLifecycleStatus`). Both commands
 and `status.agentLifecycleAuthorized` fail closed unless the requester is proved
-to be a human Admin principal with `agent:lifecycle` or `admin:*` scope (via
-verified local-operator control credentials or `/api/v1/whoami`), enforce
-captured Gateway/operator/`sourceGeneration` zero-await dispatch fences, and
-preserve `supervisionReport` + `stoppedAt` on runtime rows. No RSS or
-memory-freed fields are claimed or parsed. Enforcement:
-`test_agent_lifecycle_t795.py`, `agentLifecycle.test.ts`, and
-`RailSection.lifecycle.test.tsx`.
+to be a human Admin principal with absent `agentId`, consistent dotted
+`entityKind` (`local.human`/`external.human`/`trusted.human` or bare `human`),
+and `agent:lifecycle` or `admin:*` scope (via verified local-operator control
+credentials or `/api/v1/whoami`), enforce captured
+Gateway/operator/`sourceGeneration` zero-await dispatch fences, preserve
+`supervisionReport`, `stoppedAt`, `incarnation`, and `incarnationRevision` on
+fleet and live WebSocket runtime rows (retaining stopped rows by default), and
+strictly validate optional `reboundIncarnation` (forbidden on `stop`) and
+`memory` (`process_tree_rss` available or bounded unavailable reason, never
+fabricating zero bytes). Enforcement: `test_agent_lifecycle_t795.py`,
+`agentLifecycle.test.ts`, and `RailSection.lifecycle.test.tsx`.

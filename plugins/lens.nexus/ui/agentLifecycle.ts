@@ -132,6 +132,7 @@ export type AgentLifecycleSettledResult = Readonly<{
   sessionId: string;
   action: RuntimeLifecycleAction;
   incarnationId: string;
+  incarnationRevision: number;
   memory: RuntimeLifecycleMemoryAvailable;
   settledAt: number;
 }>;
@@ -884,14 +885,21 @@ const MAX_CONSECUTIVE_POLL_ERRORS = 4;
 
 type RuntimeIncarnationEvidence = {
   incarnationId: string | null;
+  incarnationStartedAt: number | null;
   incarnationRevision: number;
+  live: boolean;
   idle: boolean;
+  operatorStopped: boolean;
+  seq: number;
 };
 
-function runtimeIncarnationEvidenceOf(runtime: NexusRuntime): RuntimeIncarnationEvidence {
-  const incId =
+function runtimeIncarnationEvidenceOf(
+  runtime: NexusRuntime,
+  seq: number,
+): RuntimeIncarnationEvidence {
+  const validInc =
     runtime.incarnation && isValidIncarnationId(runtime.incarnation.id)
-      ? runtime.incarnation.id
+      ? runtime.incarnation
       : null;
   const rev =
     typeof runtime.incarnationRevision === "number" &&
@@ -900,9 +908,16 @@ function runtimeIncarnationEvidenceOf(runtime: NexusRuntime): RuntimeIncarnation
       ? runtime.incarnationRevision
       : 0;
   return {
-    incarnationId: incId,
+    incarnationId: validInc ? validInc.id : null,
+    incarnationStartedAt:
+      validInc && isNonNegativeSafeInteger(validInc.startedAt)
+        ? validInc.startedAt
+        : null,
     incarnationRevision: rev,
+    live: isRuntimeLiveForLifecycle(null, runtime),
     idle: isRuntimeAuthoritativeIdleForLifecycle(runtime),
+    operatorStopped: isOperatorStoppedRuntime(runtime),
+    seq,
   };
 }
 
@@ -914,16 +929,20 @@ function runtimeIncarnationEvidenceOf(runtime: NexusRuntime): RuntimeIncarnation
  * - Polls GET status with monotonic revision enforcement.
  * - Allows Stop to preempt/supersede an active Restart without blocking.
  * - Settles terminal `"resumed"` strictly on exact AID/SID + equality of
- *   `status.reboundIncarnation.id` to the current row's `incarnation.id`
+ *   `status.reboundIncarnation.id` to the effective row's `incarnation.id`
  *   plus authoritative native idle (`active === true && presence === "online"`),
- *   handling either arrival ordering without mutable timestamp heuristics.
+ *   keeping exact-watch and fleet channels distinct so a delayed fleet `"online"`
+ *   response cannot override a current exact `"busy"` watch of the same rebound.
  */
 export class AgentLifecycleTracker {
   private readonly listeners = new Set<() => void>();
   private readonly operations = new Map<string, AgentLifecycleOperation>();
   private readonly settledResults = new Map<string, AgentLifecycleSettledResult>();
   private readonly polls = new Map<string, PollHandle>();
-  private readonly latestCanonicalRuntimes = new Map<string, RuntimeIncarnationEvidence>();
+  private readonly exactWatchEvidence = new Map<string, RuntimeIncarnationEvidence>();
+  private readonly fleetEvidence = new Map<string, RuntimeIncarnationEvidence>();
+  private readonly sawReboundLive = new Set<string>();
+  private evidenceSeq = 0;
   private authorityKey: string | null = null;
   private snapshotCache: ReadonlyMap<string, AgentLifecycleOperation> = new Map();
 
@@ -994,6 +1013,57 @@ export class AgentLifecycleTracker {
     }
   }
 
+  /**
+   * Combine exact-lane watch evidence and fleet poll evidence for one target:
+   * - A strictly higher positive `incarnationRevision` always wins.
+   * - For the same live incarnation at equal (or unversioned) revision, exact
+   *   watch always takes precedence over fleet polling because presence
+   *   transitions (`online <-> busy`) do not bump `incarnationRevision`.
+   * - A live legacy row with omitted/zero revision and no incarnation cannot
+   *   downgrade a positive-revision live observation.
+   * - Otherwise (e.g. a newer non-live / operator-stopped row arriving after
+   *   a prior live observation), prefer the more recently observed channel.
+   */
+  private effectiveEvidence(key: string): RuntimeIncarnationEvidence | undefined {
+    const watch = this.exactWatchEvidence.get(key);
+    const fleet = this.fleetEvidence.get(key);
+    if (!watch) return fleet;
+    if (!fleet) return watch;
+
+    if (watch.incarnationRevision > 0 && fleet.incarnationRevision > 0) {
+      if (fleet.incarnationRevision > watch.incarnationRevision) return fleet;
+      if (watch.incarnationRevision > fleet.incarnationRevision) return watch;
+    }
+
+    if (
+      watch.live &&
+      fleet.live &&
+      watch.incarnationId !== null &&
+      watch.incarnationId === fleet.incarnationId
+    ) {
+      return watch;
+    }
+
+    if (
+      fleet.live &&
+      fleet.incarnationId === null &&
+      fleet.incarnationRevision === 0 &&
+      watch.incarnationRevision > 0
+    ) {
+      return watch;
+    }
+    if (
+      watch.live &&
+      watch.incarnationId === null &&
+      watch.incarnationRevision === 0 &&
+      fleet.incarnationRevision > 0
+    ) {
+      return fleet;
+    }
+
+    return fleet.seq > watch.seq ? fleet : watch;
+  }
+
   private settleResumedIfMatched(
     key: string,
     op: AgentLifecycleOperation,
@@ -1003,43 +1073,68 @@ export class AgentLifecycleTracker {
     if (op.phase !== "resumed" || !op.reboundIncarnation || !evidence) {
       return false;
     }
-    if (!evidence.idle || evidence.incarnationId !== op.reboundIncarnation.id) {
-      return false;
+    if (evidence.incarnationId === op.reboundIncarnation.id && evidence.live) {
+      this.sawReboundLive.add(key);
     }
-    this.operations.delete(key);
-    if (op.memory?.state === "available") {
-      this.settledResults.set(key, {
-        gatewayUrl: op.gatewayUrl,
-        agentId: op.agentId,
-        sessionId: op.sessionId,
-        action: op.action,
-        incarnationId: op.reboundIncarnation.id,
-        memory: op.memory,
-        settledAt: now(),
-      });
-    } else {
-      this.settledResults.delete(key);
+    if (evidence.idle && evidence.incarnationId === op.reboundIncarnation.id) {
+      this.operations.delete(key);
+      this.sawReboundLive.delete(key);
+      if (op.memory?.state === "available") {
+        this.settledResults.set(key, {
+          gatewayUrl: op.gatewayUrl,
+          agentId: op.agentId,
+          sessionId: op.sessionId,
+          action: op.action,
+          incarnationId: op.reboundIncarnation.id,
+          incarnationRevision: evidence.incarnationRevision,
+          memory: op.memory,
+          settledAt: now(),
+        });
+      } else {
+        this.settledResults.delete(key);
+      }
+      return true;
     }
-    return true;
+    // Retire a superseded terminal "resumed" banner if the rebound incarnation
+    // was provably stopped out-of-band after being seen live, or superseded by
+    // a strictly newer incarnation birth.
+    const replacedByNewerIncarnation =
+      evidence.incarnationId !== null &&
+      evidence.incarnationId !== op.reboundIncarnation.id &&
+      evidence.incarnationStartedAt !== null &&
+      evidence.incarnationStartedAt > op.reboundIncarnation.startedAt;
+    const stoppedAfterReboundLive =
+      this.sawReboundLive.has(key) && (!evidence.live || evidence.operatorStopped);
+    if (replacedByNewerIncarnation || stoppedAfterReboundLive) {
+      this.operations.delete(key);
+      this.sawReboundLive.delete(key);
+      return true;
+    }
+    return false;
   }
 
   /**
-   * Reconcile terminal `"resumed"` banners against canonical runtime incarnation evidence.
-   * Handles either arrival ordering:
-   * - If the new incarnation row arrives idle after `status.phase === "resumed"`,
-   *   this call settles the operation.
-   * - If the new incarnation row arrived idle before `status.phase === "resumed"`,
-   *   `latestCanonicalRuntimes` retains it (never adopting it as an "old baseline")
-   *   so `pollOnce` settles immediately upon receiving the matching `reboundIncarnation`.
-   * - Out-of-order rows with a strictly lower positive `incarnationRevision` are ignored.
+   * Reconcile terminal `"resumed"` banners and settled memory badges against
+   * canonical runtime incarnation evidence.
+   * - Keeps exact-watch (`authoritativeFleet: false`) and fleet poll
+   *   (`authoritativeFleet: true`) channels distinct so a delayed fleet `"online"`
+   *   sample cannot overwrite a fresh exact `"busy"` watch of the same rebound.
+   * - Ignores out-of-order rows with a strictly lower positive `incarnationRevision`.
+   * - Retires settled memory badges on non-live rows, different incarnations, or
+   *   a strictly higher positive `incarnationRevision` with absent/null `incarnation`
+   *   (proven owner revocation; legacy omitted/zero revision is not treated as revocation).
    */
   reconcileCanonicalRuntimes(
     gatewayUrl: string | null | undefined,
     runtimes: readonly NexusRuntime[],
-    _options: { authoritativeFleet?: boolean } = {},
+    options: { authoritativeFleet?: boolean } = {},
   ): void {
     const normalizedGateway = normalizeGatewayUrl(gatewayUrl ?? "");
     if (!normalizedGateway) return;
+
+    const isFleet = options.authoritativeFleet === true;
+    const channelMap = isFleet ? this.fleetEvidence : this.exactWatchEvidence;
+    const otherMap = isFleet ? this.exactWatchEvidence : this.fleetEvidence;
 
     const now = this.options.now ?? Date.now;
     let changed = false;
@@ -1050,26 +1145,52 @@ export class AgentLifecycleTracker {
         row.agentId,
         row.runtimeId,
       );
-      const nextEvidence = runtimeIncarnationEvidenceOf(row);
-      const prevEvidence = this.latestCanonicalRuntimes.get(rowKey);
+      const nextEvidence = runtimeIncarnationEvidenceOf(row, ++this.evidenceSeq);
+      const prevChannel = channelMap.get(rowKey);
       if (
-        prevEvidence &&
-        prevEvidence.incarnationRevision > 0 &&
+        prevChannel &&
+        prevChannel.incarnationRevision > 0 &&
         nextEvidence.incarnationRevision > 0 &&
-        nextEvidence.incarnationRevision < prevEvidence.incarnationRevision
+        nextEvidence.incarnationRevision < prevChannel.incarnationRevision
       ) {
         continue;
       }
-      this.latestCanonicalRuntimes.set(rowKey, nextEvidence);
-      const settled = this.settledResults.get(rowKey);
+      const prevOther = otherMap.get(rowKey);
       if (
-        settled &&
-        (!isRuntimeLiveForLifecycle(null, row) ||
-          (nextEvidence.incarnationId !== null &&
-            nextEvidence.incarnationId !== settled.incarnationId))
+        prevOther &&
+        prevOther.incarnationRevision > 0 &&
+        nextEvidence.incarnationRevision > 0 &&
+        nextEvidence.incarnationRevision < prevOther.incarnationRevision
       ) {
-        this.settledResults.delete(rowKey);
-        changed = true;
+        continue;
+      }
+      channelMap.set(rowKey, nextEvidence);
+      // Retire the other channel when this channel observed either a strictly
+      // higher positive incarnationRevision or a newer non-live transition.
+      if (
+        prevOther &&
+        ((nextEvidence.incarnationRevision > 0 &&
+          prevOther.incarnationRevision > 0 &&
+          nextEvidence.incarnationRevision > prevOther.incarnationRevision) ||
+          (!nextEvidence.live && prevOther.live))
+      ) {
+        otherMap.delete(rowKey);
+      }
+
+      const effective = this.effectiveEvidence(rowKey);
+      const settled = this.settledResults.get(rowKey);
+      if (settled && effective) {
+        const ownerRevoked =
+          effective.incarnationId === null &&
+          effective.incarnationRevision > 0 &&
+          effective.incarnationRevision > settled.incarnationRevision;
+        const replacedIncarnation =
+          effective.incarnationId !== null &&
+          effective.incarnationId !== settled.incarnationId;
+        if (!effective.live || replacedIncarnation || ownerRevoked) {
+          this.settledResults.delete(rowKey);
+          changed = true;
+        }
       }
     }
 
@@ -1084,8 +1205,8 @@ export class AgentLifecycleTracker {
         (row) => row.agentId === op.agentId && row.runtimeId === op.sessionId,
       );
       if (!runtime) continue;
-      const evidence = this.latestCanonicalRuntimes.get(key);
-      if (this.settleResumedIfMatched(key, op, evidence, now)) {
+      const effective = this.effectiveEvidence(key);
+      if (this.settleResumedIfMatched(key, op, effective, now)) {
         changed = true;
       }
     }
@@ -1099,6 +1220,7 @@ export class AgentLifecycleTracker {
   ): void {
     const key = agentLifecycleTargetKey(gatewayUrl, agentId, sessionId);
     this.cancelPoll(key);
+    this.sawReboundLive.delete(key);
     const removedOp = this.operations.delete(key);
     const removedSettled = this.settledResults.delete(key);
     if (removedOp || removedSettled) {
@@ -1110,7 +1232,9 @@ export class AgentLifecycleTracker {
     for (const key of Array.from(this.polls.keys())) {
       this.cancelPoll(key);
     }
-    this.latestCanonicalRuntimes.clear();
+    this.exactWatchEvidence.clear();
+    this.fleetEvidence.clear();
+    this.sawReboundLive.clear();
     const hadAny = this.operations.size > 0 || this.settledResults.size > 0;
     this.operations.clear();
     this.settledResults.clear();
@@ -1168,6 +1292,7 @@ export class AgentLifecycleTracker {
       (this.options.generateKey ?? generateLifecycleIdempotencyKey)(action);
 
     this.settledResults.delete(key);
+    this.sawReboundLive.delete(key);
 
     const pending: AgentLifecycleOperation = {
       gatewayUrl: target.gatewayUrl,
@@ -1366,7 +1491,7 @@ export class AgentLifecycleTracker {
           this.settleResumedIfMatched(
             key,
             next,
-            this.latestCanonicalRuntimes.get(key),
+            this.effectiveEvidence(key),
             now,
           );
         }

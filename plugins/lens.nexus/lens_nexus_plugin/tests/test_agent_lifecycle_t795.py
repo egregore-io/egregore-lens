@@ -257,6 +257,44 @@ def test_t795_review_restored_human_cookie_can_reprove_lifecycle_authority(monke
 @pytest.mark.parametrize(
     "whoami,expected_authorized",
     [
+        # Exact canonical Gateway d0f0e67c projection, not a legacy partial fixture.
+        pytest.param(
+            {
+                "name": "Earl", "kind": "human", "locality": "local",
+                "entityKind": "local.human", "tier": "admin",
+                "sessionId": "", "presence": "online", "project": "default",
+                "scopes": ["agent:read", "agent:lifecycle"],
+            },
+            True,
+            id="review-canonical-local-human-admin",
+        ),
+        pytest.param(
+            {
+                "name": "Earl", "kind": "human", "locality": "trusted",
+                "entityKind": "trusted.human", "tier": "admin",
+                "scopes": ["admin:*"],
+            },
+            True,
+            id="canonical-trusted-human-admin",
+        ),
+        pytest.param(
+            {
+                "name": "Earl", "kind": "human", "locality": "local",
+                "entityKind": "external.human", "tier": "admin",
+                "scopes": ["agent:lifecycle"],
+            },
+            False,
+            id="conflicting-locality-and-entityKind",
+        ),
+        pytest.param(
+            {
+                "name": "Earl", "kind": "human", "locality": "local",
+                "entityKind": "local.agent", "tier": "admin",
+                "scopes": ["agent:lifecycle"],
+            },
+            False,
+            id="conflicting-human-with-agent-entityKind",
+        ),
         # Human admin with explicit agent:lifecycle scope -> allowed.
         (
             {

@@ -370,8 +370,12 @@ def _ensure_plugin_tools() -> None:
 def _mcp_caller_from_env() -> Any | None:
     """Build a host-verified PluginToolCaller from MCP host environment vars.
 
-    Returns ``None`` (fail-closed) when no trusted agent identity is provided by
-    the host/Gateway process — never inferred from LLM arguments.
+    Trusted local launch path: the local host/launcher populates
+    ``LENS_MCP_AGENT_ID`` and ``LENS_MCP_AGENT_NAME`` (plus optional
+    ``LENS_MCP_SESSION_ID``, ``LENS_MCP_ROLE``, ``LENS_MCP_PROJECT_ID``, and
+    ``LENS_MCP_ORIGIN=local``) on the stdio server environment. Returns
+    ``None`` (fail-closed) when no trusted agent identity is provided by the
+    host process — never inferred from LLM arguments.
     """
     agent_id = (os.environ.get("LENS_MCP_AGENT_ID") or "").strip()
     agent_name = (os.environ.get("LENS_MCP_AGENT_NAME") or "").strip()
@@ -393,16 +397,23 @@ def _mcp_caller_from_env() -> Any | None:
 
 
 def _plugin_tool_descriptors() -> list[dict[str, Any]]:
-    """Return MCP tool descriptors from registered plugins, or (before plugin
-    backends are loaded) from bundled manifest declarations without importing
-    plugin backends, Egregore, or ``lens.runtime.app``."""
+    """Return MCP tool descriptors for an authenticated local MCP caller.
+
+    Omits the plugin tool catalog whenever no trusted local caller identity is
+    configured (or when origin is non-local) so stock stdio never advertises
+    plugin tools that ``tools/call`` would refuse as unauthenticated or
+    remote-refused. Before plugin backends are loaded, reads bundled manifests
+    without importing plugin backends, Egregore, or ``lens.runtime.app``.
+    """
+    caller = _mcp_caller_from_env()
+    if caller is None or caller.origin != "local":
+        return []
     from lens.appspace import declare_environment
     from lens.plugin.tools import default_tool_registry
 
     declare_environment()
     registry = default_tool_registry()
-    caller = _mcp_caller_from_env()
-    registered = registry.list_tools(caller=caller, filter_denied=caller is not None)
+    registered = registry.list_tools(caller=caller, filter_denied=True)
     if registered or registry.list_tools():
         return registered
     from lens.plugin.generated_schema import agent_tool_wire_name
@@ -422,16 +433,13 @@ def _plugin_tool_descriptors() -> list[dict[str, Any]]:
             continue
         for tool in manifest.contributes.agent_tools:
             wire_name = agent_tool_wire_name(manifest.id, tool.id)
-            if caller is not None:
-                ev = registry.permissions.evaluate(
-                    caller,
-                    plugin_id=manifest.id,
-                    tool_name=wire_name,
-                    effect=tool.effect,
-                    resource_scope=tool.resource_scope,
-                )
-                if ev.decision != "allow":
-                    continue
+            focus = registry.permissions.evaluate_focus(
+                caller,
+                plugin_id=manifest.id,
+                tool_name=wire_name,
+            )
+            if not focus.visible:
+                continue
             out.append({
                 "name": wire_name,
                 "description": tool.description,

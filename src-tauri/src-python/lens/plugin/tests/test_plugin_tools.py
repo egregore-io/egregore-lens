@@ -545,7 +545,7 @@ async def test_remote_callers_are_unconditionally_refused_even_with_legacy_grant
 
 
 @pytest.mark.asyncio
-async def test_per_agent_focus_toggle_controls_exposure_without_acting_as_grant(
+async def test_per_agent_focus_toggle_hides_discovery_without_blocking_trusted_local_dispatch(
     action_board_registry: PluginToolRegistry,
 ) -> None:
     app = FakeAppHandle()
@@ -556,7 +556,7 @@ async def test_per_agent_focus_toggle_controls_exposure_without_acting_as_grant(
     assert len(action_board_registry.list_tools(caller=agent_a, filter_denied=True)) == 9
     assert len(action_board_registry.list_tools(caller=agent_b, filter_denied=True)) == 9
 
-    # Turn off a single tool for Agent A (focus only)
+    # Turn off a single tool for Agent A (hide-only focus)
     action_board_registry.permissions.set_tool_focus(
         agent_id=agent_a.agent_id,
         tool_name="action_board__delete_item",
@@ -566,6 +566,9 @@ async def test_per_agent_focus_toggle_controls_exposure_without_acting_as_grant(
     assert "action_board__delete_item" not in a_names
     assert len(a_names) == 8
     assert len(action_board_registry.list_tools(caller=agent_b, filter_denied=True)) == 9
+    unfiltered_a = {t["name"]: t for t in action_board_registry.list_tools(caller=agent_a, filter_denied=False)}
+    assert unfiltered_a["action_board__delete_item"]["focus"]["visible"] is False
+    assert unfiltered_a["action_board__delete_item"]["permission"]["decision"] == "allow"
 
     created = await action_board_registry.call_tool(
         "action_board__create_item",
@@ -575,37 +578,30 @@ async def test_per_agent_focus_toggle_controls_exposure_without_acting_as_grant(
     )
     ticket_id = created["structuredContent"]["item"]["id"]
 
-    # Agent A cannot call the focus-disabled tool; Agent B still can
-    with pytest.raises(ToolPermissionDeniedError, match="turned off for agent focus"):
-        await action_board_registry.call_tool(
-            "action_board__delete_item",
-            {"itemId": ticket_id},
-            agent_a,
-            app_handle=app,
-        )
+    # Direct trusted-local call to a hidden tool STILL validates, executes, and audits!
+    direct_del = await action_board_registry.call_tool(
+        "action_board__delete_item",
+        {"itemId": ticket_id},
+        agent_a,
+        app_handle=app,
+    )
+    assert direct_del["ok"] is True
+    assert direct_del["structuredContent"]["deleted"] is True
 
-    # Turning off the whole plugin for Agent A hides/blocks all Action Board tools for A only
+    # Turning off the whole plugin for Agent A hides all Action Board tools from discovery for A only,
+    # while direct trusted-local calls still succeed and audit.
     action_board_registry.permissions.set_plugin_focus(
         agent_id=agent_a.agent_id,
         plugin_id="lens.action-board",
         enabled=False,
     )
     assert action_board_registry.list_tools(caller=agent_a, filter_denied=True) == []
-    with pytest.raises(ToolPermissionDeniedError, match="turned off for agent focus"):
-        await action_board_registry.call_tool("action_board__list_items", {}, agent_a, app_handle=app)
+    assert len(action_board_registry.list_tools(caller=agent_b, filter_denied=True)) == 9
 
-    # Agent B is unaffected and can read + delete directly
-    b_list = await action_board_registry.call_tool("action_board__list_items", {}, agent_b, app_handle=app)
-    assert b_list["structuredContent"]["total"] == 1
-    b_del = await action_board_registry.call_tool(
-        "action_board__delete_item",
-        {"itemId": ticket_id},
-        agent_b,
-        app_handle=app,
-    )
-    assert b_del["structuredContent"]["deleted"] is True
+    direct_list = await action_board_registry.call_tool("action_board__list_items", {}, agent_a, app_handle=app)
+    assert direct_list["ok"] is True
 
-    # Turning plugin & tool focus back on restores exposure for Agent A
+    # Turning plugin & tool focus back on restores discovery exposure for Agent A
     action_board_registry.permissions.set_plugin_focus(
         agent_id=agent_a.agent_id,
         plugin_id="lens.action-board",
@@ -616,8 +612,6 @@ async def test_per_agent_focus_toggle_controls_exposure_without_acting_as_grant(
         tool_name="action_board__delete_item",
     )
     assert len(action_board_registry.list_tools(caller=agent_a, filter_denied=True)) == 9
-    a_list = await action_board_registry.call_tool("action_board__list_items", {}, agent_a, app_handle=app)
-    assert a_list["ok"] is True
 
 
 # ---------------------------------------------------------------------------
@@ -1011,7 +1005,7 @@ async def test_plugin_tools_ipc_commands_and_mcp_server_dispatch(
         assert call_res["structuredContent"]["item"]["title"] == "Via IPC bridge"
         ticket_id = call_res["structuredContent"]["item"]["id"]
 
-        # IPC focus toggle hides & blocks a tool for one local agent without affecting grants
+        # IPC focus toggle hides a tool from discovery while direct local call still runs & audits
         focus_off = await dispatch(
             "plugins.tools_focus_set",
             {
@@ -1039,20 +1033,32 @@ async def test_plugin_tools_ipc_commands_and_mcp_server_dispatch(
             app,
         )
         assert len(filtered_list["tools"]) == 8
+        assert not any(t["name"] == "action_board__delete_item" for t in filtered_list["tools"])
 
-        blocked_del = await dispatch(
+        # Direct trusted-local call to the hidden tool still succeeds (focus is hide-only)
+        direct_create = await dispatch(
             "plugins.tools_call",
             {
-                "tool": "action_board__delete_item",
-                "arguments": {"itemId": ticket_id},
+                "tool": "action_board__create_item",
+                "arguments": {"title": "Delete me while hidden", "projectId": "proj-x"},
                 "caller": {"agentId": "agent-trisha", "name": "Trisha", "origin": "local"},
             },
             app,
         )
-        assert blocked_del["ok"] is False
-        assert blocked_del["errorCode"] == "permission_denied"
+        temp_id = direct_create["structuredContent"]["item"]["id"]
+        direct_del = await dispatch(
+            "plugins.tools_call",
+            {
+                "tool": "action_board__delete_item",
+                "arguments": {"itemId": temp_id},
+                "caller": {"agentId": "agent-trisha", "name": "Trisha", "origin": "local"},
+            },
+            app,
+        )
+        assert direct_del["ok"] is True
+        assert direct_del["structuredContent"]["deleted"] is True
 
-        # Reset focus -> delete works directly
+        # Reset focus -> discovery exposes all 9 tools again
         reset_res = await dispatch(
             "plugins.tools_focus_reset",
             {
@@ -1091,15 +1097,14 @@ async def test_plugin_tools_ipc_commands_and_mcp_server_dispatch(
             app,
         )
         assert any(e["toolName"] == "action_board__create_item" and e["ok"] for e in audit_res["entries"])
-        assert any(
-            e["toolName"] == "action_board__delete_item" and not e["ok"] and e["decision"] == "deny"
-            for e in audit_res["entries"]
-        )
+        assert any(e["toolName"] == "action_board__delete_item" and e["ok"] for e in audit_res["entries"])
 
-        # MCP server fails closed without caller identity
+        # MCP server omits plugin tools and fails closed without caller identity
         monkeypatch.delenv("LENS_MCP_AGENT_ID", raising=False)
         monkeypatch.delenv("LENS_MCP_AGENT_NAME", raising=False)
         monkeypatch.delenv("LENS_MCP_ORIGIN", raising=False)
+        no_caller_tools = await mcp_server.handle_list_tools()
+        assert not any(t.name.startswith("action_board__") for t in no_caller_tools)
         unauth = await mcp_server.run_tool("action_board__list_items", {})
         assert unauth["ok"] is False
         assert unauth["errorCode"] == "unauthenticated"
@@ -1135,3 +1140,94 @@ async def test_plugin_tools_ipc_commands_and_mcp_server_dispatch(
         for wire in list(_REGISTRY):
             if wire.startswith("plugins.tools_"):
                 _REGISTRY.pop(wire, None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("focus_kind", ["plugin", "tool"])
+async def test_r4_soft_focus_hides_but_does_not_deny_known_local_mcp_call(
+    action_board_registry: PluginToolRegistry,
+    monkeypatch: pytest.MonkeyPatch,
+    focus_kind: str,
+) -> None:
+    from lens.mcp import server as mcp_server
+
+    agent_id = "agent-review-local"
+    wire = "action_board__create_item"
+    monkeypatch.setenv("LENS_MCP_AGENT_ID", agent_id)
+    monkeypatch.setenv("LENS_MCP_AGENT_NAME", "Review local")
+    monkeypatch.setenv("LENS_MCP_ORIGIN", "local")
+    set_default_tool_registry(action_board_registry)
+    try:
+        assert wire in {tool.name for tool in await mcp_server.handle_list_tools()}
+        if focus_kind == "plugin":
+            action_board_registry.permissions.set_plugin_focus(
+                agent_id=agent_id, plugin_id="lens.action-board", enabled=False,
+            )
+        else:
+            action_board_registry.permissions.set_tool_focus(
+                agent_id=agent_id, tool_name=wire, enabled=False,
+            )
+        assert wire not in {tool.name for tool in await mcp_server.handle_list_tools()}
+        call = await mcp_server.run_tool(wire, {"title": "Known local tool", "projectId": "proj-a"})
+        assert call["ok"] is True, call
+        audit = action_board_registry.permissions.list_audit(agent_id=agent_id, limit=1)
+        assert audit[0]["origin"] == "local" and audit[0]["ok"] is True
+    finally:
+        set_default_tool_registry(None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cold", [True, False])
+async def test_r4_stdio_does_not_advertise_plugin_tools_without_a_caller(
+    action_board_registry: PluginToolRegistry,
+    isolated_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cold: bool,
+) -> None:
+    from lens.mcp import server as mcp_server
+
+    for key in ("LENS_MCP_AGENT_ID", "LENS_MCP_AGENT_NAME", "LENS_MCP_ORIGIN"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("LENS_BUNDLED_PLUGINS_DIR", str(isolated_env / "bundled-plugins"))
+    registry = (
+        PluginToolRegistry(permission_store=action_board_registry.permissions)
+        if cold else action_board_registry
+    )
+    set_default_tool_registry(registry)
+    try:
+        if not cold:
+            refused = await mcp_server.run_tool("action_board__list_items", {})
+            assert refused["ok"] is False and refused["errorCode"] == "unauthenticated"
+        advertised = {tool.name for tool in await mcp_server.handle_list_tools()}
+        assert set(mcp_server.TOOL_SPECS) <= advertised
+        assert not any(name.startswith("action_board__") for name in advertised), advertised
+    finally:
+        set_default_tool_registry(None)
+
+
+@pytest.mark.asyncio
+async def test_r5_cold_manifest_discovery_respects_local_focus_hide(
+    action_board_registry: PluginToolRegistry,
+    isolated_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from lens.mcp import server as mcp_server
+
+    agent_id = "agent-cold-focus"
+    monkeypatch.setenv("LENS_MCP_AGENT_ID", agent_id)
+    monkeypatch.setenv("LENS_MCP_AGENT_NAME", "ColdFocus")
+    monkeypatch.setenv("LENS_MCP_ORIGIN", "local")
+    monkeypatch.setenv("LENS_BUNDLED_PLUGINS_DIR", str(isolated_env / "bundled-plugins"))
+    cold_registry = PluginToolRegistry(permission_store=action_board_registry.permissions)
+    cold_registry.permissions.set_tool_focus(
+        agent_id=agent_id,
+        tool_name="action_board__delete_item",
+        enabled=False,
+    )
+    set_default_tool_registry(cold_registry)
+    try:
+        advertised = {tool.name for tool in await mcp_server.handle_list_tools()}
+        assert "action_board__list_items" in advertised
+        assert "action_board__delete_item" not in advertised
+    finally:
+        set_default_tool_registry(None)

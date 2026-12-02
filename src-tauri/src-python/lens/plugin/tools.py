@@ -139,7 +139,12 @@ class RegisteredPluginTool:
             "idempotentHint": self.effect == "read",
         }
 
-    def descriptor(self, *, evaluation: dict[str, Any] | None = None) -> dict[str, Any]:
+    def descriptor(
+        self,
+        *,
+        evaluation: dict[str, Any] | None = None,
+        focus: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         out: dict[str, Any] = {
             "name": self.wire_name,
             "pluginId": self.plugin_id,
@@ -157,6 +162,8 @@ class RegisteredPluginTool:
             out["outputSchema"] = self.output_schema
         if evaluation is not None:
             out["permission"] = evaluation
+        if focus is not None:
+            out["focus"] = focus
         return out
 
 
@@ -369,6 +376,7 @@ class PluginToolRegistry:
             if plugin_id is not None and tool.plugin_id != plugin_id:
                 continue
             evaluation_dict: dict[str, Any] | None = None
+            focus_dict: dict[str, Any] | None = None
             if verified is not None:
                 evaluation = self.permissions.evaluate(
                     verified,
@@ -377,10 +385,16 @@ class PluginToolRegistry:
                     effect=tool.effect,
                     resource_scope=tool.resource_scope,
                 )
-                if filter_denied and evaluation.decision != "allow":
+                focus = self.permissions.evaluate_focus(
+                    verified,
+                    plugin_id=tool.plugin_id,
+                    tool_name=tool.wire_name,
+                )
+                if filter_denied and (evaluation.decision != "allow" or not focus.visible):
                     continue
                 evaluation_dict = evaluation.to_dict()
-            out.append(tool.descriptor(evaluation=evaluation_dict))
+                focus_dict = focus.to_dict()
+            out.append(tool.descriptor(evaluation=evaluation_dict, focus=focus_dict))
         return out
 
     async def evaluate_call(
@@ -408,6 +422,11 @@ class PluginToolRegistry:
             effect=tool.effect,
             resource_scope=tool.resource_scope,
         )
+        focus = self.permissions.evaluate_focus(
+            verified,
+            plugin_id=tool.plugin_id,
+            tool_name=tool.wire_name,
+        )
         if access.decision != "allow":
             return {
                 "tool": tool.wire_name,
@@ -415,6 +434,7 @@ class PluginToolRegistry:
                 "effect": tool.effect,
                 "resourceScopes": [tool.resource_scope],
                 **access.to_dict(),
+                "focus": focus.to_dict(),
                 "resourceScope": tool.resource_scope,
             }
 
@@ -434,6 +454,7 @@ class PluginToolRegistry:
             "effect": tool.effect,
             "resourceScopes": scopes,
             **resolved_eval.to_dict(),
+            "focus": focus.to_dict(),
             "resourceScope": primary_scope,
         }
 
@@ -492,8 +513,8 @@ class PluginToolRegistry:
         except ValueError as err:
             raise ToolInvalidInputError(str(err)) from err
 
-        # Remote refusal and per-agent focus exposure check run before any
-        # board reads or mutations; local callers never pause for approval.
+        # Dispatch authority check (remote refusal runs before any board reads
+        # or mutations; local callers run directly even when hidden from focus).
         access = self.permissions.evaluate(
             verified,
             plugin_id=tool.plugin_id,

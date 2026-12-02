@@ -6,8 +6,9 @@ RLock and ``BEGIN IMMEDIATE`` transactions.
 Policy model:
 - Local callers (``origin="local"``) are trusted and run declared plugin tools
   (read, write, destructive) directly with no approval prompts or grant lookups.
-- Per-agent on/off toggles control focus/tool exposure only — never used as a
-  permission grant.
+- Per-agent on/off toggles control focus/discovery exposure ONLY (hide-only in
+  ``tools/list``; direct local calls still execute and audit, and focus toggles
+  never act as permission grants).
 - Remote callers (``origin="remote"``) are unconditionally refused for now,
   checked before any SQLite lookup so legacy rules or focus toggles can never
   allow a remote call.
@@ -112,6 +113,22 @@ class PermissionEvaluation:
             "source": self.source,
             "reason": self.reason,
             "resourceScope": self.resource_scope,
+        }
+
+
+@dataclass(frozen=True)
+class FocusEvaluation:
+    """Discovery-only exposure state for a tool or plugin (never a dispatch grant/denial)."""
+
+    visible: bool
+    source: str
+    reason: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "visible": self.visible,
+            "source": self.source,
+            "reason": self.reason,
         }
 
 
@@ -374,14 +391,15 @@ class PluginToolPermissionStore:
         effect: ToolEffect,
         resource_scope: str,
     ) -> PermissionEvaluation:
-        """Evaluate whether ``caller`` may invoke ``tool_name``.
+        """Evaluate dispatch authority for ``caller`` invoking ``tool_name``.
 
         1. Non-local callers (``origin != "local"``) are refused immediately
            without consulting any persisted rules or focus switches.
-        2. Local callers are trusted for read, write, and destructive tools;
-           only an explicit per-agent focus-off switch hides/blocks exposure.
+        2. Local callers are trusted for read, write, and destructive tools and
+           always execute directly (per-agent focus switches are hide-only for
+           discovery and never block a known local call).
         """
-        _ = effect  # Local agents are trusted across read, write, and destructive effects.
+        _ = (plugin_id, tool_name, effect)
         if caller.origin != "local":
             return PermissionEvaluation(
                 "deny",
@@ -390,16 +408,44 @@ class PluginToolPermissionStore:
                 resource_scope,
             )
 
+        return PermissionEvaluation(
+            "allow",
+            "trusted_local",
+            "trusted local agent",
+            resource_scope,
+        )
+
+    @_locked
+    def evaluate_focus(
+        self,
+        caller: PluginToolCaller,
+        *,
+        plugin_id: str,
+        tool_name: str,
+    ) -> FocusEvaluation:
+        """Evaluate discovery visibility (hide-only focus) for ``caller``.
+
+        Separated from :meth:`evaluate` (dispatch authority): turning focus off
+        omits a plugin or tool from ``tools/list`` for that local agent while
+        still allowing a direct local call to validate, execute, and audit.
+        Non-local callers are never shown local plugin tools.
+        """
+        if caller.origin != "local":
+            return FocusEvaluation(
+                False,
+                "remote_refused",
+                "remote callers are not permitted for local plugin tools",
+            )
+
         plugin_row = self.db.execute(
             "SELECT enabled FROM agent_plugin_focus WHERE agent_id = ? AND plugin_id = ?",
             (caller.agent_id, plugin_id),
         ).fetchone()
         if plugin_row is not None and int(plugin_row[0]) == 0:
-            return PermissionEvaluation(
-                "deny",
+            return FocusEvaluation(
+                False,
                 "agent_plugin_focus_off",
-                f"plugin {plugin_id!r} is turned off for agent focus",
-                resource_scope,
+                f"plugin {plugin_id!r} is hidden for agent focus",
             )
 
         tool_row = self.db.execute(
@@ -407,18 +453,16 @@ class PluginToolPermissionStore:
             (caller.agent_id, tool_name),
         ).fetchone()
         if tool_row is not None and int(tool_row[0]) == 0:
-            return PermissionEvaluation(
-                "deny",
+            return FocusEvaluation(
+                False,
                 "agent_tool_focus_off",
-                f"tool {tool_name!r} is turned off for agent focus",
-                resource_scope,
+                f"tool {tool_name!r} is hidden for agent focus",
             )
 
-        return PermissionEvaluation(
-            "allow",
-            "trusted_local",
-            "trusted local agent",
-            resource_scope,
+        return FocusEvaluation(
+            True,
+            "focused",
+            "visible in agent focus",
         )
 
     @_locked

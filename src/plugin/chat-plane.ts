@@ -11,7 +11,10 @@ import {
   buildChatContract,
   createUnavailableChatAddOns,
 } from "@/ui/workbench/contracts";
-export type { ChatQueueAddOnCapability } from "@/ui/workbench/contracts";
+export type {
+  ChatControlRequestsAddOnCapability,
+  ChatQueueAddOnCapability,
+} from "@/ui/workbench/contracts";
 import type { ChatMessage, ChatStreamRow } from "@/lib/types";
 import type { ChatInput, ChatSessionStatus } from "@/ports/chat/ChatPort";
 import {

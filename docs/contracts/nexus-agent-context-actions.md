@@ -80,6 +80,31 @@ the current daemon name used only for a legacy roster row lacking an agent id.
     fallback so recreating a label never silently reassigns agents holding a
     retired role ID. In Details Peek, `Tab` from a focused rail row enters the
     inline Job role picker and `Escape` returns focus cleanly.
+16. Operator Restart, Stop, and Resume (T-795) are gated strictly on a
+    backend-verified human Admin principal with `agent:lifecycle` (or covering
+    `admin:*`) scope (`status.agentLifecycleAuthorized === true`);
+    `status.writeAuthenticated` alone is insufficient and agent credentials with
+    admin tier are never treated as human. Actions address exact immutable
+    `(agentId, sessionId)` via `POST /api/v1/agents/:agentId/lifecycle` (strict
+    `{sessionId, action}` body, optional bounded `Idempotency-Key` header,
+    generic `202` acceptance receipt) and poll
+    `GET /api/v1/agents/:agentId/lifecycle/:commandId?sessionId=...` with target
+    matching and monotonic `revision`. Restart waits automatically for safe idle
+    with truthful closed `reason` labels (no force bypass); Stop runs
+    independently to preempt/cancel an active Restart (`cancelled`/`superseded`);
+    Resume appears when stopped/operator-stopped (`supervisionReport.reason:
+    "operator_stop"` distinguishes operator stop from offline) as a guarded
+    attempt. Lens retains canonical `(agentId, sessionId)` in open session
+    panes, keeps last-known model evidence labeled as history while stopped,
+    never infers `Ready` from `202`/`done`/`resumed`/`memory`, and only displays
+    measured process-tree RSS freed from `status.memory` (`state: "available"`,
+    `method: "process_tree_rss"`, never fabricating `0 B` when unavailable or
+    synthesizing telemetry). Terminal `resumed` settles only on exact
+    `(agentId, sessionId)` + `status.reboundIncarnation.id === row.incarnation.id`
+    + authoritative native idle (`active === true && presence === "online"`),
+    keeping exact-watch evidence authoritative over delayed fleet polls on the
+    same incarnation and retiring settled RSS on stop, re-incarnation, or
+    higher-revision owner revocation.
 
 ## Enforcement
 

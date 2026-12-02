@@ -2,7 +2,7 @@
 // T-631: Conversation error and recording banners must be dismissible,
 // deduplicated, and placed inside ChatPanel's header slot below the floating
 // app header (never clipped behind it).
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
 import type { LayoutPort } from "@/ports";
@@ -26,6 +26,7 @@ import {
 } from "./conversationBanners";
 import { formatNewChannelError, NewChannelModal } from "./NewChannelModal";
 import { NexusUi } from "../runtime";
+import type { NexusRuntime } from "../model";
 import type { PluginContext } from "../plugin-api";
 
 vi.mock("@/stores/ai/providers", () => ({
@@ -49,12 +50,16 @@ afterEach(() => {
 async function mountConversation(options: {
   warning?: string | null;
   historyError?: string | null;
+  lifecycle?: { id: string; startedAt: number };
 } = {}) {
   let currentWarning: string | null = options.warning ?? null;
   let currentHistoryError: string | null = options.historyError ?? null;
+  let fleet: NexusRuntime[] = [];
+  let watchId: string | undefined;
+  let consumeWatch: ((event: unknown) => void) | undefined;
   const ctx = {
     backend: {
-      invoke: vi.fn(async (verb: string) => {
+      invoke: vi.fn(async (verb: string, args?: { watchId?: string }) => {
         if (verb === "status") {
           return {
             configured: true,
@@ -62,6 +67,7 @@ async function mountConversation(options: {
             writeAuthenticated: true,
             gatewayUrl: "http://gateway",
             recordingMode: "gateway",
+            ...(options.lifecycle ? { agentLifecycleAuthorized: true } : {}),
           };
         }
         if (verb === "members") {
@@ -70,7 +76,21 @@ async function mountConversation(options: {
           };
         }
         if (verb === "threads") return { threads: [] };
-        if (verb === "runtimes") return { runtimes: [] };
+        if (verb === "runtimes") return { runtimes: fleet };
+        if (verb === "runtime_watch") watchId = args?.watchId;
+        if (verb === "agent_lifecycle_submit") {
+          return { commandId: "cmd_watch", status: "pending", createdAt: 100, revision: 1, seq: 1 };
+        }
+        if (verb === "agent_lifecycle_status") {
+          return {
+            ...authority,
+            commandId: "cmd_watch",
+            action: "restart",
+            phase: "resumed",
+            revision: 2,
+            reboundIncarnation: options.lifecycle,
+          };
+        }
         if (verb === "observe_tail") {
           return {
             events: [{ id: "live-1", role: "agent", when: 2, text: "live reply" }],
@@ -88,7 +108,15 @@ async function mountConversation(options: {
         return {};
       }),
     },
-    events: { on: () => () => {} },
+    events: {
+      on: (channel: string, handler: (event: unknown) => void) => {
+        if (channel !== "runtime-snapshot" || !options.lifecycle) return () => {};
+        consumeWatch = handler;
+        return Object.assign(() => {
+          consumeWatch = undefined;
+        }, { ready: Promise.resolve() });
+      },
+    },
     storage: { get: (_key: string, fallback: unknown) => fallback, set: async () => {} },
     fail: vi.fn(),
     chatPlane: createChatPlaneContract(),
@@ -108,6 +136,32 @@ async function mountConversation(options: {
   return {
     ui,
     view,
+    invoke: ctx.backend.invoke,
+    setFleet: (rows: NexusRuntime[]) => {
+      fleet = rows;
+    },
+    emitWatch: (row: NexusRuntime) => {
+      expect(watchId).toBeTruthy();
+      const base = {
+        watchId,
+        gatewayUrl: "http://gateway",
+        agentId: authority.agentId,
+        connectionGeneration: 1,
+        subscriptionId: "one",
+      };
+      consumeWatch!({ ...base, kind: "connecting" });
+      consumeWatch!({
+        ...base,
+        kind: "frame",
+        frame: {
+          t: "runtime.snapshot",
+          agentId: authority.agentId,
+          subscriptionId: "one",
+          sequence: 1,
+          runtimes: [row],
+        },
+      });
+    },
     setWarning: (next: string | null) => {
       currentWarning = next;
     },
@@ -193,6 +247,37 @@ describe("T-631 conversationBanners helpers", () => {
 });
 
 describe("T-631 mounted Nexus Conversation banners", () => {
+  it("review: closing the busy runtime watch releases equal-revision settlement to fleet", async () => {
+    const incarnation = { id: `ri_${"b".repeat(64)}`, startedAt: 200 };
+    const { ui, view, invoke, setFleet, emitWatch } = await mountConversation({ lifecycle: incarnation });
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("runtime_watch", expect.anything()));
+    const rebound: NexusRuntime = {
+      agentId: authority.agentId,
+      runtimeId: authority.sessionId,
+      active: true,
+      presence: "online",
+      harness: "claude",
+      startedAt: 100,
+      incarnation,
+      incarnationRevision: 2,
+    };
+    act(() => emitWatch({ ...rebound, presence: "busy" }));
+    await act(async () => {
+      await ui.runAgentLifecycleAction({ ...authority, name: "one", agent: "claude", kind: "agent" }, "restart");
+    });
+    const current = () => ui.agentLifecycle.getOperation("http://gateway", authority.agentId, authority.sessionId);
+    await waitFor(() => expect(current()?.phase).toBe("resumed"));
+    view.unmount();
+    expect(invoke).toHaveBeenCalledWith("runtime_unwatch", expect.anything());
+    setFleet([rebound]);
+    await act(async () => {
+      await ui.store.refresh();
+    });
+    expect(ui.store.getSnapshot().runtimesAuthoritative).toBe(true);
+    expect(ui.store.getSnapshot().runtimes).toEqual([rebound]);
+    expect(current()).toBeNull();
+  });
+
   it("pins recording and error banners inside ChatPanel's header slot below the app header", async () => {
     const { view } = await mountConversation({ warning: "Gateway recording gap: source_gap" });
     const banner = screen.getByTestId("recording-warning-banner");

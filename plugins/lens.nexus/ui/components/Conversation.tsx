@@ -77,6 +77,14 @@ import {
   type ConversationBannerCategory,
 } from "./conversationBanners";
 import {
+  agentLifecycleTargetKey,
+  exactRuntimeForAgentLifecycle,
+  formatAgentLifecycleStatus,
+  isActiveLifecyclePhase,
+  resolveAgentLifecycleAvailability,
+  type AgentLifecycleOperation,
+} from "../agentLifecycle";
+import {
   CompactingStrip,
   compactingTooltip,
   isRuntimeCompactionLive,
@@ -105,6 +113,7 @@ const EMPTY_SKILLS: readonly AgentSkillEntry[] = [];
 const EMPTY_RECENTS: readonly string[] = [];
 const NO_DELETED_SUB = () => () => undefined;
 const NO_DELETED_VERSION = () => 0;
+let nextLifecycleWatchWitnessSeq = 0;
 import { LaneInbox, useLaneInboxState } from "../LaneInbox";
 
 /** The Lens window is visible and focused: what is on screen is being seen. */
@@ -496,6 +505,10 @@ function OfflineConversation({ ui, params, snapshot, surfaceRole }: {
   );
 }
 
+const EMPTY_SESSION_LIFECYCLE_OPS: ReadonlyMap<string, AgentLifecycleOperation> =
+  new Map();
+const NOOP_SESSION_LIFECYCLE_SUB = () => () => {};
+
 function makeLiveConversation(ui: NexusUi) {
   return function NexusConversation({ params, chatBinding, active, close, snapshot, draft, surfaceRole }: SurfaceRenderProps & { snapshot: NexusSnapshot; draft: HeldDraft; surfaceRole: NexusSurfaceRole }) {
     const frameUnderAppHeader = useSurfaceFrameUnderAppHeader();
@@ -656,6 +669,111 @@ function makeLiveConversation(ui: NexusUi) {
         : undefined,
       snapshot.sourceEpoch,
     );
+    const sessionLifecycleOps = useSyncExternalStore(
+      ui.subscribeAgentLifecycle ?? NOOP_SESSION_LIFECYCLE_SUB,
+      ui.getAgentLifecycleSnapshot ?? (() => EMPTY_SESSION_LIFECYCLE_OPS),
+      () => EMPTY_SESSION_LIFECYCLE_OPS,
+    );
+    const sessionLifecycleOp =
+      mode === "session" &&
+      !linkedSourceBlocked &&
+      !sessionUnretained &&
+      sessionAuthority &&
+      expectedRuntimeGateway
+        ? (sessionLifecycleOps.get(
+            agentLifecycleTargetKey(
+              expectedRuntimeGateway,
+              sessionAuthority.agentId,
+              sessionAuthority.sessionId,
+            ),
+          ) ?? null)
+        : null;
+    const exactSessionLifecycleRuntime =
+      mode === "session" && !linkedSourceBlocked && sessionAuthority
+        ? (runtimeSnapshot?.phase === "ready" &&
+          runtimeSnapshot.runtime &&
+          runtimeSnapshot.runtime.agentId === sessionAuthority.agentId &&
+          runtimeSnapshot.runtime.runtimeId === sessionAuthority.sessionId
+            ? runtimeSnapshot.runtime
+            : exactRuntimeForAgentLifecycle(laneMember, snapshot.runtimes))
+        : null;
+    const sessionLifecycleAvail = useMemo(() => {
+      if (mode !== "session" || !sessionAuthority) return null;
+      const lifecycleMember = laneMember ?? {
+        agentId: sessionAuthority.agentId,
+        sessionId: sessionAuthority.sessionId,
+        kind: "agent",
+        agent: "agent",
+        presence: exactSessionLifecycleRuntime?.presence ?? "offline",
+      };
+      return resolveAgentLifecycleAvailability({
+        status,
+        offline: Boolean(snapshot.gatewayOffline || linkedSourceBlocked || sessionUnretained),
+        member: lifecycleMember,
+        runtime: exactSessionLifecycleRuntime,
+        operation: sessionLifecycleOp,
+      });
+    }, [
+      exactSessionLifecycleRuntime,
+      laneMember,
+      linkedSourceBlocked,
+      mode,
+      sessionAuthority,
+      sessionLifecycleOp,
+      sessionUnretained,
+      snapshot.gatewayOffline,
+      status,
+    ]);
+    const sessionLifecycleSettled =
+      expectedRuntimeGateway && sessionAuthority?.agentId && sessionAuthority?.sessionId
+        ? (ui.agentLifecycle?.getSettledResult(
+            expectedRuntimeGateway,
+            sessionAuthority.agentId,
+            sessionAuthority.sessionId,
+          ) ?? null)
+        : null;
+    const sessionLifecycleDisplay = formatAgentLifecycleStatus(
+      sessionLifecycleOp,
+      sessionLifecycleSettled,
+    );
+    const lifecycleWatchWitnessRef = useRef<string | null>(null);
+    if (lifecycleWatchWitnessRef.current === null) {
+      lifecycleWatchWitnessRef.current = `conv-watch-${++nextLifecycleWatchWitnessSeq}`;
+    }
+    const lifecycleWatchWitnessId = lifecycleWatchWitnessRef.current;
+    useEffect(() => {
+      if (
+        mode !== "session" ||
+        !expectedRuntimeGateway ||
+        snapshot.gatewayOffline ||
+        status?.connected !== true ||
+        runtimeSnapshot?.phase !== "ready" ||
+        !runtimeSnapshot.runtime
+      ) {
+        ui.agentLifecycle?.retireRuntimeWatchWitness(lifecycleWatchWitnessId);
+        return;
+      }
+      ui.agentLifecycle?.reconcileCanonicalRuntimes(
+        expectedRuntimeGateway,
+        [runtimeSnapshot.runtime],
+        { source: "watch", watchWitnessId: lifecycleWatchWitnessId },
+      );
+    }, [
+      expectedRuntimeGateway,
+      lifecycleWatchWitnessId,
+      mode,
+      runtimeSnapshot?.phase,
+      runtimeSnapshot?.runtime,
+      sessionLifecycleOp?.phase,
+      snapshot.gatewayOffline,
+      status?.connected,
+      ui,
+    ]);
+    useEffect(() => {
+      return () => {
+        ui.agentLifecycle?.retireRuntimeWatchWitness(lifecycleWatchWitnessId);
+      };
+    }, [lifecycleWatchWitnessId, ui]);
     const composerTelemetry = useMemo(() => mode === "session"
       ? buildComposerTelemetry(runtimeSnapshot, status?.connected === true)
       : undefined, [mode, runtimeSnapshot, status?.connected]);
@@ -2603,6 +2721,67 @@ function makeLiveConversation(ui: NexusUi) {
               header={
                 <>
                   <div className="nx-conversation-banners" data-testid="nexus-conversation-banners">
+                    {mode === "session" &&
+                    !linkedSourceBlocked &&
+                    !sessionUnretained &&
+                    (sessionLifecycleDisplay || sessionLifecycleAvail?.isOperatorStopped) ? (
+                      <div
+                        className="nx-banner nx-session-lifecycle-banner"
+                        data-tone={sessionLifecycleDisplay?.tone ?? "done"}
+                        role="status"
+                        data-testid="nexus-session-lifecycle-banner"
+                      >
+                        <span className="nx-banner-body">
+                          {sessionLifecycleDisplay?.detailLabel ?? "Stopped by operator"}
+                        </span>
+                        {sessionLifecycleAvail?.authorized &&
+                        typeof ui.runAgentLifecycleAction === "function" &&
+                        sessionAuthority &&
+                        sessionLifecycleOp &&
+                        isActiveLifecyclePhase(sessionLifecycleOp.phase) &&
+                        sessionLifecycleOp.action === "restart" &&
+                        sessionLifecycleAvail.canStop ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const targetMember = laneMember ?? {
+                                agentId: sessionAuthority.agentId,
+                                sessionId: sessionAuthority.sessionId,
+                                kind: "agent",
+                                agent: "agent",
+                                name: displayTarget,
+                              };
+                              void ui
+                                .runAgentLifecycleAction(targetMember, "stop")
+                                .catch(() => undefined);
+                            }}
+                          >
+                            Stop
+                          </button>
+                        ) : sessionLifecycleAvail?.authorized &&
+                          typeof ui.runAgentLifecycleAction === "function" &&
+                          sessionAuthority &&
+                          sessionLifecycleAvail.canResume ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const targetMember = laneMember ?? {
+                                agentId: sessionAuthority.agentId,
+                                sessionId: sessionAuthority.sessionId,
+                                kind: "agent",
+                                agent: "agent",
+                                name: displayTarget,
+                              };
+                              void ui
+                                .runAgentLifecycleAction(targetMember, "resume")
+                                .catch(() => undefined);
+                            }}
+                          >
+                            Resume
+                          </button>
+                        ) : null}
+                      </div>
+                    ) : null}
                     {visibleBanners.map(({ banner, dismissKeys }) => {
                       switch (banner.kind) {
                         case "thread-deleted":

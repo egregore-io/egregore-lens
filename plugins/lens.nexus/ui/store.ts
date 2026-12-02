@@ -27,6 +27,8 @@ export type NexusSnapshot = {
   threads: readonly NexusThread[];
   members: readonly NexusMember[];
   runtimes: readonly NexusRuntime[];
+  /** True only when `runtimes` came from a fresh, un-truncated live fleet read. */
+  runtimesAuthoritative?: boolean;
   avatars: ReadonlyMap<string, NexusAvatar>;
   conversationRevisions: Readonly<Record<string, number>>;
   /** Load/refresh failures, keyed by read — surfaces render these LOUDLY. */
@@ -128,6 +130,7 @@ const EMPTY: NexusSnapshot = {
   threads: [],
   members: [],
   runtimes: [],
+  runtimesAuthoritative: false,
   avatars: new Map(),
   conversationRevisions: {},
   errors: {},
@@ -148,6 +151,7 @@ function sourceAuthorityKey(status: NexusStatus | null): string | null {
   return JSON.stringify([
     status.gatewayUrl,
     status.writeAuthenticated === true,
+    status.agentLifecycleAuthorized === true,
     status.localOperatorName ?? null,
     status.localOperatorProject ?? null,
     normalizedSourceGeneration(status),
@@ -386,7 +390,7 @@ export class NexusStore {
     if (!this.offlineViewer) {
       this.offlineReadEpoch = this.snapshot.sourceEpoch;
       this.offlineViewer = viewer;
-      this.commit({ gatewayOffline: true, loading: false, errors: {},
+      this.commit({ gatewayOffline: true, loading: false, errors: {}, runtimesAuthoritative: false,
         status: { ...viewer, connected: false, writeAuthenticated: false, error } });
     }
     return true;
@@ -397,7 +401,7 @@ export class NexusStore {
     this.recoveryProbes.clear();
     this.offlineReadEpoch = undefined;
     this.commit({ gatewayOffline: false, status: { connected: false, configured: false, writeAuthenticated: false },
-      members: [], threads: [], avatars: new Map(),
+      members: [], threads: [], runtimes: [], runtimesAuthoritative: false, avatars: new Map(),
       conversationRevisions: {}, rosterEpoch: null, sourceEpoch: (this.snapshot.sourceEpoch ?? 0) + 1 });
   }
 
@@ -667,11 +671,12 @@ export class NexusStore {
       ...(recovering && status.writeAuthenticated && status.localOperatorName && status.localOperatorProject ? { expectedViewer: { localOperatorName: status.localOperatorName,
         localOperatorProject: status.localOperatorProject } } : {}),
     } : undefined;
-    const [threads, members, runtimes] = await Promise.all([
+    const [threads, members, runtimesResult] = await Promise.all([
       this.read<{ threads: NexusThread[] }>("threads", errors, rosterArgs),
       this.read<{ members: NexusMember[] }>("members", errors, rosterArgs),
       this.readRuntimes(rosterArgs),
     ]);
+    const runtimes = runtimesResult.rows;
     if (this.snapshot.sourceEpoch !== startedUnder) return;
     const gateway = status.gatewayUrl;
     const failures = Object.values(errors);
@@ -798,6 +803,7 @@ export class NexusStore {
         threads: threads ? sameRows(previous.threads, threads.threads, threadRowKey) : previous.threads,
         members: nextMembers,
         runtimes: sameValue(previous.runtimes, reconciledRuntimes),
+        runtimesAuthoritative: runtimesResult.authoritative,
         avatars: nextMembers === previous.members ? previous.avatars : buildAvatars(nextMembers),
         errors: sameValue(previous.errors, errors),
       },
@@ -874,11 +880,17 @@ export class NexusStore {
 
   /** Runtime rows are evidence, not roster: a failed or malformed read yields
    * none (fail closed) and reports no roster error. Bounded by MAX_RUNTIME_ROWS. */
-  private async readRuntimes(args?: object): Promise<readonly NexusRuntime[]> {
+  private async readRuntimes(
+    args?: object,
+  ): Promise<{ rows: readonly NexusRuntime[]; authoritative: boolean }> {
     try {
       const payload = await this.ctx.backend.invoke<{ runtimes?: unknown }>("runtimes", args);
-      const rows = payload && Array.isArray(payload.runtimes) ? payload.runtimes : [];
-      return rows
+      if (!payload || !Array.isArray(payload.runtimes)) {
+        return { rows: [], authoritative: false };
+      }
+      const raw = payload.runtimes;
+      const truncated = raw.length > MAX_RUNTIME_ROWS;
+      const rows = raw
         .filter((row): row is NexusRuntime => Boolean(row) && typeof row === "object")
         .slice(0, MAX_RUNTIME_ROWS)
         .map((row) => {
@@ -888,8 +900,9 @@ export class NexusStore {
           const { subagents: _dropped, ...rest } = row;
           return rest;
         });
+      return { rows, authoritative: !truncated };
     } catch {
-      return [];
+      return { rows: [], authoritative: false };
     }
   }
 

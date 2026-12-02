@@ -3528,3 +3528,40 @@ button.nx-project-link-main:focus-visible {
   margin-left: auto;
   color: var(--lens-text-primary);
 }
+
+.nx-rail-lifecycle-badge {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  max-width: 100%;
+  margin-top: 2px;
+  padding: 1px 6px;
+  border-radius: var(--lens-radius-sm, 4px);
+  font-size: var(--lens-text-tiny, 11px);
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: var(--lens-bg-hover);
+  color: var(--lens-text-secondary);
+}
+
+.nx-rail-lifecycle-badge--active,
+.nx-rail-lifecycle-badge--waiting {
+  color: var(--lens-accent-text, var(--lens-text-primary));
+}
+
+.nx-rail-lifecycle-badge--warn {
+  color: var(--lens-warn, var(--lens-text-secondary));
+}
+
+.nx-rail-lifecycle-badge--error {
+  color: var(--lens-danger, var(--lens-text-primary));
+}
+
+.nx-session-lifecycle-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--lens-space-2, 8px);
+}

@@ -120,6 +120,10 @@ from lens_nexus_plugin.bridge_models import (
     NexusAgentLaunchArgs,
     NexusAgentLaunchResult,
     NexusAgentLifecycleArgs,
+    NexusAgentLifecycleReceiptResult,
+    NexusAgentLifecycleStatusArgs,
+    NexusAgentLifecycleStatusResult,
+    NexusAgentLifecycleSubmitArgs,
     NexusExpectedViewer,
     NexusSetAgentJobRoleArgs,
     NexusSetAgentJobRoleResult,
@@ -768,13 +772,15 @@ class _IntegrationTransport:
         *,
         captured: bool = False,
         expected_source_generation: str | None = None,
+        dispatch_guard: Callable[[], None] | None = None,
     ) -> None:
         self._backend = backend
         self.gateway = gateway
         self._auth = auth
         self._captured = captured
         self._expected_source_generation = expected_source_generation
-        scope = backend._control_scope
+        self._dispatch_guard = dispatch_guard
+        scope = getattr(backend, "_control_scope", None)
         self._control_scope = scope if scope and auth.bearer and backend._control_auth.bearer(scope) == auth.bearer else None
 
     def _check_source_generation(self, stage: str = "before dispatch") -> None:
@@ -844,9 +850,23 @@ class _IntegrationTransport:
             **generation_kwargs,
         )
 
-    async def post(self, path: str, payload: dict[str, Any]) -> Any:
+    async def post(
+        self,
+        path: str,
+        payload: dict[str, Any],
+        *,
+        headers: dict[str, str] | None = None,
+        expected_status: int | tuple[int, ...] | None = None,
+    ) -> Any:
         await self._check_control_auth()
-        return await self._backend._post_json(path, payload, **self._scope_kwargs())
+        return await self._backend._post_json(
+            path,
+            payload,
+            headers=headers,
+            expected_status=expected_status,
+            dispatch_guard=self._dispatch_guard,
+            **self._scope_kwargs(),
+        )
 
     async def patch(self, path: str, payload: dict[str, Any]) -> Any:
         await self._check_control_auth()
@@ -901,10 +921,16 @@ class NexusBackend:
         self._live_writer_id = uuid.uuid4().hex
         self._live_write_epoch = 0
         self._login_in_progress = 0
+        self._operator_lifecycle_auth_cache: dict[
+            tuple[str, str | None, str | None, str | None, str | None], bool
+        ] = {}
 
     def _invalidate_session_sources(self, *, retire_control: bool = True) -> None:
         # Invalidate before replacement: callbacks and reads from a previous
         # incarnation must never acquire the replacement's authority.
+        cache = getattr(self, "_operator_lifecycle_auth_cache", None)
+        if isinstance(cache, dict):
+            cache.clear()
         if hasattr(self, "_hook_watches"):
             self._hook_watches.invalidate_all()
         if hasattr(self, "_runtime_watches"):
@@ -1713,6 +1739,122 @@ class NexusBackend:
         cookie, csrf = self._scoped_pair(url)
         return bool((cookie and csrf) or self._scoped_bearer(url))
 
+    @staticmethod
+    def _is_verified_human_lifecycle_whoami(payload: object) -> bool:
+        """True only when /api/v1/whoami proves a human Admin principal with
+        absent agentId and `agent:lifecycle` or covering `admin:*` scope
+        (Nexus d0f0e67c: accepts canonical dotted entityKind such as
+        `local.human` / `external.human` / `trusted.human` consistent with
+        `locality`; never infers human, never accepts an agent credential with
+        admin tier, and never relies on `writeAuthenticated` alone)."""
+        if not isinstance(payload, dict):
+            return False
+        if payload.get("kind") != "human":
+            return False
+        locality = payload.get("locality")
+        valid_localities = ("local", "external", "trusted")
+        if locality is not None:
+            if not isinstance(locality, str) or locality not in valid_localities:
+                return False
+        entity_kind = payload.get("entityKind")
+        if entity_kind is not None:
+            if not isinstance(entity_kind, str):
+                return False
+            allowed_entity_kinds = (
+                {f"{locality}.human"}
+                if locality is not None
+                else {"human", *(f"{loc}.human" for loc in valid_localities)}
+            )
+            if entity_kind not in allowed_entity_kinds:
+                return False
+        if payload.get("tier") != "admin":
+            return False
+        if payload.get("agentId") is not None:
+            return False
+        scopes = payload.get("scopes")
+        if not isinstance(scopes, list) or not all(isinstance(item, str) for item in scopes):
+            return False
+        return "agent:lifecycle" in scopes or "admin:*" in scopes
+
+    def _operator_lifecycle_cache_key(
+        self, url: str, *, auth: NexusAuth | None = None
+    ) -> tuple[str, str | None, str | None, str | None, str | None]:
+        if auth is not None:
+            bearer, cookie, csrf = auth.bearer, auth.human_cookie, auth.csrf_token
+        else:
+            bearer = self._scoped_bearer(url)
+            cookie, csrf = self._scoped_pair(url)
+        return (
+            url.rstrip("/"),
+            getattr(self, "_session_source_generation", None),
+            bearer,
+            cookie,
+            csrf,
+        )
+
+    def _is_local_operator_control_authorized(
+        self, url: str, *, auth: NexusAuth | None = None
+    ) -> bool:
+        scope = getattr(self, "_control_scope", None)
+        control_auth = getattr(self, "_control_auth", None)
+        if scope is None or control_auth is None:
+            return False
+        if scope.gateway.rstrip("/") != url.rstrip("/"):
+            return False
+        minted = control_auth.bearer(scope)
+        active_bearer = auth.bearer if auth is not None else self._scoped_bearer(url)
+        return bool(minted and active_bearer and minted == active_bearer)
+
+    async def _resolve_operator_lifecycle_authority(
+        self,
+        url: str,
+        *,
+        captured_scope: tuple[str, NexusAuth] | None = None,
+    ) -> bool:
+        if getattr(self, "_login_in_progress", 0) > 0:
+            return False
+        auth = captured_scope[1] if captured_scope is not None else None
+        if not self._write_authenticated(url):
+            return False
+        if self._is_local_operator_control_authorized(url, auth=auth):
+            return True
+        cache = getattr(self, "_operator_lifecycle_auth_cache", None)
+        if not isinstance(cache, dict):
+            cache = {}
+            self._operator_lifecycle_auth_cache = cache
+        key = self._operator_lifecycle_cache_key(url, auth=auth)
+        cached = cache.get(key)
+        if cached is not None:
+            return cached
+        probe_scope = captured_scope
+        if probe_scope is None:
+            bearer = self._scoped_bearer(url)
+            cookie, csrf = self._scoped_pair(url)
+            probe_scope = (
+                url,
+                NexusAuth(
+                    bearer=bearer,
+                    human_cookie=cookie,
+                    csrf_token=csrf,
+                    gateway=url,
+                ),
+            )
+        try:
+            whoami = await self._get(
+                "/api/v1/whoami",
+                captured_scope=probe_scope,
+            )
+        except Exception:  # noqa: BLE001 — fail closed when principal cannot be proved
+            return False
+        if (
+            getattr(self, "_login_in_progress", 0) > 0
+            or self._operator_lifecycle_cache_key(url, auth=auth) != key
+        ):
+            return False
+        authorized = self._is_verified_human_lifecycle_whoami(whoami)
+        cache[key] = authorized
+        return authorized
+
     async def status(
         self, body: NexusEmptyArgs, app_handle: "AppHandle"
     ) -> NexusStatusResult:
@@ -1726,12 +1868,20 @@ class NexusBackend:
                 offlineGatewayUrl=err.offline_gateway_url if isinstance(err, _GatewayOffline) else None,
                 writeAuthenticated=False,
             )
-        identity = (self._control_auth.identity(self._control_scope)
-                    if portable.connected and self._control_scope and self._scoped_bearer(url) else None)
+        write_auth = self._write_authenticated(url)
+        lifecycle_authorized = (
+            await self._resolve_operator_lifecycle_authority(url)
+            if portable.connected and write_auth
+            else False
+        )
+        control_scope = getattr(self, "_control_scope", None)
+        identity = (self._control_auth.identity(control_scope)
+                    if portable.connected and control_scope and self._scoped_bearer(url) else None)
         return NexusStatusResult.model_validate(
             {**portable.model_dump(by_alias=True), "recordingMode": "gateway",
-             "error": portable.error or self._control_auth_error,
-             "writeAuthenticated": self._write_authenticated(url),
+             "error": portable.error or getattr(self, "_control_auth_error", None),
+             "writeAuthenticated": write_auth,
+             "agentLifecycleAuthorized": lifecycle_authorized,
              "localOperatorName": identity[0] if identity else None,
              "localOperatorProject": identity[1] if identity else None,
              "sourceGeneration": (
@@ -2591,18 +2741,41 @@ class NexusBackend:
         *,
         timeout_s: float | None = None,
         captured_scope: tuple[str, NexusAuth] | None = None,
+        headers: dict[str, str] | None = None,
+        expected_status: int | tuple[int, ...] | None = None,
+        dispatch_guard: Callable[[], None] | None = None,
     ) -> Any:
         client, url = await self._client()
         # A captured scope is checked first: a request that resolved to another
         # Gateway or credential is refused as a scope change, not as sign-in.
         self._check_captured_http_auth(client, url, captured_scope)
+        if dispatch_guard is not None:
+            dispatch_guard()
         self._require_csrf_for_cookie_writes(url)
+        hooks = getattr(client, "event_hooks", None)
+        request_hooks: list[Any] | None = None
+        guard_hook: Any = None
+        if (
+            dispatch_guard is not None
+            and isinstance(hooks, dict)
+            and isinstance(hooks.get("request"), list)
+        ):
+            async def _guard_request(_request: httpx.Request) -> None:
+                self._check_captured_http_auth(client, url, captured_scope)
+                dispatch_guard()
+
+            request_hooks = hooks["request"]
+            guard_hook = _guard_request
+            request_hooks.append(guard_hook)
         try:
             async with client:
                 self._check_captured_http_auth(client, url, captured_scope)
+                if dispatch_guard is not None:
+                    dispatch_guard()
                 response = await client.post(
                     path,
                     json=payload,
+                    **({"headers": headers} if headers else {}),
                     **({"timeout": timeout_s} if timeout_s is not None else {}),
                 )
         except httpx.HTTPError as err:
@@ -2610,8 +2783,22 @@ class NexusBackend:
             raise PluginCommandError(
                 f"nexus gateway unreachable at {url}: {err}", kind="upstream"
             ) from err
+        finally:
+            if request_hooks is not None and guard_hook in request_hooks:
+                request_hooks.remove(guard_hook)
         if response.status_code >= 400:
             raise _gateway_http_error(path, response)
+        if expected_status is not None:
+            allowed = (
+                (expected_status,)
+                if isinstance(expected_status, int)
+                else expected_status
+            )
+            if response.status_code not in allowed:
+                raise PluginCommandError(
+                    f"nexus gateway returned unexpected status {response.status_code} on {path}",
+                    kind="upstream",
+                )
         return response.json() if response.content else {}
 
     async def _patch_json(self, path: str, payload: dict[str, Any], *, captured_scope=None) -> Any:
@@ -2772,7 +2959,12 @@ class NexusBackend:
             # path right after the visible login so lab provenance carries it.
             # Bounded: identity echo is evidence, never a login gate.
             try:
-                await self._get("/api/v1/whoami")
+                whoami = await self._get("/api/v1/whoami")
+                cache = getattr(self, "_operator_lifecycle_auth_cache", None)
+                if isinstance(cache, dict) and isinstance(whoami, dict):
+                    cache[self._operator_lifecycle_cache_key(url)] = (
+                        self._is_verified_human_lifecycle_whoami(whoami)
+                    )
             except Exception:  # noqa: BLE001 — login already succeeded
                 logger.exception("post-login whoami read failed")
             current = await self._nexus()
@@ -4582,6 +4774,106 @@ class NexusBackend:
             expected_source_generation=body.expected_source_generation,
         )
 
+    async def _lifecycle_operation_client(
+        self,
+        *,
+        expected_gateway_url: str | None,
+        expected_operator: NexusExpectedViewer | None,
+        expected_source_generation: str | None,
+    ) -> tuple[Nexus, Callable[[], None]]:
+        self._check_lifecycle_source_fence(expected_source_generation)
+        captured_scope: tuple[str, NexusAuth] | None = None
+        if expected_gateway_url is not None:
+            _client, gateway, auth = await self._captured_source(
+                expected_gateway_url,
+                mismatch="agent gateway no longer matches the captured gateway",
+            )
+            captured_scope = (gateway, auth)
+        else:
+            portable = await self._nexus()
+            scope = getattr(self, "_portable_scope", None)
+            gateway = portable.configured_gateway
+            if not scope or not isinstance(gateway, str) or not gateway:
+                raise PluginCommandError("No connected Nexus Gateway available", kind="user")
+            url, bearer, cookie, csrf = scope
+            auth = NexusAuth(bearer=bearer, human_cookie=cookie, csrf_token=csrf, gateway=url)
+            captured_scope = (url, auth)
+        if not await self._resolve_operator_lifecycle_authority(
+            captured_scope[0], captured_scope=captured_scope
+        ):
+            raise PluginCommandError(
+                "Operator lifecycle authority required (verified human admin with agent:lifecycle scope)",
+                kind="user",
+            )
+        dispatch_guard = self._build_lifecycle_dispatch_guard(
+            expected_source_generation=expected_source_generation,
+            captured_scope=captured_scope,
+            expected_operator=expected_operator,
+        )
+        dispatch_guard()
+        url, auth = captured_scope
+        client = Nexus(
+            gateway=url,
+            auth=auth,
+            http_transport=_IntegrationTransport(
+                self,
+                url,
+                auth,
+                captured=expected_gateway_url is not None,
+                dispatch_guard=dispatch_guard,
+            ),
+        )
+        return client, dispatch_guard
+
+    async def agent_lifecycle_submit(
+        self, body: NexusAgentLifecycleSubmitArgs, app_handle: "AppHandle"
+    ) -> NexusAgentLifecycleReceiptResult:
+        """Submit an exact-target operator lifecycle action (restart|stop|resume).
+        wire: nexus.agent_lifecycle_submit -> POST /api/v1/agents/:agentId/lifecycle"""
+        client, dispatch_guard = await self._lifecycle_operation_client(
+            expected_gateway_url=body.expected_gateway_url,
+            expected_operator=body.expected_operator,
+            expected_source_generation=body.expected_source_generation,
+        )
+        dispatch_guard()
+        try:
+            receipt = await client.agents.submit_lifecycle(
+                body.agent_id,
+                body.session_id,
+                body.action,
+                idempotency_key=body.idempotency_key,
+            )
+        except NexusError as error:
+            raise PluginCommandError(str(error), kind=error.kind) from error
+        return NexusAgentLifecycleReceiptResult.model_validate(
+            receipt.model_dump(by_alias=True)
+        )
+
+    async def agent_lifecycle_status(
+        self, body: NexusAgentLifecycleStatusArgs, app_handle: "AppHandle"
+    ) -> NexusAgentLifecycleStatusResult:
+        """Read exact-target operator lifecycle status.
+        wire: nexus.agent_lifecycle_status -> GET /api/v1/agents/:agentId/lifecycle/:commandId?sessionId=..."""
+        client, dispatch_guard = await self._lifecycle_operation_client(
+            expected_gateway_url=body.expected_gateway_url,
+            expected_operator=body.expected_operator,
+            expected_source_generation=body.expected_source_generation,
+        )
+        dispatch_guard()
+        try:
+            status = await client.agents.lifecycle_status(
+                body.agent_id,
+                body.command_id,
+                body.session_id,
+                expected_action=body.action,
+            )
+        except NexusError as error:
+            raise PluginCommandError(str(error), kind=error.kind) from error
+        dispatch_guard()
+        return NexusAgentLifecycleStatusResult.model_validate(
+            status.model_dump(by_alias=True)
+        )
+
     def _check_lifecycle_source_fence(
         self, expected_source_generation: str | None
     ) -> None:
@@ -5356,6 +5648,8 @@ def register(host: BackendHost) -> None:
     host.command(backend.kill_agent)
     host.command(backend.evict_agent)
     host.command(backend.delete_agent)
+    host.command(backend.agent_lifecycle_submit)
+    host.command(backend.agent_lifecycle_status)
     host.command(backend.observe_tail)
     host.command(backend.session_artifacts)
     host.command(backend.session_transcript)

@@ -59,6 +59,17 @@ export function memberIdentity(member: NexusMember): string {
   return member.identity || member.name;
 }
 
+export type NexusSupervisionReport = {
+  state?: string | null;
+  reason?: string | null;
+  detail?: string | null;
+};
+
+export type NexusRuntimeIncarnation = {
+  id: string;
+  startedAt: number;
+};
+
 export type NexusRuntime = {
   // Live rows carry runtimeId/agentId/active and no name (re-pinned 2026-07-05).
   name?: string | null;
@@ -72,11 +83,17 @@ export type NexusRuntime = {
   startedAt?: number | null;
   stoppedAt?: number | null;
   lastHeartbeat?: number | null;
+  /** Stable opaque native process incarnation witness (Nexus 2abcf06c). */
+  incarnation?: NexusRuntimeIncarnation | null;
+  /** Monotonic safe-integer incarnation revision (0/omitted = unknown legacy). */
+  incarnationRevision?: number | null;
   capabilities?: readonly string[];
   // Reported model from the gateway row; absent renders "not reported".
   model?: string | null;
   /** Canonical optional report; decode before using IPC data as display evidence. */
   modelReport?: unknown;
+  /** Optional daemon supervision report (`reason: "operator_stop"` distinguishes operator stop). */
+  supervisionReport?: NexusSupervisionReport | null;
   subagents?: readonly NexusSubagent[];
 };
 
@@ -231,6 +248,10 @@ export type NexusStatus = {
    * (nexus_human + nexus_csrf) pair or a bearer for the CURRENT gateway.
    * Absent (older backend) reads as false — fail closed toward sign-in. */
   writeAuthenticated?: boolean;
+  /** True ONLY when backend verified a human Admin principal with
+   * `agent:lifecycle` (or covering `admin:*`) scope. `writeAuthenticated`
+   * alone is insufficient for T-795 operator lifecycle controls. */
+  agentLifecycleAuthorized?: boolean;
   /** Opaque backend source generation witness for the current Gateway/auth scope. */
   sourceGeneration?: string | null;
 };

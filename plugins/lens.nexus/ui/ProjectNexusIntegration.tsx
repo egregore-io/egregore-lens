@@ -9,6 +9,15 @@ import { ConfirmDialog } from "@/ui/design/patterns/frames";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger, Popover, PopoverContent, PopoverTrigger } from "@/ui/design/primitives/overlays";
 import { useProjectWidgetSlots } from "@/ui/design/primitives/projectWidgetSlots";
 import {
+  agentLifecycleTargetKey,
+  exactRuntimeForAgentLifecycle,
+  formatAgentLifecycleStatus,
+  resolveAgentLifecycleAvailability,
+  type AgentLifecycleOperation,
+  type AgentLifecycleSettledResult,
+  type RuntimeLifecycleAction,
+} from "./agentLifecycle";
+import {
   AgentContextMenuContent,
   AgentJobRoleDropdownSubmenu,
   AgentLifecycleDialog,
@@ -199,6 +208,17 @@ export type ProjectNexusUi = {
     currentName: string,
     consent: DestructiveAgentConsent,
   ): Promise<void>;
+  runAgentLifecycleAction?(
+    member: Pick<NexusMember, "agentId" | "sessionId" | "kind" | "agent" | "name">,
+    action: RuntimeLifecycleAction,
+  ): Promise<AgentLifecycleOperation | null>;
+  subscribeAgentLifecycle?(listener: () => void): () => void;
+  getAgentLifecycleSnapshot?(): ReadonlyMap<string, AgentLifecycleOperation>;
+  getAgentLifecycleSettledResult?(
+    gatewayUrl: string,
+    agentId: string,
+    sessionId: string,
+  ): AgentLifecycleSettledResult | null;
 };
 
 export type NexusLinkResolution =
@@ -1715,6 +1735,10 @@ type LinkRowProps = ProjectNexusLinkEntry & {
   onRemove?: (label: string) => void;
 };
 
+const EMPTY_PROJECT_LIFECYCLE_OPS: ReadonlyMap<string, AgentLifecycleOperation> =
+  new Map();
+const NOOP_PROJECT_LIFECYCLE_SUB = () => () => {};
+
 function LinkedAgentRow({
   snapshot,
   ui,
@@ -1772,6 +1796,15 @@ function LinkedAgentRow({
   const cached = resolution.state === "resolved" && resolution.cached;
   const gateway = resolution.state === "resolved" && !cached ? resolution.gatewayUrl : null;
   const waitingRequests = useLaneWaitingCount(agentAttentionEndpoint(gateway, member));
+  const lifecycleOps = useSyncExternalStore(
+    ui.subscribeAgentLifecycle ?? NOOP_PROJECT_LIFECYCLE_SUB,
+    ui.getAgentLifecycleSnapshot ?? (() => EMPTY_PROJECT_LIFECYCLE_OPS),
+    () => EMPTY_PROJECT_LIFECYCLE_OPS,
+  );
+  const [lifecycleError, setLifecycleError] = useState<string | null>(null);
+  useEffect(() => {
+    setLifecycleError(null);
+  }, [gateway, cached, snapshot.sourceEpoch]);
   const waitingOnYou = waitingRequests > 0;
   const presence = cached ? "unavailable" : member ? (isLivePresence(member.presence) ? "online" : member.presence) : resolution.state;
   const compactTitle = compacting
@@ -1815,6 +1848,51 @@ function LinkedAgentRow({
       ? (jobRoleId: string | null) => onSetAgentJobRole(member, jobRoleId, gateway)
       : undefined;
   const resolvedJobRole = resolveJobRole(jobRoles, member?.jobRole);
+  const exactRuntime = member
+    ? findExactRuntimeForMember(snapshot.runtimes, member)
+    : null;
+  const exactLifecycleRuntime = member
+    ? exactRuntimeForAgentLifecycle(member, snapshot.runtimes)
+    : null;
+  const lifecycleOp =
+    gateway && member?.agentId && member.sessionId
+      ? (lifecycleOps.get(
+          agentLifecycleTargetKey(gateway, member.agentId, member.sessionId),
+        ) ?? null)
+      : null;
+  const lifecycleAvail = resolveAgentLifecycleAvailability({
+    status: snapshot.status,
+    offline: !agentMenuEnabled || Boolean(cached),
+    member,
+    runtime: exactLifecycleRuntime,
+    operation: lifecycleOp,
+  });
+  const lifecycleSettled =
+    gateway && member?.agentId && member?.sessionId
+      ? (ui.getAgentLifecycleSettledResult?.(
+          gateway,
+          member.agentId,
+          member.sessionId,
+        ) ?? null)
+      : null;
+  const lifecycleDisplay = formatAgentLifecycleStatus(
+    lifecycleOp,
+    lifecycleSettled,
+  );
+  const canInvokeLifecycle = Boolean(
+    lifecycleAvail.authorized && ui.runAgentLifecycleAction && member,
+  );
+  const invokeLifecycleAction = (action: RuntimeLifecycleAction) => {
+    if (!member || !ui.runAgentLifecycleAction) return;
+    setLifecycleError(null);
+    void ui.runAgentLifecycleAction(member, action).catch((error: unknown) => {
+      const text =
+        error instanceof Error && error.message.trim()
+          ? error.message.trim()
+          : String(error ?? "Lifecycle action failed");
+      setLifecycleError(text);
+    });
+  };
 
   const contextMenu =
     agentMenuEnabled && member && !cached ? (
@@ -1827,6 +1905,21 @@ function LinkedAgentRow({
             ? (jobRoleId) => {
                 void Promise.resolve(handleSetJobRole(jobRoleId)).catch(() => undefined);
               }
+            : undefined
+        }
+        onRestart={
+          canInvokeLifecycle && lifecycleAvail.canRestart
+            ? () => invokeLifecycleAction("restart")
+            : undefined
+        }
+        onStop={
+          canInvokeLifecycle && lifecycleAvail.canStop
+            ? () => invokeLifecycleAction("stop")
+            : undefined
+        }
+        onResume={
+          canInvokeLifecycle && lifecycleAvail.canResume
+            ? () => invokeLifecycleAction("resume")
             : undefined
         }
         onRename={() => onRenameAgent(member)}
@@ -1849,9 +1942,6 @@ function LinkedAgentRow({
       </>
     ) : undefined;
 
-  const exactRuntime = member
-    ? findExactRuntimeForMember(snapshot.runtimes, member)
-    : null;
   const liveSubagents =
     member && !cached && isLivePresence(member.presence)
       ? resolveAgentLiveSubagents({ runtime: exactRuntime ?? undefined, member })
@@ -1892,6 +1982,32 @@ function LinkedAgentRow({
         {waitingOnYou && <span className="nx-agent-waiting-dot" aria-hidden="true" />}
       </span>
       <span className="nx-project-link-name">{label}</span>
+      {!cached && lifecycleDisplay ? (
+        <span
+          className={`nx-rail-lifecycle-badge nx-rail-lifecycle-badge--${lifecycleDisplay.tone}`}
+          data-testid={`projects-fleet-lifecycle-${member?.agentId ?? link.target_id}`}
+          title={lifecycleDisplay.detailLabel}
+        >
+          {lifecycleDisplay.shortLabel}
+        </span>
+      ) : !cached && lifecycleAvail.isOperatorStopped ? (
+        <span
+          className="nx-rail-lifecycle-badge nx-rail-lifecycle-badge--done"
+          data-testid={`projects-fleet-lifecycle-${member?.agentId ?? link.target_id}`}
+          title="Stopped by operator"
+        >
+          Stopped
+        </span>
+      ) : !cached && lifecycleError ? (
+        <span
+          className="nx-rail-lifecycle-badge nx-rail-lifecycle-badge--error"
+          data-testid={`projects-fleet-lifecycle-${member?.agentId ?? link.target_id}`}
+          role="alert"
+          title={lifecycleError}
+        >
+          {lifecycleError}
+        </span>
+      ) : null}
       {isManager && <span className="nx-project-pm" title="Project manager · Default recipient for project task comments">PM</span>}
       {compacting && (
         <span

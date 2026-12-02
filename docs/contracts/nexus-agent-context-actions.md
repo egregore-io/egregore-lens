@@ -70,6 +70,16 @@ the current daemon name used only for a legacy roster row lacking an agent id.
 14. Historical PACT files are not renamed, deleted, or rewritten by any
     context action. Live identity deletion does not claim to erase external
     durable history.
+15. Job role assignment (T-646) targets the member's durable `agentId` (never a
+    mutable display name) and writes a narrow recursive merge patch
+    `{"metadata": {"lens": {"jobRole": "<id>"}}}` (or `{"metadata": {"lens": {"jobRole": null}}}` to clear) via `PUT /api/v1/agents/:agentId/metadata`.
+    Sibling metadata (including launch tags and other `metadata.lens.*` keys)
+    is never sent or overwritten by Lens; this requires a paired Gateway with
+    recursive metadata merge semantics (never deploy against a
+    replacement-semantics Gateway). Retired role IDs stop before display-label
+    fallback so recreating a label never silently reassigns agents holding a
+    retired role ID. In Details Peek, `Tab` from a focused rail row enters the
+    inline Job role picker and `Escape` returns focus cleanly.
 
 ## Enforcement
 

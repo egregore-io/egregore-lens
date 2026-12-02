@@ -121,6 +121,8 @@ from lens_nexus_plugin.bridge_models import (
     NexusAgentLaunchResult,
     NexusAgentLifecycleArgs,
     NexusExpectedViewer,
+    NexusSetAgentJobRoleArgs,
+    NexusSetAgentJobRoleResult,
     NexusEmptyArgs,
     NexusHistoryArgs,
     NexusObserveArgs,
@@ -2199,25 +2201,23 @@ class NexusBackend:
             return {}
         return {
             key: value.strip()
-            for key in ("project", "role")
+            for key in ("project", "role", "jobRole")
             if isinstance((value := lens.get(key)), str) and value.strip()
         }
 
     async def _patch_lens_agent_affordances(
-        self, agent_ref: str, values: dict[str, str]
+        self, agent_ref: str, values: dict[str, str | None], captured=None
     ) -> None:
-        payload = await self._get(
-            f"/api/v1/agents/{quote(agent_ref, safe='')}/metadata"
-        )
-        current = payload.get("metadata", {}) if isinstance(payload, dict) else {}
-        metadata = dict(current) if isinstance(current, dict) else {}
-        current_lens = metadata.get("lens", {})
-        lens = dict(current_lens) if isinstance(current_lens, dict) else {}
-        lens.update(values)
-        metadata["lens"] = lens
+        lens_patch: dict[str, str | None] = {}
+        for key, value in values.items():
+            clean = value.strip() if isinstance(value, str) else ""
+            lens_patch[key] = clean or None
+        if not lens_patch:
+            return
         await self._patch_json(
             f"/api/v1/agents/{quote(agent_ref, safe='')}/metadata",
-            {"metadata": metadata},
+            {"metadata": {"lens": lens_patch}},
+            **({"captured_scope": captured} if captured is not None else {}),
         )
 
     async def _enrich_member_affordances(self, member: NexusMember, captured=None) -> None:
@@ -2233,6 +2233,7 @@ class NexusBackend:
             return
         member.project = affordances.get("project")
         member.role = affordances.get("role")
+        member.job_role = affordances.get("jobRole")
 
     async def agent_show(
         self, body: NexusAgentArgs, app_handle: "AppHandle"
@@ -2244,6 +2245,7 @@ class NexusBackend:
             **payload["agent"],
             "project": lens_metadata.get("project"),
             "role": lens_metadata.get("role"),
+            "jobRole": lens_metadata.get("jobRole"),
         }
         runtimes = payload["runtimes"]
         return NexusAgentShowResult(
@@ -4430,6 +4432,32 @@ class NexusBackend:
             )
         return result
 
+    async def set_agent_job_role(
+        self, body: NexusSetAgentJobRoleArgs, app_handle: "AppHandle"
+    ) -> NexusSetAgentJobRoleResult:
+        """Persist or clear Lens metadata.lens.jobRole without touching Gateway auth role."""
+        target_ref = body.agent_ref.strip()
+        if not target_ref:
+            raise PluginCommandError("agentRef must not be empty", kind="user")
+        clean = body.job_role.strip() if isinstance(body.job_role, str) else ""
+        clean_role = clean or None
+        client = await self._source_client(body.expected_gateway_url)
+        captured = (
+            (client.configured_gateway, client.auth)
+            if client.configured_gateway
+            else None
+        )
+        await self._patch_lens_agent_affordances(
+            target_ref,
+            {"jobRole": clean_role},
+            captured=captured,
+        )
+        return NexusSetAgentJobRoleResult(
+            ok=True,
+            agentRef=target_ref,
+            jobRole=clean_role,
+        )
+
     async def kill_agent(
         self, body: NexusAgentLifecycleArgs, app_handle: "AppHandle"
     ) -> NexusOkResult:
@@ -5241,6 +5269,7 @@ def register(host: BackendHost) -> None:
     host.command(backend.send_now)
     host.command(backend.agent_launch)
     host.command(backend.rename_agent)
+    host.command(backend.set_agent_job_role)
     host.command(backend.kill_agent)
     host.command(backend.evict_agent)
     host.command(backend.delete_agent)

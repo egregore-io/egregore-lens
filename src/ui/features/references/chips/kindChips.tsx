@@ -12,6 +12,7 @@ import { lensRuntimeVisitFor, useLensRuntimeOptional } from "@/runtime";
 import { goToSource, openFileInApp, sourceLabel, type SourceTarget } from "./referenceSource";
 import { openReferenceOverlay, type OverlayTarget } from "./referenceOverlay";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } from "@/ui/design/primitives";
+import { resolveJobRole, useJobRoles } from "@/stores/workbench/appChrome/jobRolesSettings";
 import { openTicketAnywhere } from "@/plugin/ticketOpenDoor";
 import { openTaskTab } from "@/plugin/taskDiscussionSideOpen";
 import { toast } from "@/stores/toasts";
@@ -492,20 +493,27 @@ const AgentMentionChip = forwardRef<HTMLElement, {
   written: string;
   label: string;
   name: string;
+  jobRole?: string | null;
   referenceKind: string;
   hasDraft: boolean;
   onOpen: () => void;
   onClick?: (event: MouseEvent<HTMLElement>) => void;
+  title?: string;
 }>(function AgentMentionChip({
   written,
   label,
   name,
+  jobRole,
   referenceKind,
   hasDraft,
   onOpen,
   onClick,
+  title,
   ...rest
 }, ref) {
+  const jobRoles = useJobRoles();
+  const resolvedRole = resolveJobRole(jobRoles, jobRole);
+  const hoverTitle = resolvedRole ? `${name} · ${resolvedRole.label}` : title;
   return (
     <ReferenceChip
       ref={ref}
@@ -517,6 +525,7 @@ const AgentMentionChip = forwardRef<HTMLElement, {
       referenceKind={referenceKind}
       hasDraft={hasDraft}
       className="lens-ref-link"
+      title={hoverTitle}
       onClick={(event: MouseEvent<HTMLElement>) => {
         onClick?.(event);
         event.preventDefault();
@@ -575,6 +584,7 @@ export function ScopedChip({
             written={reference.text}
             label={label}
             name={name}
+            jobRole={entry.jobRole}
             referenceKind={reference.kind}
             hasDraft={hasDraft}
             onOpen={open}

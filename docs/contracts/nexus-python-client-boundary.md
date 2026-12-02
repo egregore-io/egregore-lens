@@ -559,3 +559,18 @@ channels, lane messages and unsent drafts without submitting them.
 Enforcement: topic socket EOF and real isolated loopback disconnect tests,
 reader replacement/auth-generation gates, store status-confirmation controls,
 and mounted idle-loss/draft/recovery checks.
+
+### Agent job-role metadata merge patch (T-646)
+
+`nexus.agent_set_job_role` and `AgentsResource.set_job_role` address an agent
+strictly by durable `agentId` and write a narrow recursive merge patch to
+`PUT /api/v1/agents/:agentId/metadata`:
+`{"metadata": {"lens": {"jobRole": "<roleId>"}}}` to assign or
+`{"metadata": {"lens": {"jobRole": null}}}` to clear. Lens never fetches and
+rewrites the full metadata bag, so sibling metadata keys (including launch
+tags) are preserved by the daemon's recursive merge. Pairing requires a Gateway
+build that forwards recursive metadata merges (do not ship this Lens write
+shape against an older replacement-semantics Gateway). Enforcement:
+`test_agent_job_role.py`, `jobRolesSettings.test.ts`,
+`AgentDetailsPeek.test.tsx`, `RailSection.contextMenu.test.tsx`, and
+`runtime.test.ts`.

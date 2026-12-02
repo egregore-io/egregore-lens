@@ -1593,6 +1593,58 @@ describe("Nexus project integration: fleet source", () => {
     });
     expect(screen.getByTestId("projects-fleet-compacting")).toBeTruthy();
   });
+
+  it("propagates jobRole onto fleet rows, omits role pills on project rail rows, and assigns via kebab menu (T-646)", async () => {
+    const ada = member({
+      agentId: "a_ada",
+      name: "ada",
+      sessionId: "s1",
+      presence: "online",
+      jobRole: "builder-backend",
+    });
+    const setAgentJobRole = vi.fn().mockResolvedValue(undefined);
+    const ui: ProjectNexusUi = {
+      ...fakeUi({ members: [ada], sourceEpoch: 1, rosterEpoch: 1 }),
+      renameAgent: vi.fn(),
+      killAgent: vi.fn(),
+      deleteAgent: vi.fn(),
+      setAgentJobRole,
+    };
+
+    const binding = createProjectNexusIntegrationBinding(ui);
+    const fleetRows = binding.fleet!.getSnapshot([agentLink("a_ada")]);
+    expect(fleetRows?.[0]?.jobRole).toBe("builder-backend");
+
+    render(
+      <ProjectNexusIntegrationView
+        mode="summary"
+        projectId="project-7"
+        runtimeLinks={[agentLink("a_ada")]}
+        selectedId={null}
+        onSelect={vi.fn()}
+        ui={ui}
+      />,
+    );
+
+    const row = screen.getByRole("button", { name: /^ada,/i });
+    expect(row.textContent).not.toContain("Builder backend");
+    expect(row.getAttribute("aria-label")).toContain("Builder backend");
+
+    // Kebab menu exposes Job role submenu.
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Actions for ada" }), {
+      button: 0,
+      ctrlKey: false,
+      pointerType: "mouse",
+    });
+    const jobRoleTrigger = await screen.findByRole("menuitem", { name: "Job role" });
+    fireEvent.pointerMove(jobRoleTrigger);
+    fireEvent.click(jobRoleTrigger);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Reviewer" }));
+
+    await vi.waitFor(() => {
+      expect(setAgentJobRole).toHaveBeenCalledWith("a_ada", "reviewer", GATEWAY);
+    });
+  });
 });
 
 describe("Nexus project integration: manifest entry", () => {

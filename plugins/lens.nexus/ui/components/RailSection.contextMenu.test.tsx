@@ -1,12 +1,22 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PluginContext } from "../plugin-api";
 import { NexusStore, type NexusSnapshot } from "../store";
 import type { NexusUi } from "../runtime";
 import { makeRailSection } from "./RailSection";
+import { resetJobRolesStoreForTest } from "@/stores/workbench/appChrome/jobRolesSettings";
 
-afterEach(cleanup);
+beforeEach(() => {
+  window.localStorage.clear();
+  resetJobRolesStoreForTest();
+});
+
+afterEach(() => {
+  cleanup();
+  window.localStorage.clear();
+  resetJobRolesStoreForTest();
+});
 
 const snapshot: NexusSnapshot = {
   status: { configured: true, connected: true },
@@ -31,13 +41,15 @@ const snapshot: NexusSnapshot = {
 
 function makeUi({
   renameAgent = vi.fn().mockResolvedValue("apollo"),
+  setAgentJobRole = vi.fn().mockResolvedValue(undefined),
   killAgent = vi.fn().mockResolvedValue(undefined),
   deleteAgent = vi.fn().mockResolvedValue(undefined),
+  customSnapshot = snapshot,
 } = {}) {
   const openAgentSession = vi.fn();
   const ui = {
     store: {
-      getSnapshot: () => snapshot,
+      getSnapshot: () => customSnapshot,
       subscribe: () => () => {},
       refresh: vi.fn(),
     },
@@ -53,10 +65,11 @@ function makeUi({
     openConversation: vi.fn(),
     openAgentSession,
     renameAgent,
+    setAgentJobRole,
     killAgent,
     deleteAgent,
   } as unknown as NexusUi;
-  return { ui, openAgentSession, renameAgent, killAgent, deleteAgent };
+  return { ui, openAgentSession, renameAgent, setAgentJobRole, killAgent, deleteAgent };
 }
 
 function agentButton() {
@@ -307,5 +320,52 @@ describe("Nexus agent context actions", () => {
     await vi.waitFor(() => {
       expect(screen.queryByRole("dialog", { name: "Delete dexter?" })).toBeNull();
     });
+  });
+
+  it("assigns and clears jobRole via the Job role submenu without adding role pills to rail rows", async () => {
+    const setAgentJobRole = vi.fn().mockResolvedValue(undefined);
+    const { ui } = makeUi({ setAgentJobRole });
+    const Rail = makeRailSection(ui);
+    render(<Rail />);
+
+    const btn = agentButton();
+    expect(btn.querySelector(".nx-lane-tag")).toBeNull();
+
+    fireEvent.contextMenu(btn, { clientX: 72, clientY: 144 });
+    const jobRoleTrigger = await screen.findByRole("menuitem", { name: "Job role" });
+    fireEvent.pointerMove(jobRoleTrigger);
+    fireEvent.click(jobRoleTrigger);
+
+    const reviewerOption = await screen.findByRole("menuitem", { name: "Reviewer" });
+    fireEvent.click(reviewerOption);
+    await vi.waitFor(() => {
+      expect(setAgentJobRole).toHaveBeenCalledWith("a_dexter", "reviewer", undefined);
+    });
+  });
+
+  it("refuses jobRole assignment via mutable name when durable agentId is missing (T-646 P1 #2)", async () => {
+    const setAgentJobRole = vi.fn().mockResolvedValue(undefined);
+    const noIdSnapshot: NexusSnapshot = {
+      ...snapshot,
+      members: [
+        {
+          agentId: undefined,
+          name: "dexter",
+          sessionId: "s_dexter0001",
+          agent: "codex",
+          role: "review",
+          presence: "online",
+          currentWork: null,
+        },
+      ],
+    };
+    const { ui } = makeUi({ setAgentJobRole, customSnapshot: noIdSnapshot });
+    const Rail = makeRailSection(ui);
+    render(<Rail />);
+
+    fireEvent.contextMenu(agentButton(), { clientX: 72, clientY: 144 });
+    expect(await screen.findByRole("menuitem", { name: "Rename agent" })).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: "Job role" })).toBeNull();
+    expect(setAgentJobRole).not.toHaveBeenCalled();
   });
 });

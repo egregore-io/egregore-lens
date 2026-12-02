@@ -499,6 +499,34 @@ export function makeRailSection(ui: NexusUi) {
                     });
                   }
                 }}
+                onSetJobRole={
+                  !agentActionsDisabled &&
+                  typeof ui.setAgentJobRole === "function" &&
+                  member.agentId?.trim()
+                    ? (jobRoleId) => {
+                        const durableAgentId = member.agentId?.trim();
+                        if (!durableAgentId) return Promise.resolve();
+                        const current = ui.store.getSnapshot();
+                        const currentGateway =
+                          current.status?.connected === true
+                            ? current.status.gatewayUrl ?? null
+                            : null;
+                        if (
+                          current.gatewayOffline ||
+                          !isRosterCurrentForAuthority(current) ||
+                          (peekGateway && currentGateway !== peekGateway) ||
+                          (current.sourceEpoch ?? 0) !== capturedSourceEpoch
+                        ) {
+                          return Promise.resolve();
+                        }
+                        return ui.setAgentJobRole!(
+                          durableAgentId,
+                          jobRoleId,
+                          peekGateway ?? currentGateway ?? undefined,
+                        );
+                      }
+                    : undefined
+                }
                 onRename={() => agentMenu.startRename(member)}
                 onKill={() => agentMenu.startKill(member)}
                 onDelete={() => agentMenu.startDelete(member)}
@@ -841,6 +869,7 @@ function AgentRow({
   onOpen,
   onOpenInMain,
   onOpenInRail,
+  onSetJobRole,
   onRename,
   onKill,
   onDelete,
@@ -864,6 +893,7 @@ function AgentRow({
   onOpen: () => void;
   onOpenInMain: () => void;
   onOpenInRail: () => void;
+  onSetJobRole?: (jobRoleId: string | null) => Promise<void> | void;
   onRename: () => void;
   onKill: () => void;
   onDelete: () => void;
@@ -920,6 +950,7 @@ function AgentRow({
           ctx={ctx}
           sourceEpoch={sourceEpoch}
           suppressOpen={menuOpen}
+          onSetJobRole={onSetJobRole}
         >
         <ContextMenuTrigger asChild>
           <button
@@ -974,6 +1005,14 @@ function AgentRow({
           <AgentContextMenuContent
             onOpenInMain={onOpenInMain}
             onOpenInRail={onOpenInRail}
+            currentJobRole={member.jobRole}
+            onSetJobRole={
+              onSetJobRole
+                ? (jobRoleId) => {
+                    void Promise.resolve(onSetJobRole(jobRoleId)).catch(() => undefined);
+                  }
+                : undefined
+            }
             onRename={onRename}
             onKill={onKill}
             onDelete={onDelete}

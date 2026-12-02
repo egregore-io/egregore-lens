@@ -9118,3 +9118,32 @@ describe("exact native model configuration", () => {
     }
   });
 });
+
+describe("NexusUi.setAgentJobRole durable agentId targeting (T-646 P1 #2)", () => {
+  it("never retargets a durable agentId when an earlier member's mutable name equals that id", async () => {
+    const { ctx, invoke } = fakeCtx({
+      ...CONNECTED,
+      members: {
+        members: [
+          { agentId: "a_alias_owner", name: "a_target", sessionId: "s1", agent: "codex", role: "build", presence: "online" },
+          { agentId: "a_target", name: "nel", sessionId: "s2", agent: "codex", role: "build", presence: "online" },
+        ],
+      },
+      set_agent_job_role: () => ({ ok: true, agentRef: "a_target", jobRole: "builder-ui" }),
+    });
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh();
+      await ui.setAgentJobRole("a_target", "builder-ui");
+      const calls = invoke.mock.calls.filter(([cmd]) => cmd === "set_agent_job_role");
+      expect(calls).toHaveLength(1);
+      expect(calls[0]![1]).toEqual({
+        agentRef: "a_target",
+        jobRole: "builder-ui",
+        expectedGatewayUrl: "http://g",
+      });
+    } finally {
+      ui.dispose();
+    }
+  });
+});

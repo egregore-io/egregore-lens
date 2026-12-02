@@ -5711,6 +5711,36 @@ export class NexusUi {
     }
   }
 
+  /** Persist or clear an agent's Lens metadata.lens.jobRole without altering Gateway auth roles. */
+  async setAgentJobRole(
+    agentRef: string,
+    jobRole: string | null,
+    expectedGatewayUrl?: string,
+  ): Promise<void> {
+    this.assertGatewayOnline();
+    const ref = agentRef.trim();
+    if (!ref) return;
+    const snapshot = this.store.getSnapshot();
+    const exactById = snapshot.members.find((member) => member.agentId === ref);
+    const targetRef = exactById?.agentId?.trim() || ref;
+    const gatewayUrl =
+      expectedGatewayUrl?.trim() ||
+      (snapshot.status?.connected === true ? snapshot.status.gatewayUrl?.trim() : undefined) ||
+      undefined;
+    const cleanRole = typeof jobRole === "string" ? jobRole.trim() || null : null;
+    try {
+      await this.ctx.backend.invoke("set_agent_job_role", {
+        agentRef: targetRef,
+        jobRole: cleanRole,
+        ...(gatewayUrl ? { expectedGatewayUrl: gatewayUrl } : {}),
+      });
+      await this.store.refresh();
+    } catch (error) {
+      this.ctx.fail(`nexus.set_agent_job_role(${targetRef})`, error);
+      throw error;
+    }
+  }
+
   /** Stop the live process while preserving the daemon-owned identity. */
   async killAgent(source: string): Promise<void> {
     this.assertGatewayOnline();

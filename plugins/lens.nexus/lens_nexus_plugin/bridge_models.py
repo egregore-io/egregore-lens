@@ -193,6 +193,9 @@ class NexusMember(_Camel):
     # Gateway roster is read.
     role: str | None = None
     project: str | None = None
+    job_role: str | None = Field(
+        default=None, alias="jobRole", exclude_if=lambda value: value is None
+    )
     presence: str
     current_work: str | None = Field(default=None, alias="currentWork")
     subagents: list[NexusSubagent] | None = Field(
@@ -222,6 +225,23 @@ class NexusAgent(_Camel):
     # GET /agents/:id/metadata, never from the transport identity envelope.
     role: str | None = None
     project: str | None = None
+    job_role: str | None = Field(
+        default=None, alias="jobRole", exclude_if=lambda value: value is None
+    )
+
+
+class NexusSetAgentJobRoleArgs(_Camel):
+    agent_ref: str = Field(alias="agentRef")
+    job_role: str | None = Field(default=None, alias="jobRole")
+    expected_gateway_url: str | None = Field(
+        default=None, alias="expectedGatewayUrl"
+    )
+
+
+class NexusSetAgentJobRoleResult(_Camel):
+    ok: bool = True
+    agent_ref: str = Field(alias="agentRef")
+    job_role: str | None = Field(default=None, alias="jobRole")
 
 
 class NexusRuntime(_Camel):

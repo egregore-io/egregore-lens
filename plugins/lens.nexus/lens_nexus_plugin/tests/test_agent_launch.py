@@ -172,14 +172,7 @@ def test_agent_launch_project_and_role_ride_gateway_metadata(monkeypatch):
         return {}
 
     async def get_json(path, **_kwargs):
-        assert path.endswith("/metadata")
-        return {
-            "metadata": {
-                "kind": "agent",
-                "otherConsumer": {"preserve": True},
-                "lens": {"color": "blue"},
-            }
-        }
+        raise AssertionError(f"unexpected redundant GET during narrow metadata patch: {path}")
 
     monkeypatch.setattr(backend, "_launch_via_cli_parity_ingress", fake_launch)
     monkeypatch.setattr(backend, "_get", get_json)
@@ -201,9 +194,7 @@ def test_agent_launch_project_and_role_ride_gateway_metadata(monkeypatch):
             "/api/v1/agents/hana2/metadata",
             {
                 "metadata": {
-                    "kind": "agent",
-                    "otherConsumer": {"preserve": True},
-                    "lens": {"color": "blue", "project": "wires"},
+                    "lens": {"project": "wires"},
                 },
             },
         )
@@ -215,14 +206,12 @@ def test_agent_launch_project_and_role_ride_gateway_metadata(monkeypatch):
             object(),
         )
     )
-    # Role is ALSO metadata (Earl) — same bag, same intent.
+    # Role is ALSO metadata (Earl) — narrow RFC 7396 merge patch preserves siblings server-side.
     assert metadata_requests[1] == (
         "/api/v1/agents/rev/metadata",
         {
             "metadata": {
-                "kind": "agent",
-                "otherConsumer": {"preserve": True},
-                "lens": {"color": "blue", "role": "reviewer"},
+                "lens": {"role": "reviewer"},
             },
         },
     )

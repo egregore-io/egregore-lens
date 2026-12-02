@@ -3399,3 +3399,132 @@ button.nx-project-link-main:focus-visible {
 .nx-adp-muted {
   color: var(--lens-text-muted);
 }
+
+/* -- T-646: Quiet agent job role metadata & inline assignment -------------- */
+.nx-job-role-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--lens-radius-full);
+  flex: none;
+  display: inline-block;
+}
+
+.nx-agent-meta-line {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-size: calc(var(--lens-font-ui-size) * 0.78);
+  color: var(--lens-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nx-agent-meta-role {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--lens-text-secondary);
+  font-weight: 500;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nx-agent-meta-model {
+  font-family: var(--lens-font-mono);
+  font-size: calc(var(--lens-font-ui-size) * 0.74);
+  color: var(--lens-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.nx-adp-meta-row--role {
+  position: relative;
+  align-items: center;
+}
+
+.nx-adp-role-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.nx-adp-role-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  margin-right: -4px;
+  border-radius: var(--lens-radius-md);
+  border: 1px solid var(--lens-border-default);
+  background: var(--lens-bg-tertiary);
+  color: var(--lens-text-primary);
+  font: inherit;
+  font-size: calc(var(--lens-font-ui-size) * 0.78);
+  font-weight: 520;
+  cursor: pointer;
+  max-width: 100%;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+
+.nx-adp-role-trigger:hover,
+.nx-adp-role-trigger[aria-expanded="true"] {
+  background: var(--lens-bg-hover);
+  border-color: var(--lens-border-focus);
+}
+
+.nx-adp-role-chev {
+  color: var(--lens-text-muted);
+  flex: none;
+}
+
+.nx-adp-role-menu {
+  z-index: calc(var(--lens-z-popover) + 10);
+  width: 220px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.nx-adp-role-error {
+  margin-top: 4px;
+  font-size: calc(var(--lens-font-ui-size) * 0.74);
+  color: var(--lens-danger);
+  text-align: right;
+}
+
+.nx-adp-auth-readonly code {
+  color: var(--lens-text-secondary);
+  background: var(--lens-surface-inset);
+  border: 1px solid var(--lens-border-subtle);
+  border-radius: var(--lens-radius-xs);
+  padding: 0 5px;
+  font-family: var(--lens-font-mono);
+  font-size: calc(var(--lens-font-ui-size) * 0.72);
+}
+
+.nx-menu-role-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  width: 100%;
+}
+
+.nx-menu-role-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1 1 auto;
+}
+
+.nx-menu-role-check {
+  flex: none;
+  margin-left: auto;
+  color: var(--lens-text-primary);
+}

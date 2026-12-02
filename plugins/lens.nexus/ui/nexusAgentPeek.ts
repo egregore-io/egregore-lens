@@ -531,9 +531,16 @@ export function createNexusAgentPeekSession(
       runtimeStopped,
     );
 
+    const authRole =
+      member.tier?.trim() ||
+      member.kind?.trim() ||
+      (member.agent === "human" ? "human" : "agent");
+
     return {
       name: member.name,
       harness: member.agent || null,
+      jobRole: member.jobRole?.trim() || null,
+      authRole,
       state,
       work: sourceLive ? member.currentWork?.trim() || null : null,
       liveTool,

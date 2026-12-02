@@ -2179,3 +2179,51 @@ code .lens-refchip .lens-refchip-avatar {
   white-space: nowrap;
   min-width: 0;
 }
+
+.lens-agent-peek-roles {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--lens-space-2) var(--lens-space-3);
+  padding: var(--lens-space-1) 0 var(--lens-space-2);
+  border-top: 1px solid var(--lens-border-subtle);
+  font-size: calc(var(--lens-font-ui-size) * 0.76);
+  color: var(--lens-text-muted);
+}
+
+.lens-agent-peek-role-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.lens-agent-peek-role-key {
+  color: var(--lens-text-muted);
+}
+
+.lens-agent-peek-role-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--lens-radius-full);
+  flex: none;
+  display: inline-block;
+}
+
+.lens-agent-peek-role-val {
+  color: var(--lens-text-secondary);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lens-agent-peek-auth-code {
+  color: var(--lens-text-secondary);
+  background: var(--lens-surface-inset);
+  border: 1px solid var(--lens-border-subtle);
+  border-radius: var(--lens-radius-xs);
+  padding: 0 5px;
+  font-family: var(--lens-font-mono);
+  font-size: calc(var(--lens-font-ui-size) * 0.72);
+}

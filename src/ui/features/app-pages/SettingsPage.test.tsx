@@ -116,4 +116,26 @@ describe("SettingsPage contribution shell", () => {
 
     expect(screen.getByText("Plugin settings content")).toBeTruthy();
   });
+
+  it("renders the native Job roles settings section when registered", () => {
+    clearSettingsContributionsForTest();
+    settingsState.section = "job-roles";
+    registerSettingsContribution({
+      id: "core.job-roles",
+      owner: "core",
+      title: "Job roles",
+      category: "core",
+      route: { pageId: "job-roles" },
+      rail: { label: "Job roles", icon: "job-roles", order: 32 },
+      dataBoundary: { kind: "local" },
+      render: { componentId: "job-roles" },
+    });
+
+    render(<SettingsRailPane />);
+    expect(screen.getByTestId("settings-nav-job-roles")).toBeTruthy();
+
+    render(<SettingsContentPane />);
+    expect(screen.getByRole("heading", { level: 1, name: /^job roles$/i })).toBeTruthy();
+    expect(screen.getByLabelText("New job role name")).toBeTruthy();
+  });
 });

@@ -29,6 +29,7 @@ import type { ProjectFleetLinkMember } from "@/ui/extensions/projects-dashboard/
 import { useProjectLinkedFleetAndLinks } from "@/ui/extensions/projects-dashboard/useProjectLinkedFleet";
 import { useProjectRailAgentsChannels } from "@/ui/extensions/projects-dashboard/ProjectRailAgentsChannels";
 import { PresentationMarkView } from "@/ui/workbench/chrome/header/PresentationMark";
+import { resolveJobRole, useJobRoles } from "@/stores/workbench/appChrome/jobRolesSettings";
 
 type ProjectSessionGroup = {
   project: ProjectMeta;
@@ -787,6 +788,8 @@ function FleetLinkRow({
   member: ProjectFleetLinkMember;
   onOpen: () => void;
 }) {
+  const jobRoles = useJobRoles();
+  const resolvedJobRole = resolveJobRole(jobRoles, member.jobRole);
   // Provider detail (e.g. a harness) when given, else the declared label.
   // Presence is the dot; a state word appears only when not online.
   const secondary = member.detail ?? member.kindLabel;
@@ -794,6 +797,9 @@ function FleetLinkRow({
   // The row owns the focus; the mark is not a tab stop of its own, so the
   // row's focus also shows the mark's tooltip.
   const [focused, setFocused] = useState(false);
+  const hoverTitle = resolvedJobRole
+    ? `${member.label} · ${resolvedJobRole.label} · Open in ${member.providerTitle}`
+    : `Open in ${member.providerTitle}`;
   return (
     <button
       type="button"
@@ -802,8 +808,8 @@ function FleetLinkRow({
       data-status={member.state}
       data-live={member.live ? "true" : "false"}
       disabled={!member.openable}
-      aria-label={[member.label, secondary, member.statusLabel].join(", ")}
-      title={`Open in ${member.providerTitle}`}
+      aria-label={[member.label, resolvedJobRole?.label, secondary, member.statusLabel].filter(Boolean).join(", ")}
+      title={hoverTitle}
       onClick={onOpen}
       onFocus={() => setFocused(true)}
       onBlur={() => setFocused(false)}

@@ -1,7 +1,15 @@
 import type { SessionModelBinding } from "./sessionModelState";
 
 type NativeValue = { id: string; label: string; description?: string };
-export type NativeChoice = NativeValue & { configId?: string; efforts?: string[]; offerKey?: string };
+export type EffortAvailability = "available" | "unavailable" | "unsupported";
+export type NativeChoice = NativeValue & {
+  configId?: string;
+  efforts?: string[];
+  effortAvailability?: EffortAvailability;
+  resolvedModelId?: string;
+  alias?: boolean;
+  offerKey?: string;
+};
 export type NativeModelObservation = { kind: "configured" | "responseReported"; modelId: string; source: string; observedAt: number; effort?: string };
 export type NativeSwitchFact = { modelId: string; observedAt: number; requestedModelId?: string; effort?: string; requestId?: number; bindingId?: string };
 export type NativeSwitchWait = "waiting_for_turn" | "waiting_for_composer";
@@ -41,8 +49,13 @@ export type AcpModelCatalog = {
   options: NativeConfigOption[];
   displayModels: NativeValue[];
   choices: NativeChoice[];
+  effortAvailability?: EffortAvailability;
   readOnlyReason: string | null;
 };
+
+function isEffortAvailability(value: unknown): value is EffortAvailability {
+  return value === "available" || value === "unavailable" || value === "unsupported";
+}
 
 function object(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -126,6 +139,10 @@ export function parseAcpModelCatalog(
 
   const choices: NativeChoice[] = [];
   const headed = object(payload.modelCatalog);
+  const topEffortAvailability = payload.effortAvailability ?? headed?.effortAvailability;
+  if (topEffortAvailability !== undefined && topEffortAvailability !== null && !isEffortAvailability(topEffortAvailability)) {
+    return null;
+  }
   if (payload.backend === "headed" && headed) {
     if (!text(headed.source) || !Array.isArray(headed.options)
       || (headed.globalDefaultRisk !== undefined && typeof headed.globalDefaultRisk !== "boolean")
@@ -134,9 +151,25 @@ export function parseAcpModelCatalog(
       const option = object(raw);
       if (!option || !text(option.modelId) || typeof option.name !== "string"
         || !Array.isArray(option.efforts) || !option.efforts.every(v => typeof v === "string")
-        || (option.alias !== undefined && typeof option.alias !== "boolean")) return null;
+        || (option.alias !== undefined && typeof option.alias !== "boolean")
+        || (option.effortAvailability !== undefined && option.effortAvailability !== null && !isEffortAvailability(option.effortAvailability))
+        || (option.resolvedModelId !== undefined && option.resolvedModelId !== null && typeof option.resolvedModelId !== "string")
+        || (option.resolvedModel !== undefined && option.resolvedModel !== null && typeof option.resolvedModel !== "string")) return null;
+      const resolvedModelId = text(option.resolvedModelId)
+        ? option.resolvedModelId
+        : text(option.resolvedModel)
+          ? option.resolvedModel
+          : undefined;
       if (payload.availability === "available" && payload.methods.includes("_nexus/session/queue_model_switch")) {
-        choices.push({ id: option.modelId, label: option.name || option.modelId, efforts: option.efforts });
+        choices.push({
+          id: option.modelId,
+          label: option.name || option.modelId,
+          efforts: option.efforts,
+          ...(isEffortAvailability(option.effortAvailability) ? { effortAvailability: option.effortAvailability } : {}),
+          ...(resolvedModelId ? { resolvedModelId } : {}),
+          ...(option.alias === true ? { alias: true } : {}),
+          ...(text(option.description) ? { description: option.description } : {}),
+        });
       }
     }
   }
@@ -201,7 +234,9 @@ export function parseAcpModelCatalog(
     : currentIds.length === 1 ? currentIds[0] : null;
   const isEffort = (option: Record<string, unknown> | null) => option?.type === "select" &&
     (option.category === "thought_level" ||
-      (option.category == null && (option.id === "reasoning" || option.id === "effort")));
+      ((option.category == null || option.category === "" || option.category === "other") &&
+        typeof option.id === "string" &&
+        /^(reasoning|reasoning_effort|effort|thought_level|thinking_level)$/i.test(option.id)));
   const effort = payload.configOptions.map(object).find(isEffort);
   // Every other select the agent offers besides its model, such as a mode.
   // Model selectors stay on the model list; booleans need a native opt-in.
@@ -238,6 +273,7 @@ export function parseAcpModelCatalog(
     ...(typeof headed?.note === "string" ? { note: headed.note } : {}),
     current: displayed(currentId, displayModels), displayModels,
     effort: displayed(effort?.currentValue, values(effort ?? null)), options, choices: uniqueChoices,
+    ...(isEffortAvailability(topEffortAvailability) ? { effortAvailability: topEffortAvailability } : {}),
     readOnlyReason: uniqueChoices.length ? null : payload.reason === "native_model_configuration_unverified"
       ? "Model switching is disabled until it is verified for this agent."
       : "Switching models from Lens is not wired for this agent yet",

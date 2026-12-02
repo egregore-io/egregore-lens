@@ -746,11 +746,17 @@ export function createNexusSessionModelProfile(options: {
   const receiptCatalog = julyCatalog && receipt?.runtimeId === julyCatalog.runtimeId
     && receipt.catalogRevision === julyCatalog.catalogRevision && receipt.adapterGeneration === julyCatalog.adapterGeneration
     ? julyCatalog : null;
-  const agyResponseChoice = reported?.brand === "agy" && reportCatalog?.choices.find(choice =>
-    choice.efforts?.some(level => reported.modelId === `${choice.id}-${level}`));
+  const agyResponseChoice = reported && reportCatalog?.backend === "headed"
+    ? reportCatalog.choices.find(choice =>
+        choice.efforts?.some(level => reported.modelId === `${choice.id}-${level}`))
+    : undefined;
+  const headedMatch = catalog && catalogCurrent && catalog.backend === "headed"
+    ? resolveHeadedActiveChoice(catalog, configured?.id ?? activeId ?? null)
+    : null;
   const currentLabel = reported
     ? reportCatalog?.displayModels.find(model => model.id === reported.modelId)?.label
       ?? (agyResponseChoice ? agyResponseChoice.label : undefined)
+      ?? headedMatch?.choice.label
       ?? julyModelLabel(boundCatalog, reported.modelId)
     : configured?.label ?? (receipt && julyModelLabel(receiptCatalog, receipt.modelId));
   // Desired state carries the catalog revision but no runtime or adapter identity.
@@ -766,8 +772,9 @@ export function createNexusSessionModelProfile(options: {
   else currentTitle = readOnly ? "No model reported." : "No model selected.";
   if (reported && configured && reported.modelId !== configured.id) currentTitle += ` Configured ${configured.label} for the next turn.`;
   if (effort) currentTitle += ` Configured effort is ${effort.label}.`;
-  const headedEffort = !effort && catalog?.backend === "headed" && catalog.reported?.effort
-    && catalog.reported.modelId === activeId ? catalog.reported.effort : undefined;
+  const headedEffort = !effort && headedMatch?.effort ? headedMatch.effort
+    : !effort && catalog?.backend === "headed" && catalog.reported?.effort
+      && catalog.reported.modelId === activeId ? catalog.reported.effort : undefined;
   if (headedEffort) currentTitle += ` Effort is ${formatEffortLabel(headedEffort)}.`;
   if (nativeRequest) {
     const choiceLabel = catalog?.displayModels.find(value => value.id === nativeRequest.modelId)?.label ?? nativeRequest.modelId;
@@ -792,9 +799,12 @@ export function createNexusSessionModelProfile(options: {
   const refresh = async () => {
     await options.refreshCatalog();
   };
+  const activeAliasVersion = headedMatch?.aliasMatch && activeId && headedMatch.choice.id !== activeId
+    ? { choiceId: headedMatch.choice.id, version: activeId }
+    : undefined;
   const liveModelGroups = catalogError
     ? undefined
-    : snapshotModelGroups(options.snapshot, Boolean(options.configureNative), options.runtimeSnapshot);
+    : snapshotModelGroups(options.snapshot, Boolean(options.configureNative), options.runtimeSnapshot, activeAliasVersion);
   return {
     presentation: {
       label: nativeStatusLabel ?? desiredLabel ?? currentLabel ?? undefined,
@@ -809,7 +819,8 @@ export function createNexusSessionModelProfile(options: {
     ...(catalog && catalogCurrent && !catalogError ? {
       modelOptions: sessionModelOptions({
         catalog,
-        modelId: configured?.id ?? activeId ?? null,
+        modelId: headedMatch?.choice.id ?? configured?.id ?? activeId ?? null,
+        observedEffort: headedMatch?.effort ?? undefined,
         busyReason: nativeBusy ? "Wait for the model change to finish." : undefined,
         isRuntimeCurrent: () => catalogRuntimeCurrent(catalog.runtimeId, readRuntimeSnapshot()),
         configureNative: options.configureNative,
@@ -818,8 +829,9 @@ export function createNexusSessionModelProfile(options: {
       }),
     } : {}),
     activeModel: activeId
-      ? { provider: activeId, reasoningEffort: profileEffort(effort?.id) }
+      ? { provider: activeId, reasoningEffort: profileEffort(effort?.id ?? headedEffort) }
       : null,
+    ...(headedMatch ? { activeChoiceId: headedMatch.choice.id } : {}),
     ...(reported ? {
       activeModelDescription: effort ? `${reported.description} · configured effort is ${effort.label}` : reported.description,
       activeModelBrand: reported.brand,
@@ -835,7 +847,7 @@ export function createNexusSessionModelProfile(options: {
     listModelGroups: async () => {
       const snapshot = await options.refreshCatalog();
       if (snapshot.catalogError) throw new Error(snapshot.catalogError);
-      return snapshotModelGroups(snapshot, Boolean(options.configureNative), readRuntimeSnapshot()) ?? [];
+      return snapshotModelGroups(snapshot, Boolean(options.configureNative), readRuntimeSnapshot(), activeAliasVersion) ?? [];
     },
     refreshProfiles: refresh,
     setApiMode() {
@@ -884,26 +896,30 @@ export function createNexusSessionModelProfile(options: {
 export function sessionModelOptions(input: {
   catalog: AcpModelCatalog;
   modelId: string | null;
+  observedEffort?: string;
   busyReason?: string;
   isRuntimeCurrent?(): boolean;
   configureNative?(choice: NativeChoice, effort?: string): Promise<void>;
   configureOption?(offer: NativeConfigOption, value: string): Promise<void>;
   programLabel?: string;
 }): ChatModelOptions {
-  const { catalog, modelId, busyReason } = input;
+  const { catalog, modelId, observedEffort, busyReason } = input;
   const bindingKey = catalog.bindingKey;
   const modelLabel = modelId
     ? catalog.displayModels.find(model => model.id === modelId)?.label ?? modelId : undefined;
   const controls: ChatModelOptionControl[] = [];
   let reasoningUnavailableReason: string | undefined;
   if (catalog.backend === "headed") {
-    const choice = modelId ? catalog.choices.find(value => value.id === modelId) : undefined;
+    const resolved = resolveHeadedActiveChoice(catalog, modelId);
+    const choice = resolved?.choice;
     const efforts = choice?.efforts ?? [];
     const configureNative = input.configureNative;
     if (choice && efforts.length > 0 && configureNative) {
-      const current = catalog.reported?.modelId === modelId && catalog.reported.effort
-        ? catalog.reported.effort
-        : catalog.switchFacts.confirmed?.modelId === modelId ? catalog.switchFacts.confirmed.effort ?? null : null;
+      const current = observedEffort
+        ?? resolved?.effort
+        ?? (catalog.reported?.modelId === choice.id && catalog.reported.effort
+          ? catalog.reported.effort
+          : catalog.switchFacts.confirmed?.modelId === choice.id ? catalog.switchFacts.confirmed.effort ?? null : null);
       controls.push({
         id: "effort", label: "Reasoning", role: "reasoning",
         ...(choice.offerKey ? { offerKey: choice.offerKey } : {}),
@@ -918,6 +934,10 @@ export function sessionModelOptions(input: {
           return configureNative(choice, effort);
         },
       });
+    } else if ((choice?.effortAvailability ?? catalog.effortAvailability) === "unsupported") {
+      reasoningUnavailableReason = `${modelLabel ?? input.programLabel ?? "This model"} doesn't support effort levels.`;
+    } else if ((choice?.effortAvailability ?? catalog.effortAvailability) === "unavailable") {
+      reasoningUnavailableReason = `Effort levels are unavailable for ${modelLabel ?? input.programLabel ?? "this session"} right now.`;
     } else if (catalog.choices.length > 0 && catalog.choices.every(value => !value.efforts?.length)) {
       reasoningUnavailableReason = `${input.programLabel ?? "This agent"} doesn't tell Lens its effort levels, so effort can't be set from here yet.`;
     } else if (!choice) {
@@ -1002,20 +1022,94 @@ function composerReportedModel(snapshot: RuntimeSnapshotState | null | undefined
   return null;
 }
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function resolveHeadedActiveChoice(
+  catalog: AcpModelCatalog,
+  activeId: string | null,
+): { choice: NativeChoice; effort: string | null; aliasMatch: boolean } | null {
+  if (!activeId || catalog.backend !== "headed") return null;
+  const exact = catalog.choices.find((value) => value.id === activeId);
+  if (exact) {
+    const effort =
+      catalog.reported?.modelId === exact.id && catalog.reported.effort
+        ? catalog.reported.effort
+        : catalog.switchFacts.confirmed?.modelId === exact.id
+          ? catalog.switchFacts.confirmed.effort ?? null
+          : null;
+    return { choice: exact, effort, aliasMatch: false };
+  }
+  // Effort-suffixed response ids (e.g. Antigravity's "<modelId>-<effort>").
+  const suffixed = catalog.choices.flatMap((choice) => {
+    const level = choice.efforts?.find((candidate) => activeId === `${choice.id}-${candidate}`);
+    return level ? [{ choice, level }] : [];
+  });
+  if (suffixed.length === 1) {
+    const { choice, level } = suffixed[0]!;
+    const reportedEffort =
+      (catalog.reported?.modelId === choice.id || catalog.reported?.modelId === activeId) && catalog.reported.effort
+        ? catalog.reported.effort
+        : null;
+    return { choice, effort: reportedEffort ?? level, aliasMatch: false };
+  }
+  // Explicit resolvedModelId match (e.g. Claude CLI initialize rows and "default").
+  // When both an explicit row and "default" resolve to the same concrete model,
+  // prefer the explicit non-default choice so exactly one row is highlighted.
+  const resolvedMatches = catalog.choices.filter((choice) => choice.resolvedModelId === activeId);
+  if (resolvedMatches.length > 0) {
+    const explicit = resolvedMatches.filter((choice) => choice.id !== "default");
+    const chosen = explicit.length === 1 ? explicit[0] : resolvedMatches.length === 1 ? resolvedMatches[0] : null;
+    if (chosen) {
+      return {
+        choice: chosen,
+        effort: catalog.reported?.effort ?? null,
+        aliasMatch: chosen.id !== activeId,
+      };
+    }
+  }
+  // Unambiguous family-alias match when a headed harness reports a versioned model id.
+  const aliasMatches = catalog.choices.filter((choice) => {
+    if (!choice.alias || !choice.id.trim()) return false;
+    const token = new RegExp(`(?:^|[-_/:])${escapeRegExp(choice.id)}(?:$|[-_/:])`, "i");
+    return token.test(activeId);
+  });
+  if (aliasMatches.length === 1) {
+    return {
+      choice: aliasMatches[0]!,
+      effort: catalog.reported?.effort ?? null,
+      aliasMatch: true,
+    };
+  }
+  return null;
+}
+
 function snapshotModelGroups(
   snapshot: SessionModelSnapshot,
   configureNative: boolean,
   runtimeSnapshot: RuntimeSnapshotState | null | undefined,
+  activeAliasVersion?: { choiceId: string; version: string },
 ): ProviderGroup[] | undefined {
   const acpCatalog = configureNative ? snapshot.acpCatalog : null;
   const catalog = acpCatalog ?? snapshot.catalog;
   if (!catalog || !catalogRuntimeCurrent(catalog.runtimeId, runtimeSnapshot)) return undefined;
   if (acpCatalog) {
-    return acpCatalog.choices.map((choice) => ({
-      provider: choice.id,
-      available: true,
-      models: [{ id: choice.id, label: choice.label, model: choice.id, catalogOffer: choice.offerKey }],
-    }));
+    return acpCatalog.choices.map((choice) => {
+      const version = choice.resolvedModelId
+        ?? (activeAliasVersion?.choiceId === choice.id ? activeAliasVersion.version : undefined);
+      return {
+        provider: choice.id,
+        available: true,
+        models: [{
+          id: choice.id,
+          label: choice.label,
+          model: choice.id,
+          catalogOffer: choice.offerKey,
+          ...(version && version !== choice.id ? { version } : {}),
+        }],
+      };
+    });
   }
   return sessionModelGroups(snapshot.catalog);
 }

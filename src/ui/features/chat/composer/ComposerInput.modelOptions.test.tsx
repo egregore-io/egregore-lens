@@ -688,12 +688,69 @@ describe("composer model options column", () => {
     expect(document.activeElement).toBe(low);
   });
 
-  it("says why there are no levels instead of hiding the row", async () => {
+  it("says why there are no levels visibly instead of rendering dead placeholder buttons (T-817)", async () => {
     composer({ modelOptions: { controls: [], reasoningUnavailableReason: "Claude Code doesn't tell Lens its effort levels." } });
     openMenu();
     const off = await screen.findByTestId("composer-model-effort-off");
     expect(off.getAttribute("title")).toBe("Claude Code doesn't tell Lens its effort levels.");
     expect(off.getAttribute("aria-label")).toBe("Claude Code doesn't tell Lens its effort levels.");
+    expect(off.textContent).toBe("Claude Code doesn't tell Lens its effort levels.");
+    expect(off.textContent).not.toContain("Extra");
+  });
+
+  it("preserves exact harness effort labels without rewriting Extra High to Extra (T-817)", async () => {
+    const select = vi.fn();
+    composer({
+      modelOptions: {
+        modelLabel: "GPT-5.5",
+        controls: [{
+          id: "effort",
+          label: "Effort",
+          role: "reasoning",
+          current: "xhigh",
+          select,
+          choices: [
+            { id: "low", label: "Low" },
+            { id: "medium", label: "Medium" },
+            { id: "high", label: "High" },
+            { id: "xhigh", label: "Extra High" },
+          ],
+        }],
+      },
+    });
+    openMenu();
+    const extraHigh = await screen.findByRole("menuitemradio", { name: "Extra High" });
+    expect(extraHigh.textContent).toBe("Extra High");
+    expect(extraHigh.getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("checks the current choice via activeChoiceId, shows model version, and renders consistent marks including Fable (T-817)", async () => {
+    const claudeGroups = [
+      { provider: "opus", available: true, models: [{ id: "opus", label: "Opus", model: "opus" }] },
+      {
+        provider: "fable",
+        available: true,
+        models: [{ id: "fable", label: "Fable", model: "fable", version: "claude-fable-5-2" }],
+      },
+      { provider: "mystery", available: true, models: [{ id: "mystery-1", label: "Mystery", model: "mystery-1" }] },
+    ];
+    composer({
+      activeModel: { provider: "claude-fable-5-2", reasoningEffort: "auto" },
+      activeChoiceId: "fable",
+      presentation: { label: "claude-fable-5-2", title: "Running claude-fable-5-2.", readOnly: false },
+      modelGroups: claudeGroups,
+      listModelGroups: vi.fn(async () => claudeGroups),
+    });
+    const chip = screen.getByRole("button", { name: /claude-fable-5-2/i });
+    fireEvent.pointerDown(chip, { button: 0, ctrlKey: false });
+    fireEvent.click(chip);
+    const fableRow = await screen.findByRole("menuitemcheckbox", { name: /Fable/ });
+    expect(fableRow.getAttribute("aria-checked")).toBe("true");
+    expect(fableRow.textContent).toContain("claude-fable-5-2");
+    expect(fableRow.querySelector("svg.lens-composer-model-mark")).toBeTruthy();
+
+    const mysteryRow = screen.getByRole("menuitemcheckbox", { name: /Mystery/ });
+    expect(mysteryRow.querySelector(".lens-composer-model-mark-fallback")).toBeTruthy();
   });
 
   it("disables locked levels and shows the reason", async () => {
@@ -893,12 +950,15 @@ describe("slash command list (T-522)", () => {
   });
 });
 
-describe("model marks (T-525)", () => {
-  it("reads the maker off the model id when the group key is not a mark", async () => {
+describe("model marks (T-525 / T-817)", () => {
+  it("reads the maker off the model id including Fable and falls back to harness brand", async () => {
     const { modelMarkKey } = await import("./modelMark");
     expect(modelMarkKey("gemini-4-neon", "gemini-4-neon")).toBe("gemini");
     expect(modelMarkKey("claude-opus-5-5", "claude-opus-5-5")).toBe("claude");
+    expect(modelMarkKey("fable", "fable")).toBe("claude");
+    expect(modelMarkKey("claude-fable-5-2", "claude-fable-5-2")).toBe("claude");
     expect(modelMarkKey("gpt-5.5", "gpt-5.5")).toBe("openai");
     expect(modelMarkKey("anthropic", "anything")).toBe("anthropic");
+    expect(modelMarkKey("opaque-alias", "opaque-alias", "claude")).toBe("claude");
   });
 });

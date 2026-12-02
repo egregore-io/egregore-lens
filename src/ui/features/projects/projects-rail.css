@@ -153,9 +153,21 @@
     height: 34px;
   }
 
+  /* v23: "where you are" carries the accent — a wash plus a short bar on the
+     plate's inner edge. Nothing else in the rail uses the accent. */
   .lens-spine-btn[data-rail-active="true"] {
-    background: color-mix(in srgb, var(--lens-text-primary) 8%, transparent);
+    background: var(--lens-accent-wash);
     color: var(--lens-text-primary);
+  }
+
+  .lens-spine-btn[data-rail-active="true"]::before {
+    content: "";
+    position: absolute;
+    inset-inline-start: calc(var(--lens-space-2) * -1);
+    inset-block: var(--lens-space-2);
+    width: 3px;
+    border-radius: 0 var(--lens-radius-xs) var(--lens-radius-xs) 0;
+    background: var(--lens-accent);
   }
 
   .lens-spine-dot {

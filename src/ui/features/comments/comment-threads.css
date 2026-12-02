@@ -1174,4 +1174,96 @@
   .lens-comments[data-tight] .lens-comments-reply-row {
     flex-wrap: wrap;
   }
+
+  /* @mentions (v27 comment dock): chips above the field, the list above it. */
+  .lens-comments-mentions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--lens-space-1);
+    min-width: 0;
+  }
+
+  .lens-comments-mention-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--lens-space-1);
+    min-width: 0;
+    padding-inline: var(--lens-space-1);
+    border: 1px solid var(--lens-border-default);
+    border-radius: var(--lens-radius-pill);
+    color: var(--lens-text-primary);
+    font-size: var(--lens-text-xs);
+  }
+
+  /* Kept, not notified: drawn quieter, with a dashed edge. */
+  .lens-comments-mention-chip[data-notified="false"] {
+    border-style: dashed;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-comments-mention-remove {
+    display: inline-flex;
+    border: 0;
+    border-radius: var(--lens-radius-full);
+    background: transparent;
+    padding: 0;
+    color: var(--lens-text-muted);
+    cursor: pointer;
+  }
+
+  .lens-comments-mention-remove:is(:hover, :focus-visible) {
+    background: var(--lens-bg-hover);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-comments-mention-hint {
+    min-width: 0;
+    color: var(--lens-text-muted);
+    font-size: var(--lens-text-xs);
+  }
+
+  .lens-comments-mention-pop {
+    min-inline-size: 12rem;
+    max-inline-size: 20rem;
+    padding: var(--lens-space-1);
+  }
+
+  .lens-comments-mention-head {
+    padding: var(--lens-space-1) var(--lens-space-2);
+    color: var(--lens-text-muted);
+    font-size: var(--lens-text-micro);
+  }
+
+  .lens-comments-mention-option {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    padding: var(--lens-space-1) var(--lens-space-2);
+    border-radius: var(--lens-radius-sm);
+    color: var(--lens-text-secondary);
+    font-size: var(--lens-text-xs);
+    cursor: pointer;
+  }
+
+  .lens-comments-mention-option:hover {
+    background: var(--lens-bg-hover);
+  }
+
+  .lens-comments-mention-option[data-selected] {
+    background: var(--lens-bg-active);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-comments-mention-sub {
+    margin-inline-start: auto;
+    color: var(--lens-text-faint);
+  }
+
+  .lens-comments-mention-empty {
+    margin: 0;
+    padding: var(--lens-space-1) var(--lens-space-2);
+    color: var(--lens-text-faint);
+    font-size: var(--lens-text-xs);
+  }
 }

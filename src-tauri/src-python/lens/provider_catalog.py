@@ -6,9 +6,64 @@ import logging
 import os
 from typing import Any
 
-from egregore.providers import catalog
-
 logger = logging.getLogger(__name__)
+
+_extensions_loaded = False
+_cc_mod: Any = None
+_codex_mod: Any = None
+_gemini_mod: Any = None
+
+
+def _get_catalog() -> Any:
+    """Lazily import egregore's provider catalog on first use."""
+    from lens.appspace import configure_egregore_appspace
+
+    configure_egregore_appspace()
+    from egregore.providers import catalog
+
+    return catalog
+
+
+def _ensure_extensions_loaded() -> None:
+    global _extensions_loaded, _cc_mod, _codex_mod, _gemini_mod
+    if _extensions_loaded:
+        return
+    _extensions_loaded = True
+    try:
+        import egregore_claude_code as _cc
+
+        _cc_mod = _cc
+        logger.info("[lens] egregore-claude-code extension loaded")
+    except ImportError:
+        _cc_mod = None
+        logger.info("[lens] egregore-claude-code not installed; claude-code disabled")
+
+    try:
+        import egregore_codex as _codex
+
+        _codex_mod = _codex
+        logger.info("[lens] egregore-codex extension loaded")
+    except ImportError:
+        _codex_mod = None
+        logger.info("[lens] egregore-codex not installed; codex disabled")
+
+    try:
+        import egregore_gemini_cli as _gemini
+
+        _gemini_mod = _gemini
+        logger.info("[lens] egregore-gemini-cli extension loaded")
+    except ImportError:
+        _gemini_mod = None
+        logger.info("[lens] egregore-gemini-cli not installed; gemini-cli disabled")
+
+
+def __getattr__(name: str) -> Any:
+    if name in ("_cc", "_codex", "_gemini"):
+        _ensure_extensions_loaded()
+        return {"_cc": _cc_mod, "_codex": _codex_mod, "_gemini": _gemini_mod}[name]
+    if name == "catalog":
+        return _get_catalog()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def _has_credentials(env_vars: list[str]) -> bool:
@@ -37,7 +92,7 @@ def context_window_for_provider(provider: str | None) -> int | None:
     model_id = model_segment or runtime_prefix
     if not model_id:
         return None
-    model = catalog.get_model(model_id)
+    model = _get_catalog().get_model(model_id)
     offerings = list(getattr(model, "offerings", None) or []) if model else []
     if not offerings:
         return None
@@ -71,7 +126,7 @@ def _capability_flags(model_id: str) -> dict[str, bool]:
     the vendor provider. Premium OAuth models are multimodal/reasoning/tool-capable, so
     default to True when the catalog has no row for the id.
     """
-    model = catalog.get_model(model_id)
+    model = _get_catalog().get_model(model_id)
     if model is None:
         return {"attachment": True, "reasoning": True, "tool_call": True}
     return {
@@ -81,30 +136,13 @@ def _capability_flags(model_id: str) -> dict[str, bool]:
     }
 
 
-try:
-    import egregore_claude_code as _cc
-    logger.info("[lens] egregore-claude-code extension loaded")
-except ImportError:
-    _cc = None
-    logger.info("[lens] egregore-claude-code not installed; claude-code disabled")
-
-try:
-    import egregore_codex as _codex
-    logger.info("[lens] egregore-codex extension loaded")
-except ImportError:
-    _codex = None
-    logger.info("[lens] egregore-codex not installed; codex disabled")
-
-try:
-    import egregore_gemini_cli as _gemini
-    logger.info("[lens] egregore-gemini-cli extension loaded")
-except ImportError:
-    _gemini = None
-    logger.info("[lens] egregore-gemini-cli not installed; gemini-cli disabled")
-
-
 def build_catalog() -> list[dict[str, Any]]:
     """Group every models.dev catalog model by provider, plus installed OAuth bridges."""
+    catalog = _get_catalog()
+    _ensure_extensions_loaded()
+    _cc = _cc_mod
+    _codex = _codex_mod
+    _gemini = _gemini_mod
     offerings_by_provider: dict[str, list[Any]] = {}
     for model in catalog.list_models():
         for offering in model.offerings:

@@ -30,6 +30,9 @@ _artifact_process_executor: ProcessPoolExecutor | None = None
 _transcript_process_executor: ProcessPoolExecutor | None = None
 _artifact_executor_lock = threading.Lock()
 _transcript_executor_lock = threading.Lock()
+_artifact_idle_timer: threading.Timer | None = None
+_transcript_idle_timer: threading.Timer | None = None
+_EXECUTOR_IDLE_S = 30.0
 _ERROR_KEY = "__lens_nexus_projection_error__"
 
 _artifact_cache: "OrderedDict[tuple[Any, ...], tuple[int, dict[str, Any]]]" = (
@@ -42,11 +45,11 @@ _artifact_inflight: dict[tuple[int, tuple[Any, ...]], asyncio.Future] = {}
 _transcript_inflight: dict[tuple[int, tuple[Any, ...]], asyncio.Future] = {}
 _artifact_state_lock = threading.Lock()
 _transcript_state_lock = threading.Lock()
-_ARTIFACT_CACHE_LIMIT = 8
-_TRANSCRIPT_CACHE_LIMIT = 32
+_ARTIFACT_CACHE_LIMIT = 4
+_TRANSCRIPT_CACHE_LIMIT = 8
 _READ_SECONDS = 30
 _RESULT_MEMORY_BYTES = 16 * 1024 * 1024
-_CACHE_MEMORY_BYTES = 64 * 1024 * 1024
+_CACHE_MEMORY_BYTES = 8 * 1024 * 1024
 
 
 def _limit_reader_resources() -> None:
@@ -96,9 +99,58 @@ def _new_executor() -> ProcessPoolExecutor:
     )
 
 
+def _cancel_idle_timer_locked(kind: str) -> None:
+    global _artifact_idle_timer, _transcript_idle_timer
+    if kind == "artifact":
+        if _artifact_idle_timer is not None:
+            _artifact_idle_timer.cancel()
+            _artifact_idle_timer = None
+    else:
+        if _transcript_idle_timer is not None:
+            _transcript_idle_timer.cancel()
+            _transcript_idle_timer = None
+
+
+def _retire_idle_executor(kind: str) -> None:
+    global _artifact_process_executor, _transcript_process_executor
+    global _artifact_idle_timer, _transcript_idle_timer
+    if kind == "artifact":
+        with _artifact_state_lock:
+            if _artifact_inflight:
+                return
+        with _artifact_executor_lock:
+            _artifact_idle_timer = None
+            executor, _artifact_process_executor = _artifact_process_executor, None
+    else:
+        with _transcript_state_lock:
+            if _transcript_inflight:
+                return
+        with _transcript_executor_lock:
+            _transcript_idle_timer = None
+            executor, _transcript_process_executor = _transcript_process_executor, None
+    if executor is not None:
+        executor.shutdown(wait=False, cancel_futures=False)
+
+
+def _schedule_idle_retirement(kind: str) -> None:
+    global _artifact_idle_timer, _transcript_idle_timer
+    delay = max(0.01, float(_EXECUTOR_IDLE_S))
+    lock = _artifact_executor_lock if kind == "artifact" else _transcript_executor_lock
+    with lock:
+        _cancel_idle_timer_locked(kind)
+        timer = threading.Timer(delay, _retire_idle_executor, args=(kind,))
+        timer.daemon = True
+        if kind == "artifact":
+            _artifact_idle_timer = timer
+        else:
+            _transcript_idle_timer = timer
+        timer.start()
+
+
 def _artifact_executor() -> ProcessPoolExecutor:
     global _artifact_process_executor
     with _artifact_executor_lock:
+        _cancel_idle_timer_locked("artifact")
         if _artifact_process_executor is None:
             _artifact_process_executor = _new_executor()
         return _artifact_process_executor
@@ -107,6 +159,7 @@ def _artifact_executor() -> ProcessPoolExecutor:
 def _transcript_executor() -> ProcessPoolExecutor:
     global _transcript_process_executor
     with _transcript_executor_lock:
+        _cancel_idle_timer_locked("transcript")
         if _transcript_process_executor is None:
             _transcript_process_executor = _new_executor()
         return _transcript_process_executor
@@ -115,8 +168,10 @@ def _transcript_executor() -> ProcessPoolExecutor:
 def _shutdown_executors() -> None:
     global _artifact_process_executor, _transcript_process_executor
     with _artifact_executor_lock:
+        _cancel_idle_timer_locked("artifact")
         artifact, _artifact_process_executor = _artifact_process_executor, None
     with _transcript_executor_lock:
+        _cancel_idle_timer_locked("transcript")
         transcript, _transcript_process_executor = _transcript_process_executor, None
     for executor in (artifact, transcript):
         if executor is not None:
@@ -296,6 +351,10 @@ async def _coalesced_read(
             with lock:
                 if inflight.get(inflight_key) is future:
                     inflight.pop(inflight_key, None)
+        if cache is _artifact_cache:
+            _schedule_idle_retirement("artifact")
+        elif cache is _transcript_cache:
+            _schedule_idle_retirement("transcript")
     error = value[1].get(_ERROR_KEY)
     if isinstance(error, str):
         raise RuntimeError(error)

@@ -268,6 +268,9 @@ def build_agent(
     }
 
     # --- build the egregore Agent ---
+    from lens.appspace import configure_egregore_appspace
+
+    configure_egregore_appspace()
     from egregore import Agent  # lazy
 
     composed_instructions = _compose_scaffold_runtime_instructions(

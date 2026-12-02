@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import sys
 import time
 import uuid
 
@@ -77,6 +78,39 @@ class ProfileBootstrap:
     def __init__(self, store: ProfileStore) -> None:
         self.store = store
 
+    def _write_profile_lazy_sync(self, profile_id: str, data: dict) -> None:
+        """Persist a bootstrapped profile without eagerly importing egregore at startup.
+
+        If ``egregore`` is not yet loaded and ``store.sync_to_egregore`` is enabled,
+        defer syncing into Egregore's profile store until Egregore first boots.
+        """
+        if self.store.sync_to_egregore and "egregore" not in sys.modules:
+            self.store.write_profile(profile_id, data, sync_to_egregore=False)
+            store = self.store
+
+            def _sync() -> None:
+                latest = store.read_profile(profile_id)
+                if latest is not None:
+                    store.sync_agent_profile(profile_id, latest)
+
+            appspace.register_on_egregore_configured(_sync)
+            return
+        self.store.write_profile(profile_id, data)
+
+    def _write_scaffold_profile_lazy_sync(self, profile_id: str, data: dict) -> None:
+        if self.store.sync_to_egregore and "egregore" not in sys.modules:
+            self.store.write_scaffold_profile(profile_id, data, sync_to_egregore=False)
+            store = self.store
+
+            def _sync() -> None:
+                latest = store.read_scaffold_profile(profile_id)
+                if latest is not None:
+                    store.sync_scaffold_profile(profile_id, latest)
+
+            appspace.register_on_egregore_configured(_sync)
+            return
+        self.store.write_scaffold_profile(profile_id, data)
+
     # ------------------------------------------------------------------
     # Starter-profile seeding (replaces the old ensure_default_profile)
     # ------------------------------------------------------------------
@@ -133,7 +167,7 @@ class ProfileBootstrap:
             return
         new_id = uuid.uuid4().hex
         bundle = self._make_starter_bundle(new_id)
-        self.store.write_profile(new_id, bundle)
+        self._write_profile_lazy_sync(new_id, bundle)
         state = self.store.read_state()
         state["active_profile_id"] = new_id
         self.store.write_state(state)
@@ -143,7 +177,7 @@ class ProfileBootstrap:
         """Seed the selectable vision-capable opencode-go profile for E2E checks."""
         if self.store.read_profile(QWEN_VISION_PROFILE_ID) is not None:
             return
-        self.store.write_profile(QWEN_VISION_PROFILE_ID, self._make_qwen_vision_bundle())
+        self._write_profile_lazy_sync(QWEN_VISION_PROFILE_ID, self._make_qwen_vision_bundle())
         logger.info("[profile] bootstrapped multimodal test profile id=%s", QWEN_VISION_PROFILE_ID)
 
     # ------------------------------------------------------------------
@@ -272,7 +306,7 @@ class ProfileBootstrap:
             if existing.get("name") != "default":
                 existing["name"] = "default"
                 existing["updated_at"] = int(time.time() * 1000)
-                self.store.write_scaffold_profile(DEFAULT_SCAFFOLD_PROFILE_ID, existing)
+                self._write_scaffold_profile_lazy_sync(DEFAULT_SCAFFOLD_PROFILE_ID, existing)
             return
         now = int(time.time() * 1000)
         data: dict = {
@@ -286,7 +320,7 @@ class ProfileBootstrap:
             "created_at": now,
             "updated_at": now,
         }
-        self.store.write_scaffold_profile(DEFAULT_SCAFFOLD_PROFILE_ID, data)
+        self._write_scaffold_profile_lazy_sync(DEFAULT_SCAFFOLD_PROFILE_ID, data)
         logger.info("[scaffold-profile] bootstrapped default scaffold profile")
 
     def heal_shell_tool_management(self) -> None:

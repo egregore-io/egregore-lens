@@ -280,6 +280,7 @@ _HEALTH_TTL_S = 10.0
 # A failed probe is cached far shorter than a healthy one so a single false
 # negative can't blank out commands for a full TTL window.
 _HEALTH_FAIL_TTL_S = 2.0
+_HEALTH_CACHE_LIMIT = 64
 _health_cache: dict[str, tuple[float, bool]] = {}
 _health_inflight: dict[str, asyncio.Task[bool]] = {}
 
@@ -319,7 +320,16 @@ async def _run_gateway_health_probe(url: str) -> bool:
         healthy = response.status_code < 500
     except httpx.HTTPError:
         healthy = False
-    _health_cache[url] = (time.monotonic(), healthy)
+    now = time.monotonic()
+    _health_cache[url] = (now, healthy)
+    if len(_health_cache) > _HEALTH_CACHE_LIMIT:
+        for stale_url, (checked_at, was_healthy) in list(_health_cache.items()):
+            ttl = _HEALTH_TTL_S if was_healthy else _HEALTH_FAIL_TTL_S
+            if stale_url != url and (now - checked_at) >= ttl:
+                _health_cache.pop(stale_url, None)
+        while len(_health_cache) > _HEALTH_CACHE_LIMIT:
+            oldest_url = next(iter(_health_cache))
+            _health_cache.pop(oldest_url, None)
     return healthy
 
 
@@ -1407,7 +1417,12 @@ class NexusBackend:
             raise PluginCommandError("Gateway HTTP source changed before pool publication", kind="user")
         if len(pool) >= 8:
             oldest_key = next(iter(pool))
-            pool.pop(oldest_key, None)
+            evicted = pool.pop(oldest_key, None)
+            if evicted is not None and not evicted.is_closed:
+                try:
+                    asyncio.get_running_loop().create_task(evicted.aclose())
+                except RuntimeError:
+                    pass
         pool[pool_key] = client
         return client, url
 

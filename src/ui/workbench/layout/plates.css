@@ -213,9 +213,13 @@
   margin-inline-end: var(--lens-plate-gap);
 }
 
+/* Narrow overlays sit above the app header (z 50; its main strip spans
+   their width, since they reserve no inset) so their own strips and rows
+   take their pointer hits, and below tooltips (60), toasts (70), floating
+   panes (90), dialogs (190) and popovers (200). */
 .lens-tiled-root > .lens-tiled-rail[data-narrow-overlay="true"] {
   position: absolute;
-  z-index: 40;
+  z-index: 55;
   inset-block: var(--lens-plate-gap);
   inset-inline-start: var(--lens-plate-gap);
   width: min(320px, calc(100% - 2 * var(--lens-plate-gap)));
@@ -225,7 +229,7 @@
 /* The right rail comes back as a floating plate at the right edge. */
 .lens-tiled-content-row > .lens-tiled-side[data-narrow-overlay="true"] {
   position: absolute;
-  z-index: 40;
+  z-index: 55;
   inset-block: 0;
   inset-inline-end: 0;
   width: min(420px, calc(100% - 48px));

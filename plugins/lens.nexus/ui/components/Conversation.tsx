@@ -113,6 +113,7 @@ const EMPTY_SKILLS: readonly AgentSkillEntry[] = [];
 const EMPTY_RECENTS: readonly string[] = [];
 const NO_DELETED_SUB = () => () => undefined;
 const NO_DELETED_VERSION = () => 0;
+let nextLifecycleWatchWitnessSeq = 0;
 import { LaneInbox, useLaneInboxState } from "../LaneInbox";
 
 /** The Lens window is visible and focused: what is on screen is being seen. */
@@ -729,28 +730,44 @@ function makeLiveConversation(ui: NexusUi) {
       sessionLifecycleOp,
       sessionLifecycleSettled,
     );
+    const lifecycleWatchWitnessRef = useRef<string | null>(null);
+    if (lifecycleWatchWitnessRef.current === null) {
+      lifecycleWatchWitnessRef.current = `conv-watch-${++nextLifecycleWatchWitnessSeq}`;
+    }
+    const lifecycleWatchWitnessId = lifecycleWatchWitnessRef.current;
     useEffect(() => {
       if (
         mode !== "session" ||
         !expectedRuntimeGateway ||
+        snapshot.gatewayOffline ||
+        status?.connected !== true ||
         runtimeSnapshot?.phase !== "ready" ||
         !runtimeSnapshot.runtime
       ) {
+        ui.agentLifecycle?.retireRuntimeWatchWitness(lifecycleWatchWitnessId);
         return;
       }
       ui.agentLifecycle?.reconcileCanonicalRuntimes(
         expectedRuntimeGateway,
         [runtimeSnapshot.runtime],
-        { authoritativeFleet: false },
+        { source: "watch", watchWitnessId: lifecycleWatchWitnessId },
       );
     }, [
       expectedRuntimeGateway,
+      lifecycleWatchWitnessId,
       mode,
       runtimeSnapshot?.phase,
       runtimeSnapshot?.runtime,
       sessionLifecycleOp?.phase,
+      snapshot.gatewayOffline,
+      status?.connected,
       ui,
     ]);
+    useEffect(() => {
+      return () => {
+        ui.agentLifecycle?.retireRuntimeWatchWitness(lifecycleWatchWitnessId);
+      };
+    }, [lifecycleWatchWitnessId, ui]);
     const composerTelemetry = useMemo(() => mode === "session"
       ? buildComposerTelemetry(runtimeSnapshot, status?.connected === true)
       : undefined, [mode, runtimeSnapshot, status?.connected]);

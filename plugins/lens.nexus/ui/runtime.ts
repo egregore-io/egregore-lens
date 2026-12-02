@@ -787,7 +787,10 @@ export class NexusUi {
         this.agentLifecycle.reconcileCanonicalRuntimes(
           status.gatewayUrl,
           snapshot.runtimes,
-          { authoritativeFleet: snapshot.runtimesAuthoritative === true },
+          {
+            source: "fleet",
+            authoritativeFleet: snapshot.runtimesAuthoritative === true,
+          },
         );
       }
       const nextHistorySource = JSON.stringify([status?.gatewayUrl, status?.recordingMode]);

@@ -921,6 +921,29 @@ function runtimeIncarnationEvidenceOf(
   };
 }
 
+export type ReconcileRuntimeOptions = {
+  /**
+   * Explicit provenance of the runtime rows:
+   * - `"watch"`: live exact-lane WebSocket watch (`runtime.snapshot` frames).
+   * - `"fleet"`: REST fleet poll (`GET /v1/runtimes`, complete or partial).
+   *
+   * When omitted, falls back to `authoritativeFleet === true ? "fleet" : "watch"`
+   * for backwards compatibility with callers that only pass `authoritativeFleet`.
+   */
+  source?: "watch" | "fleet";
+  /** Whether a `"fleet"` payload covers the full fleet (false for truncated REST). */
+  authoritativeFleet?: boolean;
+  /**
+   * Per-subscription witness identifier for `"watch"` observations (e.g. one
+   * mounted Conversation pane's runtime watch). Multiple panes watching the
+   * same target keep independent witnesses; retiring one never invalidates
+   * another active watch.
+   */
+  watchWitnessId?: string;
+};
+
+const DEFAULT_WATCH_WITNESS_ID = "__default__";
+
 /**
  * Per-(gatewayUrl, agentId, sessionId) operator lifecycle controller.
  * - Retains exact (agentId, sessionId, action) across 202 acceptance receipts.
@@ -931,17 +954,19 @@ function runtimeIncarnationEvidenceOf(
  * - Settles terminal `"resumed"` strictly on exact AID/SID + equality of
  *   `status.reboundIncarnation.id` to the effective row's `incarnation.id`
  *   plus authoritative native idle (`active === true && presence === "online"`),
- *   keeping exact-watch and fleet channels distinct so a delayed fleet `"online"`
- *   response cannot override a current exact `"busy"` watch of the same rebound.
+ *   tracking per-subscription live watch witnesses separately from REST fleet
+ *   polls so a delayed fleet `"online"` response cannot override a live exact
+ *   `"busy"` watch while retiring watch priority immediately on unmount,
+ *   disconnect, or row absence.
  */
 export class AgentLifecycleTracker {
   private readonly listeners = new Set<() => void>();
   private readonly operations = new Map<string, AgentLifecycleOperation>();
   private readonly settledResults = new Map<string, AgentLifecycleSettledResult>();
   private readonly polls = new Map<string, PollHandle>();
-  private readonly exactWatchEvidence = new Map<string, RuntimeIncarnationEvidence>();
+  private readonly watchWitnesses = new Map<string, Map<string, RuntimeIncarnationEvidence>>();
   private readonly fleetEvidence = new Map<string, RuntimeIncarnationEvidence>();
-  private readonly sawReboundLive = new Set<string>();
+  private readonly seenIncarnationMaxRev = new Map<string, Map<string, number>>();
   private evidenceSeq = 0;
   private authorityKey: string | null = null;
   private snapshotCache: ReadonlyMap<string, AgentLifecycleOperation> = new Map();
@@ -1013,19 +1038,62 @@ export class AgentLifecycleTracker {
     }
   }
 
+  private activeWatchEvidence(key: string): RuntimeIncarnationEvidence | undefined {
+    const witnesses = this.watchWitnesses.get(key);
+    if (!witnesses || witnesses.size === 0) return undefined;
+    let best: RuntimeIncarnationEvidence | undefined;
+    for (const ev of witnesses.values()) {
+      if (!best) {
+        best = ev;
+        continue;
+      }
+      if (ev.incarnationRevision > 0 && best.incarnationRevision > 0) {
+        if (ev.incarnationRevision > best.incarnationRevision) {
+          best = ev;
+          continue;
+        }
+        if (ev.incarnationRevision < best.incarnationRevision) {
+          continue;
+        }
+      }
+      if (ev.seq > best.seq) {
+        best = ev;
+      }
+    }
+    return best;
+  }
+
+  private recordSeenIncarnation(
+    key: string,
+    evidence: RuntimeIncarnationEvidence,
+  ): void {
+    if (!evidence.live || evidence.incarnationId === null) return;
+    let perTarget = this.seenIncarnationMaxRev.get(key);
+    if (!perTarget) {
+      perTarget = new Map<string, number>();
+      this.seenIncarnationMaxRev.set(key, perTarget);
+    }
+    const prev = perTarget.get(evidence.incarnationId) ?? 0;
+    if (evidence.incarnationRevision >= prev) {
+      perTarget.set(evidence.incarnationId, evidence.incarnationRevision);
+    }
+  }
+
   /**
-   * Combine exact-lane watch evidence and fleet poll evidence for one target:
+   * Combine active exact-lane watch evidence and REST fleet poll evidence:
    * - A strictly higher positive `incarnationRevision` always wins.
-   * - For the same live incarnation at equal (or unversioned) revision, exact
-   *   watch always takes precedence over fleet polling because presence
-   *   transitions (`online <-> busy`) do not bump `incarnationRevision`.
+   * - For the same live incarnation at equal (or unversioned) revision, an
+   *   active exact watch witness takes precedence over REST fleet polling
+   *   because presence transitions (`online <-> busy`) do not bump
+   *   `incarnationRevision`. Once all watch witnesses retire, fleet evidence
+   *   takes over immediately.
    * - A live legacy row with omitted/zero revision and no incarnation cannot
    *   downgrade a positive-revision live observation.
    * - Otherwise (e.g. a newer non-live / operator-stopped row arriving after
    *   a prior live observation), prefer the more recently observed channel.
    */
   private effectiveEvidence(key: string): RuntimeIncarnationEvidence | undefined {
-    const watch = this.exactWatchEvidence.get(key);
+    const watch = this.activeWatchEvidence(key);
     const fleet = this.fleetEvidence.get(key);
     if (!watch) return fleet;
     if (!fleet) return watch;
@@ -1064,6 +1132,32 @@ export class AgentLifecycleTracker {
     return fleet.seq > watch.seq ? fleet : watch;
   }
 
+  private reconcileTargetState(key: string, now: () => number): boolean {
+    let changed = false;
+    const effective = this.effectiveEvidence(key);
+    const settled = this.settledResults.get(key);
+    if (settled && effective) {
+      const ownerRevoked =
+        effective.incarnationId === null &&
+        effective.incarnationRevision > 0 &&
+        effective.incarnationRevision > settled.incarnationRevision;
+      const replacedIncarnation =
+        effective.incarnationId !== null &&
+        effective.incarnationId !== settled.incarnationId;
+      if (!effective.live || replacedIncarnation || ownerRevoked) {
+        this.settledResults.delete(key);
+        changed = true;
+      }
+    }
+    const op = this.operations.get(key);
+    if (op && op.phase === "resumed" && op.reboundIncarnation) {
+      if (this.settleResumedIfMatched(key, op, effective, now)) {
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
   private settleResumedIfMatched(
     key: string,
     op: AgentLifecycleOperation,
@@ -1073,12 +1167,9 @@ export class AgentLifecycleTracker {
     if (op.phase !== "resumed" || !op.reboundIncarnation || !evidence) {
       return false;
     }
-    if (evidence.incarnationId === op.reboundIncarnation.id && evidence.live) {
-      this.sawReboundLive.add(key);
-    }
+    this.recordSeenIncarnation(key, evidence);
     if (evidence.idle && evidence.incarnationId === op.reboundIncarnation.id) {
       this.operations.delete(key);
-      this.sawReboundLive.delete(key);
       if (op.memory?.state === "available") {
         this.settledResults.set(key, {
           gatewayUrl: op.gatewayUrl,
@@ -1096,48 +1187,84 @@ export class AgentLifecycleTracker {
       return true;
     }
     // Retire a superseded terminal "resumed" banner if the rebound incarnation
-    // was provably stopped out-of-band after being seen live, or superseded by
-    // a strictly newer incarnation birth.
+    // was already observed live (whether during resuming or resumed) and the
+    // current canonical state is now stopped/non-live or owner-revoked at a
+    // higher revision, or superseded by a strictly newer incarnation birth.
     const replacedByNewerIncarnation =
       evidence.incarnationId !== null &&
       evidence.incarnationId !== op.reboundIncarnation.id &&
       evidence.incarnationStartedAt !== null &&
       evidence.incarnationStartedAt > op.reboundIncarnation.startedAt;
+    const seenReboundRev = this.seenIncarnationMaxRev
+      .get(key)
+      ?.get(op.reboundIncarnation.id);
+    const reboundWasSeenLive = seenReboundRev !== undefined;
+    const ownerRevokedAfterRebound =
+      reboundWasSeenLive &&
+      evidence.incarnationId === null &&
+      evidence.incarnationRevision > 0 &&
+      evidence.incarnationRevision > seenReboundRev;
     const stoppedAfterReboundLive =
-      this.sawReboundLive.has(key) && (!evidence.live || evidence.operatorStopped);
+      reboundWasSeenLive &&
+      (!evidence.live || evidence.operatorStopped || ownerRevokedAfterRebound);
     if (replacedByNewerIncarnation || stoppedAfterReboundLive) {
       this.operations.delete(key);
-      this.sawReboundLive.delete(key);
       return true;
     }
     return false;
   }
 
   /**
+   * Retire one mounted runtime watch witness (on unmount, disconnect, outage,
+   * or accepted row absence) without disturbing any other active watch witness.
+   * Immediately re-reconciles affected targets against remaining evidence.
+   */
+  retireRuntimeWatchWitness(witnessId: string): void {
+    if (!witnessId) return;
+    const now = this.options.now ?? Date.now;
+    let changed = false;
+    for (const [key, witnesses] of Array.from(this.watchWitnesses.entries())) {
+      if (!witnesses.delete(witnessId)) continue;
+      if (witnesses.size === 0) {
+        this.watchWitnesses.delete(key);
+      }
+      if (this.reconcileTargetState(key, now)) {
+        changed = true;
+      }
+    }
+    if (changed) this.publish();
+  }
+
+  /**
    * Reconcile terminal `"resumed"` banners and settled memory badges against
    * canonical runtime incarnation evidence.
-   * - Keeps exact-watch (`authoritativeFleet: false`) and fleet poll
-   *   (`authoritativeFleet: true`) channels distinct so a delayed fleet `"online"`
-   *   sample cannot overwrite a fresh exact `"busy"` watch of the same rebound.
-   * - Ignores out-of-order rows with a strictly lower positive `incarnationRevision`.
-   * - Retires settled memory badges on non-live rows, different incarnations, or
-   *   a strictly higher positive `incarnationRevision` with absent/null `incarnation`
-   *   (proven owner revocation; legacy omitted/zero revision is not treated as revocation).
+   * - Distinguishes explicit `"watch"` vs `"fleet"` provenance separately from
+   *   `authoritativeFleet` completeness, so truncated REST polls cannot borrow
+   *   live watch priority.
+   * - Binds `"watch"` observations to per-subscription witnesses so retiring a
+   *   closed/disconnected watch releases equal-revision settlement to fleet
+   *   without invalidating another open pane's live watch.
+   * - Records observed live incarnations across all phases so an out-of-band
+   *   higher-revision stop before a delayed `"resumed"` status still retires
+   *   the superseded banner.
    */
   reconcileCanonicalRuntimes(
     gatewayUrl: string | null | undefined,
     runtimes: readonly NexusRuntime[],
-    options: { authoritativeFleet?: boolean } = {},
+    options: ReconcileRuntimeOptions = {},
   ): void {
     const normalizedGateway = normalizeGatewayUrl(gatewayUrl ?? "");
     if (!normalizedGateway) return;
 
-    const isFleet = options.authoritativeFleet === true;
-    const channelMap = isFleet ? this.fleetEvidence : this.exactWatchEvidence;
-    const otherMap = isFleet ? this.exactWatchEvidence : this.fleetEvidence;
+    const source: "watch" | "fleet" =
+      options.source ?? (options.authoritativeFleet === true ? "fleet" : "watch");
+    const isFleet = source === "fleet";
+    const witnessId = options.watchWitnessId ?? DEFAULT_WATCH_WITNESS_ID;
 
     const now = this.options.now ?? Date.now;
     let changed = false;
+    const touchedKeys = new Set<string>();
+
     for (const row of runtimes) {
       if (!row.agentId || !row.runtimeId) continue;
       const rowKey = agentLifecycleTargetKey(
@@ -1145,8 +1272,12 @@ export class AgentLifecycleTracker {
         row.agentId,
         row.runtimeId,
       );
+      touchedKeys.add(rowKey);
       const nextEvidence = runtimeIncarnationEvidenceOf(row, ++this.evidenceSeq);
-      const prevChannel = channelMap.get(rowKey);
+
+      const prevChannel = isFleet
+        ? this.fleetEvidence.get(rowKey)
+        : this.watchWitnesses.get(rowKey)?.get(witnessId);
       if (
         prevChannel &&
         prevChannel.incarnationRevision > 0 &&
@@ -1155,7 +1286,9 @@ export class AgentLifecycleTracker {
       ) {
         continue;
       }
-      const prevOther = otherMap.get(rowKey);
+      const prevOther = isFleet
+        ? this.activeWatchEvidence(rowKey)
+        : this.fleetEvidence.get(rowKey);
       if (
         prevOther &&
         prevOther.incarnationRevision > 0 &&
@@ -1164,52 +1297,71 @@ export class AgentLifecycleTracker {
       ) {
         continue;
       }
-      channelMap.set(rowKey, nextEvidence);
-      // Retire the other channel when this channel observed either a strictly
-      // higher positive incarnationRevision or a newer non-live transition.
-      if (
-        prevOther &&
-        ((nextEvidence.incarnationRevision > 0 &&
-          prevOther.incarnationRevision > 0 &&
-          nextEvidence.incarnationRevision > prevOther.incarnationRevision) ||
-          (!nextEvidence.live && prevOther.live))
-      ) {
-        otherMap.delete(rowKey);
+
+      this.recordSeenIncarnation(rowKey, nextEvidence);
+
+      if (isFleet) {
+        this.fleetEvidence.set(rowKey, nextEvidence);
+        // Retire stale watch witnesses when fleet observed a strictly higher
+        // positive incarnationRevision or a newer non-live transition.
+        const witnesses = this.watchWitnesses.get(rowKey);
+        if (witnesses) {
+          for (const [wid, wEv] of Array.from(witnesses.entries())) {
+            const supersededByRevision =
+              nextEvidence.incarnationRevision > 0 &&
+              wEv.incarnationRevision > 0 &&
+              nextEvidence.incarnationRevision > wEv.incarnationRevision;
+            const supersededByNonLive = !nextEvidence.live && wEv.live;
+            if (supersededByRevision || supersededByNonLive) {
+              witnesses.delete(wid);
+            }
+          }
+          if (witnesses.size === 0) {
+            this.watchWitnesses.delete(rowKey);
+          }
+        }
+      } else {
+        let witnesses = this.watchWitnesses.get(rowKey);
+        if (!witnesses) {
+          witnesses = new Map<string, RuntimeIncarnationEvidence>();
+          this.watchWitnesses.set(rowKey, witnesses);
+        }
+        witnesses.set(witnessId, nextEvidence);
+        // Retire stale fleet evidence when watch observed a strictly higher
+        // positive incarnationRevision or a newer non-live transition.
+        if (
+          prevOther &&
+          ((nextEvidence.incarnationRevision > 0 &&
+            prevOther.incarnationRevision > 0 &&
+            nextEvidence.incarnationRevision > prevOther.incarnationRevision) ||
+            (!nextEvidence.live && prevOther.live))
+        ) {
+          this.fleetEvidence.delete(rowKey);
+        }
       }
 
-      const effective = this.effectiveEvidence(rowKey);
-      const settled = this.settledResults.get(rowKey);
-      if (settled && effective) {
-        const ownerRevoked =
-          effective.incarnationId === null &&
-          effective.incarnationRevision > 0 &&
-          effective.incarnationRevision > settled.incarnationRevision;
-        const replacedIncarnation =
-          effective.incarnationId !== null &&
-          effective.incarnationId !== settled.incarnationId;
-        if (!effective.live || replacedIncarnation || ownerRevoked) {
-          this.settledResults.delete(rowKey);
+      if (this.reconcileTargetState(rowKey, now)) {
+        changed = true;
+      }
+    }
+
+    // For an explicit per-subscription watch witness, absence of a previously
+    // witnessed target on the same gateway retires that witness for the absent
+    // target without affecting other witnesses.
+    if (!isFleet && options.watchWitnessId) {
+      const gatewayPrefix = `${normalizedGateway}\u0000`;
+      for (const [key, witnesses] of Array.from(this.watchWitnesses.entries())) {
+        if (!key.startsWith(gatewayPrefix) || touchedKeys.has(key)) continue;
+        if (!witnesses.delete(witnessId)) continue;
+        if (witnesses.size === 0) {
+          this.watchWitnesses.delete(key);
+        }
+        if (this.reconcileTargetState(key, now)) {
           changed = true;
         }
       }
     }
 
-    if (this.operations.size === 0) {
-      if (changed) this.publish();
-      return;
-    }
-    for (const [key, op] of Array.from(this.operations.entries())) {
-      if (op.gatewayUrl !== normalizedGateway) continue;
-      if (op.phase !== "resumed" || !op.reboundIncarnation) continue;
-      const runtime = runtimes.find(
-        (row) => row.agentId === op.agentId && row.runtimeId === op.sessionId,
-      );
-      if (!runtime) continue;
-      const effective = this.effectiveEvidence(key);
-      if (this.settleResumedIfMatched(key, op, effective, now)) {
-        changed = true;
-      }
-    }
     if (changed) this.publish();
   }
 
@@ -1220,7 +1372,6 @@ export class AgentLifecycleTracker {
   ): void {
     const key = agentLifecycleTargetKey(gatewayUrl, agentId, sessionId);
     this.cancelPoll(key);
-    this.sawReboundLive.delete(key);
     const removedOp = this.operations.delete(key);
     const removedSettled = this.settledResults.delete(key);
     if (removedOp || removedSettled) {
@@ -1232,9 +1383,9 @@ export class AgentLifecycleTracker {
     for (const key of Array.from(this.polls.keys())) {
       this.cancelPoll(key);
     }
-    this.exactWatchEvidence.clear();
+    this.watchWitnesses.clear();
     this.fleetEvidence.clear();
-    this.sawReboundLive.clear();
+    this.seenIncarnationMaxRev.clear();
     const hadAny = this.operations.size > 0 || this.settledResults.size > 0;
     this.operations.clear();
     this.settledResults.clear();
@@ -1292,7 +1443,6 @@ export class AgentLifecycleTracker {
       (this.options.generateKey ?? generateLifecycleIdempotencyKey)(action);
 
     this.settledResults.delete(key);
-    this.sawReboundLive.delete(key);
 
     const pending: AgentLifecycleOperation = {
       gatewayUrl: target.gatewayUrl,

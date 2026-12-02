@@ -520,31 +520,89 @@ describe("T-795 AgentLifecycleTracker", () => {
     expect(tracker.getOperation(GATEWAY, target.agentId, target.sessionId)).toBeNull();
   });
 
-  it("retires a superseded terminal resumed banner on out-of-band stop after rebound live", async () => {
+  it.each(["before stop", "after stop"] as const)(
+    "retires a superseded rebound when the terminal status arrives %s",
+    async (order) => {
+      vi.useFakeTimers();
+      const target = { gatewayUrl: GATEWAY, agentId: "a_rook", sessionId: "s_rook" };
+      const transport: LifecycleTransport = {
+        submit: vi.fn(async () => ({ commandId: "cmd_sup", status: "pending", createdAt: 100, revision: 1, seq: 1 })),
+        readStatus: vi.fn(async () => ({
+          commandId: "cmd_sup", agentId: target.agentId, sessionId: target.sessionId,
+          action: "restart", phase: "resumed", reboundIncarnation: INC_NEW, revision: 2,
+        })),
+      };
+      if (order === "after stop") {
+        vi.mocked(transport.readStatus).mockResolvedValueOnce({
+          commandId: "cmd_sup", agentId: target.agentId, sessionId: target.sessionId,
+          action: "restart", phase: "resuming", revision: 1,
+        });
+      }
+      const tracker = new AgentLifecycleTracker(transport, { activePollMs: 50 });
+      await tracker.submit(target, "restart", CONTEXT);
+      await vi.advanceTimersByTimeAsync(0);
+      // Rebound incarnation seen busy, then stopped out-of-band before ever going idle.
+      tracker.reconcileCanonicalRuntimes(
+        GATEWAY,
+        [{ ...RUNTIME_LIVE, presence: "busy", incarnation: INC_NEW, incarnationRevision: 2 }],
+        { source: "watch", watchWitnessId: "pane-1" },
+      );
+      expect(tracker.getOperation(GATEWAY, target.agentId, target.sessionId)?.phase).toBe(
+        order === "after stop" ? "resuming" : "resumed",
+      );
+      tracker.reconcileCanonicalRuntimes(
+        GATEWAY,
+        [{ ...RUNTIME_OPERATOR_STOPPED, incarnationRevision: 3 }],
+        { source: "fleet", authoritativeFleet: true },
+      );
+      if (order === "after stop") await vi.advanceTimersByTimeAsync(50);
+      expect(tracker.getOperation(GATEWAY, target.agentId, target.sessionId)).toBeNull();
+    },
+  );
+
+  it("R6 review: retiring one watch witness preserves another active watch and partial REST fleet cannot borrow watch priority", async () => {
     vi.useFakeTimers();
     const target = { gatewayUrl: GATEWAY, agentId: "a_rook", sessionId: "s_rook" };
     const transport: LifecycleTransport = {
-      submit: vi.fn(async () => ({ commandId: "cmd_sup", status: "pending", createdAt: 100, revision: 1, seq: 1 })),
+      submit: vi.fn(async () => ({ commandId: "cmd_w", status: "pending", createdAt: 100, revision: 1, seq: 1 })),
       readStatus: vi.fn(async () => ({
-        commandId: "cmd_sup", agentId: target.agentId, sessionId: target.sessionId,
+        commandId: "cmd_w", agentId: target.agentId, sessionId: target.sessionId,
         action: "restart", phase: "resumed", reboundIncarnation: INC_NEW, revision: 2,
       })),
     };
     const tracker = new AgentLifecycleTracker(transport);
     await tracker.submit(target, "restart", CONTEXT);
     await vi.advanceTimersByTimeAsync(0);
-    // Rebound incarnation seen busy, then stopped out-of-band before ever going idle.
-    tracker.reconcileCanonicalRuntimes(
-      GATEWAY,
-      [{ ...RUNTIME_LIVE, presence: "busy", incarnation: INC_NEW, incarnationRevision: 2 }],
-      { authoritativeFleet: false },
-    );
+    const rebound = { ...RUNTIME_LIVE, incarnation: INC_NEW, incarnationRevision: 2 };
+
+    // Two open panes watch the same busy rebound.
+    tracker.reconcileCanonicalRuntimes(GATEWAY, [{ ...rebound, presence: "busy" }], { source: "watch", watchWitnessId: "pane-a" });
+    tracker.reconcileCanonicalRuntimes(GATEWAY, [{ ...rebound, presence: "busy" }], { source: "watch", watchWitnessId: "pane-b" });
+    // Fleet reports online at equal revision -> still blocked by active watches.
+    tracker.reconcileCanonicalRuntimes(GATEWAY, [rebound], { source: "fleet", authoritativeFleet: true });
     expect(tracker.getOperation(GATEWAY, target.agentId, target.sessionId)?.phase).toBe("resumed");
-    tracker.reconcileCanonicalRuntimes(
-      GATEWAY,
-      [{ ...RUNTIME_OPERATOR_STOPPED, incarnation: INC_NEW, incarnationRevision: 3 }],
-      { authoritativeFleet: true },
-    );
+
+    // Closing pane-a alone must NOT invalidate pane-b's active busy watch.
+    tracker.retireRuntimeWatchWitness("pane-a");
+    expect(tracker.getOperation(GATEWAY, target.agentId, target.sessionId)?.phase).toBe("resumed");
+
+    // Closing pane-b releases equal-revision settlement to fleet immediately!
+    tracker.retireRuntimeWatchWitness("pane-b");
+    expect(tracker.getOperation(GATEWAY, target.agentId, target.sessionId)).toBeNull();
+
+    // Truncated REST fleet (source: "fleet", authoritativeFleet: false) reporting busy
+    // must NEVER borrow watch priority over a subsequent authoritative fleet online.
+    const incNext = { id: `ri_${"c".repeat(64)}`, startedAt: 400 };
+    const reboundNext = { ...RUNTIME_LIVE, incarnation: incNext, incarnationRevision: 3 };
+    vi.mocked(transport.readStatus).mockResolvedValue({
+      commandId: "cmd_w", agentId: target.agentId, sessionId: target.sessionId,
+      action: "restart", phase: "resumed", reboundIncarnation: incNext, revision: 3,
+    });
+    await tracker.submit(target, "restart", CONTEXT);
+    await vi.advanceTimersByTimeAsync(0);
+    tracker.reconcileCanonicalRuntimes(GATEWAY, [{ ...reboundNext, presence: "busy" }], { source: "fleet", authoritativeFleet: false });
+    expect(tracker.getOperation(GATEWAY, target.agentId, target.sessionId)?.phase).toBe("resumed");
+    tracker.reconcileCanonicalRuntimes(GATEWAY, [reboundNext], { source: "fleet", authoritativeFleet: true });
     expect(tracker.getOperation(GATEWAY, target.agentId, target.sessionId)).toBeNull();
   });
 

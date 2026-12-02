@@ -29,8 +29,16 @@ import {
   type ScopedReferenceEntry,
 } from "../references";
 import { hasAgentPeekDraft, subscribeAgentPeekDraft } from "./agentPeekDrafts";
+import { useChipActivation } from "./chipViewport";
 import { useReferenceData } from "./referenceData";
-import { useAliasData, fileKey, fileLoaderWithCandidates, type FileFacts } from "./referenceLoaders";
+import {
+  FILE_METADATA_TTL_MS,
+  fileKey,
+  fileLoaderWithCandidates,
+  normalizeExactCandidates,
+  useAliasData,
+  type FileFacts,
+} from "./referenceLoaders";
 import {
   AgentMark,
   ChannelMark,
@@ -132,6 +140,8 @@ const TicketChipTrigger = forwardRef<HTMLElement, {
   chipState: ChipState | null;
   description?: string;
   onBoard: boolean;
+  onPointerEnter?: () => void;
+  onFocus?: () => void;
   openRail: (from?: HTMLElement | null) => void;
   openPopup: (from?: HTMLElement | null) => void;
 }>(function TicketChipTrigger({
@@ -177,7 +187,12 @@ const TicketChipTrigger = forwardRef<HTMLElement, {
 
 export function TicketChip({ alias, written = alias, referenceKind = "ticket" }: { alias: string; written?: string; referenceKind?: string }) {
   const context = useOpenContext();
-  const state = useAliasData(alias, "task");
+  const activation = useChipActivation();
+  const state = useAliasData(alias, "task", {
+    enabled: activation.active,
+    priority: activation.engaged ? "high" : "normal",
+    cancelIfQueued: true,
+  });
   const task = state?.status === "ready" && state.data.kind === "task" ? state.data.task : null;
   const stage = task ? ticketStage(task) : null;
   const chipState: ChipState | null =
@@ -204,6 +219,7 @@ export function TicketChip({ alias, written = alias, referenceKind = "ticket" }:
     >
       <ReferenceMenu source={source} overlay={{ kind: "ticket", alias }} rail={alias} link={written} id={alias}>
         <TicketChipTrigger
+          ref={activation.ref}
           alias={alias}
           written={written}
           referenceKind={referenceKind}
@@ -212,13 +228,19 @@ export function TicketChip({ alias, written = alias, referenceKind = "ticket" }:
           chipState={chipState}
           description={task ? ticketStatusLabel(task) : chipState === "missing" ? "not found" : undefined}
           onBoard={onBoard}
+          onPointerEnter={activation.engage}
+          onFocus={activation.engage}
           openRail={(from) => {
+            activation.engage();
             if (openTicketAnywhere(alias, "rail", from) === "fallback") {
               if (context.layout) openTaskTab(context.layout, alias);
               else openPopup(from ?? null);
             }
           }}
-          openPopup={openPopup}
+          openPopup={(from) => {
+            activation.engage();
+            openPopup(from);
+          }}
         />
       </ReferenceMenu>
     </ReferencePeek>
@@ -229,7 +251,12 @@ export function TicketChip({ alias, written = alias, referenceKind = "ticket" }:
 
 export function DecisionChip({ alias, written = alias, referenceKind = "decision" }: { alias: string; written?: string; referenceKind?: string }) {
   const context = useOpenContext();
-  const state = useAliasData(alias, "decision");
+  const activation = useChipActivation();
+  const state = useAliasData(alias, "decision", {
+    enabled: activation.active,
+    priority: activation.engaged ? "high" : "normal",
+    cancelIfQueued: true,
+  });
   const decision = state?.status === "ready" && state.data.kind === "decision" ? state.data.decision : null;
   const chipState: ChipState | null =
     state?.status === "missing" ? "missing"
@@ -238,6 +265,7 @@ export function DecisionChip({ alias, written = alias, referenceKind = "decision
   const reference: Reference = { kind: "decision", text: written, value: alias, alias };
   // A click opens its card over the window (answerable there); else its Decisions tab.
   const open = (event?: MouseEvent) => {
+    activation.engage();
     const from = event?.currentTarget instanceof Element ? event.currentTarget : null;
     if (!openReferenceOverlay({ kind: "decision", alias, ...(from ? { from } : {}) })) openReference(reference, context);
   };
@@ -246,6 +274,7 @@ export function DecisionChip({ alias, written = alias, referenceKind = "decision
     <ReferencePeek target={{ kind: "decision", alias }} actions={{ label: "Go to board", open: () => void goToSource(source, context) }} label={`${alias} preview`} anchor="text">
       <ReferenceMenu source={source} overlay={{ kind: "decision", alias }} link={written} id={alias}>
       <ReferenceChip
+        ref={activation.ref}
         kind="decision"
         written={written}
         label={alias}
@@ -254,6 +283,8 @@ export function DecisionChip({ alias, written = alias, referenceKind = "decision
         description={decision ? decision.state : chipState === "missing" ? "not found" : undefined}
         referenceKind={referenceKind}
         className="lens-ref-link"
+        onPointerEnter={activation.engage}
+        onFocus={activation.engage}
         onClick={clickOnly(open)}
       />
       </ReferenceMenu>
@@ -264,8 +295,6 @@ export function DecisionChip({ alias, written = alias, referenceKind = "decision
 // ---- file ------------------------------------------------------------------
 
 export { openFileInApp } from "./referenceSource";
-
-const EMPTY_CANDIDATES: readonly string[] = [];
 
 /**
  * A local file: its name (and telling folder), a type mark, `:line` when one
@@ -298,11 +327,17 @@ export function FileChip({
 }) {
   const projectId = useReferenceScope()?.projectId ?? null;
   const runtime = useLensRuntimeOptional();
-  const candidates = exactCandidates?.length ? exactCandidates : EMPTY_CANDIDATES;
+  const activation = useChipActivation();
+  const candidates = normalizeExactCandidates(path, exactCandidates);
   const state = useReferenceData<FileFacts>(
     fileKey(path, candidates),
     fileLoaderWithCandidates(path, candidates, runtime),
-    candidates.length > 0 ? { abortOnRelease: true } : undefined,
+    {
+      enabled: activation.active,
+      priority: activation.engaged ? "high" : "normal",
+      cancelIfQueued: true,
+      ttlMs: FILE_METADATA_TTL_MS,
+    },
   );
   const hasRuntimeRead = Boolean(runtime?.workspace?.readFile);
   const pendingCandidates =
@@ -323,7 +358,7 @@ export function FileChip({
   const effectiveWritten = absorbedSuffix && !written.endsWith(absorbedSuffix) ? `${written}${absorbedSuffix}` : written;
   const effectiveHref = resolvedPath
     ? effectivePath
-    : href && candidates.includes(href)
+    : href && (candidates.includes(href) || Boolean(exactCandidates?.includes(href)))
       ? path
       : (href ?? path);
   const missing = state?.status === "missing";
@@ -356,6 +391,7 @@ export function FileChip({
           idLabel="Copy path"
         >
         <ReferenceChip
+          ref={activation.ref}
           as="a"
           kind="file"
           written={effectiveWritten}
@@ -366,12 +402,15 @@ export function FileChip({
           description={missing ? "not found" : undefined}
           className={["lens-markdown-link lens-markdown-link-local", className].filter(Boolean).join(" ")}
           data-lens-local-path-link="true"
+          onPointerEnter={activation.engage}
+          onFocus={activation.engage}
           {...(missing
             ? { "aria-disabled": true }
             : unresolvedCandidates
               ? { tabIndex: 0 }
               : { href: effectiveHref })}
           onClick={(event: MouseEvent<HTMLElement>) => {
+            activation.engage();
             if (missing || unresolvedCandidates) {
               event.preventDefault();
               event.stopPropagation();

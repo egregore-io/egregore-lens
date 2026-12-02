@@ -20,7 +20,13 @@ import {
   type ReferenceScope,
   type ScopedReferenceEntry,
 } from "../references";
-import { useReferenceData, type ReferenceDataState, type ReferenceLoader } from "./referenceData";
+import {
+  onReferenceDataResetForTests,
+  useReferenceData,
+  type ReferenceDataState,
+  type ReferenceLoadPriority,
+  type ReferenceLoader,
+} from "./referenceData";
 
 export type AliasTarget =
   | { kind: "task"; task: PersistedActionItem }
@@ -35,12 +41,37 @@ function failure<T>(error: unknown): ReferenceDataState<T> {
 /** A ticket or decision alias (`T-24`, `D-8`): the store's own record, by its exact alias. */
 export const aliasKey = (alias: string) => `ref:${lensRuntimeVisit()}:${alias}`;
 
+export type AliasDataOptions = {
+  enabled?: boolean;
+  priority?: ReferenceLoadPriority;
+  cancelIfQueued?: boolean;
+};
+
 /** The view, cache key and lookup belong to the same installed runtime visit. */
-export function useAliasData(alias: string, kind: "task" | "decision") {
+export function useAliasData(
+  alias: string,
+  kind: "task" | "decision",
+): ReferenceDataState<AliasTarget>;
+export function useAliasData(
+  alias: string,
+  kind: "task" | "decision",
+  options: AliasDataOptions & { enabled: boolean },
+): ReferenceDataState<AliasTarget> | null;
+export function useAliasData(
+  alias: string,
+  kind: "task" | "decision",
+  options?: AliasDataOptions,
+): ReferenceDataState<AliasTarget> | null;
+export function useAliasData(
+  alias: string,
+  kind: "task" | "decision",
+  options: AliasDataOptions = {},
+): ReferenceDataState<AliasTarget> | null {
   const runtime = useLensRuntimeOptional();
   const visit = lensRuntimeVisitFor(runtime);
   const key = visit !== null ? `ref:${visit}:${alias}` : null;
-  const state = useReferenceData(key, aliasLoader(alias, kind, runtime));
+  const state = useReferenceData(key, aliasLoader(alias, kind, runtime), options);
+  if (options.enabled === false) return state;
   return state ?? { status: "unavailable" as const };
 }
 
@@ -77,27 +108,106 @@ function fileFailure(error: unknown): ReferenceDataState<never> {
   return { status: missing.test(message(error)) ? "missing" : "unavailable" };
 }
 
+/** File existence/metadata rarely flips mid-chat; keep chip probes cached for 5 minutes (T-662). */
+export const FILE_METADATA_TTL_MS = 5 * 60_000;
+const PATH_PROBE_CACHE_MAX_ENTRIES = 1_000;
+const EMPTY_CANDIDATES: readonly string[] = [];
+/** Trailing prose punctuation stripped from candidate keys before probing (`):`, `.`, `,`). */
+const TRAILING_PROSE_CANDIDATE_PUNCT = /(?:\):|[.,])+$/;
+
+/**
+ * Normalize punctuation probe candidates by stripping trailing prose delimiters
+ * (`):`, `.`, `,`) and deduplicating against `path` so occurrences of the same
+ * file across sentences share one key and avoid spurious ENOENT probes.
+ */
+export function normalizeExactCandidates(
+  path: string,
+  exactCandidates?: readonly string[],
+): readonly string[] {
+  if (!exactCandidates?.length) return EMPTY_CANDIDATES;
+  const out: string[] = [];
+  const seen = new Set<string>([path]);
+  for (const candidate of exactCandidates) {
+    const trimmed = candidate.replace(TRAILING_PROSE_CANDIDATE_PUNCT, "");
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out.length ? out : EMPTY_CANDIDATES;
+}
+
 /** Ask for metadata only. A message rendering a path never reads its contents. */
-export const fileKey = (path: string, exactCandidates?: readonly string[]) =>
-  exactCandidates?.length ? `file:${path}?exact=${JSON.stringify(exactCandidates)}` : `file:${path}`;
+export const fileKey = (path: string, exactCandidates?: readonly string[]) => {
+  const normalized = normalizeExactCandidates(path, exactCandidates);
+  return normalized.length ? `file:${path}?exact=${JSON.stringify(normalized)}` : `file:${path}`;
+};
 
 type ProbeOutcome = ReferenceDataState<FileFacts> | { status: "invalid" };
+type WorkspaceReadFn = NonNullable<NonNullable<LensRuntimeContract["workspace"]>["readFile"]>;
+type PathProbeCache = {
+  settled: Map<string, { outcome: ProbeOutcome; at: number }>;
+  flights: Map<string, Promise<ProbeOutcome>>;
+};
+
+let pathProbeCaches = new WeakMap<WorkspaceReadFn, PathProbeCache>();
+onReferenceDataResetForTests(() => {
+  pathProbeCaches = new WeakMap();
+});
+
+function getPathProbeCache(read: WorkspaceReadFn): PathProbeCache {
+  let cache = pathProbeCaches.get(read);
+  if (!cache) {
+    cache = { settled: new Map(), flights: new Map() };
+    pathProbeCaches.set(read, cache);
+  }
+  return cache;
+}
 
 async function probeFileMetadata(
-  read: NonNullable<NonNullable<LensRuntimeContract["workspace"]>["readFile"]>,
+  read: WorkspaceReadFn,
   path: string,
 ): Promise<ProbeOutcome> {
-  try {
-    const file = await read(path, null, 0);
-    return { status: "ready", data: { folder: false, size: typeof file?.size_bytes === "number" ? file.size_bytes : null } };
-  } catch (error) {
-    if (FOLDER_ERROR.test(message(error))) return { status: "ready", data: { folder: true, size: null } };
-    const failure = fileFailure(error);
-    if (failure.status === "unavailable" && INVALID_PATH_ERROR.test(message(error))) {
-      return { status: "invalid" };
-    }
-    return failure;
+  const cache = getPathProbeCache(read);
+  const cached = cache.settled.get(path);
+  if (cached && Date.now() - cached.at <= FILE_METADATA_TTL_MS) {
+    // Refresh LRU order.
+    cache.settled.delete(path);
+    cache.settled.set(path, cached);
+    return cached.outcome;
   }
+  const existingFlight = cache.flights.get(path);
+  if (existingFlight) return existingFlight;
+
+  const flight = (async (): Promise<ProbeOutcome> => {
+    try {
+      const file = await read(path, null, 0);
+      return { status: "ready", data: { folder: false, size: typeof file?.size_bytes === "number" ? file.size_bytes : null } };
+    } catch (error) {
+      if (FOLDER_ERROR.test(message(error))) return { status: "ready", data: { folder: true, size: null } };
+      const failure = fileFailure(error);
+      if (failure.status === "unavailable" && INVALID_PATH_ERROR.test(message(error))) {
+        return { status: "invalid" };
+      }
+      return failure;
+    }
+  })().then((outcome) => {
+    if (cache.flights.get(path) === flight) cache.flights.delete(path);
+    // Keep settled metadata/missing/invalid outcomes in the shared per-path cache;
+    // transient bridge "unavailable" errors stay uncached here so recovery works.
+    if (outcome.status !== "unavailable") {
+      cache.settled.delete(path);
+      cache.settled.set(path, { outcome, at: Date.now() });
+      while (cache.settled.size > PATH_PROBE_CACHE_MAX_ENTRIES) {
+        const oldest = cache.settled.keys().next().value;
+        if (oldest === undefined) break;
+        cache.settled.delete(oldest);
+      }
+    }
+    return outcome;
+  });
+
+  cache.flights.set(path, flight);
+  return flight;
 }
 
 export function fileLoader(
@@ -112,10 +222,11 @@ export function fileLoaderWithCandidates(
   exactCandidates: readonly string[],
   runtime: LensRuntimeContract | null = null,
 ): ReferenceLoader<FileFacts> {
+  const candidates = normalizeExactCandidates(path, exactCandidates);
   return async (signal) => {
     const read = runtime?.workspace?.readFile;
     if (!read) return { status: "unavailable" };
-    for (const candidate of exactCandidates) {
+    for (const candidate of candidates) {
       if (signal.aborted) return { status: "unavailable" };
       const result = await probeFileMetadata(read, candidate);
       if (result.status === "ready") {

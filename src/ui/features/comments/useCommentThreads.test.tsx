@@ -733,4 +733,73 @@ describe("useCommentThreads: the latch opens only with an adopted page, and stal
     expect(hook.result.current.state.threads.map((item) => item.thread.id)).toEqual(["t3"]);
     hook.unmount();
   });
+
+  it("R2 review: displays the returned first page while the older-only probe is pending", async () => {
+    const a = makePort();
+    const file: CommentSubjectInput = { kind: "file", path: "/repo/review.md" };
+    const probe = deferred<Awaited<ReturnType<CommentsPort["listThreads"]>>>();
+    vi.mocked(a.port.listThreads)
+      .mockResolvedValueOnce({ ...page, olderThreads: 2 })
+      .mockReturnValueOnce(probe.promise);
+    const keep = () => true;
+    const hook = renderHook(() => useCommentThreads(a.port, file, "panel", keep));
+    try {
+      await waitFor(() => expect(a.port.listThreads).toHaveBeenCalledTimes(2));
+      expect(hook.result.current.state.phase).toBe("ready");
+      expect(hook.result.current.state.threads.map(row => row.thread.id)).toEqual([thread.id]);
+    } finally {
+      await act(async () => probe.resolve({ threads: [], olderThreads: null }));
+      hook.unmount();
+    }
+  });
+
+  it("R2 review: initial probe for section A cannot hide section B's pager", async () => {
+    const a = makePort();
+    const file: CommentSubjectInput = { kind: "file", path: "/repo/review.md" };
+    const probe = deferred<Awaited<ReturnType<CommentsPort["listThreads"]>>>();
+    const visible = { thread: { ...thread, id: "t3", alias: "TH-3" }, entries: [], olderEntries: null };
+    const older = { threads: page.threads, olderThreads: null };
+    vi.mocked(a.port.listThreads)
+      .mockResolvedValueOnce({ threads: [visible], olderThreads: 3 })
+      .mockReturnValueOnce(probe.promise)
+      .mockResolvedValue(older);
+    const aSection = (item: CommentThreadView) => item.id === "t3";
+    const bSection = (item: CommentThreadView) => item.id === "t1";
+    const hook = renderHook(({ filter }) => useCommentThreads(a.port, file, "panel", filter), {
+      initialProps: { filter: aSection },
+    });
+    await waitFor(() => expect(a.port.listThreads).toHaveBeenCalledTimes(2));
+    hook.rerender({ filter: bSection });
+    await act(async () => probe.resolve(older));
+    await waitFor(() => expect(hook.result.current.state.phase).toBe("ready"));
+    expect(hook.result.current.state.olderThreads).toBe(3);
+    expect(hook.result.current.state.hasOlderMatch).not.toBe(false);
+    hook.unmount();
+  });
+
+  it("R2 review: re-enriches a visible thread whose recipients changed while another section was open", async () => {
+    const a = makePort();
+    const file: CommentSubjectInput = { kind: "file", path: "/repo/review.md" };
+    vi.mocked(a.port.listThreads).mockResolvedValue({
+      threads: [{ thread: { ...thread, id: "t2", alias: "TH-2" }, entries: [], olderEntries: null }, ...page.threads],
+      olderThreads: null,
+    });
+    const aSection = (item: CommentThreadView) => item.id === "t1";
+    const bSection = (item: CommentThreadView) => item.id === "t2";
+    const hook = renderHook(({ filter }) => useCommentThreads(a.port, file, "panel", filter), {
+      initialProps: { filter: aSection },
+    });
+    const known = (id: string) => hook.result.current.state.threads.find(row => row.thread.id === id)?.membershipKnown;
+    await waitFor(() => expect(known("t1")).toBe(true));
+    hook.rerender({ filter: bSection });
+    await waitFor(() => expect(known("t2")).toBe(true));
+    await act(async () => {
+      const notify = vi.mocked(a.port.subscribe).mock.calls[0]![0];
+      notify({ subjectKind: "file", subjectKey: file.path, threadId: "t1", change: "recipient_removed" });
+    });
+    expect(known("t1")).toBe(false);
+    hook.rerender({ filter: aSection });
+    await waitFor(() => expect(known("t1")).toBe(true));
+    hook.unmount();
+  });
 });

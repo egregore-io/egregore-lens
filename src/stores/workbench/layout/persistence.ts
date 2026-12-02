@@ -1,8 +1,6 @@
 import {
   normalizeLayoutChatBindings,
   surfaceIdsInTree,
-  type FloatingOverlay,
-  type FloatingSnapAnchor,
   type RegionId,
   type RegionLayout,
   type SurfaceInstance,
@@ -201,12 +199,10 @@ function normalizePersistedLayout(
           activeSurfaceId: null,
         }
       : withTree;
-  const floating = normalizeFloatingOverlays(state.floating, surfaces);
   const surfacesChanged = surfaces !== state.surfaces;
   const rightChanged = nextRight !== right;
   const bottomChanged = bottom !== state.regions.bottom;
-  const floatingChanged = floating !== state.floating;
-  if (!surfacesChanged && !rightChanged && !bottomChanged && !floatingChanged) {
+  if (!surfacesChanged && !rightChanged && !bottomChanged) {
     return normalizeLayoutChatBindings(state);
   }
 
@@ -222,70 +218,12 @@ function normalizePersistedLayout(
     activeRegionId,
     activeSurfaceId,
     surfaces,
-    floating,
     regions: {
       ...state.regions,
       right: nextRight,
       bottom,
     },
   });
-}
-
-function normalizeFloatingReturnTo(
-  value: unknown,
-): FloatingSnapAnchor | null | undefined {
-  if (value === undefined) return undefined;
-  if (value === null) return null;
-  if (typeof value !== "object") return undefined;
-  const raw = value as Record<string, unknown>;
-  if (raw.region !== "main" && raw.region !== "right" && raw.region !== "bottom") {
-    return undefined;
-  }
-  const anchor: FloatingSnapAnchor = { region: raw.region };
-  if (typeof raw.leafId === "string" && raw.leafId.length > 0) {
-    anchor.leafId = raw.leafId;
-  }
-  if (
-    typeof raw.tabIndex === "number" &&
-    Number.isInteger(raw.tabIndex) &&
-    raw.tabIndex >= 0
-  ) {
-    anchor.tabIndex = raw.tabIndex;
-  }
-  return anchor;
-}
-
-function normalizeFloatingOverlays(
-  floating: FloatingOverlay[] | undefined,
-  surfaces: Record<string, SurfaceInstance>,
-): FloatingOverlay[] {
-  if (!Array.isArray(floating)) return [];
-  let changed = false;
-  const next: FloatingOverlay[] = [];
-  for (const overlay of floating) {
-    if (!overlay || !overlay.ref || !surfaces[overlay.ref.surfaceId]) {
-      changed = true;
-      continue;
-    }
-    if (overlay.returnTo === undefined) {
-      next.push(overlay);
-      continue;
-    }
-    const normalizedReturnTo = normalizeFloatingReturnTo(overlay.returnTo);
-    if (normalizedReturnTo === overlay.returnTo) {
-      next.push(overlay);
-      continue;
-    }
-    changed = true;
-    const copy: FloatingOverlay = { ...overlay };
-    if (normalizedReturnTo === undefined) {
-      delete copy.returnTo;
-    } else {
-      copy.returnTo = normalizedReturnTo;
-    }
-    next.push(copy);
-  }
-  return changed ? next : floating;
 }
 
 /**

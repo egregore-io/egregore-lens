@@ -25,7 +25,7 @@ import {
   unregisterExtension,
 } from "@/stores/extensions/extensionHost";
 import "@/stores/extensions/extensionPaneContributions";
-import { LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
+import { LayoutMaxProvider, LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
 import { deserializeLayout, serializeLayout } from "@/stores/workbench/layout/persistence";
 import { NavigationProvider, useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import { SessionStoreProvider } from "@/stores/session/sessions";
@@ -148,13 +148,15 @@ function Shell({ children, links, onProbe }: { children?: ReactNode; links: Proj
       <WindowStoreProvider>
         <SessionStoreProvider>
           <LayoutStoreProvider ephemeral>
-            <SettingsProvider>
-              <NavigationProvider>
-                <PluginNavBridge />
-                <ProbeReader />
-                {children}
-              </NavigationProvider>
-            </SettingsProvider>
+            <LayoutMaxProvider>
+              <SettingsProvider>
+                <NavigationProvider>
+                  <PluginNavBridge />
+                  <ProbeReader />
+                  {children}
+                </NavigationProvider>
+              </SettingsProvider>
+            </LayoutMaxProvider>
           </LayoutStoreProvider>
         </SessionStoreProvider>
       </WindowStoreProvider>

@@ -28,6 +28,7 @@ let taskTabs = false;
 vi.mock("@/ui/extensions/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/ui/extensions/host")>()),
   useNavigation: () => ({ to: vi.fn(), record: vi.fn() }),
+  useLayoutMax: () => ({ setSlotOpen: vi.fn() }),
   useOpenExtensionSurface: () => vi.fn(),
   useOpenTaskTabOptional: () => (taskTabs ? openTask : null),
   getMessages: async () => [],

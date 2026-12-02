@@ -19,6 +19,7 @@ vi.mock("@/ports/comments/runtimeCommentsPort", () => ({ useRuntimeCommentsPort:
 
 const {
   mockGetProject,
+  mockToggleSide,
   mockListSessions,
   mockListProjects,
   mockOpenSurface,
@@ -38,6 +39,7 @@ const {
   mockAddResource,
 } = vi.hoisted(() => ({
   mockGetProject: vi.fn(),
+  mockToggleSide: vi.fn(),
   mockListSessions: vi.fn(),
   mockListProjects: vi.fn(),
   mockOpenSurface: vi.fn(),
@@ -227,6 +229,7 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => {
     ],
     listRegisteredProjectIntegrations: () => projectIntegrations,
     listProjects: mockListProjects,
+    useLayoutMax: () => ({ sideOpen: false, toggleSide: mockToggleSide }),
     openProjectWorkspaceFolder: vi.fn(async () => null),
     pickFolderPath: vi.fn(async () => null),
     projectGitChanges: vi.fn(async () => ({ clean: true, files: [] })),
@@ -2181,6 +2184,7 @@ describe("ProjectsDashboardSurface navigation", () => {
     expect(within(header).queryByTitle("Projects with agents working")).toBeNull();
     expect(within(header).queryByTitle("Needs you")).toBeNull();
     expect(within(header).queryByRole("button", { name: "Side panel" })).toBeNull();
+    expect(mockToggleSide).not.toHaveBeenCalled();
     expect(screen.queryByText("scope: all projects")).toBeNull();
     expect(screen.queryByText("Not reported")).toBeNull();
     expect(screen.queryByRole("tab")).toBeNull();

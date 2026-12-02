@@ -8,8 +8,8 @@ import {
 } from "react";
 import { useStore } from "zustand";
 import {
-  isSlotStateAllowed,
   LAYOUT_MAIN_SURFACE_FOCUSED_EVENT,
+  useLayoutMax,
   useLayoutPort,
 } from "@/stores/workbench/layout";
 import { useSessionChromePort } from "@/stores/session/sessionChrome";
@@ -328,10 +328,9 @@ function focusMainChat(
 
 export function NavigationProvider({ children }: { children: ReactNode }) {
   const layout = useLayoutPort();
-  const layoutRef = useRef(layout);
-  layoutRef.current = layout;
   const sessionChrome = useSessionChromePort();
   const panes = usePaneNavigation();
+  const { closeSideAndDockInstantly } = useLayoutMax();
 
   const storeRef = useRef<ReturnType<typeof createNavigationStore> | null>(null);
   if (storeRef.current === null) storeRef.current = createNavigationStore();
@@ -514,16 +513,12 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
     mainContribution?.id ?? activePaneContribution?.id,
   );
 
-  // Close the side panel and dock whenever navigating to an app-page.
+  // Close the side panel and dock instantly whenever navigating to an app-page.
+  // Relocated verbatim from useHeaderNavigation's useEffect.
   useEffect(() => {
     if (!activePage) return;
-    if (isSlotStateAllowed("right", false)) {
-      layoutRef.current.closeRegion("right");
-    }
-    if (isSlotStateAllowed("bottom", false)) {
-      layoutRef.current.closeRegion("bottom");
-    }
-  }, [activePage]);
+    closeSideAndDockInstantly();
+  }, [activePage, closeSideAndDockInstantly]);
 
   // Stable param policy: injects live registries into deriveViewState so the
   // pure reducer never imports them directly.

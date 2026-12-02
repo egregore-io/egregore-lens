@@ -1,137 +1,70 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
 import type { LayoutStatePort } from "@/ports";
 import type { SessionUiState } from "@/lib/sessionEvents";
-import { useLensRuntimeOptional } from "@/runtime";
-import { useActiveChatSessionId } from "@/stores/session/sessions";
+import { useLensRuntime } from "@/runtime";
+import { useSessionChromePort } from "@/stores/session/sessionChrome";
 
-export function useLayoutStatePort(options?: {
-  enabled?: boolean;
-}): LayoutStatePort {
-  const enabled = options?.enabled ?? true;
-  const runtime = useLensRuntimeOptional();
-  const sessionId = useActiveChatSessionId();
-  const mountedRef = useRef(true);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-  const sessionEpochRef = useRef(0);
-  const targetKey = enabled && sessionId ? sessionId : null;
-  const activeTargetRef = useRef<{ key: string | null; epoch: number }>({
-    key: targetKey,
-    epoch: 0,
-  });
-  if (activeTargetRef.current.key !== targetKey) {
-    sessionEpochRef.current += 1;
-    activeTargetRef.current = {
-      key: targetKey,
-      epoch: sessionEpochRef.current,
-    };
-  }
-  const [hydration, setHydration] = useState<{
-    sessionId: string | null;
-    state: SessionUiState | null;
-    hydrated: boolean;
-  }>({
-    sessionId: null,
-    state: null,
-    hydrated: false,
-  });
+export function useLayoutStatePort(): LayoutStatePort {
+  const runtime = useLensRuntime();
+  const { sessionId } = useSessionChromePort();
+  const [sessionUiState, setSessionUiState] = useState<SessionUiState | null>(
+    null,
+  );
+  const [sessionLayoutHydrated, setSessionLayoutHydrated] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
-    if (!enabled || !sessionId) {
-      setHydration({ sessionId: null, state: null, hydrated: false });
+    if (!sessionId) {
+      setSessionUiState(null);
+      setSessionLayoutHydrated(false);
       return;
     }
 
-    const sessionsApi = runtime?.sessions;
-    if (typeof sessionsApi?.getUiHydration !== "function") {
-      setHydration({ sessionId, state: null, hydrated: true });
-      return;
-    }
-
-    setHydration({ sessionId, state: null, hydrated: false });
-    void sessionsApi
+    setSessionUiState(null);
+    setSessionLayoutHydrated(false);
+    void runtime.sessions
       .getUiHydration(sessionId)
-      .then((result) => {
+      .then((hydration) => {
         if (!cancelled) {
-          setHydration({
-            sessionId,
-            state: result?.state ?? null,
-            hydrated: true,
-          });
+          setSessionUiState(hydration.state ?? null);
+          setSessionLayoutHydrated(true);
         }
       })
       .catch((error) => {
         if (!cancelled) {
           console.warn("[layout-state] failed to hydrate session UI state", error);
-          setHydration({ sessionId, state: null, hydrated: true });
+          setSessionUiState(null);
+          setSessionLayoutHydrated(true);
         }
       });
 
     return () => {
       cancelled = true;
     };
-  }, [enabled, runtime, sessionId]);
+  }, [runtime, sessionId]);
 
   const persistSessionLayout = useCallback(
     async (layout: Record<string, unknown>) => {
-      if (!enabled || !sessionId) return;
-      const sessionsApi = runtime?.sessions;
-      if (typeof sessionsApi?.upsertUiState !== "function") return;
-      const requestEpoch = activeTargetRef.current.epoch;
-      const updated = await sessionsApi.upsertUiState(sessionId, {
+      if (!sessionId) return;
+      const updated = await runtime.sessions.upsertUiState(sessionId, {
         layout,
       });
-      if (
-        !mountedRef.current ||
-        activeTargetRef.current.key !== sessionId ||
-        activeTargetRef.current.epoch !== requestEpoch
-      ) {
-        return;
-      }
-      setHydration((prev) => {
-        if (
-          activeTargetRef.current.key !== sessionId ||
-          activeTargetRef.current.epoch !== requestEpoch ||
-          prev.sessionId !== sessionId
-        ) {
-          return prev;
-        }
-        return {
-          sessionId,
-          state: mergeSessionUiState(sessionId, prev.state, updated, layout),
-          hydrated: true,
-        };
-      });
+      setSessionUiState((prev) =>
+        mergeSessionUiState(sessionId, prev, updated, layout),
+      );
     },
-    [enabled, runtime, sessionId],
+    [runtime, sessionId],
   );
-
-  const isCurrentSession = Boolean(
-    enabled && sessionId && hydration.sessionId === sessionId,
-  );
-  const sessionUiState = isCurrentSession ? hydration.state : null;
-  const sessionLayoutHydrated = Boolean(isCurrentSession && hydration.hydrated);
 
   return useMemo(
     () => ({
       persistSessionLayout,
-      sessionId: enabled ? sessionId : null,
+      sessionId,
       sessionLayout: sessionUiState?.layout ?? null,
       sessionLayoutHydrated,
     }),
-    [
-      enabled,
-      persistSessionLayout,
-      sessionId,
-      sessionLayoutHydrated,
-      sessionUiState,
-    ],
+    [persistSessionLayout, sessionId, sessionLayoutHydrated, sessionUiState],
   );
 }
 

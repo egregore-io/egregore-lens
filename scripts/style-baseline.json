@@ -4,6 +4,7 @@
   "src/stores/workbench/explorer/independentReview.test.tsx": 1,
   "src/stores/workbench/explorer/useExplorerSurfaceState.contextScopeBinding.test.tsx": 2,
   "src/stores/workbench/explorer/useExplorerSurfaceState.test.tsx": 1,
+  "src/stores/workbench/layout/layoutMaxStore.tsx": 1,
   "src/stores/workbench/navigation/NavigationProvider.test.tsx": 1,
   "src/stores/workbench/navigation/NavigationProvider.tsx": 2,
   "src/ui/design/patterns/frames/Toast.tsx": 1,

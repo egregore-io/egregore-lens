@@ -1,5 +1,6 @@
 /* Chat shell shard — semantic styles for the top-level chat surface:
-   ChatSurface (status bar, occlusion) and ControlRequests.
+   ChatSurface (status bar, occlusion), ControlRequests,
+   FloatingChatOverlay.
    Translation of the former Tailwind utilities; visual identity preserved. */
 
 @layer lens-features {
@@ -512,6 +513,67 @@
 
   .lens-chat-shell-control-overlay-item {
     pointer-events: auto;
+  }
+
+  /* Floating chat overlay (maximized non-center slot). */
+  .lens-chat-shell-floating-layer {
+    pointer-events: none;
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: var(--lens-space-3);
+    z-index: 30;
+    padding-inline: var(--lens-space-4);
+  }
+
+  .lens-chat-shell-floating-column {
+    pointer-events: auto;
+    margin-inline: auto;
+    max-width: 672px; /* lens-style-allow: legacy max-w-2xl column width */
+    align-items: stretch;
+  }
+
+  .lens-chat-shell-floating-transcript {
+    overflow: hidden;
+    border-radius: 20px; /* lens-style-allow: legacy floating transcript radius */
+    border: 1px solid color-mix(in srgb, var(--lens-border-subtle) 70%, transparent);
+    background: color-mix(in srgb, var(--lens-bg-secondary) 95%, transparent);
+    /* lens-style-allow: tailwind ring-black/35 + shadow-2xl computed values */
+    box-shadow:
+      0 0 0 1px rgba(0, 0, 0, 0.35),
+      0 25px 50px -12px rgba(0, 0, 0, 0.25); /* lens-style-allow: tailwind ring + shadow-2xl computed values */
+    transition:
+      max-height var(--lens-duration-standard) var(--lens-easing-standard),
+      opacity var(--lens-duration-standard) var(--lens-easing-standard),
+      margin var(--lens-duration-standard) var(--lens-easing-standard);
+  }
+
+  .lens-chat-shell-floating-transcript[data-open="true"] {
+    margin-bottom: var(--lens-space-2);
+    max-height: 60vh;
+    opacity: 1;
+  }
+
+  .lens-chat-shell-floating-transcript[data-open="false"] {
+    margin-bottom: 0;
+    max-height: 0;
+    opacity: 0;
+  }
+
+  .lens-chat-shell-floating-bar {
+    max-width: 576px; /* lens-style-allow: legacy max-w-xl bar width */
+  }
+
+  .lens-chat-shell-floating-composer {
+    z-index: 10;
+    border-radius: 22px; /* lens-style-allow: legacy floating composer radius */
+    border: 1px solid color-mix(in srgb, var(--lens-border-subtle) 70%, transparent);
+    background: color-mix(in srgb, var(--lens-bg-secondary) 95%, transparent);
+    padding-inline: var(--lens-space-3);
+    /* lens-style-allow: tailwind ring-black/35 + shadow-2xl computed values */
+    box-shadow:
+      0 0 0 1px rgba(0, 0, 0, 0.35),
+      0 25px 50px -12px rgba(0, 0, 0, 0.25); /* lens-style-allow: tailwind ring + shadow-2xl computed values */
   }
 
   .lens-floating-chat-window {

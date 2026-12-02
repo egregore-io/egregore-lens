@@ -20,21 +20,13 @@ import { useScaffoldPort } from "@/stores/ai/scaffolds";
 import { useSessionStore } from "@/stores/session/sessions";
 import { useLensRuntime, type SessionToolInfo } from "@/runtime";
 import { scaffoldDisplayName } from "@/ui/features/chat/scaffoldNames";
-import { isSlotStateAllowed, useLayoutPort } from "@/stores/workbench/layout";
+import { useLayoutMax } from "@/stores/workbench/layout";
 import { requestNoteOpen } from "@/stores/workbench/notes";
 import { requestPaneActivation } from "@/ui/workbench/routing";
 import type { InternalNotesState, NoteBlock } from "@/lib/types";
 
 export function HeaderBuiltInScaffoldsPill({ hidden = false }: { hidden?: boolean }) {
-  const layout = useLayoutPort();
-  const dockOpen = layout.state.regions.bottom.mode === "open";
-  const sideOpen = layout.state.regions.right.mode === "open";
-  const toggleDock = () => {
-    const target = !dockOpen;
-    if (!isSlotStateAllowed("bottom", target)) return;
-    if (target) layout.restoreRegion("bottom");
-    else layout.closeRegion("bottom");
-  };
+  const { dockOpen, toggleDock, sideOpen } = useLayoutMax();
 
   if (hidden) return null;
 

@@ -7,7 +7,7 @@ import {
   surfaceIdsInTree,
 } from "@/ui/workbench/protocol";
 import { useWindowPort } from "@/stores/workbench/windows";
-import { isSlotStateAllowed, useLayoutPort } from "@/stores/workbench/layout";
+import { useLayoutMax, useLayoutPort } from "@/stores/workbench/layout";
 import { uiDebug } from "@/lib/uiLog";
 import type {
   OpenPaneInput,
@@ -81,16 +81,17 @@ export function requestPaneActivation(
 
 export function usePaneActivationEvents(): void {
   const windows = useWindowPort();
+  const layout = useLayoutMax();
   const tiledLayout = useLayoutPort();
   // Port identities change with every layout state update; the handler reads
   // through this ref so the window listener registers exactly once.
-  const portsRef = useRef({ tiledLayout, windows });
-  portsRef.current = { tiledLayout, windows };
+  const portsRef = useRef({ layout, tiledLayout, windows });
+  portsRef.current = { layout, tiledLayout, windows };
 
   useEffect(() => {
     const handleActivatePane = (event: Event) => {
       if (!(event instanceof CustomEvent)) return;
-      const { tiledLayout, windows } = portsRef.current;
+      const { layout, tiledLayout, windows } = portsRef.current;
       const paneId = stringValue(event.detail?.paneId);
       const fallback = stringValue(event.detail?.fallback);
       const targetId = paneId ?? fallback;
@@ -104,56 +105,11 @@ export function usePaneActivationEvents(): void {
 
       const paneInput = applyActivationOptions(pane, event.detail);
       const surfaceKind = surfaceKindForActivatedPane(targetId);
-      const explicitSlot =
-        typeof event.detail?.slot === "string" && event.detail.slot.length > 0;
-      const exclusive = Boolean(event.detail?.exclusive);
-      if (surfaceKind === "files" && !explicitSlot && !exclusive) {
-        const floatingFiles = tiledLayout.state.floating.find(
-          (overlay) =>
-            tiledLayout.state.surfaces[overlay.ref.surfaceId]?.kind === "files",
-        );
-        if (floatingFiles) {
-          tiledLayout.focusFloatingSurface(floatingFiles.id);
-          return;
-        }
-        for (const regionId of ["right", "main", "bottom"] as const) {
-          const region = tiledLayout.state.regions[regionId];
-          if (region.mode !== "open" || !region.tree) continue;
-          const existingId = surfaceIdsInTree(region.tree).find(
-            (id) => tiledLayout.state.surfaces[id]?.kind === "files",
-          );
-          if (!existingId) continue;
-          if (event.detail?.reveal === true || regionId === "main") {
-            if (
-              tiledLayout.state.maximized &&
-              tiledLayout.state.maximized.surfaceId !== existingId
-            ) {
-              tiledLayout.restoreMaximizedSurface();
-            }
-            tiledLayout.focusSurface(existingId);
-            return;
-          }
-          tiledLayout.openSurface({
-            kind: "files",
-            placement: "tab",
-            regionAffinity: regionId,
-            title: paneInput.title,
-          });
-          return;
-        }
-        uiDebug("pane-activation", `activate "${targetId}" via floating files window`);
-        tiledLayout.openFloatingSurface({
-          kind: "files",
-          title: paneInput.title || "Files",
-          regionAffinity: "right",
-          closePolicy: "close-leaf",
-        });
-        return;
-      }
       if (
         surfaceKind &&
         (paneInput.slot === "right" || paneInput.slot === "bottom")
       ) {
+        const exclusive = Boolean(event.detail?.exclusive);
         uiDebug(
           "pane-activation",
           `activate "${targetId}" via surface ${surfaceKind} -> ${paneInput.slot}${exclusive ? " (exclusive)" : ""}`,
@@ -165,7 +121,7 @@ export function usePaneActivationEvents(): void {
           if (existingId) {
             // Revealing is visibility-only: generic openSurface refreshes
             // per-open context bindings and can reset the Files tab state.
-            revealSlot(paneInput.slot, tiledLayout);
+            revealSlot(paneInput.slot, layout);
             tiledLayout.focusSurface(existingId);
             return;
           }
@@ -196,7 +152,7 @@ export function usePaneActivationEvents(): void {
       );
       const existingPaneId = "id" in paneInput ? paneInput.id : null;
       const activePaneId = existingPaneId ?? windows.openPane(paneInput);
-      revealSlot(paneInput.slot, tiledLayout);
+      revealSlot(paneInput.slot, layout);
       windows.focusPane(activePaneId);
     };
 
@@ -255,11 +211,12 @@ function findPane(state: WorkbenchPaneState, paneId?: string) {
 
 function revealSlot(
   slot: WorkbenchSlotId,
-  tiledLayout: ReturnType<typeof useLayoutPort>,
+  layout: ReturnType<typeof useLayoutMax>,
 ) {
   if (slot === "main") return;
-  if (!isSlotStateAllowed(slot, true)) return;
-  tiledLayout.restoreRegion(slot);
+  // Ensure-open (not toggle): setSlotOpen drives the tiled region, keeps the
+  // boolean mirror fresh, and respects the active view's slot locks.
+  layout.setSlotOpen(slot, true);
 }
 
 function stringValue(value: unknown): string | null {

@@ -27,6 +27,7 @@ import {
 } from "@/ui/workbench/protocol";
 import { DEFAULT_HEADER_CHROME, buildChromeContract } from "@/ui/workbench/contracts";
 import { TiledRegion } from "@/ui/workbench/layout/TiledRegion";
+import { MaximizedSurfaceLayer } from "@/ui/workbench/layout/MaximizedSurfaceLayer";
 import { FloatingSurfaceLayer } from "@/ui/workbench/layout/FloatingSurfaceLayer";
 import { RailRegion } from "@/ui/workbench/layout/RailRegion";
 import { SurfaceFrame } from "../SurfaceFrame";
@@ -65,12 +66,10 @@ function mockPort(state: WorkbenchLayoutState): LayoutPort {
     restoreRegion: noop,
     resizeRegion: noop,
     floatSurface: vi.fn(),
-    openFloatingSurface: () => "",
     focusFloatingSurface: noop,
     moveFloatingOverlay: noop,
     closeFloatingSurface: vi.fn(),
     dockFloatingSurface: vi.fn(),
-    snapSurface: vi.fn(),
     openNativeSurfaceWindow: vi.fn(async () => {}),
   };
 }
@@ -216,21 +215,13 @@ describe("the general header: same controls in every placement, by policy", () =
     const filesId = state.regions.right.activeSurfaceId!;
     state = { ...state, maximized: { surfaceId: filesId, regionId: "right", restore: null } as never };
     const port = mockPort(state);
-    render(
-      <TiledRegion
-        renderContext={renderContext("right")}
-        node={state.regions.right.tree!}
-        port={port}
-        renderSurface={(s) => <DeclaringSurface id={s.id} />}
-        activeSurfaceId={filesId}
-      />,
-    );
+    render(<MaximizedSurfaceLayer port={port} renderSurface={(s) => <DeclaringSurface id={s.id} />} />);
     const restore = screen.getByRole("button", { name: "Restore" });
     fireEvent.click(restore);
     expect(port.restoreMaximizedSurface).toHaveBeenCalled();
   });
 
-  it("popped out: offers More (dock menu) and Close, and closing (or Esc) puts it back where it came from", async () => {
+  it("popped out: only close, and closing (or Esc) puts it back where it came from", () => {
     const ids = createIdFactory();
     let state = createDefaultLayout(ids);
     state = openSurface(state, { kind: "files", title: "Files", regionAffinity: "right", placement: "tab" }, ids).state;
@@ -247,7 +238,7 @@ describe("the general header: same controls in every placement, by policy", () =
       />,
     );
     const row = document.querySelector<HTMLElement>('[data-surface-frame-row="overlay"]')!;
-    expect(generalLabels(row)).toEqual(["more", "close"]);
+    expect(generalLabels(row)).toEqual(["close"]);
     expect(row.dataset.generalVisible).toBe("true");
     fireEvent.click(within(row).getByRole("button", { name: /close/i }));
     expect(port.dockFloatingSurface).toHaveBeenCalledWith(overlay.id, "right");
@@ -267,40 +258,30 @@ describe("the general header: same controls in every placement, by policy", () =
     expect(within(row).getByText("Declared w1")).toBeTruthy();
   });
 
-  it("floating overlays expose Dock left/right/center/bottom in More menu while modal overlays stay Close-only", async () => {
+  it("no control anywhere is a dock", () => {
     const ids = createIdFactory();
     let state = createDefaultLayout(ids);
     state = openSurface(state, { kind: "files", title: "Files", regionAffinity: "right", placement: "tab" }, ids).state;
     state = restoreRegion(state, "right", ids);
-    const floated = floatSurface(state, state.regions.right.activeSurfaceId!, ids);
-    const floatPort = mockPort(floated);
+    const port = mockPort(state);
     render(
       <>
+        <TiledRegion
+          renderContext={renderContext("right")}
+          node={state.regions.right.tree!}
+          port={port}
+          renderSurface={(s) => <DeclaringSurface id={s.id} />}
+          activeSurfaceId={state.regions.right.activeSurfaceId}
+        />
         <FloatingSurfaceLayer
-          chrome={buildChromeContract({ layout: floated })}
-          port={floatPort}
+          chrome={buildChromeContract({ layout: floatSurface(state, state.regions.right.activeSurfaceId!, ids) })}
+          port={mockPort(floatSurface(state, state.regions.right.activeSurfaceId!, ids))}
           renderSurface={(s) => <DeclaringSurface id={`${s.id}-float`} />}
         />
-        <SurfaceFrame
-          frameKey="modal-popup"
-          placement="overlay"
-          title="Ticket modal"
-          generalAlwaysVisible
-          policy={() => ({ placement: "overlay", title: "Ticket modal", handlers: { close: vi.fn() } })}
-        >
-          <div>modal body</div>
-        </SurfaceFrame>
       </>,
     );
-    const modalRow = document.querySelector<HTMLElement>('[data-frame-shortcut-owner="modal-popup"] [data-surface-frame-row="overlay"]')!;
-    expect(generalLabels(modalRow)).toEqual(["close"]);
-
-    const floatRow = document.querySelector<HTMLElement>('[data-floating-overlay] [data-surface-frame-row="overlay"]')!;
-    const more = within(floatRow).getByRole("button", { name: /^More for/ });
-    fireEvent.keyDown(more, { key: "Enter" });
-    const menu = await screen.findByRole("menu");
-    for (const label of ["Dock left", "Dock right", "Dock center", "Dock bottom"]) {
-      expect(within(menu).getByRole("menuitem", { name: new RegExp(label) })).toBeTruthy();
+    for (const button of document.querySelectorAll("button")) {
+      expect(`${button.getAttribute("aria-label") ?? ""} ${button.title}`).not.toMatch(/dock/i);
     }
   });
 });

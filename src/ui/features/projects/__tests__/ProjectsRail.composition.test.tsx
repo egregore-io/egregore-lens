@@ -31,6 +31,7 @@ vi.mock("../projectRailSlots", async (importOriginal) => {
 
 vi.mock("@/stores/workbench/layout", () => ({
   useLayoutPort: () => layoutPort.current,
+  useLayoutMax: () => ({ setSlotOpen: vi.fn() }),
 }));
 
 beforeEach(() => {

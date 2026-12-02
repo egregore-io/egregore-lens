@@ -1213,7 +1213,7 @@ function isBlockedShortcutTarget(target: EventTarget | null): boolean {
 function resolveControlShortcutScope(anchor: HTMLElement | null): HTMLElement | null {
   if (!anchor) return null;
   const chatRoot = anchor.closest<HTMLElement>(
-    ".lens-chat-shell-root, .nexus-conversation",
+    ".lens-chat-shell-root, .lens-chat-shell-floating-column, .nexus-conversation",
   );
   const paneRoot = anchor.closest<HTMLElement>(
     "[data-surface-frame], [data-surface-id], [data-pane-id], [data-workbench-pane], .lens-pane",

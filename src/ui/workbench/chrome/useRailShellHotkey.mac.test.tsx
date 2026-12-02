@@ -13,8 +13,9 @@ vi.hoisted(() => {
 const rail = vi.hoisted(() => ({
   steps: [] as string[],
   port: { state: { regions: { left: { mode: "open" } } }, restoreRegion() {}, closeRegion() {} },
+  max: { setSlotOpen() {} },
 }));
-vi.mock("@/stores/workbench/layout", () => ({ useLayoutPort: () => rail.port }));
+vi.mock("@/stores/workbench/layout", () => ({ useLayoutPort: () => rail.port, useLayoutMax: () => rail.max }));
 vi.mock("@/stores/workbench/railShell", () => ({
   getRailShellState: () => ({ mode: "expanded" }),
   setRailShellMode: (mode: string) => {

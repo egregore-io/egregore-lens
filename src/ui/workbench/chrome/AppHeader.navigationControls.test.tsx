@@ -11,7 +11,7 @@ import type { ReactNode } from "react";
 import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
 import { SettingsProvider } from "@/stores/workbench/appChrome";
 import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
-import { LayoutStoreProvider, setActiveViewSlotLocks, useLayoutPort } from "@/stores/workbench/layout";
+import { LayoutMaxProvider, LayoutStoreProvider, setActiveViewSlotLocks, useLayoutPort } from "@/stores/workbench/layout";
 import { NavigationProvider, useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import { SessionStoreProvider } from "@/stores/session/sessions";
 import { WindowStoreProvider } from "@/stores/workbench/windows";
@@ -45,12 +45,14 @@ function Shell({ children, onProbe }: { children: ReactNode; onProbe: (probe: Pr
         <WindowStoreProvider>
           <SessionStoreProvider>
             <LayoutStoreProvider ephemeral>
-              <SettingsProvider>
-                <NavigationProvider>
-                  <ProbeReader />
-                  {children}
-                </NavigationProvider>
-              </SettingsProvider>
+              <LayoutMaxProvider>
+                <SettingsProvider>
+                  <NavigationProvider>
+                    <ProbeReader />
+                    {children}
+                  </NavigationProvider>
+                </SettingsProvider>
+              </LayoutMaxProvider>
             </LayoutStoreProvider>
           </SessionStoreProvider>
         </WindowStoreProvider>

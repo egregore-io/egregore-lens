@@ -2,9 +2,9 @@ import { useEffect, useRef } from "react";
 import {
   deserializeLayout,
   getActiveViewSlotLocks,
-  isSlotStateAllowed,
   serializeLayout,
   setActiveViewSlotLocks,
+  useLayoutMax,
   useLayoutPort,
   type ViewSlotLocks,
 } from "@/stores/workbench/layout";
@@ -359,11 +359,12 @@ export function requestWorkbenchViewDeactivation(viewId: string): void {
 
 export function useWorkbenchViewActivationEvents(): void {
   const windows = useWindowPort();
+  const layoutMax = useLayoutMax();
   const layout = useLayoutPort();
   // Port identities change with every layout state update; the handlers read
   // through this ref so the window listeners register exactly once.
-  const portsRef = useRef({ layout, windows });
-  portsRef.current = { layout, windows };
+  const portsRef = useRef({ layout, layoutMax, windows });
+  portsRef.current = { layout, layoutMax, windows };
 
   // Reload guard. Locks live in memory and activation only happens on user
   // action, so a reload while a takeover view is up would otherwise leave
@@ -416,7 +417,7 @@ export function useWorkbenchViewActivationEvents(): void {
       `reload with view "${snapshot.viewId}" active — restoring slot locks`,
     );
     setActiveViewSlotLocks(viewSlotPoliciesForComposition(view, composition));
-    applyRegionPolicies(composition, layout);
+    applyRegionPolicies(composition, layoutMax);
     // Mount-only by design: the snapshot can only be present across a reload.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -424,7 +425,7 @@ export function useWorkbenchViewActivationEvents(): void {
   useEffect(() => {
     const handleActivateView = (event: Event) => {
       if (!(event instanceof CustomEvent)) return;
-      const { layout, windows } = portsRef.current;
+      const { layout, layoutMax, windows } = portsRef.current;
       const viewId = stringValue(event.detail?.viewId);
       if (!viewId) return;
       const view = getWorkbenchView(viewId);
@@ -439,7 +440,7 @@ export function useWorkbenchViewActivationEvents(): void {
           {
             layout: augmentLayoutFromPort(layout),
             setSlotLocks: setActiveViewSlotLocks,
-            applyRegionPolicies: (c) => applyRegionPolicies(c, layout),
+            applyRegionPolicies: (c) => applyRegionPolicies(c, layoutMax),
             getSlotLocks: getActiveViewSlotLocks,
           },
           viewId,
@@ -473,7 +474,7 @@ export function useWorkbenchViewActivationEvents(): void {
       // Locks go live BEFORE the policies run: from this point every layout
       // transition is held to the view's slot contract by the stores.
       setActiveViewSlotLocks(viewSlotPoliciesForComposition(view, composition));
-      applyRegionPolicies(composition, layout);
+      applyRegionPolicies(composition, layoutMax);
 
       const openedSurfaceIds = new Map<string, string>();
       for (const surface of activationSurfaceSeeds(composition)) {
@@ -652,15 +653,15 @@ export function deactivationFallbackForComposition(
 
 function applyRegionPolicies(
   composition: WorkbenchViewComposition,
-  layout: ReturnType<typeof useLayoutPort>,
+  layoutMax: ReturnType<typeof useLayoutMax>,
 ) {
   for (const [slot, region] of Object.entries(composition.regions) as Array<
     [WorkbenchSlotId, WorkbenchViewComposition["regions"][WorkbenchSlotId]]
   >) {
-    if (!region?.mode || slot === "main") continue;
-    if (!isSlotStateAllowed(slot, region.mode === "open")) continue;
-    if (region.mode === "open") layout.restoreRegion(slot);
-    if (region.mode === "closed") layout.closeRegion(slot);
+    if (!region?.mode) continue;
+    // setSlotOpen drives the tiled region and mirrors the legacy boolean.
+    if (region.mode === "open") layoutMax.setSlotOpen(slot, true);
+    if (region.mode === "closed") layoutMax.setSlotOpen(slot, false);
   }
 }
 

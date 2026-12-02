@@ -209,8 +209,8 @@ requireSourceIncludes(
 
 requireSourceIncludes(
   "src/ui/workbench/layout/TiledLayout.tsx",
-  ["RegionFrame", "FloatingSurfaceLayer", "resizeRegion"],
-  "TiledLayout must compose the generic region/floating renderers",
+  ["RegionFrame", "MaximizedSurfaceLayer", "FloatingSurfaceLayer", "resizeRegion"],
+  "TiledLayout must compose the generic region/maximize/floating renderers",
 );
 
 requireSourceIncludes(

@@ -18,6 +18,7 @@ import {
 } from "@/ui/workbench/protocol";
 import { TiledRegion } from "../TiledRegion";
 import { RegionFrame } from "../RegionFrame";
+import { MaximizedSurfaceLayer } from "../MaximizedSurfaceLayer";
 import { FloatingSurfaceLayer } from "../FloatingSurfaceLayer";
 
 const renderContext = {
@@ -50,12 +51,10 @@ function mockPort(state: WorkbenchLayoutState): LayoutPort {
     restoreRegion: noop,
     resizeRegion: noop,
     floatSurface: noop,
-    openFloatingSurface: () => "",
     focusFloatingSurface: noop,
     moveFloatingOverlay: noop,
     closeFloatingSurface: noop,
     dockFloatingSurface: noop,
-    snapSurface: noop,
     openNativeSurfaceWindow: async () => {},
   };
 }
@@ -194,42 +193,36 @@ test("a lone main surface seats its row in the app header (no row in the tile)",
 test("right expanded surface wears the same frame, offering Restore", () => {
   const ids = createIdFactory();
   const state = createDefaultLayout(ids);
-  const files = openSurface(
-    state,
-    {
-      kind: "files",
-      title: "Files",
-      closePolicy: "close-region-if-last",
-      regionAffinity: "right",
-      placement: "tab",
-    },
-    ids,
-  );
-  const restoredRight = restoreRegion(files.state, "right", ids);
+  const surface = {
+    id: "surface-files",
+    kind: "files" as const,
+    title: "Files",
+    closePolicy: "close-region-if-last" as const,
+    regionAffinity: "right" as const,
+  };
   const maximized: WorkbenchLayoutState = {
-    ...restoredRight,
+    ...state,
+    surfaces: {
+      ...state.surfaces,
+      [surface.id]: surface,
+    },
     maximized: {
-      surfaceId: files.surfaceId,
+      surfaceId: surface.id,
       regionId: "right",
       restore: {
-        tree: restoredRight.regions.right.tree,
-        activeSurfaceId: files.surfaceId,
+        tree: null,
+        activeSurfaceId: surface.id,
       },
     },
   };
-  const chrome = buildChromeContract({ layout: maximized });
 
   const markup = renderToStaticMarkup(
-    <RegionFrame
-      chrome={regionChromeForWorkbenchChrome(chrome, "right", "tile-frame")}
-      header={chrome.header}
-      region={maximized.regions.right}
+    <MaximizedSurfaceLayer
       port={mockPort(maximized)}
       renderSurface={() => <div>Files body</div>}
     />,
   );
 
-  assert.ok(markup.includes("lens-tile-maximized-layer"));
   assert.ok(markup.includes('data-surface-frame-row="rail"'));
   assert.ok(markup.includes('aria-label="Restore"'));
   assert.ok(markup.includes("lens-header-offset"));

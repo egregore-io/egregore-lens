@@ -203,22 +203,3 @@ export function sameLastChatTarget(
   }
   return false;
 }
-
-export function isLastChatCornerHidden(args: {
-  floatingChatOpen: boolean;
-  maximizedSurface: SurfaceInstance | null;
-  activeTakeover: boolean;
-  rightActiveSurface: SurfaceInstance | null;
-  mainChatTarget: LastChatTarget | null;
-  resolvedLastChat: LastChatTarget | null;
-}): boolean {
-  if (args.floatingChatOpen) return true;
-  if (args.maximizedSurface) {
-    return isChatSurface(args.maximizedSurface);
-  }
-  return (
-    !args.activeTakeover &&
-    (isChatSurface(args.rightActiveSurface) ||
-      sameLastChatTarget(args.mainChatTarget, args.resolvedLastChat))
-  );
-}

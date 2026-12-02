@@ -5,10 +5,8 @@ import {
   chatPaneBindingSurfaceId,
   createDefaultLayout,
   createIdFactory,
-  floatSurface,
   leaves,
   normalizeLayoutChatBindings,
-  openFloatingSurface,
   openSurface,
   registerChatPaneBindingResolver,
   registerPaneContribution,
@@ -1123,37 +1121,4 @@ test("T-639 (Hold 1): preserves intentional pre-upgrade splitSurface clones whil
   } finally {
     dispose();
   }
-});
-
-test("T-639 Slice 3: serializes and deserializes floating overlay returnTo (anchor, null, and legacy undefined)", () => {
-  const ids = createIdFactory();
-  const base = restoreRegion(createDefaultLayout(ids), "right", ids);
-  const filesId = surfaceIdsInTree(base.regions.right.tree)[0]!;
-  const popped = floatSurface(base, filesId, ids);
-  const direct = openFloatingSurface(
-    popped,
-    { kind: "logs", title: "Logs", regionAffinity: "bottom", closePolicy: "close-leaf" },
-    ids,
-  ).state;
-
-  // Legacy overlay without returnTo property
-  const withLegacy: WorkbenchLayoutState = {
-    ...direct,
-    floating: [
-      ...direct.floating,
-      {
-        id: "legacy-overlay",
-        ref: { type: "surface", surfaceId: direct.floating[1]!.ref.surfaceId },
-        bounds: { x: 40, y: 40, width: 400, height: 300 },
-        state: "normal",
-        zIndex: 105,
-      },
-    ],
-  };
-
-  const restored = deserializeLayout(serializeLayout(withLegacy));
-  assert.ok(restored);
-  assert.equal(restored.floating[0]!.returnTo?.region, "right");
-  assert.equal(restored.floating[1]!.returnTo, null);
-  assert.equal("returnTo" in restored.floating[2]!, false);
 });

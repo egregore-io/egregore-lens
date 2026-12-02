@@ -26,9 +26,8 @@ import { TASK_DISCUSSION_RESOLVER_ID, taskDiscussionRefs } from "@/ports/extensi
 import {
   TaskDiscussionSummaries,
   getMessages,
-  isSlotStateAllowed,
   listProjects,
-  useLayoutPortOptional,
+  useLayoutMax,
   useOpenTiledExtensionSurface,
   useOpenTaskTabOptional,
   type ProjectMeta,
@@ -185,7 +184,7 @@ export function ActionBoardSurface({
   updateParams,
 }: ExtensionSurfaceRenderProps) {
   const revealActionBoardDetail = useRevealActionBoardDetail();
-  const layout = useLayoutPortOptional();
+  const { setSlotOpen } = useLayoutMax();
   const initialSidePolicyAppliedRef = useRef(false);
   const surfaceParams = contract.params ?? pane.params ?? {};
   const updateSurfaceParams = useCallback(
@@ -209,10 +208,8 @@ export function ActionBoardSurface({
   useEffect(() => {
     if (initialSidePolicyAppliedRef.current) return;
     initialSidePolicyAppliedRef.current = true;
-    if (inMain && !detailRequested && !requestedTaskRef && isSlotStateAllowed("right", false)) {
-      layout?.closeRegion("right");
-    }
-  }, [detailRequested, inMain, layout, requestedTaskRef]);
+    if (inMain && !detailRequested && !requestedTaskRef) setSlotOpen("right", false);
+  }, [detailRequested, inMain, requestedTaskRef, setSlotOpen]);
 
   // Deep links (e.g. the dashboard Actions widget) open the board with
   // detail=1: the board mounts first, then reveals its companion — the

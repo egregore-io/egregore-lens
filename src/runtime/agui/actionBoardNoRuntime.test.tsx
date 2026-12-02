@@ -20,6 +20,7 @@ const listProjects = vi.fn(async () => ({ projects: [{ id: "p1", name: "Project 
 
 vi.mock("@/ui/extensions/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/ui/extensions/host")>()),
+  useLayoutMax: () => ({ setSlotOpen: () => undefined }),
   useOpenExtensionSurface: () => () => null,
   useNavigation: () => ({ to: vi.fn(), record: vi.fn() }),
   getMessages: async () => [],

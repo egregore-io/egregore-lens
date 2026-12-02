@@ -14,8 +14,6 @@ import {
   Link2,
   Maximize2,
   Minimize2,
-  PanelBottom,
-  PanelLeft,
   PanelRight,
   Pin,
   PictureInPicture2,
@@ -30,10 +28,6 @@ export type SurfaceFrameActionId =
   | "split-down"
   | "move-to-main"
   | "move-to-right"
-  | "dock-left"
-  | "dock-right"
-  | "dock-center"
-  | "dock-bottom"
   | "pop-out"
   | "pop-out-window"
   | "copy-link"
@@ -82,10 +76,6 @@ export type SurfaceFramePolicyInput = Readonly<{
   singleton?: boolean;
   moveToMainReason?: string;
   moveToRightReason?: string;
-  dockLeftReason?: string;
-  dockRightReason?: string;
-  dockCenterReason?: string;
-  dockBottomReason?: string;
   /** May open in its own OS window. */
   detachable?: boolean;
   /** The session/agent brief: never pops out (Earl 2026-07-05). */
@@ -116,10 +106,8 @@ const POLICY: Readonly<Record<SurfacePlacement, Readonly<{
     menu: ["expand", "split-right", "split-down", "move-to-main", "pop-out", "pop-out-window", "copy-link", "keep-open", "close", "close-others"],
     row: ["pop-out", "expand", "close"],
   },
-  overlay: {
-    menu: ["dock-left", "dock-right", "dock-center", "dock-bottom", "copy-link", "close"],
-    row: ["close"],
-  },
+  // Popped out: close, nothing else; closing puts it back.
+  overlay: { menu: [], row: ["close"] },
   // Its own window: the OS bar closes it; no extra controls.
   window: { menu: [], row: [] },
 };
@@ -134,10 +122,6 @@ const GROUP: Readonly<Record<SurfaceFrameActionId, SurfaceFrameAction["group"]>>
   "split-down": 1,
   "move-to-main": 1,
   "move-to-right": 1,
-  "dock-left": 1,
-  "dock-right": 1,
-  "dock-center": 1,
-  "dock-bottom": 1,
   "pop-out": 1,
   "pop-out-window": 1,
   "copy-link": 2,
@@ -189,30 +173,6 @@ function describe(
           : input.exclusive
             ? "fills the region"
             : input.moveToRightReason,
-      };
-    case "dock-left":
-      return {
-        label: "Dock left",
-        icon: PanelLeft,
-        ...(input.dockLeftReason ? { reason: input.dockLeftReason } : {}),
-      };
-    case "dock-right":
-      return {
-        label: "Dock right",
-        icon: PanelRight,
-        ...(input.dockRightReason ? { reason: input.dockRightReason } : {}),
-      };
-    case "dock-center":
-      return {
-        label: "Dock center",
-        icon: ArrowUpToLine,
-        ...(input.dockCenterReason ? { reason: input.dockCenterReason } : {}),
-      };
-    case "dock-bottom":
-      return {
-        label: "Dock bottom",
-        icon: PanelBottom,
-        ...(input.dockBottomReason ? { reason: input.dockBottomReason } : {}),
       };
     case "pop-out":
       return {
@@ -290,18 +250,6 @@ export function surfaceFrameActions(input: SurfaceFramePolicyInput): SurfaceFram
 /** The rows of the "more" menu (the row icons are also listed there). */
 export function surfaceFrameMenuActions(input: SurfaceFramePolicyInput): SurfaceFrameAction[] {
   const policy = POLICY[input.placement];
-  if (
-    input.placement === "overlay" &&
-    !input.handlers["dock-left"] &&
-    !input.handlers["dock-right"] &&
-    !input.handlers["dock-center"] &&
-    !input.handlers["dock-bottom"] &&
-    !input.handlers["copy-link"]
-  ) {
-    // Modal overlays (e.g. ActionBoardTicketPopup) pass only `{ close }` and
-    // must keep strictly `[X]` with no `⋯` menu or dock items.
-    return [];
-  }
   return surfaceFrameActions(input).filter((action) => policy.menu.includes(action.id));
 }
 

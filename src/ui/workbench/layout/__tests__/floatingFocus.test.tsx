@@ -4,10 +4,9 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
 import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
-import { LayoutStoreProvider, setActiveViewSlotLocks, useLayoutPort } from "@/stores/workbench/layout";
+import { LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
 import { notifySurfaceRevealed } from "@/stores/workbench/layout/surfaceReveal";
-import { createDefaultLayout, createIdFactory, floatSurface, openFloatingSurface, openSurface, surfaceIdsInTree } from "@/ui/workbench/protocol";
-import { buildEscapeCoordinator } from "@/ui/workbench/overlays/escapeCoordinator";
+import { createDefaultLayout, createIdFactory, floatSurface, openSurface, surfaceIdsInTree } from "@/ui/workbench/protocol";
 import { useSurfaceFrameHotkeys } from "@/ui/workbench/frame/useSurfaceFrameHotkeys";
 import { SurfaceTabMenu } from "@/ui/workbench/frame/SurfaceTabMenu";
 import { TiledLayout } from "../TiledLayout";
@@ -16,7 +15,6 @@ beforeEach(() => {
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
 });
 afterEach(() => {
-  setActiveViewSlotLocks({});
   cleanup();
   vi.unstubAllGlobals();
 });
@@ -414,151 +412,4 @@ it.each([
   const keyboardId = keyboard === "Logs A" ? panes.logs : panes.terminal;
   expect(panes.state.surfaces[clickedId]).toBeDefined();
   expect(panes.state.surfaces[keyboardId]).toBeUndefined();
-});
-
-it("T-639 Slice 3: supports 8-dir resize handles, z-order raising, global escapeCoordinator dismissal (direct close vs pop-out return), and SurfaceFrame dock actions", async () => {
-  const stopCoordinator = buildEscapeCoordinator(window);
-  try {
-    const ids = createIdFactory();
-    const direct = openFloatingSurface(
-      createDefaultLayout(ids),
-      { kind: "files", title: "Files", regionAffinity: "right", closePolicy: "close-leaf", cardinality: 1 },
-      ids,
-      { x: 100, y: 80, width: 520, height: 400 },
-    );
-    const second = openFloatingSurface(
-      direct.state,
-      { kind: "logs", title: "Logs", regionAffinity: "bottom", closePolicy: "close-leaf" },
-      ids,
-      { x: 180, y: 120, width: 460, height: 340 },
-    );
-    let layout!: ReturnType<typeof useLayoutPort>;
-    function Host() {
-      layout = useLayoutPort();
-      return (
-        <TiledLayout
-          port={layout}
-          renderSurface={(surface) => <input aria-label={surface.title} />}
-        />
-      );
-    }
-    render(
-      <LensRuntimeProvider runtime={createTestRuntime()}>
-        <WorkbenchEngineProvider>
-          <LayoutStoreProvider ephemeral initialLayout={second.state}>
-            <Host />
-          </LayoutStoreProvider>
-        </WorkbenchEngineProvider>
-      </LensRuntimeProvider>,
-    );
-
-    const filesFrame = document.querySelector<HTMLElement>(
-      `[data-floating-overlay][data-surface-id="${direct.surfaceId}"]`,
-    )!;
-    const logsFrame = document.querySelector<HTMLElement>(
-      `[data-floating-overlay][data-surface-id="${second.surfaceId}"]`,
-    )!;
-
-    // 8 resize handles exist on the floating window.
-    expect(filesFrame.querySelectorAll("[data-floating-resize-handle]")).toHaveLength(8);
-    expect(Number(logsFrame.style.zIndex)).toBeGreaterThan(Number(filesFrame.style.zIndex));
-
-    // Clicking the lower-z window raises it above the sibling.
-    fireEvent.pointerDown(screen.getByRole("textbox", { name: "Files" }));
-    expect(Number(filesFrame.style.zIndex)).toBeGreaterThan(Number(logsFrame.style.zIndex));
-
-    // Resize via SE handle commits new bounds on pointerup.
-    const seHandle = filesFrame.querySelector<HTMLElement>('[data-floating-resize-handle="se"]')!;
-    fireEvent.pointerDown(seHandle, { button: 0, pointerId: 7, clientX: 620, clientY: 480 });
-    fireEvent.pointerMove(seHandle, { pointerId: 7, clientX: 700, clientY: 540 });
-    fireEvent.pointerUp(seHandle, { pointerId: 7, clientX: 700, clientY: 540 });
-    const filesOverlay = layout.state.floating.find((o) => o.ref.surfaceId === direct.surfaceId)!;
-    expect(filesOverlay.bounds.width).toBe(600);
-    expect(filesOverlay.bounds.height).toBe(460);
-
-    // Esc via global escapeCoordinator closes the topmost floating window (`Files`, returnTo: null).
-    fireEvent.keyDown(window, { key: "Escape" });
-    expect(layout.state.surfaces[direct.surfaceId]).toBeUndefined();
-    expect(layout.state.floating).toHaveLength(1);
-    expect(layout.state.floating[0]!.ref.surfaceId).toBe(second.surfaceId);
-
-    // Dock the remaining floating window via SurfaceFrame More menu -> Dock left -> snaps to left of main.
-    const logsRow = logsFrame.querySelector<HTMLElement>('[data-surface-frame-row="overlay"]')!;
-    const more = within(logsRow).getByRole("button", { name: /More for Logs/ });
-    fireEvent.keyDown(more, { key: "Enter" });
-    const menu = await screen.findByRole("menu");
-    fireEvent.click(within(menu).getByRole("menuitem", { name: /Dock left/ }));
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
-    expect(layout.state.floating).toHaveLength(0);
-    expect(surfaceIdsInTree(layout.state.regions.main.tree)).toContain(second.surfaceId);
-
-    // Pop it back out -> now returnTo is set ("main"), so Esc returns it to main rather than deleting it.
-    act(() => {
-      layout.floatSurface(second.surfaceId);
-    });
-    expect(layout.state.floating).toHaveLength(1);
-    fireEvent.keyDown(window, { key: "Escape" });
-    expect(layout.state.floating).toHaveLength(0);
-    expect(surfaceIdsInTree(layout.state.regions.main.tree)).toContain(second.surfaceId);
-  } finally {
-    stopCoordinator();
-  }
-});
-
-it("T-639 Slice 3 (P2): popped-out floating window still closes via [X] and Esc when returnRegion becomes locked-closed", () => {
-  const stopCoordinator = buildEscapeCoordinator(window);
-  try {
-    const ids = createIdFactory();
-    const opened = openSurface(
-      createDefaultLayout(ids),
-      { kind: "files", title: "Files", regionAffinity: "right", closePolicy: "close-leaf" },
-      ids,
-    );
-    const popped = floatSurface(opened.state, opened.surfaceId, ids);
-    let layout!: ReturnType<typeof useLayoutPort>;
-    function Host() {
-      layout = useLayoutPort();
-      return (
-        <TiledLayout
-          port={layout}
-          renderSurface={(surface) => <input aria-label={surface.title} />}
-        />
-      );
-    }
-    render(
-      <LensRuntimeProvider runtime={createTestRuntime()}>
-        <WorkbenchEngineProvider>
-          <LayoutStoreProvider ephemeral initialLayout={popped}>
-            <Host />
-          </LayoutStoreProvider>
-        </WorkbenchEngineProvider>
-      </LensRuntimeProvider>,
-    );
-
-    act(() => {
-      setActiveViewSlotLocks({ right: { mode: "locked-closed" } });
-    });
-
-    // Clicking [X] falls back to closing the overlay cleanly instead of no-oping.
-    const row = document.querySelector<HTMLElement>('[data-surface-frame-row="overlay"]')!;
-    fireEvent.click(within(row).getByRole("button", { name: /Close/ }));
-    expect(layout.state.floating).toHaveLength(0);
-    expect(layout.state.regions.right.mode).toBe("closed");
-
-    // Re-open, pop out from right, lock right closed, and verify Esc also closes cleanly.
-    act(() => {
-      setActiveViewSlotLocks({});
-      const id = layout.openSurface({ kind: "files", title: "Files", regionAffinity: "right", closePolicy: "close-leaf" });
-      layout.floatSurface(id);
-      setActiveViewSlotLocks({ right: { mode: "locked-closed" } });
-    });
-    expect(layout.state.floating).toHaveLength(1);
-    fireEvent.keyDown(window, { key: "Escape" });
-    expect(layout.state.floating).toHaveLength(0);
-    expect(layout.state.regions.right.mode).toBe("closed");
-  } finally {
-    stopCoordinator();
-  }
 });

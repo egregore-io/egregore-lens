@@ -5,7 +5,7 @@ import { createTestRuntime, installLensRuntime, LensRuntimeProvider, type LensRu
 import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { WindowStoreProvider } from "@/stores/workbench/windows";
 import { SessionStoreProvider } from "@/stores/session/sessions";
-import { LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
+import { LayoutMaxProvider, LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
 import { SettingsProvider, useSettings } from "@/stores/workbench/appChrome";
 import { NavigationProvider, useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import { useWorkbenchViewActivationEvents } from "@/ui/workbench/routing/viewActivation";
@@ -61,9 +61,9 @@ function Content({ standalone = false }: { standalone?: boolean }) {
   </>;
 }
 function Shell({ standalone = false, bridge = true }: { standalone?: boolean; bridge?: boolean }) {
-  return <LensRuntimeProvider runtime={testRuntime}><WorkbenchEngineProvider><WindowStoreProvider><SessionStoreProvider><LayoutStoreProvider ephemeral><SettingsProvider><NavigationProvider>
+  return <LensRuntimeProvider runtime={testRuntime}><WorkbenchEngineProvider><WindowStoreProvider><SessionStoreProvider><LayoutStoreProvider ephemeral><LayoutMaxProvider><SettingsProvider><NavigationProvider>
     {bridge ? <PluginNavBridge /> : null}<Content standalone={standalone} />
-  </NavigationProvider></SettingsProvider></LayoutStoreProvider></SessionStoreProvider></WindowStoreProvider></WorkbenchEngineProvider></LensRuntimeProvider>;
+  </NavigationProvider></SettingsProvider></LayoutMaxProvider></LayoutStoreProvider></SessionStoreProvider></WindowStoreProvider></WorkbenchEngineProvider></LensRuntimeProvider>;
 }
 
 it.each([false, true])("review reaches real Settings content, including mounted standalone=%s, and repeated/back/manual navigation", async standalone => {

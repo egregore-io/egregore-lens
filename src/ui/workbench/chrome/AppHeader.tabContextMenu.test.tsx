@@ -8,7 +8,7 @@ import type { RegisteredExtension } from "@/ports";
 import { registerBundledExtension } from "@/stores/extensions/extensionHost";
 import "@/stores/extensions/extensionPaneContributions";
 import { buildExtensionSurfaceOpenInputs } from "@/stores/extensions/extensionStore";
-import { LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
+import { LayoutMaxProvider, LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
 import { NavigationProvider } from "@/stores/workbench/navigation/NavigationProvider";
 import { SessionStoreProvider } from "@/stores/session/sessions";
 import { SettingsProvider } from "@/stores/workbench/appChrome";
@@ -49,12 +49,14 @@ function Shell({ children, onLayout }: { children: ReactNode; onLayout: (layout:
         <WindowStoreProvider>
           <SessionStoreProvider>
             <LayoutStoreProvider ephemeral>
-              <SettingsProvider>
-                <NavigationProvider>
-                  <LayoutReader />
-                  {children}
-                </NavigationProvider>
-              </SettingsProvider>
+              <LayoutMaxProvider>
+                <SettingsProvider>
+                  <NavigationProvider>
+                    <LayoutReader />
+                    {children}
+                  </NavigationProvider>
+                </SettingsProvider>
+              </LayoutMaxProvider>
             </LayoutStoreProvider>
           </SessionStoreProvider>
         </WindowStoreProvider>

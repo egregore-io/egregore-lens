@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { useLayoutPort } from "@/stores/workbench/layout";
+import { useLayoutMax } from "@/stores/workbench/layout";
 import { useChatPort } from "@/stores/session/sessions";
 import type { ChatPort } from "@/ports";
 
@@ -90,11 +90,7 @@ if (!devWindow.__lensDevErrorHooks) {
 }
 
 export function DevInspector() {
-  const layout = useLayoutPort();
-  const railOpen = layout.state.regions.left.mode === "open";
-  const sideOpen = layout.state.regions.right.mode === "open";
-  const dockOpen = layout.state.regions.bottom.mode === "open";
-  const maximized = layout.state.maximized?.regionId ?? null;
+  const { railOpen, sideOpen, dockOpen, maximized } = useLayoutMax();
   const chat = useChatPort();
   const chatRef = useRef(chat);
   chatRef.current = chat;

@@ -27,11 +27,7 @@ import {
 } from "@/ui/design/primitives";
 import { useProfilePort } from "@/stores/ai/profiles";
 import { useSessionChromePort } from "@/stores/session/sessionChrome";
-import {
-  isLeftRailToggleLocked,
-  isSlotStateAllowed,
-  useLayoutPort,
-} from "@/stores/workbench/layout";
+import { isLeftRailToggleLocked, useLayoutMax, useLayoutPort } from "@/stores/workbench/layout";
 import { setRailShellMode, useRailShell } from "@/stores/workbench/railShell";
 import {
   appHeaderStyleVars,
@@ -92,6 +88,7 @@ export function AppHeader() {
   const { activeProfile, profiles } = profilePort;
   const layout = useLayoutPort();
   const layoutCommands = useLayoutCommands(layout);
+  const { setSlotOpen } = useLayoutMax();
 
   const leftRegion = layout.state.regions.left;
   const rightRegion = layout.state.regions.right;
@@ -164,8 +161,8 @@ export function AppHeader() {
   const openNewPanePickerSurface = useCallback(() => {
     layout.openSurface(newPanePickerOpenInput(mainSurface));
   }, [layout, mainSurface]);
-  // Tiled regions are the single source of truth; consult slot locks before
-  // opening or closing a region.
+  // setSlotOpen drives the tiled region and keeps the legacy boolean mirror
+  // in sync (and consults the active view's slot locks).
   const onToggleSide = () => {
     // Opening the rail lands on the session brief for session-backed chats.
     // Extension chat surfaces receive the same cancelable inspect gesture so
@@ -197,8 +194,7 @@ export function AppHeader() {
         openNewPanePickerSurface();
         return;
       }
-      if (!isSlotStateAllowed("right", true)) return;
-      layout.restoreRegion("right");
+      setSlotOpen("right", true);
       // Forcing the rail open onto an EMPTY region lands on the New-pane
       // picker (Earl, 2026-07-05) — an open region with nothing in it reads
       // as broken.
@@ -207,9 +203,7 @@ export function AppHeader() {
       }
       return;
     }
-    if (isSlotStateAllowed("right", false)) {
-      layout.closeRegion("right");
-    }
+    setSlotOpen("right", false);
   };
   const slotLocks = useWorkbenchViewSlotLocks();
   const railShell = useRailShell();
@@ -220,9 +214,8 @@ export function AppHeader() {
   const onToggleRail = () => {
     if (leftRailLocked) return;
     if (!railOpen) {
-      if (!isSlotStateAllowed("left", true)) return;
       setRailShellMode("expanded");
-      layout.restoreRegion("left");
+      setSlotOpen("left", true);
       return;
     }
     setRailShellMode(railShell.mode === "expanded" ? "spine" : "expanded");

@@ -22,28 +22,12 @@ import {
 
 export const PREVIEW_PLACEMENT_STORAGE_KEY = "lens.explorer.previewPlacement";
 
-export type PreviewPlacementMode =
-  | "auto"
-  | "floating"
-  | "left"
-  | "right"
-  | "center"
-  | "bottom"
-  | "pinned";
+export type PreviewPlacementMode = "auto" | "left" | "right" | "pinned";
 export type ChatSide = "left" | "right";
 export type ResolvedPreviewSide = "left" | "right" | "pinned";
-export type FilesPlacement = "floating" | "left" | "right" | "center" | "bottom";
 
 function isPreviewPlacementMode(value: unknown): value is PreviewPlacementMode {
-  return (
-    value === "auto" ||
-    value === "floating" ||
-    value === "left" ||
-    value === "right" ||
-    value === "center" ||
-    value === "bottom" ||
-    value === "pinned"
-  );
+  return value === "auto" || value === "left" || value === "right" || value === "pinned";
 }
 
 let currentPlacement: PreviewPlacementMode | null = null;
@@ -289,15 +273,9 @@ export function findFilesSurfaceId(
   if (
     preferredSurfaceId &&
     layoutState.surfaces[preferredSurfaceId]?.kind === "files" &&
-    (findSurfaceRegion(layoutState, preferredSurfaceId) !== null ||
-      isFilesFloating(layoutState, preferredSurfaceId))
+    findSurfaceRegion(layoutState, preferredSurfaceId) !== null
   ) {
     return preferredSurfaceId;
-  }
-  for (const overlay of layoutState.floating) {
-    if (layoutState.surfaces[overlay.ref.surfaceId]?.kind === "files") {
-      return overlay.ref.surfaceId;
-    }
   }
   for (const regionId of ["right", "main", "bottom"] as const) {
     const region = layoutState.regions[regionId];
@@ -305,37 +283,6 @@ export function findFilesSurfaceId(
     for (const id of surfaceIdsInTree(region.tree)) {
       if (layoutState.surfaces[id]?.kind === "files") return id;
     }
-  }
-  return null;
-}
-
-export function isFilesFloating(
-  layoutState: WorkbenchLayoutState,
-  filesSurfaceId: string,
-): boolean {
-  return layoutState.floating.some(
-    (overlay) => overlay.ref.surfaceId === filesSurfaceId,
-  );
-}
-
-export function currentFilesPlacement(
-  layoutState: WorkbenchLayoutState,
-  filesSurfaceId: string,
-): FilesPlacement | null {
-  if (isFilesFloating(layoutState, filesSurfaceId)) {
-    return "floating";
-  }
-  const regionId = findSurfaceRegion(layoutState, filesSurfaceId);
-  if (regionId === "right") return "right";
-  if (regionId === "bottom") return "bottom";
-  if (regionId === "main") {
-    return isFilesDockedLeft(layoutState, filesSurfaceId) ? "left" : "center";
-  }
-  if (layoutState.maximized?.surfaceId === filesSurfaceId) {
-    const maxRegion = layoutState.maximized.regionId;
-    if (maxRegion === "right") return "right";
-    if (maxRegion === "bottom") return "bottom";
-    if (maxRegion === "main") return "center";
   }
   return null;
 }
@@ -540,60 +487,21 @@ export function applyPreviewPlacementToLayout(
   port: LayoutPort,
   filesSurfaceId: string,
   mode: PreviewPlacementMode,
-): FilesPlacement | "pinned" {
+): ResolvedPreviewSide {
   const activeChatSide = resolveActiveChatSide(port.state);
-  const overlay = port.state.floating.find(
-    (candidate) => candidate.ref.surfaceId === filesSurfaceId,
-  );
+  const resolved = resolvePreviewSide(mode, activeChatSide);
 
-  if (mode === "floating") {
-    if (overlay) {
-      port.focusFloatingSurface(overlay.id);
-    } else {
-      port.floatSurface(filesSurfaceId);
-    }
-    return "floating";
-  }
-
-  if (mode === "pinned") {
-    if (overlay) {
-      port.dockFloatingSurface(overlay.id, "right");
-    } else {
-      const regionId = findSurfaceRegion(port.state, filesSurfaceId);
-      if (regionId !== "right") {
-        port.moveSurface(filesSurfaceId, "right");
-      } else if (port.state.regions.right.mode !== "open") {
-        port.openRegion("right");
-        port.focusSurface(filesSurfaceId);
-      }
+  if (resolved === "pinned") {
+    const regionId = findSurfaceRegion(port.state, filesSurfaceId);
+    if (regionId === "right" && port.state.regions.right.mode !== "open") {
+      port.openRegion("right");
     }
     return "pinned";
   }
 
-  if (mode === "center" || mode === "bottom") {
-    const targetRegion = mode === "center" ? "main" : "bottom";
-    if (overlay) {
-      port.dockFloatingSurface(overlay.id, targetRegion);
-    } else if (currentFilesPlacement(port.state, filesSurfaceId) !== mode) {
-      port.snapSurface(filesSurfaceId, targetRegion);
-    }
-    return mode;
-  }
-
-  const desiredSide: "left" | "right" =
-    mode === "auto"
-      ? activeChatSide === "left"
-        ? "right"
-        : "left"
-      : mode;
-
-  if (overlay) {
-    port.dockFloatingSurface(overlay.id, desiredSide);
-    return desiredSide;
-  }
-
-  if (desiredSide === "right") {
+  if (resolved === "right") {
     if (!isFilesDockedRight(port.state, filesSurfaceId)) {
+      markSurfaceRelocating(filesSurfaceId);
       const currentRegion = findSurfaceRegion(port.state, filesSurfaceId);
       if (currentRegion === "right") {
         port.openRegion("right");
@@ -605,9 +513,13 @@ export function applyPreviewPlacementToLayout(
     return "right";
   }
 
-  // desiredSide === "left"
+  // resolved === "left"
   if (!isFilesDockedLeft(port.state, filesSurfaceId)) {
-    port.snapSurface(filesSurfaceId, "left");
+    markSurfaceRelocating(filesSurfaceId);
+    const next = buildLeftDockedLayout(port.state, filesSurfaceId);
+    if (next !== port.state) {
+      port.restoreLayout(next);
+    }
   }
   return "left";
 }
@@ -619,13 +531,6 @@ export function usePreviewPlacement(surfaceId?: string | null) {
     ? resolveActiveChatSide(layout.state)
     : "left";
   const resolvedSide = resolvePreviewSide(mode, activeChatSide);
-  const targetSurfaceId = layout
-    ? findFilesSurfaceId(layout.state, surfaceId)
-    : null;
-  const livePlacement: FilesPlacement | null =
-    layout && targetSurfaceId
-      ? currentFilesPlacement(layout.state, targetSurfaceId)
-      : null;
   const lastAutoChatSideRef = useRef<ChatSide | null>(null);
 
   const selectPlacement = useCallback(
@@ -640,8 +545,7 @@ export function usePreviewPlacement(surfaceId?: string | null) {
   );
 
   // Reactively re-dock opposite the active chat whenever `mode === "auto"`
-  // and the active chat switches sides (left <-> right), ONLY when docked —
-  // never yanking a floating window back into a rail behind the user's back.
+  // and the active chat switches sides (left <-> right).
   useEffect(() => {
     if (mode !== "auto" || !layout) {
       lastAutoChatSideRef.current = null;
@@ -649,16 +553,6 @@ export function usePreviewPlacement(surfaceId?: string | null) {
     }
     const targetId = findFilesSurfaceId(layout.state, surfaceId);
     if (!targetId) return;
-    const placement = currentFilesPlacement(layout.state, targetId);
-    if (
-      !placement ||
-      placement === "floating" ||
-      placement === "bottom" ||
-      placement === "center"
-    ) {
-      lastAutoChatSideRef.current = activeChatSide;
-      return;
-    }
     const prevChatSide = lastAutoChatSideRef.current;
     lastAutoChatSideRef.current = activeChatSide;
     // Skip re-docking on initial mount unless chat already switched sides or
@@ -678,11 +572,10 @@ export function usePreviewPlacement(surfaceId?: string | null) {
       mode,
       activeChatSide,
       resolvedSide,
-      livePlacement,
-      isPinned: mode === "pinned" && livePlacement !== "floating",
+      isPinned: mode === "pinned",
       selectPlacement,
     }),
-    [activeChatSide, livePlacement, mode, resolvedSide, selectPlacement],
+    [activeChatSide, mode, resolvedSide, selectPlacement],
   );
 }
 

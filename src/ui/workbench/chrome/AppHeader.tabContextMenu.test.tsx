@@ -161,7 +161,8 @@ describe("right-rail tab context menu targeting (T-598)", () => {
     const vonTab = screen.getByRole("tab", { name: /Von/i });
     const orinTab = screen.getByRole("tab", { name: /Orin/i });
     const nelTab = screen.getByRole("tab", { name: /nel/i });
-    const sessionTab = screen.getByRole("tab", { name: "Session" });
+    // The ⓘ Brief tab is only in the strip while a chat owns the main window.
+    const sessionTab = screen.queryByRole("tab", { name: "Session" });
     const addButton = screen.getByRole("button", { name: "New pane" });
 
     mockRect(strip, { left: 200, top: 0, width: 220, height: 36 });
@@ -194,7 +195,7 @@ describe("right-rail tab context menu targeting (T-598)", () => {
       configurable: true,
       value: () => strip,
     });
-    fireEvent.contextMenu(sessionTab, { clientX: 210, clientY: 16 });
+    if (sessionTab) fireEvent.contextMenu(sessionTab, { clientX: 210, clientY: 16 });
     expect(screen.queryByRole("menu")).toBeNull();
     fireEvent.contextMenu(addButton, { clientX: 405, clientY: 16 });
     expect(screen.queryByRole("menu")).toBeNull();

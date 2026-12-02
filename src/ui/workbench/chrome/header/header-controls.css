@@ -609,4 +609,11 @@
     line-height: 1.35;
     color: var(--lens-text-primary);
   }
+
+  /* v23 Brief mini tab (A-003, B-077): ⓘ only; highlighted in the accent
+     while the Brief is the rail's showing tab ("where you are"). */
+  .lens-header-brief-tab[data-active="true"] {
+    background: var(--lens-accent-wash);
+    color: var(--lens-accent);
+  }
 }

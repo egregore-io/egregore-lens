@@ -222,6 +222,8 @@ function mountRailTabs(third: "Logs" | "Terminal", locked = false) {
   const { view, current } = mount(<LayoutBodies />);
   const tab = (title: RailTab) => view.getByRole("tab", { name: title === "Brief" ? "Session" : new RegExp(title) });
   const body = (title: RailTab) => view.getByRole("article", { name: title });
+  // v23 B-077: no chat session in main, no ⓘ Brief tab in the strip.
+  expect(view.queryByRole("tab", { name: "Session" })).toBeNull();
   act(() => {
     const mainChat = current().state.regions.main.activeSurfaceId!;
     current().updateSurfaceParams(mainChat, { sessionId: "s_rail" });

@@ -27,6 +27,7 @@ import type { ChoiceStore } from "./fileCommentChoices";
 export const SOURCE_START_ATTRIBUTE = "data-source-start";
 export const SOURCE_END_ATTRIBUTE = "data-source-end";
 export const BLOCK_KIND_ATTRIBUTE = "data-block-kind";
+export const SOURCE_REVISION_ATTRIBUTE = "data-source-revision";
 export const SOURCE_BLOCK_SELECTOR = `[${SOURCE_START_ATTRIBUTE}]`;
 /** A table row's 1-based source line (inside a block that carries its span). */
 export const SOURCE_ROW_ATTRIBUTE = "data-source-row";
@@ -209,7 +210,7 @@ const INLINE_MARKS = /[[\]*_`~|\\]/g;
 // entities, tags, and lines that render no text at all. Lines inside a code
 // fence are shown as they are, so only the inline marks are set aside there.
 const QUOTE_MARKERS = /^\s*(?:>\s?)+/;
-const LINE_MARKER = /^\s*(?:#{1,6}(?=\s|$)|[-+*](?=\s)(?:\s+\[[ xX]\](?=\s))?|\d+[.)](?=\s))/;
+const LINE_MARKER = /^\s*(?:#{1,6}(?=\s|$)|(?:[-+*]|\d+[.)])(?=\s)(?:\s+\[[ xX]\](?=\s))?)/;
 const TEXTLESS_LINE = /^\s*(?:(?:[-*_=]\s*){3,}|\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?)\s*$/;
 const FENCE = /^\s*(?:>\s?)*\s*(`{3,}|~{3,})/;
 const LINK_TARGET = /\]\([^)]*\)/g;
@@ -483,15 +484,47 @@ export function anchorMatchesShownLines(
 }
 
 /**
- * True when a rendered DOM section holds the comparable text of `anchor`,
- * guarding against async preview DOM that has not yet re-rendered after
- * `contents` changed.
+ * Deterministic revision witness for rendered preview source text, stamped on
+ * `SourceMappedMarkdown` blocks via `data-source-revision` so `FileCommentMarks`
+ * can verify that rendered DOM came from the exact `contents` revision.
  */
-export function renderedElementMatchesAnchor(element: Element | null, anchor: string): boolean {
+export function sourceRevision(text: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ code, 0x01000193);
+    h2 = Math.imul(h2 ^ (code + i), 0x85ebca6b);
+  }
+  return `${text.length}:${(h1 >>> 0).toString(16).padStart(8, "0")}${(h2 >>> 0).toString(16).padStart(8, "0")}`;
+}
+
+/**
+ * True when a rendered DOM section proves the restored anchor against the
+ * current preview revision:
+ * 1. If the rendered block carries a renderer-owned `data-source-revision`
+ *    witness, require exact revision equality with `expectedRevision`.
+ * 2. Otherwise (custom/synthetic preview DOM without a revision attribute),
+ *    require exact comparable text equality (never substring containment),
+ *    checking raw code/brackets first before falling back to stripped HTML tags.
+ */
+export function renderedElementMatchesAnchor(
+  element: Element | null,
+  anchor: string,
+  expectedRevision?: string,
+): boolean {
   if (!element) return false;
+  const renderedRevision = element
+    .closest(`[${SOURCE_REVISION_ATTRIBUTE}]`)
+    ?.getAttribute(SOURCE_REVISION_ATTRIBUTE);
+  if (renderedRevision !== null && renderedRevision !== undefined) {
+    return expectedRevision !== undefined && renderedRevision === expectedRevision;
+  }
   const target = sourceLines(anchor);
   while (target.length > 1 && target[target.length - 1] === "") target.pop();
-  const expected = comparableLines(target, 1, target.length, true).join("");
-  if (!expected) return true;
-  return comparableText(element.textContent ?? "").includes(expected);
+  const expectedRaw = comparableLines(target, 1, target.length, false).join("");
+  const expectedStripped = comparableLines(target, 1, target.length, true).join("");
+  if (!expectedRaw && !expectedStripped) return true;
+  const actual = comparableText(element.textContent ?? "");
+  return actual === expectedRaw || actual === expectedStripped;
 }

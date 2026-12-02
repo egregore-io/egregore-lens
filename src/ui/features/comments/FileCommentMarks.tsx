@@ -54,6 +54,7 @@ import {
   SOURCE_PART_END_ATTRIBUTE,
   SOURCE_PART_SELECTOR,
   SOURCE_PART_START_ATTRIBUTE,
+  SOURCE_REVISION_ATTRIBUTE,
   SOURCE_ROW_ATTRIBUTE,
   SOURCE_ROW_SELECTOR,
   SOURCE_START_ATTRIBUTE,
@@ -73,6 +74,7 @@ import {
   sectionName,
   selectionPlacement,
   sourceLines,
+  sourceRevision,
   threadHome,
   type FileCommentFocus,
   type SourceBlock,
@@ -253,6 +255,7 @@ export function FileCommentMarks({
   const focus = detachedListItem(selected, contentHash) ? null : requestedFocus;
   const contentRef = useRef<HTMLDivElement>(null);
   const [layout, setLayout] = useState<readonly MeasuredBlock[]>([]);
+  const [domRevision, setDomRevision] = useState(0);
   const [hovered, setHovered] = useState<string | null>(null);
   const [hoveredRow, setHoveredRow] = useState<string | null>(null);
   const [hoveredTable, setHoveredTable] = useState<string | null>(null);
@@ -260,6 +263,7 @@ export function FileCommentMarks({
   // A margin control's drawn height (0 until one is drawn, and without layout).
   const [controlHeight, setControlHeight] = useState(0);
   const lines = useMemo(() => sourceLines(contents), [contents]);
+  const expectedRevision = useMemo(() => sourceRevision(contents), [contents]);
 
   const measure = useCallback(() => {
     const content = contentRef.current;
@@ -332,24 +336,31 @@ export function FileCommentMarks({
   useEffect(() => {
     const content = contentRef.current;
     if (!content || typeof MutationObserver === "undefined") return;
-    const isOverlay = (node: Node | null) =>
-      node instanceof Element && Boolean(node.closest(".lens-file-comments-gutter, .lens-file-comments-active, .lens-file-comment-select"));
+    const isOverlay = (node: Node | null) => {
+      const element = node instanceof Element ? node : node?.parentElement ?? null;
+      return Boolean(element?.closest(".lens-file-comments-gutter, .lens-file-comments-active, .lens-file-comment-select"));
+    };
     const observer = new MutationObserver((records) => {
       const relevant = records.some((record) => {
         if (isOverlay(record.target)) return false;
-        if (record.type === "attributes") return true;
+        if (record.type === "attributes" || record.type === "characterData") return true;
         return [...record.addedNodes, ...record.removedNodes].some((node) => !isOverlay(node));
       });
-      if (relevant) measure();
+      if (relevant) {
+        measure();
+        setDomRevision((count) => count + 1);
+      }
     });
     observer.observe(content, {
       childList: true,
       subtree: true,
+      characterData: true,
       attributes: true,
       attributeFilter: [
         SOURCE_START_ATTRIBUTE,
         SOURCE_END_ATTRIBUTE,
         BLOCK_KIND_ATTRIBUTE,
+        SOURCE_REVISION_ATTRIBUTE,
         SOURCE_PART_START_ATTRIBUTE,
         SOURCE_PART_END_ATTRIBUTE,
         SOURCE_ROW_ATTRIBUTE,
@@ -666,7 +677,7 @@ export function FileCommentMarks({
           && thread.endLine <= home.end
           && (thread.block !== "list_item" || (Boolean(home.part) && home.kind === "list_item"));
         const homeElement = home ? contentRef.current?.querySelector(sectionSelector(home)) ?? null : null;
-        const next = home && homeCovers && renderedElementMatchesAnchor(homeElement, thread.anchor)
+        const next = home && homeCovers && renderedElementMatchesAnchor(homeElement, thread.anchor, expectedRevision)
           ? focusFor(followSection(home), current.threadAlias)
           : null;
         if (next) onFocus(next);
@@ -715,7 +726,7 @@ export function FileCommentMarks({
     // Not proved, lost, or unknown here: kept as chosen; the panel asks to choose again.
     if (sameBlocks && current.choice.proved === false && current.choice.provedOn === contents) return;
     onFocus({ ...current, blocks, choice: { provedOn: contents, id: current.choice.id, proved: false } });
-  }, [blocks, contentHash, contents, focusFor, followSection, layout.length, layout, lines, marks, onFocus, path, prove, store]);
+  }, [blocks, contentHash, contents, domRevision, expectedRevision, focusFor, followSection, layout.length, layout, lines, marks, onFocus, path, prove, store]);
 
   /** The person opened a section (a mark, an add mark, highlighted words): their pick. */
   const open = (section: MeasuredBlock, threadAlias?: string) => {

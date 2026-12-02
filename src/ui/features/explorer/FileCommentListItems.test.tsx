@@ -341,6 +341,93 @@ describe("comments on one list item", () => {
     expect(lastPlace(onFocus).originalOnly).toBeUndefined();
   });
 
+  it.each([
+    ["an ordered Markdown task", "1. [x] Audit", "1. [ ] Send invoice"],
+    ["a literal generic code span", "- Use `Map<K, V>` for lookup", "- Send invoice"],
+  ])("T-777 review: follows a restored item with %s in the real preview", async (_label, original, replacement) => {
+    const onFocus = vi.fn();
+    const drifted = thread(original, "TH-1", 1, 1, { block: "list_item", state: "drifted" });
+    const restored = thread(original, "TH-1", 1, 1, { block: "list_item", state: "placed" });
+    const view = render(<Reader doc={replacement} marks={[drifted]} onFocus={onFocus} />);
+    fireEvent.click(await screen.findByRole("button", { name: /1 comment.*outdated/ }));
+    expect(lastPlace(onFocus)).toMatchObject({ originalOnly: true, threadAlias: "TH-1" });
+
+    view.rerender(<Reader doc={original} marks={[restored]} onFocus={onFocus} />);
+    await waitFor(() => expect(lastPlace(onFocus).originalOnly).toBeUndefined());
+    expect(lastPlace(onFocus)).toMatchObject({
+      block: { start: 1, end: 1, kind: "list_item", part: true },
+      threadAlias: "TH-1",
+    });
+  });
+
+  it.each([
+    ["overlapping stale text", "Do not audit"],
+    ["matching geometry after text-only refresh", "Invoice"],
+  ])("T-777 review: follows exact rendered content despite %s", async (_label, staleText) => {
+    const original = "- Audit";
+    const onFocus = vi.fn();
+    const restored = thread(original, "TH-1", 1, 1, { block: "list_item", state: "placed" });
+    const marks = [restored];
+    const originalOnly: FileCommentFocus = {
+      kind: "place",
+      path: PATH,
+      block: { start: 1, end: 1, kind: "list_item" },
+      blocks: [],
+      originalOnly: true,
+      placement: { startLine: 1, endLine: 1, block: "list_item", anchor: original },
+      threadAlias: "TH-1",
+      threadAliases: ["TH-1"],
+      intent: "open",
+    };
+    const renderPreview = (text: string) => (
+      <FileCommentMarks path={PATH} contents={original} marks={marks} focus={originalOnly} onFocus={onFocus}>
+        <ul data-source-start="1" data-source-end="1" data-block-kind="list">
+          <li data-source-part-start="1" data-source-part-end="1" data-block-kind="list_item">{text}</li>
+        </ul>
+      </FileCommentMarks>
+    );
+    const view = render(renderPreview(staleText));
+    expect(onFocus).not.toHaveBeenCalled();
+
+    view.rerender(renderPreview("Audit"));
+    await waitFor(() => expect(onFocus).toHaveBeenCalled());
+    expect(lastPlace(onFocus).originalOnly).toBeUndefined();
+  });
+
+  it("T-777 review: waits for matching data-source-revision witness even when text and geometry match", async () => {
+    const original = "- Audit";
+    const onFocus = vi.fn();
+    const restored = thread(original, "TH-1", 1, 1, { block: "list_item", state: "placed" });
+    const marks = [restored];
+    const originalOnly: FileCommentFocus = {
+      kind: "place",
+      path: PATH,
+      block: { start: 1, end: 1, kind: "list_item" },
+      blocks: [],
+      originalOnly: true,
+      placement: { startLine: 1, endLine: 1, block: "list_item", anchor: original },
+      threadAlias: "TH-1",
+      threadAliases: ["TH-1"],
+      intent: "open",
+    };
+    const renderWithWitness = (revision: string) => (
+      <FileCommentMarks path={PATH} contents={original} marks={marks} focus={originalOnly} onFocus={onFocus}>
+        <div data-source-start="1" data-source-end="1" data-block-kind="list" data-source-revision={revision}>
+          <ul>
+            <li data-source-part-start="1" data-source-part-end="1" data-block-kind="list_item">Audit</li>
+          </ul>
+        </div>
+      </FileCommentMarks>
+    );
+    const view = render(renderWithWitness("stale-revision"));
+    expect(onFocus).not.toHaveBeenCalled();
+
+    const { sourceRevision } = await import("@/ui/features/comments/fileComments");
+    view.rerender(renderWithWitness(sourceRevision(original)));
+    await waitFor(() => expect(onFocus).toHaveBeenCalled());
+    expect(lastPlace(onFocus).originalOnly).toBeUndefined();
+  });
+
   it("T-783: preserves a scheduled scroll when marks refresh within the 80ms delay, and cancels it if drifted", () => {
     vi.useFakeTimers();
     const scrollIntoView = vi.fn();

@@ -863,7 +863,14 @@ export function createNexusSessionModelProfile(options: {
         const choice = typeof selection.catalogOffer === "string"
           ? snapshot.acpCatalog.choices.find(value => value.id === selection.provider && value.offerKey === selection.catalogOffer) : undefined;
         if (!choice) throw new Error("This model is no longer offered by the exact session");
-        const effort = choice.efforts?.includes(selection.reasoningEffort) ? selection.reasoningEffort : undefined;
+        const effortVetoed =
+          choice.effortAvailability === "unavailable"
+          || choice.effortAvailability === "unsupported"
+          || snapshot.acpCatalog.effortAvailability === "unavailable"
+          || snapshot.acpCatalog.effortAvailability === "unsupported";
+        const effort = !effortVetoed && choice.efforts?.includes(selection.reasoningEffort)
+          ? selection.reasoningEffort
+          : undefined;
         return options.configureNative(choice, effort);
       }
       const catalog = snapshot.catalog;
@@ -1065,8 +1072,7 @@ function resolveHeadedActiveChoice(
   });
   if (suffixed.length === 1) {
     const { choice, level } = suffixed[0]!;
-    const reportedEffort =
-      (sameReport?.effort ?? (catalog.reported?.modelId === choice.id ? catalog.reported.effort : null)) ?? null;
+    const reportedEffort = sameReport?.effort ?? null;
     return { choice, effort: reportedEffort ?? level, aliasMatch: false };
   }
   // Explicit resolvedModelId match (e.g. Claude CLI initialize rows and "default").

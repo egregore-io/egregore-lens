@@ -693,6 +693,38 @@ describe("composer model options (T3-style effort column)", () => {
     expect(profile.modelOptions?.reasoningUnavailableReason).toMatch(/unavailable/i);
   });
 
+  it("R2 review: model rows can select a headed model that cannot accept inherited effort", async () => {
+    const configureNative = vi.fn(async () => {});
+    const payload = {
+      ...r8aFixture,
+      modelCatalog: { ...r8aFixture.modelCatalog, options: [
+        { modelId: "opus", name: "Opus", resolvedModelId: "claude-opus-4-6", efforts: ["low", "high"], effortAvailability: "available" },
+        { modelId: "sonnet", name: "Sonnet", resolvedModelId: "claude-sonnet-4-6", efforts: ["low", "high"], effortAvailability: "unavailable" },
+      ] },
+      reportedActive: { ...r8aFixture.reportedActive, modelId: "claude-opus-4-6", effort: "high" },
+    };
+    const { profile } = profileFor(payload, { configureNative });
+    expect(profile.activeModel?.reasoningEffort).toBe("high");
+    const choice = profile.modelGroups?.flatMap((group) => group.models).find((model) => model.id === "sonnet");
+    expect(choice?.catalogOffer).toBeTruthy();
+    await profile.setModel({ provider: "sonnet", reasoningEffort: profile.activeModel!.reasoningEffort, catalogOffer: choice!.catalogOffer });
+    expect(configureNative).toHaveBeenCalledWith(expect.objectContaining({ id: "sonnet" }), undefined);
+  });
+
+  it("R2 review: the exact Antigravity suffix wins over effort on a different reported ID", () => {
+    const payload = {
+      ...r8aFixture,
+      modelCatalog: { source: "antigravity.cli.models", options: [
+        { modelId: "gemini-3-pro", name: "Gemini 3 Pro", efforts: ["low", "high"] },
+      ] },
+      reportedActive: { kind: "responseReported", modelId: "gemini-3-pro", effort: "low", observedAt: 12, source: "model_catalog" },
+    };
+    const { profile } = profileFor(payload, { runtimeSnapshot: observed("responseReported", "gemini-3-pro-high") });
+    expect(profile.activeChoiceId).toBe("gemini-3-pro");
+    expect(profile.activeModel?.reasoningEffort).toBe("high");
+    expect(profile.modelOptions?.controls[0]?.current).toBe("high");
+  });
+
   it("uses same-snapshot reportedActive.choiceId as exact evidence and surfaces effortReason (T-817 R2)", () => {
     const payload = {
       ...r8aFixture,

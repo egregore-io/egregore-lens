@@ -38,9 +38,12 @@ beforeEach(() => {
   disposers.push(registerChatRowRenderer(NEXUS_RECORDING_EVIDENCE_KIND, RecordingEvidenceTurn));
   disposers.push(registerChatRowRenderer(NEXUS_CHANNEL_MESSAGE_KIND, ChannelMessageTurn));
 });
-afterEach(() => {
+afterEach(async () => {
   cleanup();
   for (const dispose of disposers.splice(0)) dispose();
+  // TanStack can leave its 150 ms scroll-idle debounce pending after unmount.
+  // Let that callback settle before Vitest tears down the jsdom window.
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 200)); });
   vi.unstubAllGlobals();
 });
 

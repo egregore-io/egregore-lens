@@ -2,6 +2,7 @@
 import { useEffect } from "react";
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { EditorView } from "@codemirror/view";
 import type { WorkspaceFileReadResult } from "@/lib/types";
 import type { ExplorerPort, LayoutPort } from "@/ports";
 import type { WorkspaceFileEditSaveResult } from "@/runtime/types/workspace";
@@ -40,6 +41,7 @@ import {
   isFilesDockedRight,
   isFilesFloating,
   isSurfaceRelocating,
+  markSurfaceSuspended,
   resetPreviewPlacementForTest,
   resolveActiveChatSide,
   resolvePreviewSide,
@@ -336,14 +338,25 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
   it.each([
     "preview placement",
     "pair",
+    "pair-text",
     "pair-source",
     "swap",
     "swap-out",
+    "swap-out-text",
     "unpair-companion",
+    "unpair-companion-text",
     "unpair-partner",
+    "unpair-partner-text",
     "close-suspended-discards",
-  ] as const)("preserves the live dirty binary edit and grant during %s", async (operation) => {
-    const deck = deckFile();
+  ] as const)("preserves the live dirty edit and grant during %s", async (operation) => {
+    const isTextOp =
+      operation === "pair-text" ||
+      operation === "swap-out-text" ||
+      operation === "unpair-companion-text" ||
+      operation === "unpair-partner-text";
+    const deck = isTextOp
+      ? { ...deckFile("/repo/notes.md"), binary: false, contents: "# Existing", lines: 1 }
+      : deckFile();
     const onBeginBinaryFileEdit = vi.fn(async (path: string) => ({
       path,
       editable: true,
@@ -416,6 +429,13 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
           canEditFile
           fileVisit={1}
           fileEditOwner="visit-relocate"
+          onOpenFileEdit={async (file) => ({
+            writer: "workspace",
+            path: file.path,
+            grantId: "text-review",
+            baseContents: file.contents,
+          })}
+          onSaveFile={async () => deck}
           onBeginBinaryFileEdit={onBeginBinaryFileEdit}
           onSaveBinaryFileEdit={onSaveBinaryFileEdit}
           onDiscardBinaryFileEdit={onDiscardBinaryFileEdit}
@@ -468,7 +488,11 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
           port.pairSurface!(contextId, logsId, "row");
           splitId = port.getState!().regions.right.tree!.id;
           port.focusSurface(contextId);
-        } else if (operation === "swap-out" || operation === "close-suspended-discards") {
+        } else if (
+          operation === "swap-out" ||
+          operation === "swap-out-text" ||
+          operation === "close-suspended-discards"
+        ) {
           logsId = port.openSurface({ kind: "logs", title: "Logs", regionAffinity: "right", placement: "tab" });
         }
       }
@@ -479,14 +503,61 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
         ...(operation !== "preview placement" ? { placement: "tab" as const } : {}),
         closePolicy: "close-leaf",
       });
-      if (operation === "swap-out" || operation === "unpair-companion" || operation === "close-suspended-discards") {
+      if (
+        operation === "swap-out" ||
+        operation === "swap-out-text" ||
+        operation === "unpair-companion" ||
+        operation === "unpair-companion-text" ||
+        operation === "close-suspended-discards"
+      ) {
         port.pairSurface!(contextId, filesId, "row");
         splitId = port.getState!().regions.right.tree!.id;
-      } else if (operation === "unpair-partner") {
+      } else if (operation === "unpair-partner" || operation === "unpair-partner-text") {
         port.pairSurface!(filesId, contextId, "row");
         splitId = port.getState!().regions.right.tree!.id;
       }
     });
+
+    if (isTextOp) {
+      Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
+      fireEvent.click(await screen.findByRole("button", { name: "Edit file" }));
+      const dom = await waitFor(() => {
+        const editor = document.querySelector<HTMLElement>(".cm-editor");
+        expect(editor?.querySelector(".cm-content")?.getAttribute("contenteditable")).toBe("true");
+        return editor!;
+      });
+      const editor = EditorView.findFromDOM(dom)!;
+      act(() =>
+        editor.dispatch({
+          changes: { from: editor.state.doc.length, insert: " unsaved text" },
+          userEvent: "input",
+        }),
+      );
+      expect(dom.textContent).toContain("unsaved text");
+
+      if (operation === "pair-text") {
+        act(() => port.pairSurface!(contextId, filesId, "row"));
+      } else if (operation === "swap-out-text") {
+        act(() => port.swapSplitCompanion!(splitId, logsId));
+        act(() => port.focusSurface(filesId));
+      } else if (operation === "unpair-companion-text") {
+        // B-083: unpairing companion keeps primary (contextId) selected; reselecting filesId restores the dirty draft.
+        act(() => port.unpairSurface!(filesId));
+        expect(port.getState!().regions.right.activeSurfaceId).toBe(contextId);
+        act(() => port.focusSurface(filesId));
+      } else if (operation === "unpair-partner-text") {
+        // B-083: unpairing companion keeps primary (filesId) selected immediately.
+        act(() => port.unpairSurface!(contextId));
+        expect(port.getState!().regions.right.activeSurfaceId).toBe(filesId);
+      }
+
+      await waitFor(() => {
+        expect(document.querySelector(".cm-content")?.textContent ?? "(editor unmounted)").toContain(
+          "unsaved text",
+        );
+      });
+      return;
+    }
 
     // Enter Edit mode and make 3 unsaved edits while docked on Right (Auto).
     const editBtn = await screen.findByRole("button", { name: "Edit" });
@@ -537,10 +608,16 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
     }
 
     if (operation === "unpair-companion") {
+      // B-083: unpairing companion keeps primary (contextId) selected while suspending filesId in tabs.
       act(() => {
         port.unpairSurface!(filesId);
       });
       expect(port.getState!().regions.right.tree?.type).toBe("leaf");
+      expect(port.getState!().regions.right.activeSurfaceId).toBe(contextId);
+      expect(onDiscardBinaryFileEdit).not.toHaveBeenCalled();
+      act(() => {
+        port.focusSurface(filesId);
+      });
       expect(onDiscardBinaryFileEdit).not.toHaveBeenCalled();
       expect(screen.getByTestId("relocatable-slides").getAttribute("data-grant")).toBe("live-grant-42");
       expect(screen.getByText("Unsaved · 3 edits")).toBeTruthy();
@@ -548,14 +625,12 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
     }
 
     if (operation === "unpair-partner") {
+      // B-083: unpairing companion keeps primary (filesId) selected immediately.
       act(() => {
         port.unpairSurface!(contextId);
       });
       expect(port.getState!().regions.right.tree?.type).toBe("leaf");
-      expect(onDiscardBinaryFileEdit).not.toHaveBeenCalled();
-      act(() => {
-        port.focusSurface(filesId);
-      });
+      expect(port.getState!().regions.right.activeSurfaceId).toBe(filesId);
       expect(onDiscardBinaryFileEdit).not.toHaveBeenCalled();
       expect(screen.getByTestId("relocatable-slides").getAttribute("data-grant")).toBe("live-grant-42");
       expect(screen.getByText("Unsaved · 3 edits")).toBeTruthy();
@@ -1042,5 +1117,144 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
     expect(port.state.floating).toHaveLength(0);
     expect(port.state.surfaces[filesSurface.id]).toBeUndefined();
     expect(isSurfaceRelocating(filesSurface.id)).toBe(false);
+  });
+
+  it("R3: fences non-pinned suspended Files drafts & grants by bound session while letting Pinned survive session switches", async () => {
+    Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
+    const notesFile: WorkspaceFileReadResult = {
+      ...deckFile("/repo/notes.md"),
+      binary: false,
+      contents: "# Session A",
+      lines: 1,
+    };
+    const deck = deckFile("/repo/deck.pptx");
+    const onDiscardBinaryFileEdit = vi.fn(async (grantId: string) => ({
+      discarded: true,
+      grant_id: grantId,
+      reason: null,
+    }));
+    const onBeginBinaryFileEdit = vi.fn(async (path: string) => ({
+      path,
+      editable: true,
+      reason: null,
+      grant_id: "sess-a-grant",
+      staged_path: "/tmp/staging/sess-a-grant.pptx",
+      size_bytes: deck.size_bytes,
+      sha256: "sha-sess-a",
+    }));
+
+    function MockSlides(props: SeatedFileEditorProps) {
+      useEffect(() => {
+        props.onEditCapabilityChange({ editable: true, disabledReason: null });
+      }, [props.onEditCapabilityChange]);
+      return (
+        <div
+          data-testid="session-fenced-slides"
+          data-mode={props.mode}
+          data-grant={props.binarySession?.grantId ?? ""}
+        >
+          <button type="button" onClick={() => props.onDirtyChange(true, 1)}>
+            Mark dirty
+          </button>
+        </div>
+      );
+    }
+    registerFileEditor({
+      id: "lens.slides:slides",
+      pluginId: "lens.slides",
+      title: "Slides",
+      extensions: [".pptx"],
+      binaryCapable: true,
+      maxEditBytes: 50 * 1024 * 1024,
+      Component: MockSlides,
+    });
+
+    // 1. Non-pinned suspended Markdown editor: switching session A -> B fences & retires the old session's draft.
+    const textViewer = (sessionId: string) => (
+      <FileViewer
+        surfaceId="files-session-fence-md"
+        sessionId={sessionId}
+        file={notesFile}
+        openPaths={[notesFile.path]}
+        activePath={notesFile.path}
+        loading={false}
+        error={null}
+        treeOpen={false}
+        onToggleTree={vi.fn()}
+        onSelectFile={vi.fn()}
+        onCloseFile={vi.fn()}
+        canEditFile
+        fileVisit={1}
+        fileEditOwner="visit-sess-a"
+        onOpenFileEdit={async (file) => ({
+          writer: "workspace",
+          path: file.path,
+          grantId: "text-sess-a",
+          baseContents: file.contents,
+        })}
+        onSaveFile={async () => notesFile}
+      />
+    );
+    const mdMount = render(textViewer("session-A"));
+    fireEvent.click(await screen.findByRole("button", { name: "Edit file" }));
+    const dom = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>(".cm-editor");
+      expect(el?.querySelector(".cm-content")?.getAttribute("contenteditable")).toBe("true");
+      return el!;
+    });
+    const view = EditorView.findFromDOM(dom)!;
+    act(() =>
+      view.dispatch({
+        changes: { from: view.state.doc.length, insert: " secret draft" },
+        userEvent: "input",
+      }),
+    );
+    expect(dom.textContent).toContain("secret draft");
+
+    // Suspend on session-A, then remount on session-B (non-pinned -> must NOT leak session-A's draft).
+    markSurfaceSuspended("files-session-fence-md");
+    mdMount.unmount();
+    const mdMountB = render(textViewer("session-B"));
+    expect(document.querySelector(".cm-content")?.textContent ?? "").not.toContain("secret draft");
+    mdMountB.unmount();
+
+    // 2. Pinned suspended binary editor: switching session A -> B explicitly preserves the grant & dirty state.
+    setPreviewPlacement("pinned");
+    const slidesViewer = (sessionId: string) => (
+      <FileViewer
+        surfaceId="files-session-fence-pinned"
+        sessionId={sessionId}
+        file={deck}
+        openPaths={[deck.path]}
+        activePath={deck.path}
+        loading={false}
+        error={null}
+        treeOpen={false}
+        onToggleTree={vi.fn()}
+        onSelectFile={vi.fn()}
+        onCloseFile={vi.fn()}
+        canEditFile
+        fileVisit={1}
+        fileEditOwner="visit-pinned"
+        onBeginBinaryFileEdit={onBeginBinaryFileEdit}
+        onSaveBinaryFileEdit={vi.fn()}
+        onDiscardBinaryFileEdit={onDiscardBinaryFileEdit}
+      />
+    );
+    const pinnedMount = render(slidesViewer("session-A"));
+    fireEvent.click(await screen.findByRole("button", { name: "Edit file" }));
+    await waitFor(() =>
+      expect(screen.getByTestId("session-fenced-slides").getAttribute("data-mode")).toBe("edit"),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Mark dirty" }));
+    expect(screen.getByText("Unsaved · 1 edit")).toBeTruthy();
+
+    markSurfaceSuspended("files-session-fence-pinned");
+    pinnedMount.unmount();
+    const pinnedMountB = render(slidesViewer("session-B"));
+    expect(onDiscardBinaryFileEdit).not.toHaveBeenCalled();
+    expect(screen.getByTestId("session-fenced-slides").getAttribute("data-grant")).toBe("sess-a-grant");
+    expect(screen.getByText("Unsaved · 1 edit")).toBeTruthy();
+    pinnedMountB.unmount();
   });
 });

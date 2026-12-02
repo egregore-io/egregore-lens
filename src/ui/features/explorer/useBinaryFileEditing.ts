@@ -8,8 +8,8 @@ import type {
 import { createUserActionId, surfaceUserActionError } from "@/stores/userActions";
 import { toast as showToast } from "@/stores/toasts";
 import {
-  clearRelocatedSnapshots,
-  clearSurfacePreserving,
+  clearRelocatedBinaryEditSnapshot,
+  isRelocatedSnapshotValidForSession,
   isSurfacePreserving,
   peekRelocatedBinaryEditSnapshot,
   saveRelocatedBinaryEditSnapshot,
@@ -53,6 +53,7 @@ function errorMessage(cause: unknown, fallback: string): string {
 
 export function useBinaryFileEditing({
   surfaceId,
+  sessionId,
   file,
   seatedEditor,
   canEdit,
@@ -64,6 +65,7 @@ export function useBinaryFileEditing({
   onBinaryFileSaved,
 }: {
   surfaceId?: string | null;
+  sessionId?: string | null;
   file: WorkspaceFileReadResult | null;
   seatedEditor: SeatedFileEditorRegistration | null;
   canEdit: boolean;
@@ -75,9 +77,16 @@ export function useBinaryFileEditing({
   onBinaryFileSaved?: (path: string) => Promise<WorkspaceFileReadResult | void>;
 }) {
   const initialRelocatedRef = useRef(
-    surfaceId && isSurfacePreserving(surfaceId)
-      ? peekRelocatedBinaryEditSnapshot(surfaceId)
-      : null,
+    (() => {
+      if (!surfaceId || !isSurfacePreserving(surfaceId)) return null;
+      const candidate = peekRelocatedBinaryEditSnapshot(surfaceId);
+      if (!candidate) return null;
+      if (!isRelocatedSnapshotValidForSession(candidate.sessionId, sessionId)) {
+        clearRelocatedBinaryEditSnapshot(surfaceId);
+        return null;
+      }
+      return candidate;
+    })(),
   );
   const initial = initialRelocatedRef.current;
 
@@ -218,6 +227,9 @@ export function useBinaryFileEditing({
   // surfaceId so a sibling-tree remount (e.g. right -> main where the new mount
   // renders BEFORE the old mount's unmount cleanup runs) immediately reads the
   // exact live binary session, dirty state, and edit count on first render.
+  const sessionIdRef = useRef(sessionId);
+  sessionIdRef.current = sessionId;
+
   useEffect(() => {
     if (!surfaceId) return;
     if (editingPath && binarySession) {
@@ -235,10 +247,11 @@ export function useBinaryFileEditing({
         confirmingSave,
         validationError,
         saveError,
+        sessionId,
         onDiscard: () => discardGrantBestEffort(activeGrantId, activeVisitId),
       });
     } else if (!isSurfacePreserving(surfaceId)) {
-      clearRelocatedSnapshots(surfaceId);
+      clearRelocatedBinaryEditSnapshot(surfaceId);
     }
   }, [
     binarySession,
@@ -248,18 +261,12 @@ export function useBinaryFileEditing({
     editCount,
     editingPath,
     saveError,
+    sessionId,
     sessionVisitId,
     surfaceId,
     validationError,
     visitId,
   ]);
-
-  // Finish any relocation or background-tab suspension handoff once the mount has committed.
-  useEffect(() => {
-    if (surfaceId && isSurfacePreserving(surfaceId)) {
-      clearSurfacePreserving(surfaceId);
-    }
-  }, [surfaceId]);
 
   // On unmount: preserve state intact if relocating across layout regions or
   // suspended in a background tab; otherwise deterministically discard the
@@ -287,12 +294,13 @@ export function useBinaryFileEditing({
             confirmingSave: current.confirmingSave,
             validationError: current.validationError,
             saveError: current.saveError,
+            sessionId: sessionIdRef.current,
             onDiscard: () => discardGrantBestEffort(activeGrantId, activeVisitId),
           });
         }
         return;
       }
-      if (sid) clearRelocatedSnapshots(sid);
+      if (sid) clearRelocatedBinaryEditSnapshot(sid);
       if (current.binarySession) {
         discardGrantBestEffort(
           current.binarySession.grantId,

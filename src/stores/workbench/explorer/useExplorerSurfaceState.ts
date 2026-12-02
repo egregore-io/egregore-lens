@@ -44,9 +44,11 @@ import type { SurfaceInstanceStateContract } from "@/ui/workbench/contracts";
 import { readFilesSurfaceState } from "@/ui/features/files/filesSurfaceState";
 import {
   clearRelocatedSnapshots,
-  clearSurfaceSuspended,
+  clearSurfacePreserving,
+  isRelocatedSnapshotValidForSession,
   isSurfacePreserving,
   peekRelocatedExplorerSnapshot,
+  retireSuspendedFilesSurface,
   saveRelocatedExplorerSnapshot,
   usePreviewPlacementMode,
 } from "./previewPlacement";
@@ -180,10 +182,21 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
   const surfaceId = binding.surfaceId ?? null;
   const surfaceIdRef = useRef(surfaceId);
   surfaceIdRef.current = surfaceId;
+  const sessionIdRef = useRef(sessionId);
+  sessionIdRef.current = sessionId;
   const initialRelocatedRef = useRef<ReturnType<typeof peekRelocatedExplorerSnapshot>>(
-    surfaceId && isSurfacePreserving(surfaceId)
-      ? peekRelocatedExplorerSnapshot(surfaceId)
-      : null,
+    (() => {
+      if (!surfaceId || !isSurfacePreserving(surfaceId)) return null;
+      const candidate = peekRelocatedExplorerSnapshot(surfaceId);
+      if (!candidate) return null;
+      if (!isRelocatedSnapshotValidForSession(candidate.sessionId, sessionId)) {
+        // Non-pinned Files tab was hidden across a main-session switch:
+        // retire the stale session's visit & any suspended binary grant.
+        retireSuspendedFilesSurface(surfaceId);
+        return null;
+      }
+      return candidate;
+    })(),
   );
   const [activeFile, setActiveFile] = useState<WorkspaceFileReadResult | null>(
     () => initialRelocatedRef.current?.activeFile ?? null,
@@ -229,12 +242,13 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
       previewCache,
       selectedPaths: [...selectedPathsRef.current.entries()],
       fileVisit,
+      sessionId,
     });
-  }, [activeFile, fileVisit, previewCache, surfaceId]);
+  }, [activeFile, fileVisit, previewCache, sessionId, surfaceId]);
 
   useEffect(() => {
-    if (surfaceId) {
-      clearSurfaceSuspended(surfaceId);
+    if (surfaceId && isSurfacePreserving(surfaceId)) {
+      clearSurfacePreserving(surfaceId);
     }
   }, [surfaceId]);
 
@@ -256,6 +270,7 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
           previewCache: previewCacheRef.current,
           selectedPaths: [...selectedPathsRef.current.entries()],
           fileVisit: fileVisitRef.current,
+          sessionId: sessionIdRef.current,
         });
         return;
       }
@@ -545,8 +560,6 @@ export function useExplorerSurfaceState(input?: ExplorerSurfaceStateInput) {
   // backend about THIS session: a cached files map, a `{}` read or a session id
   // proves neither binding nor writability.
   const fileEditWriter: FileEditWriter | null = sessionId ? null : "workspace";
-  const sessionIdRef = useRef(sessionId);
-  sessionIdRef.current = sessionId;
 
   // The workspace route alone: the exact bytes of the path the user selected in
   // this visit, admitted by the host, and their grant.

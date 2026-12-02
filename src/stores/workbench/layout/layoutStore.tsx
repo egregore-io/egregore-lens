@@ -641,6 +641,7 @@ export function LayoutStoreProvider({
       skipNextLayoutPersistRef.current = true;
     }
     if (enforced !== stateRef.current) {
+      reconcileFilesSurfaceHandoff(stateRef.current, enforced);
       engine.stores.surfaceState
         .getState()
         .reconcile(enforced, resolveSurfaceInstanceStateDefinition);

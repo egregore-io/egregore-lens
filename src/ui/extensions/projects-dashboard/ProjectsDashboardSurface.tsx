@@ -90,6 +90,7 @@ import {
   type ProjectOpenDecisions,
 } from "./useProjectOpenDecisions";
 import { projectTrackers } from "./overviewTrackers";
+import { ProjectRolesTab } from "./roles";
 import {
   registerExtensionSubView,
   subscribeExtensionSubViewRequests,
@@ -1095,6 +1096,8 @@ export function ProjectsDashboardSurface({
                 decisions={decisionThreads}
                 onOpen={openActionBoardTab}
               />
+            ) : effectiveDashboardTab === "roles" ? (
+              <ProjectRolesTab key={scope.projectId} projectId={scope.projectId} projectName={selectedProject?.name} />
             ) : effectiveDashboardTab === "decisions" ? (
               <div className="lens-projects-project-decisions" ref={decisionsPanelRef}>
                 <ProjectNeedsYouPanel

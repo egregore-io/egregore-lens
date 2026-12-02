@@ -498,6 +498,7 @@ describe("ProjectsDashboardSurface navigation", () => {
       "nerve-center",
       "decisions",
       "threads",
+      "roles",
     ]);
     // The count is read while the tab is not selected, through the same owner.
     const decisionsTab = screen.getByRole("tab", { name: "Decisions, 3 open" });
@@ -523,6 +524,10 @@ describe("ProjectsDashboardSurface navigation", () => {
     expect(screen.queryByRole("region", { name: "Open decisions" })).toBeNull();
     expect(owners).toHaveLength(1);
     fireEvent.keyDown(screen.getByRole("tab", { name: "Overview" }), { key: "ArrowLeft" });
+    // The strip wraps to its last tab, Roles, then steps left to Threads.
+    const roles = screen.getByRole("tab", { name: "Roles" });
+    expect(roles.getAttribute("aria-selected")).toBe("true");
+    fireEvent.keyDown(roles, { key: "ArrowLeft" });
     const threads = screen.getByRole("tab", { name: /comment threads/i });
     expect(threads.getAttribute("aria-selected")).toBe("true");
     fireEvent.keyDown(threads, { key: "ArrowLeft" });
@@ -965,6 +970,7 @@ describe("ProjectsDashboardSurface navigation", () => {
       "integration:lens.nexus:nexus",
       "decisions",
       "threads",
+      "roles",
     ]);
     const nexusTab = screen.getByRole("tab", { name: "Nexus" });
     fireEvent.click(nexusTab);

@@ -7,7 +7,7 @@ import type { OwnedProjectIntegration } from "./projectDependencyState";
  * is view state: it is not persisted or restored (the surface restores only
  * projectId), so every project switch or remount starts at Overview.
  */
-export const PROJECT_DASHBOARD_TABS = Object.freeze(["overview", "action-board", "nerve-center", "decisions", "threads"] as const);
+export const PROJECT_DASHBOARD_TABS = Object.freeze(["overview", "action-board", "nerve-center", "decisions", "threads", "roles"] as const);
 
 /** Integration tabs (Nexus and the like) sit after this built-in tab. */
 const INTEGRATION_TABS_AFTER: ProjectDashboardTab = "nerve-center";
@@ -31,6 +31,7 @@ const LABELS: Record<ProjectDashboardTab, string> = {
   "nerve-center": "Nerve Center",
   decisions: "Decisions",
   threads: "Threads",
+  roles: "Roles",
 };
 
 export function projectDashboardTabLabel(tab: ProjectDashboardTab): string {

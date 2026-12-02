@@ -6,7 +6,7 @@ import {
   useRef,
   type ReactNode,
 } from "react";
-import { extensionSubViewFor, requestExtensionSubView } from "./extensionSubView";
+import { extensionSubViewFor, hasExtensionSubView, requestExtensionSubView } from "./extensionSubView";
 import { useStore } from "zustand";
 import {
   isSlotStateAllowed,
@@ -422,7 +422,14 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
         loadSession: sessionChrome.loadSession,
         resolveExtensionSurfaceTitle: (extensionId, extensionSurfaceId) =>
           getExtensionSurface(extensionId, extensionSurfaceId)?.surface.label,
-        requestExtensionSubView,
+        // A ref names its exact seat. If that seat is closed, the instance
+        // navigation opened in its place takes the restore (rebind), so a
+        // closed split never strands the tab it showed.
+        requestExtensionSubView: (entry) => {
+          const seatLive = entry.surfaceId ? Boolean(layoutRef.current.state.surfaces[entry.surfaceId]) : false;
+          const { surfaceId, ...rest } = entry;
+          requestExtensionSubView(seatLive && surfaceId ? { ...rest, surfaceId } : rest);
+        },
         openExtensionSurface: (entry) => {
           const inputs = buildExtensionSurfaceOpenInputs({
             extensionId: entry.extensionId,
@@ -621,6 +628,7 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
       marketplaceSubView: subViewForPage(marketplaceSubView, activePage),
       paramPolicy: buildParamPolicy,
       extensionSubView: (surfaceInstanceId) => extensionSubViewFor(surfaceInstanceId),
+      extensionSubViewSeat: hasExtensionSubView,
       ...overrides,
     };
   }

@@ -2862,11 +2862,13 @@ describe("ProjectsDashboardSurface navigation", () => {
     expect(mockRecord).toHaveBeenLastCalledWith(expect.objectContaining({ subView: { tab: "nerve-center" } }));
     mockRecord.mockClear();
     fireEvent.click(screen.getByRole("tab", { name: "Overview" }));
+    // The default view records no sub-view but still names its seat.
     expect(mockRecord).toHaveBeenLastCalledWith({
       kind: "extension-surface",
       extensionId: "lens.projects",
       extensionSurfaceId: "projects-dashboard",
       params: { projectId: "project-1" },
+      surfaceId: "cc-main",
     });
     fireEvent.click(nerve);
     expect(mockRecord).toHaveBeenLastCalledWith({
@@ -2932,6 +2934,9 @@ describe("ProjectsDashboardSurface navigation", () => {
     act(() => requestExtensionSubView(request));
     expect(secondThreads.getAttribute("aria-selected")).toBe("true");
     expect(first.getByRole("tab", { name: "Overview" }).getAttribute("aria-selected")).toBe("true");
+    mockRecord.mockClear();
+    fireEvent.click(second.getByRole("tab", { name: "Overview" }));
+    expect(mockRecord).toHaveBeenLastCalledWith(expect.objectContaining({ surfaceId: "cc-second" }));
   });
 
   it("opens Documents as the Nerve Center tab, and no longer opens a Documents tab beside the Control Center", async () => {

@@ -420,10 +420,12 @@ export function ProjectsDashboardSurface({
       extensionId: extension.id,
       extensionSurfaceId: PROJECTS_DASHBOARD_SURFACE_ID,
       params: { projectId: placeProjectId },
-      // The exact pane: Back/Forward restore it, not a same-project sibling.
-      ...(dashboardPlace && surfaceInstanceId ? { subView: dashboardPlace, surfaceId: surfaceInstanceId } : dashboardPlace ? { subView: dashboardPlace } : {}),
+      ...(dashboardPlace ? { subView: dashboardPlace } : {}),
+      // The exact pane, on every view including the default Overview:
+      // Back/Forward restore it, not a same-project sibling.
+      ...(surfaceInstanceId ? { surfaceId: surfaceInstanceId } : {}),
     });
-  }, [dashboardPlace, extension.id, inMain, navigation, placeProjectId]);
+  }, [dashboardPlace, extension.id, inMain, navigation, placeProjectId, surfaceInstanceId]);
   const loadProjectDetail = useSequencedProjectDetail(
     currentProjectGeneration,
     detailReads,

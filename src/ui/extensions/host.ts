@@ -102,6 +102,7 @@ export { useNavigation, useNavigationOptional } from "@/stores/workbench/navigat
 // Generic extension sub-view (C-005): a surface's own view state in Back/Forward.
 export {
   extensionSubViewFor,
+  hasExtensionSubView,
   registerExtensionSubView,
   requestExtensionSubView,
   subscribeExtensionSubViewRequests,

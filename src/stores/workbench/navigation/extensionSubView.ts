@@ -62,6 +62,12 @@ export function extensionSubViewFor(surfaceInstanceId: string): ExtensionSubView
   return nonEmpty(adapters.get(surfaceInstanceId)?.get() ?? null);
 }
 
+/** Whether that exact surface instance keeps a sub-view (has an adapter):
+ *  its refs then name the instance even on its default view. */
+export function hasExtensionSubView(surfaceInstanceId: string): boolean {
+  return adapters.has(surfaceInstanceId);
+}
+
 /** Called when navigation realizes an extension-surface ref. */
 export function requestExtensionSubView(entry: {
   extensionId: string;

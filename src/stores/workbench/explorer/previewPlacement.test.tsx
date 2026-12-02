@@ -741,7 +741,7 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
     );
   });
 
-  it("T-639 Slice 3: openFileInApp opens Files as a real floating window (Floating ▾), docks left/right/center/bottom preserving state, and pops back out", async () => {
+  it("T-639 Slice 3: Files popped out is a real floating window (Floating ▾), docks left/right/center/bottom preserving state, and pops back out", async () => {
     const deck = deckFile("/decks/slice3-flow.pptx");
     mockExplorerPort.readFile.mockResolvedValue(deck);
     registerPaneContribution({
@@ -819,11 +819,15 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
       </LensRuntimeProvider>,
     );
 
-    // 1. Open file via openFileInApp -> opens real floating window with ONE SurfaceFrame, 8 resize handles, and Floating ▾ button.
+    // 1. Open file via openFileInApp (right rail), Pop out -> real floating window with ONE SurfaceFrame, 8 resize handles, and Floating ▾ button.
     act(() => {
       openFileInApp(deck.path);
     });
-
+    // A file click opens in the right rail (Earl, 2026-12-02); Pop out floats it.
+    await waitFor(() => expect(port.state.regions.right.mode).toBe("open"));
+    expect(port.state.floating).toHaveLength(0);
+    const railFilesId = surfaceIdsInTree(port.state.regions.right.tree).find((id) => port.state.surfaces[id]?.kind === "files")!;
+    act(() => port.floatSurface!(railFilesId));
     await waitFor(() => expect(port.state.floating).toHaveLength(1));
     const filesId = port.state.floating[0]!.ref.surfaceId;
     expect(isFilesFloating(port.state, filesId)).toBe(true);
@@ -979,6 +983,11 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
     act(() => {
       openFileInApp(deck.path);
     });
+    // A file click opens in the right rail (Earl, 2026-12-02); Pop out floats it.
+    await waitFor(() => expect(port.state.regions.right.mode).toBe("open"));
+    expect(port.state.floating).toHaveLength(0);
+    const railFilesId = surfaceIdsInTree(port.state.regions.right.tree).find((id) => port.state.surfaces[id]?.kind === "files")!;
+    act(() => port.floatSurface!(railFilesId));
     await waitFor(() => expect(port.state.floating).toHaveLength(1));
     const filesId = port.state.floating[0]!.ref.surfaceId;
 

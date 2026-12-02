@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
 import {
@@ -12,6 +12,9 @@ import {
   useLayoutPort,
 } from "@/stores/workbench/layout";
 import { WindowStoreProvider } from "@/stores/workbench/windows";
+import { resetRailShellForTests, setRailShellNarrowForTests } from "@/stores/workbench/railShell";
+import { openFileInApp } from "@/ui/features/references/chips/referenceSource";
+import { TiledLayout } from "@/ui/workbench/layout/TiledLayout";
 import { browserSurfaceState } from "@/ui/features/browser/browserSurfaceState";
 import { browserTabFromSource } from "@/ui/features/explorer/browserTabs";
 import { filesSurfaceState } from "@/ui/features/files/filesSurfaceState";
@@ -77,18 +80,20 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   setActiveViewSlotLocks({});
+  resetRailShellForTests();
+  vi.unstubAllGlobals();
 });
 
-function mountActivation() {
+function mountActivation(renderTiled = false) {
   let engine!: ReturnType<typeof useWorkbenchEngine>;
   let layout!: ReturnType<typeof useLayoutPort>;
   function Controller() {
     engine = useWorkbenchEngine();
     layout = useLayoutPort();
     usePaneActivationEvents();
-    return null;
+    return renderTiled ? <TiledLayout port={layout} renderSurface={(surface) => <div>{surface.title}</div>} /> : null;
   }
-  render(
+  const view = render(
     <LensRuntimeProvider runtime={createTestRuntime()}>
       <WorkbenchEngineProvider>
         <WindowStoreProvider>
@@ -100,6 +105,7 @@ function mountActivation() {
     </LensRuntimeProvider>,
   );
   return {
+    view,
     get engine() { return engine; },
     get layout() { return layout; },
   };
@@ -204,21 +210,78 @@ describe("pane activation reveal", () => {
     expect(surfaceIdsInTree(harness.layout.state.regions.right.previousTree ?? null)).not.toContain(surfaceId);
   });
 
-  it("opens files as a floating window instead of reopening a closed right rail with stale previousTree", () => {
+  it("opens a clicked file in the right rail, reopening the rail's own Files tab, never as a floating window (Earl, 2026-12-02)", () => {
     const harness = mountActivation();
-    let staleId = "";
+    let filesId = "";
     act(() => {
-      staleId = harness.layout.openSurface({ kind: "files", regionAffinity: "right" });
+      filesId = harness.layout.openSurface({ kind: "files", regionAffinity: "right" });
       harness.layout.closeRegion("right");
     });
     expect(harness.layout.state.regions.right.mode).toBe("closed");
-    expect(surfaceIdsInTree(harness.layout.state.regions.right.previousTree ?? null)).toContain(staleId);
 
     act(() => requestPaneActivation("files", { reveal: true }));
 
-    expect(harness.layout.state.regions.right.mode).toBe("closed");
+    expect(harness.layout.state.regions.right.mode).toBe("open");
+    expect(harness.layout.state.floating).toHaveLength(0);
+    expect(surfaceIdsInTree(harness.layout.state.regions.right.tree ?? null)).toContain(filesId);
+    expect(harness.layout.state.activeSurfaceId).toBe(filesId);
+  });
+
+  it("opens Files in the right rail when the rail never held one", () => {
+    const harness = mountActivation();
+    act(() => requestPaneActivation("files", { reveal: true }));
+    expect(harness.layout.state.floating).toHaveLength(0);
+    expect(harness.layout.state.regions.right.mode).toBe("open");
+    const ids = surfaceIdsInTree(harness.layout.state.regions.right.tree ?? null);
+    expect(ids.some((id) => harness.layout.state.surfaces[id]?.kind === "files")).toBe(true);
+  });
+
+  it("review: an ordinary second file click reopens the same narrow rail after Escape", () => {
+    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+    const harness = mountActivation(true);
+    const side = () => harness.view.container.querySelector(".lens-tiled-side:not([hidden])");
+    act(() => setRailShellNarrowForTests(true));
+    act(() => openFileInApp("/repo/first.md"));
+    expect(side()).not.toBeNull();
+    const filesId = harness.layout.state.regions.right.activeSurfaceId;
+    expect(filesId).toBeTruthy();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(side()).toBeNull();
+    act(() => openFileInApp("/repo/second.md"));
+    expect(harness.layout.state.regions.right.activeSurfaceId).toBe(filesId);
+    expect(harness.layout.state.floating).toHaveLength(0);
+    expect(side()).not.toBeNull();
+  });
+
+  it("review: a file click does not replace the Coding view's exclusive Changes and Tasks rail", () => {
+    const harness = mountActivation();
+    let codingPanelsId = "";
+    act(() => {
+      codingPanelsId = harness.layout.openSurface({
+        kind: "extension",
+        regionAffinity: "right",
+        regionClaim: "exclusive",
+        extensionId: "lens.projects",
+        extensionSurfaceId: "project-coding-panels",
+        surfaceId: "extension:lens.projects:project-coding-panels:right",
+        exit: { kind: "close-surface", surfaceId: "extension:lens.projects:project-coding-panels:right" },
+        title: "Changes and Tasks",
+      });
+      setActiveViewSlotLocks({ right: { mode: "locked-open" } });
+    });
+    expect(harness.layout.state.regions.right.activeSurfaceId).toBe(codingPanelsId);
+    act(() => openFileInApp("/repo/file.md"));
+    expect(harness.layout.state.regions.right.activeSurfaceId).toBe(codingPanelsId);
     expect(harness.layout.state.floating).toHaveLength(1);
-    expect(surfaceIdsInTree(harness.layout.state.regions.right.previousTree ?? null)).not.toContain(staleId);
-    expect(harness.layout.state.surfaces[staleId]).toBeUndefined();
+  });
+
+  it("review: a first Files click does not dock behind the visible maximized main pane", () => {
+    const harness = mountActivation();
+    const mainId = harness.layout.state.regions.main.activeSurfaceId!;
+    act(() => harness.layout.maximizeSurface(mainId));
+    expect(harness.layout.state.maximized?.surfaceId).toBe(mainId);
+    act(() => openFileInApp("/repo/file.md"));
+    expect(harness.layout.state.regions.right.mode).toBe("open");
+    expect(harness.layout.state.maximized).toBeNull();
   });
 });

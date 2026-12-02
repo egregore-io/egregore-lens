@@ -182,7 +182,6 @@ export type ExtensionCapability = {
 };
 
 export type NativeWindowCapability = {
-  openNative?(): Promise<void>;
   runCommand?(command: "minimize" | "maximize" | "close"): Promise<void>;
 };
 
@@ -886,7 +885,6 @@ export type SurfaceActions = {
   canClose?: boolean;
   split?(input: SurfaceOpenInput): string;
   float?(): void;
-  openNative?(): Promise<void>;
 };
 
 export type SurfaceContractRegistry = {

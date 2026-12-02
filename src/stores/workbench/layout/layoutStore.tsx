@@ -9,7 +9,6 @@ import {
   type ReactNode,
 } from "react";
 import type { LayoutPort } from "@/ports";
-import { useLensRuntime } from "@/runtime";
 import {
   clearOrphanMaximized,
   closeFloatingSurface as closeFloatingSurfaceOp,
@@ -53,7 +52,6 @@ import {
   assertLayoutCardinality,
   resolveSurfaceInstanceStateDefinition,
 } from "@/ui/workbench/protocol";
-import type { NativeSurfaceWindowInput } from "@/ports";
 import { useWorkbenchEngine } from "@/stores/workbench/engine";
 import {
   deserializeLayout,
@@ -66,9 +64,7 @@ import {
   isSlotStateAllowed,
 } from "./viewSlotLocks";
 import { useLayoutStatePort } from "./layoutStatePortAdapter";
-import { paneContributionIdForSurface } from "@/ui/workbench/surfaces/surfacePaneIds";
 import { uiDebug } from "@/lib/uiLog";
-import { validateNativeSurfaceState, type NativeSurfaceStateTransfer } from "@/ui/workbench/contracts/nativeSurfaceState";
 import {
   clearSurfaceRelocating,
   getPreviewPlacement,
@@ -161,21 +157,12 @@ export function LayoutStoreProvider({
   children,
   ephemeral = false,
   initialLayout,
-  initialSurfaceState,
 }: {
   children: ReactNode;
-  /**
-   * Detached native windows pass `ephemeral`: seed a throwaway default layout
-   * and never read or write the shared persisted layout. Without this a second
-   * window would hydrate + persist the same `surface-tiling-layout.v1` key as
-   * the main window and could clobber the user's saved dock.
-   */
+  /** Seed a throwaway layout without reading or writing persisted layout storage. */
   ephemeral?: boolean;
-  /** Native-window-only initialization; never read from layout persistence. */
   initialLayout?: WorkbenchLayoutState;
-  initialSurfaceState?: NativeSurfaceStateTransfer;
 }) {
-  const runtime = useLensRuntime();
   const engine = useWorkbenchEngine();
   const {
     persistSessionLayout,
@@ -184,27 +171,16 @@ export function LayoutStoreProvider({
     sessionLayoutHydrated,
   } = useLayoutStatePort({ enabled: !ephemeral });
   const [state, setState] = useState<WorkbenchLayoutState>(() => {
-    if (!ephemeral && (initialLayout || initialSurfaceState)) {
-      throw new Error("Native surface transfer requires an ephemeral layout.");
-    }
-    const checkedTransfer = initialSurfaceState && validateNativeSurfaceState(initialSurfaceState);
     const layout = enforceLayoutInvariants(
       initialLayout ?? (ephemeral ? createDefaultLayout(layoutIds) : hydrateInitialLayout()),
       layoutIds,
     );
-    if (checkedTransfer && !layout.surfaces[checkedTransfer.surfaceId]) {
-      throw new Error("Native surface transfer has no matching layout identity.");
-    }
     engine.stores.surfaceState
       .getState()
       .reconcile(layout, resolveSurfaceInstanceStateDefinition);
-    if (checkedTransfer) {
-      engine.stores.surfaceState.getState().hydrate(checkedTransfer.surfaceId, checkedTransfer.snapshot);
-    }
     return layout;
   });
   const persistTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pendingNativeWindows = useRef(new Set<string>());
   // Freshest state for command callbacks that must return a value synchronously
   // (open/split) without re-creating the callback on every state change.
   const stateRef = useRef(state);
@@ -744,64 +720,6 @@ export function LayoutStoreProvider({
     [commitWithFilesRelocation],
   );
 
-  const openNativeSurfaceWindow = useCallback(
-    async (input: NativeSurfaceWindowInput) => {
-      if (pendingNativeWindows.current.has(input.surfaceId)) {
-        throw new Error("This surface is already being detached.");
-      }
-      if (!runtime.capabilities.supportsNativePaneWindows) throw new Error("Native windows are unavailable.");
-      const surface = stateRef.current.surfaces[input.surfaceId];
-      if (!surface) throw new Error("The surface is no longer open.");
-      // The native window reconstructs from `?pane=<contributionId>`; a surface
-      // whose identity no contribution id can capture would open the wrong
-      // pane, so we refuse instead of round-tripping a lie. Extension surfaces
-      // round-trip through their own `extension:<ext>:<surface>` contribution.
-      if (!surface.detachable) throw new Error("This surface cannot be detached.");
-      const record = engine.stores.surfaceState.getState().records[surface.id];
-      if (!record) throw new Error(`Missing reconciled surface state: ${surface.id}`);
-      const surfaceBeforeOpen = JSON.stringify(surface);
-      const snapshotBeforeOpen = JSON.stringify(record.snapshot);
-      pendingNativeWindows.current.add(surface.id);
-      try {
-        await runtime.windows.openNativePaneWindow({
-        paneId: paneContributionIdForSurface(surface),
-        surfaceState: validateNativeSurfaceState({ surfaceId: surface.id, snapshot: record.snapshot }),
-        title: input.title ?? surface.title,
-        ...(input.bounds?.width && input.bounds?.height
-          ? {
-              bounds: {
-                width: Math.round(input.bounds.width),
-                height: Math.round(input.bounds.height),
-              },
-            }
-          : {}),
-        ...(surface.sessionId !== undefined
-          ? { sessionId: surface.sessionId }
-          : {}),
-        ...(surface.chatBinding !== undefined
-          ? { chatBinding: surface.chatBinding }
-          : {}),
-        ...(surface.params !== undefined ? { params: surface.params } : {}),
-        ...(surface.associations !== undefined
-          ? { associations: surface.associations }
-          : {}),
-        });
-        const currentSurface = stateRef.current.surfaces[surface.id];
-        const currentRecord = engine.stores.surfaceState.getState().records[surface.id];
-        if (!currentSurface || !currentRecord) {
-          throw new Error("The source was closed while opening the detached copy; the copy may be out of date.");
-        }
-        if (JSON.stringify(currentSurface) !== surfaceBeforeOpen ||
-            JSON.stringify(currentRecord.snapshot) !== snapshotBeforeOpen) {
-          throw new Error("The surface changed while opening the detached copy. The original remains open; the copy may be out of date.");
-        }
-      } finally {
-        pendingNativeWindows.current.delete(surface.id);
-      }
-    },
-    [runtime, engine],
-  );
-
   const getState = useCallback(() => stateRef.current, []);
 
   const value = useMemo<LayoutPort>(
@@ -833,7 +751,6 @@ export function LayoutStoreProvider({
       closeFloatingSurface,
       dockFloatingSurface,
       snapSurface,
-      openNativeSurfaceWindow,
     }),
     [
       state,
@@ -863,7 +780,6 @@ export function LayoutStoreProvider({
       closeFloatingSurface,
       dockFloatingSurface,
       snapSurface,
-      openNativeSurfaceWindow,
     ],
   );
 

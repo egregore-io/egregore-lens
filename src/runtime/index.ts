@@ -5,7 +5,6 @@ export type {
   LensDisplayRuntime,
   LensEventsRuntime,
   LensLogsRuntime,
-  LensNativePaneWindowInput,
   LensNativeWindowCommand,
   LensPluginsRuntime,
   LensProfilesRuntime,

@@ -77,7 +77,6 @@ function mockPort(
     closeRegion: noop,
     openTakeover: noop,
     closeTakeover: noop,
-    openNativeSurfaceWindow: vi.fn(async () => {}),
     ...overrides,
   } as unknown as LayoutPort;
 }

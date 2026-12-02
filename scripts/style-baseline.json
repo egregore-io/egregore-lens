@@ -38,7 +38,6 @@
   "src/ui/features/sessionBrief/SessionBrief.tsx": 1,
   "src/ui/terminal/TerminalPane.test.tsx": 3,
   "src/ui/terminal/engine/wtermGhosttyAdapter.test.tsx": 3,
-  "src/ui/workbench/chrome/NativePaneWindow.tsx": 2,
   "src/ui/workbench/chrome/WorkbenchShell.tsx": 1,
   "src/ui/workbench/layout/RegionErrorBoundary.tsx": 2,
   "src/ui/workbench/layout/SplitHandle.tsx": 1,

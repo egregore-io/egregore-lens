@@ -33,7 +33,6 @@ const stubRuntime = {
     supportsWorkspaceFiles: false,
     supportsExternalEditor: false,
     supportsFloatingWindows: false,
-    supportsNativePaneWindows: false,
     supportsNativeWindowControls: false,
     supportsFolderPicker: false,
     supportsDisplayShapeIndex: false,
@@ -185,7 +184,6 @@ const stubRuntime = {
   windows: {
     pickFolderPath: neverResolve,
     runNativeWindowCommand: noopAsync,
-    openNativePaneWindow: noopAsync,
   },
   events: {
     subscribe: onEventAsync,

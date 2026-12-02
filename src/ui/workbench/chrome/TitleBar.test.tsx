@@ -10,10 +10,12 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mockOpenSurface = vi.fn();
+const mockOpenFloatingSurface = vi.fn(() => "ctx-float-1");
+const mockFloatSurface = vi.fn();
 const mockRestoreRegion = vi.fn();
 const mockCloseRegion = vi.fn();
 const mockRunNativeWindowCommand = vi.fn();
-const mockOpenNativePaneWindow = vi.fn();
+let mockFloatingOverlays: Array<{ id: string; ref: { surfaceId: string } }> = [];
 const { toastMock, logInteractionMock } = vi.hoisted(() => ({
   toastMock: vi.fn(),
   logInteractionMock: vi.fn(),
@@ -23,8 +25,18 @@ vi.mock("@/stores/workbench/layout", () => ({
   useLayoutPort: () => ({
     closeRegion: mockCloseRegion,
     openSurface: mockOpenSurface,
+    openFloatingSurface: mockOpenFloatingSurface,
+    floatSurface: mockFloatSurface,
     restoreRegion: mockRestoreRegion,
+    getState: () => ({
+      floating: mockFloatingOverlays,
+      regions: {
+        left: { mode: "open" },
+        right: { mode: "open" },
+      },
+    }),
     state: {
+      floating: mockFloatingOverlays,
       regions: {
         left: { mode: "open" },
         right: { mode: "open" },
@@ -35,7 +47,6 @@ vi.mock("@/stores/workbench/layout", () => ({
 
 vi.mock("@/stores/workbench/windows", () => ({
   useWindowPort: () => ({
-    openNativePaneWindow: mockOpenNativePaneWindow,
     runNativeWindowCommand: mockRunNativeWindowCommand,
   }),
 }));
@@ -101,6 +112,11 @@ import { getRailShellState, resetRailShellForTests } from "@/stores/workbench/ra
 describe("TitleBar File menu", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockFloatingOverlays = [];
+    mockOpenFloatingSurface.mockImplementation(() => {
+      mockFloatingOverlays = [{ id: "ov-ctx", ref: { surfaceId: "ctx-float-1" } }];
+      return "ctx-float-1";
+    });
   });
 
   afterEach(() => {
@@ -186,29 +202,29 @@ describe("TitleBar File menu", () => {
     );
   });
 
-  it("surfaces rejected native pane opens", async () => {
-    mockOpenNativePaneWindow.mockRejectedValueOnce(new Error("bridge closed"));
-
+  it("opens Context Explorer Window on the in-workbench floating host instead of a separate OS window (T-639 Slice 4)", () => {
     render(<TitleBar contract={defaultTitlebarContract()} />);
 
     fireEvent.click(
       screen.getByRole("button", { name: /context explorer window/i }),
     );
 
-    await waitFor(() => {
-      expect(toastMock).toHaveBeenCalledWith({
-        kind: "error",
-        message: "Could not open Context Explorer window. bridge closed",
-      });
+    expect(mockOpenFloatingSurface).toHaveBeenCalledWith({
+      kind: "context",
+      regionAffinity: "right",
+      title: "Context Explorer",
     });
-    expect(logInteractionMock).toHaveBeenCalledWith(
-      "native-window",
-      "open-context-explorer-window:error",
-      expect.objectContaining({
-        paneId: "context_explorer",
-        error: "Error: bridge closed",
-      }),
+    expect(mockFloatSurface).not.toHaveBeenCalled();
+
+    // If Context Explorer is already docked (not in state.floating), float it.
+    mockOpenFloatingSurface.mockImplementationOnce(() => {
+      mockFloatingOverlays = [];
+      return "ctx-docked-1";
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: /context explorer window/i }),
     );
+    expect(mockFloatSurface).toHaveBeenCalledWith("ctx-docked-1");
   });
 
   it("disables and refuses rail-toggle during a locked takeover without mutating Projects rail shell mode (T-613)", () => {

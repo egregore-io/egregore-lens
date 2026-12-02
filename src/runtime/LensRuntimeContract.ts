@@ -1,13 +1,8 @@
 import type { UsageTransport } from "./types/usage";
 import type { UnlistenFn } from "@tauri-apps/api/event";
-import type { NativeSurfaceStateTransfer } from "@/ui/workbench/contracts/nativeSurfaceState";
 import type * as Ipc from "./implementations/tauriCommands";
 import type * as Domain from "./implementations/tauriDomains";
 import type * as ArtifactServer from "./transports/electronArtifactServer";
-import type {
-  ChatPaneBinding,
-  SurfaceAssociation,
-} from "@/ui/workbench/protocol";
 
 export type LensRuntimeKind =
   | "tauri-python"
@@ -33,7 +28,6 @@ export interface LensRuntimeCapabilities {
   supportsWorkspaceFiles: boolean;
   supportsExternalEditor: boolean;
   supportsFloatingWindows: boolean;
-  supportsNativePaneWindows: boolean;
   supportsNativeWindowControls: boolean;
   supportsFolderPicker: boolean;
   supportsDisplayShapeIndex: boolean;
@@ -42,30 +36,6 @@ export interface LensRuntimeCapabilities {
 }
 
 export type LensNativeWindowCommand = "minimize" | "maximize" | "close";
-
-export type LensNativePaneWindowInput = {
-  paneId: string;
-  /** Transient validated instance-state handoff; never persisted in layout. */
-  surfaceState?: NativeSurfaceStateTransfer;
-  title?: string;
-  /** Window size (px) — the detaching surface's on-screen w x h, so the native
-   *  window opens the same size the surface had. Omitted → platform default. */
-  bounds?: { width: number; height: number };
-  /** Session the detached surface should bind to (so a detached chat shows the
-   *  same conversation, not the active/default one). Threaded into the window
-   *  URL as `&session=<id>`. */
-  sessionId?: string;
-  /** Resolver-owned chat pane identity threaded as `&chatBinding=<json>`. */
-  chatBinding?: ChatPaneBinding;
-  /** Surface params (e.g. tool-detail's target) threaded as `&params=<json>`. */
-  params?: Record<string, unknown>;
-  /** The detached surface's associations — notably its `{type:"scaffold",
-   *  scaffoldKey, sessionId}` link — threaded as `&assoc=<json>` so the window's
-   *  scaffold state store re-subscribes to the SAME data. Without this a
-   *  detached file_manager / shell / notes surface carries no scaffold key and
-   *  renders empty. */
-  associations?: readonly SurfaceAssociation[];
-};
 
 export interface LensAgentsRuntime {
   list: typeof Domain.listAgents;
@@ -323,7 +293,6 @@ export interface LensWindowsRuntime {
   getPathForFile(file: File): string | null;
   writeImageAttachment(input: LensImageAttachmentWriteInput): Promise<string | null | undefined>;
   runNativeWindowCommand(command: LensNativeWindowCommand): Promise<void>;
-  openNativePaneWindow(input: LensNativePaneWindowInput): Promise<void>;
 }
 
 export interface LensArtifactsRuntime {

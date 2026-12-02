@@ -1,6 +1,5 @@
 import type { ReactNode } from "react";
 import type {
-  ChatPaneBinding,
   OpenPaneInput,
   PaneParams,
   SurfaceUpdateOptions,
@@ -11,12 +10,6 @@ import type {
 
 export type NativeWindowCommand = "minimize" | "maximize" | "close";
 
-export type NativePaneWindowInput = {
-  paneId: string;
-  title?: string;
-  chatBinding?: ChatPaneBinding;
-};
-
 export type WindowPort = {
   readonly activePaneId: string | null;
   readonly slots: WorkbenchSlots;
@@ -26,7 +19,6 @@ export type WindowPort = {
   focusPane(paneId: string): void;
   movePane(paneId: string, slot: WorkbenchSlotId, index?: number): void;
   openPane(input: OpenPaneInput): string;
-  openNativePaneWindow(input: NativePaneWindowInput): Promise<void>;
   openPanes(inputs: OpenPaneInput[], closePaneIds?: string[]): string[];
   pinPane(paneId: string, pinned: boolean): void;
   updatePaneParams(

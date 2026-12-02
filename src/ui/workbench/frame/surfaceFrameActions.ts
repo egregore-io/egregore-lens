@@ -10,7 +10,6 @@ import type { LucideIcon } from "lucide-react";
 import {
   ArrowUpToLine,
   Columns2,
-  ExternalLink,
   Link2,
   Maximize2,
   Minimize2,
@@ -35,7 +34,6 @@ export type SurfaceFrameActionId =
   | "dock-center"
   | "dock-bottom"
   | "pop-out"
-  | "pop-out-window"
   | "copy-link"
   | "keep-open"
   | "close"
@@ -48,7 +46,6 @@ export const SURFACE_FRAME_SHORTCUTS: Readonly<Partial<Record<SurfaceFrameAction
   "split-down": "Ctrl+Shift+\\",
   "move-to-main": "Ctrl+K Ctrl+T",
   "pop-out": "Ctrl+K Ctrl+F",
-  "pop-out-window": "Ctrl+K Ctrl+O",
   "copy-link": "Ctrl+K Ctrl+L",
   "keep-open": "double-click tab",
   close: "Ctrl+W",
@@ -105,15 +102,15 @@ const POLICY: Readonly<Record<SurfacePlacement, Readonly<{
   row: readonly SurfaceFrameActionId[];
 }>>> = {
   main: {
-    menu: ["expand", "split-right", "split-down", "move-to-right", "pop-out", "pop-out-window", "copy-link", "close", "close-others"],
+    menu: ["expand", "split-right", "split-down", "move-to-right", "pop-out", "copy-link", "close", "close-others"],
     row: ["expand", "close"],
   },
   split: {
-    menu: ["expand", "split-right", "split-down", "move-to-main", "move-to-right", "pop-out", "pop-out-window", "copy-link", "close", "close-others"],
+    menu: ["expand", "split-right", "split-down", "move-to-main", "move-to-right", "pop-out", "copy-link", "close", "close-others"],
     row: ["expand", "close"],
   },
   rail: {
-    menu: ["expand", "split-right", "split-down", "move-to-main", "pop-out", "pop-out-window", "copy-link", "keep-open", "close", "close-others"],
+    menu: ["expand", "split-right", "split-down", "move-to-main", "pop-out", "copy-link", "keep-open", "close", "close-others"],
     row: ["pop-out", "expand", "close"],
   },
   overlay: {
@@ -139,7 +136,6 @@ const GROUP: Readonly<Record<SurfaceFrameActionId, SurfaceFrameAction["group"]>>
   "dock-center": 1,
   "dock-bottom": 1,
   "pop-out": 1,
-  "pop-out-window": 1,
   "copy-link": 2,
   "keep-open": 2,
   close: 3,
@@ -223,16 +219,6 @@ function describe(
           : input.locked
             ? { reason: "main lane stays open" }
             : {}),
-      };
-    case "pop-out-window":
-      return {
-        label: "Pop out to its own window",
-        icon: ExternalLink,
-        reason: input.inspector
-          ? "the brief stays in the rail"
-          : input.detachable
-            ? "a separate window cannot return this pane"
-            : "no window for this surface",
       };
     case "copy-link":
       return {

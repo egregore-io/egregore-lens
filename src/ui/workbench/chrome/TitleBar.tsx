@@ -79,19 +79,18 @@ export function TitleBar({
       (entry) => entry.kind === "context-explorer-window",
     );
     if (item && "enabled" in item && !item.enabled) return;
-    fireUserAction(
-      () =>
-        windows.openNativePaneWindow({
-          paneId: "context_explorer",
-          title: "Context Explorer",
-        }),
-      {
-        action: "open-context-explorer-window",
-        area: "native-window",
-        details: { paneId: "context_explorer" },
-        message: "Could not open Context Explorer window.",
-      },
-    );
+    const surfaceId = layout.openFloatingSurface({
+      kind: "context",
+      regionAffinity: "right",
+      title: "Context Explorer",
+    });
+    const current = layout.getState?.() ?? layout.state;
+    if (
+      surfaceId &&
+      !current.floating?.some((overlay) => overlay.ref.surfaceId === surfaceId)
+    ) {
+      layout.floatSurface(surfaceId);
+    }
   };
   const openLogs = () => {
     layout.openSurface({

@@ -31,7 +31,7 @@ describe("frameActionForKey", () => {
     expect(frameActionForKey(key("m", { ctrlKey: true }), true)).toBe("expand");
     expect(frameActionForKey(key("t", { ctrlKey: true }), true)).toBe("move-to-main");
     expect(frameActionForKey(key("f", { ctrlKey: true }), true)).toBe("pop-out");
-    expect(frameActionForKey(key("o", { ctrlKey: true }), true)).toBe("pop-out-window");
+    expect(frameActionForKey(key("o", { ctrlKey: true }), true)).toBeNull();
     expect(frameActionForKey(key("l", { ctrlKey: true }), true)).toBe("copy-link");
   });
 
@@ -55,7 +55,6 @@ function railPort() {
     closeSurface: vi.fn(),
     splitSurface: vi.fn(() => ""),
     floatSurface: vi.fn(),
-    openNativeSurfaceWindow: vi.fn(async () => {}),
     closeFloatingSurface: vi.fn(),
     dockFloatingSurface: vi.fn(),
   } as unknown as LayoutPort;
@@ -255,7 +254,6 @@ describe("living with the command palette and editors", () => {
     expect(port.moveSurface).not.toHaveBeenCalled();
     expect(port.floatSurface).not.toHaveBeenCalled();
     expect(port.maximizeSurface).not.toHaveBeenCalled();
-    expect(port.openNativeSurfaceWindow).not.toHaveBeenCalled();
     expect(document.activeElement).toBe(input);
   });
 

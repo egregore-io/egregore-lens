@@ -378,10 +378,13 @@ def _mcp_caller_from_env() -> Any | None:
        ``LENS_MCP_AGENT_ID`` is set, explicit variables take precedence and do
        not mix with inherited ``NEXUS_*`` variables.
     2. Inherited Nexus local-agent environment: every agent process Nexus
-       launches carries ``NEXUS_AGENT_ID`` (plus optional ``NEXUS_NAME``,
-       ``NEXUS_SESSION_ID``, and ``NEXUS_PROJECT``), which the stdio MCP child
-       inherits. Treated as a trusted local caller unless ``LENS_MCP_ORIGIN``
-       explicitly marks it non-local.
+       launches carries ``NEXUS_AGENT_ID`` (plus optional ``NEXUS_NAME`` and
+       ``NEXUS_SESSION_ID``), which the stdio MCP child inherits. Treated as a
+       trusted local caller unless ``LENS_MCP_ORIGIN`` explicitly marks it
+       non-local. ``NEXUS_PROJECT`` is a Nexus bus namespace (e.g. ``default``),
+       not a Lens project UUID, so it is never copied into ``project_id``;
+       callers pass an explicit Lens ``projectId`` unless ``LENS_MCP_PROJECT_ID``
+       provides an authoritative Lens project binding.
 
     Returns ``None`` (fail-closed) when no trusted agent identity is present or
     when environment values fail caller validation.
@@ -413,14 +416,6 @@ def _mcp_caller_from_env() -> Any | None:
     if not nexus_id:
         return None
     nexus_name = (os.environ.get("NEXUS_NAME") or "").strip() or nexus_id
-    from lens.plugin.tools import _SAFE_SCOPE_SEG_RE
-
-    raw_nexus_project = (os.environ.get("NEXUS_PROJECT") or "").strip()
-    nexus_project = (
-        raw_nexus_project
-        if raw_nexus_project and _SAFE_SCOPE_SEG_RE.fullmatch(raw_nexus_project)
-        else None
-    )
     try:
         return PluginToolCaller(
             agent_id=nexus_id,
@@ -429,7 +424,7 @@ def _mcp_caller_from_env() -> Any | None:
             role=(os.environ.get("LENS_MCP_ROLE") or "").strip() or None,
             origin=origin,
             gateway_url=(os.environ.get("LENS_MCP_GATEWAY_URL") or "").strip() or None,
-            project_id=nexus_project,
+            project_id=(os.environ.get("LENS_MCP_PROJECT_ID") or "").strip() or None,
         ).validated()
     except ValueError:
         return None

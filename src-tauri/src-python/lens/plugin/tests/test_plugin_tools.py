@@ -1282,10 +1282,17 @@ async def test_r6_inherited_nexus_env_advertises_and_executes_as_trusted_local_c
     if with_name:
         monkeypatch.setenv("NEXUS_NAME", "nel")
     monkeypatch.setenv("NEXUS_SESSION_ID", "s_nel_live")
-    monkeypatch.setenv("NEXUS_PROJECT", "proj-nexus")
+    monkeypatch.setenv("NEXUS_PROJECT", "default")
     monkeypatch.setenv("LENS_BUNDLED_PLUGINS_DIR", str(isolated_env / "bundled-plugins"))
 
-    # 1. Cold manifest discovery advertises Action Board tools for inherited Nexus local agent.
+    # 1. Cold manifest discovery advertises Action Board tools for inherited Nexus local agent,
+    #    without treating NEXUS_PROJECT (bus namespace) as a Lens project binding.
+    caller = mcp_server._mcp_caller_from_env()
+    assert caller is not None
+    assert caller.agent_id == agent_id
+    assert caller.name == ("nel" if with_name else agent_id)
+    assert caller.project_id is None
+
     cold_registry = PluginToolRegistry(permission_store=action_board_registry.permissions)
     set_default_tool_registry(cold_registry)
     try:
@@ -1295,18 +1302,38 @@ async def test_r6_inherited_nexus_env_advertises_and_executes_as_trusted_local_c
     finally:
         set_default_tool_registry(None)
 
-    # 2. Warm execution creates an item defaulting to NEXUS_PROJECT and records caller attribution.
+    # 2. Warm execution refuses implicit create without a Lens project (never writes to "default"),
+    #    while explicit projectId succeeds with full caller attribution.
     set_default_tool_registry(action_board_registry)
     try:
+        from lens.domains.projects.crud import create_project_impl
+        from lens.schemas.projects import CreateProjectArgs
+
         warm_names = {tool.name for tool in await mcp_server.handle_list_tools()}
         assert "action_board__create_item" in warm_names
 
+        project = await create_project_impl(CreateProjectArgs(name="Review board"), mcp_server.APP_HANDLE)
+        assert project.id != "default"
+
+        implicit = await mcp_server.run_tool(
+            "action_board__create_item",
+            {"title": "No Lens project supplied"},
+        )
+        assert implicit["ok"] is False, implicit
+        assert implicit["errorCode"] == "invalid_input"
+        assert "projectId" in implicit["error"]
+
         created = await mcp_server.run_tool(
             "action_board__create_item",
-            {"title": "Created by inherited Nexus env"},
+            {"title": "Created by inherited Nexus env", "projectId": project.id},
         )
         assert created["ok"] is True, created
-        assert created["resourceScope"] == "mcp:action_board/write/proj-nexus"
+        assert created["resourceScope"] == f"mcp:action_board/write/{project.id}"
+        scoped = await mcp_server.run_tool("action_board__list_items", {"projectId": project.id})
+        assert scoped["ok"] is True
+        assert any(item["title"] == "Created by inherited Nexus env" for item in scoped["result"]["items"])
+        assert not any(item["title"] == "No Lens project supplied" for item in scoped["result"]["items"])
+
         audit = action_board_registry.permissions.list_audit(agent_id=agent_id, limit=1)
         assert audit[0]["agentId"] == agent_id
         assert audit[0]["agentName"] == ("nel" if with_name else agent_id)
@@ -1314,25 +1341,35 @@ async def test_r6_inherited_nexus_env_advertises_and_executes_as_trusted_local_c
         assert audit[0]["origin"] == "local"
         assert audit[0]["ok"] is True
 
-        # 3. Explicit LENS_MCP_* overrides inherited NEXUS_* without leaking session/project.
+        # 3. Explicit LENS_MCP_PROJECT_ID provides an authoritative Lens project binding.
+        monkeypatch.setenv("LENS_MCP_PROJECT_ID", project.id)
+        bound_created = await mcp_server.run_tool(
+            "action_board__create_item",
+            {"title": "Created via bound Lens project"},
+        )
+        assert bound_created["ok"] is True, bound_created
+        assert bound_created["resourceScope"] == f"mcp:action_board/write/{project.id}"
+        monkeypatch.delenv("LENS_MCP_PROJECT_ID", raising=False)
+
+        # 4. Explicit LENS_MCP_* overrides inherited NEXUS_* without leaking session/project.
         monkeypatch.setenv("LENS_MCP_AGENT_ID", "agent-explicit")
         monkeypatch.setenv("LENS_MCP_AGENT_NAME", "ExplicitCaller")
         monkeypatch.setenv("LENS_MCP_ORIGIN", "local")
-        caller = mcp_server._mcp_caller_from_env()
-        assert caller is not None
-        assert caller.agent_id == "agent-explicit"
-        assert caller.name == "ExplicitCaller"
-        assert caller.session_id is None
-        assert caller.project_id is None
+        explicit_caller = mcp_server._mcp_caller_from_env()
+        assert explicit_caller is not None
+        assert explicit_caller.agent_id == "agent-explicit"
+        assert explicit_caller.name == "ExplicitCaller"
+        assert explicit_caller.session_id is None
+        assert explicit_caller.project_id is None
 
-        # 4. Space-containing NEXUS_PROJECT display name does not break unscoped reads.
+        # 5. Space-containing NEXUS_PROJECT display name does not break unscoped reads.
         monkeypatch.delenv("LENS_MCP_AGENT_ID", raising=False)
         monkeypatch.delenv("LENS_MCP_AGENT_NAME", raising=False)
         monkeypatch.setenv("NEXUS_PROJECT", "My Display Project")
         listed = await mcp_server.run_tool("action_board__list_items", {})
         assert listed["ok"] is True, listed
 
-        # 5. Explicit non-local origin refuses even when NEXUS_AGENT_ID is inherited.
+        # 6. Explicit non-local origin refuses even when NEXUS_AGENT_ID is inherited.
         monkeypatch.setenv("LENS_MCP_ORIGIN", "remote")
         assert not any(
             tool.name.startswith("action_board__")

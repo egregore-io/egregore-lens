@@ -308,6 +308,7 @@ export function ActionDetail({
         (track) => track.state === "active" || track.id === draft.trackId,
       )
     : [];
+  const storedProject = stored.egregoreProjectId ? projectNameById.get(stored.egregoreProjectId) ?? null : null;
   const storedTrack = tracks.find(track => track.id === stored.trackId && track.project_id === stored.egregoreProjectId);
   const trackKnown = !draft.trackId || trackOptions.some((track) => track.id === draft.trackId);
   // The stored task, not the unsaved draft, is what the threads are about.
@@ -800,7 +801,15 @@ export function ActionDetail({
                 status={stored.status}
                 busy={changingStatus || pendingSave || closeAction.busy}
                 metadata={placement === "companion" ? <>
+                  {/* The ticket's project and due date sit with its status (v27, C-121). */}
+                  {storedProject ? <span className="lens-task-chip" title={`Project: ${storedProject}`}>{storedProject}</span> : null}
                   {storedTrack && <span className="lens-task-chip">{storedTrack.name}</span>}
+                  {stored.dueDate ? (
+                    <span className="lens-task-chip" title={`Due ${stored.dueDate}`}>
+                      <CalendarDays aria-hidden="true" className="lens-project-action-glyph" />
+                      <span>Due {stored.dueDate}</span>
+                    </span>
+                  ) : null}
                   <TicketTags item={selected} />
                 </> : undefined}
                 editBusy={changingStatus || closeAction.busy}

@@ -9,7 +9,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { useNexusSnapshot } from "../hooks";
 import type { NexusUi } from "../runtime";
 import { harnessKind, isLivePresence, visibleMembers } from "../model";
-import { HarnessBadge, Presence } from "../shared";
+import { HarnessMark, Presence } from "../shared";
 import { Identicon } from "../identicon";
 import { AgentBrief } from "../agentBrief";
 
@@ -58,9 +58,13 @@ export function makeNexusPane(ui: NexusUi) {
     return (
       <div className="nx-side" data-testid="nexus-pane">
         <div className="nx-colhead">
-          <span className="nx-colhead-main">Members</span>
+          <span className="nx-colhead-main">
+            {thread ? "Members" : "Agents on the bus"}
+          </span>
           <span className="nx-colhead-sub">
-            People in this thread — humans and the agents posting into it
+            {thread
+              ? "People in this thread — humans and the agents posting into it"
+              : "Live roster connected to this Gateway"}
           </span>
         </div>
         <div className="nx-member-list">
@@ -86,7 +90,9 @@ export function makeNexusPane(ui: NexusUi) {
                         operator
                       </span>
                     ) : (
-                      <HarnessBadge kind={member.agent} />
+                      <span className="nx-hrow-harness" title={member.agent} aria-hidden="true">
+                        <HarnessMark kind={harnessKind(member.agent)} />
+                      </span>
                     )}
                     {!snapshot.gatewayOffline && <Presence on={isLivePresence(member.presence)} />}
                   </span>

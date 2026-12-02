@@ -171,7 +171,7 @@ describe("T-471: Global fold on the Loops page", () => {
     });
     render(<LoopsPage backend={backend} projectId="empty-proj" targets={[]} />);
 
-    expect(await screen.findByText("No loops for this project.")).toBeTruthy();
+    expect(await screen.findByText("No jobs for this project.")).toBeTruthy();
     const toggle = screen.getByRole("button", { name: /^Global\b/ });
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     expect(toggle.textContent).toContain("1");
@@ -567,8 +567,8 @@ describe("T-471: Global fold on the Loops page", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /^Global\b/ }));
     fireEvent.click(screen.getByRole("button", { name: "Delete Global housekeeping" }));
-    const dialog = screen.getByRole("dialog", { name: "Delete loop" });
-    const confirmBtn = within(dialog).getByRole("button", { name: "Delete loop" });
+    const dialog = screen.getByRole("dialog", { name: "Delete job" });
+    const confirmBtn = within(dialog).getByRole("button", { name: "Delete job" });
     expect(confirmBtn).toBeTruthy();
 
     // Trigger the 30s refresh poll where the machine scan fails.
@@ -577,7 +577,7 @@ describe("T-471: Global fold on the Loops page", () => {
     });
 
     // Dialog is dismissed and even a raced click on the stale button never dispatches loops_delete.
-    expect(screen.queryByRole("dialog", { name: "Delete loop" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "Delete job" })).toBeNull();
     fireEvent.click(confirmBtn);
     await act(async () => { await Promise.resolve(); });
     expect(invoke.mock.calls.some(([verb]) => verb === "loops_delete")).toBe(false);
@@ -586,7 +586,7 @@ describe("T-471: Global fold on the Loops page", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(30000);
     });
-    expect(screen.queryByRole("dialog", { name: "Delete loop" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "Delete job" })).toBeNull();
     expect(screen.getByRole("button", { name: /^Global\b/ })).toBeTruthy();
   });
 
@@ -620,7 +620,7 @@ describe("T-471: Global fold on the Loops page", () => {
     fireEvent.click(screen.getByRole("button", { name: "Inspect Global housekeeping" }));
     const inspector = screen.getByRole("complementary", { name: "Inspect Global housekeeping" });
     fireEvent.click(within(inspector).getByRole("button", { name: "Edit" }));
-    const editDialog = screen.getByRole("dialog", { name: "Edit loop" });
+    const editDialog = screen.getByRole("dialog", { name: "Edit job" });
     const saveBtn = within(editDialog).getByRole("button", { name: "Save changes" });
 
     // Machine scan fails on the next poll while Edit dialog is open.
@@ -628,18 +628,18 @@ describe("T-471: Global fold on the Loops page", () => {
       await vi.advanceTimersByTimeAsync(30000);
     });
 
-    expect(screen.queryByRole("dialog", { name: "Edit loop" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "Edit job" })).toBeNull();
     fireEvent.click(saveBtn);
     await act(async () => { await Promise.resolve(); });
     expect(invoke.mock.calls.some(([verb]) => verb === "loops_save")).toBe(false);
 
     // Opening "New loop" is unaffected when a subsequent machine scan fails.
-    fireEvent.click(screen.getByRole("button", { name: "New loop" }));
-    expect(screen.getByRole("dialog", { name: "New loop" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "New job" }));
+    expect(screen.getByRole("dialog", { name: "New job" })).toBeTruthy();
     await act(async () => {
       await vi.advanceTimersByTimeAsync(30000);
     });
-    expect(screen.getByRole("dialog", { name: "New loop" })).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: "New job" })).toBeTruthy();
   });
 
   it("still deletes and edits a currently present Global managed loop cleanly", async () => {
@@ -652,15 +652,15 @@ describe("T-471: Global fold on the Loops page", () => {
     fireEvent.click(screen.getByRole("button", { name: "Inspect Global housekeeping" }));
     const inspector = screen.getByRole("complementary", { name: "Inspect Global housekeeping" });
     fireEvent.click(within(inspector).getByRole("button", { name: "Edit" }));
-    const editForm = within(screen.getByRole("dialog", { name: "Edit loop" }));
+    const editForm = within(screen.getByRole("dialog", { name: "Edit job" }));
     fireEvent.change(editForm.getByLabelText("Name"), { target: { value: "Global housekeeping v2" } });
     fireEvent.click(editForm.getByRole("button", { name: "Save changes" }));
     await act(async () => { await Promise.resolve(); await Promise.resolve(); });
     expect(invoke).toHaveBeenCalledWith("loops_save", expect.objectContaining({ loopId: globalManagedLoop.id }));
 
     fireEvent.click(within(inspector).getByRole("button", { name: "Delete Global housekeeping" }));
-    const delDialog = screen.getByRole("dialog", { name: "Delete loop" });
-    fireEvent.click(within(delDialog).getByRole("button", { name: "Delete loop" }));
+    const delDialog = screen.getByRole("dialog", { name: "Delete job" });
+    fireEvent.click(within(delDialog).getByRole("button", { name: "Delete job" }));
     await act(async () => { await Promise.resolve(); await Promise.resolve(); });
     expect(invoke).toHaveBeenCalledWith("loops_delete", { loopId: globalManagedLoop.id });
   });

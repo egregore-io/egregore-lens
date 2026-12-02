@@ -4,7 +4,7 @@
 // chosen column, or discard it. An idea is a record like any ticket (it keeps
 // its alias and history), with `idea` set: it is on no board view and in no
 // count until it is promoted.
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { ArrowUp, BookOpen, Layers, Plus, Sparkles, Ticket, Trash2 } from "lucide-react";
 import { Button, IconButton, Textarea } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
@@ -46,6 +46,55 @@ export function moveToIdeas(item: Pick<ActionItem, "id" | "egregoreProjectId">, 
   return dispatchBoardGesture(intent, () => updateActionBoardItem(item.id, { idea: true }, gestureVisit(intent)));
 }
 
+// --- Jots not confirmed yet, kept above the view ---------------------------
+
+type Jot = { key: number; board: string; scope: string; projectName: string; title: string; failed: boolean };
+let jotSerial = 0;
+let jotList: readonly Jot[] = [];
+const jotsByBoard = new Map<string, readonly Jot[]>();
+const jotListeners = new Set<() => void>();
+const NO_JOTS: readonly Jot[] = [];
+
+/** The board a jot belongs to: a project, the loose tickets' board, or every project. */
+function jotBoardKey(scope: string | null): string {
+  return scope === null ? "\u0000all" : scope;
+}
+
+function publishJots(next: readonly Jot[]) {
+  jotList = next;
+  jotsByBoard.clear();
+  for (const entry of next) jotsByBoard.set(entry.board, [...(jotsByBoard.get(entry.board) ?? []), entry]);
+  for (const listener of [...jotListeners]) listener();
+}
+
+function subscribeJots(listener: () => void) {
+  jotListeners.add(listener);
+  return () => { jotListeners.delete(listener); };
+}
+
+function jotsOf(board: string): readonly Jot[] {
+  return jotsByBoard.get(board) ?? NO_JOTS;
+}
+
+function removeJot(key: number) {
+  publishJots(jotList.filter((entry) => entry.key !== key));
+}
+
+/** Send a jot to the board it was jotted on; it stays listed until the store confirms it. */
+function sendJot(entry: Jot, onError: (message: string | null) => void) {
+  const intent = captureBoardIntent(entry.scope, "");
+  onError(null);
+  publishJots([entry, ...jotList.filter((other) => other.key !== entry.key)]);
+  const pending = createBoardTicket(intent, entry.projectName, { title: entry.title, idea: true });
+  pending.then(
+    () => removeJot(entry.key),
+    () => publishJots(jotList.map((other) => other.key === entry.key ? { ...other, failed: true } : other)),
+  );
+  reportBoardGesture(intent, pending, onError, backendRefusalText);
+}
+
+export const __ideasJotsTest = { reset: () => publishJots([]) };
+
 export function ActionBoardIdeas({ ideas, scope, projectName, projectLabel }: {
   ideas: readonly ActionItem[];
   /** The project the board is locked or filtered to; null: every project. */
@@ -62,21 +111,14 @@ export function ActionBoardIdeas({ ideas, scope, projectName, projectLabel }: {
 
   // A jot is kept, apart from the field, until the store confirms it: the
   // field is free for the next idea at once, and a refused save stays shown
-  // (with Retry) instead of vanishing.
-  const [jots, setJots] = useState<ReadonlyArray<{ key: number; title: string; failed: boolean }>>([]);
-  const jotKey = useRef(0);
-  const jot = (title: string, key = ++jotKey.current) => {
-    const intent = captureBoardIntent(scope ?? "", "");
-    setError(null);
-    setJots((current) => [{ key, title, failed: false }, ...current.filter((entry) => entry.key !== key)]);
-    const pending = createBoardTicket(intent, projectName, { title, idea: true });
-    pending.then(
-      () => setJots((current) => current.filter((entry) => entry.key !== key)),
-      () => setJots((current) => current.map((entry) => entry.key === key ? { ...entry, failed: true } : entry)),
-    );
-    reportBoardGesture(intent, pending, setError, backendRefusalText);
-  };
-  const dropJot = (key: number) => setJots((current) => current.filter((entry) => entry.key !== key));
+  // (with Retry) instead of vanishing. Jots live above the view (the module
+  // store below), so leaving Ideas and coming back keeps them; each keeps the
+  // board it was jotted on, and Retry sends it there, never to another.
+  const board = jotBoardKey(scope);
+  const jots = useSyncExternalStore(subscribeJots, () => jotsOf(board), () => jotsOf(board));
+  const jot = (title: string) => sendJot({ key: ++jotSerial, board, scope: scope ?? "", projectName, title, failed: false }, setError);
+  const retry = (entry: Jot) => sendJot({ ...entry, failed: false }, setError);
+  const dropJot = (key: number) => removeJot(key);
   const run = (item: ActionItem, write: (intent: BoardIntent) => Promise<unknown>) => {
     const intent = captureBoardIntent(item.egregoreProjectId || "", item.id);
     setError(null);
@@ -134,7 +176,7 @@ export function ActionBoardIdeas({ ideas, scope, projectName, projectLabel }: {
               <span className="lens-board-idea-acts" data-shown={entry.failed || undefined}>
                 {entry.failed ? (
                   <>
-                    <Button variant="outline" size="xs" type="button" aria-label={`Retry ${entry.title}`} onClick={() => jot(entry.title, entry.key)}>Retry</Button>
+                    <Button variant="outline" size="xs" type="button" aria-label={`Retry ${entry.title}`} onClick={() => retry(entry)}>Retry</Button>
                     <IconButton variant="ghost" size="icon-xs" type="button" aria-label={`Drop ${entry.title}`} title="Drop" onClick={() => dropJot(entry.key)}>
                       <Trash2 aria-hidden="true" />
                     </IconButton>

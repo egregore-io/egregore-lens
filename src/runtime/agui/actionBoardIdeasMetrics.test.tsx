@@ -5,13 +5,14 @@
 // switched out of metrics leaves the board header and the quick pills alike.
 // Store, columns, decoder and bridge are real; the backend is the fake.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useGlobalAguiBridge } from "@/stores/session/sessions/runtime/useGlobalAguiBridge";
 import { builtInColumns } from "@/stores/actionColumns/actionColumns";
 import { EMPTY_DRAFT } from "@/ui/extensions/action-board/actionBoardModel";
 import { resetProjectTabBoardScopesForTest } from "@/ui/extensions/action-board/actionBoardStore";
-import { ActionBoardProjectView } from "@/ui/extensions/action-board/ActionBoardSurface";
+import { ActionBoardHeaderControls, ActionBoardProjectView, ActionBoardSurface } from "@/ui/extensions/action-board/ActionBoardSurface";
+import { __ideasJotsTest } from "@/ui/extensions/action-board/ActionBoardIdeas";
 import { installLensRuntime } from "../LensRuntimeProvider";
 import { createTestRuntime } from "../implementations/testRuntime";
 import * as domain from "../implementations/tauriDomains";
@@ -60,6 +61,7 @@ function renderTab() {
 }
 
 beforeEach(() => {
+  __ideasJotsTest.reset();
   backend.reset();
   window.localStorage.clear();
   resetProjectTabBoardScopesForTest();
@@ -146,6 +148,23 @@ describe("Ideas", () => {
     expect(input.value).toBe("Second, still typing");
   });
 
+  it("retains a refused jot when leaving Ideas and coming back", async () => {
+    renderTab();
+    fireEvent.click(await waitFor(() => tab().getByRole("button", { name: /Ideas/ })));
+    const bridge = window.lensElectron!;
+    const invoke = bridge.invoke.bind(bridge);
+    (bridge as { invoke: typeof invoke }).invoke = ((command: string, args?: Record<string, unknown>) =>
+      command === "projects.action_item_create" ? Promise.reject(new Error("store is busy")) : invoke(command, args)) as typeof invoke;
+    const input = tab().getByRole("textbox", { name: "New idea" });
+    fireEvent.change(input, { target: { value: "Keep this unsaved idea" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await tab().findByRole("button", { name: "Retry Keep this unsaved idea" });
+    fireEvent.click(tab().getByRole("button", { name: "List" }));
+    expect(tab().queryByRole("textbox", { name: "New idea" })).toBeNull();
+    fireEvent.click(tab().getByRole("button", { name: /Ideas/ }));
+    expect(tab().getByRole("button", { name: "Retry Keep this unsaved idea" })).toBeTruthy();
+  });
+
   // Bob's source hold (32dd21dd, P2): from Track Overview, the Ideas door opens Ideas.
   it("opens Ideas from Track Overview", async () => {
     backend.seedTrack({ project_id: "p1", name: "Design" });
@@ -154,6 +173,35 @@ describe("Ideas", () => {
     fireEvent.click(overview);
     await waitFor(() => expect(tab().getByRole("region", { name: "Tracks overview" })).toBeTruthy());
     fireEvent.click(tab().getByRole("button", { name: /Ideas/ }));
+    await waitFor(() => expect(tab().getByRole("heading", { name: "Ideas" })).toBeTruthy());
+    expect(tab().queryByRole("region", { name: "Tracks overview" })).toBeNull();
+    expect(tab().getByText("Pin a hover card")).toBeTruthy();
+  });
+
+  // Bob's source hold (47565543, P2): on the global board filtered to a
+  // project, Track Overview gives way to Ideas from the header's Ideas door.
+  it("opens Ideas from Track Overview on the global board filtered to a project", async () => {
+    backend.seedTrack({ project_id: "p1", name: "Design" });
+    function Global() {
+      const [params, setParams] = useState<Record<string, unknown>>({ projectId: "p1", project: "Project One", track: "overview" });
+      const update = (patch: Record<string, unknown>) => setParams((current) => ({ ...current, ...patch }));
+      const props = {
+        contract: { params, capabilities: { layout: { available: true } }, actions: { updateParams: update, close: vi.fn() } },
+        pane: { params },
+        updateParams: update,
+      };
+      return (
+        <div data-testid="project-tab">
+          <ActionBoardHeaderControls {...(props as unknown as Parameters<typeof ActionBoardHeaderControls>[0])} />
+          <ActionBoardSurface {...(props as unknown as Parameters<typeof ActionBoardSurface>[0])} />
+        </div>
+      );
+    }
+    render(<Bridge><Global /></Bridge>);
+    await waitFor(() => expect(tab().getByRole("region", { name: "Tracks overview" })).toBeTruthy());
+    const door = tab().getByRole("button", { name: /Ideas/ });
+    expect(door.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(door);
     await waitFor(() => expect(tab().getByRole("heading", { name: "Ideas" })).toBeTruthy());
     expect(tab().queryByRole("region", { name: "Tracks overview" })).toBeNull();
     expect(tab().getByText("Pin a hover card")).toBeTruthy();

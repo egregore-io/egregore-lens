@@ -245,6 +245,37 @@ describe("mounted ChatPanel whole-message Reply flow (v23 A-095..A-100, Ruling 5
     expect(parseReplyMessage(steered).reply?.messageId).toBe("m_4079e6ae");
   });
 
+  it("does not send a pending Reply picked on another source with the same chat ID", () => {
+    const submit = vi.fn();
+    let source = "gateway-a-visit";
+    const panel = () => (
+      <ChatPanel
+        contract={createChatPlaneContract().buildConversation({
+          identity: {
+            chatId: "channel:ops",
+            scope: "primary",
+            sourceKey: source,
+            sourceKeyNow: () => source,
+          },
+          transcript: { rows: source === "gateway-a-visit" ? ROWS : [], messages: [] },
+          composer: { submit },
+        })}
+        composer={<ComposerInput />}
+      />
+    );
+    const view = render(panel());
+    fireEvent.click(screen.getByRole("button", { name: "Reply to r1" }));
+    expect(screen.getByTestId("chat-reply-chip")).toBeTruthy();
+    source = "gateway-b-visit";
+    view.rerender(panel());
+    const input = screen.getByRole("textbox");
+    fireEvent.change(input, { target: { value: "Hello current channel" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect(submit.mock.calls[0]![0].text).toBe("Hello current channel");
+    expect(screen.queryByTestId("chat-reply-chip")).toBeNull();
+  });
+
   it("jumps to the original row when clicking a sent reply header, or informs when unloaded", () => {
     const sentContent = composeReplyMessage(
       {

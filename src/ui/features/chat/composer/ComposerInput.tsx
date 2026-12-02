@@ -1633,7 +1633,15 @@ function ModelChip({
           ? <ProviderLogo providerKey={chipMark} size={14} />
           : <span className="lens-composer-model-mark lens-composer-model-mark-fallback" aria-hidden>◆</span>
       ) : !warning && <span aria-hidden>◆</span>}
-      {(provider || presentation?.label || !warning) && <span className="lens-composer-chip-model u-truncate">{label}</span>}
+      <span
+        className={
+          !provider && !presentation?.label
+            ? "lens-composer-chip-model lens-composer-chip-unreported u-truncate"
+            : "lens-composer-chip-model u-truncate"
+        }
+      >
+        {provider || presentation?.label ? label : "Model not reported"}
+      </span>
       {effortWord ? (
         // Visual only: the chip's title already states the effort, and its
         // accessible name stays the model's.

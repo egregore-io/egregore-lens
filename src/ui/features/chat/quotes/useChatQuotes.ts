@@ -41,6 +41,23 @@ import { CHAT_ROW_ATTRIBUTE } from "./messageSelection";
 const NO_QUOTES: readonly ChatQuote[] = [];
 const NO_ITEMS: readonly ChatItemReply[] = [];
 
+/** Who whole-message Reply belongs to: chat + bound source visit when supplied,
+ *  or chatId alone for native chats without a sourceKey. */
+function replyOwnerOf(contract: ChatContract): string {
+  const sourceKey = contract.core.identity.sourceKey;
+  return sourceKey
+    ? `${contract.core.identity.chatId}\u0000${sourceKey}`
+    : contract.core.identity.chatId;
+}
+
+/** Whether a reply's source visit is still current NOW. Native chats without
+ *  a sourceKey remain bound to their chatId; source-keyed lanes verify sourceKeyNow. */
+function stillBoundForReply(contract: ChatContract): boolean {
+  const identity = contract.core.identity;
+  if (!identity.sourceKey) return true;
+  return identity.sourceKeyNow ? identity.sourceKeyNow() === identity.sourceKey : true;
+}
+
 /** Who answers belong to: the chat and its bound source visit, or nobody when no visit is proved. */
 function itemOwnerOf(contract: ChatContract): string | null {
   const sourceKey = contract.core.identity.sourceKey;
@@ -61,6 +78,10 @@ function stillBound(contract: ChatContract): boolean {
 export type ChatQuotePayload = {
   chatId: string;
   quotes: readonly ChatQuote[];
+  /** Owner (chatId + sourceKey when supplied) of the pending Reply target. */
+  replyOwner?: string | null;
+  /** Unique selection instance of the pending Reply target for exact retirement. */
+  replyInstance?: string | null;
   /** Optional whole-message Reply target waiting in the composer (v23 A-097). */
   replyTarget?: ChatMessageReplyTarget | null;
   /** The chat and source visit the answers belong to (null: none can be sent). */
@@ -86,14 +107,21 @@ export function withChatQuotes(
   const composer = contract.core.composer;
   const chatId = contract.core.identity.chatId;
   const sourceKey = contract.core.identity.sourceKey;
+  const replyOwner = replyOwnerOf(contract);
   const itemOwner = itemOwnerOf(contract);
   const owned = (): ChatQuotePayload => {
     const payload = capture();
     const ownItems = itemOwner !== null && payload.itemOwner === itemOwner && stillBound(contract);
+    const ownReply =
+      payload.replyTarget != null &&
+      payload.replyOwner === replyOwner &&
+      stillBoundForReply(contract);
     return {
       chatId,
       quotes: payload.chatId === chatId ? payload.quotes : NO_QUOTES,
-      replyTarget: payload.chatId === chatId ? (payload.replyTarget ?? null) : null,
+      replyOwner: ownReply ? replyOwner : null,
+      replyInstance: ownReply ? (payload.replyInstance ?? null) : null,
+      replyTarget: ownReply ? (payload.replyTarget ?? null) : null,
       itemOwner: ownItems ? itemOwner : null,
       items: ownItems ? payload.items : NO_ITEMS,
     };
@@ -154,7 +182,11 @@ function orderItems(items: readonly ChatItemReply[], rows: readonly ChatStreamRo
 }
 
 type QuoteState = { chatId: string; quotes: readonly ChatQuote[] };
-type ReplyState = { chatId: string; reply: ChatMessageReplyTarget | null };
+type ReplyState = {
+  owner: string;
+  instance: string | null;
+  reply: ChatMessageReplyTarget | null;
+};
 type ItemState = { owner: string | null; items: readonly ChatItemReply[] };
 
 // Every added reply is a new instance, however often the same item is added.
@@ -173,22 +205,53 @@ export function useChatQuotes({
   revealRow(rowId: string): void;
 }) {
   const chatId = contract.core.identity.chatId;
+  const replyOwner = replyOwnerOf(contract);
   const itemOwner = itemOwnerOf(contract);
   const rows = contract.core.transcript.rows;
   const [quoteState, setQuoteState] = useState<QuoteState>({ chatId, quotes: NO_QUOTES });
-  const [replyState, setReplyState] = useState<ReplyState>({ chatId, reply: null });
+  const [replyState, setReplyState] = useState<ReplyState>({
+    owner: replyOwner,
+    instance: null,
+    reply: null,
+  });
   const [itemState, setItemState] = useState<ItemState>({ owner: itemOwner, items: NO_ITEMS });
-  // Quotes and message replies belong to the chat they were taken in; another chat in the same
-  // panel starts with none. Answers belong to the chat's bound source visit.
+  // Quotes belong to the chat they were taken in. Whole-message replies and
+  // list-item answers belong to the chat's exact bound source visit.
   const quotes = quoteState.chatId === chatId ? quoteState.quotes : NO_QUOTES;
-  const replyTarget = replyState.chatId === chatId ? replyState.reply : null;
+  const ownReply = replyState.owner === replyOwner && stillBoundForReply(contract);
+  const replyTarget = ownReply ? replyState.reply : null;
+  const replyInstance = ownReply ? replyState.instance : null;
   const ownItems = itemOwner !== null && itemState.owner === itemOwner;
   const items = useMemo(
     () => (ownItems ? orderItems(itemState.items, rows) : NO_ITEMS),
     [itemState.items, ownItems, rows],
   );
-  const live = useRef({ chatId, itemOwner, quotes, replyTarget, items, rows, contract, focusComposer, focusItem });
-  live.current = { chatId, itemOwner, quotes, replyTarget, items, rows, contract, focusComposer, focusItem };
+  const live = useRef({
+    chatId,
+    replyOwner,
+    replyInstance,
+    itemOwner,
+    quotes,
+    replyTarget,
+    items,
+    rows,
+    contract,
+    focusComposer,
+    focusItem,
+  });
+  live.current = {
+    chatId,
+    replyOwner,
+    replyInstance,
+    itemOwner,
+    quotes,
+    replyTarget,
+    items,
+    rows,
+    contract,
+    focusComposer,
+    focusItem,
+  };
 
   const messageRow = useCallback((rowId: string) => {
     const row = live.current.rows.find((candidate) => candidate.id === rowId);
@@ -338,22 +401,30 @@ export function useChatQuotes({
               timestamp: fallback.timestamp ?? null,
             }
           : null);
-      if (!target) return;
-      setReplyState({ chatId: current.chatId, reply: target });
+      if (!target || !stillBoundForReply(current.contract)) return;
+      nextInstance += 1;
+      setReplyState({
+        owner: current.replyOwner,
+        instance: `reply\u0000${nextInstance}`,
+        reply: target,
+      });
       current.focusComposer();
     },
     [messageRow],
   );
 
   const clearReply = useCallback(() => {
-    setReplyState((previous) => (previous.reply === null ? previous : { chatId: live.current.chatId, reply: null }));
+    setReplyState((previous) =>
+      previous.reply === null
+        ? previous
+        : { owner: live.current.replyOwner, instance: null, reply: null },
+    );
     live.current.focusComposer();
   }, []);
 
-  // Only what this send captured: its quotes in its chat, its reply target, and its exact
-  // answer instances at the revisions it carried in its source visit. A
-  // send that finishes after the panel moved on, or after an answer was
-  // edited, or removed and added again, clears nothing else.
+  // Only what this send captured: its quotes in its chat, its exact reply
+  // selection instance in its source visit, and its exact answer instances at
+  // the revisions it carried in its source visit.
   const clearSent = useCallback((sent: ChatQuotePayload) => {
     const quoteIds = new Set(sent.quotes.map((quote) => quote.id));
     if (quoteIds.size > 0) {
@@ -363,12 +434,15 @@ export function useChatQuotes({
         return kept.length === previous.quotes.length ? previous : { ...previous, quotes: kept };
       });
     }
-    if (sent.replyTarget) {
+    if (sent.replyTarget && sent.replyOwner && sent.replyInstance) {
       setReplyState((previous) => {
-        if (previous.chatId !== sent.chatId || previous.reply?.rowId !== sent.replyTarget?.rowId) {
+        if (
+          previous.owner !== sent.replyOwner ||
+          previous.instance !== sent.replyInstance
+        ) {
           return previous;
         }
-        return { chatId: previous.chatId, reply: null };
+        return { owner: previous.owner, instance: null, reply: null };
       });
     }
     const revisions = new Map(sent.items.map((item) => [item.instance, item.revision]));
@@ -385,6 +459,8 @@ export function useChatQuotes({
     return {
       chatId: current.chatId,
       quotes: current.quotes,
+      replyOwner: current.replyOwner,
+      replyInstance: current.replyInstance,
       replyTarget: current.replyTarget,
       itemOwner: current.itemOwner,
       items: current.items.filter(hasItemAnswer),

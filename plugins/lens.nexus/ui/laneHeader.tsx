@@ -23,12 +23,14 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
 import { ArrowLeft, Check, Copy, Eraser, Gauge, Square, SquareTerminal, Unplug } from "lucide-react";
 import { Identicon } from "@/ui/design/primitives";
 import { ModalDialog } from "@/ui/design/patterns/frames";
+import { registerModalEscapeDismissal } from "@/ui/workbench/overlays/escapeCoordinator";
 import { useLayoutPortOptional } from "@/stores/workbench/layout";
 import { isShellSurfaceOpen, openFloatingShell } from "@/ui/scaffolds/shell/openFloatingShell";
 import { PresentationMarkView } from "@/ui/workbench/chrome/header/PresentationMark";
@@ -552,6 +554,11 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
         card,
       })
     : null;
+  useEffect(() => {
+    if (!confirmOpen) return;
+    return registerModalEscapeDismissal(cancelTerminalConfirm);
+  }, [cancelTerminalConfirm, confirmOpen]);
+
   const terminal = terminalOpen && !sessionUnretained ? endpoint : null;
   return {
     decl,
@@ -587,27 +594,44 @@ function LaneTerminal({ endpoint, onDetach }: {
     [endpoint, endpointId, name],
   );
 
-  // v23 A-062 / B-120: Escape returns to chat cleanly when no higher overlay/menu
-  // owns the keypress, preserving chat draft and scroll position.
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
+  // v23 A-062 / B-120: Escape returns to chat ONLY when focus/event originates
+  // inside THIS Monitor terminal frame (never stealing Escape from another pane,
+  // modal/menu, IME composition, or plain Escape destined for xterm's PTY;
+  // Shift+Escape always exits from inside the terminal engine).
+  const containerRef = useRef<HTMLDivElement>(null);
+  const handleContainerKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLDivElement>) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+      const targetEl = event.target instanceof Element ? event.target : null;
+      if (targetEl && !containerRef.current?.contains(targetEl)) return;
       if (
-        document.querySelector(
+        targetEl?.closest(
           '[role="dialog"], [role="alertdialog"], [role="menu"], [data-radix-popper-content-wrapper]',
         )
       ) {
         return;
       }
+      // Plain Escape inside xterm's helper textarea belongs to the running PTY
+      // (e.g. vim/readline); Shift+Escape explicitly returns to chat.
+      if (targetEl?.closest(".xterm-helper-textarea") && !event.shiftKey) {
+        return;
+      }
       event.preventDefault();
+      event.stopPropagation();
       onDetach();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onDetach]);
+    },
+    [onDetach],
+  );
 
   return (
-    <div className="nx-lane-terminal" data-testid="nexus-lane-terminal">
+    <div
+      ref={containerRef}
+      tabIndex={-1}
+      className="nx-lane-terminal"
+      data-testid="nexus-lane-terminal"
+      onKeyDown={handleContainerKeyDown}
+    >
       <div className="nx-lane-terminal-strip">
         <button
           type="button"

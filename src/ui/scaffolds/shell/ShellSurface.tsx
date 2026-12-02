@@ -36,6 +36,17 @@ import "../scaffolds.css";
 // right rail, and an explicit footer clarifying this is the user's own shell,
 // never the agent's terminal.
 
+// Persist local draft + clear cursor across floating <-> docked reparenting
+// for the same surface ID (Bob P1, 2026-12-02).
+const shellLocalStateBySurface = new Map<
+  string,
+  { draft: string; clearedCount: number }
+>();
+
+export function resetShellLocalStateForTest(): void {
+  shellLocalStateBySurface.clear();
+}
+
 export function ShellSurface({
   contract,
   pane,
@@ -55,10 +66,41 @@ export function ShellSurface({
   const loading = data?.status === "loading";
   const hasNativeShell = data != null;
 
-  const [draft, setDraft] = useState("");
+  const surfaceStateKey = paneId ?? pane?.id ?? null;
+  const [draft, setDraftState] = useState(() =>
+    surfaceStateKey ? (shellLocalStateBySurface.get(surfaceStateKey)?.draft ?? "") : "",
+  );
   const [running, setRunning] = useState(false);
   // v23 A-031: local Clear empties displayed output without deleting persisted scaffold history.
-  const [clearedCount, setClearedCount] = useState(0);
+  const [clearedCount, setClearedCountState] = useState(() =>
+    surfaceStateKey ? (shellLocalStateBySurface.get(surfaceStateKey)?.clearedCount ?? 0) : 0,
+  );
+  const setDraft = useCallback(
+    (next: string) => {
+      setDraftState(next);
+      if (surfaceStateKey) {
+        const prev = shellLocalStateBySurface.get(surfaceStateKey);
+        shellLocalStateBySurface.set(surfaceStateKey, {
+          draft: next,
+          clearedCount: prev?.clearedCount ?? 0,
+        });
+      }
+    },
+    [surfaceStateKey],
+  );
+  const setClearedCount = useCallback(
+    (next: number) => {
+      setClearedCountState(next);
+      if (surfaceStateKey) {
+        const prev = shellLocalStateBySurface.get(surfaceStateKey);
+        shellLocalStateBySurface.set(surfaceStateKey, {
+          draft: prev?.draft ?? "",
+          clearedCount: next,
+        });
+      }
+    },
+    [surfaceStateKey],
+  );
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   // Stick-to-bottom unless the user scrolled up to read.

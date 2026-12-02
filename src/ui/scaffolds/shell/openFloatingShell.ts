@@ -49,6 +49,14 @@ export function openFloatingShell(
   }
 
   const trimmedCwd = options.cwd?.trim() || null;
+  // v23 B-115: open the floating Shell in the lower part of the pane above the
+  // composer, clear of the pane header and its own trigger; still draggable.
+  const vw = typeof window !== "undefined" && window.innerWidth > 0 ? window.innerWidth : 1280;
+  const vh = typeof window !== "undefined" && window.innerHeight > 0 ? window.innerHeight : 800;
+  const width = Math.min(520, Math.max(320, vw - 140));
+  const height = Math.min(300, Math.max(200, Math.round(vh * 0.36)));
+  const x = Math.max(84, Math.round((vw - width) / 2));
+  const y = Math.max(180, vh - height - 148);
   return layout.openFloatingSurface(
     {
       kind: "shell",
@@ -60,6 +68,6 @@ export function openFloatingShell(
         ...(trimmedCwd ? { cwd: trimmedCwd } : {}),
       },
     },
-    { width: 520, height: 340 },
+    { x, y, width, height },
   );
 }

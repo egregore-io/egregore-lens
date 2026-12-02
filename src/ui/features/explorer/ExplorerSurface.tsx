@@ -50,6 +50,7 @@ export function ExplorerSurface({
   const surfaceId = pane?.surfaceId ?? pane?.id ?? contract?.identity?.surfaceId ?? null;
   const contextScopeSnapshot = useContextScopeSnapshot();
   const previewPlacement = usePreviewPlacement(surfaceId);
+  const leaveGuardRef = useRef<FileViewerLeaveGuard | null>(null);
   const explorer = useExplorerSurfaceState({
     associations:
       contract?.capabilities.scaffold.available === true
@@ -60,6 +61,14 @@ export function ExplorerSurface({
     contextScopeBinding: pane?.contextScopeBinding,
     contextScopeSnapshot,
     instanceState: contract?.instanceState,
+    onBeforeExternalOpen: (path, run) => {
+      if (leaveGuardRef.current) {
+        const name = path.split("/").filter(Boolean).pop() || path;
+        leaveGuardRef.current({ targetLabel: name, targetPath: path, run });
+        return;
+      }
+      run();
+    },
     preferredScaffoldKey: FILES_SCAFFOLD_KEY,
     surfaceId,
   });
@@ -83,7 +92,6 @@ export function ExplorerSurface({
   const paneWidthPx = commentsInPane ? commentsWidthPx : treeWidthPx;
   const [localhostEntries, setLocalhostEntries] = useState<LocalhostTrackerEntry[]>([]);
   const bodyRef = useRef<HTMLDivElement>(null);
-  const leaveGuardRef = useRef<FileViewerLeaveGuard | null>(null);
   const sidePaneOpen = explorer.treeOpen || Boolean(versions.panelPath) || Boolean(comments.panel);
   const openTreeFile = (node: FileTreeNode) => {
     const run = () => {

@@ -251,8 +251,9 @@ describe("the lane in its frame", () => {
     expect(screen.getAllByRole("button", { name: "Back to chat" }).length).toBeGreaterThanOrEqual(2);
     expect(screen.getByTestId("nexus-lane-terminal-clear")).toBeTruthy();
 
-    // Esc returns to chat.
-    fireEvent.keyDown(window, { key: "Escape" });
+    // Scoped Esc inside the Monitor terminal frame returns to chat.
+    const terminalFrame = screen.getByTestId("nexus-lane-terminal");
+    fireEvent.keyDown(terminalFrame, { key: "Escape" });
     expect(screen.queryByTestId("terminal-pane-stub")).toBeNull();
     expect(screen.getByTestId("chat-face").closest("[hidden]")).toBeNull();
 
@@ -263,6 +264,17 @@ describe("the lane in its frame", () => {
     fireEvent.click(screen.getByRole("button", { name: /detach/i }));
     expect(screen.queryByTestId("terminal-pane-stub")).toBeNull();
     expect(screen.getByTestId("chat-face").closest("[hidden]")).toBeNull();
+  });
+
+  it("does not return the Monitor to chat when Escape is pressed in a different pane", async () => {
+    renderLane(fakeUi(), { mode: "session", target: "trisha" });
+    render(<button type="button">Another pane control</button>);
+    await openTerminalThroughDoor();
+    expect(await screen.findByTestId("terminal-pane-stub")).toBeTruthy();
+    const other = screen.getByRole("button", { name: "Another pane control" });
+    other.focus();
+    fireEvent.keyDown(other, { key: "Escape" });
+    expect(screen.queryByTestId("terminal-pane-stub")).not.toBeNull();
   });
 
   it("pins an unlinked pane's Interrupt to the displayed Gateway, agent and session", async () => {

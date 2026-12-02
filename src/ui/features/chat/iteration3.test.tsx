@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SurfaceFrame } from "@/ui/workbench/frame/SurfaceFrame";
 import {
@@ -14,7 +14,7 @@ import { ComposerInput } from "./composer/ComposerInput";
 import { ToolCallRow } from "./rows/ToolCallRow";
 import { ChatCodeBlock } from "./rendering/ChatCodeBlock";
 import { openFloatingShell } from "@/ui/scaffolds/shell/openFloatingShell";
-import { ShellSurface } from "@/ui/scaffolds/shell/ShellSurface";
+import { ShellSurface, resetShellLocalStateForTest } from "@/ui/scaffolds/shell/ShellSurface";
 
 const requestExplorerFileOpen = vi.fn();
 
@@ -36,6 +36,30 @@ vi.mock("@/stores/ai/scaffolds", () => ({
     scaffolds: [],
   }),
 }));
+
+const mockReadFile = vi.fn();
+const mockRuntime = {
+  workspace: {
+    readFile: (...args: unknown[]) => mockReadFile(...args),
+  },
+};
+const requestPaneActivation = vi.fn();
+
+vi.mock("@/runtime", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/runtime")>();
+  return {
+    ...actual,
+    useLensRuntimeOptional: () => mockRuntime,
+  };
+});
+
+vi.mock("@/ui/workbench/routing", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/ui/workbench/routing")>();
+  return {
+    ...actual,
+    requestPaneActivation: (...args: unknown[]) => requestPaneActivation(...args),
+  };
+});
 
 vi.mock("@/stores/workbench/explorer", () => ({
   requestExplorerFileOpen: (...args: unknown[]) => requestExplorerFileOpen(...args),
@@ -93,7 +117,10 @@ vi.mock("@/stores/workbench/layout/layoutStore", () => ({
 afterEach(() => {
   cleanup();
   resetSurfaceHeadersForTest();
+  resetShellLocalStateForTest();
   requestExplorerFileOpen.mockReset();
+  requestPaneActivation.mockReset();
+  mockReadFile.mockReset();
   openFloatingSurface.mockReset();
   dockFloatingSurface.mockReset();
   focusFloatingSurface.mockReset();
@@ -106,6 +133,34 @@ function HeaderDeclarer({ decl }: { decl: SurfaceHeaderDeclaration }) {
 }
 
 describe("Iteration 3 header centered seat and floating Shell (A-020..A-031, B-114..B-117)", () => {
+  it("keeps an unsent Shell command across floating-to-right dock", () => {
+    const shell = (placement: "overlay" | "rail") => (
+      <SurfaceFrame
+        frameKey="float-shell"
+        placement={placement}
+        title="Shell"
+        policy={() => ({ placement, title: "Shell", handlers: {} })}
+      >
+        <ShellSurface pane={{ id: "float-shell", kind: "shell", title: "Shell" } as never} />
+      </SurfaceFrame>
+    );
+    // Real docking moves the same surface ID between these separate React trees.
+    const layout = (docked: boolean) => (
+      <>
+        <section data-seat="floating">{!docked && shell("overlay")}</section>
+        <section data-seat="right">{docked && shell("rail")}</section>
+      </>
+    );
+    const view = render(layout(false));
+    const input = screen.getByRole("textbox") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "echo unsent" } });
+    expect(input.value).toBe("echo unsent");
+    fireEvent.click(screen.getByRole("button", { name: "Dock to right rail" }));
+    expect(dockFloatingSurface).toHaveBeenCalledWith("overlay-shell", "right");
+    view.rerender(layout(true));
+    expect((screen.getByRole("textbox") as HTMLInputElement).value).toBe("echo unsent");
+  });
+
   it("renders centered kind:'center' items in split placement and omits them in rail placement", () => {
     const decl: SurfaceHeaderDeclaration = {
       identity: {
@@ -389,7 +444,14 @@ describe("Iteration 3 transcript tool raw payload & code card Open (A-087, A-093
     expect(rawCode?.textContent).toContain('"path": "src/app.tsx"');
   });
 
-  it("shows code card filename and <> Open button that opens in File Reader (A-093..A-094)", () => {
+  it("shows code card filename and <> Open button only for a proved file, opening via Files pane reveal (A-093..A-094)", async () => {
+    mockReadFile.mockResolvedValueOnce({
+      path: "src/ui/App.tsx",
+      contents: "const x = 1;\n",
+      size: 13,
+      binary: false,
+      truncated: false,
+    });
     render(
       <ChatCodeBlock className="language-ts:src/ui/App.tsx">
         {"const x = 1;\n"}
@@ -397,8 +459,22 @@ describe("Iteration 3 transcript tool raw payload & code card Open (A-087, A-093
     );
 
     expect(screen.getByText("src/ui/App.tsx")).toBeTruthy();
-    const openBtn = screen.getByTestId("chat-code-open-file");
+    const openBtn = await screen.findByTestId("chat-code-open-file");
     fireEvent.click(openBtn);
+    expect(requestPaneActivation).toHaveBeenCalledWith("files", { reveal: true });
     expect(requestExplorerFileOpen).toHaveBeenCalledWith("src/ui/App.tsx");
+  });
+
+  it("withholds <> Open button when a fence filename is not proved by workspace read", async () => {
+    mockReadFile.mockRejectedValueOnce(new Error("ENOENT"));
+    render(
+      <ChatCodeBlock className="language-ts:does/not/exist.ts">
+        {"const y = 2;\n"}
+      </ChatCodeBlock>,
+    );
+
+    expect(screen.getByText("does/not/exist.ts")).toBeTruthy();
+    await waitFor(() => expect(mockReadFile).toHaveBeenCalled());
+    expect(screen.queryByTestId("chat-code-open-file")).toBeNull();
   });
 });

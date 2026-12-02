@@ -54,6 +54,9 @@ export function ChannelMessageTurn({
 }: SpecialChatRowRendererProps) {
   const readOnly = metadata?.readOnly === true;
   const author = chatItemAuthorFromMetadata(metadata);
+  // v23 A-171: at rest channel rows show avatar, name, and time only; kind,
+  // harness, and session id live in the agent hover card.
+  const quietAuthor = author ? { id: author.id, name: author.name } : null;
   const details = nexusAuthorFromMetadata(metadata, author);
   const nexus = nexusRowFromMetadata(metadata, details);
   const attachmentRefs = parseNexusAttachmentRefs(content);
@@ -74,7 +77,7 @@ export function ChannelMessageTurn({
     <div className="nx-channel-row-shell">
       <ChatMessageItem
         layout="flow"
-        author={author}
+        author={quietAuthor}
         renderAuthorName={
           author && !readOnly
             ? (nameNode) => (

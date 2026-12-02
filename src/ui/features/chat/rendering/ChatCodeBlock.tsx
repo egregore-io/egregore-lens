@@ -9,8 +9,10 @@ import {
   type ReactNode,
 } from "react";
 import { Code2 } from "lucide-react";
+import { useLensRuntimeOptional } from "@/runtime";
 import { toast } from "@/stores/toasts";
-import { requestExplorerFileOpen } from "@/stores/workbench/explorer";
+import { fileLoader } from "@/ui/features/references/chips/referenceLoaders";
+import { openFileInApp } from "@/ui/features/references/chips/referenceSource";
 import { javascript } from "@codemirror/lang-javascript";
 import { markdown } from "@codemirror/lang-markdown";
 import { python } from "@codemirror/lang-python";
@@ -50,8 +52,26 @@ export function ChatCodeBlock(props: ChatCodeBlockProps) {
     [],
   );
 
+  const runtime = useLensRuntimeOptional();
   const languageName = languageNameFromClass(className);
   const fileName = fileNameFromFence(explicitFileName, className, node);
+  const [verifiedPath, setVerifiedPath] = useState<string | null>(null);
+  useEffect(() => {
+    if (!fileName || !runtime?.workspace?.readFile) {
+      setVerifiedPath(null);
+      return;
+    }
+    const controller = new AbortController();
+    void fileLoader(fileName, runtime)(controller.signal).then((result) => {
+      if (controller.signal.aborted) return;
+      if (result.status === "ready") {
+        setVerifiedPath(result.data.resolvedPath ?? fileName);
+      } else {
+        setVerifiedPath(null);
+      }
+    });
+    return () => controller.abort();
+  }, [fileName, runtime]);
   const code = childrenToText(children).replace(/\n$/, "");
 
   const copyCode = async () => {
@@ -79,7 +99,6 @@ export function ChatCodeBlock(props: ChatCodeBlockProps) {
   return (
     <div className="lens-chat-code" data-language={languageName || undefined}>
       <div className="lens-chat-code__head">
-        <span aria-hidden="true" className="lens-chat-code__dot" />
         <span
           className="lens-chat-code__lang"
           data-has-filename={fileName ? "true" : undefined}
@@ -87,12 +106,12 @@ export function ChatCodeBlock(props: ChatCodeBlockProps) {
         >
           {fileName || languageName || "code"}
         </span>
-        {fileName ? (
+        {verifiedPath ? (
           <button
             className="lens-chat-code__copy lens-chat-code__open"
             data-testid="chat-code-open-file"
             title={`Open ${fileName}`}
-            onClick={() => requestExplorerFileOpen(fileName)}
+            onClick={() => openFileInApp(verifiedPath)}
             type="button"
           >
             <Code2 aria-hidden="true" size={12} />

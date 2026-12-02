@@ -115,6 +115,7 @@ export type RelocatedTextEditSnapshot = {
   draft: string;
   confirmingSave: boolean;
   error: string | null;
+  actionId?: string | null;
   keptDrafts: Array<{
     id: string;
     path: string;
@@ -252,12 +253,22 @@ export function isRelocatedSnapshotValidForSession(
  * without remounting (or invalidated by a non-pinned cross-session switch),
  * discarding any held binary/PDF staging grants so nothing leaks.
  */
-export function retireSuspendedFilesSurface(surfaceId: string | null | undefined): void {
+export function retireSuspendedFilesSurface(
+  surfaceId: string | null | undefined,
+  options?: { keepTextDraftForRecovery?: boolean },
+): void {
   if (!surfaceId) return;
   const wasSuspended = suspendedSurfaces.has(surfaceId);
   const binarySnapshot = relocatedBinaryEditSnapshots.get(surfaceId);
   const pdfSnapshot = relocatedPdfEditSnapshots.get(surfaceId);
-  clearRelocatedSnapshots(surfaceId);
+  if (options?.keepTextDraftForRecovery && relocatedTextEditSnapshots.has(surfaceId)) {
+    relocatedExplorerSnapshots.delete(surfaceId);
+    relocatedBinaryEditSnapshots.delete(surfaceId);
+    relocatedPdfEditSnapshots.delete(surfaceId);
+    relocatedPdfViewerSnapshots.delete(surfaceId);
+  } else {
+    clearRelocatedSnapshots(surfaceId);
+  }
   if (wasSuspended) {
     binarySnapshot?.onDiscard?.();
     pdfSnapshot?.onDiscard?.();

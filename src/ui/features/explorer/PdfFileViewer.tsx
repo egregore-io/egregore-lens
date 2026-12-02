@@ -121,6 +121,8 @@ export function PdfFileViewer({
 
   const [pdfDoc, setPdfDoc] = useState<pdfjs.PDFDocumentProxy | null>(null);
   const [extraPdfDocs, setExtraPdfDocs] = useState<Map<string, pdfjs.PDFDocumentProxy>>(() => new Map());
+  const extraPdfDocsRef = useRef(extraPdfDocs);
+  extraPdfDocsRef.current = extraPdfDocs;
   const baseBytesRef = useRef<Uint8Array | null>(null);
   const baseSha256Ref = useRef<string | null>(null);
   const extraSourcesRef = useRef<Map<string, Uint8Array>>(
@@ -454,6 +456,55 @@ export function PdfFileViewer({
       }
     };
   }, [file.path, runtime, unlockedPassword]);
+
+  // Reopen any relocated imported-PDF source bytes into live pdf.js documents so
+  // inserted pages, thumbnails, and Find render immediately after remount.
+  useEffect(() => {
+    const entries = Array.from(extraSourcesRef.current.entries());
+    if (entries.length === 0) return;
+    let cancelled = false;
+    const tasks: pdfjs.PDFDocumentLoadingTask[] = [];
+    const openedDocs: pdfjs.PDFDocumentProxy[] = [];
+
+    for (const [sourceId, sourceBytes] of entries) {
+      if (extraPdfDocsRef.current.has(sourceId)) continue;
+      const task = pdfjs.getDocument({ data: sourceBytes.slice() });
+      tasks.push(task);
+      void task.promise
+        .then((extDoc) => {
+          if (cancelled) {
+            const stale = extDoc as unknown as { destroy?: () => Promise<void> };
+            if (typeof stale.destroy === "function") {
+              void stale.destroy().catch(() => {});
+            }
+            return;
+          }
+          openedDocs.push(extDoc);
+          setExtraPdfDocs((prev) => {
+            if (prev.get(sourceId) === extDoc) return prev;
+            const next = new Map(prev);
+            next.set(sourceId, extDoc);
+            return next;
+          });
+        })
+        .catch(() => {
+          // Ignore invalid or superseded imported PDF reload.
+        });
+    }
+
+    return () => {
+      cancelled = true;
+      for (const task of tasks) {
+        void task.destroy().catch(() => {});
+      }
+      for (const doc of openedDocs) {
+        const d = doc as unknown as { destroy?: () => Promise<void> };
+        if (typeof d.destroy === "function") {
+          void d.destroy().catch(() => {});
+        }
+      }
+    };
+  }, [file.path]);
 
   // Reset tool to select when leaving Edit mode or while a Save / baseline reload is pending.
   useEffect(() => {

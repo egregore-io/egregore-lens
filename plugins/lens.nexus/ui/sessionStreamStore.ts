@@ -22,6 +22,9 @@ export type NexusCompactionTrigger = "auto" | "manual";
  */
 export const COMPACTION_STALE_TIMEOUT_MS = 180_000;
 
+/** Ended compaction keys remembered per lane (T-969). */
+const ENDED_COMPACTION_MEMORY = 32;
+
 let compactionEpochCounter = 0;
 
 /** Strictly monotonic local counter ordering compaction starts against runtime invalidation transitions. */
@@ -521,6 +524,16 @@ export class NexusSessionStreamStore {
   // windows it holds (record positions, exclusive). Pages that cover a
   // stretch remove it; eviction never needs to touch it (see historyBreaks).
   private historyGaps = new Map<string, HistoryGap[]>();
+  /**
+   * Per lane, the keys of compaction episodes that already ended here (a
+   * verified completion, a keyed refusal, or the stale ceiling), newest last.
+   * A later start for one of them is a replay of an episode that is over (a
+   * reattach snapshot of a source that never settled it), never a new one, so
+   * it cannot bring the chip back (T-969). Bounded; lost observations
+   * (disconnect, resync, reset) are not recorded, so a live episode can still
+   * be recovered after them.
+   */
+  private endedCompactions = new Map<string, string[]>();
   private compactionTimers = new Map<
     string,
     { epoch: number | undefined; operationId: string; source: string; handle: ReturnType<typeof setTimeout> }
@@ -1745,6 +1758,7 @@ export class NexusSessionStreamStore {
         const display = active ?? lastCompleted;
         const clearDisplay = display && (!keyed || sameCompactionKey(keyed, display));
         const clearIdleProof = lostObservation && (current.turnEndRevision || evidence?.liveIdleRevision);
+        if (keyed && !lostObservation) this.rememberEndedCompaction(mutation.session, keyed as NexusCompactionKey);
         if (!episode && !clearDisplay && !clearIdleProof) return;
         this.commit(mutation.session, {
           ...current,
@@ -1765,6 +1779,7 @@ export class NexusSessionStreamStore {
       if (mutation.state === "active" && episode.phase === "started") {
         const previous = current.compaction.active ?? current.compaction.lastCompleted;
         if (sameCompactionKey(episode, previous)) return;
+        if (this.compactionEnded(mutation.session, episode)) return;
         const stamped: NexusCompactionEpisode = {
           ...episode,
           startedEpoch: nextCompactionEpoch(),
@@ -1783,6 +1798,7 @@ export class NexusSessionStreamStore {
         return;
       }
       if (mutation.state === "completed" && episode.phase === "ended") {
+        this.rememberEndedCompaction(mutation.session, episode);
         const active = current.compaction.active;
         if (!active || !sameCompactionKey(episode, active)) {
           // Across an observation gap the request can still recognize its key.
@@ -2818,6 +2834,19 @@ export class NexusSessionStreamStore {
     this.notify();
   }
 
+  private rememberEndedCompaction(session: string, key: NexusCompactionKey): void {
+    const id = JSON.stringify([key.source ?? "", key.operationId]);
+    const ended = this.endedCompactions.get(session) ?? [];
+    if (ended.includes(id)) return;
+    ended.push(id);
+    if (ended.length > ENDED_COMPACTION_MEMORY) ended.splice(0, ended.length - ENDED_COMPACTION_MEMORY);
+    this.endedCompactions.set(session, ended);
+  }
+
+  private compactionEnded(session: string, key: NexusCompactionKey): boolean {
+    return this.endedCompactions.get(session)?.includes(JSON.stringify([key.source ?? "", key.operationId])) ?? false;
+  }
+
   private clearCompactionTimer(session: string): void {
     const existing = this.compactionTimers.get(session);
     if (!existing) return;
@@ -2858,6 +2887,7 @@ export class NexusSessionStreamStore {
       }
     }
     const nextRows = mutatedRows ?? current.rows;
+    this.rememberEndedCompaction(session, live);
     const nextCompaction: NexusLaneCompactionState =
       current.compaction.lastCompleted !== null
         ? { active: null, lastCompleted: current.compaction.lastCompleted }

@@ -1,0 +1,187 @@
+// @vitest-environment jsdom
+// T-969: after an idle auto compaction ends, the lane drops its "Compacting
+// context" chip, shows the context ring and the terminal door again, and an
+// auto compaction is never labelled "manual".
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createChatPlaneContract } from "@/plugin/chat-plane";
+import { SurfaceFrame } from "@/ui/workbench/frame/SurfaceFrame";
+import { resetSurfaceHeadersForTest } from "@/ui/workbench/frame/surfaceHeader";
+import { makeConversation } from "./components/Conversation";
+import { makeFramedConversation } from "./laneHeader";
+import type { PluginContext, SurfaceRenderProps } from "./plugin-api";
+import { NexusUi } from "./runtime";
+import {
+  COMPACTION_STALE_TIMEOUT_MS,
+  NexusSessionStreamStore,
+  type NexusSessionStreamMutation,
+} from "./sessionStreamStore";
+
+vi.mock("@/stores/ai/providers", () => ({
+  useProviderPort: () => ({ listProviders: async () => ({ groups: [] }) }),
+}));
+vi.mock("@/ui/terminal/TerminalPane", () => ({
+  TerminalPane: () => <div data-testid="terminal-pane-stub" />,
+}));
+
+const gateway = "http://127.0.0.1:7777";
+const ids = { agentId: "a_bea", sessionId: "s_bea" };
+const authority = { ...ids, gatewayUrl: gateway };
+const autoEpisode = { operationId: "cmp_idle_auto", source: "claude-hook", trigger: "auto" } as const;
+const manualEpisode = { operationId: "cmp_manual", source: "claude-hook", trigger: "manual" } as const;
+const disposers: Array<() => void> = [];
+
+beforeEach(() => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+});
+
+afterEach(() => {
+  cleanup();
+  resetSurfaceHeadersForTest();
+  for (const dispose of disposers.splice(0)) dispose();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+async function mountBeaLane() {
+  const runtimes = [
+    { agentId: ids.agentId, runtimeId: ids.sessionId, active: true, harness: "claude", transport: "pty", presence: "online" },
+  ];
+  const invoke = vi.fn(async (verb: string) => {
+    switch (verb) {
+      case "status": return { configured: true, connected: true, gatewayUrl: gateway, writeAuthenticated: true, recordingMode: "gateway" };
+      case "members": return { members: [{ name: "BEA", ...ids, agent: "claude", presence: "online" }] };
+      case "runtimes":
+      case "agent_runtimes": return { runtimes };
+      case "threads": return { threads: [] };
+      case "observe_tail": return { events: [], turnActive: false };
+      case "session_transcript": return { events: [] };
+      case "queue_snapshot": return { target: "BEA", sessionId: ids.sessionId, commands: [], seq: 0, revision: 0 };
+      case "commands": return { harness: "claude", catalogVersion: "t", commands: [] };
+      default: return {};
+    }
+  });
+  const ctx = {
+    backend: { invoke },
+    events: { on: () => () => {} },
+    nav: { openSurface: vi.fn() },
+    storage: { get: (_key: string, fallback: unknown) => fallback, set: async () => {} },
+    fail: vi.fn(),
+    chatPlane: createChatPlaneContract(),
+  } as unknown as PluginContext;
+  const ui = new NexusUi(ctx);
+  disposers.push(() => ui.dispose());
+  await ui.store.refresh();
+  const Framed = makeFramedConversation(ui, makeConversation(ui));
+  const params = { mode: "session", target: "BEA", ...authority };
+  render(
+    <SurfaceFrame frameKey="lane-bea" placement="main" title="BEA" policy={() => ({ placement: "main", title: "BEA", handlers: {} })}>
+      <Framed {...({ params, active: true, updateParams: () => {} } as unknown as SurfaceRenderProps)} />
+    </SurfaceFrame>,
+  );
+  await act(async () => {});
+  const key = ui.sessionLaneKey("BEA", authority);
+  const apply = (mutation: Omit<NexusSessionStreamMutation, "session" | "laneKey">) =>
+    act(() => ui.sessionStream.apply({ ...mutation, session: "BEA", laneKey: key } as NexusSessionStreamMutation));
+  return { ui, key, apply };
+}
+
+const ring = () => document.querySelector(".lens-composer-usage-ring");
+const door = () => screen.queryByTestId("composer-terminal-door");
+const compactingChips = () => [
+  ...screen.queryAllByTestId("nexus-compacting-composer-cue"),
+  ...screen.queryAllByTestId("nexus-compacting-strip").filter((el) => el.getAttribute("data-state") === "active"),
+];
+
+describe("T-969 the lane after an idle auto compaction", () => {
+  it("an idle auto compaction start then its completion: the chip is gone, the ring and terminal door are shown", async () => {
+    const { apply } = await mountBeaLane();
+    await waitFor(() => expect(door()).not.toBeNull());
+    expect(ring()).not.toBeNull();
+
+    apply({ op: "compaction_state", state: "active", compaction: { ...autoEpisode, phase: "started" } });
+    expect(compactingChips().length).toBeGreaterThan(0);
+
+    apply({ op: "compaction_state", state: "completed", compaction: { ...autoEpisode, phase: "ended" } });
+    expect(compactingChips()).toHaveLength(0);
+    expect(screen.queryByText("Compacting context")).toBeNull();
+    expect(ring()).not.toBeNull();
+    expect(door()).not.toBeNull();
+  });
+
+  it("an ended idle episode replayed by a reattach snapshot does not bring the chip back", async () => {
+    const { apply } = await mountBeaLane();
+    apply({ op: "compaction_state", state: "active", compaction: { ...autoEpisode, phase: "started" } });
+    apply({ op: "compaction_state", state: "completed", compaction: { ...autoEpisode, phase: "ended" } });
+    // A later display clear (any source), then the source re-announces the same unsettled episode.
+    apply({ op: "compaction_state", state: "cleared", reason: "cleared", compaction: { ...autoEpisode, phase: "cleared" } });
+    apply({ op: "compaction_state", state: "active", compactionStartObserved: false, compaction: { ...autoEpisode, phase: "started" } });
+    expect(compactingChips()).toHaveLength(0);
+    expect(ring()).not.toBeNull();
+  });
+
+  it("an auto trigger is never labelled manual", async () => {
+    const { apply } = await mountBeaLane();
+    apply({ op: "compaction_state", state: "active", compaction: { ...autoEpisode, phase: "started" } });
+    const cue = screen.getByTestId("nexus-compacting-composer-cue");
+    expect(cue.getAttribute("title")).toBe("Compacting context · auto");
+    expect(cue.textContent).toContain("auto");
+    const strip = screen.getByTestId("nexus-compacting-strip");
+    expect(strip.getAttribute("title")).toBe("Compacting context · auto");
+    expect(document.body.textContent).not.toContain("manual");
+    expect(document.body.innerHTML).not.toContain("· manual");
+  });
+
+  it("a manual compaction still shows manual while it is live", async () => {
+    const { apply } = await mountBeaLane();
+    apply({ op: "compaction_state", state: "active", compaction: { ...manualEpisode, phase: "started" } });
+    const cue = screen.getByTestId("nexus-compacting-composer-cue");
+    expect(cue.getAttribute("title")).toBe("Compacting context · manual");
+    expect(cue.textContent).toContain("manual");
+    expect(screen.getByTestId("nexus-compacting-strip").getAttribute("title")).toBe("Compacting context · manual");
+    apply({ op: "compaction_state", state: "completed", compaction: { ...manualEpisode, phase: "ended" } });
+    expect(compactingChips()).toHaveLength(0);
+  });
+});
+
+describe("T-969 the episode ends on its evidence and stays ended", () => {
+  const lane = "lane-bea";
+  const start = (store: NexusSessionStreamStore, observed = true) =>
+    store.apply({ op: "compaction_state", session: lane, state: "active",
+      ...(observed ? {} : { compactionStartObserved: false }),
+      compaction: { ...autoEpisode, phase: "started" } } as NexusSessionStreamMutation);
+
+  it("completion ends the idle auto episode with its auto trigger", () => {
+    const store = new NexusSessionStreamStore();
+    start(store);
+    expect(store.getSnapshot(lane).compaction.active?.trigger).toBe("auto");
+    store.apply({ op: "compaction_state", session: lane, state: "completed",
+      compaction: { operationId: autoEpisode.operationId, source: autoEpisode.source, phase: "ended" } } as NexusSessionStreamMutation);
+    expect(store.getSnapshot(lane).compaction.active).toBeNull();
+    expect(store.getSnapshot(lane).compaction.lastCompleted?.trigger).toBe("auto");
+  });
+
+  it("a missed completion ends at the bounded ceiling, and a replayed start of that episode cannot reopen it", () => {
+    vi.useFakeTimers();
+    const store = new NexusSessionStreamStore();
+    start(store);
+    vi.advanceTimersByTime(COMPACTION_STALE_TIMEOUT_MS + 1);
+    expect(store.getSnapshot(lane).compaction.active).toBeNull();
+    start(store, false);
+    expect(store.getSnapshot(lane).compaction.active).toBeNull();
+    // A new episode is still shown.
+    store.apply({ op: "compaction_state", session: lane, state: "active",
+      compaction: { ...autoEpisode, operationId: "cmp_next", phase: "started" } } as NexusSessionStreamMutation);
+    expect(store.getSnapshot(lane).compaction.active?.operationId).toBe("cmp_next");
+    store.dispose();
+  });
+
+  it("an episode only lost to a disconnect is still recovered by its re-announcement", () => {
+    const store = new NexusSessionStreamStore();
+    start(store);
+    store.apply({ op: "compaction_state", session: lane, state: "cleared", reason: "disconnect" } as NexusSessionStreamMutation);
+    expect(store.getSnapshot(lane).compaction.active).toBeNull();
+    start(store, false);
+    expect(store.getSnapshot(lane).compaction.active?.operationId).toBe(autoEpisode.operationId);
+  });
+});

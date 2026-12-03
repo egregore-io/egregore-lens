@@ -442,6 +442,26 @@ it.each(["source", "viewer", "session"])("retires a held terminal on %s replacem
 });
 
 
+it("revokes an open terminal confirmation when its lane is retargeted, and never opens the new lane's terminal", async () => {
+  const ui = fakeUi();
+  const params = {mode:"session", target:"trisha", gatewayUrl:"http://gw", agentId:"a_trisha", sessionId:"s_trisha"};
+  const Framed = makeFramedConversation(ui, Chat as never);
+  const pane = (values: typeof params) => <SurfaceFrame frameKey="confirm-lane" placement="rail" title="trisha" policy={() => ({placement:"rail",title:"trisha",handlers:{}})}>
+    <Framed {...({params:values,active:true,updateParams:()=>{}} as unknown as SurfaceRenderProps)} />
+  </SurfaceFrame>;
+  const view = render(pane(params));
+  fireEvent.click(await screen.findByTestId("composer-monitor-door"));
+  expect(screen.getByRole("dialog", { name: "Open trisha's terminal?" })).toBeTruthy();
+  // The lane moves to another session while the confirmation is open.
+  view.rerender(pane({...params, sessionId:"s_replaced"}));
+  expect(screen.queryByRole("dialog", { name: "Open trisha's terminal?" })).toBeNull();
+  expect(screen.queryByTestId("terminal-pane-stub")).toBeNull();
+  // Back on the original labels, the old confirmation does not come back or attach.
+  view.rerender(pane(params));
+  expect(screen.queryByRole("dialog", { name: "Open trisha's terminal?" })).toBeNull();
+  expect(screen.queryByTestId("terminal-pane-stub")).toBeNull();
+});
+
 it("keeps an authenticated daemon terminal when stale-PID Gateway status clears the roster", async () => {
   const ui = fakeUi();
   const online = ui.store.getSnapshot();

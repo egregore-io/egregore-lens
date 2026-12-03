@@ -21,6 +21,18 @@ import httpx
 from lens_nexus.models.hook_requests import HOOK_FRAMES
 from lens_nexus.models.sessions import QueueTurnObservation, QueueSnapshot, QueueCommand, QueueReceipt, TerminalCommandReceipt
 from .occurrence import text_occurrence_id, tool_occurrence_id, generated_message_identity
+
+
+def _occurrence_source_tuple(
+    base_url: str,
+    agent_id: str,
+    session_id: str,
+    expected_node: str | None = None,
+) -> tuple[str, str, str]:
+    """3-part source identity for occurrence.py: exact local ABI when local, paired node-scoped when remote."""
+    if isinstance(expected_node, str) and expected_node.strip():
+        return (f"{base_url}#node={expected_node.strip().lower()}", agent_id, session_id)
+    return (base_url, agent_id, session_id)
 from lens_nexus_plugin.pact.recording_gap import receipt_identity, validate_recording_gap
 
 from lens_nexus_plugin.pact.payload_bounds import (
@@ -397,6 +409,7 @@ class ObserveReader:
         expected_agent_id: str | None = None,
         protocols: tuple[str, ...] = (),
         initial_last_stream_id: str | None = None,
+        expected_node: str | None = None,
     ):
         self._base_url = base_url
         self._headers = headers
@@ -408,6 +421,7 @@ class ObserveReader:
         self.name = name
         self.expected_session_id = expected_session_id
         self.expected_agent_id = expected_agent_id
+        self.expected_node = expected_node.strip().lower() if isinstance(expected_node, str) and expected_node.strip() else None
         self.observed_session_id: str | None = None
         self._on_mutation = on_mutation
         # Recording checkpoints and visible high-water are independent.
@@ -714,6 +728,7 @@ class ObserveReader:
         base_url = getattr(self, "_base_url", None)
         expected_agent_id = getattr(self, "expected_agent_id", None)
         expected_session_id = getattr(self, "expected_session_id", None)
+        expected_node = getattr(self, "expected_node", None)
         observed_session_id = getattr(self, "observed_session_id", None)
         runtime_session_id = expected_session_id or observed_session_id
         payload = {
@@ -725,6 +740,7 @@ class ObserveReader:
                 if runtime_session_id
                 else {}
             ),
+            **({"node": expected_node} if expected_node else {}),
             **mutation,
         }
         try:
@@ -1104,8 +1120,23 @@ class ObserveReader:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
 
+    def _has_verified_captured_binding(self) -> bool:
+        """True when this socket has positively validated session.bound against
+        the captured (agentId, sessionId, node) binding (or has no captured
+        binding to enforce)."""
+        if not (self.expected_agent_id and self.expected_session_id):
+            return True
+        expected = _occurrence_source_tuple(
+            self._base_url,
+            self.expected_agent_id,
+            self.expected_session_id,
+            getattr(self, "expected_node", None),
+        )
+        return getattr(self, "_live_source_bound", None) == expected
+
     async def _run_ws_once(self) -> None:
         self._live_source_bound = None
+        self._ws_binding_ready = asyncio.Event()
         url = self._display_ws_url()
         query = parse_qs(urlsplit(url).query)
         self._ws_sent_after_id = "after" in query or "afterId" in query
@@ -1127,7 +1158,12 @@ class ObserveReader:
                     # never emits queue.restored. Authority stays degraded
                     # until the fresh session-matching snapshot restores it.
                     self._queue_err_typed = False
-                    sender = asyncio.create_task(self._send_inputs(ws))
+                    require_binding = bool(
+                        self.expected_agent_id and self.expected_session_id
+                    )
+                    sender = asyncio.create_task(
+                        self._send_inputs(ws, require_binding=require_binding)
+                    )
                     heartbeat = asyncio.create_task(self._send_heartbeats(ws))
                     receiver = asyncio.create_task(self._receive_messages(ws))
                     tasks = {sender, heartbeat, receiver}
@@ -1271,7 +1307,16 @@ class ObserveReader:
 
     def _begin_recording_restart(self, new_boot: Any) -> None:
         """Stop old intake before any drain; never clear a failed recorder."""
-        expected = (self._base_url, self.expected_agent_id, self.expected_session_id)
+        expected = (
+            _occurrence_source_tuple(
+                self._base_url,
+                self.expected_agent_id,
+                self.expected_session_id,
+                getattr(self, "expected_node", None),
+            )
+            if self.expected_agent_id and self.expected_session_id
+            else (self._base_url, self.expected_agent_id, self.expected_session_id)
+        )
         turn = getattr(self, "_recording_turn", None)
         previous_boot = getattr(self, "_recording_epoch", None)
         if (getattr(self, "_recording_restart", None) is not None
@@ -1490,7 +1535,16 @@ class ObserveReader:
 
     def _confirm_recording_source(self, value: Any) -> None:
         """Confirm transport capability, never advance a native checkpoint."""
-        expected = (self._base_url, self.expected_agent_id, self.expected_session_id)
+        expected = (
+            _occurrence_source_tuple(
+                self._base_url,
+                self.expected_agent_id,
+                self.expected_session_id,
+                getattr(self, "expected_node", None),
+            )
+            if self.expected_agent_id and self.expected_session_id
+            else (self._base_url, self.expected_agent_id, self.expected_session_id)
+        )
         if (
             not getattr(self, "_retained_recording_requested", False)
             or getattr(self, "_recording_bound", None) != expected
@@ -1521,8 +1575,23 @@ class ObserveReader:
         self._recording_epoch = epoch
         self._recording_source_ready = True
 
-    async def _send_inputs(self, ws: aiohttp.ClientWebSocketResponse) -> None:
+    async def _send_inputs(
+        self,
+        ws: aiohttp.ClientWebSocketResponse,
+        *,
+        require_binding: bool = False,
+    ) -> None:
         while not self._stop.is_set():
+            if require_binding and not self._has_verified_captured_binding():
+                ready = getattr(self, "_ws_binding_ready", None)
+                if isinstance(ready, asyncio.Event) and not ready.is_set():
+                    try:
+                        await asyncio.wait_for(ready.wait(), timeout=0.05)
+                    except asyncio.TimeoutError:
+                        pass
+                else:
+                    await asyncio.sleep(0.01)
+                continue
             try:
                 payload = self._input_queue.get_nowait()
             except queue.Empty:
@@ -1765,6 +1834,9 @@ class ObserveReader:
             params["agentId"] = self.expected_agent_id
         if self.expected_session_id:
             params["expectedSessionId"] = self.expected_session_id
+        expected_node = getattr(self, "expected_node", None)
+        if expected_node:
+            params["node"] = expected_node
         resume_cursor = self._handshake_resume_cursor_locked()
         legacy_after_id = self._handshake_legacy_after_id_locked()
         if resume_cursor:
@@ -1789,6 +1861,9 @@ class ObserveReader:
         expected_session_id = getattr(self, "expected_session_id", None)
         if expected_session_id:
             params["expectedSessionId"] = expected_session_id
+        expected_node = getattr(self, "expected_node", None)
+        if expected_node:
+            params["node"] = expected_node
         recorder = getattr(self, "_recorder", None)
         self._retained_recording_requested = bool(recorder is not None and getattr(self, "_separate_recording", False))
         self._recording_source_ready = False
@@ -2109,11 +2184,24 @@ class ObserveReader:
                 # Check captured constraints without adopting mutation authority.
                 agent_id = event.get("agentId")
                 session_id = event.get("sessionId")
+                expected_node = getattr(self, "expected_node", None)
+                frame_node_raw = event.get("node")
+                frame_node = (
+                    frame_node_raw.strip().lower()
+                    if isinstance(frame_node_raw, str) and frame_node_raw.strip()
+                    else None
+                )
+                node_mismatch = (
+                    (frame_node is not None or event.get("remote") is True)
+                    if expected_node is None
+                    else (frame_node != expected_node)
+                )
                 if (
                     not isinstance(agent_id, str)
                     or not agent_id.strip()
                     or not isinstance(session_id, str)
                     or not session_id.strip()
+                    or node_mismatch
                     or (
                         self.expected_agent_id is not None
                         and agent_id != self.expected_agent_id
@@ -2127,9 +2215,14 @@ class ObserveReader:
                         "session.bound does not match the captured session binding"
                     )
                 self._live_source_bound = (
-                    (self._base_url, agent_id, session_id)
+                    _occurrence_source_tuple(
+                        self._base_url, agent_id, session_id, expected_node
+                    )
                     if self.expected_agent_id and self.expected_session_id else None
                 )
+                ready = getattr(self, "_ws_binding_ready", None)
+                if isinstance(ready, asyncio.Event) and self._has_verified_captured_binding():
+                    ready.set()
                 self.observed_agent_id = agent_id
                 self.observed_session_id = session_id
                 bound_compaction = event.get("compaction") or event.get("activeCompaction")
@@ -3990,7 +4083,12 @@ class ObserveReader:
                 self._stall_recording("Nexus recording requires exact captured session binding")
             else:
                 if self._bind_recording_source():
-                    self._recording_bound = (self._base_url, *expected)
+                    self._recording_bound = _occurrence_source_tuple(
+                        self._base_url,
+                        expected[0],
+                        expected[1],
+                        getattr(self, "expected_node", None),
+                    )
             return
         if event.get("type") not in {
             "TEXT_MESSAGE_START", "TEXT_MESSAGE_CONTENT", "TEXT_MESSAGE_END",
@@ -3999,11 +4097,19 @@ class ObserveReader:
             "RUN_STARTED", "RUN_FINISHED", "RUN_ERROR",
         }:
             return
-        if not legacy and getattr(self, "_recording_bound", None) != (
-            self._base_url,
-            getattr(self, "expected_agent_id", None),
-            getattr(self, "expected_session_id", None),
-        ):
+        exp_agent = getattr(self, "expected_agent_id", None)
+        exp_session = getattr(self, "expected_session_id", None)
+        expected_rec = (
+            _occurrence_source_tuple(
+                self._base_url,
+                exp_agent,
+                exp_session,
+                getattr(self, "expected_node", None),
+            )
+            if exp_agent and exp_session
+            else (self._base_url, exp_agent, exp_session)
+        )
+        if not legacy and getattr(self, "_recording_bound", None) != expected_rec:
             self._stall_recording("Nexus recording has no verified socket binding")
             return
         if not legacy and any(
@@ -4561,9 +4667,16 @@ class ObserveRegistry:
                 callback({**payload, "sourceGeneration": generation})
         return notify
 
-    def lookup(self, base_url: str, agent_id: str, session_id: str):
+    def lookup(
+        self,
+        base_url: str,
+        agent_id: str,
+        session_id: str,
+        expected_node: str | None = None,
+    ):
         with self._lock:
-            reader = self._readers.get(self._reader_key(base_url, "", session_id, agent_id))
+            key = self._reader_key(base_url, "", session_id, agent_id, expected_node)
+            reader = self._readers.get(key)
             if reader is None or (getattr(reader, "_stop", None) and reader._stop.is_set()):
                 return None
             return reader
@@ -4574,13 +4687,15 @@ class ObserveRegistry:
         name: str,
         expected_session_id: str | None,
         expected_agent_id: str | None,
+        expected_node: str | None = None,
     ) -> tuple[str, str, str, str]:
+        node_tag = f"@{expected_node.strip().lower()}" if isinstance(expected_node, str) and expected_node.strip() else ""
         if expected_agent_id and expected_session_id:
-            return ("exact", base_url, expected_agent_id, expected_session_id)
+            return ("exact", base_url, f"{expected_agent_id}{node_tag}", expected_session_id)
         return (
             "legacy",
             base_url,
-            expected_agent_id or "",
+            f"{expected_agent_id or ''}{node_tag}",
             f"{expected_session_id or ''}\x1f{name}",
         )
 
@@ -4593,6 +4708,7 @@ class ObserveRegistry:
             reader.name,
             getattr(reader, "expected_session_id", None),
             getattr(reader, "expected_agent_id", None),
+            getattr(reader, "expected_node", None),
         )
 
     @staticmethod
@@ -4605,8 +4721,10 @@ class ObserveRegistry:
         protocols: tuple[str, ...],
         expected_session_id: str | None,
         expected_agent_id: str | None,
+        expected_node: str | None = None,
         match_name: bool = True,
     ) -> bool:
+        norm_node = expected_node.strip().lower() if isinstance(expected_node, str) and expected_node.strip() else None
         return (
             getattr(reader, "_base_url", None) == base_url
             and getattr(reader, "_headers", None) == headers
@@ -4622,6 +4740,7 @@ class ObserveRegistry:
                 or getattr(reader, "expected_agent_id", None)
                 == expected_agent_id
             )
+            and getattr(reader, "expected_node", None) == norm_node
         )
 
     def set_on_mutation(self, callback) -> None:
@@ -4642,11 +4761,13 @@ class ObserveRegistry:
         protocols: tuple[str, ...] = (),
         expected_agent_id: str | None = None,
         initial_last_stream_id: str | None = None,
+        *,
+        expected_node: str | None = None,
     ) -> ObserveReader:
         with self._lock:
             exact = bool(expected_agent_id and expected_session_id)
             key = self._reader_key(
-                base_url, name, expected_session_id, expected_agent_id
+                base_url, name, expected_session_id, expected_agent_id, expected_node
             )
             reader = self._readers.get(key) if exact else None
             if reader is not None:
@@ -4658,6 +4779,7 @@ class ObserveRegistry:
                     protocols=protocols,
                     expected_session_id=expected_session_id,
                     expected_agent_id=expected_agent_id,
+                    expected_node=expected_node,
                     match_name=False,
                 ):
                     return reader
@@ -4675,6 +4797,7 @@ class ObserveRegistry:
                         protocols=protocols,
                         expected_session_id=expected_session_id,
                         expected_agent_id=expected_agent_id,
+                        expected_node=expected_node,
                     )
                 ]
                 if len(matches) == 1:
@@ -4699,6 +4822,8 @@ class ObserveRegistry:
             }
             if initial_last_stream_id is not None:
                 reader_kwargs["initial_last_stream_id"] = initial_last_stream_id
+            if expected_node is not None:
+                reader_kwargs["expected_node"] = expected_node
             reader = ObserveReader(
                 base_url,
                 headers,
@@ -4716,7 +4841,10 @@ class ObserveRegistry:
         expected_session_id: str | None = None,
         expected_agent_id: str | None = None,
         base_url: str | None = None,
+        *,
+        expected_node: str | None = None,
     ) -> None:
+        norm_node = expected_node.strip().lower() if isinstance(expected_node, str) and expected_node.strip() else None
         with self._lock:
             require_unbound = (
                 expected_agent_id is None and expected_session_id is None
@@ -4752,6 +4880,7 @@ class ObserveRegistry:
                     base_url is None
                     or getattr(reader, "_base_url", None) == base_url
                 )
+                and getattr(reader, "expected_node", None) == norm_node
             ]
             if not matches:
                 return

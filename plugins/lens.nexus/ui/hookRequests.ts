@@ -24,7 +24,7 @@ export type {
   PermissionOption,
   RuleDispatchOutcome,
 } from "./hookRequestTypes";
-type Lane = ExactAgentIdentity;
+type Lane = ExactAgentIdentity & { node?: string };
 const EMPTY: readonly LaneHookRequest[] = [];
 const AUTO_WATCH_HARNESSES = new Set(["agy", "claude"]);
 type RosterMember = NexusSnapshot["members"][number];
@@ -51,7 +51,10 @@ function backgroundEligible(
   );
 }
 const MAX_WATCHES = 64;
-const keyOf = (lane: Lane) => agentTerminalEndpoint("", lane).endpointId;
+const keyOf = (lane: Lane) => {
+  const base = agentTerminalEndpoint("", lane).endpointId;
+  return lane.node ? `${base}@${lane.node}` : base;
+};
 type Watch = {
   lane: Lane;
   id: string;
@@ -131,7 +134,13 @@ export class HookRequestStore {
     if (source) {
       for (const member of snapshot.members) {
         if (!backgroundEligible(member, snapshot.runtimes)) continue;
-        const lane = { gatewayUrl: source, agentId: member.agentId, sessionId: member.sessionId };
+        const node = member.node?.trim().toLowerCase() || undefined;
+        const lane: Lane = {
+          gatewayUrl: source,
+          agentId: member.agentId,
+          sessionId: member.sessionId,
+          ...(node ? { node } : {}),
+        };
         this.background.set(keyOf(lane), lane);
       }
     }
@@ -333,8 +342,14 @@ export class HookRequestStore {
   private receive(raw: unknown) {
     if (!object(raw) || !nonempty(raw.agentId) || !nonempty(raw.sessionId) || !nonempty(raw.gatewayUrl))
       return;
+    const rawNode = typeof raw.node === "string" && raw.node.trim() ? raw.node.trim().toLowerCase() : undefined;
     const watch = this.watches.get(
-      keyOf({ gatewayUrl: raw.gatewayUrl, agentId: raw.agentId, sessionId: raw.sessionId }),
+      keyOf({
+        gatewayUrl: raw.gatewayUrl,
+        agentId: raw.agentId,
+        sessionId: raw.sessionId,
+        ...(rawNode ? { node: rawNode } : {}),
+      }),
     );
     if (!watch || !watch.started || raw.watchId !== watch.id) return;
     if (raw.kind === "disconnected") {

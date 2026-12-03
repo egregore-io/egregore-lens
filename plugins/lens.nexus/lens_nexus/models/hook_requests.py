@@ -50,6 +50,7 @@ class HookScope(HookArgs):
     gateway_url: str
     agent_id: Identity
     session_id: Segment
+    node: Identity | None = None
 
 
 class HookWatch(HookScope):
@@ -176,6 +177,13 @@ class HookRuleRequest(HookWatch):
     offer_seq: Counter
 
 
+class _PromptedBy(HookWire):
+    peer_node: Identity
+    caller_name: Identity
+    caller_qualified: Identity
+    at: Counter
+
+
 class _Open(_Lane):
     request_id: Segment
     harness: Identity
@@ -186,6 +194,7 @@ class _Open(_Lane):
     deadline_ms: Counter | None = None
     params: _Permission | _Elicitation
     rule_context: RuleContext | None = None
+    prompted_by: _PromptedBy | None = None
     # Unratified Gateway extras (such as policyContext or lensRuleContext)
     # remain discarded; only ratified top-level ruleContext crosses the wire.
 

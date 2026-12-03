@@ -355,6 +355,8 @@ export function buildNexusChatContract(options: {
   interactive?: NexusInteractiveProjection;
   membersCount?: number;
   readOnly?: boolean;
+  /** Optional explicit composer placeholder override (e.g. unreachable remote node). */
+  placeholderOverride?: string;
   inFlight: boolean;
   identity?: NexusConversationIdentity;
   replyTarget?: NexusReplyTarget | null;
@@ -602,11 +604,13 @@ export function buildNexusChatContract(options: {
     },
     composer: {
       readonly: options.readOnly,
-      placeholder: composerPlaceholder(
-        options.mode,
-        options.target,
-        options.replyTarget,
-      ),
+      placeholder:
+        options.placeholderOverride ??
+        composerPlaceholder(
+          options.mode,
+          options.target,
+          options.replyTarget,
+        ),
       inFlight: options.inFlight,
       // Until exact daemon auto admission is supported, Send always uses the
       // existing boundary prompt. Redirect capability is explicit-only.

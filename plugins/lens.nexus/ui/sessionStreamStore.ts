@@ -301,6 +301,7 @@ export type NexusSessionStreamMutation = {
   gateway?: string;
   agentId?: string;
   runtimeSessionId?: string | null;
+  node?: string;
   op:
     | "upsert"
     | "append_text"

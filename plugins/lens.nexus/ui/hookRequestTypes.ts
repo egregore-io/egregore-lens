@@ -61,9 +61,18 @@ export type HookSettlement = {
 };
 export type HookOfferWitness = { streamIncarnation: string; offerSeq: number; offerInstance?: number };
 
+export type HookPromptedBy = {
+  peerNode: string;
+  callerName: string;
+  callerQualified: string;
+  at: number;
+};
+
 export type LaneHookRequest = ExactAgentIdentity &
   HookOfferWitness &
   (Permission | Elicitation) & {
+    node?: string;
+    promptedBy?: HookPromptedBy;
     requestId: string;
     runtimeId: string;
     harness: string;
@@ -118,9 +127,27 @@ function permissionOption(v: unknown): v is PermissionOption {
   );
 }
 
+function readPromptedBy(value: unknown): HookPromptedBy | undefined {
+  if (!object(value)) return undefined;
+  if (
+    !nonempty(value.peerNode) ||
+    !nonempty(value.callerName) ||
+    !nonempty(value.callerQualified) ||
+    !finite(value.at)
+  ) {
+    return undefined;
+  }
+  return {
+    peerNode: value.peerNode,
+    callerName: value.callerName,
+    callerQualified: value.callerQualified,
+    at: value.at,
+  };
+}
+
 export function readHookRequest(
   v: unknown,
-  lane: ExactAgentIdentity,
+  lane: ExactAgentIdentity & { node?: string },
   runtimeId: string,
   witness: HookOfferWitness,
 ): LaneHookRequest | null {
@@ -140,9 +167,11 @@ export function readHookRequest(
   )
     return null;
   const p = v.params;
+  const promptedBy = readPromptedBy(v.promptedBy);
   const base = {
     ...witness,
     ...lane,
+    ...(promptedBy ? { promptedBy } : {}),
     runtimeId,
     requestId: v.requestId,
     harness: v.harness,

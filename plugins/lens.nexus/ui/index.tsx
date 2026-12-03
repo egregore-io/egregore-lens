@@ -305,6 +305,7 @@ const plugin: LensPlugin = {
     ctx.surfaces.bind("nexus-context", makeNexusContextPane(ui));
     ctx.rail.bind("nexus-section", makeRailSection(ui));
     ctx.commands.bind("open-dashboard", () => ctx.nav.openSurface("nexus"));
+    ctx.commands.bind("open-links", () => ctx.nav.openSurface("nexus", { view: "links" }));
     ctx.projectIntegrations.bind(
       "nexus",
       createProjectNexusIntegrationBinding(ui),

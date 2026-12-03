@@ -7,7 +7,13 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ModalDialog } from "@/ui/design/patterns/frames";
 import type { NexusUi } from "../runtime";
-import { isLivePresence, visibleMembers } from "../model";
+import {
+  isLivePresence,
+  isUnreachablePresence,
+  memberShortName,
+  remoteNodeOf,
+  visibleMembers,
+} from "../model";
 import { HarnessMark, Presence } from "../shared";
 import type { ChannelMembershipSource } from "../store";
 
@@ -288,6 +294,17 @@ export function NewChannelModal({
     onClose();
   };
 
+  const selectedRemoteNodes = useMemo(() => {
+    if (removeMembersMode || selected.size === 0) return [];
+    const nodes = new Set<string>();
+    for (const member of members) {
+      if (!selected.has(member.name)) continue;
+      const node = remoteNodeOf(member);
+      if (node) nodes.add(node);
+    }
+    return [...nodes].sort();
+  }, [members, removeMembersMode, selected]);
+
   const toggle = (agentName: string) =>
     setSelected((prev) => {
       const next = new Set(prev);
@@ -501,24 +518,70 @@ export function NewChannelModal({
             ) : null}
             {candidates.map((member) => {
               const on = selected.has(member.name);
+              const remoteNode = remoteNodeOf(member);
+              const unreachable = isUnreachablePresence(member.presence);
+              const blockedUnreachable = !removeMembersMode && unreachable;
               return (
                 <button
                   type="button"
-                  key={member.agentId ?? member.sessionId}
+                  key={`${remoteNode ? `remote:${remoteNode}:` : ""}${member.agentId ?? member.sessionId}:${member.name}`}
                   className="nx-person-row"
                   data-on={on}
+                  data-unreachable={unreachable ? "true" : undefined}
                   role="option"
                   aria-selected={on}
-                  onClick={() => toggle(member.name)}
+                  disabled={blockedUnreachable}
+                  title={
+                    blockedUnreachable
+                      ? `Remote node ${remoteNode ?? ""} is unreachable — reconnect the link to add this agent`
+                      : member.name
+                  }
+                  onClick={() => {
+                    if (!blockedUnreachable) toggle(member.name);
+                  }}
                 >
                   <span className="nx-person-check" aria-hidden="true" />
                   <HarnessMark kind={member.agent} />
-                  <span className="nx-person-name">{member.name}</span>
-                  <Presence on={isLivePresence(member.presence)} />
+                  <span className="nx-person-name">
+                    {remoteNode ? (
+                      <>
+                        {memberShortName(member)}
+                        <span
+                          className="nx-at-machine"
+                          data-testid="nexus-node-badge"
+                        >
+                          @{remoteNode}
+                        </span>
+                      </>
+                    ) : (
+                      member.name
+                    )}
+                  </span>
+                  {unreachable ? (
+                    <span className="nx-unreachable-pill">Unreachable</span>
+                  ) : null}
+                  <Presence
+                    on={isLivePresence(member.presence)}
+                    presence={member.presence}
+                  />
                 </button>
               );
             })}
           </div>
+          {selectedRemoteNodes.length > 0 ? (
+            <div
+              className="nx-links-note"
+              role="status"
+              data-testid="nexus-channel-share-notice"
+            >
+              <span>
+                Adding{" "}
+                {selectedRemoteNodes.length === 1
+                  ? `a remote agent from ${selectedRemoteNodes[0]} shares #${threadName || clean || "this channel"} with ${selectedRemoteNodes[0]}.`
+                  : `remote agents shares #${threadName || clean || "this channel"} with ${selectedRemoteNodes.join(", ")}.`}
+              </span>
+            </div>
+          ) : null}
         </>
       ) : null}
 

@@ -9,6 +9,7 @@ import {
   harnessLabel,
   isLivePresence,
   isWaitingPresence,
+  remoteNodeOf,
   visibleMembers,
   type NexusMember,
   type NexusThread,
@@ -279,6 +280,7 @@ export function createPaletteItemSource(ui: NexusUi): PaletteItemSource & {
         const capturedMemberId = member.agentId?.trim() || null;
         const capturedSessionId = member.sessionId;
         const capturedName = member.name;
+        const capturedNode = remoteNodeOf(member);
 
         const keywords = [
           member.agent,
@@ -326,20 +328,22 @@ export function createPaletteItemSource(ui: NexusUi): PaletteItemSource & {
               ui.openConversation("dm", currentHuman.name);
               return;
             }
-            // Durable agent IDs must match that exact agent; never fall back to
-            // a different same-name member when the original agent disappears.
+            // Durable agent IDs must match that exact agent AND locality/node;
+            // never fall back across local vs peer or another same-name member.
             const currentAgent = capturedMemberId
               ? currentMembers.find(
                   (entry) =>
                     !isHumanMember(entry) &&
-                    entry.agentId?.trim() === capturedMemberId,
+                    entry.agentId?.trim() === capturedMemberId &&
+                    remoteNodeOf(entry) === capturedNode,
                 )
               : currentMembers.find(
                   (entry) =>
                     !isHumanMember(entry) &&
                     !entry.agentId?.trim() &&
                     entry.sessionId === capturedSessionId &&
-                    entry.name === capturedName,
+                    entry.name === capturedName &&
+                    remoteNodeOf(entry) === capturedNode,
                 );
             if (!currentAgent) return;
             const exact =
@@ -347,6 +351,7 @@ export function createPaletteItemSource(ui: NexusUi): PaletteItemSource & {
                 ? {
                     agentId: currentAgent.agentId,
                     sessionId: currentAgent.sessionId,
+                    ...(capturedNode ? { node: capturedNode } : {}),
                   }
                 : undefined;
             ui.openAgentSession(currentAgent.name, exact);

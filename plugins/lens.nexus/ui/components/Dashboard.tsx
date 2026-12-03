@@ -18,6 +18,7 @@ import { LoopsPage } from "../LoopsPage";
 import { loopTargetGateway, loopTime, useLoopsList } from "../loopsApi";
 import { AgentsGrid } from "./AgentsGrid";
 import { LaunchAgentForm } from "./LaunchAgentForm";
+import { PeerLinksView } from "./PeerLinksView";
 import { openAgentTerminal } from "../agentBrief";
 import { GatewayForm, GatewayOfflineMark, StatusBanner } from "./StatusBanner";
 import { Wizard } from "./Wizard";
@@ -64,6 +65,19 @@ export function makeDashboard(ui: NexusUi) {
         onDashboard={() => updateParams({ view: "dashboard" })} />;
     }
 
+    if (view === "links") {
+      const initialNode =
+        typeof params.node === "string" && params.node.trim()
+          ? params.node.trim().toLowerCase()
+          : null;
+      return (
+        <PeerLinksView
+          ui={ui}
+          initialNode={initialNode}
+          onBack={() => updateParams({ view: "dashboard", node: undefined })}
+        />
+      );
+    }
     if (view === "agents") {
       return (
         <AgentsView
@@ -226,6 +240,15 @@ function DashboardNavigation({ ui, gatewayOffline, members, online, sessions, ch
         <button type="button" className="nx-card" onClick={() => open("loops")}>
           <span className="nx-card-label">Loops</span>
           <span className="nx-card-sub">{data ? summary.join(" · ") : error ? "Unavailable" : "Loading…"}</span>
+        </button>
+        <button
+          type="button"
+          className="nx-card"
+          data-testid="nexus-dashboard-links-card"
+          onClick={() => open("links")}
+        >
+          <span className="nx-card-label">Machines</span>
+          <span className="nx-card-sub">Linked machines, invites &amp; Talk only</span>
         </button>
       </div>
       {machineSubagents.length > 0 ? (

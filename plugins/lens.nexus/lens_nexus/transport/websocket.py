@@ -25,6 +25,7 @@ class SessionTarget:
     agent_id: str
     session_id: str
     name: str | None = None
+    node: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "gateway", normalize_gateway_url(self.gateway))
@@ -34,6 +35,11 @@ class SessionTarget:
             raise ValueError("session binding requires an expected session_id")
         if self.name is not None and not self.name:
             raise ValueError("session name hint must not be empty")
+        if self.node is not None:
+            clean_node = self.node.strip().lower()
+            if not clean_node:
+                raise ValueError("session node hint must not be empty")
+            object.__setattr__(self, "node", clean_node)
 
     @property
     def ws_url(self) -> str:
@@ -44,6 +50,8 @@ class SessionTarget:
             params["session"] = self.name
         params["agentId"] = self.agent_id
         params["expectedSessionId"] = self.session_id
+        if self.node is not None:
+            params["node"] = self.node
         params["historyTurns"] = "0"
         query = urlencode(params)
         return str(
@@ -321,6 +329,26 @@ class SessionStream:
             self._require_target_session(frame, required=True)
             if frame.get("agentId") != self.target.agent_id:
                 raise NexusProtocolError("session binding has a foreign stable agent")
+            expected_node = (
+                self.target.node.strip().lower()
+                if isinstance(self.target.node, str) and self.target.node.strip()
+                else None
+            )
+            frame_node_raw = frame.get("node")
+            frame_node = (
+                frame_node_raw.strip().lower()
+                if isinstance(frame_node_raw, str) and frame_node_raw.strip()
+                else None
+            )
+            if expected_node is None:
+                if frame_node is not None or frame.get("remote") is True:
+                    raise NexusProtocolError(
+                        "local session binding received a remote peer session"
+                    )
+            elif frame_node != expected_node:
+                raise NexusProtocolError(
+                    f"remote session binding node mismatch: expected {expected_node}, got {frame_node or 'none'}"
+                )
             self._binding_ready.set()
             return
         if frame_type == "queue.snapshot":

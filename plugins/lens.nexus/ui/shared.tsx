@@ -13,8 +13,57 @@ export function HarnessBadge({ kind }: { kind: string | null | undefined }) {
   );
 }
 
-export function Presence({ on }: { on: boolean }) {
+export function Presence({
+  on,
+  presence,
+}: {
+  on: boolean;
+  presence?: string | null;
+}) {
+  if (presence === "unreachable") {
+    return (
+      <span
+        className="nx-presence nx-unreachable"
+        title="Unreachable"
+        aria-label="Unreachable"
+        data-presence="unreachable"
+      />
+    );
+  }
   return <span className={`nx-presence ${on ? "nx-on" : "nx-off"}`} />;
+}
+
+export function NodeBadge({ node }: { node?: string | null }) {
+  const clean = node?.trim().toLowerCase();
+  if (!clean) return null;
+  return (
+    <span
+      className="nx-node-badge"
+      data-testid="nexus-node-badge"
+      title={`Remote node: ${clean}`}
+    >
+      @{clean}
+    </span>
+  );
+}
+
+/** Small corner machine glyph overlay for remote agent avatars (Pliny remote-talk v1). */
+export function RemoteMachineMark({ node }: { node?: string | null }) {
+  const clean = node?.trim().toLowerCase();
+  if (!clean) return null;
+  return (
+    <span
+      className="nx-remote-avatar-mark"
+      data-testid="nexus-remote-avatar-mark"
+      title={`On machine ${clean}`}
+      aria-hidden="true"
+    >
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+        <rect x="2" y="3" width="12" height="8" rx="1.5" />
+        <path d="M6 13.5h4M8 11v2.5" />
+      </svg>
+    </span>
+  );
 }
 
 export function AgentWaitingMark({ count }: { count: number }) {

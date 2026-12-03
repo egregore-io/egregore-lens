@@ -46,6 +46,10 @@ import {
   filterAndSortMembers,
   groupUnlinkedThreads,
   isLivePresence,
+  isRemoteMember,
+  isUnreachablePresence,
+  memberShortName,
+  remoteNodeOf,
   resolveAgentLiveSubagents,
   shortSession,
   visibleMembers,
@@ -56,7 +60,7 @@ import {
 } from "../model";
 import { SubagentListPopover } from "@/ui/features/subagents";
 import { Identicon } from "../identicon";
-import { AgentWaitingMark, Presence } from "../shared";
+import { AgentWaitingMark, Presence, RemoteMachineMark } from "../shared";
 import { agentAttentionEndpoint, laneWaitingCount, subscribeLaneAttention, useLaneWaitingCount } from "../laneAttention";
 import {
   countWaitingMessagesDuringCompaction,
@@ -423,6 +427,7 @@ export function makeRailSection(ui: NexusUi) {
                         ? {
                             agentId: member.agentId,
                             sessionId: member.sessionId,
+                            ...(member.node ? { node: member.node } : {}),
                           }
                         : undefined,
                     )
@@ -450,6 +455,7 @@ export function makeRailSection(ui: NexusUi) {
                 agentId: member.agentId ?? "",
                 sessionId: member.sessionId,
                 ...(peekGateway ? { gatewayUrl: peekGateway } : {}),
+                ...(member.node ? { node: member.node } : {}),
               };
               const resolveMenuOpenTarget = () =>
                 resolveCurrentAgentOpenAuthority({
@@ -460,7 +466,7 @@ export function makeRailSection(ui: NexusUi) {
                 });
               return (
               <AgentRow
-                key={`${member.agentId ?? "agent"}:${member.sessionId}`}
+                key={`${member.node ? `remote:${member.node}:` : ""}${member.agentId ?? "agent"}:${member.sessionId}`}
                 member={member}
                 runtime={runtime}
                 avatarSeed={avatarForMember(member, snapshot.avatars).seed}
@@ -874,6 +880,9 @@ function AgentRow({
   const [menuOpen, setMenuOpen] = useState(false);
   const waitingRequests = useLaneWaitingCount(agentAttentionEndpoint(readOnly ? null : peekScope?.gateway, member));
   const waitingOnYou = waitingRequests > 0;
+  const remoteNode = remoteNodeOf(member);
+  const remoteAgent = isRemoteMember(member);
+  const unreachable = isUnreachablePresence(member.presence);
   if (isRenamingMember(renaming, member)) {
     return (
       <div className="nx-sess-row">
@@ -925,12 +934,14 @@ function AgentRow({
           <button
             type="button"
             className="nx-sess-open nx-agent-card-row"
+            data-unreachable={!readOnly && unreachable ? "true" : undefined}
             onClick={onOpen}
           >
             <span className="nx-agent-ident-wrap">
               <span className="nx-agent-ident">
                 <Identicon name={member.name} />
               </span>
+              <RemoteMachineMark node={remoteNode} />
               {waitingOnYou ? <span className="nx-agent-waiting-dot" aria-hidden="true" /> : null}
               {!readOnly && compaction ? (
                 <span
@@ -943,8 +954,22 @@ function AgentRow({
               ) : null}
             </span>
             <span className="nx-sess-stack">
-              <span className="nx-sess-title">
-                {member.name}
+              <span className="nx-sess-title" title={member.name}>
+                <span className="nx-sess-title-name">
+                  {remoteNode ? (
+                    <>
+                      {memberShortName(member)}
+                      <span
+                        className="nx-at-machine"
+                        data-testid="nexus-node-badge"
+                      >
+                        @{remoteNode}
+                      </span>
+                    </>
+                  ) : (
+                    member.name
+                  )}
+                </span>
                 {!readOnly && waitingCount > 0 ? (
                   <span
                     className="nx-compact-wait nx-rail-compact-wait"
@@ -955,12 +980,25 @@ function AgentRow({
                     <span>{waitingCount}</span>
                   </span>
                 ) : null}
-                {!readOnly && !waitingOnYou && <Presence on={isLivePresence(member.presence)} />}
+                {!readOnly && !waitingOnYou && (
+                  <Presence
+                    on={isLivePresence(member.presence)}
+                    presence={member.presence}
+                  />
+                )}
               </span>
               <span className="nx-sess-sub">
                 {member.agent} / {shortSession(member.sessionId)}
               </span>
-              {!readOnly && member.currentWork?.trim() ? (
+              {!readOnly && unreachable ? (
+                <span
+                  className="nx-sess-sub nx-sess-unreachable"
+                  data-testid={`nexus-rail-unreachable-${member.name}`}
+                  title={agentActivityLine(member)}
+                >
+                  Unreachable
+                </span>
+              ) : !readOnly && member.currentWork?.trim() ? (
                 <span className="nx-sess-activity">
                   {agentActivityLine(member)}
                 </span>
@@ -974,9 +1012,9 @@ function AgentRow({
           <AgentContextMenuContent
             onOpenInMain={onOpenInMain}
             onOpenInRail={onOpenInRail}
-            onRename={onRename}
-            onKill={onKill}
-            onDelete={onDelete}
+            onRename={remoteAgent ? undefined : onRename}
+            onKill={remoteAgent ? undefined : onKill}
+            onDelete={remoteAgent ? undefined : onDelete}
           />
         )}
       </ContextMenu>

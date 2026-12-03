@@ -25,6 +25,7 @@ export type ValidatedAgentOpenTarget = {
     agentId: string;
     sessionId: string;
     gatewayUrl: string;
+    node?: string;
   };
 };
 
@@ -57,18 +58,23 @@ export function resolveCurrentAgentOpenAuthority(args: {
   }
   const agentId = member.agentId?.trim() ?? "";
   const sessionId = member.sessionId?.trim() ?? "";
+  const memberNode = member.node?.trim().toLowerCase() || null;
   if (!agentId || !sessionId) return null;
   const currentMember = snapshot.members.find(
     (candidate) =>
-      candidate.agentId === agentId && candidate.sessionId === sessionId,
+      candidate.agentId === agentId &&
+      candidate.sessionId === sessionId &&
+      (candidate.node?.trim().toLowerCase() || null) === memberNode,
   );
   if (!currentMember) return null;
+  const resolvedNode = currentMember.node?.trim().toLowerCase() || undefined;
   return {
     name: currentMember.name,
     authority: {
       agentId,
       sessionId,
       gatewayUrl: expectedGateway,
+      ...(resolvedNode ? { node: resolvedNode } : {}),
     },
   };
 }
@@ -479,10 +485,11 @@ export function AgentContextMenuContent({
 }: {
   onOpenInMain?: () => void;
   onOpenInRail?: () => void;
-  onRename: () => void;
-  onKill: () => void;
-  onDelete: () => void;
+  onRename?: () => void;
+  onKill?: () => void;
+  onDelete?: () => void;
 }) {
+  const hasMutationActions = Boolean(onRename || onKill || onDelete);
   return (
     <ContextMenuContent>
       {onOpenInMain ? (
@@ -495,13 +502,21 @@ export function AgentContextMenuContent({
           Open agent session in rail
         </ContextMenuItem>
       ) : null}
-      {onOpenInMain || onOpenInRail ? <ContextMenuSeparator /> : null}
-      <ContextMenuItem onSelect={onRename}>Rename agent</ContextMenuItem>
-      <ContextMenuItem onSelect={onKill}>Kill runtime</ContextMenuItem>
-      <ContextMenuSeparator />
-      <ContextMenuItem variant="destructive" onSelect={onDelete}>
-        Delete agent…
-      </ContextMenuItem>
+      {(onOpenInMain || onOpenInRail) && hasMutationActions ? (
+        <ContextMenuSeparator />
+      ) : null}
+      {onRename ? (
+        <ContextMenuItem onSelect={onRename}>Rename agent</ContextMenuItem>
+      ) : null}
+      {onKill ? (
+        <ContextMenuItem onSelect={onKill}>Kill runtime</ContextMenuItem>
+      ) : null}
+      {(onRename || onKill) && onDelete ? <ContextMenuSeparator /> : null}
+      {onDelete ? (
+        <ContextMenuItem variant="destructive" onSelect={onDelete}>
+          Delete agent…
+        </ContextMenuItem>
+      ) : null}
     </ContextMenuContent>
   );
 }

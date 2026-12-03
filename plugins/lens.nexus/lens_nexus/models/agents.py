@@ -14,6 +14,11 @@ class Agent(WireModel):
     name: str
     tier: str | None = None
     disabled: bool
+    remote: bool | None = Field(default=None, exclude_if=lambda value: value is None)
+    node: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    remote_name: str | None = Field(
+        default=None, alias="remoteName", exclude_if=lambda value: value is None
+    )
 
 
 class Runtime(WireModel):
@@ -30,6 +35,8 @@ class Runtime(WireModel):
     capabilities: list[str] | None = None
     model: str | None = None
     model_report: RuntimeModelReport | None = Field(default=None, alias="modelReport")
+    remote: bool | None = Field(default=None, exclude_if=lambda value: value is None)
+    node: str | None = Field(default=None, exclude_if=lambda value: value is None)
     subagents: list[Subagent] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )

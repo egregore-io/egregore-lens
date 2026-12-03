@@ -120,6 +120,31 @@ from lens_nexus_plugin.bridge_models import (
     NexusAgentLaunchArgs,
     NexusAgentLaunchResult,
     NexusAgentLifecycleArgs,
+    NexusLinksListArgs,
+    NexusLinksListResult,
+    NexusLinkDetailResult,
+    NexusLinkUpsertArgs,
+    NexusLinkUpsertResult,
+    NexusLinkActionResult,
+    NexusLinkNodeArgs,
+    NexusLinkInvitesListResult,
+    NexusLinkInviteCreateArgs,
+    NexusLinkInviteCreateResult,
+    NexusLinkInvitePreviewResult,
+    NexusLinkInviteRevokeArgs,
+    NexusLinkAcceptPreviewArgs,
+    NexusLinkAcceptArgs,
+    NexusLinkGrantsListResult,
+    NexusLinkGrantUpsertArgs,
+    NexusLinkGrantUpsertResult,
+    NexusLinkGrantRevokeArgs,
+    NexusLinkGrantsRevokeAllResult,
+    NexusLinkThreadsListResult,
+    NexusLinkThreadArgs,
+    NexusSessionPresenceArgs,
+    NexusSessionPresenceResult,
+    NexusSessionHitlStatusArgs,
+    NexusSessionHitlStatusResult,
     NexusExpectedViewer,
     NexusEmptyArgs,
     NexusHistoryArgs,
@@ -2221,6 +2246,8 @@ class NexusBackend:
         )
 
     async def _enrich_member_affordances(self, member: NexusMember, captured=None) -> None:
+        if member.remote:
+            return
         if not _member_has_nature(member, "agent"):
             return
         agent_ref = member.agent_id or member.name
@@ -2239,7 +2266,8 @@ class NexusBackend:
     ) -> NexusAgentShowResult:
         portable = await (await self._nexus()).agents.show(body.agent_id)
         payload = portable.model_dump(by_alias=True)
-        lens_metadata = await self._lens_agent_affordances(body.agent_id)
+        is_remote = payload.get("agent", {}).get("remote") is True
+        lens_metadata = {} if is_remote else await self._lens_agent_affordances(body.agent_id)
         agent_payload = {
             **payload["agent"],
             "project": lens_metadata.get("project"),
@@ -2840,12 +2868,13 @@ class NexusBackend:
             except lane_history.IpcPayloadTooLargeError as exc:
                 raise PluginCommandError(str(exc), kind="user") from exc
             if viewer and body.agent_id and body.session_id:
+                scoped_viewer = self._scoped_lane_viewer(viewer, body.node)
                 def current():
                     return generation == self._session_source_generation and viewer == self._channel_history_viewer(body.expected_gateway_url)
                 try:
                     await asyncio.to_thread(lane_history.keep_earlier,
                         lane_history.LaneHistoryStore(self._host.storage_dir, body.expected_gateway_url),
-                        (viewer, body.agent_id, body.session_id), page, body.anchor_row_id, current)
+                        (scoped_viewer, body.agent_id, body.session_id), page, body.anchor_row_id, current)
                 except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
                     logger.exception("earlier lane page copy unavailable")
                 gateway, _source = await self._resolve_gateway()
@@ -2976,6 +3005,11 @@ class NexusBackend:
             raise PluginCommandError("Gateway or operator changed; discard stale lane read", kind="user")
         return result
 
+    @staticmethod
+    def _scoped_lane_viewer(viewer: str, node: str | None) -> str:
+        norm = node.strip().lower() if isinstance(node, str) and node.strip() else None
+        return f"{viewer}\x1fnode:{norm}" if norm else viewer
+
     async def _transcript_copy_source(self, body: NexusSessionTranscriptArgs):
         if not body.agent_id or not body.session_id or not body.expected_gateway_url:
             return None
@@ -2983,9 +3017,10 @@ class NexusBackend:
         viewer = self._channel_history_viewer(gateway)
         if not viewer:
             return None
+        scoped_viewer = self._scoped_lane_viewer(viewer, body.node)
         current = self._channel_history_current(gateway, auth, self._session_source_generation, viewer)
         return (lane_history.LaneHistoryStore(self._host.storage_dir, gateway),
-                (viewer, body.agent_id, body.session_id), current,
+                (scoped_viewer, body.agent_id, body.session_id), current,
                 lambda: self._check_captured_source(gateway, auth))
 
     async def session_transcript_cached(
@@ -3065,7 +3100,12 @@ class NexusBackend:
             raise PluginCommandError("Gateway history scope changed; discard stale read", kind="config")
         async def is_current():
             return scope == await self._recording_auth_scope()
-        binding = {"gateway": scope.gateway, "agentId": body.agent_id, "sessionId": body.session_id}
+        binding = {
+            "gateway": scope.gateway,
+            "agentId": body.agent_id,
+            "sessionId": body.session_id,
+            **({"node": body.node} if body.node else {}),
+        }
         try:
             credential = await self._recording_auth.acquire(scope, is_current)
             if not await is_current():
@@ -3130,6 +3170,7 @@ class NexusBackend:
             agent_id=body.agent_id,
             session_id=body.session_id,
             name=body.name,
+            **({"node": body.node} if body.node else {}),
         )
         try:
             catalog = await bound.models()
@@ -3144,7 +3185,10 @@ class NexusBackend:
         generation = self._session_source_generation
         client = await self._source_client(body.expected_gateway_url)
         bound = client.sessions.bind(
-            agent_id=body.agent_id, session_id=body.session_id, name=body.name,
+            agent_id=body.agent_id,
+            session_id=body.session_id,
+            name=body.name,
+            **({"node": body.node} if body.node else {}),
         )
         try:
             result = await bound.configure_model(
@@ -3168,7 +3212,10 @@ class NexusBackend:
         generation = self._session_source_generation
         client = await self._source_client(body.expected_gateway_url)
         bound = client.sessions.bind(
-            agent_id=body.agent_id, session_id=body.session_id, name=body.name,
+            agent_id=body.agent_id,
+            session_id=body.session_id,
+            name=body.name,
+            **({"node": body.node} if body.node else {}),
         )
         try:
             result = await bound.configure_option(
@@ -3207,6 +3254,7 @@ class NexusBackend:
         agent_id: str | None,
         session_id: str | None,
         viewer: str | None,
+        expected_node: str | None = None,
     ) -> bool:
         if not agent_id or not session_id:
             return False
@@ -3215,7 +3263,7 @@ class NexusBackend:
         if not viewer:
             return False
         lookup = getattr(self._observers, "lookup", None)
-        if callable(lookup) and lookup(url, agent_id, session_id) is not None:
+        if callable(lookup) and lookup(url, agent_id, session_id, expected_node) is not None:
             return False
         return getattr(getattr(self, "_host", None), "storage_dir", None) is not None
 
@@ -3244,6 +3292,7 @@ class NexusBackend:
         url: str,
         agent_id: str | None,
         session_id: str | None,
+        expected_node: str | None = None,
     ) -> str | None:
         if not agent_id or not session_id:
             return None
@@ -3251,15 +3300,16 @@ class NexusBackend:
         if not viewer:
             return None
         lookup = getattr(self._observers, "lookup", None)
-        if callable(lookup) and lookup(url, agent_id, session_id) is not None:
+        if callable(lookup) and lookup(url, agent_id, session_id, expected_node) is not None:
             return None
         storage_dir = getattr(getattr(self, "_host", None), "storage_dir", None)
         if storage_dir is None:
             return None
+        scoped_viewer = self._scoped_lane_viewer(viewer, expected_node)
         try:
             return await asyncio.to_thread(
                 lane_history.LaneHistoryStore(storage_dir, url).live_stream_id,
-                (viewer, agent_id, session_id),
+                (scoped_viewer, agent_id, session_id),
             )
         except (OSError, sqlite3.Error, ValueError, TypeError):
             logger.exception("observed stream id read unavailable")
@@ -3272,6 +3322,7 @@ class NexusBackend:
         expected_agent_id: str | None = None,
         *,
         expected_gateway_url: str | None = None,
+        expected_node: str | None = None,
     ):
         """The authed observe reader for a session — the shared socket every
         inbound frame (input, command, commands.list) rides. Requires the
@@ -3325,14 +3376,15 @@ class NexusBackend:
             exact = bool(expected_agent_id and expected_session_id)
             viewer = self._channel_history_viewer(url) if exact else None
             will_await_cache = self._will_await_cached_live_stream_id(
-                url, expected_agent_id, expected_session_id, viewer
+                url, expected_agent_id, expected_session_id, viewer, expected_node
             )
             ensure_kwargs: dict[str, Any] = {
                 "protocols": protocols,
                 "expected_agent_id": expected_agent_id,
+                **({"expected_node": expected_node} if expected_node else {}),
             }
             initial_last_stream_id = await self._cached_live_stream_id(
-                url, expected_agent_id, expected_session_id
+                url, expected_agent_id, expected_session_id, expected_node
             )
             await self._fence_observer_read(
                 url,
@@ -3372,19 +3424,24 @@ class NexusBackend:
                 raise PluginCommandError("Nexus gateway is not configured for this session", kind="upstream")
             self._require_portable_session_write_auth(gateway)
             source_generation = client.sessions.source_generation
-            scope = self._submission_scope(gateway)
-            journal = SubmissionJournal(self._host.storage_dir)
-            fresh = journal.capture(scope, gateway, body.agent_id, body.session_id,
-                                    body.name, client_message_id, "prompt", body.message,
-                                    now=int(time.time() * 1000))
-            if not fresh:
-                # The first process may have died before OR after enqueue.
-                # Neither case permits replaying the stored request.
-                return NexusPromptOutcome(disposition="ack_pending_uncertain",
-                    sessionId=body.session_id, clientMessageId=client_message_id,
-                    sourceGeneration=source_generation)
+            body_node = getattr(body, "node", None)
+            if not body_node:
+                scope = self._submission_scope(gateway)
+                journal = SubmissionJournal(self._host.storage_dir)
+                fresh = journal.capture(scope, gateway, body.agent_id, body.session_id,
+                                        body.name, client_message_id, "prompt", body.message,
+                                        now=int(time.time() * 1000))
+                if not fresh:
+                    # The first process may have died before OR after enqueue.
+                    # Neither case permits replaying the stored request.
+                    return NexusPromptOutcome(disposition="ack_pending_uncertain",
+                        sessionId=body.session_id, clientMessageId=client_message_id,
+                        sourceGeneration=source_generation)
             bound = client.sessions.bind(
-                agent_id=body.agent_id, session_id=body.session_id, name=body.name,
+                agent_id=body.agent_id,
+                session_id=body.session_id,
+                name=body.name,
+                **({"node": body_node} if body_node else {}),
             )
         except SubmissionConflict:
             return NexusPromptOutcome(disposition="ack_pending_uncertain",
@@ -3851,7 +3908,12 @@ class NexusBackend:
                         entry["status"] = "operation_changed"
                     else:
                         journal.accept(scope, record["clientMessageId"], command.command_id)
-                        reader = self._observers.lookup(gateway, body.agent_id, body.session_id)
+                        body_node = getattr(body, "node", None)
+                        reader = (
+                            self._observers.lookup(gateway, body.agent_id, body.session_id, body_node)
+                            if body_node is not None
+                            else self._observers.lookup(gateway, body.agent_id, body.session_id)
+                        )
                         if reader is not None and reader.source_generation == generation:
                             reader.reconcile_queue_snapshot(snapshot.model_dump(by_alias=True))
                         entry.update(command=command.model_dump(by_alias=True, exclude_none=True), status="accepted",
@@ -3912,14 +3974,15 @@ class NexusBackend:
             self._require_portable_session_write_auth(gateway)
             generation = client.sessions.source_generation
             scope = self._submission_scope(gateway)
-            fresh = SubmissionJournal(self._host.storage_dir).capture(
-                scope, gateway, body.agent_id, body.session_id, body.name,
-                client_message_id, "steer", body.message, now=int(time.time() * 1000),
-            )
-            if not fresh:
-                return NexusPromptOutcome(disposition="ack_pending_uncertain",
-                    sessionId=body.session_id, clientMessageId=client_message_id,
-                    sourceGeneration=generation)
+            if not getattr(body, "node", None):
+                fresh = SubmissionJournal(self._host.storage_dir).capture(
+                    scope, gateway, body.agent_id, body.session_id, body.name,
+                    client_message_id, "steer", body.message, now=int(time.time() * 1000),
+                )
+                if not fresh:
+                    return NexusPromptOutcome(disposition="ack_pending_uncertain",
+                        sessionId=body.session_id, clientMessageId=client_message_id,
+                        sourceGeneration=generation)
         except SubmissionConflict:
             return NexusPromptOutcome(disposition="ack_pending_uncertain",
                 sessionId=body.session_id, clientMessageId=client_message_id,
@@ -3950,9 +4013,11 @@ class NexusBackend:
     ) -> NexusSteerResult:
         """Redirect now through the daemon-advertised harness adapter."""
         self._bind_session_stream_emitter(app_handle)
+        body_node = getattr(body, "node", None)
         reader = await self._session_reader(
             body.name or body.agent_id, body.session_id, body.agent_id,
             **({"expected_gateway_url": body.expected_gateway_url} if body.expected_gateway_url is not None else {}),
+            **({"expected_node": body_node} if body_node is not None else {}),
         )
         if generation != self._session_source_generation or scope != self._submission_scope(gateway):
             raise RuntimeError("redirect source changed before dispatch")
@@ -4031,9 +4096,11 @@ class NexusBackend:
         receipt correlates by its clientId echo of our clientMessageId, and
         only state == "completed" is terminal success."""
         self._bind_session_stream_emitter(app_handle)
+        body_node = getattr(body, "node", None)
         reader = await self._session_reader(
             body.name or body.agent_id, body.session_id, body.agent_id,
             **({"expected_gateway_url": body.expected_gateway_url} if body.expected_gateway_url is not None else {}),
+            **({"expected_node": body_node} if body_node is not None else {}),
         )
         client_message_id = (
             body.client_message_id or f"interrupt_{uuid.uuid4().hex}"
@@ -4072,11 +4139,15 @@ class NexusBackend:
             if candidate is not None and candidate.get("state") == "completed":
                 self._validate_session_reply(candidate, body.session_id, client_message_id, "clientId")
                 receipt = candidate
-            if ack is not None and receipt is not None:
+            # Local sessions require BOTH interrupt.ack and the caller-bound
+            # completed command.receipt. Proxied peer interrupts synchronously
+            # await home /api/conversation/interrupt before sending interrupt.ack
+            # and emit no separate command.receipt (Talk-only wire contract).
+            if ack is not None and (receipt is not None or body_node is not None):
                 return NexusInterruptResult(
                     sessionId=ack.get("sessionId"),
                     interrupted=bool(ack.get("interrupted", True)),
-                    commandId=receipt.get("commandId"),
+                    commandId=receipt.get("commandId") if receipt is not None else None,
                 )
             await asyncio.sleep(_COMMAND_POLL_INTERVAL_S)
         raise PluginCommandError(
@@ -4090,9 +4161,11 @@ class NexusBackend:
     ) -> NexusQueueMutationResult:
         """Apply one compare-and-set queue mutation over the mounted lane socket."""
         self._bind_session_stream_emitter(app_handle)
+        body_node = getattr(body, "node", None)
         reader = await self._session_reader(
             body.name or body.agent_id, body.session_id, body.agent_id,
             **({"expected_gateway_url": body.expected_gateway_url} if body.expected_gateway_url is not None else {}),
+            **({"expected_node": body_node} if body_node is not None else {}),
         )
         reader.send_queue_mutation(
             body.action,
@@ -4148,9 +4221,11 @@ class NexusBackend:
         that predates the command surface never answers — that times out here
         and the composer stays pure passthrough (§13.6)."""
         self._bind_session_stream_emitter(app_handle)
+        body_node = getattr(body, "node", None)
         reader = await self._session_reader(
             body.name, body.session_id, body.agent_id,
             **({"expected_gateway_url": body.expected_gateway_url} if body.expected_gateway_url is not None else {}),
+            **({"expected_node": body_node} if body_node is not None else {}),
         )
         cached = reader.catalog()
         if cached is not None:
@@ -4316,9 +4391,11 @@ class NexusBackend:
         return await fenced(pending, generation)
 
     async def _session_command_reader(self, body: NexusCommandArgs):
+        body_node = getattr(body, "node", None)
         return await self._session_reader(
             body.name or body.agent_id, body.session_id, body.agent_id,
             **({"expected_gateway_url": body.expected_gateway_url} if body.expected_gateway_url is not None else {}),
+            **({"expected_node": body_node} if body_node is not None else {}),
         )
 
     async def _run_session_command(
@@ -4382,9 +4459,11 @@ class NexusBackend:
         The gateway runs the real per-harness operation (codex app-server
         `thread/compact/start`; headed PTY sessions get the typed `/compact`)
         and transports without a compaction verb error loudly."""
+        body_node = getattr(body, "node", None)
         return await self.command(
             NexusCommandArgs(name=body.name, agentId=body.agent_id, sessionId=body.session_id, command="compact",
-                **({"expectedGatewayUrl": body.expected_gateway_url} if body.expected_gateway_url is not None else {})), app_handle
+                **({"expectedGatewayUrl": body.expected_gateway_url} if body.expected_gateway_url is not None else {}),
+                **({"node": body_node} if body_node is not None else {})), app_handle
         )
 
     async def send_now(
@@ -4394,9 +4473,11 @@ class NexusBackend:
         Ctrl+X Ctrl+S, agy Alt+M) through its `send_now` command envelope.
 
         Each input is delivered when its matching native user_input arrives."""
+        body_node = getattr(body, "node", None)
         return await self.command(
             NexusCommandArgs(name=body.name, agentId=body.agent_id, sessionId=body.session_id, command="send_now",
-                **({"expectedGatewayUrl": body.expected_gateway_url} if body.expected_gateway_url is not None else {})), app_handle
+                **({"expectedGatewayUrl": body.expected_gateway_url} if body.expected_gateway_url is not None else {}),
+                **({"node": body_node} if body_node is not None else {})), app_handle
         )
 
     async def rename_agent(
@@ -4627,6 +4708,7 @@ class NexusBackend:
         ensure_kwargs: dict[str, Any] = {
             "protocols": protocols,
             "expected_agent_id": body.agent_id,
+            **({"expected_node": body.node} if body.node is not None else {}),
         }
         if initial_last_stream_id is not None:
             ensure_kwargs["initial_last_stream_id"] = initial_last_stream_id
@@ -4654,6 +4736,7 @@ class NexusBackend:
                               tailHasProbedTool=any(event.tool and event.tool.id == body.probe_tool_id for event in events))
         meta = {}
         if body.expected_gateway_url and body.agent_id and body.session_id and viewer:
+            scoped_viewer = self._scoped_lane_viewer(viewer, body.node)
             def current():
                 return generation == self._session_source_generation and self._channel_history_viewer(url) == viewer
             try:
@@ -4661,7 +4744,7 @@ class NexusBackend:
                 # turn activity always come from the current observer.
                 rows, meta = await asyncio.to_thread(lane_history.keep_live,
                     lane_history.LaneHistoryStore(self._host.storage_dir, url),
-                    (viewer, body.agent_id, body.session_id),
+                    (scoped_viewer, body.agent_id, body.session_id),
                     [event.model_dump(by_alias=True) for event in events],
                     body.if_tail_unchanged,
                     current,
@@ -4693,6 +4776,7 @@ class NexusBackend:
             portable = await client.sessions.queue_snapshot(
                 name=body.name, agent_id=body.agent_id, session_id=body.session_id, gateway=body.gateway,
                 **({"client_message_id": body.client_message_id} if body.client_message_id is not None else {}),
+                **({"node": body.node} if body.node is not None else {}),
             )
         except (PluginCommandError, NexusUpstreamError) as err:
             if is_session_not_retained_error(
@@ -4716,7 +4800,11 @@ class NexusBackend:
             payload = portable.model_dump(by_alias=True)
             result = NexusQueueSnapshotResult.model_validate({**payload, "sourceGeneration": source_generation})
             if body.agent_id and body.session_id:
-                reader = self._observers.lookup(client.configured_gateway, body.agent_id, body.session_id)
+                reader = (
+                    self._observers.lookup(client.configured_gateway, body.agent_id, body.session_id, body.node)
+                    if body.node is not None
+                    else self._observers.lookup(client.configured_gateway, body.agent_id, body.session_id)
+                )
                 if reader is not None and reader.source_generation == source_generation:
                     reader.reconcile_queue_snapshot(payload)
             return result
@@ -4852,7 +4940,9 @@ class NexusBackend:
         if body.session_id and body.agent_id and stop_gateway:
             lookup = getattr(self._observers, "lookup", None)
             target_reader = (
-                lookup(stop_gateway, body.agent_id, body.session_id)
+                lookup(stop_gateway, body.agent_id, body.session_id, body.node)
+                if callable(lookup) and body.node is not None
+                else lookup(stop_gateway, body.agent_id, body.session_id)
                 if callable(lookup)
                 else None
             )
@@ -4866,18 +4956,21 @@ class NexusBackend:
                     stop_reader(target_reader)
                     stopped_target = True
         if not stopped_target:
+            stop_node_kwargs = {"expected_node": body.node} if body.node is not None else {}
             if body.session_id:
                 self._observers.stop(
                     body.name,
                     body.session_id,
                     expected_agent_id=body.agent_id,
                     base_url=stop_gateway,
+                    **stop_node_kwargs,
                 )
             else:
                 self._observers.stop(
                     body.name,
                     expected_agent_id=body.agent_id,
                     base_url=stop_gateway,
+                    **stop_node_kwargs,
                 )
         if (
             body.session_id
@@ -4899,6 +4992,7 @@ class NexusBackend:
                     )
 
                 try:
+                    scoped_viewer = self._scoped_lane_viewer(viewer, body.node)
                     serialized = [
                         NexusObserveEvent.model_validate(event).model_dump(
                             by_alias=True
@@ -4908,7 +5002,7 @@ class NexusBackend:
                     await asyncio.to_thread(
                         lane_history.keep_live,
                         lane_history.LaneHistoryStore(storage_dir, stop_gateway),
-                        (viewer, agent_id, session_id),
+                        (scoped_viewer, agent_id, session_id),
                         serialized,
                         None,
                         current,
@@ -4985,6 +5079,267 @@ class NexusBackend:
                 presence=runtime.get("presence", "unknown"), role=agent.get("role"), currentWork=None)
         except (OSError, ValueError, KeyError, TimeoutError, RecursionError) as error:
             raise PluginCommandError("local daemon terminal agent/session is unavailable", kind="not_found") from error
+
+    # -- two-node Gateway peer links (`/api/v1/links`) ------------------------
+
+    @staticmethod
+    def _raise_link_error(error: NexusError) -> NoReturn:
+        if isinstance(error, NexusUpstreamError):
+            detail = error.error_message or str(error)
+            if error.error_code and error.error_code.lower() not in detail.lower():
+                detail = f"[{error.error_code}] {detail}"
+            kind = (
+                "not_found"
+                if error.status_code == 404
+                else "unsupported"
+                if error.status_code == 501
+                else "auth"
+                if error.status_code in (401, 403)
+                else "user"
+                if error.status_code in (400, 409, 410, 422)
+                else "unavailable"
+                if error.status_code == 503
+                else "upstream"
+            )
+            raise PluginCommandError(detail, kind=kind) from None
+        raise PluginCommandError(str(error), kind=error.kind) from None
+
+    async def links_list(
+        self, body: NexusLinksListArgs, app_handle: "AppHandle"
+    ) -> NexusLinksListResult:
+        client = await self._source_client(body.expected_gateway_url)
+        try:
+            page = await client.links.list()
+        except NexusError as error:
+            self._raise_link_error(error)
+        return NexusLinksListResult.model_validate(page.model_dump(by_alias=True))
+
+    async def link_detail(
+        self, body: NexusLinkNodeArgs, app_handle: "AppHandle"
+    ) -> NexusLinkDetailResult:
+        client = await self._source_client(body.expected_gateway_url)
+        try:
+            detail = await client.links.detail(body.node)
+        except NexusError as error:
+            self._raise_link_error(error)
+        return NexusLinkDetailResult.model_validate(detail.model_dump(by_alias=True))
+
+    async def link_upsert(
+        self, body: NexusLinkUpsertArgs, app_handle: "AppHandle"
+    ) -> NexusLinkUpsertResult:
+        client = await self._source_client(body.expected_gateway_url)
+        try:
+            result = await client.links.upsert(
+                node=body.node,
+                url=body.url,
+                token=body.token,
+                mode=body.mode,
+            )
+        except NexusError as error:
+            self._raise_link_error(error)
+        return NexusLinkUpsertResult.model_validate(result.model_dump(by_alias=True))
+
+    async def link_remove(
+        self, body: NexusLinkNodeArgs, app_handle: "AppHandle"
+    ) -> NexusOkResult:
+        client = await self._source_client(body.expected_gateway_url)
+        try:
+            await client.links.remove(body.node)
+        except NexusError as error:
+            self._raise_link_error(error)
+        return NexusOkResult()
+
+    async def link_approve(
+        self, body: NexusLinkNodeArgs, app_handle: "AppHandle"
+    ) -> NexusLinkActionResult:
+        client = await self._source_client(body.expected_gateway_url)
+        try:
+            result = await client.links.approve(body.node)
+        except NexusError as error:
+            self._raise_link_error(error)
+        return NexusLinkActionResult.model_validate(result.model_dump(by_alias=True))
+
+    async def link_refuse(
+        self, body: NexusLinkNodeArgs, app_handle: "AppHandle"
+    ) -> NexusLinkActionResult:
+        client = await self._source_client(body.expected_gateway_url)
+        try:
+            result = await client.links.refuse(body.node)
+        except NexusError as error:
+            self._raise_link_error(error)
+        return NexusLinkActionResult.model_validate(result.model_dump(by_alias=True))
+
+    async def link_invites_list(
+        self, body: NexusLinksListArgs, app_handle: "AppHandle"
+    ) -> NexusLinkInvitesListResult:
+        client = await self._source_client(body.expected_gateway_url)
+        try:
+            page = await client.links.list_invites()
+        except NexusError as error:
+            self._raise_link_error(error)
+        return NexusLinkInvitesListResult.model_validate(page.model_dump(by_alias=True))
+
+    async def link_invite_create(
+        self, body: NexusLinkInviteCreateArgs, app_handle: "AppHandle"
+    ) -> NexusLinkInviteCreateResult:
+        client = await self._source_client(body.expected_gateway_url)
+        try:
+            result = await client.links.create_invite(
+                node=body.node,
+                mode=body.mode,
+                owner_name=body.owner_name,
+                expires_in_ms=body.expires_in_ms,
+                public_url=body.public_url,
+                grants=body.grants,
+            )
+        except NexusError as error:
+            self._raise_link_error(error)
+        return NexusLinkInviteCreateResult.model_validate(result.model_dump(by_alias=True))
+
+    async def link_invite_revoke(
+        self, body: NexusLinkInviteRevokeArgs, app_handle: "AppHandle"
+    ) -> NexusOkResult:
+        client = await self._source_client(body.expected_gateway_url)
+        try:
+            await client.links.revoke_invite(body.invite_id)
+        except NexusError as error:
+            self._raise_link_error(error)
+        return NexusOkResult()
+
+    async def link_accept_preview(
+        self, body: NexusLinkAcceptPreviewArgs, app_handle: "AppHandle"
+    ) -> NexusLinkInvitePreviewResult:
+        client = await self._source_client(body.expected_gateway_url)
+        try:
+            result = await client.links.preview_invite(
+                invite_code=body.invite_code,
+                probe_remote=body.probe_remote,
+            )
+        except NexusError as error:
+            self._raise_link_error(error)
+        return NexusLinkInvitePreviewResult.model_validate(result.model_dump(by_alias=True))
+
+    async def link_accept(
+        self, body: NexusLinkAcceptArgs, app_handle: "AppHandle"
+    ) -> NexusLinkUpsertResult:
+        client = await self._source_client(body.expected_gateway_url)
+        try:
+            result = await client.links.accept_invite(
+                invite_code=body.invite_code,
+                node=body.node,
+                url=body.url,
+                token=body.token,
+                mode=body.mode,
+            )
+        except NexusError as error:
+            self._raise_link_error(error)
+        return NexusLinkUpsertResult.model_validate(result.model_dump(by_alias=True))
+
+    async def link_grants_list(
+        self, body: NexusLinkNodeArgs, app_handle: "AppHandle"
+    ) -> NexusLinkGrantsListResult:
+        client = await self._source_client(body.expected_gateway_url)
+        try:
+            page = await client.links.list_grants(body.node)
+        except NexusError as error:
+            self._raise_link_error(error)
+        return NexusLinkGrantsListResult.model_validate(page.model_dump(by_alias=True))
+
+    async def link_grant_upsert(
+        self, body: NexusLinkGrantUpsertArgs, app_handle: "AppHandle"
+    ) -> NexusLinkGrantUpsertResult:
+        client = await self._source_client(body.expected_gateway_url)
+        try:
+            result = await client.links.upsert_grant(
+                body.node,
+                subject_kind=body.subject_kind,
+                subject_id=body.subject_id,
+                capabilities=body.capabilities,
+            )
+        except NexusError as error:
+            self._raise_link_error(error)
+        return NexusLinkGrantUpsertResult.model_validate(result.model_dump(by_alias=True))
+
+    async def link_grant_revoke(
+        self, body: NexusLinkGrantRevokeArgs, app_handle: "AppHandle"
+    ) -> NexusOkResult:
+        client = await self._source_client(body.expected_gateway_url)
+        try:
+            await client.links.revoke_grant(
+                body.node,
+                subject_kind=body.subject_kind,
+                subject_id=body.subject_id,
+            )
+        except NexusError as error:
+            self._raise_link_error(error)
+        return NexusOkResult()
+
+    async def link_grants_revoke_all(
+        self, body: NexusLinkNodeArgs, app_handle: "AppHandle"
+    ) -> NexusLinkGrantsRevokeAllResult:
+        client = await self._source_client(body.expected_gateway_url)
+        try:
+            result = await client.links.revoke_all_grants(body.node)
+        except NexusError as error:
+            self._raise_link_error(error)
+        return NexusLinkGrantsRevokeAllResult.model_validate(result.model_dump(by_alias=True))
+
+    async def link_threads_list(
+        self, body: NexusLinkNodeArgs, app_handle: "AppHandle"
+    ) -> NexusLinkThreadsListResult:
+        client = await self._source_client(body.expected_gateway_url)
+        try:
+            page = await client.links.list_threads(body.node)
+        except NexusError as error:
+            self._raise_link_error(error)
+        return NexusLinkThreadsListResult.model_validate(page.model_dump(by_alias=True))
+
+    async def link_thread_share(
+        self, body: NexusLinkThreadArgs, app_handle: "AppHandle"
+    ) -> NexusOkResult:
+        client = await self._source_client(body.expected_gateway_url)
+        try:
+            await client.links.share_thread(body.node, thread=body.thread)
+        except NexusError as error:
+            self._raise_link_error(error)
+        return NexusOkResult()
+
+    async def link_thread_unshare(
+        self, body: NexusLinkThreadArgs, app_handle: "AppHandle"
+    ) -> NexusOkResult:
+        client = await self._source_client(body.expected_gateway_url)
+        try:
+            await client.links.unshare_thread(body.node, thread=body.thread)
+        except NexusError as error:
+            self._raise_link_error(error)
+        return NexusOkResult()
+
+    async def session_presence(
+        self, body: NexusSessionPresenceArgs, app_handle: "AppHandle"
+    ) -> NexusSessionPresenceResult:
+        client = await self._source_client(body.expected_gateway_url)
+        try:
+            result = await client.links.session_presence(
+                body.session_id,
+                agent_id=body.agent_id,
+            )
+        except NexusError as error:
+            self._raise_link_error(error)
+        return NexusSessionPresenceResult.model_validate(result.model_dump(by_alias=True))
+
+    async def session_hitl_status(
+        self, body: NexusSessionHitlStatusArgs, app_handle: "AppHandle"
+    ) -> NexusSessionHitlStatusResult:
+        client = await self._source_client(body.expected_gateway_url)
+        try:
+            result = await client.links.session_hitl_status(
+                body.session_id,
+                agent_id=body.agent_id,
+                node=body.node,
+            )
+        except NexusError as error:
+            self._raise_link_error(error)
+        return NexusSessionHitlStatusResult.model_validate(result.model_dump(by_alias=True))
 
     async def terminal_attach(
         self, body: NexusTerminalAttachArgs, app_handle: "AppHandle"
@@ -5255,6 +5610,26 @@ def register(host: BackendHost) -> None:
     host.command(backend.notify_quota)
     host.command(backend.list_active_agents)
     host.command(backend.observe_stop)
+    host.command(backend.links_list)
+    host.command(backend.link_detail)
+    host.command(backend.link_upsert)
+    host.command(backend.link_remove)
+    host.command(backend.link_approve)
+    host.command(backend.link_refuse)
+    host.command(backend.link_invites_list)
+    host.command(backend.link_invite_create)
+    host.command(backend.link_invite_revoke)
+    host.command(backend.link_accept_preview)
+    host.command(backend.link_accept)
+    host.command(backend.link_grants_list)
+    host.command(backend.link_grant_upsert)
+    host.command(backend.link_grant_revoke)
+    host.command(backend.link_grants_revoke_all)
+    host.command(backend.link_threads_list)
+    host.command(backend.link_thread_share)
+    host.command(backend.link_thread_unshare)
+    host.command(backend.session_presence)
+    host.command(backend.session_hitl_status)
     host.command(backend.terminal_attach)
     host.command(backend.terminal_start)
     host.command(backend.terminal_input)

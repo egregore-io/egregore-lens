@@ -3399,3 +3399,556 @@ button.nx-project-link-main:focus-visible {
 .nx-adp-muted {
   color: var(--lens-text-muted);
 }
+
+/* -- T-894: remote agents, unreachable state, and Machines UI (Pliny v1) --- */
+
+.nx-node-badge {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  max-width: 120px;
+  padding: 0 6px;
+  border-radius: var(--lens-radius-sm, 4px);
+  border: 1px solid var(--lens-border-subtle);
+  background: var(--lens-bg-hover);
+  color: var(--lens-text-secondary);
+  font-family: var(--lens-font-mono);
+  font-size: calc(var(--lens-font-ui-size) * 0.72);
+  line-height: 1.45;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nx-at-machine {
+  color: var(--lens-text-muted);
+  font-weight: 400;
+}
+
+.nx-remote-av-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.nx-remote-avatar-mark {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  width: 12px;
+  height: 12px;
+  border-radius: var(--lens-radius-xs, 3px);
+  background: var(--lens-bg-base);
+  border: 1px solid var(--lens-border-subtle);
+  color: var(--lens-text-secondary);
+  display: inline-grid;
+  place-items: center;
+  pointer-events: none;
+}
+
+.nx-remote-avatar-mark svg {
+  width: 9px;
+  height: 9px;
+}
+
+.nx-sess-title-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nx-sess-open[data-unreachable="true"] {
+  opacity: 0.55;
+}
+
+.nx-presence.nx-unreachable {
+  background: transparent;
+  border: 1.5px solid var(--lens-text-muted);
+  box-sizing: border-box;
+}
+
+.nx-sess-unreachable {
+  color: var(--lens-text-muted);
+}
+
+.nx-unreachable-pill {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  padding: 0 6px;
+  border-radius: var(--lens-radius-sm, 4px);
+  border: 1px solid var(--lens-border-subtle);
+  background: var(--lens-bg-hover);
+  color: var(--lens-warn, var(--lens-text-secondary));
+  font-size: calc(var(--lens-font-ui-size) * 0.72);
+  line-height: 1.45;
+}
+
+.nx-person-row[data-unreachable="true"]:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.nx-remote-unreachable-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--lens-space-2, 8px);
+}
+
+.nx-links-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--lens-space-4, 16px);
+}
+
+.nx-crumb {
+  display: flex;
+  align-items: center;
+  gap: var(--lens-space-1, 4px);
+  margin-bottom: var(--lens-space-2, 8px);
+  font-size: calc(var(--lens-font-ui-size) * 0.82);
+  color: var(--lens-text-muted);
+}
+
+.nx-links-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--lens-space-2, 8px);
+  margin-bottom: var(--lens-space-2, 8px);
+}
+
+.nx-links-title-row {
+  display: flex;
+  align-items: center;
+  gap: var(--lens-space-2, 8px);
+  min-width: 0;
+}
+
+.nx-links-title-row h3 {
+  margin: 0;
+}
+
+.nx-links-lede {
+  margin: 0 0 var(--lens-space-3, 12px);
+  font-size: calc(var(--lens-font-ui-size) * 0.86);
+  color: var(--lens-text-secondary);
+}
+
+.nx-links-submeta {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--lens-space-1, 4px);
+  font-size: calc(var(--lens-font-ui-size) * 0.8);
+  color: var(--lens-text-muted);
+}
+
+.nx-links-submeta code {
+  font-family: var(--lens-font-mono);
+  color: var(--lens-text-secondary);
+}
+
+.nx-links-header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--lens-space-2, 8px);
+}
+
+.nx-sec-label {
+  margin: var(--lens-space-4, 16px) 0 var(--lens-space-2, 8px);
+  font-family: var(--lens-font-mono);
+  font-size: calc(var(--lens-font-ui-size) * 0.72);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--lens-text-secondary);
+}
+
+.nx-machines-list {
+  border: 1px solid var(--lens-border-subtle);
+  border-radius: var(--lens-radius-md, 8px);
+  background: var(--lens-bg-surface);
+  overflow: hidden;
+}
+
+.nx-machine-row {
+  display: flex;
+  align-items: center;
+  gap: var(--lens-space-3, 12px);
+  width: 100%;
+  padding: var(--lens-space-2, 8px) var(--lens-space-3, 12px);
+  border: 0;
+  border-bottom: 1px solid var(--lens-border-subtle);
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.nx-machine-row:last-child {
+  border-bottom: 0;
+}
+
+.nx-machine-row:hover {
+  background: var(--lens-bg-hover);
+}
+
+.nx-machine-row--self,
+.nx-machine-row--invite {
+  cursor: default;
+}
+
+.nx-machine-row--self:hover,
+.nx-machine-row--invite:hover {
+  background: transparent;
+}
+
+.nx-machine-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--lens-radius-sm, 6px);
+  background: var(--lens-bg-hover);
+  color: var(--lens-text-secondary);
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+}
+
+.nx-machine-icon--lg {
+  width: 34px;
+  height: 34px;
+}
+
+.nx-machine-copy {
+  flex: 1;
+  min-width: 0;
+}
+
+.nx-machine-copy b {
+  display: block;
+  color: var(--lens-text-primary);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nx-machine-copy span {
+  display: block;
+  font-size: calc(var(--lens-font-ui-size) * 0.8);
+  color: var(--lens-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nx-link-pill {
+  flex: none;
+  padding: 2px 7px;
+  border-radius: var(--lens-radius-sm, 6px);
+  border: 1px solid var(--lens-border-subtle);
+  background: var(--lens-bg-hover);
+  color: var(--lens-text-secondary);
+  font-family: var(--lens-font-mono);
+  font-size: calc(var(--lens-font-ui-size) * 0.72);
+  white-space: nowrap;
+}
+
+.nx-machine-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  font-size: calc(var(--lens-font-ui-size) * 0.8);
+  color: var(--lens-text-secondary);
+  white-space: nowrap;
+}
+
+.nx-machine-status[data-tone="warn"] {
+  color: var(--lens-warn, var(--lens-text-secondary));
+}
+
+.nx-link-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--lens-radius-full, 999px);
+  background: var(--lens-text-muted);
+  flex: none;
+}
+
+.nx-link-status-dot[data-status="connected"] {
+  background: var(--lens-success, var(--lens-accent-text));
+}
+
+.nx-link-status-dot[data-status="connecting"],
+.nx-link-status-dot[data-status="disconnected"],
+.nx-link-status-dot[data-status="error"] {
+  background: var(--lens-warn, var(--lens-text-secondary));
+}
+
+.nx-grant-row {
+  display: flex;
+  align-items: center;
+  gap: var(--lens-space-2, 8px);
+  padding: var(--lens-space-2, 8px) var(--lens-space-3, 12px);
+  border-bottom: 1px solid var(--lens-border-subtle);
+  min-width: 0;
+}
+
+.nx-grant-row:last-child {
+  border-bottom: 0;
+}
+
+.nx-grant-av {
+  width: 22px;
+  height: 22px;
+  border-radius: var(--lens-radius-sm, 5px);
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.nx-grant-copy {
+  flex: 1;
+  min-width: 0;
+}
+
+.nx-grant-copy b {
+  display: block;
+  color: var(--lens-text-primary);
+  font-weight: 500;
+}
+
+.nx-grant-copy span {
+  display: block;
+  font-size: calc(var(--lens-font-ui-size) * 0.8);
+  color: var(--lens-text-muted);
+}
+
+.nx-switch {
+  width: 30px;
+  height: 18px;
+  border-radius: var(--lens-radius-full, 999px);
+  border: 1px solid var(--lens-border-subtle);
+  background: var(--lens-bg-hover);
+  position: relative;
+  flex: none;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.nx-switch::after {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: var(--lens-radius-full, 999px);
+  background: var(--lens-text-secondary);
+  transition: transform 0.15s ease, background 0.15s ease;
+}
+
+.nx-switch[data-on="true"] {
+  background: var(--lens-text-primary);
+  border-color: var(--lens-text-primary);
+}
+
+.nx-switch[data-on="true"]::after {
+  transform: translateX(12px);
+  background: var(--lens-bg-base);
+}
+
+.nx-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--lens-radius-md, 8px);
+  background: var(--lens-bg-hover);
+  border: 1px solid var(--lens-border-subtle);
+}
+
+.nx-seg button {
+  padding: 4px 10px;
+  border: 0;
+  border-radius: var(--lens-radius-sm, 6px);
+  background: transparent;
+  color: var(--lens-text-secondary);
+  font-size: calc(var(--lens-font-ui-size) * 0.82);
+  cursor: pointer;
+}
+
+.nx-seg button[data-on="true"] {
+  background: var(--lens-bg-surface);
+  color: var(--lens-text-primary);
+  font-weight: 500;
+}
+
+.nx-links-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--lens-space-3, 12px);
+  margin-top: var(--lens-space-3, 12px);
+}
+
+.nx-links-modal-copy {
+  margin: 0;
+  font-size: calc(var(--lens-font-ui-size) * 0.84);
+  color: var(--lens-text-secondary);
+}
+
+.nx-links-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: var(--lens-space-2, 8px);
+}
+
+.nx-links-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--lens-space-1, 4px);
+  font-size: calc(var(--lens-font-ui-size) * 0.82);
+  color: var(--lens-text-secondary);
+}
+
+.nx-links-field input,
+.nx-links-field select,
+.nx-links-field textarea {
+  width: 100%;
+  padding: var(--lens-space-1, 6px) var(--lens-space-2, 8px);
+  border-radius: var(--lens-radius-sm, 6px);
+  border: 1px solid var(--lens-border-subtle);
+  background: var(--lens-bg-base);
+  color: var(--lens-text-primary);
+  font: inherit;
+}
+
+.nx-links-field textarea {
+  font-family: var(--lens-font-mono);
+  resize: none;
+}
+
+.nx-codebox {
+  padding: var(--lens-space-2, 10px);
+  border-radius: var(--lens-radius-md, 8px);
+  border: 1px dashed var(--lens-border-strong, var(--lens-border-subtle));
+  background: var(--lens-bg-base);
+  color: var(--lens-text-primary);
+  font-family: var(--lens-font-mono);
+  font-size: calc(var(--lens-font-ui-size) * 0.82);
+  word-break: break-all;
+}
+
+.nx-links-note {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--lens-space-2, 8px);
+  margin-top: var(--lens-space-2, 8px);
+  padding: var(--lens-space-2, 8px) var(--lens-space-3, 10px);
+  border-radius: var(--lens-radius-md, 8px);
+  border: 1px solid var(--lens-border-subtle);
+  background: var(--lens-bg-hover);
+  color: var(--lens-text-secondary);
+  font-size: calc(var(--lens-font-ui-size) * 0.82);
+}
+
+.nx-links-note--warn {
+  color: var(--lens-warn, var(--lens-text-primary));
+}
+
+.nx-links-note--bad {
+  color: var(--lens-danger, var(--lens-text-primary));
+}
+
+.nx-links-undo-btn {
+  margin-left: auto;
+  flex: none;
+}
+
+.nx-links-manual-toggle {
+  align-self: flex-start;
+  font-size: calc(var(--lens-font-ui-size) * 0.8);
+}
+
+.nx-links-footer-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--lens-space-2, 8px);
+  margin-top: var(--lens-space-4, 16px);
+}
+
+.nx-btn-danger-text {
+  color: var(--lens-danger, var(--lens-text-primary));
+}
+
+.nx-machine-status[data-tone="bad"] {
+  color: var(--lens-danger, var(--lens-text-secondary));
+}
+
+.nx-machine-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--lens-space-1, 6px);
+  flex: none;
+}
+
+.nx-machine-inuse-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  padding: 2px 7px;
+  border-radius: var(--lens-radius-sm, 6px);
+  border: 1px solid var(--lens-border-subtle);
+  background: var(--lens-bg-hover);
+  color: var(--lens-success, var(--lens-text-primary));
+  font-size: calc(var(--lens-font-ui-size) * 0.74);
+  white-space: nowrap;
+}
+
+.nx-remote-mode-chip,
+.nx-session-presence-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: var(--lens-radius-sm, 6px);
+  border: 1px solid var(--lens-border-subtle);
+  background: var(--lens-bg-hover);
+  color: var(--lens-text-secondary);
+  font-size: calc(var(--lens-font-ui-size) * 0.75);
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+button.nx-remote-mode-chip,
+button.nx-session-presence-chip {
+  cursor: pointer;
+}
+
+button.nx-remote-mode-chip:hover,
+button.nx-session-presence-chip:hover {
+  background: var(--lens-bg-surface);
+  color: var(--lens-text-primary);
+}
+
+.nx-session-presence-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--lens-radius-full, 999px);
+  background: var(--lens-success, var(--lens-accent-text));
+  flex: none;
+}
+
+.nx-remote-hitl-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--lens-space-2, 8px);
+}

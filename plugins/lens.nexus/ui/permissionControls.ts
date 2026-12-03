@@ -162,7 +162,44 @@ function permissionControl(
   canAnswer: boolean,
   reply: HookRequestStore["reply"],
   preferDiff: boolean,
+  viewerOwnsSession = true,
+  ownerName?: string | null,
 ): ControlRequestContract {
+  // Pliny must-hold (remote-talk v1): a permission request in a remote session
+  // the viewer does not own is NEVER drawn with Allow, Deny, or Cancel buttons.
+  if (!viewerOwnsSession) {
+    const waitingTitle = ownerName?.trim()
+      ? `Waiting for ${ownerName.trim()} to approve`
+      : "Waiting on its owner";
+    return {
+      id: request.requestId,
+      key: controlRequestKey(request),
+      targetId: request.agentId,
+      sessionId: request.sessionId,
+      purpose: "tool_permission",
+      audience: "user",
+      placement: "dock",
+      resolution: null,
+      answering: true,
+      instructions: waitingTitle,
+      allowedActions: [],
+      metadata: { ownerOnlyBlocked: true },
+      presentation: {
+        kind: "permission",
+        kicker: `${agentLabel} · ${request.harness}`,
+        title: waitingTitle,
+        detail: ownerName?.trim()
+          ? `Only ${ownerName.trim()} can answer permission prompts for this session.`
+          : "Only the session owner can answer permission prompts for this session.",
+        actionLabels: {},
+        actionTones: {},
+        actionShortcuts: {},
+      },
+      async respond() {
+        throw new Error("Only the session owner can answer permission prompts.");
+      },
+    };
+  }
   // Persistent approval requires an explicit, scoped Lens rule.
   const options = request.options.filter((option) => option.kind !== "allow_always");
   const allowedActions = options.map((option) => option.optionId);
@@ -186,6 +223,9 @@ function permissionControl(
   const actionShortcuts = Object.fromEntries(
     options.slice(0, 4).map((option, index) => [option.optionId, String(index + 1)]),
   );
+  const promptedKicker = request.promptedBy
+    ? `${agentLabel} · ${request.harness} · asked while ${request.promptedBy.callerQualified} was prompting · Only you can answer`
+    : `${agentLabel} · ${request.harness}`;
   return {
     id: request.requestId,
     key: controlRequestKey(request),
@@ -198,10 +238,10 @@ function permissionControl(
     answering: request.submitting || !canAnswer,
     instructions: request.toolCall.title,
     allowedActions: [...allowedActions, cancel],
-    metadata: {},
+    metadata: request.promptedBy ? { promptedBy: request.promptedBy } : {},
     presentation: {
       kind: "permission",
-      kicker: `${agentLabel} · ${request.harness}`,
+      kicker: promptedKicker,
       title: formatPermissionTitle(request.toolCall),
       detail: extractControlCommandPreview(request.toolCall.rawInput),
       actionLabels,
@@ -421,10 +461,28 @@ export function buildPermissionControl(
   agentLabel: string,
   canAnswer: boolean,
   reply: HookRequestStore["reply"],
-  { showDeadline = true, preferDiff = false } = {},
+  {
+    showDeadline = true,
+    preferDiff = false,
+    viewerOwnsSession = true,
+    ownerName,
+  }: {
+    showDeadline?: boolean;
+    preferDiff?: boolean;
+    viewerOwnsSession?: boolean;
+    ownerName?: string | null;
+  } = {},
 ): ControlRequestContract {
   const control = request.method === "session/request_permission"
-    ? permissionControl(request, agentLabel, canAnswer, reply, preferDiff)
+    ? permissionControl(
+        request,
+        agentLabel,
+        canAnswer,
+        reply,
+        preferDiff,
+        viewerOwnsSession,
+        ownerName,
+      )
     : request.mode === "form"
       ? formElicitationControl(request, agentLabel, canAnswer, reply)
       : signInControl(request, agentLabel, canAnswer, reply);
@@ -437,8 +495,15 @@ export function permissionRuleConfirmation(
   request: LaneHookRequest,
   canAnswer: boolean,
   alwaysAllow: HookRequestStore["alwaysAllow"],
+  viewerOwnsSession = true,
 ): PermissionRuleConfirmation | undefined {
-  if (request.method !== "session/request_permission" || !canAnswer || request.submitting || !request.ruleOffer) {
+  if (
+    !viewerOwnsSession ||
+    request.method !== "session/request_permission" ||
+    !canAnswer ||
+    request.submitting ||
+    !request.ruleOffer
+  ) {
     return undefined;
   }
   const { projectId, toolId, actionDigest, commandLabel } = request.ruleOffer;
@@ -462,6 +527,9 @@ export function usePermissionControls(
   /** Sends late answers to this lane's agent as ordinary messages. */
   sendLateAnswer?: SendLateAnswer,
   lateAnswerRuntimeId?: string,
+  /** False for non-owned remote sessions (Talk-only peers): never render Allow/Deny buttons. */
+  viewerOwnsSession = true,
+  ownerName?: string | null,
 ) {
   useEffect(() => (lane ? store.watchLane(lane) : undefined), [lane, store]);
   const snapshot = useCallback(() => (lane ? store.forLane(lane) : EMPTY), [lane, store]);
@@ -484,6 +552,9 @@ export function usePermissionControls(
     if (!lane) return undefined;
     const reply: HookRequestStore["reply"] = async (request, answer) => {
       if (!binding.active) throw new Error("This lane is no longer active.");
+      if (!viewerOwnsSession && request.method === "session/request_permission") {
+        throw new Error("Only the session owner can answer permission prompts.");
+      }
       return store.reply(request, answer);
     };
     const pending = rows.filter((request) => request.state === "pending");
@@ -492,7 +563,12 @@ export function usePermissionControls(
         (codexGaveUp(row) || isCodexNeutralResolution(row)) && lateAnswerStates.get(row) !== "handled",
     );
     const requests = [
-      ...pending.map((request) => buildPermissionControl(request, agentLabel, canAnswer, reply)),
+      ...pending.map((request) =>
+        buildPermissionControl(request, agentLabel, canAnswer, reply, {
+          viewerOwnsSession,
+          ownerName,
+        }),
+      ),
       ...lateAnswers.map((request) => {
         const send = canAnswer && sendLateAnswer &&
           (lateAnswerRuntimeId === undefined || request.runtimeId === lateAnswerRuntimeId)
@@ -517,10 +593,15 @@ export function usePermissionControls(
     const settledNotice = requests.length === 0 ? buildSettledNotice(rows) : null;
     const ruleOffers: PermissionRuleConfirmation[] = [];
     for (const request of pending) {
-      const offer = permissionRuleConfirmation(request, canAnswer, (captured) => {
-        if (!binding.active) throw new Error("This lane is no longer active.");
-        return store.alwaysAllow(captured);
-      });
+      const offer = permissionRuleConfirmation(
+        request,
+        canAnswer,
+        (captured) => {
+          if (!binding.active) throw new Error("This lane is no longer active.");
+          return store.alwaysAllow(captured);
+        },
+        viewerOwnsSession,
+      );
       if (offer) ruleOffers.push(offer);
     }
     const ruleSettlements = rows.flatMap((request) =>
@@ -529,5 +610,5 @@ export function usePermissionControls(
         : [],
     );
     return { requests, settledNotice, ruleOffers, ruleSettlements };
-  }, [rows, lane, agentLabel, canAnswer, binding, store, sendLateAnswer, lateAnswerRuntimeId, lateAnswerRevision]);
+  }, [rows, lane, agentLabel, canAnswer, binding, store, sendLateAnswer, lateAnswerRuntimeId, lateAnswerRevision, viewerOwnsSession, ownerName]);
 }

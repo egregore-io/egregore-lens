@@ -7,6 +7,9 @@ import { useNexusSnapshot } from "../hooks";
 import type { NexusUi } from "../runtime";
 import {
   isLivePresence,
+  isUnreachablePresence,
+  memberShortName,
+  remoteNodeOf,
   resolveAgentLiveSubagents,
   runtimeCapabilities,
   runtimeForMember,
@@ -14,7 +17,7 @@ import {
   visibleMembers,
 } from "../model";
 import { SubagentListPopover } from "@/ui/features/subagents";
-import { HarnessBadge, Presence } from "../shared";
+import { HarnessBadge, NodeBadge, Presence, RemoteMachineMark } from "../shared";
 import { Identicon } from "../identicon";
 import { avatarForMember } from "../store";
 import { countWaitingMessagesDuringCompaction } from "../sessionStreamStore";
@@ -60,6 +63,7 @@ export function AgentsGrid({ ui }: { ui: NexusUi }) {
           memberPresence: member.presence,
           runtime: exactRuntime,
         });
+        const remoteNode = remoteNodeOf(member);
         const laneKey =
           compactionLive &&
           ui.sessionStream &&
@@ -67,7 +71,11 @@ export function AgentsGrid({ ui }: { ui: NexusUi }) {
             ? ui.sessionLaneKey(
                 member.name,
                 member.agentId && member.sessionId
-                  ? { agentId: member.agentId, sessionId: member.sessionId }
+                  ? {
+                      agentId: member.agentId,
+                      sessionId: member.sessionId,
+                      ...(remoteNode ? { node: remoteNode } : {}),
+                    }
                   : undefined,
               )
             : null;
@@ -81,20 +89,36 @@ export function AgentsGrid({ ui }: { ui: NexusUi }) {
                 ui.sessionStream.isQueueCommandDismissed(laneKey, id),
               )
             : 0;
+        const unreachable = isUnreachablePresence(member.presence);
         return (
           <div
             className="nx-agent-card"
-            key={`${member.agentId ?? "agent"}:${member.sessionId}`}
+            key={`${remoteNode ? `remote:${remoteNode}:` : ""}${member.agentId ?? "agent"}:${member.sessionId}`}
           >
             <div className="nx-agent-head">
-              <span className="nx-agent-av">
+              <span className="nx-agent-av nx-remote-av-wrap">
                 <Identicon
                   name={avatarForMember(member, snapshot.avatars).seed}
                 />
+                <RemoteMachineMark node={remoteNode} />
               </span>
-              <b>{member.name}</b>
+              <b title={member.name}>{remoteNode ? memberShortName(member) : member.name}</b>
+              <NodeBadge node={remoteNode} />
               <HarnessBadge kind={member.agent} />
-              {!offline && <Presence on={isLivePresence(member.presence)} />}
+              {!offline && (
+                <Presence
+                  on={isLivePresence(member.presence)}
+                  presence={member.presence}
+                />
+              )}
+              {!offline && unreachable ? (
+                <span
+                  className="nx-unreachable-pill"
+                  data-testid={`nexus-agent-card-unreachable-${member.name}`}
+                >
+                  Unreachable
+                </span>
+              ) : null}
               {member.role ? (
                 <span className="nx-lane-tag">{member.role}</span>
               ) : null}
@@ -147,6 +171,7 @@ export function AgentsGrid({ ui }: { ui: NexusUi }) {
                   ui.openAgentSession(member.name, {
                     agentId: member.agentId ?? "",
                     sessionId: member.sessionId,
+                    ...(remoteNode ? { node: remoteNode } : {}),
                   })
                 }
               >

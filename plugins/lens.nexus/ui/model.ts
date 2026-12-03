@@ -50,6 +50,12 @@ export type NexusMember = {
   project?: string | null;
   presence: string;
   currentWork: string | null;
+  /** True when projected from a linked remote Nexus Gateway node (T-894). */
+  remote?: boolean | null;
+  /** Peer node slug when projected from a linked remote Gateway (e.g. "laptop"). */
+  node?: string | null;
+  /** Unqualified remote agent name on its home node (e.g. "bob" for "bob@laptop"). */
+  remoteName?: string | null;
   subagents?: readonly NexusSubagent[];
 };
 
@@ -75,6 +81,10 @@ export type NexusRuntime = {
   model?: string | null;
   /** Canonical optional report; decode before using IPC data as display evidence. */
   modelReport?: unknown;
+  /** True when projected from a linked remote Nexus Gateway node (T-894). */
+  remote?: boolean | null;
+  /** Peer node slug when projected from a linked remote Gateway. */
+  node?: string | null;
   subagents?: readonly NexusSubagent[];
 };
 
@@ -87,41 +97,50 @@ function isRuntimeLiveForSubagents(
 }
 
 export function runtimeForMember(
-  member: Pick<NexusMember, "agentId" | "sessionId" | "name"> | null | undefined,
+  member: Pick<NexusMember, "agentId" | "sessionId" | "name" | "remote" | "node"> | null | undefined,
   runtimes: readonly NexusRuntime[] | null | undefined,
 ): NexusRuntime | null {
   if (!member || !runtimes?.length) return null;
+  const memberNode = remoteNodeOf(member);
+  const memberIsRemote = isRemoteMember(member);
+  const scopedRuntimes = runtimes.filter((row) => {
+    const rowNode = remoteNodeOf(row);
+    const rowIsRemote = Boolean(row.remote || rowNode);
+    if (memberIsRemote !== rowIsRemote) return false;
+    return memberIsRemote ? rowNode === memberNode : true;
+  });
+  if (scopedRuntimes.length === 0) return null;
   const agentId = member.agentId?.trim() || null;
   const sessionId = member.sessionId?.trim() || null;
   if (agentId || sessionId) {
     if (agentId && sessionId) {
-      const exact = runtimes.find(
+      const exact = scopedRuntimes.find(
         (row) => row.agentId === agentId && row.runtimeId === sessionId,
       );
       if (exact) return exact;
     }
     if (agentId) {
       return (
-        runtimes.find(
+        scopedRuntimes.find(
           (row) => row.agentId === agentId && isRuntimeLiveForSubagents(row),
         ) ??
-        runtimes.find((row) => row.agentId === agentId && row.active === true) ??
-        runtimes.find((row) => row.agentId === agentId) ??
+        scopedRuntimes.find((row) => row.agentId === agentId && row.active === true) ??
+        scopedRuntimes.find((row) => row.agentId === agentId) ??
         null
       );
     }
     return (
-      runtimes.find(
+      scopedRuntimes.find(
         (row) => row.runtimeId === sessionId && isRuntimeLiveForSubagents(row),
       ) ??
-      runtimes.find((row) => row.runtimeId === sessionId && row.active === true) ??
-      runtimes.find((row) => row.runtimeId === sessionId) ??
+      scopedRuntimes.find((row) => row.runtimeId === sessionId && row.active === true) ??
+      scopedRuntimes.find((row) => row.runtimeId === sessionId) ??
       null
     );
   }
   const memberName = member.name?.trim();
   if (!memberName) return null;
-  const ownerlessMatches = runtimes.filter(
+  const ownerlessMatches = scopedRuntimes.filter(
     (row) => !row.agentId?.trim() && row.name === memberName,
   );
   return ownerlessMatches.length === 1 ? ownerlessMatches[0]! : null;
@@ -237,6 +256,47 @@ export type NexusStatus = {
  * `busy` is execution state, never a synonym for offline. */
 export function isLivePresence(presence: string | null | undefined): boolean {
   return presence === "online" || presence === "busy";
+}
+
+/** Remote agent whose peer link is disconnected or not yet synced (T-894). */
+export function isUnreachablePresence(presence: string | null | undefined): boolean {
+  return presence === "unreachable";
+}
+
+export function remoteNodeOf(
+  entity: { node?: string | null } | null | undefined,
+): string | null {
+  const value = entity?.node?.trim().toLowerCase();
+  return value ? value : null;
+}
+
+export function isRemoteMember(
+  entity: { remote?: boolean | null; node?: string | null } | null | undefined,
+): boolean {
+  return Boolean(entity && (entity.remote === true || remoteNodeOf(entity) !== null));
+}
+
+export function memberShortName(
+  member: Pick<NexusMember, "name" | "remoteName" | "node">,
+): string {
+  const explicit = member.remoteName?.trim();
+  if (explicit) return explicit;
+  const node = remoteNodeOf(member);
+  if (node) {
+    const suffix = `@${node}`;
+    if (member.name.toLowerCase().endsWith(suffix) && member.name.length > suffix.length) {
+      return member.name.slice(0, -suffix.length);
+    }
+  }
+  return member.name;
+}
+
+export function presenceLabel(presence: string | null | undefined): string {
+  if (isUnreachablePresence(presence)) return "Unreachable";
+  if (presence === "busy") return "Busy";
+  if (presence === "online") return "Online";
+  if (isWaitingPresence(presence)) return "Waiting";
+  return "Offline";
 }
 
 const WAITING_PRESENCE = new Set(["waiting", "needs_input", "awaiting_input"]);
@@ -360,6 +420,11 @@ export function filterAndSortMembers(
     return true;
   });
   return [...visible].sort((left, right) => {
+    // Decision 5 (Pliny remote-talk v1): keep all agents in the one Agents list,
+    // with local agents first and remote agents after them.
+    const leftRemote = isRemoteMember(left) ? 1 : 0;
+    const rightRemote = isRemoteMember(right) ? 1 : 0;
+    if (leftRemote !== rightRemote) return leftRemote - rightRemote;
     const result = left.name.localeCompare(right.name, undefined, {
       sensitivity: "base",
     });
@@ -368,6 +433,10 @@ export function filterAndSortMembers(
 }
 
 export function agentActivityLine(member: NexusMember): string {
+  if (isUnreachablePresence(member.presence)) {
+    const node = remoteNodeOf(member);
+    return node ? `Unreachable — link to ${node} is offline` : "Unreachable — peer link offline";
+  }
   const work = member.currentWork?.trim();
   if (work) return work;
   if (member.presence === "busy") return "Busy, no activity reported";

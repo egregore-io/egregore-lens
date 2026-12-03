@@ -1471,6 +1471,9 @@ def test_input_write_failure_ends_socket_cycle_for_immediate_reconnect(
     reader.send_input("hello", client_message_id="client-reconnect")
 
     class BrokenSocket:
+        def __init__(self):
+            self._bound_sent = False
+
         async def send_json(self, _payload):
             raise OSError("socket write failed")
 
@@ -1478,6 +1481,16 @@ def test_input_write_failure_ends_socket_cycle_for_immediate_reconnect(
             return self
 
         async def __anext__(self):
+            if not self._bound_sent:
+                self._bound_sent = True
+                from types import SimpleNamespace
+
+                return SimpleNamespace(
+                    type=observe.aiohttp.WSMsgType.TEXT,
+                    data=json.dumps(
+                        {"t": "session.bound", "agentId": "a_otto", "sessionId": "s_otto"}
+                    ),
+                )
             await asyncio.sleep(60)
             raise StopAsyncIteration
 

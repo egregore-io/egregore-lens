@@ -45,7 +45,15 @@ import {
 } from "../exactAgentSideChat";
 import { useNexusSnapshot } from "../hooks";
 import { isThreadsCurrentForAuthority, type NexusSnapshot } from "../store";
-import { isLivePresence, resolveAgentLiveSubagents, runtimeForMember, type NexusStatus } from "../model";
+import {
+  isLivePresence,
+  isRemoteMember,
+  isUnreachablePresence,
+  remoteNodeOf,
+  resolveAgentLiveSubagents,
+  runtimeForMember,
+  type NexusStatus,
+} from "../model";
 import {
   buildNexusChatContract,
   createNexusSessionModelProfile,
@@ -59,6 +67,7 @@ import { useRuntimeSnapshot } from "../useRuntimeSnapshot";
 import { normalizeGatewayUrl } from "../runtimeSnapshotState";
 import { buildComposerTelemetry } from "../telemetryBrief";
 import { usePermissionControls, type LateAnswerOffer } from "../permissionControls";
+import { usePeerLinkLookup } from "../linksApi";
 import { buildComposerWorkingDirectory } from "../composerWorkingDirectory";
 import { rosterFromCapturedSource } from "../conversationHeader";
 import { resolveSessionRuntimeMode } from "../sessionRuntimeMode";
@@ -452,7 +461,14 @@ function OfflineConversation({ ui, params, snapshot, surfaceRole }: {
       if (!captured && !params.agentId && !params.sessionId) {
         const named = snapshot.members.filter(member => member.name === target);
         const member = named.length === 1 ? named[0] : undefined;
-        if (member?.agentId && member.sessionId) exact = { agentId: member.agentId, sessionId: member.sessionId };
+        if (member?.agentId && member.sessionId) {
+          const memberNode = remoteNodeOf(member);
+          exact = {
+            agentId: member.agentId,
+            sessionId: member.sessionId,
+            ...(memberNode ? { node: memberNode } : {}),
+          };
+        }
       }
       if (exact) {
         authority = { ...exact, gatewayUrl: gateway };
@@ -579,10 +595,19 @@ function makeLiveConversation(ui: NexusUi) {
         typeof params.agentId === "string" ? params.agentId.trim() : "";
       const sessionId =
         typeof params.sessionId === "string" ? params.sessionId.trim() : "";
+      const node =
+        typeof params.node === "string" && params.node.trim()
+          ? params.node.trim().toLowerCase()
+          : undefined;
       return agentId && sessionId
-        ? { agentId, sessionId, ...(linkedGatewayUrl ? { gatewayUrl: linkedGatewayUrl } : {}) }
+        ? {
+            agentId,
+            sessionId,
+            ...(linkedGatewayUrl ? { gatewayUrl: linkedGatewayUrl } : {}),
+            ...(node ? { node } : {}),
+          }
         : undefined;
-    }, [linkedGatewayUrl, mode, params.agentId, params.sessionId]);
+    }, [linkedGatewayUrl, mode, params.agentId, params.node, params.sessionId]);
     // Blocked: linked on a Gateway that is not the connected one, or linked
     // without an exact agent session. Nothing loads, no lane, no composer,
     // no controls, and nothing from the connected Gateway is shown.
@@ -611,7 +636,8 @@ function makeLiveConversation(ui: NexusUi) {
       const member = ui.memberForAgent(target);
       const agentId = member?.agentId?.trim() ?? "";
       const sessionId = member?.sessionId?.trim() ?? "";
-      return agentId && sessionId ? { agentId, sessionId } : undefined;
+      const node = member?.node?.trim().toLowerCase() || undefined;
+      return agentId && sessionId ? { agentId, sessionId, ...(node ? { node } : {}) } : undefined;
     }, [explicitSessionAuthority, linkedGatewayUrl, linkedSourceBlocked, mode, snapshot.members, target, ui]);
     useSyncExternalStore(
       ui.onUnretainedSessionChange ?? NO_DELETED_SUB,
@@ -635,11 +661,15 @@ function makeLiveConversation(ui: NexusUi) {
       ],
     );
     const laneMember = mode === "session" ? ui.memberForAgent(target, sessionAuthority) : null;
+    const isRemoteSession =
+      mode === "session" &&
+      Boolean(sessionAuthority?.node || isRemoteMember(laneMember));
     const displayTarget = laneMember?.name ?? target;
     const capturedRuntimeGateway = linkedGatewayUrl ?? status?.gatewayUrl ?? "";
     const expectedRuntimeGateway = normalizeGatewayUrl(capturedRuntimeGateway);
     const runtimeAuthorityValid = Boolean(
       expectedRuntimeGateway &&
+        !isRemoteSession &&
         !linkedSourceBlocked &&
         !snapshot.gatewayOffline &&
         !ui.store.replacingPublishedAuthority &&
@@ -648,7 +678,12 @@ function makeLiveConversation(ui: NexusUi) {
     );
     const runtimeSnapshot = useRuntimeSnapshot(
       ui.ctx,
-      mode === "session" && !sessionUnretained && sessionAuthority && status?.connected && status.gatewayUrl
+      mode === "session" &&
+        !isRemoteSession &&
+        !sessionUnretained &&
+        sessionAuthority &&
+        status?.connected &&
+        status.gatewayUrl
         ? {
             gatewayUrl: expectedRuntimeGateway,
             agentId: sessionAuthority.agentId,
@@ -707,10 +742,38 @@ function makeLiveConversation(ui: NexusUi) {
     const viewAs = typeof params.me === "string" ? params.me : undefined;
     const approvalAgentId = sessionAuthority?.agentId;
     const approvalSessionId = sessionAuthority?.sessionId;
+    const remoteSessionNode =
+      mode === "session"
+        ? (remoteNodeOf(laneMember) ?? sessionAuthority?.node ?? null)
+        : null;
+    const remoteSessionLink = usePeerLinkLookup(
+      ui.ctx.backend,
+      status?.connected ? status.gatewayUrl ?? null : null,
+      remoteSessionNode,
+    );
+    // Owner-only pin: treat remote sessions as owned by the operator unless
+    // a link explicitly reports mode === "talk" (fail-closed); never poll
+    // Talk-only /api/v1/sessions/:id/hitl-status (404 on e3ccd9ca).
+    const viewerOwnsSession =
+      !remoteSessionNode || remoteSessionLink?.mode !== "talk";
     const approvalLane = useMemo(() => {
-      if (viewAs || !status?.connected || !status.gatewayUrl || !approvalAgentId || !approvalSessionId) return null;
-      return { gatewayUrl: status.gatewayUrl, agentId: approvalAgentId, sessionId: approvalSessionId };
-    }, [approvalAgentId, approvalSessionId, viewAs, status?.connected, status?.gatewayUrl]);
+      if (
+        viewAs ||
+        !viewerOwnsSession ||
+        !status?.connected ||
+        !status.gatewayUrl ||
+        !approvalAgentId ||
+        !approvalSessionId
+      ) {
+        return null;
+      }
+      return {
+        gatewayUrl: status.gatewayUrl,
+        agentId: approvalAgentId,
+        sessionId: approvalSessionId,
+        ...(sessionAuthority?.node ? { node: sessionAuthority.node } : {}),
+      };
+    }, [approvalAgentId, approvalSessionId, sessionAuthority?.node, viewAs, viewerOwnsSession, status?.connected, status?.gatewayUrl]);
     const canSendLateAnswer = approvalLane && conversationIdentity && writeAuthenticated &&
       !snapshot.gatewayOffline && !ui.store.replacingPublishedAuthority &&
       Boolean(ui.memberForAgent(target, approvalLane));
@@ -727,6 +790,8 @@ function makeLiveConversation(ui: NexusUi) {
       writeAuthenticated,
       canSendLateAnswer ? sendLateAnswer : undefined,
       approvalSessionId,
+      viewerOwnsSession,
+      remoteSessionLink?.ownerName ?? null,
     );
     // A channel, or the operator's own direct chat, is read bound to the
     // visit's Gateway so its rows can be answered item by item.
@@ -1077,28 +1142,30 @@ function makeLiveConversation(ui: NexusUi) {
     }, [rawActiveCompaction, sessionLaneKey, shouldInvalidateCachedCompaction, ui.sessionStream]);
     const harness = laneRuntime?.harness ?? laneMember?.agent;
     const runtimeCwd = laneRuntime?.cwd ?? null;
-    const support = compactSupport(normalizeHarnessName(harness), laneRuntime?.transport);
+    const support = isRemoteSession
+      ? "unsupported"
+      : compactSupport(normalizeHarnessName(harness), laneRuntime?.transport);
     const skills = useSyncExternalStore(
       ui.subscribeSessionSkills,
       () =>
-        mode === "session" && !linkedSourceBlocked
+        mode === "session" && !isRemoteSession && !linkedSourceBlocked
           ? ui.sessionSkillsFor(target, sessionAuthority, { harness, cwd: runtimeCwd })
           : EMPTY_SKILLS,
       () => EMPTY_SKILLS,
     );
     useEffect(() => {
-      if (mode === "session" && sessionAuthority && catalogGateway && !linkedSourceBlocked && !sessionUnretained && harness) {
+      if (mode === "session" && !isRemoteSession && sessionAuthority && catalogGateway && !linkedSourceBlocked && !sessionUnretained && harness) {
         ui.ensureSessionSkills(target, sessionAuthority, { harness, cwd: runtimeCwd });
       }
-    }, [catalogGateway, harness, linkedSourceBlocked, mode, runtimeCwd, sessionAuthority, sessionUnretained, snapshot.sourceEpoch, target, ui]);
+    }, [catalogGateway, harness, isRemoteSession, linkedSourceBlocked, mode, runtimeCwd, sessionAuthority, sessionUnretained, snapshot.sourceEpoch, target, ui]);
     const recentKey = recentScopeKey(catalogAgentId, harness);
     const recentNames = useSyncExternalStore(
       ui.subscribeRecentCommands,
-      () => (mode === "session" && recentKey ? ui.recentCommandsFor(recentKey) : EMPTY_RECENTS),
+      () => (mode === "session" && !isRemoteSession && recentKey ? ui.recentCommandsFor(recentKey) : EMPTY_RECENTS),
       () => EMPTY_RECENTS,
     );
     const commands = useMemo(() => {
-      if (mode !== "session") return undefined;
+      if (mode !== "session" || isRemoteSession) return undefined;
       return buildComposerCommands({
         harness,
         transport: laneRuntime?.transport,
@@ -1872,6 +1939,12 @@ function makeLiveConversation(ui: NexusUi) {
           daemonAvailable: status?.sendNowAvailable === true && status.gatewayUrl === queueSendNowGateway,
         })
       : undefined;
+    const remoteUnreachable =
+      mode === "session" &&
+      !linkedSourceBlocked &&
+      !sessionUnretained &&
+      Boolean(laneMember && isUnreachablePresence(laneMember.presence));
+    const remoteUnreachableNode = remoteUnreachable ? remoteNodeOf(laneMember) : null;
     const contract = useMemo(
       () =>
         buildNexusChatContract({
@@ -1886,7 +1959,12 @@ function makeLiveConversation(ui: NexusUi) {
           ...(contractIdentity ? { identity: contractIdentity } : {}),
           operatorName: operator,
           rows: filterActiveCompactionTranscriptRows(provedRows),
-          ...(threadDeleted ? { readOnly: true } : {}),
+          ...(threadDeleted || remoteUnreachable ? { readOnly: true } : {}),
+          ...(remoteUnreachable
+            ? {
+                placeholderOverride: `Can't send: ${remoteUnreachableNode ?? "remote machine"} is unreachable. Nothing is queued.`,
+              }
+            : {}),
           interactive,
           membersCount: thread?.members.length,
           // Pushed activity controls the empty composer's Stop affordance,
@@ -2021,7 +2099,9 @@ function makeLiveConversation(ui: NexusUi) {
             : {}),
           ...(composerWorkingDirectory ? { workingDirectory: composerWorkingDirectory } : {}),
           ...(composerRuntimeMode ? { runtimeMode: composerRuntimeMode } : {}),
-          ...(mode === "session" ? { commands, onCompact: submitCompact, onCompactRefused: refuseCompact } : {}),
+          ...(mode === "session" && !isRemoteSession
+            ? { commands, onCompact: submitCompact, onCompactRefused: refuseCompact }
+            : {}),
           controlRequests,
           ...(mode === "session"
             ? {
@@ -2606,6 +2686,30 @@ function makeLiveConversation(ui: NexusUi) {
               header={
                 <>
                   <div className="nx-conversation-banners" data-testid="nexus-conversation-banners">
+                    {remoteUnreachable ? (
+                      <div
+                        className="nx-banner nx-remote-unreachable-banner"
+                        role="status"
+                        data-testid="nexus-remote-unreachable-banner"
+                      >
+                        <span className="nx-banner-body">
+                          {remoteUnreachableNode
+                            ? `Can't reach ${remoteUnreachableNode} — this is what was loaded before it dropped.`
+                            : "Can't reach remote machine — this is what was loaded before it dropped."}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            ui.ctx.nav.openSurface("nexus", {
+                              view: "links",
+                              ...(remoteUnreachableNode ? { node: remoteUnreachableNode } : {}),
+                            })
+                          }
+                        >
+                          Machines
+                        </button>
+                      </div>
+                    ) : null}
                     {visibleBanners.map(({ banner, dismissKeys }) => {
                       switch (banner.kind) {
                         case "thread-deleted":
@@ -2931,9 +3035,18 @@ export function makeSideChat(ui: NexusUi) {
  * inspector (presentation:"inspector" — no named tab; the header ⓘ chip
  * represents + highlights it). Retargets live via the params broadcast. */
 function briefAuthority(params: SurfaceRenderProps["params"]): NexusSessionLaneAuthority | undefined {
+  const node =
+    typeof params.node === "string" && params.node.trim()
+      ? params.node.trim().toLowerCase()
+      : undefined;
   return typeof params.agentId === "string" && params.agentId.trim() &&
     typeof params.sessionId === "string" && params.sessionId.trim()
-    ? { agentId: params.agentId, sessionId: params.sessionId } : undefined;
+    ? {
+        agentId: params.agentId,
+        sessionId: params.sessionId,
+        ...(node ? { node } : {}),
+      }
+    : undefined;
 }
 
 export function makeAgentBriefSurface(ui: NexusUi) {

@@ -11,14 +11,17 @@ import {
 import {
   harnessLabel,
   isLivePresence,
+  isUnreachablePresence,
   isWaitingPresence,
+  memberShortName,
+  remoteNodeOf,
   resolveAgentLiveSubagents,
   type NexusMember,
   type NexusRuntime,
   type NexusSubagent,
 } from "../model";
 import { Identicon } from "../identicon";
-import { HarnessBadge } from "../shared";
+import { HarnessBadge, NodeBadge } from "../shared";
 import type { PluginContext } from "../plugin-api";
 import type { NexusCompactionEpisode } from "../sessionStreamStore";
 import { useRuntimeSnapshot } from "../useRuntimeSnapshot";
@@ -108,6 +111,9 @@ function deriveState(input: {
   stopped: boolean;
 }): { tone: "waiting" | "compacting" | "busy" | "online" | "offline"; label: string } {
   if (input.offline) return { tone: "offline", label: "Gateway offline" };
+  if (isUnreachablePresence(input.presence)) {
+    return { tone: "waiting", label: "Unreachable" };
+  }
   if (input.waitingOnYou || isWaitingPresence(input.presence)) {
     return {
       tone: "waiting",
@@ -315,7 +321,10 @@ function AgentDetailsPeekBody({
         </span>
         <div className="nx-adp-identity">
           <div className="nx-adp-title-row">
-            <span className="nx-adp-name">{member.name}</span>
+            <span className="nx-adp-name" title={member.name}>
+              {remoteNodeOf(member) ? memberShortName(member) : member.name}
+            </span>
+            <NodeBadge node={remoteNodeOf(member)} />
             {isManager ? <span className="nx-adp-tag">PM</span> : null}
             {member.role?.trim() ? (
               <span className="nx-adp-tag">{member.role.trim()}</span>

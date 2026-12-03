@@ -44,6 +44,7 @@
           "agentId",
           "sessionId",
           "gatewayUrl",
+          "node",
           "threadId"
         ]
       },
@@ -69,6 +70,7 @@
           "agentId",
           "sessionId",
           "gatewayUrl",
+          "node",
           "suggestedName"
         ]
       },
@@ -83,7 +85,8 @@
           "target",
           "agentId",
           "sessionId",
-          "gatewayUrl"
+          "gatewayUrl",
+          "node"
         ]
       },
       {
@@ -118,6 +121,10 @@
       {
         "id": "open-dashboard",
         "title": "Nexus: Open dashboard"
+      },
+      {
+        "id": "open-links",
+        "title": "Nexus: Linked machines"
       }
     ],
     "projectIntegrations": [

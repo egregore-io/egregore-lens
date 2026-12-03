@@ -1,0 +1,1160 @@
+"""Focused tests for T-894 remote agents, remote session node routing, and `/api/v1/links`."""
+
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+from urllib.parse import parse_qs, urlsplit
+
+import httpx
+import pytest
+
+from lens.plugin import PluginCommandError
+from lens_nexus import Nexus, NexusAuth
+from lens_nexus.models import Agent, Member, Runtime
+from lens_nexus.models.hook_requests import parse_frame
+from lens_nexus.transport.websocket import SessionTarget
+from lens_nexus_plugin.backend import NexusBackend
+from lens_nexus_plugin.bridge_models import (
+    NexusLinkAcceptArgs,
+    NexusLinkAcceptPreviewArgs,
+    NexusLinkGrantRevokeArgs,
+    NexusLinkGrantUpsertArgs,
+    NexusLinkInviteCreateArgs,
+    NexusLinkInviteRevokeArgs,
+    NexusLinkNodeArgs,
+    NexusLinksListArgs,
+    NexusLinkThreadArgs,
+    NexusLinkUpsertArgs,
+    NexusMember,
+    NexusSessionHitlStatusArgs,
+    NexusSessionPresenceArgs,
+)
+from lens_nexus_plugin.projections.observe import ObserveReader, ObserveRegistry
+
+
+def test_remote_member_agent_and_runtime_models_preserve_remote_fields():
+    local_member = Member.model_validate(
+        {"agentId": "a_1", "name": "ada", "sessionId": "s_1", "presence": "online"}
+    )
+    local_dump = local_member.model_dump(by_alias=True)
+    assert "remote" not in local_dump
+    assert "node" not in local_dump
+    assert "remoteName" not in local_dump
+
+    remote_member = Member.model_validate(
+        {
+            "agentId": "a_1",
+            "name": "ada@laptop",
+            "sessionId": "s_1",
+            "presence": "unreachable",
+            "remote": True,
+            "node": "laptop",
+            "remoteName": "ada",
+        }
+    )
+    assert remote_member.remote is True
+    assert remote_member.node == "laptop"
+    assert remote_member.remote_name == "ada"
+    assert remote_member.presence == "unreachable"
+
+    remote_agent = Agent.model_validate(
+        {
+            "agentId": "a_1",
+            "name": "ada@laptop",
+            "disabled": False,
+            "remote": True,
+            "node": "laptop",
+            "remoteName": "ada",
+        }
+    )
+    assert remote_agent.remote is True
+    assert remote_agent.node == "laptop"
+    assert remote_agent.remote_name == "ada"
+
+    remote_runtime = Runtime.model_validate(
+        {
+            "runtimeId": "s_1",
+            "agentId": "a_1",
+            "name": "ada@laptop",
+            "presence": "unreachable",
+            "harness": "claude",
+            "remote": True,
+            "node": "laptop",
+        }
+    )
+    assert remote_runtime.remote is True
+    assert remote_runtime.node == "laptop"
+
+
+def test_session_target_ws_url_propagates_remote_node():
+    local = SessionTarget("http://127.0.0.1:8795", "a_1", "s_1", name="ada")
+    local_qs = parse_qs(urlsplit(local.ws_url).query)
+    assert "node" not in local_qs
+
+    remote = SessionTarget(
+        "http://127.0.0.1:8795", "a_1", "s_1", name="ada@laptop", node="Laptop"
+    )
+    remote_qs = parse_qs(urlsplit(remote.ws_url).query)
+    assert remote_qs["node"] == ["laptop"]
+    assert remote_qs["agentId"] == ["a_1"]
+    assert remote_qs["expectedSessionId"] == ["s_1"]
+
+
+def test_observe_reader_and_registry_isolate_local_and_remote_sessions():
+    registry = ObserveRegistry()
+    local_key = registry._reader_key("http://127.0.0.1:8795", "ada", "s_1", "a_1")
+    remote_key = registry._reader_key(
+        "http://127.0.0.1:8795", "ada@laptop", "s_1", "a_1", "laptop"
+    )
+    assert local_key != remote_key
+
+    reader = ObserveReader.__new__(ObserveReader)
+    reader._base_url = "http://127.0.0.1:8795"
+    reader.name = "ada@laptop"
+    reader.expected_agent_id = "a_1"
+    reader.expected_session_id = "s_1"
+    reader.expected_node = "laptop"
+    reader._separate_recording = False
+    reader._recorder = None
+    reader._recording_stalled = False
+    reader._lock = SimpleNamespace(__enter__=lambda s: s, __exit__=lambda *a: False)
+    reader._handshake_resume_cursor_locked = lambda: None
+    reader._handshake_legacy_after_id_locked = lambda: None
+
+    ws_qs = parse_qs(urlsplit(reader._ws_url()).query)
+    assert ws_qs["node"] == ["laptop"]
+    assert ws_qs["agentId"] == ["a_1"]
+    assert ws_qs["expectedSessionId"] == ["s_1"]
+
+
+@pytest.mark.asyncio
+async def test_enrich_member_affordances_skips_remote_agents():
+    backend = NexusBackend.__new__(NexusBackend)
+    backend._lens_agent_affordances = AsyncMock(return_value={"project": "local-proj"})
+    remote = NexusMember.model_validate(
+        {
+            "agentId": "a_1",
+            "name": "bob@laptop",
+            "sessionId": "s_1",
+            "kind": "trusted.agent",
+            "agent": "claude",
+            "presence": "online",
+            "remote": True,
+            "node": "laptop",
+            "remoteName": "bob",
+        }
+    )
+    await backend._enrich_member_affordances(remote)
+    backend._lens_agent_affordances.assert_not_awaited()
+    assert remote.project is None
+
+
+@pytest.mark.asyncio
+async def test_peer_links_backend_commands_cover_full_api_and_501():
+    gateway = "http://127.0.0.1:8795"
+    seen: list[tuple[str, str, dict | None]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8")) if request.content else None
+        seen.append((request.method, request.url.path, body))
+        path = request.url.path
+        if request.method == "GET" and path == "/api/v1/links":
+            return httpx.Response(
+                200,
+                json={
+                    "node": "workstation",
+                    "links": [
+                        {
+                            "node": "laptop",
+                            "url": "http://100.64.0.2:8795",
+                            "direction": "outbound",
+                            "mode": "owner",
+                            "generation": 1,
+                            "status": "connected",
+                            "rosterSynced": True,
+                            "rosterRevision": 3,
+                            "remoteAgentCount": 2,
+                            "createdAt": 1000,
+                            "updatedAt": 2000,
+                        }
+                    ],
+                },
+            )
+        if request.method == "POST" and path == "/api/v1/links":
+            return httpx.Response(
+                201,
+                json={
+                    "localNode": "workstation",
+                    "token": "nxlink_secret_1234567890",
+                    "link": {
+                        "node": body["node"],
+                        "direction": "inbound",
+                        "mode": body.get("mode", "owner"),
+                        "generation": 1,
+                        "status": "disconnected",
+                        "rosterSynced": False,
+                        "rosterRevision": 0,
+                        "remoteAgentCount": 0,
+                        "createdAt": 1000,
+                        "updatedAt": 1000,
+                    },
+                },
+            )
+        if request.method == "GET" and path == "/api/v1/links/invites":
+            return httpx.Response(
+                200,
+                json={
+                    "node": "workstation",
+                    "invites": [
+                        {
+                            "inviteId": "inv_1",
+                            "node": "laptop",
+                            "mode": "owner",
+                            "expiresAt": 9999999999999,
+                            "grants": [],
+                            "createdAt": 1000,
+                        }
+                    ],
+                },
+            )
+        if request.method == "POST" and path == "/api/v1/links/invites":
+            if body.get("mode") == "talk":
+                return httpx.Response(
+                    501,
+                    json={
+                        "error": {
+                            "code": "not_implemented",
+                            "message": "talk-only peer invites are not available yet",
+                        }
+                    },
+                )
+            return httpx.Response(
+                201,
+                json={
+                    "localNode": "workstation",
+                    "token": "nxinv_secret_1234567890",
+                    "inviteCode": "nxinvite_abc123",
+                    "invite": {
+                        "inviteId": "inv_2",
+                        "node": body["node"],
+                        "mode": body.get("mode", "owner"),
+                        "expiresAt": 9999999999999,
+                        "grants": [],
+                        "createdAt": 1000,
+                    },
+                },
+            )
+        if request.method == "DELETE" and path == "/api/v1/links/invites/inv_1":
+            return httpx.Response(200, json={"ok": True, "inviteId": "inv_1"})
+        if request.method == "POST" and path == "/api/v1/links/accept":
+            return httpx.Response(
+                201,
+                json={
+                    "localNode": "workstation",
+                    "link": {
+                        "node": "peerbox",
+                        "url": "http://100.64.0.9:8795",
+                        "direction": "outbound",
+                        "mode": "owner",
+                        "generation": 1,
+                        "status": "connecting",
+                        "rosterSynced": False,
+                        "rosterRevision": 0,
+                        "remoteAgentCount": 0,
+                        "createdAt": 1000,
+                        "updatedAt": 1000,
+                    },
+                },
+            )
+        if request.method == "GET" and path == "/api/v1/links/laptop/grants":
+            return httpx.Response(
+                200,
+                json={
+                    "node": "laptop",
+                    "grants": [
+                        {
+                            "node": "laptop",
+                            "subjectKind": "agent",
+                            "subjectId": "a_ada",
+                            "capabilities": ["session.read", "dm"],
+                            "createdAt": 1000,
+                        }
+                    ],
+                },
+            )
+        if request.method == "POST" and path == "/api/v1/links/laptop/grants":
+            return httpx.Response(
+                201,
+                json={
+                    "grant": {
+                        "node": "laptop",
+                        "subjectKind": body["subjectKind"],
+                        "subjectId": body["subjectId"],
+                        "capabilities": body.get("capabilities", ["dm"]),
+                        "createdAt": 1000,
+                    }
+                },
+            )
+        if request.method == "DELETE" and path == "/api/v1/links/laptop/grants/agent/a_ada":
+            return httpx.Response(200, json={"ok": True})
+        if request.method == "GET" and path == "/api/v1/links/laptop/threads":
+            return httpx.Response(
+                200,
+                json={
+                    "node": "laptop",
+                    "threads": [
+                        {"threadName": "core-leads", "node": "laptop", "createdAt": 1000}
+                    ],
+                },
+            )
+        if request.method == "POST" and path == "/api/v1/links/laptop/threads":
+            return httpx.Response(201, json={"ok": True})
+        if request.method == "DELETE" and path == "/api/v1/links/laptop/threads/core-leads":
+            return httpx.Response(200, json={"ok": True})
+        if request.method == "DELETE" and path == "/api/v1/links/laptop":
+            return httpx.Response(200, json={"ok": True, "node": "laptop"})
+        return httpx.Response(404, json={"error": {"code": "not_found", "message": path}})
+
+    client = Nexus(
+        gateway=gateway,
+        auth=NexusAuth(bearer="admin_token", gateway=gateway),
+        client_transport=httpx.MockTransport(handler),
+    )
+    backend = NexusBackend.__new__(NexusBackend)
+    backend._source_client = AsyncMock(return_value=client)
+    handle = SimpleNamespace(emit=Mock())
+
+    listed = await backend.links_list(NexusLinksListArgs(expectedGatewayUrl=gateway), handle)
+    assert listed.node == "workstation"
+    assert len(listed.links) == 1 and listed.links[0].node == "laptop"
+
+    upserted = await backend.link_upsert(
+        NexusLinkUpsertArgs(expectedGatewayUrl=gateway, node="studio", mode="owner"),
+        handle,
+    )
+    assert upserted.link.node == "studio"
+    assert upserted.token == "nxlink_secret_1234567890"
+
+    invites = await backend.link_invites_list(NexusLinksListArgs(expectedGatewayUrl=gateway), handle)
+    assert len(invites.invites) == 1
+
+    created = await backend.link_invite_create(
+        NexusLinkInviteCreateArgs(expectedGatewayUrl=gateway, node="laptop", mode="owner"),
+        handle,
+    )
+    assert created.invite_code == "nxinvite_abc123"
+
+    with pytest.raises(PluginCommandError) as exc_info:
+        await backend.link_invite_create(
+            NexusLinkInviteCreateArgs(expectedGatewayUrl=gateway, node="teammate", mode="talk"),
+            handle,
+        )
+    assert exc_info.value.kind == "unsupported"
+    assert "talk-only peer invites are not available yet" in str(exc_info.value)
+
+    await backend.link_invite_revoke(
+        NexusLinkInviteRevokeArgs(expectedGatewayUrl=gateway, inviteId="inv_1"), handle
+    )
+    accepted = await backend.link_accept(
+        NexusLinkAcceptArgs(expectedGatewayUrl=gateway, inviteCode="nxinvite_peer"), handle
+    )
+    assert accepted.link.node == "peerbox"
+
+    grants = await backend.link_grants_list(
+        NexusLinkNodeArgs(expectedGatewayUrl=gateway, node="laptop"), handle
+    )
+    assert len(grants.grants) == 1 and grants.grants[0].subject_id == "a_ada"
+
+    granted = await backend.link_grant_upsert(
+        NexusLinkGrantUpsertArgs(
+            expectedGatewayUrl=gateway,
+            node="laptop",
+            subjectKind="agent",
+            subjectId="a_bob",
+            capabilities=["session.read", "dm"],
+        ),
+        handle,
+    )
+    assert granted.grant.subject_id == "a_bob"
+
+    await backend.link_grant_revoke(
+        NexusLinkGrantRevokeArgs(
+            expectedGatewayUrl=gateway,
+            node="laptop",
+            subjectKind="agent",
+            subjectId="a_ada",
+        ),
+        handle,
+    )
+    threads = await backend.link_threads_list(
+        NexusLinkNodeArgs(expectedGatewayUrl=gateway, node="laptop"), handle
+    )
+    assert threads.threads[0].thread_name == "core-leads"
+    await backend.link_thread_share(
+        NexusLinkThreadArgs(expectedGatewayUrl=gateway, node="laptop", thread="ops"), handle
+    )
+    await backend.link_thread_unshare(
+        NexusLinkThreadArgs(expectedGatewayUrl=gateway, node="laptop", thread="core-leads"), handle
+    )
+    await backend.link_remove(
+        NexusLinkNodeArgs(expectedGatewayUrl=gateway, node="laptop"), handle
+    )
+    assert ("DELETE", "/api/v1/links/laptop", None) in seen
+
+
+@pytest.mark.asyncio
+async def test_talk_only_endpoints_preview_approval_presence_and_hitl_status():
+    gateway = "http://127.0.0.1:8795"
+    seen: list[tuple[str, str, str, dict | None]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8")) if request.content else None
+        seen.append((request.method, request.url.path, str(request.url.query), body))
+        path = request.url.path
+        if request.method == "GET" and path == "/api/v1/links":
+            return httpx.Response(
+                200,
+                json={
+                    "node": "earl-desktop",
+                    "ownerName": "Earl",
+                    "fingerprint": "nxk_112233445566",
+                    "links": [
+                        {
+                            "node": "dana-desktop",
+                            "direction": "inbound",
+                            "mode": "talk",
+                            "approvalState": "pending",
+                            "ownerName": "Dana",
+                            "fingerprint": "nxk_aabbccddeeff",
+                            "generation": 1,
+                            "status": "connected",
+                            "rosterSynced": True,
+                            "rosterRevision": 2,
+                            "remoteAgentCount": 1,
+                            "createdAt": 1000,
+                            "updatedAt": 2000,
+                            "inUse": [
+                                {
+                                    "peerNode": "dana-desktop",
+                                    "callerName": "Dana",
+                                    "callerQualified": "Dana@dana-desktop",
+                                    "agentId": "a_ada",
+                                    "sessionId": "s_ada",
+                                    "since": 1500,
+                                }
+                            ],
+                        }
+                    ],
+                },
+            )
+        if request.method == "GET" and path == "/api/v1/links/dana-desktop":
+            return httpx.Response(
+                200,
+                json={
+                    "link": {
+                        "node": "dana-desktop",
+                        "direction": "inbound",
+                        "mode": "talk",
+                        "approvalState": "approved",
+                        "ownerName": "Dana",
+                        "fingerprint": "nxk_aabbccddeeff",
+                        "generation": 1,
+                        "status": "connected",
+                        "rosterSynced": True,
+                        "rosterRevision": 2,
+                        "remoteAgentCount": 1,
+                        "createdAt": 1000,
+                        "updatedAt": 2000,
+                    },
+                    "grants": [
+                        {
+                            "node": "dana-desktop",
+                            "subjectKind": "agent",
+                            "subjectId": "a_ada",
+                            "capabilities": ["session.read", "session.prompt"],
+                            "createdAt": 1000,
+                        }
+                    ],
+                    "sharedThreads": [
+                        {"threadName": "core-leads", "node": "dana-desktop", "createdAt": 1000}
+                    ],
+                    "remoteAgents": [
+                        {"agentId": "a_r1", "name": "kai@dana-desktop", "remoteName": "kai"}
+                    ],
+                    "inUse": [
+                        {
+                            "peerNode": "dana-desktop",
+                            "callerName": "Dana",
+                            "callerQualified": "Dana@dana-desktop",
+                            "agentId": "a_ada",
+                            "sessionId": "s_ada",
+                            "since": 1500,
+                        }
+                    ],
+                },
+            )
+        if request.method == "POST" and path == "/api/v1/links/invites":
+            return httpx.Response(
+                201,
+                json={
+                    "localNode": "earl-desktop",
+                    "token": "nxinv_talk_token",
+                    "inviteCode": "nxinvite_talk_123",
+                    "invite": {
+                        "inviteId": "inv_talk",
+                        "node": "*",
+                        "mode": "talk",
+                        "ownerName": body.get("ownerName", "Earl"),
+                        "expiresAt": 9999999999999,
+                        "grants": body.get("grants", []),
+                        "createdAt": 1000,
+                        "timeLeftMs": 3600000,
+                        "status": "active",
+                    },
+                },
+            )
+        if request.method == "POST" and path == "/api/v1/links/accept/preview":
+            code = body["inviteCode"]
+            if code == "used":
+                return httpx.Response(
+                    409,
+                    json={"error": {"code": "invite_used", "message": "peer invite has already been used"}},
+                )
+            if code == "expired":
+                return httpx.Response(
+                    410,
+                    json={"error": {"code": "invite_expired", "message": "peer invite has expired"}},
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "machine": "earl-desktop",
+                    "owner": "Earl",
+                    "mode": "talk",
+                    "fingerprint": "nxk_112233445566",
+                    "url": "http://100.64.0.1:8795",
+                    "expiresAt": 9999999999999,
+                    "timeLeftMs": 3480000,
+                    "status": "valid",
+                },
+            )
+        if request.method == "POST" and path == "/api/v1/links/dana-desktop/approve":
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "link": {
+                        "node": "dana-desktop",
+                        "direction": "inbound",
+                        "mode": "talk",
+                        "approvalState": "approved",
+                        "ownerName": "Dana",
+                        "fingerprint": "nxk_aabbccddeeff",
+                        "generation": 1,
+                        "status": "connected",
+                        "createdAt": 1000,
+                        "updatedAt": 3000,
+                    },
+                },
+            )
+        if request.method == "POST" and path == "/api/v1/links/dana-desktop/refuse":
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "link": {
+                        "node": "dana-desktop",
+                        "direction": "inbound",
+                        "mode": "talk",
+                        "approvalState": "refused",
+                        "ownerName": "Dana",
+                        "fingerprint": "nxk_aabbccddeeff",
+                        "generation": 1,
+                        "status": "disconnected",
+                        "createdAt": 1000,
+                        "updatedAt": 3000,
+                    },
+                },
+            )
+        if request.method == "DELETE" and path == "/api/v1/links/dana-desktop/grants":
+            return httpx.Response(
+                200,
+                json={"ok": True, "node": "dana-desktop", "revokedCount": 3},
+            )
+        if request.method == "GET" and path == "/api/v1/sessions/s_ada/presence":
+            return httpx.Response(
+                200,
+                json={
+                    "sessionId": "s_ada",
+                    "inUse": [
+                        {
+                            "peerNode": "dana-desktop",
+                            "callerName": "Dana",
+                            "callerQualified": "Dana@dana-desktop",
+                            "agentId": "a_ada",
+                            "sessionId": "s_ada",
+                            "since": 1500,
+                        }
+                    ],
+                    "lastPrompter": {
+                        "peerNode": "dana-desktop",
+                        "callerName": "Dana",
+                        "callerQualified": "Dana@dana-desktop",
+                        "at": 1700,
+                    },
+                },
+            )
+        if request.method == "GET" and path == "/api/v1/sessions/s_kai/hitl-status":
+            return httpx.Response(
+                200,
+                json={
+                    "state": "waiting_on_owner",
+                    "ownerName": "Dana",
+                    "pendingCount": 1,
+                    "updatedAt": 2500,
+                },
+            )
+        return httpx.Response(404, json={"error": {"code": "not_found", "message": path}})
+
+    client = Nexus(
+        gateway=gateway,
+        auth=NexusAuth(bearer="admin_token", gateway=gateway),
+        client_transport=httpx.MockTransport(handler),
+    )
+    backend = NexusBackend.__new__(NexusBackend)
+    backend._source_client = AsyncMock(return_value=client)
+    handle = SimpleNamespace(emit=Mock())
+
+    listed = await backend.links_list(NexusLinksListArgs(expectedGatewayUrl=gateway), handle)
+    assert listed.owner_name == "Earl"
+    assert listed.fingerprint == "nxk_112233445566"
+    assert listed.links[0].approval_state == "pending"
+    assert listed.links[0].owner_name == "Dana"
+    assert listed.links[0].in_use[0].caller_qualified == "Dana@dana-desktop"
+
+    detail = await backend.link_detail(
+        NexusLinkNodeArgs(expectedGatewayUrl=gateway, node="dana-desktop"), handle
+    )
+    assert detail.link.fingerprint == "nxk_aabbccddeeff"
+    assert len(detail.grants) == 1
+    assert len(detail.remote_agents) == 1
+    assert len(detail.in_use) == 1
+
+    created = await backend.link_invite_create(
+        NexusLinkInviteCreateArgs(
+            expectedGatewayUrl=gateway,
+            mode="talk",
+            ownerName="Earl",
+            expiresInMs=3600000,
+        ),
+        handle,
+    )
+    assert created.invite.node == "*"
+    assert created.invite.owner_name == "Earl"
+
+    preview = await backend.link_accept_preview(
+        NexusLinkAcceptPreviewArgs(
+            expectedGatewayUrl=gateway,
+            inviteCode="nxinvite_talk_123",
+            probeRemote=True,
+        ),
+        handle,
+    )
+    assert preview.machine == "earl-desktop"
+    assert preview.owner == "Earl"
+    assert preview.mode == "talk"
+
+    with pytest.raises(PluginCommandError) as used_exc:
+        await backend.link_accept_preview(
+            NexusLinkAcceptPreviewArgs(expectedGatewayUrl=gateway, inviteCode="used"), handle
+        )
+    assert used_exc.value.kind == "user"
+    assert "invite_used" in str(used_exc.value)
+
+    with pytest.raises(PluginCommandError) as exp_exc:
+        await backend.link_accept_preview(
+            NexusLinkAcceptPreviewArgs(expectedGatewayUrl=gateway, inviteCode="expired"), handle
+        )
+    assert exp_exc.value.kind == "user"
+    assert "invite_expired" in str(exp_exc.value)
+
+    approved = await backend.link_approve(
+        NexusLinkNodeArgs(expectedGatewayUrl=gateway, node="dana-desktop"), handle
+    )
+    assert approved.link.approval_state == "approved"
+
+    refused = await backend.link_refuse(
+        NexusLinkNodeArgs(expectedGatewayUrl=gateway, node="dana-desktop"), handle
+    )
+    assert refused.link.approval_state == "refused"
+
+    revoked = await backend.link_grants_revoke_all(
+        NexusLinkNodeArgs(expectedGatewayUrl=gateway, node="dana-desktop"), handle
+    )
+    assert revoked.revoked_count == 3
+
+    presence = await backend.session_presence(
+        NexusSessionPresenceArgs(
+            expectedGatewayUrl=gateway, sessionId="s_ada", agentId="a_ada"
+        ),
+        handle,
+    )
+    assert presence.in_use[0].caller_name == "Dana"
+    assert presence.last_prompter is not None
+    assert presence.last_prompter.caller_qualified == "Dana@dana-desktop"
+
+    hitl = await backend.session_hitl_status(
+        NexusSessionHitlStatusArgs(
+            expectedGatewayUrl=gateway,
+            sessionId="s_kai",
+            agentId="a_kai",
+            node="dana-desktop",
+        ),
+        handle,
+    )
+    assert hitl.state == "waiting_on_owner"
+    assert hitl.owner_name == "Dana"
+    assert hitl.pending_count == 1
+    assert any(
+        m == "GET" and p == "/api/v1/sessions/s_kai/hitl-status" and "node=dana-desktop" in q
+        for m, p, q, _ in seen
+    )
+
+
+def test_hook_request_frame_preserves_prompted_by_attribution():
+    parsed = parse_frame(
+        {
+            "t": "acp.request",
+            "agentId": "a_ada",
+            "sessionId": "s_ada",
+            "runtimeId": "rt_1",
+            "streamIncarnation": "inc_1",
+            "seq": 1,
+            "requestId": "req_1",
+            "harness": "claude",
+            "method": "session/request_permission",
+            "createdAtMs": 1000,
+            "params": {
+                "sessionId": "s_ada",
+                "toolCall": {"toolCallId": "tc_1", "title": "Run tests"},
+                "options": [
+                    {"optionId": "allow", "name": "Allow once", "kind": "allow_once"},
+                    {"optionId": "deny", "name": "Deny", "kind": "reject_once"},
+                ],
+            },
+            "promptedBy": {
+                "peerNode": "dana-desktop",
+                "callerName": "Dana",
+                "callerQualified": "Dana@dana-desktop",
+                "at": 950,
+            },
+        },
+        agent_id="a_ada",
+        session_id="s_ada",
+    )
+    assert parsed["promptedBy"]["callerQualified"] == "Dana@dana-desktop"
+    assert parsed["promptedBy"]["peerNode"] == "dana-desktop"
+
+
+def test_node_isolation_in_session_bound_observe_registry_and_lane_viewer():
+    from lens_nexus.errors import NexusProtocolError
+    from lens_nexus.transport.websocket import SessionStream
+
+    # 1. SDK SessionStream session.bound rejects remote frame on local target and wrong-node frame on peer target
+    local_stream = SessionStream(
+        SessionTarget("http://127.0.0.1:8795", "a_shared", "s_shared", name="bob"),
+        auth=NexusAuth(bearer="tok", gateway="http://127.0.0.1:8795"),
+    )
+    with pytest.raises(NexusProtocolError):
+        local_stream.feed_frame(
+            {"t": "session.bound", "agentId": "a_shared", "sessionId": "s_shared", "node": "laptop"}
+        )
+    with pytest.raises(NexusProtocolError):
+        local_stream.feed_frame(
+            {"t": "session.bound", "agentId": "a_shared", "sessionId": "s_shared", "remote": True}
+        )
+    local_stream.feed_frame(
+        {"t": "session.bound", "agentId": "a_shared", "sessionId": "s_shared"}
+    )
+
+    remote_stream = SessionStream(
+        SessionTarget("http://127.0.0.1:8795", "a_shared", "s_shared", name="bob@laptop", node="laptop"),
+        auth=NexusAuth(bearer="tok", gateway="http://127.0.0.1:8795"),
+    )
+    with pytest.raises(NexusProtocolError):
+        remote_stream.feed_frame(
+            {"t": "session.bound", "agentId": "a_shared", "sessionId": "s_shared"}
+        )
+    with pytest.raises(NexusProtocolError):
+        remote_stream.feed_frame(
+            {"t": "session.bound", "agentId": "a_shared", "sessionId": "s_shared", "node": "studio"}
+        )
+    remote_stream.feed_frame(
+        {"t": "session.bound", "agentId": "a_shared", "sessionId": "s_shared", "node": "laptop"}
+    )
+
+    # 2. ObserveRegistry.lookup / stop with expected_node=None MUST NOT match a remote reader with same IDs
+    registry = ObserveRegistry()
+    remote_reader = SimpleNamespace(
+        name="bob@laptop",
+        _base_url="http://127.0.0.1:8795",
+        expected_agent_id="a_shared",
+        expected_session_id="s_shared",
+        expected_node="laptop",
+        source_generation="gen1",
+        stop=Mock(),
+    )
+    remote_key = registry._reader_key("http://127.0.0.1:8795", "bob@laptop", "s_shared", "a_shared", "laptop")
+    registry._readers[remote_key] = remote_reader
+    assert registry.lookup("http://127.0.0.1:8795", "a_shared", "s_shared") is None
+    assert registry.lookup("http://127.0.0.1:8795", "a_shared", "s_shared", "laptop") is remote_reader
+    registry.stop("bob", "s_shared", "a_shared", "http://127.0.0.1:8795", expected_node=None)
+    assert remote_key in registry._readers
+    remote_reader.stop.assert_not_called()
+    registry.stop("bob@laptop", "s_shared", "a_shared", "http://127.0.0.1:8795", expected_node="laptop")
+    assert remote_key not in registry._readers
+    remote_reader.stop.assert_called_once()
+
+    # 3. ObserveReader._emit_mutation carries node for remote and omits for local
+    emitted: list[dict] = []
+    obs_remote = ObserveReader.__new__(ObserveReader)
+    obs_remote.name = "bob@laptop"
+    obs_remote._base_url = "http://127.0.0.1:8795"
+    obs_remote.expected_agent_id = "a_shared"
+    obs_remote.expected_session_id = "s_shared"
+    obs_remote.expected_node = "laptop"
+    obs_remote.observed_session_id = "s_shared"
+    obs_remote._on_mutation = emitted.append
+    obs_remote._emit_mutation({"op": "live"})
+    assert emitted[-1]["node"] == "laptop"
+
+    # 4. Lane history viewer scoping isolates local vs peer retained caches
+    local_viewer = NexusBackend._scoped_lane_viewer("human:earl", None)
+    peer_viewer = NexusBackend._scoped_lane_viewer("human:earl", "Laptop")
+    assert local_viewer == "human:earl"
+    assert peer_viewer != local_viewer
+    assert "laptop" in peer_viewer
+
+    # 5. Occurrence source tuple preserves exact 3-part local ABI and distinct paired 3-part remote ABI
+    from lens_nexus_plugin.projections.observe import _occurrence_source_tuple
+    from lens_nexus_plugin.projections.occurrence import text_occurrence_id
+
+    local_src = _occurrence_source_tuple("http://127.0.0.1:8795", "a_shared", "s_shared", None)
+    remote_src = _occurrence_source_tuple("http://127.0.0.1:8795", "a_shared", "s_shared", "Laptop")
+    assert local_src == ("http://127.0.0.1:8795", "a_shared", "s_shared")
+    assert len(remote_src) == 3 and remote_src != local_src
+    local_occ = text_occurrence_id(local_src, "m_1", ("boot-A", 1))
+    remote_occ = text_occurrence_id(remote_src, "m_1", ("boot-A", 1))
+    assert local_occ is not None and remote_occ is not None and local_occ != remote_occ
+
+
+@pytest.mark.asyncio
+async def test_peer_prompt_steer_skip_local_journal_and_peer_interrupt_accepts_ack(tmp_path):
+    from lens_nexus_plugin.bridge_models import (
+        NexusInterruptArgs,
+        NexusPromptArgs,
+        NexusSteerArgs,
+    )
+    from lens_nexus_plugin.submission_recovery import SubmissionJournal
+
+    host = SimpleNamespace(
+        storage=SimpleNamespace(get=lambda *a, **kw: None),
+        storage_dir=tmp_path,
+        command=lambda fn: fn,
+    )
+    backend = NexusBackend(host)
+    backend._session_source_generation = "gen-1"
+    backend._require_portable_session_write_auth = Mock()
+    backend._bind_session_stream_emitter = Mock()
+
+    bound_calls: list[dict] = []
+
+    class _FakeBound:
+        async def prompt(self, message, *, client_message_id, model_selection=None):
+            bound_calls.append({"op": "prompt", "message": message, "cid": client_message_id})
+            return {
+                "disposition": "acknowledged",
+                "sessionId": "s_shared",
+                "clientMessageId": client_message_id,
+                "receipt": {
+                    "commandId": "cmd_peer_1",
+                    "clientMessageId": client_message_id,
+                    "sessionId": "s_shared",
+                    "state": "queued",
+                    "seq": 1,
+                    "revision": 1,
+                },
+            }
+
+    class _FakeSessions:
+        source_generation = "gen-1"
+
+        def bind(self, **kwargs):
+            bound_calls.append({"op": "bind", **kwargs})
+            return _FakeBound()
+
+    class _FakeClient:
+        configured_gateway = "http://127.0.0.1:8795"
+        sessions = _FakeSessions()
+
+    async def fake_nexus():
+        return _FakeClient()
+
+    backend._nexus = fake_nexus  # type: ignore[method-assign]
+
+    # 1. Peer prompt MUST NOT write into the local node-less SubmissionJournal.
+    res = await backend.prompt(
+        NexusPromptArgs(
+            name="bob@laptop",
+            agentId="a_shared",
+            sessionId="s_shared",
+            node="laptop",
+            expectedGatewayUrl="http://127.0.0.1:8795",
+            message="peer secret prompt",
+            clientMessageId="cid_peer_1",
+        ),
+        app_handle=object(),
+    )
+    assert res.disposition == "acknowledged"
+    assert bound_calls[0]["node"] == "laptop"
+    journal = SubmissionJournal(tmp_path)
+    scope = backend._submission_scope("http://127.0.0.1:8795")
+    assert journal.inspection_order(scope, "a_shared", "s_shared") == []
+
+    # 2. Peer steer MUST NOT write into the local node-less SubmissionJournal either.
+    async def fake_steer_attempt(body, app_handle, *, gateway, scope, generation):
+        from lens_nexus_plugin.bridge_models import NexusSteerResult
+
+        return NexusSteerResult(
+            sessionId=body.session_id,
+            accepted=True,
+            delivery="steered",
+        )
+
+    backend._steer_attempt = fake_steer_attempt  # type: ignore[method-assign]
+    steer_res = await backend.steer(
+        NexusSteerArgs(
+            name="bob@laptop",
+            agentId="a_shared",
+            sessionId="s_shared",
+            node="laptop",
+            expectedGatewayUrl="http://127.0.0.1:8795",
+            message="peer steer text",
+            clientMessageId="cid_peer_steer_1",
+        ),
+        app_handle=object(),
+    )
+    assert getattr(steer_res, "accepted", False) is True
+    assert journal.inspection_order(scope, "a_shared", "s_shared") == []
+
+    # 3. Peer interrupt accepts validated synchronous interrupt.ack without command.receipt.
+    class _FakeReader:
+        def send_interrupt(self, *, client_message_id, agent_id):
+            self.sent = (client_message_id, agent_id)
+
+        def interrupt_result(self, cid):
+            return {
+                "t": "interrupt.ack",
+                "clientMessageId": cid,
+                "sessionId": "s_shared",
+                "interrupted": True,
+            }
+
+        def command_receipt(self, cid):
+            return None
+
+    fake_reader = _FakeReader()
+
+    async def fake_session_reader(*args, **kwargs):
+        assert kwargs.get("expected_node") == "laptop"
+        return fake_reader
+
+    backend._session_reader = fake_session_reader  # type: ignore[method-assign]
+    backend._observers = SimpleNamespace(acquire=Mock(), release=Mock())  # type: ignore[assignment]
+    int_res = await backend.interrupt(
+        NexusInterruptArgs(
+            name="bob@laptop",
+            agentId="a_shared",
+            sessionId="s_shared",
+            node="laptop",
+            expectedGatewayUrl="http://127.0.0.1:8795",
+            clientMessageId="cid_int_1",
+        ),
+        app_handle=object(),
+    )
+    assert int_res.session_id == "s_shared"
+    assert int_res.interrupted is True
+    assert int_res.command_id is None
+
+
+@pytest.mark.asyncio
+async def test_observe_reader_gates_mutation_sends_on_positive_captured_session_bound(monkeypatch):
+    import aiohttp
+    from lens_nexus_plugin.projections import observe as observe_mod
+
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+
+    def _run_case(expected_node: str | None, bound_frame: dict, *, expect_send: bool):
+        sent: list[dict] = []
+
+        class _Socket:
+            def __init__(self):
+                self._frames = [bound_frame]
+
+            async def send_json(self, payload):
+                sent.append(payload)
+                reader._stop.set()
+
+            def __aiter__(self):
+                return self
+
+            async def __anext__(self):
+                if self._frames:
+                    return SimpleNamespace(
+                        type=aiohttp.WSMsgType.TEXT,
+                        data=json.dumps(self._frames.pop(0)),
+                    )
+                await asyncio.sleep(0.2)
+                raise StopAsyncIteration
+
+        class _Connect:
+            async def __aenter__(self):
+                return _Socket()
+
+            async def __aexit__(self, *_a):
+                return False
+
+        class _Session:
+            def __init__(self, **_kw):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_a):
+                return False
+
+            def ws_connect(self, _url, **_kw):
+                return _Connect()
+
+        monkeypatch.setattr(observe_mod.aiohttp, "ClientSession", _Session)
+        reader = ObserveReader(
+            "http://127.0.0.1:8795",
+            {},
+            "bob@laptop" if expected_node else "bob",
+            expected_agent_id="a_shared",
+            expected_session_id="s_shared",
+            expected_node=expected_node,
+        )
+        reader.send_interrupt(client_message_id="int_gate_1", agent_id="a_shared")
+        return reader, sent
+
+    import asyncio
+
+    # 1. Local reader receiving a remote session.bound MUST fail before sending queued Stop.
+    reader_bad_local, sent_bad_local = _run_case(
+        None,
+        {"t": "session.bound", "agentId": "a_shared", "sessionId": "s_shared", "node": "laptop"},
+        expect_send=False,
+    )
+    with pytest.raises(RuntimeError, match="session.bound"):
+        await asyncio.wait_for(reader_bad_local._run_ws_once(), timeout=1.0)
+    assert sent_bad_local == []
+
+    # 2. Peer reader receiving a node-less session.bound MUST fail before sending queued Stop.
+    reader_bad_peer, sent_bad_peer = _run_case(
+        "laptop",
+        {"t": "session.bound", "agentId": "a_shared", "sessionId": "s_shared"},
+        expect_send=False,
+    )
+    with pytest.raises(RuntimeError, match="session.bound"):
+        await asyncio.wait_for(reader_bad_peer._run_ws_once(), timeout=1.0)
+    assert sent_bad_peer == []
+
+    # 3. Peer reader receiving positive matching session.bound DOES flush queued Stop.
+    reader_ok_peer, sent_ok_peer = _run_case(
+        "laptop",
+        {"t": "session.bound", "agentId": "a_shared", "sessionId": "s_shared", "node": "laptop"},
+        expect_send=True,
+    )
+    await asyncio.wait_for(reader_ok_peer._run_ws_once(), timeout=1.0)
+    assert len(sent_ok_peer) == 1
+    assert sent_ok_peer[0]["t"] == "interrupt"
+    assert sent_ok_peer[0]["clientMessageId"] == "int_gate_1"
+
+
+@pytest.mark.asyncio
+async def test_sdk_bound_session_interrupt_peer_vs_local():
+    gateway = "http://127.0.0.1:8795"
+    client = Nexus(
+        gateway=gateway,
+        auth=NexusAuth(bearer="tok", gateway=gateway),
+    )
+
+    # Peer session (node set): accepts validated interrupt.ack without awaiting command_receipt
+    peer = client.sessions.bind(
+        agent_id="a_shared",
+        session_id="s_shared",
+        name="bob@laptop",
+        node="laptop",
+    )
+    peer.stream.start = lambda: None  # type: ignore[method-assign]
+    peer.stream.feed_frame(
+        {"t": "session.bound", "agentId": "a_shared", "sessionId": "s_shared", "node": "laptop"}
+    )
+    frame = peer.stream.enqueue_interrupt(client_message_id="sdk_peer_int_1")
+    peer.stream.feed_frame(
+        {
+            "t": "interrupt.ack",
+            "sessionId": "s_shared",
+            "clientMessageId": frame["clientMessageId"],
+            "interrupted": True,
+        }
+    )
+    peer_res = await peer.interrupt(client_message_id="sdk_peer_int_1", timeout=0.2)
+    assert peer_res.interrupted is True
+    assert peer_res.command_id is None
+
+    # Local session (node None): still requires command_receipt after interrupt.ack
+    local = client.sessions.bind(
+        agent_id="a_shared",
+        session_id="s_shared",
+        name="bob",
+    )
+    local.stream.start = lambda: None  # type: ignore[method-assign]
+    local.stream.feed_frame(
+        {"t": "session.bound", "agentId": "a_shared", "sessionId": "s_shared"}
+    )
+    local_frame = local.stream.enqueue_interrupt(client_message_id="sdk_local_int_1")
+    local.stream.feed_frame(
+        {
+            "t": "interrupt.ack",
+            "sessionId": "s_shared",
+            "clientMessageId": local_frame["clientMessageId"],
+            "interrupted": True,
+        }
+    )
+    with pytest.raises(Exception, match="not acknowledged"):
+        await local.interrupt(client_message_id="sdk_local_int_1", timeout=0.05)
+
+    local.stream.feed_frame(
+        {
+            "t": "command.receipt",
+            "sessionId": "s_shared",
+            "clientId": "sdk_local_int_1",
+            "commandId": "cmd_local_1",
+            "commandKind": "harness.interrupt",
+            "state": "completed",
+            "seq": 1,
+            "revision": 1,
+            "callerId": "s_human",
+            "callerKind": "local.human",
+            "callerName": "Operator",
+            "callerSessionId": "s_human",
+        }
+    )
+    local_res = await local.interrupt(client_message_id="sdk_local_int_1", timeout=0.2)
+    assert local_res.interrupted is True
+    assert local_res.command_id == "cmd_local_1"

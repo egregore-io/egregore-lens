@@ -100,6 +100,7 @@ class SessionsResource(Resource):
         agent_id: str,
         session_id: str,
         name: str | None = None,
+        node: str | None = None,
     ) -> "BoundSession":
         gateway = self._client.configured_gateway
         if gateway is None:
@@ -115,6 +116,7 @@ class SessionsResource(Resource):
                 name=name,
                 agent_id=agent_id,
                 session_id=session_id,
+                node=node,
             ),
         )
         self._streams.add(bound.stream)
@@ -262,6 +264,7 @@ class SessionsResource(Resource):
         self, *, name: str, agent_id: str | None = None,
         session_id: str | None = None, gateway: str | None = None,
         client_message_id: str | None = None,
+        node: str | None = None,
     ) -> QueueSnapshot:
         transport = await self._transport()
         captured_auth = self._client.auth
@@ -285,6 +288,8 @@ class SessionsResource(Resource):
             params["agentId"] = agent_id
         if session_id is not None:
             params["expectedSessionId"] = session_id
+        if node:
+            params["node"] = node
         payload = await transport.get(
             "/api/conversation/prompt",
             params=params,
@@ -355,9 +360,12 @@ class BoundSession:
 
     async def models(self) -> SessionModelCatalog | SessionModelCatalogV1:
         transport = await self._client._transport()
+        params = {"agentId": self.target.agent_id}
+        if self.target.node:
+            params["node"] = self.target.node
         payload = await transport.get(
             f"/api/v1/sessions/{quote(self.target.session_id, safe='')}/models",
-            params={"agentId": self.target.agent_id},
+            params=params,
         )
         try:
             catalog_type = (
@@ -635,6 +643,17 @@ class BoundSession:
         )
         if ack.get("t") == "interrupt.err":
             raise NexusProtocolError(str(ack.get("error") or "interrupt rejected"))
+        if (
+            ack.get("t") != "interrupt.ack"
+            or ack.get("sessionId") != self.target.session_id
+            or ack.get("clientMessageId") != correlation
+        ):
+            raise NexusProtocolError("invalid interrupt acknowledgement")
+        if self.target.node:
+            return InterruptResult(
+                interrupted=bool(ack.get("interrupted", True)),
+                commandId=None,
+            )
         receipt = await self._wait(
             self.stream.command_receipt, correlation, timeout
         )

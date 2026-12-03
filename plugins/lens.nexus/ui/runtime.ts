@@ -58,7 +58,7 @@ import {
   type NexusStreamRow,
   type NexusTranscriptPageMeta,
 } from "./sessionStreamStore";
-import { isLivePresence, type NexusMember } from "./model";
+import { isLivePresence, remoteNodeOf, type NexusMember } from "./model";
 import {
   findExactRuntimeForMember,
   isRuntimeCompactionLive,
@@ -104,6 +104,8 @@ export type NexusSessionLaneAuthority = Readonly<{
    * connected to exactly this Gateway; it never follows a newer connection.
    */
   gatewayUrl?: string;
+  /** Optional peer node slug for a projected remote agent session (T-894). */
+  node?: string;
 }>;
 
 export type NexusConversationIdentity = Readonly<{
@@ -123,6 +125,7 @@ export function deriveNexusConversationIdentity(input: {
   gateway?: string;
   agentId?: string;
   sessionId?: string;
+  node?: string;
 }): NexusConversationIdentity | null {
   const target = input.target.trim();
   if (!target) return null;
@@ -136,6 +139,7 @@ export function deriveNexusConversationIdentity(input: {
   const gateway = input.gateway?.trim() ?? "";
   const agentId = input.agentId?.trim() ?? "";
   const sessionId = input.sessionId?.trim() ?? "";
+  const node = input.node?.trim().toLowerCase() || undefined;
   const hasExactPart = Boolean(gateway || agentId || sessionId);
   if (!hasExactPart) {
     return {
@@ -145,7 +149,12 @@ export function deriveNexusConversationIdentity(input: {
     };
   }
   if (!gateway || !agentId || !sessionId) return null;
-  const lane = sessionModelBindingKey({ gateway, agentId, sessionId });
+  const lane = sessionModelBindingKey({
+    gateway,
+    agentId,
+    sessionId,
+    ...(node ? { node } : {}),
+  });
   return {
     chatId: `nexus:session:v1:${lane}`,
     sessionId,
@@ -1076,6 +1085,7 @@ export class NexusUi {
       gateway,
       agentId: exact.agentId,
       sessionId: exact.sessionId,
+      ...(exact.node ? { node: exact.node } : {}),
     });
   }
 
@@ -1096,6 +1106,7 @@ export class NexusUi {
     const member = exact ? null : this.memberForAgent(target);
     const agentId = exact?.agentId ?? member?.agentId?.trim() ?? "";
     const sessionId = exact?.sessionId ?? member?.sessionId?.trim() ?? "";
+    const node = exact ? exact.node : (remoteNodeOf(member) ?? undefined);
     if (!agentId || !sessionId) return null;
     return deriveNexusConversationIdentity({
       mode,
@@ -1103,6 +1114,7 @@ export class NexusUi {
       gateway,
       agentId,
       sessionId,
+      ...(node ? { node } : {}),
     });
   }
 
@@ -1112,6 +1124,7 @@ export class NexusUi {
     const gateway = mutation.gateway?.trim() ?? "";
     const agentId = mutation.agentId?.trim() ?? "";
     const sessionId = mutation.runtimeSessionId?.trim() ?? "";
+    const node = mutation.node?.trim().toLowerCase() || undefined;
     if (!gateway && !agentId) return mutation;
     if (!gateway || !agentId || !sessionId) return null;
     const currentGateway =
@@ -1120,11 +1133,17 @@ export class NexusUi {
     const member = this.memberForAgent(mutation.session, {
       agentId,
       sessionId,
+      ...(node ? { node } : {}),
     });
     if (!member) return null;
     return {
       ...mutation,
-      laneKey: sessionModelBindingKey({ gateway, agentId, sessionId }),
+      laneKey: sessionModelBindingKey({
+        gateway,
+        agentId,
+        sessionId,
+        ...(node ? { node } : {}),
+      }),
     };
   }
 
@@ -1213,9 +1232,15 @@ export class NexusUi {
       member?.sessionId ??
       ""
     ).trim();
+    const node = exact ? exact.node : (remoteNodeOf(member) ?? undefined);
     if (!gateway || !agentId || !sessionId) return null;
     return {
-      key: sessionModelBindingKey({ gateway, agentId, sessionId }),
+      key: sessionModelBindingKey({
+        gateway,
+        agentId,
+        sessionId,
+        ...(node ? { node } : {}),
+      }),
       gateway,
       agentId,
       sessionId,
@@ -1257,6 +1282,9 @@ export class NexusUi {
     target: string,
     exact: NexusSessionLaneAuthority,
   ): Promise<boolean> {
+    // 40c194f0 provides no node-aware native queue snapshot on GET /api/conversation/prompt;
+    // never probe local queue or treat a local miss as definitive remote peer retirement.
+    if (exact.node) return false;
     if (this.isSessionUnretained(target, exact)) return true;
     const snap = this.store.getSnapshot();
     if (
@@ -1571,6 +1599,7 @@ export class NexusUi {
     if (this.disposed || this.store.getSnapshot().gatewayOffline || this.gatewayHistoryTimer !== null || this.gatewayHistoryPolling ||
         this.store.getSnapshot().status?.recordingMode !== "gateway" ||
         ![...this.sessionObserverRefs.values()].some(entry => entry.count > 0 &&
+          !entry.authority?.node &&
           entry.gateway === this.store.getSnapshot().status?.gatewayUrl &&
           !entry.historyFailureCurrent?.() &&
           !this.isSessionObserverUnretained(entry))) return;
@@ -1579,7 +1608,7 @@ export class NexusUi {
       if (this.disposed || this.store.getSnapshot().gatewayOffline || this.store.getSnapshot().status?.recordingMode !== "gateway") return;
       const gateway = this.store.getSnapshot().status?.gatewayUrl;
       const lanes = [...this.sessionObserverRefs.entries()].filter(([, entry]) =>
-        entry.count > 0 && entry.gateway === gateway && !entry.historyFailureCurrent?.() &&
+        entry.count > 0 && !entry.authority?.node && entry.gateway === gateway && !entry.historyFailureCurrent?.() &&
         !this.isSessionObserverUnretained(entry) &&
         !this.sessionBootstraps.has(this.sessionLaneKey(entry.target, entry.authority)) &&
         !this.sessionPageLoads.has(this.sessionLaneKey(entry.target, entry.authority)));
@@ -1724,6 +1753,7 @@ export class NexusUi {
         name: entry.target,
         ...(entry.authority ? { agentId: entry.authority.agentId } : {}),
         ...(entry.sessionId ? { sessionId: entry.sessionId } : {}),
+        ...(entry.authority?.node ? { node: entry.authority.node } : {}),
         ...(entry.gateway ? { gateway: entry.gateway } : {}),
       })
       .catch((error) =>
@@ -1933,8 +1963,13 @@ export class NexusUi {
           ? normalizeSessionLaneAuthority({
               agentId: member.agentId,
               sessionId: member.sessionId,
+              ...(member.node ? { node: member.node } : {}),
             })
           : null);
+      const remoteNode =
+        options?.authority !== undefined
+          ? sessionAuthority?.node
+          : (sessionAuthority?.node ?? remoteNodeOf(member) ?? undefined);
       const gatewayUrl = (sessionAuthority?.gatewayUrl ?? statusGatewayUrl).trim();
       const exactAgentIdentity: ExactAgentIdentity | null =
         !me && sessionAuthority && gatewayUrl
@@ -1942,6 +1977,7 @@ export class NexusUi {
               gatewayUrl,
               agentId: sessionAuthority.agentId,
               sessionId: sessionAuthority.sessionId,
+              ...(remoteNode ? { node: remoteNode } : {}),
             }
           : null;
       const params: Record<string, string> = {
@@ -1953,6 +1989,7 @@ export class NexusUi {
               sessionId: sessionAuthority.sessionId,
             }
           : {}),
+        ...(remoteNode ? { node: remoteNode } : {}),
         ...(gatewayUrl ? { gatewayUrl } : {}),
         ...(me ? { me } : {}),
         ...(view ? { view } : {}),
@@ -1976,6 +2013,7 @@ export class NexusUi {
                     sessionId: sessionAuthority.sessionId,
                   }
                 : {}),
+              ...(remoteNode ? { node: remoteNode } : {}),
               ...(gatewayUrl ? { gatewayUrl } : {}),
               ...(me ? { me } : {}),
             },
@@ -2520,40 +2558,45 @@ export class NexusUi {
         let queueAppliedAfterHydrate = false;
         let hydrateDone = false;
         let sessionNotRetained = false;
-        const queueRead = this.readSessionSource<unknown>(
-          "queue_snapshot",
-          this.sessionBackendArgs(target, authority),
-        ).then(
-          (snapshot) => {
-            if (this.disposed || this.sessionLoginPending) {
-              return;
-            }
-            if (isQueueSnapshotSessionNotRetained(snapshot)) {
-              sessionNotRetained = true;
-              this.retireUnretainedSession(target, authority, {
-                sessionId: queueSnapshotSessionId(snapshot),
-              });
-              return;
-            }
-            const authoritativeSessionId = queueSnapshotSessionId(snapshot);
-            if (authoritativeSessionId) {
-              this.bindRuntimeSession(target, authoritativeSessionId, authority);
-            }
-            const queue = normalizeQueueSnapshot(target, snapshot);
-            if (queue) {
-              this.sessionStream.apply({
-                ...queue,
-                correlationCurrent:
-                  queue.sourceGeneration !== undefined &&
-                  queue.sourceGeneration === this.sessionSourceGeneration,
-                laneKey: key,
-                observationReadCurrent: observationReadCurrent(),
-              });
-              if (hydrateDone) queueAppliedAfterHydrate = true;
-            }
-          },
-          () => undefined,
-        );
+        const isRemoteLane = Boolean(exact?.node);
+        // Remote peer sessions have no node-aware native queue endpoint on 40c194f0;
+        // use proven peer observe/transcript reads only and never read local queue.
+        const queueRead = isRemoteLane
+          ? Promise.resolve()
+          : this.readSessionSource<unknown>(
+              "queue_snapshot",
+              this.sessionBackendArgs(target, authority),
+            ).then(
+              (snapshot) => {
+                if (this.disposed || this.sessionLoginPending) {
+                  return;
+                }
+                if (isQueueSnapshotSessionNotRetained(snapshot)) {
+                  sessionNotRetained = true;
+                  this.retireUnretainedSession(target, authority, {
+                    sessionId: queueSnapshotSessionId(snapshot),
+                  });
+                  return;
+                }
+                const authoritativeSessionId = queueSnapshotSessionId(snapshot);
+                if (authoritativeSessionId) {
+                  this.bindRuntimeSession(target, authoritativeSessionId, authority);
+                }
+                const queue = normalizeQueueSnapshot(target, snapshot);
+                if (queue) {
+                  this.sessionStream.apply({
+                    ...queue,
+                    correlationCurrent:
+                      queue.sourceGeneration !== undefined &&
+                      queue.sourceGeneration === this.sessionSourceGeneration,
+                    laneKey: key,
+                    observationReadCurrent: observationReadCurrent(),
+                  });
+                  if (hydrateDone) queueAppliedAfterHydrate = true;
+                }
+              },
+              () => undefined,
+            );
         const hydrated = this.bootstrapSession(
           target,
           knownSessionId,
@@ -2626,42 +2669,46 @@ export class NexusUi {
         const historyReadCurrent = this.captureHistoryRead(target, authority);
         const observer = this.sessionObserverRefs.get(key);
         let sessionNotRetained = false;
-        return this.readSessionSource<unknown>(
-          "queue_snapshot",
-          this.sessionBackendArgs(target, authority),
-        ).then(
-          (snapshot) => {
-            if (isQueueSnapshotSessionNotRetained(snapshot)) {
-              sessionNotRetained = true;
-              this.retireUnretainedSession(target, authority, {
-                sessionId: queueSnapshotSessionId(snapshot),
-              });
-              return;
-            }
-            const authoritativeSessionId = queueSnapshotSessionId(snapshot);
-            if (authoritativeSessionId) {
-              this.bindRuntimeSession(target, authoritativeSessionId, authority);
-            }
-            const queue = normalizeQueueSnapshot(target, snapshot);
-            if (queue) {
-              this.sessionStream.apply({
-                ...queue,
-                correlationCurrent:
-                  queue.sourceGeneration !== undefined &&
-                  queue.sourceGeneration === this.sessionSourceGeneration,
-                laneKey: key,
-                observationReadCurrent: observationReadCurrent(),
-              });
-            }
-            return this.bootstrapSession(
-              target,
-              authoritativeSessionId ?? runtimeSessionId,
-              false,
-              authority,
+        const isRemoteLane = Boolean(exact?.node);
+        const bootstrapPromise = isRemoteLane
+          ? this.bootstrapSession(target, runtimeSessionId, false, authority)
+          : this.readSessionSource<unknown>(
+              "queue_snapshot",
+              this.sessionBackendArgs(target, authority),
+            ).then(
+              (snapshot) => {
+                if (isQueueSnapshotSessionNotRetained(snapshot)) {
+                  sessionNotRetained = true;
+                  this.retireUnretainedSession(target, authority, {
+                    sessionId: queueSnapshotSessionId(snapshot),
+                  });
+                  return;
+                }
+                const authoritativeSessionId = queueSnapshotSessionId(snapshot);
+                if (authoritativeSessionId) {
+                  this.bindRuntimeSession(target, authoritativeSessionId, authority);
+                }
+                const queue = normalizeQueueSnapshot(target, snapshot);
+                if (queue) {
+                  this.sessionStream.apply({
+                    ...queue,
+                    correlationCurrent:
+                      queue.sourceGeneration !== undefined &&
+                      queue.sourceGeneration === this.sessionSourceGeneration,
+                    laneKey: key,
+                    observationReadCurrent: observationReadCurrent(),
+                  });
+                }
+                return this.bootstrapSession(
+                  target,
+                  authoritativeSessionId ?? runtimeSessionId,
+                  false,
+                  authority,
+                );
+              },
+              () => this.bootstrapSession(target, runtimeSessionId, false, authority),
             );
-          },
-          () => this.bootstrapSession(target, runtimeSessionId, false, authority),
-        ).then(() => {
+        return bootstrapPromise.then(() => {
           if (
             sessionNotRetained ||
             this.isSessionUnretained(target, authority) ||
@@ -2696,6 +2743,7 @@ export class NexusUi {
   }
 
   restoreKeptSession(target: string, authority?: NexusSessionLaneAuthority): Promise<void> {
+    if (normalizeSessionLaneAuthority(authority)?.node) return Promise.resolve();
     const args = this.sessionHistoryArgs(target, authority);
     const status = this.store.getSnapshot().status;
     const sessionId = args.sessionId;
@@ -2778,7 +2826,11 @@ export class NexusUi {
     const key = this.sessionLaneKey(target, authority);
     const historyReadCurrent = this.captureHistoryRead(target, authority);
     const observer = this.sessionObserverRefs.get(key);
-    const gatewayHistory = this.store.getSnapshot().status?.recordingMode === "gateway";
+    const isRemoteLane = Boolean(normalizeSessionLaneAuthority(authority)?.node);
+    // Remote peer lanes do not share local Gateway saved-recording bodies (and
+    // Talk-only denies recording); hydrate remote lanes from live observe_tail only.
+    const gatewayHistory =
+      !isRemoteLane && this.store.getSnapshot().status?.recordingMode === "gateway";
     const olderRead = this.sessionPageLoads.get(key);
     if (gatewayHistory && olderRead) return olderRead.promise.then(() =>
       historyReadCurrent() ? this.hydrateLatestSessionPage(target, authority) : undefined);
@@ -2829,11 +2881,15 @@ export class NexusUi {
           : { direction: "before" }),
       });
     };
-    const local = this.keptSessionLoads.get(key);
+    const local = isRemoteLane ? undefined : this.keptSessionLoads.get(key);
     // When rows are already hydrated in memory, do not wait for the SQLite cache
     // lookup before issuing the incremental tail sync.
     const alreadySeeded = this.sessionStream.getSnapshot(key).rows.size > 0;
-    const pact = local && !alreadySeeded ? local.promise.then(sync) : sync();
+    const pact: Promise<NexusTranscriptPageWire> = isRemoteLane
+      ? Promise.resolve({ events: [] } as NexusTranscriptPageWire)
+      : local && !alreadySeeded
+        ? local.promise.then(sync)
+        : sync();
     const isDisjointSavedTail = (
       cur: ReturnType<NexusSessionStreamStore["getSnapshot"]>,
       pageMeta: NexusTranscriptPageMeta | undefined,
@@ -2965,10 +3021,10 @@ export class NexusUi {
         // lane never keeps drawing, or marking, history it can no longer read.
         if (pactResult.status === "rejected") this.stopFollowingSavedHistory(key);
         if (
-          pactResult.status === "rejected" &&
-          observeResult.status === "rejected"
+          (isRemoteLane && observeResult.status === "rejected") ||
+          (pactResult.status === "rejected" && observeResult.status === "rejected")
         ) {
-          throw observeResult.reason ?? pactResult.reason;
+          throw observeResult.reason ?? (pactResult.status === "rejected" ? pactResult.reason : undefined);
         }
         const durableRows =
           pactResult.status === "fulfilled" ? pactResult.value.events : [];
@@ -3028,7 +3084,7 @@ export class NexusUi {
             // Replace the previous canonical window, not uncommitted live facts.
             // A bounded page does not certify that recording caught up; retain
             // live-only rows even when their native generation already settled.
-            pactResult.status === "fulfilled" && !gatewayHistory,
+            !isRemoteLane && pactResult.status === "fulfilled" && !gatewayHistory,
             observedOrder,
           );
         }
@@ -3225,6 +3281,9 @@ export class NexusUi {
     target: string,
     authority?: NexusSessionLaneAuthority,
   ): Promise<void> {
+    if (normalizeSessionLaneAuthority(authority)?.node) {
+      return Promise.resolve();
+    }
     const key = this.sessionLaneKey(target, authority);
     const historyReadCurrent = this.captureHistoryRead(target, authority);
     const observer = this.sessionObserverRefs.get(key);
@@ -4600,12 +4659,17 @@ export class NexusUi {
     if (!waiting) {
       throw new Error("No messages are waiting in this agent's queue");
     }
-    const { agentId, sessionId, expectedGatewayUrl: gateway } = lane.args;
+    const { agentId, sessionId, expectedGatewayUrl: gateway, node } = lane.args;
     const status = this.store.getSnapshot().status;
     if (status?.sendNowAvailable !== true || status.gatewayUrl !== gateway) {
       throw new Error("Send queued now is unavailable on this Nexus daemon");
     }
-    const key = sessionModelBindingKey({ gateway, agentId, sessionId });
+    const key = sessionModelBindingKey({
+      gateway,
+      agentId,
+      sessionId,
+      ...(node ? { node } : {}),
+    });
     const epoch = this.store.getSnapshot().sourceEpoch;
     const inflight = this.queuedSends.get(key);
     let send: Promise<unknown>;
@@ -4754,6 +4818,7 @@ export class NexusUi {
   ): Promise<void> {
     if (this.isSessionUnretained(target, authority)) return;
     const lane = this.captureQueueLane(target, authority);
+    if (lane.args.node) return;
     const observationReadCurrent = this.sessionStream.captureActivityRead(
       lane.key,
     );
@@ -4940,6 +5005,7 @@ export class NexusUi {
     } catch {
       return;
     }
+    if (lane.args.node) return;
     for (const entry of checkEntries) {
       this.nativeQueueReconcileInFlight.add(entry.checkKey);
     }
@@ -5036,6 +5102,7 @@ export class NexusUi {
     } catch {
       return;
     }
+    if (lane.args.node) return;
     let reconciled: { clientMessageId: string; commandId: string }[] = [];
     const inspectedSelectors = new Set<string>();
     let selectorEpoch = this.sessionSourceEpoch;
@@ -5091,6 +5158,7 @@ export class NexusUi {
     };
     const inspect = async () => {
       if (this.disposed || !lane.isCurrent()) return false;
+      if (lane.args.node) return false;
       labelInspection(true);
       if (!this.store.getSnapshot().status?.connected) return true;
       syncSelectorScope();
@@ -5481,13 +5549,26 @@ export class NexusUi {
   ): void {
     if (!target) return;
     const member = this.memberForAgent(target, authority);
-    const exact = normalizeSessionLaneAuthority(authority ?? (member?.agentId && member.sessionId
-      ? { agentId: member.agentId, sessionId: member.sessionId } : undefined)) ?? undefined;
+    const memberNode = remoteNodeOf(member);
+    const exact = normalizeSessionLaneAuthority(
+      authority ??
+        (member?.agentId && member.sessionId
+          ? {
+              agentId: member.agentId,
+              sessionId: member.sessionId,
+              ...(memberNode ? { node: memberNode } : {}),
+            }
+          : undefined),
+    ) ?? undefined;
     if (exact) {
       this.markDraftTransferForSession(exact);
     }
     this.openConversation("session", target, exact, { moveToRegion: true });
-    if (!this.store.getSnapshot().gatewayOffline) this.openAgentBrief(target, exact);
+    // Remote peer sessions have no paired remote Session Brief runtime/telemetry
+    // surface yet; never auto-open a local-ID Brief alongside a remote pane.
+    if (!this.store.getSnapshot().gatewayOffline && !exact?.node) {
+      this.openAgentBrief(target, exact);
+    }
   }
 
   /** Open an agent SESSION in the right rail (real move if already open in
@@ -5498,8 +5579,17 @@ export class NexusUi {
   ): void {
     if (!target) return;
     const member = this.memberForAgent(target, authority);
-    const exact = normalizeSessionLaneAuthority(authority ?? (member?.agentId && member.sessionId
-      ? { agentId: member.agentId, sessionId: member.sessionId } : undefined)) ?? undefined;
+    const memberNode = remoteNodeOf(member);
+    const exact = normalizeSessionLaneAuthority(
+      authority ??
+        (member?.agentId && member.sessionId
+          ? {
+              agentId: member.agentId,
+              sessionId: member.sessionId,
+              ...(memberNode ? { node: memberNode } : {}),
+            }
+          : undefined),
+    ) ?? undefined;
     if (exact) {
       this.markDraftTransferForSession(exact);
     }
@@ -5556,8 +5646,18 @@ export class NexusUi {
   openAgentBrief(target: string | undefined, authority?: NexusSessionLaneAuthority): void {
     if (!target) return;
     const member = this.memberForAgent(target, authority);
-    const exact = normalizeSessionLaneAuthority(authority ?? (member?.agentId && member.sessionId
-      ? { agentId: member.agentId, sessionId: member.sessionId } : undefined));
+    const memberNode = remoteNodeOf(member);
+    const exact = normalizeSessionLaneAuthority(
+      authority ??
+        (member?.agentId && member.sessionId
+          ? {
+              agentId: member.agentId,
+              sessionId: member.sessionId,
+              ...(memberNode ? { node: memberNode } : {}),
+            }
+          : undefined),
+    );
+    if (exact?.node) return;
     // The brief of a captured lane (the ⓘ gesture passes the active lane's
     // ids) stays on that lane's captured Gateway.
     const lane = this.lane;
@@ -6836,7 +6936,13 @@ export class NexusUi {
     if (!this.store.getSnapshot().status?.writeAuthenticated) {
       throw new Error("Sign in to compact this agent.");
     }
+    if (authority?.node?.trim()) {
+      throw new Error("Compaction is not available on remote peer sessions.");
+    }
     const lane = this.captureSessionMutation(target, authority);
+    if (lane.args.node) {
+      throw new Error("Compaction is not available on remote peer sessions.");
+    }
     const bound = {
       agentId: lane.args.agentId,
       sessionId: lane.args.sessionId,
@@ -7764,10 +7870,12 @@ export class NexusUi {
     if (authority !== undefined) {
       const exact = normalizeSessionLaneAuthority(authority);
       if (!exact) return null;
+      const expectedNode = exact.node ?? null;
       const matches = members.filter(
         (member) =>
           member.agentId === exact.agentId &&
-          member.sessionId === exact.sessionId,
+          member.sessionId === exact.sessionId &&
+          remoteNodeOf(member) === expectedNode,
       );
       return matches.length === 1 ? matches[0] : null;
     }
@@ -7783,11 +7891,13 @@ export class NexusUi {
   }
 
   private sessionHistoryArgs(target: string, authority?: NexusSessionLaneAuthority): Record<string, unknown> {
+    const exact = normalizeSessionLaneAuthority(authority);
     return {
       ...this.sessionBackendArgs(target, authority),
       // History may outlive the roster. An explicit retained identity is still
       // read authority; display names never replace a missing exact binding.
       ...(authority ? { agentId: authority.agentId, sessionId: authority.sessionId } : {}),
+      ...(exact?.node ? { node: exact.node } : {}),
       // A captured lane reads from its captured Gateway, never the newest one.
       expectedGatewayUrl: this.laneGateway(authority),
     };
@@ -7838,16 +7948,26 @@ export class NexusUi {
     name: string;
     agentId?: string;
     sessionId?: string;
+    node?: string;
+    gateway?: string;
   } {
     const member = this.memberForAgent(target, authority);
     const sessionId = authority
       ? member?.sessionId
       : (this.sessionBindings.get(target) ?? member?.sessionId ?? null);
-    const captured = normalizeSessionLaneAuthority(authority)?.gatewayUrl;
+    const normalized = normalizeSessionLaneAuthority(authority);
+    const captured = normalized?.gatewayUrl;
+    // Never infer a remote node from the roster when an explicit authority was
+    // supplied: omitted node on an exact authority means local-only.
+    const node =
+      authority !== undefined
+        ? normalized?.node
+        : (remoteNodeOf(member) ?? undefined);
     return {
       name: target,
       ...(member?.agentId ? { agentId: member.agentId } : {}),
       ...(sessionId ? { sessionId } : {}),
+      ...(node ? { node } : {}),
       // Lets the observe/queue routes scope by source; readSessionSource
       // refuses such a read while connected elsewhere.
       ...(captured ? { gateway: captured } : {}),
@@ -7902,10 +8022,22 @@ export class NexusUi {
         "Session mutation no longer matches the captured runtime session binding",
       );
     }
-    const exact = { agentId, sessionId };
+    // Explicit authorities carry exact local (undefined) vs exact peer (node);
+    // never infer or adopt a peer node at mutation time.
+    const node =
+      authority !== undefined
+        ? normalizeSessionLaneAuthority(authority)?.node
+        : (remoteNodeOf(member) ?? undefined);
+    const exact = { agentId, sessionId, ...(node ? { node } : {}) };
     const epoch = this.store.getSnapshot().sourceEpoch;
     return {
-      args: { name: target, agentId, sessionId, expectedGatewayUrl: gateway },
+      args: {
+        name: target,
+        agentId,
+        sessionId,
+        expectedGatewayUrl: gateway,
+        ...(node ? { node } : {}),
+      },
       isCurrent: () =>
         this.store.getSnapshot().sourceEpoch === epoch &&
         this.store.getSnapshot().status?.gatewayUrl === gateway &&
@@ -8008,9 +8140,10 @@ export class NexusUi {
       member?.sessionId ??
       ""
     ).trim();
+    const node = exact ? exact.node : (remoteNodeOf(member) ?? undefined);
     const next =
       connected && gateway && agentId && sessionId
-        ? { gateway, agentId, sessionId }
+        ? { gateway, agentId, sessionId, ...(node ? { node } : {}) }
         : null;
     if (!next) return null;
     const key = sessionModelBindingKey(next);
@@ -8026,13 +8159,15 @@ export class NexusUi {
     const gateway = snapshot.status?.gatewayUrl?.trim() ?? "";
     const connected = snapshot.status?.connected === true;
     for (const binding of this.sessionModelBindings.values()) {
+      const expectedNode = binding.node?.trim().toLowerCase() ?? null;
       const stillExact =
         connected &&
         binding.gateway === gateway &&
         snapshot.members.some(
           (member) =>
             member.agentId === binding.agentId &&
-            member.sessionId === binding.sessionId,
+            member.sessionId === binding.sessionId &&
+            remoteNodeOf(member) === expectedNode,
         );
       if (stillExact) continue;
       this.removeSessionModelBindingReference(binding);
@@ -8185,7 +8320,10 @@ function nexusBindingKind(mode: ConversationMode): string {
 }
 
 function sessionModelBindingKey(binding: SessionModelBinding): string {
-  return JSON.stringify([binding.gateway, binding.agentId, binding.sessionId]);
+  const node = binding.node?.trim().toLowerCase();
+  return node
+    ? JSON.stringify([binding.gateway, binding.agentId, binding.sessionId, node])
+    : JSON.stringify([binding.gateway, binding.agentId, binding.sessionId]);
 }
 
 function normalizeSessionLaneAuthority(
@@ -8197,8 +8335,17 @@ function normalizeSessionLaneAuthority(
   // connected status and sent as given.
   const gatewayUrl =
     typeof value?.gatewayUrl === "string" && value.gatewayUrl.trim() ? value.gatewayUrl : undefined;
+  const node =
+    typeof value?.node === "string" && value.node.trim()
+      ? value.node.trim().toLowerCase()
+      : undefined;
   return agentId && sessionId
-    ? { agentId, sessionId, ...(gatewayUrl ? { gatewayUrl } : {}) }
+    ? {
+        agentId,
+        sessionId,
+        ...(gatewayUrl ? { gatewayUrl } : {}),
+        ...(node ? { node } : {}),
+      }
     : null;
 }
 

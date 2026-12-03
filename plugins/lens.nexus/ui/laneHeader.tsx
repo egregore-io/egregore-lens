@@ -38,11 +38,20 @@ import {
   harnessKind,
   harnessLabel,
   isLivePresence,
+  isRemoteMember,
+  isUnreachablePresence,
   isWaitingPresence,
+  remoteNodeOf,
   runtimeCapabilities,
   type NexusMember,
   type NexusRuntime,
 } from "./model";
+import { NodeBadge } from "./shared";
+import {
+  usePeerLinkLookup,
+  type PeerActiveSessionPresence,
+  type PeerLinkMode,
+} from "./linksApi";
 import { memberPresenceMark, rosterFromCapturedSource } from "./conversationHeader";
 import { agentModel, selectRuntime } from "./agentBrief";
 import { useNexusSnapshot } from "./hooks";
@@ -66,7 +75,7 @@ const TerminalPane = lazy(() =>
 );
 
 export type LaneState = Readonly<{
-  id: "working" | "idle" | "waiting" | "held" | "offline" | "unknown";
+  id: "working" | "idle" | "waiting" | "held" | "offline" | "unreachable" | "unknown";
   label: string;
   tone: SurfaceHeaderTone;
 }>;
@@ -76,6 +85,7 @@ export type LaneState = Readonly<{
 /** Colour and shape first; the word drops when the row is narrow. Unknown never reads as offline. */
 export function laneState(member: NexusMember | null, turnActive: boolean, attention: LaneAttention | null = null): LaneState {
   const presence = member?.presence ?? null;
+  if (isUnreachablePresence(presence)) return { id: "unreachable", label: "unreachable", tone: "warning" };
   if (presence === "offline") return { id: "offline", label: "offline", tone: "neutral" };
   if (attention === "waiting" || isWaitingPresence(presence)) return { id: "waiting", label: "waiting on you", tone: "warning" };
   if (attention === "held" || presence === "held") return { id: "held", label: "held", tone: "warning" };
@@ -116,6 +126,9 @@ export function buildLaneHeader({
   card,
   gatewayOffline = false,
   inboxSlotKey,
+  remoteLink,
+  sessionPresence,
+  onOpenMachines,
 }: {
   member: NexusMember | null;
   runtime: NexusRuntime | null;
@@ -133,14 +146,93 @@ export function buildLaneHeader({
   card?: ReactNode;
   /** Keys the header's inbox seat to this tile (two tiles of one agent differ). */
   inboxSlotKey?: string;
+  /** Optional peer-link metadata for a remote agent session (Talk only · Dana / My machine). */
+  remoteLink?: { mode: PeerLinkMode; ownerName?: string | null } | null;
+  /** Active remote peer viewers watching this local agent session ("Dana is here"). */
+  sessionPresence?: readonly PeerActiveSessionPresence[] | null;
+  onOpenMachines?: (node?: string) => void;
 }): SurfaceHeaderDeclaration & { items: SurfaceHeaderItem[] } {
   const name = member?.name ?? avatarSeed;
   const state: LaneState = gatewayOffline ? {id:"unknown", label:"Gateway offline", tone:"neutral"} : laneState(member, turnActive, attention);
   const harness = memberHarnessLabel(member);
-  const headed = runtime ? runtimeCapabilities(runtime).includes("attach") : false;
+  const remoteNode = remoteNodeOf(member);
+  const headed = !isRemoteMember(member) && runtime ? runtimeCapabilities(runtime).includes("attach") : false;
   const offline = state.id === "offline" || runtime?.presence === "offline";
   const mark = member && !gatewayOffline ? memberPresenceMark(member) : null;
   const items: SurfaceHeaderItem[] = [];
+  if (remoteNode) {
+    items.push({
+      id: "remote-node",
+      label: `Remote node ${remoteNode}`,
+      display: "text",
+      content: <NodeBadge node={remoteNode} />,
+    });
+    if (remoteLink) {
+      const chipText =
+        remoteLink.mode === "talk"
+          ? remoteLink.ownerName?.trim()
+            ? `Talk only · ${remoteLink.ownerName.trim()}`
+            : "Talk only"
+          : "My machine";
+      items.push({
+        id: "remote-mode",
+        label: chipText,
+        display: "text",
+        content: onOpenMachines ? (
+          <button
+            type="button"
+            className="nx-remote-mode-chip"
+            data-testid="nexus-remote-mode-chip"
+            data-mode={remoteLink.mode}
+            onClick={() => onOpenMachines(remoteNode)}
+          >
+            {chipText}
+          </button>
+        ) : (
+          <span
+            className="nx-remote-mode-chip"
+            data-testid="nexus-remote-mode-chip"
+            data-mode={remoteLink.mode}
+          >
+            {chipText}
+          </span>
+        ),
+      });
+    }
+  } else if (sessionPresence && sessionPresence.length > 0) {
+    const first = sessionPresence[0]!;
+    const uniqueCallers = Array.from(
+      new Set(sessionPresence.map((entry) => entry.callerName.trim()).filter(Boolean)),
+    );
+    const presenceLabel =
+      uniqueCallers.length <= 1
+        ? `${uniqueCallers[0] ?? first.callerName} is here`
+        : `${uniqueCallers[0]} +${uniqueCallers.length - 1} here`;
+    items.push({
+      id: "session-presence",
+      label: presenceLabel,
+      display: "text",
+      content: onOpenMachines ? (
+        <button
+          type="button"
+          className="nx-session-presence-chip"
+          data-testid="nexus-session-presence-chip"
+          onClick={() => onOpenMachines(first.peerNode)}
+        >
+          <span className="nx-session-presence-dot" aria-hidden="true" />
+          <span>{presenceLabel}</span>
+        </button>
+      ) : (
+        <span
+          className="nx-session-presence-chip"
+          data-testid="nexus-session-presence-chip"
+        >
+          <span className="nx-session-presence-dot" aria-hidden="true" />
+          <span>{presenceLabel}</span>
+        </span>
+      ),
+    });
+  }
   // v23 A-001: at rest the header is the agent's avatar and name. The harness
   // and the compaction warning stay one step away in ⋯; the state is a quiet
   // dot after the name (its label and working minutes in the tooltip).
@@ -317,6 +409,7 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
   const agentId = stringParam(params, "agentId");
   const sessionId = stringParam(params, "sessionId");
   const gatewayUrl = stringParam(params, "gatewayUrl");
+  const nodeParam = stringParam(params, "node").trim().toLowerCase() || undefined;
   const connectedGateway = snapshot.status?.connected ? snapshot.status.gatewayUrl : null;
   const bound = classifySideChatBinding(binding);
   const selectors = ["gatewayUrl", "agentId", "sessionId"] as const;
@@ -330,30 +423,51 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
   const agrees = bound.kind === "exact" ? exactAgentParamsAgree(bound.identity, params)
     : bound.kind === "other" && (!legacy || (
         legacy.mode === "session" && legacy.target === target && !legacy.me &&
-        selectors.every(key => legacy[key] === params[key])
+        selectors.every(key => legacy[key] === params[key]) &&
+        (legacy.node ?? undefined) === (params.node ?? undefined)
       ));
   const liveMember = target && connectedGateway && complete && agrees &&
     (params.me === undefined || params.me === "") && rosterFromCapturedSource(snapshot, connectedGateway)
-    ? ui.memberForAgent(target, hasSelectors ? { gatewayUrl: connectedGateway, agentId, sessionId } : undefined)
+    ? ui.memberForAgent(
+        target,
+        hasSelectors
+          ? {
+              gatewayUrl: connectedGateway,
+              agentId,
+              sessionId,
+              ...(nodeParam ? { node: nodeParam } : {}),
+            }
+          : undefined,
+      )
     : null;
   const memberAgentId = liveMember?.agentId;
   const memberSessionId = liveMember?.sessionId;
+  const memberNode = hasSelectors ? nodeParam : (remoteNodeOf(liveMember) ?? undefined);
   const liveAuthority = useMemo<ExactAgentIdentity | undefined>(() =>
     connectedGateway && memberAgentId && memberSessionId
-      ? { gatewayUrl: connectedGateway, agentId: memberAgentId, sessionId: memberSessionId }
-      : undefined, [connectedGateway, memberAgentId, memberSessionId]);
+      ? {
+          gatewayUrl: connectedGateway,
+          agentId: memberAgentId,
+          sessionId: memberSessionId,
+          ...(memberNode ? { node: memberNode } : {}),
+        }
+      : undefined, [connectedGateway, memberAgentId, memberSessionId, memberNode]);
   const sessionUnretained = Boolean(
     liveAuthority && ui.isSessionUnretained?.(target, liveAuthority),
   );
-  const runtimeSnapshot = useRuntimeSnapshot(ui.ctx, liveAuthority && !sessionUnretained
-    ? { gatewayUrl: liveAuthority.gatewayUrl, agentId: liveAuthority.agentId, runtimeId: liveAuthority.sessionId }
-    : undefined);
+  const isRemoteLane = Boolean(memberNode || isRemoteMember(liveMember));
+  const runtimeSnapshot = useRuntimeSnapshot(
+    ui.ctx,
+    liveAuthority && !sessionUnretained && !isRemoteLane
+      ? { gatewayUrl: liveAuthority.gatewayUrl, agentId: liveAuthority.agentId, runtimeId: liveAuthority.sessionId }
+      : undefined,
+  );
   // Older hosts have no runtime stream. Accept REST evidence only for the
   // exact owner of this read, including when the pane is retargeted in place.
   const [restRead, setRestRead] = useState<{ owner: ExactAgentIdentity; runtime: NexusRuntime | null }>();
   const hasWatch = runtimeSnapshot !== undefined;
   useEffect(() => {
-    if (hasWatch || !liveAuthority || sessionUnretained) return;
+    if (hasWatch || !liveAuthority || sessionUnretained || isRemoteLane) return;
     let cancelled = false;
     void ui.ctx.backend.invoke<{ runtimes: NexusRuntime[] }>("agent_runtimes", {
       agentId: liveAuthority.agentId, expectedGatewayUrl: liveAuthority.gatewayUrl,
@@ -363,7 +477,7 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
       setRestRead({ owner: liveAuthority, runtime: selectRuntime(rows) });
     }).catch(() => { if (!cancelled) setRestRead(undefined); });
     return () => { cancelled = true; };
-  }, [liveAuthority, hasWatch, ui]);
+  }, [liveAuthority, hasWatch, isRemoteLane, sessionUnretained, ui]);
   const liveRuntime = runtimeSnapshot
     ? runtimeSnapshot.phase === "ready" ? runtimeSnapshot.runtime ?? null : null
     : restRead && restRead.owner === liveAuthority ? restRead.runtime : null;
@@ -457,6 +571,21 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
     />
   ) : undefined;
   const frameKey = useSurfaceFrameKey();
+  const remoteNode = remoteNodeOf(member) ?? authority?.node ?? null;
+  const remoteLink = usePeerLinkLookup(
+    ui.ctx.backend,
+    !disconnected ? authority?.gatewayUrl ?? snapshot.status?.gatewayUrl ?? null : null,
+    remoteNode,
+  );
+  const onOpenMachines = useCallback(
+    (node?: string) => {
+      ui.ctx.nav.openSurface("nexus", {
+        view: "links",
+        ...(node ? { node } : {}),
+      });
+    },
+    [ui.ctx.nav],
+  );
   const decl = member && authority && !sessionUnretained
     ? buildLaneHeader({
         inboxSlotKey: frameKey ?? undefined,
@@ -473,6 +602,8 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
         avatarSeed,
         model,
         card,
+        remoteLink: remoteLink ? { mode: remoteLink.mode, ownerName: remoteLink.ownerName } : null,
+        onOpenMachines,
       })
     : null;
   const terminal = terminalOpen && !sessionUnretained ? endpoint : null;

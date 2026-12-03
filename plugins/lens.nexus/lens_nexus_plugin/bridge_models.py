@@ -27,6 +27,27 @@ from pydantic import (
 from lens_nexus.models import (
     AppliedSessionModel,
     FrozenSessionModelSelection,
+    PeerGrant,
+    PeerGrantCapability,
+    PeerGrantsPage,
+    PeerGrantsRevokeAllResult,
+    PeerGrantSubjectKind,
+    PeerGrantUpsertResult,
+    PeerInvite,
+    PeerInviteCreateResult,
+    PeerInviteGrantSpec,
+    PeerInvitePreviewResult,
+    PeerInvitesPage,
+    PeerLink,
+    PeerLinkActionResult,
+    PeerLinkDetailResult,
+    PeerLinkMode,
+    PeerLinksPage,
+    PeerLinkUpsertResult,
+    PeerSessionHitlStatusResult,
+    PeerSessionPresenceResult,
+    PeerSharedThread,
+    PeerSharedThreadsPage,
     SessionModelCatalog,
     SessionModelCatalogV1,
     Subagent,
@@ -195,6 +216,11 @@ class NexusMember(_Camel):
     project: str | None = None
     presence: str
     current_work: str | None = Field(default=None, alias="currentWork")
+    remote: bool | None = Field(default=None, exclude_if=lambda value: value is None)
+    node: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    remote_name: str | None = Field(
+        default=None, alias="remoteName", exclude_if=lambda value: value is None
+    )
     subagents: list[NexusSubagent] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
@@ -222,6 +248,11 @@ class NexusAgent(_Camel):
     # GET /agents/:id/metadata, never from the transport identity envelope.
     role: str | None = None
     project: str | None = None
+    remote: bool | None = Field(default=None, exclude_if=lambda value: value is None)
+    node: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    remote_name: str | None = Field(
+        default=None, alias="remoteName", exclude_if=lambda value: value is None
+    )
 
 
 class NexusRuntime(_Camel):
@@ -244,6 +275,8 @@ class NexusRuntime(_Camel):
     # render as "not reported" — nothing downstream may fabricate one.
     model: str | None = None
     model_report: RuntimeModelReport | None = Field(default=None, alias="modelReport")
+    remote: bool | None = Field(default=None, exclude_if=lambda value: value is None)
+    node: str | None = Field(default=None, exclude_if=lambda value: value is None)
     subagents: list[NexusSubagent] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
@@ -354,6 +387,7 @@ class _ExactSessionArgs(_Camel):
     agent_id: StrictStr = Field(alias="agentId")
     session_id: StrictStr = Field(alias="sessionId")
     name: StrictStr | None = None
+    node: StrictStr | None = None
 
     @field_validator("agent_id", "session_id")
     @classmethod
@@ -370,6 +404,16 @@ class _ExactSessionArgs(_Camel):
         if value is not None and not value:
             raise ValueError("name hint must not be empty")
         return value
+
+    @field_validator("node")
+    @classmethod
+    def _valid_node_hint(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        clean = value.strip().lower()
+        if not clean or len(clean) > 64:
+            raise ValueError("node hint must be 1..64 characters")
+        return clean
 
 
 class _GatewaySelectorArgs(_Camel):
@@ -1046,6 +1090,7 @@ class NexusObserveArgs(_GatewaySelectorArgs):
     name: str
     agent_id: str | None = Field(default=None, alias="agentId")
     session_id: str | None = Field(default=None, alias="sessionId")
+    node: StrictStr | None = None
     gateway: str | None = None
     # Optional original submission selector for queue_snapshot only, never a resend.
     client_message_id: str | None = Field(default=None, alias="clientMessageId")
@@ -1255,8 +1300,101 @@ class NexusSessionTranscriptArgs(_Camel):
     name: str
     agent_id: StrictStr | None = Field(default=None, alias="agentId", min_length=1, max_length=256)
     session_id: StrictStr | None = Field(default=None, alias="sessionId", min_length=1, max_length=256)
+    node: StrictStr | None = Field(default=None, min_length=1, max_length=64)
     expected_gateway_url: StrictStr | None = Field(default=None, alias="expectedGatewayUrl", min_length=1, max_length=4096)
     anchor_row_id: str | None = Field(default=None, alias="anchorRowId")
     anchor_seq: int | None = Field(default=None, alias="anchorSeq")
     direction: Literal["before", "after"] = "before"
     limit: int = 80
+
+
+# -- two-node Gateway peer links (`/api/v1/links`) ----------------------------
+
+
+class NexusLinksListArgs(_GatewaySelectorArgs):
+    pass
+
+
+class NexusLinkUpsertArgs(_GatewaySelectorArgs):
+    node: StrictStr = Field(min_length=1, max_length=64)
+    url: StrictStr | None = Field(default=None, max_length=2048)
+    token: StrictStr | None = Field(default=None, max_length=512)
+    mode: PeerLinkMode | None = None
+
+
+class NexusLinkNodeArgs(_GatewaySelectorArgs):
+    node: StrictStr = Field(min_length=1, max_length=64)
+
+
+class NexusLinkInviteCreateArgs(_GatewaySelectorArgs):
+    node: StrictStr | None = Field(default=None, max_length=64)
+    mode: PeerLinkMode | None = None
+    owner_name: StrictStr | None = Field(default=None, alias="ownerName", max_length=128)
+    expires_in_ms: StrictInt | None = Field(default=None, alias="expiresInMs", ge=1_000)
+    public_url: StrictStr | None = Field(default=None, alias="publicUrl", max_length=2048)
+    grants: list[PeerInviteGrantSpec] | None = None
+
+
+class NexusLinkInviteRevokeArgs(_GatewaySelectorArgs):
+    invite_id: StrictStr = Field(alias="inviteId", min_length=1, max_length=256)
+
+
+class NexusLinkAcceptPreviewArgs(_GatewaySelectorArgs):
+    invite_code: StrictStr = Field(alias="inviteCode", min_length=1, max_length=8192)
+    probe_remote: StrictBool | None = Field(default=None, alias="probeRemote")
+
+
+class NexusLinkAcceptArgs(_GatewaySelectorArgs):
+    invite_code: StrictStr | None = Field(default=None, alias="inviteCode", max_length=8192)
+    node: StrictStr | None = Field(default=None, max_length=64)
+    url: StrictStr | None = Field(default=None, max_length=2048)
+    token: StrictStr | None = Field(default=None, max_length=512)
+    mode: PeerLinkMode | None = None
+
+
+class NexusLinkGrantUpsertArgs(_GatewaySelectorArgs):
+    node: StrictStr = Field(min_length=1, max_length=64)
+    subject_kind: PeerGrantSubjectKind = Field(alias="subjectKind")
+    subject_id: StrictStr = Field(alias="subjectId", min_length=1, max_length=256)
+    capabilities: list[PeerGrantCapability] | None = None
+
+
+class NexusLinkGrantRevokeArgs(_GatewaySelectorArgs):
+    node: StrictStr = Field(min_length=1, max_length=64)
+    subject_kind: PeerGrantSubjectKind = Field(alias="subjectKind")
+    subject_id: StrictStr = Field(alias="subjectId", min_length=1, max_length=256)
+
+
+class NexusLinkThreadArgs(_GatewaySelectorArgs):
+    node: StrictStr = Field(min_length=1, max_length=64)
+    thread: StrictStr = Field(min_length=1, max_length=128)
+
+
+class NexusSessionPresenceArgs(_GatewaySelectorArgs):
+    session_id: StrictStr = Field(alias="sessionId", min_length=1, max_length=256)
+    agent_id: StrictStr | None = Field(default=None, alias="agentId", max_length=256)
+
+
+class NexusSessionHitlStatusArgs(_GatewaySelectorArgs):
+    session_id: StrictStr = Field(alias="sessionId", min_length=1, max_length=256)
+    agent_id: StrictStr | None = Field(default=None, alias="agentId", max_length=256)
+    node: StrictStr | None = Field(default=None, max_length=64)
+
+
+NexusPeerLink = PeerLink
+NexusLinksListResult = PeerLinksPage
+NexusLinkDetailResult = PeerLinkDetailResult
+NexusLinkUpsertResult = PeerLinkUpsertResult
+NexusLinkActionResult = PeerLinkActionResult
+NexusPeerInvite = PeerInvite
+NexusLinkInvitesListResult = PeerInvitesPage
+NexusLinkInviteCreateResult = PeerInviteCreateResult
+NexusLinkInvitePreviewResult = PeerInvitePreviewResult
+NexusPeerGrant = PeerGrant
+NexusLinkGrantsListResult = PeerGrantsPage
+NexusLinkGrantUpsertResult = PeerGrantUpsertResult
+NexusLinkGrantsRevokeAllResult = PeerGrantsRevokeAllResult
+NexusPeerSharedThread = PeerSharedThread
+NexusLinkThreadsListResult = PeerSharedThreadsPage
+NexusSessionPresenceResult = PeerSessionPresenceResult
+NexusSessionHitlStatusResult = PeerSessionHitlStatusResult

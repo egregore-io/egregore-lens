@@ -28,12 +28,14 @@ const NEXUS_PLUGIN_ID = "lens.nexus";
 const NEXUS_AGENT_BINDING_KIND = "lens.plugins.nexus.agent";
 const NEXUS_THREAD_BINDING_KIND = "lens.plugins.nexus.thread";
 const EXACT_TARGET_KEYS = ["agentId", "gatewayUrl", "mode", "sessionId"];
+const EXACT_REMOTE_TARGET_KEYS = ["agentId", "gatewayUrl", "mode", "node", "sessionId"];
 const LEGACY_EXACT_TARGET_KEYS = new Set([
   "mode",
   "target",
   "agentId",
   "sessionId",
   "gatewayUrl",
+  "node",
 ]);
 const EXACT_THREAD_TARGET_KEYS = ["gatewayUrl", "mode", "target"];
 const EXACT_DURABLE_THREAD_TARGET_KEYS = ["gatewayUrl", "mode", "target", "threadId"];
@@ -69,10 +71,18 @@ export function normalizeNexusChatBindingTarget(
     typeof target.sessionId === "string" && target.sessionId.trim() === target.sessionId
       ? target.sessionId
       : "";
+  const node =
+    typeof target.node === "string" && target.node.trim().length > 0
+      ? target.node.trim().toLowerCase()
+      : undefined;
+  if (target.node !== undefined && (!node || target.node !== node)) {
+    return target;
+  }
   if (!gatewayUrl || !agentId || !sessionId) return target;
+  const expectedLen = node ? EXACT_REMOTE_TARGET_KEYS.length : EXACT_TARGET_KEYS.length;
   if (
     target.target === undefined &&
-    Object.keys(target).length === EXACT_TARGET_KEYS.length
+    Object.keys(target).length === expectedLen
   ) {
     return target;
   }
@@ -81,6 +91,7 @@ export function normalizeNexusChatBindingTarget(
     gatewayUrl,
     agentId,
     sessionId,
+    ...(node ? { node } : {}),
   };
 }
 
@@ -88,6 +99,7 @@ export type ExactAgentIdentity = Readonly<{
   gatewayUrl: string;
   agentId: string;
   sessionId: string;
+  node?: string;
 }>;
 
 export type ExactThreadIdentity = Readonly<{
@@ -96,11 +108,12 @@ export type ExactThreadIdentity = Readonly<{
   threadId?: string;
 }>;
 
-/** The name-free binding of one exact agent session. */
+/** The name-free binding of one exact agent session (local or exact peer node). */
 export function exactAgentSideChatBinding(
   identity: ExactAgentIdentity,
   name: string,
 ): ChatPaneBinding {
+  const node = identity.node?.trim().toLowerCase() || undefined;
   return {
     resolverId: NEXUS_CONVERSATION_RESOLVER_ID,
     target: {
@@ -108,9 +121,14 @@ export function exactAgentSideChatBinding(
       gatewayUrl: identity.gatewayUrl,
       agentId: identity.agentId,
       sessionId: identity.sessionId,
+      ...(node ? { node } : {}),
     },
     bindingRef: {
-      subject: { kind: NEXUS_AGENT_BINDING_KIND, id: identity.agentId, label: name },
+      subject: {
+        kind: NEXUS_AGENT_BINDING_KIND,
+        id: node ? `${identity.agentId}@${node}` : identity.agentId,
+        label: name,
+      },
       title: name,
     },
   };
@@ -125,6 +143,7 @@ export function exactAgentSideChatTarget(
   name: string,
   projectId?: string,
 ): ProjectIntegrationOpenTarget {
+  const node = identity.node?.trim().toLowerCase() || undefined;
   return {
     extensionId: NEXUS_PLUGIN_ID,
     surfaceId: NEXUS_SIDE_CHAT_SURFACE_ID,
@@ -134,6 +153,7 @@ export function exactAgentSideChatTarget(
       agentId: identity.agentId,
       sessionId: identity.sessionId,
       gatewayUrl: identity.gatewayUrl,
+      ...(node ? { node } : {}),
       ...(projectId ? { projectId } : {}),
     },
     title: conversationTitle("session", name),
@@ -232,10 +252,18 @@ export function classifySideChatBinding(binding: ChatPaneBinding | undefined): S
   }
   if (typeof target.target === "string" && target.target) return { kind: "other" };
   const keys = Object.keys(target).sort();
-  const { gatewayUrl, agentId, sessionId } = target;
+  const { gatewayUrl, agentId, sessionId, node } = target;
+  const isLocalShape =
+    keys.length === EXACT_TARGET_KEYS.length &&
+    keys.every((key, index) => key === EXACT_TARGET_KEYS[index]);
+  const isRemoteShape =
+    keys.length === EXACT_REMOTE_TARGET_KEYS.length &&
+    keys.every((key, index) => key === EXACT_REMOTE_TARGET_KEYS[index]) &&
+    typeof node === "string" &&
+    node.trim().length > 0 &&
+    node.trim().toLowerCase() === node;
   if (
-    keys.length !== EXACT_TARGET_KEYS.length ||
-    keys.some((key, index) => key !== EXACT_TARGET_KEYS[index]) ||
+    (!isLocalShape && !isRemoteShape) ||
     target.mode !== "session" ||
     typeof gatewayUrl !== "string" || !gatewayUrl ||
     typeof agentId !== "string" || !agentId ||
@@ -243,21 +271,38 @@ export function classifySideChatBinding(binding: ChatPaneBinding | undefined): S
   ) {
     return { kind: "malformed" };
   }
-  return { kind: "exact", identity: { gatewayUrl, agentId, sessionId } };
+  return {
+    kind: "exact",
+    identity: {
+      gatewayUrl,
+      agentId,
+      sessionId,
+      ...(isRemoteShape ? { node: node as string } : {}),
+    },
+  };
 }
 
 /**
  * Exact tuple agreement between an exact binding and the surface params the
- * conversation reads its authority from: the same mode, Gateway, agent and
- * session, and no agent-viewpoint (`me`) lane. Display and provenance params
- * (`target`, `view`, `projectId`) are not identity.
+ * conversation reads its authority from: the same mode, Gateway, agent,
+ * session, peer node (local vs exact peer), and no agent-viewpoint (`me`) lane.
+ * Display and provenance params (`target`, `view`, `projectId`) are not identity.
  */
 export function exactAgentParamsAgree(identity: ExactAgentIdentity, params: Params): boolean {
+  const paramNode =
+    typeof params.node === "string" && params.node.trim()
+      ? params.node.trim().toLowerCase()
+      : undefined;
+  const identityNode = identity.node?.trim().toLowerCase() || undefined;
+  const nodeAgrees = identityNode
+    ? paramNode === identityNode
+    : (params.node === undefined || params.node === "");
   return (
     params.mode === "session" &&
     params.gatewayUrl === identity.gatewayUrl &&
     params.agentId === identity.agentId &&
     params.sessionId === identity.sessionId &&
+    nodeAgrees &&
     (params.me === undefined || params.me === "")
   );
 }

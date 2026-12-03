@@ -1,0 +1,869 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  DEFAULT_AGENT_RAIL_FILTER,
+  agentActivityLine,
+  filterAndSortMembers,
+  isRemoteMember,
+  isUnreachablePresence,
+  memberShortName,
+  remoteNodeOf,
+  runtimeForMember,
+  type NexusMember,
+  type NexusRuntime,
+} from "./model";
+import {
+  classifyAcceptError,
+  clearPeerLinksCache,
+  decodePeerInviteCode,
+  publishPeerLinksCache,
+} from "./linksApi";
+import { buildLaneHeader, laneState } from "./laneHeader";
+import { readHookRequest, type LaneHookRequest } from "./hookRequestTypes";
+import { buildPermissionControl, permissionRuleConfirmation } from "./permissionControls";
+import { createWaitingRequestSource } from "./waitingRequests";
+import { resolveCurrentAgentOpenAuthority } from "./components/AgentContextMenu";
+import { NewChannelModal } from "./components/NewChannelModal";
+import { PeerLinksView } from "./components/PeerLinksView";
+import {
+  classifySideChatBinding,
+  exactAgentParamsAgree,
+  exactAgentSideChatBinding,
+} from "./exactAgentSideChat";
+import { NexusUi } from "./runtime";
+import type { NexusSnapshot } from "./store";
+
+afterEach(cleanup);
+
+const REMOTE_ONLINE: NexusMember = {
+  agentId: "a_shared",
+  name: "bob@laptop",
+  sessionId: "s_shared",
+  agent: "claude",
+  role: null,
+  presence: "online",
+  currentWork: "Running checks",
+  remote: true,
+  node: "laptop",
+  remoteName: "bob",
+};
+
+const REMOTE_UNREACHABLE: NexusMember = {
+  agentId: "a_unreach",
+  name: "eve@studio",
+  sessionId: "s_unreach",
+  agent: "codex",
+  role: null,
+  presence: "unreachable",
+  currentWork: null,
+  remote: true,
+  node: "studio",
+  remoteName: "eve",
+};
+
+const LOCAL_SAME_IDS: NexusMember = {
+  agentId: "a_shared",
+  name: "bob",
+  sessionId: "s_shared",
+  agent: "claude",
+  role: null,
+  presence: "online",
+  currentWork: null,
+};
+
+const LOCAL_ZARA: NexusMember = {
+  agentId: "a_zara",
+  name: "zara",
+  sessionId: "s_zara",
+  agent: "claude",
+  role: null,
+  presence: "online",
+  currentWork: null,
+};
+
+function encodeInvite(payload: Record<string, unknown>): string {
+  const bytes = new TextEncoder().encode(JSON.stringify(payload));
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return `nxinvite_${btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")}`;
+}
+
+describe("T-894 remote agent model, rail ordering, and invite preview", () => {
+  it("does not replace an exact local lane with a same-ID remote row when the local member disappears", () => {
+    const onlyRemote = { store: { getSnapshot: () => ({ members: [REMOTE_ONLINE] }) } } as unknown as NexusUi;
+    const target = { agentId: "a_shared", sessionId: "s_shared" };
+    expect(NexusUi.prototype.memberForAgent.call(onlyRemote, "bob", target)).toBeNull();
+    expect(
+      NexusUi.prototype.memberForAgent.call(onlyRemote, "bob@laptop", { ...target, node: "laptop" }),
+    ).toBe(REMOTE_ONLINE);
+    expect(
+      NexusUi.prototype.memberForAgent.call(onlyRemote, "bob@studio", { ...target, node: "studio" }),
+    ).toBeNull();
+  });
+
+  it("uses separate renderer lane keys and immutable chatBindings for local and peer sessions with the same IDs", () => {
+    const gatewayUrl = "http://127.0.0.1:8795";
+    const ui = { store: { getSnapshot: () => ({ status: { gatewayUrl } }) } } as unknown as NexusUi;
+    const target = { agentId: "a_shared", sessionId: "s_shared", gatewayUrl };
+    const local = NexusUi.prototype.sessionLaneKey.call(ui, "bob", target);
+    const remote = NexusUi.prototype.sessionLaneKey.call(ui, "bob@laptop", {
+      ...target,
+      node: "laptop",
+    });
+    expect(local).not.toBe(remote);
+
+    const localBinding = exactAgentSideChatBinding(target, "bob");
+    const remoteBinding = exactAgentSideChatBinding({ ...target, node: "laptop" }, "bob@laptop");
+    expect(localBinding.target).not.toEqual(remoteBinding.target);
+    const classifiedLocal = classifySideChatBinding(localBinding);
+    const classifiedRemote = classifySideChatBinding(remoteBinding);
+    expect(classifiedLocal.kind).toBe("exact");
+    expect(classifiedRemote.kind).toBe("exact");
+    if (classifiedLocal.kind === "exact" && classifiedRemote.kind === "exact") {
+      expect(classifiedLocal.identity.node).toBeUndefined();
+      expect(classifiedRemote.identity.node).toBe("laptop");
+      expect(
+        exactAgentParamsAgree(classifiedLocal.identity, {
+          mode: "session",
+          gatewayUrl,
+          agentId: "a_shared",
+          sessionId: "s_shared",
+          node: "laptop",
+        }),
+      ).toBe(false);
+      expect(
+        exactAgentParamsAgree(classifiedRemote.identity, {
+          mode: "session",
+          gatewayUrl,
+          agentId: "a_shared",
+          sessionId: "s_shared",
+          node: "laptop",
+        }),
+      ).toBe(true);
+    }
+  });
+
+  it("recognizes remote metadata, short names, unreachable copy, and local-before-remote ordering", () => {
+    expect(isRemoteMember(REMOTE_ONLINE)).toBe(true);
+    expect(isRemoteMember(LOCAL_SAME_IDS)).toBe(false);
+    expect(remoteNodeOf(REMOTE_ONLINE)).toBe("laptop");
+    expect(remoteNodeOf(LOCAL_SAME_IDS)).toBeNull();
+    expect(memberShortName(REMOTE_ONLINE)).toBe("bob");
+    expect(isUnreachablePresence(REMOTE_UNREACHABLE.presence)).toBe(true);
+    expect(agentActivityLine(REMOTE_UNREACHABLE)).toBe(
+      "Unreachable — link to studio is offline",
+    );
+
+    const ordered = filterAndSortMembers(
+      [REMOTE_ONLINE, LOCAL_ZARA, REMOTE_UNREACHABLE, LOCAL_SAME_IDS],
+      DEFAULT_AGENT_RAIL_FILTER,
+    );
+    expect(ordered.map((m) => m.name)).toEqual([
+      "bob",
+      "zara",
+      "bob@laptop",
+      "eve@studio",
+    ]);
+  });
+
+  it("isolates local and remote runtimes even when agentId and sessionId collide", () => {
+    const localRuntime: NexusRuntime = {
+      agentId: "a_shared",
+      runtimeId: "s_shared",
+      active: true,
+      presence: "online",
+      harness: "claude",
+      model: "local-model",
+    };
+    const remoteRuntime: NexusRuntime = {
+      agentId: "a_shared",
+      runtimeId: "s_shared",
+      active: true,
+      presence: "online",
+      harness: "claude",
+      model: "remote-model",
+      remote: true,
+      node: "laptop",
+    };
+    expect(runtimeForMember(LOCAL_SAME_IDS, [remoteRuntime, localRuntime])?.model).toBe(
+      "local-model",
+    );
+    expect(runtimeForMember(REMOTE_ONLINE, [localRuntime, remoteRuntime])?.model).toBe(
+      "remote-model",
+    );
+    expect(runtimeForMember(REMOTE_UNREACHABLE, [localRuntime, remoteRuntime])).toBeNull();
+  });
+
+  it("decodes portable invite codes for client-side preview (valid, expired, malformed)", () => {
+    expect(decodePeerInviteCode("")).toEqual({ status: "empty" });
+    expect(decodePeerInviteCode("nxinvite_broken").status).toBe("malformed");
+
+    const validCode = encodeInvite({
+      v: 1,
+      node: "earl-desktop",
+      url: "http://100.64.0.10:8795",
+      token: "nxinv_1234567890abcdef",
+      mode: "talk",
+      expiresAt: 2000,
+    });
+    const valid = decodePeerInviteCode(validCode, 1000);
+    expect(valid.status).toBe("valid");
+    if (valid.status === "valid") {
+      expect(valid.preview.node).toBe("earl-desktop");
+      expect(valid.preview.mode).toBe("talk");
+    }
+
+    const expired = decodePeerInviteCode(validCode, 3000);
+    expect(expired.status).toBe("expired");
+    expect(classifyAcceptError(new Error("invite was already used")).kind).toBe("used");
+    expect(classifyAcceptError(new Error("peer refused the link")).kind).toBe("refused");
+  });
+
+  it("reports unreachable lane state and includes node badge without local PTY attach", () => {
+    expect(laneState(REMOTE_UNREACHABLE, false)).toEqual({
+      id: "unreachable",
+      label: "unreachable",
+      tone: "warning",
+    });
+    const decl = buildLaneHeader({
+      member: REMOTE_ONLINE,
+      runtime: {
+        agentId: "a_shared",
+        runtimeId: "s_shared",
+        active: true,
+        presence: "online",
+        harness: "claude",
+        transport: "pty",
+        remote: true,
+        node: "laptop",
+      },
+      turnActive: false,
+      face: "chat",
+      setFace: vi.fn(),
+      onInterrupt: vi.fn(),
+      avatarSeed: "bob@laptop",
+    });
+    const nodeItem = decl.items.find((item) => item.id === "remote-node");
+    const harnessItem = decl.items.find((item) => item.id === "harness");
+    expect(nodeItem?.label).toBe("Remote node laptop");
+    expect(harnessItem?.label).toBe("Claude Code");
+  });
+
+  it("propagates remote node through rail open authority without colliding with local IDs", () => {
+    const snapshot: NexusSnapshot = {
+      status: {
+        configured: true,
+        connected: true,
+        gatewayUrl: "http://127.0.0.1:8795",
+        writeAuthenticated: true,
+      },
+      members: [LOCAL_SAME_IDS, REMOTE_ONLINE],
+      threads: [],
+      runtimes: [],
+      avatars: new Map(),
+      conversationRevisions: {},
+      errors: {},
+      loading: false,
+      sourceEpoch: 2,
+      rosterEpoch: 2,
+    };
+    const remoteOpen = resolveCurrentAgentOpenAuthority({
+      snapshot,
+      capturedGatewayUrl: "http://127.0.0.1:8795",
+      capturedSourceEpoch: 2,
+      member: REMOTE_ONLINE,
+    });
+    expect(remoteOpen).toEqual({
+      name: "bob@laptop",
+      authority: {
+        agentId: "a_shared",
+        sessionId: "s_shared",
+        gatewayUrl: "http://127.0.0.1:8795",
+        node: "laptop",
+      },
+    });
+    const localOpen = resolveCurrentAgentOpenAuthority({
+      snapshot,
+      capturedGatewayUrl: "http://127.0.0.1:8795",
+      capturedSourceEpoch: 2,
+      member: LOCAL_SAME_IDS,
+    });
+    expect(localOpen?.authority.node).toBeUndefined();
+  });
+
+  it("disables remote native queue/retention probes and suppresses auto-opening local Brief for remote sessions", async () => {
+    const readSessionSource = vi.fn();
+    const fakeProbeUi = {
+      isSessionUnretained: () => false,
+      readSessionSource,
+    } as unknown as NexusUi;
+    const probeResult = await (
+      NexusUi.prototype as unknown as {
+        probeUnretainedExactSession: (
+          target: string,
+          exact: { agentId: string; sessionId: string; node?: string },
+        ) => Promise<boolean>;
+      }
+    ).probeUnretainedExactSession.call(fakeProbeUi, "bob@laptop", {
+      agentId: "a_shared",
+      sessionId: "s_shared",
+      node: "laptop",
+    });
+    expect(probeResult).toBe(false);
+    expect(readSessionSource).not.toHaveBeenCalled();
+
+    const openConversation = vi.fn();
+    const openAgentBrief = vi.fn();
+    const markDraftTransferForSession = vi.fn();
+    const fakeOpenUi = {
+      memberForAgent: () => REMOTE_ONLINE,
+      markDraftTransferForSession,
+      openConversation,
+      openAgentBrief,
+      store: { getSnapshot: () => ({ gatewayOffline: false }) },
+    } as unknown as NexusUi;
+    NexusUi.prototype.openAgentSession.call(fakeOpenUi, "bob@laptop", {
+      agentId: "a_shared",
+      sessionId: "s_shared",
+      node: "laptop",
+    });
+    expect(openConversation).toHaveBeenCalledWith(
+      "session",
+      "bob@laptop",
+      { agentId: "a_shared", sessionId: "s_shared", node: "laptop" },
+      { moveToRegion: true },
+    );
+    expect(openAgentBrief).not.toHaveBeenCalled();
+
+    // Remote lanes never call saved-recording session_transcript during pagination
+    const readSessionHistory = vi.fn();
+    await NexusUi.prototype.loadEarlierSessionPage.call(
+      { readSessionHistory } as unknown as NexusUi,
+      "bob@laptop",
+      { agentId: "a_shared", sessionId: "s_shared", node: "laptop" },
+    );
+    expect(readSessionHistory).not.toHaveBeenCalled();
+  });
+});
+
+describe("T-894 adding remote agents to threads", () => {
+  it("shows @machine badges, warns that adding shares the channel, submits name@node, and blocks adding unreachable remote agents", async () => {
+    const addThreadMember = vi.fn(async () => {});
+    const removeThreadMember = vi.fn(async () => {});
+    const ui = {
+      addThreadMember,
+      removeThreadMember,
+      createThread: vi.fn(async () => {}),
+    } as unknown as Pick<NexusUi, "createThread" | "addThreadMember" | "removeThreadMember">;
+
+    render(
+      <NewChannelModal
+        open
+        mode="add-members"
+        threadName="release"
+        ui={ui}
+        members={[LOCAL_SAME_IDS, REMOTE_ONLINE, REMOTE_UNREACHABLE]}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const badges = screen.getAllByTestId("nexus-node-badge");
+    expect(badges.map((node) => node.textContent)).toEqual(["@laptop", "@studio"]);
+
+    const unreachableBtn = screen.getByRole("option", { name: /eve/i });
+    expect((unreachableBtn as HTMLButtonElement).disabled).toBe(true);
+
+    const reachableBtn = screen.getByRole("option", { name: /bob@laptop/i });
+    fireEvent.click(reachableBtn);
+
+    expect(screen.getByTestId("nexus-channel-share-notice").textContent).toContain(
+      "shares #release with laptop",
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Add members" }));
+
+    await waitFor(() => {
+      expect(addThreadMember).toHaveBeenCalledWith("release", "bob@laptop", undefined);
+    });
+  });
+});
+
+describe("T-894 PeerLinksView (Owner-only Machines, Invite Modal, and Machine page)", () => {
+  function makeMockUi(invoke: ReturnType<typeof vi.fn>) {
+    const snapshot: NexusSnapshot = {
+      status: {
+        configured: true,
+        connected: true,
+        gatewayUrl: "http://127.0.0.1:8795",
+        writeAuthenticated: true,
+      },
+      members: [LOCAL_SAME_IDS, REMOTE_ONLINE],
+      threads: [{ name: "core-leads", members: ["bob"], lastAt: 1000 }],
+      runtimes: [],
+      avatars: new Map(),
+      conversationRevisions: {},
+      errors: {},
+      loading: false,
+      sourceEpoch: 1,
+      rosterEpoch: 1,
+    };
+    return {
+      store: {
+        getSnapshot: () => snapshot,
+        subscribe: () => () => {},
+        refresh: vi.fn(async () => {}),
+      },
+      openConversation: vi.fn(),
+      ctx: {
+        backend: { invoke },
+      },
+    } as unknown as NexusUi;
+  }
+
+  it("renders owner-only Machines list, creates/accepts owner invites with client-side preview, and unshares threads + removes link without hitting Talk-only routes", async () => {
+    const invoke = vi.fn(async (verb: string, args?: Record<string, unknown>) => {
+      if (verb === "links_list") {
+        return {
+          node: "earl-desktop",
+          ownerName: "Earl",
+          fingerprint: "nxk_112233445566",
+          links: [
+            {
+              node: "laptop",
+              url: "http://100.64.0.2:8795",
+              direction: "outbound",
+              mode: "owner",
+              ownerName: "Earl",
+              generation: 1,
+              status: "connected",
+              rosterSynced: true,
+              rosterRevision: 2,
+              remoteNodeId: "7f3ac21e9988",
+              remoteAgentCount: 1,
+              createdAt: 1000,
+              updatedAt: Date.now(),
+              inUse: [
+                {
+                  peerNode: "laptop",
+                  callerName: "Dana",
+                  callerQualified: "Dana@laptop",
+                  agentId: "a_shared",
+                  sessionId: "s_shared",
+                  since: Date.now() - 120_000,
+                },
+              ],
+            },
+          ],
+        };
+      }
+      if (verb === "link_invites_list") {
+        return {
+          node: "earl-desktop",
+          invites: [
+            {
+              inviteId: "inv_active",
+              node: "studio",
+              mode: "owner",
+              expiresAt: Date.now() + 60_000,
+              grants: [],
+              createdAt: 1000,
+            },
+          ],
+        };
+      }
+      if (verb === "link_threads_list") {
+        return {
+          node: "laptop",
+          threads: [{ threadName: "core-leads", node: "laptop", createdAt: 1000 }],
+        };
+      }
+      if (verb === "link_invite_create") {
+        return {
+          localNode: "earl-desktop",
+          token: "nxinv_one_time_secret_1234",
+          inviteCode: "nxinvite_portable_code",
+          invite: {
+            inviteId: "inv_new",
+            node: args?.node ?? "studio",
+            mode: "owner",
+            expiresAt: Date.now() + 3600_000,
+            grants: [],
+            createdAt: Date.now(),
+          },
+        };
+      }
+      if (verb === "link_accept") {
+        return {
+          localNode: "earl-desktop",
+          link: {
+            node: "studio",
+            direction: "outbound",
+            mode: "owner",
+            generation: 1,
+            status: "connecting",
+            rosterSynced: false,
+            rosterRevision: 0,
+            remoteAgentCount: 0,
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+          },
+        };
+      }
+      return { ok: true };
+    });
+
+    const ui = makeMockUi(invoke);
+    render(<PeerLinksView ui={ui} onBack={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("nexus-link-card-laptop")).toBeTruthy();
+    });
+    expect(screen.getByTestId("nexus-links-local-node").textContent).toContain("earl-desktop");
+    expect(screen.getByTestId("nexus-links-local-node").textContent).toContain("Earl");
+    expect(screen.getByTestId("nexus-links-local-node").textContent).toContain("nxk_112233445566");
+    expect(screen.getByTestId("nexus-link-status-laptop").textContent).toBe("Linked");
+    // Talk-only occupancy strip and approval controls stay absent on owner-only pin
+    expect(screen.queryByTestId("nexus-link-in-use-laptop")).toBeNull();
+    expect(screen.queryByTestId("nexus-link-approve-laptop")).toBeNull();
+    expect(screen.queryByTestId("nexus-link-refuse-laptop")).toBeNull();
+
+    // Cancel an unused invite row directly from Machines list
+    fireEvent.click(screen.getByTestId("nexus-link-revoke-invite-inv_active"));
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith("link_invite_revoke", {
+        expectedGatewayUrl: "http://127.0.0.1:8795",
+        inviteId: "inv_active",
+      });
+    });
+
+    // Open Add a machine modal -> Talk-only radio option is absent -> Create owner invite
+    fireEvent.click(screen.getByTestId("nexus-links-open-add"));
+    expect(screen.queryByRole("radio", { name: /Talk only/i })).toBeNull();
+    fireEvent.change(screen.getByPlaceholderText("e.g. laptop"), {
+      target: { value: "studio" },
+    });
+    fireEvent.click(screen.getByTestId("nexus-links-create-submit"));
+    await waitFor(() => {
+      expect(screen.getByTestId("nexus-links-invite-code").textContent).toBe(
+        "nxinvite_portable_code",
+      );
+    });
+    expect(invoke).toHaveBeenCalledWith(
+      "link_invite_create",
+      expect.objectContaining({
+        expectedGatewayUrl: "http://127.0.0.1:8795",
+        node: "studio",
+        mode: "owner",
+      }),
+    );
+
+    // Switch to "I have an invite" tab -> verify live client-side preview before Accept (no server preview call)
+    fireEvent.click(screen.getByRole("tab", { name: "I have an invite" }));
+    const validInvite = encodeInvite({
+      v: 1,
+      node: "studio",
+      url: "http://100.64.0.20:8795",
+      token: "nxinv_1234567890abcdef",
+      mode: "owner",
+      owner: "Earl",
+      fingerprint: "nxk_aabbccddeeff",
+      expiresAt: Date.now() + 3600_000,
+    });
+    fireEvent.change(screen.getByTestId("nexus-links-accept-code-input"), {
+      target: { value: validInvite },
+    });
+    expect(screen.getByTestId("nexus-links-accept-preview").textContent).toContain("studio");
+    expect(screen.getByTestId("nexus-links-accept-preview").textContent).toContain("Earl");
+    expect(screen.getByTestId("nexus-links-accept-preview").textContent).toContain("nxk_aabbccddeeff");
+    fireEvent.click(screen.getByTestId("nexus-links-accept-submit"));
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith("link_accept", {
+        expectedGatewayUrl: "http://127.0.0.1:8795",
+        inviteCode: validInvite,
+      });
+    });
+
+    // Navigate into laptop's Machine page -> unshare thread -> Undo bar appears -> remove link
+    fireEvent.click(screen.getByTestId("nexus-link-card-laptop"));
+    await waitFor(() => {
+      expect(screen.getByTestId("nexus-machine-detail-laptop")).toBeTruthy();
+    });
+    expect(screen.queryByTestId("nexus-machine-in-use")).toBeNull();
+    expect(screen.queryByTestId("nexus-link-revoke-all")).toBeNull();
+
+    const threadSwitch = screen
+      .getByTestId("nexus-link-thread-core-leads")
+      .querySelector('[role="switch"]')!;
+    fireEvent.click(threadSwitch);
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith("link_thread_unshare", {
+        expectedGatewayUrl: "http://127.0.0.1:8795",
+        node: "laptop",
+        thread: "core-leads",
+      });
+    });
+    expect(screen.getByTestId("nexus-links-undo").textContent).toContain("Stopped sharing #core-leads");
+
+    // Remove link opens confirmation modal before deleting
+    fireEvent.click(screen.getByTestId("nexus-link-remove-laptop"));
+    fireEvent.click(screen.getByTestId("nexus-link-confirm-remove-laptop"));
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith("link_remove", {
+        expectedGatewayUrl: "http://127.0.0.1:8795",
+        node: "laptop",
+      });
+    });
+
+    // Never hit Talk-only routes on owner-only pin
+    const calledVerbs = invoke.mock.calls.map((call) => call[0]);
+    expect(calledVerbs).not.toContain("link_accept_preview");
+    expect(calledVerbs).not.toContain("link_approve");
+    expect(calledVerbs).not.toContain("link_refuse");
+    expect(calledVerbs).not.toContain("link_grants_list");
+  });
+});
+
+describe("T-894 Talk-only chat chips, owner attribution, and Pliny owner-only permission must-hold", () => {
+  it("renders Talk only · Dana on remote chat headers and Dana is here on local chat headers", () => {
+    const remoteDecl = buildLaneHeader({
+      member: REMOTE_ONLINE,
+      runtime: null,
+      turnActive: false,
+      face: "chat",
+      setFace: vi.fn(),
+      onInterrupt: vi.fn(),
+      avatarSeed: "bob@laptop",
+      remoteLink: { mode: "talk", ownerName: "Dana" },
+    });
+    expect(remoteDecl.items.find((i) => i.id === "remote-mode")?.label).toBe("Talk only · Dana");
+
+    const localDecl = buildLaneHeader({
+      member: LOCAL_SAME_IDS,
+      runtime: null,
+      turnActive: false,
+      face: "chat",
+      setFace: vi.fn(),
+      onInterrupt: vi.fn(),
+      avatarSeed: "bob",
+      sessionPresence: [
+        {
+          peerNode: "dana-desktop",
+          callerName: "Dana",
+          callerQualified: "Dana@dana-desktop",
+          agentId: "a_shared",
+          sessionId: "s_shared",
+          since: 1000,
+        },
+      ],
+    });
+    expect(localDecl.items.find((i) => i.id === "session-presence")?.label).toBe("Dana is here");
+  });
+
+  it("MUST-HOLD: never draws Allow or Deny buttons for a permission request in a remote session the viewer does not own, while preserving owner attribution for owned sessions", async () => {
+    clearPeerLinksCache();
+    const gatewayUrl = "http://127.0.0.1:8795";
+    const remotePermission = readHookRequest(
+      {
+        agentId: "a_kai",
+        sessionId: "s_kai",
+        runtimeId: "rt_kai",
+        requestId: "req_remote_1",
+        harness: "claude",
+        method: "session/request_permission",
+        createdAtMs: 1000,
+        params: {
+          sessionId: "s_kai",
+          toolCall: { toolCallId: "tc_1", title: "Run rm -rf /tmp/build" },
+          options: [
+            { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
+            { optionId: "reject_once", name: "Deny", kind: "reject_once" },
+          ],
+        },
+        lensRuleContext: {
+          projectId: "proj_1",
+          toolId: "bash",
+          actionDigest: "a".repeat(64),
+          commandLabel: "rm -rf /tmp/build",
+        },
+        promptedBy: {
+          peerNode: "dana-desktop",
+          callerName: "Dana",
+          callerQualified: "Dana@dana-desktop",
+          at: 950,
+        },
+      },
+      { gatewayUrl, agentId: "a_kai", sessionId: "s_kai", node: "dana-desktop" },
+      "rt_kai",
+      { streamIncarnation: "inc_1", offerSeq: 1 },
+    );
+    expect(remotePermission).not.toBeNull();
+
+    const reply = vi.fn(async () => ({
+      requestId: "req_remote_1",
+      state: "settled" as const,
+      resolvedBy: "lens",
+      settledAtMs: 2000,
+      firstWinner: true,
+    }));
+    const alwaysAllow = vi.fn();
+
+    // 1. Non-owned remote session (Talk-only peer): ZERO Allow/Deny/Cancel buttons, NO rule offer, respond() throws.
+    const blockedControl = buildPermissionControl(
+      remotePermission as LaneHookRequest,
+      "kai@dana-desktop",
+      true,
+      reply,
+      { viewerOwnsSession: false, ownerName: "Dana" },
+    );
+    expect(blockedControl.allowedActions).toEqual([]);
+    expect(blockedControl.presentation?.actionLabels).toEqual({});
+    expect(blockedControl.presentation?.title).toBe("Waiting for Dana to approve");
+    expect(blockedControl.answering).toBe(true);
+    await expect(blockedControl.respond("allow_once")).rejects.toThrow(/owner/i);
+    expect(reply).not.toHaveBeenCalled();
+    expect(
+      permissionRuleConfirmation(remotePermission as LaneHookRequest, true, alwaysAllow, false),
+    ).toBeUndefined();
+
+    // 2. Owner-side session: Allow/Deny actions render AND kicker attributes the remote prompter.
+    const ownerControl = buildPermissionControl(
+      remotePermission as LaneHookRequest,
+      "kai",
+      true,
+      reply,
+      { viewerOwnsSession: true },
+    );
+    expect(ownerControl.allowedActions).toContain("allow_once");
+    expect(ownerControl.allowedActions).toContain("reject_once");
+    expect(ownerControl.presentation?.kicker).toContain(
+      "asked while Dana@dana-desktop was prompting",
+    );
+    expect(ownerControl.presentation?.kicker).toContain("Only you can answer");
+
+    // 3. Needs you waiting-request source MUST suppress permission requests from Talk-only or unknown remote nodes.
+    publishPeerLinksCache(gatewayUrl, [
+      {
+        node: "dana-desktop",
+        direction: "outbound",
+        mode: "talk",
+        approvalState: "approved",
+        ownerName: "Dana",
+        generation: 1,
+        status: "connected",
+        rosterSynced: true,
+        rosterRevision: 1,
+        remoteAgentCount: 1,
+        createdAt: 1000,
+        updatedAt: 2000,
+      },
+      {
+        node: "my-laptop",
+        direction: "outbound",
+        mode: "owner",
+        approvalState: "approved",
+        generation: 1,
+        status: "connected",
+        rosterSynced: true,
+        rosterRevision: 1,
+        remoteAgentCount: 1,
+        createdAt: 1000,
+        updatedAt: 2000,
+      },
+    ]);
+    const ownRemotePermission: LaneHookRequest = {
+      ...(remotePermission as LaneHookRequest),
+      requestId: "req_owner_remote",
+      node: "my-laptop",
+    };
+    const fakeUi = {
+      hookRequests: {
+        getPendingSnapshot: () => [remotePermission as LaneHookRequest, ownRemotePermission],
+        subscribe: () => () => {},
+        reply,
+        alwaysAllow,
+      },
+      store: {
+        replacingPublishedAuthority: false,
+        getSnapshot: () => ({ members: [], avatars: new Map() }),
+        subscribe: () => () => {},
+      },
+      memberForAgent: () => null,
+      waitingRequestContext: async () => ({}),
+    } as unknown as NexusUi;
+    const source = createWaitingRequestSource(fakeUi);
+    const waiting = source.getSnapshot();
+    // Talk-only remote permission request is completely absent; owner-mode remote machine stays.
+    expect(waiting.map((item) => item.control.id)).toEqual(["req_owner_remote"]);
+    source.dispose();
+    clearPeerLinksCache();
+  });
+
+  it("refuses composer compaction on remote peer lanes before any local-only dispatch", () => {
+    const captureSessionMutation = vi.fn();
+    const fakeUi = {
+      store: {
+        getSnapshot: () => ({
+          status: {
+            configured: true,
+            connected: true,
+            writeAuthenticated: true,
+            gatewayUrl: "http://127.0.0.1:8795",
+          },
+        }),
+      },
+      captureSessionMutation,
+    } as unknown as NexusUi;
+
+    expect(() =>
+      NexusUi.prototype.runComposerCompact.call(
+        fakeUi,
+        "bob@laptop",
+        {
+          agentId: "a_shared",
+          sessionId: "s_shared",
+          gatewayUrl: "http://127.0.0.1:8795",
+          node: "laptop",
+        },
+        {},
+        "full",
+        { text: "/compact", draftKey: 1, draftRevision: 1 },
+      ),
+    ).toThrow(/remote peer/i);
+    expect(captureSessionMutation).not.toHaveBeenCalled();
+
+    // Even when authority omits node, captureSessionMutation resolving a remote lane still fails closed.
+    const fakeUiResolvedRemote = {
+      store: {
+        getSnapshot: () => ({
+          status: {
+            configured: true,
+            connected: true,
+            writeAuthenticated: true,
+            gatewayUrl: "http://127.0.0.1:8795",
+          },
+        }),
+      },
+      captureSessionMutation: () => ({
+        args: {
+          name: "bob@laptop",
+          agentId: "a_shared",
+          sessionId: "s_shared",
+          expectedGatewayUrl: "http://127.0.0.1:8795",
+          node: "laptop",
+        },
+        isCurrent: () => true,
+      }),
+    } as unknown as NexusUi;
+    expect(() =>
+      NexusUi.prototype.runComposerCompact.call(
+        fakeUiResolvedRemote,
+        "bob@laptop",
+        undefined,
+        {},
+        "full",
+        { text: "/compact", draftKey: 1, draftRevision: 1 },
+      ),
+    ).toThrow(/remote peer/i);
+  });
+});

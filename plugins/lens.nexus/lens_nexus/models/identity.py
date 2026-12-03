@@ -25,6 +25,11 @@ class Member(WireModel):
     agent: str | None = None
     presence: str
     current_work: str | None = Field(default=None, alias="currentWork")
+    remote: bool | None = Field(default=None, exclude_if=lambda value: value is None)
+    node: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    remote_name: str | None = Field(
+        default=None, alias="remoteName", exclude_if=lambda value: value is None
+    )
     subagents: list[Subagent] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )

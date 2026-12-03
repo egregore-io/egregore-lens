@@ -409,11 +409,18 @@ async def read_history(binding: dict, bearer: str, *, cursor: str | None, direct
         if code is not None:
             captured_size_error.append((status, code))
 
+    node_param = binding.get("node")
+
+    async def _attach_remote_node(request: httpx.Request) -> None:
+        if isinstance(node_param, str) and node_param.strip() and "node" not in request.url.params:
+            request.url = request.url.copy_add_param("node", node_param.strip())
+
+    request_hooks = [_attach_remote_node] if isinstance(node_param, str) and node_param.strip() else []
     async with httpx.AsyncClient(
         trust_env=False,
         follow_redirects=False,
         timeout=40.0,
-        event_hooks={"response": [_capture_history_error]},
+        event_hooks={"request": request_hooks, "response": [_capture_history_error]},
     ) as http:
         async with Client(binding["gateway"], bearer, http_client=http) as client:
             session = client.sessions.bind(binding["agentId"], binding["sessionId"])
@@ -570,7 +577,16 @@ async def find_delivered_user_inputs(
     cursor: str | None = None
     seen_cursors: set[str] = set()
 
-    async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=40.0) as http:
+    node_param = binding.get("node")
+
+    async def _attach_remote_node(request: httpx.Request) -> None:
+        if isinstance(node_param, str) and node_param.strip() and "node" not in request.url.params:
+            request.url = request.url.copy_add_param("node", node_param.strip())
+
+    event_hooks = {"request": [_attach_remote_node]} if isinstance(node_param, str) and node_param.strip() else None
+    async with httpx.AsyncClient(
+        trust_env=False, follow_redirects=False, timeout=40.0, event_hooks=event_hooks
+    ) as http:
         async with Client(binding["gateway"], bearer, http_client=http) as client:
             session = client.sessions.bind(binding["agentId"], binding["sessionId"])
             for _ in range(max_pages):

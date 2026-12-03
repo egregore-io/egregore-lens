@@ -45,14 +45,16 @@ const ticket = {
 } as unknown as ActionItem;
 
 describe("the ticket's header items", () => {
-  it("number and status ring as identity; title, assignee, priority and Edit as items", () => {
+  it("number and status ring as identity; assignee, priority and Edit as items; the title only as the heading", () => {
     const onEdit = vi.fn();
     const decl = ticketHeaderDeclaration({ task: ticket, onEdit });
     expect(decl.identity?.title).toBe("T-156");
     expect(decl.identity?.mark).toBeTruthy();
     expect(decl.link).toBe("T-156");
     const ids = decl.items?.map((item) => item.id);
-    expect(ids).toEqual(["title", "assignee", "priority", "edit"]);
+    // Gate 2 fix 7: the dialog showed the title twice; the header line no longer carries it.
+    expect(ids).toEqual(["assignee", "priority", "edit"]);
+    expect(decl.items!.some((item) => item.label === ticket.title)).toBe(false);
     const assignee = decl.items!.find((item) => item.id === "assignee")!;
     expect(assignee).toMatchObject({ label: "neon", display: "chip" });
     expect(decl.items!.find((item) => item.id === "priority")).toMatchObject({ label: "urgent", tone: "danger" });

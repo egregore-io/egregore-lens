@@ -37,7 +37,7 @@ import { Composer } from "@/ui/features/chat/composer/Composer";
 import type { ChatInput } from "@/ports/chat/ChatPort";
 import type { SurfaceRenderProps } from "../plugin-api";
 import type { CapturedDmRecipient, DmAttemptOptions, NexusSessionLaneAuthority, NexusUi } from "../runtime";
-import { conversationTitle, dmDraftTransferKey, makeDmIdempotencyKey } from "../runtime";
+import { conversationTitle, dmDraftTransferKey, isStaleSourceRead, makeDmIdempotencyKey } from "../runtime";
 import {
   classifySideChatBinding,
   exactAgentParamsAgree,
@@ -2187,6 +2187,9 @@ function makeLiveConversation(ui: NexusUi) {
         setLoadError(null);
       } catch (error) {
         if (!isCurrent() || (mode === "session" && ui.isSessionUnretained?.(target, sessionAuthority))) return;
+        // T-967: a read that raced a source/credential rotation was discarded. Keep the rows
+        // on screen and show no error; the next refresh re-reads.
+        if (isStaleSourceRead(error)) return;
         ui.ctx.fail(`nexus.history(${target})`, error);
         setLoadError({
           laneKey: bannerLaneKey,

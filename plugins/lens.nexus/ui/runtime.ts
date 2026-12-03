@@ -460,6 +460,9 @@ export class NexusUi {
   private readonly retiredColdViewers = new Set<string>();
   private readonly keptSessionLoads = new Map<string, { viewer: string | null | undefined; promise: Promise<void> }>();
   private readonly observedTailRevisions = new Map<string, string>();
+  /** T-967: the proven viewer (store.cacheAuthority) when the current source generation was
+   * learned. A rotation under the same viewer keeps lane rows; any other rotation clears. */
+  private sourceGenerationViewer: string | null | undefined = undefined;
   private readonly observedLiveAnchors = new Map<
     string,
     { tailRevision: string; toolIds: ReadonlySet<string>; userIds: ReadonlySet<string> }
@@ -727,11 +730,21 @@ export class NexusUi {
           clearPeerLinksCache();
           this.historySourceEpoch = {};
           this.pruneExpiredUnretainedSessions();
-          this.clearKeptSessions();
-          this.scheduleGatewayHistoryPoll();
-          // Another source generation: nothing a lane holds belongs to it.
           // (The first generation learned is not a change.)
-          this.channelLanes.clear();
+          const viewer = this.store.cacheAuthority;
+          if (viewer !== undefined && viewer !== null && viewer === this.sourceGenerationViewer) {
+            // T-967: same Gateway (checked above) and the same proven viewer. The backend only
+            // rotated its credential generation (its auth scope re-resolved, e.g. after a
+            // Gateway restart). Retire every in-flight read, but keep the rows each lane holds
+            // and re-read; wiping them here emptied Earl's lanes. A real viewer or Gateway
+            // change still clears through the status path (previewRetired) and login.
+            this.retireSessionReadsKeepRows();
+          } else {
+            // Another viewer (or none proven): nothing a lane holds belongs to it.
+            this.clearKeptSessions();
+            this.channelLanes.clear();
+          }
+          this.scheduleGatewayHistoryPoll();
           this.sessionAuthFenceEpoch = {};
         }
         this.sessionStream.invalidateCallerCorrelations();
@@ -741,6 +754,7 @@ export class NexusUi {
         this.nativeQueueReconcileMisses.clear();
         this.nativeQueueReconcileInFlight.clear();
       }
+      if (this.sessionSourceGeneration !== source) this.sourceGenerationViewer = this.store.cacheAuthority;
       this.sessionSourceGeneration = source;
       if (verb === "queue_snapshot" && isQueueSnapshotSessionNotRetained(result)) {
         this.retireUnretainedSessionFromQueueRead(args, result, expected ?? gateway ?? undefined);
@@ -2955,6 +2969,14 @@ export class NexusUi {
     return this.refreshSessionDelta(target, authority);
   }
 
+  /** Retire in-flight history reads and tail tokens; rows, cursors and kept caches stay. */
+  private retireSessionReadsKeepRows(): void {
+    this.sessionBootstraps.clear();
+    this.sessionPageLoads.clear();
+    this.sessionDeltaLoads.clear();
+    this.observedTailRevisions.clear();
+  }
+
   private clearKeptSessions(): void {
     this.clearCompactPrompts();
     this.flushWarmSessionObservers();
@@ -3491,6 +3513,12 @@ export class NexusUi {
         if (this.isSessionUnretained(target, authority)) return;
         if (!historyReadCurrent()) return;
         if (this.sessionLaneKey(target, authority) !== key) return;
+        if (isStaleSourceRead(error)) {
+          // T-967: the read raced a credential/source rotation. Its result was discarded;
+          // keep the lane's rows, show nothing, and re-read on the next poll.
+          this.scheduleGatewayHistoryPoll();
+          return;
+        }
         if (observer && (observer.count <= 0 || this.sessionObserverRefs.get(key) !== observer)) return;
         if ((this.sessionPactGenerations.get(key) ?? 0) === generation) {
           if (observer) observer.historyFailureCurrent = historyReadCurrent;
@@ -3601,6 +3629,11 @@ export class NexusUi {
         ) {
           this.sessionStream.setHistoryLoading(key, false);
           await this.rebaseSessionPactCursors(target, generation, authority);
+          return;
+        }
+        if (isStaleSourceRead(error)) {
+          // T-967: a stale read is retried quietly; the lane keeps its rows.
+          this.scheduleGatewayHistoryPoll();
           return;
         }
         if (observer && observer.count > 0 && this.sessionObserverRefs.get(key) === observer) {
@@ -9794,4 +9827,20 @@ function foldBareCompactBubbles(rows: HistoryRow[]): HistoryRow[] {
     out.push(row);
   }
   return out;
+}
+
+/**
+ * T-967: errors that only mean "this read raced a source or credential rotation and was
+ * discarded". They are not failures of the lane: keep its rows and re-read quietly.
+ */
+const STALE_SOURCE_READ_MARKERS = [
+  "Gateway source scope changed; discard stale read",
+  "Session authentication source changed during read",
+  "Gateway source generation changed before read",
+  "Gateway control scope changed before dispatch",
+] as const;
+
+export function isStaleSourceRead(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+  return STALE_SOURCE_READ_MARKERS.some((marker) => message.includes(marker));
 }

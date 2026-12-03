@@ -1305,15 +1305,17 @@
      Accent / Background / Foreground never clip in half-width cards. */
   .lens-settings-colors-inline {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(7.5rem, 1fr)); /* lens-style-allow: settings-final metrics */
     gap: var(--lens-space-3);
   }
 
   .lens-settings-colors-inline > .lens-settings-row {
+    display: flex;
     flex-direction: column;
     align-items: flex-start;
     gap: var(--lens-space-2);
     min-height: 0;
+    min-width: 0;
     padding: 0;
   }
 

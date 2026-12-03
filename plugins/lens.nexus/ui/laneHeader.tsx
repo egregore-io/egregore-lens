@@ -522,7 +522,8 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
   const retained = useRef<{ member: NexusMember; identity: ExactAgentIdentity; runtime: NexusRuntime; viewer: string | null | undefined; target: string } | null>(null);
   const proved = retained.current?.identity;
   if (liveAuthority && proved && (liveAuthority.gatewayUrl !== proved.gatewayUrl ||
-      liveAuthority.agentId !== proved.agentId || liveAuthority.sessionId !== proved.sessionId)) {
+      liveAuthority.agentId !== proved.agentId || liveAuthority.sessionId !== proved.sessionId ||
+      (liveAuthority.node ?? null) !== (proved.node ?? null))) {
     // A proved replacement owns no capability from the previous runtime,
     // even while its own runtime read is pending under the same name.
     retained.current = null;
@@ -567,8 +568,11 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
   const selectionScope = useRef({key:attachmentScope, owner:{}});
   if (selectionScope.current.key !== attachmentScope) selectionScope.current = {key:attachmentScope,owner:{}};
   const selectionOwner = selectionScope.current.owner;
-  const terminalOpen = attached?.owner === selectionOwner && !!authority && attached.identity.gatewayUrl === authority.gatewayUrl &&
-    attached.identity.agentId === authority.agentId && attached.identity.sessionId === authority.sessionId && !!runtime && runtime.presence !== "offline" &&
+  // A peer lane never shows the local daemon terminal, whatever IDs collide.
+  const terminalOpen = attached?.owner === selectionOwner && !!authority && !authority.node && !isRemoteMember(member) &&
+    attached.identity.gatewayUrl === authority.gatewayUrl &&
+    attached.identity.agentId === authority.agentId && attached.identity.sessionId === authority.sessionId &&
+    (attached.identity.node ?? null) === null && !!runtime && runtime.presence !== "offline" &&
     member?.presence !== "offline" && runtimeCapabilities(runtime).includes("attach");
   const setFace = (next: LaneFace) => setAttached(next === "terminal" && authority ? {identity:authority,owner:selectionOwner} : undefined);
   const turnActive = useSyncExternalStore(
@@ -631,6 +635,12 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [dontAskAgain, setDontAskAgain] = useState(false);
   const confirmOpenerRef = useRef<HTMLElement | null>(null);
+  // The lane the confirmation was opened for. A retarget (any change of
+  // Gateway, agent, session, node or selection scope) revokes the dialog.
+  const confirmOwnerRef = useRef<{ identity: ExactAgentIdentity; owner: object } | null>(null);
+  const sameOwner = (a: ExactAgentIdentity, b: ExactAgentIdentity) =>
+    a.gatewayUrl === b.gatewayUrl && a.agentId === b.agentId && a.sessionId === b.sessionId &&
+    (a.node ?? null) === (b.node ?? null);
   const offline = state.id === "offline" || runtime?.presence === "offline";
   const terminalDisabledReason = offline
     ? `${member?.name ?? target} is offline: no terminal session to show`
@@ -643,11 +653,13 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
     }
     confirmOpenerRef.current =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    confirmOwnerRef.current = { identity: authority, owner: selectionOwner };
     setDontAskAgain(false);
     setConfirmOpen(true);
   }, [authority, headed, selectionOwner, terminalDisabledReason]);
   const cancelTerminalConfirm = useCallback(() => {
     setConfirmOpen(false);
+    confirmOwnerRef.current = null;
     const opener = confirmOpenerRef.current;
     confirmOpenerRef.current = null;
     if (opener && opener.isConnected) {
@@ -655,13 +667,26 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
     }
   }, []);
   const acceptTerminalConfirm = useCallback(() => {
-    if (dontAskAgain) writeSkipTerminalConfirm(true);
+    const opened = confirmOwnerRef.current;
+    confirmOwnerRef.current = null;
     setConfirmOpen(false);
     confirmOpenerRef.current = null;
-    if (authority) {
-      setAttached({ identity: authority, owner: selectionOwner });
+    // Act only on the exact local, headed lane the dialog was opened for.
+    if (!opened || !authority || !headed || terminalDisabledReason || authority.node ||
+        opened.owner !== selectionOwner || !sameOwner(opened.identity, authority)) return;
+    if (dontAskAgain) writeSkipTerminalConfirm(true);
+    setAttached({ identity: authority, owner: selectionOwner });
+  }, [authority, dontAskAgain, headed, selectionOwner, terminalDisabledReason]);
+  // Revoke an open confirmation as soon as its lane changes under it.
+  useEffect(() => {
+    const opened = confirmOwnerRef.current;
+    if (!confirmOpen || !opened) return;
+    if (!authority || !headed || opened.owner !== selectionOwner || !sameOwner(opened.identity, authority)) {
+      confirmOwnerRef.current = null;
+      confirmOpenerRef.current = null;
+      setConfirmOpen(false);
     }
-  }, [authority, dontAskAgain, selectionOwner]);
+  }, [authority, confirmOpen, headed, selectionOwner]);
 
   const terminalDoor = useMemo<LaneTerminalDoorState | null>(() => {
     if (!member || !authority || sessionUnretained || !headed) return null;

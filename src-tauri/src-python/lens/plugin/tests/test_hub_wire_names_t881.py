@@ -42,9 +42,12 @@ def test_hub_wire_name_issue_mirrors_the_hub(provider: str, tool: str, fragment:
     assert HUB_MAX_WIRE_NAME_LEN == 64
 
 
-def _plugin(tmp_path: Path, tool_ids: list[str]) -> None:
-    plugin_dir = tmp_path / "lens.wiretest"
-    pkg = plugin_dir / "wiretest_pkg"
+def _plugin(tmp_path: Path, tool_ids: list[str], segment: str = "wiretest") -> str:
+    """Write a temp plugin lens.<segment>; returns its tool namespace (segment, '-' -> '_')."""
+    namespace = segment.replace("-", "_")
+    package = "pkg_" + namespace.strip("_").replace("__", "_")
+    plugin_dir = tmp_path / f"lens.{segment}"
+    pkg = plugin_dir / package
     pkg.mkdir(parents=True)
     (pkg / "__init__.py").write_text("")
     (pkg / "backend.py").write_text(
@@ -53,24 +56,25 @@ def _plugin(tmp_path: Path, tool_ids: list[str]) -> None:
         + "".join(f"    host.tool({tool!r}, ok)\n" for tool in tool_ids)
     )
     (plugin_dir / "lens-plugin.json").write_text(json.dumps({
-        "id": "lens.wiretest",
+        "id": f"lens.{segment}",
         "name": "Wire Test",
         "version": "0.1.0",
         "capabilities": ["mcp:tools"],
-        "backend": {"kind": "python", "module": "wiretest_pkg.backend"},
+        "backend": {"kind": "python", "module": f"{package}.backend"},
         "contributes": {"agentTools": [
             {
                 "id": tool,
                 "title": tool[:40],
                 "description": "Read tool.",
-                "command": f"wiretest.{tool}",
+                "command": f"{namespace}.{tool}",
                 "effect": "read",
-                "resourceScope": "mcp:wiretest/read",
+                "resourceScope": f"mcp:{namespace}/read",
                 "inputSchema": {"type": "object", "additionalProperties": False, "properties": {}},
             }
             for tool in tool_ids
         ]},
     }))
+    return namespace
 
 
 def test_manifest_boundary_marks_only_the_incompatible_tool(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
@@ -94,6 +98,7 @@ def test_manifest_boundary_marks_only_the_incompatible_tool(tmp_path: Path, capl
     assert [spec["id"] for spec in build_provider_tool_specs(snapshot)] == ["fine"]
 
 
+@pytest.mark.skipif(os.name != "posix", reason="Nexus home parity is claimed for POSIX hosts only")
 def test_expand_nexus_tilde_matches_nexus(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     assert expand_nexus_tilde("~") == str(tmp_path / "home")
@@ -123,3 +128,34 @@ def test_hub_state_dir_precedence_and_expansion(monkeypatch: pytest.MonkeyPatch,
     monkeypatch.delenv("LENS_MCP_HUB_STATE_DIR", raising=False)
     monkeypatch.delenv("NEXUS_HOME", raising=False)
     assert resolve_hub_state_dir() == tmp_path / "home" / ".nexus" / "mcp-hub"
+
+
+@pytest.mark.parametrize("segment", ["wire-test-", "wire--test"])
+def test_namespace_that_cannot_round_trip_stays_local(tmp_path: Path, segment: str) -> None:
+    """A legal manifest segment with a trailing or doubled hyphen makes a namespace ending in "_" or
+    containing "__": the Hub would split its wire name into another provider/tool, so it stays local."""
+    namespace = _plugin(tmp_path, ["fine"], segment=segment)
+    reg = PluginToolRegistry(permission_store=PluginToolPermissionStore(tmp_path / "perm.sqlite3"))
+    loaded = load_bundled_plugins(tmp_path, tool_registry=reg)
+    assert loaded.get(f"lens.{segment}") and loaded.get(f"lens.{segment}").ok
+    issues = reg.hub_compatibility_issues()
+    assert len(issues) == 1 and "route to a different provider/tool" in issues[0]["issue"]
+    snapshot = reg.provider_catalogs()[namespace]
+    assert build_provider_tool_specs(snapshot) == []
+
+
+def test_normal_hyphenated_namespace_is_publishable(tmp_path: Path) -> None:
+    namespace = _plugin(tmp_path, ["fine"], segment="wire-test")
+    reg = PluginToolRegistry(permission_store=PluginToolPermissionStore(tmp_path / "perm.sqlite3"))
+    load_bundled_plugins(tmp_path, tool_registry=reg)
+    assert namespace == "wire_test"
+    assert reg.hub_compatibility_issues() == []
+    assert [spec["id"] for spec in build_provider_tool_specs(reg.provider_catalogs()[namespace])] == ["fine"]
+
+
+def test_round_trip_rule_table() -> None:
+    assert hub_wire_name_issue("wire_test", "fine") is None
+    assert "different provider/tool" in (hub_wire_name_issue("wire_test_", "fine") or "")
+    assert "different provider/tool" in (hub_wire_name_issue("wire__test", "fine") or "")
+    # A tool id starting with "_" still splits back exactly ("p" + "__" + "_t" -> ["p", "_t"]).
+    assert hub_wire_name_issue("p", "_t") is None

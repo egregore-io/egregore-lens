@@ -141,6 +141,12 @@ def hub_wire_name_issue(provider_id: str, tool_id: str) -> str | None:
     wire = f"{provider_id}__{tool_id}"
     if len(wire) > HUB_MAX_WIRE_NAME_LEN:
         return f'Hub wire name "{wire}" is {len(wire)} characters; the Hub allows {HUB_MAX_WIRE_NAME_LEN}'
+    # The Hub routes tools/call by splitting the wire name on "__" (types.rs parse_wire_tool_name).
+    # A namespace with a trailing "_" or an embedded "__" (from a manifest segment with a trailing
+    # or doubled hyphen) generates a name that splits into a different provider/tool: keep it local.
+    if wire.split("__") != [provider_id, tool_id]:
+        return (f'Hub wire name "{wire}" would route to a different provider/tool '
+                f'(namespace "{provider_id}" must not end in "_" or contain "__")')
     return None
 
 

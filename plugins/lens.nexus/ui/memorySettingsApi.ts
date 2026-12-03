@@ -103,6 +103,88 @@ export function parseMemoryLimitBytes(
   };
 }
 
+const GO_MEMLIMIT_PATTERN = /^(?:off|[1-9]\d*(?:B|KiB|MiB|GiB|TiB)?)$/;
+
+/**
+ * Validate and normalize a value for Go's `GOMEMLIMIT` environment variable
+ * (`runtime/debug.SetMemoryLimit` / `src/runtime/mgcpacer.go:parseByteCount`).
+ *
+ * Go accepts ONLY exact `"off"` or an integer byte count optionally suffixed
+ * with binary units `B`, `KiB`, `MiB`, `GiB`, `TiB` (case-sensitive).
+ * Systemd-only units (`2G`, `1500M`), decimal fractions (`1.5GiB`), and
+ * `"infinity"` terminate Go startup with a malformed `GOMEMLIMIT` fatal error.
+ */
+export function parseGoMemoryLimit(
+  raw: string | null | undefined,
+): { ok: true; normalized: string; bytes: number | null } | { ok: false; error: string } {
+  if (raw == null || !raw.trim()) {
+    return {
+      ok: false,
+      error: 'Enter a Go memory cap such as 1500MiB, 2GiB, or "off".',
+    };
+  }
+  const trimmed = raw.trim();
+  if (trimmed.toLowerCase() === "off") {
+    return { ok: true, normalized: "off", bytes: null };
+  }
+  if (trimmed.toLowerCase() === "infinity") {
+    return {
+      ok: false,
+      error: 'Use "off" instead of "infinity" to disable the Antigravity memory cap.',
+    };
+  }
+  const match = /^(\d+(?:\.\d{1,3})?)(B|KiB|MiB|GiB|TiB|K|M|G|T)?$/i.exec(trimmed);
+  if (!match) {
+    return {
+      ok: false,
+      error: `Invalid Antigravity memory cap "${trimmed}" (use e.g. 1500MiB, 2GiB, or off).`,
+    };
+  }
+  const num = Number(match[1]);
+  if (!Number.isFinite(num) || num <= 0) {
+    return { ok: false, error: "Antigravity memory cap must be greater than zero." };
+  }
+  const rawUnit = (match[2] ?? "").toLowerCase();
+  const mult =
+    rawUnit === "" || rawUnit === "b"
+      ? 1
+      : rawUnit === "k" || rawUnit === "kib"
+        ? 1024
+        : rawUnit === "m" || rawUnit === "mib"
+          ? 1024 ** 2
+          : rawUnit === "g" || rawUnit === "gib"
+            ? 1024 ** 3
+            : rawUnit === "t" || rawUnit === "tib"
+              ? 1024 ** 4
+              : 0;
+  if (!mult) {
+    return { ok: false, error: `Unsupported Go memory unit "${match[2] ?? ""}".` };
+  }
+  const bytes = Math.round(num * mult);
+  if (!Number.isSafeInteger(bytes) || bytes < MIN_FINITE_MEMORY_BYTES) {
+    return { ok: false, error: "Antigravity memory cap must be at least 16MiB." };
+  }
+  let normalized: string;
+  if (bytes % 1024 ** 4 === 0) {
+    normalized = `${bytes / 1024 ** 4}TiB`;
+  } else if (bytes % 1024 ** 3 === 0) {
+    normalized = `${bytes / 1024 ** 3}GiB`;
+  } else if (bytes % 1024 ** 2 === 0) {
+    normalized = `${bytes / 1024 ** 2}MiB`;
+  } else if (bytes % 1024 === 0) {
+    normalized = `${bytes / 1024}KiB`;
+  } else {
+    normalized = `${bytes}B`;
+  }
+  if (!GO_MEMLIMIT_PATTERN.test(normalized)) {
+    return {
+      ok: false,
+      error: `Could not normalize "${trimmed}" to a valid GOMEMLIMIT value.`,
+    };
+  }
+  return { ok: true, normalized, bytes };
+}
+
 export function validateMemoryLimitPair(
   memoryHigh: string | null | undefined,
   memoryMax: string | null | undefined,
@@ -239,6 +321,11 @@ function isSettingsResponse(value: unknown): value is AgentMemorySettingsRespons
   );
 }
 
+type LoadedMemorySettings = {
+  authority: AgentMemoryAuthority;
+  settings: AgentMemorySettingsResponse;
+};
+
 export function useAgentMemorySettings(ui: NexusUi, snapshot: NexusSnapshot) {
   const authority = captureMemoryAuthority(snapshot);
   const authorityKey = JSON.stringify([
@@ -246,28 +333,56 @@ export function useAgentMemorySettings(ui: NexusUi, snapshot: NexusSnapshot) {
     authority.sourceGeneration,
     authority.localOperatorName,
   ]);
-  const [settings, setSettings] = useState<AgentMemorySettingsResponse | null>(null);
+  const [loaded, setLoaded] = useState<LoadedMemorySettings | null>(null);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [unavailable, setUnavailable] = useState(false);
+  const [errorState, setErrorState] = useState<{
+    authority: AgentMemoryAuthority;
+    message: string;
+  } | null>(null);
+  const [unavailableAuthority, setUnavailableAuthority] =
+    useState<AgentMemoryAuthority | null>(null);
   const authorityRef = useRef(authority);
   authorityRef.current = authority;
+  const loadedRef = useRef<LoadedMemorySettings | null>(loaded);
+  loadedRef.current = loaded;
   const epochRef = useRef(0);
+
+  // Synchronous authority fence: NEVER expose a previous Gateway's loaded
+  // document, error, or unavailable flag while the new Gateway is loading or failed.
+  const settings =
+    loaded && sameMemoryAuthority(loaded.authority, authority)
+      ? loaded.settings
+      : null;
+  const settingsAuthority =
+    loaded && sameMemoryAuthority(loaded.authority, authority)
+      ? loaded.authority
+      : null;
+  const error =
+    errorState && sameMemoryAuthority(errorState.authority, authority)
+      ? errorState.message
+      : null;
+  const unavailable = Boolean(
+    unavailableAuthority && sameMemoryAuthority(unavailableAuthority, authority),
+  );
 
   const refresh = useCallback(async () => {
     const captured = authorityRef.current;
     const reqEpoch = ++epochRef.current;
+    // Immediately retire any previous authority's loaded settings before starting GET.
+    if (loadedRef.current && !sameMemoryAuthority(loadedRef.current.authority, captured)) {
+      loadedRef.current = null;
+      setLoaded(null);
+    }
+    setErrorState(null);
+    setUnavailableAuthority(null);
     if (!captured.gatewayUrl) {
-      setSettings(null);
+      loadedRef.current = null;
+      setLoaded(null);
       setLoading(false);
-      setError(null);
-      setUnavailable(false);
       return;
     }
     setLoading(true);
-    setError(null);
-    setUnavailable(false);
     try {
       const result = await ui.ctx.backend.invoke<AgentMemorySettingsResponse>(
         "agent_memory_settings_get",
@@ -281,22 +396,26 @@ export function useAgentMemorySettings(ui: NexusUi, snapshot: NexusSnapshot) {
       if (reqEpoch !== epochRef.current) return;
       if (!sameMemoryAuthority(captured, authorityRef.current)) return;
       if (isSettingsResponse(result)) {
-        setSettings(result);
-        setUnavailable(false);
+        const nextLoaded = { authority: captured, settings: result };
+        loadedRef.current = nextLoaded;
+        setLoaded(nextLoaded);
+        setUnavailableAuthority(null);
       } else {
-        setSettings(null);
-        setUnavailable(true);
+        loadedRef.current = null;
+        setLoaded(null);
+        setUnavailableAuthority(captured);
       }
     } catch (err) {
       if (reqEpoch !== epochRef.current) return;
       if (!sameMemoryAuthority(captured, authorityRef.current)) return;
+      loadedRef.current = null;
+      setLoaded(null);
       const msg = err instanceof Error ? err.message : String(err);
       if (/404|not found|unknown command|unrecognized/i.test(msg)) {
-        setSettings(null);
-        setUnavailable(true);
-        setError(null);
+        setUnavailableAuthority(captured);
+        setErrorState(null);
       } else {
-        setError(msg);
+        setErrorState({ authority: captured, message: msg });
       }
     } finally {
       if (reqEpoch === epochRef.current) {
@@ -314,15 +433,23 @@ export function useAgentMemorySettings(ui: NexusUi, snapshot: NexusSnapshot) {
       update: AgentMemorySettingsUpdate,
       capturedAtIntent: AgentMemoryAuthority,
     ): Promise<AgentMemorySettingsResponse | null> => {
+      const liveAuthority = captureMemoryAuthority(ui.store.getSnapshot());
+      const currentLoaded = loadedRef.current;
       if (
         !capturedAtIntent.gatewayUrl ||
-        !sameMemoryAuthority(capturedAtIntent, authorityRef.current)
+        !currentLoaded ||
+        !sameMemoryAuthority(currentLoaded.authority, capturedAtIntent) ||
+        !sameMemoryAuthority(capturedAtIntent, authorityRef.current) ||
+        !sameMemoryAuthority(capturedAtIntent, liveAuthority)
       ) {
-        setError("Gateway connection changed — review settings before saving again.");
+        setErrorState({
+          authority: liveAuthority,
+          message: "Gateway connection changed — review settings before saving again.",
+        });
         return null;
       }
       setSaving(true);
-      setError(null);
+      setErrorState(null);
       try {
         const result = await ui.ctx.backend.invoke<AgentMemorySettingsResponse>(
           "agent_memory_settings_set",
@@ -336,27 +463,38 @@ export function useAgentMemorySettings(ui: NexusUi, snapshot: NexusSnapshot) {
             agents: update.agents,
           },
         );
-        if (!sameMemoryAuthority(capturedAtIntent, authorityRef.current)) {
+        if (
+          !sameMemoryAuthority(capturedAtIntent, authorityRef.current) ||
+          !sameMemoryAuthority(
+            capturedAtIntent,
+            captureMemoryAuthority(ui.store.getSnapshot()),
+          )
+        ) {
           return null;
         }
         if (isSettingsResponse(result)) {
-          setSettings(result);
+          const nextLoaded = { authority: capturedAtIntent, settings: result };
+          loadedRef.current = nextLoaded;
+          setLoaded(nextLoaded);
           return result;
         }
         return null;
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        setError(msg);
+        if (sameMemoryAuthority(capturedAtIntent, authorityRef.current)) {
+          setErrorState({ authority: capturedAtIntent, message: msg });
+        }
         return null;
       } finally {
         setSaving(false);
       }
     },
-    [ui.ctx.backend],
+    [ui.ctx.backend, ui.store],
   );
 
   return {
     settings,
+    settingsAuthority,
     loading,
     saving,
     error,

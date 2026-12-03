@@ -173,6 +173,122 @@ function makeUi(
 }
 
 describe("Iteration 8 — Nexus Dashboard, Nexus Settings & Agent Memory modal", () => {
+  it("does not submit a previous Gateway's settings while the new Gateway loads (Bob P1 #1)", async () => {
+    const oldSettings = makeMemorySettings({ agents: { a_old: { memoryMax: "8G" } } });
+    const snapshot = makeSnapshot();
+    const newGateway = "http://127.0.0.1:4552";
+    const { ui, invoke } = makeUi(snapshot);
+    invoke.mockImplementation((command: string, args?: Record<string, unknown>) => {
+      if (command === "agent_memory_settings_get" && args?.expectedGatewayUrl === newGateway) {
+        return new Promise(() => {});
+      }
+      return Promise.resolve(oldSettings);
+    });
+    const view = () => (
+      <NexusSettingsView
+        ui={ui}
+        section="memory"
+        onSection={vi.fn()}
+        onBack={vi.fn()}
+        onSetGateway={vi.fn()}
+      />
+    );
+    const { rerender } = render(view());
+    await screen.findByRole("region", { name: "Default memory limits" });
+    snapshot.status = { ...snapshot.status!, gatewayUrl: newGateway };
+    rerender(view());
+    expect(invoke).toHaveBeenCalledWith(
+      "agent_memory_settings_get",
+      expect.objectContaining({ expectedGatewayUrl: newGateway }),
+    );
+    // Previous Gateway's form fields are immediately retired while new Gateway loads.
+    expect(screen.queryByRole("region", { name: "Default memory limits" })).toBeNull();
+    const retained = screen.queryByLabelText("Slow down at");
+    if (retained) {
+      fireEvent.change(retained, { target: { value: "2.5G" } });
+      const save = screen.queryByRole("button", { name: "Save limits" });
+      if (save) fireEvent.click(save);
+    }
+    expect(
+      invoke.mock.calls.filter(([command]) => command === "agent_memory_settings_set"),
+    ).toEqual([]);
+  });
+
+  it("retires the open agent inspection modal when the Gateway switches (Bob P1 #1)", async () => {
+    const snapshot = makeSnapshot();
+    const newGateway = "http://127.0.0.1:4552";
+    const { ui } = makeUi(snapshot);
+    const view = () => (
+      <NexusSettingsView
+        ui={ui}
+        section="memory"
+        onSection={vi.fn()}
+        onBack={vi.fn()}
+        onSetGateway={vi.fn()}
+      />
+    );
+    const { rerender } = render(view());
+    await screen.findByRole("region", { name: "Default memory limits" });
+    fireEvent.click(screen.getByRole("button", { name: /Ada/ }));
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+
+    snapshot.status = { ...snapshot.status!, gatewayUrl: newGateway };
+    rerender(view());
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("does not pass systemd-only units or infinity through as raw Go GOMEMLIMIT caps (Bob P1 #2)", async () => {
+    const { ui, invoke } = makeUi(makeSnapshot());
+    render(
+      <NexusSettingsView
+        ui={ui}
+        section="memory"
+        onSection={vi.fn()}
+        onBack={vi.fn()}
+        onSetGateway={vi.fn()}
+      />,
+    );
+    const save = await screen.findByRole("button", { name: "Save Antigravity cap" });
+    const input = screen.getByDisplayValue("1500MiB");
+
+    // Systemd "2G" normalizes to valid Go binary unit "2GiB" (never raw "2G").
+    fireEvent.change(input, { target: { value: "2G" } });
+    fireEvent.click(save);
+    await waitFor(() => {
+      const request = invoke.mock.calls.find(
+        ([command]) => command === "agent_memory_settings_set",
+      );
+      expect(request).toBeTruthy();
+      expect(request![1]).not.toMatchObject({
+        harnesses: { agy: { env: { GOMEMLIMIT: "2G" } } },
+      });
+      expect(request![1]).toMatchObject({
+        harnesses: { agy: { env: { GOMEMLIMIT: "2GiB" } } },
+      });
+    });
+
+    // Systemd "infinity" is refused for GOMEMLIMIT (Go expects "off").
+    invoke.mockClear();
+    fireEvent.change(input, { target: { value: "infinity" } });
+    fireEvent.click(save);
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(
+      invoke.mock.calls.filter(([command]) => command === "agent_memory_settings_set"),
+    ).toEqual([]);
+
+    // Fractional shorthand "1.5G" normalizes to integer "1536MiB" for Go parseByteCount.
+    fireEvent.change(input, { target: { value: "1.5G" } });
+    fireEvent.click(save);
+    await waitFor(() => {
+      const request = invoke.mock.calls.find(
+        ([command]) => command === "agent_memory_settings_set",
+      );
+      expect(request?.[1]).toMatchObject({
+        harnesses: { agy: { env: { GOMEMLIMIT: "1536MiB" } } },
+      });
+    });
+  });
+
   it("renders Jobs section with live toggle and clean agent rows without role pills or fake memory figures", async () => {
     const snapshot = makeSnapshot();
     const { ui, invoke } = makeUi(snapshot);

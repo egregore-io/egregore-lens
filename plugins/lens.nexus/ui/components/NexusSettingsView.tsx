@@ -23,7 +23,7 @@ import {
   DEFAULT_AGY_GOGC,
   DEFAULT_AGY_GOMEMLIMIT,
   formatLimitPair,
-  parseMemoryLimitBytes,
+  parseGoMemoryLimit,
   resolveEffectiveMemoryLimits,
   sameMemoryAuthority,
   useAgentMemorySettings,
@@ -84,7 +84,10 @@ export function NexusSettingsView({
     () => EMPTY_LIFECYCLE_OPS,
   );
   const mem = useAgentMemorySettings(ui, snapshot);
-  const [inspectMember, setInspectMember] = useState<NexusMember | null>(null);
+  const [inspectTarget, setInspectTarget] = useState<{
+    member: NexusMember;
+    authority: AgentMemoryAuthority;
+  } | null>(null);
   const [confirmState, setConfirmState] =
     useState<PendingRestartConfirm | null>(null);
   const [lifecycleError, setLifecycleError] = useState<string | null>(null);
@@ -96,6 +99,9 @@ export function NexusSettingsView({
   const [agyGogc, setAgyGogc] = useState<"50" | "100">(DEFAULT_AGY_GOGC);
   const [agyNotice, setAgyNotice] = useState<string | null>(null);
   const [agyError, setAgyError] = useState<string | null>(null);
+  const [draftAuthority, setDraftAuthority] = useState<AgentMemoryAuthority | null>(
+    null,
+  );
   const defaultsInputRef = useRef<HTMLInputElement | null>(null);
   const idPrefix = useId();
 
@@ -108,10 +114,28 @@ export function NexusSettingsView({
     currentAuthority.localOperatorName,
   ]);
   const gatewayUrl = currentAuthority.gatewayUrl;
+  const draftMatchesAuthority = Boolean(
+    mem.settings &&
+      mem.settingsAuthority &&
+      draftAuthority &&
+      sameMemoryAuthority(mem.settingsAuthority, currentAuthority) &&
+      sameMemoryAuthority(draftAuthority, currentAuthority),
+  );
 
   // Sync editable fields whenever authoritative memory settings load or authority switches.
   useEffect(() => {
-    if (!mem.settings) return;
+    if (!mem.settings || !mem.settingsAuthority || !sameMemoryAuthority(mem.settingsAuthority, currentAuthority)) {
+      setDraftAuthority(null);
+      setGlobalHigh(DEFAULT_AGENT_MEMORY_HIGH);
+      setGlobalMax(DEFAULT_AGENT_MEMORY_MAX);
+      setAgyCap(DEFAULT_AGY_GOMEMLIMIT);
+      setAgyGogc(DEFAULT_AGY_GOGC);
+      setGlobalError(null);
+      setGlobalNotice(null);
+      setAgyError(null);
+      setAgyNotice(null);
+      return;
+    }
     setGlobalHigh(
       mem.settings.global.memoryHigh ??
         mem.settings.defaults.memoryHigh ??
@@ -128,13 +152,19 @@ export function NexusSettingsView({
       {};
     setAgyCap(agyEnv.GOMEMLIMIT ?? DEFAULT_AGY_GOMEMLIMIT);
     setAgyGogc(agyEnv.GOGC === "100" ? "100" : "50");
+    setDraftAuthority(mem.settingsAuthority);
     setGlobalError(null);
     setAgyError(null);
-  }, [mem.settings, authorityKey]);
+  }, [mem.settings, mem.settingsAuthority, authorityKey]);
 
-  // Retire any open restart confirmation whenever the Gateway authority changes.
+  // Retire any open restart confirmation and inspected agent modal whenever the Gateway authority changes.
   useEffect(() => {
     setConfirmState((prev) =>
+      prev && sameMemoryAuthority(prev.authority, currentAuthority)
+        ? prev
+        : null,
+    );
+    setInspectTarget((prev) =>
       prev && sameMemoryAuthority(prev.authority, currentAuthority)
         ? prev
         : null,
@@ -149,13 +179,18 @@ export function NexusSettingsView({
       ? confirmState
       : null;
 
-  const liveInspectMember = inspectMember
+  const activeInspectMember =
+    inspectTarget && sameMemoryAuthority(inspectTarget.authority, currentAuthority)
+      ? inspectTarget.member
+      : null;
+
+  const liveInspectMember = activeInspectMember
     ? (members.find(
         (m) =>
-          (m.agentId && m.agentId === inspectMember.agentId) ||
-          (m.sessionId && m.sessionId === inspectMember.sessionId) ||
-          m.name === inspectMember.name,
-      ) ?? inspectMember)
+          (m.agentId && m.agentId === activeInspectMember.agentId) ||
+          (m.sessionId && m.sessionId === activeInspectMember.sessionId) ||
+          m.name === activeInspectMember.name,
+      ) ?? activeInspectMember)
     : null;
 
   const handleConfirmRestart = async (
@@ -185,7 +220,16 @@ export function NexusSettingsView({
   };
 
   const handleSaveGlobalLimits = async () => {
-    if (!mem.settings) return;
+    if (!mem.settings || !draftMatchesAuthority) return;
+    const liveAuthority = captureMemoryAuthority(ui.store.getSnapshot());
+    if (
+      !mem.settingsAuthority ||
+      !sameMemoryAuthority(mem.settingsAuthority, currentAuthority) ||
+      !sameMemoryAuthority(currentAuthority, liveAuthority)
+    ) {
+      setGlobalError("Gateway connection changed — review settings before saving again.");
+      return;
+    }
     setGlobalError(null);
     setGlobalNotice(null);
     const checked = validateMemoryLimitPair(globalHigh, globalMax);
@@ -202,7 +246,7 @@ export function NexusSettingsView({
         harnesses: mem.settings.harnesses,
         agents: mem.settings.agents,
       },
-      currentAuthority,
+      liveAuthority,
     );
     if (saved) {
       setGlobalNotice("Default limits saved. Applies on each agent's next restart.");
@@ -210,16 +254,21 @@ export function NexusSettingsView({
   };
 
   const handleSaveAgyCap = async () => {
-    if (!mem.settings) return;
+    if (!mem.settings || !draftMatchesAuthority) return;
+    const liveAuthority = captureMemoryAuthority(ui.store.getSnapshot());
+    if (
+      !mem.settingsAuthority ||
+      !sameMemoryAuthority(mem.settingsAuthority, currentAuthority) ||
+      !sameMemoryAuthority(currentAuthority, liveAuthority)
+    ) {
+      setAgyError("Gateway connection changed — review settings before saving again.");
+      return;
+    }
     setAgyError(null);
     setAgyNotice(null);
-    const parsedCap = parseMemoryLimitBytes(agyCap);
-    if (!parsedCap.ok || !parsedCap.normalized) {
-      setAgyError(
-        parsedCap.ok
-          ? "Enter a memory cap such as 1500MiB."
-          : parsedCap.error,
-      );
+    const parsedCap = parseGoMemoryLimit(agyCap);
+    if (!parsedCap.ok) {
+      setAgyError(parsedCap.error);
       return;
     }
     const existingAgy = mem.settings.harnesses.agy ?? {};
@@ -240,9 +289,10 @@ export function NexusSettingsView({
         harnesses: nextHarnesses,
         agents: mem.settings.agents,
       },
-      currentAuthority,
+      liveAuthority,
     );
     if (saved) {
+      setAgyCap(parsedCap.normalized);
       setAgyNotice("Antigravity cap saved. Applies on next Antigravity restart.");
     }
   };
@@ -401,7 +451,13 @@ export function NexusSettingsView({
                       <button
                         type="button"
                         className="nx-qbtn nx-qbtn-pri"
-                        disabled={mem.saving || offline || !globalDirty}
+                        disabled={
+                          mem.saving ||
+                          mem.loading ||
+                          offline ||
+                          !draftMatchesAuthority ||
+                          !globalDirty
+                        }
                         onClick={() => void handleSaveGlobalLimits()}
                       >
                         {mem.saving ? "Saving…" : "Save limits"}
@@ -510,7 +566,13 @@ export function NexusSettingsView({
                       <button
                         type="button"
                         className="nx-qbtn"
-                        disabled={mem.saving || offline || !agyDirty}
+                        disabled={
+                          mem.saving ||
+                          mem.loading ||
+                          offline ||
+                          !draftMatchesAuthority ||
+                          !agyDirty
+                        }
                         onClick={() => void handleSaveAgyCap()}
                       >
                         {mem.saving ? "Saving…" : "Save Antigravity cap"}
@@ -610,7 +672,12 @@ export function NexusSettingsView({
                         <button
                           type="button"
                           className="nx-hrow-agent-btn"
-                          onClick={() => setInspectMember(member)}
+                          onClick={() =>
+                            setInspectTarget({
+                              member,
+                              authority: currentAuthority,
+                            })
+                          }
                         >
                           <span className="nx-agent-av">
                             <Identicon name={member.name} />
@@ -728,11 +795,11 @@ export function NexusSettingsView({
           initialTab="memory"
           memorySettings={mem}
           onEditDefaults={() => {
-            setInspectMember(null);
+            setInspectTarget(null);
             onSection("memory");
             requestAnimationFrame(() => defaultsInputRef.current?.focus());
           }}
-          onClose={() => setInspectMember(null)}
+          onClose={() => setInspectTarget(null)}
         />
       ) : null}
     </div>

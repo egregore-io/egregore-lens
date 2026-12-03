@@ -79,6 +79,7 @@ export function AgentMemoryModal({
   const [limitError, setLimitError] = useState<string | null>(null);
   const [limitNotice, setLimitNotice] = useState<string | null>(null);
   const activeTabRef = useRef<HTMLButtonElement | null>(null);
+  const deliberateHandoffRef = useRef(false);
   const idPrefix = useId();
 
   const offline = Boolean(snapshot.gatewayOffline);
@@ -207,6 +208,15 @@ export function AgentMemoryModal({
 
   const handleSaveAgentLimits = async (nextMode: "defaults" | "custom") => {
     if (!mem.settings || !agentId) return;
+    const liveAuthority = captureMemoryAuthority(ui.store.getSnapshot());
+    if (
+      !mem.settingsAuthority ||
+      !sameMemoryAuthority(mem.settingsAuthority, currentAuthority) ||
+      !sameMemoryAuthority(currentAuthority, liveAuthority)
+    ) {
+      setLimitError("Gateway connection changed — review settings before saving again.");
+      return;
+    }
     setLimitError(null);
     setLimitNotice(null);
     const nextAgents = { ...mem.settings.agents };
@@ -236,9 +246,10 @@ export function AgentMemoryModal({
         harnesses: mem.settings.harnesses,
         agents: nextAgents,
       },
-      currentAuthority,
+      liveAuthority,
     );
     if (saved) {
+      setLimitMode(nextMode);
       setLimitNotice(
         nextMode === "defaults"
           ? "Using default limits. Applies on next restart."
@@ -264,6 +275,11 @@ export function AgentMemoryModal({
             if (activeTabRef.current) {
               event.preventDefault();
               activeTabRef.current.focus();
+            }
+          }}
+          onCloseAutoFocus={(event) => {
+            if (deliberateHandoffRef.current) {
+              event.preventDefault();
             }
           }}
         >
@@ -349,11 +365,13 @@ export function AgentMemoryModal({
                     aria-pressed={limitMode === "defaults"}
                     disabled={mem.saving || offline}
                     onClick={() => {
-                      setLimitMode("defaults");
                       setLimitError(null);
                       setLimitNotice(null);
                       if (effectiveLimits?.isCustom) {
+                        // Keep UI in Custom mode until the save succeeds.
                         void handleSaveAgentLimits("defaults");
+                      } else {
+                        setLimitMode("defaults");
                       }
                     }}
                   >
@@ -391,7 +409,10 @@ export function AgentMemoryModal({
                     <button
                       type="button"
                       className="nx-link-btn"
-                      onClick={onEditDefaults}
+                      onClick={() => {
+                        deliberateHandoffRef.current = true;
+                        onEditDefaults();
+                      }}
                     >
                       Edit defaults
                     </button>
@@ -455,9 +476,9 @@ export function AgentMemoryModal({
                 </>
               )}
 
-              {limitError ? (
+              {limitError || mem.error ? (
                 <p className="nx-sec-err" role="alert">
-                  {limitError}
+                  {limitError ?? mem.error}
                 </p>
               ) : null}
               {limitNotice ? (
@@ -595,6 +616,7 @@ export function AgentMemoryModal({
               type="button"
               className="nx-qbtn"
               onClick={() => {
+                deliberateHandoffRef.current = true;
                 onClose();
                 ui.openAgentSession(member.name, {
                   agentId: member.agentId ?? "",
@@ -608,6 +630,7 @@ export function AgentMemoryModal({
               type="button"
               className="nx-qbtn"
               onClick={() => {
+                deliberateHandoffRef.current = true;
                 onClose();
                 ui.openAgentSessionInRail?.(member.name, {
                   agentId: member.agentId ?? "",

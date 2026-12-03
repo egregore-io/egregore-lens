@@ -143,7 +143,8 @@ describe("Fleet row hover", () => {
     const row = within(screen.getByRole("region", { name: "Linked agents" })).getByRole("button", { name: /^Ada,/ });
     fireEvent.pointerEnter(row, { pointerType: "mouse" });
     fireEvent.pointerMove(row, { pointerType: "mouse" });
-    const card = await screen.findByRole("dialog", {}, { timeout: 2000 });
+    // The agent row's hover is its details card (T-638), not the reference peek.
+    const card = await screen.findByRole("region", { name: "Ada details" }, { timeout: 2000 });
     await waitFor(() => expect(card.textContent).toContain("Review the design notes."));
     expect(card.textContent).toMatch(/Ada.*codex.*online/i);
     fireEvent.click(row);
@@ -165,12 +166,12 @@ describe("Fleet row hover", () => {
       expect(row.querySelector(".nx-agent-waiting-mark")?.textContent).toBe("2");
       fireEvent.pointerEnter(row, { pointerType: "mouse" });
       fireEvent.pointerMove(row, { pointerType: "mouse" });
-      const card = await screen.findByRole("tooltip", {}, { timeout: 2000 });
-      await waitFor(() => expect(card.querySelector(".lens-peek-state.lens-peek-st-wait svg")).toBeTruthy());
-      expect(card.querySelector('.lens-peek-lead[data-waiting="true"]')).toBeTruthy();
-      expect(card.textContent).toContain("Waiting on you");
+      // The agent row's hover is its details card (T-638), not the reference peek.
+      const card = await screen.findByRole("region", { name: "Ada details" }, { timeout: 2000 });
+      await waitFor(() => expect(card.querySelector('.nx-adp-dot[data-state="waiting"]')).toBeTruthy());
+      expect(card.querySelector(".nx-adp-state-label")?.textContent).toBe("Waiting on you (2)");
       act(() => settle?.());
-      expect(card.querySelector('[data-waiting="true"]')).toBeNull();
+      expect(card.querySelector('.nx-adp-dot[data-state="waiting"]')).toBeNull();
       expect(card.textContent).not.toContain("Waiting on you");
       expect(row.querySelector(".nx-agent-waiting-mark")).toBeNull();
     } finally {
@@ -1034,7 +1035,9 @@ describe("Nexus project integration: linked agents", () => {
       }),
     );
     expect(screen.getByRole("button", { name: /^ada/ })).toBeTruthy();
-    expect(screen.getByRole("button", { name: /^ada/ }).title).toContain("Linked outside this panel");
+    // The row's hover is its details card (T-638), so the note is in its accessible name, not a title.
+    expect(screen.getByRole("button", { name: /^ada/ }).getAttribute("aria-label")).toContain("Linked outside this panel");
+    expect(screen.getByRole("button", { name: /^ada/ }).getAttribute("title")).toBeNull();
     expect(screen.queryByRole("button", { name: "Actions for ada" })).toBeNull();
   });
 
@@ -1079,7 +1082,7 @@ describe("Nexus project integration: compact rows", () => {
     return copy.textContent ?? "";
   };
 
-  it("draws a linked agent as its avatar, name and presence dot; the presence word is its hover and hidden label", () => {
+  it("draws a linked agent as its avatar, name and presence dot; the presence word is its hidden label and its details card", async () => {
     render(
       view({
         ui: fakeUi({
@@ -1094,8 +1097,14 @@ describe("Nexus project integration: compact rows", () => {
     const paul = screen.getByRole("button", { name: "paul, online" });
     expect(paul.querySelector("svg.nx-identicon")).toBeTruthy();
     expect(paul.querySelector(".nx-project-presence")?.getAttribute("data-state")).toBe("online");
-    expect(paul.getAttribute("title")).toBe("online");
+    // No native title: the hover is the details card (T-638), which states the presence.
+    expect(paul.getAttribute("title")).toBeNull();
     expect(visibleText(paul)).toBe("paul");
+    fireEvent.pointerEnter(paul, { pointerType: "mouse" });
+    fireEvent.pointerMove(paul, { pointerType: "mouse" });
+    const card = await screen.findByRole("region", { name: "paul details" }, { timeout: 2000 });
+    expect(card.querySelector(".nx-adp-dot")?.getAttribute("data-state")).toBe("online");
+    expect(card.querySelector(".nx-adp-state-label")?.textContent).toBe("Online");
     const ray = screen.getByRole("button", { name: "ray, offline" });
     expect(ray.querySelector(".nx-project-presence")?.getAttribute("data-state")).toBe("offline");
     expect(visibleText(ray)).toBe("ray");

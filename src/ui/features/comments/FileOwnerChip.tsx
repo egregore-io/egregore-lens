@@ -23,6 +23,7 @@ export type FileOwnerMenuContentProps = {
   loading?: boolean;
   saving?: boolean;
   disabledReason?: string | null;
+  allowHandleOnly?: boolean;
   autoPickReason?: string | null;
   error?: string | null;
   onChoose: (owner: CommentFileOwnerView | null) => void;
@@ -47,12 +48,14 @@ function ownerProvenanceHint(
 function targetIsSelected(
   owner: CommentFileOwnerView | null,
   target: CommentDeliveryTarget,
+  allowHandleOnly = true,
 ): boolean {
   if (!owner || owner.kind !== "agent") return false;
   // Exact persisted recipient: never highlight a namesake with a different identity.
   if (owner.recipient) {
     return sameRecipient(owner.recipient, target.recipient);
   }
+  if (!allowHandleOnly) return false;
   const ownerHandle = owner.id.replace(/^@/, "").trim().toLowerCase();
   return (
     target.recipient.targetId.toLowerCase() === ownerHandle ||
@@ -64,12 +67,16 @@ export function FileOwnerMenuContent({
   ownership,
   targets,
   pmLinkId,
+  allowHandleOnly = true,
   autoPickReason = null,
   error = null,
   onChoose,
 }: FileOwnerMenuContentProps) {
   const owner = ownership?.owner ?? null;
-  const resolvedTarget = owner?.kind === "agent" ? resolveOwnerTarget(owner, targets) : null;
+  const resolvedTarget =
+    owner?.kind === "agent"
+      ? resolveOwnerTarget(owner, targets, { allowHandleOnly })
+      : null;
   const ownerMissing = owner?.kind === "agent" && resolvedTarget === null;
   const display = formatOwnerDisplay(owner);
   const provenanceHint = ownerProvenanceHint(ownership, ownerMissing, display, autoPickReason);
@@ -92,7 +99,7 @@ export function FileOwnerMenuContent({
           <div className="lens-file-owner-empty">No linked project agents available.</div>
         ) : (
           targets.map((target) => {
-            const selected = targetIsSelected(owner, target);
+            const selected = targetIsSelected(owner, target, allowHandleOnly);
             const isPm = pmLinkId === target.linkId;
             const cleanName = target.label.replace(/^@/, "").trim() || target.recipient.targetId;
             const duplicateLabel = (labelCounts.get(cleanName.toLowerCase()) ?? 0) > 1;
@@ -181,6 +188,7 @@ export type FileOwnerChipProps = {
   ownership: CommentFileOwnershipView | null;
   targets: readonly CommentDeliveryTarget[];
   pmLinkId: string | null;
+  allowHandleOnly?: boolean;
   autoPickReason?: string | null;
   loading?: boolean;
   saving?: boolean;
@@ -196,6 +204,7 @@ export function FileOwnerChip({
   targets,
   pmLinkId,
   hasDrafts = false,
+  allowHandleOnly = true,
   autoPickReason = null,
   loading = false,
   saving = false,
@@ -206,7 +215,10 @@ export function FileOwnerChip({
   onSelectOwner,
 }: FileOwnerChipProps) {
   const owner = ownership?.owner ?? null;
-  const resolvedTarget = owner?.kind === "agent" ? resolveOwnerTarget(owner, targets) : null;
+  const resolvedTarget =
+    owner?.kind === "agent"
+      ? resolveOwnerTarget(owner, targets, { allowHandleOnly })
+      : null;
   const ownerMissing = owner?.kind === "agent" && resolvedTarget === null;
   // v23 B-200: Neutral chip at rest (assigned or unassigned with no drafts);
   // amber warning only when unassigned/missing AND drafts are waiting.
@@ -258,6 +270,7 @@ export function FileOwnerChip({
           ownership={ownership}
           targets={targets}
           pmLinkId={pmLinkId}
+          allowHandleOnly={allowHandleOnly}
           autoPickReason={autoPickReason}
           error={error}
           onChoose={choose}

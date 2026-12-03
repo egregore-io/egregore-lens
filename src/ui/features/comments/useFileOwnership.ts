@@ -36,19 +36,25 @@ export const HUMAN_OWNER_EARL: CommentFileOwnerView = {
 };
 
 /**
- * Resolve an agent file owner against the active project's linked targets.
+ * Resolve an agent file owner against linked delivery targets.
  * - Persisted exact recipient identity: MUST match that exact recipient; fails
  *   closed (`null`) if retired/unlinked rather than guessing a namesake.
  * - Unbound handle-only record (e.g. legacy `.mockup-owner`): matches only a
- *   unique ID or unique label within the active project's linked targets.
+ *   unique ID or unique label within the active project's linked targets, and
+ *   returns `null` when `allowHandleOnly === false` (cross-project fallback
+ *   without an active project).
  */
 export function resolveOwnerTarget(
   owner: CommentFileOwnerView | null,
   targets: readonly CommentDeliveryTarget[],
+  options?: { allowHandleOnly?: boolean },
 ): CommentDeliveryTarget | null {
   if (!owner || owner.kind !== "agent") return null;
   if (owner.recipient) {
     return targets.find((target) => sameRecipient(target.recipient, owner.recipient!)) ?? null;
+  }
+  if (options?.allowHandleOnly === false) {
+    return null;
   }
   const needle = owner.id.replace(/^@/, "").trim().toLowerCase();
   if (!needle) return null;
@@ -215,6 +221,7 @@ export function useFileOwnership({
   path,
   marks,
   delivery,
+  allowHandleOnlyOwnerResolution = true,
   autoPickCandidates,
   lastSent,
   onCommentsUpdated,
@@ -223,6 +230,7 @@ export function useFileOwnership({
   path: string | null;
   marks: readonly FileCommentMark[];
   delivery: CommentDelivery | null;
+  allowHandleOnlyOwnerResolution?: boolean;
   autoPickCandidates?: readonly FileOwnerAutoPickCandidate[];
   lastSent?: CommentLastSentView | null;
   onCommentsUpdated?: () => void;
@@ -448,7 +456,13 @@ export function useFileOwnership({
   }, [autoPick, own.ownership]);
 
   const owner = effectiveOwnership?.owner ?? null;
-  const ownerTarget = useMemo(() => resolveOwnerTarget(owner, targets), [owner, targets]);
+  const ownerTarget = useMemo(
+    () =>
+      resolveOwnerTarget(owner, targets, {
+        allowHandleOnly: allowHandleOnlyOwnerResolution,
+      }),
+    [allowHandleOnlyOwnerResolution, owner, targets],
+  );
   const pmTarget = useMemo(
     () =>
       delivery?.projectManagerLinkId

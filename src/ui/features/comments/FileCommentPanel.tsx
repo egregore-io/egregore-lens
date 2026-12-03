@@ -98,6 +98,8 @@ export type FileCommentPanelProps = {
   fileOwnerSettled?: boolean;
   /** True when an agent file owner resolves to a live linked target in this project. */
   fileOwnerResolved?: boolean;
+  /** Whether legacy handle-only owners (recipient === null) may resolve by handle. */
+  allowHandleOnlyOwnerResolution?: boolean;
   /** Live delivery targets available for the inline one-click owner picker. */
   ownerTargets?: readonly CommentDeliveryTarget[];
   ownerPmLinkId?: string | null;
@@ -155,6 +157,7 @@ export function FileCommentPanel({
   fileOwnerAutoReason = null,
   fileOwnerSettled = false,
   fileOwnerResolved = true,
+  allowHandleOnlyOwnerResolution = true,
   ownerTargets,
   ownerPmLinkId = null,
   ownerSaving = false,
@@ -325,6 +328,7 @@ export function FileCommentPanel({
           ownership={effectiveOwnership}
           targets={resolvedOwnerTargets}
           pmLinkId={ownerPmLinkId ?? delivery?.projectManagerLinkId ?? null}
+          allowHandleOnlyOwnerResolution={allowHandleOnlyOwnerResolution}
           autoPickReason={fileOwnerAutoReason}
           saving={ownerSaving}
           error={ownerError}
@@ -390,6 +394,7 @@ export function FileCommentPanel({
                 ownership={effectiveOwnership}
                 targets={resolvedOwnerTargets}
                 pmLinkId={ownerPmLinkId ?? delivery?.projectManagerLinkId ?? null}
+                allowHandleOnly={allowHandleOnlyOwnerResolution}
                 autoPickReason={fileOwnerAutoReason}
                 error={ownerError}
                 onChoose={(next) => {
@@ -461,6 +466,7 @@ function DraftCardOwnerButton({
   ownership,
   targets,
   pmLinkId,
+  allowHandleOnlyOwnerResolution,
   autoPickReason,
   saving,
   error,
@@ -469,6 +475,7 @@ function DraftCardOwnerButton({
   ownership: CommentFileOwnershipView | null;
   targets: readonly CommentDeliveryTarget[];
   pmLinkId: string | null;
+  allowHandleOnlyOwnerResolution: boolean;
   autoPickReason: string | null;
   saving: boolean;
   error: string | null;
@@ -498,6 +505,7 @@ function DraftCardOwnerButton({
           ownership={ownership}
           targets={targets}
           pmLinkId={pmLinkId}
+          allowHandleOnly={allowHandleOnlyOwnerResolution}
           autoPickReason={autoPickReason}
           error={error}
           onChoose={(next) => {

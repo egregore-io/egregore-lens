@@ -21,6 +21,7 @@ export type FileOwnershipBarProps = {
   pmTarget: CommentDeliveryTarget | null;
   targets?: readonly CommentDeliveryTarget[];
   pmLinkId?: string | null;
+  allowHandleOnlyOwnerResolution?: boolean;
   autoPickReason?: string | null;
   saving?: boolean;
   unsentCount: number;
@@ -45,6 +46,7 @@ export function FileOwnershipBar({
   pmTarget,
   targets = [],
   pmLinkId = null,
+  allowHandleOnlyOwnerResolution = true,
   autoPickReason = null,
   saving = false,
   unsentCount,
@@ -108,6 +110,7 @@ export function FileOwnershipBar({
             ownership={ownership}
             targets={targets}
             pmLinkId={pmLinkId}
+            allowHandleOnly={allowHandleOnlyOwnerResolution}
             autoPickReason={autoPickReason}
             error={ownerError}
             onChoose={(next) => {

@@ -26,6 +26,7 @@ import {
   resolveOwnerTarget,
   useFileOwnership,
   type FileOwnerAutoPickCandidate,
+  type FileOwnershipController,
 } from "./useFileOwnership";
 import { canDeliver } from "./useCommentThreads";
 
@@ -81,6 +82,18 @@ it("resolves genuinely unbound legacy .mockup-owner handles only when unique", (
   expect(resolveOwnerTarget(unbound, [nelTarget, duplicateLabel])).toBeNull();
 });
 
+it("T-947: resolveOwnerTarget with allowHandleOnly: false rejects handle-only hints even when unique, while keeping exact recipient matches", () => {
+  const unbound: CommentFileOwnerView = { kind: "agent", id: "nel", label: "nel", recipient: null };
+  expect(resolveOwnerTarget(unbound, [nelTarget, peetaTarget], { allowHandleOnly: false })).toBeNull();
+  const exact: CommentFileOwnerView = {
+    kind: "agent",
+    id: "nel",
+    label: "nel",
+    recipient: nelTarget.recipient,
+  };
+  expect(resolveOwnerTarget(exact, [nelTarget, peetaTarget], { allowHandleOnly: false })).toBe(nelTarget);
+});
+
 function makeDraftMark(id: string, alias: string, body: string, createdAt: number): FileCommentMark {
   return {
     thread: {
@@ -125,9 +138,11 @@ function Harness({
   marks,
   listedUnsent,
   targets = [nelTarget, peetaTarget],
+  allowHandleOnlyOwnerResolution = true,
   autoPickCandidates,
   send,
   onOwnerDelivery,
+  onOwnership,
   readOwner,
   hideChip = false,
 }: {
@@ -135,9 +150,11 @@ function Harness({
   marks: FileCommentMark[];
   listedUnsent?: CommentFileUnsentItemView[];
   targets?: readonly CommentDeliveryTarget[];
+  allowHandleOnlyOwnerResolution?: boolean;
   autoPickCandidates?: readonly FileOwnerAutoPickCandidate[];
   send: CommentDelivery["send"];
   onOwnerDelivery?: (delivery: CommentDelivery | null) => void;
+  onOwnership?: (controller: FileOwnershipController) => void;
   readOwner?: () => Promise<CommentFileOwnershipView>;
   hideChip?: boolean;
 }) {
@@ -256,7 +273,7 @@ function Harness({
           storageKind: "record",
           owner: nextOwner,
           source: nextOwner ? "record" : "none",
-          projectId: "proj-1",
+          projectId: initialOwnership.projectId,
         };
         return current;
       }),
@@ -282,9 +299,11 @@ function Harness({
     path: initialOwnership.path,
     marks: liveMarks,
     delivery,
+    allowHandleOnlyOwnerResolution,
     autoPickCandidates,
   });
   onOwnerDelivery?.(ownership.ownerDelivery);
+  onOwnership?.(ownership);
 
   return (
     <div>
@@ -293,6 +312,7 @@ function Harness({
           ownership={ownership.ownership}
           targets={delivery.targets}
           pmLinkId={delivery.projectManagerLinkId}
+          allowHandleOnly={allowHandleOnlyOwnerResolution}
           autoPickReason={ownership.autoPickReason}
           loading={ownership.loading}
           saving={ownership.saving}
@@ -308,6 +328,7 @@ function Harness({
         pmTarget={ownership.pmTarget}
         targets={delivery.targets}
         pmLinkId={delivery.projectManagerLinkId}
+        allowHandleOnlyOwnerResolution={allowHandleOnlyOwnerResolution}
         autoPickReason={ownership.autoPickReason}
         saving={ownership.saving}
         unsentCount={ownership.unsent.length}
@@ -852,5 +873,92 @@ describe("FileOwnerChip + FileOwnershipBar + useFileOwnership (T-660)", () => {
       />,
     );
     expect(screen.queryByText(/Sent to/)).toBeNull();
+  });
+
+  it("T-947: cross-project mode suppresses legacy handle-only owner hints as send defaults while keeping manual picker available", async () => {
+    const send = vi.fn<CommentDelivery["send"]>(async () => ({
+      status: "accepted" as const,
+      providerId: "lens.nexus",
+      messageId: "m-cross-1",
+    }));
+    const crossNelTarget: CommentDeliveryTarget = {
+      linkId: "link-nel-a",
+      label: "nel",
+      recipient: {
+        projectId: "proj-a",
+        kind: "nexus_agent",
+        source: "http://127.0.0.1:8788",
+        targetId: "a_nel",
+      },
+      state: "online",
+    };
+    const crossOttoTarget: CommentDeliveryTarget = {
+      linkId: "link-otto-b",
+      label: "otto",
+      recipient: {
+        projectId: "proj-b",
+        kind: "nexus_agent",
+        source: "http://127.0.0.1:8788",
+        targetId: "a_otto",
+      },
+      state: "online",
+    };
+    const initial: CommentFileOwnershipView = {
+      path: "/home/user/Downloads/temp/legacy-owned.py",
+      storageKind: "record",
+      owner: { kind: "agent", id: "nel", label: "nel", recipient: null },
+      source: "mockup_owner",
+      projectId: null,
+    };
+    const capturedDelivery: { current: CommentDelivery | null } = { current: null };
+    const capturedController: { current: FileOwnershipController | null } = { current: null };
+
+    render(
+      <Harness
+        initialOwnership={initial}
+        marks={[makeDraftMark("t1", "TH-1", "Check legacy hint", 10)]}
+        targets={[crossNelTarget, crossOttoTarget]}
+        allowHandleOnlyOwnerResolution={false}
+        send={send}
+        onOwnerDelivery={(d) => {
+          capturedDelivery.current = d;
+        }}
+        onOwnership={(c) => {
+          capturedController.current = c;
+        }}
+      />,
+    );
+
+    await screen.findByText(/Owner not found — @nel/i);
+    expect(screen.queryByRole("button", { name: /^Send 1 comment/i })).toBeNull();
+    expect(capturedController.current?.ownerTarget).toBeNull();
+    expect(capturedDelivery.current?.targets.map((t) => t.label)).toEqual(["nel", "otto"]);
+    expect(capturedDelivery.current?.askerLinkId).toBeNull();
+    expect(capturedDelivery.current?.assigneeLinkId).toBeNull();
+    expect(capturedDelivery.current?.projectManagerLinkId).toBeNull();
+    expect(defaultDecision(capturedDelivery.current, null).targets).toEqual([]);
+    expect(send).not.toHaveBeenCalled();
+
+    // Manual picker stays available and unchecked until explicit pick.
+    const pickBtn = screen.getByRole("button", { name: "Pick owner to send 1 comment" });
+    fireEvent.click(pickBtn);
+    const nelOption = await screen.findByRole("menuitemradio", { name: /@nel/i });
+    expect(nelOption.getAttribute("aria-checked")).toBe("false");
+    expect(await screen.findByRole("menuitemradio", { name: /@otto/i })).toBeTruthy();
+
+    fireEvent.click(nelOption);
+
+    await waitFor(() => {
+      expect(capturedController.current?.ownerTarget).toBe(crossNelTarget);
+      expect(capturedDelivery.current?.askerLinkId).toBe(crossNelTarget.linkId);
+    });
+    expect(capturedDelivery.current?.assigneeLinkId).toBeNull();
+    expect(capturedDelivery.current?.projectManagerLinkId).toBeNull();
+
+    const sendBtn = await screen.findByRole("button", { name: "Send 1 comment to @nel" });
+    fireEvent.click(sendBtn);
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    expect(send.mock.calls[0]![0]).toBe(crossNelTarget);
+    expect(await screen.findByText("Sent 1 comment to @nel")).toBeTruthy();
   });
 });

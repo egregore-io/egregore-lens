@@ -263,6 +263,9 @@ export function useFileReaderComments({
     : crossProjectEnabled
       ? crossProjectDelivery
       : null;
+  // C053: handle-only owner hints (e.g. legacy `.mockup-owner` with `recipient: null`)
+  // may resolve only within an active/file project, never across all-project fallback targets.
+  const allowHandleOnlyOwnerResolution = Boolean(projectId);
 
   const autoPickCandidates = useMemo<FileOwnerAutoPickCandidate[]>(() => {
     if (!AUTO_PICK_OWNER_ENABLED) return [];
@@ -295,6 +298,7 @@ export function useFileReaderComments({
     path: ownerPath,
     marks: comments.marks,
     delivery,
+    allowHandleOnlyOwnerResolution,
     autoPickCandidates,
     lastSent: comments.lastSent,
     onCommentsUpdated: comments.refresh,
@@ -383,6 +387,7 @@ export function useFileReaderComments({
       fileOwnerAutoReason={ownership.autoPickReason}
       fileOwnerSettled={Boolean(ownership.ownership)}
       fileOwnerResolved={Boolean(ownership.ownerTarget)}
+      allowHandleOnlyOwnerResolution={allowHandleOnlyOwnerResolution}
       ownerTargets={delivery?.targets ?? []}
       ownerPmLinkId={delivery?.projectManagerLinkId ?? null}
       ownerSaving={ownership.saving}
@@ -494,6 +499,7 @@ export function useFileReaderComments({
       targets={delivery?.targets ?? []}
       pmLinkId={delivery?.projectManagerLinkId ?? null}
       hasDrafts={ownership.unsent.length > 0}
+      allowHandleOnly={allowHandleOnlyOwnerResolution}
       autoPickReason={ownership.autoPickReason}
       loading={ownership.loading}
       saving={ownership.saving}
@@ -510,6 +516,7 @@ export function useFileReaderComments({
       pmTarget={ownership.pmTarget}
       targets={delivery?.targets ?? []}
       pmLinkId={delivery?.projectManagerLinkId ?? null}
+      allowHandleOnlyOwnerResolution={allowHandleOnlyOwnerResolution}
       autoPickReason={ownership.autoPickReason}
       saving={ownership.saving}
       unsentCount={ownership.unsent.length}

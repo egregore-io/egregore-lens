@@ -2,9 +2,9 @@
 // The file reader host picks whose agents a file's comments go to: the
 // project whose linked folder holds the file, else the window's active
 // project once the backend has said the file is in none.
-import { act, cleanup, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CommentsPort } from "@/ports/comments/CommentsPort";
+import type { CommentFileOwnerView, CommentsPort } from "@/ports/comments/CommentsPort";
 import type { FileCommentPanelProps } from "@/ui/features/comments/fileReader";
 import { fileFrameDeclaration } from "./fileFrameHeader";
 import { splitFoldedItems } from "@/ui/workbench/frame/SurfaceFrameRow";
@@ -646,6 +646,178 @@ describe("T-947 cross-project discovery, 3-tier auto-pick, and narrow header fol
     const props = hoisted.panelProps.at(-1) as FileCommentPanelProps;
     expect(props.fileOwner).toBeNull();
     expect(props.fileOwnerResolved).toBe(false);
+  });
+
+  it("keeps choices available but suppresses legacy handle-only owner hints as resolved/default recipients in cross-project mode until explicit pick", async () => {
+    const LEGACY_PATH = "/home/user/Downloads/temp/legacy-owned.py";
+    const legacyFile = {
+      path: LEGACY_PATH,
+      contents: "print('legacy')\n",
+      lines: 1,
+      tokens: 3,
+      size_bytes: 16,
+      truncated: false,
+      binary: false,
+    };
+    const { nelRecipient } = setupCrossProjectRuntime();
+    let storedOwner: CommentFileOwnerView | null = {
+      kind: "agent",
+      id: "nel",
+      label: "nel",
+      recipient: null,
+    };
+    let storedSource: "mockup_owner" | "record" | "none" = "mockup_owner";
+    const port = portWith(null);
+    port.getFileOwner = vi.fn(async () => ({
+      path: LEGACY_PATH,
+      storageKind: "record" as const,
+      owner: storedOwner,
+      source: storedSource,
+      projectId: null,
+      explicitlyCleared: false,
+      lastWriter: null,
+    }));
+    port.setFileOwner = vi.fn(async (_path, next) => {
+      storedOwner = next;
+      storedSource = next ? "record" : "none";
+      return {
+        path: LEGACY_PATH,
+        storageKind: "record" as const,
+        owner: storedOwner,
+        source: storedSource,
+        projectId: null,
+        explicitlyCleared: next === null,
+        lastWriter: null,
+      };
+    });
+    vi.mocked(port.listThreads).mockResolvedValue({
+      threads: [
+        {
+          thread: {
+            id: "t-legacy",
+            alias: "TH-1",
+            title: null,
+            state: "open",
+            subjectAlias: null,
+            entryCount: 1,
+            createdAt: 10,
+            closedAt: null,
+            location: {
+              path: LEGACY_PATH,
+              block: "code",
+              startLine: 1,
+              endLine: 1,
+              placedStartLine: 1,
+              placedEndLine: 1,
+              anchor: "print('legacy')",
+              state: "placed",
+              changeAlias: null,
+            },
+          },
+          entries: [
+            {
+              id: "e-legacy-1",
+              alias: "TH-1#1",
+              threadId: "t-legacy",
+              number: 1,
+              author: { kind: "user", label: "Earl" },
+              provenance: "local",
+              body: "Check legacy owner",
+              createdAt: 10,
+              delivery: [],
+            },
+          ],
+          olderEntries: null,
+        },
+      ],
+      olderThreads: null,
+    });
+    hoisted.port = port;
+
+    const view = renderHook(() =>
+      useFileReaderComments({ file: legacyFile, historical: false, refreshFile: async () => undefined }),
+    );
+    await waitFor(() => expect(view.result.current.margin?.marks).toHaveLength(1));
+
+    act(() => {
+      view.result.current.margin?.onFocus({
+        kind: "place",
+        path: LEGACY_PATH,
+        exact: true,
+        block: { start: 1, end: 1, kind: "code" },
+        blocks: [{ start: 1, end: 1, kind: "code" }],
+        placement: { startLine: 1, endLine: 1, block: "code", anchor: "print('legacy')" },
+      });
+    });
+
+    const rendered = render(
+      <>
+        {view.result.current.ownerControl}
+        {view.result.current.ownershipBar}
+        {view.result.current.panel}
+      </>,
+    );
+
+    await waitFor(() => {
+      rendered.rerender(
+        <>
+          {view.result.current.ownerControl}
+          {view.result.current.ownershipBar}
+          {view.result.current.panel}
+        </>,
+      );
+      const props = hoisted.panelProps.at(-1) as FileCommentPanelProps | undefined;
+      expect(props?.delivery?.targets.map((t) => t.label)).toEqual(["nel", "otto"]);
+      expect(props?.fileOwnerSettled).toBe(true);
+    });
+
+    const unresolvedProps = hoisted.panelProps.at(-1) as FileCommentPanelProps;
+    expect(unresolvedProps.fileOwner).toEqual({
+      kind: "agent",
+      id: "nel",
+      label: "nel",
+      recipient: null,
+    });
+    expect(unresolvedProps.fileOwnerResolved).toBe(false);
+    expect(unresolvedProps.allowHandleOnlyOwnerResolution).toBe(false);
+    expect(unresolvedProps.delivery?.targets.map((t) => t.label)).toEqual(["nel", "otto"]);
+    expect(unresolvedProps.delivery?.askerLinkId).toBeNull();
+    expect(unresolvedProps.delivery?.projectManagerLinkId).toBeNull();
+    expect(unresolvedProps.delivery?.assigneeLinkId).toBeNull();
+
+    const chip = screen.getByRole("button", { name: "File owner: @nel" });
+    expect(chip.getAttribute("data-tone")).toBe("warning");
+    expect(screen.getByRole("button", { name: "Pick owner to send 1 comment" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Send 1 comment/i })).toBeNull();
+
+    // Open the picker: both cross-project options are available, and @nel is NOT pre-checked.
+    fireEvent.click(chip);
+    const nelOption = await screen.findByRole("menuitemradio", { name: /@nel/i });
+    expect(nelOption.getAttribute("aria-checked")).toBe("false");
+    expect(await screen.findByRole("menuitemradio", { name: /@otto/i })).toBeTruthy();
+
+    // Explicit pick binds exact recipient identity and resolves cleanly.
+    fireEvent.click(nelOption);
+
+    await waitFor(() => {
+      rendered.rerender(
+        <>
+          {view.result.current.ownerControl}
+          {view.result.current.ownershipBar}
+          {view.result.current.panel}
+        </>,
+      );
+      const props = hoisted.panelProps.at(-1) as FileCommentPanelProps | undefined;
+      expect(props?.fileOwnerResolved).toBe(true);
+      expect(props?.fileOwner?.recipient).toEqual(nelRecipient);
+      expect(props?.delivery?.askerLinkId).toBe("link-nel");
+    });
+
+    const resolvedProps = hoisted.panelProps.at(-1) as FileCommentPanelProps;
+    expect(resolvedProps.delivery?.projectManagerLinkId).toBeNull();
+    expect(resolvedProps.delivery?.assigneeLinkId).toBeNull();
+    expect(screen.getByRole("button", { name: "File owner: @nel" }).getAttribute("data-tone")).toBe("agent");
+    expect(screen.getByRole("button", { name: "Send 1 comment to @nel" })).toBeTruthy();
   });
 
   it("inspects regions.right active surface for project scope when main has none", async () => {

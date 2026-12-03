@@ -82,6 +82,7 @@ import {
   formatQueueAuthorityBanner,
   formatRecordingWarningBanner,
   pruneDismissedCategory,
+  recordingWarningErrorDetail,
   resolveConversationBanners,
   type ConversationBannerCandidate,
   type ConversationBannerCategory,
@@ -591,9 +592,13 @@ export function makeConversation(
           data-standalone={needsAppHeaderInset ? "true" : undefined}
         >
           <div className="nx-banner" role="status">
-            {exactThread || mode === "thread"
-              ? "Unavailable. Reopen this thread from its project."
-              : "Unavailable. Reopen this agent from its project."}
+            <span className="nx-banner-body">
+              <span>
+                {exactThread || mode === "thread"
+                  ? "Unavailable. Reopen this thread from its project."
+                  : "Unavailable. Reopen this agent from its project."}
+              </span>
+            </span>
           </div>
         </div>
       );
@@ -1082,6 +1087,10 @@ function makeLiveConversation(ui: NexusUi) {
     }, [explicitSessionAuthority, mode, snapshot.status, ui.store]);
     const sessionLaneKey =
       mode === "session" ? ui.sessionLaneKey(target, sessionAuthority) : target;
+    const bannerLaneKey =
+      mode === "session"
+        ? sessionLaneKey
+        : `${mode}\0${capturedRuntimeGateway}\0${target}\0${viewAs ?? ""}`;
     const approvalAgentId = sessionAuthority?.agentId;
     const approvalSessionId = sessionAuthority?.sessionId;
     const remoteSessionNode =
@@ -1897,7 +1906,7 @@ function makeLiveConversation(ui: NexusUi) {
         if (!isCurrent() || (mode === "session" && ui.isSessionUnretained?.(target, sessionAuthority))) return;
         ui.ctx.fail(`nexus.history(${target})`, error);
         setLoadError({
-          laneKey: sessionLaneKey,
+          laneKey: bannerLaneKey,
           message:
             mode === "thread"
               ? `Could not load #${target}`
@@ -1918,6 +1927,7 @@ function makeLiveConversation(ui: NexusUi) {
       dmCapturedGatewayUrl,
       dmCapturedRecipient,
       dmCapturedVerified,
+      bannerLaneKey,
       historyBindable,
       laneGateway,
       linkedGatewayUrl,
@@ -1952,7 +1962,7 @@ function makeLiveConversation(ui: NexusUi) {
       setRailRowsGateway(null);
       setLoadError(null);
       setReplyTarget(null);
-    }, [mode, sessionLaneKey, target, ui]);
+    }, [bannerLaneKey, mode, target, ui]);
 
     // The project rail's unread mark (C35 rail rows): while this conversation
     // is on screen in an attended window it shows no mark, and its newest
@@ -2858,15 +2868,38 @@ function makeLiveConversation(ui: NexusUi) {
       [],
     );
 
+    const showLifecycleBanner = Boolean(
+      mode === "session" && !isRemoteSession &&
+        !linkedSourceBlocked &&
+        !sessionUnretained &&
+        (sessionLifecycleDisplay || sessionLifecycleAvail?.isOperatorStopped),
+    );
+    const lifecycleText =
+      sessionLifecycleDisplay?.detailLabel ?? "Stopped by operator";
+    const lifecycleTone = sessionLifecycleDisplay?.tone ?? "done";
+    const lifecycleDismissible =
+      showLifecycleBanner &&
+      !sessionLifecycleDisplay?.isActive &&
+      (!sessionLifecycleAvail?.isOperatorStopped ||
+        sessionLifecycleDisplay?.tone === "error" ||
+        sessionLifecycleDisplay?.tone === "warn");
+    const lifecycleSignature = sessionLifecycleOp
+      ? `${sessionLifecycleOp.idempotencyKey}\n${sessionLifecycleOp.phase}\n${sessionLifecycleOp.revision}\n${lifecycleText}`
+      : sessionLifecycleSettled
+        ? `settled\n${sessionLifecycleSettled.action}\n${sessionLifecycleSettled.incarnationId}\n${sessionLifecycleSettled.settledAt}\n${lifecycleText}`
+        : lifecycleText;
+    const activeLifecycleDismissKey = lifecycleDismissible
+      ? bannerDismissKey(bannerLaneKey, "lifecycle", lifecycleSignature)
+      : null;
     const activeRecordingDismissKey =
       mode === "session" && recordingWarning !== null
-        ? bannerDismissKey(sessionLaneKey, "recording-warning", recordingWarning)
+        ? bannerDismissKey(bannerLaneKey, "recording-warning", recordingWarning)
         : null;
     const activeLoadErrorDismissKey = (() => {
-      if (!loadError || loadError.laneKey !== sessionLaneKey) return null;
+      if (!loadError || loadError.laneKey !== bannerLaneKey) return null;
       const formatted = formatLoadErrorBanner(loadError.message, loadError.detail);
       return bannerDismissKey(
-        sessionLaneKey,
+        bannerLaneKey,
         "load-error",
         `${formatted.message}\n${formatted.detail ?? ""}`,
       );
@@ -2874,7 +2907,7 @@ function makeLiveConversation(ui: NexusUi) {
     const activeQueueAuthorityDismissKey =
       mode === "session" && !streamSnapshot.queueAuthority.available
         ? bannerDismissKey(
-            sessionLaneKey,
+            bannerLaneKey,
             "queue-authority",
             `${streamSnapshot.queueAuthority.phase ?? ""}\n${streamSnapshot.queueAuthority.error ?? ""}`,
           )
@@ -2882,9 +2915,9 @@ function makeLiveConversation(ui: NexusUi) {
     const activeModelRetryDismissKey =
       mode === "session" && sessionModelSnapshot.retryDraft
         ? bannerDismissKey(
-            sessionLaneKey,
+            bannerLaneKey,
             "model-retry",
-            `${sessionModelSnapshot.retryDraft.error.message}\n${retryModelError ?? ""}`,
+            `${sessionModelSnapshot.retryDraft.clientMessageId}\n${sessionModelSnapshot.retryDraft.error.message}\n${retryModelError ?? ""}`,
           )
         : null;
 
@@ -2893,35 +2926,43 @@ function makeLiveConversation(ui: NexusUi) {
     // re-surfaces the renewed A).
     useEffect(() => {
       clearDismissedCategory(
-        sessionLaneKey,
+        bannerLaneKey,
+        "lifecycle",
+        activeLifecycleDismissKey,
+      );
+    }, [activeLifecycleDismissKey, bannerLaneKey, clearDismissedCategory]);
+
+    useEffect(() => {
+      clearDismissedCategory(
+        bannerLaneKey,
         "recording-warning",
         activeRecordingDismissKey,
       );
-    }, [activeRecordingDismissKey, clearDismissedCategory, sessionLaneKey]);
+    }, [activeRecordingDismissKey, bannerLaneKey, clearDismissedCategory]);
 
     useEffect(() => {
       clearDismissedCategory(
-        sessionLaneKey,
+        bannerLaneKey,
         "load-error",
         activeLoadErrorDismissKey,
       );
-    }, [activeLoadErrorDismissKey, clearDismissedCategory, sessionLaneKey]);
+    }, [activeLoadErrorDismissKey, bannerLaneKey, clearDismissedCategory]);
 
     useEffect(() => {
       clearDismissedCategory(
-        sessionLaneKey,
+        bannerLaneKey,
         "queue-authority",
         activeQueueAuthorityDismissKey,
       );
-    }, [activeQueueAuthorityDismissKey, clearDismissedCategory, sessionLaneKey]);
+    }, [activeQueueAuthorityDismissKey, bannerLaneKey, clearDismissedCategory]);
 
     useEffect(() => {
       clearDismissedCategory(
-        sessionLaneKey,
+        bannerLaneKey,
         "model-retry",
         activeModelRetryDismissKey,
       );
-    }, [activeModelRetryDismissKey, clearDismissedCategory, sessionLaneKey]);
+    }, [activeModelRetryDismissKey, bannerLaneKey, clearDismissedCategory]);
 
     if (waitingForRoster && explicitSessionAuthority) {
       return <KeptSessionPreview ui={ui} target={target} authority={explicitSessionAuthority}
@@ -2940,13 +2981,17 @@ function makeLiveConversation(ui: NexusUi) {
             role="status"
             data-testid="nexus-linked-source-unavailable"
           >
-            {mode === "session" && !explicitSessionAuthority
-              ? "This linked conversation has no exact agent session. Reopen it from its project."
-              : !status
-                ? `Checking the Gateway of this linked conversation (${linkedGatewayUrl})…`
-                : status.connected !== true
-                  ? `This conversation is linked to the Gateway ${linkedGatewayUrl}, which is not connected. Reconnect to that Gateway to use it.`
-                  : `This conversation is linked on another Gateway (${linkedGatewayUrl}). Reconnect to that Gateway to use it.`}
+            <span className="nx-banner-body">
+              <span>
+                {mode === "session" && !explicitSessionAuthority
+                  ? "This linked conversation has no exact agent session. Reopen it from its project."
+                  : !status
+                    ? `Checking the Gateway of this linked conversation (${linkedGatewayUrl})…`
+                    : status.connected !== true
+                      ? `This conversation is linked to the Gateway ${linkedGatewayUrl}, which is not connected. Reconnect to that Gateway to use it.`
+                      : `This conversation is linked on another Gateway (${linkedGatewayUrl}). Reconnect to that Gateway to use it.`}
+              </span>
+            </span>
           </div>
         </div>
       );
@@ -3015,7 +3060,9 @@ function makeLiveConversation(ui: NexusUi) {
           data-standalone={needsAppHeaderInset ? "true" : undefined}
         >
           <div className="nx-banner" role="status">
-            Resolving the exact Nexus session…
+            <span className="nx-banner-body">
+              <span>Resolving the exact Nexus session…</span>
+            </span>
           </div>
         </div>
       );
@@ -3024,6 +3071,13 @@ function makeLiveConversation(ui: NexusUi) {
     type RenderableBanner = ConversationBannerCandidate &
       (
         | { kind: "dm-recipient-unavailable"; text: string }
+        | {
+            kind: "lifecycle";
+            text: string;
+            tone: "active" | "waiting" | "done" | "warn" | "error";
+            showStop: boolean;
+            showResume: boolean;
+          }
         | { kind: "thread-deleted"; text: string }
         | { kind: "signin"; text: string }
         | { kind: "recording-warning"; primary: string; detail: string | null }
@@ -3040,6 +3094,35 @@ function makeLiveConversation(ui: NexusUi) {
         text: dmRecipientRefusal,
         fullText: dmRecipientRefusal,
         priority: 5,
+      });
+    }
+    if (showLifecycleBanner) {
+      const canLifecycleControl = Boolean(
+        sessionLifecycleAvail?.authorized &&
+          typeof ui.runAgentLifecycleAction === "function" &&
+          sessionAuthority,
+      );
+      const showStop = Boolean(
+        canLifecycleControl &&
+          sessionLifecycleOp &&
+          isActiveLifecyclePhase(sessionLifecycleOp.phase) &&
+          sessionLifecycleOp.action === "restart" &&
+          sessionLifecycleAvail?.canStop,
+      );
+      const showResume = Boolean(
+        !showStop && canLifecycleControl && sessionLifecycleAvail?.canResume,
+      );
+      bannerCandidates.push({
+        id: "lifecycle",
+        kind: "lifecycle",
+        dedupeGroup: "lifecycle",
+        text: lifecycleText,
+        tone: lifecycleTone,
+        showStop,
+        showResume,
+        ...(activeLifecycleDismissKey ? { dismissKey: activeLifecycleDismissKey } : {}),
+        fullText: lifecycleText,
+        priority: 25,
       });
     }
     if (threadDeleted) {
@@ -3070,13 +3153,13 @@ function makeLiveConversation(ui: NexusUi) {
         dedupeGroup: "history-recording",
         primary: formatted.primary,
         detail: formatted.detail,
-        dismissKey: bannerDismissKey(sessionLaneKey, "recording-warning", recordingWarning),
+        dismissKey: bannerDismissKey(bannerLaneKey, "recording-warning", recordingWarning),
         fullText: formatted.detail ? `${formatted.primary} ${formatted.detail}` : formatted.primary,
-        errorDetail: formatted.detail ?? formatted.primary,
+        errorDetail: recordingWarningErrorDetail(formatted),
         priority: 10,
       });
     }
-    if (loadError?.laneKey === sessionLaneKey) {
+    if (loadError?.laneKey === bannerLaneKey) {
       const formatted = formatLoadErrorBanner(loadError.message, loadError.detail);
       bannerCandidates.push({
         id: "load-error",
@@ -3085,7 +3168,7 @@ function makeLiveConversation(ui: NexusUi) {
         message: formatted.message,
         detail: formatted.detail,
         dismissKey: bannerDismissKey(
-          sessionLaneKey,
+          bannerLaneKey,
           "load-error",
           `${formatted.message}\n${formatted.detail ?? ""}`,
         ),
@@ -3111,7 +3194,7 @@ function makeLiveConversation(ui: NexusUi) {
         dedupeGroup: "queue-authority",
         text,
         dismissKey: bannerDismissKey(
-          sessionLaneKey,
+          bannerLaneKey,
           "queue-authority",
           `${streamSnapshot.queueAuthority.phase ?? ""}\n${streamSnapshot.queueAuthority.error ?? ""}`,
         ),
@@ -3131,9 +3214,9 @@ function makeLiveConversation(ui: NexusUi) {
         dedupeGroup: "model-retry",
         text,
         dismissKey: bannerDismissKey(
-          sessionLaneKey,
+          bannerLaneKey,
           "model-retry",
-          `${sessionModelSnapshot.retryDraft.error.message}\n${retryModelError ?? ""}`,
+          `${sessionModelSnapshot.retryDraft.clientMessageId}\n${sessionModelSnapshot.retryDraft.error.message}\n${retryModelError ?? ""}`,
         ),
         fullText: text,
         errorDetail: retryModelError?.trim() || sessionModelSnapshot.retryDraft.error.message,
@@ -3198,69 +3281,76 @@ function makeLiveConversation(ui: NexusUi) {
                         </button>
                       </div>
                     ) : null}
-                    {mode === "session" && !isRemoteSession &&
-                    !linkedSourceBlocked &&
-                    !sessionUnretained &&
-                    (sessionLifecycleDisplay || sessionLifecycleAvail?.isOperatorStopped) ? (
-                      <div
-                        className="nx-banner nx-session-lifecycle-banner"
-                        data-tone={sessionLifecycleDisplay?.tone ?? "done"}
-                        role="status"
-                        data-testid="nexus-session-lifecycle-banner"
-                      >
-                        <span className="nx-banner-body">
-                          {sessionLifecycleDisplay?.detailLabel ?? "Stopped by operator"}
-                        </span>
-                        {sessionLifecycleAvail?.authorized &&
-                        typeof ui.runAgentLifecycleAction === "function" &&
-                        sessionAuthority &&
-                        sessionLifecycleOp &&
-                        isActiveLifecyclePhase(sessionLifecycleOp.phase) &&
-                        sessionLifecycleOp.action === "restart" &&
-                        sessionLifecycleAvail.canStop ? (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const targetMember = laneMember ?? {
-                                agentId: sessionAuthority.agentId,
-                                sessionId: sessionAuthority.sessionId,
-                                kind: "agent",
-                                agent: "agent",
-                                name: displayTarget,
-                              };
-                              void ui
-                                .runAgentLifecycleAction(targetMember, "stop")
-                                .catch(() => undefined);
-                            }}
-                          >
-                            Stop
-                          </button>
-                        ) : sessionLifecycleAvail?.authorized &&
-                          typeof ui.runAgentLifecycleAction === "function" &&
-                          sessionAuthority &&
-                          sessionLifecycleAvail.canResume ? (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const targetMember = laneMember ?? {
-                                agentId: sessionAuthority.agentId,
-                                sessionId: sessionAuthority.sessionId,
-                                kind: "agent",
-                                agent: "agent",
-                                name: displayTarget,
-                              };
-                              void ui
-                                .runAgentLifecycleAction(targetMember, "resume")
-                                .catch(() => undefined);
-                            }}
-                          >
-                            Resume
-                          </button>
-                        ) : null}
-                      </div>
-                    ) : null}
                     {visibleBanners.map(({ banner, dismissKeys }) => {
                       switch (banner.kind) {
+                        case "lifecycle":
+                          return (
+                            <div
+                              key={banner.id}
+                              className="nx-banner nx-session-lifecycle-banner"
+                              data-tone={banner.tone}
+                              role={banner.tone === "error" ? "alert" : "status"}
+                              data-testid="nexus-session-lifecycle-banner"
+                            >
+                              <span className="nx-banner-body">
+                                <span>{banner.text}</span>
+                              </span>
+                              {banner.showStop || banner.showResume || dismissKeys.length > 0 ? (
+                                <span className="nx-banner-actions">
+                                  {banner.showStop && sessionAuthority && typeof ui.runAgentLifecycleAction === "function" ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const targetMember = laneMember ?? {
+                                          agentId: sessionAuthority.agentId,
+                                          sessionId: sessionAuthority.sessionId,
+                                          kind: "agent",
+                                          agent: "agent",
+                                          name: displayTarget,
+                                        };
+                                        void ui
+                                          .runAgentLifecycleAction(targetMember, "stop")
+                                          .catch(() => undefined);
+                                      }}
+                                    >
+                                      Stop
+                                    </button>
+                                  ) : banner.showResume && sessionAuthority && typeof ui.runAgentLifecycleAction === "function" ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const targetMember = laneMember ?? {
+                                          agentId: sessionAuthority.agentId,
+                                          sessionId: sessionAuthority.sessionId,
+                                          kind: "agent",
+                                          agent: "agent",
+                                          name: displayTarget,
+                                        };
+                                        void ui
+                                          .runAgentLifecycleAction(targetMember, "resume")
+                                          .catch(() => undefined);
+                                      }}
+                                    >
+                                      Resume
+                                    </button>
+                                  ) : null}
+                                  {dismissKeys.length > 0 ? (
+                                    <button
+                                      type="button"
+                                      aria-label={
+                                        banner.tone === "error"
+                                          ? "Dismiss lifecycle error"
+                                          : "Dismiss lifecycle notice"
+                                      }
+                                      onClick={() => dismissBannerKeys(dismissKeys)}
+                                    >
+                                      Dismiss
+                                    </button>
+                                  ) : null}
+                                </span>
+                              ) : null}
+                            </div>
+                          );
                         case "dm-recipient-unavailable":
                           return (
                             <div
@@ -3280,7 +3370,9 @@ function makeLiveConversation(ui: NexusUi) {
                               role="status"
                               data-testid="nexus-thread-deleted"
                             >
-                              {banner.text}
+                              <span className="nx-banner-body">
+                                <span>{banner.text}</span>
+                              </span>
                             </div>
                           );
                         case "signin":
@@ -3291,10 +3383,14 @@ function makeLiveConversation(ui: NexusUi) {
                               role="status"
                               data-testid="nexus-signin"
                             >
-                              <span>{banner.text}</span>
-                              <button type="button" onClick={() => setSignInOpen(true)}>
-                                Sign in
-                              </button>
+                              <span className="nx-banner-body">
+                                <span>{banner.text}</span>
+                              </span>
+                              <span className="nx-banner-actions">
+                                <button type="button" onClick={() => setSignInOpen(true)}>
+                                  Sign in
+                                </button>
+                              </span>
                             </div>
                           );
                         case "recording-warning":
@@ -3309,13 +3405,15 @@ function makeLiveConversation(ui: NexusUi) {
                                 <span>{banner.primary}</span>
                                 {banner.detail ? <span>{banner.detail}</span> : null}
                               </span>
-                              <button
-                                type="button"
-                                aria-label="Dismiss recording warning"
-                                onClick={() => dismissBannerKeys(dismissKeys)}
-                              >
-                                Dismiss
-                              </button>
+                              <span className="nx-banner-actions">
+                                <button
+                                  type="button"
+                                  aria-label="Dismiss recording warning"
+                                  onClick={() => dismissBannerKeys(dismissKeys)}
+                                >
+                                  Dismiss
+                                </button>
+                              </span>
                             </div>
                           );
                         case "load-error":
@@ -3338,7 +3436,7 @@ function makeLiveConversation(ui: NexusUi) {
                                   <button
                                     type="button"
                                     onClick={() => {
-                                      clearDismissedCategory(sessionLaneKey, "load-error");
+                                      clearDismissedCategory(bannerLaneKey, "load-error");
                                       void load();
                                     }}
                                   >
@@ -3366,13 +3464,15 @@ function makeLiveConversation(ui: NexusUi) {
                               <span className="nx-banner-body">
                                 <span>{banner.text}</span>
                               </span>
-                              <button
-                                type="button"
-                                aria-label="Dismiss queue warning"
-                                onClick={() => dismissBannerKeys(dismissKeys)}
-                              >
-                                Dismiss
-                              </button>
+                              <span className="nx-banner-actions">
+                                <button
+                                  type="button"
+                                  aria-label="Dismiss queue warning"
+                                  onClick={() => dismissBannerKeys(dismissKeys)}
+                                >
+                                  Dismiss
+                                </button>
+                              </span>
                             </div>
                           );
                         case "model-retry":
@@ -3391,7 +3491,7 @@ function makeLiveConversation(ui: NexusUi) {
                                   type="button"
                                   disabled={retryingModelPrompt}
                                   onClick={() => {
-                                    clearDismissedCategory(sessionLaneKey, "model-retry");
+                                    clearDismissedCategory(bannerLaneKey, "model-retry");
                                     void retryConfiguredPrompt();
                                   }}
                                 >

@@ -70,12 +70,16 @@ export function RecordingGapNotice({ ctx, lane, gaps, active }: {
   if (!eligible || !notice || !(JSON.parse(keysJson) as string[]).includes(notice.key)) return null;
   return (
     <div className="nx-banner" role="status" data-testid="recording-gap-banner">
-      <span>History gap: Nexus restarted. Some earlier output may be missing.</span>
-      <button type="button" aria-label="Dismiss history gap notice" onClick={() => {
-        owned.current = null;
-        setNotice(null);
-        setRevision((value) => value + 1);
-      }}>Dismiss</button>
+      <span className="nx-banner-body">
+        <span>History gap: Nexus restarted. Some earlier output may be missing.</span>
+      </span>
+      <span className="nx-banner-actions">
+        <button type="button" aria-label="Dismiss history gap notice" onClick={() => {
+          owned.current = null;
+          setNotice(null);
+          setRevision((value) => value + 1);
+        }}>Dismiss</button>
+      </span>
     </div>
   );
 }

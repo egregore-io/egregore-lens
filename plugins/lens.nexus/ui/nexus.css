@@ -135,8 +135,13 @@
 /* -- error / status banners (fail-loud, first-class states) --------------- */
 .nx-banner {
   display: flex;
+  flex-wrap: wrap;
+  flex-shrink: 0;
   align-items: center;
   gap: 10px;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   margin: 14px 18px;
   border: 1px solid rgba(217, 119, 87, 0.4);
   border-radius: 10px;
@@ -1446,13 +1451,16 @@
 .nx-chat-plane .lens-chat-panel-header {
   display: flex;
   flex-direction: column;
+  min-width: 0;
 }
 .nx-conversation-banners {
   display: flex;
   flex-direction: column;
   gap: var(--lens-space-2, 8px);
   padding: var(--lens-space-2, 8px) var(--lens-space-4, 18px);
+  min-width: 0;
   min-height: 0;
+  box-sizing: border-box;
   flex: 0 1 auto;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -1468,30 +1476,93 @@
   flex-shrink: 0;
   align-items: flex-start;
   flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 .nx-banner-body {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: 4px 10px;
+  gap: var(--lens-space-1) var(--lens-space-2);
   min-width: 0;
+  max-width: 100%;
   flex: 1 1 auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.nx-banner-body > * {
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
   overflow-wrap: anywhere;
 }
 .nx-banner-actions {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--lens-space-2, 6px);
   margin-left: auto;
   flex-shrink: 0;
+  max-width: 100%;
 }
 .nx-banner-actions button {
   margin-left: 0;
+  flex-shrink: 0;
+  border: 1px solid var(--lens-border-subtle);
+  border-radius: var(--lens-radius-control, var(--lens-radius-sm));
+  background: transparent;
+  padding: var(--lens-space-1) var(--lens-space-2);
+  font: inherit;
+  font-size: var(--lens-text-xs);
+  line-height: var(--lens-line-tight);
+  color: var(--lens-text-primary);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--lens-duration-fast) var(--lens-easing-standard),
+    border-color var(--lens-duration-fast) var(--lens-easing-standard);
+}
+.nx-banner-actions button:hover:not(:disabled) {
+  background: var(--lens-bg-hover);
+  border-color: var(--lens-border-strong);
+}
+.nx-banner-actions button:focus-visible {
+  outline: 2px solid var(--lens-border-focus, var(--lens-focus-ring));
+  outline-offset: 2px;
+}
+.nx-banner-actions button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.nx-banner-gateway {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--lens-space-2);
+  flex: 1 1 100%;
+  min-width: 0;
+  max-width: 100%;
+}
+.nx-banner-gateway input {
+  flex: 1 1 180px;
+  min-width: 0;
+  max-width: 100%;
+}
+.nx-banner-error {
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .nx-conversation-error {
   display: flex;
+  flex-wrap: wrap;
+  flex-shrink: 0;
   align-items: center;
   gap: 10px;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   margin: 12px 18px 0;
   border: 1px solid rgba(217, 119, 87, 0.4);
   border-radius: 10px;
@@ -1504,6 +1575,8 @@
   color: var(--lens-text-secondary);
   font-family: var(--lens-font-mono, ui-monospace, monospace);
   font-size: calc(var(--lens-font-ui-size) * 0.78);
+  min-width: 0;
+  white-space: normal;
   overflow-wrap: anywhere;
 }
 .nx-thread-header {
@@ -2585,7 +2658,8 @@
   .nx-log,
   .nx-chan-row,
   .nx-sess-open,
-  .nx-ghostbtn {
+  .nx-ghostbtn,
+  .nx-banner-actions button {
     transition: none;
   }
 }
@@ -4065,12 +4139,20 @@ button.nx-project-link-main:focus-visible {
 
 .nx-offline-mark {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: .5rem;
   align-self: flex-start;
+  min-width: 0;
+  max-width: 100%;
   padding: .25rem .5rem;
   font-size: calc(var(--lens-font-ui-size) * 0.85);
   color: var(--lens-text-secondary);
+}
+.nx-offline-mark span {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 /* -- T-638: rail agent details-only hover peek ------------------------------ */
@@ -4433,9 +4515,11 @@ button.nx-project-link-main:focus-visible {
 
 .nx-session-lifecycle-banner {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--lens-space-2, 8px);
+  min-width: 0;
 }
 
 /* -- T-894: remote agents, unreachable state, and Machines UI (Pliny v1) --- */

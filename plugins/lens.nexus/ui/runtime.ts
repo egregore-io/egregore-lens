@@ -5641,7 +5641,7 @@ export class NexusUi {
     }
   }
 
-  /** Persist or clear an agent's Lens metadata.lens.jobRole without altering Gateway auth roles. */
+  /** Persist or clear an agent's neutral metadata.role without altering Gateway auth roles. */
   async setAgentJobRole(
     agentRef: string,
     jobRole: string | null,

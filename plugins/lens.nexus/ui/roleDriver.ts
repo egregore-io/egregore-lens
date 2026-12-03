@@ -1,7 +1,7 @@
 // The Roles tab's seat into Nexus (T-646): set an agent's Lens job role,
 // send the one role-switch note, read the skill library and the project's
-// jobs. Role assignment is Lens metadata only (metadata.lens.jobRole); a
-// role never touches permissions or Gateway auth roles.
+// jobs. Role assignment writes neutral agent metadata (metadata.role); it
+// never alters Gateway auth tiers.
 import type {
   ProjectJobRow,
   RoleAgentDriver,

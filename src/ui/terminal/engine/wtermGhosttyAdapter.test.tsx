@@ -164,6 +164,80 @@ describe("wtermGhosttyAdapter", () => {
       host.remove();
     }
   });
+
+  it("T-589: computes unclamped --term-row-height for large fonts, updates on font changes, and skips no-op resize", async () => {
+    const cssText = await readFile(
+      path.join(process.cwd(), "src/ui/terminal/terminal.css"),
+      "utf8",
+    );
+    expect(cssText).toMatch(/--term-row-height:\s*calc\(/);
+    expect(cssText).toMatch(/\.terminal-pane-host\.wterm\s+\.term-row\s*\{[^}]*overflow:\s*hidden;/s);
+    expect(cssText).toMatch(/\.terminal-pane-host\.wterm\s+\.term-row\s*\{[^}]*contain:\s*layout\s+paint\s+style;/s);
+    expect(cssText).not.toMatch(/#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/);
+
+    const rectSpy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect");
+    // Simulate a 17px-clamped measurement; unclamped font metrics must still win.
+    rectSpy.mockReturnValue({
+      width: 9,
+      height: 17,
+      top: 0,
+      left: 0,
+      right: 9,
+      bottom: 17,
+      x: 0,
+      y: 0,
+      toJSON() {},
+    } as DOMRect);
+
+    const host = document.createElement("div");
+    host.className = "terminal-pane-host wterm";
+    host.style.setProperty("--term-font-size", "18px");
+    host.style.setProperty("--term-line-height", "1.35");
+    document.body.appendChild(host);
+
+    const adapter = await createWtermGhosttyAdapter(host, {
+      cols: 24,
+      rows: 5,
+      autoResize: false,
+      writable: false,
+      onData: vi.fn(),
+      onTitle: vi.fn(),
+    });
+    try {
+      // 18 * 1.35 = 24.3 -> ceil = 25px (must NOT stay clamped at 17px).
+      expect(host.style.getPropertyValue("--term-row-height")).toBe("25px");
+      expect(adapter.measureFit?.({ width: 90, height: 100 })).toEqual({ cols: 10, rows: 4 });
+
+      // Dynamic font size increase updates --term-row-height (20 * 1.35 = 27px).
+      host.style.setProperty("--term-font-size", "20px");
+      expect(adapter.measureFit?.({ width: 90, height: 108 })).toEqual({ cols: 10, rows: 4 });
+      expect(host.style.getPropertyValue("--term-row-height")).toBe("27px");
+
+      // No-op resize with identical (cols, rows) must NOT call renderer.setup() or blank rows.
+      adapter.write("Sending message…");
+      await waitFor(() => expect(renderedScreen(host)).toBe("Sending message…"));
+      const firstRowEl = host.querySelector(".term-row");
+      expect(firstRowEl).toBeTruthy();
+
+      adapter.resize(24, 5);
+      expect(host.querySelector(".term-row")).toBe(firstRowEl);
+      expect(renderedScreen(host)).toBe("Sending message…");
+    } finally {
+      adapter.dispose();
+      host.remove();
+      rectSpy.mockReturnValue({
+        width: 640,
+        height: 320,
+        top: 0,
+        left: 0,
+        right: 640,
+        bottom: 320,
+        x: 0,
+        y: 0,
+        toJSON() {},
+      } as DOMRect);
+    }
+  });
 });
 
 function renderedScreen(host: Element): string {

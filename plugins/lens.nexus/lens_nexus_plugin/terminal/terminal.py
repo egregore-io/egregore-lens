@@ -319,23 +319,47 @@ class SubprocessTerminalAttach(_DeferredReader):
         self._seq = 0
         self._pid: int | None = None
         self._fd: int | None = None
+        self._initial_size: tuple[int, int] | None = None
 
     @classmethod
     async def spawn(
-        cls, command: list[str], emit: EmitFn, attach_id: str
+        cls,
+        command: list[str],
+        emit: EmitFn,
+        attach_id: str,
+        *,
+        cols: int | None = None,
+        rows: int | None = None,
     ) -> "SubprocessTerminalAttach":
         self = cls(attach_id, emit)
         if os.name != "posix":
             raise RuntimeError("This Nexus terminal requires a POSIX pseudo-terminal.")
+        has_size = cols is not None and rows is not None
+        if has_size and (not (0 < cols <= 65535) or not (0 < rows <= 65535)):
+            raise ValueError(f"invalid terminal size: {cols}x{rows}")
+        import fcntl
         import pty
+        import termios
 
         pid, fd = pty.fork()
         if pid == 0:  # child
             try:
+                if has_size:
+                    fcntl.ioctl(
+                        0, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0)
+                    )
                 os.execvpe(command[0], command, subprocess_env())
             except OSError:
                 os._exit(127)
         self._pid, self._fd = pid, fd
+        if has_size:
+            try:
+                fcntl.ioctl(
+                    fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0)
+                )
+            except OSError:
+                pass
+            self._initial_size = (cols, rows)
         os.set_blocking(fd, False)
         return self
 
@@ -348,6 +372,10 @@ class SubprocessTerminalAttach(_DeferredReader):
         ready = asyncio.Event()
         loop.add_reader(self._fd, ready.set)
         try:
+            if self._initial_size is not None:
+                cols, rows = self._initial_size
+                self._initial_size = None
+                self._next({"kind": "resize", "cols": cols, "rows": rows})
             while True:
                 await ready.wait()
                 ready.clear()
@@ -416,6 +444,10 @@ class SubprocessTerminalAttach(_DeferredReader):
         os.write(self._fd, data)
 
     async def write_resize(self, cols: int, rows: int) -> None:
+        if self._closed or self._fd is None:
+            return
+        if not (0 < cols <= 65535) or not (0 < rows <= 65535):
+            raise ValueError(f"invalid terminal size: {cols}x{rows}")
         import fcntl
         import termios
 
@@ -427,6 +459,7 @@ class SubprocessTerminalAttach(_DeferredReader):
                 os.kill(self._pid, signal.SIGWINCH)
             except ProcessLookupError:
                 pass
+        self._next({"kind": "resize", "cols": cols, "rows": rows})
 
     async def _close(self) -> None:
         if self._task is not None:

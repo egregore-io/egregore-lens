@@ -6622,7 +6622,14 @@ class NexusBackend:
             member.agent, member.name, session_id=member.session_id
         )
         if command is not None:
-            attach = await SubprocessTerminalAttach.spawn(command, emit, attach_id)
+            spawn_kwargs = (
+                {"cols": body.cols, "rows": body.rows}
+                if body.cols is not None and body.rows is not None
+                else {}
+            )
+            attach = await SubprocessTerminalAttach.spawn(
+                command, emit, attach_id, **spawn_kwargs
+            )
             self._terminals[attach_id] = attach
             return NexusTerminalAttachResult(attach_id=attach_id)
 

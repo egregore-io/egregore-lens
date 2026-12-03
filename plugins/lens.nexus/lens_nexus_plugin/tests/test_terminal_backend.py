@@ -210,6 +210,39 @@ def test_terminal_attach_codex_hosts_nexus_attach_cli(monkeypatch):
     assert result.attach_id in backend._terminals
 
 
+def test_terminal_attach_codex_forwards_optional_initial_size(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    backend = NexusBackend(_Host())
+    monkeypatch.setattr(
+        backend_module,
+        "read_local_terminal_agent",
+        AsyncMock(
+            return_value={
+                "agent": {"agentId": "a_codey3", "name": "codey3"},
+                "runtimes": [
+                    {
+                        "agentId": "a_codey3",
+                        "runtimeId": "s_codey3",
+                        "harness": "codex",
+                        "active": True,
+                    }
+                ],
+            }
+        ),
+    )
+    spawn = AsyncMock(return_value=_FakeAttach())
+    monkeypatch.setattr(backend_module.SubprocessTerminalAttach, "spawn", spawn)
+
+    _run(
+        backend.terminal_attach(
+            NexusTerminalAttachArgs(name="codey3", cols=118, rows=36), _AppHandle()
+        )
+    )
+    assert spawn.await_args.args[0] == ["nexus", "pty-attach", "s_codey3"]
+    assert spawn.await_args.kwargs == {"cols": 118, "rows": 36}
+
+
 _STEER_GATEWAY = "http://localhost:19999"
 
 

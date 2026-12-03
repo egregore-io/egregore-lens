@@ -1162,6 +1162,8 @@ class NexusTerminalAttachArgs(_GatewaySelectorArgs):
     name: StrictStr | None = Field(default=None, min_length=1)
     agent_id: StrictStr | None = Field(default=None, alias="agentId", min_length=1)
     session_id: StrictStr | None = Field(default=None, alias="sessionId", min_length=1)
+    cols: int | None = Field(default=None, gt=0, le=65535)
+    rows: int | None = Field(default=None, gt=0, le=65535)
 
     @model_validator(mode="after")
     def _complete_binding(self):

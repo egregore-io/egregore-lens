@@ -952,6 +952,9 @@ describe("TerminalPane", () => {
     });
     expect(host.dataset.viewerState).toBe("active");
     expect(resize).toHaveBeenLastCalledWith(80, 24);
+    expect(terminalMockState.engines[0]?.resize).toHaveBeenLastCalledWith(118, 39);
+    act(() => emitSize?.({ cols: 80, rows: 24 }));
+    expect(host.dataset.viewerState).toBe("active");
     expect(terminalMockState.engines[0]?.resize).toHaveBeenLastCalledWith(80, 24);
 
     // 2. focusin re-claims active
@@ -1302,13 +1305,16 @@ describe("TerminalPane", () => {
     const host = view.container.querySelector<HTMLElement>(".terminal-pane-host")!;
     const [sentCols, sentRows] = resize.mock.calls[0] as [number, number];
     expect(host.dataset.viewerState).toBe("active");
-    expect(terminalMockState.engines[0]?.resize).toHaveBeenLastCalledWith(sentCols, sentRows);
+    // T-589: while remoteSized is active, flushPendingPtyResize must NOT prematurely resize
+    // the engine to (sentCols, sentRows) before the daemon echoes onSize(sentCols, sentRows).
+    expect(terminalMockState.engines[0]?.resize).toHaveBeenLastCalledWith(120, 40);
 
-    // Own resize echo keeps active ownership
+    // Own resize echo keeps active ownership and applies the new grid size in lockstep.
     act(() => {
       emitSize?.({ cols: sentCols, rows: sentRows });
     });
     expect(host.dataset.viewerState).toBe("active");
+    expect(terminalMockState.engines[0]?.resize).toHaveBeenLastCalledWith(sentCols, sentRows);
     view.unmount();
   });
 
@@ -1675,6 +1681,277 @@ describe("TerminalPane", () => {
     observed[0]!.callback([], new TestResizeObserver(() => undefined) as never);
     await new Promise((resolve) => setTimeout(resolve, 350));
     expect(resize).toHaveBeenCalledTimes(1);
+    view.unmount();
+  });
+
+  it("T-589: keeps attach-time grid at daemon size for in-flight 80x24 bytes until onSize echoes, and handles shrink-back + rejected resize", async () => {
+    const observed: Array<{ callback: ResizeObserverCallback; target: Element | null }> = [];
+    class TestResizeObserver {
+      private entry: { callback: ResizeObserverCallback; target: Element | null };
+      constructor(callback: ResizeObserverCallback) {
+        this.entry = { callback, target: null };
+        observed.push(this.entry);
+      }
+      observe = vi.fn((target: Element) => {
+        this.entry.target = target;
+      });
+      disconnect = vi.fn();
+      unobserve = vi.fn();
+    }
+    vi.stubGlobal("ResizeObserver", TestResizeObserver);
+
+    let emitSize: ((size: { cols: number; rows: number }) => void) | undefined;
+    let emitOutput: ((data: string | Uint8Array) => void) | undefined;
+    let rejectNextResize = false;
+    const resize = vi.fn((_cols: number, _rows: number) => {
+      if (rejectNextResize) {
+        rejectNextResize = false;
+        return Promise.reject(new Error("resize failed"));
+      }
+      return Promise.resolve();
+    });
+
+    const factory = vi.mocked(createWtermGhosttyAdapter);
+    const originalFactory = factory.getMockImplementation()!;
+    const gridAtWrite: Array<{ text: string; size: [number, number] | undefined }> = [];
+    let currentSize: [number, number] | undefined;
+    let fitOverride: ((size: { width: number; height: number }) => { cols: number; rows: number }) | null =
+      () => ({ cols: 110, rows: 30 });
+    factory.mockImplementationOnce(async (host, options) => {
+      const engine = await originalFactory(host, options);
+      currentSize = [options.cols, options.rows];
+      const origWrite = engine.write;
+      const origResizeToFit = engine.resizeToFit;
+      engine.resize = vi.fn((cols: number, rows: number) => {
+        currentSize = [cols, rows];
+      });
+      engine.resizeToFit = vi.fn((size: { width: number; height: number }) =>
+        fitOverride ? fitOverride(size) : origResizeToFit(size),
+      );
+      engine.write = (data: string | Uint8Array) => {
+        gridAtWrite.push({
+          text: typeof data === "string" ? data : new TextDecoder().decode(data),
+          size: currentSize ? [currentSize[0], currentSize[1]] : undefined,
+        });
+        origWrite(data);
+      };
+      return engine;
+    });
+
+    registerTerminalProvider("lens.plugins.nexus.terminal", {
+      async connect() {
+        return {
+          replayStrategy: "fresh-connection" as const,
+          onSize(listener) {
+            emitSize = listener;
+            return () => undefined;
+          },
+          onOutput(listener) {
+            emitOutput = listener;
+            return () => undefined;
+          },
+          async start() {
+            emitSize?.({ cols: 80, rows: 24 });
+            emitOutput?.("SNAPSHOT-80x24\r\n");
+          },
+          write: vi.fn(),
+          resize,
+          close: vi.fn(),
+        };
+      },
+    });
+
+    const view = render(
+      <TerminalPane
+        pane={{
+          ...pane,
+          terminalBinding: {
+            endpoint: {
+              ...pane.terminalBinding.endpoint,
+              resizePty: true,
+            },
+          },
+        }}
+      />,
+    );
+
+    await waitFor(() => expect(resize).toHaveBeenCalledWith(110, 30));
+    const slot = observed[0]!.target as HTMLElement;
+    const host = slot.querySelector<HTMLElement>(".terminal-pane-host")!;
+
+    // Before onSize(110, 30) arrives, the grid must still be at 80x24 so in-flight 80x24
+    // updates ("Sending message…") apply without premature reflow.
+    expect(currentSize).toEqual([80, 24]);
+    act(() => {
+      emitOutput?.("Sending message…");
+    });
+    expect(gridAtWrite).toEqual([
+      { text: "SNAPSHOT-80x24\r\n", size: [80, 24] },
+      { text: "Sending message…", size: [80, 24] },
+    ]);
+
+    // Edge case: before onSize(110, 30) arrives, pane shrinks back to 80x24 (640x384).
+    // Even though current grid is 80x24, 110x30 is in-flight so 80x24 MUST still be sent.
+    fitOverride = null;
+    Object.defineProperty(slot, "clientWidth", { value: 640, configurable: true });
+    Object.defineProperty(slot, "clientHeight", { value: 384, configurable: true });
+    observed[0]!.callback([], new TestResizeObserver(() => undefined) as never);
+    await waitFor(() => expect(resize).toHaveBeenCalledWith(80, 24), { timeout: 2000 });
+
+    // Echo 110x30 then 80x24: stays active and transitions in lockstep.
+    act(() => {
+      emitSize?.({ cols: 110, rows: 30 });
+    });
+    expect(host.dataset.viewerState).toBe("active");
+    expect(currentSize).toEqual([110, 30]);
+
+    act(() => {
+      emitSize?.({ cols: 80, rows: 24 });
+    });
+    expect(host.dataset.viewerState).toBe("active");
+    expect(currentSize).toEqual([80, 24]);
+
+    // Edge case: a rejected resize must NOT stay in inFlightRequestedSizes.
+    rejectNextResize = true;
+    Object.defineProperty(slot, "clientWidth", { value: 960, configurable: true });
+    Object.defineProperty(slot, "clientHeight", { value: 512, configurable: true });
+    act(() => {
+      host.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    });
+    expect(resize).toHaveBeenLastCalledWith(120, 32);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    // A later external broadcast at 120x32 must demote because our 120x32 request failed.
+    act(() => {
+      emitSize?.({ cols: 120, rows: 32 });
+    });
+    expect(host.dataset.viewerState).toBe("passive");
+    view.unmount();
+  });
+
+  it("T-589: keeps live-resize grid at old size while in-flight old-size bytes arrive, then transitions on onSize echo", async () => {
+    const observed: Array<{ callback: ResizeObserverCallback; target: Element | null }> = [];
+    class TestResizeObserver {
+      private entry: { callback: ResizeObserverCallback; target: Element | null };
+      constructor(callback: ResizeObserverCallback) {
+        this.entry = { callback, target: null };
+        observed.push(this.entry);
+      }
+      observe = vi.fn((target: Element) => {
+        this.entry.target = target;
+      });
+      disconnect = vi.fn();
+      unobserve = vi.fn();
+    }
+    vi.stubGlobal("ResizeObserver", TestResizeObserver);
+
+    let emitSize: ((size: { cols: number; rows: number }) => void) | undefined;
+    let emitOutput: ((data: string | Uint8Array) => void) | undefined;
+    const resize = vi.fn();
+
+    const factory = vi.mocked(createWtermGhosttyAdapter);
+    const originalFactory = factory.getMockImplementation()!;
+    const gridAtWrite: Array<{ text: string; size: [number, number] | undefined }> = [];
+    let currentSize: [number, number] | undefined;
+    let fitOverride: ((size: { width: number; height: number }) => { cols: number; rows: number }) | null =
+      () => ({ cols: 80, rows: 24 });
+    factory.mockImplementationOnce(async (host, options) => {
+      const engine = await originalFactory(host, options);
+      currentSize = [options.cols, options.rows];
+      const origWrite = engine.write;
+      const origResizeToFit = engine.resizeToFit;
+      engine.resize = vi.fn((cols: number, rows: number) => {
+        currentSize = [cols, rows];
+      });
+      engine.resizeToFit = vi.fn((size: { width: number; height: number }) =>
+        fitOverride ? fitOverride(size) : origResizeToFit(size),
+      );
+      engine.write = (data: string | Uint8Array) => {
+        gridAtWrite.push({
+          text: typeof data === "string" ? data : new TextDecoder().decode(data),
+          size: currentSize ? [currentSize[0], currentSize[1]] : undefined,
+        });
+        origWrite(data);
+      };
+      return engine;
+    });
+
+    registerTerminalProvider("lens.plugins.nexus.terminal", {
+      async connect() {
+        return {
+          replayStrategy: "fresh-connection" as const,
+          onSize(listener) {
+            emitSize = listener;
+            return () => undefined;
+          },
+          onOutput(listener) {
+            emitOutput = listener;
+            return () => undefined;
+          },
+          async start() {
+            emitSize?.({ cols: 80, rows: 24 });
+            emitOutput?.("INIT-80x24\r\n");
+          },
+          write: vi.fn(),
+          resize,
+          close: vi.fn(),
+        };
+      },
+    });
+
+    const view = render(
+      <TerminalPane
+        pane={{
+          ...pane,
+          terminalBinding: {
+            endpoint: {
+              ...pane.terminalBinding.endpoint,
+              resizePty: true,
+            },
+          },
+        }}
+      />,
+    );
+
+    await waitFor(() => expect(observed).toHaveLength(1));
+    await waitFor(() => expect(resize).toHaveBeenCalledWith(80, 24));
+    act(() => {
+      emitSize?.({ cols: 80, rows: 24 });
+    });
+
+    const slot = observed[0]!.target as HTMLElement;
+    const host = slot.querySelector<HTMLElement>(".terminal-pane-host")!;
+    expect(host.dataset.viewerState).toBe("active");
+    expect(currentSize).toEqual([80, 24]);
+
+    // Pane expands to 100x30 (800x480); debounced driveResizeFrom sends resize(100, 30)
+    // on an already remoteSized session.
+    fitOverride = null;
+    Object.defineProperty(slot, "clientWidth", { value: 800, configurable: true });
+    Object.defineProperty(slot, "clientHeight", { value: 480, configurable: true });
+    observed[0]!.callback([], new TestResizeObserver(() => undefined) as never);
+
+    await waitFor(() => expect(resize).toHaveBeenLastCalledWith(100, 30), { timeout: 2000 });
+    expect(host.dataset.viewerState).toBe("active");
+    // Grid must remain at 80x24 while in-flight old-size PTY bytes still arrive.
+    expect(currentSize).toEqual([80, 24]);
+    act(() => {
+      emitOutput?.("IN-FLIGHT-80x24\r\n");
+    });
+
+    // Daemon echoes onSize(100, 30): ownership stays active and grid transitions in lockstep.
+    act(() => {
+      emitSize?.({ cols: 100, rows: 30 });
+      emitOutput?.("AFTER-100x30\r\n");
+    });
+    expect(host.dataset.viewerState).toBe("active");
+    expect(currentSize).toEqual([100, 30]);
+    expect(gridAtWrite).toEqual([
+      { text: "INIT-80x24\r\n", size: [80, 24] },
+      { text: "IN-FLIGHT-80x24\r\n", size: [80, 24] },
+      { text: "AFTER-100x30\r\n", size: [100, 30] },
+    ]);
     view.unmount();
   });
 

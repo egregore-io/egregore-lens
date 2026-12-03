@@ -1,7 +1,13 @@
 """Separate process-memory authority for ordinary local operator controls."""
 from collections import deque
+from collections.abc import Callable
 
-from lens_nexus_plugin.recording_auth import AuthHTTPError, LocalOperatorUnavailable, ScopedAuth
+from lens_nexus_plugin.recording_auth import (
+    AuthHTTPError,
+    LocalOperatorUnavailable,
+    RecordingAuthError,
+    ScopedAuth,
+)
 
 
 # Launch and lifecycle use separate agent scopes. Keep admin:* out of this credential.
@@ -43,11 +49,23 @@ class LinkAdminAuth(LocalOperatorAuth):
 
     _scopes = LINK_ADMIN_SCOPES
 
-    def __init__(self, **kwargs):
+    def __init__(self, *, login_in_progress: Callable[[], bool] | None = None, **kwargs):
         kwargs.setdefault("mint_attempts", _LINK_ADMIN_MINT_ATTEMPTS)
+        self._login_in_progress = login_in_progress
         super().__init__(**kwargs)
 
+    def _ensure_not_signing_in(self) -> None:
+        if self._login_in_progress is not None and self._login_in_progress():
+            raise RecordingAuthError(
+                "Sign-in is in progress; gateway link admin authentication cancelled"
+            )
+
     async def acquire(self, scope, is_current):
+        self._ensure_not_signing_in()
         if scope.bearer or scope.cookie or scope.csrf:
             raise LocalOperatorUnavailable("Link admin authority requires unsigned local-operator mode")
         return await super().acquire(scope, is_current)
+
+    async def _request(self, scope, epoch, is_current, method, path, **kwargs):
+        self._ensure_not_signing_in()
+        return await super()._request(scope, epoch, is_current, method, path, **kwargs)

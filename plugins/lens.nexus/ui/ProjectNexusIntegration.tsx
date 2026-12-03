@@ -231,8 +231,10 @@ export function resolveNexusLink(
     return { state: "unavailable", reason: "Linked on another Gateway" };
   }
   if (link.kind === NEXUS_AGENT_LINK_KIND) {
+    // Persisted project links cannot carry a peer node, so keep link binding
+    // strictly local-only (never bind a local link to a remote agent).
     const matches = visibleMembers(snapshot.members).filter(
-      (member) => member.agentId === link.target_id,
+      (member) => !isRemoteMember(member) && member.agentId === link.target_id,
     );
     if (matches.length === 0) return { state: "unavailable", reason: "Not on this Gateway" };
     if (matches.length > 1) {
@@ -561,7 +563,9 @@ function commentRecipient(
   const gatewayUrl = status?.connected ? status.gatewayUrl : null;
   if (typeof gatewayUrl !== "string" || gatewayUrl.length === 0) return { refused: "Nexus is not connected" };
   if (link.source !== gatewayUrl) return { refused: "Linked on another Gateway" };
-  const matches = visibleMembers(snapshot.members).filter((member) => member.agentId === link.target_id);
+  const matches = visibleMembers(snapshot.members).filter(
+    (member) => !isRemoteMember(member) && member.agentId === link.target_id,
+  );
   if (matches.length === 0) return { refused: "Not on this Gateway" };
   return { member: matches[0]! };
 }
@@ -1769,15 +1773,16 @@ function LinkedAgentRow({
     );
   }
 
+  const remoteMember = member ? isRemoteMember(member) : false;
   const contextMenu =
     agentMenuEnabled && member && !cached ? (
       <AgentContextMenuContent
-        remote={isRemoteMember(member)}
+        remote={remoteMember}
         onOpenInMain={() => onOpenAgentInMain(member, gateway)}
         onOpenInRail={() => onOpenAgentInRail(member, gateway)}
-        onRename={() => onRenameAgent(member)}
-        onKill={() => onKillAgent(member)}
-        onDelete={() => onDeleteAgent(member)}
+        onRename={remoteMember ? undefined : () => onRenameAgent(member)}
+        onKill={remoteMember ? undefined : () => onKillAgent(member)}
+        onDelete={remoteMember ? undefined : () => onDeleteAgent(member)}
       />
     ) : undefined;
 
@@ -2032,6 +2037,7 @@ function pickerChoices({ snapshot, linkedAgentIds, linkedThreadNames }: PickerPr
   const members = new Map<string, NexusMember>();
   const counts = new Map<string, number>();
   for (const member of visibleMembers(snapshot.members)) {
+    if (isRemoteMember(member)) continue;
     const id = member.agentId;
     if (typeof id !== "string" || !id.trim() || members.has(id)) continue;
     members.set(id, member);

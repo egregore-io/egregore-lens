@@ -12,7 +12,7 @@ import {
   ContextMenuItem,
   ContextMenuSeparator,
 } from "@/ui/design/primitives/overlays";
-import type { NexusMember } from "../model";
+import { isRemoteMember, type NexusMember } from "../model";
 import {
   isRosterCurrentForAuthority,
   type DestructiveAgentConsent,
@@ -255,7 +255,11 @@ export function useAgentMenuActions(
 
   const startRename = useCallback(
     (member: NexusMember) => {
-      if (offline || (canDispatchRef.current && !canDispatchRef.current())) {
+      if (
+        offline ||
+        isRemoteMember(member) ||
+        (canDispatchRef.current && !canDispatchRef.current())
+      ) {
         return;
       }
       agentRenameDone.current = false;
@@ -273,7 +277,11 @@ export function useAgentMenuActions(
 
   const startKill = useCallback(
     (member: NexusMember) => {
-      if (offline || (canDispatchRef.current && !canDispatchRef.current())) {
+      if (
+        offline ||
+        isRemoteMember(member) ||
+        (canDispatchRef.current && !canDispatchRef.current())
+      ) {
         return;
       }
       agentLifecycleBusy.current = false;
@@ -291,7 +299,11 @@ export function useAgentMenuActions(
 
   const startDelete = useCallback(
     (member: NexusMember) => {
-      if (offline || (canDispatchRef.current && !canDispatchRef.current())) {
+      if (
+        offline ||
+        isRemoteMember(member) ||
+        (canDispatchRef.current && !canDispatchRef.current())
+      ) {
         return;
       }
       agentLifecycleBusy.current = false;
@@ -491,7 +503,12 @@ export function AgentContextMenuContent({
   onKill?: () => void;
   onDelete?: () => void;
 }) {
-  const hasMutationActions = Boolean(onRename || onKill || onDelete);
+  const effectiveRename = remote ? undefined : onRename;
+  const effectiveKill = remote ? undefined : onKill;
+  const effectiveDelete = remote ? undefined : onDelete;
+  const hasMutationActions = Boolean(
+    effectiveRename || effectiveKill || effectiveDelete,
+  );
   return (
     <ContextMenuContent>
       {onOpenInMain ? (
@@ -507,15 +524,17 @@ export function AgentContextMenuContent({
       {(onOpenInMain || onOpenInRail) && hasMutationActions ? (
         <ContextMenuSeparator />
       ) : null}
-      {onRename ? (
-        <ContextMenuItem onSelect={onRename}>Rename agent</ContextMenuItem>
+      {effectiveRename ? (
+        <ContextMenuItem onSelect={effectiveRename}>Rename agent</ContextMenuItem>
       ) : null}
-      {onKill ? (
-        <ContextMenuItem onSelect={onKill}>Kill runtime</ContextMenuItem>
+      {effectiveKill ? (
+        <ContextMenuItem onSelect={effectiveKill}>Kill runtime</ContextMenuItem>
       ) : null}
-      {(onRename || onKill) && onDelete ? <ContextMenuSeparator /> : null}
-      {onDelete ? (
-        <ContextMenuItem variant="destructive" onSelect={onDelete}>
+      {(effectiveRename || effectiveKill) && effectiveDelete ? (
+        <ContextMenuSeparator />
+      ) : null}
+      {effectiveDelete ? (
+        <ContextMenuItem variant="destructive" onSelect={effectiveDelete}>
           Delete agent…
         </ContextMenuItem>
       ) : null}

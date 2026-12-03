@@ -28,8 +28,9 @@ import { buildPermissionControl, permissionRuleConfirmation } from "./permission
 import { createWaitingRequestSource } from "./waitingRequests";
 import { AgentContextMenuContent, resolveCurrentAgentOpenAuthority } from "./components/AgentContextMenu";
 import { ContextMenu, ContextMenuTrigger } from "@/ui/design/primitives/overlays";
+import { SurfaceFrameContext } from "@/ui/workbench/frame/surfaceHeader";
 import { AgentsGrid } from "./components/AgentsGrid";
-import { makeConversation } from "./components/Conversation";
+import { makeConversation, makeSideChat } from "./components/Conversation";
 import { NewChannelModal } from "./components/NewChannelModal";
 import { PeerLinksView } from "./components/PeerLinksView";
 import { makeRailSection } from "./components/RailSection";
@@ -1055,16 +1056,18 @@ describe("T-894 Talk-only chat chips, owner attribution, and Pliny owner-only pe
 describe("T-894 qualification fixes: live DM updates, remote open routing, and human operator labeling", () => {
   function makeLivePluginHarness(options?: {
     operatorName?: string;
+    gatewayUrl?: string;
     members?: NexusMember[];
     dmEntries?: Array<{ messageId?: string; from: string; when: number; summary: string | null; body: string }>;
+    dmAgentResult?: (args?: Record<string, unknown>) => unknown;
   }) {
-    const gatewayUrl = "http://127.0.0.1:8795";
+    let gatewayUrl = options?.gatewayUrl ?? "http://127.0.0.1:8795";
     const operatorName = options?.operatorName ?? "earldennison";
     const members = options?.members ?? [LOCAL_SAME_IDS, REMOTE_ONLINE];
     const dmEntries = options?.dmEntries ?? [];
     const fleetListeners = new Set<(event: unknown) => void>();
     const openSurface = vi.fn();
-    const invoke = vi.fn(async (verb: string, _args?: Record<string, unknown>) => {
+    const invoke = vi.fn(async (verb: string, args?: Record<string, unknown>) => {
       if (verb === "status") {
         return {
           configured: true,
@@ -1076,11 +1079,14 @@ describe("T-894 qualification fixes: live DM updates, remote open routing, and h
           recordingMode: "gateway",
         };
       }
-      if (verb === "members") return { members };
+      if (verb === "members") return { members: [...members] };
       if (verb === "threads") return { threads: [{ name: "general", members: [operatorName, "bob@laptop"], lastAt: 1000 }] };
       if (verb === "runtimes") return { runtimes: [] };
       if (verb === "dm_history") return { entries: [...dmEntries] };
-      if (verb === "channel_roster") return { members };
+      if (verb === "dm_agent") {
+        return options?.dmAgentResult ? options.dmAgentResult(args) : { status: "accepted", messageId: "m_dm_1" };
+      }
+      if (verb === "channel_roster") return { members: [...members] };
       if (verb === "thread_history" || verb === "thread_history_cached") return { entries: [] };
       if (verb === "links_list") return { node: "desktop", links: [] };
       return {};
@@ -1101,6 +1107,9 @@ describe("T-894 qualification fixes: live DM updates, remote open routing, and h
     const ui = new NexusUi(ctx);
     return {
       gatewayUrl,
+      setGatewayUrl: (next: string) => {
+        gatewayUrl = next;
+      },
       operatorName,
       ui,
       invoke,
@@ -1200,6 +1209,346 @@ describe("T-894 qualification fixes: live DM updates, remote open routing, and h
     h.ui.dispose();
   });
 
+  it("does not send a mounted remote DM draft to a replacement agent with the same qualified name", async () => {
+    const roster = [{ ...REMOTE_ONLINE }];
+    const h = makeLivePluginHarness({ members: roster });
+    try {
+      await h.ui.store.refresh();
+      const Conversation = makeConversation(h.ui);
+      render(
+        <Conversation
+          params={{
+            mode: "dm",
+            target: REMOTE_ONLINE.name,
+            gatewayUrl: h.gatewayUrl,
+            agentId: REMOTE_ONLINE.agentId!,
+            sessionId: REMOTE_ONLINE.sessionId,
+            node: REMOTE_ONLINE.node!,
+          }}
+          updateParams={() => {}}
+          active
+        />,
+      );
+      const input = await screen.findByRole("textbox");
+      fireEvent.change(input, { target: { value: "private test draft for the original agent" } });
+      await act(async () => {
+        roster[0] = { ...REMOTE_ONLINE, agentId: "a_replacement", sessionId: "s_replacement" };
+        await h.ui.store.refresh();
+      });
+      expect(h.ui.memberForAgent(REMOTE_ONLINE.name)?.agentId).toBe("a_replacement");
+      expect(screen.getByTestId("nexus-dm-recipient-unavailable").textContent).toMatch(/reopen/i);
+      const send = screen.queryByRole("button", { name: "Send" });
+      if (send) {
+        await act(async () => {
+          fireEvent.click(send);
+        });
+      }
+      expect(h.invoke.mock.calls.filter(([verb]) => verb === "dm" || verb === "dm_agent")).toEqual([]);
+      expect((input as HTMLTextAreaElement).value).toBe("private test draft for the original agent");
+    } finally {
+      h.ui.dispose();
+    }
+  });
+
+  it("refuses captured remote DM send and cross-Gateway push refresh when Gateway changes while keeping draft intact", async () => {
+    const roster = [{ ...REMOTE_ONLINE }];
+    const h = makeLivePluginHarness({ members: roster });
+    try {
+      await h.ui.store.refresh();
+      const Conversation = makeConversation(h.ui);
+      render(
+        <Conversation
+          params={{
+            mode: "dm",
+            target: REMOTE_ONLINE.name,
+            gatewayUrl: h.gatewayUrl,
+            agentId: REMOTE_ONLINE.agentId!,
+            sessionId: REMOTE_ONLINE.sessionId,
+            node: REMOTE_ONLINE.node!,
+          }}
+          updateParams={() => {}}
+          active
+        />,
+      );
+      await waitFor(() => {
+        expect(h.invoke).toHaveBeenCalledWith("dm_history", expect.objectContaining({
+          name: REMOTE_ONLINE.name,
+          expectedGatewayUrl: h.gatewayUrl,
+        }));
+      });
+      const input = await screen.findByRole("textbox");
+      fireEvent.change(input, { target: { value: "captured gateway-a draft" } });
+
+      // Cross-gateway bus push while still on gateway A is ignored.
+      const readsBefore = h.invoke.mock.calls.filter(([verb]) => verb === "dm_history").length;
+      h.dmEntries.push({
+        messageId: "m_foreign",
+        from: REMOTE_ONLINE.name,
+        when: 1_700_000_010_000,
+        summary: null,
+        body: "foreign gateway message",
+      });
+      act(() => {
+        h.emitFleet({
+          kind: "message",
+          dm: h.operatorName,
+          from: REMOTE_ONLINE.name,
+          gatewayUrl: "http://127.0.0.1:9999",
+        });
+      });
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      expect(h.invoke.mock.calls.filter(([verb]) => verb === "dm_history")).toHaveLength(readsBefore);
+      expect(screen.queryByText("foreign gateway message")).toBeNull();
+
+      // Switch live store to gateway B -> captured lane blocks reads & sends, keeps draft.
+      await act(async () => {
+        h.setGatewayUrl("http://127.0.0.1:9999");
+        await h.ui.store.refresh();
+      });
+      expect(screen.getByTestId("nexus-dm-recipient-unavailable").textContent).toMatch(/another Gateway/i);
+      expect((input as HTMLTextAreaElement).value).toBe("captured gateway-a draft");
+
+      act(() => {
+        h.emitFleet({
+          kind: "message",
+          dm: h.operatorName,
+          from: REMOTE_ONLINE.name,
+          gatewayUrl: "http://127.0.0.1:9999",
+        });
+      });
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      expect(h.invoke.mock.calls.filter(([verb]) => verb === "dm_history")).toHaveLength(readsBefore);
+
+      const send = screen.queryByRole("button", { name: "Send" });
+      if (send) {
+        await act(async () => {
+          fireEvent.click(send);
+        });
+      }
+      expect(h.invoke.mock.calls.filter(([verb]) => verb === "dm" || verb === "dm_agent")).toEqual([]);
+      expect((input as HTMLTextAreaElement).value).toBe("captured gateway-a draft");
+    } finally {
+      h.ui.dispose();
+    }
+  });
+
+  it("sends valid captured remote DM via exact dm_agent, keeps draft on refused dm_agent, and preserves live outbound+inbound DM refresh", async () => {
+    let refuseDm = true;
+    const h = makeLivePluginHarness({
+      members: [LOCAL_SAME_IDS, REMOTE_ONLINE],
+      dmAgentResult: () =>
+        refuseDm
+          ? { status: "refused", reason: "Gateway refused DM delivery" }
+          : { status: "accepted", messageId: "m_dm_1" },
+    });
+    try {
+      await h.ui.store.refresh();
+      const Conversation = makeConversation(h.ui);
+      render(
+        <Conversation
+          params={{
+            mode: "dm",
+            target: REMOTE_ONLINE.name,
+            gatewayUrl: h.gatewayUrl,
+            agentId: REMOTE_ONLINE.agentId!,
+            sessionId: REMOTE_ONLINE.sessionId,
+            node: REMOTE_ONLINE.node!,
+          }}
+          updateParams={() => {}}
+          active
+        />,
+      );
+      await waitFor(() => {
+        expect(h.invoke).toHaveBeenCalledWith("dm_history", expect.objectContaining({
+          name: REMOTE_ONLINE.name,
+          expectedGatewayUrl: h.gatewayUrl,
+        }));
+      });
+      const readsBefore = h.invoke.mock.calls.filter(([verb]) => verb === "dm_history").length;
+      const input = await screen.findByRole("textbox");
+      fireEvent.change(input, { target: { value: "hello exact remote bob" } });
+
+      // Refused dm_agent retains the typed draft.
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      });
+      expect((input as HTMLTextAreaElement).value).toBe("hello exact remote bob");
+
+      // Accepted dm_agent sends with exact agentId, qualified name, message, idempotencyKey, expectedGatewayUrl.
+      refuseDm = false;
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      });
+      const dmAgentCalls = h.invoke.mock.calls.filter(([verb]) => verb === "dm_agent");
+      expect(dmAgentCalls).toHaveLength(2);
+      expect(dmAgentCalls[1]?.[1]).toEqual({
+        agentId: REMOTE_ONLINE.agentId,
+        name: REMOTE_ONLINE.name,
+        message: "hello exact remote bob",
+        idempotencyKey: expect.stringMatching(/^[A-Za-z0-9._:-]+$/),
+        expectedGatewayUrl: h.gatewayUrl,
+      });
+      expect(h.invoke.mock.calls.filter(([verb]) => verb === "dm")).toEqual([]);
+
+      h.dmEntries.push({
+        messageId: "m_dm_1",
+        from: h.operatorName,
+        when: 1_700_000_003_000,
+        summary: null,
+        body: "hello exact remote bob",
+      });
+      act(() => {
+        h.emitFleet({ kind: "message", dm: h.operatorName, from: h.operatorName, gatewayUrl: h.gatewayUrl });
+      });
+      await waitFor(() => {
+        expect(screen.getAllByText("hello exact remote bob")).toHaveLength(1);
+      });
+      h.dmEntries.push({
+        messageId: "m_dm_2",
+        from: REMOTE_ONLINE.name,
+        when: 1_700_000_004_000,
+        summary: null,
+        body: "reply from laptop bob",
+      });
+      act(() => {
+        h.emitFleet({ kind: "message", dm: h.operatorName, from: REMOTE_ONLINE.name, gatewayUrl: h.gatewayUrl });
+      });
+      await waitFor(() => {
+        expect(screen.getAllByText("reply from laptop bob")).toHaveLength(1);
+      });
+      expect(h.invoke.mock.calls.filter(([verb]) => verb === "dm_history")).toHaveLength(readsBefore + 2);
+    } finally {
+      h.ui.dispose();
+    }
+  });
+
+  it("preserves remote DM draft on main <-> rail moves, isolates by recipient/viewer/Gateway, and sends via dm_agent from the moved lane", async () => {
+    const h = makeLivePluginHarness({ members: [LOCAL_SAME_IDS, REMOTE_ONLINE, REMOTE_UNREACHABLE] });
+    try {
+      await h.ui.store.refresh();
+      const Conversation = makeConversation(h.ui);
+      const SideChat = makeSideChat(h.ui);
+      const dmParams = {
+        mode: "dm",
+        target: REMOTE_ONLINE.name,
+        gatewayUrl: h.gatewayUrl,
+        agentId: REMOTE_ONLINE.agentId!,
+        sessionId: REMOTE_ONLINE.sessionId,
+        node: REMOTE_ONLINE.node!,
+      };
+      const otherParams = {
+        mode: "dm",
+        target: REMOTE_UNREACHABLE.name,
+        gatewayUrl: h.gatewayUrl,
+        agentId: REMOTE_UNREACHABLE.agentId!,
+        sessionId: REMOTE_UNREACHABLE.sessionId,
+        node: REMOTE_UNREACHABLE.node!,
+      };
+      const view = render(
+        <>
+          <SurfaceFrameContext.Provider key="main-dm-1" value={{ key: "main-dm-1", placement: "main", underAppHeader: true }}>
+            <Conversation params={dmParams} updateParams={() => {}} active />
+          </SurfaceFrameContext.Provider>
+          <SurfaceFrameContext.Provider key="main-dm-2" value={{ key: "main-dm-2", placement: "split", underAppHeader: false }}>
+            <Conversation params={otherParams} updateParams={() => {}} active={false} />
+          </SurfaceFrameContext.Provider>
+        </>,
+      );
+
+      const boxes = await screen.findAllByRole("textbox");
+      fireEvent.change(boxes[0]!, { target: { value: "remote draft moving to rail" } });
+
+      // Move remote DM from main -> right rail via openAgentSessionInRail
+      h.ui.openAgentSessionInRail(REMOTE_ONLINE.name, {
+        agentId: REMOTE_ONLINE.agentId!,
+        sessionId: REMOTE_ONLINE.sessionId,
+        gatewayUrl: h.gatewayUrl,
+        node: REMOTE_ONLINE.node!,
+      });
+      expect(h.openSurface).toHaveBeenLastCalledWith(
+        "nexus-conversation",
+        expect.objectContaining(dmParams),
+        expect.objectContaining({ regionAffinity: "right", moveToRegion: true }),
+      );
+
+      view.rerender(
+        <>
+          <SurfaceFrameContext.Provider key="main-dm-2" value={{ key: "main-dm-2", placement: "split", underAppHeader: false }}>
+            <Conversation params={otherParams} updateParams={() => {}} active={false} />
+          </SurfaceFrameContext.Provider>
+          <SurfaceFrameContext.Provider key="rail-dm-1" value={{ key: "rail-dm-1", placement: "rail", underAppHeader: false }}>
+            <SideChat params={{ ...dmParams, sourceSurfaceId: "main-dm-1" }} updateParams={() => {}} active />
+          </SurfaceFrameContext.Provider>
+        </>,
+      );
+
+      const movedBoxes = screen.getAllByRole("textbox") as HTMLTextAreaElement[];
+      expect(movedBoxes[0]!.value).toBe("");
+      expect(movedBoxes[1]!.value).toBe("remote draft moving to rail");
+
+      // Move back rail -> main via openAgentSession
+      h.ui.openAgentSession(REMOTE_ONLINE.name, {
+        agentId: REMOTE_ONLINE.agentId!,
+        sessionId: REMOTE_ONLINE.sessionId,
+        gatewayUrl: h.gatewayUrl,
+        node: REMOTE_ONLINE.node!,
+      });
+      view.rerender(
+        <SurfaceFrameContext.Provider key="main-dm-3" value={{ key: "main-dm-3", placement: "main", underAppHeader: true }}>
+          <Conversation params={{ ...dmParams, sourceSurfaceId: "rail-dm-1" }} updateParams={() => {}} active />
+        </SurfaceFrameContext.Provider>,
+      );
+      const backInput = screen.getByRole("textbox") as HTMLTextAreaElement;
+      expect(backInput.value).toBe("remote draft moving to rail");
+
+      // Send from the moved lane -> dispatches exact dm_agent
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      });
+      expect(h.invoke).toHaveBeenCalledWith("dm_agent", expect.objectContaining({
+        agentId: REMOTE_ONLINE.agentId,
+        name: REMOTE_ONLINE.name,
+        message: "remote draft moving to rail",
+        expectedGatewayUrl: h.gatewayUrl,
+      }));
+      expect(h.invoke.mock.calls.filter(([verb]) => verb === "dm")).toEqual([]);
+    } finally {
+      h.ui.dispose();
+    }
+  });
+
+  it("refuses shared runtime rename, kill, and delete on remote members (zero backend RPCs)", async () => {
+    const h = makeLivePluginHarness({ members: [LOCAL_SAME_IDS, REMOTE_ONLINE] });
+    try {
+      await h.ui.store.refresh();
+      await expect(
+        h.ui.renameAgent(REMOTE_ONLINE.agentId!, REMOTE_ONLINE.name, "bob-renamed"),
+      ).rejects.toThrow(/remote/i);
+      await expect(
+        h.ui.renameAgent(LOCAL_SAME_IDS.agentId!, LOCAL_SAME_IDS.name, "bob-renamed", { node: "laptop" }),
+      ).rejects.toThrow(/remote/i);
+      await expect(h.ui.killAgent(REMOTE_ONLINE.name)).rejects.toThrow(/remote/i);
+      await expect(h.ui.killAgent(LOCAL_SAME_IDS.agentId!, { node: "laptop" })).rejects.toThrow(/remote/i);
+      await expect(
+        h.ui.deleteAgent(REMOTE_ONLINE.agentId!, REMOTE_ONLINE.name),
+      ).rejects.toThrow(/remote/i);
+      await expect(
+        h.ui.deleteAgentConfirmed(REMOTE_ONLINE.agentId!, REMOTE_ONLINE.name, {
+          gatewayUrl: h.gatewayUrl,
+          agentId: REMOTE_ONLINE.agentId!,
+          sessionId: REMOTE_ONLINE.sessionId,
+        }),
+      ).rejects.toThrow(/remote/i);
+      expect(
+        h.invoke.mock.calls.filter(([verb]) =>
+          verb === "rename_agent" || verb === "kill_agent" || verb === "delete_agent",
+        ),
+      ).toEqual([]);
+    } finally {
+      h.ui.dispose();
+    }
+  });
+
   it("Bug 4: labels operator absent from snapshot.members as human in both thread and DM rows while preserving viewAs agent rows", async () => {
     expect(isHumanKind("human")).toBe(true);
     expect(isHumanKind("local.human")).toBe(true);
@@ -1231,7 +1580,7 @@ describe("T-894 qualification fixes: live DM updates, remote open routing, and h
       chatPlane: h.ui.ctx.chatPlane!,
       mode: "dm",
       target: "bob@laptop",
-      identity: { surfaceId: "s", title: "dm", kind: "dm" },
+      identity: { chatId: "nexus:dm:bob@laptop", sessionId: "nexus:bob@laptop", surfaceId: "s" },
       operatorName: "earldennison",
       rows: dmRows,
       inFlight: false,
@@ -1261,7 +1610,7 @@ describe("T-894 qualification fixes: live DM updates, remote open routing, and h
       chatPlane: h.ui.ctx.chatPlane!,
       mode: "thread",
       target: "general",
-      identity: { surfaceId: "s", title: "#general", kind: "thread" },
+      identity: { chatId: "nexus:thread:general", sessionId: "nexus:general", surfaceId: "s" },
       operatorName: "earldennison",
       rows: threadRows,
       inFlight: false,

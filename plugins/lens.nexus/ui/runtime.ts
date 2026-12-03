@@ -10,6 +10,7 @@ import {
   viewerAuthorityKey,
   type ChannelMembershipSource,
   type DestructiveAgentConsent,
+  type NexusSnapshot,
 } from "./store";
 import { SubmissionRecoveryLoop } from "./submissionRecovery";
 import type { RecordingEvidence } from "./recordingEvidence";
@@ -58,7 +59,7 @@ import {
   type NexusStreamRow,
   type NexusTranscriptPageMeta,
 } from "./sessionStreamStore";
-import { isHumanMember, isLivePresence, remoteNodeOf, type NexusMember } from "./model";
+import { isHumanMember, isLivePresence, isRemoteMember, remoteNodeOf, type NexusMember } from "./model";
 import { clearPeerLinksCache } from "./linksApi";
 import {
   findExactRuntimeForMember,
@@ -108,6 +109,45 @@ export type NexusSessionLaneAuthority = Readonly<{
   /** Optional peer node slug for a projected remote agent session (T-894). */
   node?: string;
 }>;
+
+export type CapturedDmRecipient = Readonly<{
+  target: string;
+  agentId?: string | null;
+  sessionId?: string | null;
+  node?: string | null;
+  gatewayUrl?: string | null;
+}>;
+
+export type CapturedDmVerification =
+  | {
+      ok: true;
+      exactRecipient: {
+        agentId: string;
+        name: string;
+        gatewayUrl: string;
+        node?: string;
+      } | null;
+      gatewayUrl: string;
+    }
+  | { ok: false; reason: string };
+
+export function dmDraftTransferKey(input: {
+  gatewayUrl?: string | null;
+  target?: string | null;
+  agentId?: string | null;
+  node?: string | null;
+  me?: string | null;
+  operator?: string | null;
+}): string | null {
+  const gatewayUrl = typeof input.gatewayUrl === "string" ? input.gatewayUrl.trim() : "";
+  const target = typeof input.target === "string" ? input.target.trim() : "";
+  if (!gatewayUrl || !target) return null;
+  const agentId = typeof input.agentId === "string" ? input.agentId.trim() : "";
+  const node = typeof input.node === "string" ? input.node.trim().toLowerCase() : "";
+  const me = typeof input.me === "string" ? input.me.trim() : "";
+  const operator = typeof input.operator === "string" ? input.operator.trim() : "";
+  return JSON.stringify(["dm", gatewayUrl, target, agentId, node, me, operator]);
+}
 
 export type NexusConversationIdentity = Readonly<{
   chatId: string;
@@ -2091,8 +2131,9 @@ export class NexusUi {
     const member =
       options?.authority === undefined
         ? this.memberForAgent(trimmedTarget)
-        : (this.memberForAgent(trimmedTarget, explicit ?? undefined) ??
-            this.memberForAgent(trimmedTarget));
+        : explicit
+          ? this.memberForAgent(trimmedTarget, explicit)
+          : null;
     const dmNode = explicit?.node ?? remoteNodeOf(member) ?? undefined;
     const dmAgentId = explicit?.agentId ?? member?.agentId?.trim() ?? "";
     const dmSessionId = explicit?.sessionId ?? member?.sessionId?.trim() ?? "";
@@ -2147,6 +2188,15 @@ export class NexusUi {
     const { params, chatBinding, sessionAuthority } =
       this.buildConversationOpenSpec(mode, trimmedTarget, { authority });
     const moveToRegion = options?.moveToRegion ?? mode === "dm";
+    if (mode === "dm" && moveToRegion) {
+      this.markDraftTransferForDm({
+        gatewayUrl: params.gatewayUrl,
+        target: params.target,
+        agentId: params.agentId,
+        node: params.node,
+        me: params.me,
+      });
+    }
     this.setLane(mode, trimmedTarget, sessionAuthority ?? undefined);
     // BOTH modes render bare (one header layer = the app-header). The title
     // shows in the app-header via placement.title — # for channels, plain for
@@ -5559,6 +5609,15 @@ export class NexusUi {
       me,
       view,
     });
+    if (mode === "dm" && options.moveToRegion) {
+      this.markDraftTransferForDm({
+        gatewayUrl: params.gatewayUrl,
+        target: params.target,
+        agentId: params.agentId,
+        node: params.node,
+        me: params.me,
+      });
+    }
     this.ctx.nav.openSurface(NEXUS_CONVERSATION_SURFACE_ID, params, {
       title: conversationTitle(mode, trimmedTarget),
       chatBinding,
@@ -5623,6 +5682,23 @@ export class NexusUi {
     const key = node
       ? JSON.stringify([gatewayUrl.trim(), authority.agentId.trim(), authority.sessionId.trim(), node])
       : JSON.stringify([gatewayUrl.trim(), authority.agentId.trim(), authority.sessionId.trim()]);
+    this.pendingDraftTransfers.set(key, { deadline: Date.now() + 2_000 });
+  }
+
+  markDraftTransferForDm(input: {
+    gatewayUrl?: string | null;
+    target?: string | null;
+    agentId?: string | null;
+    node?: string | null;
+    me?: string | null;
+    operator?: string | null;
+  }): void {
+    const key = dmDraftTransferKey({
+      ...input,
+      gatewayUrl: input.gatewayUrl ?? this.store.getSnapshot().status?.gatewayUrl ?? "",
+      operator: input.operator ?? this.identityName(),
+    });
+    if (!key) return;
     this.pendingDraftTransfers.set(key, { deadline: Date.now() + 2_000 });
   }
 
@@ -5787,12 +5863,47 @@ export class NexusUi {
     }
   }
 
+  private remoteAgentMutationError(
+    action: "rename" | "kill" | "delete",
+    source: string,
+    currentName?: string,
+    authority?: { node?: string | null },
+  ): string | null {
+    const verb = action === "kill" ? "stopped" : `${action}d`;
+    if (authority?.node?.trim()) {
+      return `Remote agents cannot be ${verb} from this machine.`;
+    }
+    const stableSource = source.trim();
+    const cleanName = currentName?.trim() ?? "";
+    const members = this.store.getSnapshot().members;
+    const bySource = members.filter(
+      (member) =>
+        member.agentId?.trim() === stableSource ||
+        member.sessionId?.trim() === stableSource ||
+        member.name === stableSource,
+    );
+    const exactNamed = cleanName
+      ? bySource.filter((member) => member.name === cleanName)
+      : [];
+    const candidates =
+      exactNamed.length > 0
+        ? exactNamed
+        : cleanName
+          ? members.filter((member) => member.name === cleanName)
+          : bySource;
+    if (candidates.length > 0 && candidates.every((member) => isRemoteMember(member))) {
+      return `Remote agents cannot be ${verb} from this machine.`;
+    }
+    return null;
+  }
+
   /** Rename a Nexus identity through the daemon's admin command spine.
    * ``source`` is immutable identity, never the mutable roster label. */
   async renameAgent(
     source: string,
     currentName: string,
     nextName: string,
+    authority?: { node?: string | null },
   ): Promise<string | null> {
     this.assertGatewayOnline();
     const stableSource = source.trim();
@@ -5801,6 +5912,15 @@ export class NexusUi {
     if (!stableSource || !previous || !clean) return null;
     if (previous === clean) return clean;
     try {
+      const remoteError = this.remoteAgentMutationError(
+        "rename",
+        stableSource,
+        previous,
+        authority,
+      );
+      if (remoteError) {
+        throw new Error(remoteError);
+      }
       const result = await this.ctx.backend.invoke<{
         name: string;
         agentId?: string;
@@ -5808,11 +5928,11 @@ export class NexusUi {
       }>("rename_agent", { source: stableSource, newName: clean });
       await this.store.refresh();
       if (this.lane?.mode === "session" && this.lane.target === previous) {
-        const authority = normalizeSessionLaneAuthority({
+        const laneAuthority = normalizeSessionLaneAuthority({
           agentId: result.agentId ?? this.lane.agentId ?? stableSource,
           sessionId: result.sessionId ?? this.lane.sessionId ?? "",
         });
-        this.openAgentSession(result.name, authority ?? undefined);
+        this.openAgentSession(result.name, laneAuthority ?? undefined);
       }
       return result.name;
     } catch (error) {
@@ -5822,11 +5942,23 @@ export class NexusUi {
   }
 
   /** Stop the live process while preserving the daemon-owned identity. */
-  async killAgent(source: string): Promise<void> {
+  async killAgent(
+    source: string,
+    authority?: { node?: string | null },
+  ): Promise<void> {
     this.assertGatewayOnline();
     const stableSource = source.trim();
     if (!stableSource) return;
     try {
+      const remoteError = this.remoteAgentMutationError(
+        "kill",
+        stableSource,
+        undefined,
+        authority,
+      );
+      if (remoteError) {
+        throw new Error(remoteError);
+      }
       await this.ctx.backend.invoke("kill_agent", { name: stableSource });
       await this.refreshAgentUntil(
         stableSource,
@@ -5875,6 +6007,15 @@ export class NexusUi {
     }
     if (!stableSource || !name) {
       failGuard("Cannot delete agent without a stable agent id.");
+    }
+    const remoteError = this.remoteAgentMutationError(
+      "delete",
+      stableSource,
+      name,
+      consent as { node?: string | null } | undefined,
+    );
+    if (remoteError) {
+      failGuard(remoteError, stableSource);
     }
     const capturedSourceEpoch = before.sourceEpoch ?? 0;
     const capturedRosterEpoch = before.rosterEpoch ?? null;
@@ -7506,6 +7647,116 @@ export class NexusUi {
     });
   }
 
+  verifyCapturedDmRecipient(
+    captured: CapturedDmRecipient,
+    snapshot: NexusSnapshot = this.store.getSnapshot(),
+  ): CapturedDmVerification {
+    const expectedGateway =
+      typeof captured.gatewayUrl === "string" && captured.gatewayUrl.trim()
+        ? captured.gatewayUrl
+        : null;
+    const expectedAgentId =
+      typeof captured.agentId === "string" && captured.agentId.trim()
+        ? captured.agentId.trim()
+        : null;
+    const expectedNode =
+      typeof captured.node === "string" && captured.node.trim()
+        ? captured.node.trim().toLowerCase()
+        : null;
+    const hasRecipientCapture = Boolean(expectedAgentId || expectedNode);
+    const targetName = captured.target.trim();
+    if (
+      snapshot.gatewayOffline ||
+      snapshot.status?.connected !== true ||
+      this.store.replacingPublishedAuthority
+    ) {
+      return {
+        ok: false,
+        reason:
+          "This direct chat's Gateway is not connected; nothing was sent. Reopen this agent when connected.",
+      };
+    }
+    const liveGateway = snapshot.status.gatewayUrl ?? "";
+    if (!liveGateway) {
+      return {
+        ok: false,
+        reason: "Nexus is not connected to a Gateway; nothing was sent.",
+      };
+    }
+    if (expectedGateway !== null && liveGateway !== expectedGateway) {
+      return {
+        ok: false,
+        reason:
+          "This direct chat was opened on another Gateway; nothing was sent. Reopen this agent on the current Gateway.",
+      };
+    }
+    if (hasRecipientCapture) {
+      if (!expectedGateway) {
+        return {
+          ok: false,
+          reason:
+            "This direct chat's Gateway source is missing; nothing was sent. Reopen this agent from Nexus or its project.",
+        };
+      }
+      if (!expectedAgentId) {
+        return {
+          ok: false,
+          reason:
+            "This direct chat has no verified recipient identity; nothing was sent. Reopen this agent from Nexus or its project.",
+        };
+      }
+      if (!targetName) {
+        return {
+          ok: false,
+          reason:
+            "This direct chat has no recipient name; nothing was sent. Reopen this agent from Nexus or its project.",
+        };
+      }
+      if (!isRosterCurrentForAuthority(snapshot)) {
+        return {
+          ok: false,
+          reason:
+            "Roster is refreshing; recipient cannot be verified yet. Nothing was sent.",
+        };
+      }
+      const matches = snapshot.members.filter(
+        (member) =>
+          member.name === targetName &&
+          member.agentId?.trim() === expectedAgentId &&
+          (remoteNodeOf(member) ?? null) === expectedNode,
+      );
+      if (matches.length !== 1) {
+        return {
+          ok: false,
+          reason:
+            "This direct chat's recipient changed or can no longer be verified; nothing was sent. Reopen this agent to send.",
+        };
+      }
+      return {
+        ok: true,
+        gatewayUrl: expectedGateway,
+        exactRecipient: {
+          agentId: expectedAgentId,
+          name: targetName,
+          gatewayUrl: expectedGateway,
+          ...(expectedNode ? { node: expectedNode } : {}),
+        },
+      };
+    }
+    if (!expectedGateway) {
+      return {
+        ok: false,
+        reason:
+          "This direct chat's Gateway source is missing; nothing was sent.",
+      };
+    }
+    return {
+      ok: true,
+      gatewayUrl: expectedGateway,
+      exactRecipient: null,
+    };
+  }
+
   async send(
     mode: ConversationMode,
     target: string,
@@ -7517,6 +7768,7 @@ export class NexusUi {
       onCompactDispatch?: () => void;
       modelPrompt?: FrozenSessionModelPrompt;
       sessionAuthority?: NexusSessionLaneAuthority;
+      dmRecipient?: CapturedDmRecipient;
       /** The Gateway a thread post or a DM is fenced to (a linked thread, or
        * answers bound to the Gateway their conversation was read from). */
       gatewayUrl?: string;
@@ -7524,6 +7776,50 @@ export class NexusUi {
   ): Promise<void> {
     this.assertGatewayOnline();
     if (mode === "thread" || mode === "dm") {
+      if (mode === "dm" && options.dmRecipient) {
+        const verification = this.verifyCapturedDmRecipient(options.dmRecipient);
+        if (!verification.ok) {
+          throw new Error(verification.reason);
+        }
+        if (verification.exactRecipient) {
+          const idempotencyKey =
+            options.clientMessageId && /^[A-Za-z0-9._:-]+$/.test(options.clientMessageId)
+              ? options.clientMessageId
+              : makeDmIdempotencyKey();
+          const result = await this.ctx.backend.invoke<{
+            status?: string;
+            messageId?: string | null;
+            reason?: string;
+          }>("dm_agent", {
+            agentId: verification.exactRecipient.agentId,
+            name: verification.exactRecipient.name,
+            message: body,
+            idempotencyKey,
+            expectedGatewayUrl: verification.exactRecipient.gatewayUrl,
+          });
+          if (
+            result &&
+            typeof result === "object" &&
+            "status" in result &&
+            result.status !== "accepted"
+          ) {
+            throw new Error(
+              typeof result.reason === "string" && result.reason.trim()
+                ? result.reason.trim()
+                : result.status === "unknown"
+                  ? "Nexus did not confirm the message; it may have been sent."
+                  : "Direct message was refused; nothing was sent.",
+            );
+          }
+          return;
+        }
+        await this.ctx.backend.invoke("dm", {
+          name: target,
+          message: body,
+          expectedGatewayUrl: verification.gatewayUrl,
+        });
+        return;
+      }
       const gatewayUrl = options.gatewayUrl;
       if (gatewayUrl !== undefined) {
         const status = this.store.getSnapshot().status;
@@ -8819,6 +9115,15 @@ function isRedirectMode(value: unknown): value is NexusRedirectMode {
 
 function makeClientCommandId(target: string): string {
   return `lens:nexuscmd:${target}:${Date.now().toString(36)}:${Math.random()
+    .toString(36)
+    .slice(2, 10)}`;
+}
+
+let dmIdempotencySeq = 0;
+
+function makeDmIdempotencyKey(): string {
+  dmIdempotencySeq = (dmIdempotencySeq + 1) % 1_000_000;
+  return `dm:${Date.now().toString(36)}:${dmIdempotencySeq.toString(36)}:${Math.random()
     .toString(36)
     .slice(2, 10)}`;
 }

@@ -572,10 +572,16 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
   ) : undefined;
   const frameKey = useSurfaceFrameKey();
   const remoteNode = remoteNodeOf(member) ?? authority?.node ?? null;
+  const peerLookupScopeKey = [
+    snapshot.sourceEpoch ?? 0,
+    snapshot.status?.sourceGeneration?.trim() ?? "",
+    ui.store.cacheAuthority ?? "",
+  ].join("\0");
   const remoteLink = usePeerLinkLookup(
     ui.ctx.backend,
     !disconnected ? authority?.gatewayUrl ?? snapshot.status?.gatewayUrl ?? null : null,
     remoteNode,
+    peerLookupScopeKey,
   );
   const onOpenMachines = useCallback(
     (node?: string) => {

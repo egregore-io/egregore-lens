@@ -998,4 +998,51 @@ describe("T-601 deleted-agent tombstones and error classification", () => {
     expect(store.getSnapshot().status?.sourceGeneration).toBe("gen-2");
     expect(store.getSnapshot().rosterEpoch).toBe(store.getSnapshot().sourceEpoch);
   });
+
+  it("ignores cross-gateway bus events and resets conversationRevisions when gatewayUrl changes", async () => {
+    let gatewayUrl = "http://gateway-a";
+    const ctx = {
+      events: { on: () => () => {} },
+      backend: {
+        invoke: vi.fn(async (verb: string) => {
+          if (verb === "status") {
+            return {
+              configured: true,
+              connected: true,
+              writeAuthenticated: true,
+              gatewayUrl,
+            };
+          }
+          if (verb === "threads") return { threads: [] };
+          if (verb === "members") return { members: [] };
+          if (verb === "runtimes") return { runtimes: [] };
+          return {};
+        }),
+      },
+      fail: vi.fn(),
+    } as unknown as PluginContext;
+
+    const store = new NexusStore(ctx);
+    await store.refresh();
+
+    // Matching gateway increments revision; foreign gateway is ignored.
+    store.applyBusEvent({
+      kind: "message",
+      dm: "bob@laptop",
+      gatewayUrl: "http://gateway-a/",
+    });
+    store.applyBusEvent({
+      kind: "message",
+      dm: "bob@laptop",
+      gatewayUrl: "http://gateway-b",
+    });
+    expect(store.getSnapshot().conversationRevisions).toEqual({
+      "dm:bob@laptop": 1,
+    });
+
+    // Switching gatewayUrl clears prior conversationRevisions.
+    gatewayUrl = "http://gateway-b";
+    await store.refresh();
+    expect(store.getSnapshot().conversationRevisions).toEqual({});
+  });
 });

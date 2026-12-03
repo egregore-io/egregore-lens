@@ -36,8 +36,8 @@ import { ComposerDraft } from "@/ui/features/chat/composer/ComposerDraft";
 import { Composer } from "@/ui/features/chat/composer/Composer";
 import type { ChatInput } from "@/ports/chat/ChatPort";
 import type { SurfaceRenderProps } from "../plugin-api";
-import type { NexusSessionLaneAuthority, NexusUi } from "../runtime";
-import { conversationTitle } from "../runtime";
+import type { CapturedDmRecipient, NexusSessionLaneAuthority, NexusUi } from "../runtime";
+import { conversationTitle, dmDraftTransferKey } from "../runtime";
 import {
   classifySideChatBinding,
   exactAgentParamsAgree,
@@ -346,11 +346,20 @@ export function makeConversation(
             sessionId: resolvedSessionId,
             ...(resolvedNode ? { node: resolvedNode } : {}),
           })
-        : null;
+        : mode === "dm"
+          ? dmDraftTransferKey({
+              gatewayUrl: resolvedGateway,
+              target,
+              agentId: resolvedAgentId,
+              node: resolvedNode,
+              me: typeof me === "string" ? me.trim() : "",
+              operator: ui.identityName(),
+            })
+          : null;
     const draftKey = frameSurfaceId
       ? `surface:${frameSurfaceId}`
       : transferKey
-        ? `session:${transferKey}`
+        ? `${mode}:${transferKey}`
         : null;
     const requestedSourceKey =
       typeof sourceSurfaceId === "string" && sourceSurfaceId.trim()
@@ -362,10 +371,10 @@ export function makeConversation(
         const held =
           (requestedSourceKey ? activeMap?.get(requestedSourceKey) : undefined) ??
           (draftKey ? activeMap?.get(draftKey) : undefined);
-        const sameSession = held?.transferKey === transferKey;
+        const sameLane = held?.transferKey === transferKey;
         const sameViewer = !held?.viewer || held.viewer === viewer;
         const sameGateway = !held?.gateway || !gateway || held.gateway === gateway;
-        if (held && sameSession && sameViewer && sameGateway) {
+        if (held && sameLane && sameViewer && sameGateway) {
           return {
             viewer: held.viewer,
             gateway: held.gateway,
@@ -378,16 +387,31 @@ export function makeConversation(
         gateway: null as string | null,
         current: newDraft(),
       };
-    }, [mode, gatewayUrl, target, agentId, sessionId, me, member?.agentId, member?.sessionId]);
+    }, [mode, gatewayUrl, target, agentId, sessionId, params.node, me, member?.agentId, member?.sessionId]);
     // Typing before first sign-in belongs to the open editor. Only replacing
     // a previously verified viewer retires that editor and its held text.
-    if ((drafts.viewer && viewer !== drafts.viewer) || (drafts.gateway && gateway && gateway !== drafts.gateway)) {
+    // A Gateway-captured DM pane stays frozen on its captured Gateway and keeps
+    // its draft intact so the user can see/copy it while sends are refused.
+    const capturedDmGatewayMismatch = Boolean(
+      mode === "dm" &&
+        typeof gatewayUrl === "string" &&
+        gatewayUrl.trim() &&
+        gateway &&
+        gateway !== gatewayUrl,
+    );
+    if (
+      !capturedDmGatewayMismatch &&
+      ((drafts.viewer && viewer !== drafts.viewer) ||
+        (drafts.gateway && gateway && gateway !== drafts.gateway))
+    ) {
       drafts.current = newDraft();
       drafts.viewer = null;
     }
-    if (gateway) drafts.gateway = gateway;
-    if (viewer && !ui.store.replacingPublishedAuthority && snapshot.status?.writeAuthenticated &&
-        snapshot.status.localOperatorName && snapshot.status.localOperatorProject) drafts.viewer = viewer;
+    if (!capturedDmGatewayMismatch) {
+      if (gateway) drafts.gateway = gateway;
+      if (viewer && !ui.store.replacingPublishedAuthority && snapshot.status?.writeAuthenticated &&
+          snapshot.status.localOperatorName && snapshot.status.localOperatorProject) drafts.viewer = viewer;
+    }
     const draft = drafts.current;
     useEffect(() => {
       draft.mounts++;
@@ -581,6 +605,64 @@ function makeLiveConversation(ui: NexusUi) {
           ? "dm"
           : "thread";
     const target = typeof params.target === "string" ? params.target : "";
+    const viewAs = typeof params.me === "string" ? params.me : undefined;
+    const dmCapturedGatewayUrl =
+      mode === "dm" &&
+      !viewAs &&
+      typeof params.gatewayUrl === "string" &&
+      params.gatewayUrl.trim()
+        ? params.gatewayUrl
+        : null;
+    const dmCapturedAgentId =
+      mode === "dm" &&
+      !viewAs &&
+      typeof params.agentId === "string" &&
+      params.agentId.trim()
+        ? params.agentId.trim()
+        : null;
+    const dmCapturedSessionId =
+      mode === "dm" &&
+      !viewAs &&
+      typeof params.sessionId === "string" &&
+      params.sessionId.trim()
+        ? params.sessionId.trim()
+        : null;
+    const dmCapturedNode =
+      mode === "dm" &&
+      !viewAs &&
+      typeof params.node === "string" &&
+      params.node.trim()
+        ? params.node.trim().toLowerCase()
+        : null;
+    const dmCapturedRecipient = useMemo<CapturedDmRecipient | undefined>(() => {
+      if (mode !== "dm" || viewAs) return undefined;
+      if (!dmCapturedGatewayUrl && !dmCapturedAgentId && !dmCapturedNode) {
+        return undefined;
+      }
+      return {
+        target,
+        agentId: dmCapturedAgentId,
+        sessionId: dmCapturedSessionId,
+        node: dmCapturedNode,
+        gatewayUrl: dmCapturedGatewayUrl,
+      };
+    }, [
+      dmCapturedAgentId,
+      dmCapturedGatewayUrl,
+      dmCapturedNode,
+      dmCapturedSessionId,
+      mode,
+      target,
+      viewAs,
+    ]);
+    const dmVerification = useMemo(() => {
+      if (!dmCapturedRecipient) return null;
+      return ui.verifyCapturedDmRecipient(dmCapturedRecipient, snapshot);
+    }, [dmCapturedRecipient, snapshot, ui]);
+    const dmRecipientRefusal =
+      dmVerification && !dmVerification.ok && snapshot.status !== null && !snapshot.loading
+        ? dmVerification.reason
+        : null;
     const briefGatewayKey = JSON.stringify([mode, target, params.agentId, params.sessionId, params.gatewayUrl]);
     const capturedBriefGateway = useRef<{ key: string; gatewayUrl?: string }>({ key: briefGatewayKey });
     if (capturedBriefGateway.current.key !== briefGatewayKey) {
@@ -753,17 +835,22 @@ function makeLiveConversation(ui: NexusUi) {
     }, [explicitSessionAuthority, mode, snapshot.status, ui.store]);
     const sessionLaneKey =
       mode === "session" ? ui.sessionLaneKey(target, sessionAuthority) : target;
-    const viewAs = typeof params.me === "string" ? params.me : undefined;
     const approvalAgentId = sessionAuthority?.agentId;
     const approvalSessionId = sessionAuthority?.sessionId;
     const remoteSessionNode =
       mode === "session"
         ? (remoteNodeOf(laneMember) ?? sessionAuthority?.node ?? null)
         : null;
+    const peerLookupScopeKey = [
+      snapshot.sourceEpoch ?? 0,
+      snapshot.status?.sourceGeneration?.trim() ?? "",
+      ui.store.cacheAuthority ?? "",
+    ].join("\0");
     const remoteSessionLink = usePeerLinkLookup(
       ui.ctx.backend,
       status?.connected ? status.gatewayUrl ?? null : null,
       remoteSessionNode,
+      peerLookupScopeKey,
     );
     // Owner-only pin: treat remote sessions as owned by the operator unless
     // a link explicitly reports mode === "talk" (fail-closed); never poll
@@ -1427,19 +1514,34 @@ function makeLiveConversation(ui: NexusUi) {
 
     const load = useCallback(async (incremental = false) => {
       if (!target) return;
-      // A linked thread reads only while its captured Gateway is connected,
-      // and a read that settles after the connection moved is dropped.
+      // A linked thread or captured DM reads only while its captured Gateway is
+      // connected, and a read that settles after the connection moved is dropped.
       const linkedThreadGateway = mode === "thread" ? linkedGatewayUrl : null;
+      const expectedGateway = linkedThreadGateway ?? dmCapturedGatewayUrl;
       if (linkedThreadGateway !== null && linkedSourceBlocked) return;
-      const linkedThreadCurrent = () => {
-        if (linkedThreadGateway === null) return true;
-        const current = ui.store.getSnapshot().status;
-        return current?.connected === true && current.gatewayUrl === linkedThreadGateway;
+      if (dmCapturedGatewayUrl !== null) {
+        const current = ui.store.getSnapshot();
+        if (
+          current.gatewayOffline ||
+          current.status?.connected !== true ||
+          current.status.gatewayUrl !== dmCapturedGatewayUrl
+        ) {
+          return;
+        }
+      }
+      const expectedGatewayCurrent = () => {
+        if (expectedGateway === null) return true;
+        const current = ui.store.getSnapshot();
+        return (
+          !current.gatewayOffline &&
+          current.status?.connected === true &&
+          current.status.gatewayUrl === expectedGateway
+        );
       };
       const request = ++historyLoadRequest.current;
       const isCurrent = () =>
         historyLoadRequest.current === request &&
-        linkedThreadCurrent() &&
+        expectedGatewayCurrent() &&
         (mode !== "session" ||
           ui.sessionLaneKey(target, sessionAuthority) === sessionLaneKey);
       try {
@@ -1464,7 +1566,7 @@ function makeLiveConversation(ui: NexusUi) {
         // rows readable, unproved. An agent-viewpoint DM reads as before.
         const visit = liveVisit();
         const boundTo =
-          historyBindable && visit.gateway !== null && (linkedThreadGateway === null || linkedThreadGateway === visit.gateway)
+          historyBindable && visit.gateway !== null && (expectedGateway === null || expectedGateway === visit.gateway)
             ? visit.gateway
             : null;
         // T-200: a channel on a known Gateway reads through its lane (Lens's
@@ -1499,7 +1601,7 @@ function makeLiveConversation(ui: NexusUi) {
             boundRoster = roster.status === "fulfilled" ? roster.value : null;
           } else {
             if (!isCurrent()) return;
-            if (linkedThreadGateway !== null) throw history.reason;
+            if (expectedGateway !== null) throw history.reason;
             if (incremental) throw history.reason;
             // A channel whose lane already shows rows keeps them: a failed
             // sync never falls back to reading the whole window again.
@@ -1510,8 +1612,8 @@ function makeLiveConversation(ui: NexusUi) {
           }
         } else {
           if (incremental && historyBindable) return;
-          nextRows = await readHistory(linkedThreadGateway ?? undefined);
-          readFrom = linkedThreadGateway;
+          nextRows = await readHistory(expectedGateway ?? undefined);
+          readFrom = expectedGateway;
         }
         if (!isCurrent()) return;
         // Reads started under an authority the store has since retired never
@@ -1530,7 +1632,7 @@ function makeLiveConversation(ui: NexusUi) {
         // the connected one if it did not change during the read; else none.
         setRowsGateway(
           readBoundTo ??
-            linkedThreadGateway ??
+            expectedGateway ??
             (after.visit === visit.visit && after.gateway === visit.gateway ? visit.gateway : null),
         );
         setRailRowsGateway(mode === "thread" && readFrom !== null && after.gateway === readFrom ? readFrom : null);
@@ -1557,6 +1659,7 @@ function makeLiveConversation(ui: NexusUi) {
         }
       }
     }, [
+      dmCapturedGatewayUrl,
       historyBindable,
       laneGateway,
       linkedGatewayUrl,
@@ -1663,12 +1766,14 @@ function makeLiveConversation(ui: NexusUi) {
     const reReadFor = useRef<string | null>(null);
     useEffect(() => {
       if (!historyBindable || !rowsLoaded || visitGateway === null) return;
+      const expectedGateway = linkedGatewayUrl ?? dmCapturedGatewayUrl;
+      if (expectedGateway !== null && visitGateway !== expectedGateway) return;
       if (stampedVisit === visitNumber && stampedGateway === visitGateway) return;
       const attempt = JSON.stringify([visitNumber, visitGateway]);
       if (reReadFor.current === attempt) return;
       reReadFor.current = attempt;
       void load();
-    }, [historyBindable, load, rowsLoaded, stampedGateway, stampedVisit, visitGateway, visitNumber]);
+    }, [dmCapturedGatewayUrl, historyBindable, linkedGatewayUrl, load, rowsLoaded, stampedGateway, stampedVisit, visitGateway, visitNumber]);
 
     // A mounted lane owns a live projection even when a right-rail surface has
     // focus. `active` controls execution/navigation authority only; using it as
@@ -1688,7 +1793,21 @@ function makeLiveConversation(ui: NexusUi) {
     // of one read per replayed notification.
     useEffect(() => {
       if (!target || mode === "session") return;
-      const key = `${mode}:${target}:${viewAs ?? ""}`;
+      const expectedGateway = linkedGatewayUrl ?? dmCapturedGatewayUrl;
+      if (expectedGateway !== null) {
+        if (
+          snapshot.gatewayOffline ||
+          status?.connected !== true ||
+          status.gatewayUrl !== expectedGateway
+        ) {
+          return;
+        }
+      }
+      if (mode === "dm" && dmVerification && !dmVerification.ok) {
+        return;
+      }
+      const activeGateway = status?.gatewayUrl ?? "";
+      const key = `${mode}:${target}:${viewAs ?? ""}:${expectedGateway ?? activeGateway}:${snapshot.sourceEpoch ?? 0}`;
       const previous = seenConversationRevisions.current.get(key);
       seenConversationRevisions.current.set(key, conversationRevision);
       if (previous === undefined || conversationRevision <= previous) {
@@ -1696,7 +1815,20 @@ function makeLiveConversation(ui: NexusUi) {
       }
       const timer = window.setTimeout(() => void load(true), 16);
       return () => window.clearTimeout(timer);
-    }, [conversationRevision, mode, target, viewAs, load]);
+    }, [
+      conversationRevision,
+      dmCapturedGatewayUrl,
+      dmVerification,
+      linkedGatewayUrl,
+      load,
+      mode,
+      snapshot.gatewayOffline,
+      snapshot.sourceEpoch,
+      status?.connected,
+      status?.gatewayUrl,
+      target,
+      viewAs,
+    ]);
 
     useEffect(() => {
       const onReply = (event: Event) => {
@@ -2187,6 +2319,12 @@ function makeLiveConversation(ui: NexusUi) {
             : {}),
           onSubmit: async (text, preparedClientMessageId, answersSource) => {
             requireSendReady();
+            if (mode === "dm" && dmCapturedRecipient) {
+              const verification = ui.verifyCapturedDmRecipient(dmCapturedRecipient);
+              if (!verification.ok) {
+                throw new Error(verification.reason);
+              }
+            }
             if (mode === "thread") {
               const live = ui.store.getSnapshot();
               const liveGateway = linkedGatewayUrl ?? live.status?.gatewayUrl ?? "";
@@ -2256,14 +2394,19 @@ function makeLiveConversation(ui: NexusUi) {
                     // catalog and authority, never the name.
                     sessionAuthority
                     ? { sessionAuthority }
-                    : // A linked thread posts only to its captured Gateway, and
-                      // answers (in a channel or a DM) only to the Gateway they
-                      // were written on.
-                      mode === "thread" && (linkedGatewayUrl || answersGateway)
-                      ? { gatewayUrl: linkedGatewayUrl ?? answersGateway! }
-                      : mode === "dm" && answersGateway
-                        ? { gatewayUrl: answersGateway }
-                        : undefined,
+                    : mode === "dm" && dmCapturedRecipient
+                      ? {
+                          dmRecipient: dmCapturedRecipient,
+                          ...(answersGateway ? { gatewayUrl: answersGateway } : {}),
+                        }
+                      : // A linked thread posts only to its captured Gateway, and
+                        // answers (in a channel or a DM) only to the Gateway they
+                        // were written on.
+                        mode === "thread" && (linkedGatewayUrl || answersGateway)
+                        ? { gatewayUrl: linkedGatewayUrl ?? answersGateway! }
+                        : mode === "dm" && answersGateway
+                          ? { gatewayUrl: answersGateway }
+                          : undefined,
               );
               setReplyTarget(null);
             } catch (error) {
@@ -2313,6 +2456,7 @@ function makeLiveConversation(ui: NexusUi) {
         load,
         ui,
         requireSendReady,
+        dmCapturedRecipient,
         linkedGatewayUrl,
         laneGateway,
         laneSnapshot?.hasBefore,
@@ -2577,6 +2721,7 @@ function makeLiveConversation(ui: NexusUi) {
 
     type RenderableBanner = ConversationBannerCandidate &
       (
+        | { kind: "dm-recipient-unavailable"; text: string }
         | { kind: "thread-deleted"; text: string }
         | { kind: "signin"; text: string }
         | { kind: "recording-warning"; primary: string; detail: string | null }
@@ -2586,6 +2731,15 @@ function makeLiveConversation(ui: NexusUi) {
       );
 
     const bannerCandidates: RenderableBanner[] = [];
+    if (mode === "dm" && dmRecipientRefusal) {
+      bannerCandidates.push({
+        id: "dm-recipient-unavailable",
+        kind: "dm-recipient-unavailable",
+        text: dmRecipientRefusal,
+        fullText: dmRecipientRefusal,
+        priority: 5,
+      });
+    }
     if (threadDeleted) {
       const text = `#${target} is no longer on this Gateway.`;
       bannerCandidates.push({
@@ -2744,6 +2898,17 @@ function makeLiveConversation(ui: NexusUi) {
                     ) : null}
                     {visibleBanners.map(({ banner, dismissKeys }) => {
                       switch (banner.kind) {
+                        case "dm-recipient-unavailable":
+                          return (
+                            <div
+                              key={banner.id}
+                              className="nx-banner"
+                              role="alert"
+                              data-testid="nexus-dm-recipient-unavailable"
+                            >
+                              {banner.text}
+                            </div>
+                          );
                         case "thread-deleted":
                           return (
                             <div

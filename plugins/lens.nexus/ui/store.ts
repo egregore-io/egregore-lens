@@ -12,6 +12,7 @@ import type {
   NexusThread,
 } from "./model";
 import { memberIdentity } from "./model";
+import { normalizeGatewayUrl } from "./runtimeSnapshotState";
 import { normalizeNexusSubagents } from "@/ui/features/subagents";
 
 export type NexusAvatar = {
@@ -323,6 +324,13 @@ export class NexusStore {
       if (key !== sourceAuthorityKey(this.snapshot.status) && key !== this.announcedAuthority) {
         next = { ...next, sourceEpoch: (this.snapshot.sourceEpoch ?? 0) + 1, rosterEpoch: null };
       }
+      if (
+        !("conversationRevisions" in patch) &&
+        normalizeGatewayUrl(patch.status?.gatewayUrl ?? "") !==
+          normalizeGatewayUrl(this.snapshot.status?.gatewayUrl ?? "")
+      ) {
+        next = { ...next, conversationRevisions: {} };
+      }
       this.announcedAuthority = undefined;
       this.announcedViewerAuthority = undefined;
     }
@@ -458,6 +466,12 @@ export class NexusStore {
       return;
     }
     if (this.snapshot.gatewayOffline) return;
+    if (typeof event.gatewayUrl === "string" && event.gatewayUrl.trim()) {
+      const activeGateway = normalizeGatewayUrl(this.snapshot.status?.gatewayUrl ?? "");
+      if (!activeGateway || normalizeGatewayUrl(event.gatewayUrl) !== activeGateway) {
+        return;
+      }
+    }
     if (event.kind === "message") {
       if (event.thread === "ticket-updates") return;
       const dmPeer = event.dm

@@ -362,11 +362,36 @@ class NexusDmAgentArgs(_Camel):
 
     agent_id: StrictStr = Field(alias="agentId", min_length=1, max_length=256)
     name: StrictStr | None = Field(default=None, max_length=256)
+    node: StrictStr | None = Field(default=None, max_length=64)
     message: StrictStr = Field(min_length=1, max_length=20_000)
     idempotency_key: StrictStr = Field(
         alias="idempotencyKey", min_length=1, max_length=128, pattern=r"^[A-Za-z0-9._:-]+$"
     )
     expected_gateway_url: StrictStr = Field(alias="expectedGatewayUrl", min_length=1, max_length=512)
+
+    @field_validator("agent_id", "expected_gateway_url")
+    @classmethod
+    def _non_blank_required(cls, value: str, info) -> str:
+        if not value.strip():
+            raise ValueError(f"{info.field_name} must not be empty")
+        return value
+
+    @field_validator("name")
+    @classmethod
+    def _valid_optional_name(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip():
+            raise ValueError("name must not be empty")
+        return value
+
+    @field_validator("node")
+    @classmethod
+    def _valid_optional_node(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        clean = value.strip().lower()
+        if not clean or len(clean) > 64:
+            raise ValueError("node hint must be 1..64 characters")
+        return clean
 
 
 class NexusDmAgentResult(_Camel):

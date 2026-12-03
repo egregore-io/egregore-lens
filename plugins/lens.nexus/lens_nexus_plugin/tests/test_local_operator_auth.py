@@ -40,7 +40,10 @@ def setup(monkeypatch, tmp_path):
     values, requests = {}, []
     selected = [GATEWAY, "storage"]
     backend = backend_module.NexusBackend(SimpleNamespace(
-        storage=SimpleNamespace(get=lambda key, *_args: values.get(key))))
+        storage=SimpleNamespace(
+            get=lambda key, *_args: values.get(key),
+            set=lambda key, val: values.__setitem__(key, val) if val is not None else values.pop(key, None),
+        )))
     async def resolve():
         return tuple(selected)
     monkeypatch.setattr(backend, "_resolve_gateway", resolve)
@@ -619,3 +622,158 @@ def test_link_admin_auth_mints_admin_scope_on_loopback_and_stays_isolated_from_c
     asyncio.run(exercise())
     assert minted_scopes == [SCOPES, ["admin:*"]]
     assert setup.backend._control_auth._cache != setup.backend._link_auth._cache
+
+
+def test_link_admin_refuses_mint_and_dispatch_while_sign_in_in_progress_and_after_generation_rotation(setup):
+    from lens.plugin import PluginCommandError
+    from lens_nexus_plugin.bridge_models import NexusLinksListArgs, NexusLoginArgs
+
+    minted_scopes = []
+    links_requests = []
+
+    def handler(request):
+        if request.url.path == "/api/login":
+            return httpx.Response(
+                200,
+                headers=[
+                    ("set-cookie", "nexus_human=new_cookie; Path=/"),
+                    ("set-cookie", "nexus_csrf=new_csrf; Path=/"),
+                ],
+                json=LOGIN,
+            )
+        if request.url.path == "/api/v1/auth/operator-token":
+            payload = json.loads(request.content)
+            minted_scopes.append(payload["scopes"])
+            if payload["scopes"] == ["admin:*"]:
+                return httpx.Response(201, json=token(
+                    scopes=["admin:*"],
+                    tokenId="link-id",
+                    familyId="link-family",
+                    accessToken="link-admin-access",
+                    refreshToken="link-admin-refresh",
+                ))
+            return httpx.Response(201, json=token())
+        if request.url.path == "/api/v1/links":
+            links_requests.append(request)
+            return httpx.Response(200, json={"node": "workstation", "links": []})
+        return setup.handler(request)
+
+    setup.install(handler)
+
+    async def exercise():
+        # 1. Pre-mint local-operator admin:* before login starts.
+        initial_client = await setup.backend._link_client(GATEWAY)
+        assert len(minted_scopes) == 1
+
+        # 2. Pause login() while /api/v1/whoami is pending (sign-in in progress).
+        whoami_entered = asyncio.Event()
+        release_whoami = asyncio.Event()
+        original_get = setup.backend._get
+
+        async def gated_get(path, *args, **kwargs):
+            if path == "/api/v1/whoami":
+                whoami_entered.set()
+                await release_whoami.wait()
+            return await original_get(path, *args, **kwargs)
+
+        setup.backend._get = gated_get
+        login_task = asyncio.create_task(
+            setup.backend.login(NexusLoginArgs(name="earl", password="pw"), None)
+        )
+        try:
+            await asyncio.wait_for(whoami_entered.wait(), timeout=2.0)
+
+            # _link_client refuses and never mints while sign-in is pending.
+            with pytest.raises(PluginCommandError, match="Sign-in is in progress"):
+                await setup.backend._link_client(GATEWAY)
+            with pytest.raises(PluginCommandError, match="Sign-in is in progress"):
+                await setup.backend.links_list(NexusLinksListArgs(expectedGatewayUrl=GATEWAY), None)
+
+            # LinkAdminAuth.acquire refuses directly while sign-in is pending.
+            scope = await setup.backend._recording_auth_scope()
+            with pytest.raises(recording_auth.RecordingAuthError, match="Sign-in is in progress"):
+                await setup.backend._link_auth.acquire(scope, lambda: asyncio.sleep(0, result=True))
+
+            # Pre-built _LinkAdminTransport also refuses before HTTP dispatch.
+            with pytest.raises(PluginCommandError, match="Sign-in is in progress"):
+                await initial_client.links.list()
+            assert links_requests == []
+            assert len(minted_scopes) == 1
+        finally:
+            release_whoami.set()
+        await asyncio.wait_for(login_task, timeout=2.0)
+
+        # Even after login finishes (generation rotated + explicit cookie installed),
+        # the pre-login _LinkAdminTransport fails closed at _check_scope.
+        with pytest.raises(PluginCommandError, match="scope changed"):
+            await initial_client.links.list()
+        assert links_requests == []
+
+    asyncio.run(exercise())
+
+
+def test_link_admin_transport_restricts_route_traversal_and_method_before_attaching_credentials(setup):
+    from lens.plugin import PluginCommandError
+
+    def handler(request):
+        if request.url.path == "/api/v1/auth/operator-token":
+            payload = json.loads(request.content)
+            if payload["scopes"] == ["admin:*"]:
+                return httpx.Response(201, json=token(
+                    scopes=["admin:*"],
+                    tokenId="link-id",
+                    familyId="link-family",
+                    accessToken="link-admin-access",
+                    refreshToken="link-admin-refresh",
+                ))
+            return httpx.Response(201, json=token())
+        if request.url.path.startswith("/api/v1/links"):
+            setup.requests.append(request)
+            return httpx.Response(200, json={"node": "workstation", "links": []})
+        return setup.handler(request)
+
+    setup.install(handler)
+
+    async def exercise():
+        client = await setup.backend._link_client(GATEWAY)
+        transport = await client._transport()
+        setup.requests.clear()
+
+        for bad_path in (
+            "/api/v1/messages",
+            "/api/v1/links-evil",
+            "/api/v1/links/../messages",
+            "/api/v1/links/%2e%2e/messages",
+            "/api/v1/links/%2E%2E/messages",
+            "/api/v1/links\\..\\messages",
+            "https://evil.example/api/v1/links",
+            "//evil.example/api/v1/links",
+            "/api/v1/links?extra=1",
+        ):
+            with pytest.raises(PluginCommandError):
+                await transport._request("GET", bad_path)
+
+        for bad_method in ("HEAD", "OPTIONS", "TRACE", "CONNECT", "get"):
+            with pytest.raises(PluginCommandError):
+                await transport._request(bad_method, "/api/v1/links")
+
+        assert setup.requests == []
+
+        for ok_method, ok_path in (
+            ("GET", "/api/v1/links"),
+            ("POST", "/api/v1/links"),
+            ("PUT", "/api/v1/links/laptop"),
+            ("PATCH", "/api/v1/links/laptop"),
+            ("DELETE", "/api/v1/links/laptop"),
+        ):
+            await transport._request(ok_method, ok_path)
+
+        assert [(r.method, r.url.path, r.headers.get("authorization")) for r in setup.requests] == [
+            ("GET", "/api/v1/links", "Bearer link-admin-access"),
+            ("POST", "/api/v1/links", "Bearer link-admin-access"),
+            ("PUT", "/api/v1/links/laptop", "Bearer link-admin-access"),
+            ("PATCH", "/api/v1/links/laptop", "Bearer link-admin-access"),
+            ("DELETE", "/api/v1/links/laptop", "Bearer link-admin-access"),
+        ]
+
+    asyncio.run(exercise())

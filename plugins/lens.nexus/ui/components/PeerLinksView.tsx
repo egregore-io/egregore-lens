@@ -4,7 +4,7 @@
 //   2. Two-tab "Add a machine" modal (Invite a machine / I have an invite with client-side preview)
 //   3. One machine's page (shared threads toggle with Undo, what the peer shares with you, Remove link modal)
 // Strictly honest data only — zero fabricated owner names, key marks, or occupancy.
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, Clock, Copy, Hash, Monitor, Plus, RefreshCw } from "lucide-react";
 import { ModalDialog } from "@/ui/design/patterns/frames";
@@ -97,6 +97,12 @@ export function PeerLinksView({
   const gatewayUrl = snapshot.status?.connected
     ? snapshot.status.gatewayUrl ?? null
     : null;
+  const linksScopeKey = [
+    gatewayUrl ?? "",
+    snapshot.sourceEpoch ?? 0,
+    snapshot.status?.sourceGeneration?.trim() ?? "",
+    ui.store.cacheAuthority ?? "",
+  ].join("\0");
   const {
     localNode,
     localOwnerName,
@@ -108,7 +114,7 @@ export function PeerLinksView({
     error,
     api,
     refresh,
-  } = usePeerLinks(ui.ctx.backend, gatewayUrl);
+  } = usePeerLinks(ui.ctx.backend, gatewayUrl, linksScopeKey);
 
   const allMembers = useMemo(
     () => visibleMembers(snapshot.members),
@@ -157,6 +163,20 @@ export function PeerLinksView({
     message: string;
   } | null>(null);
 
+  const latestScopeRef = useRef(linksScopeKey);
+  latestScopeRef.current = linksScopeKey;
+  const mountedScopeRef = useRef(linksScopeKey);
+  useEffect(() => {
+    if (mountedScopeRef.current === linksScopeKey) return;
+    mountedScopeRef.current = linksScopeKey;
+    setModal(null);
+    setCreatedInvite(null);
+    setUndo(null);
+    setActionError(null);
+    setAcceptError(null);
+    setBusy(false);
+  }, [linksScopeKey]);
+
   const selectedLink = useMemo(
     () => (selectedNode ? links.find((l) => l.node === selectedNode) ?? null : null),
     [links, selectedNode],
@@ -198,6 +218,7 @@ export function PeerLinksView({
 
   async function handleCreateInvite(event: React.FormEvent) {
     event.preventDefault();
+    const capturedScope = linksScopeKey;
     const cleanNode = inviteNode.trim().toLowerCase();
     if (!cleanNode) {
       setActionError("Enter the peer machine name (lowercase slug, e.g. laptop).");
@@ -215,17 +236,20 @@ export function PeerLinksView({
         expiresInMs: inviteExpiryMs,
         ...(invitePublicUrl.trim() ? { publicUrl: invitePublicUrl.trim() } : {}),
       });
+      if (latestScopeRef.current !== capturedScope) return;
       setCreatedInvite(result);
       await refresh();
     } catch (err) {
+      if (latestScopeRef.current !== capturedScope) return;
       setActionError(formatPeerLinkError(err));
     } finally {
-      setBusy(false);
+      if (latestScopeRef.current === capturedScope) setBusy(false);
     }
   }
 
   async function handleAcceptInvite(event: React.FormEvent) {
     event.preventDefault();
+    const capturedScope = linksScopeKey;
     setBusy(true);
     setAcceptError(null);
     setActionError(null);
@@ -238,6 +262,7 @@ export function PeerLinksView({
             mode: "owner",
           })
         : await api.acceptInvite({ inviteCode: acceptCode.trim() });
+      if (latestScopeRef.current !== capturedScope) return;
       setAcceptCode("");
       setAcceptNode("");
       setAcceptUrl("");
@@ -246,42 +271,49 @@ export function PeerLinksView({
       setSelectedNode(result.link.node);
       await Promise.all([refresh(), ui.store.refresh()]);
     } catch (err) {
+      if (latestScopeRef.current !== capturedScope) return;
       setAcceptError(classifyAcceptError(err));
     } finally {
-      setBusy(false);
+      if (latestScopeRef.current === capturedScope) setBusy(false);
     }
   }
 
   async function handleRevokeInvite(inviteId: string) {
+    const capturedScope = linksScopeKey;
     setBusy(true);
     setActionError(null);
     try {
       await api.revokeInvite(inviteId);
+      if (latestScopeRef.current !== capturedScope) return;
       if (createdInvite?.invite.inviteId === inviteId) {
         setCreatedInvite(null);
         setModal(null);
       }
       await refresh();
     } catch (err) {
+      if (latestScopeRef.current !== capturedScope) return;
       setActionError(formatPeerLinkError(err));
     } finally {
-      setBusy(false);
+      if (latestScopeRef.current === capturedScope) setBusy(false);
     }
   }
 
   async function handleRemoveLink(node: string) {
+    const capturedScope = linksScopeKey;
     setBusy(true);
     setActionError(null);
     try {
       await api.removeLink(node);
+      if (latestScopeRef.current !== capturedScope) return;
       setModal(null);
       if (selectedNode === node) setSelectedNode(null);
       setUndo(null);
       await Promise.all([refresh(), ui.store.refresh()]);
     } catch (err) {
+      if (latestScopeRef.current !== capturedScope) return;
       setActionError(formatPeerLinkError(err));
     } finally {
-      setBusy(false);
+      if (latestScopeRef.current === capturedScope) setBusy(false);
     }
   }
 
@@ -290,42 +322,50 @@ export function PeerLinksView({
     threadName: string,
     currentlyShared: boolean,
   ) {
+    const capturedScope = linksScopeKey;
     setBusy(true);
     setActionError(null);
     try {
       if (currentlyShared) {
         await api.unshareThread(node, threadName);
+        if (latestScopeRef.current !== capturedScope) return;
         setUndo({
           label: `Stopped sharing #${threadName} with ${node}.`,
           restore: async () => {
+            if (latestScopeRef.current !== capturedScope) return;
             await api.shareThread(node, threadName);
-            await refresh();
+            if (latestScopeRef.current === capturedScope) await refresh();
           },
         });
       } else {
         await api.shareThread(node, threadName);
+        if (latestScopeRef.current !== capturedScope) return;
         setUndo(null);
       }
       await refresh();
     } catch (err) {
+      if (latestScopeRef.current !== capturedScope) return;
       setActionError(formatPeerLinkError(err));
     } finally {
-      setBusy(false);
+      if (latestScopeRef.current === capturedScope) setBusy(false);
     }
   }
 
   async function runUndo() {
     if (!undo) return;
+    const capturedScope = linksScopeKey;
     const action = undo;
     setBusy(true);
     setActionError(null);
     try {
       await action.restore();
-      setUndo(null);
+      if (latestScopeRef.current === capturedScope) setUndo(null);
     } catch (err) {
-      setActionError(formatPeerLinkError(err));
+      if (latestScopeRef.current === capturedScope) {
+        setActionError(formatPeerLinkError(err));
+      }
     } finally {
-      setBusy(false);
+      if (latestScopeRef.current === capturedScope) setBusy(false);
     }
   }
 

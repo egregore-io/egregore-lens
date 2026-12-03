@@ -5471,3 +5471,124 @@ def test_dm_history_prefers_channel_history_identity_for_captured_topic(monkeypa
         )
     )
     assert subscribed[-1] == ("sys.dm.hugo", _THREAD_A)
+
+
+def test_dm_agent_remote_qualified_name_and_exact_recipient_fencing(monkeypatch):
+    backend = _backend(monkeypatch)
+    seen = []
+
+    def handler(request):
+        body = json.loads(request.content)
+        seen.append({
+            "method": request.method,
+            "path": request.url.raw_path.decode(),
+            "body": body,
+        })
+        if body["to"]["agentId"] == "a_echo_old":
+            return httpx.Response(404, json={"error": "unknown agent a_echo_old"})
+        return httpx.Response(201, json={"messageId": "m_remote_1", "fanout": 1})
+
+    _mock_async_client(monkeypatch, handler)
+
+    # 1. Remote qualified name@node + optional node + captured agentId + expectedGatewayUrl succeeds.
+    ok = _run(
+        backend.dm_agent(
+            bridge_models_module.NexusDmAgentArgs(
+                agentId="a_echo_1",
+                name="echo@laptop",
+                node="Laptop",
+                message="hello remote echo",
+                idempotencyKey="dm:remote-1",
+                expectedGatewayUrl="http://localhost:19999",
+            ),
+            object(),
+        )
+    )
+    assert ok.model_dump() == {"status": "accepted", "messageId": "m_remote_1", "reason": ""}
+    assert seen == [{
+        "method": "POST",
+        "path": "/api/v1/messages",
+        "body": {
+            "to": {"verb": "dm", "agentId": "a_echo_1", "name": "echo@laptop"},
+            "body": "hello remote echo",
+            "idempotencyKey": "dm:remote-1",
+        },
+    }]
+
+    # 2. Gateway mismatch refuses with zero dispatch.
+    seen.clear()
+    gw_mismatch = _run(
+        backend.dm_agent(
+            bridge_models_module.NexusDmAgentArgs(
+                agentId="a_echo_1",
+                name="echo@laptop",
+                node="laptop",
+                message="hello remote echo",
+                idempotencyKey="dm:remote-2",
+                expectedGatewayUrl="http://localhost:4100",
+            ),
+            object(),
+        )
+    )
+    assert gw_mismatch.status == "refused"
+    assert "another Gateway" in gw_mismatch.reason
+    assert seen == []
+
+    # 3. Node / qualified name mismatch refuses with zero dispatch.
+    node_mismatch = _run(
+        backend.dm_agent(
+            bridge_models_module.NexusDmAgentArgs(
+                agentId="a_echo_1",
+                name="echo@other-node",
+                node="laptop",
+                message="hello remote echo",
+                idempotencyKey="dm:remote-3",
+                expectedGatewayUrl="http://localhost:19999",
+            ),
+            object(),
+        )
+    )
+    assert node_mismatch.status == "refused"
+    assert "node does not match" in node_mismatch.reason
+    assert seen == []
+
+    # 4. Replaced agentId under the same remote name is refused by Gateway without name fallback.
+    replaced = _run(
+        backend.dm_agent(
+            bridge_models_module.NexusDmAgentArgs(
+                agentId="a_echo_old",
+                name="echo@laptop",
+                node="laptop",
+                message="hello remote echo",
+                idempotencyKey="dm:remote-4",
+                expectedGatewayUrl="http://localhost:19999",
+            ),
+            object(),
+        )
+    )
+    assert replaced.status == "refused"
+    assert replaced.message_id is None
+    assert "unknown agent a_echo_old" in replaced.reason
+
+    # 5. Pending sign-in refuses with zero dispatch.
+    seen.clear()
+    backend._login_in_progress = 1
+    try:
+        during_login = _run(
+            backend.dm_agent(
+                bridge_models_module.NexusDmAgentArgs(
+                    agentId="a_echo_1",
+                    name="echo@laptop",
+                    node="laptop",
+                    message="hello remote echo",
+                    idempotencyKey="dm:remote-5",
+                    expectedGatewayUrl="http://localhost:19999",
+                ),
+                object(),
+            )
+        )
+    finally:
+        backend._login_in_progress = 0
+    assert during_login.status == "refused"
+    assert "Sign-in is in progress" in during_login.reason
+    assert seen == []

@@ -13,6 +13,7 @@ import {
   NEXUS_AGENT_LINK_KIND,
   NEXUS_THREAD_LINK_KIND,
   ProjectNexusIntegrationView,
+  resolveNexusLink,
   type ProjectNexusUi,
 } from "./ProjectNexusIntegration";
 import telemetryFixture from "../tests/fixtures/runtime.telemetry.json";
@@ -1088,5 +1089,80 @@ describe("T-600 project rail CHANNELS + and AGENTS context menu", () => {
       });
     });
     expect(screen.getByTestId("nexus-agent-details-peek").textContent).toContain("Compacting");
+  });
+
+  it("keeps node-less persisted project links and picker local-only even when remote members share the same agentId", async () => {
+    const localBob = makeMember({ name: "bob", agentId: "a_shared", sessionId: "s_shared" });
+    const remoteBob = makeMember({
+      name: "bob@laptop",
+      agentId: "a_shared",
+      sessionId: "s_shared",
+      remote: true,
+      node: "laptop",
+      remoteName: "bob",
+    });
+    const remoteOnly = makeMember({
+      name: "eve@laptop",
+      agentId: "a_remote_only",
+      sessionId: "s_remote_only",
+      remote: true,
+      node: "laptop",
+      remoteName: "eve",
+    });
+
+    const linkShared = makeLink(NEXUS_AGENT_LINK_KIND, "a_shared", "bob");
+    const linkRemoteOnly = makeLink(NEXUS_AGENT_LINK_KIND, "a_remote_only", "eve");
+    const sharedSnapshot: NexusSnapshot = {
+      status: { configured: true, connected: true, gatewayUrl: GATEWAY },
+      gatewayOffline: false,
+      loading: false,
+      members: [localBob, remoteBob, remoteOnly],
+      threads: [],
+      runtimes: [],
+      avatars: new Map(),
+      conversationRevisions: {},
+      errors: {},
+      sourceEpoch: 1,
+      rosterEpoch: 1,
+    };
+
+    // Local link resolves uniquely to localBob even though remoteBob shares a_shared.
+    const resolvedShared = resolveNexusLink(linkShared, sharedSnapshot);
+    expect(resolvedShared).toMatchObject({ state: "resolved", member: localBob });
+    // Remote-only agentId never resolves onto a node-less persisted project link.
+    expect(resolveNexusLink(linkRemoteOnly, sharedSnapshot)).toEqual({
+      state: "unavailable",
+      reason: "Not on this Gateway",
+    });
+    // Even if localBob goes away, a_shared must not attach to remoteBob.
+    expect(
+      resolveNexusLink(linkShared, {
+        ...sharedSnapshot,
+        members: [remoteBob, remoteOnly],
+      }),
+    ).toEqual({
+      state: "unavailable",
+      reason: "Not on this Gateway",
+    });
+
+    const harness = makeHarness({ members: [localBob, remoteBob, remoteOnly] });
+    render(
+      <ProjectNexusIntegrationView
+        ui={harness.ui}
+        projectId="proj-1"
+        runtimeLinks={[]}
+        mode="rail"
+        selectedId={null}
+        onSelect={vi.fn()}
+        runtimeLinkActions={{
+          add: vi.fn(async () => ({ status: "committed" as const, link: linkShared })),
+          remove: vi.fn(async () => ({ status: "committed" as const })),
+        }}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Link an agent or channel" }));
+    expect(await screen.findByText("bob")).toBeTruthy();
+    expect(screen.queryByText("bob@laptop")).toBeNull();
+    expect(screen.queryByText("eve@laptop")).toBeNull();
   });
 });

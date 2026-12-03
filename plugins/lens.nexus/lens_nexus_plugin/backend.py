@@ -21,13 +21,14 @@ from contextlib import asynccontextmanager, closing
 import json
 import logging
 import os
+import posixpath
 import sqlite3
 import time
 import uuid
 from pathlib import Path
 import tomllib
 from typing import TYPE_CHECKING, Any, NoReturn
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 import httpx
 
@@ -853,6 +854,62 @@ class _IntegrationTransport:
         return await self._backend._delete_json(path, params, **self._scope_kwargs())
 
 
+_LINK_ADMIN_ALLOWED_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
+
+
+def _validate_link_admin_request(
+    method: str, path: str, outgoing_url: httpx.URL | None = None
+) -> None:
+    if not isinstance(method, str) or method not in _LINK_ADMIN_ALLOWED_METHODS:
+        raise PluginCommandError(
+            "Gateway link transport refused disallowed HTTP method", kind="user"
+        )
+    if not isinstance(path, str) or not path.startswith("/") or path.startswith("//"):
+        raise PluginCommandError(
+            "Gateway link transport refused non-relative path", kind="user"
+        )
+    if "\\" in path or "?" in path or "#" in path:
+        raise PluginCommandError(
+            "Gateway link transport refused malformed path", kind="user"
+        )
+    if "%2e" in path.lower():
+        raise PluginCommandError(
+            "Gateway link transport refused encoded path traversal", kind="user"
+        )
+    if any(seg in (".", "..") for seg in path.split("/")):
+        raise PluginCommandError(
+            "Gateway link transport refused path traversal", kind="user"
+        )
+    decoded_lower = unquote(path).lower()
+    if "\\" in decoded_lower or any(seg in (".", "..") for seg in decoded_lower.split("/")):
+        raise PluginCommandError(
+            "Gateway link transport refused encoded path traversal", kind="user"
+        )
+    normalized = posixpath.normpath(path)
+    if normalized != "/api/v1/links" and not normalized.startswith("/api/v1/links/"):
+        raise PluginCommandError(
+            "Gateway link transport restricted to /api/v1/links", kind="user"
+        )
+    if outgoing_url is not None:
+        final_raw_path = outgoing_url.raw_path.decode("ascii", errors="strict")
+        if "\\" in final_raw_path or "%2e" in final_raw_path.lower():
+            raise PluginCommandError(
+                "Gateway link transport refused encoded path traversal", kind="user"
+            )
+        final_decoded = unquote(outgoing_url.path)
+        if "\\" in final_decoded or any(
+            seg in (".", "..") for seg in final_decoded.split("/")
+        ):
+            raise PluginCommandError(
+                "Gateway link transport refused path traversal", kind="user"
+            )
+        final_norm = posixpath.normpath(outgoing_url.path)
+        if final_norm != "/api/v1/links" and not final_norm.startswith("/api/v1/links/"):
+            raise PluginCommandError(
+                "Gateway link transport restricted to /api/v1/links", kind="user"
+            )
+
+
 class _LinkAdminTransport:
     """Dedicated HTTP transport for `/api/v1/links*` using `LinkAdminAuth`."""
 
@@ -875,6 +932,10 @@ class _LinkAdminTransport:
         return bool(self._bearer)
 
     async def _check_scope(self) -> None:
+        if getattr(self._backend, "_login_in_progress", 0) > 0:
+            raise PluginCommandError(
+                "Sign-in is in progress; gateway link action cancelled", kind="user"
+            )
         if (
             self._backend._has_explicit_credentials()
             or self._backend._session_source_generation != self._generation
@@ -895,6 +956,7 @@ class _LinkAdminTransport:
         params: dict[str, Any] | None = None,
         json_body: dict[str, Any] | None = None,
     ) -> Any:
+        _validate_link_admin_request(method, path)
         await self._check_scope()
         headers: dict[str, str] = {}
         if self._bearer is not None:
@@ -911,6 +973,7 @@ class _LinkAdminTransport:
                 outgoing = client.build_request(
                     method, path, params=params or None, json=json_body
                 )
+                _validate_link_admin_request(outgoing.method, path, outgoing.url)
                 expected_auth = f"Bearer {self._bearer}" if self._bearer is not None else None
                 if (
                     outgoing.url.copy_with(path="/", query=None, fragment=None)
@@ -918,6 +981,7 @@ class _LinkAdminTransport:
                     or outgoing.headers.get("authorization") != expected_auth
                 ):
                     raise PluginCommandError("Gateway link HTTP scope changed before dispatch", kind="user")
+                await self._check_scope()
                 response = await client.send(outgoing, auth=None, follow_redirects=False)
                 await response.aread()
         except httpx.HTTPError as err:
@@ -1012,7 +1076,9 @@ class NexusBackend:
         self._control_scope = None
         self._control_auth_error = None
         self._control_auth_stopped = False
-        self._link_auth = LinkAdminAuth()
+        self._link_auth = LinkAdminAuth(
+            login_in_progress=lambda: getattr(self, "_login_in_progress", 0) > 0
+        )
         self._link_scope = None
         self._link_auth_error = None
         self._link_auth_stopped = False
@@ -1459,9 +1525,17 @@ class NexusBackend:
         self._link_auth_stopped = True
         self._link_auth_error = f"Gateway link admin authentication unavailable: HTTP {status}"
 
+    def _check_link_login_in_progress(self) -> None:
+        if getattr(self, "_login_in_progress", 0) > 0:
+            raise PluginCommandError(
+                "Sign-in is in progress; gateway link action cancelled",
+                kind="user",
+            )
+
     async def _link_client(self, expected_gateway_url: str | None) -> Nexus:
         """Dedicated client for `/api/v1/links*`: uses explicit credentials when configured,
         otherwise local-operator `LinkAdminAuth` (`admin:*`) isolated from `_control_auth`."""
+        self._check_link_login_in_progress()
         if (
             "_source_client" in self.__dict__
             or not hasattr(self, "_host")
@@ -1472,15 +1546,26 @@ class NexusBackend:
                 self._link_scope = None
                 self._link_auth_error = None
                 self._link_auth_stopped = False
-            return await self._source_client(expected_gateway_url)
+            generation = getattr(self, "_session_source_generation", None)
+            client = await self._source_client(expected_gateway_url)
+            self._check_link_login_in_progress()
+            if getattr(self, "_session_source_generation", None) != generation:
+                raise PluginCommandError("Gateway link scope changed before authentication", kind="user")
+            return client
 
         generation = self._session_source_generation
         url, source = await self._resolve_gateway()
+        self._check_link_login_in_progress()
+        if self._session_source_generation != generation:
+            raise PluginCommandError("Gateway link scope changed before authentication", kind="user")
         _assert_loopback(url)
         if expected_gateway_url is not None and expected_gateway_url.rstrip("/") != url.rstrip("/"):
             raise PluginCommandError("link gateway no longer matches the captured gateway", kind="user")
 
         scope = await self._recording_auth_scope()
+        self._check_link_login_in_progress()
+        if self._session_source_generation != generation or scope.generation != generation:
+            raise PluginCommandError("Gateway link scope changed before authentication", kind="user")
         if (url, source) != (scope.gateway, scope.source):
             raise PluginCommandError("Gateway link scope changed before authentication", kind="user")
         if getattr(self, "_link_scope", None) is not None and self._link_scope != scope:
@@ -1495,7 +1580,8 @@ class NexusBackend:
             if not getattr(self, "_link_auth_stopped", False):
                 async def is_current():
                     return (
-                        not self._has_explicit_credentials()
+                        getattr(self, "_login_in_progress", 0) == 0
+                        and not self._has_explicit_credentials()
                         and self._session_source_generation == generation
                         and scope == await self._recording_auth_scope()
                     )
@@ -1507,14 +1593,21 @@ class NexusBackend:
                         self._link_auth_error = "Gateway link authentication cancelled; sign in again"
                     raise
                 except LocalOperatorUnavailable:
+                    self._check_link_login_in_progress()
+                    if self._session_source_generation != generation:
+                        raise PluginCommandError("Gateway link scope changed before authentication", kind="user") from None
                     self._link_auth_stopped = True
                     self._link_auth_error = None
                 except RecordingAuthError as error:
+                    self._check_link_login_in_progress()
                     if not await is_current():
                         raise PluginCommandError("Gateway link scope changed before authentication", kind="user") from None
                     self._link_auth_stopped = True
                     self._link_auth_error = str(error).replace("recording", "link admin")
 
+            self._check_link_login_in_progress()
+            if self._session_source_generation != generation:
+                raise PluginCommandError("Gateway link scope changed before authentication", kind="user")
             if getattr(self, "_link_auth_error", None):
                 raise PluginCommandError(self._link_auth_error, kind="auth")
 
@@ -1522,6 +1615,7 @@ class NexusBackend:
             if bearer and (
                 scope.generation != self._session_source_generation
                 or self._has_explicit_credentials()
+                or getattr(self, "_login_in_progress", 0) > 0
             ):
                 raise PluginCommandError("Gateway link scope changed before authentication", kind="user")
 
@@ -2351,6 +2445,15 @@ class NexusBackend:
         ``accepted`` (the Gateway's message id), ``refused`` (nothing was
         sent) or ``unknown`` (it may have been sent; the idempotency key makes
         a retry safe)."""
+        if getattr(self, "_login_in_progress", 0) > 0:
+            return _dm_refused("Sign-in is in progress; nothing was sent")
+        if body.name is not None and "@" in body.name:
+            local_name, _, suffix = body.name.rpartition("@")
+            clean_suffix = suffix.strip().lower()
+            if not local_name.strip() or not clean_suffix:
+                return _dm_refused("recipient name is malformed; nothing was sent")
+            if body.node is not None and clean_suffix != body.node:
+                return _dm_refused("recipient node does not match qualified name; nothing was sent")
         try:
             client, _, _ = await self._captured_source(
                 body.expected_gateway_url, mismatch="the agent is linked on another Gateway"
@@ -2359,6 +2462,8 @@ class NexusBackend:
             return _dm_refused(f"{error}; nothing was sent")
         except Exception:  # noqa: BLE001 - not connected: nothing was sent
             return _dm_refused("Nexus is not connected; nothing was sent")
+        if getattr(self, "_login_in_progress", 0) > 0:
+            return _dm_refused("Sign-in is in progress; nothing was sent")
         try:
             sent = await client.messages.dm_agent(
                 body.agent_id,
@@ -2890,9 +2995,11 @@ class NexusBackend:
         self._login_in_progress = getattr(self, "_login_in_progress", 0) + 1
         try:
             self._invalidate_session_sources()
-            # An explicit login retires unsigned control authority; its own request
-            # must not bootstrap a replacement while collecting new credentials.
+            # An explicit login retires unsigned control and link admin authority;
+            # its own request must not bootstrap a replacement while collecting
+            # new credentials.
             self._control_auth_stopped = True
+            self._link_auth_stopped = True
             client, url = await self._client()
             try:
                 async with client:

@@ -1315,3 +1315,132 @@ async def test_links_list_uses_link_admin_auth_on_local_operator_and_handles_403
     assert mint_err.value.kind == "auth"
     assert "403" in str(mint_err.value)
     assert "secret-mint-denial" not in str(mint_err.value)
+
+
+@pytest.mark.asyncio
+async def test_links_list_fails_closed_during_pending_sign_in_and_never_mints_old_admin_authority(
+    monkeypatch, tmp_path
+):
+    import asyncio
+    from collections import deque
+    import time
+    from lens_nexus_plugin import backend as backend_module
+    from lens_nexus_plugin import local_operator_auth, recording_auth
+    from lens_nexus_plugin.bridge_models import NexusLoginArgs
+
+    gateway = "http://127.0.0.1:8795"
+    monkeypatch.delenv("LENS_NEXUS_BEARER", raising=False)
+    monkeypatch.delenv("LENS_NEXUS_GATEWAY_URL", raising=False)
+    monkeypatch.setattr(backend_module, "_legacy_config_path", lambda: tmp_path / "absent.json")
+    monkeypatch.setattr(recording_auth, "_MINT_ATTEMPTS", deque())
+    monkeypatch.setattr(local_operator_auth, "_CONTROL_MINT_ATTEMPTS", deque())
+    monkeypatch.setattr(local_operator_auth, "_LINK_ADMIN_MINT_ATTEMPTS", deque())
+
+    real_client = httpx.AsyncClient
+    login_post_entered = asyncio.Event()
+    release_login_post = asyncio.Event()
+    requests: list[tuple[str, str, str | None]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        requests.append((request.method, path, request.headers.get("authorization")))
+        now = int(time.time() * 1000)
+        if path == "/api/v1/health":
+            return httpx.Response(200, json={"ok": True})
+        if path == "/api/login" and request.method == "GET":
+            return httpx.Response(200, json={"name": "Earl", "project": "default", "mode": "local-operator"})
+        if path == "/api/login" and request.method == "POST":
+            return httpx.Response(
+                200,
+                headers=[
+                    ("set-cookie", "nexus_human=new-human-cookie; Path=/"),
+                    ("set-cookie", "nexus_csrf=new-human-csrf; Path=/"),
+                ],
+                json={"ok": True},
+            )
+        if path == "/api/v1/whoami":
+            return httpx.Response(
+                200,
+                json={
+                    "name": "Earl",
+                    "project": "default",
+                    "sessionId": "local-operator",
+                    "kind": "human",
+                    "locality": "local",
+                    "tier": "admin",
+                },
+            )
+        if path == "/api/v1/auth/operator-token":
+            body = json.loads(request.content.decode("utf-8"))
+            scopes = body["scopes"]
+            token_value = "link-admin-access" if scopes == ["admin:*"] else "control-access"
+            return httpx.Response(
+                201,
+                json={
+                    "tokenId": f"id-{token_value}",
+                    "familyId": f"fam-{token_value}",
+                    "accessToken": token_value,
+                    "refreshToken": f"ref-{token_value}",
+                    "expiresAt": now + 900_000,
+                    "refreshExpiresAt": now + 3_600_000,
+                    "scopes": scopes,
+                },
+            )
+        if path == "/api/v1/links":
+            return httpx.Response(200, json={"node": "workstation", "links": []})
+        return httpx.Response(200, json={"ok": True})
+
+    class _AsyncTransport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/api/login" and request.method == "POST":
+                login_post_entered.set()
+                await release_login_post.wait()
+            return handler(request)
+
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kwargs: real_client(**{**kwargs, "transport": _AsyncTransport()}),
+    )
+
+    storage_values: dict[str, str] = {}
+    host = SimpleNamespace(
+        storage=SimpleNamespace(
+            get=lambda key, *_a: storage_values.get(key),
+            set=lambda key, val: storage_values.__setitem__(key, val) if val is not None else storage_values.pop(key, None),
+        ),
+        storage_dir=tmp_path,
+    )
+    backend = NexusBackend(host)
+
+    async def resolve_gateway():
+        return gateway, "storage"
+
+    monkeypatch.setattr(backend, "_resolve_gateway", resolve_gateway)
+    handle = SimpleNamespace(emit=Mock())
+
+    # Establish pre-login link client and clear request log.
+    pre_login_client = await backend._link_client(gateway)
+    requests.clear()
+
+    login_task = asyncio.create_task(
+        backend.login(NexusLoginArgs(name="Earl", password="secret"), handle)
+    )
+    try:
+        await asyncio.wait_for(login_post_entered.wait(), timeout=2.0)
+
+        # During pending sign-in, links_list fails closed without minting or sending.
+        with pytest.raises(PluginCommandError, match="Sign-in is in progress"):
+            await backend.links_list(NexusLinksListArgs(expectedGatewayUrl=gateway), handle)
+        with pytest.raises(PluginCommandError, match="Sign-in is in progress"):
+            await pre_login_client.links.list()
+        assert not any(path == "/api/v1/auth/operator-token" for _, path, _ in requests)
+        assert not any(path == "/api/v1/links" for _, path, _ in requests)
+    finally:
+        release_login_post.set()
+    await asyncio.wait_for(login_task, timeout=2.0)
+
+    # After login completes, the pre-login link client stays retired and cannot send old admin auth.
+    with pytest.raises(PluginCommandError, match="scope changed"):
+        await pre_login_client.links.list()
+    assert not any(auth == "Bearer link-admin-access" for _, path, auth in requests if path == "/api/v1/links")

@@ -2156,6 +2156,13 @@
   }
 
   /* --- Project bar (Iteration 2 story 2: C-015 to C-027, T-33) ---------- */
+  /* Radix wraps the viewport content in an inline display:table that grows to
+     its widest row, so one long page title widened the whole bar and the rail
+     clipped every row's right end (counts, +, presence, ⋯). Block layout keeps
+     the bar at the rail's width; long titles ellipsize in .lens-rl-row-txt. */
+  .lens-rail-project-viewport > div {
+    display: block !important;
+  }
   .lens-rail-project-scope > .lens-rl-row { margin-top: var(--lens-space-1); }
   .lens-rail-row-count {
     flex: none;

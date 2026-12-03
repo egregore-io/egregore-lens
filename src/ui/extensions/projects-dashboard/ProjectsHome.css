@@ -24,7 +24,8 @@
     position: absolute; inset-inline-start: var(--lens-space-2); width: 1em; height: 1em;
     color: var(--lens-text-muted); pointer-events: none;
   }
-  .ph-search input { inline-size: clamp(8rem, 24cqw, 14rem); padding-inline-start: calc(var(--lens-space-2) * 2 + 1em); }
+  /* 11rem minimum: the whole "Filter projects…" placeholder shows at a 736 window. */
+  .ph-search input { inline-size: clamp(11rem, 24cqw, 14rem); padding-inline-start: calc(var(--lens-space-2) * 2 + 1em); }
   .ph-header-tools button svg { width: 1em; height: 1em; }
   .ph-header-tools svg[data-spinning] { animation: ph-spin 900ms linear infinite; }
   @keyframes ph-spin { to { rotate: 360deg; } }

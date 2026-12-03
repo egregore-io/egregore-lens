@@ -1,9 +1,11 @@
-import { useState } from "react";
-import { ChevronDown, Puzzle, Repeat } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { ChevronDown, Puzzle, Repeat, UserRound } from "lucide-react";
 import { Button } from "@/ui/design/primitives/controls";
 import { Popover, PopoverContent, PopoverTrigger } from "@/ui/design/primitives/overlays";
 import { Identicon } from "@/ui/design/primitives/display";
-import { ModalDialog } from "@/ui/design/patterns/frames";
+import { DialogFrame } from "@/ui/design/patterns/frames";
+import { bindModalEscapeDismissal } from "@/ui/workbench/overlays/escapeCoordinator";
 import type { JobRoleDefinition } from "@/ui/extensions/host";
 import {
   jobInfo,
@@ -29,7 +31,13 @@ export type RolesAgent = Readonly<{
   online: boolean;
 }>;
 
-type SwitchAsk = Readonly<{ agent: RolesAgent; from: JobRoleDefinition | null; to: JobRoleDefinition | null }>;
+type SwitchAsk = Readonly<{
+  agent: RolesAgent;
+  from: JobRoleDefinition | null;
+  to: JobRoleDefinition | null;
+  /** The role button the switch was picked from; focus returns to it when the dialog closes. */
+  returnTo: HTMLElement | null;
+}>;
 
 function RoleMenu({
   agent,
@@ -42,17 +50,18 @@ function RoleMenu({
   current: JobRoleDefinition | null;
   roles: readonly JobRoleDefinition[];
   state: ProjectRolesState;
-  onPick: (to: JobRoleDefinition | null) => void;
+  onPick: (to: JobRoleDefinition | null, returnTo: HTMLElement | null) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const pick = (to: JobRoleDefinition | null) => {
     setOpen(false);
-    if ((to?.id ?? null) !== (current?.id ?? null)) onPick(to);
+    if ((to?.id ?? null) !== (current?.id ?? null)) onPick(to, triggerRef.current);
   };
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <button type="button" className="lens-roles-pick" data-none={current ? undefined : "true"} aria-label={`Role for ${agent.name}: ${current?.label ?? "No role"}`}>
+        <button ref={triggerRef} type="button" className="lens-roles-pick" data-none={current ? undefined : "true"} aria-label={`Role for ${agent.name}: ${current?.label ?? "No role"}`}>
           <RoleSwatch role={current} />
           <span>{current?.label ?? "No role"}</span>
           <ChevronDown size={11} aria-hidden="true" />
@@ -122,6 +131,18 @@ function SwitchDialog({
     return owner?.run === "one" ? " · one agent of the role" : "";
   };
   const when = (name: string) => jobInfo(catalogue, name).when;
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const cancel = () => {
+    if (!busyRef.current) onCloseRef.current(null);
+  };
+
+  // Escape closes the dialog through the app's one Escape coordinator, like the other Lens dialogs.
+  useEffect(() => bindModalEscapeDismissal(() => {
+    if (!busyRef.current) onCloseRef.current(null);
+  }), []);
 
   async function confirm() {
     if (!driver || !agent.gatewayUrl) return;
@@ -147,15 +168,43 @@ function SwitchDialog({
     }
   }
 
-  return (
-    <ModalDialog
-      title={`${agent.name}: ${from?.label ?? "No role"} → ${to?.label ?? "No role"}`}
-      onClose={() => onClose(null)}
+  const title = `${agent.name}: ${from?.label ?? "No role"} → ${to?.label ?? "No role"}`;
+  if (typeof document === "undefined") return null;
+  // Portalled to the body so the Agents page (and any glass plate around it)
+  // never clips or positions the dialog; the backdrop dims the page behind it.
+  return createPortal(
+    <DialogFrame
+      placement="center"
+      title={
+        <>
+          <UserRound size={13} aria-hidden="true" />
+          <span>{title}</span>
+        </>
+      }
+      onClose={cancel}
+      closeLabel="Cancel role switch"
       closeDisabled={busy}
+      closeOnOverlayMouseDown={!busy}
+      returnFocusTo={ask.returnTo}
+      overlayClassName="lens-roles-dialog-backdrop"
       panelClassName="lens-roles-dialog"
+      titlebarClassName="lens-roles-dialog-head"
+      titleClassName="lens-roles-dialog-title"
+      bodyClassName="lens-roles-dialog-body"
+      footerClassName="lens-roles-dialog-foot"
+      panelProps={{
+        "data-testid": "roles-switch-dialog",
+        onKeyDown: (event) => {
+          if (event.key === "Escape") {
+            event.preventDefault();
+            event.stopPropagation();
+            cancel();
+          }
+        },
+      }}
       footer={
         <>
-          <Button variant="quiet" onClick={() => onClose(null)} disabled={busy}>Cancel</Button>
+          <Button variant="quiet" onClick={cancel} disabled={busy}>Cancel</Button>
           <Button
             variant="primary"
             onClick={() => void confirm()}
@@ -198,7 +247,8 @@ function SwitchDialog({
       </p>
       {blocked ? <p className="lens-roles-error">{blocked}</p> : null}
       {error ? <p className="lens-roles-error" role="alert">{error}</p> : null}
-    </ModalDialog>
+    </DialogFrame>,
+    document.body,
   );
 }
 
@@ -276,7 +326,7 @@ export function AgentsPane({
                   current={role}
                   roles={roles}
                   state={state}
-                  onPick={(to) => setAsk({ agent, from: role, to })}
+                  onPick={(to, returnTo) => setAsk({ agent, from: role, to, returnTo })}
                 />
               </li>
             );

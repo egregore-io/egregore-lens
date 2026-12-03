@@ -251,9 +251,11 @@ describe("Roles tab", () => {
     await waitFor(() => expect(driver.listProjectJobs).toHaveBeenCalled());
     fireEvent.click(screen.getByRole("button", { name: "Role for trisha: PM" }));
     fireEvent.click(await screen.findByRole("menuitemradio", { name: /Reviewer/ }));
-    const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByText("trisha: PM → Reviewer")).toBeTruthy();
+    const dialog = await screen.findByRole("dialog", { name: "trisha: PM → Reviewer" });
+    expect(dialog.getAttribute("aria-modal")).toBe("true");
+    expect(within(dialog).getByRole("heading", { name: "trisha: PM → Reviewer" })).toBeTruthy();
     expect(within(dialog).getByText("Nothing trisha can do changes. Only what is loaded for it.")).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: "Cancel" })).toBeTruthy();
     const skills = within(dialog).getByRole("list", { name: "Skills" });
     const marks = [...skills.querySelectorAll("li")].map((li) => li.textContent);
     expect(marks).toEqual(["−role-pm", "−board-pm", "+role-reviewer", "+code-review", "=lens-projects", "=nexus-bus", "=lens-commands"]);
@@ -303,6 +305,38 @@ describe("Roles tab", () => {
     expect(status.textContent).toMatch(/trisha is now Reviewer\. .*could not confirm the note .*It may have arrived/);
     expect(driver.setJobRole).toHaveBeenCalledTimes(1);
     expect(screen.getByLabelText("Recent role changes").textContent).toContain("note not confirmed");
+  });
+
+  it("the switch is a centred modal over the Agents page; Cancel and Escape close it without a change", async () => {
+    const driver = makeDriver();
+    const { container } = renderView(driver);
+    fireEvent.click(within(nav()).getByRole("button", { name: /^Agents/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Role for trisha: PM" }));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Reviewer/ }));
+    const dialog = await screen.findByRole("dialog", { name: "trisha: PM → Reviewer" });
+    // Portalled out of the Agents page onto a dimmed backdrop.
+    expect(container.contains(dialog)).toBe(false);
+    expect(dialog.parentElement?.classList.contains("lens-roles-dialog-backdrop")).toBe(true);
+    expect(dialog.classList.contains("lens-roles-dialog")).toBe(true);
+    // The Agents page stays rendered behind it.
+    expect(screen.getByRole("list", { name: "Agents" })).toBeTruthy();
+    // Skills, Jobs and the note scroll in the body; Cancel and Switch sit in the footer that never scrolls.
+    const body = dialog.querySelector(".lens-roles-dialog-body") as HTMLElement;
+    const foot = dialog.querySelector(".lens-roles-dialog-foot") as HTMLElement;
+    expect(within(body).getByRole("list", { name: "Skills" })).toBeTruthy();
+    expect(within(foot).getByRole("button", { name: "Cancel" })).toBeTruthy();
+    expect(within(foot).getByRole("button", { name: "Switch role" })).toBeTruthy();
+
+    fireEvent.click(within(foot).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    fireEvent.click(screen.getByRole("button", { name: "Role for trisha: PM" }));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Reviewer/ }));
+    const again = await screen.findByRole("dialog", { name: "trisha: PM → Reviewer" });
+    fireEvent.keyDown(within(again).getByRole("button", { name: "Cancel" }), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(driver.setJobRole).not.toHaveBeenCalled();
+    expect(driver.sendNote).not.toHaveBeenCalled();
   });
 
   it("an agent whose project link names no Gateway cannot be switched", async () => {

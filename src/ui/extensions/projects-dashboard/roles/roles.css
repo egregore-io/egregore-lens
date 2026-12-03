@@ -742,8 +742,79 @@
 
   /* --- Switch confirmation ---------------------------------------------- */
 
+  /* A real modal (v27 rlSwitch): centred over a dimmed Agents page; the
+     head and the Cancel / Switch row stay put, only the body scrolls. */
+  .lens-roles-dialog-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: var(--lens-z-modal);
+    display: grid;
+    place-items: center;
+    padding: var(--lens-space-6) var(--lens-space-4);
+    background: color-mix(in srgb, var(--lens-chrome-bg) 72%, transparent);
+    backdrop-filter: blur(3px);
+  }
+
   .lens-roles-dialog {
-    inline-size: min(520px, calc(100vw - 2 * var(--lens-space-5)));
+    display: flex;
+    flex-direction: column;
+    inline-size: min(560px, 100%);
+    max-block-size: min(720px, 100%);
+    overflow: hidden;
+    border: var(--lens-border-width) solid var(--lens-border-strong);
+    border-radius: var(--lens-radius-xl);
+    background: var(--lens-bg-primary);
+    color: var(--lens-text-secondary);
+    box-shadow: var(--lens-shadow-popover);
+  }
+
+  .lens-roles-dialog-head {
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--lens-space-2);
+    block-size: 40px;
+    padding: 0 var(--lens-space-2) 0 var(--lens-space-4);
+    border-block-end: var(--lens-border-width) solid var(--lens-border-subtle);
+  }
+
+  .lens-roles-dialog-title {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+    min-inline-size: 0;
+    margin: 0;
+    color: var(--lens-text-primary);
+    font-size: var(--lens-text-sm);
+    font-weight: 510;
+  }
+
+  .lens-roles-dialog-title > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .lens-roles-dialog-title > svg {
+    flex: none;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-roles-dialog-body {
+    flex: 1 1 auto;
+    min-block-size: 0;
+    overflow: auto;
+    padding: var(--lens-space-3) var(--lens-space-4);
+  }
+
+  .lens-roles-dialog-foot {
+    flex: none;
+    display: flex;
+    justify-content: flex-end;
+    gap: var(--lens-space-2);
+    padding: var(--lens-space-2) var(--lens-space-4) var(--lens-space-3);
+    border-block-start: var(--lens-border-width) solid var(--lens-border-subtle);
   }
 
   .lens-roles-dialog-p {

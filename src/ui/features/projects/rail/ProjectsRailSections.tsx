@@ -729,7 +729,7 @@ function ProjectScopedRail({
   ) : null;
 
   return (
-    <ScrollArea className="u-min-h-0 u-flex-1" viewportClassName="u-min-h-0">
+    <ScrollArea className="u-min-h-0 u-flex-1" viewportClassName="u-min-h-0 lens-rail-project-viewport">
       <div className="lens-rail-project-scope u-stack">
         <div className="lens-rail-project-scope-card">
           {/* The project itself is the way back to its dashboard from any

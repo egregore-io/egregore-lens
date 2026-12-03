@@ -107,7 +107,7 @@ describe("file chip reads", () => {
     expect(chip.getAttribute("aria-disabled")).toBeNull();
     expect(within(peek).getByText("14 B")).toBeTruthy();
     expect(within(peek).queryByText("Preview unavailable.")).toBeNull();
-    fireEvent.click(within(peek).getByRole("button", { name: "Open" }));
+    fireEvent.click(within(peek).getByRole("button", { name: "Open in app" }));
     expect(openFile.mock.calls.map(([opened]) => opened)).toEqual([path]);
   });
 
@@ -214,6 +214,6 @@ it.each([
     await within(peek).findByText("fixture bytes");
     expect(readFile).toHaveBeenCalledWith(path, null, 8192, null, canonical, undefined);
   }
-  fireEvent.click(within(peek).getByRole("button", { name: "Open" }));
+  fireEvent.click(within(peek).getByRole("button", { name: "Open in app" }));
   expect(openFile.mock.calls.map(([opened]) => opened)).toEqual([path]);
 });

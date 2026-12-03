@@ -68,10 +68,10 @@ export function ChatCodeBlock(props: ChatCodeBlockProps) {
       if (controller.signal.aborted) return;
       if (
         result.status === "ready" &&
-        typeof result.data.resolvedPath === "string" &&
-        result.data.resolvedPath.trim().length > 0
+        typeof result.data.canonicalPath === "string" &&
+        result.data.canonicalPath.trim().length > 0
       ) {
-        setVerifiedPath(result.data.resolvedPath.trim());
+        setVerifiedPath(result.data.canonicalPath.trim());
       } else {
         setVerifiedPath(null);
       }

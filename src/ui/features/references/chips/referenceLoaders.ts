@@ -99,7 +99,15 @@ export function aliasLoader(
   };
 }
 
-export type FileFacts = { folder: boolean; size: number | null; resolvedPath?: string };
+/**
+ * A file chip's metadata. `resolvedPath` is the WRITTEN candidate that exists
+ * (a bare or punctuated path resolved to its spelling): chips link, open, copy
+ * and peek that spelling. `canonicalPath` is the host's real path for it (a
+ * link's target); it never replaces the spelling (T-312: a link to
+ * ~/.aws/credentials stays the spelled path, and the spelled name decides
+ * the metadata-only rule).
+ */
+export type FileFacts = { folder: boolean; size: number | null; resolvedPath?: string; canonicalPath?: string };
 
 const FOLDER_ERROR = /is a folder|is a directory/i;
 const INVALID_PATH_ERROR = /\bEINVAL\b|invalid path|illegal character/i;
@@ -187,7 +195,7 @@ async function probeFileMetadata(
         data: {
           folder: false,
           size: typeof file?.size_bytes === "number" ? file.size_bytes : null,
-          ...(canonicalPath ? { resolvedPath: canonicalPath } : {}),
+          ...(canonicalPath ? { canonicalPath } : {}),
         },
       };
     } catch (error) {

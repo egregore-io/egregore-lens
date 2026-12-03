@@ -275,17 +275,23 @@ function resolvePython() {
 const legacyChat =
   process.argv.includes("--legacy-chat") || process.env.LENS_LEGACY_CHAT === "1";
 
+// The one Lens app document a workbench window loads: the configured dev server URL in dev,
+// the packaged index.html otherwise. The terminal IPC pins the same entry (T-975 L1).
+const lensAppEntry = isDev
+  ? { devUrl }
+  : { packagedEntry: path.join(rootDir, "dist", "index.html") };
+
 function loadAppWindow(win) {
   const params = new URLSearchParams();
   if (legacyChat) params.set("legacyChat", "1");
   const search = params.toString() ? `?${params.toString()}` : "";
-  if (isDev) {
-    return win.loadURL(`${devUrl}${search}`);
+  if (lensAppEntry.devUrl) {
+    return win.loadURL(`${lensAppEntry.devUrl}${search}`);
   } else {
     const query = search
       ? Object.fromEntries(new URLSearchParams(search.slice(1)))
       : undefined;
-    return win.loadFile(path.join(rootDir, "dist", "index.html"), query ? { query } : undefined);
+    return win.loadFile(lensAppEntry.packagedEntry, query ? { query } : undefined);
   }
 }
 
@@ -448,9 +454,10 @@ function detachBrowserGuestDestroyListener(key) {
 }
 
 createTerminalIpc({
-  // Local shells answer only the main frame of a Lens workbench window (T-975 L1).
-  isTrustedSender: (event) =>
-    workbenchWindows.has(event.sender) && event.senderFrame === event.sender.mainFrame,
+  // Local shells answer only the main frame of a Lens workbench window while it shows the
+  // pinned Lens app document (T-975 L1).
+  isWorkbench: (contents) => workbenchWindows.has(contents),
+  appEntry: lensAppEntry,
 }).install(ipcMain);
 
 ipcMain.handle("lens:browser-resolve-guest", (event, input) => {

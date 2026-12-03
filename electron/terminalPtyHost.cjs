@@ -82,16 +82,22 @@ function createTerminalPtyHost(options = {}) {
   function attach(input) {
     const ownerId = normalizeOwnerId(input?.ownerId);
     const endpointId = normalizeEndpointId(input?.endpointId);
+    // Every attach, warm or cold, must name a supported profile before any handle or replay.
+    const profile = assertSupportedProfile(input?.profile);
     let session = sessions.get(endpointId);
     if (session && session.ownerId !== ownerId) {
       throw new TerminalAccessError(`Terminal endpoint belongs to another window: ${endpointId}`);
     }
+    if (session && session.profile !== profile) {
+      throw new TerminalAccessError(`Terminal endpoint was opened with another profile: ${endpointId}`);
+    }
     if (!session) {
-      const spawnPlan = resolveProfile(input, system);
+      const spawnPlan = resolveProfile(profile, input, system);
       ptyFactory ??= loadNodePty();
       session = createSession({
         endpointId,
         ownerId,
+        profile,
         spawnPlan,
         cols: boundedGeometry(input?.cols) ?? DEFAULT_COLS,
         rows: boundedGeometry(input?.rows) ?? DEFAULT_ROWS,
@@ -133,7 +139,7 @@ function createTerminalPtyHost(options = {}) {
   };
 }
 
-function createSession({ endpointId, ownerId, spawnPlan, cols, rows, maxRingBytes, ptyFactory, remove }) {
+function createSession({ endpointId, ownerId, profile, spawnPlan, cols, rows, maxRingBytes, ptyFactory, remove }) {
   const attachers = new Map();
   const ring = [];
   let ringBytes = 0;
@@ -216,18 +222,23 @@ function createSession({ endpointId, ownerId, spawnPlan, cols, rows, maxRingByte
     remove();
   }
 
-  return { attach, close, ownerId };
+  return { attach, close, ownerId, profile };
 }
 
 // ---------------------------------------------------------------------------------------
 // Profiles: main decides the program, argv, env and cwd.
 
-function resolveProfile(input, system) {
-  const profile = input?.profile;
-  if (profile === USER_SHELL_PROFILE) return resolveUserShellPlan(input, system);
+/** The profiles that may open or reattach an endpoint today; everything else is refused. */
+function assertSupportedProfile(profile) {
+  if (profile === USER_SHELL_PROFILE) return profile;
   if (profile === USER_SHELL_IMPORT_PROFILE) {
     throw new TerminalAccessError("Import from session is not available yet.");
   }
+  throw new TerminalAccessError(`Unknown terminal profile: ${String(profile)}`);
+}
+
+function resolveProfile(profile, input, system) {
+  if (profile === USER_SHELL_PROFILE) return resolveUserShellPlan(input, system);
   throw new TerminalAccessError(`Unknown terminal profile: ${String(profile)}`);
 }
 

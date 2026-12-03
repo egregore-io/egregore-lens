@@ -5,7 +5,10 @@ const os = require("node:os");
 const path = require("node:path");
 const { test, beforeEach, afterEach } = require("node:test");
 const { createTerminalPtyHost, TerminalAccessError } = require("./terminalPtyHost.cjs");
-const { createTerminalIpc, TERMINAL_CHANNELS } = require("./terminalIpc.cjs");
+const { createTerminalIpc, isLensAppDocumentUrl, TERMINAL_CHANNELS } = require("./terminalIpc.cjs");
+
+const DEV_URL = "http://localhost:1421";
+const LENS_URL = "http://localhost:1421/?legacyChat=1";
 
 // ---------------------------------------------------------------------------------------
 // Fixtures: a real temp folder with a home, a listed shell (symlink -> real file), and an
@@ -73,10 +76,17 @@ function hostWith(overrides = {}) {
   return { host, factory };
 }
 
-function fakeWebContents(id) {
+function fakeWebContents(id, url = LENS_URL) {
   const wc = new EventEmitter();
   wc.id = id;
-  wc.mainFrame = { name: `main-${id}` };
+  wc.mainFrame = { name: `main-${id}`, url };
+  // A committed main-frame navigation: Electron may swap the WebFrameMain, then emits
+  // did-navigate. `emit: false` models the window before the event is delivered.
+  wc.navigate = (nextUrl, { newFrame = true, emit = true } = {}) => {
+    if (newFrame) wc.mainFrame = { name: `main-${id}-next`, url: nextUrl };
+    else wc.mainFrame.url = nextUrl;
+    if (emit) wc.emit("did-navigate", {}, nextUrl, 200, "OK");
+  };
   wc.sent = [];
   wc.destroyed = false;
   wc.isDestroyed = () => wc.destroyed;
@@ -92,7 +102,8 @@ function ipcWith(overrides = {}) {
   const factory = fakePtyFactory();
   const windows = new Set();
   const ipc = createTerminalIpc({
-    isTrustedSender: (event) => windows.has(event.sender) && event.senderFrame === event.sender.mainFrame,
+    isWorkbench: (contents) => windows.has(contents),
+    appEntry: { devUrl: DEV_URL },
     createHost: () => createTerminalPtyHost({ ptyFactory: factory, system: system(overrides) }),
   });
   const call = (channel, event, ...args) => ipc.handlers[channel](event, ...args);
@@ -169,6 +180,46 @@ test("only the user-shell profile spawns; import is reserved and refused; others
   assert.equal(host.sessionCount(), 0);
 });
 
+test("a warm endpoint refuses import, unknown and missing profiles: no new handle, no replay", () => {
+  const { host, factory } = hostWith();
+  host.attach({ ownerId: 1, endpointId: "warm", profile: "user-shell" });
+  factory.spawns[0].pty.emit("data", "secret");
+  const frames = [];
+  const onFrame = (frame) => frames.push(frame);
+  for (const [request, message] of [
+    [{ profile: "user-shell-import", importToken: "t" }, /Import from session is not available yet/],
+    [{ profile: "custom" }, /Unknown terminal profile/],
+    [{}, /Unknown terminal profile/],
+  ]) {
+    assert.throws(
+      () => host.attach({ ownerId: 1, endpointId: "warm", onFrame, ...request }),
+      message,
+    );
+  }
+  assert.deepEqual(frames, []);
+  // Same-owner user-shell reattach still works and replays.
+  host.attach({ ownerId: 1, endpointId: "warm", profile: "user-shell", onFrame });
+  assert.deepEqual(frames.map((f) => [f.data, f.replay]), [["secret", true]]);
+  assert.equal(factory.spawns.length, 1);
+});
+
+test("through the IPC, a warm endpoint refuses an unsupported profile with no attach and no replay", () => {
+  const { call, ipc, windows, windowEvent, factory } = ipcWith();
+  const a = fakeWebContents(1);
+  windows.add(a);
+  call("lens:terminal-attach", windowEvent(a), { endpointId: "warm", profile: "user-shell" });
+  factory.spawns[0].pty.emit("data", "secret");
+  const sentBefore = a.sent.length;
+  for (const request of [{ profile: "user-shell-import", importToken: "t" }, { profile: "x" }, {}]) {
+    assert.throws(
+      () => call("lens:terminal-attach", windowEvent(a), { endpointId: "warm", ...request }),
+      TerminalAccessError,
+    );
+  }
+  assert.equal(a.sent.length, sentBefore);
+  assert.equal(ipc.attachCount(), 1);
+});
+
 // ---------------------------------------------------------------------------------------
 // Foreign senders are refused for every handler.
 
@@ -215,7 +266,7 @@ test("a subframe or a non-Lens webContents is refused on every handler", () => {
     endpointId: "local-shell",
     profile: "user-shell",
   });
-  const subframe = { sender: a, senderFrame: { name: "iframe" } };
+  const subframe = { sender: a, senderFrame: { name: "iframe", url: LENS_URL } };
   const guest = fakeWebContents(3); // e.g. a <webview> guest: not a workbench window
   const guestEvent = windowEvent(guest);
 
@@ -259,6 +310,151 @@ test("the owner can reattach (gets the replay), detach, and close; closing its w
   a.destroy();
   assert.equal(factory.spawns[0].killed, true);
   assert.equal(ipc.attachCount(), 0);
+});
+
+// ---------------------------------------------------------------------------------------
+// Admission is per Lens document, not per window.
+
+function allVerbsRefused(call, event, attachId) {
+  assert.throws(
+    () => call("lens:terminal-attach", event, { endpointId: "local-shell", profile: "user-shell" }),
+    TerminalAccessError,
+  );
+  assert.throws(
+    () => call("lens:terminal-attach", event, { endpointId: "fresh", profile: "user-shell" }),
+    TerminalAccessError,
+  );
+  assert.throws(() => call("lens:terminal-input", event, attachId, "id\r"), TerminalAccessError);
+  assert.throws(() => call("lens:terminal-resize", event, attachId, 10, 10), TerminalAccessError);
+  assert.throws(() => call("lens:terminal-detach", event, attachId), TerminalAccessError);
+  assert.throws(() => call("lens:terminal-close", event, "local-shell"), TerminalAccessError);
+}
+
+test("same webContents, foreign document (after did-navigate): every verb refused, no outbound data", () => {
+  const { call, ipc, windows, windowEvent, factory } = ipcWith();
+  const a = fakeWebContents(1);
+  windows.add(a);
+  const { attachId } = call("lens:terminal-attach", windowEvent(a), {
+    endpointId: "local-shell",
+    profile: "user-shell",
+  });
+  const spawn = factory.spawns[0];
+  spawn.pty.emit("data", "before");
+  const sentBefore = a.sent.length;
+
+  a.navigate("https://evil.example/");
+  assert.equal(ipc.attachCount(), 0);
+  allVerbsRefused(call, windowEvent(a), attachId);
+  spawn.pty.emit("data", "after");
+  assert.equal(a.sent.length, sentBefore);
+  assert.deepEqual(spawn.writes, []);
+  assert.equal(spawn.killed, false);
+  assert.equal(factory.spawns.length, 1);
+});
+
+test("same webContents, foreign document before did-navigate arrives: refused and no output (fail closed)", () => {
+  const { call, windows, windowEvent, factory } = ipcWith();
+  const a = fakeWebContents(1);
+  windows.add(a);
+  const { attachId } = call("lens:terminal-attach", windowEvent(a), {
+    endpointId: "local-shell",
+    profile: "user-shell",
+  });
+  const spawn = factory.spawns[0];
+  for (const [url, newFrame] of [
+    ["https://evil.example/", false],
+    ["http://localhost:1421/other.html", true],
+    ["http://localhost:1422/", true],
+    ["http://127.0.0.1:1421/", true],
+    ["file:///tmp/index.html", true],
+    ["about:blank", true],
+    ["", true],
+  ]) {
+    const sentBefore = a.sent.length;
+    a.navigate(url, { newFrame, emit: false });
+    allVerbsRefused(call, windowEvent(a), attachId);
+    spawn.pty.emit("data", `leak ${url}`);
+    assert.equal(a.sent.length, sentBefore, url);
+  }
+  assert.deepEqual(spawn.writes, []);
+});
+
+test("a trusted same-window reload retires the old document's handles and reattaches with replay", () => {
+  const { call, ipc, windows, windowEvent, factory } = ipcWith();
+  const a = fakeWebContents(1);
+  windows.add(a);
+  const old = call("lens:terminal-attach", windowEvent(a), {
+    endpointId: "local-shell",
+    profile: "user-shell",
+  });
+  const spawn = factory.spawns[0];
+  spawn.pty.emit("data", "prompt$ ");
+
+  a.navigate(LENS_URL); // reload: same Lens entry, new document
+  assert.equal(ipc.attachCount(), 0);
+  // The old document's attach id is dead: no input, no resize, no output.
+  call("lens:terminal-input", windowEvent(a), old.attachId, "stale\r");
+  call("lens:terminal-resize", windowEvent(a), old.attachId, 50, 10);
+  assert.deepEqual(spawn.writes, []);
+  assert.deepEqual(spawn.resizes, []);
+
+  const fresh = call("lens:terminal-attach", windowEvent(a), {
+    endpointId: "local-shell",
+    profile: "user-shell",
+  });
+  assert.equal(factory.spawns.length, 1);
+  assert.equal(spawn.killed, false);
+  const replay = outputFrames(a).filter((f) => f.attachId === fresh.attachId);
+  assert.deepEqual(replay.map((f) => [f.data, f.replay]), [["prompt$ ", true]]);
+
+  spawn.pty.emit("data", "live");
+  const live = outputFrames(a).filter((f) => f.data === "live");
+  assert.deepEqual(live.map((f) => f.attachId), [fresh.attachId]);
+  call("lens:terminal-input", windowEvent(a), fresh.attachId, "ls\r");
+  assert.deepEqual(spawn.writes, ["ls\r"]);
+});
+
+test("a renderer crash retires the document's handles; the PTY survives for the next document", () => {
+  const { call, ipc, windows, windowEvent, factory } = ipcWith();
+  const a = fakeWebContents(1);
+  windows.add(a);
+  call("lens:terminal-attach", windowEvent(a), { endpointId: "s", profile: "user-shell" });
+  a.emit("render-process-gone", {}, { reason: "crashed" });
+  assert.equal(ipc.attachCount(), 0);
+  assert.equal(factory.spawns[0].killed, false);
+  call("lens:terminal-attach", windowEvent(a), { endpointId: "s", profile: "user-shell" });
+  assert.equal(factory.spawns.length, 1);
+});
+
+test("the pinned entry: exact dev origin+path, or the packaged index.html; query and hash may vary", () => {
+  const dev = { devUrl: "http://localhost:1421" };
+  assert.equal(isLensAppDocumentUrl("http://localhost:1421/", dev), true);
+  assert.equal(isLensAppDocumentUrl("http://localhost:1421/?legacyChat=1#x", dev), true);
+  for (const url of [
+    "http://localhost:1421/index.html",
+    "http://localhost:1421/assets/x.html",
+    "https://localhost:1421/",
+    "http://user:pw@localhost:1421/",
+    "http://localhost:14210/",
+    "file:///srv/lens/dist/index.html",
+    "not a url",
+    undefined,
+  ]) {
+    assert.equal(isLensAppDocumentUrl(url, dev), false, String(url));
+  }
+  const packaged = { packagedEntry: "/srv/lens/dist/index.html" };
+  assert.equal(isLensAppDocumentUrl("file:///srv/lens/dist/index.html", packaged), true);
+  assert.equal(isLensAppDocumentUrl("file:///srv/lens/dist/index.html?legacyChat=1", packaged), true);
+  for (const url of [
+    "file:///srv/lens/dist/other.html",
+    "file:///tmp/index.html",
+    "file://evil-host/srv/lens/dist/index.html",
+    "http://localhost:1421/",
+  ]) {
+    assert.equal(isLensAppDocumentUrl(url, packaged), false, url);
+  }
+  assert.equal(isLensAppDocumentUrl("http://localhost:1421/", {}), false);
+  assert.throws(() => createTerminalIpc({ isWorkbench: () => true, appEntry: {} }), /pinned Lens app entry/);
 });
 
 test("install registers exactly the terminal channels", () => {

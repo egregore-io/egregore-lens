@@ -848,6 +848,7 @@ describe("registerManifestPlugins", () => {
     ).toBe("under");
     expect(registered!.commands.map((command) => command.id)).toEqual([
       "lens.nexus:open-dashboard",
+      "lens.nexus:open-links",
     ]);
     expect(loader).not.toHaveBeenCalled();
   });

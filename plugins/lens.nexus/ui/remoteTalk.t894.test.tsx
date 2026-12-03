@@ -26,11 +26,14 @@ import { createWaitingRequestSource } from "./waitingRequests";
 import { resolveCurrentAgentOpenAuthority } from "./components/AgentContextMenu";
 import { NewChannelModal } from "./components/NewChannelModal";
 import { PeerLinksView } from "./components/PeerLinksView";
+import { makeRailSection } from "./components/RailSection";
+import { makeConversationHeader } from "./conversationHeader";
 import {
   classifySideChatBinding,
   exactAgentParamsAgree,
   exactAgentSideChatBinding,
 } from "./exactAgentSideChat";
+import { createNexusAgentPeekSession, type NexusAgentPeekRuntime } from "./nexusAgentPeek";
 import { NexusUi } from "./runtime";
 import type { NexusSnapshot } from "./store";
 
@@ -239,6 +242,8 @@ describe("T-894 remote agent model, rail ordering, and invite preview", () => {
         node: "laptop",
       },
       turnActive: false,
+      workingSince: null,
+      now: 0,
       face: "chat",
       setFace: vi.fn(),
       onInterrupt: vi.fn(),
@@ -630,6 +635,8 @@ describe("T-894 Talk-only chat chips, owner attribution, and Pliny owner-only pe
       member: REMOTE_ONLINE,
       runtime: null,
       turnActive: false,
+      workingSince: null,
+      now: 0,
       face: "chat",
       setFace: vi.fn(),
       onInterrupt: vi.fn(),
@@ -642,6 +649,8 @@ describe("T-894 Talk-only chat chips, owner attribution, and Pliny owner-only pe
       member: LOCAL_SAME_IDS,
       runtime: null,
       turnActive: false,
+      workingSince: null,
+      now: 0,
       face: "chat",
       setFace: vi.fn(),
       onInterrupt: vi.fn(),
@@ -865,5 +874,127 @@ describe("T-894 Talk-only chat chips, owner attribution, and Pliny owner-only pe
         { text: "/compact", draftKey: 1, draftRevision: 1 },
       ),
     ).toThrow(/remote peer/i);
+  });
+
+  it("preserves node in conversationHeader and nexusAgentPeek openMain, and falls back to runtime.harness in RailSection when member.agent is other", () => {
+    const gatewayUrl = "http://127.0.0.1:8795";
+    const snapshot: NexusSnapshot = {
+      status: {
+        configured: true,
+        connected: true,
+        gatewayUrl,
+        writeAuthenticated: true,
+      },
+      members: [
+        LOCAL_SAME_IDS,
+        REMOTE_ONLINE,
+        {
+          agentId: "a_other",
+          name: "mira",
+          sessionId: "s_mira0001",
+          agent: "other",
+          role: null,
+          presence: "online",
+          currentWork: null,
+        },
+      ],
+      threads: [],
+      runtimes: [
+        {
+          agentId: "a_other",
+          runtimeId: "s_mira0001",
+          active: true,
+          presence: "online",
+          harness: "claude",
+          transport: "pty",
+        },
+      ],
+      avatars: new Map(),
+      conversationRevisions: {},
+      errors: {},
+      loading: false,
+    };
+
+    const memberForAgentSpy = vi.fn((target: string, authority?: { agentId: string; sessionId: string; gatewayUrl?: string; node?: string }) =>
+      NexusUi.prototype.memberForAgent.call({ store: { getSnapshot: () => snapshot } } as unknown as NexusUi, target, authority),
+    );
+    const headerFactory = makeConversationHeader({
+      store: { getSnapshot: () => snapshot, subscribe: () => () => {} },
+      laneSourceCurrent: () => true,
+      memberForAgent: memberForAgentSpy,
+    } as unknown as NexusUi);
+    const remoteHeader = headerFactory({
+      surfaceInstanceId: "pane-remote",
+      params: {
+        mode: "session",
+        target: "bob@laptop",
+        agentId: "a_shared",
+        sessionId: "s_shared",
+        gatewayUrl,
+        node: "laptop",
+      },
+    }).getSnapshot();
+    expect(remoteHeader?.title).toBe("bob@laptop");
+    expect(memberForAgentSpy).toHaveBeenCalledWith("bob@laptop", {
+      agentId: "a_shared",
+      sessionId: "s_shared",
+      gatewayUrl,
+      node: "laptop",
+    });
+
+    const openAgentSession = vi.fn();
+    const peekRuntime: NexusAgentPeekRuntime = {
+      store: {
+        getSnapshot: () => snapshot,
+        subscribe: () => () => {},
+      },
+      sessionStream: {
+        getSnapshot: () => ({ rows: new Map(), queueCommands: new Map() }) as never,
+        subscribe: () => () => {},
+      },
+      hookRequests: {
+        watchLane: () => () => {},
+        forLane: () => [],
+        subscribe: () => () => {},
+        reply: vi.fn() as never,
+        alwaysAllow: vi.fn() as never,
+      },
+      identityName: () => "Earl",
+      sessionLaneKey: () => `${gatewayUrl}\na_shared\ns_shared`,
+      sessionConversationRows: () => [],
+      send: vi.fn(async () => undefined),
+      openAgentSession,
+    };
+    const peekSession = createNexusAgentPeekSession(
+      peekRuntime,
+      "bob@laptop",
+      { gatewayUrl, agentId: "a_shared", sessionId: "s_shared" },
+      (snap) => snap.members.find((m) => m.name === "bob@laptop") ?? null,
+    );
+    peekSession.getSnapshot()?.openMain?.();
+    expect(openAgentSession).toHaveBeenCalledWith("bob@laptop", {
+      agentId: "a_shared",
+      sessionId: "s_shared",
+      node: "laptop",
+    });
+
+    const railUi = {
+      store: {
+        getSnapshot: () => snapshot,
+        subscribe: () => () => {},
+        refresh: vi.fn(),
+      },
+      ctx: {
+        storage: { get: (_key: string, fallback: unknown) => fallback, set: vi.fn() },
+        fail: vi.fn(),
+      },
+      onArchiveChange: () => () => {},
+      archivedThreadNames: () => new Set<string>(),
+      openConversation: vi.fn(),
+      openAgentSession: vi.fn(),
+    } as unknown as NexusUi;
+    const Rail = makeRailSection(railUi);
+    render(<Rail />);
+    expect(screen.getByText(/Claude Code \/ s_mira00/)).toBeTruthy();
   });
 });

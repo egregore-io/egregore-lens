@@ -8,6 +8,7 @@ import {
   harnessKind,
   isLivePresence,
   machineSubagentsFromSnapshot,
+  remoteNodeOf,
   shortSession,
   visibleMembers,
   type RunningSubagentItem,
@@ -395,35 +396,39 @@ function HarnessStatusView({
       <div className="nx-dash-sect">
         <h3>Agents on {descriptor.name}</h3>
         {members.length ? (
-          members.map((member) => (
-            <button
-              type="button"
-              className="nx-admin-row nx-admin-agent"
-              key={`${member.agentId ?? "agent"}:${member.sessionId}`}
-              onClick={() =>
-                ui.openAgentSession(member.name, {
-                  agentId: member.agentId ?? "",
-                  sessionId: member.sessionId,
-                })
-              }
-            >
-              <span className="nx-agent-av">
-                <Identicon name={member.name} />
-              </span>
-              <b>{member.name}</b>
-              <code>{shortSession(member.sessionId)}</code>
-              <span className="nx-admin-spacer" />
-              {!snapshot.gatewayOffline && <>
-              <Presence on={isLivePresence(member.presence)} />
-              <span className="nx-state nx-state-active">
-                {member.presence === "busy"
-                  ? "busy"
-                  : isLivePresence(member.presence)
-                    ? "active"
-                    : "idle"}
-              </span></>}
-            </button>
-          ))
+          members.map((member) => {
+            const remoteNode = remoteNodeOf(member);
+            return (
+              <button
+                type="button"
+                className="nx-admin-row nx-admin-agent"
+                key={`${member.agentId ?? "agent"}:${member.sessionId}`}
+                onClick={() =>
+                  ui.openAgentSession(member.name, {
+                    agentId: member.agentId ?? "",
+                    sessionId: member.sessionId,
+                    ...(remoteNode ? { node: remoteNode } : {}),
+                  })
+                }
+              >
+                <span className="nx-agent-av">
+                  <Identicon name={member.name} />
+                </span>
+                <b>{member.name}</b>
+                <code>{shortSession(member.sessionId)}</code>
+                <span className="nx-admin-spacer" />
+                {!snapshot.gatewayOffline && <>
+                <Presence on={isLivePresence(member.presence)} />
+                <span className="nx-state nx-state-active">
+                  {member.presence === "busy"
+                    ? "busy"
+                    : isLivePresence(member.presence)
+                      ? "active"
+                      : "idle"}
+                </span></>}
+              </button>
+            );
+          })
         ) : (
           <div className="nx-admin-row">
             No agents currently bound to this harness

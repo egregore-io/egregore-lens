@@ -45,6 +45,7 @@ import {
   agentActivityLine,
   filterAndSortMembers,
   groupUnlinkedThreads,
+  harnessLabel,
   isLivePresence,
   isRemoteMember,
   isUnreachablePresence,
@@ -831,6 +832,18 @@ function EditChannelModal({
   );
 }
 
+function railHarnessDisplay(member: NexusMember, runtime: NexusRuntime | null): string {
+  const memberHarness = member.agent?.trim() ?? "";
+  if (memberHarness && memberHarness.toLowerCase() !== "other") {
+    return harnessLabel(memberHarness);
+  }
+  const runtimeHarness = runtime?.harness?.trim() ?? "";
+  if (runtimeHarness && runtimeHarness.toLowerCase() !== "other") {
+    return harnessLabel(runtimeHarness);
+  }
+  return memberHarness || runtimeHarness || "other";
+}
+
 function AgentRow({
   member,
   runtime = null,
@@ -988,7 +1001,7 @@ function AgentRow({
                 )}
               </span>
               <span className="nx-sess-sub">
-                {member.agent} / {shortSession(member.sessionId)}
+                {railHarnessDisplay(member, runtime)} / {shortSession(member.sessionId)}
               </span>
               {!readOnly && unreachable ? (
                 <span

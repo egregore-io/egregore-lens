@@ -1,5 +1,5 @@
 import type { AgentHealthAlert } from "@/ports/attention";
-import { harnessLabel, visibleMembers, type NexusMember } from "./model";
+import { harnessLabel, remoteNodeOf, visibleMembers, type NexusMember } from "./model";
 import { NEXUS_AGENT_LINK_KIND } from "./projectNexusLinkWrite";
 import type { NexusUi } from "./runtime";
 import { HarnessMark } from "./shared";
@@ -114,7 +114,12 @@ export function createAgentHealthSource(ui: NexusUi) {
             if (!current || current.agent === "human" || healthKind(current.presence) === null) return;
             const currentSessionId = current.sessionId?.trim();
             if (!current.agentId || !currentSessionId) return;
-            ui.openConversation("session", current.name, { agentId: current.agentId, sessionId: currentSessionId });
+            const currentNode = remoteNodeOf(current);
+            ui.openConversation("session", current.name, {
+              agentId: current.agentId,
+              sessionId: currentSessionId,
+              ...(currentNode ? { node: currentNode } : {}),
+            });
           },
         } : {}),
       }];

@@ -17,7 +17,7 @@ import type {
   LaneHookRequest,
   RuleDispatchOutcome,
 } from "./hookRequests";
-import type { NexusMember, NexusStatus } from "./model";
+import { remoteNodeOf, type NexusMember, type NexusStatus } from "./model";
 import { parseTaskDiscussion } from "./messageThread";
 import { hasPastedContentWrapper, unwrapPastedContent } from "./pastedContent";
 import { sessionDelivery } from "./laneInbox";
@@ -94,7 +94,7 @@ export type NexusAgentPeekRuntime = {
   ): Promise<void>;
   openAgentSession(
     target: string | undefined,
-    authority?: { agentId: string; sessionId: string },
+    authority?: { agentId: string; sessionId: string; node?: string },
   ): void;
 };
 
@@ -563,9 +563,11 @@ export function createNexusAgentPeekSession(
         ) {
           return;
         }
+        const currentNode = remoteNodeOf(currentMember);
         runtime.openAgentSession(currentMember.name, {
           agentId: authority.agentId,
           sessionId: authority.sessionId,
+          ...(currentNode ? { node: currentNode } : {}),
         });
       },
     };

@@ -41,7 +41,7 @@ function setup(mode: string | null = "gateway", rejectPact = false) {
 
 it("mounts with no local PACT event capability and keeps live subscriptions", () => {
   const { ui, on } = setup("gateway", true);
-  expect(on.mock.calls.map(([stream]) => stream)).toEqual(["fleet", "session-stream"]);
+  expect(on.mock.calls.map(([stream]) => stream)).toEqual(["hook-requests", "fleet", "session-stream"]);
   ui.dispose();
 });
 

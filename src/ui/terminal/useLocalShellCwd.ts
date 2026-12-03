@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import { useLensRuntimeOptional } from "@/runtime";
 import type { SessionMeta } from "@/runtime/types/sessions";
 import { useSessionStore as useSessionSliceStore } from "@/stores/session/store/sessionStore";
@@ -37,49 +38,85 @@ export function useActiveShellProjectId(
 }
 
 /**
- * The folder the user's own Shell starts in: the active project's folder, picked by the same
- * rule Coding Mode uses (its primary repo, else its first linked repo or folder). `null` when
- * there is no project or it links no folder — the terminal host then starts in the home folder.
+ * Where the user's own Shell starts. `pending` while the active project's folder is being read
+ * (openers must wait: opening now would pin a home shell, since there is one shell per folder);
+ * `ready` with the folder, or with `null` — home — only when there is no project, the project
+ * links no folder, or the read failed.
  */
-export function useLocalShellCwd(): string | null {
+export type LocalShellCwd =
+  | Readonly<{ status: "pending" }>
+  | Readonly<{ status: "ready"; cwd: string | null }>;
+
+export const LOCAL_SHELL_CWD_PENDING_REASON = "Finding the project folder…";
+
+const PENDING: LocalShellCwd = Object.freeze({ status: "pending" });
+const HOME: LocalShellCwd = Object.freeze({ status: "ready", cwd: null });
+
+/**
+ * The folder the user's own Shell starts in: the active project's folder, picked by the same
+ * rule Coding Mode uses (its primary repo, else its first linked repo or folder). It is read
+ * again whenever the backend reports that project changed (a folder linked or detached).
+ */
+export function useLocalShellCwd(): LocalShellCwd {
   return useLocalShellCwdFor(useLayoutPortOptional());
 }
 
 /** Same as `useLocalShellCwd`, for a component that already holds the layout port. */
 export function useLocalShellCwdFor(
   layout: { state?: LayoutPort["state"] } | null,
-): string | null {
+): LocalShellCwd {
   const projectId = useActiveShellProjectId(layout);
   const runtime = useLensRuntimeOptional();
-  const [resolved, setResolved] = useState<{ projectId: string; cwd: string | null } | null>(
-    null,
-  );
+  // Bumped when the backend reports this project changed: the folder is read again, and the
+  // shell's cwd is pending until that read settles (never a detached folder).
+  const [generation, setGeneration] = useState(0);
+  const [resolved, setResolved] = useState<
+    { projectId: string; generation: number; cwd: string | null } | null
+  >(null);
+
+  useEffect(() => {
+    if (!projectId) return undefined;
+    const onChanged = (event: Event) => {
+      const detail = (event as CustomEvent<unknown>).detail;
+      const id =
+        detail && typeof detail === "object" ? (detail as { id?: unknown }).id : undefined;
+      if (typeof id === "string" && id !== projectId) return;
+      setGeneration((value) => value + 1);
+    };
+    window.addEventListener(LENS_PROJECTS_REFRESH_EVENT, onChanged);
+    return () => window.removeEventListener(LENS_PROJECTS_REFRESH_EVENT, onChanged);
+  }, [projectId]);
 
   useEffect(() => {
     if (!projectId || !runtime) return undefined;
     let cancelled = false;
+    const settle = (cwd: string | null) => {
+      if (cancelled) return;
+      setResolved((prev) =>
+        prev?.projectId === projectId && prev.generation === generation && prev.cwd === cwd
+          ? prev
+          : { projectId, generation, cwd },
+      );
+    };
     Promise.resolve()
       .then(() => runtime.projects.get(projectId))
       .then(
         (detail) => {
-          if (cancelled) return;
           const resource = defaultCodingRepoResource(detail?.resources ?? []);
-          const cwd = codingResourcePath(resource) || null;
-          setResolved((prev) =>
-            prev?.projectId === projectId && prev.cwd === cwd ? prev : { projectId, cwd },
-          );
+          settle(codingResourcePath(resource) || null);
         },
-        () => {
-          if (cancelled) return;
-          setResolved((prev) =>
-            prev?.projectId === projectId && prev.cwd === null ? prev : { projectId, cwd: null },
-          );
-        },
+        () => settle(null),
       );
     return () => {
       cancelled = true;
     };
-  }, [projectId, runtime]);
+  }, [projectId, runtime, generation]);
 
-  return projectId && resolved?.projectId === projectId ? resolved.cwd : null;
+  return useMemo<LocalShellCwd>(() => {
+    if (!projectId) return HOME;
+    // No runtime to read the project with: nothing will ever settle, so use home.
+    if (!runtime) return HOME;
+    if (resolved?.projectId !== projectId || resolved.generation !== generation) return PENDING;
+    return resolved.cwd ? { status: "ready", cwd: resolved.cwd } : HOME;
+  }, [generation, projectId, resolved, runtime]);
 }

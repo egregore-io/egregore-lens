@@ -1,8 +1,9 @@
 // The ticket's INDIVIDUAL header (docs/contracts/surface-frame.md; surface
 // header v2, screens 1, 3 and 8). The frame draws it in the rail tab and in
-// the pop-up: status ring and number as identity, then the title (it leaves
-// first when narrow), the assignee chip, the priority and Edit. Pop out is
-// the frame's control; the ticket supplies only what it does.
+// the pop-up: status ring and number as identity, then the assignee chip,
+// the priority and the actions. The title is not in this line: the ticket
+// shows it once, as its heading (gate 2 fix 7). Pop out is the frame's
+// control; the ticket supplies only what it does.
 import { createContext, type ReactNode } from "react";
 import { ArrowUpRight, Clock, PanelRight, Pencil, User } from "lucide-react";
 import { Identicon } from "@/ui/design/primitives";
@@ -51,7 +52,6 @@ export function ticketHeaderDeclaration({
       title: task.ref ?? title,
     },
     items: [
-      { id: "title", label: title, display: "text", fold: 1, grow: true },
       {
         id: "assignee",
         label: owner || "no owner",

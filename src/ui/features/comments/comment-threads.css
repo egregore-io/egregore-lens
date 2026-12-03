@@ -1099,6 +1099,8 @@
     grid-template-columns: minmax(0, 1fr);
     gap: var(--lens-space-1);
     min-width: 0;
+    /* The reply row lays itself out by the reply's own width (gate 2 fix 6). */
+    container: lens-comment-reply / inline-size;
   }
 
   .lens-comments-reply-row {
@@ -1155,6 +1157,22 @@
     margin: 0;
     color: var(--lens-text-muted);
     font-size: var(--lens-text-xs);
+  }
+
+  /* Narrow (a ticket in the right rail): two rows. The field takes the whole
+     first row; @, the recipient (with its name) and Send follow on the second. */
+  @container lens-comment-reply (max-width: 30rem) {
+    .lens-comments-reply-row {
+      flex-wrap: wrap;
+    }
+
+    .lens-comments-reply-row > .lens-comments-reply-input {
+      flex: 1 1 100%;
+    }
+
+    .lens-comments-reply-row > .lens-comments-send {
+      margin-inline-start: auto;
+    }
   }
 
   /* A Board card: the reply hint is one word, the recipient its avatar. */

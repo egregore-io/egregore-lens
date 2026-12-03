@@ -55,6 +55,20 @@ describe("the project toolbar's quick pills", () => {
     ]) expect(declarations(selector)).toContain("flex-wrap: nowrap");
   });
 
+  // Bob's hold (4e81f359): the list shows its one-menu Filter only under the
+  // `abl` container query, which the toolbar turns off; folded pills live in
+  // that menu, so the toolbar must show Filter itself. Checked in Chromium on
+  // the real stylesheets: display none at 4e81f359, block now at 1280/960/420.
+  it("show the Filter menu in the toolbar, whatever the list's container query does", () => {
+    const list = readFileSync(join(process.cwd(), "src/ui/extensions/action-board/action-board-list.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+    // The dependency this guards: outside a narrow `abl` container the list hides it.
+    expect(list).toMatch(/\.lens-abl-flwrap\[data-all\]\s*\{\s*display:\s*none;?\s*\}/);
+    const shown = declarations('.lens-board-project-toolbar .lens-abl-filters[data-variant="toolbar"] .lens-abl-flwrap[data-all]');
+    expect(shown).toContain("display: block");
+    // No other rule of the toolbar hides it.
+    expect(css).not.toMatch(/lens-board-project-toolbar[^{}]*lens-abl-flwrap[^{}]*\{[^}]*display:\s*none/);
+  });
+
   it("count the pills that fit, in order, after All, Filter and Clear", () => {
     expect(pillsThatFit(500, 146, 6, [80, 80, 80, 80])).toBe(4);
     expect(pillsThatFit(300, 146, 6, [80, 80, 80, 80])).toBe(1);

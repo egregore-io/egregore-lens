@@ -954,11 +954,14 @@ function ProjectToolbar({ project, params, writeParams, items, filter, setFilter
           ))}
         </div>
       ) : null}
-      <button type="button" className="lens-board-new-btn" title="New ticket" aria-label="New ticket"
-        disabled={!openSurface}
-        onClick={() => openSurface?.("lens.action-board", "action-board-new", { projectId: project.id, project: project.name, trackId })}>
-        <Plus aria-hidden="true" className="lens-board-rail-heading-glyph" />
-      </button>
+      {/* In Ideas the only way in is the jot box (gate 2, fix 5): no New ticket there. */}
+      {route.view === "ideas" && route.routeTrack !== "overview" ? null : (
+        <button type="button" className="lens-board-new-btn" title="New ticket" aria-label="New ticket"
+          disabled={!openSurface}
+          onClick={() => openSurface?.("lens.action-board", "action-board-new", { projectId: project.id, project: project.name, trackId })}>
+          <Plus aria-hidden="true" className="lens-board-rail-heading-glyph" />
+        </button>
+      )}
     </div>
   );
 }

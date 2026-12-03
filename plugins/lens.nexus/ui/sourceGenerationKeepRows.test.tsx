@@ -33,6 +33,7 @@ function harness() {
     historyError: null as string | null,
     earlier: null as null | ((args: HistoryArgs) => Promise<unknown>),
     cached: false,
+    holdHistory: null as Promise<void> | null,
   };
   const earlierCalls: HistoryArgs[] = [];
   const page = () => ({ events: state.revisions.map(savedRow), head: { root_id: "file", revision: Math.max(...state.revisions) },
@@ -56,6 +57,11 @@ function harness() {
       if (args?.direction === "before" && args.anchorRowId && state.earlier) {
         earlierCalls.push(args);
         return state.earlier(args);
+      }
+      if (state.holdHistory) {
+        const held = state.holdHistory;
+        state.holdHistory = null;
+        await held;
       }
       if (state.historyError) {
         const message = state.historyError;
@@ -312,5 +318,32 @@ it("Bob's control 5: with the status reply held through a rotation, pushed rows 
   push({ id: "pushed-after", text: "pushed after proof" }, "g2");
   await vi.waitFor(() => expect(rows(ui, key)).toContain("pushed-after"), { timeout: 4_000, interval: 25 });
   expect(rows(ui, key)).not.toContain("pushed-g2");
+  release();
+}, 20_000);
+
+it("Bob's control 6: g2 published under a different viewer; before the first g2 reread a delayed g1 push cannot settle", async () => {
+  const { state, push, ui } = make();
+  const { key, release } = await hydrate(ui);
+  state.observeGeneration = "g2";
+  await ui.refreshSessionDelta("one", authority).catch(() => undefined);
+  // Hold the first g2 history reread so the interval between proof and reread stays open.
+  let releaseReread!: () => void;
+  const rereadHeld = new Promise<void>((resolve) => { releaseReread = resolve; });
+  state.operator = "viewer-b";
+  state.statusGeneration = "g2";
+  state.holdHistory = rereadHeld;
+  await ui.store.refresh();
+  // Proof released the hold. A delayed g1 push (row and receipt-like) arrives before any g2 read settles.
+  push({ id: "late-g1", text: "late under g1" }, "g1");
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(rows(ui, key)).not.toContain("late-g1");
+  // The reread completes under g2 for viewer B; the late g1 row still never appears.
+  releaseReread();
+  await vi.waitFor(() => expect(rows(ui, key).length).toBeGreaterThan(0), { timeout: 8_000, interval: 50 });
+  push({ id: "late-g1-again", text: "late under g1 again" }, "g1");
+  push({ id: "fresh-g2", text: "fresh under g2" }, "g2");
+  await vi.waitFor(() => expect(rows(ui, key)).toContain("fresh-g2"), { timeout: 4_000, interval: 25 });
+  expect(rows(ui, key)).not.toContain("late-g1");
+  expect(rows(ui, key)).not.toContain("late-g1-again");
   release();
 }, 20_000);

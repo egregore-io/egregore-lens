@@ -1057,6 +1057,16 @@ export class NexusUi {
           !this.fencedGenerations.has(nextSourceGeneration));
         if (releases) {
           this.releaseGenerationHold(nextSourceGeneration);
+          if (nextSourceGeneration !== "") {
+            // Admit the published generation NOW, not at the first reread: the replaced witness
+            // (g1) is retired at the moment of proof, so a delayed g1 push or read result can
+            // neither settle nor be marked caller-current under the newly proved viewer.
+            if (pending.witness && pending.witness !== nextSourceGeneration) this.fenceGeneration(pending.witness);
+            this.sessionSourceGeneration = nextSourceGeneration;
+            this.sessionStream.invalidateCallerCorrelations();
+            this.sessionModels.invalidateCallerCorrelations();
+            this.pendingSessionMutations = [];
+          }
           this.scheduleGatewayHistoryPoll();
         }
       }

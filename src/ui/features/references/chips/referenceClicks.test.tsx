@@ -57,6 +57,9 @@ const layout = vi.hoisted(() => ({
     regions: {
       right: { id: "right", mode: "open", tree: { type: "leaf", id: "r1", surfaceId: "channel", surfaceIds: ["channel"], tabs: ["channel"] } },
       main: { id: "main", mode: "open", tree: null },
+      // A production layout always carries every region (the file Open walks them).
+      left: { id: "left", mode: "closed", tree: null },
+      bottom: { id: "bottom", mode: "closed", tree: null },
     },
     floating: [],
     activeSurfaceId: "channel",
@@ -382,8 +385,7 @@ describe("the right-click menu, the same for every kind", () => {
     expect(scopedOpened).toEqual([{ target: "Nexus" }, { target: "neon" }, { target: "ab".repeat(16) }]);
     expect(await menuOf(chip("file"))).toEqual(["Open file", "Copy link", "Copy path"]);
     pick("Open file");
-    await settle();
-    expect(calls.files).toEqual(["/home/u/proj/app.ts"]);
+    await waitFor(() => expect(calls.files).toEqual(["/home/u/proj/app.ts"]));
     expect(noSplit()).toBe(true);
   });
 

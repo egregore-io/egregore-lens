@@ -144,6 +144,45 @@ export function exactAgentSideChatTarget(
   projectId?: string,
 ): ProjectIntegrationOpenTarget {
   const node = identity.node?.trim().toLowerCase() || undefined;
+  if (node) {
+    return {
+      extensionId: NEXUS_PLUGIN_ID,
+      surfaceId: NEXUS_SIDE_CHAT_SURFACE_ID,
+      params: {
+        mode: "dm",
+        target: name,
+        agentId: identity.agentId,
+        sessionId: identity.sessionId,
+        gatewayUrl: identity.gatewayUrl,
+        node,
+        ...(projectId ? { projectId } : {}),
+      },
+      title: conversationTitle("dm", name),
+      chatBinding: {
+        resolverId: NEXUS_CONVERSATION_RESOLVER_ID,
+        target: {
+          mode: "dm",
+          target: name,
+          agentId: identity.agentId,
+          sessionId: identity.sessionId,
+          gatewayUrl: identity.gatewayUrl,
+          node,
+        },
+        bindingRef: {
+          subject: {
+            kind: "lens.plugins.nexus.dm",
+            id: name,
+            label: `\u2709 ${name}`,
+          },
+          title: conversationTitle("dm", name),
+        },
+        metadata: {
+          mode: "dm",
+          source: "nexus",
+        },
+      },
+    };
+  }
   return {
     extensionId: NEXUS_PLUGIN_ID,
     surfaceId: NEXUS_SIDE_CHAT_SURFACE_ID,
@@ -153,7 +192,6 @@ export function exactAgentSideChatTarget(
       agentId: identity.agentId,
       sessionId: identity.sessionId,
       gatewayUrl: identity.gatewayUrl,
-      ...(node ? { node } : {}),
       ...(projectId ? { projectId } : {}),
     },
     title: conversationTitle("session", name),

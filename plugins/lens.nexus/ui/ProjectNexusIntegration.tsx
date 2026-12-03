@@ -138,7 +138,7 @@ export type ProjectNexusUi = {
   sessionStream?: Pick<NexusSessionStreamStore, "getSnapshot" | "subscribe" | "isQueueCommandDismissed">;
   sessionLaneKey?: (
     target: string,
-    authority?: { agentId: string; sessionId: string; gatewayUrl?: string },
+    authority?: { agentId: string; sessionId: string; gatewayUrl?: string; node?: string },
   ) => string;
   /** Create a channel on the connected Gateway (used by the project Channels `+`). */
   createThread?(
@@ -158,11 +158,11 @@ export type ProjectNexusUi = {
   /** Agent context menu actions (shared with the Nexus rail). */
   openAgentSession?(
     target: string | undefined,
-    authority?: { agentId: string; sessionId: string; gatewayUrl?: string },
+    authority?: { agentId: string; sessionId: string; gatewayUrl?: string; node?: string },
   ): void;
   openAgentSessionInRail?(
     target: string | undefined,
-    authority?: { agentId: string; sessionId: string; gatewayUrl?: string },
+    authority?: { agentId: string; sessionId: string; gatewayUrl?: string; node?: string },
   ): void;
   openSideChat?(
     mode: "session" | "thread" | "dm",
@@ -171,7 +171,7 @@ export type ProjectNexusUi = {
     view?: "brief",
     options?: {
       placement?: "tab" | "split";
-      authority?: { agentId: string; sessionId: string; gatewayUrl?: string };
+      authority?: { agentId: string; sessionId: string; gatewayUrl?: string; node?: string };
       moveToRegion?: boolean;
     },
   ): void;
@@ -1562,7 +1562,7 @@ function ProjectNexusLinksView({
                   if (typeof ui.openAgentSessionInRail === "function") {
                     ui.openAgentSessionInRail(target.name, target.authority);
                   } else if (typeof ui.openSideChat === "function") {
-                    ui.openSideChat("session", target.name, undefined, undefined, {
+                    ui.openSideChat(isRemoteMember(member) ? "dm" : "session", target.name, undefined, undefined, {
                       authority: target.authority,
                       moveToRegion: true,
                     });
@@ -1772,6 +1772,7 @@ function LinkedAgentRow({
   const contextMenu =
     agentMenuEnabled && member && !cached ? (
       <AgentContextMenuContent
+        remote={isRemoteMember(member)}
         onOpenInMain={() => onOpenAgentInMain(member, gateway)}
         onOpenInRail={() => onOpenAgentInRail(member, gateway)}
         onRename={() => onRenameAgent(member)}

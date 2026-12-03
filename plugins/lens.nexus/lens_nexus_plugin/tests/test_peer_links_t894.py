@@ -1158,3 +1158,160 @@ async def test_sdk_bound_session_interrupt_peer_vs_local():
     local_res = await local.interrupt(client_message_id="sdk_local_int_1", timeout=0.2)
     assert local_res.interrupted is True
     assert local_res.command_id == "cmd_local_1"
+
+
+@pytest.mark.asyncio
+async def test_links_list_uses_link_admin_auth_on_local_operator_and_handles_403_cleanly(
+    monkeypatch, tmp_path
+):
+    from collections import deque
+    import time
+    from lens_nexus_plugin import backend as backend_module
+    from lens_nexus_plugin import local_operator_auth, recording_auth
+    from lens_nexus_plugin.bridge_models import NexusEmptyArgs
+
+    gateway = "http://127.0.0.1:8795"
+    monkeypatch.delenv("LENS_NEXUS_BEARER", raising=False)
+    monkeypatch.delenv("LENS_NEXUS_GATEWAY_URL", raising=False)
+    monkeypatch.setattr(backend_module, "_legacy_config_path", lambda: tmp_path / "absent.json")
+    monkeypatch.setattr(recording_auth, "_MINT_ATTEMPTS", deque())
+    monkeypatch.setattr(local_operator_auth, "_CONTROL_MINT_ATTEMPTS", deque())
+    monkeypatch.setattr(local_operator_auth, "_LINK_ADMIN_MINT_ATTEMPTS", deque())
+
+    real_client = httpx.AsyncClient
+    requests: list[tuple[str, str, str | None, dict | None]] = []
+    mode = {"login": "local-operator", "mint_status": 201, "links_status": 200}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8")) if request.content else None
+        auth_header = request.headers.get("authorization")
+        requests.append((request.method, request.url.path, auth_header, body))
+        path = request.url.path
+        now = int(time.time() * 1000)
+        if path == "/api/v1/health":
+            return httpx.Response(200, json={"ok": True})
+        if path == "/api/login":
+            return httpx.Response(
+                200,
+                json={"name": "Earl", "project": "default", "mode": mode["login"]},
+            )
+        if path == "/api/v1/whoami":
+            return httpx.Response(
+                200,
+                json={
+                    "name": "Earl",
+                    "project": "default",
+                    "sessionId": "local-operator",
+                    "kind": "human",
+                    "locality": "local",
+                    "tier": "admin",
+                },
+            )
+        if path == "/api/v1/auth/operator-token":
+            scopes = body["scopes"]
+            if scopes == ["admin:*"] and mode["mint_status"] != 201:
+                return httpx.Response(mode["mint_status"], json={"error": {"code": "forbidden", "message": "secret-mint-denial"}})
+            token_value = "link-admin-access" if scopes == ["admin:*"] else "control-access"
+            return httpx.Response(
+                201,
+                json={
+                    "tokenId": f"id-{token_value}",
+                    "familyId": f"fam-{token_value}",
+                    "accessToken": token_value,
+                    "refreshToken": f"ref-{token_value}",
+                    "expiresAt": now + 900_000,
+                    "refreshExpiresAt": now + 3_600_000,
+                    "scopes": scopes,
+                },
+            )
+        if path == "/api/v1/links":
+            if mode["links_status"] != 200:
+                return httpx.Response(
+                    mode["links_status"],
+                    json={"error": {"code": "forbidden", "message": "admin scope required"}},
+                )
+            if auth_header != "Bearer link-admin-access":
+                return httpx.Response(
+                    403,
+                    json={"error": {"code": "forbidden", "message": "admin:* required"}},
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "node": "workstation",
+                    "links": [
+                        {
+                            "node": "laptop",
+                            "direction": "outbound",
+                            "mode": "owner",
+                            "generation": 1,
+                            "status": "connected",
+                            "rosterSynced": True,
+                            "rosterRevision": 1,
+                            "remoteAgentCount": 1,
+                            "createdAt": 1000,
+                            "updatedAt": 2000,
+                        }
+                    ],
+                },
+            )
+        return httpx.Response(200, json={"ok": True})
+
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kwargs: real_client(**{**kwargs, "transport": httpx.MockTransport(handler)}),
+    )
+
+    storage_values: dict[str, str] = {}
+    host = SimpleNamespace(
+        storage=SimpleNamespace(get=lambda key, *_a: storage_values.get(key)),
+        storage_dir=tmp_path,
+    )
+    backend = NexusBackend(host)
+
+    async def resolve_gateway():
+        return gateway, "storage"
+
+    monkeypatch.setattr(backend, "_resolve_gateway", resolve_gateway)
+    handle = SimpleNamespace(emit=Mock())
+
+    # 1. Status mints CONTROL_SCOPES only (no admin:*); links_list mints LinkAdminAuth ("admin:*") and succeeds.
+    status = await backend.status(NexusEmptyArgs(), handle)
+    assert status.connected and status.write_authenticated
+    listed = await backend.links_list(NexusLinksListArgs(expectedGatewayUrl=gateway), handle)
+    assert listed.node == "workstation"
+    assert [link.node for link in listed.links] == ["laptop"]
+
+    minted = [b["scopes"] for _, p, _, b in requests if p == "/api/v1/auth/operator-token"]
+    assert minted == [list(local_operator_auth.CONTROL_SCOPES), ["admin:*"]]
+    links_reqs = [(auth, p) for _, p, auth, _ in requests if p == "/api/v1/links"]
+    assert links_reqs == [("Bearer link-admin-access", "/api/v1/links")]
+
+    # 2. Non-local gateway (mode="remote") returning 403 produces kind="auth", not generic control 403.
+    backend._invalidate_session_sources()
+    mode["login"] = "remote"
+    mode["links_status"] = 403
+    with pytest.raises(PluginCommandError) as remote_err:
+        await backend.links_list(NexusLinksListArgs(expectedGatewayUrl=gateway), handle)
+    assert remote_err.value.kind == "auth"
+    assert "Gateway control request unavailable" not in str(remote_err.value)
+    assert "admin scope required" in str(remote_err.value)
+
+    # 3. Explicit non-admin bearer hitting 403 on /api/v1/links also produces kind="auth".
+    storage_values.update({"bearer": "non-admin-token", "bearerGatewayUrl": gateway})
+    with pytest.raises(PluginCommandError) as explicit_err:
+        await backend.links_list(NexusLinksListArgs(expectedGatewayUrl=gateway), handle)
+    assert explicit_err.value.kind == "auth"
+    assert "Gateway control request unavailable" not in str(explicit_err.value)
+
+    # 4. Local-operator gateway refusing admin:* mint with 403 produces sanitized kind="auth" without body leak.
+    storage_values.clear()
+    backend._invalidate_session_sources()
+    mode["login"] = "local-operator"
+    mode["mint_status"] = 403
+    with pytest.raises(PluginCommandError) as mint_err:
+        await backend.links_list(NexusLinksListArgs(expectedGatewayUrl=gateway), handle)
+    assert mint_err.value.kind == "auth"
+    assert "403" in str(mint_err.value)
+    assert "secret-mint-denial" not in str(mint_err.value)

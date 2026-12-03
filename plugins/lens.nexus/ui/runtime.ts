@@ -58,7 +58,8 @@ import {
   type NexusStreamRow,
   type NexusTranscriptPageMeta,
 } from "./sessionStreamStore";
-import { isLivePresence, remoteNodeOf, type NexusMember } from "./model";
+import { isHumanMember, isLivePresence, remoteNodeOf, type NexusMember } from "./model";
+import { clearPeerLinksCache } from "./linksApi";
 import {
   findExactRuntimeForMember,
   isRuntimeCompactionLive,
@@ -635,6 +636,7 @@ export class NexusUi {
     if (typeof source === "string" && source.length > 0) {
       if (this.sessionSourceGeneration !== source) {
         if (this.sessionSourceGeneration !== null) {
+          clearPeerLinksCache();
           this.historySourceEpoch = {};
           this.pruneExpiredUnretainedSessions();
           this.clearKeptSessions();
@@ -758,6 +760,7 @@ export class NexusUi {
       const previewRetired = viewer !== undefined && this.keptViewer !== null && this.keptViewer !== viewer;
       const epochChanged = publishedEpoch !== undefined && sourceEpoch !== publishedEpoch;
       if (previewRetired || epochChanged) {
+        clearPeerLinksCache();
         this.historySourceEpoch = {};
         this.pendingSessionMutations = [];
         this.clearComposerCompactRequests();
@@ -819,6 +822,7 @@ export class NexusUi {
       wasOffline = Boolean(gatewayOffline);
       this.reconcileOfflineRetry();
       if (nextHistorySource !== historySource) {
+        if (historySource) clearPeerLinksCache();
         historySource = nextHistorySource;
         this.historySourceEpoch = {};
       }
@@ -843,9 +847,13 @@ export class NexusUi {
           lifecycle?: string;
           sessionId?: string;
           currentWork?: string | null;
+          subagents?: unknown;
+          thread?: string;
+          dm?: string;
+          from?: string;
           gatewayUrl?: string;
           state?: string;
-          data?: { presence?: string };
+          data?: { presence?: string; subagents?: unknown };
         },
       ),
     );
@@ -2079,14 +2087,22 @@ export class NexusUi {
       return { params, chatBinding, sessionAuthority: null };
     }
 
-    const member = this.memberForAgent(trimmedTarget);
-    const dmAgentId = member?.agentId?.trim() || "";
-    const dmSessionId = member?.sessionId?.trim() || "";
+    const explicit = normalizeSessionLaneAuthority(options?.authority);
+    const member =
+      options?.authority === undefined
+        ? this.memberForAgent(trimmedTarget)
+        : (this.memberForAgent(trimmedTarget, explicit ?? undefined) ??
+            this.memberForAgent(trimmedTarget));
+    const dmNode = explicit?.node ?? remoteNodeOf(member) ?? undefined;
+    const dmAgentId = explicit?.agentId ?? member?.agentId?.trim() ?? "";
+    const dmSessionId = explicit?.sessionId ?? member?.sessionId?.trim() ?? "";
+    const gatewayUrl = (explicit?.gatewayUrl ?? statusGatewayUrl).trim();
     const dmBinding = {
       ...(dmAgentId && dmSessionId
         ? { agentId: dmAgentId, sessionId: dmSessionId }
         : {}),
-      ...(statusGatewayUrl ? { gatewayUrl: statusGatewayUrl } : {}),
+      ...(dmNode ? { node: dmNode } : {}),
+      ...(gatewayUrl ? { gatewayUrl } : {}),
     };
     const params: Record<string, string> = {
       mode,
@@ -2130,6 +2146,7 @@ export class NexusUi {
     if (!trimmedTarget) return;
     const { params, chatBinding, sessionAuthority } =
       this.buildConversationOpenSpec(mode, trimmedTarget, { authority });
+    const moveToRegion = options?.moveToRegion ?? mode === "dm";
     this.setLane(mode, trimmedTarget, sessionAuthority ?? undefined);
     // BOTH modes render bare (one header layer = the app-header). The title
     // shows in the app-header via placement.title — # for channels, plain for
@@ -2140,7 +2157,7 @@ export class NexusUi {
       {
         title: conversationTitle(mode, trimmedTarget),
         chatBinding,
-        ...(options?.moveToRegion ? { moveToRegion: true } : {}),
+        ...(moveToRegion ? { moveToRegion: true } : {}),
       },
       // C16 source context: derived from THIS call's own {mode,target} params.
       // Must NOT read this.lane/this.activeLane()/activeSession even though they
@@ -2248,9 +2265,7 @@ export class NexusUi {
   suggestedIdentityName(): string | null {
     const humans = this.store
       .getSnapshot()
-      .members.filter(
-        (member) => member.kind === "human" || member.agent === "human",
-      );
+      .members.filter((member) => isHumanMember(member));
     const unique = new Set(humans.map((member) => member.name));
     return unique.size === 1 ? [...unique][0] : null;
   }
@@ -2269,8 +2284,8 @@ export class NexusUi {
     ) {
       this.store.noteAuthorityChange();
     }
+    clearPeerLinksCache();
     this.historySourceEpoch = {};
-    this.pruneExpiredUnretainedSessions();
     this.sessionSourceEpoch = {};
     this.sessionAuthFenceEpoch = {};
     this.clearKeptSessions();
@@ -2320,18 +2335,27 @@ export class NexusUi {
   private mapHistoryEntries(
     entries: readonly HistoryEntry[],
     me: string,
+    viewAs?: string,
   ): readonly HistoryRow[] {
     const seen = new Set<string>();
+    const isHumanViewer = !viewAs;
+    const localOp = this.localOperatorName();
     return entries.flatMap((entry) => {
       const key = historyEntryKey(entry);
       if (seen.has(key)) return [];
       seen.add(key);
+      const isViewerHumanSender =
+        isHumanViewer &&
+        (entry.from === me || (localOp !== null && entry.from === localOp));
+      const authorKind = isViewerHumanSender
+        ? "human"
+        : this.kindForAgent(entry.from);
       return [
         {
           key,
           messageId: entry.messageId ?? null,
           author: entry.from,
-          authorKind: this.kindForAgent(entry.from),
+          authorKind,
           sessionId: this.sessionForAgent(entry.from),
           mine: entry.from === me,
           when: entry.when,
@@ -2351,6 +2375,7 @@ export class NexusUi {
    * for an appended message keeps every existing row (T-200). */
   channelRows(entries: readonly ChannelEntry[]): readonly HistoryRow[] {
     const me = this.identityName();
+    const localOp = this.localOperatorName();
     const seen = new Set<string>();
     const rows: HistoryRow[] = [];
     for (const entry of entries) {
@@ -2358,7 +2383,11 @@ export class NexusUi {
       if (seen.has(key)) continue;
       seen.add(key);
       const member = this.memberForAgent(entry.from);
-      const authorKind = this.kindForAgent(entry.from);
+      const isHumanSender =
+        entry.from === me || (localOp !== null && entry.from === localOp);
+      const authorKind = isHumanSender
+        ? "human"
+        : this.kindForAgent(entry.from);
       const sessionId = this.sessionForAgent(entry.from);
       const presence = member?.presence ?? null;
       const currentWork = member?.currentWork ?? null;
@@ -2478,7 +2507,7 @@ export class NexusUi {
                 ...(gatewayUrl !== undefined ? { expectedGatewayUrl: gatewayUrl } : {}),
               })
             ).entries;
-      return this.mapHistoryEntries(entries, me);
+      return this.mapHistoryEntries(entries, me, viewAs);
     }
     await this.bootstrapSession(target);
     return this.sessionConversationRows(target, me);
@@ -5549,24 +5578,16 @@ export class NexusUi {
   ): void {
     if (!target) return;
     const member = this.memberForAgent(target, authority);
-    const memberNode = remoteNodeOf(member);
-    const exact = normalizeSessionLaneAuthority(
-      authority ??
-        (member?.agentId && member.sessionId
-          ? {
-              agentId: member.agentId,
-              sessionId: member.sessionId,
-              ...(memberNode ? { node: memberNode } : {}),
-            }
-          : undefined),
-    ) ?? undefined;
-    if (exact) {
+    const { exact, isRemote } = resolveAgentOpenSpec(member, authority);
+    if (!isRemote && exact) {
       this.markDraftTransferForSession(exact);
     }
-    this.openConversation("session", target, exact, { moveToRegion: true });
+    this.openConversation(isRemote ? "dm" : "session", target, exact, {
+      moveToRegion: true,
+    });
     // Remote peer sessions have no paired remote Session Brief runtime/telemetry
     // surface yet; never auto-open a local-ID Brief alongside a remote pane.
-    if (!this.store.getSnapshot().gatewayOffline && !exact?.node) {
+    if (!isRemote && !this.store.getSnapshot().gatewayOffline && !exact?.node) {
       this.openAgentBrief(target, exact);
     }
   }
@@ -5579,21 +5600,11 @@ export class NexusUi {
   ): void {
     if (!target) return;
     const member = this.memberForAgent(target, authority);
-    const memberNode = remoteNodeOf(member);
-    const exact = normalizeSessionLaneAuthority(
-      authority ??
-        (member?.agentId && member.sessionId
-          ? {
-              agentId: member.agentId,
-              sessionId: member.sessionId,
-              ...(memberNode ? { node: memberNode } : {}),
-            }
-          : undefined),
-    ) ?? undefined;
-    if (exact) {
+    const { exact, isRemote } = resolveAgentOpenSpec(member, authority);
+    if (!isRemote && exact) {
       this.markDraftTransferForSession(exact);
     }
-    this.openSideChat("session", target, undefined, undefined, {
+    this.openSideChat(isRemote ? "dm" : "session", target, undefined, undefined, {
       authority: exact,
       moveToRegion: true,
     });
@@ -8291,11 +8302,12 @@ export class NexusUi {
 
   kindForAgent(name: string): string {
     const member = this.memberForAgent(name);
-    if (!member) return "other";
-    // Live member rows carry kind ("human"/"agent") separate from the
-    // harness field — humans are humans regardless of transport.
-    if (member.kind === "human") return "human";
-    return member.agent ?? "other";
+    if (member) {
+      return isHumanMember(member) ? "human" : (member.agent ?? "other");
+    }
+    const operator = this.localOperatorName();
+    if (operator && name === operator) return "human";
+    return "other";
   }
 
   projectForAgent(name: string): string | null {
@@ -8323,6 +8335,25 @@ function sessionModelBindingKey(binding: SessionModelBinding): string {
   return node
     ? JSON.stringify([binding.gateway, binding.agentId, binding.sessionId, node])
     : JSON.stringify([binding.gateway, binding.agentId, binding.sessionId]);
+}
+
+function resolveAgentOpenSpec(
+  member: NexusMember | null,
+  authority?: NexusSessionLaneAuthority,
+): { exact: NexusSessionLaneAuthority | undefined; isRemote: boolean } {
+  const memberNode = remoteNodeOf(member);
+  const exact =
+    normalizeSessionLaneAuthority(
+      authority ??
+        (member?.agentId && member.sessionId
+          ? {
+              agentId: member.agentId,
+              sessionId: member.sessionId,
+              ...(memberNode ? { node: memberNode } : {}),
+            }
+          : undefined),
+    ) ?? undefined;
+  return { exact, isRemote: Boolean(exact?.node || memberNode) };
 }
 
 function normalizeSessionLaneAuthority(

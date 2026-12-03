@@ -925,7 +925,7 @@ export function PeerLinksView({
                     className="nx-btn nx-btn-ghost"
                     onClick={() =>
                       ui.openConversation(
-                        "session",
+                        "dm",
                         agent.name,
                         agent.agentId && agent.sessionId
                           ? {

@@ -1327,10 +1327,16 @@ function makeLiveConversation(ui: NexusUi) {
           : undefined,
       [harness, latestRuntimeSnapshot, linkedSourceBlocked, mode, sessionAuthority, sessionModelSnapshot, target, ui],
     );
+    const dmOwner = mode === "dm" ? (viewAs ?? operator) : "";
     const conversationRevision =
       mode === "session"
         ? 0
-        : (snapshot.conversationRevisions[`${mode}:${target}`] ?? 0);
+        : mode === "dm"
+          ? (snapshot.conversationRevisions[`dm:${target}`] ?? 0) +
+            (dmOwner && dmOwner !== target
+              ? (snapshot.conversationRevisions[`dm:${dmOwner}`] ?? 0)
+              : 0)
+          : (snapshot.conversationRevisions[`${mode}:${target}`] ?? 0);
     const seenConversationRevisions = useRef(new Map<string, number>());
     const queueProjection = useMemo(
       () =>
@@ -1494,6 +1500,7 @@ function makeLiveConversation(ui: NexusUi) {
           } else {
             if (!isCurrent()) return;
             if (linkedThreadGateway !== null) throw history.reason;
+            if (incremental) throw history.reason;
             // A channel whose lane already shows rows keeps them: a failed
             // sync never falls back to reading the whole window again.
             if (mode === "thread" && (ui.channelLanes.peek(boundTo, target)?.state ?? "empty") !== "empty") {
@@ -1502,6 +1509,7 @@ function makeLiveConversation(ui: NexusUi) {
             nextRows = await ui.conversationRows(mode, target, viewAs, undefined);
           }
         } else {
+          if (incremental && historyBindable) return;
           nextRows = await readHistory(linkedThreadGateway ?? undefined);
           readFrom = linkedThreadGateway;
         }
@@ -1680,7 +1688,7 @@ function makeLiveConversation(ui: NexusUi) {
     // of one read per replayed notification.
     useEffect(() => {
       if (!target || mode === "session") return;
-      const key = `${mode}:${target}`;
+      const key = `${mode}:${target}:${viewAs ?? ""}`;
       const previous = seenConversationRevisions.current.get(key);
       seenConversationRevisions.current.set(key, conversationRevision);
       if (previous === undefined || conversationRevision <= previous) {
@@ -1688,7 +1696,7 @@ function makeLiveConversation(ui: NexusUi) {
       }
       const timer = window.setTimeout(() => void load(true), 16);
       return () => window.clearTimeout(timer);
-    }, [conversationRevision, mode, target, load]);
+    }, [conversationRevision, mode, target, viewAs, load]);
 
     useEffect(() => {
       const onReply = (event: Event) => {
@@ -1711,8 +1719,13 @@ function makeLiveConversation(ui: NexusUi) {
       const onOpenAuthor = (event: Event) => {
         if (!(event instanceof CustomEvent) || !event.detail) return;
         const name = (event.detail as { name?: unknown }).name;
-        if (typeof name === "string" && name)
-          ui.openConversation("session", name);
+        if (typeof name === "string" && name) {
+          if (typeof ui.openAgentSession === "function") {
+            ui.openAgentSession(name);
+          } else {
+            ui.openConversation("session", name);
+          }
+        }
       };
       window.addEventListener("lens:nexus-reply", onReply);
       window.addEventListener("lens:nexus-open-author", onOpenAuthor);
@@ -2904,7 +2917,13 @@ function makeLiveConversation(ui: NexusUi) {
                   onDismiss={dismissInboxItem}
                   onReply={replyToInboxItem}
                   onOpen={openInboxItem}
-                  onOpenLane={(name) => ui.openSideChat("session", name)}
+                  onOpenLane={(name) => {
+                    if (typeof ui.openAgentSessionInRail === "function") {
+                      ui.openAgentSessionInRail(name);
+                    } else {
+                      ui.openSideChat("session", name);
+                    }
+                  }}
                   landings={inboxLandings.current}
                   onShowInConversation={(item) => {
                     const rowId = item.rowKey ? inboxLandings.current.get(item.rowKey) : undefined;

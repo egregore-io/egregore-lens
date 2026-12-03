@@ -226,14 +226,22 @@ describe("exact agent side chat: render, restore and rename", () => {
     expect(sessionReads(invoke).every((args) => args.agentId === "a_ada" && args.sessionId === "s_1")).toBe(true);
   });
 
-  it("never retitles a remote session to a local agent with the same IDs", async () => {
+  it("produces a mode:dm target for remote agents and never retitles a remote session to a local agent with the same IDs", async () => {
     const local = { name: "ada-local", agentId: "a_ada", sessionId: "s_1", agent: "claude", presence: "online" };
     const remote = { ...local, name: "ada@box2", node: "box2", remote: true };
     const { ui, invoke, roster } = await harness([local, remote]);
     const opened = exactAgentSideChatTarget({ ...ADA, node: "box2" }, "ada@box2", "project-7");
+    expect(opened.params.mode).toBe("dm");
+    expect(opened.params.node).toBe("box2");
+    expect(opened.title).toBe("\u2709 ada@box2");
+    expect(opened.chatBinding?.target).toMatchObject({ mode: "dm", target: "ada@box2", node: "box2" });
+
+    const remoteIdentity = { ...ADA, node: "box2" };
+    const sessionBinding = exactAgentSideChatBinding(remoteIdentity, "ada@box2");
+    const sessionParams = { mode: "session", target: "ada@box2", ...remoteIdentity, projectId: "project-7" };
     const updateParams = vi.fn();
     const SideChat = makeSideChat(ui);
-    render(<SideChat params={opened.params} chatBinding={opened.chatBinding} active updateParams={updateParams} />);
+    render(<SideChat params={sessionParams} chatBinding={sessionBinding} active updateParams={updateParams} />);
     await act(async () => {});
 
     expect(updateParams).not.toHaveBeenCalled();

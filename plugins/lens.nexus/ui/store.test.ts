@@ -325,6 +325,32 @@ describe("NexusStore.applyBusEvent", () => {
     });
   });
 
+  it("routes DM bus events to the exact peer key when from differs from dm", async () => {
+    const { store } = await loadedStore([]);
+
+    // Self-sent outbound DM (from === dm) increments the dm field key
+    store.applyBusEvent({
+      kind: "message",
+      dm: "earldennison",
+      from: "earldennison",
+    });
+    // Inbound peer DM (from !== dm) increments dm:<from> without touching dm:<dm> or unrelated peers
+    store.applyBusEvent({
+      kind: "message",
+      dm: "earldennison",
+      from: "echo@earl-test",
+    });
+    // Legacy DM event without from still increments dm:<dm>
+    store.applyBusEvent({ kind: "message", dm: "paul" });
+
+    expect(store.getSnapshot().conversationRevisions).toEqual({
+      "dm:earldennison": 1,
+      "dm:echo@earl-test": 1,
+      "dm:paul": 1,
+    });
+    expect(store.getSnapshot().conversationRevisions["dm:other@earl-test"]).toBeUndefined();
+  });
+
   it("singleflights ordered resync lifecycle refreshes", async () => {
     const { store, ctx } = await loadedStore([memberRow("s_iris", "online")]);
     const invoke = ctx.backend.invoke as ReturnType<typeof vi.fn>;

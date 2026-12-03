@@ -477,12 +477,14 @@ export function useAgentMenuActions(
 
 /** Shared agent context menu content (exact action labels and order across all Nexus rails). */
 export function AgentContextMenuContent({
+  remote = false,
   onOpenInMain,
   onOpenInRail,
   onRename,
   onKill,
   onDelete,
 }: {
+  remote?: boolean;
   onOpenInMain?: () => void;
   onOpenInRail?: () => void;
   onRename?: () => void;
@@ -494,12 +496,12 @@ export function AgentContextMenuContent({
     <ContextMenuContent>
       {onOpenInMain ? (
         <ContextMenuItem onSelect={onOpenInMain}>
-          Open agent session in main
+          {remote ? "Open DM in main" : "Open agent session in main"}
         </ContextMenuItem>
       ) : null}
       {onOpenInRail ? (
         <ContextMenuItem onSelect={onOpenInRail}>
-          Open agent session in rail
+          {remote ? "Open DM in rail" : "Open agent session in rail"}
         </ContextMenuItem>
       ) : null}
       {(onOpenInMain || onOpenInRail) && hasMutationActions ? (

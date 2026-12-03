@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { createChatPlaneContract } from "@/plugin/chat-plane";
 import {
   DEFAULT_AGENT_RAIL_FILTER,
   agentActivityLine,
   filterAndSortMembers,
+  isHumanKind,
+  isHumanMember,
   isRemoteMember,
   isUnreachablePresence,
   memberShortName,
@@ -23,7 +26,10 @@ import { buildLaneHeader, laneState } from "./laneHeader";
 import { readHookRequest, type LaneHookRequest } from "./hookRequestTypes";
 import { buildPermissionControl, permissionRuleConfirmation } from "./permissionControls";
 import { createWaitingRequestSource } from "./waitingRequests";
-import { resolveCurrentAgentOpenAuthority } from "./components/AgentContextMenu";
+import { AgentContextMenuContent, resolveCurrentAgentOpenAuthority } from "./components/AgentContextMenu";
+import { ContextMenu, ContextMenuTrigger } from "@/ui/design/primitives/overlays";
+import { AgentsGrid } from "./components/AgentsGrid";
+import { makeConversation } from "./components/Conversation";
 import { NewChannelModal } from "./components/NewChannelModal";
 import { PeerLinksView } from "./components/PeerLinksView";
 import { makeRailSection } from "./components/RailSection";
@@ -34,8 +40,21 @@ import {
   exactAgentSideChatBinding,
 } from "./exactAgentSideChat";
 import { createNexusAgentPeekSession, type NexusAgentPeekRuntime } from "./nexusAgentPeek";
+import { createPaletteItemSource } from "./paletteItems";
+import { buildNexusChatContract } from "./chatContract";
+import type { PluginContext } from "./plugin-api";
 import { NexusUi } from "./runtime";
 import type { NexusSnapshot } from "./store";
+
+vi.mock("@/stores/ai/providers", () => ({
+  useProviderPort: () => ({ listProviders: async () => ({ groups: [] }) }),
+}));
+
+(globalThis as Record<string, unknown>).ResizeObserver ??= class {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+};
 
 afterEach(cleanup);
 
@@ -334,12 +353,36 @@ describe("T-894 remote agent model, rail ordering, and invite preview", () => {
       node: "laptop",
     });
     expect(openConversation).toHaveBeenCalledWith(
-      "session",
+      "dm",
       "bob@laptop",
       { agentId: "a_shared", sessionId: "s_shared", node: "laptop" },
       { moveToRegion: true },
     );
     expect(openAgentBrief).not.toHaveBeenCalled();
+
+    // Local agents continue opening their session lane + brief unchanged.
+    openConversation.mockClear();
+    const fakeLocalOpenUi = {
+      memberForAgent: () => LOCAL_SAME_IDS,
+      markDraftTransferForSession,
+      openConversation,
+      openAgentBrief,
+      store: { getSnapshot: () => ({ gatewayOffline: false }) },
+    } as unknown as NexusUi;
+    NexusUi.prototype.openAgentSession.call(fakeLocalOpenUi, "bob", {
+      agentId: "a_shared",
+      sessionId: "s_shared",
+    });
+    expect(openConversation).toHaveBeenCalledWith(
+      "session",
+      "bob",
+      { agentId: "a_shared", sessionId: "s_shared" },
+      { moveToRegion: true },
+    );
+    expect(openAgentBrief).toHaveBeenCalledWith("bob", {
+      agentId: "a_shared",
+      sessionId: "s_shared",
+    });
 
     // Remote lanes never call saved-recording session_transcript during pagination
     const readSessionHistory = vi.fn();
@@ -1006,5 +1049,541 @@ describe("T-894 Talk-only chat chips, owner attribution, and Pliny owner-only pe
     const Rail = makeRailSection(railUi);
     render(<Rail />);
     expect(screen.getByText(/Claude Code \/ s_mira00/)).toBeTruthy();
+  });
+});
+
+describe("T-894 qualification fixes: live DM updates, remote open routing, and human operator labeling", () => {
+  function makeLivePluginHarness(options?: {
+    operatorName?: string;
+    members?: NexusMember[];
+    dmEntries?: Array<{ messageId?: string; from: string; when: number; summary: string | null; body: string }>;
+  }) {
+    const gatewayUrl = "http://127.0.0.1:8795";
+    const operatorName = options?.operatorName ?? "earldennison";
+    const members = options?.members ?? [LOCAL_SAME_IDS, REMOTE_ONLINE];
+    const dmEntries = options?.dmEntries ?? [];
+    const fleetListeners = new Set<(event: unknown) => void>();
+    const openSurface = vi.fn();
+    const invoke = vi.fn(async (verb: string, _args?: Record<string, unknown>) => {
+      if (verb === "status") {
+        return {
+          configured: true,
+          connected: true,
+          writeAuthenticated: true,
+          gatewayUrl,
+          localOperatorName: operatorName,
+          localOperatorProject: "default",
+          recordingMode: "gateway",
+        };
+      }
+      if (verb === "members") return { members };
+      if (verb === "threads") return { threads: [{ name: "general", members: [operatorName, "bob@laptop"], lastAt: 1000 }] };
+      if (verb === "runtimes") return { runtimes: [] };
+      if (verb === "dm_history") return { entries: [...dmEntries] };
+      if (verb === "channel_roster") return { members };
+      if (verb === "thread_history" || verb === "thread_history_cached") return { entries: [] };
+      if (verb === "links_list") return { node: "desktop", links: [] };
+      return {};
+    });
+    const ctx = {
+      backend: { invoke },
+      events: {
+        on: (name: string, cb: (event: unknown) => void) => {
+          if (name === "fleet") fleetListeners.add(cb);
+          return () => fleetListeners.delete(cb);
+        },
+      },
+      nav: { openSurface },
+      storage: { get: (_key: string, fallback: unknown) => fallback, set: async () => {} },
+      fail: vi.fn(),
+      chatPlane: createChatPlaneContract(),
+    } as unknown as PluginContext;
+    const ui = new NexusUi(ctx);
+    return {
+      gatewayUrl,
+      operatorName,
+      ui,
+      invoke,
+      openSurface,
+      dmEntries,
+      emitFleet: (event: unknown) => {
+        for (const listener of fleetListeners) listener(event);
+      },
+    };
+  }
+
+  it("Bug 1 + Bug 4: mounted DM lane live-updates for BOTH outbound and inbound bus events into the same mounted lane with expectedGatewayUrl, zero duplicates, and human operator kind", async () => {
+    const h = makeLivePluginHarness({
+      operatorName: "earldennison",
+      members: [
+        {
+          agentId: "a_echo",
+          name: "echo@earl-test",
+          sessionId: "s_echo",
+          agent: "claude",
+          kind: "remote.agent",
+          role: null,
+          presence: "online",
+          currentWork: null,
+          remote: true,
+          node: "earl-test",
+          remoteName: "echo",
+        },
+      ],
+    });
+    await h.ui.store.refresh();
+
+    const Conversation = makeConversation(h.ui);
+    const updateParams = vi.fn();
+    render(
+      <Conversation
+        params={{ mode: "dm", target: "echo@earl-test" }}
+        updateParams={updateParams}
+        active
+      />,
+    );
+
+    await waitFor(() => {
+      expect(h.invoke).toHaveBeenCalledWith("dm_history", expect.objectContaining({
+        name: "echo@earl-test",
+        expectedGatewayUrl: h.gatewayUrl,
+      }));
+    });
+    const readsBefore = h.invoke.mock.calls.filter(([verb]) => verb === "dm_history").length;
+
+    // 1. Outbound self-sent DM event (dm === operator, from === operator) refreshes the mounted peer DM lane.
+    h.dmEntries.push({
+      messageId: "m_out_1",
+      from: "earldennison",
+      when: 1_700_000_001_000,
+      summary: null,
+      body: "outbound dm message",
+    });
+    act(() => {
+      h.emitFleet({ kind: "message", dm: "earldennison", from: "earldennison" });
+    });
+
+    await waitFor(() => {
+      expect(screen.getAllByText("outbound dm message")).toHaveLength(1);
+    });
+    const dmCallsAfterOutbound = h.invoke.mock.calls.filter(([verb]) => verb === "dm_history");
+    expect(dmCallsAfterOutbound).toHaveLength(readsBefore + 1);
+    expect(dmCallsAfterOutbound.at(-1)?.[1]).toMatchObject({
+      name: "echo@earl-test",
+      expectedGatewayUrl: h.gatewayUrl,
+    });
+
+    // 2. Inbound peer DM reply (dm === operator, from === "echo@earl-test") refreshes the SAME mounted lane.
+    h.dmEntries.push({
+      messageId: "m_in_1",
+      from: "echo@earl-test",
+      when: 1_700_000_002_000,
+      summary: null,
+      body: "Echo: outbound dm message",
+    });
+    act(() => {
+      h.emitFleet({ kind: "message", dm: "earldennison", from: "echo@earl-test" });
+    });
+
+    await waitFor(() => {
+      expect(screen.getAllByText("Echo: outbound dm message")).toHaveLength(1);
+    });
+    expect(screen.getAllByText("outbound dm message")).toHaveLength(1);
+    const dmCallsAfterInbound = h.invoke.mock.calls.filter(([verb]) => verb === "dm_history");
+    expect(dmCallsAfterInbound).toHaveLength(readsBefore + 2);
+    expect(dmCallsAfterInbound.at(-1)?.[1]).toMatchObject({
+      name: "echo@earl-test",
+      expectedGatewayUrl: h.gatewayUrl,
+    });
+    expect(updateParams).not.toHaveBeenCalled();
+
+    h.ui.dispose();
+  });
+
+  it("Bug 4: labels operator absent from snapshot.members as human in both thread and DM rows while preserving viewAs agent rows", async () => {
+    expect(isHumanKind("human")).toBe(true);
+    expect(isHumanKind("local.human")).toBe(true);
+    expect(isHumanKind("remote.human")).toBe(true);
+    expect(isHumanKind("local.agent")).toBe(false);
+    expect(isHumanMember({ kind: "local.human", agent: "other" })).toBe(true);
+    expect(isHumanMember({ kind: "trusted.agent", agent: "human" })).toBe(true);
+    expect(isHumanMember({ kind: "local.agent", agent: "claude" })).toBe(false);
+
+    const h = makeLivePluginHarness({
+      operatorName: "earldennison",
+      members: [LOCAL_SAME_IDS, REMOTE_ONLINE],
+      dmEntries: [
+        { messageId: "m1", from: "earldennison", when: 1000, summary: null, body: "hi bob" },
+        { messageId: "m2", from: "bob@laptop", when: 2000, summary: null, body: "hello earl" },
+      ],
+    });
+    await h.ui.store.refresh();
+
+    expect(h.ui.kindForAgent("earldennison")).toBe("human");
+    expect(h.ui.kindForAgent("bob@laptop")).toBe("claude");
+
+    const dmRows = await h.ui.conversationRows("dm", "bob@laptop", undefined, h.gatewayUrl);
+    expect(dmRows.map((r) => [r.author, r.authorKind, r.mine])).toEqual([
+      ["earldennison", "human", true],
+      ["bob@laptop", "claude", false],
+    ]);
+    const dmContract = buildNexusChatContract({
+      chatPlane: h.ui.ctx.chatPlane!,
+      mode: "dm",
+      target: "bob@laptop",
+      identity: { surfaceId: "s", title: "dm", kind: "dm" },
+      operatorName: "earldennison",
+      rows: dmRows,
+      inFlight: false,
+      onSubmit: async () => {},
+    });
+    const dmAuthorMeta = (idx: number) =>
+      (dmContract.core.transcript.messages[idx]!.metadata as { author?: { kind?: string } }).author;
+    expect(dmAuthorMeta(0)?.kind).toBe("human");
+    expect(dmAuthorMeta(1)?.kind).toBe("agent");
+
+    // Agent-viewpoint (viewAs: "bob"): bob's own messages stay agent, while earldennison stays human.
+    const viewAsRows = await h.ui.conversationRows("dm", "earldennison", "bob");
+    expect(viewAsRows.map((r) => [r.author, r.authorKind])).toEqual([
+      ["earldennison", "human"],
+      ["bob@laptop", "claude"],
+    ]);
+
+    const threadRows = h.ui.channelRows([
+      { messageId: "t1", from: "earldennison", when: 1000, summary: null, body: "thread post" },
+      { messageId: "t2", from: "bob@laptop", when: 2000, summary: null, body: "reply" },
+    ]);
+    expect(threadRows.map((r) => [r.author, r.authorKind])).toEqual([
+      ["earldennison", "human"],
+      ["bob@laptop", "claude"],
+    ]);
+    const threadContract = buildNexusChatContract({
+      chatPlane: h.ui.ctx.chatPlane!,
+      mode: "thread",
+      target: "general",
+      identity: { surfaceId: "s", title: "#general", kind: "thread" },
+      operatorName: "earldennison",
+      rows: threadRows,
+      inFlight: false,
+      onSubmit: async () => {},
+    });
+    expect(
+      (threadContract.core.transcript.messages[0]!.metadata as { author?: { kind?: string } }).author?.kind,
+    ).toBe("human");
+
+    h.ui.dispose();
+  });
+
+  it("Bug 2: routes every remote agent open action to exact qualified DM (main moveToRegion + right rail) while keeping local agents on session", async () => {
+    const h = makeLivePluginHarness({
+      operatorName: "earldennison",
+      members: [LOCAL_SAME_IDS, REMOTE_ONLINE],
+    });
+    await h.ui.store.refresh();
+
+    // 1. openAgentSession + openAgentSessionInRail (remote -> dm with node + moveToRegion; local -> session)
+    h.ui.openAgentSession("bob@laptop", {
+      agentId: "a_shared",
+      sessionId: "s_shared",
+      node: "laptop",
+    });
+    expect(h.openSurface).toHaveBeenLastCalledWith(
+      "nexus-conversation",
+      expect.objectContaining({
+        mode: "dm",
+        target: "bob@laptop",
+        agentId: "a_shared",
+        sessionId: "s_shared",
+        node: "laptop",
+        gatewayUrl: h.gatewayUrl,
+      }),
+      expect.objectContaining({
+        title: "\u2709 bob@laptop",
+        moveToRegion: true,
+        chatBinding: expect.objectContaining({
+          target: expect.objectContaining({
+            mode: "dm",
+            target: "bob@laptop",
+            agentId: "a_shared",
+            sessionId: "s_shared",
+            node: "laptop",
+            gatewayUrl: h.gatewayUrl,
+          }),
+        }),
+      }),
+      expect.any(Object),
+    );
+
+    h.openSurface.mockClear();
+    h.ui.openAgentSessionInRail("bob@laptop", {
+      agentId: "a_shared",
+      sessionId: "s_shared",
+      node: "laptop",
+    });
+    expect(h.openSurface).toHaveBeenCalledExactlyOnceWith(
+      "nexus-conversation",
+      expect.objectContaining({
+        mode: "dm",
+        target: "bob@laptop",
+        agentId: "a_shared",
+        sessionId: "s_shared",
+        node: "laptop",
+      }),
+      expect.objectContaining({
+        title: "\u2709 bob@laptop",
+        regionAffinity: "right",
+        moveToRegion: true,
+        chatBinding: expect.objectContaining({
+          target: expect.objectContaining({
+            mode: "dm",
+            target: "bob@laptop",
+            node: "laptop",
+          }),
+        }),
+      }),
+    );
+
+    h.openSurface.mockClear();
+    h.ui.openAgentSessionInRail("bob", {
+      agentId: "a_shared",
+      sessionId: "s_shared",
+    });
+    expect(h.openSurface).toHaveBeenCalledExactlyOnceWith(
+      "nexus-conversation",
+      expect.objectContaining({
+        mode: "session",
+        target: "bob",
+        agentId: "a_shared",
+        sessionId: "s_shared",
+      }),
+      expect.objectContaining({
+        title: "bob",
+        regionAffinity: "right",
+        moveToRegion: true,
+      }),
+    );
+    h.ui.dispose();
+  });
+
+  it("Bug 2 UI labels & entry points: RailSection context menu, AgentsGrid, PeerLinksView, and paletteItems", async () => {
+    const gatewayUrl = "http://127.0.0.1:8795";
+    const snapshot: NexusSnapshot = {
+      status: {
+        configured: true,
+        connected: true,
+        gatewayUrl,
+        writeAuthenticated: true,
+      },
+      members: [LOCAL_SAME_IDS, REMOTE_ONLINE],
+      threads: [],
+      runtimes: [],
+      avatars: new Map(),
+      conversationRevisions: {},
+      errors: {},
+      loading: false,
+      sourceEpoch: 1,
+      rosterEpoch: 1,
+    };
+    const openAgentSession = vi.fn();
+    const openAgentSessionInRail = vi.fn();
+    const openConversation = vi.fn();
+    const railUi = {
+      store: {
+        getSnapshot: () => snapshot,
+        subscribe: () => () => {},
+        refresh: vi.fn(),
+      },
+      ctx: {
+        storage: { get: (_k: string, fallback: unknown) => fallback, set: vi.fn() },
+        fail: vi.fn(),
+        backend: {
+          invoke: vi.fn(async (verb: string) => {
+            if (verb === "links_list") {
+              return {
+                node: "desktop",
+                links: [
+                  {
+                    node: "laptop",
+                    direction: "outbound",
+                    mode: "owner",
+                    generation: 1,
+                    status: "connected",
+                    rosterSynced: true,
+                    rosterRevision: 1,
+                    remoteAgentCount: 1,
+                    createdAt: 1000,
+                    updatedAt: 2000,
+                  },
+                ],
+              };
+            }
+            if (verb === "link_invites_list") return { node: "desktop", invites: [] };
+            if (verb === "link_threads_list") return { node: "laptop", threads: [] };
+            return {};
+          }),
+        },
+      },
+      onArchiveChange: () => () => {},
+      archivedThreadNames: () => new Set<string>(),
+      onLaneChange: () => () => {},
+      activeLane: () => null,
+      openConversation,
+      openAgentSession,
+      openAgentSessionInRail,
+    } as unknown as NexusUi;
+
+    // 1. RailSection: row click & remote context menu labels ("Open DM in main" / "Open DM in rail")
+    const Rail = makeRailSection(railUi);
+    render(<Rail />);
+    const remoteBtn = screen.getByRole("button", { name: /bob@laptop/i });
+    fireEvent.click(remoteBtn);
+    expect(openAgentSession).toHaveBeenCalledWith("bob@laptop", {
+      agentId: "a_shared",
+      sessionId: "s_shared",
+      gatewayUrl,
+      node: "laptop",
+    });
+
+    fireEvent.contextMenu(remoteBtn, { clientX: 40, clientY: 80 });
+    const mainItem = await screen.findByRole("menuitem", { name: "Open DM in main" });
+    const railItem = screen.getByRole("menuitem", { name: "Open DM in rail" });
+    fireEvent.click(railItem);
+    expect(openAgentSessionInRail).toHaveBeenCalledWith("bob@laptop", {
+      agentId: "a_shared",
+      sessionId: "s_shared",
+      gatewayUrl,
+      node: "laptop",
+    });
+    expect(mainItem).toBeTruthy();
+
+    // Local context menu keeps "Open agent session in main" / "Open agent session in rail"
+    const localBtn = screen.getAllByRole("button", { name: /^bob/i }).find(
+      (el) => !el.textContent?.includes("@laptop"),
+    )!;
+    fireEvent.contextMenu(localBtn, { clientX: 40, clientY: 80 });
+    expect(await screen.findByRole("menuitem", { name: "Open agent session in main" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "Open agent session in rail" })).toBeTruthy();
+    cleanup();
+
+    // 2. AgentsGrid: remote card renders "Open DM", local card renders "Open session"
+    render(<AgentsGrid ui={railUi} />);
+    expect(screen.getByRole("button", { name: "Open DM" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Open session" })).toBeTruthy();
+    openAgentSession.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Open DM" }));
+    expect(openAgentSession).toHaveBeenCalledWith("bob@laptop", {
+      agentId: "a_shared",
+      sessionId: "s_shared",
+      node: "laptop",
+    });
+    cleanup();
+
+    // 3. PeerLinksView: shared remote agent "Open" opens "dm"
+    render(<PeerLinksView ui={railUi} onBack={vi.fn()} />);
+    await waitFor(() => expect(screen.getByTestId("nexus-link-card-laptop")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("nexus-link-card-laptop"));
+    await waitFor(() => expect(screen.getByTestId("nexus-machine-detail-laptop")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Open" }));
+    expect(openConversation).toHaveBeenCalledWith("dm", "bob@laptop", {
+      agentId: "a_shared",
+      sessionId: "s_shared",
+      gatewayUrl,
+      node: "laptop",
+    });
+    cleanup();
+
+    // 4. paletteItems: remote person item opens with node authority
+    openAgentSession.mockClear();
+    const palette = createPaletteItemSource(railUi);
+    const remoteItem = palette.getSnapshot().find((item) => item.label === "bob@laptop")!;
+    remoteItem.run();
+    expect(openAgentSession).toHaveBeenCalledWith("bob@laptop", {
+      agentId: "a_shared",
+      sessionId: "s_shared",
+      node: "laptop",
+    });
+    palette.dispose();
+  });
+
+  it("Bug 2: AgentContextMenuContent renders remote DM labels vs local session labels and Conversation author-click routes remote to DM", async () => {
+    const view = render(
+      <ContextMenu>
+        <ContextMenuTrigger asChild>
+          <button type="button">Remote trigger</button>
+        </ContextMenuTrigger>
+        <AgentContextMenuContent
+          remote
+          onOpenInMain={vi.fn()}
+          onOpenInRail={vi.fn()}
+        />
+      </ContextMenu>,
+    );
+    fireEvent.contextMenu(screen.getByRole("button", { name: "Remote trigger" }), {
+      clientX: 20,
+      clientY: 20,
+    });
+    expect(await screen.findByRole("menuitem", { name: "Open DM in main" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "Open DM in rail" })).toBeTruthy();
+
+    view.rerender(
+      <ContextMenu>
+        <ContextMenuTrigger asChild>
+          <button type="button">Local trigger</button>
+        </ContextMenuTrigger>
+        <AgentContextMenuContent
+          remote={false}
+          onOpenInMain={vi.fn()}
+          onOpenInRail={vi.fn()}
+        />
+      </ContextMenu>,
+    );
+    expect(await screen.findByRole("menuitem", { name: "Open agent session in main" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "Open agent session in rail" })).toBeTruthy();
+    cleanup();
+
+    const h = makeLivePluginHarness({
+      operatorName: "earldennison",
+      members: [LOCAL_SAME_IDS, REMOTE_ONLINE],
+    });
+    await h.ui.store.refresh();
+    const Conversation = makeConversation(h.ui);
+    render(
+      <Conversation
+        params={{ mode: "thread", target: "general" }}
+        updateParams={vi.fn()}
+        active
+      />,
+    );
+    await act(async () => {
+      window.dispatchEvent(
+        new CustomEvent("lens:nexus-open-author", { detail: { name: "bob@laptop" } }),
+      );
+    });
+    expect(h.openSurface).toHaveBeenCalledWith(
+      "nexus-conversation",
+      expect.objectContaining({
+        mode: "dm",
+        target: "bob@laptop",
+        node: "laptop",
+      }),
+      expect.objectContaining({ moveToRegion: true }),
+      expect.any(Object),
+    );
+    h.openSurface.mockClear();
+    await act(async () => {
+      window.dispatchEvent(
+        new CustomEvent("lens:nexus-open-author", { detail: { name: "bob" } }),
+      );
+    });
+    expect(h.openSurface).toHaveBeenCalledWith(
+      "nexus-conversation",
+      expect.objectContaining({
+        mode: "session",
+        target: "bob",
+      }),
+      expect.objectContaining({ moveToRegion: true }),
+      expect.any(Object),
+    );
+    h.ui.dispose();
   });
 });

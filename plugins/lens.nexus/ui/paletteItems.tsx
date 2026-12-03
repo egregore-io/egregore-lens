@@ -7,6 +7,7 @@ import {
 } from "./laneAttention";
 import {
   harnessLabel,
+  isHumanMember,
   isLivePresence,
   isWaitingPresence,
   remoteNodeOf,
@@ -97,7 +98,7 @@ function memberState(
   if (!offline && waitingCount > 0) {
     return { label: "waiting", tone: "warning" };
   }
-  const health = member.agent === "human" ? null : healthKind(member.presence);
+  const health = isHumanMember(member) ? null : healthKind(member.presence);
   if (health === "setup") return { label: "setup", tone: "warning" };
   if (health === "unreachable") return { label: "unreachable", tone: "danger" };
   const presence = member.presence?.trim().toLowerCase() ?? "";
@@ -106,10 +107,6 @@ function memberState(
   if (isWaitingPresence(presence)) return { label: "waiting", tone: "warning" };
   if (presence === "offline") return { label: "offline", tone: "neutral" };
   return { label: presence || "unknown", tone: "neutral" };
-}
-
-function isHumanMember(member: Pick<NexusMember, "kind" | "agent">): boolean {
-  return member.kind === "human" || member.agent === "human";
 }
 
 function memberHarness(member: NexusMember): PaletteItem["harness"] {

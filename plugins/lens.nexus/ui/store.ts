@@ -444,6 +444,7 @@ export class NexusStore {
     subagents?: unknown;
     thread?: string;
     dm?: string;
+    from?: string;
     gatewayUrl?: string;
     state?: string;
     data?: { presence?: string; subagents?: unknown };
@@ -459,10 +460,15 @@ export class NexusStore {
     if (this.snapshot.gatewayOffline) return;
     if (event.kind === "message") {
       if (event.thread === "ticket-updates") return;
+      const dmPeer = event.dm
+        ? event.from && event.from !== event.dm
+          ? event.from
+          : event.dm
+        : null;
       const key = event.thread
         ? `thread:${event.thread}`
-        : event.dm
-          ? `dm:${event.dm}`
+        : dmPeer
+          ? `dm:${dmPeer}`
           : null;
       if (!key) return;
       this.commit({

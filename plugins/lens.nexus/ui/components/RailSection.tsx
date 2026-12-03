@@ -501,7 +501,7 @@ export function makeRailSection(ui: NexusUi) {
                   if (typeof ui.openAgentSessionInRail === "function") {
                     ui.openAgentSessionInRail(target.name, target.authority);
                   } else {
-                    ui.openSideChat?.("session", target.name, undefined, undefined, {
+                    ui.openSideChat?.(isRemoteMember(member) ? "dm" : "session", target.name, undefined, undefined, {
                       authority: target.authority,
                       moveToRegion: true,
                     });
@@ -1025,6 +1025,7 @@ function AgentRow({
         </AgentDetailsPeek>
         {!readOnly && (
           <AgentContextMenuContent
+            remote={remoteAgent}
             onOpenInMain={onOpenInMain}
             onOpenInRail={onOpenInRail}
             onRename={remoteAgent ? undefined : onRename}

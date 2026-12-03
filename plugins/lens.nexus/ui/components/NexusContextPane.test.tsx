@@ -158,9 +158,9 @@ describe("NexusContextPane chat chooser", () => {
     expect(openConversation).toHaveBeenCalledWith("dm", "dexter@box2");
     fireEvent.click(screen.getByRole("button", { name: "Open agent dexter@box2" }));
     expect(updateParams).toHaveBeenCalledWith(expect.objectContaining({
-      mode: "session", target: "dexter@box2", agentId: "agent-dexter",
+      mode: "dm", target: "dexter@box2", agentId: "agent-dexter",
       sessionId: "s_dexter0001", gatewayUrl: "http://gateway-a", node: "box2",
-    }), { title: "dexter@box2" });
+    }), { title: "\u2709 dexter@box2" });
 
     fireEvent.click(screen.getByRole("button", { name: "Open agent dexter" }));
     expect(updateParams).toHaveBeenLastCalledWith(expect.objectContaining({

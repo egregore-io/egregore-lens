@@ -32,3 +32,22 @@ class LocalOperatorAuth(ScopedAuth):
             if method == "GET" and error.status in (401, 404, 405):
                 raise LocalOperatorUnavailable("Gateway local operator unavailable") from None
             raise
+
+
+LINK_ADMIN_SCOPES = ("admin:*",)
+_LINK_ADMIN_MINT_ATTEMPTS = deque()
+
+
+class LinkAdminAuth(LocalOperatorAuth):
+    """Dedicated local-operator authority for `/api/v1/links*` admin routes."""
+
+    _scopes = LINK_ADMIN_SCOPES
+
+    def __init__(self, **kwargs):
+        kwargs.setdefault("mint_attempts", _LINK_ADMIN_MINT_ATTEMPTS)
+        super().__init__(**kwargs)
+
+    async def acquire(self, scope, is_current):
+        if scope.bearer or scope.cookie or scope.csrf:
+            raise LocalOperatorUnavailable("Link admin authority requires unsigned local-operator mode")
+        return await super().acquire(scope, is_current)

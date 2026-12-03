@@ -11,7 +11,7 @@ import {
   type SessionBriefMemberRow,
 } from "@/ui/features/sessionBrief";
 import type { NexusMember, NexusStatus, NexusThread } from "./model";
-import { harnessKind, isLivePresence, memberIdentity } from "./model";
+import { harnessKind, isHumanMember, isLivePresence, memberIdentity } from "./model";
 import type { NexusUi } from "./runtime";
 import { useNexusSnapshot } from "./hooks";
 
@@ -227,8 +227,7 @@ export function buildThreadBriefContract({
   const memberRows: SessionBriefMemberRow[] = memberNames.map((name) => {
     const member = members.find((candidate) => candidate.name === name);
     if (member) {
-      const isHuman =
-        member.kind === "human" || harnessKind(member.agent) === "human";
+      const isHuman = isHumanMember(member);
       const presence: SessionBriefMemberRow["presence"] =
         member.presence === "busy"
           ? "running"

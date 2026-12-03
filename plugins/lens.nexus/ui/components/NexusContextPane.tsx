@@ -5,6 +5,7 @@ import { useNexusSnapshot } from "../hooks";
 import {
   agentActivityLine,
   isLivePresence,
+  isRemoteMember,
   remoteNodeOf,
   shortSession,
   visibleMembers,
@@ -175,6 +176,7 @@ export function makeNexusContextPane(ui: NexusUi) {
             <div className="nx-chat-choice-list">
               {agents.map((member) => {
                 const remoteNode = remoteNodeOf(member);
+                const remoteAgent = isRemoteMember(member);
                 return (
                 <div
                   key={`${remoteNode ? `remote:${remoteNode}:` : ""}${member.agentId ?? "agent"}:${member.sessionId}`}
@@ -188,7 +190,7 @@ export function makeNexusContextPane(ui: NexusUi) {
                     onClick={() =>
                       props.updateParams(
                         {
-                          mode: "session",
+                          mode: remoteAgent ? "dm" : "session",
                           target: member.name,
                           agentId: member.agentId,
                           sessionId: member.sessionId,
@@ -197,7 +199,7 @@ export function makeNexusContextPane(ui: NexusUi) {
                           me: null,
                           suggestedName: null,
                         },
-                        { title: conversationTitle("session", member.name) },
+                        { title: conversationTitle(remoteAgent ? "dm" : "session", member.name) },
                       )
                     }
                   >

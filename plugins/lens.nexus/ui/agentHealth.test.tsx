@@ -72,7 +72,7 @@ describe("agent health alerts (T-480 item 4)", () => {
     const source = createAgentHealthSource(ui);
     const alerts = source.getSnapshot();
     alerts.find((alert) => alert.agent.name === "ada@box2")?.open?.();
-    expect(ui.openConversation).toHaveBeenCalledExactlyOnceWith("session", "ada@box2", {
+    expect(ui.openConversation).toHaveBeenCalledExactlyOnceWith("dm", "ada@box2", {
       agentId: "a_ada", sessionId: "s_ada", node: "box2",
     });
     ui.openConversation.mockClear();
@@ -99,7 +99,7 @@ describe("agent health alerts (T-480 item 4)", () => {
     first.open?.();
     expect(ui.openConversation).not.toHaveBeenCalled();
     second.open?.();
-    expect(ui.openConversation).toHaveBeenCalledExactlyOnceWith("session", "ada@box2", {
+    expect(ui.openConversation).toHaveBeenCalledExactlyOnceWith("dm", "ada@box2", {
       agentId: "a_ada", sessionId: "s_ada_2", node: "box2",
     });
     source.dispose();

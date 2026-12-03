@@ -535,7 +535,9 @@ type CachedLinksEntry = {
 };
 
 const peerLinksCache = new Map<string, CachedLinksEntry>();
+const peerLinksInFlight = new Map<string, Promise<void>>();
 const peerLinksCacheListeners = new Set<() => void>();
+let peerLinksCacheEpoch = 0;
 
 function notifyPeerLinksCache() {
   for (const listener of peerLinksCacheListeners) listener();
@@ -566,7 +568,9 @@ export function getCachedPeerLink(
 }
 
 export function clearPeerLinksCache(): void {
+  peerLinksCacheEpoch += 1;
   peerLinksCache.clear();
+  peerLinksInFlight.clear();
   notifyPeerLinksCache();
 }
 
@@ -584,24 +588,39 @@ export function usePeerLinkLookup(
   useEffect(() => {
     setLink(getCachedPeerLink(cleanGateway, cleanNode));
     if (!cleanGateway || !cleanNode) return;
+    let active = true;
     const onCache = () => {
+      if (!active) return;
       setLink(getCachedPeerLink(cleanGateway, cleanNode));
     };
     peerLinksCacheListeners.add(onCache);
-    let cancelled = false;
     const cached = peerLinksCache.get(cleanGateway);
     const stale = !cached || Date.now() - cached.updatedAt > 15_000;
-    if (stale) {
-      void createPeerLinksApi(backend, cleanGateway)
+    if (stale && !peerLinksInFlight.has(cleanGateway)) {
+      const requestEpoch = peerLinksCacheEpoch;
+      const inFlight = createPeerLinksApi(backend, cleanGateway)
         .listLinks()
         .then((res) => {
-          if (cancelled) return;
+          if (requestEpoch !== peerLinksCacheEpoch) return;
           publishPeerLinksCache(cleanGateway, Array.isArray(res.links) ? res.links : []);
         })
-        .catch(() => undefined);
+        .catch(() => {
+          if (requestEpoch !== peerLinksCacheEpoch) return;
+          peerLinksCache.set(cleanGateway, {
+            linksByNode: new Map(),
+            updatedAt: Date.now(),
+          });
+          notifyPeerLinksCache();
+        })
+        .finally(() => {
+          if (peerLinksInFlight.get(cleanGateway) === inFlight) {
+            peerLinksInFlight.delete(cleanGateway);
+          }
+        });
+      peerLinksInFlight.set(cleanGateway, inFlight);
     }
     return () => {
-      cancelled = true;
+      active = false;
       peerLinksCacheListeners.delete(onCache);
     };
   }, [backend, cleanGateway, cleanNode]);

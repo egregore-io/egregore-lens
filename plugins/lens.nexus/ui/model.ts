@@ -269,6 +269,16 @@ export function isUnreachablePresence(presence: string | null | undefined): bool
   return presence === "unreachable";
 }
 
+export function isHumanKind(kind: string | null | undefined): boolean {
+  return kind === "human" || (typeof kind === "string" && kind.endsWith(".human"));
+}
+
+export function isHumanMember(
+  member: Pick<NexusMember, "kind" | "agent"> | null | undefined,
+): boolean {
+  return Boolean(member && (isHumanKind(member.kind) || harnessKind(member.agent) === "human"));
+}
+
 export function remoteNodeOf(
   entity: { node?: string | null } | null | undefined,
 ): string | null {

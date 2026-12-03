@@ -151,8 +151,9 @@ describe("@agent", () => {
     expect(ownersMap.agent.confirm("bob@box2", remoteEntry, { gateway: G })).toMatchObject({
       sideChat: {
         surfaceId: "nexus-conversation",
-        params: { mode: "session", target: "bob@box2", agentId: "a_shared", sessionId: "s_shared", gatewayUrl: G, node: "box2" },
-        chatBinding: { target: { mode: "session", agentId: "a_shared", sessionId: "s_shared", gatewayUrl: G, node: "box2" } },
+        title: "\u2709 bob@box2",
+        params: { mode: "dm", target: "bob@box2", agentId: "a_shared", sessionId: "s_shared", gatewayUrl: G, node: "box2" },
+        chatBinding: { target: { mode: "dm", target: "bob@box2", agentId: "a_shared", sessionId: "s_shared", gatewayUrl: G, node: "box2" } },
       },
     });
 

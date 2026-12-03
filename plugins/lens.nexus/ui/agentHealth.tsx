@@ -1,5 +1,12 @@
 import type { AgentHealthAlert } from "@/ports/attention";
-import { harnessLabel, remoteNodeOf, visibleMembers, type NexusMember } from "./model";
+import {
+  harnessLabel,
+  isHumanMember,
+  isRemoteMember,
+  remoteNodeOf,
+  visibleMembers,
+  type NexusMember,
+} from "./model";
 import { NEXUS_AGENT_LINK_KIND } from "./projectNexusLinkWrite";
 import type { NexusUi } from "./runtime";
 import { HarnessMark } from "./shared";
@@ -83,7 +90,7 @@ export function createAgentHealthSource(ui: NexusUi) {
     const nextSessions: string[] = [];
     const now = Date.now();
     const next = live ? visibleMembers(live.snapshot.members).flatMap((member): AgentHealthAlert[] => {
-      const kind = member.agent === "human" ? null : healthKind(member.presence);
+      const kind = isHumanMember(member) ? null : healthKind(member.presence);
       if (!kind || !member.agentId) return [];
       const memberNode = remoteNodeOf(member);
       const scope = memberNode ? `remote:${memberNode}` : "local";
@@ -123,11 +130,11 @@ export function createAgentHealthSource(ui: NexusUi) {
             );
             if (matches.length !== 1) return;
             const current = matches[0]!;
-            if (current.agent === "human" || healthKind(current.presence) === null) return;
+            if (isHumanMember(current) || healthKind(current.presence) === null) return;
             const currentSessionId = current.sessionId?.trim();
             if (!current.agentId || !currentSessionId) return;
             const currentNode = remoteNodeOf(current);
-            ui.openConversation("session", current.name, {
+            ui.openConversation(isRemoteMember(current) ? "dm" : "session", current.name, {
               agentId: current.agentId,
               sessionId: currentSessionId,
               ...(currentNode ? { node: currentNode } : {}),

@@ -36,6 +36,7 @@ def setup(monkeypatch, tmp_path):
     monkeypatch.setattr(backend_module, "_legacy_config_path", lambda: tmp_path / "absent.json")
     monkeypatch.setattr(recording_auth, "_MINT_ATTEMPTS", deque())
     monkeypatch.setattr(local_operator_auth, "_CONTROL_MINT_ATTEMPTS", deque())
+    monkeypatch.setattr(local_operator_auth, "_LINK_ADMIN_MINT_ATTEMPTS", deque())
     values, requests = {}, []
     selected = [GATEWAY, "storage"]
     backend = backend_module.NexusBackend(SimpleNamespace(
@@ -560,3 +561,61 @@ def test_viewer_scoped_recovery_requires_gateway_and_complete_identity(route):
     for invalid in ({}, {**viewer, "localOperatorName": " "}, {**viewer, "localOperatorProject": ""}):
         with pytest.raises(ValidationError):
             args(expectedGatewayUrl=GATEWAY, expectedViewer=invalid)
+
+
+def test_link_admin_auth_mints_admin_scope_on_loopback_and_stays_isolated_from_control_auth(setup):
+    assert "admin:*" not in local_operator_auth.CONTROL_SCOPES
+    assert "admin:*" not in local_operator_auth.LocalOperatorAuth._scopes
+    assert local_operator_auth.LINK_ADMIN_SCOPES == ("admin:*",)
+    assert local_operator_auth.LinkAdminAuth._scopes == ("admin:*",)
+
+    minted_scopes = []
+
+    def handler(request):
+        if request.url.path == "/api/v1/auth/operator-token":
+            setup.requests.append(request)
+            payload = json.loads(request.content)
+            minted_scopes.append(payload["scopes"])
+            if payload["scopes"] == ["admin:*"]:
+                return httpx.Response(201, json=token(
+                    scopes=["admin:*"],
+                    tokenId="link-id",
+                    familyId="link-family",
+                    accessToken="link-admin-access",
+                    refreshToken="link-admin-refresh",
+                ))
+            return httpx.Response(201, json=token())
+        return setup.handler(request)
+
+    setup.install(handler)
+
+    async def exercise():
+        await setup.backend._nexus()
+        scope = await setup.backend._recording_auth_scope()
+
+        async def current():
+            return scope == await setup.backend._recording_auth_scope()
+
+        link_cred = await setup.backend._link_auth.acquire(scope, current)
+        assert link_cred.access_token == "link-admin-access"
+        assert setup.backend._control_auth.bearer(scope) == "control-access"
+        assert setup.backend._link_auth.bearer(scope) == "link-admin-access"
+        assert setup.backend._recording_auth._cache == {}
+
+        # Non-loopback gateway is strictly refused by LinkAdminAuth.
+        remote_scope = recording_auth.RecordingAuthScope(
+            "https://remote.example.com:8795", "storage", scope.generation
+        )
+        with pytest.raises(recording_auth.RecordingAuthError, match="loopback|trusted"):
+            await setup.backend._link_auth.acquire(remote_scope, current)
+
+        # Explicit credentials are also refused by LinkAdminAuth (local-operator only).
+        explicit_scope = recording_auth.RecordingAuthScope(
+            GATEWAY, "storage", scope.generation, bearer="explicit-token"
+        )
+        with pytest.raises(recording_auth.LocalOperatorUnavailable):
+            await setup.backend._link_auth.acquire(explicit_scope, current)
+
+    asyncio.run(exercise())
+    assert minted_scopes == [SCOPES, ["admin:*"]]
+    assert setup.backend._control_auth._cache != setup.backend._link_auth._cache

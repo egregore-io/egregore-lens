@@ -5418,3 +5418,56 @@ def test_submission_recovery_410_session_not_retained_returns_typed_signal(monke
     assert dumped["sessionNotRetained"] is True
     assert dumped["retiredReason"] == "session_not_retained"
     assert dumped["sessionId"] == "s_old"
+
+
+def test_dm_history_prefers_channel_history_identity_for_captured_topic(monkeypatch, tmp_path):
+    backend, _state, _requests = _thread_fence_backend(monkeypatch, tmp_path)
+    monkeypatch.setattr(backend_module, "_local_operator_display_name", lambda: "Fallback OS User")
+    subscribed: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        backend,
+        "_ensure_captured_topic",
+        lambda topic, gateway, _auth, _app: subscribed.append((topic, gateway)),
+    )
+
+    monkeypatch.setattr(backend, "_channel_history_identity", lambda _gw: ("earl", "default"))
+    _run(
+        backend.dm_history(
+            bridge_models_module.NexusDmHistoryArgs(
+                name="echo@echo-fixture",
+                limit=50,
+                expectedGatewayUrl=_THREAD_A,
+            ),
+            object(),
+        )
+    )
+    assert subscribed[-1] == ("sys.dm.earl", _THREAD_A)
+
+    # Empty or missing identity falls back to _local_operator_display_name()
+    monkeypatch.setattr(backend, "_channel_history_identity", lambda _gw: ("", "default"))
+    _run(
+        backend.dm_history(
+            bridge_models_module.NexusDmHistoryArgs(
+                name="echo@echo-fixture",
+                limit=50,
+                expectedGatewayUrl=_THREAD_A,
+            ),
+            object(),
+        )
+    )
+    assert subscribed[-1] == ("sys.dm.Fallback OS User", _THREAD_A)
+
+    # Explicit body.me still wins over _channel_history_identity
+    monkeypatch.setattr(backend, "_channel_history_identity", lambda _gw: ("earl", "default"))
+    _run(
+        backend.dm_history(
+            bridge_models_module.NexusDmHistoryArgs(
+                name="echo@echo-fixture",
+                me="hugo",
+                limit=50,
+                expectedGatewayUrl=_THREAD_A,
+            ),
+            object(),
+        )
+    )
+    assert subscribed[-1] == ("sys.dm.hugo", _THREAD_A)

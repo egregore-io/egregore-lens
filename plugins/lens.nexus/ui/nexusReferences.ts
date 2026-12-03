@@ -14,7 +14,7 @@ import type {
   ScopedReferenceProvider,
 } from "@/ui/features/references/references";
 import type { ProjectIntegrationRuntimeLink } from "@/ports/extensions/ProjectIntegrationPort";
-import { remoteNodeOf, visibleMembers, type NexusMember, type NexusStatus } from "./model";
+import { isHumanMember, remoteNodeOf, visibleMembers, type NexusMember, type NexusStatus } from "./model";
 import { resolveNexusLink } from "./ProjectNexusIntegration";
 import { exactAgentSideChatTarget } from "./exactAgentSideChat";
 import { createNexusAgentPeekSession, type NexusAgentPeekRuntime } from "./nexusAgentPeek";
@@ -192,11 +192,6 @@ function uniqueBy<T>(items: readonly T[], name: (item: T) => string, identity: (
   return entries;
 }
 
-/** A person, not an agent: "human" or a namespaced human kind ("local.human", "remote.human"). */
-function isHumanKind(kind: string | null | undefined): boolean {
-  return kind === "human" || (typeof kind === "string" && kind.endsWith(".human"));
-}
-
 function agentsFor(snapshot: NexusSnapshot, scope: ReferenceScope): { gateway: string; members: NexusMember[] } | null {
   const gateway = readGateway(snapshot);
   if (!gateway) return null;
@@ -205,7 +200,7 @@ function agentsFor(snapshot: NexusSnapshot, scope: ReferenceScope): { gateway: s
     return {
       gateway,
       members: visibleMembers(snapshot.members).filter(
-        (member) => member.agent !== "human" && !isHumanKind(member.kind) && Boolean(member.agentId && member.sessionId?.trim() && member.name.trim()),
+        (member) => !isHumanMember(member) && Boolean(member.agentId && member.sessionId?.trim() && member.name.trim()),
       ),
     };
   }
@@ -217,8 +212,7 @@ function agentsFor(snapshot: NexusSnapshot, scope: ReferenceScope): { gateway: s
     if (
       resolution.state === "resolved" &&
       resolution.kind === NEXUS_AGENT_LINK_KIND &&
-      resolution.member.agent !== "human" &&
-      !isHumanKind(resolution.member.kind)
+      !isHumanMember(resolution.member)
     ) {
       members.push(resolution.member);
     }

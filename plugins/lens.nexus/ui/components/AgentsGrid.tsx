@@ -7,6 +7,7 @@ import { useNexusSnapshot } from "../hooks";
 import type { NexusUi } from "../runtime";
 import {
   isLivePresence,
+  isRemoteMember,
   isUnreachablePresence,
   memberShortName,
   remoteNodeOf,
@@ -175,7 +176,7 @@ export function AgentsGrid({ ui }: { ui: NexusUi }) {
                   })
                 }
               >
-                Open session
+                {isRemoteMember(member) ? "Open DM" : "Open session"}
               </button>
               {!offline && <span className="nx-caps">
                 {runtime

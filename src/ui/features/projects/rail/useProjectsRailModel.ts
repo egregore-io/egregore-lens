@@ -20,6 +20,7 @@ import { toast } from "@/stores/toasts";
 import { useChatPort } from "@/stores/session/sessions";
 import { useSettings } from "@/stores/workbench/appChrome";
 import { useLayoutPort } from "@/stores/workbench/layout";
+import type { SurfaceInstance, WorkbenchLayoutState } from "@/ui/workbench/protocol/tiling";
 import { usePaneNavigation, useWindowPort } from "@/stores/workbench/windows";
 import { openOverlay } from "@/stores/workbench/overlays/overlayStore";
 import {
@@ -160,7 +161,7 @@ export function useProjectsRailModel() {
   const mainSurface = mainRegion.activeSurfaceId
     ? layout.state.surfaces[mainRegion.activeSurfaceId] ?? null
     : null;
-  const focusedSurface = layout.state.surfaces[layout.state.activeSurfaceId] ?? null;
+  const focusedSurface = railFocusedSurface(layout.state);
   const { activeRailSlot, activeSurfaceKey, surfaces } =
     useProjectRailSlots(windows, focusedSurface, mainSurface);
   const {
@@ -795,4 +796,19 @@ export function useProjectsRailModel() {
     view,
     windows,
   };
+}
+
+/**
+ * The focused surface the left rail may follow: only one in the main region.
+ * A right-rail panel (a ticket tab, a side chat) never takes the rail over
+ * from the main surface, as the note above says; before, a focused ticket
+ * tab swapped the project's rail for the global Action Board rail, because
+ * the focused pane is resolved first and the Action Board has a single rail
+ * that follows all its surfaces (gate 2 round 1).
+ */
+export function railFocusedSurface(
+  state: Pick<WorkbenchLayoutState, "activeRegionId" | "activeSurfaceId" | "surfaces">,
+): SurfaceInstance | null {
+  if (state.activeRegionId !== "main") return null;
+  return state.surfaces[state.activeSurfaceId] ?? null;
 }

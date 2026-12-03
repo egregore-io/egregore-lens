@@ -481,7 +481,7 @@ function ActionBoardProjectRailItem({
         type="button"
         variant="ghost"
         size="xs"
-        className="u-row u-min-w-0 u-flex-1 u-gap-2"
+        className="lens-board-rail-project-open u-row u-min-w-0 u-flex-1 u-gap-2"
         onClick={onClick}
       >
         <ProjectIcon className="lens-board-rail-heading-glyph u-shrink-0" style={accentStyle} />

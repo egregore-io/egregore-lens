@@ -30,13 +30,16 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => ({
 
 afterEach(cleanup);
 
-function row(name: string, state: "working" | "waiting" | "idle" = "working") {
+function row(name: string, state: "working" | "waiting" | "idle" | "online" = "working") {
   return { id: name, name, text: null, state, open: vi.fn() };
 }
 
 function fleet(rows: ReturnType<typeof row>[], partial = false): OverviewFleet {
   const working = rows.filter((each) => each.state === "working").length;
-  return { rows, manager: null, working: working || (partial ? null : 0), partial };
+  return {
+    rows, manager: null, working: working || (partial ? null : 0), partial,
+    active: rows.length || (partial ? null : 0), sourceUnknown: partial,
+  };
 }
 
 function ticket(id: string, status: string, extra: Partial<PersistedActionItem> = {}): PersistedActionItem {
@@ -51,7 +54,9 @@ it("folds Working now into Active agents: three names, then +N opening the rest;
   const rows = [row("Ada"), row("Bo"), row("Cy", "waiting"), row("Di"), row("Ed")];
   render(<OverviewTiles fleet={fleet(rows)} projectId="p1" tickets={[]} ticketsUnavailable={false} onOpenTicket={vi.fn()} />);
   const tiles = within(screen.getByRole("group", { name: "Project counts" }));
-  expect(tiles.getByLabelText("4 agents working")).toBeTruthy();
+  // Every agent the bar marks live counts (gate 2, fix 2); the waiting one is named first.
+  expect(tiles.getByLabelText("5 agents active")).toBeTruthy();
+  expect([...document.querySelectorAll(".lens-glance-name button")].map((name) => name.textContent)).toEqual(["Cy", "Ada", "Bo"]);
   fireEvent.click(tiles.getByRole("button", { name: "Ada" }));
   expect(rows[0]!.open).toHaveBeenCalledOnce();
   expect(tiles.queryByRole("button", { name: "Di" })).toBeNull();
@@ -90,7 +95,23 @@ it("says a stale board is unavailable instead of counting it", () => {
   render(<OverviewTiles fleet={fleet([], true)} projectId="p1" tickets={[ticket("1", "in_progress")]} ticketsUnavailable onOpenTicket={vi.fn()} />);
   expect(screen.getByLabelText("open tickets unavailable")).toBeTruthy();
   expect(screen.getByLabelText("blocked unavailable")).toBeTruthy();
-  expect(screen.getByLabelText("agents working unavailable")).toBeTruthy();
+  expect(screen.getByLabelText("active agents unavailable")).toBeTruthy();
+  expect(screen.getByText("Fleet unavailable")).toBeTruthy();
+});
+
+it("counts agents with a live presence but no work report, as the Projects bar's Fleet shows them (gate 2, fix 2)", () => {
+  const rows = [row("Orin", "online"), row("Theo", "online"), row("Bob", "working"), row("vega", "online")];
+  render(<OverviewTiles fleet={fleet(rows)} projectId="p1" tickets={[]} ticketsUnavailable={false} onOpenTicket={vi.fn()} />);
+  const tiles = within(screen.getByRole("group", { name: "Project counts" }));
+  expect(tiles.getByLabelText("4 agents active")).toBeTruthy();
+  expect(tiles.queryByText("Work status unavailable")).toBeNull();
+  expect(tiles.getByRole("button", { name: "1 more agents" }).textContent).toBe("+1");
+  expect(document.querySelector(".lens-glance-tile")?.getAttribute("data-tone")).toBe("working");
+});
+
+it("keeps what it knows while the session list is unread, as a floor", () => {
+  render(<OverviewTiles fleet={fleet([row("Orin", "online")], true)} projectId="p1" tickets={[]} ticketsUnavailable={false} onOpenTicket={vi.fn()} />);
+  expect(screen.getByLabelText("1+ agents active")).toBeTruthy();
 });
 
 it("lists tickets in flight as cards with stage pips, newest first, and opens the ticket", () => {

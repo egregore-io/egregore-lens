@@ -50,3 +50,34 @@ it("keeps work unknown for online-only presence or an unregistered Fleet provide
   expect(result.current.partial).toBe(true);
   await act(async () => {});
 });
+
+it("counts every agent the Projects bar draws a live dot for, and is unknown only when its sources are (Pliny gate 2, fix 2)", async () => {
+  const detail = { project: { id: "p1" }, runtime_links: [{ id: "l1", project_id: "p1" }] } as ProjectDetail;
+  getManager.mockResolvedValue(null);
+  hasFleetProvider = true;
+  // Live presence without a work report, a stopped and an unreachable agent: the bar
+  // draws a live dot for the first two (online) only.
+  members = [
+    { id: "a", linkId: "a", state: "online", label: "Ali", live: true, openable: true },
+    { id: "b", linkId: "b", state: "online", label: "Bea", live: true, openable: true, activity: "working" },
+    { id: "c", linkId: "c", state: "offline", label: "Cy", live: true, openable: true },
+    { id: "d", linkId: "d", state: "unavailable", label: "Di", live: false, openable: true },
+  ] as ProjectFleetLinkMember[];
+  const running = { id: "s1", project_id: "p1", agent_name: "Eve", is_running: true } as never;
+  let sessions: unknown[] | null = [running];
+  const { result, rerender } = renderHook(() => useOverviewFleet({ projectId: "p1", detail, sessions: sessions as never, onOpenSession: vi.fn() }));
+  expect(result.current.active).toBe(3);
+  expect(result.current.rows.map(row => row.name)).toEqual(["Ali", "Bea", "Eve"]);
+  expect(result.current.sourceUnknown).toBe(false);
+  // The session list not read yet: what is known still counts, flagged as a floor.
+  sessions = null;
+  rerender();
+  expect(result.current.active).toBe(2);
+  expect(result.current.sourceUnknown).toBe(true);
+  // No Fleet provider for the links and no sessions: unknown, and the bar has no live dots either.
+  hasFleetProvider = false;
+  members = [];
+  rerender();
+  expect(result.current.active).toBeNull();
+  await act(async () => {});
+});

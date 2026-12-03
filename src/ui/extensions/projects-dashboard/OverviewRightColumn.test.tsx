@@ -14,7 +14,7 @@ import { __actionColumnsTest, builtInColumns } from "../action-board/actionBoard
 afterEach(() => { cleanup(); __actionColumnsTest.reset(); });
 const work = { id: "a", name: "Ada", text: "Checking T-7", state: "working" as const, open: vi.fn() };
 const idle = { id: "b", name: "Bob", text: null, state: "idle" as const, open: vi.fn() };
-const fleet: OverviewFleet = { rows: [work, idle], working: 1, manager: work, partial: false };
+const fleet: OverviewFleet = { rows: [work, idle], working: 1, manager: work, partial: false, active: 2, sourceUnknown: false };
 const track = (id: string, name: string, position: number, state: ActionTrack["state"] = "active"): ActionTrack => ({
   id, project_id: "p1", name, position, state, ref: "TR-1", created_at: 0, updated_at: 0, summary: "",
 });

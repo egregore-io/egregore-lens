@@ -30,6 +30,15 @@ export type OverviewFleet = {
   manager: AgentRow | null;
   working: number | null;
   partial: boolean;
+  /**
+   * Every row listed: the project's linked agents with a live presence and
+   * its running or waiting sessions, the same sources whose live dots the
+   * Projects bar's Fleet draws. Null only while those sources are unknown.
+   */
+  active: number | null;
+  /** True when the sources themselves are unknown (no detail, no session
+   *  list, or links with no Fleet provider): then the bar draws no live dots. */
+  sourceUnknown: boolean;
 };
 const NO_LINKS: readonly ProjectRuntimeLink[] = [];
 
@@ -81,10 +90,14 @@ export function useOverviewFleet({ projectId, detail, sessions, onOpenSession }:
   }
   if (manager) rows.sort((a, b) => Number(b === manager) - Number(a === manager));
   const working = rows.filter(row => row.state === "working").length;
-  const partial = !project || sessions === null || (links.length > 0 && !hasFleetProvider) || members.some(member =>
+  const sourceUnknown = !project || sessions === null || (links.length > 0 && !hasFleetProvider);
+  const partial = sourceUnknown || members.some(member =>
     member.state === "unavailable" || member.state === "unresolved" || (member.state === "online" && !member.activity),
   );
-  return { rows, manager, working: working || (partial ? null : 0), partial };
+  return {
+    rows, manager, working: working || (partial ? null : 0), partial,
+    active: rows.length || (sourceUnknown ? null : 0), sourceUnknown,
+  };
 }
 
 export function OverviewManagerAvatar({ fleet, projectName }: { fleet: OverviewFleet; projectName: string }) {

@@ -1455,7 +1455,7 @@ describe("ProjectsDashboardSurface navigation", () => {
       const counts = () => within(screen.getByRole("group", { name: "Project counts" }));
       // Working now is folded into the Active agents tile (names under the count).
       const workers = () => within(screen.getByRole("group", { name: "Project counts" }));
-      expect(await counts().findByLabelText("1 agents working")).toBeTruthy();
+      expect(await counts().findByLabelText("1 agents active")).toBeTruthy();
       fireEvent.click(workers().getByRole("button", { name: /Ada/ }));
       expect(mockTo).toHaveBeenLastCalledWith({ kind: "session", sessionId: "local" });
       expect(mockListSessions).toHaveBeenCalledWith({ fallback: false });
@@ -1463,26 +1463,27 @@ describe("ProjectsDashboardSurface navigation", () => {
       const detailReads = mockGetProject.mock.calls.length;
       act(() => window.dispatchEvent(new CustomEvent("lens:sessions-refresh", { detail: { id: "other", turn_changed: true } })));
       expect(mockListSessions).toHaveBeenCalledTimes(rosterReads);
-      expect(counts().getByLabelText("1 agents working")).toBeTruthy();
+      expect(counts().getByLabelText("1 agents active")).toBeTruthy();
 
       let finish!: (rows: unknown) => void;
       mockListSessions.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
       act(() => window.dispatchEvent(new CustomEvent("lens:sessions-refresh", { detail: { id: "local", turn_changed: true } })));
-      expect(counts().getByLabelText("agents working unavailable")).toBeTruthy();
+      expect(counts().getByLabelText("active agents unavailable")).toBeTruthy();
       expect(workers().queryByRole("button", { name: /Ada/ })).toBeNull();
       expect(mockGetProject).toHaveBeenCalledTimes(detailReads);
 
       mockListSessions.mockResolvedValueOnce({ sessions: [] }).mockRejectedValueOnce(new Error("lost runtime"));
       view.rerender(projectSurface("project-2"));
-      expect(await counts().findByLabelText("0 agents working")).toBeTruthy();
+      expect(await counts().findByLabelText("0 agents active")).toBeTruthy();
       view.rerender(projectSurface("project-1"));
       await act(async () => finish({ sessions: [local] }));
-      expect(counts().getByLabelText("agents working unavailable")).toBeTruthy();
+      expect(counts().getByLabelText("active agents unavailable")).toBeTruthy();
       expect(workers().queryByRole("button", { name: /Ada/ })).toBeNull();
       mockListSessions.mockResolvedValueOnce({ sessions: [{ ...local, is_running: false, active_task_id: null }] });
       act(() => window.dispatchEvent(new CustomEvent("lens:sessions-refresh")));
-      expect(await counts().findByLabelText("0 agents working")).toBeTruthy();
-      // Ada now waits on Earl: not working, but still named, with the waiting dot (Pliny, 2 Dec).
+      // Ada now waits on Earl: not working, but still named with the waiting dot (Pliny, 2 Dec)
+      // and, since gate 2 fix 2, counted as an active agent like the bar's Fleet shows her.
+      expect(await counts().findByLabelText("1 agents active")).toBeTruthy();
       expect(workers().getByLabelText("waiting on you")).toBeTruthy();
     });
 

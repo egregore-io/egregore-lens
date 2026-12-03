@@ -300,19 +300,22 @@ describe("a click never opens a split", () => {
     expect(calls.layout).toEqual([]);
   });
 
-  it("opens a named agent from its face and from its hover header in the enclosing scope", async () => {
+  it("opens a named agent from its face in the enclosing scope; focus and hover show no peek, only its name (T-959)", async () => {
     render(<View text=""><PeekFor openOnClick person={{ name: "neon", role: "Wrote this comment" }}>
       <span>author face</span>
     </PeekFor></View>);
     fireEvent.click(screen.getByText("author face"));
     expect(scopedOpened).toEqual([{ target: "neon" }]);
     const trigger = screen.getByRole("button", { name: "Open neon’s lane" });
+    expect(trigger.getAttribute("title")).toBe("neon");
     act(() => trigger.focus());
-    const preview = await screen.findByRole("dialog", {}, { timeout: 2000 });
-    const destination = await screen.findByRole("button", { name: "Open in right rail" });
-    expect(preview.contains(destination)).toBe(true);
-    fireEvent.click(destination);
-    expect(scopedOpened).toEqual([{ target: "neon" }, { target: "neon" }]);
+    fireEvent.pointerEnter(trigger, { pointerType: "mouse" });
+    fireEvent.pointerMove(trigger, { pointerType: "mouse" });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("tooltip")).toBeNull();
   });
 
   it("outside an Action Board without an overlay host, clicking a ticket falls back without pinning a peek and never opens a split", async () => {

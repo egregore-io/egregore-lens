@@ -316,11 +316,16 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     act(() => current().fleet.open(member));
     const [fleetTab] = rightSideChats(current);
     expect(fleetTab).toBeTruthy();
+    // T-959: a comment author has no hover peek, only its name as the tooltip.
     fireEvent.pointerEnter(laneButtons()[0]!, { pointerType: "mouse" });
     fireEvent.pointerMove(laneButtons()[0]!, { pointerType: "mouse" });
-    const peek = await screen.findByRole("tooltip", { name: "trisha preview" }, { timeout: 2500 });
-    const peekButtons = await Promise.all(["Open trisha’s lane", "trisha", "Open chat"].map((name) => within(peek).findByRole("button", { name })));
-    for (const button of [...laneButtons().filter((item) => !peek.contains(item)), ...peekButtons]) {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+    });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    for (const button of laneButtons()) expect(button.getAttribute("title")).toBe("trisha");
+    for (const button of laneButtons()) {
       act(() => current().layout.focusSurface(dashboardId));
       fireEvent.click(button);
       const [tab] = rightSideChats(current);
@@ -410,6 +415,76 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     expect(openTask).toHaveBeenCalledOnce();
   });
 
+  it("T-959: the Board owner, the Activity 'Working now' row and actor, and the project person chip show no hover peek, keep their name tooltip and their click", async () => {
+    withTrisha(trisha.target_id);
+    fake.members[fake.members.length - 1]!.presence = "busy";
+    await registerAndActivateNexus();
+    registerDashboard();
+    getProject.mockResolvedValue({
+      project: { id: PROJECT }, runtime_links: [trisha],
+    } as Awaited<ReturnType<typeof runtime.projects.get>>);
+    const task = normalizeActionItem({
+      id: "ticket", title: "Review the report", ref: "T-294", egregoreProjectId: PROJECT,
+      assignee: { type: "profile", id: "trisha" },
+    })!;
+    function WorkingNow() {
+      const fleet = useProjectLinkedFleet({ projectId: PROJECT, links: [trisha] });
+      return (
+        <ProjectActivityPanel projectId={PROJECT} members={fleet.members} actions={[]}
+          onOpenSession={vi.fn()} onOpenLinkMember={fleet.open} onOpenTask={vi.fn()}
+          fetcher={async () => ({ actors: [], kinds: [], has_more: false, next_cursor: null, items: [{
+            id: "update", source_kind: "action_item_update", kind: "started", auto: false,
+            actor: "trisha", summary: "Started work on the report", created_at: entry.createdAt,
+            target_kind: "ticket", target_id: task.id, target_ref: "T-294", ticket_id: task.id, ticket_ref: "T-294",
+          }] })} />
+      );
+    }
+    const { current, dashboardId } = await mountOnDashboard(<>
+      <section aria-label="Board owner"><Owner item={task} reviewing={false} /></section>
+      <section aria-label="Project Activity"><WorkingNow /></section>
+      <section aria-label="Project person chip"><PersonChip name="trisha" projectId={PROJECT} /></section>
+    </>, [trisha]);
+    const member = current().fleet.members.find((candidate) => candidate.linkId === trisha.id)!;
+    act(() => current().fleet.open(member));
+    const [tab] = rightSideChats(current);
+    expect(tab).toBeTruthy();
+
+    const activity = () => screen.getByRole("region", { name: "Project Activity" });
+    const workingNowRow = () => within(activity()).findByRole("button", { name: /^trisha, / }, { timeout: 2500 });
+    expect((await workingNowRow()).closest('[data-activity-section="working-now"]')).toBeTruthy();
+    // Each trigger is read fresh: the Activity panel re-renders as the Fleet settles.
+    const triggers: Array<[string, () => Promise<HTMLElement>]> = [
+      ["Board owner", () => within(screen.getByRole("region", { name: "Board owner" })).findByRole("button", { name: /trisha/i })],
+      ["Working now", workingNowRow],
+      ["Activity actor", () => within(activity()).findByRole("button", { name: "Open trisha’s lane" })],
+      ["Project person chip", () => within(screen.getByRole("region", { name: "Project person chip" })).findByRole("button", { name: /trisha/i })],
+    ];
+    for (const [label, find] of triggers) {
+      let trigger = await find();
+      const name = "trisha";
+      fireEvent.pointerEnter(trigger, { pointerType: "mouse" });
+      fireEvent.pointerMove(trigger, { pointerType: "mouse" });
+      act(() => trigger.focus());
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 1200));
+      });
+      expect([label, screen.queryByRole("dialog")]).toEqual([label, null]);
+      expect([label, screen.queryByRole("tooltip")]).toEqual([label, null]);
+      expect([label, document.querySelector(".lens-peek, .lens-agent-peek")]).toEqual([label, null]);
+      // A name tooltip where one is given (the trigger or its own face).
+      const titled = trigger.getAttribute("title") ?? trigger.querySelector("[title]")?.getAttribute("title") ?? "";
+      expect([label, titled.includes(name)]).toEqual([label, true]);
+      fireEvent.pointerLeave(trigger, { pointerType: "mouse" });
+
+      // The click is unchanged: it opens the same trusted Fleet lane.
+      act(() => current().layout.focusSurface(dashboardId));
+      trigger = await find();
+      fireEvent.click(trigger);
+      await waitFor(() => expect([label, current().layout.state.activeSurfaceId]).toEqual([label, tab]));
+      expect(rightSideChats(current)).toEqual([tab]);
+    }
+  }, 20_000);
+
   it("requires a saved recipient’s exact project, source and target even when another Fleet link has its name", async () => {
     withTrisha(trisha.target_id);
     await registerAndActivateNexus();
@@ -435,7 +510,7 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     expect(rightSideChats(current)).toHaveLength(1);
   });
 
-  it("keeps the stamped project chip's provider preview and context menu while opening through Fleet", async () => {
+  it("keeps the stamped project chip's context menu and Fleet open, with no hover peek (T-959)", async () => {
     await registerAndActivateNexus();
     registerDashboard();
     getProject.mockResolvedValue({ project: { id: PROJECT }, runtime_links: [LINK] } as Awaited<ReturnType<typeof runtime.projects.get>>);
@@ -443,8 +518,11 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     const chip = await screen.findByRole("button", { name: /ada/i });
     fireEvent.pointerEnter(chip, { pointerType: "mouse" });
     fireEvent.pointerMove(chip, { pointerType: "mouse" });
-    const peek = await screen.findByRole("dialog", {}, { timeout: 2000 });
-    expect(await within(peek).findByText("Online", {}, { timeout: 2000 })).toBeTruthy();
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(chip.getAttribute("title")).toBe("ada");
     fireEvent.pointerLeave(chip);
     fireEvent.contextMenu(chip);
     expect(await screen.findByRole("menuitem", { name: "Copy link" })).toBeTruthy();

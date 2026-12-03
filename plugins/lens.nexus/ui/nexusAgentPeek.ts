@@ -97,6 +97,12 @@ export type NexusAgentPeekRuntime = {
     target: string | undefined,
     authority?: { agentId: string; sessionId: string; node?: string },
   ): void;
+  /** T-965: the peek's "Open in right rail" moves THIS session's chat into
+   *  the rail (from main or floating too), never only refocusing it elsewhere. */
+  openAgentSessionInRail?(
+    target: string | undefined,
+    authority?: { agentId: string; sessionId: string; gatewayUrl?: string; node?: string },
+  ): void;
 };
 
 const WAITING_PRESENCE = new Set(["waiting", "needs_input", "awaiting_input"]);
@@ -570,24 +576,8 @@ export function createNexusAgentPeekSession(
         await runtime.send("session", currentMember.name, text, { sessionAuthority: authority });
       },
       openMain: () => {
-        const latest = runtime.store.getSnapshot();
-        if (
-          latest.status?.connected !== true ||
-          latest.gatewayOffline === true ||
-          latest.status.gatewayUrl !== authority.gatewayUrl
-        ) {
-          return;
-        }
-        const currentMember = findMember(latest);
-        const expectedNode = authority.node?.trim().toLowerCase() || null;
-        if (
-          !currentMember ||
-          currentMember.agentId !== authority.agentId ||
-          currentMember.sessionId !== authority.sessionId ||
-          remoteNodeOf(currentMember) !== expectedNode
-        ) {
-          return;
-        }
+        const currentMember = currentOpenMember();
+        if (!currentMember) return;
         const currentNode = remoteNodeOf(currentMember);
         runtime.openAgentSession(currentMember.name, {
           agentId: authority.agentId,
@@ -595,7 +585,45 @@ export function createNexusAgentPeekSession(
           ...(currentNode ? { node: currentNode } : {}),
         });
       },
+      ...(typeof runtime.openAgentSessionInRail === "function"
+        ? {
+            openRail: () => {
+              const currentMember = currentOpenMember();
+              if (!currentMember) return;
+              const currentNode = remoteNodeOf(currentMember);
+              runtime.openAgentSessionInRail!(currentMember.name, {
+                agentId: authority.agentId,
+                sessionId: authority.sessionId,
+                gatewayUrl: authority.gatewayUrl,
+                ...(currentNode ? { node: currentNode } : {}),
+              });
+            },
+          }
+        : {}),
     };
+  };
+
+  /** The member still bound to this peek's exact session on its Gateway, or null. */
+  const currentOpenMember = (): NexusMember | null => {
+    const latest = runtime.store.getSnapshot();
+    if (
+      latest.status?.connected !== true ||
+      latest.gatewayOffline === true ||
+      latest.status.gatewayUrl !== authority.gatewayUrl
+    ) {
+      return null;
+    }
+    const currentMember = findMember(latest);
+    const expectedNode = authority.node?.trim().toLowerCase() || null;
+    if (
+      !currentMember ||
+      currentMember.agentId !== authority.agentId ||
+      currentMember.sessionId !== authority.sessionId ||
+      remoteNodeOf(currentMember) !== expectedNode
+    ) {
+      return null;
+    }
+    return currentMember;
   };
 
   const recompute = () => {

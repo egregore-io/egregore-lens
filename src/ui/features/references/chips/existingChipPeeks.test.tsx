@@ -52,7 +52,7 @@ describe("existing chips peek on hover, keeping their own click", () => {
     expect(writeText).toHaveBeenCalledWith("T-242");
   });
 
-  it("a menu button (the task owner) opens its menu on click; hovering it shows the owner's peek", async () => {
+  it("a menu button (the task owner) opens its menu on click; hovering it shows no peek, only the owner's name (T-959)", async () => {
     const { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } = await import("@/ui/design/primitives");
     render(
       <DropdownMenu>
@@ -65,9 +65,13 @@ describe("existing chips peek on hover, keeping their own click", () => {
       </DropdownMenu>,
     );
     const trigger = screen.getByRole("button", { name: "neon" });
+    expect(trigger.getAttribute("title")).toBe("neon");
     hover(trigger);
-    const peek = await screen.findByRole("tooltip", {}, { timeout: 2000 });
-    await waitFor(() => expect(peek.textContent).toContain("Owner of this task"));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+    });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
     fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false, pointerType: "mouse" });
     expect(await screen.findByRole("menuitem", { name: "paul" })).toBeTruthy();
   });

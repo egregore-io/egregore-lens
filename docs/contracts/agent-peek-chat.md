@@ -10,7 +10,8 @@ Every `@agent` reference peek renders ONE card (`AgentPeekCard`) at a fixed widt
 - **Click on `@agent` or `#channel` chips** always navigates directly to the agent session / channel (never opens a peek instead of navigating).
 - **Hover or keyboard focus on `@agent` or `#channel` chips** opens the full interactive peek directly (`AgentPeekCard` expanded with transcript + composer; `ChannelPeekCard` with recent channel history + reply composer).
 - **Click on `T-<n>` ticket chips** follows T-510: hovering or focusing previews the ticket in `ReferencePeek`, while clicking outside Action Board dismisses any active hover peek and opens the real reading-width 2-column dimmed `ActionBoardTicketPopup` modal with `"Go to Action Board"` in its header (never pinning the compact `ReferencePeek` card); inside Action Board with a rail available, clicking opens the right rail directly.
-- Non-agent/channel/ticket peeks (`decision`, `file`, `message`, `question`, `discussion`, `person`) and Fleet/board-row clicks keep their existing behavior unchanged.
+- Non-agent/channel/ticket peeks (`decision`, `file`, `message`, `question`, `discussion`) and Fleet/board-row clicks keep their existing behavior unchanged.
+- **People and agents named by the app, not written as `@agent`** (T-959, Earl 2026-12-03) open **no hover peek at all**: Action Board owner avatars, Control Center Activity rows and actors, comment authors and recipients, channel message authors, and owner chips inside ticket and decision peeks (`PeekFor person`, `ProjectPersonPeek`, `PersonChip`). They show only the plain name as a tooltip; their clicks (lane button, chip open and menu) are unchanged. The only agent hover peek outside `@agent` chips is the rails' details-only peek (`AgentDetailsPeek`, T-638) on Nexus rail and Projects rail Fleet rows.
 
 ## 1. Card States & Lifecycle
 

@@ -2109,6 +2109,25 @@
 .nx-rail-sublabel .nx-count {
   margin-left: auto;
 }
+/* T-960: "Remote · <node>" group headers fold that node's agent rows. */
+.nx-rail-remote-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+.nx-rail-remote-toggle:hover {
+  color: var(--lens-text-primary);
+}
+.nx-rail-remote-toggle svg {
+  flex: none;
+}
 .nx-fold-label {
   white-space: nowrap;
   overflow: hidden;
@@ -2195,6 +2214,8 @@
 .nx-sess-row:focus-within .nx-row-kebab,
 .nx-chan-item:hover .nx-row-kebab,
 .nx-chan-item:focus-within .nx-row-kebab,
+.nx-rail-remote-head:hover .nx-row-kebab,
+.nx-rail-remote-head:focus-within .nx-row-kebab,
 .nx-row-kebab:focus-visible {
   width: 22px;
   opacity: 1;
@@ -2333,7 +2354,14 @@
   background: color-mix(in srgb, var(--lens-danger, #e5484d) 14%, transparent);
   color: var(--lens-danger, #e5484d);
 }
-.nx-filtermenu { min-width: 186px; }
+.nx-filtermenu {
+  min-width: 186px;
+  /* T-960: bounded to the window (max-height set inline); a long restore
+     list scrolls inside the menu. */
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.nx-filtermenu > * { flex-shrink: 0; }
 .nx-fm-seg { display: flex; gap: 4px; padding: 1px 7px 8px; }
 .nx-fm-opt {
   flex: 1; border: 1px solid var(--lens-border-strong, #2c2c2c);

@@ -585,7 +585,7 @@ describe("activate", () => {
     }
   });
 
-  it("uses the shared agent peek card on channel message author hover instead of the legacy hovercard", async () => {
+  it("a channel message author has no hover peek with the real plugin's agent kind (T-959); its click still opens the lane", async () => {
     const { ReferenceScope } = await import("@/ui/features/references/ReferenceLink");
     const { registerScopedReferenceKind } = await import("@/ui/features/references/references");
     const { ctx, bound } = fakeCtx({ responses: CONNECTED });
@@ -623,12 +623,15 @@ describe("activate", () => {
       );
 
       const trigger = screen.getByRole("button", { name: "Open hugo’s lane" });
+      expect(trigger.getAttribute("title")).toBe("hugo");
       fireEvent.pointerEnter(trigger, { pointerType: "mouse" });
       fireEvent.pointerMove(trigger, { pointerType: "mouse" });
-      const dialog = await screen.findByRole("dialog", {}, { timeout: 2000 });
-      await waitFor(() => expect(dialog.querySelector(".lens-agent-peek")).toBeTruthy());
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 1200));
+      });
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(document.querySelector(".lens-agent-peek")).toBeNull();
       expect(document.querySelector(".nx-hovercard")).toBeNull();
-      expect(screen.queryByRole("button", { name: "Open in separate pane" })).toBeNull();
     } finally {
       for (const dispose of disposers) dispose();
     }

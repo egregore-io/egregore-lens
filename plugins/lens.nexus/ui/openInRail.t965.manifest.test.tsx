@@ -1,0 +1,456 @@
+// @vitest-environment jsdom
+// T-965: opening an agent session IN THE RAIL keeps that CHAT in the rail;
+// the Session Brief opens only when asked for (Details / the peek's or rail's
+// brief action). Opening in MAIN still pairs the Brief in the rail.
+//
+// Mounted with the REAL lens.nexus manifest and activation, the REAL host
+// adapter (PluginNavBridge, layout store, navigation), the tiled layout and
+// the app header (its rail tab strip and ⓘ), the Nexus rail and the project
+// Fleet bento. Only the native backend transport is faked (same fake as
+// projectFleetSideChat.manifest.test.tsx).
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ComponentType, ReactNode } from "react";
+import type { RegisteredExtension } from "@/ports";
+import type { ProjectRuntimeLink } from "@/runtime/types/projects";
+import { createTestRuntime, installLensRuntime, LensRuntimeProvider } from "@/runtime";
+import { invokeBackend } from "@/runtime/transports/nativeBackend";
+import {
+  listRegisteredExtensions,
+  registerBundledExtension,
+  unregisterExtension,
+} from "@/stores/extensions/extensionHost";
+import "@/stores/extensions/extensionPaneContributions";
+import { LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
+import { NavigationProvider, useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
+import { SessionStoreProvider } from "@/stores/session/sessions";
+import { SettingsProvider } from "@/stores/workbench/appChrome";
+import { WindowStoreProvider } from "@/stores/workbench/windows";
+import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
+import { surfaceIdsInTree } from "@/ui/workbench/protocol";
+import { TiledLayout } from "@/ui/workbench/layout/TiledLayout";
+import { buildSurfaceContractFromInstance } from "@/ui/workbench/contracts";
+import { renderSurfaceViaPane } from "@/ui/workbench/surfaces/surfacePaneBridge";
+import { ProjectIntegrationBento } from "@/ui/extensions/projects-dashboard/ProjectIntegrationBento";
+import {
+  useProjectLinkedFleet,
+  type ProjectLinkedFleet,
+} from "@/ui/extensions/projects-dashboard/useProjectLinkedFleet";
+import { loadManifests } from "@/plugin/loadManifests";
+import {
+  __resetPluginActivations,
+  PluginNavBridge,
+  registerManifestPlugins,
+} from "@/plugin/registerManifestPlugins";
+import type { LensPlugin } from "@/plugin/plugin";
+import manifest from "../lens-plugin.json";
+import nexus from "./index";
+import { AppHeader } from "@/ui/workbench/chrome/AppHeader";
+import { ReferenceScope, ReferenceText } from "@/ui/features/references/ReferenceLink";
+
+const A = "http://127.0.0.1:4100";
+const fake = vi.hoisted(() => ({
+  members: [] as Record<string, unknown>[],
+}));
+
+vi.mock("@/runtime/transports/nativeBackend", async (importActual) => ({
+  ...(await importActual<typeof import("@/runtime/transports/nativeBackend")>()),
+  hasBackendBridge: () => false,
+  invokeBackend: vi.fn(async (wire: string) => {
+    if (wire === "plugins.interop_bootstrap") {
+      return {
+        ok: true,
+        value: { managementLease: "m", plugins: { "lens.nexus": { callerLease: "c", ownerLease: "o" } } },
+      };
+    }
+    if (wire.startsWith("plugins.interop_")) return { ok: true, value: null };
+    if (wire === "nexus.status") {
+      return { configured: true, connected: true, writeAuthenticated: true, gatewayUrl: A, recordingMode: "gateway" };
+    }
+    if (wire === "nexus.members") return { members: fake.members };
+    if (wire === "nexus.threads") return { threads: [{ name: "ops", members: ["ada"], lastAt: 1 }] };
+    return {};
+  }),
+}));
+
+vi.mock("@/stores/ai/providers", () => ({
+  useProviderPort: () => ({ listProviders: async () => ({ groups: [] }) }),
+}));
+
+const PROJECT = "p1";
+const LINK: ProjectRuntimeLink = {
+  id: "link-ada",
+  project_id: PROJECT,
+  kind: "nexus-agent",
+  source: A,
+  target_id: "a_ada",
+  role: "related",
+  created_at: 1,
+  updated_at: 1,
+  metadata: { label: "ada" },
+  provider_id: "lens.nexus",
+  integration_id: "nexus",
+};
+// A linked thread rides along: it is not a Fleet kind, so the Fleet ignores
+// it, and it opens through the integration's own open seat (the panel row).
+const THREAD_LINK: ProjectRuntimeLink = {
+  ...LINK,
+  id: "link-ops",
+  kind: "nexus-thread",
+  target_id: "ops",
+  metadata: { label: "ops" },
+};
+const LINKS = [LINK, THREAD_LINK];
+
+const getProject = vi.fn<ReturnType<typeof createTestRuntime>["projects"]["get"]>();
+const listProjects = vi.fn<ReturnType<typeof createTestRuntime>["projects"]["list"]>(async () => ({ projects: [] }));
+const runtime = createTestRuntime({
+  projects: { ...createTestRuntime().projects, get: getProject, list: listProjects },
+  plugins: { invokeInterop: (verb, args) => invokeBackend(verb, args) },
+});
+const dashboards: RegisteredExtension[] = [];
+const Icon: ComponentType<{ className?: string }> = ({ className }) => <svg className={className} />;
+
+type Probe = {
+  layout: ReturnType<typeof useLayoutPort>;
+  navigation: ReturnType<typeof useNavigation>;
+  fleet: ProjectLinkedFleet;
+};
+
+function Shell({ children, links, onProbe }: { children?: ReactNode; links: ProjectRuntimeLink[]; onProbe: (probe: Probe) => void }) {
+  function ProbeReader() {
+    onProbe({
+      layout: useLayoutPort(),
+      navigation: useNavigation(),
+      fleet: useProjectLinkedFleet({ projectId: PROJECT, links }),
+    });
+    return null;
+  }
+  return (
+    <WorkbenchEngineProvider>
+      <WindowStoreProvider>
+        <SessionStoreProvider>
+          <LayoutStoreProvider ephemeral>
+            <SettingsProvider>
+              <NavigationProvider>
+                <PluginNavBridge />
+                <ProbeReader />
+                {children}
+              </NavigationProvider>
+            </SettingsProvider>
+          </LayoutStoreProvider>
+        </SessionStoreProvider>
+      </WindowStoreProvider>
+    </WorkbenchEngineProvider>
+  );
+}
+
+function nexusIntegration() {
+  return listRegisteredExtensions()
+    .find((extension) => extension.id === "lens.nexus")!
+    .projectIntegrations.find((candidate) => candidate.id === "nexus")!;
+}
+
+async function registerAndActivateNexus() {
+  const result = registerManifestPlugins({
+    manifests: loadManifests(() => [{ folder: "lens.nexus", raw: structuredClone(manifest) }]),
+    entries: { "lens.nexus": async () => ({ default: nexus as unknown as LensPlugin }) },
+  });
+  expect(result.failed).toEqual([]);
+  nexusIntegration().activation!.activate();
+  await waitFor(() =>
+    expect(nexusIntegration().activation!.getSnapshot()).toEqual({ status: "ready" }),
+  );
+}
+
+function registerDashboard() {
+  dashboards.push(
+    registerBundledExtension(
+      { id: "lens.projects-test", name: "Projects", description: "d", status: "installed", Icon },
+      (host) => {
+        host.surfaces.register({ id: "projects-dashboard", label: "Projects", description: "d", preferredChrome: "main", preferredSlot: "main", headerInset: "offset", restorableParams: ["projectId"], Render: () => <div>dashboard</div> });
+      },
+      { source: "manifest" },
+    ),
+  );
+}
+
+async function mountOnDashboard(children?: ReactNode, links = LINKS) {
+  let probe: Probe | null = null;
+  const spies = { to: vi.fn(), record: vi.fn() };
+  const wrapped = new WeakSet<object>();
+  render(
+    <Shell links={links}
+      onProbe={(next) => {
+        probe = next;
+        if (wrapped.has(next.navigation)) return;
+        wrapped.add(next.navigation);
+        const to = next.navigation.to.bind(next.navigation);
+        const record = next.navigation.record.bind(next.navigation);
+        Object.assign(next.navigation, {
+          to: (ref: Parameters<typeof to>[0]) => {
+            spies.to(ref);
+            to(ref);
+          },
+          record: (ref: Parameters<typeof record>[0]) => {
+            spies.record(ref);
+            record(ref);
+          },
+        });
+      }}
+    >
+      {children}
+    </Shell>,
+  );
+  await waitFor(() => expect(probe).not.toBeNull());
+  const current = () => probe!;
+  // Another project dashboard first, then this one: history ends [.., p0, p1].
+  for (const projectId of ["p0", PROJECT]) {
+    act(() => {
+      current().navigation.to({
+        kind: "extension-surface",
+        extensionId: "lens.projects-test",
+        extensionSurfaceId: "projects-dashboard",
+        params: { projectId },
+      });
+    });
+  }
+  const dashboardId = current().layout.state.regions.main.activeSurfaceId!;
+  expect(current().layout.state.surfaces[dashboardId]).toMatchObject({
+    extensionSurfaceId: "projects-dashboard",
+    params: { projectId: PROJECT },
+  });
+  expect(current().navigation.canGoBack).toBe(true);
+  spies.to.mockClear();
+  spies.record.mockClear();
+  return { current, spies, dashboardId };
+}
+
+beforeEach(async () => {
+  __resetPluginActivations();
+  await unregisterExtension("lens.nexus");
+  // Activation and its interop leases precede mounting the workbench probe.
+  // Keep both on the same installed runtime visit.
+  installLensRuntime(runtime);
+  fake.members = [
+    { name: "ada", agentId: "a_ada", sessionId: "s_1", identity: "identity-ada", agent: "claude", presence: "online" },
+  ];
+});
+afterEach(async () => {
+  cleanup();
+  vi.restoreAllMocks();
+  await unregisterExtension("lens.nexus");
+  while (dashboards.length > 0) await dashboards.pop()?.dispose();
+});
+
+
+function MountedLayout() {
+  const layout = useLayoutPort();
+  return (
+    <TiledLayout
+      port={layout}
+      renderSurface={(surface, ctx) => {
+        const active = layout.state.activeSurfaceId === surface.id;
+        return renderSurfaceViaPane(
+          surface,
+          active,
+          buildSurfaceContractFromInstance({
+            surface,
+            active,
+            regionId: ctx.regionId,
+            frame: ctx.frame,
+            layoutActions: layout,
+          }),
+        );
+      }}
+    />
+  );
+}
+
+const ADA_SESSION = { mode: "session", target: "ada", agentId: "a_ada", sessionId: "s_1", gatewayUrl: A };
+
+async function mountWorkbench() {
+  await registerAndActivateNexus();
+  registerDashboard();
+  const integration = nexusIntegration();
+  const nexusExt = listRegisteredExtensions().find((ext) => ext.id === "lens.nexus")!;
+  const RailSection = nexusExt.rail[0]!.Render as ComponentType;
+  const mounted = await mountOnDashboard(
+    <LensRuntimeProvider runtime={runtime}>
+      <div data-testid="nexus-rail-host">
+        <RailSection />
+      </div>
+      <div data-testid="fleet-host">
+        <ProjectIntegrationBento
+          state={{ status: "ready", pluginId: "lens.nexus", version: "1", contract: integration }}
+          expanded={false}
+          projectId={PROJECT}
+          runtimeLinks={LINKS}
+          selectedId={null}
+          selection="runtime-link"
+          onSelect={() => undefined}
+          onNavigate={() => undefined}
+        />
+      </div>
+      <div data-testid="peek-host">
+        <ReferenceScope value={{ gateway: A }}>
+          <ReferenceText text="ping @ada" />
+        </ReferenceScope>
+      </div>
+      <MountedLayout />
+      <AppHeader />
+    </LensRuntimeProvider>,
+  );
+  await waitFor(() =>
+    expect(mounted.current().fleet.members.find((member) => member.label === "ada")).toMatchObject({ openable: true }),
+  );
+  return mounted;
+}
+
+function surfacesOf(current: () => Probe, extensionSurfaceId: string) {
+  const state = current().layout.state;
+  return Object.values(state.surfaces).filter(
+    (surface) => surface.extensionId === "lens.nexus" && surface.extensionSurfaceId === extensionSurfaceId,
+  );
+}
+
+function rightRegionEl(): HTMLElement {
+  const el = document.querySelector<HTMLElement>('[data-region="right"]');
+  if (!el) throw new Error("no right region");
+  return el;
+}
+
+async function settle() {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  });
+}
+
+/** The rail's active tab is Ada's chat, it renders the chat, and no Brief shows. */
+function expectRailShowsAdaChat(current: () => Probe) {
+  const state = current().layout.state;
+  const railActive = state.regions.right.activeSurfaceId;
+  expect(state.regions.right.mode).toBe("open");
+  expect(railActive).toBeTruthy();
+  expect(state.surfaces[railActive!]).toMatchObject({
+    extensionSurfaceId: "nexus-conversation",
+    params: ADA_SESSION,
+  });
+  const rail = rightRegionEl();
+  expect(within(rail).getByTestId("nexus-conversation")).toBeTruthy();
+  expect(within(rail).queryByTestId("nexus-agent-brief")).toBeNull();
+  expect(within(rail).queryByTestId("nexus-agent-brief-surface")).toBeNull();
+  // The chat is no longer also in main.
+  expect(surfaceIdsInTree(state.regions.main.tree)).not.toContain(railActive);
+}
+
+function railRow() {
+  return within(screen.getByTestId("nexus-rail-host")).getByRole("button", { name: /^ada/i });
+}
+
+function fleetRow() {
+  return within(screen.getByTestId("fleet-host")).getByRole("button", { name: /^ada,/i });
+}
+
+async function openFromMenu(row: HTMLElement, item: string) {
+  fireEvent.contextMenu(row, { clientX: 10, clientY: 10 });
+  fireEvent.click(await screen.findByRole("menuitem", { name: item }));
+  await settle();
+}
+
+async function openInMainFromRail(current: () => Probe) {
+  fireEvent.click(railRow());
+  await waitFor(() => expect(surfacesOf(current, "nexus-agent-brief")).toHaveLength(1));
+  await settle();
+}
+
+beforeEach(() => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+});
+
+describe("T-965 opening an agent session in the rail keeps its chat there", () => {
+  it("rail row menu, nothing open yet: the rail's active tab is the chat and no Brief opens", async () => {
+    const { current } = await mountWorkbench();
+    await openFromMenu(railRow(), "Open agent session in rail");
+    expectRailShowsAdaChat(current);
+    expect(surfacesOf(current, "nexus-agent-brief")).toHaveLength(0);
+  });
+
+  it("rail row menu after opening in main: the chat moves into the rail and the paired Brief stays behind it", async () => {
+    const { current } = await mountWorkbench();
+    await openInMainFromRail(current);
+    await openFromMenu(railRow(), "Open agent session in rail");
+    expectRailShowsAdaChat(current);
+    // No second Brief; the existing one did not come forward.
+    expect(surfacesOf(current, "nexus-agent-brief")).toHaveLength(1);
+    expect(current().layout.state.regions.right.activeSurfaceId).not.toBe(
+      surfacesOf(current, "nexus-agent-brief")[0]!.id,
+    );
+  });
+
+  it("project Fleet row menu, fresh and after opening in main: the rail's active tab is the chat", async () => {
+    const { current } = await mountWorkbench();
+    await openFromMenu(fleetRow(), "Open agent session in rail");
+    expectRailShowsAdaChat(current);
+    expect(surfacesOf(current, "nexus-agent-brief")).toHaveLength(0);
+
+    // Back to main (pairs the Brief), then rail again from the Fleet row.
+    await openFromMenu(fleetRow(), "Open agent session in main");
+    await waitFor(() => expect(surfacesOf(current, "nexus-agent-brief")).toHaveLength(1));
+    await openFromMenu(fleetRow(), "Open agent session in rail");
+    expectRailShowsAdaChat(current);
+    expect(surfacesOf(current, "nexus-agent-brief")).toHaveLength(1);
+    expect(surfacesOf(current, "nexus-conversation")).toHaveLength(1);
+  });
+
+  it("the agent peek's 'Open in right rail' moves a chat open in main into the rail instead of leaving the Brief showing", async () => {
+    const { current } = await mountWorkbench();
+    await openInMainFromRail(current);
+    // Opening in main pairs the Brief: it is the rail's active tab now.
+    const briefId = surfacesOf(current, "nexus-agent-brief")[0]!.id;
+    expect(current().layout.state.regions.right.activeSurfaceId).toBe(briefId);
+
+    const chip = within(screen.getByTestId("peek-host")).getByRole("button", { name: /@ada/ });
+    fireEvent.pointerEnter(chip, { pointerType: "mouse" });
+    fireEvent.pointerMove(chip, { pointerType: "mouse" });
+    const dialog = await screen.findByRole("dialog", {}, { timeout: 2000 });
+    fireEvent.click(await within(dialog).findByRole("button", { name: "Open in right rail" }));
+    await settle();
+
+    expectRailShowsAdaChat(current);
+    expect(surfacesOf(current, "nexus-conversation")).toHaveLength(1);
+  });
+
+  it("opening in main still pairs the Brief in the rail", async () => {
+    const { current } = await mountWorkbench();
+    await openInMainFromRail(current);
+    const state = current().layout.state;
+    expect(state.surfaces[state.regions.main.activeSurfaceId!]).toMatchObject({
+      extensionSurfaceId: "nexus-conversation",
+      params: ADA_SESSION,
+    });
+    const briefId = surfacesOf(current, "nexus-agent-brief")[0]!.id;
+    expect(state.regions.right.activeSurfaceId).toBe(briefId);
+    expect(within(rightRegionEl()).getByTestId("nexus-agent-brief")).toBeTruthy();
+  });
+
+  it("the explicit Details action still opens the Brief over the rail chat", async () => {
+    const { current } = await mountWorkbench();
+    await openFromMenu(railRow(), "Open agent session in rail");
+    expectRailShowsAdaChat(current);
+
+    await openFromMenu(railRow(), "Details");
+    await waitFor(() => expect(surfacesOf(current, "nexus-agent-brief")).toHaveLength(1));
+    const briefId = surfacesOf(current, "nexus-agent-brief")[0]!.id;
+    expect(current().layout.state.regions.right.activeSurfaceId).toBe(briefId);
+    expect(current().layout.state.surfaces[briefId]?.params).toMatchObject({
+      target: "ada",
+      agentId: "a_ada",
+      sessionId: "s_1",
+      gatewayUrl: A,
+    });
+    await waitFor(() => expect(within(rightRegionEl()).getByTestId("nexus-agent-brief")).toBeTruthy());
+    // The chat stays open in the rail behind it.
+    expect(surfacesOf(current, "nexus-conversation")).toHaveLength(1);
+  });
+});

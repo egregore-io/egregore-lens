@@ -2,7 +2,7 @@
 // "hover shows, click goes to where the thing lives"; "hover should work for
 // every chip too"). References in text draw these, and so does every place
 // in the app that shows a ticket, decision, channel, agent or file as a chip.
-import { forwardRef, useCallback, useContext, useRef, useSyncExternalStore, type MouseEvent, type ReactElement } from "react";
+import { cloneElement, forwardRef, useCallback, useContext, useRef, useSyncExternalStore, type MouseEvent, type ReactElement } from "react";
 import { linkActivation } from "@/ui/design/utils/linkActivation";
 import { AgentLaneOpened, InActionBoardHost, ReferenceRailAvailable, useReferenceScope } from "../ReferenceScope";
 import { ProjectFleetLanes, useFleetLane, type FleetIdentity } from "../ProjectFleetLanes";
@@ -546,10 +546,13 @@ export function ScopedChip({
   reference,
   entry,
   scope,
+  peek = true,
 }: {
   reference: Reference;
   entry: ScopedReferenceEntry;
   scope: ReferenceScope | null;
+  /** False for a person named by the app (an owner chip): no hover peek (T-959). */
+  peek?: boolean;
 }) {
   const laneOpened = useContext(AgentLaneOpened);
   const style = scopedReferenceStyle(reference.kind) ?? "link";
@@ -573,6 +576,33 @@ export function ScopedChip({
   const hasDraft = useSyncExternalStore(subscribeDraft, readDraft, readDraft);
   const name = reference.value;
   const label = style === "link" ? `${reference.text.slice(0, reference.text.length - reference.value.length)}${name.slice(0, 8)}` : name;
+  const menu = (
+    <ReferenceMenu source={source} {...(overlay ? { overlay } : {})} link={reference.text} id={style === "link" ? reference.text : reference.value}>
+      {style === "agent" ? (
+        <AgentMentionChip
+          written={reference.text}
+          label={label}
+          name={name}
+          jobRole={entry.jobRole}
+          referenceKind={reference.kind}
+          hasDraft={hasDraft}
+          onOpen={open}
+          {...(peek ? {} : { title: name })}
+        />
+      ) : (
+        <ReferenceChip
+          kind={style === "channel" ? "channel" : "link"}
+          written={reference.text}
+          label={label}
+          mark={style === "channel" ? <ChannelMark /> : <MessageMark />}
+          referenceKind={reference.kind}
+          className="lens-ref-link"
+          onClick={clickOnly(open)}
+        />
+      )}
+    </ReferenceMenu>
+  );
+  if (!peek) return menu;
   return (
     <ReferencePeek
       target={{ kind: "scoped", style, reference, entry, scope }}
@@ -584,40 +614,31 @@ export function ScopedChip({
       label={style === "channel" ? `#${name} preview` : `${reference.text} preview`}
       anchor="text"
     >
-      <ReferenceMenu source={source} {...(overlay ? { overlay } : {})} link={reference.text} id={style === "link" ? reference.text : reference.value}>
-        {style === "agent" ? (
-          <AgentMentionChip
-            written={reference.text}
-            label={label}
-            name={name}
-            jobRole={entry.jobRole}
-            referenceKind={reference.kind}
-            hasDraft={hasDraft}
-            onOpen={open}
-          />
-        ) : (
-          <ReferenceChip
-            kind={style === "channel" ? "channel" : "link"}
-            written={reference.text}
-            label={label}
-            mark={style === "channel" ? <ChannelMark /> : <MessageMark />}
-            referenceKind={reference.kind}
-            className="lens-ref-link"
-            onClick={clickOnly(open)}
-          />
-        )}
-      </ReferenceMenu>
+      {menu}
     </ReferencePeek>
   );
 }
 
 /**
- * A person or agent the app names (an assignee, who answered a decision).
- * Where a Nexus owner knows the name in this scope it is that agent's chip
- * (its peek, its lane on click); otherwise an avatar chip whose peek says
- * who it is here.
+ * T-959 (Earl): an agent's hover peek lives only in the rails (the Nexus rail
+ * and the Projects rail Fleet rows show the details peek). Everywhere else a
+ * person or agent the app names (an owner avatar, an Activity row, a comment
+ * or message author, an owner chip inside a ticket or decision peek) gets no
+ * hover peek, only its plain name as a tooltip. Clicks are unchanged. An
+ * @mention chip written in text keeps its chat peek (ScopedChip).
  */
-export function ProjectPersonPeek({ identity, name, role, openOnClick, anchor, chip, children }: {
+function withNameTooltip(element: ReactElement, name: string): ReactElement {
+  const props = element.props as { title?: unknown } | null;
+  if (props && props.title !== undefined) return element;
+  return cloneElement(element as ReactElement<{ title?: string }>, { title: name });
+}
+
+/**
+ * A person or agent named in a project. Where a Nexus owner knows the name in
+ * this scope, its click opens that agent's lane (a chip or a lane button);
+ * hovering shows only the name (no peek).
+ */
+export function ProjectPersonPeek({ identity, name, openOnClick, chip, children }: {
   identity: FleetIdentity; name: string; role?: string; openOnClick: boolean;
   anchor?: "inline" | "row"; chip?: boolean; children: ReactElement;
 }) {
@@ -627,25 +648,19 @@ export function ProjectPersonPeek({ identity, name, role, openOnClick, anchor, c
   const preview = lane?.preview;
   const known = preview && resolveScopedName("agent", lane.name, preview.scope, preview.provider);
   const open = lane ? () => { if (lane.open()) laneOpened?.(); } : undefined;
-  let trigger = children;
   if (open && chip) {
-    trigger = (
+    return (
       <ReferenceMenu source={null} openChat={open} link={`@${name}`} id={name}>
         <ReferenceChip kind="agent" written={`@${name}`} label={name} mark={<AgentMark name={name} />}
-          referenceKind={known?.reference.kind} className="lens-ref-link" onClick={clickOnly(open)} />
+          referenceKind={known?.reference.kind} className="lens-ref-link" title={name} onClick={clickOnly(open)} />
       </ReferenceMenu>
     );
-  } else if (open && openOnClick) {
-    trigger = <button type="button" className="lens-agent-lane-trigger" aria-label={`Open ${name}’s lane`}
-      onClick={clickOnly(open)}>{children}</button>;
   }
-  return (
-    <ReferencePeek anchor={chip && open ? "text" : anchor}
-      target={known && preview ? { kind: "scoped", style: "agent", ...known, scope: preview.scope } : { kind: "person", name, role }}
-      actions={open ? { label: "Open chat", open } : {}} label={`${name} preview`}>
-      {trigger}
-    </ReferencePeek>
-  );
+  if (open && openOnClick) {
+    return <button type="button" className="lens-agent-lane-trigger" aria-label={`Open ${name}’s lane`}
+      title={name} onClick={clickOnly(open)}>{children}</button>;
+  }
+  return withNameTooltip(children, name);
 }
 
 function usePersonScope(projectId?: string | null, supplied?: ReferenceScope | null) {
@@ -655,20 +670,21 @@ function usePersonScope(projectId?: string | null, supplied?: ReferenceScope | n
   return ambient;
 }
 
+/** A person or agent chip (an owner, who answered): no hover peek, its name as the tooltip. */
 export function PersonChip({ name, scope: supplied, role, projectId, agent = true }: {
   name: string; scope?: ReferenceScope | null; role?: string; projectId?: string | null; agent?: boolean;
 }) {
   const scope = usePersonScope(projectId, supplied);
   useSyncExternalStore(subscribeScopedReferences, scopedReferencesRevision, scopedReferencesRevision);
-  const chip = <ReferenceChip as="span" kind="agent" written={name} label={name === "user" ? "you" : name} mark={<AgentMark name={name} />} />;
+  const chip = <ReferenceChip as="span" kind="agent" written={name} label={name === "user" ? "you" : name} mark={<AgentMark name={name} />} title={name} />;
   if (agent && scope?.projectId && !scope.gateway) {
     return <ProjectFleetLanes projectId={scope.projectId}>
       <ProjectPersonPeek name={name} role={role} identity={{ name, links: scope.links }} openOnClick chip>{chip}</ProjectPersonPeek>
     </ProjectFleetLanes>;
   }
   const known = agent && resolveScopedName("agent", name, scope);
-  if (known) return <ScopedChip reference={known.reference} entry={known.entry} scope={scope} />;
-  return <ReferencePeek target={{ kind: "person", name, role }} actions={{}} label={`${name} preview`}>{chip}</ReferencePeek>;
+  if (known) return <ScopedChip reference={known.reference} entry={known.entry} scope={scope} peek={false} />;
+  return chip;
 }
 
 type NamedPerson = { name: string; role?: string; projectId?: string | null; state?: string };
@@ -676,7 +692,7 @@ type NamedPerson = { name: string; role?: string; projectId?: string | null; sta
 function PersonReferencePeek({ person, scope: supplied, openOnClick, anchor, children }: {
   person: NamedPerson; scope?: ReferenceScope | null; openOnClick: boolean; anchor?: "inline" | "row"; children: ReactElement;
 }) {
-  const { name, role, projectId, state } = person;
+  const { name, role, projectId } = person;
   const scope = usePersonScope(projectId, supplied);
   const laneOpened = useContext(AgentLaneOpened);
   useSyncExternalStore(subscribeScopedReferences, scopedReferencesRevision, scopedReferencesRevision);
@@ -687,21 +703,13 @@ function PersonReferencePeek({ person, scope: supplied, openOnClick, anchor, chi
     </ProjectFleetLanes>;
   }
   const known = resolveScopedName("agent", name, scope);
-  if (!known) return (
-    <ReferencePeek anchor={anchor} target={{ kind: "person", name, role, state }} actions={{}} label={`${name} preview`}>
-      {children}
-    </ReferencePeek>
-  );
+  if (!known || !openOnClick) return withNameTooltip(children, name);
   const open = () => {
     if (openScopedReference(known.reference, known.entry, scope)) laneOpened?.();
   };
   return (
-    <ReferencePeek anchor={anchor} target={{ kind: "scoped", style: "agent", ...known, scope, state }}
-      actions={{ label: "Open chat", open }} label={`${name} preview`}>
-      {openOnClick
-        ? <button type="button" className="lens-agent-lane-trigger" aria-label={`Open ${name}’s lane`} onClick={clickOnly(open)}>{children}</button>
-        : children}
-    </ReferencePeek>
+    <button type="button" className="lens-agent-lane-trigger" aria-label={`Open ${name}’s lane`} title={name}
+      onClick={clickOnly(open)}>{children}</button>
   );
 }
 

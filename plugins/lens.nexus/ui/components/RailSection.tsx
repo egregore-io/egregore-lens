@@ -17,7 +17,7 @@ import {
   type MouseEventHandler,
   type ReactNode,
 } from "react";
-import { Funnel, Mail, MoreHorizontal } from "lucide-react";
+import { ChevronDown, ChevronRight, Funnel, Mail, MoreHorizontal } from "lucide-react";
 import {
   ContextMenu,
   ContextMenuTrigger,
@@ -67,6 +67,23 @@ import {
   type AgentLifecycleOperation,
 } from "../agentLifecycle";
 import { SubagentListPopover } from "@/ui/features/subagents";
+import {
+  REMOTE_RAIL_KEY,
+  canHideRemoteNode,
+  groupRailMembers,
+  hideRemoteAgent,
+  readRemoteRailPrefs,
+  remoteAgentRailKey,
+  remoteGroupLabel,
+  remoteRailNode,
+  remoteRailView,
+  setRemoteGroupOpen,
+  setRemoteHideAll,
+  setRemoteNodeHidden,
+  showRemoteAgent,
+  type RemoteRailPrefs,
+  type RemoteRailView,
+} from "../railRemoteGroups";
 import { Identicon } from "../identicon";
 import { AgentWaitingMark, Presence, RemoteMachineMark } from "../shared";
 import { agentAttentionEndpoint, laneWaitingCount, subscribeLaneAttention, useLaneWaitingCount } from "../laneAttention";
@@ -90,7 +107,24 @@ type ChannelMenu = {
   y: number;
   triggerEl?: HTMLElement | null;
 } | null;
-type FilterMenu = { x: number; y: number } | null;
+type FilterMenu = {
+  x: number;
+  y: number;
+  /** The proved roster source the menu opened on (null: unproved roster):
+   *  its restore items act only while that source is live. */
+  authority: string | null;
+  gateway: string | null;
+} | null;
+type GroupMenu = {
+  node: string;
+  /** The proved roster source the menu opened on (null: unproved roster). */
+  authority: string | null;
+  /** That source's Gateway, the bucket a node hide is written to. */
+  gateway: string | null;
+  x: number;
+  y: number;
+  triggerEl?: HTMLElement | null;
+} | null;
 type RenameState = {
   name: string;
   value: string;
@@ -137,6 +171,8 @@ export function makeRailSection(ui: NexusUi) {
     const [modalOpen, setModalOpen] = useState(false);
     const [launchOpen, setLaunchOpen] = useState(false);
     const [filterMenu, setFilterMenu] = useState<FilterMenu>(null);
+    const filterButtonRef = useRef<HTMLButtonElement | null>(null);
+    const [groupMenu, setGroupMenu] = useState<GroupMenu>(null);
     const [channelMenu, setChannelMenu] = useState<ChannelMenu>(null);
     const channelMenuRef = useRef<ChannelMenu>(null);
     channelMenuRef.current = channelMenu;
@@ -175,6 +211,41 @@ export function makeRailSection(ui: NexusUi) {
       ...DEFAULT_AGENT_RAIL_FILTER,
       ...ui.ctx.storage.get<Partial<AgentRailFilter>>(FILTER_KEY, {}),
     }));
+    // T-960: remote groups, their open state and what is hidden from the
+    // rail live with the filter in plugin storage, so they survive restarts.
+    const [remotePrefs, setRemotePrefs] = useState<RemoteRailPrefs>(() =>
+      readRemoteRailPrefs(ui.ctx.storage.get<unknown>(REMOTE_RAIL_KEY, null)),
+    );
+    const updateRemotePrefs = (change: (prev: RemoteRailPrefs) => RemoteRailPrefs) => {
+      setRemotePrefs((prev) => {
+        const next = change(prev);
+        void ui.ctx.storage.set(REMOTE_RAIL_KEY, next);
+        return next;
+      });
+    };
+    // Node and agent choices are written only for a PROVED roster: the
+    // connected Gateway's current members read (same source epoch, roster
+    // epoch and generation as when the control was drawn or the menu opened).
+    // Retained rows from another source never bind a hide to the new Gateway.
+    const rosterAuthority = agentMenuAuthorityKey(snapshot, { requireGateway: true });
+    const rosterGateway = rosterAuthority
+      ? snapshot.status?.gatewayUrl?.trim() || null
+      : null;
+    const writeForRoster = (
+      authority: string | null,
+      gateway: string | null,
+      change: (prev: RemoteRailPrefs, gateway: string) => RemoteRailPrefs,
+      admit: (live: ReturnType<typeof ui.store.getSnapshot>) => boolean = () => true,
+    ): boolean => {
+      if (!authority || !gateway) return false;
+      const live = ui.store.getSnapshot();
+      if (agentMenuAuthorityKey(live, { requireGateway: true }) !== authority) return false;
+      if (!admit(live)) return false;
+      updateRemotePrefs((prev) => change(prev, gateway));
+      return true;
+    };
+    // While the roster is unproved, open groups are this view's own.
+    const [unprovedOpenNodes, setUnprovedOpenNodes] = useState<readonly string[]>([]);
     useEffect(() => {
       if (!snapshot.status) void ui.store.refresh();
     }, []);
@@ -184,6 +255,7 @@ export function makeRailSection(ui: NexusUi) {
       setModalOpen(false);
       setLaunchOpen(false);
       setChannelMenu(null);
+      setGroupMenu(null);
       setEditingChannel(null);
       setRenaming(null);
       setDeleting(null);
@@ -199,12 +271,13 @@ export function makeRailSection(ui: NexusUi) {
         const target = event.target;
         if (
           target instanceof Element &&
-          target.closest(".nx-menu, .nx-agentfilter-btn, .nx-chan-row")
+          target.closest(".nx-menu, .nx-agentfilter-btn, .nx-chan-row, .nx-rail-remote-kebab")
         ) {
           return;
         }
         setChannelMenu(null);
         setFilterMenu(null);
+        setGroupMenu(null);
       };
       const closeOnEscape = (event: KeyboardEvent) => {
         if (event.key === "Escape") {
@@ -212,6 +285,7 @@ export function makeRailSection(ui: NexusUi) {
             dismissChannelMenu(true);
           }
           setFilterMenu(null);
+          setGroupMenu(null);
         }
       };
       document.addEventListener("mousedown", closeMenus);
@@ -264,6 +338,32 @@ export function makeRailSection(ui: NexusUi) {
 
     const members = visibleMembers(snapshot.members);
     const filteredMembers = filterAndSortMembers(snapshot.members, filter);
+    // Node and agent hides belong to the Gateway whose PROVED roster this is;
+    // unproved (retained or stale) rows get only the global hide-all.
+    const remoteView: RemoteRailView = rosterGateway
+      ? remoteRailView(remotePrefs, rosterGateway)
+      : { ...remoteRailView(remotePrefs, null), openNodes: unprovedOpenNodes };
+    // A group menu belongs to the roster source it opened on: retire it the
+    // moment that source is no longer the live one.
+    const liveGroupMenu =
+      groupMenu && groupMenu.authority === rosterAuthority ? groupMenu : null;
+    useEffect(() => {
+      if (groupMenu && groupMenu.authority !== rosterAuthority) setGroupMenu(null);
+    }, [groupMenu, rosterAuthority]);
+    // The Filter menu's restore list belongs to its source too: on any change
+    // it closes (focus back on Filter), never retargeting a focused "Show …".
+    const liveFilterMenu =
+      filterMenu && filterMenu.authority === rosterAuthority ? filterMenu : null;
+    useEffect(() => {
+      if (!filterMenu || filterMenu.authority === rosterAuthority) return;
+      setFilterMenu(null);
+      const active = document.activeElement;
+      if (!active || active === document.body || !active.isConnected) {
+        filterButtonRef.current?.focus();
+      }
+    }, [filterMenu, rosterAuthority]);
+    const railGroups = groupRailMembers(filteredMembers, remoteView);
+    const hasRemoteMembers = members.some((member) => remoteRailNode(member) !== null);
     const waitingRequests = useSyncExternalStore(
       subscribeLaneAttention,
       () => offline ? 0 : members.reduce((count, member) => count + laneWaitingCount(agentAttentionEndpoint(peekGateway, member)), 0),
@@ -314,6 +414,269 @@ export function makeRailSection(ui: NexusUi) {
       return unreadTracker.track(peekGateway, conversations);
     }, [unreadTracker, peekGateway, offline, unreadKey]);
 
+    const renderMember = (member: NexusMember) => {
+      const runtime = findExactRuntimeForMember(
+        snapshot.runtimes,
+        member,
+      );
+      const compactionLive = isRuntimeCompactionLive({
+        gatewayOffline: offline,
+        connected: snapshot.status?.connected !== false,
+        memberPresence: member.presence,
+        runtime,
+      });
+      const laneKey =
+        compactionLive &&
+        ui.sessionStream &&
+        typeof ui.sessionLaneKey === "function"
+          ? ui.sessionLaneKey(
+              member.name,
+              member.agentId && member.sessionId
+                ? {
+                    agentId: member.agentId,
+                    sessionId: member.sessionId,
+                    ...(member.node ? { node: member.node } : {}),
+                  }
+                : undefined,
+            )
+          : null;
+      const laneStream = laneKey
+        ? ui.sessionStream.getSnapshot(laneKey)
+        : null;
+      const activeCompaction = compactionLive
+        ? (laneStream?.compaction.active ?? null)
+        : null;
+      const waitingCount =
+        laneKey && laneStream && activeCompaction
+          ? countWaitingMessagesDuringCompaction(laneStream, (id) =>
+              ui.sessionStream.isQueueCommandDismissed(laneKey, id),
+            )
+          : 0;
+      const subagents =
+        offline || !isLivePresence(member.presence)
+          ? []
+          : resolveAgentLiveSubagents({
+              runtime: runtime ?? undefined,
+              member,
+            });
+      const exactAuthority = {
+        agentId: member.agentId ?? "",
+        sessionId: member.sessionId,
+        ...(peekGateway ? { gatewayUrl: peekGateway } : {}),
+        ...(member.node ? { node: member.node } : {}),
+      };
+      const resolveMenuOpenTarget = () =>
+        resolveCurrentAgentOpenAuthority({
+          snapshot: ui.store.getSnapshot(),
+          capturedGatewayUrl: peekGateway,
+          capturedSourceEpoch,
+          member,
+        });
+      const exactLifecycleRuntime = exactRuntimeForAgentLifecycle(
+        member,
+        snapshot.runtimes,
+      );
+      const lifecycleOp =
+        peekGateway && member.agentId && member.sessionId
+          ? (lifecycleOps.get(
+              agentLifecycleTargetKey(
+                peekGateway,
+                member.agentId,
+                member.sessionId,
+              ),
+            ) ?? null)
+          : null;
+      const lifecycleAvail = resolveAgentLifecycleAvailability({
+        status: snapshot.status,
+        offline: agentActionsDisabled,
+        member,
+        runtime: exactLifecycleRuntime,
+        operation: lifecycleOp,
+      });
+      const lifecycleSettled =
+        peekGateway && member.agentId && member.sessionId
+          ? (ui.agentLifecycle?.getSettledResult(
+              peekGateway,
+              member.agentId,
+              member.sessionId,
+            ) ?? null)
+          : null;
+      const lifecycleDisplay = formatAgentLifecycleStatus(
+        lifecycleOp,
+        lifecycleSettled,
+      );
+      const canInvokeLifecycle = Boolean(
+        !isRemoteMember(member) && lifecycleAvail.authorized && ui.runAgentLifecycleAction,
+      );
+      const agentUnread =
+        !agentActionsDisabled &&
+        unreadTracker &&
+        peekGateway &&
+        member.agentId &&
+        member.sessionId
+          ? unreadTracker.mark(peekGateway, {
+              kind: "agent",
+              agentId: member.agentId,
+              sessionId: member.sessionId,
+            })
+          : null;
+      return (
+        <AgentRow
+          key={`${member.node ? `remote:${member.node}:` : ""}${member.agentId ?? "agent"}:${member.sessionId}`}
+          member={member}
+          runtime={runtime}
+          avatarSeed={avatarForMember(member, snapshot.avatars).seed}
+          gatewayUrl={peekGateway}
+          sourceEpoch={snapshot.sourceEpoch}
+          ctx={ui.ctx}
+          peekScope={peekScope}
+          readOnly={agentActionsDisabled}
+          unreadMark={agentUnread}
+          compaction={activeCompaction}
+          waitingCount={waitingCount}
+          subagents={subagents}
+          lifecycleDisplay={agentActionsDisabled ? null : lifecycleDisplay}
+          operatorStopped={
+            !agentActionsDisabled && lifecycleAvail.isOperatorStopped
+          }
+          renaming={agentActionsDisabled ? null : agentMenu.agentRenaming}
+          onOpen={() => {
+            if (offline) {
+              ui.openAgentSession(member.name, exactAuthority);
+              return;
+            }
+            const target = resolveMenuOpenTarget();
+            if (!target) return;
+            ui.openAgentSession(target.name, target.authority);
+          }}
+          onOpenBrief={
+            typeof ui.openAgentBrief === "function"
+              ? () => {
+                  const target = offline ? { name: member.name, authority: exactAuthority } : resolveMenuOpenTarget();
+                  if (!target) return;
+                  ui.openAgentBrief(target.name, target.authority);
+                }
+              : undefined
+          }
+          onOpenInMain={() => {
+            const target = resolveMenuOpenTarget();
+            if (!target) return;
+            ui.openAgentSession(target.name, target.authority);
+          }}
+          onOpenInRail={() => {
+            const target = resolveMenuOpenTarget();
+            if (!target) return;
+            if (typeof ui.openAgentSessionInRail === "function") {
+              ui.openAgentSessionInRail(target.name, target.authority);
+            } else {
+              ui.openSideChat?.(
+                isRemoteMember(member) ? "dm" : "session",
+                target.name,
+                undefined,
+                undefined,
+                {
+                  authority: target.authority,
+                  moveToRegion: true,
+                },
+              );
+            }
+          }}
+          onOpenDetails={
+            typeof ui.openAgentBrief === "function"
+              ? () => {
+                  const target = resolveMenuOpenTarget();
+                  if (!target) return;
+                  ui.openAgentBrief(target.name, target.authority);
+                }
+              : undefined
+          }
+          onSetJobRole={
+            !agentActionsDisabled && !isRemoteMember(member) &&
+            typeof ui.setAgentJobRole === "function" &&
+            member.agentId?.trim()
+              ? (jobRoleId) => {
+                  const durableAgentId = member.agentId?.trim();
+                  if (!durableAgentId) return Promise.resolve();
+                  const current = ui.store.getSnapshot();
+                  const currentGateway =
+                    current.status?.connected === true
+                      ? (current.status.gatewayUrl ?? null)
+                      : null;
+                  if (
+                    current.gatewayOffline ||
+                    !isRosterCurrentForAuthority(current) ||
+                    (peekGateway && currentGateway !== peekGateway) ||
+                    (current.sourceEpoch ?? 0) !== capturedSourceEpoch
+                  ) {
+                    return Promise.resolve();
+                  }
+                  return ui.setAgentJobRole!(
+                    durableAgentId,
+                    jobRoleId,
+                    peekGateway ?? currentGateway ?? undefined,
+                  );
+                }
+              : undefined
+          }
+          onRestart={
+            canInvokeLifecycle && lifecycleAvail.canRestart
+              ? () => {
+                  void ui
+                    .runAgentLifecycleAction!(member, "restart")
+                    .catch(() => undefined);
+                }
+              : undefined
+          }
+          onStop={
+            canInvokeLifecycle && lifecycleAvail.canStop
+              ? () => {
+                  void ui
+                    .runAgentLifecycleAction!(member, "stop")
+                    .catch(() => undefined);
+                }
+              : undefined
+          }
+          onResume={
+            canInvokeLifecycle && lifecycleAvail.canResume
+              ? () => {
+                  void ui
+                    .runAgentLifecycleAction!(member, "resume")
+                    .catch(() => undefined);
+                }
+              : undefined
+          }
+          onRename={() => agentMenu.startRename(member)}
+          onKill={() => agentMenu.startKill(member)}
+          onDelete={() => agentMenu.startDelete(member)}
+          onRenameValue={(value) =>
+            agentMenu.updateRenameValue(member, value)
+          }
+          onRenameKeyDown={agentMenu.handleRenameKeyDown}
+          onRenameBlur={() => void agentMenu.commitRename()}
+          onHideFromRail={
+            !agentActionsDisabled &&
+            rosterAuthority &&
+            rosterGateway &&
+            isRemoteMember(member) &&
+            remoteAgentRailKey(member)
+              ? () => {
+                  const capturedAuthority = rosterAuthority;
+                  const capturedGateway = rosterGateway;
+                  const key = remoteAgentRailKey(member);
+                  writeForRoster(
+                    capturedAuthority,
+                    capturedGateway,
+                    (prev, gateway) => hideRemoteAgent(prev, gateway, member),
+                    // The row must still be a member of that live roster.
+                    (live) => live.members.some((candidate) => remoteAgentRailKey(candidate) === key),
+                  );
+                }
+              : undefined
+          }
+        />
+      );
+    };
+
     return (
       <div className="nx-rail-block" data-testid="nexus-rail">
         <SectionHead
@@ -336,36 +699,62 @@ export function makeRailSection(ui: NexusUi) {
                 +
               </button>
               <span className="nx-count">
-                {filteredMembers.length}/{members.length}
+                {filteredMembers.length - railGroups.hiddenCount}/{members.length}
               </span>
               <span className="nx-rail-filter-wrap">
                 <button
+                  ref={filterButtonRef}
                   type="button"
                   className="nx-agentfilter-btn"
                   title="Filter agents"
                   aria-label="Filter agents"
-                  aria-expanded={filterMenu !== null}
+                  aria-expanded={liveFilterMenu !== null}
                   data-on={
                     filter.harness !== "all" ||
                     filter.presence !== "all" ||
-                    filter.sort !== "az"
+                    filter.sort !== "az" ||
+                    remoteView.hideAll ||
+                    remoteView.hiddenNodes.length > 0 ||
+                    remoteView.hiddenAgents.length > 0
                   }
                   onClick={(event) => {
                     event.stopPropagation();
                     setChannelMenu(null);
                     const rect = event.currentTarget.getBoundingClientRect();
                     setFilterMenu((open) =>
-                      open ? null : { x: rect.left, y: rect.bottom + 6 },
+                      open && open.authority === rosterAuthority
+                        ? null
+                        : {
+                            x: rect.left,
+                            y: rect.bottom + 6,
+                            authority: rosterAuthority,
+                            gateway: rosterGateway,
+                          },
                     );
                   }}
                 >
                   <Funnel size={13} aria-hidden="true" />
                 </button>
-                {filterMenu ? (
+                {liveFilterMenu ? (
                   <AgentFilterMenu
                     filter={filter}
-                    menu={filterMenu}
+                    menu={liveFilterMenu}
                     onChange={updateFilter}
+                    remote={{
+                      prefs: remoteView,
+                      hasRemoteMembers,
+                      onHideAll: (hidden) =>
+                        updateRemotePrefs((prev) => setRemoteHideAll(prev, hidden)),
+                      // Only into the bucket the menu opened on, while it is live.
+                      onShowNode: (node) =>
+                        writeForRoster(liveFilterMenu.authority, liveFilterMenu.gateway, (prev, gateway) =>
+                          setRemoteNodeHidden(prev, gateway, node, false),
+                        ),
+                      onShowAgent: (key) =>
+                        writeForRoster(liveFilterMenu.authority, liveFilterMenu.gateway, (prev, gateway) =>
+                          showRemoteAgent(prev, gateway, key),
+                        ),
+                    }}
                   />
                 ) : null}
               </span>
@@ -374,246 +763,52 @@ export function makeRailSection(ui: NexusUi) {
         />
         <div className="nx-rail-section-body">
           <div className="nx-rail-scroll">
-            {filteredMembers.map((member) => {
-              const runtime = findExactRuntimeForMember(
-                snapshot.runtimes,
-                member,
-              );
-              const compactionLive = isRuntimeCompactionLive({
-                gatewayOffline: offline,
-                connected: snapshot.status?.connected !== false,
-                memberPresence: member.presence,
-                runtime,
-              });
-              const laneKey =
-                compactionLive &&
-                ui.sessionStream &&
-                typeof ui.sessionLaneKey === "function"
-                  ? ui.sessionLaneKey(
-                      member.name,
-                      member.agentId && member.sessionId
-                        ? {
-                            agentId: member.agentId,
-                            sessionId: member.sessionId,
-                            ...(member.node ? { node: member.node } : {}),
-                          }
-                        : undefined,
-                    )
-                  : null;
-              const laneStream = laneKey
-                ? ui.sessionStream.getSnapshot(laneKey)
-                : null;
-              const activeCompaction = compactionLive
-                ? (laneStream?.compaction.active ?? null)
-                : null;
-              const waitingCount =
-                laneKey && laneStream && activeCompaction
-                  ? countWaitingMessagesDuringCompaction(laneStream, (id) =>
-                      ui.sessionStream.isQueueCommandDismissed(laneKey, id),
-                    )
-                  : 0;
-              const subagents =
-                offline || !isLivePresence(member.presence)
-                  ? []
-                  : resolveAgentLiveSubagents({
-                      runtime: runtime ?? undefined,
-                      member,
-                    });
-              const exactAuthority = {
-                agentId: member.agentId ?? "",
-                sessionId: member.sessionId,
-                ...(peekGateway ? { gatewayUrl: peekGateway } : {}),
-                ...(member.node ? { node: member.node } : {}),
-              };
-              const resolveMenuOpenTarget = () =>
-                resolveCurrentAgentOpenAuthority({
-                  snapshot: ui.store.getSnapshot(),
-                  capturedGatewayUrl: peekGateway,
-                  capturedSourceEpoch,
-                  member,
-                });
-              const exactLifecycleRuntime = exactRuntimeForAgentLifecycle(
-                member,
-                snapshot.runtimes,
-              );
-              const lifecycleOp =
-                peekGateway && member.agentId && member.sessionId
-                  ? (lifecycleOps.get(
-                      agentLifecycleTargetKey(
-                        peekGateway,
-                        member.agentId,
-                        member.sessionId,
-                      ),
-                    ) ?? null)
-                  : null;
-              const lifecycleAvail = resolveAgentLifecycleAvailability({
-                status: snapshot.status,
-                offline: agentActionsDisabled,
-                member,
-                runtime: exactLifecycleRuntime,
-                operation: lifecycleOp,
-              });
-              const lifecycleSettled =
-                peekGateway && member.agentId && member.sessionId
-                  ? (ui.agentLifecycle?.getSettledResult(
-                      peekGateway,
-                      member.agentId,
-                      member.sessionId,
-                    ) ?? null)
-                  : null;
-              const lifecycleDisplay = formatAgentLifecycleStatus(
-                lifecycleOp,
-                lifecycleSettled,
-              );
-              const canInvokeLifecycle = Boolean(
-                !isRemoteMember(member) && lifecycleAvail.authorized && ui.runAgentLifecycleAction,
-              );
-              const agentUnread =
-                !agentActionsDisabled &&
-                unreadTracker &&
-                peekGateway &&
-                member.agentId &&
-                member.sessionId
-                  ? unreadTracker.mark(peekGateway, {
-                      kind: "agent",
-                      agentId: member.agentId,
-                      sessionId: member.sessionId,
-                    })
-                  : null;
+            {railGroups.local.map((member) => renderMember(member))}
+            {railGroups.groups.map((group) => {
+              const groupId = `nx-rail-remote-${encodeURIComponent(group.node)}`;
               return (
-                <AgentRow
-                  key={`${member.node ? `remote:${member.node}:` : ""}${member.agentId ?? "agent"}:${member.sessionId}`}
-                  member={member}
-                  runtime={runtime}
-                  avatarSeed={avatarForMember(member, snapshot.avatars).seed}
-                  gatewayUrl={peekGateway}
-                  sourceEpoch={snapshot.sourceEpoch}
-                  ctx={ui.ctx}
-                  peekScope={peekScope}
-                  readOnly={agentActionsDisabled}
-                  unreadMark={agentUnread}
-                  compaction={activeCompaction}
-                  waitingCount={waitingCount}
-                  subagents={subagents}
-                  lifecycleDisplay={agentActionsDisabled ? null : lifecycleDisplay}
-                  operatorStopped={
-                    !agentActionsDisabled && lifecycleAvail.isOperatorStopped
-                  }
-                  renaming={agentActionsDisabled ? null : agentMenu.agentRenaming}
-                  onOpen={() => {
-                    if (offline) {
-                      ui.openAgentSession(member.name, exactAuthority);
-                      return;
-                    }
-                    const target = resolveMenuOpenTarget();
-                    if (!target) return;
-                    ui.openAgentSession(target.name, target.authority);
-                  }}
-                  onOpenBrief={
-                    typeof ui.openAgentBrief === "function"
-                      ? () => {
-                          const target = offline ? { name: member.name, authority: exactAuthority } : resolveMenuOpenTarget();
-                          if (!target) return;
-                          ui.openAgentBrief(target.name, target.authority);
-                        }
-                      : undefined
-                  }
-                  onOpenInMain={() => {
-                    const target = resolveMenuOpenTarget();
-                    if (!target) return;
-                    ui.openAgentSession(target.name, target.authority);
-                  }}
-                  onOpenInRail={() => {
-                    const target = resolveMenuOpenTarget();
-                    if (!target) return;
-                    if (typeof ui.openAgentSessionInRail === "function") {
-                      ui.openAgentSessionInRail(target.name, target.authority);
-                    } else {
-                      ui.openSideChat?.(
-                        isRemoteMember(member) ? "dm" : "session",
-                        target.name,
-                        undefined,
-                        undefined,
-                        {
-                          authority: target.authority,
-                          moveToRegion: true,
-                        },
-                      );
-                    }
-                  }}
-                  onOpenDetails={
-                    typeof ui.openAgentBrief === "function"
-                      ? () => {
-                          const target = resolveMenuOpenTarget();
-                          if (!target) return;
-                          ui.openAgentBrief(target.name, target.authority);
-                        }
-                      : undefined
-                  }
-                  onSetJobRole={
-                    !agentActionsDisabled && !isRemoteMember(member) &&
-                    typeof ui.setAgentJobRole === "function" &&
-                    member.agentId?.trim()
-                      ? (jobRoleId) => {
-                          const durableAgentId = member.agentId?.trim();
-                          if (!durableAgentId) return Promise.resolve();
-                          const current = ui.store.getSnapshot();
-                          const currentGateway =
-                            current.status?.connected === true
-                              ? (current.status.gatewayUrl ?? null)
-                              : null;
-                          if (
-                            current.gatewayOffline ||
-                            !isRosterCurrentForAuthority(current) ||
-                            (peekGateway && currentGateway !== peekGateway) ||
-                            (current.sourceEpoch ?? 0) !== capturedSourceEpoch
-                          ) {
-                            return Promise.resolve();
-                          }
-                          return ui.setAgentJobRole!(
-                            durableAgentId,
-                            jobRoleId,
-                            peekGateway ?? currentGateway ?? undefined,
-                          );
-                        }
-                      : undefined
-                  }
-                  onRestart={
-                    canInvokeLifecycle && lifecycleAvail.canRestart
-                      ? () => {
-                          void ui
-                            .runAgentLifecycleAction!(member, "restart")
-                            .catch(() => undefined);
-                        }
-                      : undefined
-                  }
-                  onStop={
-                    canInvokeLifecycle && lifecycleAvail.canStop
-                      ? () => {
-                          void ui
-                            .runAgentLifecycleAction!(member, "stop")
-                            .catch(() => undefined);
-                        }
-                      : undefined
-                  }
-                  onResume={
-                    canInvokeLifecycle && lifecycleAvail.canResume
-                      ? () => {
-                          void ui
-                            .runAgentLifecycleAction!(member, "resume")
-                            .catch(() => undefined);
-                        }
-                      : undefined
-                  }
-                  onRename={() => agentMenu.startRename(member)}
-                  onKill={() => agentMenu.startKill(member)}
-                  onDelete={() => agentMenu.startDelete(member)}
-                  onRenameValue={(value) =>
-                    agentMenu.updateRenameValue(member, value)
-                  }
-                  onRenameKeyDown={agentMenu.handleRenameKeyDown}
-                  onRenameBlur={() => void agentMenu.commitRename()}
-                />
+                <div
+                  key={`remote-group:${group.node}`}
+                  className="nx-rail-remote-group"
+                  data-node={remoteGroupLabel(group.node)}
+                >
+                  <RemoteGroupHead
+                    label={remoteGroupLabel(group.node)}
+                    count={group.members.length}
+                    open={group.open}
+                    controlsId={groupId}
+                    onToggle={() => {
+                      if (
+                        !writeForRoster(rosterAuthority, rosterGateway, (prev, gateway) =>
+                          setRemoteGroupOpen(prev, gateway, group.node, !group.open),
+                        )
+                      ) {
+                        setUnprovedOpenNodes((prev) =>
+                          group.open
+                            ? prev.filter((node) => node !== group.node)
+                            : [...prev.filter((node) => node !== group.node), group.node],
+                        );
+                      }
+                    }}
+                    onOpenMenu={(x, y, triggerEl) => {
+                      setChannelMenu(null);
+                      setFilterMenu(null);
+                      setGroupMenu({
+                        node: group.node,
+                        authority: rosterAuthority,
+                        gateway: rosterGateway,
+                        x,
+                        y,
+                        triggerEl,
+                      });
+                    }}
+                  />
+                  {group.open ? (
+                    <div id={groupId} role="group" aria-label={`Remote · ${remoteGroupLabel(group.node)}`}>
+                      {group.members.map((member) => renderMember(member))}
+                    </div>
+                  ) : null}
+                </div>
               );
             })}
             {filteredMembers.length === 0 ? (
@@ -732,6 +927,33 @@ export function makeRailSection(ui: NexusUi) {
             onLaunched={(name) => {
               setLaunchOpen(false);
               ui.openAgentSession(name);
+            }}
+          />
+        ) : null}
+        {liveGroupMenu ? (
+          <RemoteGroupMenu
+            menu={liveGroupMenu}
+            label={remoteGroupLabel(liveGroupMenu.node)}
+            canHideNode={
+              Boolean(liveGroupMenu.authority && liveGroupMenu.gateway) &&
+              canHideRemoteNode(liveGroupMenu.node)
+            }
+            onDismiss={() => {
+              const triggerEl = liveGroupMenu.triggerEl ?? null;
+              setGroupMenu(null);
+              if (triggerEl && triggerEl.isConnected) triggerEl.focus();
+            }}
+            onHideNode={() => {
+              const { node, authority, gateway } = liveGroupMenu;
+              setGroupMenu(null);
+              // Only on the roster source the menu opened on.
+              writeForRoster(authority, gateway, (prev, bucket) =>
+                setRemoteNodeHidden(prev, bucket, node, true),
+              );
+            }}
+            onHideAll={() => {
+              setGroupMenu(null);
+              updateRemotePrefs((prev) => setRemoteHideAll(prev, true));
             }}
           />
         ) : null}
@@ -1083,6 +1305,7 @@ function AgentRow({
   onRenameValue,
   onRenameKeyDown,
   onRenameBlur,
+  onHideFromRail,
 }: {
   member: NexusMember;
   runtime?: NexusRuntime | null;
@@ -1115,6 +1338,8 @@ function AgentRow({
   onRenameValue: (value: string) => void;
   onRenameKeyDown: KeyboardEventHandler<HTMLInputElement>;
   onRenameBlur: () => void;
+  /** T-960: a remote agent's row can hide it from the rail (only the rail). */
+  onHideFromRail?: () => void;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const triggerBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -1317,6 +1542,7 @@ function AgentRow({
             onRename={remoteAgent ? undefined : onRename}
             onKill={remoteAgent ? undefined : onKill}
             onDelete={remoteAgent ? undefined : onDelete}
+            onHideFromRail={remoteAgent ? onHideFromRail : undefined}
           />
         )}
       </ContextMenu>
@@ -1589,24 +1815,66 @@ function ChannelContextMenu({
   );
 }
 
+/** The filter menu keeps at least this much height on screen before it scrolls. */
+const FILTER_MENU_MIN_HEIGHT = 160;
+
+type RemoteFilterControls = {
+  prefs: RemoteRailView;
+  hasRemoteMembers: boolean;
+  onHideAll: (hidden: boolean) => void;
+  onShowNode: (node: string) => void;
+  onShowAgent: (key: string) => void;
+};
+
 function AgentFilterMenu({
   filter,
   menu,
   onChange,
+  remote,
 }: {
   filter: AgentRailFilter;
-  menu: Exclude<FilterMenu, null>;
+  menu: Pick<Exclude<FilterMenu, null>, "x" | "y">;
   onChange: (patch: Partial<AgentRailFilter>) => void;
+  remote?: RemoteFilterControls;
 }) {
+  const showRemote =
+    remote &&
+    (remote.hasRemoteMembers ||
+      remote.prefs.hideAll ||
+      remote.prefs.hiddenNodes.length > 0 ||
+      remote.prefs.hiddenAgents.length > 0);
   const width = globalThis.window?.innerWidth ?? 1000;
+  const height = globalThis.window?.innerHeight ?? 700;
   const left = Math.max(8, Math.min(menu.x, width - 194));
-  const top = Math.max(8, menu.y);
+  // T-960: the menu stays inside the window and scrolls when its restore
+  // list is long, so every "Show …" stays reachable.
+  const top = Math.max(8, Math.min(menu.y, height - FILTER_MENU_MIN_HEIGHT - 8));
+  const maxHeight = Math.max(0, height - top - 8);
   return (
     <div
       className="nx-menu nx-filtermenu"
       role="menu"
-      style={{ left, top }}
+      aria-label="Filter agents"
+      style={{ left, top, maxHeight }}
       onClick={(event) => event.stopPropagation()}
+      onKeyDown={(event) => {
+        const items = Array.from(
+          event.currentTarget.querySelectorAll<HTMLElement>(
+            '[role="menuitem"], [role="menuitemradio"]',
+          ),
+        );
+        if (items.length === 0) return;
+        const index = items.findIndex((item) => item === document.activeElement);
+        let next: HTMLElement | undefined;
+        if (event.key === "ArrowDown") next = items[(index + 1 + items.length) % items.length];
+        else if (event.key === "ArrowUp") next = items[(index - 1 + items.length) % items.length];
+        else if (event.key === "Home") next = items[0];
+        else if (event.key === "End") next = items[items.length - 1];
+        if (!next) return;
+        event.preventDefault();
+        next.focus();
+        next.scrollIntoView?.({ block: "nearest" });
+      }}
     >
       <FilterSegment label="Harness">
         {(["all", "codex", "claude", "opencode"] as const).map((value) => (
@@ -1638,6 +1906,178 @@ function AgentFilterMenu({
           />
         ))}
       </FilterSegment>
+      {showRemote ? (
+        <>
+          <div className="nx-menu-head">Remote agents</div>
+          {remote.prefs.hideAll ? (
+            <button
+              type="button"
+              className="nx-menu-item nx-menu-item-l"
+              role="menuitem"
+              onClick={() => remote.onHideAll(false)}
+            >
+              Show remote agents
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="nx-menu-item nx-menu-item-l"
+              role="menuitem"
+              onClick={() => remote.onHideAll(true)}
+            >
+              Hide remote agents
+            </button>
+          )}
+          {remote.prefs.hiddenNodes.map((node) => (
+            <button
+              key={`node:${node}`}
+              type="button"
+              className="nx-menu-item nx-menu-item-l"
+              role="menuitem"
+              onClick={() => remote.onShowNode(node)}
+            >
+              Show {node}
+            </button>
+          ))}
+          {remote.prefs.hiddenAgents.map((agent) => (
+            <button
+              key={`agent:${agent.key}`}
+              type="button"
+              className="nx-menu-item nx-menu-item-l"
+              role="menuitem"
+              onClick={() => remote.onShowAgent(agent.key)}
+            >
+              Show {agent.label}
+            </button>
+          ))}
+        </>
+      ) : null}
+    </div>
+  );
+}
+
+/** T-960: a node's header in the Agents list; the chevron folds its rows. */
+function RemoteGroupHead({
+  label: nodeLabel,
+  count,
+  open,
+  controlsId,
+  onToggle,
+  onOpenMenu,
+}: {
+  label: string;
+  count: number;
+  open: boolean;
+  controlsId: string;
+  onToggle: () => void;
+  onOpenMenu: (x: number, y: number, triggerEl: HTMLElement | null) => void;
+}) {
+  const label = `Remote · ${nodeLabel}`;
+  return (
+    <div
+      className="nx-rail-glabel nx-rail-sublabel nx-rail-remote-head"
+      data-testid={`nexus-rail-remote-head-${nodeLabel}`}
+    >
+      <button
+        type="button"
+        className="nx-rail-remote-toggle"
+        aria-expanded={open}
+        aria-controls={open ? controlsId : undefined}
+        onClick={onToggle}
+      >
+        {open ? (
+          <ChevronDown size={12} aria-hidden="true" />
+        ) : (
+          <ChevronRight size={12} aria-hidden="true" />
+        )}
+        <span className="nx-fold-label">{label}</span>
+      </button>
+      <span className="nx-count">{count}</span>
+      <button
+        type="button"
+        className="nx-row-kebab nx-rail-remote-kebab"
+        aria-label={`Actions for ${label}`}
+        title={`Actions for ${label}`}
+        onClick={(event) => {
+          event.stopPropagation();
+          const rect = event.currentTarget.getBoundingClientRect();
+          onOpenMenu(rect.left, rect.bottom + 2, event.currentTarget);
+        }}
+      >
+        <MoreHorizontal size={13} aria-hidden="true" />
+      </button>
+    </div>
+  );
+}
+
+function RemoteGroupMenu({
+  menu,
+  label,
+  canHideNode,
+  onDismiss,
+  onHideNode,
+  onHideAll,
+}: {
+  menu: Exclude<GroupMenu, null>;
+  label: string;
+  canHideNode: boolean;
+  onDismiss: () => void;
+  onHideNode: () => void;
+  onHideAll: () => void;
+}) {
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    menuRef.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
+  }, [menu.node, menu.x, menu.y]);
+  const width = globalThis.window?.innerWidth ?? 1000;
+  const height = globalThis.window?.innerHeight ?? 700;
+  const left = Math.max(8, Math.min(menu.x, width - 188));
+  const top = Math.max(8, Math.min(menu.y, height - 100));
+  return (
+    <div
+      ref={menuRef}
+      className="nx-menu"
+      role="menu"
+      aria-label={`Actions for Remote · ${label}`}
+      style={{ left, top }}
+      onClick={(event) => event.stopPropagation()}
+      onKeyDown={(event) => {
+        const items = Array.from(
+          menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [],
+        );
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          onDismiss();
+          return;
+        }
+        if (items.length === 0) return;
+        const index = items.findIndex((item) => item === document.activeElement);
+        if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+          event.preventDefault();
+          const step = event.key === "ArrowDown" ? 1 : -1;
+          items[(index + step + items.length) % items.length]?.focus();
+        }
+      }}
+    >
+      {canHideNode ? (
+        <button
+          type="button"
+          className="nx-menu-item nx-menu-item-l"
+          role="menuitem"
+          onClick={onHideNode}
+        >
+          Hide {label}
+        </button>
+      ) : null}
+      <button
+        type="button"
+        className="nx-menu-item nx-menu-item-l"
+        role="menuitem"
+        onClick={onHideAll}
+      >
+        Hide remote agents
+      </button>
     </div>
   );
 }

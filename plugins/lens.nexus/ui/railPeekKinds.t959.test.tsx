@@ -2,6 +2,8 @@
 // T-959: hovering an agent in a rail (the Nexus rail, the Projects rail's
 // Fleet rows) opens the DETAILS-ONLY peek (T-638): no transcript, no composer,
 // no session observer. An @mention chip in chat text still opens the chat peek.
+// Everywhere else an agent is named by the app (a channel message author, an
+// owner chip) there is no hover peek at all: a name tooltip, the same click.
 // Both live in the same reference scope, with the Nexus agent reference kind
 // registered the way the plugin registers it.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -24,6 +26,8 @@ import {
   type ProjectNexusUi,
 } from "./ProjectNexusIntegration";
 import type { ProjectIntegrationRuntimeLink } from "./plugin-api";
+import { ChannelMessageTurn } from "./channelMessage";
+import { PersonChip } from "@/ui/features/references/chips/kindChips";
 
 const GATEWAY = "http://127.0.0.1:4100";
 /** Longer than either peek's open delay, so a late chat peek would show. */
@@ -83,11 +87,12 @@ function setup() {
     messages: new NexusLoadedMessages(),
     agentPeek: peekRuntime,
   });
+  const openAgent = vi.fn((_params: unknown) => true);
   const disposeKind = registerScopedReferenceKind({
     id: "lens.nexus/agent",
     grammar: { type: "sigil-name", sigil: "@" },
     provider: owners.agent,
-    open: () => true,
+    open: (params) => openAgent(params),
   });
   const railUi = {
     store,
@@ -116,6 +121,7 @@ function setup() {
     projectUi,
     retainSessionObserver,
     bootstrapSession,
+    openAgent,
     dispose: () => {
       disposeKind();
       hookRequests.dispose();
@@ -233,5 +239,65 @@ describe("T-959 rail agent hover vs mention chip hover", () => {
       sessionId: "s_bob",
     });
     expect(screen.queryByRole("region", { name: "Bob details" })).toBeNull();
+  });
+
+  it("a channel message author shows no peek on hover, its name as the tooltip, and its click still opens the lane", async () => {
+    const ctx = setup();
+    dispose = ctx.dispose;
+    render(
+      <ReferenceScope value={{ gateway: GATEWAY }}>
+        <ChannelMessageTurn
+          content="deploying"
+          role="assistant"
+          metadata={{
+            author: { id: "s_bob", name: "Bob", kind: "agent", harness: "codex", presence: "online", sessionId: "s_bob" },
+            nexus: { mode: "thread", target: "core-leads", messageId: "m_1", surfaceRole: "main" },
+          }}
+        />
+      </ReferenceScope>,
+    );
+    const author = screen.getByRole("button", { name: "Open Bob’s lane" });
+    expect(author.getAttribute("title")).toBe("Bob");
+    hover(author);
+    await settle();
+    expectNoChatPeek(ctx);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("region", { name: "Bob details" })).toBeNull();
+    fireEvent.click(author);
+    expect(ctx.openAgent).toHaveBeenCalledTimes(1);
+  });
+
+  it("an owner chip (a ticket or decision peek's PersonChip) shows no peek on hover, its name as the tooltip, and keeps its click", async () => {
+    const ctx = setup();
+    dispose = ctx.dispose;
+    render(
+      <ReferenceScope value={{ gateway: GATEWAY }}>
+        <PersonChip name="Bob" />
+      </ReferenceScope>,
+    );
+    const chip = screen.getByRole("button", { name: /Bob/ });
+    expect(chip.getAttribute("title")).toBe("Bob");
+    hover(chip);
+    await settle();
+    expectNoChatPeek(ctx);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(chip);
+    expect(ctx.openAgent).toHaveBeenCalledTimes(1);
+  });
+
+  it("an unknown person's chip shows no peek either, only its name", async () => {
+    const ctx = setup();
+    dispose = ctx.dispose;
+    render(
+      <ReferenceScope value={{ gateway: GATEWAY }}>
+        <PersonChip name="Quinn" />
+      </ReferenceScope>,
+    );
+    const chip = screen.getByText("Quinn").closest("[title]") as HTMLElement;
+    expect(chip.getAttribute("title")).toBe("Quinn");
+    hover(chip);
+    await settle();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("tooltip")).toBeNull();
   });
 });

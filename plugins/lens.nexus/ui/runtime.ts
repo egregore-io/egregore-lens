@@ -531,12 +531,21 @@ export class NexusUi {
   private readonly pendingStopDiagnostics = new Map<
     string,
     {
-      laneKeys: readonly string[];
+      laneKey: string;
       sessionId: string;
-      node?: string;
+      isRemote: boolean;
       clickedAtMs: number;
       registeredAtMs: number;
       sawTurnActiveTrue: boolean;
+      sawLiveSnapshot: boolean;
+      rpcSettled: boolean;
+      pendingClear?: {
+        clearedAtMs: number;
+        elapsedMs: number;
+        hasObservationOwner: boolean;
+        observationRevision: number | null;
+        attribution: "effect" | "observation";
+      };
     }
   >();
   private disposed = false;
@@ -5544,6 +5553,46 @@ export class NexusUi {
         "Interrupt acknowledgement does not match the captured session binding",
       );
     }
+    const pending = this.pendingStopDiagnostics.get(clientMessageId);
+    if (pending) {
+      pending.rpcSettled = true;
+      if (pending.pendingClear) {
+        this.pendingStopDiagnostics.delete(clientMessageId);
+        this.emitStopClearDiagnostic(
+          clientMessageId,
+          pending.sessionId,
+          pending.isRemote,
+          pending.pendingClear,
+        );
+      }
+    }
+  }
+
+  private emitStopClearDiagnostic(
+    clientMessageId: string,
+    sessionId: string,
+    isRemote: boolean,
+    clear: {
+      clearedAtMs: number;
+      elapsedMs: number;
+      hasObservationOwner: boolean;
+      observationRevision: number | null;
+      attribution: "effect" | "observation";
+    },
+  ): void {
+    if (typeof this.ctx.backend?.invoke !== "function") return;
+    void Promise.resolve(
+      this.ctx.backend.invoke("stop_diag", {
+        clientMessageId,
+        sessionId,
+        isRemote,
+        clearedAtMs: clear.clearedAtMs,
+        hasObservationOwner: clear.hasObservationOwner,
+        observationRevision: clear.observationRevision,
+        elapsedMs: clear.elapsedMs,
+        attribution: clear.attribution,
+      }),
+    ).catch(() => {});
   }
 
   private registerPendingStopDiagnostic(input: {
@@ -5565,24 +5614,32 @@ export class NexusUi {
         gatewayUrl: input.laneArgs.expectedGatewayUrl,
         ...(input.laneArgs.node ? { node: input.laneArgs.node } : {}),
       };
-      const laneKeys = Array.from(
-        new Set([
-          this.sessionLaneKey(input.target, input.authority),
-          this.sessionLaneKey(input.target, exactAuthority),
-        ]),
-      );
-      let sawTurnActiveTrue = false;
-      for (const key of laneKeys) {
-        const snap = this.sessionStream.getSnapshot(key);
+      const primaryKey = this.sessionLaneKey(input.target, input.authority);
+      const exactKey = this.sessionLaneKey(input.target, exactAuthority);
+      let laneKey = primaryKey;
+      if (input.authority === undefined && exactKey !== primaryKey) {
+        const exactSnap = this.sessionStream.getSnapshot(exactKey);
+        const primarySnap = this.sessionStream.getSnapshot(primaryKey);
         if (
-          (!snap.runtimeSessionId ||
-            snap.runtimeSessionId === input.laneArgs.sessionId) &&
-          snap.turnActive
+          exactSnap.runtimeSessionId === input.laneArgs.sessionId ||
+          exactSnap.revision > 0
         ) {
-          sawTurnActiveTrue = true;
-          break;
+          laneKey = exactKey;
+        } else if (
+          primarySnap.runtimeSessionId === input.laneArgs.sessionId ||
+          primarySnap.revision > 0
+        ) {
+          laneKey = primaryKey;
+        } else {
+          laneKey = exactKey;
         }
       }
+      const snap = this.sessionStream.getSnapshot(laneKey);
+      const isLiveForSession =
+        snap.revision > 0 &&
+        snap.runtimeSessionId === input.laneArgs.sessionId &&
+        snap.observation?.state !== "unknown" &&
+        snap.observation?.state !== "unavailable";
       if (this.pendingStopDiagnostics.size >= 32) {
         const oldest = this.pendingStopDiagnostics.keys().next().value;
         if (typeof oldest === "string") {
@@ -5590,12 +5647,14 @@ export class NexusUi {
         }
       }
       this.pendingStopDiagnostics.set(input.clientMessageId, {
-        laneKeys,
+        laneKey,
         sessionId: input.laneArgs.sessionId,
-        ...(input.laneArgs.node ? { node: input.laneArgs.node } : {}),
+        isRemote: Boolean(input.laneArgs.node),
         clickedAtMs: input.clickedAtMs,
         registeredAtMs: Date.now(),
-        sawTurnActiveTrue,
+        sawTurnActiveTrue: isLiveForSession && snap.turnActive,
+        sawLiveSnapshot: isLiveForSession,
+        rpcSettled: false,
       });
     } catch {
       // Diagnostic only; never interfere with Stop execution.
@@ -5611,36 +5670,53 @@ export class NexusUi {
           this.pendingStopDiagnostics.delete(clientMessageId);
           continue;
         }
-        for (const key of entry.laneKeys) {
-          const snap = this.sessionStream.getSnapshot(key);
-          if (
-            snap.runtimeSessionId &&
-            snap.runtimeSessionId !== entry.sessionId
-          ) {
-            continue;
-          }
-          if (snap.turnActive) {
-            entry.sawTurnActiveTrue = true;
-            continue;
-          }
-          if (entry.sawTurnActiveTrue && !snap.turnActive) {
+        const snap = this.sessionStream.getSnapshot(entry.laneKey);
+        if (snap.revision === 0 || !snap.runtimeSessionId) {
+          // Stream/cache eviction or discard must never be misclassified as UI clear.
+          if (entry.sawLiveSnapshot) {
             this.pendingStopDiagnostics.delete(clientMessageId);
-            const clearedAtMs = Date.now();
-            const elapsedMs = Math.max(0, clearedAtMs - entry.clickedAtMs);
-            if (typeof this.ctx.backend?.invoke === "function") {
-              void Promise.resolve(
-                this.ctx.backend.invoke("stop_diag", {
-                  clientMessageId,
-                  sessionId: entry.sessionId,
-                  ...(entry.node ? { node: entry.node } : {}),
-                  clearedAtMs,
-                  observationOwner: snap.observation?.owner ?? null,
-                  observationRevision: snap.observation?.revision ?? null,
-                  elapsedMs,
-                }),
-              ).catch(() => {});
-            }
-            break;
+          }
+          continue;
+        }
+        if (snap.runtimeSessionId !== entry.sessionId) {
+          this.pendingStopDiagnostics.delete(clientMessageId);
+          continue;
+        }
+        if (
+          snap.observation?.state === "unknown" ||
+          snap.observation?.state === "unavailable"
+        ) {
+          continue;
+        }
+        entry.sawLiveSnapshot = true;
+        if (snap.turnActive) {
+          entry.sawTurnActiveTrue = true;
+          entry.pendingClear = undefined;
+          continue;
+        }
+        if (entry.sawTurnActiveTrue && !snap.turnActive) {
+          const clearedAtMs = Date.now();
+          const clear = {
+            clearedAtMs,
+            elapsedMs: Math.max(0, clearedAtMs - entry.clickedAtMs),
+            hasObservationOwner: Boolean(snap.observation?.owner),
+            observationRevision: snap.observation?.revision ?? null,
+            attribution:
+              snap.observation?.state === "verifiedIdle" &&
+              Boolean(snap.observation?.owner)
+                ? ("effect" as const)
+                : ("observation" as const),
+          };
+          if (entry.rpcSettled) {
+            this.pendingStopDiagnostics.delete(clientMessageId);
+            this.emitStopClearDiagnostic(
+              clientMessageId,
+              entry.sessionId,
+              entry.isRemote,
+              clear,
+            );
+          } else {
+            entry.pendingClear = clear;
           }
         }
       }

@@ -897,15 +897,32 @@ class NexusInterruptResult(_Camel):
 class NexusStopDiagArgs(_Camel):
     """Diagnostic-only UI turnActive clear marker for T-937."""
 
-    client_message_id: str = Field(alias="clientMessageId")
-    session_id: str | None = Field(default=None, alias="sessionId")
-    node: str | None = None
+    model_config = ConfigDict(
+        populate_by_name=True,
+        serialize_by_alias=True,
+        extra="forbid",
+    )
+
+    client_message_id: StrictStr = Field(
+        alias="clientMessageId", min_length=1, max_length=256
+    )
+    session_id: StrictStr | None = Field(
+        default=None, alias="sessionId", min_length=1, max_length=256
+    )
+    node: StrictStr | None = Field(default=None, min_length=1, max_length=128)
+    is_remote: StrictBool | None = Field(default=None, alias="isRemote")
     cleared_at_ms: int | float | None = Field(default=None, alias="clearedAtMs")
-    observation_owner: str | None = Field(default=None, alias="observationOwner")
-    observation_revision: int | None = Field(
+    observation_owner: StrictStr | None = Field(
+        default=None, alias="observationOwner", max_length=128
+    )
+    has_observation_owner: StrictBool | None = Field(
+        default=None, alias="hasObservationOwner"
+    )
+    observation_revision: StrictInt | None = Field(
         default=None, alias="observationRevision"
     )
     elapsed_ms: int | float | None = Field(default=None, alias="elapsedMs")
+    attribution: Literal["effect", "observation"] | None = None
 
 
 class NexusStopDiagResult(_Camel):

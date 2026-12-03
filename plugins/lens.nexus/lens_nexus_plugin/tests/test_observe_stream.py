@@ -3354,9 +3354,13 @@ def test_stop_diag_observe_emits_ws_send_ack_receipt_and_single_verified_idle(
         )
     assert reader.turn_active is False
 
+    from lens_nexus_plugin.stop_diagnostics import flush_stop_diag
+
+    assert flush_stop_diag(timeout=2.0) is True
     diag_file = tmp_path / "logs" / "nexus-stop-diag.jsonl"
     assert diag_file.is_file()
-    rows = [json.loads(line) for line in diag_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+    raw = diag_file.read_text(encoding="utf-8")
+    rows = [json.loads(line) for line in raw.splitlines() if line.strip()]
     assert [r["phase"] for r in rows] == [
         "ws_send",
         "ack_receive",
@@ -3364,15 +3368,25 @@ def test_stop_diag_observe_emits_ws_send_ack_receipt_and_single_verified_idle(
         "verified_idle",
     ]
     expected_stop_id = hashlib.sha256(b"stop-obs-1").hexdigest()[:16]
+    expected_session_digest = hashlib.sha256(b"s_otto").hexdigest()[:16]
+    expected_cmd_digest = hashlib.sha256(b"cmd_obs_1").hexdigest()[:16]
+    assert "stop-obs-1" not in raw
+    assert "s_otto" not in raw
+    assert "cmd_obs_1" not in raw
     assert all(r["event"] == "t937_stop_diag" for r in rows)
-    assert all(r["clientMessageId"] == "stop-obs-1" for r in rows)
+    assert all("clientMessageId" not in r for r in rows)
+    assert all("sessionId" not in r for r in rows)
+    assert all("commandId" not in r for r in rows)
+    assert all("owner" not in r for r in rows)
     assert all(r["stopId"] == expected_stop_id for r in rows)
+    assert all(r["sessionDigest"] == expected_session_digest for r in rows)
     assert rows[1]["ackType"] == "interrupt.ack"
     assert rows[1]["interrupted"] is True
-    assert rows[2]["commandId"] == "cmd_obs_1"
+    assert rows[2]["commandDigest"] == expected_cmd_digest
     assert rows[2]["state"] == "completed"
     assert rows[3]["state"] == "verifiedIdle"
-    assert rows[3]["owner"] == "A"
+    assert rows[3]["hasOwner"] is True
+    assert rows[3]["attribution"] == "effect"
     assert rows[3]["revision"] == 5
     assert rows[3]["seq"] == 11
     assert rows[3]["turnActive"] is False
@@ -3405,9 +3419,12 @@ def test_stop_diag_swallows_io_errors_and_strips_secrets(
             "error": "Bearer super-secret-token prompt=secret-body",
         },
     )
+    assert stop_diagnostics.flush_stop_diag(timeout=2.0) is True
     raw = diag_file.read_text(encoding="utf-8")
     assert "super-secret-token" not in raw
     assert "secret-body" not in raw
+    assert "stop-secret-1" not in raw
+    assert "s_otto" not in raw
     row = json.loads(raw.splitlines()[-1])
     assert row["phase"] == "ack_receive"
     assert row["ackType"] == "interrupt.err"
@@ -3429,11 +3446,12 @@ def test_stop_diag_swallows_io_errors_and_strips_secrets(
             "interrupted": True,
         },
     )
+    assert stop_diagnostics.flush_stop_diag(timeout=2.0) is True
     assert reader.interrupt_result("stop-io-err")["t"] == "interrupt.ack"
 
 
 def test_stop_diag_rotates_bounded_file(monkeypatch, tmp_path) -> None:
-    from lens_nexus_plugin.stop_diagnostics import emit_stop_diag
+    from lens_nexus_plugin.stop_diagnostics import emit_stop_diag, flush_stop_diag
 
     diag_file = tmp_path / "nexus-stop-diag.jsonl"
     monkeypatch.setenv("LENS_NEXUS_STOP_DIAG_LOG", str(diag_file))
@@ -3444,9 +3462,263 @@ def test_stop_diag_rotates_bounded_file(monkeypatch, tmp_path) -> None:
             session_id="s_otto",
             max_bytes=512,
         )
+    assert flush_stop_diag(timeout=2.0) is True
 
     backup = tmp_path / "nexus-stop-diag.jsonl.1"
     assert diag_file.is_file()
     assert backup.is_file()
     assert diag_file.stat().st_size <= 512
     assert backup.stat().st_size <= 512
+
+
+def test_reconnect_requeue_keeps_interrupt_ahead_of_queue_cancel_and_mutations(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    reader = ObserveReader(
+        "http://localhost:19999",
+        {},
+        "otto",
+        expected_agent_id="a_otto",
+        expected_session_id="s_otto",
+    )
+
+    # 1. Previously popped queue.cancel + queue.edit and ordinary input, plus a
+    # waiting interrupt: actual _run_ws_once teardown order runs inputs then
+    # mutations — interrupt MUST stay at the very front, with mutations FIFO.
+    reader.send_queue_mutation(
+        "cancel",
+        client_mutation_id="mut-cancel-1",
+        agent_id="a_otto",
+        command_id="cmd-1",
+        expected_revision=2,
+    )
+    reader.send_queue_mutation(
+        "edit",
+        client_mutation_id="mut-edit-1",
+        agent_id="a_otto",
+        command_id="cmd-2",
+        expected_revision=3,
+        text="updated",
+    )
+    reader.send_input("ordinary-1", client_message_id="input-1")
+
+    popped = [
+        reader._input_queue.get_nowait(),
+        reader._input_queue.get_nowait(),
+        reader._input_queue.get_nowait(),
+    ]
+    assert [p["t"] for p in popped] == ["queue.cancel", "queue.edit", "input"]
+    reader._queued_mutation_ids.clear()
+    reader._queued_input_ids.clear()
+
+    reader.send_interrupt(client_message_id="int-waiting", agent_id="a_otto")
+
+    # Actual _run_ws_once teardown call order: inputs first, then mutations.
+    reader._requeue_pending_inputs()
+    reader._requeue_pending_mutations()
+
+    ordered = [
+        reader._input_queue.get_nowait(),
+        reader._input_queue.get_nowait(),
+        reader._input_queue.get_nowait(),
+        reader._input_queue.get_nowait(),
+    ]
+    assert [item["t"] for item in ordered] == [
+        "interrupt",
+        "queue.cancel",
+        "queue.edit",
+        "input",
+    ]
+    assert ordered[0]["clientMessageId"] == "int-waiting"
+    assert ordered[1]["clientMutationId"] == "mut-cancel-1"
+    assert ordered[1]["commandId"] == "cmd-1"
+    assert ordered[2]["clientMutationId"] == "mut-edit-1"
+    assert ordered[3]["clientMessageId"] == "input-1"
+
+    # 2. Single-frame retry prepend (_requeue_mutation_at_head) must NOT jump
+    # ahead of an already-waiting Stop.
+    reader._queued_input_ids.clear()
+    reader._requeue_pending_inputs()
+    assert reader._input_queue.get_nowait()["t"] == "interrupt"
+    # Re-stage interrupt waiting in deque, then simulate send failure on queue.cancel.
+    reader._pending_inputs.pop("int-waiting", None)
+    reader.send_interrupt(client_message_id="int-waiting-2", agent_id="a_otto")
+    reader._queued_mutation_ids.discard("mut-cancel-1")
+    reader._requeue_mutation_at_head(ordered[1])
+    first = reader._input_queue.get_nowait()
+    second = reader._input_queue.get_nowait()
+    assert first is not None and first["t"] == "interrupt"
+    assert first["clientMessageId"] == "int-waiting-2"
+    assert second is not None and second["t"] == "queue.cancel"
+    assert second["clientMutationId"] == "mut-cancel-1"
+
+
+def test_stop_diag_verified_idle_requires_post_send_same_lane_and_labels_observation(
+    monkeypatch, tmp_path
+) -> None:
+    import hashlib
+    from lens_nexus_plugin.stop_diagnostics import flush_stop_diag
+
+    diag_file = tmp_path / "verified-idle-guards.jsonl"
+    monkeypatch.setenv("LENS_NEXUS_STOP_DIAG_LOG", str(diag_file))
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+
+    reader = ObserveReader(
+        "http://localhost:19999",
+        {},
+        "otto",
+        expected_agent_id="a_otto",
+        expected_session_id="s_otto",
+    )
+
+    # 1. Queued Stop NOT yet sent on WebSocket: an accepted verifiedIdle snapshot
+    # must NOT emit verified_idle and must NOT consume the diagnostic slot.
+    reader.send_interrupt(client_message_id="stop-unsent-first", agent_id="a_otto")
+    _feed(
+        reader,
+        {
+            "t": "queue.snapshot",
+            "target": "otto",
+            "sessionId": "s_otto",
+            "turnActive": False,
+            "steerCapability": "none",
+            "seq": 5,
+            "revision": 2,
+            "commands": [],
+            "observation": {
+                "sessionId": "s_otto",
+                "state": "verifiedIdle",
+                "owner": "A",
+                "revision": 2,
+                "steerCapability": "none",
+            },
+        },
+    )
+    assert flush_stop_diag(timeout=2.0) is True
+    assert not diag_file.exists()
+    assert reader._stop_diag_slot("stop-unsent-first")["settled"] is False
+
+    # 2. Now actually send the Stop on WS, receive ack(interrupted=True) + receipt,
+    # and receive a post-send verifiedIdle -> emits verified_idle with attribution="effect".
+    class _Socket:
+        async def send_json(self, _payload):
+            pass
+
+    reader._input_queue.put(None)
+    asyncio.run(reader._send_inputs(_Socket()))
+    _feed(
+        reader,
+        {
+            "t": "interrupt.ack",
+            "sessionId": "s_otto",
+            "clientMessageId": "stop-unsent-first",
+            "interrupted": True,
+        },
+    )
+    _feed(
+        reader,
+        {
+            "t": "queue.snapshot",
+            "target": "otto",
+            "sessionId": "s_otto",
+            "turnActive": False,
+            "steerCapability": "none",
+            "seq": 6,
+            "revision": 3,
+            "commands": [],
+            "observation": {
+                "sessionId": "s_otto",
+                "state": "verifiedIdle",
+                "owner": "A",
+                "revision": 3,
+                "steerCapability": "none",
+            },
+        },
+    )
+    assert flush_stop_diag(timeout=2.0) is True
+    rows = [json.loads(line) for line in diag_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+    idle_rows = [r for r in rows if r["phase"] == "verified_idle"]
+    assert len(idle_rows) == 1
+    assert idle_rows[0]["stopId"] == hashlib.sha256(b"stop-unsent-first").hexdigest()[:16]
+    assert idle_rows[0]["attribution"] == "effect"
+
+    # 3. Post-send verifiedIdle WITHOUT causal proof (no ack/receipt) -> labeled
+    # as "observation", not "effect".
+    reader._input_queue = observe._InputDeque()
+    reader.send_interrupt(client_message_id="stop-unproven-2", agent_id="a_otto")
+    reader._input_queue.put(None)
+    asyncio.run(reader._send_inputs(_Socket()))
+    _feed(
+        reader,
+        {
+            "t": "queue.snapshot",
+            "target": "otto",
+            "sessionId": "s_otto",
+            "turnActive": False,
+            "steerCapability": "none",
+            "seq": 7,
+            "revision": 4,
+            "commands": [],
+            "observation": {
+                "sessionId": "s_otto",
+                "state": "verifiedIdle",
+                "owner": "A",
+                "revision": 4,
+                "steerCapability": "none",
+            },
+        },
+    )
+    assert flush_stop_diag(timeout=2.0) is True
+    rows = [json.loads(line) for line in diag_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+    unproven = [
+        r for r in rows
+        if r["phase"] == "verified_idle"
+        and r["stopId"] == hashlib.sha256(b"stop-unproven-2").hexdigest()[:16]
+    ]
+    assert len(unproven) == 1
+    assert unproven[0]["attribution"] == "observation"
+
+    # 4. Rejected Stop (interrupt.err) must NOT attribute subsequent verifiedIdle.
+    reader._input_queue = observe._InputDeque()
+    reader.send_interrupt(client_message_id="stop-rejected-3", agent_id="a_otto")
+    reader._input_queue.put(None)
+    asyncio.run(reader._send_inputs(_Socket()))
+    _feed(
+        reader,
+        {
+            "t": "interrupt.err",
+            "sessionId": "s_otto",
+            "clientMessageId": "stop-rejected-3",
+            "status": 409,
+            "error": "no active turn",
+        },
+    )
+    _feed(
+        reader,
+        {
+            "t": "queue.snapshot",
+            "target": "otto",
+            "sessionId": "s_otto",
+            "turnActive": False,
+            "steerCapability": "none",
+            "seq": 8,
+            "revision": 5,
+            "commands": [],
+            "observation": {
+                "sessionId": "s_otto",
+                "state": "verifiedIdle",
+                "owner": "A",
+                "revision": 5,
+                "steerCapability": "none",
+            },
+        },
+    )
+    assert flush_stop_diag(timeout=2.0) is True
+    rows = [json.loads(line) for line in diag_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+    rejected_idle = [
+        r for r in rows
+        if r["phase"] == "verified_idle"
+        and r["stopId"] == hashlib.sha256(b"stop-rejected-3").hexdigest()[:16]
+    ]
+    assert rejected_idle == []

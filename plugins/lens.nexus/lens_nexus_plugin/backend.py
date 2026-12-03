@@ -4104,23 +4104,10 @@ class NexusBackend:
             body.client_message_id or f"interrupt_{uuid.uuid4().hex}"
         )
         rpc_started_mono = time.monotonic()
+        backend_received_ts_ms = int(time.time() * 1000)
         clicked_at_ms = getattr(body, "client_clicked_at_ms", None)
-        if clicked_at_ms is not None:
-            emit_stop_diag(
-                "ui_click",
-                client_message_id=client_message_id,
-                session_id=body.session_id,
-                node=body_node,
-                ts_ms=clicked_at_ms,
-                recorded_at_ms=int(time.time() * 1000),
-            )
-        emit_stop_diag(
-            "backend_receive",
-            client_message_id=client_message_id,
-            session_id=body.session_id,
-            node=body_node,
-        )
         settled_diag = False
+        admitted = False
         try:
             reader = await self._session_reader(
                 body.name or body.agent_id, body.session_id, body.agent_id,
@@ -4137,6 +4124,24 @@ class NexusBackend:
                     f"Nexus WebStream is not writable for {body.name}: {err}",
                     kind="upstream",
                 ) from err
+            admitted = True
+            if clicked_at_ms is not None:
+                emit_stop_diag(
+                    "ui_click",
+                    client_message_id=client_message_id,
+                    session_id=body.session_id,
+                    node=body_node,
+                    ts_ms=clicked_at_ms,
+                    recorded_at_ms=backend_received_ts_ms,
+                )
+            emit_stop_diag(
+                "backend_receive",
+                client_message_id=client_message_id,
+                session_id=body.session_id,
+                node=body_node,
+                ts_ms=backend_received_ts_ms,
+                mono_ms=rpc_started_mono * 1000.0,
+            )
             deadline = time.monotonic() + _STEER_TIMEOUT_S
             ack: dict[str, Any] | None = None
             receipt: dict[str, Any] | None = None
@@ -4243,7 +4248,7 @@ class NexusBackend:
                 kind="upstream",
             )
         except BaseException:
-            if not settled_diag:
+            if admitted and not settled_diag:
                 emit_stop_diag(
                     "rpc_settle",
                     client_message_id=client_message_id,
@@ -4259,16 +4264,31 @@ class NexusBackend:
         self, body: NexusStopDiagArgs, app_handle: "AppHandle"
     ) -> NexusStopDiagResult:
         """Diagnostic-only T-937 UI turnActive clear marker. Never throws."""
+        has_owner = (
+            body.has_observation_owner
+            if body.has_observation_owner is not None
+            else (
+                bool(body.observation_owner.strip())
+                if isinstance(body.observation_owner, str)
+                else None
+            )
+        )
+        is_remote = (
+            body.is_remote
+            if body.is_remote is not None
+            else bool(isinstance(body.node, str) and body.node.strip())
+        )
         emit_stop_diag(
             "ui_clear",
             client_message_id=body.client_message_id,
             session_id=body.session_id,
-            node=body.node,
+            is_remote=is_remote,
             ts_ms=body.cleared_at_ms,
-            owner=body.observation_owner,
+            has_owner=has_owner,
             revision=body.observation_revision,
             turn_active=False,
             elapsed_ms=body.elapsed_ms,
+            attribution=body.attribution,
         )
         return NexusStopDiagResult(recorded=True)
 

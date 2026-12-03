@@ -1,8 +1,11 @@
 """Release-available, non-secret structured Stop timing diagnostics (T-937).
 
-Diagnostic ONLY — never authoritative. Every write is bounded, uses a strict
-non-secret field allowlist, and swallows all exceptions so diagnostic I/O can
-never fail, block, or alter Stop execution or turn-activity state.
+Diagnostic ONLY — never authoritative. Every write is enqueued onto a bounded
+non-blocking in-memory queue and persisted by a dedicated daemon writer thread
+(covering both the bounded JSONL file and normal logger handlers), uses a
+strict non-secret field allowlist with correlation digests only (never raw
+caller identifiers), and swallows all exceptions so diagnostic I/O can never
+fail, block, or alter Stop execution or turn-activity state.
 """
 
 from __future__ import annotations
@@ -13,6 +16,7 @@ import logging
 import os
 import threading
 import time
+from collections import deque
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +24,21 @@ logger = logging.getLogger(__name__)
 
 _ENV_LOG_PATH = "LENS_NEXUS_STOP_DIAG_LOG"
 _DEFAULT_MAX_BYTES = 512 * 1024  # 512 KiB with 1-file (.1) rotation
-_LOCK = threading.Lock()
+_DIAG_QUEUE_MAX = 512
+_LOGGER_WINDOW_S = 60.0
+_LOGGER_MAX_RECORDS_PER_WINDOW = 240
+_LOGGER_MAX_BYTES_PER_WINDOW = 64 * 1024
+
+_WRITE_LOCK = threading.Lock()
+_QUEUE_COND = threading.Condition()
+_QUEUE: deque[tuple[Path, str, int]] = deque()
+_WORKER_THREAD: threading.Thread | None = None
+_WRITING = False
+_DROPPED_COUNT = 0
+
+_logger_window_start = 0.0
+_logger_window_records = 0
+_logger_window_bytes = 0
 
 _ALLOWED_PHASES = frozenset(
     {
@@ -49,6 +67,7 @@ _ALLOWED_STATES = frozenset(
 _ALLOWED_KINDS = frozenset(
     {"ok", "not_found", "unsupported", "upstream", "timeout", "error", "runtime"}
 )
+_ALLOWED_ATTRIBUTIONS = frozenset({"effect", "observation"})
 
 
 def resolve_stop_diag_path() -> Path:
@@ -76,17 +95,13 @@ def stop_id_for(client_message_id: str) -> str:
     return hashlib.sha256(client_message_id.encode("utf-8")).hexdigest()[:16]
 
 
-def _safe_id(value: Any, *, max_len: int = 256) -> str | None:
+def _digest_optional(value: Any, *, max_len: int = 512) -> str | None:
     if not isinstance(value, str):
         return None
     text = value.strip()
     if not text or len(text) > max_len:
         return None
-    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in text):
-        return None
-    if "://" in text or "?" in text or "&" in text or "=" in text:
-        return None
-    return text
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
 
 def _safe_enum(value: Any, allowed: frozenset[str]) -> str | None:
@@ -113,9 +128,33 @@ def _safe_float(value: Any) -> float | None:
     return None
 
 
+def _emit_to_logger(json_line: str) -> None:
+    """Emit to normal plugin logger with bounded per-window retention."""
+    global _logger_window_start, _logger_window_records, _logger_window_bytes
+    now = time.monotonic()
+    if _logger_window_start == 0.0 or (now - _logger_window_start) >= _LOGGER_WINDOW_S:
+        _logger_window_start = now
+        _logger_window_records = 0
+        _logger_window_bytes = 0
+    line_bytes = len(json_line.encode("utf-8"))
+    if (
+        _logger_window_records >= _LOGGER_MAX_RECORDS_PER_WINDOW
+        or (_logger_window_bytes + line_bytes) > _LOGGER_MAX_BYTES_PER_WINDOW
+    ):
+        return
+    _logger_window_records += 1
+    _logger_window_bytes += line_bytes
+    try:
+        logger.info("t937_stop_diag %s", json_line)
+    except Exception:
+        pass
+
+
 def _write_bounded_line(path: Path, line_bytes: bytes, max_bytes: int) -> None:
+    if max_bytes <= 0 or len(line_bytes) > max_bytes:
+        return
     path.parent.mkdir(parents=True, exist_ok=True)
-    with _LOCK:
+    with _WRITE_LOCK:
         try:
             current_size = path.stat().st_size if path.exists() else 0
         except OSError:
@@ -128,18 +167,84 @@ def _write_bounded_line(path: Path, line_bytes: bytes, max_bytes: int) -> None:
             fh.flush()
 
 
+def _diag_writer_loop() -> None:
+    global _WRITING
+    while True:
+        with _QUEUE_COND:
+            while not _QUEUE:
+                _WRITING = False
+                _QUEUE_COND.notify_all()
+                _QUEUE_COND.wait()
+            item = _QUEUE.popleft()
+            _WRITING = True
+        try:
+            path, json_line, max_bytes = item
+            _emit_to_logger(json_line)
+            _write_bounded_line(
+                path,
+                (json_line + "\n").encode("utf-8"),
+                max_bytes,
+            )
+        except Exception:
+            pass
+        finally:
+            with _QUEUE_COND:
+                _WRITING = False
+                if not _QUEUE:
+                    _QUEUE_COND.notify_all()
+
+
+def _enqueue_diag(path: Path, json_line: str, max_bytes: int) -> bool:
+    global _WORKER_THREAD, _DROPPED_COUNT
+    with _QUEUE_COND:
+        if len(_QUEUE) >= _DIAG_QUEUE_MAX:
+            _DROPPED_COUNT += 1
+            return False
+        _QUEUE.append((path, json_line, max_bytes))
+        if _WORKER_THREAD is None or not _WORKER_THREAD.is_alive():
+            _WORKER_THREAD = threading.Thread(
+                target=_diag_writer_loop,
+                name="nexus-stop-diag-writer",
+                daemon=True,
+            )
+            _WORKER_THREAD.start()
+        _QUEUE_COND.notify_all()
+        return True
+
+
+def flush_stop_diag(timeout: float = 2.0) -> bool:
+    """Wait for queued diagnostic writes to drain (for deterministic tests)."""
+    deadline = time.monotonic() + max(0.0, float(timeout))
+    with _QUEUE_COND:
+        while _QUEUE or _WRITING:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            _QUEUE_COND.wait(timeout=remaining)
+        return True
+
+
+def stop_diag_dropped_count() -> int:
+    """Return count of dropped diagnostic records due to bounded queue saturation."""
+    with _QUEUE_COND:
+        return _DROPPED_COUNT
+
+
 def emit_stop_diag(
     phase: str,
     *,
     client_message_id: str,
     session_id: str | None = None,
     node: str | None = None,
+    is_remote: bool | None = None,
     command_id: str | None = None,
     state: str | None = None,
     ack_type: str | None = None,
     status: int | None = None,
     kind: str | None = None,
     owner: str | None = None,
+    has_owner: bool | None = None,
+    attribution: str | None = None,
     revision: int | None = None,
     seq: int | None = None,
     interrupted: bool | None = None,
@@ -150,14 +255,18 @@ def emit_stop_diag(
     mono_ms: float | None = None,
     max_bytes: int = _DEFAULT_MAX_BYTES,
 ) -> None:
-    """Emit one allowlisted, non-secret Stop diagnostic record.
+    """Enqueue one allowlisted, non-secret Stop diagnostic record asynchronously.
 
-    Never raises; all exceptions are swallowed.
+    Never blocks on disk or logger I/O and never raises.
     """
     try:
         safe_phase = _safe_enum(phase, _ALLOWED_PHASES)
-        safe_cid = _safe_id(client_message_id)
-        if safe_phase is None or safe_cid is None:
+        if (
+            safe_phase is None
+            or not isinstance(client_message_id, str)
+            or not client_message_id.strip()
+            or len(client_message_id) > 512
+        ):
             return
 
         now_ts_ms = int(time.time() * 1000)
@@ -168,26 +277,33 @@ def emit_stop_diag(
         if resolved_mono is None:
             resolved_mono = round(time.monotonic() * 1000.0, 3)
 
+        remote_flag = (
+            is_remote
+            if isinstance(is_remote, bool)
+            else bool(isinstance(node, str) and node.strip())
+        )
+
         record: dict[str, Any] = {
             "event": "t937_stop_diag",
             "phase": safe_phase,
             "tsMs": resolved_ts,
             "monoMs": resolved_mono,
-            "clientMessageId": safe_cid,
-            "stopId": stop_id_for(safe_cid),
-            "node": _safe_id(node),
+            "stopId": stop_id_for(client_message_id),
+            "isRemote": remote_flag,
         }
         if safe_phase == "ui_click":
             rec_ts = _safe_int(recorded_at_ms)
-            record["recordedAtMs"] = rec_ts if rec_ts is not None and rec_ts >= 0 else now_ts_ms
+            record["recordedAtMs"] = (
+                rec_ts if rec_ts is not None and rec_ts >= 0 else now_ts_ms
+            )
 
-        safe_session = _safe_id(session_id)
-        if safe_session is not None:
-            record["sessionId"] = safe_session
+        session_digest = _digest_optional(session_id)
+        if session_digest is not None:
+            record["sessionDigest"] = session_digest
 
-        safe_cmd = _safe_id(command_id)
-        if safe_cmd is not None:
-            record["commandId"] = safe_cmd
+        command_digest = _digest_optional(command_id)
+        if command_digest is not None:
+            record["commandDigest"] = command_digest
 
         safe_state = _safe_enum(state, _ALLOWED_STATES)
         if safe_state is not None:
@@ -205,9 +321,13 @@ def emit_stop_diag(
             record["kind"] = safe_kind
 
         if safe_phase in ("verified_idle", "ui_clear"):
-            safe_owner = _safe_id(owner)
-            if safe_owner is not None:
-                record["owner"] = safe_owner
+            if isinstance(has_owner, bool):
+                record["hasOwner"] = has_owner
+            elif isinstance(owner, str):
+                record["hasOwner"] = bool(owner.strip())
+            safe_attr = _safe_enum(attribution, _ALLOWED_ATTRIBUTIONS)
+            if safe_attr is not None:
+                record["attribution"] = safe_attr
 
         if safe_phase in ("verified_idle", "ui_clear", "receipt_receive"):
             if isinstance(revision, int) and not isinstance(revision, bool):
@@ -228,15 +348,10 @@ def emit_stop_diag(
             record["elapsedMs"] = safe_elapsed
 
         json_line = json.dumps(record, separators=(",", ":"), sort_keys=False)
-        try:
-            logger.info("t937_stop_diag %s", json_line)
-        except Exception:
-            pass
-
         path = resolve_stop_diag_path()
-        _write_bounded_line(
+        _enqueue_diag(
             path,
-            (json_line + "\n").encode("utf-8"),
+            json_line,
             max_bytes if max_bytes > 0 else _DEFAULT_MAX_BYTES,
         )
     except Exception:

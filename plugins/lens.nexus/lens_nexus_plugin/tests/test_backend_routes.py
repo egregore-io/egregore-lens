@@ -5664,11 +5664,18 @@ def test_stop_diag_backend_emits_all_phases_and_ui_clear(monkeypatch, tmp_path, 
             reader.stop()
             await asyncio.wait_for(sender, timeout=1.0)
 
-    _run(scenario())
+    from lens_nexus_plugin.stop_diagnostics import flush_stop_diag
+
+    with caplog.at_level(logging.INFO, logger="lens_nexus_plugin.stop_diagnostics"):
+        _run(scenario())
+        assert flush_stop_diag(timeout=2.0) is True
 
     diag_file = tmp_path / "logs" / "nexus-stop-diag.jsonl"
-    rows = [json.loads(line) for line in diag_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+    raw = diag_file.read_text(encoding="utf-8")
+    rows = [json.loads(line) for line in raw.splitlines() if line.strip()]
     expected_stop_id = hashlib.sha256(b"stop-e2e-1").hexdigest()[:16]
+    expected_session_digest = hashlib.sha256(b"s_otto").hexdigest()[:16]
+    expected_cmd_digest = hashlib.sha256(b"cmd_e2e_1").hexdigest()[:16]
     assert [r["phase"] for r in rows] == [
         "ui_click",
         "backend_receive",
@@ -5679,21 +5686,35 @@ def test_stop_diag_backend_emits_all_phases_and_ui_clear(monkeypatch, tmp_path, 
         "verified_idle",
         "ui_clear",
     ]
-    assert all(r["clientMessageId"] == "stop-e2e-1" for r in rows)
+    assert "stop-e2e-1" not in raw
+    assert "s_otto" not in raw
+    assert "cmd_e2e_1" not in raw
+    assert all("clientMessageId" not in r for r in rows)
+    assert all("sessionId" not in r for r in rows)
+    assert all("commandId" not in r for r in rows)
+    assert all("owner" not in r for r in rows)
+    assert all("node" not in r for r in rows)
     assert all(r["stopId"] == expected_stop_id for r in rows)
+    assert all(r["sessionDigest"] == expected_session_digest for r in rows)
+    assert all(r["isRemote"] is False for r in rows)
     assert rows[0]["tsMs"] == 1700000000123
-    assert rows[5]["commandId"] == "cmd_e2e_1"
+    assert rows[5]["commandDigest"] == expected_cmd_digest
     assert rows[5]["kind"] == "ok"
-    assert rows[6]["owner"] == "A"
+    assert rows[6]["hasOwner"] is True
+    assert rows[6]["attribution"] == "effect"
     assert rows[6]["revision"] == 8
     assert rows[6]["seq"] == 15
-    assert rows[7]["owner"] == "A"
+    assert rows[7]["hasOwner"] is True
     assert rows[7]["revision"] == 8
     assert rows[7]["turnActive"] is False
-    assert any("t937_stop_diag " in rec.getMessage() for rec in caplog.records)
+    logger_msgs = [rec.getMessage() for rec in caplog.records if "t937_stop_diag " in rec.getMessage()]
+    assert logger_msgs
+    assert all("stop-e2e-1" not in msg for msg in logger_msgs)
 
 
 def test_stop_diag_interrupt_err_never_leaks_error_text(monkeypatch, tmp_path):
+    from lens_nexus_plugin.stop_diagnostics import flush_stop_diag
+
     diag_file = tmp_path / "stop-diag.jsonl"
     monkeypatch.setenv("LENS_NEXUS_STOP_DIAG_LOG", str(diag_file))
     backend = NexusBackend(_CookieHost())
@@ -5736,12 +5757,193 @@ def test_stop_diag_interrupt_err_never_leaks_error_text(monkeypatch, tmp_path):
             )
         )
 
+    assert flush_stop_diag(timeout=2.0) is True
     raw = diag_file.read_text(encoding="utf-8")
     assert "SECRET_PROMPT_BODY" not in raw
     assert "abc123" not in raw
+    assert "stop-err-1" not in raw
+    assert "s_otto" not in raw
     rows = [json.loads(line) for line in raw.splitlines() if line.strip()]
     assert [r["phase"] for r in rows] == ["backend_receive", "rpc_settle"]
     assert rows[1]["ackType"] == "interrupt.err"
     assert rows[1]["status"] == 409
     assert rows[1]["kind"] == "unsupported"
     assert rows[1]["interrupted"] is False
+
+
+def test_stop_diag_runs_post_admission_and_never_blocks_on_slow_disk_or_logger(
+    monkeypatch, tmp_path
+):
+    import hashlib
+    import logging
+    import threading
+    from pydantic import ValidationError
+    from lens_nexus_plugin import stop_diagnostics
+
+    diag_file = tmp_path / "post-admit.jsonl"
+    monkeypatch.setenv("LENS_NEXUS_STOP_DIAG_LOG", str(diag_file))
+    backend = NexusBackend(_CookieHost())
+
+    async def failing_session_reader(_name, expected_session_id=None, expected_agent_id=None):
+        raise backend_module.PluginCommandError("lane unavailable", kind="not_found")
+
+    monkeypatch.setattr(backend, "_session_reader", failing_session_reader)
+    with pytest.raises(backend_module.PluginCommandError):
+        _run(
+            backend.interrupt(
+                NexusInterruptArgs(
+                    name="otto",
+                    agentId="a_otto",
+                    sessionId="s_otto",
+                    clientMessageId="stop-unadmitted-1",
+                    clientClickedAtMs=1700000000100,
+                ),
+                object(),
+            )
+        )
+    assert stop_diagnostics.flush_stop_diag(timeout=2.0) is True
+    assert not diag_file.exists()
+
+    # Rejection inside send_interrupt must also emit zero diagnostic records.
+    class _RejectingReader:
+        def send_interrupt(self, *, client_message_id, agent_id=None):
+            raise RuntimeError("socket closed")
+
+    async def rejecting_reader(_name, expected_session_id=None, expected_agent_id=None):
+        return _RejectingReader()
+
+    monkeypatch.setattr(backend, "_session_reader", rejecting_reader)
+    with pytest.raises(backend_module.PluginCommandError):
+        _run(
+            backend.interrupt(
+                NexusInterruptArgs(
+                    name="otto",
+                    agentId="a_otto",
+                    sessionId="s_otto",
+                    clientMessageId="stop-unadmitted-2",
+                    clientClickedAtMs=1700000000200,
+                ),
+                object(),
+            )
+        )
+    assert stop_diagnostics.flush_stop_diag(timeout=2.0) is True
+    assert not diag_file.exists()
+
+    # On admission, NO diagnostic record may be written before send_interrupt returns,
+    # and slow disk + slow normal logger handlers must NEVER block Stop settlement.
+    saw_file_during_send_interrupt: list[bool] = []
+    disk_release = threading.Event()
+    logger_release = threading.Event()
+    orig_write = stop_diagnostics._write_bounded_line
+
+    def blocked_write(path, line_bytes, max_bytes):
+        disk_release.wait(timeout=5.0)
+        orig_write(path, line_bytes, max_bytes)
+
+    class _BlockingHandler(logging.Handler):
+        def emit(self, _record):
+            logger_release.wait(timeout=5.0)
+
+    blocking_handler = _BlockingHandler()
+    stop_diagnostics.logger.addHandler(blocking_handler)
+    monkeypatch.setattr(stop_diagnostics, "_write_bounded_line", blocked_write)
+
+    class _AdmittingReader:
+        def send_interrupt(self, *, client_message_id, agent_id=None):
+            stop_diagnostics.flush_stop_diag(timeout=0.05)
+            saw_file_during_send_interrupt.append(diag_file.exists())
+
+        def interrupt_result(self, client_message_id):
+            return {
+                "t": "interrupt.ack",
+                "sessionId": "s_otto",
+                "clientMessageId": client_message_id,
+                "interrupted": True,
+            }
+
+        def command_receipt(self, client_id):
+            receipt = _terminal_receipt("harness.interrupt", client_id)
+            receipt.update({"commandId": "cmd_fast_1", "revision": 1, "seq": 1})
+            return receipt
+
+    async def admitting_reader(_name, expected_session_id=None, expected_agent_id=None):
+        return _AdmittingReader()
+
+    monkeypatch.setattr(backend, "_session_reader", admitting_reader)
+    try:
+        result = _run(
+            asyncio.wait_for(
+                backend.interrupt(
+                    NexusInterruptArgs(
+                        name="otto",
+                        agentId="a_otto",
+                        sessionId="s_otto",
+                        clientMessageId="stop-fast-1",
+                        clientClickedAtMs=1700000000300,
+                    ),
+                    object(),
+                ),
+                timeout=0.5,
+            )
+        )
+        assert result.interrupted is True
+        assert saw_file_during_send_interrupt == [False]
+    finally:
+        logger_release.set()
+        disk_release.set()
+        stop_diagnostics.logger.removeHandler(blocking_handler)
+        assert stop_diagnostics.flush_stop_diag(timeout=2.0) is True
+
+    rows = [json.loads(line) for line in diag_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert [r["phase"] for r in rows] == ["ui_click", "backend_receive", "rpc_settle"]
+    assert all(r["stopId"] == hashlib.sha256(b"stop-fast-1").hexdigest()[:16] for r in rows)
+
+    # Extra free-form metadata on NexusStopDiagArgs is rejected at the bridge boundary.
+    with pytest.raises(ValidationError):
+        bridge_models_module.NexusStopDiagArgs(
+            clientMessageId="stop-fast-1",
+            extraSecret="must-fail",
+        )
+
+
+def test_stop_diag_redacts_opaque_synthetic_markers_in_file_and_logger(
+    monkeypatch, tmp_path, caplog
+):
+    import hashlib
+    import logging
+    from lens_nexus_plugin.stop_diagnostics import flush_stop_diag
+
+    diag_file = tmp_path / "opaque-marker.jsonl"
+    monkeypatch.setenv("LENS_NEXUS_STOP_DIAG_LOG", str(diag_file))
+    backend = NexusBackend(_CookieHost())
+    marker = "OPAQUE_SYNTHETIC_MARKER_98765"
+
+    with caplog.at_level(logging.INFO, logger="lens_nexus_plugin.stop_diagnostics"):
+        _run(
+            backend.stop_diag(
+                bridge_models_module.NexusStopDiagArgs(
+                    clientMessageId=f"cid_{marker}",
+                    sessionId=f"sid_{marker}",
+                    node=f"node_{marker}",
+                    observationOwner=f"owner_{marker}",
+                    clearedAtMs=1700000000400,
+                    observationRevision=9,
+                    elapsedMs=42,
+                ),
+                object(),
+            )
+        )
+        assert flush_stop_diag(timeout=2.0) is True
+
+    raw = diag_file.read_text(encoding="utf-8")
+    assert marker not in raw
+    logger_text = "\n".join(rec.getMessage() for rec in caplog.records)
+    assert marker not in logger_text
+
+    row = json.loads(raw.strip())
+    assert row["stopId"] == hashlib.sha256(f"cid_{marker}".encode()).hexdigest()[:16]
+    assert row["sessionDigest"] == hashlib.sha256(f"sid_{marker}".encode()).hexdigest()[:16]
+    assert row["isRemote"] is True
+    assert row["hasOwner"] is True
+    for forbidden_key in ("clientMessageId", "sessionId", "node", "owner", "commandId"):
+        assert forbidden_key not in row

@@ -1368,7 +1368,10 @@
     min-width: 0;
   }
 
-  .lens-settings-page:has(> .lens-settings-sidebar) {
+  /* Only standalone SettingsPage (sidebar + main together) forms a
+     settings-page container query scope; SettingsRailPane sits inside the
+     ~240px left rail and would otherwise match max-width: 899px and hide. */
+  .lens-settings-page:has(> .lens-settings-sidebar):has(> .lens-settings-main) {
     container-type: inline-size;
     container-name: settings-page;
   }

@@ -1,8 +1,24 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_APPEARANCE } from "@/lib/appearance";
-import { SettingsContentPane, SettingsRailPane } from "./SettingsPage";
+import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
+import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
+import { LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
+import {
+  buildChromeContract,
+  buildRailContract,
+  createUnavailableCapabilities,
+} from "@/ui/workbench/contracts";
+import { TiledLayout } from "@/ui/workbench/layout/TiledLayout";
+import { createDefaultLayout, createIdFactory } from "@/ui/workbench/protocol";
+import {
+  SettingsContentPane,
+  SettingsPage,
+  SettingsRailPane,
+} from "./SettingsPage";
 import {
   clearSettingsContributionsForTest,
   registerSettingsContribution,
@@ -171,5 +187,132 @@ describe("SettingsPage contribution shell", () => {
     const jobRolesItem = await screen.findByTestId("settings-switcher-item-job-roles");
     fireEvent.click(jobRolesItem);
     expect(setSectionSpy).toHaveBeenCalledWith("job-roles");
+  });
+
+  it("keeps settings_nav rail items visible >= 900px in TiledLayout without triggering the narrow container query", () => {
+    clearSettingsContributionsForTest();
+    settingsState.section = "job-roles";
+    registerSettingsContribution({
+      id: "core.job-roles",
+      owner: "core",
+      title: "Job roles",
+      category: "core",
+      route: { pageId: "job-roles" },
+      rail: { label: "Job roles", icon: "job-roles", order: 32 },
+      dataBoundary: { kind: "local" },
+      render: { componentId: "job-roles" },
+    });
+
+    const css = readFileSync(resolve(__dirname, "./app-pages.css"), "utf8");
+    expect(css).toMatch(
+      /\.lens-settings-page:has\(>\s*\.lens-settings-sidebar\):has\(>\s*\.lens-settings-main\)\s*\{[^}]*container-name:\s*settings-page;/,
+    );
+    expect(css).not.toMatch(
+      /\.lens-settings-page:has\(>\s*\.lens-settings-sidebar\)\s*\{[^}]*container-name:\s*settings-page;/,
+    );
+    expect(css).toMatch(
+      /@container settings-page \(max-width: 899px\)\s*\{[^@]*\.lens-settings-page\s*>\s*\.lens-settings-sidebar\s*\{\s*display:\s*none;/,
+    );
+
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+    vi.stubGlobal(
+      "matchMedia",
+      vi.fn().mockImplementation((query: string) => ({
+        matches: false,
+        media: query,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      })),
+    );
+
+    try {
+      const ids = createIdFactory();
+      const base = createDefaultLayout(ids);
+      const withSettingsLeft = {
+        ...base,
+        regions: {
+          ...base.regions,
+          left: { ...base.regions.left, mode: "open" as const },
+        },
+      };
+      const chrome = buildChromeContract({ layout: withSettingsLeft });
+      const settingsRailContract = buildRailContract({
+        id: "left",
+        label: "Settings",
+        header: chrome.header,
+        controls: "none",
+        capabilities: createUnavailableCapabilities(),
+        composition: {
+          kind: "single",
+          pane: {
+            surfaceId: "settings_nav",
+            contributionId: "settings_nav",
+            kind: "settings",
+            title: "Settings",
+          },
+          paneChrome: "none",
+          backdrop: "full-rail",
+        },
+      });
+
+      function Harness() {
+        const layout = useLayoutPort();
+        return (
+          <TiledLayout
+            port={layout}
+            railContract={settingsRailContract}
+            renderRailPane={() => <SettingsRailPane />}
+            renderSurface={() => <SettingsContentPane />}
+          />
+        );
+      }
+
+      const tiled = render(
+        <LensRuntimeProvider runtime={createTestRuntime()}>
+          <WorkbenchEngineProvider>
+            <LayoutStoreProvider ephemeral initialLayout={withSettingsLeft}>
+              <Harness />
+            </LayoutStoreProvider>
+          </WorkbenchEngineProvider>
+        </LensRuntimeProvider>,
+      );
+
+      const rail = tiled.container.querySelector(".lens-tiled-rail");
+      expect(rail).not.toBeNull();
+      const railNavJobRoles = rail?.querySelector('[data-testid="settings-nav-job-roles"]');
+      expect(railNavJobRoles).not.toBeNull();
+
+      const railSettingsPage = rail?.querySelector(".lens-settings-page");
+      expect(railSettingsPage?.querySelector(":scope > .lens-settings-sidebar")).not.toBeNull();
+      expect(railSettingsPage?.querySelector(":scope > .lens-settings-main")).toBeNull();
+      expect(
+        railSettingsPage?.matches(
+          ".lens-settings-page:has(> .lens-settings-sidebar):has(> .lens-settings-main)",
+        ),
+      ).toBe(false);
+
+      const mainSettingsPage = tiled.container.querySelector(".lens-tiled-main .lens-settings-page");
+      expect(mainSettingsPage?.querySelector(":scope > .lens-settings-sidebar")).toBeNull();
+      expect(mainSettingsPage?.querySelector(":scope > .lens-settings-main")).not.toBeNull();
+      tiled.unmount();
+
+      const standalone = render(<SettingsPage />);
+      const standalonePage = standalone.container.querySelector(".lens-settings-page");
+      expect(standalonePage?.querySelector(":scope > .lens-settings-sidebar")).not.toBeNull();
+      expect(standalonePage?.querySelector(":scope > .lens-settings-main")).not.toBeNull();
+      expect(
+        standalonePage?.matches(
+          ".lens-settings-page:has(> .lens-settings-sidebar):has(> .lens-settings-main)",
+        ),
+      ).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

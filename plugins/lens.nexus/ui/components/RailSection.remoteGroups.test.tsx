@@ -115,7 +115,11 @@ function makeUi(storage = new Map<string, unknown>(), initial = snapshotFor(GATE
     snapshot = next;
     for (const listener of [...listeners]) listener();
   };
-  return { ui, storage, set, switchTo };
+  /** The store moves on without (yet) notifying its subscribers. */
+  const setSilently = (next: NexusSnapshot) => {
+    snapshot = next;
+  };
+  return { ui, storage, set, switchTo, setSilently };
 }
 
 /** The stored choices for one Gateway's bucket. */
@@ -407,23 +411,142 @@ describe("T-960 Nexus rail remote agent groups", () => {
     expect(within(menu).queryByRole("menuitem", { name: "Show c1@laptop" })).toBeNull();
   });
 
-  it("an agent with no known node groups under 'Remote · remote' but is never stored as a node or agent hide", async () => {
+  it("an agent with no known node groups under 'Remote · unknown' but is never stored as a node or agent hide", async () => {
     const unknown: NexusMember = { ...remote("ghost", "x"), node: null, name: "ghost" };
     const { ui, storage } = makeUi(new Map(), snapshotFor(GATEWAY, [local("ada"), unknown]));
     renderRail(ui);
-    expect(railOrder()).toEqual(["ada", "Remote · remote"]);
+    expect(railOrder()).toEqual(["ada", "Remote · unknown"]);
 
-    fireEvent.click(screen.getByRole("button", { name: "Actions for Remote · remote" }));
-    const groupMenu = screen.getByRole("menu", { name: "Actions for Remote · remote" });
+    fireEvent.click(screen.getByRole("button", { name: "Actions for Remote · unknown" }));
+    const groupMenu = screen.getByRole("menu", { name: "Actions for Remote · unknown" });
     expect(within(groupMenu).getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
       "Hide remote agents",
     ]);
     fireEvent.keyDown(groupMenu, { key: "Escape" });
 
-    fireEvent.click(header("remote"));
+    fireEvent.click(header("unknown"));
     fireEvent.contextMenu(screen.getByRole("button", { name: /ghost/ }), { clientX: 20, clientY: 20 });
     expect(await screen.findByRole("menuitem", { name: "Open DM in main" })).toBeTruthy();
     expect(screen.queryByRole("menuitem", { name: "Hide from rail" })).toBeNull();
     expect(bucket(storage)).toMatchObject({ hiddenNodes: [], hiddenAgents: [] });
+  });
+
+  it("a real node named 'remote' keeps its own group and its node hide", () => {
+    const { ui, storage } = makeUi(new Map(), snapshotFor(GATEWAY, [local("ada"), remote("rx", "remote")]));
+    renderRail(ui);
+    expect(railOrder()).toEqual(["ada", "Remote · remote"]);
+    fireEvent.click(screen.getByRole("button", { name: "Actions for Remote · remote" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Hide remote" }));
+    expect(railOrder()).toEqual(["ada"]);
+    expect(bucket(storage)).toMatchObject({ hiddenNodes: ["remote"] });
+  });
+
+  describe("hides bind only to the live, proved roster source", () => {
+    const GATEWAY_A = "http://gateway-a:4100";
+    const GATEWAY_C = "http://gateway-c:4100";
+    const ON_A = () => snapshotFor(GATEWAY_A, [local("ada"), remote("a1", "laptop")]);
+    const ON_C = () => snapshotFor(GATEWAY_C, [local("ada"), remote("c1", "laptop")]);
+
+    function cHidesNothing(storage: Map<string, unknown>) {
+      const c = bucket(storage, GATEWAY_C) as
+        | { hiddenNodes?: string[]; hiddenAgents?: unknown[] }
+        | undefined;
+      expect(c?.hiddenNodes ?? []).toEqual([]);
+      expect(c?.hiddenAgents ?? []).toEqual([]);
+    }
+
+    it("a group menu opened on A is retired by a direct switch to connected C and writes nothing into C", () => {
+      const { ui, storage, switchTo } = makeUi(new Map(), ON_A());
+      renderRail(ui);
+      fireEvent.click(screen.getByRole("button", { name: "Actions for Remote · laptop" }));
+      const staleHide = screen.getByRole("menuitem", { name: "Hide laptop" });
+
+      act(() => switchTo(ON_C()));
+      // Retired with the switch, before any click.
+      expect(screen.queryByRole("menu", { name: "Actions for Remote · laptop" })).toBeNull();
+      fireEvent.click(staleHide);
+      cHidesNothing(storage);
+      expect(screen.getByTestId("nexus-rail-remote-head-laptop")).toBeTruthy();
+    });
+
+    it("a Hide clicked after the source changed but before the rail re-rendered is refused at dispatch", async () => {
+      const { ui, storage, switchTo, setSilently } = makeUi(new Map(), ON_A());
+      renderRail(ui);
+
+      // Group menu: the store moves to C before the rail has re-rendered.
+      fireEvent.click(screen.getByRole("button", { name: "Actions for Remote · laptop" }));
+      const hideNode = screen.getByRole("menuitem", { name: "Hide laptop" });
+      setSilently(ON_C());
+      fireEvent.click(hideNode);
+      cHidesNothing(storage);
+      expect((bucket(storage, GATEWAY_A) as { hiddenNodes?: string[] } | undefined)?.hiddenNodes ?? []).toEqual([]);
+
+      // The row's own Hide is refused the same way.
+      act(() => switchTo(ON_A()));
+      fireEvent.click(header("laptop"));
+      fireEvent.contextMenu(screen.getByRole("button", { name: /a1@laptop/ }), { clientX: 20, clientY: 20 });
+      const hideRow = await screen.findByRole("menuitem", { name: "Hide from rail" });
+      setSilently(ON_C());
+      fireEvent.click(hideRow);
+      cHidesNothing(storage);
+      expect(bucket(storage, GATEWAY_A)).toMatchObject({ hiddenAgents: [] });
+    });
+
+    it("a failed C roster read that keeps A's rows offers no node or agent hide and applies no bucket to them", async () => {
+      const storage = new Map<string, unknown>([
+        [
+          REMOTE_RAIL_KEY,
+          { hideAll: false, byGateway: { [GATEWAY_C]: { hiddenNodes: ["laptop"], hiddenAgents: [], openNodes: [] } } },
+        ],
+      ]);
+      const { ui, switchTo } = makeUi(storage, ON_A());
+      renderRail(ui);
+      // C's status is published, but its members read failed: A's rows remain.
+      act(() =>
+        switchTo({
+          ...ON_A(),
+          status: { configured: true, connected: true, gatewayUrl: GATEWAY_C, writeAuthenticated: true },
+          sourceEpoch: 2,
+          rosterEpoch: 1,
+          errors: { members: "members read failed" },
+        }),
+      );
+      // C's own "laptop" hide is not applied to A's retained laptop rows.
+      expect(screen.getByTestId("nexus-rail-remote-head-laptop")).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Actions for Remote · laptop" }));
+      const menu = screen.getByRole("menu", { name: "Actions for Remote · laptop" });
+      expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
+        "Hide remote agents",
+      ]);
+      fireEvent.keyDown(menu, { key: "Escape" });
+      // Groups still open and close for this view, without writing a bucket.
+      fireEvent.click(header("laptop"));
+      fireEvent.contextMenu(screen.getByRole("button", { name: /a1@laptop/ }), { clientX: 20, clientY: 20 });
+      await act(async () => undefined);
+      // Retained rows are read-only: no row menu, so no "Hide from rail".
+      expect(screen.queryByRole("menuitem", { name: "Hide from rail" })).toBeNull();
+      expect(bucket(storage, GATEWAY_C)).toMatchObject({ hiddenNodes: ["laptop"], hiddenAgents: [], openNodes: [] });
+    });
+
+    it("a same-URL source generation change retires an open group menu", () => {
+      const generation = (sourceGeneration: string) => ({
+        ...ON_A(),
+        status: {
+          configured: true,
+          connected: true,
+          gatewayUrl: GATEWAY_A,
+          writeAuthenticated: true,
+          sourceGeneration,
+        },
+      });
+      const { ui, storage, switchTo } = makeUi(new Map(), generation("g1"));
+      renderRail(ui);
+      fireEvent.click(screen.getByRole("button", { name: "Actions for Remote · laptop" }));
+      const staleHide = screen.getByRole("menuitem", { name: "Hide laptop" });
+      act(() => switchTo(generation("g2")));
+      expect(screen.queryByRole("menu", { name: "Actions for Remote · laptop" })).toBeNull();
+      fireEvent.click(staleHide);
+      expect(bucket(storage, GATEWAY_A)).toBeUndefined();
+    });
   });
 });

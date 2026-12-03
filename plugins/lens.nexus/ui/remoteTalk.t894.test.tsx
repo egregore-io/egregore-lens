@@ -2581,6 +2581,73 @@ describe("T-894 qualification fixes: live DM updates, remote open routing, and h
     }
   });
 
+  it.each(["new draft cleared before unknown", "new identical draft before acceptance"])(
+    "does not overwrite a later edit across hide/reopen and settlement: %s",
+    async (scenario) => {
+      let finish!: (result: { status: string; reason?: string; messageId?: string }) => void;
+      const response = new Promise<{ status: string; reason?: string; messageId?: string }>((resolve) => { finish = resolve; });
+      const h = makeLivePluginHarness({ dmAgentResult: () => response });
+      try {
+        await h.ui.store.refresh();
+        const Conversation = makeConversation(h.ui);
+        const rail = (
+          <SurfaceFrameContext.Provider value={{ key: "late-settlement-rail", placement: "rail", underAppHeader: false }}>
+            <Conversation
+              params={{
+                mode: "dm", target: REMOTE_ONLINE.name, gatewayUrl: h.gatewayUrl,
+                agentId: REMOTE_ONLINE.agentId!, sessionId: REMOTE_ONLINE.sessionId,
+                node: REMOTE_ONLINE.node!,
+              }}
+              updateParams={() => {}}
+              active
+            />
+          </SurfaceFrameContext.Provider>
+        );
+        const view = render(rail);
+        const textbox = async () => await screen.findByRole("textbox") as HTMLTextAreaElement;
+        const body = "same visible text";
+        const keys = () => h.invoke.mock.calls.filter(([verb]) => verb === "dm_agent")
+          .map(([, args]) => (args as { idempotencyKey: string }).idempotencyKey);
+        const send = async () => {
+          await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Send" })); });
+        };
+        const input = await textbox();
+        fireEvent.change(input, { target: { value: body } });
+        await send();
+        expect(keys()).toHaveLength(1);
+        const originalKey = keys()[0];
+        const unknown = scenario === "new draft cleared before unknown";
+        if (unknown) {
+          await act(async () => { view.rerender(<div />); });
+          view.rerender(rail);
+          const reopened = await textbox();
+          fireEvent.change(reopened, { target: { value: "a different draft" } });
+          fireEvent.change(reopened, { target: { value: "" } });
+          expect(reopened.value).toBe("");
+          await act(async () => { finish({ status: "unknown", reason: "Couldn't confirm delivery." }); });
+          // If the UI offers a recovered original, it must not dispatch as
+          // a different message merely because the editor was cleared.
+          if ((await textbox()).value === body) {
+            await send();
+            expect(new Set(keys())).toEqual(new Set([originalKey]));
+          } else {
+            expect((await textbox()).value).toBe("");
+          }
+        } else {
+          expect(input.value).toBe("");
+          fireEvent.change(input, { target: { value: body } });
+          expect(input.value).toBe(body);
+          await act(async () => { view.rerender(<div />); });
+          await act(async () => { finish({ status: "accepted", messageId: "m_first_send" }); });
+          view.rerender(rail);
+          expect((await textbox()).value).toBe(body);
+        }
+      } finally {
+        h.ui.dispose();
+      }
+    },
+  );
+
   it("mints a fresh DM key after a first-attempt definite refusal and clears retained draft on unmount-during-Send acceptance", async () => {
     const replies: Array<{ status: string; reason?: string; messageId?: string } | Promise<{ status: string; reason?: string; messageId?: string }>> = [
       { status: "refused", reason: "Gateway refused DM delivery" },

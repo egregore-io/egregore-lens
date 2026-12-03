@@ -233,6 +233,11 @@ type DmDraftAttempt = {
   pending: boolean;
 };
 
+type OptimisticClearOwnership = {
+  token: number;
+  textRevision: number;
+};
+
 function newDraft() {
   return {
     store: new ComposerDraft(),
@@ -240,6 +245,7 @@ function newDraft() {
     mounts: 0,
     dmAttempt: null as DmDraftAttempt | null,
     pendingAttemptToken: null as number | null,
+    optimisticClear: null as OptimisticClearOwnership | null,
   };
 }
 type HeldDraft = ReturnType<typeof newDraft>;
@@ -289,6 +295,7 @@ type RetainedSurfaceDraft = {
   gateway: string | null;
   dmAttempt: DmDraftAttempt | null;
   pendingAttemptToken: number | null;
+  optimisticClearToken: number | null;
 };
 
 const activeSessionDrafts = new WeakMap<
@@ -334,25 +341,38 @@ function settleDmDraft(
   outcome: "accepted" | "refused" | "unknown",
   restoreText: boolean,
 ): void {
-  if (
-    targetDraft.dmAttempt?.token !== attempt.token &&
-    targetDraft.pendingAttemptToken !== attempt.token
-  ) {
+  const matchesAttempt = targetDraft.dmAttempt?.token === attempt.token;
+  const matchesPending = targetDraft.pendingAttemptToken === attempt.token;
+  const matchesOptimisticClear =
+    targetDraft.optimisticClear?.token === attempt.token;
+  if (!matchesAttempt && !matchesPending && !matchesOptimisticClear) {
     return;
   }
-  if (targetDraft.pendingAttemptToken === attempt.token) {
+  if (matchesPending) {
     targetDraft.pendingAttemptToken = null;
   }
+  const snap = targetDraft.store.getSnapshot();
+  const canRestoreOptimisticClear = Boolean(
+    matchesOptimisticClear &&
+      targetDraft.optimisticClear &&
+      targetDraft.optimisticClear.textRevision === snap.textRevision &&
+      snap.text === "",
+  );
+  if (matchesOptimisticClear) {
+    targetDraft.optimisticClear = null;
+  }
   if (restoreText) {
-    targetDraft.store.setSubmitting(false);
+    if (matchesPending) {
+      targetDraft.store.setSubmitting(false);
+    }
     if (
       (outcome === "unknown" || outcome === "refused") &&
-      targetDraft.store.getSnapshot().text === ""
+      canRestoreOptimisticClear
     ) {
       targetDraft.store.setText(attempt.message);
     }
   }
-  if (attempt.settled && targetDraft.dmAttempt?.token === attempt.token) {
+  if (attempt.settled && matchesAttempt) {
     targetDraft.dmAttempt = null;
   }
 }
@@ -393,22 +413,26 @@ function settleDmAttemptAcrossSeats(
     for (const [key, entry] of retainedMap.entries()) {
       const matchesAttempt = entry.dmAttempt?.token === attempt.token;
       const matchesPending = entry.pendingAttemptToken === attempt.token;
-      if (!matchesAttempt && !matchesPending) continue;
-      entry.pendingAttemptToken = null;
+      const matchesOptimisticClear =
+        entry.optimisticClearToken === attempt.token;
+      if (!matchesAttempt && !matchesPending && !matchesOptimisticClear) {
+        continue;
+      }
+      if (matchesPending) {
+        entry.pendingAttemptToken = null;
+      }
+      if (matchesOptimisticClear) {
+        entry.optimisticClearToken = null;
+      }
       if (outcome === "accepted") {
-        if (
-          matchesPending ||
-          (matchesAttempt &&
-            (entry.text === attempt.message ||
-              entry.text.trim() === attempt.message))
-        ) {
+        if (matchesOptimisticClear) {
           retainedMap.delete(key);
         } else if (matchesAttempt) {
           entry.dmAttempt = null;
         }
         continue;
       }
-      if (!entry.text) {
+      if (matchesOptimisticClear && !entry.text) {
         entry.text = attempt.message;
       }
       if (attempt.settled && matchesAttempt) {
@@ -620,12 +644,17 @@ export function makeConversation(
           const stillPending = Boolean(
             matchesRetainedAttempt &&
               retained.dmAttempt?.pending &&
-              retained.pendingAttemptToken === retained.dmAttempt.token,
+              retained.pendingAttemptToken === retained.dmAttempt.token &&
+              retained.optimisticClearToken === retained.dmAttempt.token,
           );
           if (stillPending) {
             restored.store.setText("");
             restored.store.setSubmitting(true);
             restored.pendingAttemptToken = retained.pendingAttemptToken;
+            restored.optimisticClear = {
+              token: retained.optimisticClearToken!,
+              textRevision: restored.store.getSnapshot().textRevision,
+            };
           } else {
             restored.store.setText(retained.text);
           }
@@ -693,6 +722,9 @@ export function makeConversation(
           snapshot.status.connected !== true);
       if (authorityMismatch) {
         draft.dmAttempt = null;
+        if (draft.optimisticClear?.token === attempt.token) {
+          draft.optimisticClear = null;
+        }
       }
     }
     useEffect(() => {
@@ -739,8 +771,18 @@ export function makeConversation(
                     draft.dmAttempt.pending
                       ? draft.dmAttempt
                       : null;
+                  const ownsOptimisticClear = Boolean(
+                    pendingAttempt &&
+                      draft.optimisticClear &&
+                      draft.optimisticClear.token === pendingAttempt.token &&
+                      draft.optimisticClear.textRevision === snap.textRevision &&
+                      snap.text === "",
+                  );
                   const text =
-                    snap.text || (pendingAttempt ? pendingAttempt.message : "");
+                    snap.text ||
+                    (ownsOptimisticClear && pendingAttempt
+                      ? pendingAttempt.message
+                      : "");
                   if (text) {
                     setRetainedSurfaceDraft(ui, draftKey, {
                       text,
@@ -748,11 +790,17 @@ export function makeConversation(
                       viewer: drafts.viewer,
                       gateway: drafts.gateway,
                       dmAttempt:
-                        draft.dmAttempt && !draft.dmAttempt.settled
+                        draft.dmAttempt &&
+                        !draft.dmAttempt.settled &&
+                        (!draft.dmAttempt.pending || ownsOptimisticClear)
                           ? draft.dmAttempt
                           : null,
-                      pendingAttemptToken:
-                        pendingAttempt && !snap.text ? pendingAttempt.token : null,
+                      pendingAttemptToken: ownsOptimisticClear
+                        ? pendingAttempt!.token
+                        : null,
+                      optimisticClearToken: ownsOptimisticClear
+                        ? pendingAttempt!.token
+                        : null,
                     });
                   } else {
                     retainedSurfaceDrafts.get(ui)?.delete(draftKey);
@@ -989,10 +1037,27 @@ function makeLiveConversation(ui: NexusUi) {
     useEffect(() => {
       if (mode !== "dm" || !dmCapturedRecipient) return;
       let lastText = draft.store.getSnapshot().text;
-      return draft.store.subscribe(() => {
+      let lastRevision = draft.store.getSnapshot().textRevision;
+      const syncDraftAttemptWithEditor = () => {
         const snap = draft.store.getSnapshot();
+        const revisionChanged = snap.textRevision !== lastRevision;
+        lastRevision = snap.textRevision;
+        if (
+          draft.optimisticClear &&
+          snap.textRevision !== draft.optimisticClear.textRevision
+        ) {
+          // Any revision change while an optimistic clear owns the empty box
+          // is a user edit; retire clear ownership and attempt proof while
+          // keeping pendingAttemptToken solely to clear submitting on settle.
+          if (draft.dmAttempt?.token === draft.optimisticClear.token) {
+            draft.dmAttempt = null;
+          }
+          draft.optimisticClear = null;
+        }
         if (snap.submitting) {
-          if (
+          if (revisionChanged && draft.dmAttempt && draft.dmAttempt.pending) {
+            draft.dmAttempt = null;
+          } else if (
             draft.dmAttempt &&
             snap.text !== "" &&
             snap.text !== draft.dmAttempt.message &&
@@ -1013,7 +1078,9 @@ function makeLiveConversation(ui: NexusUi) {
             draft.dmAttempt = null;
           }
         }
-      });
+      };
+      syncDraftAttemptWithEditor();
+      return draft.store.subscribe(syncDraftAttemptWithEditor);
     }, [dmCapturedRecipient, draft, mode]);
     const briefGatewayKey = JSON.stringify([mode, target, params.agentId, params.sessionId, params.gatewayUrl]);
     const capturedBriefGateway = useRef<{ key: string; gatewayUrl?: string }>({ key: briefGatewayKey });
@@ -2931,9 +2998,18 @@ function makeLiveConversation(ui: NexusUi) {
                       everUncertain: false,
                       pending: false,
                     };
+                const preSendSnap = draft.store.getSnapshot();
                 attempt.pending = true;
                 activeDmAttempt = attempt;
                 draft.dmAttempt = attempt;
+                draft.pendingAttemptToken = attempt.token;
+                draft.optimisticClear =
+                  preSendSnap.text === ""
+                    ? {
+                        token: attempt.token,
+                        textRevision: preSendSnap.textRevision,
+                      }
+                    : null;
                 dmAttemptOptions = {
                   idempotencyKey: attempt.idempotencyKey,
                   viewer: attempt.viewer,
@@ -3051,6 +3127,7 @@ function makeLiveConversation(ui: NexusUi) {
             } finally {
               if (activeDmAttempt && !dmAttemptSettled) {
                 activeDmAttempt.pending = false;
+                settleDmAttemptAcrossSeats(ui, draft, activeDmAttempt, "refused");
               }
             }
           },

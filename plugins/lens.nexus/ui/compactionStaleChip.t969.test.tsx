@@ -188,11 +188,11 @@ describe("T-969 the episode ends on its evidence and stays ended", () => {
 
 describe("T-969 the ended-episode memory is bounded and retired with its lane", () => {
   const key = { ...autoEpisode, phase: "started" as const };
-  const startOn = (store: NexusSessionStreamStore, lane: string, operationId = autoEpisode.operationId, observed = true) =>
+  const startOn = (store: NexusSessionStreamStore, lane: string, operationId: string = autoEpisode.operationId, observed = true) =>
     store.apply({ op: "compaction_state", session: lane, state: "active",
       ...(observed ? {} : { compactionStartObserved: false }),
       compaction: { ...key, operationId } } as NexusSessionStreamMutation);
-  const endOn = (store: NexusSessionStreamStore, lane: string, operationId = autoEpisode.operationId) =>
+  const endOn = (store: NexusSessionStreamStore, lane: string, operationId: string = autoEpisode.operationId) =>
     store.apply({ op: "compaction_state", session: lane, state: "completed",
       compaction: { operationId, source: autoEpisode.source, phase: "ended" } } as NexusSessionStreamMutation);
   const clearDisplay = (store: NexusSessionStreamStore, lane: string) =>

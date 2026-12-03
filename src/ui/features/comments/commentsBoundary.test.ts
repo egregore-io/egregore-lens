@@ -53,6 +53,8 @@ describe("core comments boundary", () => {
       "TaskDiscussionMark",
       "TaskDiscussionSummaries",
       "useDecisionNoteSender",
+      // The Decisions panel's outcome notice (C35), through the same door as its note sender.
+      "useDecisionOutcomeSender",
       // The Action Board list's talk column and Needs you (Earl 2026-11-25): read-only summaries and seen state.
       "useTaskDiscussionSummaryMap",
       "useTaskDiscussionUnread",

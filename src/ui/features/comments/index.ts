@@ -9,6 +9,7 @@ export {
 } from "./useDecisionNoteSender";
 export { ReadOnlyCommentThreads, type ReadOnlyCommentThread } from "./ReadOnlyCommentThreads";
 export { NOT_SENT_MARKER } from "./commentFormat";
+export { useDecisionOutcomeSender } from "./useDecisionOutcomeSender";
 // The public subject type, so hosts can name what they pass without
 // reaching into the port module.
 export type { CommentRange, CommentSubjectInput } from "@/ports/comments/CommentsPort";

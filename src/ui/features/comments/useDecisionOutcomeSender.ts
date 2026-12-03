@@ -1,6 +1,7 @@
 import { useMemo, useRef } from "react";
 import { useLensRuntimeOptional } from "@/runtime";
 import type { CommentDelivery, CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
+import { decisionOutcomeReceiptWire, decisionOutcomeRecipientWire } from "@/ports/comments/runtimeCommentsPort";
 
 type Decision = { id: string; projectId: string | null; asker?: {kind: "person" | "agent" | "system"; id: string} | null };
 export type OutcomeResult = {ok: true} | {ok: false; message: string};
@@ -30,7 +31,7 @@ export function useDecisionOutcomeSender(decision: Decision, delivery: CommentDe
       const {api, target, delivery} = clicked;
       try {
         const r = target.recipient;
-        const message = await api.prepareDecisionOutcome(clicked.decision.id, revision, {project_id:r.projectId,kind:r.kind,source:r.source,target_id:r.targetId}, clicked.answers.get(revision));
+        const message = await api.prepareDecisionOutcome(clicked.decision.id, revision, decisionOutcomeRecipientWire(r), clicked.answers.get(revision));
         clicked.answers.set(revision, message.answer_id);
         if (message.status === "accepted_by_bus") return {ok:true};
         const now = current.current;
@@ -39,9 +40,7 @@ export function useDecisionOutcomeSender(decision: Decision, delivery: CommentDe
           return {ok:false,message:"The decision or asking identity changed before delivery. Retry from the original project."};
         }
         const result = await delivery.send(target, {text:message.body,key:message.delivery_key});
-        const receipt = await api.recordDecisionOutcome(message.id, result.status === "accepted"
-          ? {status:"accepted_by_bus",provider_id:result.providerId,message_id:result.messageId}
-          : {status:result.status === "refused" ? "failed" : "unknown",detail:result.reason});
+        const receipt = await api.recordDecisionOutcome(message.id, decisionOutcomeReceiptWire(result));
         return receipt.status === "accepted_by_bus" ? {ok:true}
           : {ok:false,message:receipt.detail || "The bus has not accepted this notification."};
       } catch (error) {

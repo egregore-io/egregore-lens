@@ -251,6 +251,7 @@ export {
   TaskDiscussionMark,
   TaskDiscussionSummaries,
   useDecisionNoteSender,
+  useDecisionOutcomeSender,
   useTaskDiscussionSummaryMap,
   useTaskDiscussionUnread,
   type CommentRange,
@@ -425,7 +426,6 @@ export function createExtensionStorage(namespace: string) {
 export { InlineSubjectDiscussion } from "@/ui/features/references/chips/PeekDiscussion";
 export { PeekReplyProvider as SubjectDiscussionProvider } from "@/ui/features/references/chips/peekReplyDraft";
 
-export { useDecisionOutcomeSender } from "@/ui/features/comments/useDecisionOutcomeSender";
 export {
   SubagentListPopover,
   dedupeMachineSubagents,

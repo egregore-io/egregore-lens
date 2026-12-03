@@ -967,6 +967,23 @@ async function call<T>(run: () => Promise<T>): Promise<T> {
 }
 
 /** Keep the backend's words; classify them so the UI can choose a state. */
+/** The decision-outcome recipient on the wire (C35): only this adapter names wire fields. */
+export function decisionOutcomeRecipientWire(recipient: {
+  projectId: string; kind: string; source: string; targetId: string;
+}): { project_id: string; kind: string; source: string; target_id: string } {
+  return { project_id: recipient.projectId, kind: recipient.kind, source: recipient.source, target_id: recipient.targetId };
+}
+
+/** A delivery result as the decision-outcome receipt the backend records. */
+export function decisionOutcomeReceiptWire(
+  result: { status: string; providerId?: string | null; messageId?: string | null; reason?: string },
+): { status: "accepted_by_bus" | "failed" | "unknown"; provider_id?: string; message_id?: string; detail?: string } {
+  if (result.status === "accepted") {
+    return { status: "accepted_by_bus", provider_id: result.providerId ?? undefined, message_id: result.messageId ?? undefined };
+  }
+  return { status: result.status === "refused" ? "failed" : "unknown", detail: result.reason };
+}
+
 export function toPortError(error: unknown): CommentsPortError {
   if (error instanceof CommentsPortError) return error;
   const raw =

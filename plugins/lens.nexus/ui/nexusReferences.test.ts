@@ -12,7 +12,11 @@ import type { NexusAgentPeekRuntime } from "./nexusAgentPeek";
 import type { NexusMember } from "./model";
 import type { NexusSnapshot } from "./store";
 
-type Scope = { gateway?: string; projectId?: string; links?: readonly { kind: string; source: string | null; targetId: string; provider: string | null }[] };
+type ScopeLink = { kind: string; source: string | null; targetId: string; provider: string | null };
+type Scope = {
+  gateway?: string; projectId?: string; links?: readonly ScopeLink[];
+  agentLinks?: { projectId: string; links: readonly ScopeLink[] };
+};
 type Entry = { id: string; label: string };
 type Owner = {
   index(scope: Scope): ReadonlyMap<string, Entry> | null;

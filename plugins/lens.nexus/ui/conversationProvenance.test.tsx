@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
 import { registerChatRowRenderer } from "@/ui/features/chat/rendering/chatRenderRegistry";
@@ -77,27 +77,28 @@ async function mount(options: {
   return { ui, view };
 }
 
-it("shows live rows and saved evidence without any session-level Live view label", async () => {
+it("shows live rows, keeps saved records out of the chat, and has no session-level Live view label", async () => {
   const { ui } = await mount();
   expect(screen.queryByText("Live view")).toBeNull();
   expect(screen.queryByRole("tooltip")).toBeNull();
   expect(screen.getByText("first live reply")).toBeTruthy();
   expect(screen.getByText("second live reply")).toBeTruthy();
-  // Saved evidence is one closed line; opening it shows the evidence.
+  // Saved recording records are not drawn in the chat: no run line, no evidence (e729884e).
+  expect(ui.sessionConversationRows("one", undefined, authority).some(row => row.evidence)).toBe(true);
+  expect(screen.queryByRole("button", { name: /saved record/ })).toBeNull();
   expect(screen.queryByRole("region", { name: "Saved source evidence" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: /saved record/ }));
-  expect(screen.getByRole("region", { name: "Saved source evidence" })).toBeTruthy();
-  // Opened runs are remembered for the app session; close it for the next test.
-  fireEvent.click(screen.getByRole("button", { name: /saved record/ }));
+  expect(screen.queryByText(/Saved evidence/)).toBeNull();
   act(() => ui.sessionStream.apply({ session: ui.sessionLaneKey("one", authority), op: "upsert",
     row: { id: "third", role: "agent", when: 4, text: "third live reply" } }));
   expect(screen.getByText("third live reply")).toBeTruthy();
   expect(screen.queryByText(/Live view/)).toBeNull();
 });
 
-it("leaves an evidence-only session unlabelled as live", async () => {
-  await mount({ live: [] });
-  expect(screen.getByRole("button", { name: /saved record/ }).getAttribute("aria-expanded")).toBe("false");
+it("leaves an evidence-only session unlabelled as live and draws no saved records", async () => {
+  const { ui } = await mount({ live: [] });
+  expect(ui.sessionConversationRows("one", undefined, authority).some(row => row.evidence)).toBe(true);
+  expect(screen.queryByRole("button", { name: /saved record/ })).toBeNull();
+  expect(screen.queryByText(/Saved evidence/)).toBeNull();
   expect(screen.queryByText("Live view")).toBeNull();
 });
 

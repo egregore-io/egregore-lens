@@ -393,6 +393,8 @@ describe("NexusRailSection launch affordance", () => {
     try {
       const Rail = makeRailSection(ui);
       render(<Rail />);
+      // T-960: remote agents sit in a node group that starts collapsed.
+      fireEvent.click(screen.getByRole("button", { name: "Remote · box2" }));
 
       const agentRows = Array.from(document.querySelectorAll("button.nx-agent-card-row"));
       const localRow = agentRows.find((el) => !el.textContent?.includes("@box2"))!;

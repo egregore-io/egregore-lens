@@ -3018,7 +3018,12 @@ export class NexusUi {
     void observe.then((tail) => {
       if (bothSettled || !isCurrentHydration()) return;
       if (tail.tailRevision) this.observedTailRevisions.set(key, tail.tailRevision);
-      if (tail.events.length > 0) {
+      const held = this.sessionStream.getSnapshot(key).rows;
+      // At the row cap a cursorless live paint would evict saved rows while
+      // the lane still claimed their before cursor; leave that window to the
+      // settled reconciliation below, which moves the cursor with the trim.
+      if (tail.events.length > 0 &&
+          new Set([...held.keys(), ...tail.events.map(rowIdentity)]).size <= SESSION_STREAM_ROW_LIMIT) {
         this.sessionStream.seed(
           key,
           tail.events,
@@ -3043,6 +3048,9 @@ export class NexusUi {
     }).catch(() => undefined);
     void pact.then((page) => {
       if (bothSettled || !isCurrentHydration() || !page.events.length) return;
+      // An early paint must not replace a saved immutable record; the settled
+      // reconciliation below rejects the conflicting page.
+      try { this.validateEvidenceOverlap(key, page.events); } catch { return; }
       const cur = this.sessionStream.getSnapshot(key);
       const pageMeta = transcriptPageMeta(page);
       const isAppend = page.mode === "append";

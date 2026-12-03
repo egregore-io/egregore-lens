@@ -176,6 +176,10 @@
     flex-wrap: nowrap; padding: 0;
   }
   .lens-board-project-toolbar .lens-abl-filters[data-variant="toolbar"] .lens-abl-tb2 { inline-size: max-content; }
+  /* The list hides its one-menu Filter except under the `abl` container query
+     (action-board-list.css); the toolbar has no `abl` container, and folded
+     pills live in that menu, so here Filter is always shown. */
+  .lens-board-project-toolbar .lens-abl-filters[data-variant="toolbar"] .lens-abl-flwrap[data-all] { display: block; }
   .lens-board-toolbar-spacer { flex: 0 0 0; min-inline-size: 0; }
   .lens-board-segment {
     display: inline-flex; align-items: center; flex: 0 0 auto; gap: 0; padding: 2px;

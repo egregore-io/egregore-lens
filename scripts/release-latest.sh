@@ -4,7 +4,7 @@
 #   scripts/release-latest.sh          # patch bump (default)
 #   scripts/release-latest.sh minor    # or: major | patch
 #
-# Steps: version bump -> commit "vX.Y.Z" -> npm run build (tsc + vite)
+# Steps: core security suites -> version bump -> commit "vX.Y.Z" -> npm run build (tsc + vite)
 # -> npm run electron:appimage -> lens-latest symlink. Fails loud at the
 # first broken step; nothing is committed unless the bump succeeded.
 set -euo pipefail
@@ -21,6 +21,9 @@ if ! git diff --quiet package.json; then
   echo "package.json has uncommitted changes — commit or stash first." >&2
   exit 1
 fi
+
+echo "==> Lens release security gate"
+node scripts/check-release-security.mjs
 
 VERSION="$(npm version "$LEVEL" --no-git-tag-version | tr -d v)"
 echo "==> version $VERSION"

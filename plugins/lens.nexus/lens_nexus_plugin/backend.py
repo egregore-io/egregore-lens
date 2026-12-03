@@ -4195,7 +4195,11 @@ class NexusBackend:
                     # and emit no separate command.receipt (Talk-only wire contract).
                     if ack is not None and (receipt is not None or body_node is not None):
                         command_id = receipt.get("commandId") if receipt is not None else None
-                        interrupted = bool(ack.get("interrupted", True))
+                        raw_interrupted = ack.get("interrupted")
+                        diag_interrupted = (
+                            raw_interrupted if isinstance(raw_interrupted, bool) else None
+                        )
+                        interrupted = raw_interrupted is True
                         settled_diag = True
                         emit_stop_diag(
                             "rpc_settle",
@@ -4204,7 +4208,7 @@ class NexusBackend:
                             node=body_node,
                             command_id=command_id,
                             state="completed",
-                            interrupted=interrupted,
+                            interrupted=diag_interrupted,
                             kind="ok",
                             elapsed_ms=(time.monotonic() - rpc_started_mono) * 1000.0,
                         )
@@ -4289,6 +4293,7 @@ class NexusBackend:
             turn_active=False,
             elapsed_ms=body.elapsed_ms,
             attribution=body.attribution,
+            interrupted=body.interrupted,
         )
         return NexusStopDiagResult(recorded=True)
 

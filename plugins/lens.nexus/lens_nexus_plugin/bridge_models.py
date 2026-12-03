@@ -923,6 +923,7 @@ class NexusStopDiagArgs(_Camel):
     )
     elapsed_ms: int | float | None = Field(default=None, alias="elapsedMs")
     attribution: Literal["effect", "observation"] | None = None
+    interrupted: StrictBool | None = None
 
 
 class NexusStopDiagResult(_Camel):

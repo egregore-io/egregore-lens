@@ -3270,8 +3270,9 @@ def test_input_ack_tags_terminal_receipt_only_when_completed() -> None:
     assert transitions[1]["terminalReceiptOnly"] is True
 
 
+@pytest.mark.parametrize("interrupted", [True, False])
 def test_stop_diag_observe_emits_ws_send_ack_receipt_and_single_verified_idle(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, interrupted
 ) -> None:
     import hashlib
 
@@ -3301,7 +3302,7 @@ def test_stop_diag_observe_emits_ws_send_ack_receipt_and_single_verified_idle(
             "t": "interrupt.ack",
             "sessionId": "s_otto",
             "clientMessageId": "stop-obs-1",
-            "interrupted": True,
+            "interrupted": interrupted,
         },
     )
     receipt = _terminal_receipt("harness.interrupt", "stop-obs-1")
@@ -3381,12 +3382,13 @@ def test_stop_diag_observe_emits_ws_send_ack_receipt_and_single_verified_idle(
     assert all(r["stopId"] == expected_stop_id for r in rows)
     assert all(r["sessionDigest"] == expected_session_digest for r in rows)
     assert rows[1]["ackType"] == "interrupt.ack"
-    assert rows[1]["interrupted"] is True
+    assert rows[1]["interrupted"] is interrupted
     assert rows[2]["commandDigest"] == expected_cmd_digest
     assert rows[2]["state"] == "completed"
     assert rows[3]["state"] == "verifiedIdle"
     assert rows[3]["hasOwner"] is True
-    assert rows[3]["attribution"] == "effect"
+    assert rows[3]["attribution"] == ("effect" if interrupted else "observation")
+    assert rows[3]["interrupted"] is interrupted
     assert rows[3]["revision"] == 5
     assert rows[3]["seq"] == 11
     assert rows[3]["turnActive"] is False
@@ -3722,3 +3724,72 @@ def test_stop_diag_verified_idle_requires_post_send_same_lane_and_labels_observa
         and r["stopId"] == hashlib.sha256(b"stop-rejected-3").hexdigest()[:16]
     ]
     assert rejected_idle == []
+
+
+@pytest.mark.parametrize("ack_interrupted", [None, "yes"])
+def test_stop_diag_observe_omitted_or_nonbool_interrupted_stays_observation(
+    monkeypatch, tmp_path, ack_interrupted
+) -> None:
+    import hashlib
+    from lens_nexus_plugin.stop_diagnostics import flush_stop_diag
+
+    diag_file = tmp_path / "omitted-interrupted.jsonl"
+    monkeypatch.setenv("LENS_NEXUS_STOP_DIAG_LOG", str(diag_file))
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+
+    reader = ObserveReader(
+        "http://localhost:19999",
+        {},
+        "otto",
+        expected_agent_id="a_otto",
+        expected_session_id="s_otto",
+    )
+    reader.send_interrupt(client_message_id="stop-omit-1", agent_id="a_otto")
+    reader._input_queue.put(None)
+
+    class Socket:
+        async def send_json(self, _payload):
+            pass
+
+    asyncio.run(reader._send_inputs(Socket()))
+    ack_frame: dict[str, Any] = {
+        "t": "interrupt.ack",
+        "sessionId": "s_otto",
+        "clientMessageId": "stop-omit-1",
+    }
+    if ack_interrupted is not None:
+        ack_frame["interrupted"] = ack_interrupted
+    _feed(reader, ack_frame)
+    receipt = _terminal_receipt("harness.interrupt", "stop-omit-1")
+    receipt.update({"commandId": "cmd_omit_1", "revision": 4, "seq": 9})
+    _feed(reader, receipt)
+    _feed(
+        reader,
+        {
+            "t": "queue.snapshot",
+            "target": "otto",
+            "sessionId": "s_otto",
+            "turnActive": False,
+            "steerCapability": "none",
+            "seq": 10,
+            "revision": 5,
+            "commands": [],
+            "observation": {
+                "sessionId": "s_otto",
+                "state": "verifiedIdle",
+                "owner": "A",
+                "revision": 5,
+                "steerCapability": "none",
+            },
+        },
+    )
+    assert flush_stop_diag(timeout=2.0) is True
+    rows = [json.loads(line) for line in diag_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+    expected_stop_id = hashlib.sha256(b"stop-omit-1").hexdigest()[:16]
+    ack_rows = [r for r in rows if r["phase"] == "ack_receive" and r["stopId"] == expected_stop_id]
+    idle_rows = [r for r in rows if r["phase"] == "verified_idle" and r["stopId"] == expected_stop_id]
+    assert len(ack_rows) == 1
+    assert "interrupted" not in ack_rows[0]
+    assert len(idle_rows) == 1
+    assert idle_rows[0]["attribution"] == "observation"
+    assert "interrupted" not in idle_rows[0]

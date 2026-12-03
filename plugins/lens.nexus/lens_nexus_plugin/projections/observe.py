@@ -1137,12 +1137,16 @@ class ObserveReader:
             slot = self._stop_diag_slot(cid)
             now_mono = time.monotonic()
             elapsed_ms: float | None = None
+            raw_interrupted = event.get("interrupted")
+            ack_interrupted: bool | None = (
+                raw_interrupted if isinstance(raw_interrupted, bool) else None
+            )
             if slot is not None:
                 if frame_t == "interrupt.err":
                     slot["rejected"] = True
                     slot["ackInterrupted"] = False
                 elif frame_t == "interrupt.ack":
-                    slot["ackInterrupted"] = bool(event.get("interrupted", True))
+                    slot["ackInterrupted"] = ack_interrupted
                 ref = slot.get("sentMono") or slot.get("createdMono")
                 if isinstance(ref, (int, float)):
                     elapsed_ms = (now_mono - float(ref)) * 1000.0
@@ -1165,9 +1169,7 @@ class ObserveReader:
                     else None
                 ),
                 interrupted=(
-                    bool(event.get("interrupted", True))
-                    if frame_t == "interrupt.ack"
-                    else False
+                    ack_interrupted if frame_t == "interrupt.ack" else False
                 ),
                 elapsed_ms=elapsed_ms,
             )
@@ -1254,10 +1256,8 @@ class ObserveReader:
                 and acc_rev <= sent_obs_rev
             ):
                 return
-            has_causal_proof = bool(
-                slot.get("ackInterrupted") is True or slot.get("receiptCompleted") is True
-            )
-            attribution = "effect" if has_causal_proof else "observation"
+            ack_interrupted = slot.get("ackInterrupted")
+            attribution = "effect" if ack_interrupted is True else "observation"
             slot["settled"] = True
             emit_stop_diag(
                 "verified_idle",
@@ -1267,6 +1267,9 @@ class ObserveReader:
                 state="verifiedIdle",
                 has_owner=bool(accepted.get("owner")),
                 attribution=attribution,
+                interrupted=(
+                    ack_interrupted if isinstance(ack_interrupted, bool) else None
+                ),
                 revision=accepted.get("revision"),
                 seq=snapshot.get("seq"),
                 turn_active=False,

@@ -5562,7 +5562,8 @@ def test_submission_recovery_410_session_not_retained_returns_typed_signal(monke
     assert dumped["sessionId"] == "s_old"
 
 
-def test_stop_diag_backend_emits_all_phases_and_ui_clear(monkeypatch, tmp_path, caplog):
+@pytest.mark.parametrize("ack_interrupted", [True, False, None])
+def test_stop_diag_backend_emits_all_phases_and_ui_clear(monkeypatch, tmp_path, caplog, ack_interrupted):
     import hashlib
     import logging
 
@@ -5593,16 +5594,14 @@ def test_stop_diag_backend_emits_all_phases_and_ui_clear(monkeypatch, tmp_path, 
     class _Socket:
         async def send_json(self, _payload):
             def deliver():
-                reader._consume_message(
-                    json.dumps(
-                        {
-                            "t": "interrupt.ack",
-                            "sessionId": "s_otto",
-                            "clientMessageId": "stop-e2e-1",
-                            "interrupted": True,
-                        }
-                    )
-                )
+                ack_frame = {
+                    "t": "interrupt.ack",
+                    "sessionId": "s_otto",
+                    "clientMessageId": "stop-e2e-1",
+                }
+                if ack_interrupted is not None:
+                    ack_frame["interrupted"] = ack_interrupted
+                reader._consume_message(json.dumps(ack_frame))
                 receipt = _terminal_receipt("harness.interrupt", "stop-e2e-1")
                 receipt.update({"commandId": "cmd_e2e_1", "revision": 7, "seq": 14})
                 reader._consume_message(json.dumps(receipt))
@@ -5626,7 +5625,8 @@ def test_stop_diag_backend_emits_all_phases_and_ui_clear(monkeypatch, tmp_path, 
                     ),
                     timeout=1.0,
                 )
-                assert result.interrupted is True
+                expected_attr = "effect" if ack_interrupted is True else "observation"
+                assert result.interrupted is (ack_interrupted is True)
                 reader._consume_message(
                     json.dumps(
                         {
@@ -5648,15 +5648,19 @@ def test_stop_diag_backend_emits_all_phases_and_ui_clear(monkeypatch, tmp_path, 
                         }
                     )
                 )
+                diag_kwargs = {
+                    "clientMessageId": "stop-e2e-1",
+                    "sessionId": "s_otto",
+                    "clearedAtMs": 1700000000250,
+                    "observationOwner": "A",
+                    "observationRevision": 8,
+                    "elapsedMs": 127,
+                    "attribution": expected_attr,
+                }
+                if isinstance(ack_interrupted, bool):
+                    diag_kwargs["interrupted"] = ack_interrupted
                 diag_res = await backend.stop_diag(
-                    bridge_models_module.NexusStopDiagArgs(
-                        clientMessageId="stop-e2e-1",
-                        sessionId="s_otto",
-                        clearedAtMs=1700000000250,
-                        observationOwner="A",
-                        observationRevision=8,
-                        elapsedMs=127,
-                    ),
+                    bridge_models_module.NexusStopDiagArgs(**diag_kwargs),
                     object(),
                 )
                 assert diag_res.recorded is True
@@ -5698,13 +5702,27 @@ def test_stop_diag_backend_emits_all_phases_and_ui_clear(monkeypatch, tmp_path, 
     assert all(r["sessionDigest"] == expected_session_digest for r in rows)
     assert all(r["isRemote"] is False for r in rows)
     assert rows[0]["tsMs"] == 1700000000123
+    expected_attr = "effect" if ack_interrupted is True else "observation"
     assert rows[5]["commandDigest"] == expected_cmd_digest
     assert rows[5]["kind"] == "ok"
+    if isinstance(ack_interrupted, bool):
+        assert rows[5]["interrupted"] is ack_interrupted
+    else:
+        assert "interrupted" not in rows[5]
     assert rows[6]["hasOwner"] is True
-    assert rows[6]["attribution"] == "effect"
+    assert rows[6]["attribution"] == expected_attr
+    if isinstance(ack_interrupted, bool):
+        assert rows[6]["interrupted"] is ack_interrupted
+    else:
+        assert "interrupted" not in rows[6]
     assert rows[6]["revision"] == 8
     assert rows[6]["seq"] == 15
     assert rows[7]["hasOwner"] is True
+    assert rows[7]["attribution"] == expected_attr
+    if isinstance(ack_interrupted, bool):
+        assert rows[7]["interrupted"] is ack_interrupted
+    else:
+        assert "interrupted" not in rows[7]
     assert rows[7]["revision"] == 8
     assert rows[7]["turnActive"] is False
     logger_msgs = [rec.getMessage() for rec in caplog.records if "t937_stop_diag " in rec.getMessage()]
@@ -5898,11 +5916,17 @@ def test_stop_diag_runs_post_admission_and_never_blocks_on_slow_disk_or_logger(
     assert [r["phase"] for r in rows] == ["ui_click", "backend_receive", "rpc_settle"]
     assert all(r["stopId"] == hashlib.sha256(b"stop-fast-1").hexdigest()[:16] for r in rows)
 
-    # Extra free-form metadata on NexusStopDiagArgs is rejected at the bridge boundary.
+    # Extra free-form metadata and non-bool interrupted on NexusStopDiagArgs
+    # are rejected at the bridge boundary.
     with pytest.raises(ValidationError):
         bridge_models_module.NexusStopDiagArgs(
             clientMessageId="stop-fast-1",
             extraSecret="must-fail",
+        )
+    with pytest.raises(ValidationError):
+        bridge_models_module.NexusStopDiagArgs(
+            clientMessageId="stop-fast-1",
+            interrupted="yes",
         )
 
 

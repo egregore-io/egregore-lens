@@ -539,12 +539,13 @@ export class NexusUi {
       sawTurnActiveTrue: boolean;
       sawLiveSnapshot: boolean;
       rpcSettled: boolean;
+      rpcInterrupted: boolean | null;
       pendingClear?: {
         clearedAtMs: number;
         elapsedMs: number;
         hasObservationOwner: boolean;
         observationRevision: number | null;
-        attribution: "effect" | "observation";
+        verifiedOwnedIdle: boolean;
       };
     }
   >();
@@ -5533,16 +5534,16 @@ export class NexusUi {
       clientMessageId,
       clickedAtMs: clientClickedAtMs,
     });
-    let result: { sessionId?: string };
+    let result: { sessionId?: string; interrupted?: boolean };
     try {
-      result = await this.ctx.backend.invoke<{ sessionId?: string }>(
-        "interrupt",
-        {
-          ...lane.args,
-          clientMessageId,
-          clientClickedAtMs,
-        },
-      );
+      result = await this.ctx.backend.invoke<{
+        sessionId?: string;
+        interrupted?: boolean;
+      }>("interrupt", {
+        ...lane.args,
+        clientMessageId,
+        clientClickedAtMs,
+      });
     } catch (error) {
       this.pendingStopDiagnostics.delete(clientMessageId);
       throw error;
@@ -5556,6 +5557,8 @@ export class NexusUi {
     const pending = this.pendingStopDiagnostics.get(clientMessageId);
     if (pending) {
       pending.rpcSettled = true;
+      pending.rpcInterrupted =
+        typeof result?.interrupted === "boolean" ? result.interrupted : null;
       if (pending.pendingClear) {
         this.pendingStopDiagnostics.delete(clientMessageId);
         this.emitStopClearDiagnostic(
@@ -5563,6 +5566,7 @@ export class NexusUi {
           pending.sessionId,
           pending.isRemote,
           pending.pendingClear,
+          pending.rpcInterrupted,
         );
       }
     }
@@ -5577,10 +5581,15 @@ export class NexusUi {
       elapsedMs: number;
       hasObservationOwner: boolean;
       observationRevision: number | null;
-      attribution: "effect" | "observation";
+      verifiedOwnedIdle: boolean;
     },
+    rpcInterrupted: boolean | null,
   ): void {
     if (typeof this.ctx.backend?.invoke !== "function") return;
+    const attribution: "effect" | "observation" =
+      rpcInterrupted === true && clear.verifiedOwnedIdle
+        ? "effect"
+        : "observation";
     void Promise.resolve(
       this.ctx.backend.invoke("stop_diag", {
         clientMessageId,
@@ -5590,7 +5599,10 @@ export class NexusUi {
         hasObservationOwner: clear.hasObservationOwner,
         observationRevision: clear.observationRevision,
         elapsedMs: clear.elapsedMs,
-        attribution: clear.attribution,
+        attribution,
+        ...(typeof rpcInterrupted === "boolean"
+          ? { interrupted: rpcInterrupted }
+          : {}),
       }),
     ).catch(() => {});
   }
@@ -5655,6 +5667,7 @@ export class NexusUi {
         sawTurnActiveTrue: isLiveForSession && snap.turnActive,
         sawLiveSnapshot: isLiveForSession,
         rpcSettled: false,
+        rpcInterrupted: null,
       });
     } catch {
       // Diagnostic only; never interfere with Stop execution.
@@ -5701,11 +5714,9 @@ export class NexusUi {
             elapsedMs: Math.max(0, clearedAtMs - entry.clickedAtMs),
             hasObservationOwner: Boolean(snap.observation?.owner),
             observationRevision: snap.observation?.revision ?? null,
-            attribution:
+            verifiedOwnedIdle:
               snap.observation?.state === "verifiedIdle" &&
-              Boolean(snap.observation?.owner)
-                ? ("effect" as const)
-                : ("observation" as const),
+              Boolean(snap.observation?.owner),
           };
           if (entry.rpcSettled) {
             this.pendingStopDiagnostics.delete(clientMessageId);
@@ -5714,6 +5725,7 @@ export class NexusUi {
               entry.sessionId,
               entry.isRemote,
               clear,
+              entry.rpcInterrupted,
             );
           } else {
             entry.pendingClear = clear;

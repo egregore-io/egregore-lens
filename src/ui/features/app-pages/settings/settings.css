@@ -92,6 +92,8 @@
     border-radius: var(--lens-radius-lg);
     border: 1px solid var(--lens-border-subtle);
     background: var(--lens-bg-secondary);
+    container-type: inline-size;
+    container-name: settings-section;
   }
 
   /* Section header bar: border-b px-4 py-3 */
@@ -187,12 +189,13 @@
     align-items: center;
   }
 
-  /* relative flex h-9 w-32 items-center (FontFamilyRow short select) */
+  /* relative flex h-9 items-center (FontFamilyRow short select) */
   .lens-settings-select-wrapper-short {
     position: relative;
     display: flex;
     height: 2.25rem;
-    width: 8rem; /* lens-style-allow: w-32 legacy fixed width */
+    width: 9.25rem; /* lens-style-allow: fits Google Sans + caret without clipping */
+    flex: 0 0 auto;
     align-items: center;
   }
 
@@ -219,12 +222,12 @@
     line-height: 1.45;
   }
 
-  /* px-3 variant for short selects in FontFamilyRow */
+  /* px-3 start + space-8 end for short selects in FontFamilyRow so text never hits caret */
   .lens-settings-select-px3 {
     height: 2.25rem;
     width: 100%;
     background: var(--lens-bg-hover);
-    padding-inline: var(--lens-space-3);
+    padding-inline: var(--lens-space-3) var(--lens-space-8);
     font-size: var(--lens-text-sm);
     line-height: 1.45;
   }
@@ -1273,6 +1276,8 @@
     border: 1px solid var(--lens-border-subtle);
     border-radius: 0.75rem; /* lens-style-allow: settings-final metrics */
     min-width: 0;
+    container-type: inline-size;
+    container-name: settings-card;
   }
 
   .lens-settings-card[data-span2="true"] {
@@ -1301,17 +1306,42 @@
     justify-content: flex-end;
   }
 
-  /* Squished Colors strip: the three knobs sit side by side in one
-     full-width card instead of stacked rows. */
+  /* Colors strip: stack each full label above its swatch + hex chip so
+     Accent / Background / Foreground never clip in half-width cards. */
   .lens-settings-colors-inline {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: var(--lens-space-4);
+    grid-template-columns: repeat(auto-fit, minmax(7.5rem, 1fr)); /* lens-style-allow: settings-final metrics */
+    gap: var(--lens-space-3);
   }
 
   .lens-settings-colors-inline > .lens-settings-row {
-    min-height: 2.25rem; /* lens-style-allow: settings-final metrics */
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--lens-space-2);
+    min-height: 0;
+    min-width: 0;
     padding: 0;
+  }
+
+  .lens-settings-colors-inline > .lens-settings-row .lens-settings-row-label {
+    width: 100%;
+    overflow: visible;
+  }
+
+  .lens-settings-colors-inline > .lens-settings-row .lens-settings-row-control {
+    width: 100%;
+    justify-content: flex-start;
+  }
+
+  .lens-settings-colors-inline .lens-settings-color-chip {
+    width: 100%;
+  }
+
+  .lens-settings-colors-inline .lens-settings-color-chip-hex {
+    width: 100%;
+    min-width: 0;
+    flex: 1 1 auto;
   }
 
   .lens-settings-card-head {
@@ -1367,12 +1397,77 @@
   }
 
   .lens-settings-card-rows .lens-settings-font-family-row {
-    flex-wrap: wrap;
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
     justify-content: flex-end;
+    gap: var(--lens-space-2);
+    width: 100%;
+    min-width: 0;
   }
 
   .lens-settings-card-rows .lens-settings-input-wide {
-    width: 9.375rem; /* lens-style-allow: settings-final metrics */
+    flex: 1 1 0%;
+    min-width: 0;
+    width: auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* When a settings card or section is narrow (e.g. 2-col bento at 736px),
+     stack row labels above their controls so labels never break across lines. */
+  @container settings-card (max-width: 26rem) {
+    .lens-settings-card-rows .lens-settings-row {
+      grid-template-columns: minmax(0, 1fr);
+      gap: var(--lens-space-2);
+      align-items: stretch;
+    }
+
+    .lens-settings-card-rows .lens-settings-font-family-row {
+      justify-content: flex-start;
+    }
+
+    .lens-settings-card-rows .lens-settings-slider-row {
+      width: 100%;
+    }
+
+    .lens-settings-card-rows .lens-settings-surface-row {
+      flex-direction: column;
+      align-items: flex-start;
+    }
+  }
+
+  @container settings-card (max-width: 34rem) {
+    .lens-settings-identity-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      grid-auto-flow: row;
+    }
+  }
+
+  @container settings-section (max-width: 26rem) {
+    .lens-settings-row {
+      grid-template-columns: minmax(0, 1fr);
+      gap: var(--lens-space-2);
+      align-items: stretch;
+    }
+
+    .lens-settings-input-wide,
+    .lens-settings-select-wrapper,
+    .lens-settings-slider-row {
+      width: 100%;
+    }
+  }
+
+  .lens-settings-surface-bar {
+    grid-column: 1 / -1;
+  }
+
+  .lens-job-role-footer-note {
+    margin: 0;
+    padding: 0 var(--lens-space-1);
+    font-size: var(--lens-text-xs);
+    line-height: 1.5;
+    color: var(--lens-text-muted);
   }
 
   /* Preview hero tab switcher */
@@ -1586,6 +1681,223 @@
     background: var(--lens-surface-inset);
     border-radius: 0.25rem; /* lens-style-allow: settings-final metrics */
     padding: 1px 0.25rem; /* lens-style-allow: settings-final metrics */
+  }
+
+  /* Miniature 3-plate Workbench live preview (v27 B-161) */
+  .lens-settings-pv-wb {
+    width: 100%;
+    min-width: 0;
+    font-family: var(--lens-font-ui);
+  }
+
+  .lens-settings-pv-wb-stage {
+    display: grid;
+    grid-template-columns: minmax(96px, 138px) minmax(0, 1fr) minmax(90px, 128px);
+    gap: var(--lens-plate-gap, 6px);
+    padding: var(--lens-plate-gap, 6px);
+    border-radius: var(--lens-radius-md);
+    background: var(--lens-stage-bg);
+    border: 1px solid var(--lens-border-subtle);
+  }
+
+  @media (max-width: 640px) {
+    .lens-settings-pv-wb-stage {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .lens-settings-pv-wb-rail,
+    .lens-settings-pv-wb-side {
+      display: none;
+    }
+  }
+
+  .lens-settings-pv-wb-plate {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    border-radius: var(--lens-plate-radius, 8px);
+    box-shadow: var(--lens-plate-rim), var(--lens-plate-lift);
+    padding: var(--lens-space-2);
+    gap: var(--lens-space-1);
+    overflow: hidden;
+  }
+
+  .lens-settings-pv-wb-rail {
+    background: var(--lens-plate-top-light), var(--lens-plate-rail);
+  }
+
+  .lens-settings-pv-wb-center {
+    background: var(--lens-plate-top-light), var(--lens-plate-center);
+    align-items: center;
+  }
+
+  .lens-settings-pv-wb-side {
+    background: var(--lens-plate-top-light), var(--lens-plate-side);
+  }
+
+  .lens-settings-pv-wb-rail-head,
+  .lens-settings-pv-wb-head {
+    display: flex;
+    width: 100%;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--lens-space-1);
+    color: var(--lens-text-primary);
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .lens-settings-pv-wb-meta {
+    color: var(--lens-text-muted);
+    font-family: var(--lens-font-code);
+    font-size: 0.82em;
+    font-weight: 500;
+  }
+
+  .lens-settings-pv-wb-dot {
+    width: 7px;
+    height: 7px;
+    flex: none;
+    border-radius: var(--lens-radius-full);
+    background: var(--lens-accent);
+  }
+
+  .lens-settings-pv-wb-rail-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    flex: 1 1 auto;
+  }
+
+  .lens-settings-pv-wb-row {
+    position: relative;
+    padding: var(--lens-space-1) var(--lens-space-2);
+    border-radius: var(--lens-radius-xs);
+    color: var(--lens-text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .lens-settings-pv-wb-row.is-active {
+    background: var(--lens-accent-wash);
+    color: var(--lens-text-primary);
+    font-weight: 500;
+  }
+
+  .lens-settings-pv-wb-row.is-active::before {
+    content: "";
+    position: absolute;
+    inset-inline-start: 0;
+    inset-block: 3px;
+    width: 2px;
+    border-radius: 2px;
+    background: var(--lens-accent);
+  }
+
+  .lens-settings-pv-wb-rail-foot {
+    display: flex;
+    gap: var(--lens-space-1);
+    padding-top: var(--lens-space-1);
+    border-top: 1px solid var(--lens-border-subtle);
+  }
+
+  .lens-settings-pv-wb-bar {
+    flex: 1;
+    height: 3px;
+    border-radius: var(--lens-radius-full);
+    background: var(--lens-bg-hover);
+    overflow: hidden;
+  }
+
+  .lens-settings-pv-wb-bar > span {
+    display: block;
+    height: 100%;
+    background: var(--lens-text-secondary);
+  }
+
+  .lens-settings-pv-wb-chat {
+    display: flex;
+    flex-direction: column;
+    gap: var(--lens-space-2);
+    max-width: 100%;
+    margin-inline: auto;
+    padding-block: var(--lens-space-1);
+  }
+
+  .lens-settings-pv-wb-msg {
+    padding: var(--lens-space-1) var(--lens-space-2);
+    border-radius: var(--lens-radius-sm);
+    line-height: 1.4;
+  }
+
+  .lens-settings-pv-wb-msg.is-user {
+    align-self: flex-end;
+    background: var(--lens-bg-tertiary);
+    color: var(--lens-text-primary);
+    border: 1px solid var(--lens-border-subtle);
+  }
+
+  .lens-settings-pv-wb-msg.is-agent {
+    color: var(--lens-text-secondary);
+  }
+
+  .lens-settings-pv-wb-composer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: var(--lens-space-1) var(--lens-space-2);
+    border-radius: var(--lens-radius-sm);
+    border: 1px solid var(--lens-border-default);
+    background: var(--lens-surface-inset);
+    color: var(--lens-text-muted);
+  }
+
+  .lens-settings-pv-wb-send {
+    width: 12px;
+    height: 12px;
+    border-radius: var(--lens-radius-full);
+    background: var(--lens-accent);
+  }
+
+  .lens-settings-pv-wb-card {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: var(--lens-space-1) var(--lens-space-2);
+    border-radius: var(--lens-radius-xs);
+    border: 1px solid var(--lens-border-subtle);
+    background: var(--lens-bg-secondary);
+  }
+
+  .lens-settings-pv-wb-kicker {
+    font-family: var(--lens-font-code);
+    font-size: 0.78em;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-settings-pv-wb-sub {
+    color: var(--lens-text-secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .lens-settings-pv-wb-meter {
+    height: 4px;
+    border-radius: var(--lens-radius-full);
+    background: var(--lens-bg-hover);
+    overflow: hidden;
+  }
+
+  .lens-settings-pv-wb-meter > span {
+    display: block;
+    height: 100%;
+    background: var(--lens-accent);
   }
 
   /* Typography card specimen */

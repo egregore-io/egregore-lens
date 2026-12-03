@@ -10,6 +10,11 @@ import { useSurfaceFrameHotkeys } from "@/ui/workbench/frame/useSurfaceFrameHotk
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { TiledLayout } from "../TiledLayout";
+import {
+  buildChromeContract,
+  buildRailContract,
+  createUnavailableCapabilities,
+} from "@/ui/workbench/contracts";
 
 // X-001: a narrow window must collapse the rails instead of clipping them.
 // The right rail steps aside while narrow and only comes back (as an overlay)
@@ -263,4 +268,86 @@ it("lets presses through the app header's empty edge slots (hotfix: the left rai
   };
   expect(rule(".lens-app-shell .lens-app-header .lens-header-edge-slot")).toMatch(/pointer-events:\s*none/);
   expect(rule(".lens-app-shell .lens-app-header .lens-header-edge-slot > *")).toMatch(/pointer-events:\s*auto/);
+});
+
+it("keeps settings_nav in-flow from 900px up and hides the rail under 900px so the top switcher takes over", () => {
+  let compact = false;
+  const matchMediaMock = vi.fn().mockImplementation((query: string) => ({
+    matches: query === "(max-width: 899px)" ? compact : false,
+    media: query,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }));
+  vi.stubGlobal("matchMedia", matchMediaMock);
+
+  const ids = createIdFactory();
+  const base = createDefaultLayout(ids);
+  const withSettingsLeft = {
+    ...base,
+    regions: {
+      ...base.regions,
+      left: { ...base.regions.left, mode: "open" as const },
+    },
+  };
+  const chrome = buildChromeContract({ layout: withSettingsLeft });
+  const settingsRailContract = buildRailContract({
+    id: "left",
+    label: "Settings",
+    header: chrome.header,
+    controls: "none",
+    capabilities: createUnavailableCapabilities(),
+    composition: {
+      kind: "single",
+      pane: {
+        surfaceId: "settings_nav",
+        contributionId: "settings_nav",
+        kind: "settings",
+        title: "Settings",
+      },
+      paneChrome: "none",
+      backdrop: "full-rail",
+    },
+  });
+
+  function Harness() {
+    const layout = useLayoutPort();
+    return (
+      <TiledLayout
+        port={layout}
+        railContract={settingsRailContract}
+        renderRailPane={() => <div>Settings Nav</div>}
+        renderSurface={(surface) => <div>{surface.title}</div>}
+      />
+    );
+  }
+
+  // At 900px..999px: railShell.narrow is true, but settings_nav stays in-flow (no narrow overlay).
+  act(() => setRailShellNarrowForTests(true));
+  const wide900 = render(
+    <LensRuntimeProvider runtime={createTestRuntime()}>
+      <WorkbenchEngineProvider>
+        <LayoutStoreProvider ephemeral initialLayout={withSettingsLeft}>
+          <Harness />
+        </LayoutStoreProvider>
+      </WorkbenchEngineProvider>
+    </LensRuntimeProvider>,
+  );
+  const rail900 = wide900.container.querySelector<HTMLElement>(".lens-tiled-rail");
+  expect(rail900).not.toBeNull();
+  expect(rail900?.dataset.narrowOverlay).toBeUndefined();
+  wide900.unmount();
+
+  // Below 900px: settings_nav left rail and spacer are omitted completely.
+  compact = true;
+  const under900 = render(
+    <LensRuntimeProvider runtime={createTestRuntime()}>
+      <WorkbenchEngineProvider>
+        <LayoutStoreProvider ephemeral initialLayout={withSettingsLeft}>
+          <Harness />
+        </LayoutStoreProvider>
+      </WorkbenchEngineProvider>
+    </LensRuntimeProvider>,
+  );
+  expect(under900.container.querySelector(".lens-tiled-rail")).toBeNull();
+  expect(under900.container.querySelector(".lens-tiled-rail-spacer")).toBeNull();
 });

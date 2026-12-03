@@ -3,8 +3,8 @@
 // while editing, Find, placement, optional seated actions, and the Read | Edit
 // switch as its items.
 import type { ReactNode } from "react";
-import { Download, ExternalLink, Eye, FileText, Pencil, Search } from "lucide-react";
-import type { SurfaceHeaderDeclaration } from "@/ui/workbench/frame/surfaceHeader";
+import { Copy, Download, ExternalLink, Eye, FileText, Pencil, Search } from "lucide-react";
+import type { SurfaceHeaderDeclaration, SurfaceHeaderOption } from "@/ui/workbench/frame/surfaceHeader";
 
 export function fileFrameDeclaration({
   path,
@@ -15,7 +15,8 @@ export function fileFrameDeclaration({
   editDisabledReason,
   ownerControl,
   hideModeSwitch = false,
-  placementControl,
+  placementOptions,
+  onCopyPath,
   onFind,
   onRead,
   onEdit,
@@ -33,14 +34,16 @@ export function fileFrameDeclaration({
   ownerControl?: ReactNode;
   /** True for unified single-surface editors (e.g. PDF) with no Read/Edit wall. */
   hideModeSwitch?: boolean;
-  /** Optional preview placement dropdown control. */
-  placementControl?: ReactNode;
+  /** Preview placement options kept in ⋯ (v23 B-179). */
+  placementOptions?: readonly SurfaceHeaderOption[];
+  /** Copy the active file's absolute path (kept in ⋯). */
+  onCopyPath?: (() => void) | null;
   onFind: () => void;
   onRead: () => void;
   onEdit: () => void;
   /** Present when a seated file editor registers an Export PDF handler. */
   onExportPdf?: (() => void) | null;
-  /** Present when a seated file editor exposes an explicit Open in app action. */
+  /** Open the file in the default external application (kept in ⋯). */
   onOpenDefault?: (() => void) | null;
 }): SurfaceHeaderDeclaration {
   const segments = path.split(/[\\/]/).filter(Boolean);
@@ -69,13 +72,23 @@ export function fileFrameDeclaration({
             content: ownerControl,
           }]
         : []),
-      ...(placementControl
+      ...(placementOptions && placementOptions.length > 0
         ? [{
             id: "placement",
             label: "Preview placement",
             kind: "tool" as const,
-            fold: 4,
-            content: placementControl,
+            fold: "always" as const,
+            options: placementOptions,
+          }]
+        : []),
+      ...(onCopyPath
+        ? [{
+            id: "copy-path",
+            label: "Copy path",
+            kind: "tool" as const,
+            fold: "always" as const,
+            icon: <Copy aria-hidden="true" />,
+            onSelect: onCopyPath,
           }]
         : []),
       ...(onExportPdf
@@ -91,9 +104,9 @@ export function fileFrameDeclaration({
       ...(onOpenDefault
         ? [{
             id: "open-default",
-            label: "Open in app",
+            label: "Open externally",
             kind: "tool" as const,
-            fold: 3,
+            fold: "always" as const,
             icon: <ExternalLink aria-hidden="true" />,
             onSelect: onOpenDefault,
           }]

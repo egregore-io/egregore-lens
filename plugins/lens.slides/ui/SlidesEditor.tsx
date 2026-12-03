@@ -191,7 +191,7 @@ export function SlidesEditor({
     () => initialCached?.filmstripOpen ?? true,
   );
   const [notesOpen, setNotesOpen] = useState<boolean>(
-    () => initialCached?.notesOpen ?? false,
+    () => initialCached?.notesOpen ?? true,
   );
   const [selectedDataPath, setSelectedDataPath] = useState<string | null>(
     () => initialCached?.selectedDataPath ?? null,

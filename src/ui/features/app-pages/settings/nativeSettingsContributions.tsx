@@ -27,7 +27,7 @@ const nativeSettingsContributions: readonly SettingsContribution[] = [
     owner: "core",
     title: "Job roles",
     description:
-      "Configure optional Lens job roles (metadata.role) — agent metadata, strictly distinct from Gateway auth roles (admin, human, system, agent).",
+      "Roles describe what an agent is for. They never limit what it can do.",
     category: "core",
     keywords: ["job roles", "roles", "agents", "metadata"],
     route: { pageId: "job-roles" },

@@ -50,8 +50,17 @@ describe("JobRolesPage", () => {
       expect(screen.getByText(role.label)).toBeTruthy();
     }
     expect(screen.getByText("9 roles")).toBeTruthy();
-    expect(screen.getByRole("heading", { name: /Gateway auth roles/i })).toBeTruthy();
-    expect(screen.getByText(/Read-only · Gateway/i)).toBeTruthy();
+    expect(
+      screen.getByText(/Control Center → Roles/i),
+    ).toBeTruthy();
+    registerNativeSettingsContributions();
+    expect(
+      getSettingsContributionById("core.job-roles")?.description,
+    ).toBe("Roles describe what an agent is for. They never limit what it can do.");
+    expect(
+      screen.getByText(/Gateway access permissions/i),
+    ).toBeTruthy();
+    expect(screen.queryByText("builder-backend")).toBeNull();
   });
 
   it("supports adding a role with inline validation for empty and duplicate names", () => {

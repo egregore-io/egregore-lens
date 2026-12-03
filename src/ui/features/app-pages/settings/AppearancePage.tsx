@@ -8,6 +8,7 @@ import {
   resolvedColorKnobs,
   type AppearanceKnobs,
   type AppearanceSettings,
+  type DensityMode,
   type SurfaceFinish,
   type ThemeMode,
 } from "@/lib/appearance";
@@ -70,12 +71,25 @@ const CODE_FONT_OPTIONS = [
   { id: "mono", label: "Mono", value: 'ui-monospace, Menlo, Monaco, Consolas, monospace' },
 ];
 
-type PreviewTab = "components" | "chat" | "code";
+type PreviewTab = "workbench" | "components" | "chat" | "code";
 
 const PREVIEW_TABS: Array<{ id: PreviewTab; label: string }> = [
+  { id: "workbench", label: "Workbench" },
   { id: "components", label: "Components" },
   { id: "chat", label: "Chat" },
   { id: "code", label: "Code" },
+];
+
+const UI_FONT_SIZE_PRESETS: ReadonlyArray<{ label: string; value: number }> = [
+  { label: "Small", value: 14 },
+  { label: "Default", value: 17 },
+  { label: "Large", value: 20 },
+];
+
+const CHAT_WIDTH_PRESETS: ReadonlyArray<{ label: string; value: number }> = [
+  { label: "Narrow", value: 42 },
+  { label: "Balanced", value: 52 },
+  { label: "Wide", value: 64 },
 ];
 
 export function AppearancePage() {
@@ -87,7 +101,7 @@ export function AppearancePage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const [copied, setCopied] = useState(false);
-  const [previewTab, setPreviewTab] = useState<PreviewTab>("components");
+  const [previewTab, setPreviewTab] = useState<PreviewTab>("workbench");
   // Color rows display MODE-RESOLVED values (paper defaults in light) —
   // edits still write the raw knob, which then counts as explicitly touched.
   const colorKnobs = useMemo(() => resolvedColorKnobs(appearance), [appearance]);
@@ -174,23 +188,32 @@ export function AppearancePage() {
             tab={previewTab}
             onTab={setPreviewTab}
           />
+          <SettingsCard
+            span2
+            className="lens-settings-surface-bar"
+          >
+            <SurfaceFinishRow
+              value={appearance.surface}
+              onChange={(surface) => updateAppearance({ surface })}
+            />
+          </SettingsCard>
           <ThemesCard
             loader={loader}
             appearance={appearance}
             onApplyKnobs={updateAppearance}
           />
 
-          {/* Bento (Earl): Theme · Layout · Colors in one stack; Typography beside it. */}
+          {/* Bento (Earl): Mode · Layout · Colors in one stack; Typography beside it. */}
           <div className="lens-settings-bento-stack">
-            <SettingsCard label="Theme">
+            <SettingsCard label="Mode">
               <ThemeChooser value={appearance.themeMode} onChange={setThemeMode} />
             </SettingsCard>
 
             <SettingsCard label="Layout">
               <div className="lens-settings-card-rows">
-                <SurfaceFinishRow
-                  value={appearance.surface}
-                  onChange={(surface) => updateAppearance({ surface })}
+                <DensityRow
+                  value={appearance.density}
+                  onChange={(density) => updateAppearance({ density })}
                 />
                 <ToggleRow
                   label="Translucent sidebar"
@@ -273,6 +296,14 @@ export function AppearancePage() {
                 value={appearance.codeFont}
                 onChange={(codeFont) => updateAppearance({ codeFont })}
               />
+              <PresetPillsRow
+                label="Font size"
+                ariaLabel="Font size presets"
+                presets={UI_FONT_SIZE_PRESETS}
+                value={appearance.uiFontSize}
+                testidPrefix="appearance-font-size"
+                onChange={(uiFontSize) => updateAppearance({ uiFontSize })}
+              />
               <FontSizeRow
                 label="UI font size"
                 value={appearance.uiFontSize}
@@ -289,6 +320,14 @@ export function AppearancePage() {
                 suffix="px"
                 onChange={(codeFontSize) => updateAppearance({ codeFontSize })}
               />
+              <PresetPillsRow
+                label="Chat width presets"
+                ariaLabel="Chat width presets"
+                presets={CHAT_WIDTH_PRESETS}
+                value={appearance.chatWidth}
+                testidPrefix="appearance-chat-width"
+                onChange={(chatWidth) => updateAppearance({ chatWidth })}
+              />
               <SliderRow
                 label="Chat width"
                 value={appearance.chatWidth}
@@ -297,8 +336,6 @@ export function AppearancePage() {
                 suffix="rem"
                 onChange={(chatWidth) => {
                   updateAppearance({ chatWidth });
-                  // point the hero at the pane the knob affects
-                  setPreviewTab("chat");
                 }}
               />
             </div>
@@ -397,10 +434,82 @@ function PreviewHero({
         </>
       }
     >
+      {tab === "workbench" ? <WorkbenchPreview appearance={appearance} /> : null}
       {tab === "components" ? <ComponentsPreview /> : null}
       {tab === "chat" ? <ChatPreview appearance={appearance} /> : null}
       {tab === "code" ? <CodePreview appearance={appearance} /> : null}
     </SettingsCard>
+  );
+}
+
+/** Miniature 3-plate workbench specimen (v27 B-161): renders left rail, center
+ *  chat, and right Brief inspector straight off the live --lens-* tokens so
+ *  theme, Glass/Matte finish, Comfortable/Compact density, font size, and chat
+ *  width update in real time. */
+function WorkbenchPreview({ appearance }: { appearance: AppearanceSettings }) {
+  const finishLabel = appearance.surface === "matte" ? "Matte" : "Glass";
+  const densityLabel = appearance.density === "compact" ? "Compact" : "Comfortable";
+  const scalePct = Math.round((appearance.uiFontSize / 17) * 100);
+  const chatWidthPct = Math.max(
+    56,
+    Math.min(100, Math.round(((appearance.chatWidth - 40) / 32) * 44 + 56)),
+  );
+  return (
+    <div
+      className="lens-settings-pv-wb"
+      data-testid="appearance-workbench-preview"
+      data-surface={appearance.surface}
+      data-density={appearance.density}
+      style={{ fontSize: `${Math.max(10, Math.round(appearance.uiFontSize * 0.72))}px` }}
+    >
+      <div className="lens-settings-pv-wb-stage">
+        <aside className="lens-settings-pv-wb-plate lens-settings-pv-wb-rail" aria-hidden="true">
+          <div className="lens-settings-pv-wb-rail-head">
+            <span className="lens-settings-pv-wb-dot" />
+            <span>egregore-lens</span>
+          </div>
+          <div className="lens-settings-pv-wb-rail-list">
+            <div className="lens-settings-pv-wb-row">Projects</div>
+            <div className="lens-settings-pv-wb-row is-active">Pliny · idle</div>
+            <div className="lens-settings-pv-wb-row">quill · 2</div>
+            <div className="lens-settings-pv-wb-row"># lens-redesign</div>
+          </div>
+          <div className="lens-settings-pv-wb-rail-foot">
+            <span className="lens-settings-pv-wb-bar"><span style={{ width: "72%" }} /></span>
+            <span className="lens-settings-pv-wb-bar"><span style={{ width: "38%" }} /></span>
+          </div>
+        </aside>
+        <div className="lens-settings-pv-wb-plate lens-settings-pv-wb-center" aria-hidden="true">
+          <div className="lens-settings-pv-wb-head">
+            <span>Pliny</span>
+            <span className="lens-settings-pv-wb-meta">{finishLabel} · {densityLabel} · {scalePct}%</span>
+          </div>
+          <div className="lens-settings-pv-wb-chat" style={{ width: `${chatWidthPct}%` }}>
+            <div className="lens-settings-pv-wb-msg is-user">Check the 3-plate finish and row rhythm.</div>
+            <div className="lens-settings-pv-wb-msg is-agent">
+              Glass plates read with a top rim; Matte sits flat and solid. Compact tightens list spacing.
+            </div>
+            <div className="lens-settings-pv-wb-composer">
+              <span>Message Pliny…</span>
+              <span className="lens-settings-pv-wb-send" />
+            </div>
+          </div>
+        </div>
+        <aside className="lens-settings-pv-wb-plate lens-settings-pv-wb-side" aria-hidden="true">
+          <div className="lens-settings-pv-wb-head">
+            <span>Brief</span>
+          </div>
+          <div className="lens-settings-pv-wb-card">
+            <span className="lens-settings-pv-wb-kicker">Context</span>
+            <span className="lens-settings-pv-wb-meter"><span style={{ width: "62%" }} /></span>
+          </div>
+          <div className="lens-settings-pv-wb-card">
+            <span className="lens-settings-pv-wb-kicker">Files</span>
+            <span className="lens-settings-pv-wb-sub">AppearancePage.tsx</span>
+          </div>
+        </aside>
+      </div>
+    </div>
   );
 }
 
@@ -557,6 +666,11 @@ const SURFACE_OPTIONS: ReadonlyArray<{ value: SurfaceFinish; label: string }> = 
   { value: "matte", label: "Matte" },
 ];
 
+const DENSITY_OPTIONS: ReadonlyArray<{ value: DensityMode; label: string }> = [
+  { value: "comfortable", label: "Comfortable" },
+  { value: "compact", label: "Compact" },
+];
+
 // Surface Finish (v23): Glass = translucent plates on a lit stage; Matte = the
 // same plates, flat and solid.
 function SurfaceFinishRow({
@@ -586,6 +700,82 @@ function SurfaceFinishRow({
             data-testid={`appearance-surface-${option}`}
           >
             <span>{label}</span>
+          </Button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function DensityRow({
+  value,
+  onChange,
+}: {
+  value: DensityMode;
+  onChange: (value: DensityMode) => void;
+}) {
+  return (
+    <div className="lens-settings-surface-row">
+      <span className="lens-settings-surface-label">Density</span>
+      <div
+        className="lens-settings-theme-button-group"
+        role="group"
+        aria-label="Density"
+      >
+        {DENSITY_OPTIONS.map(({ value: option, label }) => (
+          <Button
+            key={option}
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => onChange(option)}
+            aria-pressed={value === option}
+            className="lens-settings-theme-button"
+            data-testid={`appearance-density-${option}`}
+          >
+            <span>{label}</span>
+          </Button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function PresetPillsRow({
+  label,
+  ariaLabel,
+  presets,
+  value,
+  testidPrefix,
+  onChange,
+}: {
+  label: string;
+  ariaLabel: string;
+  presets: ReadonlyArray<{ label: string; value: number }>;
+  value: number;
+  testidPrefix: string;
+  onChange: (value: number) => void;
+}) {
+  return (
+    <div className="lens-settings-surface-row">
+      <span className="lens-settings-surface-label">{label}</span>
+      <div
+        className="lens-settings-theme-button-group"
+        role="group"
+        aria-label={ariaLabel}
+      >
+        {presets.map((preset) => (
+          <Button
+            key={preset.label}
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => onChange(preset.value)}
+            aria-pressed={value === preset.value}
+            className="lens-settings-theme-button"
+            data-testid={`${testidPrefix}-${preset.label.toLowerCase()}`}
+          >
+            <span>{preset.label}</span>
           </Button>
         ))}
       </div>
@@ -750,6 +940,7 @@ function FontFamilyRow({
         </label>
         <Input
           value={value}
+          title={value}
           onChange={(event) => onChange(event.target.value)}
           className="lens-settings-input-wide"
         />

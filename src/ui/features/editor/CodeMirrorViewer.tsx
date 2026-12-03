@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { Compartment, EditorState, Text, Transaction, type Extension } from "@codemirror/state";
 import { openSearchPanel } from "@codemirror/search";
-import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
+import { defaultKeymap, history, historyKeymap, undo, undoDepth } from "@codemirror/commands";
 import {
   EditorView,
   drawSelection,
@@ -65,6 +65,7 @@ export default function CodeMirrorViewer({
   onClose,
   onCursorChange,
   onFindReady,
+  onUndoReady,
   onSave,
   onVimWrite,
   path,
@@ -79,6 +80,7 @@ export default function CodeMirrorViewer({
   onClose?: (force?: boolean) => void;
   onCursorChange?: (position: { line: number; column: number }) => void;
   onFindReady?: (find: (() => void) | null) => void;
+  onUndoReady?: (handle: { undo: () => void; canUndo: () => boolean } | null) => void;
   onSave?: (contents: string) => void | boolean | Promise<void | boolean>;
   /** Hosts with a separate confirmed writer handle the whole Ex command. */
   onVimWrite?: (contents: string, closeAfter: boolean) => void | Promise<void>;
@@ -230,6 +232,12 @@ export default function CodeMirrorViewer({
     onCursorChangeRef.current?.(lensCursorPosition(view.state));
     vimMode.attach(view);
     if (editorFindEnabled) onFindReady?.(() => { openSearchPanel(view); });
+    onUndoReady?.({
+      undo: () => {
+        undo(view);
+      },
+      canUndo: () => undoDepth(view.state) > 0,
+    });
 
     const epoch = ++languageEpochRef.current;
     let cancelled = false;
@@ -257,6 +265,7 @@ export default function CodeMirrorViewer({
       cancelled = true;
       languageEpochRef.current += 1;
       onFindReady?.(null);
+      onUndoReady?.(null);
       host.removeEventListener("keydown", handleKeyDown);
       vimMode.detach(view);
       viewRef.current = null;
@@ -268,6 +277,7 @@ export default function CodeMirrorViewer({
     languageCompartment,
     languageId,
     onFindReady,
+    onUndoReady,
     path,
     vimMode,
   ]);

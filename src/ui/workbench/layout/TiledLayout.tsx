@@ -94,6 +94,43 @@ function plateGapPx(element: Element | null): number {
   return Number.isFinite(value) ? value : 0;
 }
 
+const SETTINGS_COMPACT_NAV_QUERY = "(max-width: 899px)";
+
+function useSettingsNavCompact(): boolean {
+  const [compact, setCompact] = useState(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return false;
+    }
+    try {
+      return window.matchMedia(SETTINGS_COMPACT_NAV_QUERY).matches;
+    } catch {
+      return false;
+    }
+  });
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return;
+    }
+    let query: MediaQueryList;
+    try {
+      query = window.matchMedia(SETTINGS_COMPACT_NAV_QUERY);
+    } catch {
+      return;
+    }
+    setCompact(query.matches);
+    const onChange = () => setCompact(query.matches);
+    if (typeof query.addEventListener === "function") {
+      query.addEventListener("change", onChange);
+      return () => query.removeEventListener("change", onChange);
+    }
+    query.addListener?.(onChange);
+    return () => query.removeListener?.(onChange);
+  }, []);
+
+  return compact;
+}
+
 // Shared region layout for the tiling multiplexer. Left is a rail (no tile tree
 // in the first pass); main/right/bottom are real tiled regions. Bottom is a
 // genuine drawer ROW that pushes main/right up (not an overlay). An expanded
@@ -121,8 +158,14 @@ export function TiledLayout({
   // Only applies while the projects rail is the active rail pane; takeover
   // rails (settings nav, action board) keep the sized region.
   const railShell = useRailShell();
+  const isSettingsNav =
+    railContract != null && railShowsSettingsNav(railContract);
+  const settingsNavCompact = useSettingsNavCompact();
+  // Below 900px, Settings moves its section switcher to an in-page top bar so
+  // the content plate gets full width instead of an overlay rail covering it.
+  const renderLeftRail = showLeft && !(isSettingsNav && settingsNavCompact);
   const spineOnly =
-    showLeft &&
+    renderLeftRail &&
     railShell.mode === "spine" &&
     railShowsProjectsRail(railContract);
   const maximizedSurfaceId = port.state.maximized?.surfaceId;
@@ -149,7 +192,10 @@ export function TiledLayout({
   // changed, so widening the window restores it, and the stepped-aside rail
   // stays mounted (hidden and inert) so unsaved edits and writers survive.
   const narrow = railShell.narrow === true;
-  const leftOverlay = narrow && showLeft && !spineOnly;
+  // Settings nav switches at 900px (in-flow column from 900px up, top bar below)
+  // rather than floating as a narrow overlay.
+  const leftOverlay =
+    narrow && renderLeftRail && !spineOnly && !isSettingsNav;
   const rightKey = `${right.mode}:${right.activeSurfaceId ?? ""}`;
   const [rightSuppressedKey, setRightSuppressedKey] = useState<string | null>(
     () => (narrow ? rightKey : null),
@@ -310,7 +356,7 @@ export function TiledLayout({
   const sideRef = useRef<HTMLDivElement | null>(null);
   // Overlays float above the centre: the header keeps the centre's full width.
   // A stepped-aside rail is hidden (zero width) and reserves no header room.
-  usePublishRegionWidths(railRef, sideRef, showLeft && !leftOverlay, showRight && !rightOverlay && !rightStashed);
+  usePublishRegionWidths(railRef, sideRef, renderLeftRail && !leftOverlay, showRight && !rightOverlay && !rightStashed);
   // Memoized so chrome.header keeps a stable identity across non-layout
   // re-renders — it flows by reference through regionChromeForWorkbenchChrome
   // into every tiled surface's render context, where surfaceContractFor keys on
@@ -330,7 +376,7 @@ export function TiledLayout({
       data-header-mode={chrome.header.mode}
       style={appHeaderStyleVars(chrome) as CSSProperties}
     >
-      {showLeft ? (
+      {renderLeftRail ? (
         <>
           {leftOverlay ? (
             // Holds the spine's place so the content does not jump while the
@@ -461,16 +507,24 @@ export function TiledLayout({
 }
 
 function railShowsProjectsRail(contract: RailContract): boolean {
+  return railActiveContributionId(contract) === "projects";
+}
+
+function railShowsSettingsNav(contract: RailContract): boolean {
+  return railActiveContributionId(contract) === "settings_nav";
+}
+
+function railActiveContributionId(contract: RailContract): string | undefined {
   const composition = contract.composition;
   if (composition.kind === "single") {
-    return composition.pane.contributionId === "projects";
+    return composition.pane.contributionId;
   }
   if (composition.kind === "tabs") {
     const active =
       composition.panes.find(
         (pane) => (pane.paneId ?? pane.surfaceId) === composition.activePaneId,
       ) ?? composition.panes[0];
-    return active?.contributionId === "projects";
+    return active?.contributionId;
   }
-  return false;
+  return undefined;
 }

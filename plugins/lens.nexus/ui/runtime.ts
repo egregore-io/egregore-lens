@@ -792,7 +792,8 @@ export class NexusUi {
           this.pendingSessionMutations = [];
           this.nativeQueueReconcileMisses.clear();
           this.nativeQueueReconcileInFlight.clear();
-          this.sessionSourceGeneration = source;
+          // The observed generation is NOT admitted yet: sessionSourceGeneration stays at the last
+          // proved one until a status proves this one's viewer (then the next read rotates).
           throw new Error("Session authentication source changed during read");
         }
         this.sessionStream.invalidateCallerCorrelations();
@@ -827,6 +828,11 @@ export class NexusUi {
   private fenceSessionMutation(
     mutation: NexusSessionStreamMutation,
   ): NexusSessionStreamMutation | null {
+    // T-967: while a generation awaits its viewer proof, no pushed mutation is admitted (at
+    // ingress or at the delayed flush, which both come through here); a fenced (superseded,
+    // never proved) generation is never admitted at all.
+    if (this.awaitingGenerationProof !== null) return null;
+    if (mutation.sourceGeneration && this.fencedGenerations.has(mutation.sourceGeneration)) return null;
     if (
       mutation.sourceGeneration &&
       this.sessionSourceGeneration &&

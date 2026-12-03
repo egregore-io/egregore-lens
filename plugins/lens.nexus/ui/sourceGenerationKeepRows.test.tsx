@@ -67,10 +67,19 @@ function harness() {
     return {};
   });
   const fail = vi.fn();
-  const ctx = { backend: { invoke }, events: { on: vi.fn(() => () => {}) },
+  const listeners = new Map<string, (payload: unknown) => void>();
+  const on = (stream: string, listener: (payload: unknown) => void) => {
+    listeners.set(stream, listener);
+    return () => { listeners.delete(stream); };
+  };
+  const ctx = { backend: { invoke }, events: { on },
     storage: { get: (_key: string, fallback: unknown) => fallback, set: async () => {} }, fail } as unknown as PluginContext;
   const calls = (verb: string) => invoke.mock.calls.filter(([name]) => name === verb).length;
-  return { state, invoke, fail, earlierCalls, calls, ui: new NexusUi(ctx) };
+  const push = (row: { id: string; text: string }, sourceGeneration?: string) =>
+    listeners.get("session-stream")?.({ session: "one", gateway: binding.gateway, ...authority,
+      runtimeSessionId: binding.sessionId, op: "upsert", ...(sourceGeneration ? { sourceGeneration } : {}),
+      row: { id: row.id, occurrenceId: row.id, role: "agent", text: row.text, when: 5 } });
+  return { state, invoke, fail, earlierCalls, calls, push, ui: new NexusUi(ctx) };
 }
 
 async function hydrate(ui: NexusUi) {
@@ -282,3 +291,26 @@ it("Bob's control 4: g1 -> g2 observe -> g3 observe; store notifications carryin
   await vi.waitFor(() => expect(rows(ui, key)).toEqual(expect.arrayContaining(HELD)), { timeout: 8_000, interval: 50 });
   release();
 }, 15_000);
+
+it("Bob's control 5: with the status reply held through a rotation, pushed rows settle nowhere until proof", async () => {
+  const { state, push, ui } = make();
+  const { key, release } = await hydrate(ui);
+  state.observeGeneration = "g2";
+  await ui.refreshSessionDelta("one", authority).catch(() => undefined);
+  expect(rows(ui, key)).toEqual([]);
+  // Status still says g1 (the g2 reply is held). The backend pushes g2 rows, and generation-less ones.
+  push({ id: "pushed-g2", text: "pushed under g2" }, "g2");
+  push({ id: "pushed-bare", text: "pushed without a generation" });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(rows(ui, key)).not.toContain("pushed-g2");
+  expect(rows(ui, key)).not.toContain("pushed-bare");
+  expect(rows(ui, key)).toEqual([]);
+  // The g2 status publishes (same proven viewer): history refills, and later g2 pushes settle.
+  state.statusGeneration = "g2";
+  await ui.store.refresh();
+  await vi.waitFor(() => expect(rows(ui, key)).toEqual(expect.arrayContaining(HELD)), { timeout: 8_000, interval: 50 });
+  push({ id: "pushed-after", text: "pushed after proof" }, "g2");
+  await vi.waitFor(() => expect(rows(ui, key)).toContain("pushed-after"), { timeout: 4_000, interval: 25 });
+  expect(rows(ui, key)).not.toContain("pushed-g2");
+  release();
+}, 20_000);

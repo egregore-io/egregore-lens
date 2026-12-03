@@ -13,7 +13,6 @@ import { AuxiliaryChatBar } from "./composer/AuxiliaryChatBar";
 import { ComposerInput } from "./composer/ComposerInput";
 import { ToolCallRow } from "./rows/ToolCallRow";
 import { ChatCodeBlock } from "./rendering/ChatCodeBlock";
-import { openFloatingShell } from "@/ui/scaffolds/shell/openFloatingShell";
 import { ShellSurface, resetShellLocalStateForTest } from "@/ui/scaffolds/shell/ShellSurface";
 
 const requestExplorerFileOpen = vi.fn();
@@ -212,32 +211,9 @@ describe("Iteration 3 header centered seat and floating Shell (A-020..A-031, B-1
     expect(screen.queryByTestId("centered-pair")).toBeNull();
   });
 
-  it("routes openFloatingShell to openFloatingSurface with shell kind and cwd", () => {
-    openFloatingShell(
-      {
-        state: {
-          surfaces: {},
-          floating: [],
-          regions: { right: { mode: "closed", tree: null } },
-        },
-        openFloatingSurface,
-        focusFloatingSurface,
-        focusSurface,
-      } as never,
-      { cwd: "/workspace/egregore-lens", title: "Shell · egregore-lens" },
-    );
-    expect(openFloatingSurface).toHaveBeenCalledWith(
-      expect.objectContaining({
-        kind: "shell",
-        title: "Shell · egregore-lens",
-        params: {
-          contributionId: "shell",
-          cwd: "/workspace/egregore-lens",
-        },
-      }),
-      expect.any(Object),
-    );
-  });
+  // Retired (T-970): openFloatingShell no longer opens the old Shell view (a
+  // static prompt with no PTY). It opens the real local terminal; covered by
+  // src/ui/terminal/localShell.t970.test.tsx.
 
   it("renders floating Shell with cwd header, Clear, Dock to right rail, honest Run button, and footer copy", () => {
     render(

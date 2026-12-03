@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
-// T-967: a new backend sourceGeneration on the SAME Gateway URL and the SAME viewer
-// (the backend re-resolved its auth scope, e.g. after a Gateway restart) must keep an
-// already hydrated lane's rows, and the read it discarded is retried quietly. A rotation
-// under a different viewer still clears.
-import { expect, it, vi } from "vitest";
+// T-967: Earl's lanes emptied when the Lens backend rotated its source generation (its Gateway
+// auth scope re-resolved, e.g. across a Gateway restart). Rows are kept only under the SAME
+// positively proven viewer identity (minted local-operator name + project on the same Gateway);
+// a stale discarded read is retried quietly by the history poll; any other rotation clears.
+import { afterEach, expect, it, vi } from "vitest";
 import type { PluginContext } from "./plugin-api";
-import { NexusUi } from "./runtime";
+import { NexusUi, provenViewerKey } from "./runtime";
+import { viewerAuthorityKey } from "./store";
 
 const binding = { gateway: "http://gateway", agentId: "a_one", sessionId: "s_one" };
 const authority = { agentId: binding.agentId, sessionId: binding.sessionId };
@@ -17,29 +18,50 @@ const evidence = (revision: number) => ({ binding, recordingId: "recording",
   } } } });
 const savedRow = (revision: number) => ({ id: `nexus-evidence:v1:${revision}`, occurrenceId: `nexus-evidence:v1:${revision}`,
   role: "evidence", when: 0, messageId: null, tool: null, text: "Saved evidence · tool_call", evidence: evidence(revision) });
+const HELD = ["nexus-evidence:v1:1", "nexus-evidence:v1:2", "nexus-evidence:v1:3", "live-aggregate"];
+
+type HistoryArgs = { direction?: string; anchorRowId?: string };
 
 function harness() {
-  const state = { generation: "g1", scopeChanged: false, operator: "earl" };
-  const invoke = vi.fn(async (verb: string): Promise<unknown> => {
+  const state = {
+    statusGeneration: "g1",
+    observeGeneration: "g1",
+    operator: "earl" as string | null,
+    project: "default" as string | null,
+    revisions: [1, 2, 3],
+    hasBefore: false,
+    historyError: null as string | null,
+    earlier: null as null | ((args: HistoryArgs) => Promise<unknown>),
+  };
+  const earlierCalls: HistoryArgs[] = [];
+  const page = () => ({ events: state.revisions.map(savedRow), head: { root_id: "file", revision: Math.max(...state.revisions) },
+    cursors: { before: { row_id: "b" }, after: { row_id: "a" } }, has_before: state.hasBefore, has_after: false, mode: "replace" });
+  const invoke = vi.fn(async (verb: string, args?: HistoryArgs): Promise<unknown> => {
     if (verb === "status") return { configured: true, connected: true, gatewayUrl: binding.gateway, recordingMode: "gateway",
-      localOperatorName: state.operator, localOperatorProject: "default" };
+      localOperatorName: state.operator, localOperatorProject: state.project, sourceGeneration: state.statusGeneration };
     if (verb === "members") return { members: [{ name: "one", agentId: binding.agentId, sessionId: binding.sessionId, presence: "online", agent: "claude" }] };
     if (verb === "threads") return { threads: [] };
     if (verb === "runtimes") return { runtimes: [] };
     if (verb === "observe_tail") return { events: [{ id: "live", occurrenceId: "live-aggregate", messageId: "native", role: "agent", when: 1, text: "live reply" }],
-      turnActive: false, sourceGeneration: state.generation };
+      turnActive: false, sourceGeneration: state.observeGeneration };
     if (verb === "session_transcript") {
-      // backend.py _check_captured_source: the in-flight read fails once the scope rotated.
-      if (state.scopeChanged) throw new Error("nexus.session_transcript: Gateway source scope changed; discard stale read");
-      return { events: [savedRow(1), savedRow(2), savedRow(3)], head: { root_id: "file", revision: 3 },
-        cursors: { before: { row_id: "b" }, after: { row_id: "a" } }, has_before: false, has_after: false, mode: "replace" };
+      if (args?.direction === "before" && args.anchorRowId && state.earlier) {
+        earlierCalls.push(args);
+        return state.earlier(args);
+      }
+      if (state.historyError) {
+        const message = state.historyError;
+        state.historyError = null;
+        throw new Error(message);
+      }
+      return page();
     }
     return {};
   });
   const fail = vi.fn();
   const ctx = { backend: { invoke }, events: { on: vi.fn(() => () => {}) },
     storage: { get: (_key: string, fallback: unknown) => fallback, set: async () => {} }, fail } as unknown as PluginContext;
-  return { state, invoke, fail, ui: new NexusUi(ctx) };
+  return { state, invoke, fail, earlierCalls, ui: new NexusUi(ctx) };
 }
 
 async function hydrate(ui: NexusUi) {
@@ -47,51 +69,117 @@ async function hydrate(ui: NexusUi) {
   const release = ui.retainSessionObserver("one", "s_one", authority);
   await ui.refreshSessionDelta("one", authority);
   const key = ui.sessionLaneKey("one", authority);
-  const hydrated = [...ui.sessionStream.getSnapshot(key).rows.keys()];
-  expect(hydrated).toEqual(expect.arrayContaining(["nexus-evidence:v1:1", "nexus-evidence:v1:2", "nexus-evidence:v1:3", "live-aggregate"]));
-  return { key, hydrated, release };
+  const errors: Array<string | null> = [];
+  const unsubscribe = ui.subscribeSessionHistory(key, (detail) => errors.push(detail));
+  expect(rows(ui, key)).toEqual(expect.arrayContaining(HELD));
+  return { key, errors, release: () => { unsubscribe(); release(); } };
 }
 
-it("a sourceGeneration change on the same Gateway and viewer keeps the hydrated lane's rows, quietly", async () => {
-  const { state, fail, ui } = harness();
-  try {
-    const { key, hydrated, release } = await hydrate(ui);
-    const errors: Array<string | null> = [];
-    const unsubscribe = ui.subscribeSessionHistory(key, (detail) => errors.push(detail));
+const rows = (ui: NexusUi, key: string) => [...ui.sessionStream.getSnapshot(key).rows.keys()];
+const uis: NexusUi[] = [];
+afterEach(() => { for (const ui of uis.splice(0)) ui.dispose(); });
+function make() { const h = harness(); uis.push(h.ui); return h; }
 
-    // Same Gateway URL, same viewer: only the backend source generation rotates
-    // (backend.py _invalidate_session_sources), as across a Gateway restart.
-    state.generation = "g2";
-    state.scopeChanged = true;
-    await expect(ui.refreshSessionDelta("one", authority)).resolves.toBeUndefined();
-
-    expect(ui.store.getSnapshot().status?.gatewayUrl).toBe(binding.gateway);
-    // e2e1c1b0: clearKeptSessions() -> sessionStream.clearTranscriptRows() emptied the lane.
-    expect([...ui.sessionStream.getSnapshot(key).rows.keys()]).toEqual(expect.arrayContaining(hydrated));
-    // The discarded read is not a lane failure: no "Could not load history" banner.
-    expect(errors.filter((detail) => detail !== null)).toEqual([]);
-    expect(fail).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
-      message: expect.stringContaining("discard stale read") }));
-
-    // The re-read after the rotation refills normally.
-    state.scopeChanged = false;
-    await ui.refreshSessionDelta("one", authority);
-    expect([...ui.sessionStream.getSnapshot(key).rows.keys()]).toEqual(expect.arrayContaining(hydrated));
-    unsubscribe();
-    release();
-  } finally { ui.dispose(); }
+it("only a viewer key naming a minted local-operator identity counts as proof", () => {
+  // The viewer key form the runtime compares (store.cacheAuthority).
+  expect(provenViewerKey(viewerAuthorityKey(binding.gateway, false, "earl", "default"))).not.toBeNull();
+  expect(provenViewerKey(viewerAuthorityKey(binding.gateway, true, null, null))).toBeNull();
+  expect(provenViewerKey(null)).toBeNull();
+  expect(provenViewerKey(undefined)).toBeNull();
 });
 
-it("a sourceGeneration change under a different viewer still clears the lane", async () => {
-  const { state, ui } = harness();
-  try {
-    const { key, release } = await hydrate(ui);
-    state.operator = "someone-else";
-    await ui.store.refresh();
-    state.generation = "g2";
-    state.scopeChanged = true;
-    await ui.refreshSessionDelta("one", authority).catch(() => undefined);
-    expect([...ui.sessionStream.getSnapshot(key).rows.keys()]).toEqual([]);
-    release();
-  } finally { ui.dispose(); }
+it("status-first rotation (g1 -> g2, same proven viewer, no outage) keeps rows and cursors across store.refresh()", async () => {
+  const { state, ui } = make();
+  const { key, errors, release } = await hydrate(ui);
+  const before = ui.sessionStream.getSnapshot(key);
+  state.statusGeneration = "g2";
+  await ui.store.refresh();
+  expect(rows(ui, key)).toEqual(expect.arrayContaining(HELD));
+  const after = ui.sessionStream.getSnapshot(key);
+  expect(after.beforeCursor).toEqual(before.beforeCursor);
+  state.observeGeneration = "g2";
+  await ui.refreshSessionDelta("one", authority);
+  expect(rows(ui, key)).toEqual(expect.arrayContaining(HELD));
+  expect(errors.filter((detail) => detail !== null)).toEqual([]);
+  release();
+});
+
+it("observe-first rotation, with Earl's exact discarded read, keeps rows quietly; status then agrees", async () => {
+  const { state, fail, ui } = make();
+  const { key, errors, release } = await hydrate(ui);
+  state.observeGeneration = "g2";
+  state.historyError = "nexus.session_transcript: Gateway source scope changed; discard stale read";
+  await expect(ui.refreshSessionDelta("one", authority)).resolves.toBeUndefined();
+  expect(rows(ui, key)).toEqual(expect.arrayContaining(HELD));
+  state.statusGeneration = "g2";
+  await ui.store.refresh();
+  expect(rows(ui, key)).toEqual(expect.arrayContaining(HELD));
+  expect(errors.filter((detail) => detail !== null)).toEqual([]);
+  expect(fail).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+    message: expect.stringContaining("discard stale read") }));
+  release();
+});
+
+it("a real viewer change clears at once (status path)", async () => {
+  const { state, ui } = make();
+  const { key, release } = await hydrate(ui);
+  state.operator = "someone-else";
+  state.statusGeneration = "g2";
+  await ui.store.refresh();
+  expect(rows(ui, key)).toEqual([]);
+  release();
+});
+
+it("an unknown identity (connected, no minted operator name/project) never authorizes keeping rows", async () => {
+  const { state, ui } = make();
+  state.operator = null;
+  state.project = null;
+  const { key, release } = await hydrate(ui);
+  state.observeGeneration = "g2";
+  await ui.refreshSessionDelta("one", authority).catch(() => undefined);
+  expect(rows(ui, key)).toEqual([]);
+  release();
+});
+
+it("the recording path's stale read before any g2 is advertised is retried by the poll timer, with no banner", async () => {
+  const { state, ui } = make();
+  const { key, errors, release } = await hydrate(ui);
+  // backend.py _gateway_session_transcript; observe_tail and status still say g1.
+  state.historyError = "nexus.session_transcript: Gateway history scope changed; discard stale read";
+  state.revisions = [1, 2, 3, 4];
+  await expect(ui.refreshSessionDelta("one", authority)).resolves.toBeUndefined();
+  expect(rows(ui, key)).toEqual(expect.arrayContaining(HELD));
+  // No manual refresh: the 2 s gateway history poll re-reads and picks up the new row.
+  await vi.waitFor(() => expect(rows(ui, key)).toContain("nexus-evidence:v1:4"), { timeout: 8_000, interval: 50 });
+  expect(errors.filter((detail) => detail !== null)).toEqual([]);
+  release();
+}, 15_000);
+
+it("a same-viewer rotation during an earlier-page read releases its loading flag; the next earlier page is admitted", async () => {
+  const { state, earlierCalls, ui } = make();
+  state.hasBefore = true;
+  const { key, release } = await hydrate(ui);
+  let settleOld!: (value: unknown) => void;
+  state.earlier = () => new Promise((resolve) => { settleOld = resolve; });
+  const old = ui.loadEarlierSessionPage("one", authority);
+  await vi.waitFor(() => expect(earlierCalls).toHaveLength(1));
+  expect(ui.sessionStream.getSnapshot(key).loadingBefore).toBe(true);
+
+  state.statusGeneration = "g2";
+  await ui.store.refresh();
+  expect(ui.sessionStream.getSnapshot(key).loadingBefore).toBe(false);
+  // The retired read settles late; it must not change the lane or reclaim the flag.
+  settleOld({ events: [savedRow(0)], head: { root_id: "file", revision: 3 }, cursors: { before: { row_id: "b0" } },
+    has_before: false, has_after: true, mode: "prepend" });
+  await old.catch(() => undefined);
+  state.observeGeneration = "g2";
+  await ui.refreshSessionDelta("one", authority);
+  expect(rows(ui, key)).toEqual(expect.arrayContaining(HELD));
+
+  state.earlier = async () => ({ events: [savedRow(0)], head: { root_id: "file", revision: 3 }, cursors: { before: { row_id: "b0" } },
+    has_before: false, has_after: true, mode: "prepend" });
+  await ui.loadEarlierSessionPage("one", authority);
+  expect(earlierCalls).toHaveLength(2);
+  expect(rows(ui, key)).toEqual(expect.arrayContaining(HELD));
+  release();
 });

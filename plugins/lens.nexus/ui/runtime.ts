@@ -460,9 +460,9 @@ export class NexusUi {
   private readonly retiredColdViewers = new Set<string>();
   private readonly keptSessionLoads = new Map<string, { viewer: string | null | undefined; promise: Promise<void> }>();
   private readonly observedTailRevisions = new Map<string, string>();
-  /** T-967: the proven viewer (store.cacheAuthority) when the current source generation was
-   * learned. A rotation under the same viewer keeps lane rows; any other rotation clears. */
-  private sourceGenerationViewer: string | null | undefined = undefined;
+  /** T-967: the positively proven viewer key (provenViewerKey of the last published viewer)
+   * that the held rows were read under. null = unknown: a rotation then clears, as before. */
+  private retainedViewerIdentity: string | null = null;
   private readonly observedLiveAnchors = new Map<
     string,
     { tailRevision: string; toolIds: ReadonlySet<string>; userIds: ReadonlySet<string> }
@@ -731,8 +731,8 @@ export class NexusUi {
           this.historySourceEpoch = {};
           this.pruneExpiredUnretainedSessions();
           // (The first generation learned is not a change.)
-          const viewer = this.store.cacheAuthority;
-          if (viewer !== undefined && viewer !== null && viewer === this.sourceGenerationViewer) {
+          const identity = provenViewerKey(this.store.cacheAuthority);
+          if (identity !== null && identity === this.retainedViewerIdentity) {
             // T-967: same Gateway (checked above) and the same proven viewer. The backend only
             // rotated its credential generation (its auth scope re-resolved, e.g. after a
             // Gateway restart). Retire every in-flight read, but keep the rows each lane holds
@@ -754,7 +754,6 @@ export class NexusUi {
         this.nativeQueueReconcileMisses.clear();
         this.nativeQueueReconcileInFlight.clear();
       }
-      if (this.sessionSourceGeneration !== source) this.sourceGenerationViewer = this.store.cacheAuthority;
       this.sessionSourceGeneration = source;
       if (verb === "queue_snapshot" && isQueueSnapshotSessionNotRetained(result)) {
         this.retireUnretainedSessionFromQueueRead(args, result, expected ?? gateway ?? undefined);
@@ -909,6 +908,14 @@ export class NexusUi {
         status?.connected === true &&
         previousSourceGeneration !== "" &&
         nextSourceGeneration !== previousSourceGeneration;
+      // T-967: a new source epoch under the SAME positively proven viewer identity on the same
+      // Gateway (only the backend's credential generation or authorization bits rotated) keeps
+      // rows; request and write fences still retire below. Unknown or different identity clears.
+      // The viewer being published: while a new authority is announced, status is still the
+      // old one, so the proof comes from the announced viewer key (store.cacheAuthority).
+      const nextIdentity = provenViewerKey(viewer);
+      const sameProvenViewer = !gatewayOffline && nextIdentity !== null &&
+        nextIdentity === this.retainedViewerIdentity;
       if (previewRetired || epochChanged) {
         if (
           previewRetired ||
@@ -927,11 +934,10 @@ export class NexusUi {
     this.sessionAuthFenceEpoch = {};
           this.sessionAuthFenceEpoch = {};
         }
-        if (!previewRetired && outageTransition && viewer && viewer === previousViewer) {
-          // A transport change retires requests but keeps this viewer's rows and cursors.
-          this.sessionBootstraps.clear();
-          this.sessionPageLoads.clear();
-          this.sessionDeltaLoads.clear();
+        if (!previewRetired && ((outageTransition && viewer && viewer === previousViewer) || sameProvenViewer)) {
+          // A transport change, or a source rotation under the same proven viewer (T-967),
+          // retires requests but keeps this viewer's rows and cursors.
+          this.retireSessionReadsKeepRows();
           for (const laneKey of [...this.pendingClosedEvictions.keys()]) {
             this.pendingClosedEvictions.delete(laneKey);
             if (!this.warmTranscriptLanes.has(laneKey)) {
@@ -980,6 +986,8 @@ export class NexusUi {
         this.capturedDmRetryKeys.clear();
       }
       if (status || publishedEpoch !== undefined) publishedEpoch = sourceEpoch;
+      // The identity later rotations are compared against; offline keeps the last proven one.
+      if (!gatewayOffline) this.retainedViewerIdentity = nextIdentity;
       previousViewer = viewer ?? null;
       if (status?.connected === true) previousSourceGeneration = nextSourceGeneration;
       wasOffline = Boolean(gatewayOffline);
@@ -2972,6 +2980,9 @@ export class NexusUi {
   /** Retire in-flight history reads and tail tokens; rows, cursors and kept caches stay. */
   private retireSessionReadsKeepRows(): void {
     this.sessionBootstraps.clear();
+    // A retired earlier-page read can no longer release its own loading flag (its finally
+    // checks map ownership), so release it here; a successor sets its own afterwards.
+    for (const laneKey of this.sessionPageLoads.keys()) this.sessionStream.setHistoryLoading(laneKey, false);
     this.sessionPageLoads.clear();
     this.sessionDeltaLoads.clear();
     this.observedTailRevisions.clear();
@@ -9835,6 +9846,8 @@ function foldBareCompactBubbles(rows: HistoryRow[]): HistoryRow[] {
  */
 const STALE_SOURCE_READ_MARKERS = [
   "Gateway source scope changed; discard stale read",
+  // backend.py _gateway_session_transcript (the recording history read).
+  "Gateway history scope changed; discard stale read",
   "Session authentication source changed during read",
   "Gateway source generation changed before read",
   "Gateway control scope changed before dispatch",
@@ -9843,4 +9856,22 @@ const STALE_SOURCE_READ_MARKERS = [
 export function isStaleSourceRead(error: unknown): boolean {
   const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
   return STALE_SOURCE_READ_MARKERS.some((marker) => message.includes(marker));
+}
+
+/**
+ * T-967: a viewer key (store.cacheAuthority, [gateway, writeAuthenticated, name, project]) that
+ * names a minted local-operator identity, else null. Unknown viewers never compare equal.
+ */
+export function provenViewerKey(key: string | null | undefined): string | null {
+  if (typeof key !== "string" || !key) return null;
+  try {
+    const parsed: unknown = JSON.parse(key);
+    if (!Array.isArray(parsed) || parsed.length !== 4) return null;
+    const [gateway, , name, project] = parsed as unknown[];
+    if (typeof gateway !== "string" || !gateway) return null;
+    if (typeof name !== "string" || !name.trim() || typeof project !== "string" || !project.trim()) return null;
+    return key;
+  } catch {
+    return null;
+  }
 }

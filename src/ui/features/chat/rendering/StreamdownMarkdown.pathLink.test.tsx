@@ -5,6 +5,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
@@ -126,11 +127,13 @@ describe("StreamdownMarkdown local file links", () => {
       "/home/user/Projects/app/src/App.tsx",
     );
 
-    const open = screen.getByRole("button", { name: "Open" });
-    expect(open.title).toBe("Open");
-    expect(open.closest(".lens-peek-foot")?.textContent).toBe("");
+    // The redesigned file peek's Open in app opens the exact spelled path.
+    const open = within(peek).getByRole("button", { name: "Open in app" });
     fireEvent.click(open);
     expect(requestExplorerFileOpen).toHaveBeenCalledTimes(2);
+    expect(requestExplorerFileOpen).toHaveBeenLastCalledWith(
+      "/home/user/Projects/app/src/App.tsx",
+    );
   });
 
   it("formats bare absolute local paths into links that use the existing hover affordance", async () => {

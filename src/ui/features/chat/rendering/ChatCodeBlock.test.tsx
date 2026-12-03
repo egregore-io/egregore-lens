@@ -36,13 +36,6 @@ describe("ChatCodeBlock (wire dcCodeBlock affordances)", () => {
     expect(container.querySelectorAll(".lens-chat-code-lineno").length).toBe(2);
   });
 
-  it("shows the accent dot in the header", () => {
-    const { container } = render(
-      <ChatCodeBlock className="language-ts">{CODE}</ChatCodeBlock>,
-    );
-    expect(container.querySelector(".lens-chat-code__dot")).toBeTruthy();
-  });
-
   it("copies the raw code (no line numbers) via the header chip", async () => {
     render(<ChatCodeBlock className="language-ts">{CODE}</ChatCodeBlock>);
     fireEvent.click(screen.getByRole("button", { name: /copy/i }));

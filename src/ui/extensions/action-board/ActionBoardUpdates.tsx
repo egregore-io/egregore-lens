@@ -4,7 +4,6 @@ import {
   ChevronDown,
   ChevronRight,
   Cog,
-  MessageSquare,
   Plus,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -377,15 +376,16 @@ function isDiscussionEmptyAndReady(container: HTMLElement | null): boolean {
   return true;
 }
 
+/**
+ * The ticket's Discussion (v27, A-135 and A-136): a comment thread with its
+ * composer always in view. With no comment yet, a one-line head says so
+ * ("Discussion 0 · No comments yet") above the composer; nothing has to be
+ * opened before writing.
+ */
 export function ActionBoardDiscussion(props: CommentThreadsProps) {
   const subjectKey = props.subject.kind === "task" ? props.subject.taskId : props.subject.kind;
-  const [asking, setAsking] = useState(Boolean(props.initialThreadRef));
   const [emptyReady, setEmptyReady] = useState(false);
   const hostRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    setAsking(Boolean(props.initialThreadRef));
-  }, [subjectKey, props.initialThreadRef]);
 
   useLayoutEffect(() => {
     const node = hostRef.current;
@@ -403,33 +403,18 @@ export function ActionBoardDiscussion(props: CommentThreadsProps) {
     return () => observer.disconnect();
   }, [subjectKey]);
 
-  const collapsed = emptyReady && !asking;
-
   return (
     <>
-      {collapsed ? (
-        <section className="lens-task-section lens-upd-disc-collapsed" aria-label="Discussion">
+      {emptyReady ? (
+        <section className="lens-task-section lens-upd-disc-empty" aria-label="Discussion">
           <div className="lens-upd-disc-one">
             <span className="lens-task-section-label">Discussion</span>
-            <span className="lens-upd-disc-faint">No questions</span>
-            <button
-              type="button"
-              className="lens-upd-ask-btn"
-              title="Start a question in Discussion"
-              onClick={() => {
-                setAsking(true);
-                requestAnimationFrame(() => {
-                  hostRef.current?.querySelector<HTMLTextAreaElement>("textarea")?.focus();
-                });
-              }}
-            >
-              <MessageSquare aria-hidden="true" className="lens-upd-icon" />
-              <span className="lens-upd-ask-label">Ask</span>
-            </button>
+            <span className="lens-upd-disc-count" aria-label="No comments">0</span>
+            <span className="lens-upd-disc-faint">No comments yet.</span>
           </div>
         </section>
       ) : null}
-      <div ref={hostRef} hidden={collapsed}>
+      <div ref={hostRef}>
         <CommentThreads {...props} />
       </div>
     </>

@@ -46,20 +46,30 @@ it("scopes project reads and creates a real project reminder with the selected d
   render(<LoopsPage backend={backend} projectId="lens" targets={["trisha"]} gatewayUrl="http://localhost:7777" />);
   await screen.findByText("Branch check");
   expect(invoke).toHaveBeenCalledWith("loops_list", { project: "lens", targets: ["trisha"], gatewayUrl: "http://localhost:7777" });
-  fireEvent.click(screen.getByRole("button", { name: "New loop" }));
-  const dialog = screen.getByRole("dialog", { name: "New loop" });
+  fireEvent.click(screen.getByRole("button", { name: "New job" }));
+  const dialog = screen.getByRole("dialog", { name: "New job" });
   const form = within(dialog);
   expect(form.getByText("Runs while Nexus is running")).toBeTruthy();
   fireEvent.change(form.getByLabelText("Name"), { target: { value: "Review updates" } });
   fireEvent.change(form.getByLabelText("Message"), { target: { value: "Review updates for Lens." } });
   fireEvent.click(form.getByRole("radio", { name: /Wake/ }));
   fireEvent.change(form.getByLabelText("Target agent"), { target: { value: "trisha" } });
-  fireEvent.click(form.getByRole("button", { name: "Create loop" }));
+  fireEvent.click(form.getByRole("button", { name: "Create job" }));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(invoke).toHaveBeenCalledWith("loops_save", { draft: {
     name: "Review updates", kind: "reminder", command: "Review updates for Lens.", schedule: "hourly",
     delivery: "wake", target: "trisha", project: "lens",
   } });
+});
+
+it("in a project's Nexus tab, puts the All jobs door beside New job", async () => {
+  const { backend } = fixture();
+  const onOpenAllJobs = vi.fn();
+  render(<LoopsPage backend={backend} projectId="lens" targets={["trisha"]} gatewayUrl="http://localhost:7777" onOpenAllJobs={onOpenAllJobs} />);
+  await screen.findByText("Branch check");
+  fireEvent.click(screen.getByRole("button", { name: "All jobs" }));
+  expect(onOpenAllJobs).toHaveBeenCalledOnce();
+  expect(screen.getByRole("button", { name: "New job" })).toBeTruthy();
 });
 
 it("routes managed controls by ID and confirms deletion", async () => {
@@ -74,7 +84,7 @@ it("routes managed controls by ID and confirms deletion", async () => {
   fireEvent.click(screen.getByLabelText("Delete Branch check"));
   const dialog = screen.getByRole("dialog");
   expect(invoke.mock.calls.some(([verb]) => verb === "loops_delete")).toBe(false);
-  fireEvent.click(within(dialog).getByRole("button", { name: "Delete loop" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Delete job" }));
   await waitFor(() => expect(invoke).toHaveBeenCalledWith("loops_delete", { loopId: managed.id }));
 });
 
@@ -89,7 +99,7 @@ it("keeps offline fallback schedules editable and suppresses execution while its
   const inspector = screen.getByRole("complementary", { name: "Inspect Branch check" });
   expect(within(inspector).getByRole("button", { name: "Run now" }).hasAttribute("disabled")).toBe(true);
   fireEvent.click(within(inspector).getByRole("button", { name: "Edit" }));
-  const form = within(screen.getByRole("dialog", { name: "Edit loop" }));
+  const form = within(screen.getByRole("dialog", { name: "Edit job" }));
   fireEvent.change(form.getByLabelText("Name"), { target: { value: "Review stale branches" } });
   fireEvent.click(form.getByRole("button", { name: "Save changes" }));
   await waitFor(() => expect(invoke).toHaveBeenCalledWith("loops_save", {
@@ -105,7 +115,7 @@ it("reports a failed discovery and retries without presenting the failure as an 
     .mockResolvedValue({ loops: [], candidates: [], scheduler: "systemd", companion_ready: false });
   render(<LoopsPage backend={{ invoke }} />);
   const error = await screen.findByRole("alert");
-  expect(screen.queryByText("No loops found on this machine.")).toBeNull();
+  expect(screen.queryByText("No jobs found on this machine.")).toBeNull();
   fireEvent.click(within(error).getByRole("button", { name: "Retry" }));
-  expect(await screen.findByText("No loops found on this machine.")).toBeTruthy();
+  expect(await screen.findByText("No jobs found on this machine.")).toBeTruthy();
 });

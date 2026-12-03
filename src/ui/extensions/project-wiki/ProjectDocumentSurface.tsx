@@ -1,6 +1,6 @@
 // A Control Center document in its own tab (plan, doc or report). Opening
 // another document from here, or from the Documents index, adds another tab.
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   addProjectPlanComment,
   getProjectPlanComments,
@@ -9,7 +9,7 @@ import {
   replyProjectPlanComment,
   resolveProjectPlanComment,
   surfaceUserActionError,
-  useOpenTaskTab,
+  useOpenTaskTabOptional,
   openReferenceOverlay,
   type ExtensionSurfaceRenderProps,
   type ProjectDoc,
@@ -21,7 +21,7 @@ import {
   type PendingCommentSelection,
   type WikiCommentState,
 } from "./ProjectDocumentView";
-import { projectDocumentOpenInput, projectDocumentRef } from "./projectDocumentTabs";
+import { projectDocumentOpenInput, projectDocumentRef, type ProjectDocumentRef } from "./projectDocumentTabs";
 import { PROJECT_WIKI_KINDS, buildWikiDocLookup, sortProjectDocs } from "./projectWikiModel";
 import "./project-wiki.css";
 
@@ -29,9 +29,43 @@ const NO_COMMENTS: WikiCommentState = { result: null, loading: false, error: "",
 
 export function ProjectDocumentSurface({ contract, pane }: ExtensionSurfaceRenderProps) {
   const ref = projectDocumentRef(contract.params ?? pane.params);
-  const projectId = ref?.projectId ?? "";
-  const kind = ref?.kind ?? "plans";
-  const slug = ref?.slug ?? "";
+  // The tab is named by its document.
+  const { updateParams } = contract.actions;
+  const onTitle = useCallback(
+    (title: string) => {
+      if (title !== contract.title) updateParams({}, { title });
+    },
+    [contract.title, updateParams],
+  );
+  const layout = contract.capabilities.layout;
+  const openDocumentTab = useCallback(
+    (next: ProjectDocumentRef & { title?: string }) => {
+      if (!layout.available) return;
+      layout.openSurface(projectDocumentOpenInput(next));
+    },
+    [layout],
+  );
+  if (!ref) {
+    return <div className="lens-project-wiki lens-project-wiki-empty">This document is no longer available.</div>;
+  }
+  return <ProjectDocumentPane documentRef={ref} onTitle={onTitle} onOpenDocument={openDocumentTab} />;
+}
+
+/**
+ * One project document (plan, doc or report) with its comments: its own tab
+ * (project-document) and the Nerve Center tab's page view. The host decides
+ * where a linked document opens.
+ */
+export function ProjectDocumentPane({
+  documentRef,
+  onTitle,
+  onOpenDocument,
+}: {
+  documentRef: ProjectDocumentRef;
+  onTitle?: (title: string) => void;
+  onOpenDocument: (ref: ProjectDocumentRef & { title?: string }) => void;
+}) {
+  const { projectId, kind, slug } = documentRef;
   const [doc, setDoc] = useState<ProjectDoc | null>(null);
   const [docError, setDocError] = useState("");
   const [allDocs, setAllDocs] = useState<Parameters<typeof buildWikiDocLookup>[0]>({ plans: [], docs: [], reports: [] });
@@ -73,11 +107,9 @@ export function ProjectDocumentSurface({ contract, pane }: ExtensionSurfaceRende
   }, [projectId]);
   const lookup = useMemo(() => buildWikiDocLookup(allDocs), [allDocs]);
 
-  // The tab is named by its document.
-  const { updateParams } = contract.actions;
   useEffect(() => {
-    if (doc?.title && doc.title !== contract.title) updateParams({}, { title: doc.title });
-  }, [contract.title, doc?.title, updateParams]);
+    if (doc?.title) onTitle?.(doc.title);
+  }, [doc?.title, onTitle]);
 
   const planSlug = kind === "plans" ? slug : "";
   useEffect(() => {
@@ -102,10 +134,19 @@ export function ProjectDocumentSurface({ contract, pane }: ExtensionSurfaceRende
     };
   }, [planSlug, projectId]);
 
+  // The document the pane shows NOW: a reply or resolve that settles after
+  // the pane moved to another document must not land on it (the same pane is
+  // reused when its document changes).
+  const shownDocument = useRef({ projectId, planSlug });
+  shownDocument.current = { projectId, planSlug };
   const applyCommentResult = useCallback(
     (result: ProjectPlanCommentsResult) => {
+      // The stored count is the result's own plan; the pane shows it only if
+      // it is still the pane's document.
+      writePlanCommentCount(result.project_id || projectId, result.slug, result.open_count);
+      const shown = shownDocument.current;
+      if (result.slug !== shown.planSlug || (result.project_id && result.project_id !== shown.projectId)) return;
       setCommentState({ result, loading: false, error: "", submitting: "" });
-      writePlanCommentCount(projectId, result.slug, result.open_count);
     },
     [projectId],
   );
@@ -124,6 +165,7 @@ export function ProjectDocumentSurface({ contract, pane }: ExtensionSurfaceRende
       })
         .then(applyCommentResult)
         .catch((err) => {
+          if (shownDocument.current.planSlug !== planSlug) return;
           setCommentState((current) => ({
             ...current,
             submitting: "",
@@ -152,6 +194,7 @@ export function ProjectDocumentSurface({ contract, pane }: ExtensionSurfaceRende
           details: { comment_id: commentId, project_id: projectId, slug: planSlug },
           message: "Could not reply to comment.",
           setError: (message) => {
+            if (shownDocument.current.planSlug !== planSlug) return;
             setCommentState((current) => ({ ...current, submitting: "", error: message }));
           },
         });
@@ -168,6 +211,7 @@ export function ProjectDocumentSurface({ contract, pane }: ExtensionSurfaceRende
       void resolveProjectPlanComment(projectId, "plans", planSlug, commentId, true, round)
         .then(applyCommentResult)
         .catch((err) => {
+          if (shownDocument.current.planSlug !== planSlug) return;
           setCommentState((current) => ({
             ...current,
             submitting: "",
@@ -178,24 +222,22 @@ export function ProjectDocumentSurface({ contract, pane }: ExtensionSurfaceRende
     [applyCommentResult, planSlug, projectId, round],
   );
 
-  const layout = contract.capabilities.layout;
   const followWikiLink = useCallback(
     (target: string) => {
       const match = lookup.get(target);
-      if (!match || !layout.available) return;
-      layout.openSurface(
-        projectDocumentOpenInput({ projectId, kind: match.kind, slug: match.doc.slug, title: match.doc.title }),
-      );
+      if (!match) return;
+      onOpenDocument({ projectId, kind: match.kind, slug: match.doc.slug, title: match.doc.title });
     },
-    [layout, lookup, projectId],
+    [lookup, onOpenDocument, projectId],
   );
 
-  const openTaskTab = useOpenTaskTab();
+  // Optional: the Nerve Center tab can render outside a layout (tests, embeds).
+  const openTaskTab = useOpenTaskTabOptional();
   const openTicket = useCallback(
     (alias: string) => {
       try {
         // A ticket link opens over the window (Earl: "Modal overlay"); else the rail.
-        if (!openReferenceOverlay({ kind: "ticket", alias })) openTaskTab(alias);
+        if (!openReferenceOverlay({ kind: "ticket", alias })) openTaskTab?.(alias);
       } catch (err) {
         surfaceUserActionError(err, {
           action: "reference.open-ticket",
@@ -208,9 +250,6 @@ export function ProjectDocumentSurface({ contract, pane }: ExtensionSurfaceRende
     [openTaskTab, projectId],
   );
 
-  if (!ref) {
-    return <div className="lens-project-wiki lens-project-wiki-empty">This document is no longer available.</div>;
-  }
   return (
     <div className="lens-project-wiki lens-project-document">
       <main className="lens-project-wiki-body">

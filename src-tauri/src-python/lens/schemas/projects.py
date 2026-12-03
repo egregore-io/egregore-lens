@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from typing import Any, ClassVar, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
 
 from lens.schemas.comments import CommentEntry, CommentThread, CommentRecipientIdentity
 from lens.schemas.common import SessionMeta
@@ -471,6 +471,12 @@ class ActionItem(BaseModel):
     acceptance_criteria: str = ""
     origin: ActionItemOrigin = ActionItemOrigin()
     parent_id: str | None = None
+    # One record for every kind of work (ruling 2): ``epic``, ``story`` or
+    # ``ticket``. A story holds tickets as subtasks (``parent_id``).
+    kind: str = "ticket"
+    # In Ideas: off the board and out of every count until promoted. An idea
+    # has no parent; a record with subtasks cannot be one.
+    idea: bool = False
     labels: list[str] = []
     dueDate: str = ""
     scheduledStart: str = ""
@@ -644,6 +650,37 @@ class ActionItemDeleteArgs(BaseModel):
     expected_project_id: str | None = None
 
 
+class ActionItemsGroupIntoStoryArgs(BaseModel):
+    """Group existing tickets into a new story, in one write (C-107, ruling 2).
+
+    Creates one record of kind ``story`` in ``project_id`` ("" = no project)
+    titled ``title``, in column ``status`` (empty: the board's start column),
+    and makes every ticket of ``item_ids`` its subtask. Each ticket keeps its
+    id, alias, history and discussion. Refused as a whole, writing nothing,
+    when a ticket is missing, of another project, in Ideas, or a story with
+    subtasks of its own (one level), changed since ``expected_updated_at``,
+    or already in a story without ``expected_parent_ids`` naming it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    project_id: StrictStr = ""
+    title: StrictStr
+    item_ids: list[StrictStr]
+    status: StrictStr = ""
+    # The snapshot the person picked from: each ticket's ``updatedAt`` as
+    # seen. A ticket stored with another stamp is refused (a repeat submit
+    # included). Omitted for a ticket: not fenced.
+    expected_updated_at: dict[StrictStr, StrictInt] = {}
+    # Explicit intent to move a ticket out of the story it is in: its current
+    # parent id. Without it, a ticket that already has a story is refused.
+    expected_parent_ids: dict[StrictStr, StrictStr] = {}
+
+
+class ActionItemsGroupIntoStoryResult(BaseModel):
+    story: ActionItem
+    items: list[ActionItem] = []
+
+
 class ActionTrack(BaseModel):
     """A track (epic/category) inside one project. Non-rebuildable product data.
 
@@ -721,6 +758,9 @@ class ActionColumn(BaseModel):
     kind: str
     colour: str = ""
     position: int
+    # "Count in metrics": off leaves the column's tickets on the board and out
+    # of every count (board header, quick pills, scope counts, Overview, reports).
+    counts_in_metrics: bool = True
 
 
 class ActionColumnsResult(BaseModel):
@@ -743,6 +783,7 @@ class ActionColumnCreateArgs(BaseModel):
     name: StrictStr
     kind: StrictStr
     colour: StrictStr = ""
+    counts_in_metrics: StrictBool = True
 
 
 class ActionColumnUpdateArgs(BaseModel):
@@ -753,6 +794,7 @@ class ActionColumnUpdateArgs(BaseModel):
     name: StrictStr | None = None
     kind: StrictStr | None = None
     colour: StrictStr | None = None
+    counts_in_metrics: StrictBool | None = None
 
 
 class ActionColumnsReorderArgs(BaseModel):

@@ -1,7 +1,8 @@
 // Opening a ticket (Earl 2026-11-25, mock-ups v3 and v4): ONE action,
 // `openTicket(id, target)`, called by the list, the board and the Overview
 // widget. The default target is the right rail (fixed, as ruled: no
-// remembered preference); Ctrl+click or a middle click asks for the pop-up.
+// remembered preference); Ctrl+click, a middle click or a double-click (v27,
+// C-118) asks for the pop-up.
 // In the rail, the board keeps one ticket tab and swaps it as another ticket
 // is clicked; a ticket's row or card stays collapsed and is outlined as the
 // open one. The pop-up renders through the single centralized OverlayHost
@@ -14,6 +15,7 @@ import {
   openOverlay,
   registerTicketOpener,
   subscribeOverlayHostMount,
+  useLayoutPortOptional,
   useOpenTaskTabReplacing,
   type CloseOverlayOptions,
   type PersistedActionItem,
@@ -27,6 +29,35 @@ export type TicketTarget = "rail" | "popup";
 /** Where a click asks to open: Ctrl (or Cmd) or the middle button ask for the pop-up. */
 export function ticketTargetOf(event: Pick<ReactMouseEvent, "ctrlKey" | "metaKey" | "button">): TicketTarget {
   return alternateLinkTarget(event) ? "popup" : "rail";
+}
+
+/**
+ * The second click of a double-click: the first already opened the rail tab,
+ * so this one opens nothing (the double-click that follows opens the pop-up).
+ */
+export function isRepeatTicketClick(event: Pick<ReactMouseEvent, "detail">): boolean {
+  return event.detail > 1;
+}
+
+/** The ticket a double-click is opening right now (read by `useOpenTicket`). */
+let doubleClickTicket: string | null = null;
+
+/**
+ * A double-click on a ticket row or card (v27, C-118): open the ticket as the
+ * pop-up dialog. The single click before it opened the ticket's rail tab; the
+ * pop-up takes that tab as its origin, so Close, Esc or Dock return to it.
+ */
+export function openTicketOnDoubleClick(
+  id: string,
+  onOpen: (id: string, target: TicketTarget, from: Element | null) => void,
+  from: Element | null,
+): void {
+  doubleClickTicket = id;
+  try {
+    onOpen(id, "popup", from);
+  } finally {
+    doubleClickTicket = null;
+  }
 }
 
 // --- The cue (the travelling outline) ---------------------------------------
@@ -60,6 +91,8 @@ export function publishTicketOpenCue(cue: TicketOpenCue): void {
 
 /** The rail ticket tab the board opened last: the next click swaps it (one per window). */
 let railTab: string | null = null;
+/** The ticket that tab shows. */
+let railTicket: string | null = null;
 
 type RailDoor = (taskRef: string, replacing: string | null, threadId?: string) => string | null;
 /** The rail doors of the mounted boards (each bound to the workbench layout); the latest opens. */
@@ -70,6 +103,7 @@ function openInRailDoor(door: RailDoor, id: string, taskRef: string, from: Eleme
   if (!surfaceId) return "fallback";
   closeTicketPopup({ restoreFocus: false });
   railTab = surfaceId;
+  railTicket = id;
   publishTicketOpenCue({ taskId: id, taskRef, target: "rail", from, surfaceId });
   return "rail";
 }
@@ -227,9 +261,33 @@ export function closeTicketPopupToOrigin(current: TicketPopupState, from: Elemen
   }
 }
 
+/** True when the pop-up can go to the right rail: back to its tab, or into the board's rail tab. */
+export function canDockTicketPopup(current: TicketPopupState): boolean {
+  return Boolean(current.origin) || Boolean(current.taskRef && railDoors.length > 0);
+}
+
+/**
+ * Dock in right rail (v27, C-119): a pop-up opened from a rail tab goes back
+ * to it; one with no tab of its own opens in the board's rail tab (swapping
+ * it, as a click does) and the pop-up closes. False when there is no rail.
+ */
+export function dockTicketPopup(current: TicketPopupState, from: Element | null = null): boolean {
+  if (popup !== current) return false;
+  if (current.origin) {
+    closeTicketPopupToOrigin(current, from);
+    return true;
+  }
+  const door = railDoors[railDoors.length - 1];
+  if (!door || !current.taskRef) return false;
+  return openInRailDoor(door, current.taskId, current.taskRef, from) === "rail";
+}
+
 /** "Keep tab open" (the frame's menu, or double-click the tab): the next ticket opens a new tab. */
 export function keepTicketTabOpen(surfaceId: string): void {
-  if (railTab === surfaceId) railTab = null;
+  if (railTab === surfaceId) {
+    railTab = null;
+    railTicket = null;
+  }
 }
 
 /** False only for the one rail tab the next ticket click would replace. */
@@ -266,6 +324,7 @@ export type OpenTicket = (id: string, target?: TicketTarget, from?: Element | nu
  */
 export function useOpenTicket({ items, onOpened, fallback }: OpenTicketOptions): OpenTicket {
   const openInRail = useOpenTaskTabReplacing();
+  const layout = useLayoutPortOptional();
   // This board's rail door serves `openTicket` callers that have no layout of their own (links).
   useEffect(() => {
     if (!openInRail) return;
@@ -278,11 +337,19 @@ export function useOpenTicket({ items, onOpened, fallback }: OpenTicketOptions):
   return useCallback<OpenTicket>((id, target = "rail", from = null, threadId) => {
     const ticket = items.find((item) => item.id === id) ?? readActionBoardItems().find((item) => item.id === id);
     onOpened?.(id);
+    // A double-click: the click before it put this ticket in the rail tab, which the pop-up returns to.
+    const tab = railTab;
+    if (target === "popup" && ticket && doubleClickTicket === id && tab && railTicket === id && layout) {
+      if (openTicketPopup(ticket, { surfaceId: tab, focus: () => layout.focusSurface(tab) })) {
+        publishTicketOpenCue({ taskId: ticket.id, taskRef: ticket.ref ?? null, target: "popup", from, surfaceId: null });
+        return "popup";
+      }
+    }
     if (target === "popup" && ticket && openLinkedTicketPopup(ticket, from)) return "popup";
     if (ticket?.ref && openInRail) return openInRailDoor(openInRail, id, ticket.ref, from, threadId);
     fallback?.(id);
     return "fallback";
-  }, [fallback, items, onOpened, openInRail]);
+  }, [fallback, items, layout, onOpened, openInRail]);
 }
 
 /**
@@ -312,6 +379,8 @@ registerTicketOpener(openTicket, () => closeTicketPopup({ restoreFocus: false })
 /** Tests only. */
 export function resetTicketOpenForTest(): void {
   railTab = null;
+  railTicket = null;
+  doubleClickTicket = null;
   railDoors.length = 0;
   popup = null;
   popupVersion = 0;

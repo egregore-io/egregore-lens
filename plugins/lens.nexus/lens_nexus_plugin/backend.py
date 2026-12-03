@@ -2480,14 +2480,20 @@ class NexusBackend:
             **({"captured_scope": captured} if captured else {}),
         )
         metadata = payload.get("metadata", {}) if isinstance(payload, dict) else {}
-        lens = metadata.get("lens", {}) if isinstance(metadata, dict) else {}
-        if not isinstance(lens, dict):
+        if not isinstance(metadata, dict):
             return {}
-        return {
-            key: value.strip()
-            for key in ("project", "role", "jobRole")
-            if isinstance((value := lens.get(key)), str) and value.strip()
-        }
+        out: dict[str, str] = {}
+        lens = metadata.get("lens")
+        if isinstance(lens, dict):
+            for key in ("project", "role"):
+                value = lens.get(key)
+                if isinstance(value, str) and value.strip():
+                    out[key] = value.strip()
+        # Neutral role key shared with Gateway MCP ACL (T-646).
+        top_role = metadata.get("role")
+        if isinstance(top_role, str) and top_role.strip():
+            out["jobRole"] = top_role.strip()
+        return out
 
     async def _patch_lens_agent_affordances(
         self, agent_ref: str, values: dict[str, str | None], captured=None
@@ -4802,7 +4808,7 @@ class NexusBackend:
     async def set_agent_job_role(
         self, body: NexusSetAgentJobRoleArgs, app_handle: "AppHandle"
     ) -> NexusSetAgentJobRoleResult:
-        """Persist or clear Lens metadata.lens.jobRole without touching Gateway auth role."""
+        """Persist or clear neutral metadata.role without touching Gateway auth role."""
         target_ref = body.agent_ref.strip()
         if not target_ref:
             raise PluginCommandError("agentRef must not be empty", kind="user")
@@ -4814,10 +4820,10 @@ class NexusBackend:
             if client.configured_gateway
             else None
         )
-        await self._patch_lens_agent_affordances(
-            target_ref,
-            {"jobRole": clean_role},
-            captured=captured,
+        await self._patch_json(
+            f"/api/v1/agents/{quote(target_ref, safe='')}/metadata",
+            {"metadata": {"role": clean_role}},
+            **({"captured_scope": captured} if captured is not None else {}),
         )
         return NexusSetAgentJobRoleResult(
             ok=True,

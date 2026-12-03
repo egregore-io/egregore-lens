@@ -100,6 +100,21 @@ describe("a click on a row", () => {
     release();
   });
 
+  it("double-click opens the dialog; its second click opens nothing again (v27 C-118)", () => {
+    const items = [ticket("todo", { title: "First" })];
+    registerTicketPopupOverlay();
+    const release = registerOverlayHostMount();
+    render(<Tab items={items} />);
+    const row = screen.getByRole("button", { name: "Open T-1 First" });
+    fireEvent.click(row, { detail: 1 });
+    expect(openInRail).toHaveBeenCalledTimes(1);
+    fireEvent.click(row, { detail: 2 });
+    expect(openInRail).toHaveBeenCalledTimes(1);
+    fireEvent.doubleClick(row);
+    expect(readTicketPopup()).toMatchObject({ taskId: "t1", taskRef: "T-1" });
+    release();
+  });
+
   it("opens the parent crumb in the rail independently of the child", () => {
     const story = ticket("todo", { id: "s", title: "Story" });
     const child = ticket("in_review", { parent_id: "s", title: "Kid", labels: ["type:bug", "infra"] });
@@ -108,7 +123,7 @@ describe("a click on a row", () => {
     expect(row.closest("[data-group]")?.getAttribute("data-group")).toBe("in_review");
     expect(within(row).getByText("infra")).toBeTruthy();
     expect(within(row).queryByText("type:bug")).toBeNull();
-    fireEvent.click(within(row).getByRole("button", { name: /parent T-1/i }));
+    fireEvent.click(within(row).getByRole("button", { name: /story T-1/i }));
     expect(openInRail).toHaveBeenCalledOnce();
     expect(openInRail).toHaveBeenCalledWith("T-1", null);
   });
@@ -163,7 +178,8 @@ describe("the summary strip and groups", () => {
     expect(screen.getByText("Ticket 1")).toBeTruthy();
     fireEvent.click(toolbar.getByRole("button", { name: "Clear filters" }));
     expect(document.querySelectorAll(".lens-abl-row")).toHaveLength(3);
-    expect(toolbar.queryAllByRole("button", { pressed: true })).toHaveLength(0);
+    // C-097: with no quick filter chosen, "All" is the pressed pill.
+    expect(toolbar.queryAllByRole("button", { pressed: true }).map((button) => button.getAttribute("aria-label"))).toEqual(["All: 3 counted"]);
   });
 
   it("highlights only the selected quick filter and clears it on a second click", () => {
@@ -177,7 +193,8 @@ describe("the summary strip and groups", () => {
       expect(toolbar.queryAllByRole("button", { pressed: true })).toEqual([chip]);
     }
     fireEvent.click(toolbar.getByRole("button", { name: /stale/ }));
-    expect(toolbar.queryAllByRole("button", { pressed: true })).toHaveLength(0);
+    // C-097: clearing the quick filter presses "All" again.
+    expect(toolbar.queryAllByRole("button", { pressed: true }).map((button) => button.getAttribute("aria-label"))).toEqual(["All: 2 counted"]);
     expect(screen.getByText("Ticket 1")).toBeTruthy();
   });
 
@@ -239,7 +256,7 @@ describe("the Board card", () => {
     const card = screen.getByRole("button", { name: "Open T-2 Child" });
     expect(card.closest("[data-column]")?.getAttribute("data-column")).toBe("in_progress");
     expect(within(card).getByText("gateway")).toBeTruthy();
-    const crumb = within(card).getByRole("button", { name: /parent T-1/i });
+    const crumb = within(card).getByRole("button", { name: /story T-1/i });
     fireEvent.click(crumb);
     fireEvent.click(crumb, { metaKey: true });
     fireEvent(crumb, new MouseEvent("auxclick", { bubbles: true, button: 1 }));

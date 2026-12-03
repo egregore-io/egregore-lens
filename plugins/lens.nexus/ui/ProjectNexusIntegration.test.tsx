@@ -9,6 +9,7 @@ import { agentAttentionEndpoint, reportLaneAttention } from "./laneAttention";
 import { NexusStore, type NexusSnapshot } from "./store";
 import type { NexusMember, NexusStatus, NexusThread } from "./model";
 import { ProjectWidgetManagerContext } from "@/ui/design/primitives/projectWidgetSlots";
+import { ProjectLinkPickerHostContext, type ProjectLinkPickerHost } from "@/ui/features/projects/rail/projectLinkPickerHost";
 import type {
   PluginContext,
   ProjectIntegrationRuntimeLink,
@@ -320,10 +321,11 @@ describe("Nexus project integration: threads", () => {
     expect(listed.threads[0]!.resolution).toEqual({ state: "unavailable", reason: "Nexus is not connected" });
   });
 
-  it("lists linked channels first, then agents, with channel terminology throughout", () => {
+  // v27 project bar (C-019, C-020): the fleet (agents) first, then channels.
+  it("lists linked agents first, then channels, with channel terminology throughout", () => {
     render(view({ runtimeLinkActions: fakeActions() }));
     expect(screen.getAllByRole("region").map(region => region.getAttribute("aria-label"))).toEqual([
-      "Linked channels", "Linked agents",
+      "Linked agents", "Linked channels",
     ]);
     expect(document.body.textContent).toContain("No channels linked");
     expect(document.body.textContent).not.toMatch(/thread/i);
@@ -522,6 +524,86 @@ describe("Nexus project integration: where the link chooser opens (T-201)", () =
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Link an agent or channel" })).toBeNull());
     openPicker();
     expect(chooser().getAttribute("data-align")).toBe("start");
+  });
+});
+
+// T-33 (C-021 to C-025): in the project bar the same chooser also links an
+// agent session, says where each item already is, and Unlink offers Undo.
+describe("Nexus project integration: the project bar's chooser (host sessions)", () => {
+  function barHost(overrides: Partial<ProjectLinkPickerHost> = {}): ProjectLinkPickerHost {
+    return {
+      projectId: "project-7",
+      projectName: "Lens",
+      sessions: [
+        { id: "s-gw", title: "Gateway fix", detail: "2h ago", running: false, linked: false, alsoIn: ["Nexus"] },
+        { id: "s-own", title: "Rail work", detail: "running", running: true, linked: true, linkedLabel: "In this project", alsoIn: [] },
+      ],
+      linkSession: vi.fn(async () => ({ ok: true, text: "Linked Gateway fix. It stays in its own project too." })),
+      alsoIn: (kind, _source, targetId) => (kind === "nexus-agent" && targetId === "a_ada" ? ["Nexus"] : []),
+      ...overrides,
+    };
+  }
+  function renderInBar(host: ProjectLinkPickerHost, runtimeLinks: ProjectIntegrationRuntimeLink[] = []) {
+    const ui = fakeUi({
+      members: [member({ name: "Ada", agentId: "a_ada", sessionId: "s1" }), member({ name: "Bo", agentId: "a_bo", sessionId: "s2" })],
+      threads: [{ name: "release", members: [], lastAt: 1 }],
+    });
+    render(
+      <ProjectLinkPickerHostContext.Provider value={host}>
+        {view({ ui, runtimeLinkActions: fakeActions(), runtimeLinks })}
+      </ProjectLinkPickerHostContext.Provider>,
+    );
+  }
+
+  it("lists Agents, Channels and Sessions, marks an item in another project, and disables what is already here", () => {
+    renderInBar(barHost());
+    fireEvent.click(screen.getByRole("button", { name: "Link an agent, channel or session" }));
+    const chooser = screen.getByRole("dialog", { name: "Link an agent, channel or session" });
+    expect(within(chooser).getAllByRole("group").map(group => group.getAttribute("aria-label"))).toEqual(["Agents", "Channels", "Sessions"]);
+    const ada = within(within(chooser).getByRole("group", { name: "Agents" })).getByRole("option", { name: "Ada" });
+    expect(ada.textContent).toContain("also in Nexus");
+    expect(ada.getAttribute("aria-description")).toContain("also in Nexus");
+    const sessions = within(chooser).getByRole("group", { name: "Sessions" });
+    expect(within(sessions).getByRole("option", { name: "Gateway fix" }).textContent).toContain("also in Nexus");
+    const ownRow = within(sessions).getByRole("option", { name: "Rail work" });
+    expect(ownRow.hasAttribute("disabled")).toBe(true);
+    expect(ownRow.textContent).toContain("In this project");
+    expect(chooser.textContent).toContain("Linking does not move an agent session. It can belong to more than one project.");
+  });
+
+  it("links an agent session through the host and says it stays in its own project", async () => {
+    const host = barHost();
+    renderInBar(host);
+    fireEvent.click(screen.getByRole("button", { name: "Link an agent, channel or session" }));
+    fireEvent.click(within(screen.getByRole("group", { name: "Sessions" })).getByRole("option", { name: "Gateway fix" }));
+    await waitFor(() => expect(host.linkSession).toHaveBeenCalledWith("s-gw"));
+    expect(await screen.findByText("Linked Gateway fix. It stays in its own project too.")).toBeTruthy();
+  });
+
+  it("heads the bar's agent list with the host's FLEET label (no Agents title) and puts channels after it with a count", () => {
+    renderInBar(barHost(), [agentLink("a_ada"), runtimeLink("nexus-thread", "release")]);
+    expect(screen.queryByRole("heading", { name: "Agents" })).toBeNull();
+    expect(screen.getByRole("heading", { name: /^Channels/ }).textContent).toMatch(/Channels\s*1/);
+  });
+});
+
+describe("Nexus project integration: Unlink with Undo (C-025)", () => {
+  it("unlinks only the association, says the agent stays, and Undo links it again", async () => {
+    const actions = fakeActions();
+    render(view({
+      ui: fakeUi({ members: [member({ name: "ada", agentId: "a_ada", sessionId: "s_ada" })] }),
+      runtimeLinks: [agentLink("a_ada")],
+      runtimeLinkActions: actions,
+    }));
+    openActions("ada");
+    fireEvent.click(screen.getByRole("menuitem", { name: "Unlink" }));
+    expect(await screen.findByText("Unlinked ada. The agent itself stays.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(actions.add).toHaveBeenCalledWith(expect.objectContaining({
+      kind: "nexus-agent", source: GATEWAY, targetId: "a_ada",
+    })));
+    expect(await screen.findByText("Linked ada again.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
   });
 });
 
@@ -1078,7 +1160,7 @@ describe("Nexus project integration: expanded project hub (Nexus tab)", () => {
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("loops_list", {
       project: "project-7", targets: ["agent:a_mel", "agent:mel", "thread:thread-one"], gatewayUrl: GATEWAY,
     }));
-    expect(screen.getByRole("button", { name: "New loop" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "New job" })).toBeTruthy();
     expect(screen.queryByRole("region", { name: "Linked channels" })).toBeNull();
   });
 });
@@ -1644,6 +1726,43 @@ describe("Nexus project integration: fleet source", () => {
     await vi.waitFor(() => {
       expect(setAgentJobRole).toHaveBeenCalledWith("a_ada", "reviewer", GATEWAY);
     });
+  });
+
+  it("reports activity='waiting' on fleet rows from live lane attention and notifies fleet subscribers (C-014)", () => {
+    const ada = member({
+      agentId: "a_ada",
+      name: "ada",
+      sessionId: "s1",
+      presence: "busy",
+    });
+    const ui = fakeUi({ members: [ada], sourceEpoch: 1, rosterEpoch: 1 });
+    const binding = createProjectNexusIntegrationBinding(ui);
+    const links = [agentLink("a_ada")];
+    const listener = vi.fn();
+    const unsub = binding.fleet!.subscribe(listener);
+
+    try {
+      expect(binding.fleet!.getSnapshot(links)?.[0]?.activity).toBe("working");
+
+      const settle = reportLaneAttention(agentAttentionEndpoint(GATEWAY, ada)!, "waiting", 1);
+      try {
+        expect(listener).toHaveBeenCalledTimes(1);
+        expect(binding.fleet!.getSnapshot(links)?.[0]?.activity).toBe("waiting");
+
+        // Failed roster refresh must not report live waiting activity.
+        const staleBinding = createProjectNexusIntegrationBinding(
+          fakeUi({ members: [ada], errors: { members: "roster unavailable" } }),
+        );
+        expect(staleBinding.fleet!.getSnapshot(links)?.[0]?.activity).toBeUndefined();
+      } finally {
+        settle();
+      }
+
+      expect(listener).toHaveBeenCalledTimes(2);
+      expect(binding.fleet!.getSnapshot(links)?.[0]?.activity).toBe("working");
+    } finally {
+      unsub();
+    }
   });
 });
 

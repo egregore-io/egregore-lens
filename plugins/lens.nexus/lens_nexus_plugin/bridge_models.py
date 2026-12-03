@@ -203,8 +203,9 @@ class NexusMember(_Camel):
     # Humans have no harness — agent absent on human rows (Earl registered as
     # a human via login). Defaults to "human" when kind is human, else "other".
     agent: str | None = None
-    # Lens-owned affordances joined from agent metadata.lens after the raw
-    # Gateway roster is read.
+    # Agent affordances joined from agent metadata after the raw Gateway
+    # roster is read (metadata.lens.* for launch labels; neutral metadata.role
+    # for job_role / jobRole).
     role: str | None = None
     project: str | None = None
     job_role: str | None = Field(
@@ -235,8 +236,9 @@ class NexusAgent(_Camel):
     name: str
     tier: str | None = None
     disabled: bool
-    # Lens-owned presentation labels. These are populated from
-    # GET /agents/:id/metadata, never from the transport identity envelope.
+    # Presentation and role labels populated from GET /agents/:id/metadata
+    # (metadata.lens.* for launch labels; neutral metadata.role for job_role),
+    # never from the transport identity envelope.
     role: str | None = None
     project: str | None = None
     job_role: str | None = Field(

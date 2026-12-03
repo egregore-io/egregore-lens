@@ -71,6 +71,9 @@ export type {
   ActionColumnKind,
   ActionColumnsResult,
   ActionColumnUpdateInput,
+  ActionItemKind,
+  ActionItemsGroupIntoStoryInput,
+  ActionItemsGroupIntoStoryResult,
   BuiltInActionStatus,
   ActionItemAssignee,
   ActionItemAssociationsResult,
@@ -99,3 +102,9 @@ export type {
   ActionTrackUpdateInput,
   PersistedActionItem,
 } from "../implementations/tauriDomains";
+
+export type {
+  ProjectSkillFile,
+  ProjectSkillFileVersion,
+  ProjectSkillFileVersionBody,
+} from "../implementations/projectSkillFiles";

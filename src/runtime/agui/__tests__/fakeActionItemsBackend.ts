@@ -174,6 +174,7 @@ export function domainActionItemsRuntime(): LensActionItemsRuntime {
     reorderColumns: domain.reorderActionColumns,
     deleteColumn: domain.deleteActionColumn,
     setColumnFallback: domain.setActionColumnFallback,
+    groupIntoStory: domain.groupActionItemsIntoStory,
     listDecisions: domain.listActionDecisions,
     createDecision: domain.createActionDecision,
       updateDecisionMetadata: domain.updateActionDecisionMetadata,
@@ -235,6 +236,8 @@ export function createFakeActionItemsBackend() {
   /** action_item_updates: newest first by insertion / clock. */
   const updates = new Map<string, ActionItemUpdate[]>();
   const updateCounter = { value: 0 };
+  /** Scopes a test gave columns of their own (anything else reads the built-ins). */
+  const columns = new Map<string, ReturnType<typeof builtInColumns>>();
 
   function projectItemUpdates(item: PersistedActionItem): PersistedActionItem {
     const list = updates.get(item.id) ?? [];
@@ -287,6 +290,8 @@ export function createFakeActionItemsBackend() {
     failDelete: null as Error | null,
     holdDeletes: false,
     heldDeletes: [] as Array<() => void>,
+    holdGroups: false,
+    heldGroups: [] as Array<() => void>,
     /** Every command received, in order (to prove what was and was not called). */
     calls: [] as Array<{ command: string; args: Record<string, unknown> }>,
     /** When set, projects.action_decisions_list rejects with it. */
@@ -636,7 +641,21 @@ export function createFakeActionItemsBackend() {
       // columns, Todo as the start column (the board's columns are then read,
       // so "done" resolves to the scope's done-kind column).
       case "projects.action_columns_list": {
-        return builtInColumns(typeof args.project_scope === "string" ? args.project_scope : "");
+        const scope = typeof args.project_scope === "string" ? args.project_scope : "";
+        return clone(columns.get(scope) ?? builtInColumns(scope));
+      }
+      // As action_columns.py's update, for the flags a test changes (name, colour, count in metrics).
+      case "projects.action_column_update": {
+        const scope = typeof args.project_scope === "string" ? args.project_scope : "";
+        const board = clone(columns.get(scope) ?? builtInColumns(scope));
+        const column = board.columns.find((entry) => entry.id === args.id);
+        if (!column) fail(command, `column not found on this board: ${String(args.id)}`);
+        if (typeof args.name === "string") column.name = args.name;
+        if (typeof args.colour === "string") column.colour = args.colour;
+        if (typeof args.counts_in_metrics === "boolean") column.counts_in_metrics = args.counts_in_metrics;
+        columns.set(scope, board);
+        emitFrame("action_items_changed", { kind: "column", change: "updated", projectScope: scope, columnId: column.id });
+        return clone(board);
       }
       case "projects.list_projects": {
         state.projectListCalls += 1;
@@ -720,6 +739,43 @@ export function createFakeActionItemsBackend() {
             : {}),
         });
         return projectItemUpdates(item);
+      }
+      // As action_items.py: one write, refused as a whole.
+      case "projects.action_items_group_into_story": {
+        const projectId = String(args.project_id ?? "");
+        const title = String(args.title ?? "").trim();
+        const ids = Array.isArray(args.item_ids) ? args.item_ids.map(String) : [];
+        if (!title) fail(command, "story title cannot be empty");
+        if (!ids.length) fail(command, "pick at least one ticket to group into a story");
+        for (const id of ids) {
+          const item = table.get(id);
+          if (!item) fail(command, `ticket not found: ${id}`);
+          if ((item.egregoreProjectId ?? "") !== projectId) fail(command, `${item.ref ?? id} is in another project: a story holds tickets of its own project`);
+          if (item.idea) fail(command, `${item.ref ?? id} is in Ideas: promote it first`);
+          const seen = (args.expected_updated_at as Record<string, number> | undefined)?.[id];
+          if (seen !== undefined && item.updatedAt !== seen) fail(command, `${item.ref ?? id} changed since you picked it: nothing was grouped. Review it and pick again.`);
+          if (item.parent_id && (args.expected_parent_ids as Record<string, string> | undefined)?.[id] !== item.parent_id) {
+            fail(command, `${item.ref ?? id} is already in a story: nothing was grouped`);
+          }
+        }
+        if (state.holdGroups) await new Promise<void>((resolve) => state.heldGroups.push(resolve));
+        state.clock += 1000;
+        const storyId = `story-${state.clock}`;
+        const story = {
+          ...clone(table.get(ids[0]!)!),
+          id: storyId, ref: null, title, description: "", kind: "story", idea: false, parent_id: null,
+          status: typeof args.status === "string" && args.status ? args.status : "todo",
+          createdAt: state.clock, updatedAt: state.clock, statusChangedAt: state.clock, completedAt: null, labels: [],
+        } as PersistedActionItem;
+        table.set(storyId, story);
+        const items = ids.map((id) => {
+          const previous = table.get(id)!;
+          const next = { ...previous, parent_id: storyId, updatedAt: Math.max(state.clock, previous.updatedAt + 1) };
+          table.set(id, next);
+          return projectItemUpdates(next);
+        });
+        emitFrame("action_items_changed", { id: storyId, created: true, grouped: ids });
+        return { story: projectItemUpdates(story), items };
       }
       case "projects.action_item_updates_list": {
         const itemId = String(args.item_id ?? "").trim();
@@ -1014,6 +1070,7 @@ export function createFakeActionItemsBackend() {
   return {
     channels,
     table,
+    columns,
     tracks,
     projects,
     decisions,
@@ -1037,6 +1094,9 @@ export function createFakeActionItemsBackend() {
     },
     releaseHeld(count = Number.POSITIVE_INFINITY) {
       for (const resolve of state.held.splice(0, count)) resolve();
+    },
+    releaseHeldGroups(count = Number.POSITIVE_INFINITY) {
+      for (const resolve of state.heldGroups.splice(0, count)) resolve();
     },
     releaseHeldDeletes(count = Number.POSITIVE_INFINITY) {
       for (const resolve of state.heldDeletes.splice(0, count)) resolve();
@@ -1093,6 +1153,7 @@ export function createFakeActionItemsBackend() {
     reset() {
       channels.clear();
       table.clear();
+      columns.clear();
       state.listCalls = 0;
       state.updateCalls = [];
       state.hold = false;
@@ -1103,6 +1164,8 @@ export function createFakeActionItemsBackend() {
       state.failTrackList = null;
       state.failDelete = null;
       state.holdDeletes = false;
+      state.holdGroups = false;
+      state.heldGroups = [];
       state.heldDeletes = [];
       state.trackListCalls = 0;
       state.holdTracks = false;

@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { ArrowLeft, ChevronDown, Circle, Download, Ellipsis, FileText, HardDrive, Pencil, Play, Plus, SearchCheck, Trash2, TriangleAlert } from "lucide-react";
+import { ArrowLeft, ChevronDown, Circle, Download, Ellipsis, FileText, HardDrive, Pencil, Play, Plus, Repeat2, SearchCheck, Trash2, TriangleAlert } from "lucide-react";
 import { DropdownMenu } from "radix-ui";
 import { Delivery, KindMark, LoopInspector, Target, Toggle } from "./LoopInspector";
 import { LoopDialog, LoopEditor } from "./LoopDialog";
@@ -55,7 +55,7 @@ function writeScopeFolds(scope: string, choices: FoldChoices): void {
   flushStorage();
 }
 
-const COLUMN_LABELS = ["On", "Loop", "Target", "Delivery", "When", "Last run", "History", "Next", "Made by", "Last change", ""] as const;
+const COLUMN_LABELS = ["On", "Job", "Target", "Delivery", "When", "Last run", "History", "Next", "Made by", "Last change", ""] as const;
 
 function LoopGroup({ id, title, count, meta, expanded, onSetFolded, showLabels, children }: {
   id: string;
@@ -108,6 +108,9 @@ export type LoopsPageProps = {
   wakeTargets?: readonly string[];
   gatewayUrl?: string;
   onDashboard?: () => void;
+  /** Project mode (v23 C-007/C-008): show only this project's jobs, with an
+   *  "All jobs" door to the machine-wide list instead of its Global group. */
+  onOpenAllJobs?: () => void;
 };
 
 type Inspect = (log?: boolean) => void;
@@ -172,8 +175,10 @@ export function LoopsPage(props: LoopsPageProps) {
   return <LoopsView key={props.projectId ? JSON.stringify([props.projectId, props.gatewayUrl]) : "global"} {...props} />;
 }
 
-function LoopsView({ backend, projectId, targets = [], wakeTargets = targets, gatewayUrl, onDashboard }: LoopsPageProps) {
-  const { data, globalData, error, refresh } = useLoopsList(backend, projectId, targets, gatewayUrl);
+function LoopsView({ backend, projectId, targets = [], wakeTargets = targets, gatewayUrl, onDashboard, onOpenAllJobs }: LoopsPageProps) {
+  const { data, globalData: listedGlobal, error, refresh } = useLoopsList(backend, projectId, targets, gatewayUrl);
+  // With an All jobs door, machine-wide jobs live behind it, not in this list.
+  const globalData = projectId && onOpenAllJobs ? null : listedGlobal;
   const foldScope = projectId ?? "global";
   const sectionBaseId = useId();
   const [folded, setFolded] = useState<FoldChoices>(() => readScopeFolds(foldScope));
@@ -293,23 +298,24 @@ function LoopsView({ backend, projectId, targets = [], wakeTargets = targets, ga
   const noProjectRows = groups.length + foundShown.length === 0;
   return <div className="nxl-shell">
     <div className="nxl-split" data-inspecting={!!inspected}>
-      <main className="nxl-main" aria-label="Loops">
+      <main className="nxl-main" aria-label="Jobs">
         <div className="nxl-body">
-          {!projectId && <div className="nxl-crumb">{onDashboard && <button className="nxl-btn" onClick={onDashboard}><ArrowLeft size={13} />Dashboard</button>}<h1>Loops</h1></div>}
+          {!projectId && <div className="nxl-crumb">{onDashboard && <button className="nxl-btn" onClick={onDashboard}><ArrowLeft size={13} />Dashboard</button>}<h1>Jobs</h1></div>}
           <div className="nxl-top">
-            {data && <div className="nxl-summary" aria-label="Loop totals">
+            {data && <div className="nxl-summary" aria-label="Job totals">
               <span><i className="nxl-dot" /><b>{loops.filter(r => r.enabled === true).length}</b> on</span>
               <span><Circle size={10} /><b>{loops.filter(r => r.enabled === false).length}</b> off</span>
               <span><SearchCheck size={14} /><b>{found.length}</b> found</span>
               {needsAttention > 0 && <span className="nxl-warn"><TriangleAlert size={14} />{needsAttention} needs attention</span>}
               {next && <span className="nxl-next-summary">Next <KindMark kind={next.kind} /><b>{loopTime(next.next_run)}</b> {next.name}</span>}
             </div>}
-            <button className="nxl-btn nxl-primary" onClick={() => setEditor("new")}><Plus size={15} />New loop</button>
+            {projectId && onOpenAllJobs && <button className="nxl-btn" onClick={onOpenAllJobs}><Repeat2 size={15} />All jobs</button>}
+            <button className="nxl-btn nxl-primary" onClick={() => setEditor("new")}><Plus size={15} />New job</button>
           </div>
-          {offline && <p role="status" className="nxl-notice">Nexus loops companion is offline. The daemon companion must be running to execute fallback loops.</p>}
+          {offline && <p role="status" className="nxl-notice">Nexus loops companion is offline. The daemon companion must be running to run fallback jobs.</p>}
           {error && <p role="alert" className="nxl-error">{error} <button className="nxl-btn" onClick={() => void refresh()}>Retry</button></p>}
           {feedback.text && !activeDeletion && <p role={feedback.failed ? "alert" : "status"} className={feedback.failed ? "nxl-error" : "nxl-notice"}>{feedback.text}</p>}
-          {!data && !error && <p role="status">Reading loops…</p>}
+          {!data && !error && <p role="status">Reading jobs…</p>}
           {data && <>
             {filterPool.length > 0 && <div className="nxl-filters">
               <div role="group" aria-label="Filter by agent"><small>Agent</small>
@@ -333,7 +339,7 @@ function LoopsView({ backend, projectId, targets = [], wakeTargets = targets, ga
               expanded={!isFolded("found")} onSetFolded={next => setSectionFolded("found", next)} showLabels={firstExpandedSection === "found"}>
               <ul>{foundShown.map(row => <FoundRow key={row.id} row={row} inspect={log => inspect(row.id, log)} />)}</ul>
             </LoopGroup>}
-            {projectId && noProjectRows && !hasActiveFilter && <p className="nxl-empty">No loops for this project.</p>}
+            {projectId && noProjectRows && !hasActiveFilter && <p className="nxl-empty">No jobs for this project.</p>}
             {globalShownCount > 0 && <LoopGroup id={`${sectionBaseId}-global`} title="Global" count={globalShownCount} meta="Machine-wide"
               expanded={!isFolded("global")} onSetFolded={next => setSectionFolded("global", next)} showLabels={firstExpandedSection === "global"}>
               <ul>
@@ -343,7 +349,7 @@ function LoopsView({ backend, projectId, targets = [], wakeTargets = targets, ga
               </ul>
             </LoopGroup>}
             {noProjectRows && globalShownCount === 0 && (hasActiveFilter || !projectId) && <p className="nxl-empty">{filterPool.length
-              ? "No loops match these filters." : "No loops found on this machine."}</p>}
+              ? "No jobs match these filters." : "No jobs found on this machine."}</p>}
           </>}
         </div>
       </main>
@@ -358,9 +364,9 @@ function LoopsView({ backend, projectId, targets = [], wakeTargets = targets, ga
       scheduler={activeEditor === "new" ? data?.scheduler : activeEditor.scheduler}
       canSubmit={activeEditor === "new" ? undefined : () => currentManagedIdsRef.current.has(activeEditor.id)}
       close={() => setEditor(null)} saved={() => { setEditor(null); setVersion(n => n + 1); void refresh(); }} />}
-    {activeDeletion && <LoopDialog title="Delete loop" busy={busy} close={() => setDeletion(null)} submit={event => { event.preventDefault(); void mutate("delete", activeDeletion); }}
+    {activeDeletion && <LoopDialog title="Delete job" busy={busy} close={() => setDeletion(null)} submit={event => { event.preventDefault(); void mutate("delete", activeDeletion); }}
       footer={<><button className="nxl-btn" type="button" disabled={busy} onClick={() => setDeletion(null)}>Cancel</button>
-        <button className="nxl-btn nxl-primary" disabled={busy}>{busy ? "Deleting…" : "Delete loop"}</button></>}>
+        <button className="nxl-btn nxl-primary" disabled={busy}>{busy ? "Deleting…" : "Delete job"}</button></>}>
       <div className="nxl-confirm"><p>Delete {activeDeletion.name} and stop its scheduled work?</p>{feedback.failed && <p className="nxl-error" role="alert">{feedback.text}</p>}</div>
     </LoopDialog>}
   </div>;

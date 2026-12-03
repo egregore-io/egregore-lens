@@ -30,7 +30,9 @@
     font-size: var(--lens-text-xs); color: var(--lens-text-muted);
   }
   .overview-track-legend i { display: inline-block; width: 8px; height: 8px; margin-right: var(--lens-space-1); border-radius: var(--lens-radius-xs); }
-  .overview-side-panel i[data-kind] { background: var(--activity-ink); }
+  /* The bar segments and the legend's swatches share one ink wherever the
+     rows are drawn (the widget panel and the Overview at a glance). */
+  :is(.overview-track-bar, .overview-track-legend) i[data-kind] { background: var(--activity-ink); }
   .overview-tracker > span:not(.lens-chip) { flex: 1; }
 
 }

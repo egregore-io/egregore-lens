@@ -19,6 +19,7 @@
   .ph-card-actions { display: flex; align-items: center; gap: var(--lens-space-3); }
   .ph-card-assign svg, .ph-card-icon svg, .ph-card-panel-heading button svg { width: 1rem; height: 1rem; }
   .ph-card-numbers { display: flex; align-items: center; gap: var(--lens-space-3); }
+  .ph-card-none { font-family: var(--lens-font-mono); font-size: var(--lens-text-xs); color: var(--lens-text-faint); }
   .ph-project-card { grid-template-columns: minmax(0, 1fr) auto; }
   .ph-card-actions { position: static; transform: none; align-self: center; padding-inline: var(--lens-space-3) var(--lens-space-2); }
   .ph-card-toggle { grid-template-columns: 40px minmax(0, 1fr); row-gap: var(--lens-space-1); padding: var(--lens-space-3) 0 var(--lens-space-3) var(--lens-space-3); }
@@ -52,6 +53,31 @@
   .ph-card-archived { margin-top: var(--lens-space-2); }
   .ph-card-archived svg { width: 1em; height: 1em; }
   .ph-card-archived .lens-row { grid-template-columns: auto minmax(0, 1fr) auto; padding-block: var(--lens-space-1); }
+
+  /* C-126: "Projects 6 · Click a project to peek active tickets". */
+  .ph-cards-heading { justify-content: flex-start; align-items: baseline; gap: var(--lens-space-2); }
+  .ph-cards-heading h2 { margin-block-end: 0; }
+  .ph-cards-section > .ph-cards-heading { margin-block-end: var(--lens-space-2); }
+  .ph-cards-count { font-family: var(--lens-font-mono); font-size: var(--lens-text-xs); color: var(--lens-text-muted); }
+  .ph-cards-hint { font-size: var(--lens-text-xs); color: var(--lens-text-muted); }
+  /* C-130: skeleton cards while loading; a filter with no match says so. */
+  .ph-skeleton-card { grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: var(--lens-space-3); padding: var(--lens-space-3); }
+  .ph-skeleton-lines { display: grid; gap: var(--lens-space-2); }
+  .ph-cards-skeleton { --ph-columns: 2; }
+  @container (max-width: 729px) { .ph-cards-skeleton { --ph-columns: 1; } }
+  .ph-cards-empty { display: flex; align-items: center; justify-content: space-between; gap: var(--lens-space-3); }
+  /* C-127: the peek's purpose and active tickets. */
+  .ph-preview { display: grid; gap: var(--lens-space-2); padding: var(--lens-space-2) var(--lens-space-3); border-bottom: 1px solid var(--lens-border-default); }
+  .ph-preview-purpose { margin: 0; color: var(--lens-text-secondary); font-size: var(--lens-text-sm); }
+  .ph-preview-tickets ul { display: grid; gap: var(--lens-space-1); margin: 0; padding: 0; list-style: none; }
+  .ph-preview-ticket {
+    display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center;
+    gap: var(--lens-space-2); min-width: 0; font-size: var(--lens-text-sm);
+  }
+  .ph-preview-ref, .ph-preview-state { font-family: var(--lens-font-mono); font-size: var(--lens-text-xs); color: var(--lens-text-muted); }
+  .ph-preview-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--lens-text-primary); }
+  .ph-preview-ticket[data-kind="active"] .ph-preview-state { color: var(--lens-accent); }
+  .ph-preview-ticket button svg { width: 1em; height: 1em; }
   @container (max-width: 630px) {
     .ph-card-numbers { gap: var(--lens-space-2); }
   }

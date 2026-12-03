@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from "react";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   ProjectDoc,
@@ -94,6 +94,7 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => ({
   MarkdownPathLink: ({ children, href }: { children: React.ReactNode; href?: string }) =>
     React.createElement("a", { href, "data-testid": "path-link" }, children),
   useOpenTaskTab: () => openTaskTabMock,
+  useOpenTaskTabOptional: () => openTaskTabMock,
   // No reference overlay is mounted here: a ticket link falls back to its rail tab.
   openReferenceOverlay: () => false,
   AssistantMarkdown: ({ content, referencePathsInCode }: { content: string; referencePathsInCode?: boolean }) =>
@@ -144,7 +145,7 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => ({
   useOpenExtensionSurface: () => vi.fn(),
 }));
 
-import { ProjectDocumentSurface } from "./ProjectDocumentSurface";
+import { ProjectDocumentPane, ProjectDocumentSurface } from "./ProjectDocumentSurface";
 import { ProjectWikiSurface } from "./ProjectWikiSurface";
 
 const openSurfaceMock = vi.fn(() => "surface-doc");
@@ -451,6 +452,27 @@ describe("ProjectWikiSurface silent-failure surfacing", () => {
         error: "Error: reply bridge down",
       }),
     );
+  });
+
+  it("does not apply a late plan reply to the next page in the same Nerve Center seat", async () => {
+    let finishReply!: (result: ProjectPlanCommentsResult) => void;
+    replyProjectPlanCommentMock.mockImplementationOnce(() => new Promise((resolve) => { finishReply = resolve; }));
+    const other = { ...doc, slug: "second", title: "Second plan", path: "internal/plans/second.md" };
+    readProjectDocMock.mockImplementation(async (_projectId, _kind, slug) => slug === "second" ? other : doc);
+    getProjectPlanCommentsMock.mockImplementation(async (_projectId, _kind, slug) => slug === "second"
+      ? commentsResult({ slug, path: other.path, comments: [{ ...openComment, id: "second-comment", body: "Second plan comment" }] })
+      : commentsResult());
+    const pane = (slug: string) => <ProjectDocumentPane documentRef={{ projectId: "project-1", kind: "plans", slug }} onOpenDocument={vi.fn()} />;
+    const view = render(pane("roadmap"));
+    fireEvent.change(await screen.findByPlaceholderText("Reply"), { target: { value: "Reply for roadmap" } });
+    fireEvent.click(screen.getByRole("button", { name: /^reply$/i }));
+    expect(replyProjectPlanCommentMock).toHaveBeenCalled();
+    view.rerender(pane("second"));
+    await screen.findByRole("heading", { name: "Second plan" });
+    await screen.findByText("Second plan comment");
+    await act(async () => finishReply(commentsResult()));
+    expect(screen.queryByText("Please clarify this.")).toBeNull();
+    expect(screen.getByText("Second plan comment")).toBeTruthy();
   });
 
   it("reads its document from the contract's params", async () => {

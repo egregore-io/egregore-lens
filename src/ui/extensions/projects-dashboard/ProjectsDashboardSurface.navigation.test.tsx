@@ -23,6 +23,7 @@ const {
   mockListProjects,
   mockOpenSurface,
   mockTo,
+  mockRecord,
   mockOpenExtensionSurface,
   mockUpdateParams,
   storageState,
@@ -42,6 +43,7 @@ const {
   mockListProjects: vi.fn(),
   mockOpenSurface: vi.fn(),
   mockTo: vi.fn(),
+  mockRecord: vi.fn(),
   mockOpenExtensionSurface: vi.fn(),
   mockUpdateParams: vi.fn(),
   storageState: new Map<string, unknown>(),
@@ -130,6 +132,12 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => {
   return {
     ...original,
     useWaitingAgentRequests: () => waiting.rows,
+    // The Nerve Center tab's documents index and page (C-004): no documents,
+    // and a page that is still loading.
+    indexProjectDocs: vi.fn(async () => null),
+    listProjectDocs: vi.fn(async () => ({ docs: [] })),
+    readProjectDoc: vi.fn(() => new Promise(() => {})),
+    getProjectPlanComments: vi.fn(() => new Promise(() => {})),
     // Board columns (kinds) are real: counts read what a column means.
     actionColumnsFor: original.actionColumnsFor,
     countedActionItems: original.countedActionItems,
@@ -242,7 +250,7 @@ vi.mock("@/ui/extensions/host", async (importOriginal) => {
     updateProject: vi.fn(async () => null),
     useNavigation: () => ({
       to: mockTo,
-      record: vi.fn(),
+      record: mockRecord,
       back: vi.fn(),
       forward: vi.fn(),
       reconcile: vi.fn(),
@@ -266,6 +274,7 @@ import {
   projectStatusDigest,
   readProjectDashboardLayout,
 } from "@/ui/extensions/host";
+import { extensionSubViewFor, requestExtensionSubView } from "@/ui/extensions/host";
 import { ProjectsDashboardSurface } from "./ProjectsDashboardSurface";
 
 /**
@@ -314,7 +323,7 @@ describe("ProjectsDashboardSurface navigation", () => {
     mockAddResource.mockReset();
   });
 
-  it("shows Overview/Metrics; the Overview gives the Action Board the main area and Agents and channels the rail, with no expand control", async () => {
+  it("shows Overview first and Action Board next; the Overview gives the Action Board the main area and Agents and channels the rail, with Metrics folded in", async () => {
     mockGetProject.mockResolvedValue({
       project: {
         id: "project-1",
@@ -377,12 +386,13 @@ describe("ProjectsDashboardSurface navigation", () => {
     );
 
     const overviewTab = await screen.findByRole("tab", { name: "Overview" });
-    const metricsTab = screen.getByRole("tab", { name: "Metrics" });
+    const boardTab = screen.getByRole("tab", { name: "Action Board" });
+    expect(screen.queryByRole("tab", { name: "Metrics" })).toBeNull();
     expect(overviewTab.getAttribute("tabindex")).toBe("0");
-    expect(metricsTab.getAttribute("tabindex")).toBe("-1");
+    expect(boardTab.getAttribute("tabindex")).toBe("-1");
     fireEvent.keyDown(overviewTab, { key: "ArrowRight" });
-    expect(metricsTab.getAttribute("aria-selected")).toBe("true");
-    expect(document.activeElement).toBe(metricsTab);
+    expect(boardTab.getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(boardTab);
     fireEvent.click(overviewTab);
     // The layout fixes each form: the board is the main area, the agents a compact rail widget.
     expect(screen.queryByRole("button", { name: /^(Expand|Collapse) / })).toBeNull();
@@ -400,12 +410,9 @@ describe("ProjectsDashboardSurface navigation", () => {
     }
     expect(board.closest("[data-slot]")?.getAttribute("data-slot")).toBe("main");
     expect(agents.closest("[data-slot]")?.getAttribute("data-slot")).toBe("rail");
-    fireEvent.click(screen.getByRole("tab", { name: "Metrics" }));
-    expect(screen.getByText("Tokens · 24h")).toBeTruthy();
-    expect(screen.getByText("Tool calls")).toBeTruthy();
-    expect(screen.getByText("Context budget")).toBeTruthy();
-    const metrics = screen.getByLabelText("Project metrics");
-    expect(metrics.textContent).toContain("24-hour token usage unavailable");
+    // Metrics is part of the Overview (ruling 8): in this widget layout, its
+    // widget; at a glance, a folded section (tested below).
+    const metrics = screen.getByRole("region", { name: "Metrics" });
     expect(metrics.textContent).not.toContain("999");
     expect(screen.queryByText("action-board:summary")).toBeNull();
   });
@@ -487,10 +494,11 @@ describe("ProjectsDashboardSurface navigation", () => {
     const tabs = await screen.findAllByRole("tab");
     expect(tabs.map((tab) => tab.getAttribute("data-project-dashboard-tab"))).toEqual([
       "overview",
-      "metrics",
-      "decisions",
       "action-board",
+      "nerve-center",
+      "decisions",
       "threads",
+      "roles",
     ]);
     // The count is read while the tab is not selected, through the same owner.
     const decisionsTab = screen.getByRole("tab", { name: "Decisions, 3 open" });
@@ -500,9 +508,9 @@ describe("ProjectsDashboardSurface navigation", () => {
     // the decisions panel is off the Overview by default.
     expect(await screen.findByRole("button", { name: /^Open D-3 Ship the rail fix\?: decide$/ })).toBeTruthy();
     expect(screen.queryByRole("region", { name: "Open decisions" })).toBeNull();
-    const metricsTab = screen.getByRole("tab", { name: "Metrics" });
-    fireEvent.click(metricsTab);
-    fireEvent.keyDown(metricsTab, { key: "ArrowRight" });
+    const nerveTab = screen.getByRole("tab", { name: "Nerve Center" });
+    fireEvent.click(nerveTab);
+    fireEvent.keyDown(nerveTab, { key: "ArrowRight" });
     expect(decisionsTab.getAttribute("aria-selected")).toBe("true");
     expect(document.activeElement).toBe(decisionsTab);
     const panel = screen.getByRole("tabpanel");
@@ -516,12 +524,18 @@ describe("ProjectsDashboardSurface navigation", () => {
     expect(screen.queryByRole("region", { name: "Open decisions" })).toBeNull();
     expect(owners).toHaveLength(1);
     fireEvent.keyDown(screen.getByRole("tab", { name: "Overview" }), { key: "ArrowLeft" });
+    // The strip wraps to its last tab, Roles, then steps left to Threads.
+    const roles = screen.getByRole("tab", { name: "Roles" });
+    expect(roles.getAttribute("aria-selected")).toBe("true");
+    fireEvent.keyDown(roles, { key: "ArrowLeft" });
     const threads = screen.getByRole("tab", { name: /comment threads/i });
     expect(threads.getAttribute("aria-selected")).toBe("true");
     fireEvent.keyDown(threads, { key: "ArrowLeft" });
-    expect(screen.getByRole("tab", { name: "Action Board" }).getAttribute("aria-selected")).toBe("true");
-    fireEvent.keyDown(screen.getByRole("tab", { name: "Action Board" }), { key: "ArrowLeft" });
     expect(decisionsTab.getAttribute("aria-selected")).toBe("true");
+    fireEvent.keyDown(decisionsTab, { key: "ArrowLeft" });
+    expect(screen.getByRole("tab", { name: "Nerve Center" }).getAttribute("aria-selected")).toBe("true");
+    fireEvent.keyDown(screen.getByRole("tab", { name: "Nerve Center" }), { key: "ArrowLeft" });
+    expect(screen.getByRole("tab", { name: "Action Board" }).getAttribute("aria-selected")).toBe("true");
   });
 
   // A decision reference (D-3 clicked in a chat or a document) opens this
@@ -882,7 +896,7 @@ describe("ProjectsDashboardSurface navigation", () => {
     await waitFor(() => expect(screen.getByTestId("board-view").textContent).toBe("board:project-1:Egregore:a3"));
   });
 
-  it("shows a tab after Threads for an integration declaring projectTab and mounts Render in expanded mode", async () => {
+  it("shows a tab after Nerve Center for an integration declaring projectTab and mounts Render in expanded mode", async () => {
     const link = {
       id: "link-1",
       project_id: "project-1",
@@ -951,11 +965,12 @@ describe("ProjectsDashboardSurface navigation", () => {
     const tabs = screen.getAllByRole("tab");
     expect(tabs.map((tab) => tab.getAttribute("data-project-dashboard-tab"))).toEqual([
       "overview",
-      "metrics",
-      "decisions",
       "action-board",
-      "threads",
+      "nerve-center",
       "integration:lens.nexus:nexus",
+      "decisions",
+      "threads",
+      "roles",
     ]);
     const nexusTab = screen.getByRole("tab", { name: "Nexus" });
     fireEvent.click(nexusTab);
@@ -1299,7 +1314,7 @@ describe("ProjectsDashboardSurface navigation", () => {
     expect(mockAddResource).not.toHaveBeenCalled();
   });
 
-  it("shows the nerve center as one compact row that copies its path instead of printing it", async () => {
+  it("shows the nerve center folder in the Nerve Center tab's heading, copying its path instead of printing it", async () => {
     const root = "/home/u/.local/state/lens-projects-dev/projects/58838ccc278b435c9cb1a7142f505dad";
     const writeText = vi.fn(async () => undefined);
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
@@ -1323,10 +1338,10 @@ describe("ProjectsDashboardSurface navigation", () => {
         updateParams={mockUpdateParams}
       />,
     );
+    fireEvent.click(await screen.findByRole("tab", { name: "Nerve Center" }));
     const copy = await screen.findByRole("button", { name: "Copy nerve center path" });
-    const row = screen.getByRole("group", { name: "Nerve center" });
+    const row = screen.getByRole("group", { name: "Nerve center folder" });
     expect(row.contains(copy)).toBe(true);
-    expect(row.textContent).toContain("Nerve center");
     expect(row.textContent).not.toContain(root);
     expect(row.textContent).not.toContain("shared by the fleet");
     expect(within(row).getByRole("button", { name: /Open folder/ })).toBeTruthy();
@@ -1401,18 +1416,31 @@ describe("ProjectsDashboardSurface navigation", () => {
 
     const renderProject = () => render(projectSurface());
 
-    it("opens the project at a glance with one header, four metrics and five scoped sections", async () => {
+    it("opens the project at a glance in v27's order: hero, four tiles, Needs you, Metrics, Active work & tracks, Activity", async () => {
       storageState.delete("overview:layout:v1");
       mockGetProject.mockResolvedValue({ project, resources: [], runtime_links: [], sessions: [] });
       renderProject();
       const heading = await screen.findByRole("heading", { name: "Nexus", level: 1 });
       const hero = within(heading.closest("section")!);
-      const metrics = hero.getByRole("group", { name: "Project counts" });
-      expect(metrics.classList.contains("lens-cluster")).toBe(true);
-      expect(metrics.querySelectorAll(".lens-chip")).toHaveLength(4);
-      for (const label of ["Needs you", "Activity", "Working now", "Tracks", "Trackers"]) {
-        expect(screen.getByRole("region", { name: label })).toBeTruthy();
+      expect(hero.getByText("Project Control Center")).toBeTruthy();
+      const tiles = screen.getByRole("group", { name: "Project counts" });
+      expect([...tiles.querySelectorAll(".lens-glance-tile-label")].map((label) => label.textContent)).toEqual([
+        "Active agents", "Open tickets", "In review", "Context health",
+      ]);
+      const order = ["Project counts", "Needs you", "Project metrics", "Active work & tracks", "Activity"].map(
+        (name) => (name === "Project counts" ? tiles : screen.getByRole("region", { name })),
+      );
+      for (let index = 1; index < order.length; index++) {
+        expect(order[index - 1]!.compareDocumentPosition(order[index]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       }
+      // Working now folds into Active agents; Trackers live on the Nerve Center tab.
+      expect(screen.queryByRole("region", { name: "Working now" })).toBeNull();
+      expect(screen.queryByRole("region", { name: "Trackers" })).toBeNull();
+      // Activity is folded and opens to the live feed (Key pressed).
+      const activity = within(screen.getByRole("region", { name: "Activity" }));
+      const fold = activity.getByRole("button", { name: /^Activity/ });
+      expect(fold.getAttribute("aria-expanded")).toBe("false");
+      fireEvent.click(fold);
       expect(screen.getByRole("button", { name: "Key" }).getAttribute("aria-pressed")).toBe("true");
       fireEvent.click(hero.getByRole("button", { name: "Action Board" }));
       expect(screen.getByRole("tab", { name: "Action Board" }).getAttribute("aria-selected")).toBe("true");
@@ -1425,8 +1453,9 @@ describe("ProjectsDashboardSurface navigation", () => {
       mockListSessions.mockResolvedValueOnce({ sessions: [local, { ...local, id: "archived", archived_at: 9 }, { ...local, id: "other", project_id: "project-2" }] });
       const view = renderProject();
       const counts = () => within(screen.getByRole("group", { name: "Project counts" }));
-      const workers = () => within(screen.getByRole("region", { name: "Working now" }));
-      expect(await counts().findByLabelText("1 agents working")).toBeTruthy();
+      // Working now is folded into the Active agents tile (names under the count).
+      const workers = () => within(screen.getByRole("group", { name: "Project counts" }));
+      expect(await counts().findByLabelText("1 agents active")).toBeTruthy();
       fireEvent.click(workers().getByRole("button", { name: /Ada/ }));
       expect(mockTo).toHaveBeenLastCalledWith({ kind: "session", sessionId: "local" });
       expect(mockListSessions).toHaveBeenCalledWith({ fallback: false });
@@ -1434,26 +1463,28 @@ describe("ProjectsDashboardSurface navigation", () => {
       const detailReads = mockGetProject.mock.calls.length;
       act(() => window.dispatchEvent(new CustomEvent("lens:sessions-refresh", { detail: { id: "other", turn_changed: true } })));
       expect(mockListSessions).toHaveBeenCalledTimes(rosterReads);
-      expect(counts().getByLabelText("1 agents working")).toBeTruthy();
+      expect(counts().getByLabelText("1 agents active")).toBeTruthy();
 
       let finish!: (rows: unknown) => void;
       mockListSessions.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
       act(() => window.dispatchEvent(new CustomEvent("lens:sessions-refresh", { detail: { id: "local", turn_changed: true } })));
-      expect(counts().getByLabelText("agents working unavailable")).toBeTruthy();
+      expect(counts().getByLabelText("active agents unavailable")).toBeTruthy();
       expect(workers().queryByRole("button", { name: /Ada/ })).toBeNull();
       expect(mockGetProject).toHaveBeenCalledTimes(detailReads);
 
       mockListSessions.mockResolvedValueOnce({ sessions: [] }).mockRejectedValueOnce(new Error("lost runtime"));
       view.rerender(projectSurface("project-2"));
-      expect(await counts().findByLabelText("0 agents working")).toBeTruthy();
+      expect(await counts().findByLabelText("0 agents active")).toBeTruthy();
       view.rerender(projectSurface("project-1"));
       await act(async () => finish({ sessions: [local] }));
-      expect(counts().getByLabelText("agents working unavailable")).toBeTruthy();
+      expect(counts().getByLabelText("active agents unavailable")).toBeTruthy();
       expect(workers().queryByRole("button", { name: /Ada/ })).toBeNull();
       mockListSessions.mockResolvedValueOnce({ sessions: [{ ...local, is_running: false, active_task_id: null }] });
       act(() => window.dispatchEvent(new CustomEvent("lens:sessions-refresh")));
-      expect(await counts().findByLabelText("0 agents working")).toBeTruthy();
-      expect(workers().getByText("No agents working.")).toBeTruthy();
+      // Ada now waits on Earl: not working, but still named with the waiting dot (Pliny, 2 Dec)
+      // and, since gate 2 fix 2, counted as an active agent like the bar's Fleet shows her.
+      expect(await counts().findByLabelText("1 agents active")).toBeTruthy();
+      expect(workers().getByLabelText("waiting on you")).toBeTruthy();
     });
 
     it("retires the Overview's ticket counts when its board snapshot becomes stale", async () => {
@@ -1496,7 +1527,8 @@ describe("ProjectsDashboardSurface navigation", () => {
       ] });
       renderProject();
       expect(await screen.findByRole("button", { name: /^Paul,/ })).toBeTruthy();
-      fireEvent.click(screen.getByRole("tab", { name: "Metrics" }));
+      // Metrics sits in the Overview at a glance, folded (ruling 8).
+      fireEvent.click(screen.getByRole("button", { name: "At a glance" }));
       expect(screen.getByText("24-hour token usage unavailable for 1 project session")).toBeTruthy();
       mockListSessions.mockResolvedValue({ sessions: [] });
       act(() => window.dispatchEvent(new CustomEvent("lens:sessions-refresh")));
@@ -1510,8 +1542,22 @@ describe("ProjectsDashboardSurface navigation", () => {
       const stats = screen.getByRole("region", { name: "Stats" });
       expect(statPairs(stats)[0]).toEqual(["—", "Running sessions"]);
       expect(within(screen.getByRole("region", { name: "Activity" })).queryByRole("list", { name: "Agents working now" })).toBeNull();
-      fireEvent.click(screen.getByRole("tab", { name: "Metrics" }));
-      expect(screen.getByText("24-hour token usage unavailable")).toBeTruthy();
+    });
+
+    it("folds Metrics into the Overview at a glance, opened from its summary row, with no denominator while the roster is unknown", async () => {
+      mockGetProject.mockResolvedValue({ project, resources: [], runtime_links: [], sessions: [] });
+      storageState.delete("overview:layout:v1");
+      renderProject();
+      await screen.findByRole("heading", { name: "Nexus", level: 1 });
+      expect(screen.queryByRole("tab", { name: "Metrics" })).toBeNull();
+      const section = screen.getByRole("region", { name: "Project metrics" });
+      const summary = within(section).getByRole("button", { name: /Metrics/ });
+      expect(summary.getAttribute("aria-expanded")).toBe("false");
+      expect(within(section).getByText("Tokens · 24h").closest("[hidden]")).toBeTruthy();
+      fireEvent.click(summary);
+      expect(summary.getAttribute("aria-expanded")).toBe("true");
+      expect(within(section).getByText("Tokens · 24h").closest("[hidden]")).toBeNull();
+      expect(within(section).getByText("24-hour token usage unavailable")).toBeTruthy();
     });
 
     it("preserves in-flight observations for roster members from hosts with populated project detail", async () => {
@@ -1578,9 +1624,71 @@ describe("ProjectsDashboardSurface navigation", () => {
       fireEvent.keyDown(more, { key: "Enter" });
       const menu = within(await screen.findByRole("menu"));
       expect(menu.getByRole("menuitem", { name: "Coding mode" }).getAttribute("aria-disabled")).toBe("true");
-      mockOpenSurface.mockClear();
       fireEvent.click(menu.getByRole("menuitem", { name: "Documents" }));
-      expect(mockOpenSurface).toHaveBeenCalledOnce();
+      // Documents is the Nerve Center tab (C-004).
+      expect(screen.getByRole("tab", { name: "Nerve Center" }).getAttribute("aria-selected")).toBe("true");
+    });
+
+    it("draws one header for the whole Control Center: the tab row first on every tab, the project's identity only inside Overview (gate 2, fix 1)", async () => {
+      mockGetProject.mockResolvedValue({ project, resources: [], sessions: [], runtime_links: [] });
+      for (const layout of ["glance", "widgets"]) {
+        storageState.set("overview:layout:v1", layout);
+        const view = renderProject();
+        const heading = await screen.findByRole("heading", { name: "Nexus", level: 1 });
+        const inner = document.querySelector<HTMLElement>(".lens-projects-dashboard-inner")!;
+        expect(inner.dataset.project).toBe("true");
+        const panel = document.getElementById("project-dashboard-panel")!;
+        const tabRow = inner.querySelector(":scope > .lens-projects-tab-row")!;
+        // The hero sits inside the page, below the tab row, in both Overview layouts.
+        expect(panel.contains(heading)).toBe(true);
+        expect(tabRow.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        for (const tab of ["Action Board", "Threads", "Roles", "Decisions", "Nerve Center"]) {
+          fireEvent.click(screen.getAllByRole("tab").find(each => each.textContent?.startsWith(tab))!);
+          // No second header: nothing of the project's identity or shortcuts above the tabs.
+          expect(screen.queryByRole("heading", { name: "Nexus", level: 1 })).toBeNull();
+          expect(screen.queryByRole("button", { name: "Coding mode" })).toBeNull();
+          expect(screen.queryByRole("button", { name: "New session" })).toBeNull();
+          const row = inner.querySelector(":scope > .lens-projects-tab-row")!;
+          const before = [...inner.children].slice(0, [...inner.children].indexOf(row));
+          expect(before.filter(child => child.matches("section, header, h1") || child.querySelector("section, header, h1"))).toEqual([]);
+        }
+        view.unmount();
+      }
+    });
+
+    it("keeps New session, Documents and Coding mode in one menu at the tab row's end off Overview, and Edit opens the hero's editor", async () => {
+      mockGetProject.mockResolvedValue({ project, resources: [], sessions: [], runtime_links: [] });
+      renderProject();
+      await screen.findByRole("heading", { name: "Nexus", level: 1 });
+      // On Overview the hero's own menu holds them; the tab row has none.
+      const tabRow = () => document.querySelector<HTMLElement>(".lens-projects-dashboard-inner > .lens-projects-tab-row")!;
+      expect(within(tabRow()).queryByRole("button", { name: "More project actions" })).toBeNull();
+      fireEvent.click(screen.getAllByRole("tab").find(each => each.textContent?.startsWith("Threads"))!);
+      const more = within(tabRow()).getByRole("button", { name: "More project actions" });
+      expect(more.classList.contains("lens-projects-tab-actions")).toBe(true);
+      fireEvent.keyDown(more, { key: "Enter" });
+      let menu = within(await screen.findByRole("menu"));
+      expect(menu.getAllByRole("menuitem").map(item => item.textContent)).toEqual([
+        "New session", "Documents", "Coding mode", "Projects Center", "Edit", "Concierge",
+      ]);
+      expect(menu.getByRole("menuitem", { name: "Coding mode" }).getAttribute("aria-disabled")).toBe("true");
+      fireEvent.click(menu.getByRole("menuitem", { name: "Documents" }));
+      expect(screen.getByRole("tab", { name: "Nerve Center" }).getAttribute("aria-selected")).toBe("true");
+      fireEvent.keyDown(within(tabRow()).getByRole("button", { name: "More project actions" }), { key: "Enter" });
+      menu = within(await screen.findByRole("menu"));
+      fireEvent.click(menu.getByRole("menuitem", { name: "Edit" }));
+      expect(screen.getByRole("tab", { name: "Overview" }).getAttribute("aria-selected")).toBe("true");
+      expect(await screen.findByRole("textbox", { name: "Purpose" })).toBeTruthy();
+    });
+
+    it("places the tab row by one rule for every tab, not only at a glance", () => {
+      const css = readFileSync(resolve(process.cwd(), "src/ui/extensions/projects-dashboard/projects-dashboard.css"), "utf8");
+      const glance = readFileSync(resolve(process.cwd(), "src/ui/extensions/projects-dashboard/project-glance.css"), "utf8");
+      expect(css).toMatch(/\.lens-projects-dashboard-inner\[data-project\] \{\s*padding: 0 clamp\(/);
+      expect(css).toMatch(/\.lens-projects-dashboard-inner\[data-project\] > \.lens-projects-tab-row \{\s*margin-block: 0 var\(--lens-space-4\);\s*min-block-size: 42px;/);
+      // Nothing at a glance moves or re-insets the tab row itself.
+      expect(glance).not.toMatch(/\[data-glance\] > \.lens-projects-tab-row/);
+      expect(glance).not.toMatch(/\.lens-projects-dashboard-inner\[data-glance\] \{/);
     });
 
     const railWidthKey = "overview:rail-width:v1";
@@ -1761,7 +1869,7 @@ describe("ProjectsDashboardSurface navigation", () => {
       expect(screen.getByRole("button", { name: "Link folder" })).toBeTruthy();
     });
 
-    it("lists the project's plans as its trackers and opens one in Documents", async () => {
+    it("lists the project's plans as its trackers and opens one as a page of the Nerve Center tab", async () => {
       vi.mocked(projectStatusDigest).mockResolvedValueOnce(
         digest({
           docs: [
@@ -1784,8 +1892,14 @@ describe("ProjectsDashboardSurface navigation", () => {
       expect(within(rows[0]).getByRole("img", { name: "2 open comments" }).textContent).toBe("2");
       expect(within(rows[1]).queryByRole("img")).toBeNull();
       expect(trackers.closest("[data-slot]")?.getAttribute("data-slot")).toBe("below");
+      mockOpenSurface.mockClear();
       fireEvent.click(rows[0]);
-      // The plan opens in a tab of its own (one tab per document).
+      // The plan opens as a page inside the Nerve Center tab (C-004), with
+      // a way back and "Open in its own tab".
+      expect(screen.getByRole("tab", { name: "Nerve Center" }).getAttribute("aria-selected")).toBe("true");
+      expect(await screen.findByRole("button", { name: "Nerve Center" })).toBeTruthy();
+      expect(mockOpenSurface).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole("button", { name: "Open in its own tab" }));
       expect(mockOpenSurface).toHaveBeenLastCalledWith(
         expect.objectContaining({
           extensionSurfaceId: "project-document",
@@ -1794,6 +1908,14 @@ describe("ProjectsDashboardSurface navigation", () => {
           placement: "tab",
         }),
       );
+      // Back to the Nerve Center home, in the same tab.
+      fireEvent.click(screen.getByRole("button", { name: "Nerve Center" }));
+      expect(await screen.findByRole("heading", { level: 1, name: "Nerve Center" })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Open in its own tab" })).toBeNull();
+      // The plans (trackers) are on the Nerve Center home too, and open as pages there.
+      const plans = within(screen.getByRole("region", { name: "Plans in progress" }));
+      fireEvent.click(plans.getByRole("button", { name: /E1 prerequisite/ }));
+      expect(await screen.findByRole("button", { name: "Open in its own tab" })).toBeTruthy();
     });
 
     it("says a project without trackers has none, in one quiet line", async () => {
@@ -1949,7 +2071,7 @@ describe("ProjectsDashboardSurface navigation", () => {
       expect(removeButtons()).toEqual([]);
       expect(screen.queryByRole("region", { name: "Add widget" })).toBeNull();
       expect(screen.getByRole("button", { name: "Edit widgets" })).toBeTruthy();
-      fireEvent.click(screen.getByRole("tab", { name: "Metrics" }));
+      fireEvent.click(screen.getByRole("tab", { name: "Nerve Center" }));
       expect(screen.queryByRole("button", { name: "Edit widgets" })).toBeNull();
     });
 
@@ -2767,7 +2889,120 @@ describe("ProjectsDashboardSurface navigation", () => {
     expect(live.textContent).not.toContain("lens.nexus adds this view.");
   });
 
-  it("reopens remembered-closed Documents from project detail", async () => {
+  it("joins Back/Forward: a tab or page change records the Control Center's place; a restore applies it without recording (C-005)", async () => {
+    mockGetProject.mockResolvedValue({
+      project: { id: "project-1", name: "Egregore", color: "", purpose: "", description: "", trust_policy: { default_resource_trust: "trusted" } },
+      resources: [], runtime_links: [], sessions: [],
+    });
+    mockRecord.mockClear();
+    const Surface = ProjectsDashboardSurface as React.ComponentType<any>;
+    render(
+      <Surface
+        contract={{
+          actions: { updateParams: mockUpdateParams },
+          bus: { subscribe: vi.fn(() => vi.fn()) },
+          capabilities: {
+            layout: { available: true, openSurface: mockOpenSurface },
+            project: { available: true, projectId: "project-1" },
+            session: { available: false },
+          },
+          params: { projectId: "project-1" },
+          identity: { surfaceId: "cc-main", kind: "extension" },
+        } as any}
+        extension={{ id: "lens.projects" } as any}
+        pane={{ params: { projectId: "project-1" } } as any}
+        updateParams={mockUpdateParams}
+      />,
+    );
+    const nerve = await screen.findByRole("tab", { name: "Nerve Center" });
+    expect(mockRecord).not.toHaveBeenCalled();
+    // Derivation sees the default view as no sub-view.
+    expect(extensionSubViewFor("cc-main")).toBeNull();
+    // Realizing a default Overview when the newly mounted project already shows it
+    // must not swallow a later deliberate Overview visit.
+    act(() => requestExtensionSubView({ extensionId: "lens.projects", extensionSurfaceId: "projects-dashboard", params: { projectId: "project-1" } }));
+    fireEvent.click(nerve);
+    expect(mockRecord).toHaveBeenLastCalledWith(expect.objectContaining({ subView: { tab: "nerve-center" } }));
+    mockRecord.mockClear();
+    fireEvent.click(screen.getByRole("tab", { name: "Overview" }));
+    // The default view records no sub-view but still names its seat.
+    expect(mockRecord).toHaveBeenLastCalledWith({
+      kind: "extension-surface",
+      extensionId: "lens.projects",
+      extensionSurfaceId: "projects-dashboard",
+      params: { projectId: "project-1" },
+      surfaceId: "cc-main",
+    });
+    fireEvent.click(nerve);
+    expect(mockRecord).toHaveBeenLastCalledWith({
+      kind: "extension-surface",
+      extensionId: "lens.projects",
+      extensionSurfaceId: "projects-dashboard",
+      params: { projectId: "project-1" },
+      subView: { tab: "nerve-center" },
+      surfaceId: "cc-main",
+    });
+    expect(extensionSubViewFor("cc-main"))
+      .toEqual({ tab: "nerve-center" });
+    // Back to Overview (as navigation realizes it): applied, not recorded.
+    mockRecord.mockClear();
+    act(() => requestExtensionSubView({ extensionId: "lens.projects", extensionSurfaceId: "projects-dashboard", params: { projectId: "project-1" } }));
+    expect(screen.getByRole("tab", { name: "Overview" }).getAttribute("aria-selected")).toBe("true");
+    expect(mockRecord).not.toHaveBeenCalled();
+    // Forward to Decisions: applied, not recorded. Another project's request is not taken.
+    act(() => requestExtensionSubView({ extensionId: "lens.projects", extensionSurfaceId: "projects-dashboard", params: { projectId: "project-2" }, subView: { tab: "threads" } }));
+    expect(screen.getByRole("tab", { name: "Overview" }).getAttribute("aria-selected")).toBe("true");
+    act(() => requestExtensionSubView({ extensionId: "lens.projects", extensionSurfaceId: "projects-dashboard", params: { projectId: "project-1" }, subView: { tab: "decisions" } }));
+    expect(screen.getByRole("tab", { name: /^Decisions/ }).getAttribute("aria-selected")).toBe("true");
+    expect(mockRecord).not.toHaveBeenCalled();
+    // A user change after a restore records again.
+    fireEvent.click(screen.getByRole("tab", { name: /comment threads/i }));
+    expect(mockRecord).toHaveBeenLastCalledWith(expect.objectContaining({ subView: { tab: "threads" } }));
+  });
+
+  it("restores the addressed Control Center, not its same-project split sibling", async () => {
+    mockGetProject.mockResolvedValue({
+      project: { id: "project-1", name: "Egregore", color: "", purpose: "", description: "", trust_policy: { default_resource_trust: "trusted" } },
+      resources: [], runtime_links: [], sessions: [],
+    });
+    const Surface = ProjectsDashboardSurface as React.ComponentType<any>;
+    const pane = (surfaceId: string) => (
+      <section aria-label={surfaceId}>
+        <Surface
+          contract={{
+            actions: { updateParams: mockUpdateParams },
+            bus: { subscribe: vi.fn(() => vi.fn()) },
+            capabilities: { layout: { available: true, openSurface: mockOpenSurface }, project: { available: true, projectId: "project-1" }, session: { available: false } },
+            chrome: { regionId: "main", frame: "split" },
+            params: { projectId: "project-1" },
+            identity: { surfaceId, kind: "extension" },
+          }}
+          extension={{ id: "lens.projects" }}
+          pane={{ params: { projectId: "project-1" } }}
+          updateParams={mockUpdateParams}
+        />
+      </section>
+    );
+    render(<>{pane("cc-first")}{pane("cc-second")}</>);
+    const first = within(await screen.findByRole("region", { name: "cc-first" }));
+    const second = within(await screen.findByRole("region", { name: "cc-second" }));
+    const secondThreads = await second.findByRole("tab", { name: /comment threads/i });
+    const request = {
+      surfaceId: "cc-second",
+      extensionId: "lens.projects",
+      extensionSurfaceId: "projects-dashboard",
+      params: { projectId: "project-1" },
+      subView: { tab: "threads" },
+    };
+    act(() => requestExtensionSubView(request));
+    expect(secondThreads.getAttribute("aria-selected")).toBe("true");
+    expect(first.getByRole("tab", { name: "Overview" }).getAttribute("aria-selected")).toBe("true");
+    mockRecord.mockClear();
+    fireEvent.click(second.getByRole("tab", { name: "Overview" }));
+    expect(mockRecord).toHaveBeenLastCalledWith(expect.objectContaining({ surfaceId: "cc-second" }));
+  });
+
+  it("opens Documents as the Nerve Center tab, and no longer opens a Documents tab beside the Control Center", async () => {
     mockGetProject.mockResolvedValue({
       project: {
         id: "project-1",
@@ -2805,16 +3040,11 @@ describe("ProjectsDashboardSurface navigation", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: /^documents$/i }));
 
-    await waitFor(() =>
-      expect(mockOpenSurface).toHaveBeenCalledWith(
-        expect.objectContaining({
-          extensionId: "lens.projects",
-          extensionSurfaceId: "project-wiki",
-          params: { projectId: "project-1", kind: "plans" },
-        }),
-      ),
+    expect(screen.getByRole("tab", { name: "Nerve Center" }).getAttribute("aria-selected")).toBe("true");
+    expect(await screen.findByRole("heading", { level: 1, name: "Nerve Center" })).toBeTruthy();
+    expect(mockOpenSurface).not.toHaveBeenCalledWith(
+      expect.objectContaining({ extensionSurfaceId: "project-wiki" }),
     );
-    expect(storageState.get("project-wiki:closed:v1")).toEqual({});
   });
 });
 

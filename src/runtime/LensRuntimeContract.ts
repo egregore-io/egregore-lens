@@ -2,6 +2,7 @@ import type { UsageTransport } from "./types/usage";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import type * as Ipc from "./implementations/tauriCommands";
 import type * as Domain from "./implementations/tauriDomains";
+import type * as SkillFiles from "./implementations/projectSkillFiles";
 import type * as ArtifactServer from "./transports/electronArtifactServer";
 
 export type LensRuntimeKind =
@@ -108,6 +109,11 @@ export interface LensProjectsRuntime {
   indexDocs: typeof Domain.indexProjectDocs;
   readDashboardLayout: typeof Domain.readProjectDashboardLayout;
   writeDashboardLayout: typeof Domain.writeProjectDashboardLayout;
+  /** A project's skill file (lens-projects or role-<role id>) with its versions (T-646). */
+  readSkillFile: typeof SkillFiles.readProjectSkillFile;
+  readSkillFileVersion: typeof SkillFiles.readProjectSkillFileVersion;
+  /** Saves a new version; a save from an old version is refused. */
+  saveSkillFile: typeof SkillFiles.saveProjectSkillFile;
   openWorkspaceFolder: typeof Domain.openProjectWorkspaceFolder;
   gitChanges: typeof Domain.projectGitChanges;
   statusDigest: typeof Domain.projectStatusDigest;
@@ -166,6 +172,8 @@ export interface LensActionItemsRuntime {
   reorderColumns: typeof Domain.reorderActionColumns;
   deleteColumn: typeof Domain.deleteActionColumn;
   setColumnFallback: typeof Domain.setActionColumnFallback;
+  /** Group existing tickets into a new story in one write (optional: an older runtime has no door). */
+  groupIntoStory?: typeof Domain.groupActionItemsIntoStory;
   /** Decisions (C43): insert-only create, revision-checked transitions, bounded pages. */
   listDecisions: typeof Domain.listActionDecisions;
   createDecision: typeof Domain.createActionDecision;

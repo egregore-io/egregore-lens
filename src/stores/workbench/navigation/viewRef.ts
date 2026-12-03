@@ -42,6 +42,11 @@ export type ViewRef =
        * source pane. DESCRIPTIVE ONLY — deliberately EXCLUDED from viewRefKey /
        * viewRefEquals so it is never a nav dedupe/identity key (A2/I5). */
       paneContextBinding?: PaneContextBinding;
+      /** A surface's own view state that joins Back/Forward without being a
+       * surface param (e.g. the Control Center's tab and Nerve Center page).
+       * Absent for the surface's default view; part of viewRefKey only when
+       * non-empty, so existing keys are unchanged. See extensionSubView.ts. */
+      subView?: Record<string, string | number | boolean>;
     }
   | {
       kind: "takeover";
@@ -133,7 +138,10 @@ export function viewRefKey(ref: ViewRef): string {
       if (nameOnlyBinding) {
         return `ext:${ref.extensionId}:${ref.extensionSurfaceId}:name-only:${canonicalNameOnlyNexusBinding(nameOnlyBinding)}`;
       }
-      return `ext:${ref.extensionId}:${ref.extensionSurfaceId}:${canonicalParams(ref.params)}`;
+      const base = `ext:${ref.extensionId}:${ref.extensionSurfaceId}:${canonicalParams(ref.params)}`;
+      return ref.subView && Object.keys(ref.subView).length > 0
+        ? `${base}:sub:${canonicalParams(ref.subView)}`
+        : base;
     }
     case "takeover":
       return `take:${ref.viewDefId}:${canonicalParams(ref.params)}`;

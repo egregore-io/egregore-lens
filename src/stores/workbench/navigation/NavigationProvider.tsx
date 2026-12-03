@@ -6,6 +6,7 @@ import {
   useRef,
   type ReactNode,
 } from "react";
+import { extensionSubViewFor, hasExtensionSubView, requestExtensionSubView } from "./extensionSubView";
 import { useStore } from "zustand";
 import {
   isSlotStateAllowed,
@@ -421,6 +422,7 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
         loadSession: sessionChrome.loadSession,
         resolveExtensionSurfaceTitle: (extensionId, extensionSurfaceId) =>
           getExtensionSurface(extensionId, extensionSurfaceId)?.surface.label,
+        requestExtensionSubView,
         openExtensionSurface: (entry) => {
           const inputs = buildExtensionSurfaceOpenInputs({
             extensionId: entry.extensionId,
@@ -465,7 +467,7 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
             if (mounted.placement === "floating") {
               if (!refreshesThroughOpen) {
                 layout.focusFloatingSurface(mounted.overlayId);
-                return;
+                return mounted.surface.id;
               }
             } else {
               if (mounted.regionId !== "main" && wantsMain) {
@@ -482,7 +484,7 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
                 if (canMoveToMain) {
                   layout.moveSurface(mounted.surface.id, "main");
                   if (!refreshesThroughOpen) {
-                    return;
+                    return mounted.surface.id;
                   }
                 } else {
                   if (
@@ -492,7 +494,7 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
                     layout.restoreRegion(mounted.regionId);
                   }
                   layout.focusSurface(mounted.surface.id);
-                  return;
+                  return mounted.surface.id;
                 }
               } else if (!refreshesThroughOpen) {
                 if (
@@ -503,13 +505,13 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
                   layout.restoreRegion(mounted.regionId);
                 }
                 layout.focusSurface(mounted.surface.id);
-                return;
+                return mounted.surface.id;
               }
             }
           }
 
-          if (inputs.length === 0) return;
-          if (!entry.chatBinding && inputs[0]!.regionAffinity !== "main") return;
+          if (inputs.length === 0) return undefined;
+          if (!entry.chatBinding && inputs[0]!.regionAffinity !== "main") return undefined;
 
           const navInputs = inputs.map((input, index) => ({
             ...input,
@@ -525,6 +527,7 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
             layout.openSurface(input);
           }
           if (navInputs.length > 1) layout.focusSurface(openedId);
+          return openedId;
         },
         openAppPage: (page) => {
           panes.openContributionPane(page, {
@@ -618,6 +621,8 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
       activePage,
       marketplaceSubView: subViewForPage(marketplaceSubView, activePage),
       paramPolicy: buildParamPolicy,
+      extensionSubView: (surfaceInstanceId) => extensionSubViewFor(surfaceInstanceId),
+      extensionSubViewSeat: hasExtensionSubView,
       ...overrides,
     };
   }

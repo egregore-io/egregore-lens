@@ -2155,6 +2155,72 @@
     flex: none;
   }
 
+  /* --- Project bar (Iteration 2 story 2: C-015 to C-027, T-33) ---------- */
+  /* Radix wraps the viewport content in an inline display:table that grows to
+     its widest row, so one long page title widened the whole bar and the rail
+     clipped every row's right end (counts, +, presence, ⋯). Block layout keeps
+     the bar at the rail's width; long titles ellipsize in .lens-rl-row-txt. */
+  .lens-rail-project-viewport > div {
+    display: block !important;
+  }
+  .lens-rail-project-scope > .lens-rl-row { margin-top: var(--lens-space-1); }
+  .lens-rail-row-count {
+    flex: none;
+    max-width: 40%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: var(--lens-font-mono);
+    font-size: var(--lens-text-micro);
+    color: var(--lens-text-muted);
+  }
+  .lens-rl-row.lens-rail-page-row { padding-inline-start: calc(var(--lens-space-6) + var(--lens-space-2)); }
+  .lens-rail-linked-session { position: relative; display: flex; align-items: center; }
+  .lens-rail-linked-session > .lens-rl-row { padding-inline-end: var(--lens-space-6); }
+  .lens-rail-linked-session > .lens-rail-linked-unlink {
+    position: absolute;
+    inset-inline-end: var(--lens-space-1);
+    opacity: 0;
+  }
+  .lens-rail-linked-session:hover > .lens-rail-linked-unlink,
+  .lens-rail-linked-unlink:focus-visible { opacity: 1; }
+  /* The provider's channels follow its agents in the bar (v27): their label
+     gets the same space above as every other bar label. */
+  .lens-projects-rail .lens-rail-agents-channels .nx-project-section[aria-label="Linked channels"] > .nx-project-section-head {
+    padding-top: var(--lens-space-4);
+  }
+  .lens-rail-agents-channels .nx-project-section-title [data-count] {
+    margin-inline-start: var(--lens-space-1);
+    font-family: var(--lens-font-mono);
+    color: var(--lens-text-muted);
+  }
+  /* Link chooser rows the host adds (sessions, "also in …"). */
+  .nx-project-picker-hint {
+    flex: none;
+    margin-inline-start: auto;
+    max-width: 50%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--lens-text-micro);
+    color: var(--lens-text-muted);
+  }
+  .nx-project-picker-hint + .nx-project-presence,
+  .nx-project-picker-hint + .nx-project-member-count { margin-inline-start: 0; }
+  .nx-project-session-ring {
+    flex: none;
+    inline-size: var(--lens-space-2);
+    block-size: var(--lens-space-2);
+    border: 1px solid var(--lens-text-muted);
+    border-radius: var(--lens-radius-full);
+  }
+  .nx-project-session-ring[data-running="true"] { border-color: var(--lens-accent); }
+  .nx-project-picker-foot {
+    border-top: 1px solid var(--lens-border-subtle);
+    padding: var(--lens-space-2);
+    font-size: var(--lens-text-micro);
+  }
+
 }
 
 /* The home index has a mark, name, PM and count beside the activity bar.

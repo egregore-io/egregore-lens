@@ -16,6 +16,7 @@
  */
 import { vi, describe, expect, it, beforeEach, afterEach } from "vitest";
 import { EXEMPT_LAYOUT_BOOTSTRAP } from "@/ui/workbench/contracts/conformanceGate";
+import { resetExtensionSubViewsForTests, takeExtensionSubViewRequest } from "./extensionSubView";
 
 // ── minimal stub runtime ──────────────────────────────────────────────────────
 const noopAsync = async () => {};
@@ -940,6 +941,47 @@ describe("useNavigation", () => {
       expect(activeCenter()?.params?.target).toBe("Ops");
       expect(result.current.layout.state.surfaces[remappedId]?.params?.target).toBe("Dev");
     } finally {
+      await extension.dispose();
+    }
+  });
+
+  it("delivers a history sub-view to the restored tiled seat, not the separately floated seat", async () => {
+    const extensionId = "lens.review-subviews";
+    const extension = registerBundledExtension(
+      { id: extensionId, name: "Review", description: "Review", status: "installed", Icon: () => null },
+      (host) => {
+        for (const id of ["center", "other"]) {
+          host.surfaces.register({
+            id, label: id, description: id, preferredChrome: "main",
+            preferredSlot: "main", headerInset: "offset", presentation: "view",
+            restorableParams: ["projectId"], Render: () => null,
+          });
+        }
+      },
+      { source: "manifest" },
+    );
+    const hook = renderHook(
+      () => ({ layout: useLayoutPort(), navigation: useNavigation() }),
+      { wrapper: FullProviderWrapper },
+    );
+    const main = () => hook.result.current.layout.state.regions.main.activeSurfaceId;
+    const center = { kind: "extension-surface" as const, extensionId, extensionSurfaceId: "center", params: { projectId: "p1" } };
+    try {
+      act(() => hook.result.current.navigation.to(center));
+      const floated = main()!;
+      act(() => hook.result.current.navigation.record({ ...center, surfaceId: floated, subView: { tab: "threads" } }));
+      act(() => hook.result.current.layout.floatSurface(floated));
+      act(() => hook.result.current.navigation.to({ ...center, extensionSurfaceId: "other" }));
+      act(() => hook.result.current.navigation.back());
+      const restored = main()!;
+      expect(hook.result.current.layout.state.surfaces[restored]?.extensionSurfaceId).toBe("center");
+      expect(restored).not.toBe(floated);
+      expect(takeExtensionSubViewRequest(extensionId, "center", (params) => params.projectId === "p1", restored))
+        .toEqual({ subView: { tab: "threads" } });
+    } finally {
+      hook.unmount();
+      resetExtensionSubViewsForTests();
+      window.localStorage.removeItem(TILING_LAYOUT_STORAGE_KEY);
       await extension.dispose();
     }
   });

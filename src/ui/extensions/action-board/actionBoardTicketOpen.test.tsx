@@ -7,6 +7,8 @@ import { openTicketAnywhere, registerOverlay, registerOverlayHostMount } from "@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const openInRail = vi.fn((ref: string, _replacing: string | null) => `task:${ref}`);
+// The workbench layout: a double-click's pop-up returns to the rail tab through it.
+const layout = vi.hoisted(() => ({ focusSurface: (_id: string): void => undefined }));
 // The host's ticket door is the real one (the board registers its openTicket there).
 const door = vi.hoisted(() => {
   let opener: ((id: string, target?: "rail" | "popup", from?: Element | null) => string) | null = null;
@@ -18,12 +20,16 @@ const door = vi.hoisted(() => {
 vi.mock("@/ui/extensions/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/ui/extensions/host")>()),
   useOpenTaskTabReplacing: () => openInRail,
+  useLayoutPortOptional: () => layout,
   ...door,
 }));
 const cached = vi.hoisted(() => ({ items: [] as { id: string; ref: string | null }[] }));
 vi.mock("./actionBoardStore", () => ({ readActionBoardItems: () => cached.items }));
 
+import { fireEvent, render } from "@testing-library/react";
 import {
+  isRepeatTicketClick,
+  openTicketOnDoubleClick,
   openTicket,
   closeTicketPopup,
   readTicketPopup,
@@ -38,6 +44,7 @@ const StubTicketModal = () => null;
 const items = [{ id: "a", ref: "T-1" }, { id: "b", ref: "T-2" }, { id: "c", ref: null }];
 
 beforeEach(() => {
+  layout.focusSurface = vi.fn<(id: string) => void>();
   resetTicketOpenForTest();
   registerOverlay("ticket-popup", StubTicketModal, { escape: true, backdrop: true });
   openInRail.mockClear();
@@ -144,5 +151,53 @@ describe("openTicket(id, target): the one entry point for links and other surfac
     renderHook(() => useOpenTicket({ items: [] }));
     expect(openTicket("a", "popup")).toBe("rail");
     expect(openTicket("T-99", "popup")).toBe("fallback");
+  });
+});
+
+describe("double-click (v27, C-118): click opens the rail tab, double-click the dialog", () => {
+  it("a double-click opens the pop-up with the rail tab the click opened as its origin", () => {
+    const release = registerOverlayHostMount();
+    const { result } = renderHook(() => useOpenTicket({ items }));
+    const row = document.createElement("div");
+    const onOpen = (id: string, target: "rail" | "popup", from: Element | null) => void result.current(id, target, from);
+    act(() => onOpen("a", "rail", row));
+    act(() => openTicketOnDoubleClick("a", onOpen, row));
+    const opened = readTicketPopup();
+    expect(opened).toMatchObject({ taskId: "a", taskRef: "T-1", origin: { surfaceId: "task:T-1" } });
+    // Closing goes back to that rail tab.
+    opened!.origin!.focus();
+    expect(layout.focusSurface).toHaveBeenCalledWith("task:T-1");
+    release();
+  });
+
+  it("a double-click on a ticket the rail does not show opens the plain pop-up", () => {
+    const release = registerOverlayHostMount();
+    const { result } = renderHook(() => useOpenTicket({ items }));
+    act(() => void result.current("a"));
+    act(() => openTicketOnDoubleClick("b", (id, target, from) => void result.current(id, target, from), null));
+    expect(readTicketPopup()).toMatchObject({ taskId: "b" });
+    expect(readTicketPopup()?.origin).toBeUndefined();
+    release();
+  });
+
+  it("the second click of a double-click opens nothing again", () => {
+    expect(isRepeatTicketClick({ detail: 1 })).toBe(false);
+    expect(isRepeatTicketClick({ detail: 2 })).toBe(true);
+  });
+
+  it("a Board card: click opens the rail, double-click the dialog; the repeat click is ignored", async () => {
+    const { BoardTicketCard } = await import("./ActionBoardTicketCard");
+    const onOpen = vi.fn();
+    const item = { id: "a", ref: "T-1", title: "One", description: "", priority: "none", labels: [], assignee: { type: "user", id: "" },
+      status: "todo", egregoreProjectId: "", createdAt: 1, updatedAt: 1, metadata: {} } as never;
+    const signals = { needsYou: () => null, stale: () => false } as never;
+    const { container } = render(
+      <BoardTicketCard item={item} subtasks={[]} signals={signals} discussion={null} now={2} selected={false} dragProps={{}} onOpen={onOpen} />,
+    );
+    const card = container.querySelector<HTMLElement>("[data-ticket='a']")!;
+    fireEvent.click(card, { detail: 1 });
+    fireEvent.click(card, { detail: 2 });
+    fireEvent.doubleClick(card);
+    expect(onOpen.mock.calls.map(([id, target]) => [id, target])).toEqual([["a", "rail"], ["a", "popup"]]);
   });
 });

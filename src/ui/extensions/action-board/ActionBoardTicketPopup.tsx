@@ -1,9 +1,9 @@
 // The dedicated ticket pop-up (Earl approved 2026-11-25, mock-ups v4 screens
 // 18 to 24): the same ticket component as the rail, over the board at
 // reading width, the board dimmed behind. It wears the ONE surface frame
-// (surface header v2): the ticket's own row, and close only; "pop out just
-// pops out", so there is no Dock. Close, Esc or a click outside puts a ticket
-// back in the pane it came from. Hosted by the single centralized OverlayHost
+// (surface header v2): the ticket's own row, Dock in right rail (v27, C-119)
+// and close. Close, Esc or a click outside puts a ticket back in the pane it
+// came from; Dock puts it in the right rail. Hosted by the single centralized OverlayHost
 // (T-639 Step 6: no separate createPortal or competing host registry).
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import { useLensRuntimeOptional } from "@/runtime";
@@ -18,8 +18,10 @@ import {
 } from "@/ui/extensions/host";
 import { SurfaceFrame } from "@/ui/workbench/frame/SurfaceFrame";
 import {
+  canDockTicketPopup,
   closeTicketPopup,
   closeTicketPopupToOrigin,
+  dockTicketPopup,
   useTicketPopup,
   type TicketPopupState,
 } from "./actionBoardTicketOpen";
@@ -95,6 +97,12 @@ function TicketPopup({
   const close = useCallback(() => {
     closeTicketPopupToOrigin(popup, dialog.current);
   }, [popup]);
+
+  // Dock in right rail (v27, C-119): back to the rail tab it came from, or into the board's rail tab.
+  const dock = useMemo(
+    () => (canDockTicketPopup(popup) ? () => void dockTicketPopup(popup, dialog.current) : undefined),
+    [popup],
+  );
 
   const closeForNavigation = useCallback(() => {
     closeTicketPopup({ restoreFocus: false });
@@ -205,7 +213,7 @@ function TicketPopup({
         className="lens-ticket-popup-frame"
         data-frame-owns-identity="true"
       >
-        <TicketFrameControls.Provider value={{ taskId: popup.taskId, ...(goToActionBoard ? { goToActionBoard } : {}) }}>
+        <TicketFrameControls.Provider value={{ taskId: popup.taskId, ...(dock ? { dock } : {}), ...(goToActionBoard ? { goToActionBoard } : {}) }}>
           <AgentLaneOpened.Provider value={closeForNavigation}>
             <ActionBoardTicketDetail
               taskId={popup.taskId}

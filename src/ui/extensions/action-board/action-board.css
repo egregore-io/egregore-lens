@@ -1887,6 +1887,13 @@
     color: var(--lens-text-muted);
   }
 
+  /* Every name starts at the same indent (the button centred its label,
+     so short names sat further in than long ones; gate 2 round 1). */
+  .lens-board-rail-project-row .lens-board-rail-project-open {
+    justify-content: flex-start;
+    text-align: start;
+  }
+
   .lens-board-rail-project-row:hover {
     background: var(--lens-bg-hover);
     color: var(--lens-text-primary);

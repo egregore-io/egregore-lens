@@ -26,6 +26,7 @@ import {
 } from "./agentPeekDrafts";
 import { ChannelMark } from "./ReferenceChip";
 import { PeekFoot as Foot } from "./PeekFoot";
+import { PeekShell } from "./PeekShell";
 import { PeekMessageBody } from "./PeekMessageBody";
 import { decodePeekMessageText } from "./peekMessageContent";
 import type { PeekActions, PeekTarget } from "./ReferencePeek";
@@ -164,7 +165,7 @@ export function ChannelPeekCard({
   const last = visibleMessages[visibleMessages.length - 1];
   const senders = [...new Set(visibleMessages.map((message) => message.from))];
   const card = (
-    <>
+    <PeekShell head={
       <div className="lens-peek-row">
         <span className="lens-peek-lead" data-lead="channel"><ChannelMark /></span>
         <div className="lens-peek-main">
@@ -181,20 +182,7 @@ export function ChannelPeekCard({
           ) : null}
         </div>
       </div>
-      {visibleMessages.length ? (
-        <div className="lens-peek-msgs">
-          {visibleMessages.map((message, index) => (
-            <ChannelMessageRow
-              expanded={expanded}
-              key={`${message.from}:${message.when ?? index}:${index}`}
-              message={message}
-              scope={target.scope}
-            />
-          ))}
-        </div>
-      ) : (
-        <div className="lens-peek-note">No messages yet.</div>
-      )}
+    } foot={<>
       {sendError ? (
         <div className="lens-agent-peek-error" role="alert">
           {sendError}
@@ -233,7 +221,22 @@ export function ChannelPeekCard({
         </button>
       </form>
       <Foot actions={actions} expanded={expanded} onExpand={onExpand} />
-    </>
+    </>}>
+      {visibleMessages.length ? (
+        <div className="lens-peek-msgs">
+          {visibleMessages.map((message, index) => (
+            <ChannelMessageRow
+              expanded={expanded}
+              key={`${message.from}:${message.when ?? index}:${index}`}
+              message={message}
+              scope={target.scope}
+            />
+          ))}
+        </div>
+      ) : (
+        <div className="lens-peek-note">No messages yet.</div>
+      )}
+    </PeekShell>
   );
   return channelFrame ? channelFrame(card) : card;
 }

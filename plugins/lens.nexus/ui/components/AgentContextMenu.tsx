@@ -536,6 +536,7 @@ export function AgentContextMenuContent({
   onRename,
   onKill,
   onDelete,
+  onHideFromRail,
 }: {
   remote?: boolean;
   onOpenInMain?: () => void;
@@ -552,6 +553,8 @@ export function AgentContextMenuContent({
   onRename?: () => void;
   onKill?: () => void;
   onDelete?: () => void;
+  /** T-960: hide this (remote) agent from the rail list only. */
+  onHideFromRail?: () => void;
 }) {
   const jobRoles = useJobRoles();
   const resolvedCurrent = resolveJobRole(jobRoles, currentJobRole);
@@ -642,6 +645,9 @@ export function AgentContextMenuContent({
             Delete agent…
           </ContextMenuItem>
         </>
+      ) : null}
+      {onHideFromRail ? (
+        <ContextMenuItem onSelect={onHideFromRail}>Hide from rail</ContextMenuItem>
       ) : null}
     </ContextMenuContent>
   );

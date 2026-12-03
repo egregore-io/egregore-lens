@@ -1,0 +1,237 @@
+// @vitest-environment jsdom
+// T-959: hovering an agent in a rail (the Nexus rail, the Projects rail's
+// Fleet rows) opens the DETAILS-ONLY peek (T-638): no transcript, no composer,
+// no session observer. An @mention chip in chat text still opens the chat peek.
+// Both live in the same reference scope, with the Nexus agent reference kind
+// registered the way the plugin registers it.
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ReferenceScope, ReferenceText } from "@/ui/features/references/ReferenceLink";
+import { registerScopedReferenceKind } from "@/ui/features/references/references";
+import { resetAgentPeekDraftsForTests } from "@/ui/features/references/chips/agentPeekDrafts";
+import { resetReferenceDataForTests } from "@/ui/features/references/chips/referenceData";
+import { HookRequestStore } from "./hookRequests";
+import type { NexusMember } from "./model";
+import type { NexusAgentPeekRuntime } from "./nexusAgentPeek";
+import { createNexusReferenceOwners, NexusLoadedMessages } from "./nexusReferences";
+import { NexusSessionStreamStore } from "./sessionStreamStore";
+import type { NexusSnapshot } from "./store";
+import type { NexusUi } from "./runtime";
+import { makeRailSection } from "./components/RailSection";
+import {
+  NEXUS_AGENT_LINK_KIND,
+  ProjectNexusIntegrationView,
+  type ProjectNexusUi,
+} from "./ProjectNexusIntegration";
+import type { ProjectIntegrationRuntimeLink } from "./plugin-api";
+
+const GATEWAY = "http://127.0.0.1:4100";
+/** Longer than either peek's open delay, so a late chat peek would show. */
+const SETTLE_MS = 1200;
+
+const BOB: NexusMember = {
+  name: "Bob",
+  agentId: "a_bob",
+  sessionId: "s_bob",
+  agent: "codex",
+  role: null,
+  presence: "online",
+  currentWork: null,
+};
+
+function setup() {
+  const snapshot: NexusSnapshot = {
+    status: { configured: true, connected: true, gatewayUrl: GATEWAY, writeAuthenticated: true },
+    threads: [],
+    members: [BOB],
+    runtimes: [],
+    avatars: new Map(),
+    conversationRevisions: {},
+    errors: {},
+    loading: false,
+    sourceEpoch: 1,
+    rosterEpoch: 1,
+  };
+  const store = {
+    getSnapshot: () => snapshot,
+    subscribe: () => () => {},
+    refresh: vi.fn(async () => undefined),
+  };
+  const sessionStream = new NexusSessionStreamStore();
+  const invoke = vi.fn(async () => ({ ok: true }));
+  const hookRequests = new HookRequestStore({
+    events: { on: vi.fn(() => Object.assign(() => {}, { ready: Promise.resolve() })) } as never,
+    backend: { invoke } as never,
+  });
+  const retainSessionObserver = vi.fn(() => () => {});
+  const bootstrapSession = vi.fn(async () => undefined);
+  const peekRuntime: NexusAgentPeekRuntime = {
+    store,
+    sessionStream,
+    hookRequests,
+    identityName: () => "Earl",
+    sessionLaneKey: (target, authority) =>
+      authority ? `${GATEWAY}\n${authority.agentId}\n${authority.sessionId}` : target,
+    sessionConversationRows: () => [],
+    retainSessionObserver,
+    bootstrapSession,
+    send: vi.fn(async () => undefined),
+    openAgentSession: vi.fn(),
+  };
+  const owners = createNexusReferenceOwners({
+    store,
+    messages: new NexusLoadedMessages(),
+    agentPeek: peekRuntime,
+  });
+  const disposeKind = registerScopedReferenceKind({
+    id: "lens.nexus/agent",
+    grammar: { type: "sigil-name", sigil: "@" },
+    provider: owners.agent,
+    open: () => true,
+  });
+  const railUi = {
+    store,
+    sessionStream,
+    ctx: { storage: { get: (_k: string, fallback: unknown) => fallback, set: vi.fn() }, fail: vi.fn() },
+    onArchiveChange: () => () => {},
+    archivedThreadNames: () => new Set<string>(),
+    openConversation: vi.fn(),
+    openAgentSession: vi.fn(),
+    openAgentSessionInRail: vi.fn(),
+    renameAgent: vi.fn(),
+    killAgent: vi.fn(),
+    deleteAgent: vi.fn(),
+  } as unknown as NexusUi;
+  const projectUi: ProjectNexusUi = {
+    store,
+    conversationRows: async () => [],
+    openAgentSession: vi.fn(),
+    openAgentSessionInRail: vi.fn(),
+    renameAgent: vi.fn(),
+    killAgent: vi.fn(),
+    deleteAgent: vi.fn(),
+  };
+  return {
+    railUi,
+    projectUi,
+    retainSessionObserver,
+    bootstrapSession,
+    dispose: () => {
+      disposeKind();
+      hookRequests.dispose();
+    },
+  };
+}
+
+let dispose: (() => void) | null = null;
+
+beforeEach(() => {
+  resetReferenceDataForTests();
+  resetAgentPeekDraftsForTests();
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+});
+
+afterEach(async () => {
+  dispose?.();
+  dispose = null;
+  cleanup();
+  vi.unstubAllGlobals();
+  await act(async () => undefined);
+});
+
+function hover(el: HTMLElement) {
+  fireEvent.pointerEnter(el, { pointerType: "mouse" });
+  fireEvent.pointerMove(el, { pointerType: "mouse" });
+}
+
+async function settle() {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, SETTLE_MS));
+  });
+}
+
+function expectNoChatPeek(ctx: ReturnType<typeof setup>) {
+  expect(document.querySelector(".lens-agent-peek")).toBeNull();
+  expect(document.querySelector(".lens-peek")).toBeNull();
+  expect(screen.queryByRole("textbox", { name: "Message Bob" })).toBeNull();
+  expect(screen.queryByRole("log")).toBeNull();
+  expect(ctx.retainSessionObserver).not.toHaveBeenCalled();
+  expect(ctx.bootstrapSession).not.toHaveBeenCalled();
+}
+
+describe("T-959 rail agent hover vs mention chip hover", () => {
+  it("a Nexus rail agent row opens only the details peek", async () => {
+    const ctx = setup();
+    dispose = ctx.dispose;
+    const Rail = makeRailSection(ctx.railUi);
+    render(
+      <ReferenceScope value={{ gateway: GATEWAY }}>
+        <Rail />
+      </ReferenceScope>,
+    );
+
+    hover(screen.getByRole("button", { name: /^Bob/ }));
+    const details = await screen.findByRole("region", { name: "Bob details" }, { timeout: 2000 });
+    expect(details.textContent).toContain("Bob");
+    await settle();
+    expect(screen.getByRole("region", { name: "Bob details" })).toBeTruthy();
+    expectNoChatPeek(ctx);
+  });
+
+  it("a Projects rail Fleet agent row opens only the details peek", async () => {
+    const ctx = setup();
+    dispose = ctx.dispose;
+    const link: ProjectIntegrationRuntimeLink = {
+      id: "link-bob",
+      project_id: "proj-1",
+      kind: NEXUS_AGENT_LINK_KIND,
+      source: GATEWAY,
+      target_id: "a_bob",
+      role: "member",
+      created_at: 1,
+      updated_at: 1,
+      metadata: { label: "Bob" },
+      provider_id: "lens.nexus",
+      integration_id: "nexus",
+    };
+    render(
+      <ReferenceScope value={{ projectId: "proj-1" }}>
+        <ProjectNexusIntegrationView
+          mode="summary"
+          projectId="proj-1"
+          runtimeLinks={[link]}
+          selectedId={null}
+          onSelect={vi.fn()}
+          ui={ctx.projectUi}
+        />
+      </ReferenceScope>,
+    );
+
+    hover(screen.getByRole("button", { name: /^Bob,/ }));
+    await screen.findByRole("region", { name: "Bob details" }, { timeout: 2000 });
+    await settle();
+    expect(screen.getByRole("region", { name: "Bob details" })).toBeTruthy();
+    expectNoChatPeek(ctx);
+  });
+
+  it("an @mention chip in chat text still opens the chat peek", async () => {
+    const ctx = setup();
+    dispose = ctx.dispose;
+    render(
+      <ReferenceScope value={{ gateway: GATEWAY }}>
+        <ReferenceText text="Ping @Bob" />
+      </ReferenceScope>,
+    );
+
+    hover(screen.getByRole("button", { name: /@Bob/ }));
+    const dialog = await screen.findByRole("dialog", {}, { timeout: 2000 });
+    await waitFor(() => expect(dialog.querySelector(".lens-agent-peek")).toBeTruthy());
+    expect(await within(dialog).findByRole("textbox", { name: "Message Bob" })).toBeTruthy();
+    expect(ctx.retainSessionObserver).toHaveBeenCalledWith("Bob", "s_bob", {
+      gatewayUrl: GATEWAY,
+      agentId: "a_bob",
+      sessionId: "s_bob",
+    });
+    expect(screen.queryByRole("region", { name: "Bob details" })).toBeNull();
+  });
+});

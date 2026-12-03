@@ -891,6 +891,8 @@ describe("T-638 rail agent details-only hover peek & context menu", () => {
 
     const Rail = makeRailSection(ui);
     render(<Rail />);
+    // T-960: remote agents sit in a node group that starts collapsed.
+    fireEvent.click(screen.getByRole("button", { name: "Remote · box2" }));
 
     const peerRow = screen.getByRole("button", { name: /rook@box2/i });
     fireEvent.pointerEnter(peerRow, { pointerType: "mouse" });

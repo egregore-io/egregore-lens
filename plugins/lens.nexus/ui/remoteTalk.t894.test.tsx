@@ -2083,6 +2083,8 @@ describe("T-894 qualification fixes: live DM updates, remote open routing, and h
     // 1. RailSection: row click & remote context menu labels ("Open DM in main" / "Open DM in rail")
     const Rail = makeRailSection(railUi);
     render(<Rail />);
+    // T-960: remote agents sit in a node group that starts collapsed.
+    fireEvent.click(screen.getByRole("button", { name: "Remote · laptop" }));
     const remoteBtn = screen.getByRole("button", { name: /bob@laptop/i });
     fireEvent.click(remoteBtn);
     expect(openAgentSession).toHaveBeenCalledWith("bob@laptop", {

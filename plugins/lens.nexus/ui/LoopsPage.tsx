@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { ArrowLeft, ChevronDown, Circle, Download, Ellipsis, FileText, HardDrive, Pencil, Play, Plus, SearchCheck, Trash2, TriangleAlert } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, ChevronDown, Circle, Download, Ellipsis, FileText, HardDrive, Pencil, Play, Plus, SearchCheck, Trash2, TriangleAlert } from "lucide-react";
 import { DropdownMenu } from "radix-ui";
 import { Delivery, KindMark, LoopInspector, Target, Toggle } from "./LoopInspector";
 import { LoopDialog, LoopEditor } from "./LoopDialog";
@@ -338,7 +338,7 @@ function LoopsView({ backend, projectId, targets = [], wakeTargets = targets, ga
                   <p>Every recurring job on this Gateway: what it does, where it posts, when it last ran.</p>
                 </div>
                 <div className="nxl-top-acts">
-                {onOpenAllJobs && <button type="button" className="nxl-btn" onClick={onOpenAllJobs}>All jobs <span aria-hidden="true">→</span></button>}
+                {onOpenAllJobs && <button type="button" className="nxl-btn" onClick={onOpenAllJobs}>All jobs<ArrowUpRight size={14} aria-hidden="true" /></button>}
                 <button type="button" className="nxl-btn nxl-primary" onClick={() => setEditor("new")}><Plus size={15} />New job</button>
               </div>
               </header>
@@ -354,7 +354,7 @@ function LoopsView({ backend, projectId, targets = [], wakeTargets = targets, ga
                 {next && <span className="nxl-next-summary">Next <KindMark kind={next.kind} /><b>{loopTime(next.next_run)}</b> {next.name}</span>}
               </div>}
               <div className="nxl-top-acts">
-                {onOpenAllJobs && <button type="button" className="nxl-btn" onClick={onOpenAllJobs}>All jobs <span aria-hidden="true">→</span></button>}
+                {onOpenAllJobs && <button type="button" className="nxl-btn" onClick={onOpenAllJobs}>All jobs<ArrowUpRight size={14} aria-hidden="true" /></button>}
                 <button type="button" className="nxl-btn nxl-primary" onClick={() => setEditor("new")}><Plus size={15} />New job</button>
               </div>
             </div>

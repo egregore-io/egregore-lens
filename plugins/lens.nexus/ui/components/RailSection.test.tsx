@@ -167,11 +167,12 @@ describe("NexusRailSection launch affordance", () => {
     await vi.waitFor(() => {
       expect(openAgentSession).toHaveBeenCalledWith("alpha");
     });
-    expect(invoke).toHaveBeenCalledWith("agent_launch", {
+    expect(invoke).toHaveBeenCalledWith("agent_launch", expect.objectContaining({
       kind: "claude",
       name: "alpha",
       cwd: "/home/owner/Projects/egregore-lens",
-    });
+    }));
+    expect(invoke.mock.calls.filter(([verb]) => verb === "agent_launch")).toHaveLength(1);
     expect(refresh).toHaveBeenCalled();
     expect(screen.queryByRole("heading", { name: "New agent" })).toBeNull();
   });
@@ -348,5 +349,144 @@ describe("NexusRailSection launch affordance", () => {
     expect(await within(editDialog).findByText("expectedThreadId mismatch")).toBeTruthy();
     expect(within(editDialog).queryByText(/already exists/i)).toBeNull();
     expect(editInput.getAttribute("aria-invalid")).toBeNull();
+  });
+
+  it("never lets a colliding local runtime supply the peer rail label or local attention leak onto the peer row", () => {
+    const gatewayUrl = "http://nexus.test";
+    const localMember = {
+      agentId: "a_shared",
+      name: "alpha",
+      sessionId: "s_shared",
+      agent: "claude",
+      role: null,
+      presence: "online",
+      currentWork: null,
+    };
+    const remoteMember = {
+      agentId: "a_shared",
+      name: "alpha@box2",
+      sessionId: "s_shared",
+      agent: "other",
+      role: null,
+      presence: "online",
+      currentWork: null,
+      remote: true,
+      node: "box2",
+    };
+    const { ui } = makeUi();
+    vi.spyOn(ui.store, "getSnapshot").mockReturnValue({
+      ...snapshot,
+      status: { configured: true, connected: true, gatewayUrl },
+      members: [localMember, remoteMember],
+      runtimes: [
+        {
+          agentId: "a_shared",
+          runtimeId: "s_shared",
+          active: true,
+          presence: "online",
+          harness: "codex",
+          transport: "pty",
+        },
+      ],
+    });
+    const releaseLocal = reportLaneAttention(agentAttentionEndpoint(gatewayUrl, localMember)!, "waiting", 1);
+    try {
+      const Rail = makeRailSection(ui);
+      render(<Rail />);
+      // T-960: remote agents sit in a node group that starts collapsed.
+      fireEvent.click(screen.getByRole("button", { name: "Remote · box2" }));
+
+      const agentRows = Array.from(document.querySelectorAll("button.nx-agent-card-row"));
+      const localRow = agentRows.find((el) => !el.textContent?.includes("@box2"))!;
+      const peerRow = agentRows.find((el) => el.textContent?.includes("@box2"))!;
+      // B-024: rows show activity, not a harness/session dump; the colliding
+      // local runtime (codex) must never label the peer row in any form.
+      expect(peerRow.textContent).not.toMatch(/codex/i);
+      expect(peerRow.textContent).not.toContain("s_shared");
+      expect(localRow.textContent).not.toContain("s_shared");
+      expect(localRow.querySelector(".nx-agent-waiting-dot")).toBeTruthy();
+      expect(peerRow.querySelector(".nx-agent-waiting-dot")).toBeNull();
+    } finally {
+      releaseLocal();
+    }
+  });
+
+  it("renders Agents before Channels, wires unread pills/dots, avatar presence dot, and channel kebab actions", () => {
+    const openSideChat = vi.fn();
+    const openAgentBrief = vi.fn();
+    const gatewayUrl = "http://nexus.test";
+    const unread = {
+      subscribe: () => () => {},
+      getVersion: () => 1,
+      track: vi.fn(() => () => {}),
+      mark: vi.fn((gw: string, conv: { kind: string; name?: string; agentId?: string }) => {
+        if (gw !== gatewayUrl) return null;
+        if (conv.kind === "agent" && conv.agentId === "agent-dexter") {
+          return { kind: "count" as const, count: 4 };
+        }
+        if (conv.kind === "thread" && conv.name === "egregore-lens") {
+          return { kind: "dot" as const, atLeast: null };
+        }
+        return null;
+      }),
+    };
+    const { ui } = makeUi({
+      openSideChat,
+      openAgentBrief,
+      unread: unread as unknown as NexusUi["unread"],
+    });
+    vi.spyOn(ui.store, "getSnapshot").mockReturnValue({
+      ...snapshot,
+      status: { ...snapshot.status!, gatewayUrl },
+    });
+    const Rail = makeRailSection(ui);
+    const { container } = render(<Rail />);
+
+    // B-020 / B-038: Agents renders before Channels.
+    const labels = [...container.querySelectorAll(".nx-fold-label")].map((el) => el.textContent);
+    expect(labels.indexOf("Agents")).toBeGreaterThanOrEqual(0);
+    expect(labels.indexOf("Channels")).toBeGreaterThan(labels.indexOf("Agents"));
+
+    // B-020 / B-024..B-027: Activity/idle subline (no vendor/session dump), avatar presence dot, unread pill.
+    const agentRow = screen.getByRole("button", { name: /dexter/i });
+    expect(agentRow.querySelector('.nx-av-mark[data-presence="on"]')).toBeTruthy();
+    expect(agentRow.querySelector(".nx-rail-unread-pill")?.textContent).toBe("4");
+    expect(agentRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
+    expect(agentRow.textContent).not.toContain("s_dexter");
+
+    // B-039: Unread dot replaces member count in the trailing slot on channel row.
+    const channelRow = screen.getByRole("button", { name: /egregore-lens/ });
+    expect(channelRow.querySelector(".nx-chan-unread")).toBeTruthy();
+    expect(channelRow.querySelector(".nx-rail-count")).toBeNull();
+
+    // B-041..B-043: Channel hover/focus ellipsis opens keyboard-focused menu, Escape restores focus,
+    // and Open in right rail moves an existing main channel to the right rail (moveToRegion: true).
+    const channelMore = screen.getByRole("button", { name: "More channel actions" });
+    channelMore.focus();
+    fireEvent.click(channelMore);
+    const channelMenu = screen.getByRole("menu");
+    expect(channelMenu.contains(document.activeElement)).toBe(true);
+    fireEvent.keyDown(channelMenu, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(
+      screen.getByRole("menuitem", { name: "Open in right rail" }),
+    );
+    fireEvent.keyDown(channelMenu, { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(document.activeElement).toBe(channelMore);
+
+    fireEvent.click(channelMore);
+    expect(screen.getByRole("menu").contains(document.activeElement)).toBe(true);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Open in right rail" }));
+    expect(openSideChat).toHaveBeenCalledWith(
+      "thread",
+      "egregore-lens",
+      undefined,
+      undefined,
+      { moveToRegion: true },
+    );
+
+    fireEvent.click(channelMore);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Open channel" }));
+    expect(ui.openConversation).toHaveBeenCalledWith("thread", "egregore-lens");
   });
 });

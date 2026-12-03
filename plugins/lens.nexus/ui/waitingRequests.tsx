@@ -4,6 +4,7 @@ import { exactAgentSideChatTarget } from "./exactAgentSideChat";
 import type { HookRequestStore, LaneHookRequest } from "./hookRequests";
 import { object } from "./hookRequestTypes";
 import { harnessLabel } from "./model";
+import { getCachedPeerLink } from "./linksApi";
 import { buildPermissionControl, permissionRuleConfirmation } from "./permissionControls";
 import { isQuestionSchemaProperties } from "./requestFormSchema";
 import { NEXUS_AGENT_LINK_KIND } from "./projectNexusLinkWrite";
@@ -85,8 +86,16 @@ export function createWaitingRequestSource(ui: NexusUi) {
     lastAvatars = pending.length ? roster.avatars : undefined;
     lastCanAnswer = canAnswer;
     const keys = new Set<string>();
-    snapshot = pending.length
-      ? pending.map((request): WaitingAgentRequest => {
+    // Fail-closed must-hold: permission prompts from remote sessions explicitly
+    // marked Talk-only never surface in Needs you with Allow/Deny controls,
+    // while owner-link remote sessions stay answerable by the operator.
+    const answerablePending = pending.filter((request) => {
+      if (request.method !== "session/request_permission") return true;
+      if (!request.node) return true;
+      return getCachedPeerLink(request.gatewayUrl, request.node)?.mode !== "talk";
+    });
+    snapshot = answerablePending.length
+      ? answerablePending.map((request): WaitingAgentRequest => {
           const member = ui.memberForAgent(request.agentId, request);
           const name = member?.name ?? request.agentId;
           const control = buildPermissionControl(request, name, canAnswer, reply, { showDeadline: false, preferDiff: true });

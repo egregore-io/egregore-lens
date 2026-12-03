@@ -198,6 +198,61 @@ print(json.dumps(asyncio.run(main())))
     assert data["constructed_domains"] == ["logs", "sessions"]
 
 
+def test_mcp_inherited_nexus_env_lists_action_board_tools_lazily(tmp_path):
+    """T-781 R6 + T-610: a real Nexus-launched stdio child inherits NEXUS_* env,
+    advertises Action Board tools cold, and still never imports egregore or
+    lens.runtime.app during tools/list."""
+    import json
+    import os
+    import subprocess
+    import sys
+
+    from lens.runtime.tests._isolation import ROOT_ENV_VARS, SRC_ROOT
+
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "HOME": str(tmp_path / "home"),
+        "PYTHON_DOTENV_DISABLED": "1",
+        "NEXUS_AGENT_ID": "a_s_lazy_test",
+        "NEXUS_NAME": "nel",
+        "NEXUS_SESSION_ID": "s_lazy_test",
+        "NEXUS_PROJECT": "proj-lazy",
+    }
+    for var in ROOT_ENV_VARS:
+        env[var] = str(tmp_path / "roots" / var.lower())
+
+    script = """
+import asyncio, json, sys
+sys.path.insert(0, %r)
+from lens.mcp import server
+
+async def main():
+    tools = await server.handle_list_tools()
+    return {
+        "names": sorted(t.name for t in tools),
+        "egregore_loaded": "egregore" in sys.modules,
+        "runtime_app_loaded": "lens.runtime.app" in sys.modules,
+        "services_ready": server._SERVICES_READY,
+    }
+
+print(json.dumps(asyncio.run(main())))
+""" % (str(SRC_ROOT),)
+
+    proc = subprocess.run(
+        [sys.executable, "-I", "-B", "-c", script],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    data = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert "action_board__list_items" in data["names"]
+    assert "action_board__create_item" in data["names"]
+    assert data["egregore_loaded"] is False
+    assert data["runtime_app_loaded"] is False
+    assert data["services_ready"] is False
+
+
 def test_mcp_ensure_command_service_falls_back_to_full_services_for_live_or_unscoped_commands(monkeypatch):
     full_calls = []
 

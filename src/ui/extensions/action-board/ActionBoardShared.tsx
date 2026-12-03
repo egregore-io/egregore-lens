@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { Sparkles } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, Select, StatusRingGlyph } from "@/ui/design/primitives";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger, Select, StatusRingGlyph } from "@/ui/design/primitives";
 import { FormField } from "@/ui/design/patterns";
 import { PeekFor } from "@/ui/extensions/host";
 import { STATUS_LABEL, statusLabel, type ActionItem, type ActionPriority, type ActionStatus } from "./actionBoardModel";
@@ -145,7 +146,7 @@ const KIND_STAGE: Record<ActionColumnKind, string> = {
 };
 
 /** The status menu offers the ticket's own board's columns (its scope's), in board order. */
-export function ActionStatusChip({ status, scope = "", target = "", cardTitle, disabled, onChange, ring = false }: {
+export function ActionStatusChip({ status, scope = "", target = "", cardTitle, disabled, onChange, onMoveToIdeas, ring = false }: {
   /** The open task's meta line: the status ring (the task card mock-up) in place of the dot. */
   ring?: boolean;
   status: ActionStatus;
@@ -162,6 +163,11 @@ export function ActionStatusChip({ status, scope = "", target = "", cardTitle, d
    * refused by the dispatch, not sent to the new owner.
    */
   onChange: (status: ActionStatus, opened: BoardIntent) => void;
+  /**
+   * Move to Ideas (ruling 3: off the board and out of every count), offered
+   * after the columns, with the same opening intent. Absent: not offered.
+   */
+  onMoveToIdeas?: ((opened: BoardIntent) => void) | null;
 }) {
   useActionColumnsRevision();
   // The opening intent of the menu that is open now (one per open instance).
@@ -190,6 +196,18 @@ export function ActionStatusChip({ status, scope = "", target = "", cardTitle, d
             {next.name}
           </DropdownMenuItem>
         ))}
+        {onMoveToIdeas ? (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              title="Takes it off the board and out of every count"
+              onSelect={() => onMoveToIdeas(opened ?? captureBoardIntent(scope, target))}
+            >
+              <Sparkles aria-hidden="true" className="lens-abl-i" />
+              Move to Ideas
+            </DropdownMenuItem>
+          </>
+        ) : null}
       </DropdownMenuContent>
     </DropdownMenu>
   );

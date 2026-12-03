@@ -3,7 +3,7 @@ import {
   listPaneContributions,
   sortPaneContributionsByDefaultOrder,
 } from "./paneContributions";
-import { createEmptySlots, type WorkbenchSlots } from "./panes";
+import { createEmptySlots, type WorkbenchPane, type WorkbenchSlots } from "./panes";
 
 export function createDefaultWorkbenchSlots(): WorkbenchSlots {
   const slots = createEmptySlots();
@@ -17,6 +17,10 @@ export function createDefaultWorkbenchSlots(): WorkbenchSlots {
   }
 
   return slots;
+}
+
+export function createDefaultLeftRailPanes(): WorkbenchPane[] {
+  return createDefaultWorkbenchSlots().left;
 }
 
 export function isWorkbenchSlotsEmpty(slots: WorkbenchSlots): boolean {

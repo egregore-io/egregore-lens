@@ -194,6 +194,16 @@
   display: none;
 }
 
+/* When navigation controls are portaled into the TitleBar, the empty edge slot
+   must not intercept clicks meant for the merged left-rail header underneath. */
+.lens-app-shell .lens-app-header .lens-header-edge-slot {
+  pointer-events: none;
+}
+
+.lens-app-shell .lens-app-header .lens-header-edge-slot > * {
+  pointer-events: auto;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .lens-tiled-root > .lens-tile-split-handle-row::before,
   .lens-tiled-content-row > .lens-tile-split-handle-row::before,
@@ -209,7 +219,7 @@
    spine's place so nothing underneath moves. */
 .lens-tiled-rail-spacer {
   flex: 0 0 auto;
-  width: 46px;
+  width: 48px;
   margin-inline-end: var(--lens-plate-gap);
 }
 

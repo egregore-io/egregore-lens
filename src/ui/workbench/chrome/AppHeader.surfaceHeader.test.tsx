@@ -23,6 +23,7 @@ import { SettingsProvider } from "@/stores/workbench/appChrome";
 import { WindowStoreProvider } from "@/stores/workbench/windows";
 import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
+import { markNavDriven } from "@/ui/workbench/contracts/conformanceGate";
 import { AppHeader } from "./AppHeader";
 
 type Probe = {
@@ -271,5 +272,149 @@ describe("C36 descriptor through AppHeader", () => {
     });
     expect(view.container.textContent).not.toContain("late first provider");
     expect(firstDispose).toHaveBeenCalledTimes(1);
+  });
+
+  it("retires a previous right-rail inspector when a different Brief inspector opens", async () => {
+    let probe: Probe | null = null;
+    render(
+      <Shell onProbe={(next) => { probe = next; }}>
+        <AppHeader />
+      </Shell>,
+    );
+    let agentBriefId = "";
+    let threadBriefId = "";
+    act(() => {
+      agentBriefId = probe!.layout.openSurface({
+        kind: "extension",
+        regionAffinity: "right",
+        placement: "tab",
+        presentation: "inspector",
+        extensionId: "lens.nexus",
+        extensionSurfaceId: "nexus-agent-brief",
+        surfaceId: "ext:nexus-agent-brief",
+        title: "Timber",
+      });
+    });
+    expect(probe!.layout.state.regions.right.activeSurfaceId).toBe(agentBriefId);
+    act(() => {
+      threadBriefId = probe!.layout.openSurface({
+        kind: "extension",
+        regionAffinity: "right",
+        placement: "tab",
+        presentation: "inspector",
+        extensionId: "lens.nexus",
+        extensionSurfaceId: "nexus-thread-brief",
+        surfaceId: "ext:nexus-thread-brief",
+        title: "#core-leads",
+      });
+    });
+    await waitFor(() => {
+      expect(probe!.layout.state.surfaces[agentBriefId]).toBeUndefined();
+      expect(probe!.layout.state.surfaces[threadBriefId]).toBeDefined();
+      expect(probe!.layout.state.regions.right.activeSurfaceId).toBe(threadBriefId);
+    });
+  });
+});
+
+describe("a split main keeps its panes' row buttons pressable", () => {
+  it("makes the header band over a split main no window-drag area; a lone main keeps it", async () => {
+    const extension = registerBundledExtension(
+      { id: "lens.t883.split", name: "T883", description: "d", status: "installed", Icon },
+      (host) => {
+        host.surfaces.register({
+          id: "chat",
+          label: "Chat",
+          description: "d",
+          preferredChrome: "main",
+          preferredSlot: "main",
+          headerInset: "offset",
+          Render: () => <div>chat body</div>,
+        });
+      },
+      { source: "manifest" },
+    );
+    registered.push(extension);
+    let probe: Probe | null = null;
+    const view = render(
+      <Shell onProbe={(next) => { probe = next; }}>
+        <AppHeader />
+      </Shell>,
+    );
+    const strip = () => view.container.querySelector(".lens-header-main-strip") as HTMLElement;
+    const [first] = buildExtensionSurfaceOpenInputs({
+      extensionId: extension.id,
+      surfaceId: "chat",
+      params: { target: "beacon" },
+      regionAffinity: "main",
+    });
+    let firstId = "";
+    act(() => { firstId = probe!.layout.openSurface({ ...first!, navProvenance: markNavDriven("to") }); });
+    // Alone in main the row is seated in the header: the band stays a drag area.
+    await waitFor(() => expect(strip().hasAttribute("data-no-drag")).toBe(false));
+    const [second] = buildExtensionSurfaceOpenInputs({
+      extensionId: extension.id,
+      surfaceId: "chat",
+      params: { target: "triage" },
+      regionAffinity: "main",
+    });
+    act(() => { probe!.layout.splitSurface(firstId, "row", { ...second!, regionAffinity: "main" }); });
+    // Split, each pane's own row sits under the band: it must not be a drag
+    // region (Electron takes presses in one before the page sees them).
+    await waitFor(() => expect(strip().getAttribute("data-main-split")).toBe("true"));
+    expect(strip().hasAttribute("data-no-drag")).toBe(true);
+  });
+});
+
+
+describe("the header's rail edge lets real presses reach the left rail's spine", () => {
+  it("makes the start edge slot (over the spine's Projects button) no window-drag area, with or without a main surface", async () => {
+    const extension = registerBundledExtension(
+      { id: "lens.t949.main", name: "T949", description: "d", status: "installed", Icon },
+      (host) => {
+        host.surfaces.register({
+          id: "page",
+          label: "Page",
+          description: "d",
+          preferredChrome: "main",
+          preferredSlot: "main",
+          headerInset: "offset",
+          Render: () => <div>page body</div>,
+        });
+      },
+      { source: "manifest" },
+    );
+    registered.push(extension);
+    let probe: Probe | null = null;
+    const view = render(
+      <Shell onProbe={(next) => { probe = next; }}>
+        <AppHeader />
+      </Shell>,
+    );
+    const startSlots = () =>
+      Array.from(
+        view.container.querySelectorAll<HTMLElement>(".lens-header-edge-slot-start"),
+      );
+    const expectNoDragOverRail = () => {
+      const slots = startSlots();
+      expect(slots.length).toBeGreaterThan(0);
+      for (const slot of slots) {
+        // The slot is inside the header's drag region; only its own no-drag
+        // marking keeps the OS from taking presses over the spine.
+        expect(slot.closest("[data-tauri-drag-region]")).not.toBeNull();
+        expect(slot.hasAttribute("data-no-drag")).toBe(true);
+      }
+    };
+    expectNoDragOverRail();
+    const [input] = buildExtensionSurfaceOpenInputs({
+      extensionId: extension.id,
+      surfaceId: "page",
+      params: {},
+      regionAffinity: "main",
+    });
+    act(() => { probe!.layout.openSurface({ ...input!, navProvenance: markNavDriven("to") }); });
+    await waitFor(() =>
+      expect(probe!.layout.state.regions.main.activeSurfaceId).toBeTruthy(),
+    );
+    expectNoDragOverRail();
   });
 });

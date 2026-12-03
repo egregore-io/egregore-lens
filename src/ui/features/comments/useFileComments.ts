@@ -17,6 +17,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   CommentEntryView,
+  CommentLastSentView,
   CommentThreadView,
   CommentsPort,
 } from "@/ports/comments/CommentsPort";
@@ -43,6 +44,8 @@ export type FileCommentsState = {
   projectSettled: boolean;
   /** The file's threads have been read at least once in this visit (`marks` is not just "not yet"). */
   loaded: boolean;
+  /** The agent of the newest accepted comment send, when reported by `listThreads`. */
+  lastSent: CommentLastSentView | null;
   /** Re-read the threads now (after a local write). */
   refresh: () => void;
 };
@@ -59,9 +62,10 @@ type State = {
   settled: boolean;
   /** The threads have been read at least once in `visit`. */
   loaded: boolean;
+  lastSent: CommentLastSentView | null;
 };
 
-const EMPTY: State = { visit: null, marks: NO_MARKS, projectId: null, settled: false, loaded: false };
+const EMPTY: State = { visit: null, marks: NO_MARKS, projectId: null, settled: false, loaded: false, lastSent: null };
 
 export function useFileComments(
   port: CommentsPort | null,
@@ -93,11 +97,13 @@ export function useFileComments(
     const mine = ++reads.current;
     const marks: FileCommentMark[] = [];
     let olderThan: number | undefined;
+    let lastSent: CommentLastSentView | null = null;
     try {
       do {
         // Each next page only while this visit and this read are still the latest.
         if (live.current !== owner || mine !== reads.current) return;
         const page = await reader.listThreads({ kind: "file", path: shown }, { entryLimit: 1, threadLimit: THREADS_PAGE, olderThan });
+        if (olderThan === undefined) lastSent = page.lastSent ?? null;
         for (const { thread, entries } of page.threads) marks.push({ thread, latest: entries.at(-1) ?? null });
         olderThan = page.olderThreads ?? undefined;
       } while (olderThan !== undefined && marks.length < THREADS_MAX);
@@ -107,7 +113,7 @@ export function useFileComments(
     }
     if (live.current !== owner || mine !== reads.current) return;
     hasMarks.current = marks.length > 0;
-    publish(owner, (current) => ({ ...current, marks, loaded: true }));
+    publish(owner, (current) => ({ ...current, marks, loaded: true, lastSent }));
   }, [publish]);
 
   /**
@@ -188,6 +194,7 @@ export function useFileComments(
     projectId: own.projectId,
     projectSettled: own.settled,
     loaded: own.loaded,
+    lastSent: own.lastSent,
     refresh,
   };
 }

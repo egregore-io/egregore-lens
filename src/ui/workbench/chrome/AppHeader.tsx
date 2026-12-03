@@ -208,6 +208,8 @@ export function AppHeader() {
         // agent brief (Owner, 2026-07-05).
         detail: {
           mainContributionId,
+          mainExtensionId: mainSurface?.extensionId ?? null,
+          mainChatBinding: mainSurface?.chatBinding ?? null,
           mainPanePresentation: mainPane?.presentation ?? null,
           // The gesture is for THIS main pane: claimants read its identity
           // here, never a global "last active" lane (Bravo, 2026-12-02).
@@ -310,6 +312,8 @@ export function AppHeader() {
       cancelable: true,
       detail: {
         mainContributionId,
+        mainExtensionId: mainSurface?.extensionId ?? null,
+        mainChatBinding: mainSurface?.chatBinding ?? null,
         mainPanePresentation: mainPane?.presentation ?? null,
         mainSurfaceId: mainSurface?.id ?? null,
         mainSurfaceParams: mainSurface?.params ?? null,
@@ -322,11 +326,54 @@ export function AppHeader() {
   }, [
     activeSessionIdentity,
     mainContributionId,
+    mainSurface?.chatBinding,
+    mainSurface?.extensionId,
     mainSurface?.id,
     mainSurface?.params,
     mainPaneSessionId,
     mainPane?.presentation,
     openSessionBriefSurface,
+    sessionInspectTarget,
+  ]);
+
+  // v23 A-147: when a Brief is already open and active in the right rail,
+  // switching the active tiled chat in main retargets that single Brief to the
+  // newly selected main chat pane (never opening a closed rail).
+  const activeRightSurface = rightRegion.activeSurfaceId
+    ? layout.state.surfaces[rightRegion.activeSurfaceId]
+    : null;
+  const rightBriefActive =
+    sideOpen &&
+    Boolean(
+      activeRightSurface &&
+        (activeRightSurface.params?.contributionId === "session_brief" ||
+          activeRightSurface.extensionSurfaceId === "nexus-agent-brief" ||
+          activeRightSurface.extensionSurfaceId === "nexus-thread-brief"),
+    );
+  const lastMainBriefKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    const key = mainSurface
+      ? `${mainSurface.id}:${mainContributionId ?? ""}:${JSON.stringify(mainSurface.params ?? null)}`
+      : null;
+    if (lastMainBriefKeyRef.current === null) {
+      lastMainBriefKeyRef.current = key;
+      return;
+    }
+    if (key === lastMainBriefKeyRef.current) return;
+    lastMainBriefKeyRef.current = key;
+    if (!rightBriefActive) return;
+    if (
+      sessionInspectTarget === "new-chat" ||
+      sessionInspectTarget === "unavailable"
+    ) {
+      return;
+    }
+    inspectSession();
+  }, [
+    inspectSession,
+    mainContributionId,
+    mainSurface,
+    rightBriefActive,
     sessionInspectTarget,
   ]);
   const {
@@ -380,13 +427,27 @@ export function AppHeader() {
     headerContract.sideStrip.kind === "exclusive-chrome";
   // presentation:"inspector" surfaces (the session/agent brief) have NO
   // named tab — the ⓘ chip represents them (named tabs are for DM side
-  // chats; Owner 2026-07-05).
-  const inspectorSurface = rightSurfaces.find(
+  // chats; Owner 2026-07-05). Prefer the active inspector if multiple briefly
+  // coexist, and retire any superseded right-rail inspector so ⓘ always tracks
+  // the single current Brief.
+  const rightInspectorSurfaces = rightSurfaces.filter(
     (surface) => surface.presentation === "inspector",
   );
+  const inspectorSurface =
+    rightInspectorSurfaces.find(
+      (surface) => surface.id === rightRegion.activeSurfaceId,
+    ) ?? rightInspectorSurfaces[0];
   const inspectorActive =
     inspectorSurface != null &&
     rightRegion.activeSurfaceId === inspectorSurface.id;
+  useEffect(() => {
+    if (!inspectorActive || !inspectorSurface) return;
+    for (const other of rightInspectorSurfaces) {
+      if (other.id !== inspectorSurface.id) {
+        layout.closeSurface(other.id);
+      }
+    }
+  }, [inspectorActive, inspectorSurface, layout, rightInspectorSurfaces]);
   const rightPaneSurfaces = (rightHeldExclusive
     ? rightSurfaces.filter(
         (surface) =>
@@ -484,7 +545,7 @@ export function AppHeader() {
           style={headerStyle}
         >
           <div aria-hidden="true" className="lens-header-divider" />
-          <div className="lens-header-edge-slot lens-header-edge-slot-start">
+          <div className="lens-header-edge-slot lens-header-edge-slot-start" data-no-drag="">
             <TitlebarPortal slot="start">
               <HeaderNavigationControls
                 canGoBack={canGoBack}
@@ -532,7 +593,7 @@ export function AppHeader() {
         data-side-open={sideOpen ? "true" : "false"}
         style={headerStyle}
       >
-        <div className="lens-header-edge-slot lens-header-edge-slot-start">
+        <div className="lens-header-edge-slot lens-header-edge-slot-start" data-no-drag="">
           <TitlebarPortal slot="start">
             <HeaderNavigationControls
               canGoBack={canGoBack}
@@ -644,7 +705,13 @@ export function AppHeader() {
         style={headerStyle}
       >
         <div aria-hidden="true" className="lens-header-divider" />
-        <div className="lens-header-edge-slot lens-header-edge-slot-start">
+        {/* T-949 (Owner): this slot sits over the top of the left rail, where
+          the spine's Projects button is. The header is a window drag region,
+          and the OS takes a real press inside one before the page sees it
+          (pointer-events: none does not exempt it; 034e8def fixed only the
+          page's own hit-testing). The slot is no drag area, so presses reach
+          the spine. Same rule in the app-page and rail-only branches. */}
+        <div className="lens-header-edge-slot lens-header-edge-slot-start" data-no-drag="">
           {/* Header is a transparent overlay sitting on top of the layout
             panels. Each control re-enables pointer events so clicks land,
             but the strip itself shows whichever panel background is behind
@@ -668,7 +735,16 @@ export function AppHeader() {
           </TitlebarPortal>
         </div>
 
-        <div className="lens-header-main-strip">
+        <div
+          className="lens-header-main-strip"
+          // T-883 (Owner): with the main split, each pane's own row sits in
+          // this band. The header is a window drag region, which takes every
+          // press before the page sees it, so the panes' buttons (⋯ and the
+          // rest) were dead. Split, this strip is no drag area and lets
+          // presses through to the pane rows.
+          data-main-split={mainSplit ? "true" : undefined}
+          data-no-drag={mainSplit ? "" : undefined}
+        >
           {mainSeated && mainSurface ? (
             <div
               className="lens-header-frame-seat"

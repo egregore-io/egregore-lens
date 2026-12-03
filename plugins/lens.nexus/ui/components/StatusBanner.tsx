@@ -87,10 +87,14 @@ export function StatusBanner({
     : `Nexus gateway unreachable${status.gatewayUrl ? ` at ${status.gatewayUrl}` : ""}: ${status.error ?? "unknown error"}`;
   return (
     <div className="nx-banner" role="alert">
-      <span>{message}</span>
-      <button type="button" className="nx-ghostbtn" onClick={onRetry}>
-        Retry connection
-      </button>
+      <span className="nx-banner-body">
+        <span>{message}</span>
+      </span>
+      <span className="nx-banner-actions">
+        <button type="button" className="nx-ghostbtn" onClick={onRetry}>
+          Retry connection
+        </button>
+      </span>
       {onSetGateway && <GatewayForm onSetGateway={onSetGateway} />}
     </div>
   );

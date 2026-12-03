@@ -54,7 +54,11 @@ import {
   type ProjectSideOpenRequest,
 } from "./projectIntegrationSideOpen";
 import { openTaskDiscussionSide, registerTaskDiscussionResolver } from "./taskDiscussionSideOpen";
-import { openOrMoveBoundChatSurface } from "./sessionSurfaceMove";
+import {
+  canReplaceNexusHomeCompanionInRight,
+  openOrMoveBoundChatSurface,
+  retireNexusHomeCompanionInRight,
+} from "./sessionSurfaceMove";
 import {
   registerTerminalProvider,
   setTerminalProviderActivationHint,
@@ -335,8 +339,13 @@ function bindReferenceKinds(
   unbindReferenceKinds(manifest.id);
   const live = () => isCurrent() && !registeredExtensionIsDisabled(manifest.id);
   // An owner reads only the project links its own plugin stamped (C35 owner).
-  const ownScope = (scope: ReferenceScope): ReferenceScope =>
-    scope.links ? { ...scope, links: scope.links.filter((link) => link.provider === manifest.id) } : scope;
+  const ownScope = (scope: ReferenceScope): ReferenceScope => ({
+    ...scope,
+    ...(scope.links ? { links: scope.links.filter((link) => link.provider === manifest.id) } : {}),
+    ...(scope.agentLinks
+      ? { agentLinks: { ...scope.agentLinks, links: scope.agentLinks.links.filter((link) => link.provider === manifest.id) } }
+      : {}),
+  });
   const unbinds: Array<() => void> = [];
   for (const kind of manifest.contributes?.referenceKinds ?? []) {
     const owner = owners.get(kind.id);
@@ -693,7 +702,29 @@ export function PluginNavBridge() {
           const currentState = layout.getState ? layout.getState() : layout.state;
           if (
             getActiveViewSlotLocks().right?.mode === "locked-closed" ||
-            regionHasExclusiveOccupant(currentState, "right")
+            (regionHasExclusiveOccupant(currentState, "right") &&
+              !canReplaceNexusHomeCompanionInRight({
+                state: currentState,
+                extensionId,
+                surfaceId,
+                params: navParams,
+                chatBinding: placement.chatBinding,
+                targetRegion: "right",
+              }))
+          ) {
+            return;
+          }
+          if (
+            inputs.length > 0 &&
+            regionHasExclusiveOccupant(currentState, "right") &&
+            !retireNexusHomeCompanionInRight({
+              layout,
+              readState: () => (layout.getState ? layout.getState() : layout.state),
+              extensionId,
+              surfaceId,
+              params: navParams,
+              chatBinding: placement.chatBinding,
+            })
           ) {
             return;
           }
@@ -1604,6 +1635,11 @@ function makeLazySurface(
     if (activation.status !== "ready") return null;
     const binding = activation.binds.surfaces.get(surfaceId);
     if (!binding) return null; // unreachable: unbound-declared fails activation
+    const regionId = props.contract?.chrome?.regionId ?? props.pane?.slot ?? "main";
+    const inMain =
+      regionId === "main" &&
+      props.contract?.chrome?.frame !== "floating" &&
+      props.contract?.chrome?.frame !== "native";
     return (
       <binding.Render
         params={(props.pane.params ?? {}) as Params}
@@ -1617,6 +1653,7 @@ function makeLazySurface(
           ? { contextScopeBinding: props.pane.contextScopeBinding }
           : {})}
         active={Boolean(props.pane.active)}
+        inMain={inMain}
         updateParams={(next, options) =>
           props.updateParams(next as Record<string, unknown>, options)
         }
@@ -1853,7 +1890,7 @@ function makeLazyRail(
   railId: string,
   entries: PluginEntries,
 ): ComponentType<ExtensionRailRenderProps> {
-  return function ManifestRail(_props: ExtensionRailRenderProps) {
+  return function ManifestRail(props: ExtensionRailRenderProps) {
     const activation = useActivation(manifest, entries);
     if (activation.status === "error") {
       return <GateErrorPanel pluginId={manifest.id} error={activation.error} />;
@@ -1861,7 +1898,7 @@ function makeLazyRail(
     if (activation.status !== "ready") return null;
     const Render = activation.binds.rail.get(railId);
     if (!Render) return null;
-    return <Render />;
+    return <Render params={(props.activePane?.params ?? {}) as Params} />;
   };
 }
 
@@ -2661,6 +2698,21 @@ function registerManifestPanePickerContributions(
 }
 
 // --- the registration pass ------------------------------------------------------
+function isBackendOnlyManifest(manifest: PluginManifest): boolean {
+  if (manifest.frontend) return false;
+  const c = manifest.contributes;
+  return !(
+    (c?.surfaces?.length ?? 0) > 0 ||
+    (c?.rail?.length ?? 0) > 0 ||
+    (c?.commands?.length ?? 0) > 0 ||
+    (c?.projectIntegrations?.length ?? 0) > 0 ||
+    (c?.settings?.length ?? 0) > 0 ||
+    (c?.panePicker?.length ?? 0) > 0 ||
+    (c?.referenceKinds?.length ?? 0) > 0 ||
+    (c?.fileEditors?.length ?? 0) > 0
+  );
+}
+
 export type RegisterManifestPluginsResult = {
   registered: string[];
   /** Plugins that failed promotion (gate error carried; kernel untouched). */
@@ -2687,6 +2739,17 @@ export function registerManifestPlugins(options?: {
     const manifest = item.manifest;
     try {
       validateSettingsSurfaceRefs(manifest);
+      // Backend-only companion manifests (e.g. MCP agentTools for a built-in UI
+      // extension such as lens.action-board) register their tools on the Python
+      // backend and must not collide with the already-registered UI extension.
+      if (
+        isBackendOnlyManifest(manifest) &&
+        listRegisteredExtensions().some((ext) => ext.id === manifest.id)
+      ) {
+        result.registered.push(manifest.id);
+        registeredManifests.set(manifest.id, { manifest, entries });
+        continue;
+      }
       const Icon = resolvePluginLogo(manifest.id, manifest.logo, logoAssets);
       const registeredExtension = registerBundledExtension(
         {

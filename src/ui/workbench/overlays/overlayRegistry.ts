@@ -1,12 +1,15 @@
 import type { ComponentType } from "react";
 import type { OverlayRef } from "@/stores/workbench/overlays/overlayRef";
+import type { CloseOverlayOptions } from "@/stores/workbench/overlays/overlayStore";
 import { assertOverlayKindRegistrationUnique } from "@/ui/workbench/contracts/conformanceGate";
 
 export type OverlayRenderProps<K extends OverlayRef["kind"]> = {
   // NOT named `ref`: React reserves `ref` and strips it from a function
   // component's props, so the overlay would never receive its identity.
   overlayRef: Extract<OverlayRef, { kind: K }>;
-  close: () => void;
+  close: (options?: CloseOverlayOptions) => void;
+  /** Stable overlay stack id assigned by OverlayHost. */
+  overlayId?: string;
 };
 export type OverlayComponent<K extends OverlayRef["kind"]> = ComponentType<
   OverlayRenderProps<K>
@@ -21,9 +24,18 @@ export type OverlayDismissal = {
   backdrop: boolean;
 };
 
+/** Optional presentation metadata applied to the centralized `.lens-overlay-band` wrapper. */
+export type OverlayBandMeta = {
+  /** Extra CSS class applied to the `.lens-overlay-band` backdrop wrapper. */
+  bandClassName?: string;
+  /** Optional `data-placement` attribute applied to `.lens-overlay-band`. */
+  bandPlacement?: "center" | "sheet";
+};
+
 type RegistryEntry = {
   component: OverlayComponent<OverlayRef["kind"]>;
   dismissal: OverlayDismissal | null;
+  bandMeta: OverlayBandMeta | null;
 };
 
 // Module-level registry: mirrors registerWorkbenchView/getWorkbenchView.
@@ -34,6 +46,7 @@ export function registerOverlay<K extends OverlayRef["kind"]>(
   kind: K,
   component: OverlayComponent<K>,
   dismissal?: OverlayDismissal,
+  bandMeta?: OverlayBandMeta,
 ): void {
   // L7 registration uniqueness: a second, DIFFERENT component for the same kind
   // is ambiguous at render. Idempotent re-registration of the same component
@@ -48,6 +61,7 @@ export function registerOverlay<K extends OverlayRef["kind"]>(
   registry.set(kind, {
     component: component as unknown as OverlayComponent<OverlayRef["kind"]>,
     dismissal: dismissal ?? null,
+    bandMeta: bandMeta ?? null,
   });
 }
 
@@ -64,6 +78,13 @@ export function getDismissal(
   kind: OverlayRef["kind"],
 ): OverlayDismissal | null {
   return registry.get(kind)?.dismissal ?? null;
+}
+
+/** Returns optional backdrop wrapper presentation metadata for a kind. */
+export function getOverlayBandMeta(
+  kind: OverlayRef["kind"],
+): OverlayBandMeta | null {
+  return registry.get(kind)?.bandMeta ?? null;
 }
 
 /**

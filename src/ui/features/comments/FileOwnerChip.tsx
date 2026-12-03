@@ -15,10 +15,183 @@ import type {
 import { formatOwnerDisplay, HUMAN_OWNER_DEFAULT, resolveOwnerTarget } from "./useFileOwnership";
 import { sameRecipient } from "./useCommentThreads";
 
+export type FileOwnerMenuContentProps = {
+  ownership: CommentFileOwnershipView | null;
+  targets: readonly CommentDeliveryTarget[];
+  pmLinkId: string | null;
+  hasDrafts?: boolean;
+  loading?: boolean;
+  saving?: boolean;
+  disabledReason?: string | null;
+  allowHandleOnly?: boolean;
+  autoPickReason?: string | null;
+  error?: string | null;
+  onChoose: (owner: CommentFileOwnerView | null) => void;
+};
+
+function ownerProvenanceHint(
+  ownership: CommentFileOwnershipView | null,
+  ownerMissing: boolean,
+  display: string,
+  autoPickReason: string | null,
+): string {
+  if (!ownership) return "Reading file owner…";
+  if (ownerMissing) return "Owner not found in this project";
+  if (ownership.source === "none" && ownership.owner && autoPickReason) {
+    return `Auto-picked (${autoPickReason})`;
+  }
+  if (ownership.source === "mockup_owner") return `From legacy .mockup-owner (${display})`;
+  if (ownership.source === "record") return `Stored in Lens (${display})`;
+  return "No owner assigned";
+}
+
+function targetIsSelected(
+  owner: CommentFileOwnerView | null,
+  target: CommentDeliveryTarget,
+  allowHandleOnly = true,
+): boolean {
+  if (!owner || owner.kind !== "agent") return false;
+  // Exact persisted recipient: never highlight a namesake with a different identity.
+  if (owner.recipient) {
+    return sameRecipient(owner.recipient, target.recipient);
+  }
+  if (!allowHandleOnly) return false;
+  const ownerHandle = owner.id.replace(/^@/, "").trim().toLowerCase();
+  return (
+    target.recipient.targetId.toLowerCase() === ownerHandle ||
+    target.label.replace(/^@/, "").trim().toLowerCase() === ownerHandle
+  );
+}
+
+export function FileOwnerMenuContent({
+  ownership,
+  targets,
+  pmLinkId,
+  allowHandleOnly = true,
+  autoPickReason = null,
+  error = null,
+  onChoose,
+}: FileOwnerMenuContentProps) {
+  const owner = ownership?.owner ?? null;
+  const resolvedTarget =
+    owner?.kind === "agent"
+      ? resolveOwnerTarget(owner, targets, { allowHandleOnly })
+      : null;
+  const ownerMissing = owner?.kind === "agent" && resolvedTarget === null;
+  const display = formatOwnerDisplay(owner);
+  const provenanceHint = ownerProvenanceHint(ownership, ownerMissing, display, autoPickReason);
+  const labelCounts = new Map<string, number>();
+  for (const target of targets) {
+    const clean = (target.label.replace(/^@/, "").trim() || target.recipient.targetId).toLowerCase();
+    labelCounts.set(clean, (labelCounts.get(clean) ?? 0) + 1);
+  }
+
+  return (
+    <>
+      <div className="lens-file-owner-popover-head">
+        <strong>File owner</strong>
+        <span className="lens-file-owner-popover-hint">{provenanceHint}</span>
+      </div>
+
+      <div className="lens-file-owner-section">Agents</div>
+      <div className="lens-file-owner-list" role="menu" aria-label="File owner options">
+        {targets.length === 0 ? (
+          <div className="lens-file-owner-empty">No linked project agents available.</div>
+        ) : (
+          targets.map((target) => {
+            const selected = targetIsSelected(owner, target, allowHandleOnly);
+            const isPm = pmLinkId === target.linkId;
+            const cleanName = target.label.replace(/^@/, "").trim() || target.recipient.targetId;
+            const duplicateLabel = (labelCounts.get(cleanName.toLowerCase()) ?? 0) > 1;
+            const baseRole = isPm ? `Project PM · ${target.state}` : target.state;
+            const roleNote = duplicateLabel ? `${baseRole} · ${target.recipient.projectId}` : baseRole;
+            return (
+              <button
+                key={target.linkId}
+                type="button"
+                role="menuitemradio"
+                aria-checked={selected}
+                className="lens-file-owner-option"
+                onClick={() =>
+                  onChoose({
+                    kind: "agent",
+                    id: cleanName,
+                    label: cleanName,
+                    recipient: target.recipient,
+                  })
+                }
+              >
+                <span className="lens-file-owner-dot" data-state="agent" aria-hidden="true" />
+                <span className="lens-file-owner-option-name">@{cleanName}</span>
+                <span className="lens-file-owner-option-role">{roleNote}</span>
+                {selected ? (
+                  <Check className="lens-file-owner-check" aria-hidden="true" />
+                ) : null}
+              </button>
+            );
+          })
+        )}
+
+        <div className="lens-file-owner-section">Person / Guard</div>
+        <button
+          type="button"
+          role="menuitemradio"
+          aria-checked={owner?.kind === "human"}
+          className="lens-file-owner-option"
+          onClick={() => onChoose(HUMAN_OWNER_DEFAULT)}
+        >
+          <span className="lens-file-owner-dot" data-state="human" aria-hidden="true" />
+          <span className="lens-file-owner-option-name">Earl</span>
+          <span className="lens-file-owner-option-role">Human · local owner</span>
+          {owner?.kind === "human" ? (
+            <Check className="lens-file-owner-check" aria-hidden="true" />
+          ) : null}
+        </button>
+        <button
+          type="button"
+          role="menuitemradio"
+          aria-checked={owner === null}
+          className="lens-file-owner-option"
+          onClick={() => onChoose(null)}
+        >
+          <span className="lens-file-owner-dot" data-state="warning" aria-hidden="true" />
+          <span className="lens-file-owner-option-name">Unassigned</span>
+          <span className="lens-file-owner-option-role">Clear owner</span>
+          {owner === null ? (
+            <Check className="lens-file-owner-check" aria-hidden="true" />
+          ) : null}
+        </button>
+      </div>
+
+      {error ? (
+        <div className="lens-file-owner-error" role="alert">
+          {error}
+        </div>
+      ) : null}
+
+      <div className="lens-file-owner-popover-foot">
+        <div>
+          Stored in Lens for this file (never edits the file on disk).
+        </div>
+        <div>
+          Current record:{" "}
+          <code>
+            {!owner ? "unassigned" : ownerMissing ? `${display} (owner not found)` : display}
+          </code>
+        </div>
+      </div>
+    </>
+  );
+}
+
 export type FileOwnerChipProps = {
   ownership: CommentFileOwnershipView | null;
   targets: readonly CommentDeliveryTarget[];
   pmLinkId: string | null;
+  /** Unsent comment drafts wait on this file: an unassigned chip turns amber (v23 B-200). */
+  hasDrafts?: boolean;
+  allowHandleOnly?: boolean;
+  autoPickReason?: string | null;
   loading?: boolean;
   saving?: boolean;
   disabledReason?: string | null;
@@ -28,26 +201,13 @@ export type FileOwnerChipProps = {
   onSelectOwner: (owner: CommentFileOwnerView | null) => void;
 };
 
-function targetIsSelected(
-  owner: CommentFileOwnerView | null,
-  target: CommentDeliveryTarget,
-): boolean {
-  if (!owner || owner.kind !== "agent") return false;
-  // Exact persisted recipient: never highlight a namesake with a different identity.
-  if (owner.recipient) {
-    return sameRecipient(owner.recipient, target.recipient);
-  }
-  const ownerHandle = owner.id.replace(/^@/, "").trim().toLowerCase();
-  return (
-    target.recipient.targetId.toLowerCase() === ownerHandle ||
-    target.label.replace(/^@/, "").trim().toLowerCase() === ownerHandle
-  );
-}
-
 export function FileOwnerChip({
   ownership,
   targets,
   pmLinkId,
+  hasDrafts = false,
+  allowHandleOnly = true,
+  autoPickReason = null,
   loading = false,
   saving = false,
   disabledReason = null,
@@ -57,21 +217,24 @@ export function FileOwnerChip({
   onSelectOwner,
 }: FileOwnerChipProps) {
   const owner = ownership?.owner ?? null;
-  const resolvedTarget = owner?.kind === "agent" ? resolveOwnerTarget(owner, targets) : null;
+  const resolvedTarget =
+    owner?.kind === "agent"
+      ? resolveOwnerTarget(owner, targets, { allowHandleOnly })
+      : null;
   const ownerMissing = owner?.kind === "agent" && resolvedTarget === null;
-  const tone = !owner || ownerMissing ? "warning" : owner.kind === "human" ? "human" : "agent";
+  // v23 B-200: Neutral chip at rest (assigned or unassigned with no drafts);
+  // amber warning only when unassigned/missing AND drafts are waiting.
+  const tone =
+    !owner || ownerMissing
+      ? hasDrafts
+        ? "warning"
+        : "neutral"
+      : owner.kind === "human"
+        ? "human"
+        : "agent";
   const display = loading && !ownership ? "…" : formatOwnerDisplay(owner);
   const blocked = Boolean(disabledReason) || saving;
-
-  const provenanceHint = !ownership
-    ? "Reading file owner…"
-    : ownerMissing
-      ? "Owner not found in this project"
-      : ownership.source === "mockup_owner"
-        ? `From legacy .mockup-owner (${display})`
-        : ownership.source === "record"
-          ? `Stored in Lens (${display})`
-          : "No owner assigned";
+  const provenanceHint = ownerProvenanceHint(ownership, ownerMissing, display, autoPickReason);
 
   const choose = (next: CommentFileOwnerView | null) => {
     onOpenChange?.(false);
@@ -105,98 +268,15 @@ export function FileOwnerChip({
         className="lens-file-owner-popover"
         aria-label="Change file owner"
       >
-        <div className="lens-file-owner-popover-head">
-          <strong>File owner</strong>
-          <span className="lens-file-owner-popover-hint">{provenanceHint}</span>
-        </div>
-
-        <div className="lens-file-owner-section">Agents</div>
-        <div className="lens-file-owner-list" role="menu" aria-label="File owner options">
-          {targets.length === 0 ? (
-            <div className="lens-file-owner-empty">No linked project agents available.</div>
-          ) : (
-            targets.map((target) => {
-              const selected = targetIsSelected(owner, target);
-              const isPm = pmLinkId === target.linkId;
-              const cleanName = target.label.replace(/^@/, "").trim() || target.recipient.targetId;
-              const roleNote = isPm
-                ? `Project PM · ${target.state}`
-                : target.state;
-              return (
-                <button
-                  key={target.linkId}
-                  type="button"
-                  role="menuitemradio"
-                  aria-checked={selected}
-                  className="lens-file-owner-option"
-                  onClick={() =>
-                    choose({
-                      kind: "agent",
-                      id: cleanName,
-                      label: cleanName,
-                      recipient: target.recipient,
-                    })
-                  }
-                >
-                  <span className="lens-file-owner-dot" data-state="agent" aria-hidden="true" />
-                  <span className="lens-file-owner-option-name">@{cleanName}</span>
-                  <span className="lens-file-owner-option-role">{roleNote}</span>
-                  {selected ? (
-                    <Check className="lens-file-owner-check" aria-hidden="true" />
-                  ) : null}
-                </button>
-              );
-            })
-          )}
-
-          <div className="lens-file-owner-section">Person / Guard</div>
-          <button
-            type="button"
-            role="menuitemradio"
-            aria-checked={owner?.kind === "human"}
-            className="lens-file-owner-option"
-            onClick={() => choose(HUMAN_OWNER_DEFAULT)}
-          >
-            <span className="lens-file-owner-dot" data-state="human" aria-hidden="true" />
-            <span className="lens-file-owner-option-name">Earl</span>
-            <span className="lens-file-owner-option-role">Human · local owner</span>
-            {owner?.kind === "human" ? (
-              <Check className="lens-file-owner-check" aria-hidden="true" />
-            ) : null}
-          </button>
-          <button
-            type="button"
-            role="menuitemradio"
-            aria-checked={owner === null}
-            className="lens-file-owner-option"
-            onClick={() => choose(null)}
-          >
-            <span className="lens-file-owner-dot" data-state="warning" aria-hidden="true" />
-            <span className="lens-file-owner-option-name">Unassigned</span>
-            <span className="lens-file-owner-option-role">Clear owner</span>
-            {owner === null ? (
-              <Check className="lens-file-owner-check" aria-hidden="true" />
-            ) : null}
-          </button>
-        </div>
-
-        {error ? (
-          <div className="lens-file-owner-error" role="alert">
-            {error}
-          </div>
-        ) : null}
-
-        <div className="lens-file-owner-popover-foot">
-          <div>
-            Stored in Lens for this file (never edits the file on disk).
-          </div>
-          <div>
-            Current record:{" "}
-            <code>
-              {!owner ? "unassigned" : ownerMissing ? `${display} (owner not found)` : display}
-            </code>
-          </div>
-        </div>
+        <FileOwnerMenuContent
+          ownership={ownership}
+          targets={targets}
+          pmLinkId={pmLinkId}
+          allowHandleOnly={allowHandleOnly}
+          autoPickReason={autoPickReason}
+          error={error}
+          onChoose={choose}
+        />
       </PopoverContent>
     </Popover>
   );

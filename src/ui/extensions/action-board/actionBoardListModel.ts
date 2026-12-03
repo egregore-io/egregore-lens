@@ -11,10 +11,12 @@ export type TaskDiscussionSummaryLike = {
   latest: { id: string; preview: string; author: unknown } | null;
 };
 import { isTerminalColumn, statusColumns } from "./BoardColumnsViewport";
-import { builtInColumns, itemKind, type ActionColumnKind } from "./actionBoardColumns";
+import { builtInColumns, countedActionItems, countsInMetrics, itemKind, type ActionColumnKind } from "./actionBoardColumns";
 import {
   PRIORITY_LABEL,
+  actionDisplayTitle,
   byTriageOrder,
+  subtasksByStory,
   statusLabel,
   statusSince,
   taskType,
@@ -144,13 +146,19 @@ export type ListContext = {
 
 export type ListGroup = {
   id: string;
-  kind: "status" | "assignee" | "priority";
+  kind: "status" | "assignee" | "priority" | "story" | "loose";
   label: string;
   status?: string;
   assignee?: string;
   priority?: ActionPriority;
   rows: ActionItem[];
   foldedByDefault: boolean;
+  /** A status group whose column has "Count in metrics" off. */
+  uncounted?: boolean;
+  /** A story group's story (Group by Stories). */
+  story?: ActionItem;
+  /** A story group's progress: subtasks in review or done, of those not dropped (C-105). */
+  progress?: { done: number; total: number } | null;
 };
 
 export type ListSignals = {
@@ -183,6 +191,7 @@ export function statusGroups(items: readonly ActionItem[], ctx: ListContext, inc
     .map(column => ({
       id: column.status, kind: "status", label: column.column?.name ?? column.label ?? statusLabel(column.status),
       status: column.status, rows: column.items.sort(byTriageOrder), foldedByDefault: isTerminalColumn(column),
+      ...(column.column?.counts_in_metrics === false ? { uncounted: true } : {}),
     }));
 }
 
@@ -211,13 +220,31 @@ export function priorityGroups(items: readonly ActionItem[]): ListGroup[] {
   });
 }
 
-export type SummaryCounts = { needYou: number; inReview: number; blocked: number; stale: number };
+export type SummaryCounts = {
+  /** "All": the stories and tickets the board counts (the header's number). */
+  all: number;
+  /** Left out by the counting rule: in a column switched out of metrics (the All pill's hint). */
+  uncounted: number;
+  needYou: number;
+  inReview: number;
+  blocked: number;
+  stale: number;
+};
 
-/** The summary strip, over every ticket on the board (subtasks too). */
+/**
+ * The quick pills, by the one counting rule (`countsInMetrics`): a ticket in
+ * a column switched out of metrics, or in Ideas, is in none of them. "All"
+ * counts stories and standalone tickets (as every total); the signal pills
+ * judge each ticket, subtasks too.
+ */
 export function summaryCounts(all: readonly ActionItem[], ctx: ListContext): SummaryCounts {
   const signals = listSignals(ctx);
-  const counts = { needYou: 0, inReview: 0, blocked: 0, stale: 0 };
+  const ids = new Set(all.map((item) => item.id));
+  const top = all.filter((item) => !item.idea && !(item.parent_id && ids.has(item.parent_id)));
+  const counted = countedActionItems(all);
+  const counts = { all: counted.length, uncounted: top.length - counted.length, needYou: 0, inReview: 0, blocked: 0, stale: 0 };
   for (const item of all) {
+    if (!countsInMetrics(item)) continue;
     if (signals.needsYou(item)) counts.needYou += 1;
     if (itemKind(item) === "review") counts.inReview += 1;
     if (isBlocked(item)) counts.blocked += 1;
@@ -257,6 +284,8 @@ export function filterListItems(all: readonly ActionItem[], filter: ListFilter, 
     if (filter.types.size && !filter.types.has(taskType(item) ?? NO_TYPE)) return false;
     if (filter.assignees.size && !filter.assignees.has(item.assignee.id)) return false;
     if (filter.priorities.size && !filter.priorities.has(item.priority)) return false;
+    // A pill shows what it counts: never a ticket the counting rule leaves out.
+    if (filter.summary && !countsInMetrics(item)) return false;
     switch (filter.summary) {
       case "you": return signals.needsYou(item) !== null;
       case "review": return itemKind(item) === "review";
@@ -292,4 +321,51 @@ export function subtaskProgress(children: readonly ActionItem[]): { done: number
   const counted = children.filter((item) => itemKind(item) !== "dropped");
   if (!counted.length) return null;
   return { done: counted.filter((item) => itemKind(item) === "done").length, total: counted.length };
+}
+
+// --- Stories (iteration 2, ruling 2: epic, story and ticket are one record) ---
+
+/** A record that holds subtasks: of kind story or epic, or any ticket with subtasks on the board. */
+export function holdsSubtasks(item: ActionItem, stories: ReadonlyMap<string, readonly ActionItem[]>): boolean {
+  return item.kind === "story" || item.kind === "epic" || (stories.get(item.id)?.length ?? 0) > 0;
+}
+
+/** Story progress (C-105): subtasks in review or done, out of those not dropped; null without any. */
+export function storyReviewProgress(subtasks: readonly ActionItem[]): { done: number; total: number } | null {
+  const counted = subtasks.filter((item) => itemKind(item) !== "dropped");
+  if (!counted.length) return null;
+  return { done: counted.filter((item) => itemKind(item) === "review" || itemKind(item) === "done").length, total: counted.length };
+}
+
+/**
+ * Group by Stories (C-104): one group per story, its subtasks under it, then
+ * "Not in a story" with the open loose tickets. A subtask is never a row of
+ * its own outside its story. `kept` is what the search and filters keep;
+ * `whole` is the board. While filtering, a story shows when it or one of its
+ * subtasks is kept, with only the kept subtasks.
+ */
+export function storyGroups(kept: readonly ActionItem[], whole: readonly ActionItem[], filtering: boolean): ListGroup[] {
+  const ids = new Set(whole.map((item) => item.id));
+  const keptIds = new Set(kept.map((item) => item.id));
+  const children = subtasksByStory(whole);
+  const isSubtask = (item: ActionItem) => Boolean(item.parent_id && ids.has(item.parent_id));
+  const stories = whole.filter((item) => !item.idea && !isSubtask(item) && holdsSubtasks(item, children));
+  const storyIds = new Set(stories.map((story) => story.id));
+  const groups: ListGroup[] = stories
+    .filter((story) => !filtering || keptIds.has(story.id) || (children.get(story.id) ?? []).some((child) => keptIds.has(child.id)))
+    .sort(byTriageOrder)
+    .map((story) => {
+      const subtasks = children.get(story.id) ?? [];
+      return {
+        id: `story:${story.id}`, kind: "story", label: actionDisplayTitle(story), story,
+        rows: subtasks.filter((child) => !filtering || keptIds.has(child.id)).sort(byTriageOrder),
+        foldedByDefault: itemKind(story) === "done" || itemKind(story) === "dropped",
+        progress: storyReviewProgress(subtasks),
+      };
+    });
+  const loose = kept
+    .filter((item) => !item.idea && !isSubtask(item) && !storyIds.has(item.id) && OPEN_KINDS.has(itemKind(item)))
+    .sort(byTriageOrder);
+  groups.push({ id: "loose", kind: "loose", label: "Not in a story", rows: loose, foldedByDefault: false });
+  return groups;
 }

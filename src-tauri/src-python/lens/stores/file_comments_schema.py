@@ -38,7 +38,8 @@ FILE_COMMENT_OBJECTS: tuple[tuple[str, str, str], ...] = (
             end_line INTEGER NOT NULL CHECK (end_line >= start_line),
             state TEXT NOT NULL CHECK (state IN ('placed', 'edited', 'drifted')),
             change_id TEXT,
-            updated_at REAL NOT NULL
+            updated_at REAL NOT NULL,
+            drift_line INTEGER
         )
         """,
     ),
@@ -46,6 +47,11 @@ FILE_COMMENT_OBJECTS: tuple[tuple[str, str, str], ...] = (
         "index",
         "idx_file_comment_anchors_path",
         "CREATE INDEX IF NOT EXISTS idx_file_comment_anchors_path ON file_comment_anchors (path)",
+    ),
+    (
+        "column",
+        "file_comment_anchors.drift_line",
+        "ALTER TABLE file_comment_anchors ADD COLUMN drift_line INTEGER",
     ),
     (
         "table",

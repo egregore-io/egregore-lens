@@ -53,6 +53,9 @@ class Column:
     kind: str
     colour: str
     position: int
+    # Counted in metrics (board header, quick pills, scope counts, Overview,
+    # reports). Off: its tickets stay on the board, counted nowhere.
+    counts: bool = True
 
 
 @dataclass(frozen=True)
@@ -122,7 +125,7 @@ def _built_ins(scope: str) -> ScopeColumns:
 def read_scope_columns(conn: Any, scope: str) -> ScopeColumns:
     rows = conn.execute(
         """
-        SELECT id, name, kind, colour, position FROM action_columns
+        SELECT id, name, kind, colour, position, counts_in_metrics FROM action_columns
         WHERE project_scope = ? ORDER BY position, id
         """,
         (scope,),
@@ -130,7 +133,11 @@ def read_scope_columns(conn: Any, scope: str) -> ScopeColumns:
     if not rows:
         return _built_ins(scope)
     columns = tuple(
-        Column(id=str(r[0]), name=str(r[1]), kind=str(r[2]), colour=str(r[3] or ""), position=int(r[4]))
+        Column(
+            id=str(r[0]), name=str(r[1]), kind=str(r[2]), colour=str(r[3] or ""), position=int(r[4]),
+            # NULL (every row from before the flag) is counted.
+            counts=r[5] is None or bool(r[5]),
+        )
         for r in rows
     )
     row = conn.execute(

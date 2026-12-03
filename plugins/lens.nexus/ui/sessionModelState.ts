@@ -4,6 +4,7 @@ export type SessionModelBinding = Readonly<{
   gateway: string;
   agentId: string;
   sessionId: string;
+  node?: string;
 }>;
 
 export type SessionModelOptionDescriptor = Readonly<{

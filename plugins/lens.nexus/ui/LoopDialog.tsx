@@ -62,16 +62,16 @@ export function LoopEditor({ row, backend, projectId, targets, scheduler, canSub
       });
       saved();
     } catch {
-      setError("Could not save this loop. Check its schedule, target and command.");
+      setError("Could not save this job. Check its schedule, target and command.");
       setBusy(false);
     }
   };
   const isMessage = draft.kind === "reminder";
   const nameLabel = isMessage ? "Message" : "Command";
-  return <LoopDialog title={row ? "Edit loop" : "New loop"} close={close} busy={busy} submit={submit}
+  return <LoopDialog title={row ? "Edit job" : "New job"} close={close} busy={busy} submit={submit}
     footer={<><span className="nxl-created"><UserRound size={14} />{row ? `Made by ${row.made_by}` : "Made by you"}</span>
       <button type="button" className="nxl-btn" disabled={busy} onClick={close}>Cancel</button>
-      <button className="nxl-btn nxl-primary" disabled={busy}>{busy ? "Saving…" : row ? "Save changes" : "Create loop"}</button></>}>
+      <button className="nxl-btn nxl-primary" disabled={busy}>{busy ? "Saving…" : row ? "Save changes" : "Create job"}</button></>}>
     <div className="nxl-editor">
       <div className="nxl-fields">
         <div className="nxl-field-pair">
@@ -107,7 +107,7 @@ export function LoopEditor({ row, backend, projectId, targets, scheduler, canSub
         {error && <p role="alert" className="nxl-error">{error}</p>}
       </div>
       <aside className="nxl-preview"><h3>Preview</h3>
-        <div><strong>{draft.name.trim() || "Untitled loop"}</strong>
+        <div><strong>{draft.name.trim() || "Untitled job"}</strong>
           {isMessage && draft.command && <p>{draft.command}</p>}
           <dl>{scheduler && <><dt>Runs in</dt><dd>{scheduler === "in-process" ? "Runs while Nexus is running" : "User systemd"}</dd></>}<dt>When</dt><dd>{loopSchedule(draft.schedule) || "Custom calendar"}</dd>
             {draft.target && <><dt>Target</dt><dd>{draft.target}</dd></>}

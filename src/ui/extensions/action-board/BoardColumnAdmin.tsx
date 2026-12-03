@@ -1,6 +1,7 @@
 // A project board's columns, administered on the board itself (C37
 // "Columns"): the column's menu renames in place, recolours, re-kinds,
-// moves it, makes it the column new tickets start in, or deletes it (asking
+// moves it, counts it in metrics or not (C-114: off, its tickets stay and are
+// counted nowhere), makes it the column new tickets start in, or deletes it (asking
 // where its tickets go); Add column sits after the last column. Visual
 // first: a dot in the column's colour, the name, the count; words behind the
 // menu. Every write goes through the board's own column door and a refusal
@@ -10,6 +11,7 @@ import { MoreHorizontal, Plus } from "lucide-react";
 import {
   Button,
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
@@ -224,6 +226,13 @@ export function ColumnMenu({ column, board, admin, state }: {
           <DropdownMenuSeparator />
           <DropdownMenuItem disabled={index <= 0} onSelect={() => move(-1)}>Move left</DropdownMenuItem>
           <DropdownMenuItem disabled={index >= ids.length - 1} onSelect={() => move(1)}>Move right</DropdownMenuItem>
+          <DropdownMenuCheckboxItem
+            checked={column.counts_in_metrics !== false}
+            title="Off: its tickets stay here and are left out of the header, quick pills, scope counts, Overview and reports"
+            onCheckedChange={(checked) => state.run(openWith, () => admin.update(column.id, { counts_in_metrics: checked === true }))}
+          >
+            Count in metrics
+          </DropdownMenuCheckboxItem>
           {column.kind === "not_started" ? (
             <DropdownMenuItem disabled={fallback} onSelect={() => state.run(openWith, () => admin.setFallback(column.id))}>
               {fallback ? "New tickets start here" : "Start new tickets here"}

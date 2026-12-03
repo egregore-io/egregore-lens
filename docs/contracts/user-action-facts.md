@@ -278,6 +278,18 @@ preservation, and atomic rename rules as the text workspace writer, with a
    source always produces a `0600` copy with no group/other window), and
    published exclusively without overwriting existing files.
 
+In the unified PDF surface (`PdfFileViewer`), editing tools are immediately
+available on a single surface and acquire the C30 binary edit grant lazily on
+first mutation, suggestion acceptance, or version restore. Cryptographic
+signature consent and encryption-preservation guards bind strictly to the
+admitted disk baseline (never downgraded by staged restore or `pdf_patch`
+candidates, and `Save a copy` stays available). Full-PDF replacement
+candidates (version restore or `pdf_patch`) are pre-validated before replacing
+live viewer state and refuse when unsaved local edits exist. Post-save version
+history recording (`comments.review_record_save`) is verified against the
+committed `savedSha256` receipt and decoupled so a history error warns without
+misreporting a committed C30 save as failed.
+
 ### Whole text across the transport (T-517)
 
 The Files preview and the edit baseline share the 2 MiB ceiling, and both

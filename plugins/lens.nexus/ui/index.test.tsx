@@ -28,6 +28,14 @@ import promptDispositions from "../tests/fixtures/prompt_dispositions.json";
 import telemetryFixture from "../tests/fixtures/runtime.telemetry.json";
 import recordingGapFixture from "../tests/fixtures/recording_gap.json";
 
+// While a turn runs the redesign composer shows Stop twice: the send button
+// turns into Stop, and the auxiliary bar has its own. Both use one stop
+// coordinator; these tests press the send-position Stop.
+async function composerStop(): Promise<HTMLElement> {
+  const stops = await screen.findAllByRole("button", { name: "Stop" });
+  return stops.find((el) => el.classList.contains("lens-composer-send")) ?? stops[0]!;
+}
+
 const { mockListProviders } = vi.hoisted(() => ({
   mockListProviders: vi.fn(async () => ({ groups: [] })),
 }));
@@ -375,7 +383,7 @@ describe("activate", () => {
       ].sort(),
     );
     expect([...bound.rail.keys()]).toEqual(["nexus-section"]);
-    expect([...bound.commands.keys()]).toEqual(["open-dashboard"]);
+    expect([...bound.commands.keys()]).toEqual(["open-dashboard", "open-links"]);
   });
 
   it("binds the conversation header controls through the header-right seat", () => {
@@ -400,7 +408,7 @@ describe("activate", () => {
     plugin.activate(ctx);
     const Dashboard = bound.surfaces.get("nexus")!;
     render(<Dashboard params={{}} updateParams={() => {}} active={false} />);
-    await screen.findByText("Gateway: http://g");
+    await screen.findByText("Gateway · g");
 
     expect(
       resolveChatPaneBinding({
@@ -446,7 +454,7 @@ describe("activate", () => {
     plugin.activate(ctx);
     const Dashboard = bound.surfaces.get("nexus")!;
     render(<Dashboard params={{}} updateParams={() => {}} active={false} />);
-    await screen.findByText("Gateway: http://g");
+    await screen.findByText("Gateway · g");
 
     const legacy = resolveChatPaneBinding({
       resolverId: "lens.nexus.conversation",
@@ -498,7 +506,7 @@ describe("activate", () => {
       plugin.activate(ctx);
       const Dashboard = bound.surfaces.get("nexus")!;
       render(<Dashboard params={{}} updateParams={() => {}} active={false} />);
-      await screen.findByText("Gateway: http://g");
+      await screen.findByText("Gateway · g");
 
       window.dispatchEvent(
         new CustomEvent("lens:nexus-open-lane", {
@@ -577,7 +585,7 @@ describe("activate", () => {
     }
   });
 
-  it("uses the shared agent peek card on channel message author hover instead of the legacy hovercard", async () => {
+  it("a channel message author has no hover peek with the real plugin's agent kind; its click still opens the lane", async () => {
     const { ReferenceScope } = await import("@/ui/features/references/ReferenceLink");
     const { registerScopedReferenceKind } = await import("@/ui/features/references/references");
     const { ctx, bound } = fakeCtx({ responses: CONNECTED });
@@ -601,7 +609,7 @@ describe("activate", () => {
       plugin.activate(ctx);
       const Dashboard = bound.surfaces.get("nexus")!;
       const dashboard = render(<Dashboard params={{}} updateParams={() => {}} active={false} />);
-      await screen.findByText("Gateway: http://g");
+      await screen.findByText("Gateway · g");
       dashboard.unmount();
 
       render(
@@ -615,12 +623,15 @@ describe("activate", () => {
       );
 
       const trigger = screen.getByRole("button", { name: "Open harbor’s lane" });
+      expect(trigger.getAttribute("title")).toBe("harbor");
       fireEvent.pointerEnter(trigger, { pointerType: "mouse" });
       fireEvent.pointerMove(trigger, { pointerType: "mouse" });
-      const dialog = await screen.findByRole("dialog", {}, { timeout: 2000 });
-      await waitFor(() => expect(dialog.querySelector(".lens-agent-peek")).toBeTruthy());
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 1200));
+      });
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(document.querySelector(".lens-agent-peek")).toBeNull();
       expect(document.querySelector(".nx-hovercard")).toBeNull();
-      expect(screen.queryByRole("button", { name: "Open in separate pane" })).toBeNull();
     } finally {
       for (const dispose of disposers) dispose();
     }
@@ -653,7 +664,7 @@ describe("activate", () => {
     plugin.activate(ctx);
     const Dashboard = bound.surfaces.get("nexus")!;
     render(<Dashboard params={{}} updateParams={() => {}} active={false} />);
-    await screen.findByText("Gateway: http://g");
+    await screen.findByText("Gateway · g");
 
     const projectTarget = exactAgentSideChatTarget(
       { gatewayUrl: "http://g", agentId: "a1", sessionId: "s_475" },
@@ -835,14 +846,14 @@ describe("dashboard", () => {
     const updateParams = vi.fn();
     const Dashboard = bound.surfaces.get("nexus")!;
     const { rerender } = render(<Dashboard params={{}} updateParams={updateParams} active />);
-    fireEvent.click(await screen.findByRole("button", { name: /^Loops/ }));
-    expect(updateParams).toHaveBeenCalledWith({ view: "loops" });
+    fireEvent.click(await screen.findByRole("button", { name: /^Active Jobs/ }));
+    expect(ctx.nav.openSurface).toHaveBeenCalledWith("nexus", { view: "loops" }, { title: "Nexus" });
     rerender(<Dashboard params={{ view: "loops" }} updateParams={updateParams} active />);
-    expect(await screen.findByRole("button", { name: "New loop" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "New job" })).toBeTruthy();
     const Rail = bound.rail.get("nexus-section") as RailRender;
     rerender(<Rail />);
-    fireEvent.click(await screen.findByRole("button", { name: "All loops" }));
-    expect(ctx.nav.openSurface).toHaveBeenCalledWith("nexus", { view: "loops" }, { title: "Nexus" });
+    expect(await screen.findByText("Agents")).toBeTruthy();
+    expect(await screen.findByText("Channels")).toBeTruthy();
   });
 
   it("opens a fresh local-operator profile without a sign-in modal or credential copy", async () => {
@@ -1054,6 +1065,7 @@ describe("dashboard", () => {
         kind: "codex",
         name: "alpha",
         role: "reviewer",
+        initialPrompt: "Load skills: lens-projects, nexus-bus, lens-commands",
       }),
     );
     await waitFor(() =>
@@ -1554,7 +1566,7 @@ describe("conversation", () => {
         sourceEventId: "ws-tool-loop-active",
       }),
     );
-    await screen.findByRole("button", { name: "Stop" });
+    await composerStop();
     fireEvent.change(input, { target: { value: "steer while signed out" } });
     await act(async () => {
       await expect(
@@ -1622,7 +1634,7 @@ describe("conversation", () => {
         sourceEventId: "ws-turn-active",
       }),
     );
-    fireEvent.click(await screen.findByRole("button", { name: "Stop" }));
+    fireEvent.click(await composerStop());
 
     await waitFor(() =>
       expect(
@@ -1635,6 +1647,127 @@ describe("conversation", () => {
       .clientMessageId;
     expect(typeof clientMessageId).toBe("string");
     expect((clientMessageId as string).length).toBeGreaterThan(0);
+  });
+
+  it("keeps session Stop beside Send while a draft waits, and Send still queues it", async () => {
+    const { ctx, bound, emitEvent, invoke } = fakeCtx({
+      responses: {
+        ...CONNECTED,
+        observe_tail: {
+          events: [],
+          live: true,
+          turnActive: false,
+          queue: {
+            target: "harbor",
+            sessionId: "s_475",
+            turnActive: false,
+            steerCapability: "interrupt_and_send",
+            seq: 3,
+            revision: 3,
+            commands: [],
+          },
+        },
+        interrupt: {
+          sessionId: "s_475",
+          interrupted: true,
+          commandId: "cmd_9",
+          state: "completed",
+        },
+        prompt: { ok: true },
+      },
+      identity: { name: "Operator" },
+    });
+    plugin.activate(ctx);
+    const Conversation = bound.surfaces.get("nexus-conversation")!;
+    render(
+      <Conversation
+        params={{ mode: "session", target: "harbor", view: "chat" }}
+        updateParams={() => {}}
+        active
+      />,
+    );
+
+    const input = (await screen.findByRole("textbox")) as HTMLTextAreaElement;
+    emitEvent(
+      "session-stream",
+      exactIntegratorStreamMutation({
+        op: "turn_active",
+        turnActive: true,
+        sourceEventId: "ws-turn-active",
+      }),
+    );
+    await composerStop();
+    fireEvent.change(input, { target: { value: "pasted next input" } });
+
+    const send = screen.getByRole("button", { name: "Send" });
+    const stop = await composerStop();
+    expect(stop.classList.contains("lens-composer-send")).toBe(true);
+    expect(send).not.toBe(stop);
+
+    fireEvent.click(stop);
+    await waitFor(() =>
+      expect(
+        invoke.mock.calls.filter(([verb]) => verb === "interrupt"),
+      ).toHaveLength(1),
+    );
+    expect(invoke.mock.calls.find(([verb]) => verb === "interrupt")).toEqual([
+      "interrupt",
+      {
+        name: "harbor",
+        agentId: "a1",
+        sessionId: "s_475",
+        expectedGatewayUrl: "http://g",
+        clientMessageId: expect.any(String),
+        clientClickedAtMs: expect.any(Number),
+      },
+    ]);
+    expect(input.value).toBe("pasted next input");
+    expect(invoke.mock.calls.filter(([verb]) => verb === "prompt")).toHaveLength(0);
+
+    // A second Stop is a fresh request with its own clientMessageId.
+    await waitFor(() =>
+      expect((stop as HTMLButtonElement).disabled).toBe(false),
+    );
+    fireEvent.click(await composerStop());
+    await waitFor(() =>
+      expect(
+        invoke.mock.calls.filter(([verb]) => verb === "interrupt"),
+      ).toHaveLength(2),
+    );
+    const stopIds = invoke.mock.calls
+      .filter(([verb]) => verb === "interrupt")
+      .map(([, args]) => (args as { clientMessageId: string }).clientMessageId);
+    expect(new Set(stopIds).size).toBe(2);
+
+    await waitFor(() =>
+      expect(
+        (screen.getByRole("button", { name: "Send" }) as HTMLButtonElement)
+          .disabled,
+      ).toBe(false),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(
+        invoke.mock.calls.filter(([verb]) => verb === "prompt"),
+      ).toHaveLength(1),
+    );
+    expect(invoke.mock.calls.find(([verb]) => verb === "prompt")).toEqual([
+      "prompt",
+      {
+        name: "harbor",
+        agentId: "a1",
+        sessionId: "s_475",
+        message: "pasted next input",
+        expectedGatewayUrl: "http://g",
+        clientMessageId: expect.stringMatching(/^lens:nexus:hugo:/),
+      },
+    ]);
+    expect(
+      invoke.mock.calls.filter(
+        ([verb]) => verb === "steer" || verb === "interrupt",
+      ),
+    ).toHaveLength(2);
+    expect(input.value).toBe("");
   });
 
   it("thread surface paints no wired Stop (LP11 scope guard)", async () => {
@@ -2510,9 +2643,12 @@ describe("conversation", () => {
         />,
       ); });
       expect(invoke.mock.calls.filter(([verb]) => verb === "session_transcript")).toHaveLength(reads + 2);
-      expect(invoke).toHaveBeenLastCalledWith("session_transcript", expect.objectContaining({
-        expectedGatewayUrl: "http://g", agentId: "a2", sessionId: "e_51",
-      }));
+      // The replaced lane's reader is parked on release (observe_park), so
+      // check the latest transcript read rather than the latest call.
+      expect(invoke.mock.calls.filter(([verb]) => verb === "session_transcript").at(-1)).toEqual([
+        "session_transcript",
+        expect.objectContaining({ expectedGatewayUrl: "http://g", agentId: "a2", sessionId: "e_51" }),
+      ]);
       if (oldSucceeds) expect(screen.getByRole("alert")).toBeTruthy();
       await act(async () => {
         if (oldSucceeds) resolveOld(page);
@@ -2784,7 +2920,7 @@ describe("conversation", () => {
           sourceEventId: "configured-active",
         }),
       );
-      await screen.findByRole("button", { name: "Stop" });
+      await composerStop();
       fireEvent.change(input, { target: { value: "same configured text" } });
       fireEvent.click(screen.getByRole("button", { name: "Send" }));
 
@@ -3098,11 +3234,11 @@ describe("conversation", () => {
       expect.arrayContaining([
         [
           "observe_tail",
-          { name: "worker", agentId: "a_shared", sessionId: "s_old" },
+          expect.objectContaining({ name: "worker", agentId: "a_shared", sessionId: "s_old" }),
         ],
         [
           "observe_tail",
-          { name: "worker", agentId: "a_shared", sessionId: "s_new" },
+          expect.objectContaining({ name: "worker", agentId: "a_shared", sessionId: "s_new" }),
         ],
       ]),
     );
@@ -3166,8 +3302,32 @@ describe("conversation", () => {
     const Dashboard = bound.surfaces.get("nexus")!;
     const Conversation = bound.surfaces.get("nexus-conversation")!;
 
-    render(<Dashboard params={{}} updateParams={() => {}} active={false} />);
-    await screen.findByText("Gateway: http://gateway-a");
+    let dashParams: Record<string, unknown> = {};
+    // The Gateway chip navigates through the canonical nav event
+    // (ctx.nav.openSurface); the host reopens the Nexus surface with them.
+    (ctx as unknown as { nav: { openSurface: ReturnType<typeof vi.fn> } }).nav.openSurface.mockImplementation(
+      (surfaceId: string, next: Record<string, unknown>) => {
+        if (surfaceId !== "nexus") return;
+        dashParams = { ...next };
+        dashView.rerender(
+          <Dashboard params={dashParams} updateParams={() => {}} active={false} />,
+        );
+      },
+    );
+    const dashView = render(
+      <Dashboard
+        params={dashParams}
+        updateParams={(next) => {
+          dashParams = { ...dashParams, ...next };
+          dashView.rerender(
+            <Dashboard params={dashParams} updateParams={() => {}} active={false} />,
+          );
+        }}
+        active={false}
+      />,
+    );
+    await screen.findByText("Gateway · gateway-a");
+    fireEvent.click(screen.getByTestId("gateway-settings"));
     render(
       <Conversation
         params={{
@@ -4089,7 +4249,7 @@ describe("conversation", () => {
           sourceEventId: "native-active",
         }),
       );
-      await screen.findByRole("button", { name: "Stop" });
+      await composerStop();
       fireEvent.change(input, {
         target: { value: "send across the turn boundary" },
       });
@@ -4189,7 +4349,7 @@ describe("conversation", () => {
         sourceEventId: "ws-tool-loop-active",
       }),
     );
-    await screen.findByRole("button", { name: "Stop" });
+    await composerStop();
     fireEvent.change(input, { target: { value: "look here next" } });
     expect(
       screen.queryByRole("group", { name: "Staged message delivery" }),

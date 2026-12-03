@@ -112,6 +112,9 @@ export function ProjectDocumentView({
   const columnsRevision = useActionColumnsRevision();
   useEffect(() => {
     if (!doc || doc.kind !== "plans" || !commentState.result) return;
+    // Only a result for THIS document drives its Board sync (a late result
+    // for another plan must never write this plan's count).
+    if (commentState.result.slug !== doc.slug || commentState.result.project_id !== projectId) return;
     const openCount = commentState.result.open_count;
     const startedOn = captureBoardIntent(projectId, planCommentActionId(projectId, doc.slug));
     let current = true;

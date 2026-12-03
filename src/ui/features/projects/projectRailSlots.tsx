@@ -1,4 +1,4 @@
-import { useMemo, type ComponentType } from "react";
+import { useMemo, useSyncExternalStore, type ComponentType } from "react";
 import type { SurfaceInstance } from "@/ui/workbench/protocol/tiling";
 import type {
   ExtensionRailContribution,
@@ -21,6 +21,11 @@ import {
   listExtensionRailContributions,
   listExtensionSurfaces,
 } from "@/stores/extensions";
+import {
+  registeredExtensionIsDisabled,
+  registeredExtensionsRevision,
+  subscribeRegisteredExtensions,
+} from "@/stores/extensions/extensionHost";
 
 export type ProjectRailSurfaceEntry = {
   Icon: ComponentType<{ className?: string }>;
@@ -75,21 +80,40 @@ export type ProjectRailSlotState = {
 export function useProjectRailSlots(
   windows: WindowPortSnapshot,
   layoutActiveSurface?: SurfaceInstance | null,
+  layoutMainSurface?: SurfaceInstance | null,
 ): ProjectRailSlotState {
-  const surfaces = useMemo(() => collectProjectRailSurfaces(), []);
+  const extensionsRevision = useSyncExternalStore(
+    subscribeRegisteredExtensions,
+    registeredExtensionsRevision,
+    registeredExtensionsRevision,
+  );
+  const surfaces = useMemo(
+    () => collectProjectRailSurfaces(),
+    [extensionsRevision],
+  );
   const railContributions = useMemo(
     () => listExtensionRailContributions(),
-    [],
+    [extensionsRevision],
   );
-  const activePane = useMemo(
-    () =>
-      findActivePane(windows) ??
-      paneFromLayoutSurface(layoutActiveSurface ?? null),
-    [windows.activePaneId, windows.slots, layoutActiveSurface],
+  const focusedLayoutPane = useMemo(
+    () => paneFromLayoutSurface(layoutActiveSurface ?? null),
+    [layoutActiveSurface],
   );
+  const mainLayoutPane = useMemo(
+    () => paneFromLayoutSurface(layoutMainSurface ?? null),
+    [layoutMainSurface],
+  );
+  const windowPane = useMemo(
+    () => findActivePane(windows),
+    [windows.activePaneId, windows.slots],
+  );
+  const activePane = focusedLayoutPane ?? mainLayoutPane ?? windowPane;
   const activeRailSlot = useMemo(
-    () => resolveActiveRailSlot(activePane, railContributions),
-    [activePane, railContributions],
+    () =>
+      resolveActiveRailSlot(focusedLayoutPane, railContributions) ??
+      resolveActiveRailSlot(mainLayoutPane, railContributions) ??
+      resolveActiveRailSlot(windowPane, railContributions),
+    [focusedLayoutPane, mainLayoutPane, windowPane, railContributions],
   );
 
   return {
@@ -150,7 +174,9 @@ export function resolveExtensionRailSlot(
   const forExtension = railContributions.filter(
     ({ extension, rail }) =>
       extension.id === activePane.extensionId &&
-      rail.placement !== "section",
+      !registeredExtensionIsDisabled(extension.id) &&
+      rail.placement !== "section" &&
+      rail.placement !== "footer",
   );
   // Exact surface match wins; a SINGLE-rail extension's section follows the
   // whole extension (nexus: channels/agents stay while a conversation is
@@ -314,13 +340,27 @@ function chromeForSlot(
  * rail's own sections). */
 export function listInlineRailSections(): ExtensionRailEntry[] {
   return listExtensionRailContributions().filter(
-    ({ rail }) => rail.placement === "section",
+    ({ extension, rail }) =>
+      rail.placement === "section" && !registeredExtensionIsDisabled(extension.id),
+  );
+}
+
+/** Footer-placement rail contributions fill the sticky rail footer seat
+ * (e.g. CLI Manager's compact monochrome usage strip). When the owning plugin
+ * is disabled or absent, this list is empty and the seat stays cleanly empty. */
+export function listFooterRailSections(): ExtensionRailEntry[] {
+  return listExtensionRailContributions().filter(
+    ({ extension, rail }) =>
+      rail.placement === "footer" && !registeredExtensionIsDisabled(extension.id),
   );
 }
 
 function collectProjectRailSurfaces(): ProjectRailSurfaceEntry[] {
   return listExtensionSurfaces()
-    .filter(({ surface }) => surface.listed !== false)
+    .filter(
+      ({ extension, surface }) =>
+        surface.listed !== false && !registeredExtensionIsDisabled(extension.id),
+    )
     .map(({ extension, surface }) => ({
       Icon: extension.Icon,
       id: `extension:${extension.id}:${surface.id}`,

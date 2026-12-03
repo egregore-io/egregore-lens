@@ -1,0 +1,15 @@
+@layer components {
+  /* "Subtask of" leads the story strip; "2 of 5" closes it (v27, C-120). */
+  .lens-task-path-lead {
+    flex: 0 0 auto;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-task-path-position {
+    flex: 0 0 auto;
+    color: var(--lens-text-muted);
+    font-family: var(--lens-font-mono);
+    font-size: var(--lens-text-micro);
+    font-variant-numeric: tabular-nums;
+  }
+}

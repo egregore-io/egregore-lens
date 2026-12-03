@@ -11,7 +11,7 @@ import {
 import { useSurfaceHeader, type SurfaceHeaderDeclaration, type SurfaceHeaderItem } from "@/ui/workbench/frame/surfaceHeader";
 import { useNexusSnapshot } from "../hooks";
 import { Identicon } from "../identicon";
-import { visibleMembers, type NexusMember, type NexusThread } from "../model";
+import { isHumanKind, visibleMembers, type NexusMember, type NexusThread } from "../model";
 import type { SurfaceHeaderControls, SurfaceRenderProps } from "../plugin-api";
 import { classifySideChatBinding, exactThreadParamsAgree, NEXUS_CONVERSATION_RESOLVER_ID } from "../exactAgentSideChat";
 import { membershipThread, type ChannelMembershipSource } from "../store";
@@ -82,7 +82,9 @@ function membersItem(thread: NexusThread, openDialog: (dialog: MemberDialog) => 
       </DropdownMenu>
     </div>
   );
-  return { id: "members", label: "Members", fold: 3, content, menuContent };
+  // v23 B-130 / A-170: keep channel header quiet at rest (#channel only);
+  // full member list and add/remove controls stay one step away in ⋯ and Brief.
+  return { id: "members", label: "Members", fold: "always", content, menuContent };
 }
 
 /** The channel owns its membership dialog across row/menu transitions. */
@@ -181,7 +183,7 @@ function ChannelHeaderContents({ ui, target, framed, thread, source }: {
     void ui.channelRoster(source.gatewayUrl).then(rows => {
       if (!active) return;
       const members = visibleMembers(rows.map(member => ({
-        ...member, agent: member.agent ?? (member.kind === "human" ? "human" : "other"),
+        ...member, agent: member.agent ?? (isHumanKind(member.kind) ? "human" : "other"),
       })));
       setRoster({ dialog, members });
     }, error => {

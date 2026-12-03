@@ -221,6 +221,31 @@ export async function createWtermGhosttyAdapter(
   // WTerm 0.3.4 calls these from RAF and its synchronized-output timeout,
   // outside write/resize. Keep the private integration local to the adapter.
   const terminalInternal = terminal as unknown as Record<string, unknown>;
+  let lastFontKey = "";
+  const syncRowHeight = (): { charWidth: number; rowHeight: number } | null => {
+    const cell = measureTerminalCell(host);
+    if (!cell) return null;
+    lastFontKey = fontMetricKey(host);
+    terminalInternal["_charWidth"] = cell.charWidth;
+    terminalInternal["_rowHeight"] = cell.rowHeight;
+    const nextRowHeight = `${cell.rowHeight}px`;
+    if (host.style.getPropertyValue("--term-row-height") !== nextRowHeight) {
+      host.style.setProperty("--term-row-height", nextRowHeight);
+    }
+    return cell;
+  };
+  if (typeof terminalInternal["_setRowHeight"] === "function") {
+    const origSetRowHeight = (terminalInternal["_setRowHeight"] as () => void).bind(terminal);
+    terminalInternal["_setRowHeight"] = () => {
+      if (!syncRowHeight()) origSetRowHeight();
+    };
+  }
+  if (typeof terminalInternal["_measureCharSize"] === "function") {
+    const origMeasureCharSize = (
+      terminalInternal["_measureCharSize"] as () => { charWidth: number; rowHeight: number } | null
+    ).bind(terminal);
+    terminalInternal["_measureCharSize"] = () => syncRowHeight() ?? origMeasureCharSize();
+  }
   const updatePaintPending = () => {
     if (
       terminalInternal["rafId"] != null ||
@@ -232,6 +257,9 @@ export async function createWtermGhosttyAdapter(
   const render = terminal["_doRender"].bind(terminal);
   terminal["_doRender"] = () => {
     const rendered = guard(() => {
+      if (initialized && fontMetricKey(host) !== lastFontKey) {
+        syncRowHeight();
+      }
       render();
       return true;
     });
@@ -244,7 +272,10 @@ export async function createWtermGhosttyAdapter(
       terminalInternal["_setupRenderer"] as (cols: number, rows: number) => void
     ).bind(terminal);
     terminalInternal["_setupRenderer"] = (cols: number, rows: number) => {
-      guard(() => setupRenderer(cols, rows));
+      guard(() => {
+        invalidateAll();
+        setupRenderer(cols, rows);
+      });
     };
   }
   const normalizer = new GhosttyStreamNormalizer(options.streamMode ?? "normal");
@@ -261,6 +292,7 @@ export async function createWtermGhosttyAdapter(
   };
   const resize = terminal.resize.bind(terminal);
   terminal.resize = (cols, rows) => {
+    if (!Number.isFinite(cols) || !Number.isFinite(rows) || cols <= 0 || rows <= 0) return;
     if (terminal.cols === cols && terminal.rows === rows) return;
     guard(() => {
       invalidateAll();
@@ -291,10 +323,14 @@ export async function createWtermGhosttyAdapter(
       terminal.resize(cols, rows);
     },
     measureFit(size) {
+      syncRowHeight();
       return measureTerminalFit(host, size);
     },
     resizeToFit(size) {
-      return guard(() => resizeTerminalToFit(terminal, host, size)) ?? null;
+      return guard(() => {
+        syncRowHeight();
+        return resizeTerminalToFit(terminal, host, size);
+      }) ?? null;
     },
     focus() {
       terminal.focus();
@@ -424,19 +460,58 @@ function measureTerminalCell(
   host: HTMLElement,
 ): { charWidth: number; rowHeight: number } | null {
   const grid = host.querySelector(".term-grid") ?? host;
+  // Measure an unclamped probe (not `.term-row`) so `@wterm/dom`'s default
+  // `--term-row-height: 17px` or a stale inline value never clamps the probe.
   const row = document.createElement("div");
-  row.className = "term-row";
+  row.style.display = "block";
   row.style.visibility = "hidden";
   row.style.position = "absolute";
+  row.style.height = "auto";
+  row.style.lineHeight = "var(--term-line-height, 1.35)";
+  row.style.whiteSpace = "pre";
   const probe = document.createElement("span");
+  probe.style.display = "inline-block";
+  probe.style.height = "auto";
   probe.textContent = "W";
   row.append(probe);
   grid.append(row);
   const charWidth = probe.getBoundingClientRect().width;
-  const rowHeight = row.getBoundingClientRect().height;
+  const measuredHeight = row.getBoundingClientRect().height;
   row.remove();
-  if (charWidth <= 0 || rowHeight <= 0) return null;
+  if (charWidth <= 0 || measuredHeight <= 0) return null;
+
+  const style = getComputedStyle(host);
+  const fontSize =
+    cssPixels(style.fontSize) ||
+    cssPixels(style.getPropertyValue("--term-font-size"));
+  const rawLineHeight =
+    style.lineHeight && style.lineHeight !== "normal"
+      ? style.lineHeight
+      : style.getPropertyValue("--term-line-height");
+  const lineHeightPx = resolveLineHeightPx(rawLineHeight, fontSize);
+  const rowHeight = Math.ceil(Math.max(measuredHeight, lineHeightPx));
   return { charWidth, rowHeight };
+}
+
+function resolveLineHeightPx(rawLineHeight: string, fontSize: number): number {
+  const trimmed = rawLineHeight.trim();
+  if (!trimmed || trimmed === "normal") return 0;
+  const numeric = Number.parseFloat(trimmed);
+  if (!Number.isFinite(numeric) || numeric <= 0) return 0;
+  if (trimmed.endsWith("px")) return numeric;
+  if (fontSize > 0) return fontSize * numeric;
+  return 0;
+}
+
+function fontMetricKey(host: HTMLElement): string {
+  const style = getComputedStyle(host);
+  return [
+    style.fontFamily,
+    style.fontSize,
+    style.lineHeight,
+    style.getPropertyValue("--term-font-size").trim(),
+    style.getPropertyValue("--term-line-height").trim(),
+  ].join("|");
 }
 
 function terminalContentSize(

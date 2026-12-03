@@ -9,11 +9,10 @@ import {
 import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
 import { registerBundledExtension } from "@/ui/extensions/host";
-import { ReferenceOverlayRoot } from "@/ui/features/references/chips/referenceOverlay";
+import { OverlayHost } from "@/ui/workbench/overlays/OverlayHost";
 import { resetReferenceDataForTests } from "@/ui/features/references/chips/referenceData";
 import { ACTION_BOARD_EXTENSION_META, registerActionBoardExtension } from "@/ui/extensions/action-board/register";
 import { openTicketPopup, ticketTargetOf, useOpenTicket } from "@/ui/extensions/action-board/actionBoardTicketOpen";
-import { ActionBoardTicketPopupHost } from "@/ui/extensions/action-board/ActionBoardTicketPopup";
 import { EMPTY_DRAFT } from "@/ui/extensions/action-board/actionBoardModel";
 
 const parent = { ...EMPTY_DRAFT, id: "parent", ref: "T-31", title: "Parent ticket", createdAt: 1, updatedAt: 1 };
@@ -46,8 +45,7 @@ it.each([
     let layout!: ReturnType<typeof useLayoutPort>;
     function Workbench() {
       layout = useLayoutPort();
-      return <>{entry === "parent breadcrumb" && <BoardRow />}<ActionBoardTicketPopupHost />
-        {gesture !== "plain" && <ReferenceOverlayRoot />}</>;
+      return <>{entry === "parent breadcrumb" && <BoardRow />}<OverlayHost /></>;
     }
     try {
       render(<LensRuntimeProvider runtime={runtime}><WorkbenchEngineProvider><LayoutStoreProvider ephemeral>

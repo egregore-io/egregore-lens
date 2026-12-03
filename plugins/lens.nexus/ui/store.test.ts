@@ -325,6 +325,32 @@ describe("NexusStore.applyBusEvent", () => {
     });
   });
 
+  it("routes DM bus events to the exact peer key when from differs from dm", async () => {
+    const { store } = await loadedStore([]);
+
+    // Self-sent outbound DM (from === dm) increments the dm field key
+    store.applyBusEvent({
+      kind: "message",
+      dm: "operator",
+      from: "operator",
+    });
+    // Inbound peer DM (from !== dm) increments dm:<from> without touching dm:<dm> or unrelated peers
+    store.applyBusEvent({
+      kind: "message",
+      dm: "operator",
+      from: "echo@owner-test",
+    });
+    // Legacy DM event without from still increments dm:<dm>
+    store.applyBusEvent({ kind: "message", dm: "prism" });
+
+    expect(store.getSnapshot().conversationRevisions).toEqual({
+      "dm:operator": 1,
+      "dm:echo@owner-test": 1,
+      "dm:prism": 1,
+    });
+    expect(store.getSnapshot().conversationRevisions["dm:other@owner-test"]).toBeUndefined();
+  });
+
   it("singleflights ordered resync lifecycle refreshes", async () => {
     const { store, ctx } = await loadedStore([memberRow("s_indigo", "online")]);
     const invoke = ctx.backend.invoke as ReturnType<typeof vi.fn>;
@@ -971,5 +997,52 @@ describe("deleted-agent tombstones and error classification", () => {
     expect(isRosterCurrentForAuthority(store.getSnapshot())).toBe(true);
     expect(store.getSnapshot().status?.sourceGeneration).toBe("gen-2");
     expect(store.getSnapshot().rosterEpoch).toBe(store.getSnapshot().sourceEpoch);
+  });
+
+  it("ignores cross-gateway bus events and resets conversationRevisions when gatewayUrl changes", async () => {
+    let gatewayUrl = "http://gateway-a";
+    const ctx = {
+      events: { on: () => () => {} },
+      backend: {
+        invoke: vi.fn(async (verb: string) => {
+          if (verb === "status") {
+            return {
+              configured: true,
+              connected: true,
+              writeAuthenticated: true,
+              gatewayUrl,
+            };
+          }
+          if (verb === "threads") return { threads: [] };
+          if (verb === "members") return { members: [] };
+          if (verb === "runtimes") return { runtimes: [] };
+          return {};
+        }),
+      },
+      fail: vi.fn(),
+    } as unknown as PluginContext;
+
+    const store = new NexusStore(ctx);
+    await store.refresh();
+
+    // Matching gateway increments revision; foreign gateway is ignored.
+    store.applyBusEvent({
+      kind: "message",
+      dm: "bravo@laptop",
+      gatewayUrl: "http://gateway-a/",
+    });
+    store.applyBusEvent({
+      kind: "message",
+      dm: "bravo@laptop",
+      gatewayUrl: "http://gateway-b",
+    });
+    expect(store.getSnapshot().conversationRevisions).toEqual({
+      "dm:bravo@laptop": 1,
+    });
+
+    // Switching gatewayUrl clears prior conversationRevisions.
+    gatewayUrl = "http://gateway-b";
+    await store.refresh();
+    expect(store.getSnapshot().conversationRevisions).toEqual({});
   });
 });

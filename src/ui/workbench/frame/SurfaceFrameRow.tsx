@@ -433,6 +433,10 @@ export function SurfaceFrameRow({
     ? splitFoldedItems(items, level)
     : { shown: [...items], folded: [] as SurfaceHeaderItem[] };
   const leftItems = shown.filter((item) => (item.kind ?? "item") === "item");
+  const centerItems =
+    placement === "rail"
+      ? []
+      : shown.filter((item) => item.kind === "center");
   const tools = shown.filter((item) => item.kind === "tool");
   const compact = level >= 3;
   // ≤440: only More stays in the row, with the usual hover and focus rules.
@@ -446,45 +450,43 @@ export function SurfaceFrameRow({
   const hasMenu = menuActions.length > 0 || folded.length > 0;
   const onMenuOpenChange = useCallback((next: boolean) => setMenuOpen(next), []);
   const useFallback = identity === undefined && identityFallback !== undefined;
+  const hasCenter = centerItems.length > 0;
 
-  return (
-    <header
-      ref={rowRef}
-      className={cn("lens-surface-frame-row", className)}
-      data-surface-frame-row={placement}
-      data-frame-shortcut-owner={surfaceId}
-      data-placement={placement}
-      data-fold-level={level}
-      data-general-visible={generalAlwaysVisible ? "true" : undefined}
-      {...rowProps}
-    >
-      {showIdentity ? (
-      <div className="lens-surface-frame-identity" data-frame-identity>
-        {useFallback ? (
-          identityFallback
-        ) : (
-          <>
-            <span className="lens-surface-frame-mark" aria-hidden="true">
-              {identity?.mark ?? defaultMark}
+  const identityNode = showIdentity ? (
+    <div className="lens-surface-frame-identity" data-frame-identity>
+      {useFallback ? (
+        identityFallback
+      ) : (
+        <>
+          {identity?.leading ? (
+            <span className="lens-surface-frame-leading" data-frame-leading>
+              {identity.leading}
             </span>
-            {identity?.crumb && level < 1 ? (
-              <span className="lens-surface-frame-crumb" title={identity.crumb}>
-                {identity.crumb}
-              </span>
-            ) : null}
-            <IdentityTitle title={title} card={identity?.card} onDoubleClick={onTitleDoubleClick} />
-          </>
-        )}
-      </div>
-      ) : null}
-      {leftItems.length > 0 ? (
-        <div className="lens-surface-frame-items" data-frame-items="item">
-          {leftItems.map((item) => (
-            <ItemView key={item.id} item={item} compact={compact} />
-          ))}
-        </div>
-      ) : null}
-      <span className="lens-surface-frame-spacer" aria-hidden="true" />
+          ) : null}
+          <span className="lens-surface-frame-mark" aria-hidden="true">
+            {identity?.mark ?? defaultMark}
+          </span>
+          {identity?.crumb && level < 1 ? (
+            <span className="lens-surface-frame-crumb" title={identity.crumb}>
+              {identity.crumb}
+            </span>
+          ) : null}
+          <IdentityTitle title={title} card={identity?.card} onDoubleClick={onTitleDoubleClick} />
+        </>
+      )}
+    </div>
+  ) : null;
+
+  const leftItemsNode = leftItems.length > 0 ? (
+    <div className="lens-surface-frame-items" data-frame-items="item">
+      {leftItems.map((item) => (
+        <ItemView key={item.id} item={item} compact={compact} />
+      ))}
+    </div>
+  ) : null;
+
+  const rightClusterNode = (
+    <>
       {tools.length > 0 || extraTools ? (
         <div className="lens-surface-frame-items lens-surface-frame-tools" data-frame-items="tool">
           {tools.map((item) => (
@@ -544,6 +546,44 @@ export function SurfaceFrameRow({
             ))}
         </div>
       ) : null}
+    </>
+  );
+
+  return (
+    <header
+      ref={rowRef}
+      className={cn("lens-surface-frame-row", className)}
+      data-surface-frame-row={placement}
+      data-frame-shortcut-owner={surfaceId}
+      data-placement={placement}
+      data-fold-level={level}
+      data-has-center={hasCenter ? "true" : undefined}
+      data-general-visible={generalAlwaysVisible ? "true" : undefined}
+      {...rowProps}
+    >
+      {hasCenter ? (
+        <>
+          <div className="lens-surface-frame-zone-left">
+            {identityNode}
+            {leftItemsNode}
+          </div>
+          <div className="lens-surface-frame-center" data-frame-items="center">
+            {centerItems.map((item) => (
+              <ItemView key={item.id} item={item} compact={compact} />
+            ))}
+          </div>
+          <div className="lens-surface-frame-zone-right">
+            {rightClusterNode}
+          </div>
+        </>
+      ) : (
+        <>
+          {identityNode}
+          {leftItemsNode}
+          <span className="lens-surface-frame-spacer" aria-hidden="true" />
+          {rightClusterNode}
+        </>
+      )}
     </header>
   );
 }

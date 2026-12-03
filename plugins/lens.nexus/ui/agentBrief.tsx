@@ -24,16 +24,20 @@ import {
   type SessionBriefArtifact,
   type SessionBriefContract,
 } from "@/ui/features/sessionBrief";
+import { ReferenceScope, ReferenceText } from "@/ui/features/references/ReferenceLink";
 import { requestExplorerFileOpen } from "@/stores/workbench/explorer";
 import { FILES_SURFACE_ID } from "@/ui/features/files/filesSurface";
 import { requestPaneActivation } from "@/ui/workbench/routing";
 import type { SessionArtifactGroup } from "@/runtime/implementations/tauriCommands";
+import { isOperatorStoppedRuntime } from "./agentLifecycle";
 import type { NexusUi, NexusSessionLaneAuthority } from "./runtime";
-import { avatarForMember, type NexusAvatar } from "./store";
+import { avatarForMember, isThreadsCurrentForAuthority, type NexusAvatar } from "./store";
 import type { NexusMember, NexusRuntime, NexusSubagent, NexusThread } from "./model";
 import {
   harnessKind,
   isLivePresence,
+  isLocalityCompatibleRuntime,
+  isRemoteMember,
   memberIdentity,
   resolveAgentLiveSubagents,
   runtimeCapabilities,
@@ -144,8 +148,9 @@ export function AgentBrief({
   const setRuntimes = useCallback((rows: readonly NexusRuntime[] | null) => {
     setRuntimeRead({ binding: readBinding, rows });
   }, [readBinding]);
+  const isRemoteBrief = Boolean(authority?.node?.trim() || isRemoteMember(member));
   const runtimeSnapshot = useRuntimeSnapshot(ui.ctx,
-    snapshot.status?.connected && snapshot.status.gatewayUrl && member?.agentId && member.sessionId
+    !isRemoteBrief && snapshot.status?.connected && snapshot.status.gatewayUrl && member?.agentId && member.sessionId
       ? { gatewayUrl: snapshot.status.gatewayUrl, agentId: member.agentId, runtimeId: member.sessionId }
       : undefined);
   // A supported watch owns its complete snapshot, including authoritative absence.
@@ -155,7 +160,7 @@ export function AgentBrief({
   const readRuntimes = useCallback(async (): Promise<
     readonly NexusRuntime[]
   > => {
-    if (!liveSource) return [];
+    if (!liveSource || isRemoteBrief) return [];
     try {
       const result = await ui.ctx.backend.invoke<{ runtimes: NexusRuntime[] }>(
         "agent_runtimes",
@@ -165,7 +170,7 @@ export function AgentBrief({
     } catch {
       return [];
     }
-  }, [name, authority?.agentId, authority?.sessionId, liveSource, ui.ctx.backend, readBinding]);
+  }, [name, authority?.agentId, authority?.sessionId, isRemoteBrief, liveSource, ui.ctx.backend, readBinding]);
 
   useEffect(() => {
     let cancelled = false;
@@ -547,7 +552,7 @@ function buildAgentBriefContract({
       throw new Error("Agent brief no longer matches its captured Gateway and session binding");
     }
   };
-  const exactRuntime = runtime?.agentId && runtime.agentId === member?.agentId && runtime.runtimeId === member?.sessionId;
+  const exactRuntime = runtime?.agentId && runtime.agentId === member?.agentId && runtime.runtimeId === member?.sessionId && isLocalityCompatibleRuntime(member, runtime);
   const harness = harnessKind(exactRuntime ? runtime?.harness : member?.agent);
   const descriptor = harnessDescriptor(harness);
   const presence =
@@ -577,10 +582,10 @@ function buildAgentBriefContract({
     hookRequests,
   });
   const lastSeen = runtime?.lastHeartbeat ?? runtime?.startedAt ?? null;
-  const joinedThreads = threads.filter((thread) =>
-    thread.members.includes(name),
-  );
-  const cwd = runtime?.cwd ?? null;
+  const joinedThreads =
+    liveSource && isThreadsCurrentForAuthority(ui.store.getSnapshot())
+      ? threads.filter((thread) => thread.members.includes(name))
+      : [];
   const capabilities = runtime?.capabilities ?? [];
   const runLifecycle = async (verb: LifecycleVerb) => {
     try {
@@ -619,11 +624,13 @@ function buildAgentBriefContract({
         }
       : null;
 
+  const operatorStopped = isOperatorStoppedRuntime(runtime);
   const runtimeStopped = Boolean(
-    runtimePhase === "ready" && exactRuntime && runtime &&
-      (runtime.active === false ||
-        (runtime as { stoppedAt?: number | null }).stoppedAt != null ||
-        runtime.presence === "offline"),
+    operatorStopped ||
+      (runtimePhase === "ready" && exactRuntime && runtime &&
+        (runtime.active === false ||
+          (runtime as { stoppedAt?: number | null }).stoppedAt != null ||
+          runtime.presence === "offline")),
   );
   const heroActivity = runtimeStopped ? "stopped"
     : liveFacts.compactionActive || liveFacts.turnActive ? "active" : undefined;
@@ -637,13 +644,9 @@ function buildAgentBriefContract({
         node: <Identicon name={avatar.seed} />,
       },
       status: agentBriefHeroStatus(presence, unavailable, member, lastSeen, heroActivity),
-      // Reported state only: absent telemetry renders as "not reported".
-      // No switcher — there is no real model-switch command, and a picker
-      // that writes local storage would fabricate state the runtime never
-      // acknowledged.
-      model: { id: liveFacts.model.displayModel ?? "not reported" },
-      project: member?.project ?? projectFromCwd(cwd),
-      worktree: worktreeFromCwd(cwd),
+      ...(member?.role ? { role: member.role } : {}),
+      // v23 A-163 / A-166 (One home per fact): current model/effort and
+      // project/folder live in the composer, not duplicated in the Brief hero.
       ...(liveFacts.model.pendingSwitch
         ? { meta: [{ label: "Switch", value: liveFacts.model.pendingSwitch }] }
         : {}),
@@ -698,6 +701,22 @@ function buildAgentBriefContract({
     session: [
       {
         kind: "facts",
+        id: "timeline",
+        label: "Timeline",
+        defaultOpen: true,
+        rows: [
+          { label: "Started", value: absTime(runtime?.startedAt) },
+          { label: "Heartbeat", value: relTime(lastSeen) },
+          {
+            label: "Observed",
+            value:
+              liveFacts.telemetry?.rows.find((row) => row.observedAt)?.observedAt ??
+              liveFacts.liveTag,
+          },
+        ],
+      },
+      {
+        kind: "facts",
         id: "live-status",
         label: "Live status",
         meta: liveFacts.liveTag,
@@ -713,37 +732,43 @@ function buildAgentBriefContract({
           on: true,
         })),
       },
-      {
-        kind: "chips",
-        id: "threads",
-        label: "Threads joined",
-        items: joinedThreads.map((thread) => ({
-          name: `#${thread.name}`,
-          on: true,
-        })),
-      },
     ],
     details: [
       {
         id: "profile",
         title: "Profile",
         rows: [
-          { label: "Model", value: liveFacts.model.displayModel, mono: true },
-          { label: "Reasoning", value: liveFacts.model.effortLabel },
           ...(liveFacts.model.pendingSwitch
             ? [{ label: "Model switch", value: liveFacts.model.pendingSwitch }]
             : []),
           { label: "Role", value: member?.role ?? "unassigned" },
-          { label: "Project", value: member?.project ?? projectFromCwd(cwd) },
           {
             label: "Identity",
             value: member ? memberIdentity(member) : name,
             mono: true,
           },
-          {
-            label: "Worktrees",
-            value: cwd ? `${worktreeFromCwd(cwd)} · current` : "—",
-          },
+          ...(joinedThreads.length > 0
+            ? [
+                {
+                  label: "Channels",
+                  value: joinedThreads.map((thread) => `#${thread.name}`).join(", "),
+                  node: (
+                    <ReferenceScope
+                      value={{
+                        gateway:
+                          capturedGateway ??
+                          ui.store.getSnapshot().status?.gatewayUrl ??
+                          undefined,
+                      }}
+                    >
+                      <ReferenceText
+                        text={joinedThreads.map((thread) => `#${thread.name}`).join(" ")}
+                      />
+                    </ReferenceScope>
+                  ),
+                },
+              ]
+            : []),
         ],
       },
       {
@@ -766,6 +791,9 @@ function buildAgentBriefContract({
           { label: "Harness", value: descriptor?.name ?? harness },
           { label: "Heartbeat", value: relTime(lastSeen) },
           { label: "Started", value: absTime(runtime?.startedAt) },
+          ...(operatorStopped
+            ? [{ label: "Supervision", value: "Stopped by operator" }]
+            : []),
           { label: "Runtimes", value: runtimes ? runtimes.length : "…" },
           ...(liveFacts.compactionLabel
             ? []
@@ -779,11 +807,6 @@ function buildAgentBriefContract({
               }]),
         ],
         storage: [
-          {
-            label: "Folder",
-            value: cwd ?? "—",
-            mono: true,
-          },
           {
             label: "Lifecycle",
             value:
@@ -895,19 +918,6 @@ function runtimesChanged(
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => window.setTimeout(resolve, ms));
-}
-
-function projectFromCwd(cwd: string | null | undefined): string {
-  if (!cwd) return "—";
-  const parts = cwd.split("/").filter(Boolean);
-  const projects = parts.lastIndexOf("Projects");
-  if (projects >= 0 && parts[projects + 1]) return parts[projects + 1]!;
-  return parts.at(-1) ?? "—";
-}
-
-function worktreeFromCwd(cwd: string | null | undefined): string {
-  if (!cwd) return "—";
-  return cwd.split("/").filter(Boolean).at(-1) ?? "—";
 }
 
 function harnessLogoText(harness: string): string {

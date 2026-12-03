@@ -5,6 +5,3 @@
 .lens-overlay-band[data-band="modal"] {
   z-index: var(--lens-z-modal);
 }
-.lens-overlay-band[data-band="floating"] {
-  z-index: var(--lens-z-floating);
-}

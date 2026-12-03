@@ -7,6 +7,9 @@ export type ThemeMode = "light" | "dark" | "system";
  * lit stage; Matte keeps the same plate geometry with flat, solid fills. */
 export type SurfaceFinish = "glass" | "matte";
 
+/** Row rhythm density (v27 B-164): Comfortable vs Compact. */
+export type DensityMode = "comfortable" | "compact";
+
 export interface AppearanceSettings {
   themeMode: ThemeMode;
   accent: string;
@@ -16,6 +19,7 @@ export interface AppearanceSettings {
   codeFont: string;
   translucentSidebar: boolean;
   surface: SurfaceFinish;
+  density: DensityMode;
   contrast: number;
   uiFontSize: number;
   codeFontSize: number;
@@ -36,6 +40,7 @@ export type AppearanceKnobs = Partial<
     | "codeFont"
     | "translucentSidebar"
     | "surface"
+    | "density"
     | "contrast"
     | "uiFontSize"
     | "codeFontSize"
@@ -136,6 +141,7 @@ export const DEFAULT_APPEARANCE: AppearanceSettings = {
   codeFont: PARALLAX_CODE_FONT,
   translucentSidebar: false,
   surface: "glass",
+  density: "comfortable",
   contrast: DEFAULT_DARK_THEME.contrast,
   uiFontSize: 17,
   codeFontSize: 13,
@@ -194,6 +200,9 @@ export function normalizePresetKnobs(
   }
   if (input.surface === "glass" || input.surface === "matte") {
     knobs.surface = input.surface;
+  }
+  if (input.density === "comfortable" || input.density === "compact") {
+    knobs.density = input.density;
   }
   const mode = input.themeMode;
   if (mode === "light" || mode === "dark" || mode === "system") {
@@ -346,6 +355,7 @@ export function applyAppearanceSettings(settings: AppearanceSettings): void {
   root.dataset.theme = resolved.themeMode;
   root.dataset.translucentSidebar = settings.translucentSidebar ? "true" : "false";
   root.dataset.surface = settings.surface;
+  root.dataset.density = settings.density;
 
   const css = compileAppearanceCss(settings);
   uiDebug(
@@ -378,6 +388,7 @@ export function normalizeAppearanceSettings(input: unknown): AppearanceSettings 
       DEFAULT_APPEARANCE.translucentSidebar,
     ),
     surface: readSurface(candidate.surface),
+    density: readDensity(candidate.density),
     contrast: readNumber(candidate.contrast, DEFAULT_APPEARANCE.contrast, 0, 100),
     uiFontSize: readNumber(candidate.uiFontSize, DEFAULT_APPEARANCE.uiFontSize, 14, 24),
     codeFontSize: readNumber(candidate.codeFontSize, DEFAULT_APPEARANCE.codeFontSize, 6, 96),
@@ -526,6 +537,10 @@ function readCodeFont(value: unknown): string {
 
 function readSurface(value: unknown): SurfaceFinish {
   return value === "matte" ? "matte" : "glass";
+}
+
+function readDensity(value: unknown): DensityMode {
+  return value === "compact" ? "compact" : "comfortable";
 }
 
 function readBool(value: unknown, fallback: boolean): boolean {

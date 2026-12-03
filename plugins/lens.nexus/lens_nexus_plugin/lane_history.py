@@ -1109,11 +1109,19 @@ async def latest_window(
     """Return a newest page or a contiguous suffix using only opaque SDK reads.
 
     An after cursor pins the historical snapshot. The newest-one probe is
-    therefore necessary even for an unchanged recording. Walk backward from
-    *its* cursor to cover only the new records, within the caller's window (or
-    up to *max_catchup* records / *max_bytes* ASCII-escaped wire chars on the
-    same file so bursts wider than a single page remain contiguous without
-    exceeding the IPC transport budget or wiping the kept copy).
+    therefore necessary even for an unchanged recording, and it alone answers
+    "nothing new". When the recording changed, walk backward from *its* cursor
+    in full pages (stopping once the copy's last row is in hand), within the
+    caller's window (or up to *max_catchup* records / *max_bytes* ASCII-escaped
+    wire chars on the same file so bursts wider than a single page remain
+    contiguous without exceeding the IPC transport budget or wiping the kept
+    copy).
+
+    Native ordinals count hidden fragments, so the number of missing visible
+    rows is unknown. The last page may therefore reach back past the copy's
+    last row (at most one page). Those older rows are real Gateway rows on the
+    same file with their real page cuts; callers de-duplicate them (join_pages
+    by row id; the held append reply keeps only revisions after the copy head).
     """
     deadline = time.monotonic() + max_seconds
     requests = 0
@@ -1150,6 +1158,8 @@ async def latest_window(
             ):
                 return page, False
             req_limit = max(1, used_count // 2)
+    # A one-row probe keeps the dominant unchanged poll cheap (every open
+    # lane, every ~2 s). Once something changed, walk back in full pages.
     newest, _ = await read_adaptive(None, 1)
     events = newest["events"]
     head, previous = newest["head"], old["head"]
@@ -1179,10 +1189,14 @@ async def latest_window(
     first_page = newest
     cuts = {events[0]["id"]: [newest["cursors"]["before"], newest["has_before"]]} if events else {}
     wire_size = sum(wire_encoded_len(row) for row in events)
-    same_rev_reads = 0
     while events and len(events) < target_limit and first_page["has_before"]:
-        first_rev, first_ordinal = position(events[0])
-        if same_file and (first_rev <= previous_rev or starts_next_revision(events[0], previous_rev)):
+        first_rev, _ = position(events[0])
+        # Stop once the read reaches the copy: its last row is in hand (the
+        # usual small gap: probe plus one page), the read crossed into the copy's
+        # revisions, or the first visible row of the next revision is held.
+        if same_file and (any(row["id"] == old["last"] for row in events)
+                          or first_rev <= previous_rev
+                          or starts_next_revision(events[0], previous_rev)):
             break
         if catchup_enabled and (requests >= max_requests or time.monotonic() >= deadline):
             break
@@ -1204,23 +1218,11 @@ async def latest_window(
                 page_cap = sdk_safe
         else:
             page_cap = base_page_limit
-        # Native ordinals count hidden fragments too. On the first probe into
-        # revision previous_rev + 1, read one visible row to avoid overshooting
-        # chunked manifests; if repeated reads stay in previous_rev + 1 (e.g.
-        # hundreds of hooks batched into one revision), ramp exponentially up to
-        # first_ordinal (never past ordinal 0).
-        if same_file:
-            rev_gap = first_rev - previous_rev - 1
-            if rev_gap > 0:
-                same_rev_reads = 0
-                count = min(remaining, page_cap, rev_gap)
-            else:
-                same_rev_reads += 1
-                ramp = 1 if same_rev_reads == 1 else min(page_cap, 1 << min(10, same_rev_reads * 2 - 2))
-                ordinal_cap = max(1, first_ordinal)
-                count = min(remaining, page_cap, ramp, ordinal_cap)
-        else:
-            count = min(remaining, page_cap)
+        # Full pages. Revision gaps and ordinals cannot size the read: a busy
+        # lane writes several visible rows per revision and ordinals count
+        # hidden fragments. Reaching past the copy costs at most this one page
+        # of rows the caller de-duplicates; the stop above ends the walk there.
+        count = min(remaining, page_cap)
         try:
             older, used_count = await read_adaptive(cursor, count)
         except Exception as exc:
@@ -1254,9 +1256,11 @@ async def latest_window(
         first_page = older
         cuts[older["events"][0]["id"]] = [older["cursors"]["before"], older["has_before"]]
         wire_size += older_wire
+    # A full page may begin inside the copy, so the boundary row (first
+    # visible row of previous_rev + 1) can sit anywhere in the suffix.
     contiguous = bool(same_file and events and (
         any(row["id"] == old["last"] for row in events)
-        or starts_next_revision(events[0], previous_rev)))
+        or any(starts_next_revision(row, previous_rev) for row in events)))
     return {**newest, "events": events, "has_before": first_page["has_before"],
             "cursors": {"before": first_page["cursors"]["before"], "after": newest["cursors"]["after"]},
             **({"_cuts": cuts} if cuts else {})}, contiguous

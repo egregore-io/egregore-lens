@@ -3,6 +3,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useState, type ReactNode } from "react";
 import { ExplorerSurface } from "./ExplorerSurface";
+import { FILES_SURFACE_ID } from "@/ui/features/files/filesSurface";
 
 const openFile = vi.fn();
 const startNewFileTab = vi.fn();
@@ -60,7 +61,12 @@ vi.mock("@/runtime", () => {
   };
 });
 
+const { requestExplorerFileOpenMock } = vi.hoisted(() => ({
+  requestExplorerFileOpenMock: vi.fn(),
+}));
+
 vi.mock("@/stores/workbench/explorer", () => ({
+  requestExplorerFileOpen: requestExplorerFileOpenMock,
   useFileVersionRecovery: () => ({
     backToCurrent: vi.fn(),
     catalog: null,
@@ -183,7 +189,39 @@ describe("ExplorerSurface file-owned opens", () => {
     });
   });
 
-  afterEach(() => cleanup());
+  afterEach(() => {
+    cleanup();
+    requestExplorerFileOpenMock.mockReset();
+  });
+
+  it("routes the tree's Open in right rail gesture to the registered Files contribution and does not enqueue an open when refused", () => {
+    const activations: unknown[] = [];
+    const listen = (event: Event) => activations.push((event as CustomEvent).detail);
+    window.addEventListener("lens:activate-pane", listen);
+    try {
+      render(
+        <ExplorerSurface
+          contract={{
+            capabilities: {
+              layout: { available: true, openSurface },
+              scaffold: { available: false },
+            },
+          } as never}
+        />,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Show tree" }));
+      fireEvent.contextMenu(screen.getByRole("button", { name: "notes.md" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: "Open in right rail" }));
+      expect(activations).toEqual([
+        { paneId: FILES_SURFACE_ID, slot: "right", reveal: true },
+      ]);
+      // No right-rail seat was admitted (no layout handler mounted), so no unaddressed
+      // file open request may be queued onto the originating Files pane.
+      expect(requestExplorerFileOpenMock).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener("lens:activate-pane", listen);
+    }
+  });
 
   it("registers the project root before opening pdf tree clicks in Pages", async () => {
     render(

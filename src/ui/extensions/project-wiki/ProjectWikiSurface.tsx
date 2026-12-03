@@ -1,7 +1,7 @@
 // The Control Center's Documents panel: the index of a project's plans, docs
 // and reports. Opening a document adds a tab of its own (project-document);
 // the index stays where it is.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   BookOpen,
   FileText,
@@ -77,10 +77,68 @@ export function ProjectWikiSurface({
   updateParams,
 }: ExtensionSurfaceRenderProps) {
   const surfaceParams = contract.params ?? pane.params ?? {};
-  const surfaceKindParam = surfaceParams.kind;
-  const surfaceSlugParam = surfaceParams.slug;
   const projectId =
     typeof surfaceParams.projectId === "string" ? surfaceParams.projectId : "";
+
+  useEffect(() => {
+    if (!projectId) return;
+    return () => {
+      const payload = { projectId } satisfies ProjectWikiClosedPayload;
+      contract.bus.publish({
+        type: PROJECT_WIKI_CLOSED_EVENT,
+        compositionId: projectWikiCompositionId(projectId),
+        sourceSurfaceId: contract.identity.surfaceId,
+        projectId,
+        payload,
+      });
+    };
+  }, [contract.bus, contract.identity.surfaceId, projectId]);
+
+  const layout = contract.capabilities.layout;
+  const openDocumentTab = useCallback(
+    (ref: { kind: ProjectWikiKind; slug: string; title?: string }) => {
+      if (!projectId || !layout.available) return;
+      // A document is a tab of its own, beside this index (C: opening adds a tab).
+      layout.openSurface(projectDocumentOpenInput({ projectId, ...ref }));
+    },
+    [layout, projectId],
+  );
+
+  return (
+    <ProjectWikiIndex
+      projectId={projectId}
+      kindParam={surfaceParams.kind}
+      slugParam={surfaceParams.slug}
+      onParams={updateParams}
+      onOpenDocument={openDocumentTab}
+    />
+  );
+}
+
+/**
+ * A project's documents index (plans, docs, reports, inbox): its own surface
+ * (Documents) and, in the Control Center, the Nerve Center tab's home. The
+ * host decides where an opened document goes (a tab of its own, or the
+ * Nerve Center tab's page view).
+ */
+export function ProjectWikiIndex({
+  projectId,
+  kindParam: surfaceKindParam,
+  slugParam: surfaceSlugParam,
+  onParams,
+  onOpenDocument,
+  heading,
+}: {
+  projectId: string;
+  /** The kind (and document) an opener names; the index keeps the kind. */
+  kindParam?: unknown;
+  slugParam?: unknown;
+  /** Selection mirrored to the host's params (the Documents surface). */
+  onParams?: (params: { projectId: string; kind: ProjectWikiKind; slug: string }) => void;
+  onOpenDocument: (ref: { kind: ProjectWikiKind; slug: string; title?: string }) => void;
+  /** Replaces the default "Control Center · Documents" heading. */
+  heading?: ReactNode;
+}) {
   const initialKind = wikiKindValue(surfaceKindParam) ?? "plans";
   const [activeKind, setActiveKind] = useState<ProjectWikiKind>(initialKind);
   const [wikiQuery, setWikiQuery] = useState("");
@@ -101,20 +159,6 @@ export function ProjectWikiSurface({
   });
   const lastSurfaceSelectionRef = useRef("");
   const scrollerRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (!projectId) return;
-    return () => {
-      const payload = { projectId } satisfies ProjectWikiClosedPayload;
-      contract.bus.publish({
-        type: PROJECT_WIKI_CLOSED_EVENT,
-        compositionId: projectWikiCompositionId(projectId),
-        sourceSurfaceId: contract.identity.surfaceId,
-        projectId,
-        payload,
-      });
-    };
-  }, [contract.bus, contract.identity.surfaceId, projectId]);
 
   const loadIndexes = useCallback(() => {
     if (!projectId) return;
@@ -175,14 +219,12 @@ export function ProjectWikiSurface({
     return commentCountStorage.subscribe(key, refresh);
   }, [projectId]);
 
-  const layout = contract.capabilities.layout;
   const openDoc = useCallback(
     (kind: ProjectWikiKind, slug: string, title?: string) => {
-      if (!projectId || !slug || !layout.available) return;
-      // A document is a tab of its own, beside this index (C: opening adds a tab).
-      layout.openSurface(projectDocumentOpenInput({ projectId, kind, slug, title }));
+      if (!projectId || !slug) return;
+      onOpenDocument({ kind, slug, ...(title ? { title } : {}) });
     },
-    [layout, projectId],
+    [onOpenDocument, projectId],
   );
 
   // An opener that names a document (an Overview tracker, a chat link, a
@@ -197,22 +239,22 @@ export function ProjectWikiSurface({
     lastSurfaceSelectionRef.current = selectionKey;
     setActiveKind(nextKind);
     if (!nextSlug) return;
-    updateParams({ projectId, kind: nextKind, slug: "" });
+    onParams?.({ projectId, kind: nextKind, slug: "" });
     openDoc(nextKind, nextSlug);
-  }, [openDoc, projectId, surfaceKindParam, surfaceSlugParam, updateParams]);
+  }, [onParams, openDoc, projectId, surfaceKindParam, surfaceSlugParam]);
 
   const selectKind = useCallback((kind: ProjectWikiKind) => {
     if (scrollerRef.current) {
       scrollPositions.current[activeKind] = scrollerRef.current.scrollTop;
     }
     setActiveKind(kind);
-    updateParams({ projectId, kind, slug: "" });
+    onParams?.({ projectId, kind, slug: "" });
     requestAnimationFrame(() => {
       if (scrollerRef.current) {
         scrollerRef.current.scrollTop = scrollPositions.current[kind] ?? 0;
       }
     });
-  }, [activeKind, projectId, updateParams]);
+  }, [activeKind, onParams, projectId]);
 
   const promoteInboxDoc = useCallback(
     (slug: string) => {
@@ -247,10 +289,12 @@ export function ProjectWikiSurface({
   return (
     <div className="lens-project-wiki">
       <header className="lens-project-wiki-header">
-        <div>
-          <div className="lens-project-wiki-kicker">Control Center</div>
-          <h1 className="lens-project-wiki-title">Documents</h1>
-        </div>
+        {heading ?? (
+          <div>
+            <div className="lens-project-wiki-kicker">Control Center</div>
+            <h1 className="lens-project-wiki-title">Documents</h1>
+          </div>
+        )}
         <Button
           type="button"
           size="icon-xs"

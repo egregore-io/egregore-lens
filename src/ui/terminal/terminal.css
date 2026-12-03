@@ -29,6 +29,7 @@
   --term-font-family: var(--lens-font-code);
   --term-font-size: var(--lens-font-code-size);
   --term-line-height: 1.35;
+  --term-row-height: calc(var(--term-font-size, 13px) * var(--term-line-height, 1.35));
 
   box-sizing: border-box;
   width: 100%;
@@ -47,6 +48,11 @@
 
 .terminal-pane-host.wterm .term-grid {
   min-width: max-content;
+}
+
+.terminal-pane-host.wterm .term-row {
+  overflow: hidden;
+  contain: layout paint style;
 }
 
 .terminal-pane-error {

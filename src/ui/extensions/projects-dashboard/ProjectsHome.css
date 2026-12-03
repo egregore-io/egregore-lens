@@ -17,6 +17,23 @@
   }
   .ph-usage h2 { font-size: var(--lens-text-xs); margin: 0; }
   .ph-usage span { font-size: var(--lens-text-micro); }
+  /* C-125: filter and Refresh at the header's end. */
+  .ph-header-tools { display: flex; align-items: center; gap: var(--lens-space-2); margin-inline-start: auto; min-width: 0; }
+  .ph-search { position: relative; display: flex; align-items: center; min-width: 0; }
+  .ph-search > svg {
+    position: absolute; inset-inline-start: var(--lens-space-2); width: 1em; height: 1em;
+    color: var(--lens-text-muted); pointer-events: none;
+  }
+  /* 11rem minimum: the whole "Filter projects…" placeholder shows at a 736 window. */
+  .ph-search input { inline-size: clamp(11rem, 24cqw, 14rem); padding-inline-start: calc(var(--lens-space-2) * 2 + 1em); }
+  .ph-header-tools button svg { width: 1em; height: 1em; }
+  .ph-header-tools svg[data-spinning] { animation: ph-spin 900ms linear infinite; }
+  @keyframes ph-spin { to { rotate: 360deg; } }
+  @media (prefers-reduced-motion: reduce) { .ph-header-tools svg[data-spinning] { animation: none; } }
+  .ph-sr-only {
+    position: absolute; width: 1px; height: 1px; overflow: hidden;
+    clip-path: inset(50%); white-space: nowrap;
+  }
   .lens-projects-home-inspector { padding: var(--lens-space-4) var(--lens-space-3); min-width: 0; overflow: auto; }
   .lens-projects-home-item-seat:not(:empty) + button { display: none; }
 }

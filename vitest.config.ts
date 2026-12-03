@@ -19,8 +19,7 @@ export default defineConfig({
   },
   test: {
     include: [
-      "src/**/*.test.ts",
-      "src/**/*.test.tsx",
+      "src/**/*.test.{js,jsx,ts,tsx,mjs,cjs,mts,cts}",
       // Bundled plugins are self-contained folders with their own suites.
       "plugins/**/*.test.ts",
       "plugins/**/*.test.tsx",

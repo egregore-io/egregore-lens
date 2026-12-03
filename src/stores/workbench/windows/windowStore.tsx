@@ -1,30 +1,73 @@
-import { createContext, useContext, type ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import type { WindowPort } from "@/ports";
-import { useWindowPortValue } from "../engine/react";
+import { useLensRuntime } from "@/runtime";
+import { useLayoutPortOptional } from "@/stores/workbench/layout";
 
-// WindowPort is now backed by the workbench engine's vanilla Zustand window store
-// (src/stores/workbench/engine/windowSlice.ts). This provider is a thin projection: it reads the
-// engine-assembled WindowPort value and exposes it through the unchanged context, so every
-// `useWindowPort()` consumer is untouched. See internal/plans/workbench-engine/PLAN.md (Phase 2).
+// T-639 Step 5: WindowStore has been retired. Left-rail panes and chrome now
+// live inside LayoutStore (`egregore-lens.surface-tiling-layout.v1`).
 //
-// WindowPort keeps non-tiling window state only. Structural layout ownership is in LayoutPort
-// (egregore-lens.surface-tiling-layout.v1). The window store's state + persistence (the
-// "egregore-lens.workbench-windows.v1" key) and the pure helpers all live in the engine slice.
-const WindowStoreContext = createContext<WindowPort | null>(null);
+// `WindowStoreProvider` is retained as a zero-state pass-through wrapper so
+// existing test and shell trees keep mounting unchanged, and `useWindowPort()`
+// projects directly over `LayoutStore` (when present) plus the native host
+// window capabilities (`pickFolderPath`, `runNativeWindowCommand`).
 
 export function WindowStoreProvider({ children }: { children: ReactNode }) {
-  const value = useWindowPortValue();
-  return (
-    <WindowStoreContext.Provider value={value}>
-      {children}
-    </WindowStoreContext.Provider>
-  );
+  return children;
 }
 
+const EMPTY_LIST: never[] = [];
+
 export function useWindowPort(): WindowPort {
-  const value = useContext(WindowStoreContext);
-  if (!value) {
-    throw new Error("useWindowPort must be used inside WindowStoreProvider");
-  }
-  return value;
+  const layout = useLayoutPortOptional();
+  const runtime = useLensRuntime();
+  return useMemo<WindowPort>(() => {
+    const leftPanes = layout?.state.regions.left.leftPanes ?? EMPTY_LIST;
+    const activePaneId = layout?.state.regions.left.activeLeftPaneId ?? null;
+    return {
+      activePaneId,
+      slots: {
+        left: leftPanes,
+        main: EMPTY_LIST,
+        right: EMPTY_LIST,
+        bottom: EMPTY_LIST,
+      },
+      focusPane(paneId) {
+        layout?.focusLeftRailPane?.(paneId);
+      },
+      openPane(input) {
+        return layout?.openLeftRailPanes?.([input])[0] ?? input.id ?? "";
+      },
+      openPanes(inputs, closePaneIds) {
+        return layout?.openLeftRailPanes?.(inputs, closePaneIds) ?? [];
+      },
+      closePane(paneId) {
+        layout?.closeLeftRailPanes?.([paneId]);
+      },
+      closePanes(paneIds) {
+        layout?.closeLeftRailPanes?.(paneIds);
+      },
+      movePane() {
+        // Structural region moves belong to LayoutPort.moveSurface.
+      },
+      pinPane(paneId, pinned) {
+        layout?.pinLeftRailPane?.(paneId, pinned);
+      },
+      updatePaneParams(paneId, params, options) {
+        layout?.updateLeftRailPaneParams?.(paneId, params, options);
+      },
+      pickFolderPath: async () => {
+        if (!runtime.capabilities.supportsFolderPicker) return undefined;
+        return runtime.windows.pickFolderPath();
+      },
+      runNativeWindowCommand: async (command) => {
+        if (
+          !runtime.capabilities.supportsNativeWindowControls &&
+          command !== "close"
+        ) {
+          return;
+        }
+        await runtime.windows.runNativeWindowCommand(command);
+      },
+    };
+  }, [layout, runtime]);
 }

@@ -6,8 +6,6 @@ export {
   WorkbenchEngineProvider,
   useSurfaceInstanceStateContract,
   useWorkbenchEngine,
-  useWindowSelector,
-  useWindowPortValue,
 } from "./react";
 export {
   createSurfaceStateStore,
@@ -16,4 +14,3 @@ export {
   type SurfaceStateStore,
   type SurfaceStateStoreState,
 } from "./surfaceStateSlice";
-export type { WindowStore, WindowStoreState } from "./windowSlice";

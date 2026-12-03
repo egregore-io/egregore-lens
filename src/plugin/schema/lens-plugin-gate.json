@@ -223,8 +223,8 @@
       "fix": "Add a label"
     },
     "railPlacementInvalid": {
-      "violation": "must be \"section\"",
-      "fix": "Use \"placement\": \"section\""
+      "violation": "must be \"section\", \"takeover\", or \"footer\"",
+      "fix": "Use \"placement\": \"section\", \"takeover\", or \"footer\""
     },
     "railDefaultCollapsedInvalid": {
       "violation": "defaultCollapsed must be a boolean",
@@ -401,6 +401,67 @@
     "sidecarCapability": {
       "violation": "sidecars declared without the sidecar capability",
       "fix": "Add \"sidecar\" to capabilities"
+    },
+    "agentToolCapability": {
+      "violation": "agentTools declared without the mcp:tools capability",
+      "fix": "Add \"mcp:tools\" to capabilities"
+    },
+    "agentToolBackendRequired": {
+      "violation": "agentTools require a backend handler",
+      "fix": "Declare a python or process backend in lens-plugin.json#backend"
+    },
+    "agentToolsTooMany": {
+      "violation": "too many agentTools (maximum 64)",
+      "fix": "Declare at most 64 agentTools per plugin"
+    },
+    "agentToolObject": {
+      "violation": "agent tool contribution must be an object",
+      "fix": "Use an agent tool contribution object"
+    },
+    "agentToolIdInvalid": {
+      "violation": "agent tool id must match ^[a-z][a-z0-9_]{0,63}$",
+      "fix": "Use lowercase snake_case, e.g. \"list_items\""
+    },
+    "agentToolDuplicateId": {
+      "fix": "Agent tool ids must be unique within a plugin"
+    },
+    "agentToolTitleInvalid": {
+      "violation": "agent tool title must be a non-empty single-line string of at most 120 characters",
+      "fix": "Add a concise display title"
+    },
+    "agentToolDescriptionInvalid": {
+      "violation": "agent tool description must be a non-empty string of at most 2048 characters",
+      "fix": "Add a clear tool description"
+    },
+    "agentToolCommandInvalid": {
+      "violation": "agent tool command must match <namespace>.<method>",
+      "fix": "Use a backend command owned by this plugin's namespace"
+    },
+    "agentToolCommandNamespace": {
+      "fix": "Agent tool commands must target this plugin's own wire namespace"
+    },
+    "agentToolEffectInvalid": {
+      "violation": "agent tool effect must be \"read\", \"write\", or \"destructive\"",
+      "fix": "Use \"read\", \"write\", or \"destructive\""
+    },
+    "agentToolScopeInvalid": {
+      "violation": "agent tool resourceScope must match mcp:<namespace>/<path>",
+      "fix": "Use a path-like ACL scope under mcp:<namespace>/, e.g. \"mcp:action_board/read\""
+    },
+    "agentToolScopeNamespace": {
+      "fix": "Agent tool resourceScope must start with mcp:<this plugin namespace>/"
+    },
+    "agentToolTimeoutInvalid": {
+      "violation": "agent tool timeoutMs must be an integer between 100 and 60000",
+      "fix": "Use an integer timeoutMs in [100, 60000] or omit it for the 15000ms default"
+    },
+    "agentToolInputSchemaInvalid": {
+      "violation": "invalid agent tool inputSchema",
+      "fix": "Use a strict object schema with additionalProperties: false"
+    },
+    "agentToolOutputSchemaInvalid": {
+      "violation": "invalid agent tool outputSchema",
+      "fix": "Use a strict object schema with additionalProperties: false"
     },
     "frontendObject": {
       "violation": "frontend must be an object",

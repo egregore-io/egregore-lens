@@ -4,11 +4,14 @@ import {
   type FloatingDockTarget,
   type FloatingOverlay,
   type FloatingSnapAnchor,
+  type LeftRailChromeMode,
+  type LeftRailDomain,
   type MaximizedSurface,
   type OptionalRegionId,
   type RegionId,
   type RegionLayout,
   type SurfaceClosePolicy,
+  type SurfaceCompanionOwner,
   type SurfaceInstance,
   type SurfaceKind,
   type SurfaceOpenInput,
@@ -20,7 +23,15 @@ import {
   type TileSplit,
   type WorkbenchLayoutState,
 } from "./tiling";
-import type { SurfaceAssociation, WindowBounds } from "./panes";
+import {
+  defaultChromeForSlot,
+  type OpenPaneInput,
+  type PaneParams,
+  type SurfaceAssociation,
+  type WindowBounds,
+  type WorkbenchPane,
+} from "./panes";
+import { createDefaultLeftRailPanes } from "./defaultPanes";
 import {
   assertPaneContextCompatible,
   isPaneContextBinding,
@@ -46,6 +57,8 @@ import {
   EGREGORE_SESSION_RESOLVER_ID,
   egregoreSessionChatBinding,
   egregoreSessionIdFromTargetBinding,
+  isNameOnlyNexusChatBinding,
+  NEXUS_CONVERSATION_RESOLVER_ID,
   normalizeChatPaneBinding,
   type ChatPaneBinding,
 } from "./chatPaneBinding";
@@ -103,25 +116,64 @@ function leafSurfaceIds(leaf: TileLeaf): string[] {
   return [...new Set(ids)];
 }
 
+function insertTabAt(
+  existing: string[],
+  surfaceId: string,
+  tabIndex?: number,
+): string[] {
+  const deduped = existing.filter((id) => id !== surfaceId);
+  if (tabIndex === undefined || !Number.isInteger(tabIndex) || tabIndex < 0) {
+    return [...deduped, surfaceId];
+  }
+  const clamped = Math.min(tabIndex, deduped.length);
+  return [...deduped.slice(0, clamped), surfaceId, ...deduped.slice(clamped)];
+}
+
 function addTabToLeaf(
   node: TileNode,
   anchorSurfaceId: string,
   surfaceId: string,
+  tabIndex?: number,
 ): TileNode {
   if (node.type === "leaf") {
     if (!leafHasSurface(node, anchorSurfaceId)) return node;
     return {
       ...node,
-      tabSurfaceIds: [...new Set([...leafSurfaceIds(node), surfaceId])],
+      tabSurfaceIds: insertTabAt(leafSurfaceIds(node), surfaceId, tabIndex),
     };
   }
+  const child0 = addTabToLeaf(node.children[0], anchorSurfaceId, surfaceId, tabIndex);
+  const child1 = addTabToLeaf(node.children[1], anchorSurfaceId, surfaceId, tabIndex);
+  if (child0 === node.children[0] && child1 === node.children[1]) return node;
   return {
     ...node,
-    children: [
-      addTabToLeaf(node.children[0], anchorSurfaceId, surfaceId),
-      addTabToLeaf(node.children[1], anchorSurfaceId, surfaceId),
-    ] as [TileNode, TileNode],
+    children: [child0, child1] as [TileNode, TileNode],
   };
+}
+
+function insertTabIntoLeafById(
+  node: TileNode,
+  leafId: string,
+  surfaceId: string,
+  tabIndex?: number,
+): TileNode {
+  if (node.type === "leaf") {
+    if (node.id !== leafId) return node;
+    return {
+      ...node,
+      surfaceId,
+      tabSurfaceIds: insertTabAt(leafSurfaceIds(node), surfaceId, tabIndex),
+    };
+  }
+  const child0 = insertTabIntoLeafById(node.children[0], leafId, surfaceId, tabIndex);
+  if (child0 !== node.children[0]) {
+    return { ...node, children: [child0, node.children[1]] };
+  }
+  const child1 = insertTabIntoLeafById(node.children[1], leafId, surfaceId, tabIndex);
+  if (child1 !== node.children[1]) {
+    return { ...node, children: [node.children[0], child1] };
+  }
+  return node;
 }
 
 export function surfaceIdsInTree(node: TileNode | null): string[] {
@@ -451,7 +503,6 @@ export function defaultClosePolicy(
 const NEXUS_PLUGIN_ID = "lens.nexus";
 const NEXUS_CONVERSATION_SURFACE_ID = "nexus-conversation";
 const NEXUS_LEGACY_SIDE_CHAT_SURFACE_ID = "nexus-side-chat";
-const NEXUS_CONVERSATION_RESOLVER_ID = "lens.nexus.conversation";
 
 function isLegacyNexusSideChat(surface: {
   kind: SurfaceKind;
@@ -590,6 +641,7 @@ function materializeSurface(
   region: RegionId,
   ids: IdFactory,
   isRootMain: boolean,
+  remappedFromSurfaceId?: string,
 ): SurfaceInstance {
   const checkedInput = enforceSurfaceOpenInputPolicy(normalizeSurfaceOpenInput(input));
   assertNavProvenance(region, checkedInput.navProvenance ?? { kind: "direct" });
@@ -680,6 +732,9 @@ function materializeSurface(
       : {}),
     detachable:
       checkedInput.detachable ?? defaultDetachableForSurface(checkedInput),
+    ...(remappedFromSurfaceId !== undefined
+      ? { remappedFromSurfaceId }
+      : {}),
   };
 }
 
@@ -972,8 +1027,17 @@ export function createDefaultLayout(ids: IdFactory): WorkbenchLayoutState {
 
   const surfaces: Record<string, SurfaceInstance> = { [rootChat.id]: rootChat };
 
+  const defaultLeftPanes = createDefaultLeftRailPanes();
+  const defaultActiveLeftPaneId = defaultLeftPanes[0]?.id ?? null;
   const regions: Record<RegionId, RegionLayout> = {
-    left: { ...defaultRegionLayout("left"), mode: "open" },
+    left: {
+      ...defaultRegionLayout("left"),
+      mode: "open",
+      leftPanes: markActiveLeftPanes(defaultLeftPanes, defaultActiveLeftPaneId),
+      activeLeftPaneId: defaultActiveLeftPaneId,
+      chromeMode: "expanded",
+      railDomain: "sessions",
+    },
     main: {
       ...defaultRegionLayout("main"),
       mode: "open",
@@ -1073,11 +1137,13 @@ export function openSurface(
     }
   }
 
+  const resolvedOpen = avoidSurfaceIdCollision(input, next.surfaces, ids);
   const surface = materializeSurface(
-    avoidSurfaceIdCollision(input, next.surfaces, ids),
+    resolvedOpen.input,
     regionId,
     ids,
     false,
+    resolvedOpen.remappedFromSurfaceId,
   );
   const leaf: TileLeaf = { id: ids("leaf"), type: "leaf", surfaceId: surface.id };
 
@@ -1272,37 +1338,48 @@ function avoidSurfaceIdCollision(
   input: SurfaceOpenInput,
   surfaces: Record<string, SurfaceInstance>,
   ids: IdFactory,
-): SurfaceOpenInput {
-  if (!input.surfaceId || !surfaces[input.surfaceId]) return input;
+): { input: SurfaceOpenInput; remappedFromSurfaceId?: string } {
+  if (!input.surfaceId || !surfaces[input.surfaceId]) return { input };
   const freshId = ids("surface");
   return {
-    ...input,
-    surfaceId: freshId,
-    ...(input.exit?.kind === "close-surface" &&
-    input.exit.surfaceId === input.surfaceId
-      ? { exit: { ...input.exit, surfaceId: freshId } }
-      : {}),
+    input: {
+      ...input,
+      surfaceId: freshId,
+      ...(input.exit?.kind === "close-surface" &&
+      input.exit.surfaceId === input.surfaceId
+        ? { exit: { ...input.exit, surfaceId: freshId } }
+        : {}),
+    },
+    remappedFromSurfaceId: input.surfaceId,
   };
 }
 
-function isNameOnlyNexusChatBinding(binding: ChatPaneBinding): boolean {
-  if (binding.resolverId !== NEXUS_CONVERSATION_RESOLVER_ID) return false;
-  if (binding.bindingRef !== undefined) return false;
-  const target = binding.target;
+function matchesCollisionRemappedUnboundExtension(
+  surface: SurfaceInstance,
+  input: SurfaceOpenInput,
+): boolean {
   if (
-    target.gatewayUrl !== undefined ||
-    target.agentId !== undefined ||
-    target.sessionId !== undefined ||
-    target.threadId !== undefined ||
-    target.me !== undefined
+    !input.surfaceId ||
+    input.chatBinding !== undefined ||
+    surface.chatBinding !== undefined ||
+    surface.remappedFromSurfaceId !== input.surfaceId ||
+    input.kind !== "extension" ||
+    surface.kind !== "extension" ||
+    !input.extensionId ||
+    !input.extensionSurfaceId ||
+    surface.extensionId !== input.extensionId ||
+    surface.extensionSurfaceId !== input.extensionSurfaceId
   ) {
     return false;
   }
-  return (
-    (target.mode === "thread" || target.mode === "dm" || target.mode === "session") &&
-    typeof target.target === "string" &&
-    target.target.trim().length > 0
-  );
+  if (
+    input.dedupeParams?.some(
+      (key) => !sameDurableValue(surface.params?.[key], input.params?.[key]),
+    )
+  ) {
+    return false;
+  }
+  return true;
 }
 
 function matchesProvedNameOnlyNexusConversation(
@@ -1377,10 +1454,12 @@ export function findCrossRegionMatch(
 ): { regionId: RegionId; surface: SurfaceInstance } | null {
   if (!input.surfaceId && !input.chatBinding) return null;
 
-  for (const overlay of state.floating) {
-    const surface = state.surfaces[overlay.ref.surfaceId];
-    if (surface && matchesCrossRegionSurface(surface, input)) {
-      return { regionId: surface.regionAffinity, surface };
+  if (!input.ignoreFloatingMatch) {
+    for (const overlay of state.floating) {
+      const surface = state.surfaces[overlay.ref.surfaceId];
+      if (surface && matchesCrossRegionSurface(surface, input)) {
+        return { regionId: surface.regionAffinity, surface };
+      }
     }
   }
 
@@ -1403,6 +1482,47 @@ export function findCrossRegionMatch(
         matchesCrossRegionSurface(surface, input)
       ) {
         return { regionId: region.id, surface };
+      }
+    }
+  }
+
+  // Fallback for an unbound deterministic extension pane whose explicit ID
+  // collided with a bound legacy singleton and was remapped (including when
+  // floated or parked in a closed optional rail).
+  if (
+    input.surfaceId &&
+    input.chatBinding === undefined &&
+    input.kind === "extension" &&
+    input.extensionId &&
+    input.extensionSurfaceId
+  ) {
+    if (!input.ignoreFloatingMatch) {
+      for (const overlay of state.floating) {
+        const surface = state.surfaces[overlay.ref.surfaceId];
+        if (surface && matchesCollisionRemappedUnboundExtension(surface, input)) {
+          return { regionId: surface.regionAffinity, surface };
+        }
+      }
+    }
+    for (const region of Object.values(state.regions)) {
+      for (const surfaceId of surfaceIdsInTree(region.tree)) {
+        const surface = state.surfaces[surfaceId];
+        if (surface && matchesCollisionRemappedUnboundExtension(surface, input)) {
+          return { regionId: region.id, surface };
+        }
+      }
+    }
+    for (const region of Object.values(state.regions)) {
+      if (region.id === "main" || region.mode === "open" || !region.previousTree) continue;
+      for (const surfaceId of surfaceIdsInTree(region.previousTree)) {
+        const surface = state.surfaces[surfaceId];
+        if (
+          surface &&
+          surface.regionAffinity === region.id &&
+          matchesCollisionRemappedUnboundExtension(surface, input)
+        ) {
+          return { regionId: region.id, surface };
+        }
       }
     }
   }
@@ -1541,18 +1661,20 @@ export function replaceRegionSurface(
     };
   }
   const region = cloneRegion(state.regions[regionId]);
+  const resolvedReplace = avoidSurfaceIdCollision(
+    {
+      ...input,
+      regionAffinity: regionId,
+    },
+    state.surfaces,
+    ids,
+  );
   const surface = materializeSurface(
-    avoidSurfaceIdCollision(
-      {
-        ...input,
-        regionAffinity: regionId,
-      },
-      state.surfaces,
-      ids,
-    ),
+    resolvedReplace.input,
     regionId,
     ids,
     regionId === "main" && input.kind === "chat",
+    resolvedReplace.remappedFromSurfaceId,
   );
   const leaf: TileLeaf = { id: ids("leaf"), type: "leaf", surfaceId: surface.id };
   let next = withRegion(state, regionId, {
@@ -2623,7 +2745,14 @@ export function openFloatingSurface(
   }
 
   const regionAffinity = input.regionAffinity ?? defaultRegionForKind(input.kind);
-  const surface = materializeSurface(input, regionAffinity, ids, false);
+  const resolvedFloat = avoidSurfaceIdCollision(input, baseState.surfaces, ids);
+  const surface = materializeSurface(
+    resolvedFloat.input,
+    regionAffinity,
+    ids,
+    false,
+    resolvedFloat.remappedFromSurfaceId,
+  );
   const overlay: FloatingOverlay = {
     id: ids("overlay"),
     ref: { type: "surface", surfaceId: surface.id },
@@ -2772,19 +2901,36 @@ export function dockFloatingSurface(
       sizes: [0.5, 0.5],
     };
   } else {
-    const active = target.activeSurfaceId;
-    const anchor =
-      active && active !== surfaceId && findLeaf(baseTree, active)
-        ? active
-        : firstSurfaceId(baseTree);
-    // Back into the right rail it is a TAB again, where it came from
-    // (surface frame: "closing a popped-out surface returns it to where it
-    // was"); main and bottom keep the side-by-side split.
-    tree = anchor
-      ? targetTreeRegion === "right"
-        ? addTabToLeaf(baseTree, anchor, surfaceId)
-        : splitLeaf(baseTree, anchor, "row", leaf, ids("split"))
-      : leaf;
+    const returnAnchor =
+      overlay.returnTo && overlay.returnTo.region === targetTreeRegion
+        ? overlay.returnTo
+        : null;
+    const restoredInSavedLeaf = returnAnchor?.leafId
+      ? insertTabIntoLeafById(baseTree, returnAnchor.leafId, surfaceId, returnAnchor.tabIndex)
+      : baseTree;
+    if (restoredInSavedLeaf !== baseTree) {
+      tree = restoredInSavedLeaf;
+    } else {
+      const active = target.activeSurfaceId;
+      const anchor =
+        active && active !== surfaceId && findLeaf(baseTree, active)
+          ? active
+          : firstSurfaceId(baseTree);
+      // Collapsed-leaf fallback: when the saved leaf no longer exists, append
+      // to the fallback right-rail leaf without splicing an unrelated leaf's
+      // tab order using the collapsed leaf's old index (only apply a legacy
+      // tabIndex when no leafId was recorded); main and bottom keep the
+      // side-by-side split.
+      const fallbackTabIndex = returnAnchor?.leafId ? undefined : returnAnchor?.tabIndex;
+      tree = anchor
+        ? targetTreeRegion === "right"
+          ? activateSurfaceInTree(
+              addTabToLeaf(baseTree, anchor, surfaceId, fallbackTabIndex),
+              surfaceId,
+            )
+          : splitLeaf(baseTree, anchor, "row", leaf, ids("split"))
+        : leaf;
+    }
   }
   next = withRegion(next, targetTreeRegion, {
     ...target,
@@ -3441,4 +3587,222 @@ export function normalizeLayoutChatBindings(
   }
 
   return clearOrphanMaximized(removeUnreferencedSurfaces(next));
+}
+
+// --- Left-rail panes & chrome (T-639 Step 5) -------------------------------
+
+function markActiveLeftPanes(
+  panes: readonly WorkbenchPane[],
+  activePaneId: string | null,
+): WorkbenchPane[] {
+  return panes.map((pane) => ({
+    ...pane,
+    slot: "left" as const,
+    active: pane.id === activePaneId,
+  }));
+}
+
+function paneFromLeftRailInput(
+  input: OpenPaneInput,
+  paneId: string,
+): WorkbenchPane {
+  const shouldFocus = input.focus ?? true;
+  return {
+    ...input,
+    active: shouldFocus,
+    chrome: input.chrome ?? defaultChromeForSlot("left"),
+    closable: input.closable ?? true,
+    id: paneId,
+    params: input.params ?? {},
+    pinned: input.pinned ?? false,
+    slot: "left",
+  };
+}
+
+export function leftRailPanesOf(state: WorkbenchLayoutState): WorkbenchPane[] {
+  return state.regions.left.leftPanes ?? [];
+}
+
+export function openLeftRailPanes(
+  state: WorkbenchLayoutState,
+  inputs: readonly OpenPaneInput[],
+  closePaneIds: readonly string[] = [],
+  ids: IdFactory = (prefix) => `${prefix}-${Date.now().toString(36)}`,
+): { state: WorkbenchLayoutState; paneIds: string[] } {
+  const left = state.regions.left;
+  const closeSet = new Set(closePaneIds);
+  let nextPanes = (left.leftPanes ?? []).filter((pane) => !closeSet.has(pane.id));
+  let activePaneId =
+    left.activeLeftPaneId && !closeSet.has(left.activeLeftPaneId)
+      ? left.activeLeftPaneId
+      : null;
+
+  const paneIds: string[] = [];
+  for (const input of inputs) {
+    const paneId = input.id ?? ids("pane");
+    paneIds.push(paneId);
+    const pane = paneFromLeftRailInput(input, paneId);
+    nextPanes = nextPanes.filter((existing) => existing.id !== paneId);
+    nextPanes.push(pane);
+    if (input.focus ?? true) activePaneId = paneId;
+  }
+
+  if (!activePaneId || !nextPanes.some((pane) => pane.id === activePaneId)) {
+    activePaneId = nextPanes[0]?.id ?? null;
+  }
+  const marked = markActiveLeftPanes(nextPanes, activePaneId);
+  return {
+    paneIds,
+    state: withRegion(state, "left", {
+      ...cloneRegion(left),
+      leftPanes: marked,
+      activeLeftPaneId: activePaneId,
+    }),
+  };
+}
+
+export function closeLeftRailPanes(
+  state: WorkbenchLayoutState,
+  paneIds: readonly string[],
+): WorkbenchLayoutState {
+  if (paneIds.length === 0) return state;
+  const left = state.regions.left;
+  const current = left.leftPanes ?? [];
+  const remove = new Set(paneIds);
+  const nextPanes = current.filter((pane) => !remove.has(pane.id));
+  if (nextPanes.length === current.length) return state;
+  const activePaneId =
+    left.activeLeftPaneId && nextPanes.some((pane) => pane.id === left.activeLeftPaneId)
+      ? left.activeLeftPaneId
+      : nextPanes[0]?.id ?? null;
+  return withRegion(state, "left", {
+    ...cloneRegion(left),
+    leftPanes: markActiveLeftPanes(nextPanes, activePaneId),
+    activeLeftPaneId: activePaneId,
+  });
+}
+
+export function focusLeftRailPane(
+  state: WorkbenchLayoutState,
+  paneId: string,
+): WorkbenchLayoutState {
+  const left = state.regions.left;
+  const current = left.leftPanes ?? [];
+  if (!current.some((pane) => pane.id === paneId)) return state;
+  if (left.activeLeftPaneId === paneId && current.every((p) => p.active === (p.id === paneId))) {
+    return state;
+  }
+  return withRegion(state, "left", {
+    ...cloneRegion(left),
+    leftPanes: markActiveLeftPanes(current, paneId),
+    activeLeftPaneId: paneId,
+  });
+}
+
+export function updateLeftRailPaneParams(
+  state: WorkbenchLayoutState,
+  paneId: string,
+  params: PaneParams,
+  options?: SurfaceUpdateOptions,
+): WorkbenchLayoutState {
+  const left = state.regions.left;
+  const current = left.leftPanes ?? [];
+  if (!current.some((pane) => pane.id === paneId)) return state;
+  const nextPanes = current.map((pane) =>
+    pane.id === paneId
+      ? {
+          ...pane,
+          params: { ...pane.params, ...params },
+          ...(options?.title !== undefined ? { title: options.title } : {}),
+        }
+      : pane,
+  );
+  return withRegion(state, "left", {
+    ...cloneRegion(left),
+    leftPanes: nextPanes,
+  });
+}
+
+export function pinLeftRailPane(
+  state: WorkbenchLayoutState,
+  paneId: string,
+  pinned: boolean,
+): WorkbenchLayoutState {
+  const left = state.regions.left;
+  const current = left.leftPanes ?? [];
+  const target = current.find((pane) => pane.id === paneId);
+  if (!target || target.pinned === pinned) return state;
+  return withRegion(state, "left", {
+    ...cloneRegion(left),
+    leftPanes: current.map((pane) =>
+      pane.id === paneId ? { ...pane, pinned } : pane,
+    ),
+  });
+}
+
+export function setLeftRailChrome(
+  state: WorkbenchLayoutState,
+  patch: { chromeMode?: LeftRailChromeMode; railDomain?: LeftRailDomain },
+): WorkbenchLayoutState {
+  const left = state.regions.left;
+  const nextMode = patch.chromeMode ?? left.chromeMode ?? "expanded";
+  const nextDomain = patch.railDomain ?? left.railDomain ?? "sessions";
+  if (left.chromeMode === nextMode && left.railDomain === nextDomain) {
+    return state;
+  }
+  return withRegion(state, "left", {
+    ...cloneRegion(left),
+    chromeMode: nextMode,
+    railDomain: nextDomain,
+  });
+}
+
+export function healLeftRailPanes(
+  state: WorkbenchLayoutState,
+  companionOwnerOf?: (pane: WorkbenchPane) => SurfaceCompanionOwner | null,
+  options?: { allowEmpty?: boolean },
+): WorkbenchLayoutState {
+  const left = state.regions.left;
+  const current = left.leftPanes ?? [];
+  let changed = left.leftPanes === undefined;
+
+  let surviving = current;
+  if (companionOwnerOf && current.length > 0) {
+    const filtered = current.filter((pane) => {
+      const owner = companionOwnerOf(pane);
+      if (!owner) return true;
+      return regionShowsExtensionSurface(state, "main", owner);
+    });
+    if (filtered.length !== current.length) {
+      surviving = filtered;
+      changed = true;
+    }
+  }
+
+  if (!options?.allowEmpty && left.mode !== "closed" && surviving.length === 0) {
+    const defaults = createDefaultLeftRailPanes();
+    if (defaults.length > 0) {
+      surviving = defaults;
+      changed = true;
+    }
+  }
+
+  const nextActive =
+    left.activeLeftPaneId && surviving.some((pane) => pane.id === left.activeLeftPaneId)
+      ? left.activeLeftPaneId
+      : surviving[0]?.id ?? null;
+  if (nextActive !== (left.activeLeftPaneId ?? null)) {
+    changed = true;
+  }
+  if (
+    !changed &&
+    surviving.every((pane) => pane.slot === "left" && pane.active === (pane.id === nextActive))
+  ) {
+    return state;
+  }
+  return withRegion(state, "left", {
+    ...cloneRegion(left),
+    leftPanes: markActiveLeftPanes(surviving, nextActive),
+    activeLeftPaneId: nextActive,
+  });
 }

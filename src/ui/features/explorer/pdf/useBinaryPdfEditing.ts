@@ -34,7 +34,9 @@ export interface PdfSerializedSave {
 }
 
 export interface PdfEditorBridge {
-  serializeForSave: () => Promise<PdfSerializedSave | null>;
+  serializeForSave: (options?: {
+    allowEncryptionDowngrade?: boolean;
+  }) => Promise<PdfSerializedSave | null>;
   commitSavedBaseline: (
     savedBytes: Uint8Array,
     options?: PdfCommitBaselineOptions,
@@ -162,6 +164,9 @@ export function useBinaryPdfEditing({
   const saveTokenRef = useRef(0);
   const openingRef = useRef(false);
   const openTokenRef = useRef(0);
+  const inFlightBeginRef = useRef<Promise<boolean> | null>(null);
+  const errorRef = useRef<string | null>(null);
+  const openErrorRef = useRef<string | null>(null);
   const genRef = useRef(0);
   const mutationRevisionRef = useRef(initial?.mutationRevision ?? 0);
   const hasDigitalSignatureRef = useRef(initial?.hasDigitalSignature ?? false);
@@ -204,6 +209,8 @@ export function useBinaryPdfEditing({
   visitRef.current = visit;
   const ownerRef = useRef(resolvedOwner);
   ownerRef.current = resolvedOwner;
+  errorRef.current = error;
+  openErrorRef.current = openError;
 
   const editing = Boolean(
     enabled &&
@@ -325,6 +332,7 @@ export function useBinaryPdfEditing({
     genRef.current += 1;
     openTokenRef.current += 1;
     openingRef.current = false;
+    inFlightBeginRef.current = null;
     setOpening(false);
     saveTokenRef.current += 1;
     setAttemptId(genRef.current);
@@ -335,6 +343,8 @@ export function useBinaryPdfEditing({
     setConfirmingSave(false);
     setSavePending(false);
     savePendingRef.current = false;
+    errorRef.current = null;
+    openErrorRef.current = null;
     setError(null);
     setOpenError(null);
     signedWriteConsentKeyRef.current = null;
@@ -379,21 +389,42 @@ export function useBinaryPdfEditing({
     setError(null);
   }, []);
 
-  const begin = useCallback(async () => {
+  const setSaveErrorMessage = useCallback((msg: string | null) => {
+    errorRef.current = msg;
+    setError(msg);
+  }, []);
+
+  const setOpenErrorMessage = useCallback((msg: string | null) => {
+    openErrorRef.current = msg;
+    setOpenError(msg);
+  }, []);
+
+  const beginInternal = useCallback(async (): Promise<boolean> => {
     const targetFile = fileRef.current;
     const targetFilePath = targetFile?.path ?? null;
-    if (!enabled || !targetFile || !targetFilePath || openingRef.current || savePendingRef.current) {
-      return;
+    if (!enabled || !targetFile || !targetFilePath || savePendingRef.current) {
+      return false;
+    }
+    const existingGrant = grantRef.current;
+    if (
+      existingGrant &&
+      existingGrant.filePath === targetFilePath &&
+      existingGrant.owner === ownerRef.current
+    ) {
+      return true;
+    }
+    if (openingRef.current && inFlightBeginRef.current) {
+      return inFlightBeginRef.current;
     }
     if (!runtime?.workspace?.beginBinaryFileEdit) {
-      setOpenError("Binary PDF editing is not available in this host.");
-      return;
+      setOpenErrorMessage("Binary PDF editing is not available in this host.");
+      return false;
     }
     const myOpenToken = ++openTokenRef.current;
     openingRef.current = true;
     setOpening(true);
-    setOpenError(null);
-    setError(null);
+    setOpenErrorMessage(null);
+    setSaveErrorMessage(null);
 
     const myGen = genRef.current;
     const visitAtStart = visitRef.current;
@@ -405,130 +436,149 @@ export function useBinaryPdfEditing({
       ownerRef.current === ownerAtStart &&
       filePathRef.current === targetFilePath;
 
-    try {
-      let targetSelectedPath = selectedPathRef.current || targetFilePath;
-      let targetVisitId: string | null = ownerAtStart;
-      if (prepareEdit) {
-        const prepared = await prepareEdit(targetFile);
-        if (!ownsBegin()) return;
-        targetSelectedPath = prepared.selectedPath;
-        targetVisitId = prepared.visitId;
-      }
-
-      const opened = await runtime.workspace.beginBinaryFileEdit(
-        targetSelectedPath,
-        targetVisitId,
-      );
-      if (!ownsBegin()) return;
-      if (!opened.editable || !opened.grant_id) {
-        setOpenError(opened.reason || "This PDF cannot be edited here.");
-        return;
-      }
-      if (opened.path && opened.path !== targetFilePath) {
-        setOpenError(
-          "This path now names a different file than the one shown. Reload it and press Edit again.",
-        );
-        return;
-      }
-
-      const nextGrant: BinaryGrantBinding = {
-        grantId: opened.grant_id,
-        filePath: targetFilePath,
-        selectedPath: targetSelectedPath,
-        visitId: targetVisitId,
-        owner: ownerAtStart,
-        baselineSha256: opened.sha256 ?? null,
-        baselineSizeBytes: typeof opened.size_bytes === "number" ? opened.size_bytes : null,
-      };
-
-      const bridge = bridgeRef.current;
-      if (bridge?.getBaseline) {
-        const current = bridge.getBaseline();
-        if (!baselineMatchesGrant(current, nextGrant)) {
-          if (bridge.reloadBaseline && runtime.workspace.readBinaryFile) {
-            const freshBytes = await runtime.workspace.readBinaryFile(targetSelectedPath);
-            if (!ownsBegin()) return;
-            const freshSha256 = await sha256Hex(freshBytes);
-            if (!ownsBegin()) return;
-            if (
-              !baselineMatchesGrant(
-                { sha256: freshSha256, sizeBytes: freshBytes.byteLength, ready: true },
-                nextGrant,
-              )
-            ) {
-              setOpenError(
-                "File changed on disk while opening for edit. Reload the file and press Edit again.",
-              );
-              return;
-            }
-            const reloaded = await bridge.reloadBaseline(freshBytes, freshSha256);
-            if (!ownsBegin()) return;
-            if (!reloaded.loaded) {
-              setOpenError(
-                reloaded.reason || "Could not load the latest PDF revision before editing.",
-              );
-              return;
-            }
-            if (typeof reloaded.hasDigitalSignature === "boolean") {
-              hasDigitalSignatureRef.current = reloaded.hasDigitalSignature;
-              setHasDigitalSignature(reloaded.hasDigitalSignature);
-            }
-            if (current !== null) {
-              showToast({
-                message: "File changed on disk — reloaded latest revision before editing.",
-                kind: "info",
-              });
-            }
-          } else {
-            setOpenError(
-              "Preview is out of date with the file on disk. Reload the file before editing.",
-            );
-            return;
-          }
+    let promise!: Promise<boolean>;
+    promise = (async (): Promise<boolean> => {
+      try {
+        let targetSelectedPath = selectedPathRef.current || targetFilePath;
+        let targetVisitId: string | null = ownerAtStart;
+        if (prepareEdit) {
+          const prepared = await prepareEdit(targetFile);
+          if (!ownsBegin()) return false;
+          targetSelectedPath = prepared.selectedPath;
+          targetVisitId = prepared.visitId;
         }
-      } else if (
-        nextGrant.baselineSizeBytes != null &&
-        typeof targetFile.size_bytes === "number" &&
-        targetFile.size_bytes !== nextGrant.baselineSizeBytes
-      ) {
-        setOpenError(
-          "Preview is out of date with the file on disk. Reload the file before editing.",
-        );
-        return;
-      }
 
-      grantRef.current = nextGrant;
-      setGrant(nextGrant);
-      signedWriteConsentKeyRef.current = null;
-      setSignedWriteConsentKey(null);
-      setSignedDecisionRequired(false);
-      const nextActionId = createUserActionId();
-      actionIdRef.current = nextActionId;
-      emitUserAction({
-        actionId: nextActionId,
-        action: "file.edit",
-        area: "files",
-        phase: "intent",
-        target: { kind: "file", id: targetFilePath },
-        details: { source: "file-viewer", mode: "workspace" },
-      });
-      genRef.current += 1;
-      setAttemptId(genRef.current);
-    } catch (err) {
-      if (!ownsBegin()) return;
-      setOpenError(err instanceof Error ? err.message : "Could not open PDF for editing.");
-    } finally {
-      if (
-        openTokenRef.current === myOpenToken &&
-        visitRef.current === visitAtStart &&
-        ownerRef.current === ownerAtStart &&
-        filePathRef.current === targetFilePath
-      ) {
-        openingRef.current = false;
-        setOpening(false);
+        const opened = await runtime.workspace.beginBinaryFileEdit(
+          targetSelectedPath,
+          targetVisitId,
+        );
+        if (!ownsBegin()) return false;
+        if (!opened.editable || !opened.grant_id) {
+          setOpenErrorMessage(opened.reason || "This PDF cannot be edited here.");
+          return false;
+        }
+        if (opened.path && opened.path !== targetFilePath) {
+          setOpenErrorMessage(
+            "This path now names a different file than the one shown. Reload it and try again.",
+          );
+          return false;
+        }
+
+        const nextGrant: BinaryGrantBinding = {
+          grantId: opened.grant_id,
+          filePath: targetFilePath,
+          selectedPath: targetSelectedPath,
+          visitId: targetVisitId,
+          owner: ownerAtStart,
+          baselineSha256: opened.sha256 ?? null,
+          baselineSizeBytes: typeof opened.size_bytes === "number" ? opened.size_bytes : null,
+        };
+
+        const bridge = bridgeRef.current;
+        if (bridge?.getBaseline) {
+          const current = bridge.getBaseline();
+          if (!baselineMatchesGrant(current, nextGrant)) {
+            if (bridge.reloadBaseline && runtime.workspace.readBinaryFile) {
+              const freshBytes = await runtime.workspace.readBinaryFile(targetSelectedPath);
+              if (!ownsBegin()) return false;
+              const freshSha256 = await sha256Hex(freshBytes);
+              if (!ownsBegin()) return false;
+              if (
+                !baselineMatchesGrant(
+                  { sha256: freshSha256, sizeBytes: freshBytes.byteLength, ready: true },
+                  nextGrant,
+                )
+              ) {
+                setOpenErrorMessage(
+                  "File changed on disk while opening for edit. Reload the file and try again.",
+                );
+                return false;
+              }
+              const reloaded = await bridge.reloadBaseline(freshBytes, freshSha256);
+              if (!ownsBegin()) return false;
+              if (!reloaded.loaded) {
+                setOpenErrorMessage(
+                  reloaded.reason || "Could not load the latest PDF revision before editing.",
+                );
+                return false;
+              }
+              if (typeof reloaded.hasDigitalSignature === "boolean") {
+                hasDigitalSignatureRef.current = reloaded.hasDigitalSignature;
+                setHasDigitalSignature(reloaded.hasDigitalSignature);
+              }
+              if (current !== null) {
+                showToast({
+                  message: "File changed on disk — reloaded latest revision before editing.",
+                  kind: "info",
+                });
+              }
+            } else {
+              setOpenErrorMessage(
+                "Preview is out of date with the file on disk. Reload the file before editing.",
+              );
+              return false;
+            }
+          }
+        } else if (
+          nextGrant.baselineSizeBytes != null &&
+          typeof targetFile.size_bytes === "number" &&
+          targetFile.size_bytes !== nextGrant.baselineSizeBytes
+        ) {
+          setOpenErrorMessage(
+            "Preview is out of date with the file on disk. Reload the file before editing.",
+          );
+          return false;
+        }
+
+        grantRef.current = nextGrant;
+        setGrant(nextGrant);
+        signedWriteConsentKeyRef.current = null;
+        setSignedWriteConsentKey(null);
+        setSignedDecisionRequired(false);
+        const nextActionId = createUserActionId();
+        actionIdRef.current = nextActionId;
+        emitUserAction({
+          actionId: nextActionId,
+          action: "file.edit",
+          area: "files",
+          phase: "intent",
+          target: { kind: "file", id: targetFilePath },
+          details: { source: "file-viewer", mode: "workspace" },
+        });
+        genRef.current += 1;
+        setAttemptId(genRef.current);
+        return true;
+      } catch (err) {
+        if (!ownsBegin()) return false;
+        setOpenErrorMessage(err instanceof Error ? err.message : "Could not open PDF for editing.");
+        return false;
+      } finally {
+        if (
+          openTokenRef.current === myOpenToken &&
+          visitRef.current === visitAtStart &&
+          ownerRef.current === ownerAtStart &&
+          filePathRef.current === targetFilePath
+        ) {
+          openingRef.current = false;
+          setOpening(false);
+        }
+        if (openTokenRef.current === myOpenToken) {
+          inFlightBeginRef.current = null;
+        }
       }
-    }
-  }, [enabled, prepareEdit, runtime]);
+    })();
+
+    inFlightBeginRef.current = promise;
+    return promise;
+  }, [enabled, prepareEdit, runtime, setOpenErrorMessage, setSaveErrorMessage]);
+
+  const begin = useCallback(async () => {
+    await beginInternal();
+  }, [beginInternal]);
+
+  const ensureReady = useCallback(async (): Promise<boolean> => {
+    return beginInternal();
+  }, [beginInternal]);
 
   const cancel = useCallback((reason = "discarded") => {
     if (savePendingRef.current) return;
@@ -551,12 +601,12 @@ export function useBinaryPdfEditing({
     setDirty(false);
     setStructuralDirty(false);
     setConfirmingSave(false);
-    setError(null);
+    setSaveErrorMessage(null);
     signedWriteConsentKeyRef.current = null;
     setSignedWriteConsentKey(null);
     setSignedDecisionRequired(false);
     actionIdRef.current = null;
-  }, []);
+  }, [setSaveErrorMessage]);
 
   const requestSave = useCallback(() => {
     const activeGrant = grantRef.current;
@@ -567,14 +617,14 @@ export function useBinaryPdfEditing({
     ) {
       setSignedDecisionRequired(true);
       setConfirmingSave(false);
-      setError(
+      setSaveErrorMessage(
         "This PDF is digitally signed. Choose Save a copy or Edit original anyway before saving over the original.",
       );
       return;
     }
-    setError(null);
+    setSaveErrorMessage(null);
     setConfirmingSave(true);
-  }, [dirty, editing]);
+  }, [dirty, editing, setSaveErrorMessage]);
 
   const cancelSaveConfirmation = useCallback(() => {
     if (savePendingRef.current) return;
@@ -602,7 +652,7 @@ export function useBinaryPdfEditing({
       ) {
         setSignedDecisionRequired(true);
         setConfirmingSave(false);
-        setError(
+        setSaveErrorMessage(
           "This PDF is digitally signed. Choose Save a copy or Edit original anyway before saving over the original.",
         );
         return "failed";
@@ -622,7 +672,7 @@ export function useBinaryPdfEditing({
 
       savePendingRef.current = true;
       setSavePending(true);
-      setError(null);
+      setSaveErrorMessage(null);
 
       let dispatchedActionId: string | null = null;
       try {
@@ -632,7 +682,7 @@ export function useBinaryPdfEditing({
           built = await dispatchedBridge.serializeForSave();
           if (!built) {
             if (ownsUi()) {
-              setError("Could not serialize PDF edits.");
+              setSaveErrorMessage("Could not serialize PDF edits.");
               setConfirmingSave(false);
             }
             return "failed";
@@ -657,7 +707,7 @@ export function useBinaryPdfEditing({
 
           if (!baselineVerified) {
             if (ownsUi()) {
-              setError(
+              setSaveErrorMessage(
                 "Preview is out of date with the file on disk. Reload the file before saving.",
               );
               setConfirmingSave(false);
@@ -698,7 +748,7 @@ export function useBinaryPdfEditing({
             });
           }
           if (ownsUi()) {
-            setError(err instanceof Error ? err.message : "Could not save PDF.");
+            setSaveErrorMessage(err instanceof Error ? err.message : "Could not save PDF.");
             setConfirmingSave(false);
             if (actionIdRef.current === dispatchedActionId) {
               actionIdRef.current = null;
@@ -727,7 +777,7 @@ export function useBinaryPdfEditing({
             const msg =
               result.message ||
               "The file was replaced, but the system could not confirm it reached the disk.";
-            setError(msg);
+            setSaveErrorMessage(msg);
             setConfirmingSave(false);
             showToast({ message: msg, kind: "error" });
             if (grantRef.current === activeGrant) {
@@ -751,7 +801,7 @@ export function useBinaryPdfEditing({
             details: { source: "file-viewer", mode: "workspace" },
           });
           if (ownsUi()) {
-            setError(result.message || "Could not save PDF.");
+            setSaveErrorMessage(result.message || "Could not save PDF.");
             setConfirmingSave(false);
             if (actionIdRef.current === actionId) {
               actionIdRef.current = null;
@@ -841,7 +891,7 @@ export function useBinaryPdfEditing({
             actionIdRef.current = null;
           }
           const reloadMsg = `Saved PDF, but the updated preview could not be reloaded (${reloadFailureReason}). Reopen Edit to continue editing.`;
-          setOpenError(reloadMsg);
+          setOpenErrorMessage(reloadMsg);
           showToast({ message: reloadMsg, kind: "error" });
           return "saved";
         }
@@ -897,7 +947,7 @@ export function useBinaryPdfEditing({
               actionIdRef.current = null;
             }
             const reopenMsg = `Saved PDF, but Edit could not stay open (${renewFailureReason}). Reopen Edit to continue editing.`;
-            setOpenError(reopenMsg);
+            setOpenErrorMessage(reopenMsg);
             showToast({ message: reopenMsg, kind: "info" });
           }
         } else {
@@ -922,6 +972,27 @@ export function useBinaryPdfEditing({
 
   const confirmSave = useCallback(() => runSave(true), [runSave]);
   const saveAndConfirm = useCallback(() => runSave(false), [runSave]);
+
+  const saveDirectly = useCallback(async (): Promise<{
+    ok: boolean;
+    error: string | null;
+  }> => {
+    const ready = await beginInternal();
+    if (!ready) {
+      return {
+        ok: false,
+        error: openErrorRef.current ?? errorRef.current ?? "Could not open PDF for editing.",
+      };
+    }
+    const outcome = await runSave(false);
+    if (outcome === "saved") {
+      return { ok: true, error: null };
+    }
+    return {
+      ok: false,
+      error: errorRef.current ?? openErrorRef.current ?? "Could not save PDF.",
+    };
+  }, [beginInternal, runSave]);
 
   const saveCopy = useCallback(async () => {
     const targetFilePath = filePathRef.current;
@@ -948,7 +1019,9 @@ export function useBinaryPdfEditing({
     setError(null);
     let dispatchedActionId: string | null = null;
     try {
-      const built = await dispatchedBridge.serializeForSave();
+      const built = await dispatchedBridge.serializeForSave({
+        allowEncryptionDowngrade: true,
+      });
       if (!built) {
         if (ownsUi()) setError("Could not build PDF copy.");
         return;
@@ -1061,11 +1134,13 @@ export function useBinaryPdfEditing({
     sigWarningDismissed: !needsSignedWriteConsent,
     grantSignedWriteConsent,
     dismissSigWarning: grantSignedWriteConsent,
-    dismissOpenError: () => setOpenError(null),
+    dismissOpenError: () => setOpenErrorMessage(null),
     registerBridge,
     reportDirty,
     reportDigitalSignature,
     begin,
+    ensureReady,
+    saveDirectly,
     cancel,
     requestSave,
     cancelSaveConfirmation,

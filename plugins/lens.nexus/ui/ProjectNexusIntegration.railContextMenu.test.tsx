@@ -10,9 +10,14 @@ import type { NexusMember, NexusThread } from "./model";
 import type { NexusSnapshot } from "./store";
 import { NexusSessionStreamStore } from "./sessionStreamStore";
 import {
+  agentLifecycleTargetKey,
+  type AgentLifecycleOperation,
+} from "./agentLifecycle";
+import {
   NEXUS_AGENT_LINK_KIND,
   NEXUS_THREAD_LINK_KIND,
   ProjectNexusIntegrationView,
+  resolveNexusLink,
   type ProjectNexusUi,
 } from "./ProjectNexusIntegration";
 import telemetryFixture from "../tests/fixtures/runtime.telemetry.json";
@@ -1088,5 +1093,198 @@ describe("project rail CHANNELS + and AGENTS context menu", () => {
       });
     });
     expect(screen.getByTestId("nexus-agent-details-peek").textContent).toContain("Compacting");
+  });
+
+  it("keeps node-less persisted project links and picker local-only even when remote members share the same agentId", async () => {
+    const localMember = makeMember({ name: "bravo", agentId: "a_shared", sessionId: "s_shared" });
+    const remoteMember = makeMember({
+      name: "bravo@laptop",
+      agentId: "a_shared",
+      sessionId: "s_shared",
+      remote: true,
+      node: "laptop",
+      remoteName: "bravo",
+    });
+    const remoteOnly = makeMember({
+      name: "eve@laptop",
+      agentId: "a_remote_only",
+      sessionId: "s_remote_only",
+      remote: true,
+      node: "laptop",
+      remoteName: "eve",
+    });
+
+    const linkShared = makeLink(NEXUS_AGENT_LINK_KIND, "a_shared", "bravo");
+    const linkRemoteOnly = makeLink(NEXUS_AGENT_LINK_KIND, "a_remote_only", "eve");
+    const sharedSnapshot: NexusSnapshot = {
+      status: { configured: true, connected: true, gatewayUrl: GATEWAY },
+      gatewayOffline: false,
+      loading: false,
+      members: [localMember, remoteMember, remoteOnly],
+      threads: [],
+      runtimes: [],
+      avatars: new Map(),
+      conversationRevisions: {},
+      errors: {},
+      sourceEpoch: 1,
+      rosterEpoch: 1,
+    };
+
+    // Local link resolves uniquely to localBravo even though remoteBravo shares a_shared.
+    const resolvedShared = resolveNexusLink(linkShared, sharedSnapshot);
+    expect(resolvedShared).toMatchObject({ state: "resolved", member: localMember });
+    // Remote-only agentId never resolves onto a node-less persisted project link.
+    expect(resolveNexusLink(linkRemoteOnly, sharedSnapshot)).toEqual({
+      state: "unavailable",
+      reason: "Not on this Gateway",
+    });
+    // Even if localBravo goes away, a_shared must not attach to remoteBravo.
+    expect(
+      resolveNexusLink(linkShared, {
+        ...sharedSnapshot,
+        members: [remoteMember, remoteOnly],
+      }),
+    ).toEqual({
+      state: "unavailable",
+      reason: "Not on this Gateway",
+    });
+
+    const harness = makeHarness({ members: [localMember, remoteMember, remoteOnly] });
+    const receipt = {
+      id: linkShared.id,
+      kind: linkShared.kind,
+      source: linkShared.source ?? GATEWAY,
+      targetId: linkShared.target_id,
+      role: linkShared.role,
+      createdAt: linkShared.created_at,
+      updatedAt: linkShared.updated_at,
+    };
+    render(
+      <ProjectNexusIntegrationView
+        ui={harness.ui}
+        projectId="proj-1"
+        runtimeLinks={[]}
+        mode="summary"
+        selectedId={null}
+        onSelect={vi.fn()}
+        runtimeLinkActions={{
+          add: vi.fn(async () => ({ status: "committed" as const, receipt })),
+          remove: vi.fn(async () => ({ status: "committed" as const, receipt })),
+        }}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Link an agent or channel" }));
+    expect(await screen.findByText("bravo")).toBeTruthy();
+    expect(screen.queryByText("bravo@laptop")).toBeNull();
+    expect(screen.queryByText("eve@laptop")).toBeNull();
+  });
+
+  it("shows visible lifecycle progress/wait-reason and pre-dispatch rejection on Projects-rail agent rows", async () => {
+    const lifecycleAgent: NexusMember = {
+      agentId: "a_rover",
+      sessionId: "s_rover",
+      kind: "agent",
+      name: "rover",
+      agent: "claude",
+      role: null,
+      presence: "online",
+      currentWork: null,
+    };
+    const harness = makeHarness({
+      members: [lifecycleAgent],
+    });
+    harness.setSnapshot({
+      status: {
+        configured: true,
+        connected: true,
+        gatewayUrl: GATEWAY,
+        writeAuthenticated: true,
+        agentLifecycleAuthorized: true,
+        localOperatorName: "Owner",
+        localOperatorProject: "egregore",
+        sourceGeneration: "gen-1",
+      },
+      runtimes: [
+        {
+          agentId: "a_rover",
+          runtimeId: "s_rover",
+          active: true,
+          presence: "online",
+          harness: "claude",
+        },
+      ],
+    });
+    const listeners = new Set<() => void>();
+    let ops: ReadonlyMap<string, AgentLifecycleOperation> = new Map();
+    const runAgentLifecycleAction = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Roster is refreshing after an authority change"))
+      .mockImplementationOnce(async () => {
+        ops = new Map([
+          [
+            agentLifecycleTargetKey(GATEWAY, "a_rover", "s_rover"),
+            {
+              gatewayUrl: GATEWAY,
+              agentId: "a_rover",
+              sessionId: "s_rover",
+              action: "restart",
+              idempotencyKey: "k-proj-1",
+              commandId: "cmd_proj_1",
+              receiptStatus: "pending",
+              phase: "waiting_for_idle",
+              reason: "busy",
+              revision: 1,
+              submitting: false,
+              error: null,
+              updatedAt: 100,
+            },
+          ],
+        ]);
+        for (const fn of listeners) fn();
+        return ops.get(agentLifecycleTargetKey(GATEWAY, "a_rover", "s_rover")) ?? null;
+      });
+    const ui = {
+      ...harness.ui,
+      subscribeAgentLifecycle: (fn: () => void) => {
+        listeners.add(fn);
+        return () => listeners.delete(fn);
+      },
+      getAgentLifecycleSnapshot: () => ops,
+      runAgentLifecycleAction,
+    };
+    const actions: ProjectRuntimeLinkActions = {
+      add: vi.fn(),
+      remove: vi.fn(),
+    };
+
+    render(
+      <ProjectNexusIntegrationView
+        mode="summary"
+        projectId="proj-1"
+        runtimeLinks={[makeLink(NEXUS_AGENT_LINK_KIND, "a_rover", "rover")]}
+        selectedId={null}
+        onSelect={vi.fn()}
+        runtimeLinkActions={actions}
+        ui={ui}
+      />,
+    );
+
+    // 1. Pre-dispatch rejection surfaces visibly on the Projects-rail row (never swallowed).
+    fireEvent.contextMenu(screen.getByRole("button", { name: /^rook/i }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Restart agent" }));
+    const alertBadge = await screen.findByTestId("projects-fleet-lifecycle-a_rover");
+    expect(alertBadge.getAttribute("role")).toBe("alert");
+    expect(alertBadge.textContent).toContain("Roster is refreshing");
+
+    // 2. Active waiting_for_idle Restart renders visible progress + wait reason in the invoking row.
+    fireEvent.contextMenu(screen.getByRole("button", { name: /^rook/i }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Restart agent" }));
+    await waitFor(() => {
+      const badge = screen.getByTestId("projects-fleet-lifecycle-a_rover");
+      expect(badge.textContent).toBe("Restarting…");
+      expect(badge.getAttribute("title")).toBe(
+        "Restarting… waiting for idle (active turn in progress)",
+      );
+    });
   });
 });

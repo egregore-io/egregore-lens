@@ -45,7 +45,7 @@ export function buildModelSearchIndex(groups: ProviderGroup[]): ModelSearchIndex
     group,
     rows: group.models.map((model) => ({
       model,
-      key: `${group.provider} ${model.label} ${model.id}`.toLowerCase(),
+      key: `${group.provider} ${model.label} ${model.id} ${model.version ?? ""}`.toLowerCase(),
     })),
   }));
 }

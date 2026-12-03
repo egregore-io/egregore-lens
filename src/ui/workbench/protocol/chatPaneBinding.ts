@@ -401,7 +401,26 @@ export function chatPaneBindingKey(binding: ChatPaneBinding): string {
 }
 
 export const EGREGORE_SESSION_RESOLVER_ID = "egregore.session";
+export const NEXUS_CONVERSATION_RESOLVER_ID = "lens.nexus.conversation";
 const LEGACY_NEXUS_SIDE_CHAT_ID_PREFIX = "extension:lens.nexus:nexus-side-chat:";
+
+/**
+ * True when `binding` is a restored name-only Nexus conversation binding
+ * (`mode` + `target` only, no `bindingRef` and no exact Gateway/session/agent/thread/me scope).
+ */
+export function isNameOnlyNexusChatBinding(binding: ChatPaneBinding): boolean {
+  if (binding.resolverId !== NEXUS_CONVERSATION_RESOLVER_ID) return false;
+  if (binding.bindingRef !== undefined) return false;
+  const target = binding.target;
+  for (const key of Object.keys(target)) {
+    if (key !== "mode" && key !== "target") return false;
+  }
+  return (
+    (target.mode === "thread" || target.mode === "dm" || target.mode === "session") &&
+    typeof target.target === "string" &&
+    target.target.trim().length > 0
+  );
+}
 
 export function egregoreSessionChatBinding(sessionId: string): ChatPaneBinding {
   return {

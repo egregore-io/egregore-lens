@@ -77,4 +77,16 @@ describe("threads rail and header chrome styles", () => {
     expect(extras).toMatch(/white-space:\s*nowrap/);
     expect(cssRule(".lens-app-header .lens-header-right-zone > .nxw-hdr-extras")).toMatch(/pointer-events:\s*none/);
   });
+
+  it("bounds the Nexus chooser columns and keeps the DM button visible beside long agent names", () => {
+    expect(cssRule(".nx-chat-chooser-body")).toMatch(/grid-template-columns:\s*minmax\(0,\s*1fr\)/);
+    expect(cssRule(".nx-chat-chooser-section")).toMatch(/min-width:\s*0/);
+    expect(cssRule(".nx-chat-choice-list")).toMatch(/min-width:\s*0/);
+    expect(cssRule(".nx-chat-choice-row")).toMatch(/width:\s*100%/);
+    const choiceInRow = cssRule(".nx-chat-choice-row .nx-chat-choice");
+    expect(choiceInRow).toMatch(/flex:\s*1 1 0%/);
+    expect(choiceInRow).toMatch(/width:\s*auto/);
+    expect(choiceInRow).toMatch(/min-width:\s*0/);
+    expect(cssRule(".nx-chat-choice-dm")).toMatch(/flex:\s*none/);
+  });
 });

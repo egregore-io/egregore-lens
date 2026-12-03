@@ -5,6 +5,7 @@
 import "./file-comments.css";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ChevronDown,
   Code2,
   FileText,
   Heading,
@@ -19,10 +20,11 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
-import { IconButton } from "@/ui/design/primitives";
-import type { CommentDelivery } from "@/ports/comments/CommentDeliveryPort";
+import { Button, IconButton, Popover, PopoverContent, PopoverTrigger } from "@/ui/design/primitives";
+import type { CommentDelivery, CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
 import type {
   CommentCursor,
+  CommentFileOwnershipView,
   CommentFileOwnerView,
   CommentFilePlacement,
   CommentSubjectInput,
@@ -30,6 +32,7 @@ import type {
   CommentsPort,
 } from "@/ports/comments/CommentsPort";
 import { CommentThreads } from "./CommentThreads";
+import { FileOwnerMenuContent } from "./FileOwnerChip";
 import { formatOwnerDisplay } from "./useFileOwnership";
 import { CODE_LINE_REFUSALS, codeLineRefusal } from "./codeLineComments";
 import {
@@ -87,10 +90,22 @@ export type FileCommentPanelProps = {
   readSaved?: () => Promise<{ contents: string; truncated: boolean; contentHash?: string | null } | null>;
   /** Current file owner when known (shows the pending draft recipient pill). */
   fileOwner?: CommentFileOwnerView | null;
+  /** Full ownership record for inline owner picker menus. */
+  fileOwnership?: CommentFileOwnershipView | null;
+  /** Auto-pick reason when the current owner was selected automatically. */
+  fileOwnerAutoReason?: string | null;
   /** True when file ownership has settled so an absent owner shows the no-owner guard pill. */
   fileOwnerSettled?: boolean;
   /** True when an agent file owner resolves to a live linked target in this project. */
   fileOwnerResolved?: boolean;
+  /** Whether legacy handle-only owners (recipient === null) may resolve by handle. */
+  allowHandleOnlyOwnerResolution?: boolean;
+  /** Live delivery targets available for the inline one-click owner picker. */
+  ownerTargets?: readonly CommentDeliveryTarget[];
+  ownerPmLinkId?: string | null;
+  ownerSaving?: boolean;
+  ownerError?: string | null;
+  onSelectOwner?: (owner: CommentFileOwnerView | null) => void;
   onClose: () => void;
   /** Open another view of this file's comments (its change log entry). */
   onFocus: (focus: FileCommentFocus) => void;
@@ -127,8 +142,31 @@ function rowsOfOneTable(blocks: readonly SourceBlock[], placement: CommentFilePl
 }
 
 export function FileCommentPanel({
-  focus, marks, port, delivery, projectId, contents, contentHash, truncated, sourceBlocked, readSaved, fileOwner = null, fileOwnerSettled = false, fileOwnerResolved = true, onClose, onFocus,
+  focus,
+  marks,
+  port,
+  delivery,
+  projectId,
+  contents,
+  contentHash,
+  truncated,
+  sourceBlocked,
+  readSaved,
+  fileOwner = null,
+  fileOwnership = null,
+  fileOwnerAutoReason = null,
+  fileOwnerSettled = false,
+  fileOwnerResolved = true,
+  allowHandleOnlyOwnerResolution = true,
+  ownerTargets,
+  ownerPmLinkId = null,
+  ownerSaving = false,
+  ownerError = null,
+  onSelectOwner,
+  onClose,
+  onFocus,
 }: FileCommentPanelProps) {
+  const [draftPillOpen, setDraftPillOpen] = useState(false);
   const { block, blocks, placement, path, threadAlias } = focus;
   const subject = useMemo<CommentSubjectInput>(
     () => (projectId ? { kind: "file", path, placement, projectId } : { kind: "file", path, placement }),
@@ -258,6 +296,47 @@ export function FileCommentPanel({
   const Icon = BLOCK_ICONS[block.kind] ?? FileText;
   const lines = lineLabel(placement.startLine, placement.endLine);
   const kind = blockName(block.kind);
+  const resolvedOwnerTargets = ownerTargets ?? delivery?.targets ?? [];
+  const effectiveOwnership: CommentFileOwnershipView | null =
+    fileOwnership ??
+    (fileOwnerSettled
+      ? {
+          path,
+          storageKind: "record",
+          owner: fileOwner,
+          source: fileOwner ? "record" : "none",
+          projectId: projectId ?? null,
+        }
+      : null);
+  const draftState =
+    !fileOwner || (fileOwner.kind === "agent" && !fileOwnerResolved)
+      ? "warning"
+      : fileOwner.kind === "human"
+        ? "human"
+        : "agent";
+  const draftLabel = !fileOwner
+    ? "Draft · needs owner"
+    : fileOwner.kind === "human"
+      ? `Draft · local note (owner: ${fileOwner.label || "Earl"})`
+      : !fileOwnerResolved
+        ? `Draft · owner not found (${formatOwnerDisplay(fileOwner)})`
+        : `Draft · goes to ${formatOwnerDisplay(fileOwner)}`;
+
+  const renderDraftOwnerPicker = onSelectOwner
+    ? () => (
+        <DraftCardOwnerButton
+          ownership={effectiveOwnership}
+          targets={resolvedOwnerTargets}
+          pmLinkId={ownerPmLinkId ?? delivery?.projectManagerLinkId ?? null}
+          allowHandleOnlyOwnerResolution={allowHandleOnlyOwnerResolution}
+          autoPickReason={fileOwnerAutoReason}
+          saving={ownerSaving}
+          error={ownerError}
+          onSelectOwner={onSelectOwner}
+        />
+      )
+    : undefined;
+
   return (
     <aside className="lens-file-comment-panel" aria-label="File comments">
       <header className="lens-file-comment-panel-head">
@@ -289,37 +368,48 @@ export function FileCommentPanel({
         </IconButton>
       </header>
       {fileOwnerSettled ? (
-        <div
-          className="lens-file-owner-draft-pill"
-          data-state={
-            !fileOwner || (fileOwner.kind === "agent" && !fileOwnerResolved)
-              ? "warning"
-              : fileOwner.kind === "human"
-                ? "human"
-                : "agent"
-          }
-        >
-          <span
-            className="lens-file-owner-dot"
-            data-state={
-              !fileOwner || (fileOwner.kind === "agent" && !fileOwnerResolved)
-                ? "warning"
-                : fileOwner.kind === "human"
-                  ? "human"
-                  : "agent"
-            }
-            aria-hidden="true"
-          />
-          <span>
-            {!fileOwner
-              ? "Draft · needs owner"
-              : fileOwner.kind === "human"
-                ? `Draft · local note (owner: ${fileOwner.label || "Earl"})`
-                : !fileOwnerResolved
-                  ? `Draft · owner not found (${formatOwnerDisplay(fileOwner)})`
-                  : `Draft · goes to ${formatOwnerDisplay(fileOwner)}`}
-          </span>
-        </div>
+        onSelectOwner ? (
+          <Popover open={draftPillOpen} onOpenChange={setDraftPillOpen}>
+            <PopoverTrigger asChild>
+              <button
+                type="button"
+                className="lens-file-owner-draft-pill"
+                data-interactive="true"
+                data-state={draftState}
+                disabled={ownerSaving}
+                aria-label={`${draftLabel} · change owner`}
+              >
+                <span className="lens-file-owner-dot" data-state={draftState} aria-hidden="true" />
+                <span>{ownerSaving ? "Saving…" : draftLabel}</span>
+                <ChevronDown className="lens-file-owner-chevron" aria-hidden="true" />
+              </button>
+            </PopoverTrigger>
+            <PopoverContent
+              align="start"
+              sideOffset={4}
+              className="lens-file-owner-popover"
+              aria-label="Pick file owner"
+            >
+              <FileOwnerMenuContent
+                ownership={effectiveOwnership}
+                targets={resolvedOwnerTargets}
+                pmLinkId={ownerPmLinkId ?? delivery?.projectManagerLinkId ?? null}
+                allowHandleOnly={allowHandleOnlyOwnerResolution}
+                autoPickReason={fileOwnerAutoReason}
+                error={ownerError}
+                onChoose={(next) => {
+                  setDraftPillOpen(false);
+                  onSelectOwner(next);
+                }}
+              />
+            </PopoverContent>
+          </Popover>
+        ) : (
+          <div className="lens-file-owner-draft-pill" data-state={draftState}>
+            <span className="lens-file-owner-dot" data-state={draftState} aria-hidden="true" />
+            <span>{draftLabel}</span>
+          </div>
+        )
       ) : null}
       {moved.map(({ thread }) => {
         const location = thread.location!;
@@ -365,8 +455,65 @@ export function FileCommentPanel({
         newThreadBlocked={newThreadBlocked}
         checkBeforeNew={checkBeforeNew}
         composeRequest={composeRequest}
+        renderDraftOwnerPicker={renderDraftOwnerPicker}
         label={originalOnly ? `Discussion originally on ${lines}` : `Comments on ${lines}`}
       />
     </aside>
+  );
+}
+
+function DraftCardOwnerButton({
+  ownership,
+  targets,
+  pmLinkId,
+  allowHandleOnlyOwnerResolution,
+  autoPickReason,
+  saving,
+  error,
+  onSelectOwner,
+}: {
+  ownership: CommentFileOwnershipView | null;
+  targets: readonly CommentDeliveryTarget[];
+  pmLinkId: string | null;
+  allowHandleOnlyOwnerResolution: boolean;
+  autoPickReason: string | null;
+  saving: boolean;
+  error: string | null;
+  onSelectOwner: (owner: CommentFileOwnerView | null) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <Button
+          variant="ghost"
+          size="xs"
+          className="lens-comments-delivery-action"
+          disabled={saving}
+        >
+          <span>Pick owner</span>
+          <ChevronDown aria-hidden="true" className="lens-comments-mark-icon" />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent
+        align="start"
+        sideOffset={4}
+        className="lens-file-owner-popover"
+        aria-label="Pick file owner"
+      >
+        <FileOwnerMenuContent
+          ownership={ownership}
+          targets={targets}
+          pmLinkId={pmLinkId}
+          allowHandleOnly={allowHandleOnlyOwnerResolution}
+          autoPickReason={autoPickReason}
+          error={error}
+          onChoose={(next) => {
+            setOpen(false);
+            onSelectOwner(next);
+          }}
+        />
+      </PopoverContent>
+    </Popover>
   );
 }

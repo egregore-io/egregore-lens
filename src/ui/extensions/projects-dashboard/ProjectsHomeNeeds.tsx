@@ -1,4 +1,4 @@
-import { AgentHealthGroup, NeedsYouGroupHeading, SubjectDiscussionProvider, WaitingAgentGroup } from "@/ui/extensions/host";
+import { NeedsYouGroupHeading, SubjectDiscussionProvider, WaitingAgentGroup } from "@/ui/extensions/host";
 import {
   createContext,
   useContext,
@@ -8,7 +8,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { Archive, ChevronDown, Clock3, PanelRightOpen } from "lucide-react";
+import { Archive, ChevronDown, Clock3, KeyRound, MessageSquare, PanelRightOpen, Unplug } from "lucide-react";
 import { Chip, PanelSurface, SectionHeader, TicketPresenter } from "@/ui/design/patterns";
 import { Button, IconButton, Identicon } from "@/ui/design/primitives";
 import type { AgentHealthAlert, WaitingAgentRequest } from "@/ports/attention";
@@ -111,6 +111,51 @@ function NeedRow({ row, scope }: { row: ProjectsHomeNeed; scope: Scope }) {
   </ProjectNeedRow>;
 }
 
+const HEALTH_MARKS = {
+  setup: { Icon: KeyRound, label: "Needs setup or sign-in" },
+  unreachable: { Icon: Unplug, label: "Not taking input" },
+};
+
+/**
+ * Gate 3 ruling (A-chat.md, T-480): agent health is not its own group. An
+ * agent that cannot go on until you fix it sits in the same Needs you card,
+ * after the approvals and questions, oldest first. Nothing is answered here:
+ * Open goes to the agent's own lane.
+ */
+function HealthRows({ alerts, heading }: { alerts: readonly AgentHealthAlert[]; heading: boolean }) {
+  if (!alerts.length) return null;
+  const ordered = [...alerts].sort((a, b) => a.sinceMs - b.sinceMs || a.key.localeCompare(b.key));
+  return (
+    <>
+      {heading && <NeedsYouGroupHeading kind="agents" count={ordered.length} />}
+      <ul className="lens-waiting-rows ph-health-rows" data-testid="needs-you-health">
+        {ordered.map((alert) => {
+          const { Icon, label } = HEALTH_MARKS[alert.kind];
+          return (
+            <li key={alert.key} className="lens-waiting-row lens-health-row" data-kind={alert.kind}>
+              <div className="lens-waiting-row-header">
+                <div className="lens-waiting-row-toggle lens-health-row-main" title={alert.detail}>
+                  <span className="lens-waiting-kind" data-kind={alert.kind} role="img" aria-label={label} title={label}>
+                    <Icon aria-hidden="true" />
+                  </span>
+                  <span className="lens-waiting-title">{alert.title}</span>
+                </div>
+                {alert.open && (
+                  <Button className="lens-health-row-open" size="xs" variant="outline"
+                    title={`Open ${alert.agent.name}’s lane`} onClick={() => alert.open?.()}>
+                    <MessageSquare aria-hidden="true" />
+                    Open
+                  </Button>
+                )}
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+    </>
+  );
+}
+
 export function ProjectsHomeNeeds({
   scope,
   projectId,
@@ -167,7 +212,7 @@ export function ProjectsHomeNeeds({
         openKey={focusKey ?? (ctx.open?.startsWith(requestPrefix) ? ctx.open.slice(requestPrefix.length) : null)}
         onOpenChange={(key) => ctx.setOpen(key ? requestPrefix + key : null, scope)}
       />
-      <AgentHealthGroup alerts={alerts} />
+      <HealthRows alerts={alerts} heading={!requests.length} />
       {!!all.length && <NeedsYouGroupHeading kind="decisions" count={total} />}
       {(all.length > 0 || (!requests.length && !alerts.length)) && <PanelSurface className="project-need-panel">
         {all.length ? (

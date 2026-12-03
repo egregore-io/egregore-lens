@@ -15,6 +15,7 @@ from .resources import (
     AgentsResource,
     EventsResource,
     IdentityResource,
+    LinksResource,
     MembersResource,
     MessagesResource,
     SessionsResource,
@@ -54,6 +55,7 @@ class Nexus:
         self._client_transport = client_transport
         self._http: HttpTransport | None = http_transport
         self.identity = IdentityResource(self)
+        self.links = LinksResource(self)
         self.members = MembersResource(self)
         self.agents = AgentsResource(self)
         self.threads = ThreadsResource(self)

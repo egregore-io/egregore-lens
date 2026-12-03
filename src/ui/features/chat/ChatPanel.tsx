@@ -46,7 +46,12 @@ import {
   ChatItemReplyTray,
   ChatQuoteNavigationContext,
   ChatQuoteTray,
+  ChatReplyChip,
 } from "./quotes/ChatQuoteCards";
+import {
+  ChatRowActionsContext,
+  INERT_CHAT_ROW_ACTIONS,
+} from "./quotes/chatReplies";
 import {
   ChatAuxQuoteProvider,
   useChatAuxQuoteSlotState,
@@ -177,8 +182,10 @@ export function ChatPanel({
     chatId: contract.core.identity.chatId,
     ownerId: composerOwnerId,
     quotes: chatQuotes.quotes,
+    replyTarget: chatQuotes.replyTarget,
     items: chatQuotes.items,
     removeQuote: chatQuotes.removeQuote,
+    clearReply: chatQuotes.clearReply,
     setItemAnswer: chatQuotes.setItemAnswer,
     removeItem: chatQuotes.removeItem,
     advanceItem: chatQuotes.advanceItem,
@@ -303,6 +310,7 @@ export function ChatPanel({
     <TicketReferenceTarget.Provider value={ticketTarget}>
     <ChatRowRevealContext.Provider value={rowReveal}>
     <ChatQuoteNavigationContext.Provider value={chatQuotes.navigation}>
+    <ChatRowActionsContext.Provider value={composer != null ? chatQuotes.rowActions : INERT_CHAT_ROW_ACTIONS}>
     <ChatComposerOwnerProvider ownerId={composerOwnerId}>
     <ChatAuxQuoteProvider slot={auxQuoteSlot}>
     <ChatContractProvider contract={chatQuotes.quotedContract}>
@@ -368,8 +376,12 @@ export function ChatPanel({
         >
           {composer != null &&
           auxQuoteSlot.claimedBy === null &&
-          (chatQuotes.quotes.length > 0 || chatQuotes.items.length > 0) ? (
+          (chatQuotes.replyTarget != null || chatQuotes.quotes.length > 0 || chatQuotes.items.length > 0) ? (
             <div className="lens-chat-quote-tray-seat">
+              <ChatReplyChip
+                reply={chatQuotes.replyTarget}
+                onClear={chatQuotes.clearReply}
+              />
               <ChatQuoteTray
                 onRemove={chatQuotes.removeQuote}
                 quotes={chatQuotes.quotes}
@@ -395,6 +407,7 @@ export function ChatPanel({
     </ChatContractProvider>
     </ChatAuxQuoteProvider>
     </ChatComposerOwnerProvider>
+    </ChatRowActionsContext.Provider>
     </ChatQuoteNavigationContext.Provider>
     </ChatRowRevealContext.Provider>
     </TicketReferenceTarget.Provider>

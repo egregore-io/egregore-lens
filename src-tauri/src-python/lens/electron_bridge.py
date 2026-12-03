@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import ctypes
+import gc
 import json
 import logging
 import os
@@ -47,10 +48,14 @@ _TRANSPORT_KEY = "__lens_transport__"
 _STDOUT_LOCK = threading.Lock()
 
 # Linux glibc retains freed multi-MB transcript/JSON arenas until trimmed.
+# Trim after either one large response (>= 512 KiB) or cumulative medium
+# responses (>= 4 MiB), throttled to at most once every 30 seconds.
 _TRIM_RESPONSE_MIN_CHARS = 512 * 1024
+_TRIM_CUMULATIVE_MIN_CHARS = 4 * 1024 * 1024
 _ALLOCATOR_TRIM_INTERVAL_S = 30.0
 _TRIM_LOCK = threading.Lock()
 _TRIM_PENDING = False
+_CHARS_SINCE_TRIM = 0
 _LAST_TRIM_AT: float | None = None
 _MALLOC_TRIM_FN: Callable[[int], int] | None = None
 _MALLOC_TRIM_LOADED = False
@@ -75,16 +80,18 @@ def _load_malloc_trim() -> Callable[[int], int] | None:
 
 
 def _note_large_payload(chars: int) -> None:
-    global _TRIM_PENDING
-    if chars < _TRIM_RESPONSE_MIN_CHARS:
+    global _TRIM_PENDING, _CHARS_SINCE_TRIM
+    if chars <= 0:
         return
     with _TRIM_LOCK:
-        _TRIM_PENDING = True
+        _CHARS_SINCE_TRIM += chars
+        if chars >= _TRIM_RESPONSE_MIN_CHARS or _CHARS_SINCE_TRIM >= _TRIM_CUMULATIVE_MIN_CHARS:
+            _TRIM_PENDING = True
 
 
 def _maybe_trim_allocator(*, force: bool = False) -> bool:
-    """Release freed glibc arena pages back to Linux after large bridge payloads."""
-    global _TRIM_PENDING, _LAST_TRIM_AT
+    """Collect cyclic Python garbage and release freed glibc arena pages back to Linux."""
+    global _TRIM_PENDING, _CHARS_SINCE_TRIM, _LAST_TRIM_AT
     now = time.monotonic()
     with _TRIM_LOCK:
         if not force and not _TRIM_PENDING:
@@ -96,7 +103,9 @@ def _maybe_trim_allocator(*, force: bool = False) -> bool:
         ):
             return False
         _TRIM_PENDING = False
+        _CHARS_SINCE_TRIM = 0
         _LAST_TRIM_AT = now
+    gc.collect()
     fn = _load_malloc_trim()
     if fn is None:
         return False
@@ -345,9 +354,30 @@ async def read_stdin(app_handle: ElectronAppHandle) -> None:
     loop = asyncio.get_running_loop()
     scheduler = InvokeScheduler(app_handle)
     scheduler.start()
+    line_queue: asyncio.Queue[str] = asyncio.Queue()
+
+    def _stdin_reader() -> None:
+        while True:
+            try:
+                line = sys.stdin.readline()
+            except Exception:
+                line = ""
+            try:
+                loop.call_soon_threadsafe(line_queue.put_nowait, line)
+            except RuntimeError:
+                return
+            if line == "":
+                return
+
+    reader_thread = threading.Thread(
+        target=_stdin_reader,
+        name="electron-bridge-stdin-reader",
+        daemon=True,
+    )
+    reader_thread.start()
     try:
         while True:
-            line = await loop.run_in_executor(None, sys.stdin.readline)
+            line = await line_queue.get()
             if line == "":
                 return
             try:
@@ -375,10 +405,31 @@ async def main() -> None:
     faulthandler.register(signal.SIGUSR1, all_threads=True)
 
     construct_services()  # populate the command registry
+    _maybe_trim_allocator(force=True)
     logger.info("[electron-bridge] ready — %d commands registered", len(_REGISTRY))
     app_handle = ElectronAppHandle()
     await _start_comment_reply_door(app_handle)
-    await read_stdin(app_handle)
+    await _start_mcp_hub_providers(app_handle)
+    stdin_task = asyncio.create_task(read_stdin(app_handle), name="electron-bridge-stdin")
+    loop = asyncio.get_running_loop()
+    installed_signals: list[int] = []
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            loop.add_signal_handler(sig, stdin_task.cancel)
+            installed_signals.append(sig)
+        except (NotImplementedError, RuntimeError, ValueError):
+            pass
+    try:
+        await stdin_task
+    except asyncio.CancelledError:
+        logger.info("[electron-bridge] shutdown signal received; draining providers")
+    finally:
+        for sig in installed_signals:
+            try:
+                loop.remove_signal_handler(sig)
+            except (NotImplementedError, RuntimeError, ValueError):
+                pass
+        await _stop_mcp_hub_providers()
 
 
 async def _start_comment_reply_door(app_handle: ElectronAppHandle) -> None:
@@ -394,6 +445,30 @@ async def _start_comment_reply_door(app_handle: ElectronAppHandle) -> None:
         logger.info("[electron-bridge] comment reply door: %s %s", status.state, status.reason)
     except Exception:  # noqa: BLE001 - never take the bridge down
         logger.warning("[electron-bridge] comment reply door failed to start", exc_info=True)
+
+
+async def _start_mcp_hub_providers(app_handle: ElectronAppHandle) -> None:
+    """Publish manifest-declared plugin MCP tools to the local Nexus MCP Hub.
+
+    Optional: when the hub is offline or unavailable, Lens keeps running and
+    the background supervisor retries cleanly until the hub becomes ready."""
+    try:
+        from lens.plugin.mcp_hub_provider import start_mcp_hub_providers
+
+        host = await start_mcp_hub_providers(app_handle)
+        if host is not None:
+            logger.info("[electron-bridge] MCP hub dynamic provider host started")
+    except Exception:  # noqa: BLE001 - never take the bridge down
+        logger.warning("[electron-bridge] MCP hub provider host failed to start", exc_info=True)
+
+
+async def _stop_mcp_hub_providers() -> None:
+    try:
+        from lens.plugin.mcp_hub_provider import stop_mcp_hub_providers
+
+        await stop_mcp_hub_providers()
+    except Exception:  # noqa: BLE001 - shutdown best-effort
+        logger.warning("[electron-bridge] MCP hub provider host stop failed", exc_info=True)
 
 
 # ---------------------------------------------------------------------------

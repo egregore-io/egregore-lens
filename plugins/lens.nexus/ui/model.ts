@@ -48,14 +48,33 @@ export type NexusMember = {
   /** Lens affordances joined from metadata.lens, not Gateway identity fields. */
   role: string | null;
   project?: string | null;
+  jobRole?: string | null;
+  tier?: string | null;
   presence: string;
   currentWork: string | null;
+  /** True when projected from a linked remote Nexus Gateway node (T-894). */
+  remote?: boolean | null;
+  /** Peer node slug when projected from a linked remote Gateway (e.g. "laptop"). */
+  node?: string | null;
+  /** Unqualified remote agent name on its home node (e.g. "bravo" for "bravo@laptop"). */
+  remoteName?: string | null;
   subagents?: readonly NexusSubagent[];
 };
 
 export function memberIdentity(member: NexusMember): string {
   return member.identity || member.name;
 }
+
+export type NexusSupervisionReport = {
+  state?: string | null;
+  reason?: string | null;
+  detail?: string | null;
+};
+
+export type NexusRuntimeIncarnation = {
+  id: string;
+  startedAt: number;
+};
 
 export type NexusRuntime = {
   // Live rows carry runtimeId/agentId/active and no name (re-pinned 2026-07-05).
@@ -70,11 +89,21 @@ export type NexusRuntime = {
   startedAt?: number | null;
   stoppedAt?: number | null;
   lastHeartbeat?: number | null;
+  /** Stable opaque native process incarnation witness (Nexus 2abcf06c). */
+  incarnation?: NexusRuntimeIncarnation | null;
+  /** Monotonic safe-integer incarnation revision (0/omitted = unknown legacy). */
+  incarnationRevision?: number | null;
   capabilities?: readonly string[];
   // Reported model from the gateway row; absent renders "not reported".
   model?: string | null;
   /** Canonical optional report; decode before using IPC data as display evidence. */
   modelReport?: unknown;
+  /** True when projected from a linked remote Nexus Gateway node (T-894). */
+  remote?: boolean | null;
+  /** Peer node slug when projected from a linked remote Gateway. */
+  node?: string | null;
+  /** Optional daemon supervision report (`reason: "operator_stop"` distinguishes operator stop). */
+  supervisionReport?: NexusSupervisionReport | null;
   subagents?: readonly NexusSubagent[];
 };
 
@@ -86,42 +115,57 @@ function isRuntimeLiveForSubagents(
   return isLivePresence(runtime.presence);
 }
 
+export function isLocalityCompatibleRuntime(
+  member: Pick<NexusMember, "remote" | "node"> | null | undefined,
+  runtime: Pick<NexusRuntime, "remote" | "node"> | null | undefined,
+): runtime is NexusRuntime {
+  if (!member || !runtime) return false;
+  const memberNode = remoteNodeOf(member);
+  const memberIsRemote = isRemoteMember(member);
+  const rowNode = remoteNodeOf(runtime);
+  const rowIsRemote = Boolean(runtime.remote || rowNode);
+  if (memberIsRemote !== rowIsRemote) return false;
+  return memberIsRemote ? rowNode === memberNode : true;
+}
+
 export function runtimeForMember(
-  member: Pick<NexusMember, "agentId" | "sessionId" | "name"> | null | undefined,
+  member: Pick<NexusMember, "agentId" | "sessionId" | "name" | "remote" | "node"> | null | undefined,
   runtimes: readonly NexusRuntime[] | null | undefined,
 ): NexusRuntime | null {
   if (!member || !runtimes?.length) return null;
+  const scopedRuntimes = runtimes.filter((row) => isLocalityCompatibleRuntime(member, row));
+  if (scopedRuntimes.length === 0) return null;
   const agentId = member.agentId?.trim() || null;
   const sessionId = member.sessionId?.trim() || null;
   if (agentId || sessionId) {
     if (agentId && sessionId) {
-      const exact = runtimes.find(
+      const exact = scopedRuntimes.find(
         (row) => row.agentId === agentId && row.runtimeId === sessionId,
       );
       if (exact) return exact;
     }
     if (agentId) {
       return (
-        runtimes.find(
+        scopedRuntimes.find(
           (row) => row.agentId === agentId && isRuntimeLiveForSubagents(row),
         ) ??
-        runtimes.find((row) => row.agentId === agentId && row.active === true) ??
-        runtimes.find((row) => row.agentId === agentId) ??
+        scopedRuntimes.find((row) => row.agentId === agentId && row.active === true) ??
+        scopedRuntimes.find((row) => row.agentId === agentId) ??
         null
       );
     }
     return (
-      runtimes.find(
+      scopedRuntimes.find(
         (row) => row.runtimeId === sessionId && isRuntimeLiveForSubagents(row),
       ) ??
-      runtimes.find((row) => row.runtimeId === sessionId && row.active === true) ??
-      runtimes.find((row) => row.runtimeId === sessionId) ??
+      scopedRuntimes.find((row) => row.runtimeId === sessionId && row.active === true) ??
+      scopedRuntimes.find((row) => row.runtimeId === sessionId) ??
       null
     );
   }
   const memberName = member.name?.trim();
   if (!memberName) return null;
-  const ownerlessMatches = runtimes.filter(
+  const ownerlessMatches = scopedRuntimes.filter(
     (row) => !row.agentId?.trim() && row.name === memberName,
   );
   return ownerlessMatches.length === 1 ? ownerlessMatches[0]! : null;
@@ -229,6 +273,10 @@ export type NexusStatus = {
    * (nexus_human + nexus_csrf) pair or a bearer for the CURRENT gateway.
    * Absent (older backend) reads as false — fail closed toward sign-in. */
   writeAuthenticated?: boolean;
+  /** True ONLY when backend verified a human Admin principal with
+   * `agent:lifecycle` (or covering `admin:*`) scope. `writeAuthenticated`
+   * alone is insufficient for T-795 operator lifecycle controls. */
+  agentLifecycleAuthorized?: boolean;
   /** Opaque backend source generation witness for the current Gateway/auth scope. */
   sourceGeneration?: string | null;
 };
@@ -237,6 +285,57 @@ export type NexusStatus = {
  * `busy` is execution state, never a synonym for offline. */
 export function isLivePresence(presence: string | null | undefined): boolean {
   return presence === "online" || presence === "busy";
+}
+
+/** Remote agent whose peer link is disconnected or not yet synced (T-894). */
+export function isUnreachablePresence(presence: string | null | undefined): boolean {
+  return presence === "unreachable";
+}
+
+export function isHumanKind(kind: string | null | undefined): boolean {
+  return kind === "human" || (typeof kind === "string" && kind.endsWith(".human"));
+}
+
+export function isHumanMember(
+  member: Pick<NexusMember, "kind" | "agent"> | null | undefined,
+): boolean {
+  return Boolean(member && (isHumanKind(member.kind) || harnessKind(member.agent) === "human"));
+}
+
+export function remoteNodeOf(
+  entity: { node?: string | null } | null | undefined,
+): string | null {
+  const value = entity?.node?.trim().toLowerCase();
+  return value ? value : null;
+}
+
+export function isRemoteMember(
+  entity: { remote?: boolean | null; node?: string | null } | null | undefined,
+): boolean {
+  return Boolean(entity && (entity.remote === true || remoteNodeOf(entity) !== null));
+}
+
+export function memberShortName(
+  member: Pick<NexusMember, "name" | "remoteName" | "node">,
+): string {
+  const explicit = member.remoteName?.trim();
+  if (explicit) return explicit;
+  const node = remoteNodeOf(member);
+  if (node) {
+    const suffix = `@${node}`;
+    if (member.name.toLowerCase().endsWith(suffix) && member.name.length > suffix.length) {
+      return member.name.slice(0, -suffix.length);
+    }
+  }
+  return member.name;
+}
+
+export function presenceLabel(presence: string | null | undefined): string {
+  if (isUnreachablePresence(presence)) return "Unreachable";
+  if (presence === "busy") return "Busy";
+  if (presence === "online") return "Online";
+  if (isWaitingPresence(presence)) return "Waiting";
+  return "Offline";
 }
 
 const WAITING_PRESENCE = new Set(["waiting", "needs_input", "awaiting_input"]);
@@ -360,6 +459,11 @@ export function filterAndSortMembers(
     return true;
   });
   return [...visible].sort((left, right) => {
+    // Decision 5 (Plank remote-talk v1): keep all agents in the one Agents list,
+    // with local agents first and remote agents after them.
+    const leftRemote = isRemoteMember(left) ? 1 : 0;
+    const rightRemote = isRemoteMember(right) ? 1 : 0;
+    if (leftRemote !== rightRemote) return leftRemote - rightRemote;
     const result = left.name.localeCompare(right.name, undefined, {
       sensitivity: "base",
     });
@@ -368,6 +472,10 @@ export function filterAndSortMembers(
 }
 
 export function agentActivityLine(member: NexusMember): string {
+  if (isUnreachablePresence(member.presence)) {
+    const node = remoteNodeOf(member);
+    return node ? `Unreachable — link to ${node} is offline` : "Unreachable — peer link offline";
+  }
   const work = member.currentWork?.trim();
   if (work) return work;
   if (member.presence === "busy") return "Busy, no activity reported";

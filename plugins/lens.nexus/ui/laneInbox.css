@@ -134,6 +134,68 @@
 }
 
 /* -- rows, shared by the peek and the panel -------------------------------- */
+.nx-inbox-row-wrap {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+}
+.nx-inbox-row-wrap[data-delivery="held"] {
+  border-radius: var(--lens-radius-control);
+  background: color-mix(in srgb, var(--lens-warning) 7%, transparent);
+}
+.nx-inbox-row-actions {
+  position: absolute;
+  top: 50%;
+  right: var(--lens-space-2);
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--lens-space-1);
+  padding: 2px;
+  border: var(--lens-border-width) solid var(--lens-border-subtle);
+  border-radius: var(--lens-radius-control);
+  background: var(--lens-bg-secondary);
+  box-shadow: var(--lens-shadow-popover);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--lens-duration-fast) var(--lens-easing-standard);
+}
+.nx-inbox-row-wrap:hover .nx-inbox-row-actions,
+.nx-inbox-row-wrap:focus-within .nx-inbox-row-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+.nx-inbox-row-act {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--lens-radius-xs);
+  background: transparent;
+  color: var(--lens-text-secondary);
+  font: 500 var(--lens-text-micro) var(--lens-font-ui);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.nx-inbox-row-act:hover,
+.nx-inbox-row-act:focus-visible {
+  background: var(--lens-bg-hover);
+  color: var(--lens-text-primary);
+}
+.nx-inbox-row-act svg {
+  width: 12px;
+  height: 12px;
+}
+.nx-inbox-row-act kbd {
+  padding: 0 3px;
+  border: 1px solid var(--lens-border-subtle);
+  border-radius: var(--lens-radius-xs);
+  font: var(--lens-text-micro) var(--lens-font-mono);
+  color: var(--lens-text-faint);
+}
 .nx-inbox-row {
   display: flex;
   align-items: flex-start;
@@ -389,10 +451,33 @@
   box-shadow: var(--lens-shadow-floating);
   outline: none;
 }
-.nx-inbox[data-narrow="true"] .nx-inbox-panel {
+.nx-inbox-panel[data-anchored="header"] {
+  left: 50%;
+  right: auto;
+  transform: translateX(-50%);
+  width: min(460px, calc(100% - var(--lens-space-6)));
+}
+.nx-inbox[data-narrow="true"] .nx-inbox-panel,
+.nx-inbox[data-narrow="true"] .nx-inbox-panel[data-anchored="header"] {
   left: var(--lens-space-2);
+  right: var(--lens-space-2);
+  transform: none;
   width: auto;
   top: calc(var(--nx-inbox-top, 0px) + var(--lens-space-2));
+}
+.nx-inbox-titlebar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--lens-space-2);
+  padding: var(--lens-space-2) var(--lens-space-2) var(--lens-space-1) var(--lens-space-3);
+}
+.nx-inbox-title {
+  font: 600 var(--lens-text-xs) var(--lens-font-ui);
+  color: var(--lens-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .nx-inbox-head {
   display: flex;
@@ -649,6 +734,7 @@
 .nx-inbox-dfoot {
   display: flex;
   flex: none;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--lens-space-2);
   min-width: 0;
@@ -802,15 +888,41 @@
 }
 .nx-inbox-header-slot .nx-inbox-tab {
   position: static;
-  height: var(--lens-space-6);
-  padding: 0 var(--lens-space-2);
-  border-color: transparent;
+  width: 24px;
+  height: 20px;
+  padding: 0;
+  justify-content: center;
+  border: 0;
+  border-radius: var(--lens-radius-full);
   background: transparent;
   box-shadow: none;
   color: var(--lens-text-muted);
 }
 .nx-inbox-header-slot .nx-inbox-tab:hover,
-.nx-inbox-header-slot .nx-inbox-tab:focus-visible {
+.nx-inbox-header-slot .nx-inbox-tab:focus-visible,
+.nx-inbox-header-slot .nx-inbox-tab[aria-expanded="true"] {
   background: var(--lens-bg-hover);
   color: var(--lens-text-primary);
+}
+.nx-inbox-header-icon-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.nx-inbox-header-dot {
+  position: absolute;
+  top: -2px;
+  right: -3px;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--lens-radius-full);
+  background: var(--lens-accent);
+  box-shadow: 0 0 0 1.5px var(--lens-bg-secondary);
+}
+.nx-inbox-header-dot[data-tone="wait"] {
+  background: var(--lens-warning);
+}
+.nx-inbox-header-dot[data-tone="danger"] {
+  background: var(--lens-danger);
 }

@@ -7,12 +7,14 @@ import hashlib
 import asyncio
 import json
 import logging
+import os
 import queue
 import threading
 import time
 import uuid
 from copy import deepcopy
-from collections import deque
+from collections import OrderedDict, deque
+from contextlib import contextmanager
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -21,6 +23,18 @@ import httpx
 from lens_nexus.models.hook_requests import HOOK_FRAMES
 from lens_nexus.models.sessions import QueueTurnObservation, QueueSnapshot, QueueCommand, QueueReceipt, TerminalCommandReceipt
 from .occurrence import text_occurrence_id, tool_occurrence_id, generated_message_identity
+
+
+def _occurrence_source_tuple(
+    base_url: str,
+    agent_id: str,
+    session_id: str,
+    expected_node: str | None = None,
+) -> tuple[str, str, str]:
+    """3-part source identity for occurrence.py: exact local ABI when local, paired node-scoped when remote."""
+    if isinstance(expected_node, str) and expected_node.strip():
+        return (f"{base_url}#node={expected_node.strip().lower()}", agent_id, session_id)
+    return (base_url, agent_id, session_id)
 from lens_nexus_plugin.pact.recording_gap import receipt_identity, validate_recording_gap
 
 from lens_nexus_plugin.pact.payload_bounds import (
@@ -31,10 +45,12 @@ from lens_nexus_plugin.pact.payload_bounds import (
     bounded_text,
     bounded_turn_rows,
 )
+from lens_nexus_plugin.stop_diagnostics import emit_stop_diag, stop_id_for
 
 logger = logging.getLogger(__name__)
 
-_BUFFER_SIZE = 500
+_BUFFER_SIZE = 300
+_MAX_OBSERVE_READERS = max(1, int(os.getenv("LENS_NEXUS_MAX_OBSERVERS", "8")))
 _BACKOFF_BASE_S = 0.75
 _BACKOFF_MAX_S = 10.0
 _HEARTBEAT_S = 15.0
@@ -42,7 +58,7 @@ _HEARTBEAT_S = 15.0
 # Keep a useful newest window without asking sqld for the old unbounded
 # 100-turn default; later reconnects resume strictly after the durable cursor.
 _INITIAL_HISTORY_TURNS = 20
-_SEEN_EVENT_LIMIT = 8192
+_SEEN_EVENT_LIMIT = 2048
 
 
 class _ResumeCursorRejectedError(RuntimeError):
@@ -50,8 +66,8 @@ class _ResumeCursorRejectedError(RuntimeError):
 # Slack for frames of one boot that arrive slightly out of order; a re-emitted
 # old input sits hundreds or thousands below what the reader already showed.
 _REPLAY_WINDOW = 64
-_SETTLED_ID_LIMIT = 2048
-_SEMANTIC_REPLAY_LIMIT = 2048
+_SETTLED_ID_LIMIT = 1024
+_SEMANTIC_REPLAY_LIMIT = 1024
 _PENDING_INPUT_LIMIT = 128
 _PENDING_RECORD_TURN_LIMIT = 16
 _RECORDING_RETRY_S = 0.05
@@ -323,16 +339,40 @@ class _InputDeque:
     def __init__(self) -> None:
         self._items: deque[dict[str, Any] | None] = deque()
         self._condition = threading.Condition()
+        self._wake_loop: asyncio.AbstractEventLoop | None = None
+        self._wake_event: asyncio.Event | None = None
+
+    def set_asyncio_wake(
+        self,
+        loop: asyncio.AbstractEventLoop | None,
+        event: asyncio.Event | None,
+    ) -> None:
+        with self._condition:
+            self._wake_loop = loop
+            self._wake_event = event
+
+    def _notify_asyncio_wake_locked(self) -> None:
+        loop = self._wake_loop
+        event = self._wake_event
+        if loop is None or event is None:
+            return
+        try:
+            loop.call_soon_threadsafe(event.set)
+        except RuntimeError:
+            pass
 
     def put(self, item: dict[str, Any] | None) -> None:
         with self._condition:
             self._items.append(item)
             self._condition.notify()
+            self._notify_asyncio_wake_locked()
 
     def put_front(self, item: dict[str, Any]) -> None:
         with self._condition:
             self._items.appendleft(item)
+            self._prioritize_interrupts_locked()
             self._condition.notify()
+            self._notify_asyncio_wake_locked()
 
     def put_front_many(self, items: list[dict[str, Any]]) -> None:
         if not items:
@@ -340,7 +380,31 @@ class _InputDeque:
         with self._condition:
             for item in reversed(items):
                 self._items.appendleft(item)
+            self._prioritize_interrupts_locked()
             self._condition.notify_all()
+            self._notify_asyncio_wake_locked()
+
+    def _prioritize_interrupts_locked(self) -> None:
+        if not self._items:
+            return
+        interrupts = [
+            item
+            for item in self._items
+            if isinstance(item, dict) and item.get("t") == "interrupt"
+        ]
+        if not interrupts:
+            return
+        rest = [
+            item
+            for item in self._items
+            if not (isinstance(item, dict) and item.get("t") == "interrupt")
+        ]
+        self._items = deque([*interrupts, *rest])
+
+    def prioritize_interrupts(self) -> None:
+        """Keep waiting interrupt frames ahead of ordinary inputs and mutations across retries."""
+        with self._condition:
+            self._prioritize_interrupts_locked()
 
     def get_nowait(self) -> dict[str, Any] | None:
         with self._condition:
@@ -397,6 +461,7 @@ class ObserveReader:
         expected_agent_id: str | None = None,
         protocols: tuple[str, ...] = (),
         initial_last_stream_id: str | None = None,
+        expected_node: str | None = None,
     ):
         self._base_url = base_url
         self._headers = headers
@@ -408,6 +473,7 @@ class ObserveReader:
         self.name = name
         self.expected_session_id = expected_session_id
         self.expected_agent_id = expected_agent_id
+        self.expected_node = expected_node.strip().lower() if isinstance(expected_node, str) and expected_node.strip() else None
         self.observed_session_id: str | None = None
         self._on_mutation = on_mutation
         # Recording checkpoints and visible high-water are independent.
@@ -518,7 +584,18 @@ class ObserveReader:
         self._pending_mutations: dict[str, dict[str, Any]] = {}
         self._queued_mutation_ids: set[str] = set()
         self._lock = threading.Lock()
+        self._active_leases = 0
+        self._parked = False
+        self._mount_epoch = 0
+        self._pending_stop = False
         self._stop = threading.Event()
+        self._interrupt_waiters: dict[
+            str, list[tuple[asyncio.AbstractEventLoop, asyncio.Event]]
+        ] = {}
+        self._ws_input_loop: asyncio.AbstractEventLoop | None = None
+        self._ws_input_wake: asyncio.Event | None = None
+        self._last_stop_diag: dict[str, Any] | None = None
+        self._stop_diags: dict[str, dict[str, Any]] = {}
         self.live = False
         # Per-socket queue hydration state. queue.err is only socket-fatal
         # before the first queue.snapshot of the current socket (subscribe
@@ -714,6 +791,7 @@ class ObserveReader:
         base_url = getattr(self, "_base_url", None)
         expected_agent_id = getattr(self, "expected_agent_id", None)
         expected_session_id = getattr(self, "expected_session_id", None)
+        expected_node = getattr(self, "expected_node", None)
         observed_session_id = getattr(self, "observed_session_id", None)
         runtime_session_id = expected_session_id or observed_session_id
         payload = {
@@ -725,6 +803,7 @@ class ObserveReader:
                 if runtime_session_id
                 else {}
             ),
+            **({"node": expected_node} if expected_node else {}),
             **mutation,
         }
         try:
@@ -738,6 +817,248 @@ class ObserveReader:
             active.clear()
         self._stop.set()
         self._input_queue.put(None)
+        self._wake_input_sender()
+        self._notify_interrupt_waiters()
+
+    def _wake_input_sender(self) -> None:
+        loop = getattr(self, "_ws_input_loop", None)
+        wake = getattr(self, "_ws_input_wake", None)
+        if loop is None or wake is None:
+            return
+        try:
+            loop.call_soon_threadsafe(wake.set)
+        except RuntimeError:
+            pass
+
+    def register_interrupt_waiter(
+        self,
+        client_message_id: str,
+        loop: asyncio.AbstractEventLoop,
+        event: asyncio.Event,
+    ) -> None:
+        with self._lock:
+            waiters = getattr(self, "_interrupt_waiters", None)
+            if waiters is None:
+                waiters = self._interrupt_waiters = {}
+            waiters.setdefault(client_message_id, []).append((loop, event))
+            stopped = bool(getattr(self, "_stop", None) and self._stop.is_set())
+        if stopped:
+            try:
+                loop.call_soon_threadsafe(event.set)
+            except RuntimeError:
+                pass
+
+    def unregister_interrupt_waiter(
+        self,
+        client_message_id: str,
+        loop: asyncio.AbstractEventLoop,
+        event: asyncio.Event,
+    ) -> None:
+        with self._lock:
+            waiters = getattr(self, "_interrupt_waiters", None)
+            if not waiters:
+                return
+            entries = waiters.get(client_message_id)
+            if not entries:
+                return
+            remaining = [
+                (waiter_loop, waiter_event)
+                for (waiter_loop, waiter_event) in entries
+                if not (waiter_loop is loop and waiter_event is event)
+            ]
+            if remaining:
+                waiters[client_message_id] = remaining
+            else:
+                waiters.pop(client_message_id, None)
+
+    def _notify_interrupt_waiters(self, client_id: str | None = None) -> None:
+        with self._lock:
+            waiters = getattr(self, "_interrupt_waiters", None)
+            if not waiters:
+                return
+            if client_id is None:
+                targets = [
+                    entry
+                    for entries in waiters.values()
+                    for entry in entries
+                ]
+            else:
+                targets = list(waiters.get(client_id, ()))
+        for waiter_loop, waiter_event in targets:
+            try:
+                waiter_loop.call_soon_threadsafe(waiter_event.set)
+            except RuntimeError:
+                pass
+
+    def acquire_lease(self) -> None:
+        lock = getattr(self, "_lock", None)
+        if lock is None:
+            self._active_leases = getattr(self, "_active_leases", 0) + 1
+            return
+        with lock:
+            self._active_leases = getattr(self, "_active_leases", 0) + 1
+
+    def release_lease(self) -> None:
+        should_stop = False
+        lock = getattr(self, "_lock", None)
+        if lock is None:
+            self._active_leases = max(0, getattr(self, "_active_leases", 0) - 1)
+            if self._active_leases == 0 and getattr(self, "_pending_stop", False):
+                self._pending_stop = False
+                should_stop = True
+        else:
+            with lock:
+                self._active_leases = max(0, getattr(self, "_active_leases", 0) - 1)
+                if self._active_leases == 0 and getattr(self, "_pending_stop", False):
+                    self._pending_stop = False
+                    should_stop = True
+        if should_stop:
+            self.stop()
+            self.release_buffers()
+
+    def has_active_lease(self) -> bool:
+        lock = getattr(self, "_lock", None)
+        if lock is None:
+            return getattr(self, "_active_leases", 0) > 0
+        with lock:
+            return getattr(self, "_active_leases", 0) > 0
+
+    def defer_stop_until_unleased(self) -> bool:
+        """If an RPC lease is active, defer stop/buffer-release until the last lease exits."""
+        lock = getattr(self, "_lock", None)
+        if lock is None:
+            if getattr(self, "_active_leases", 0) > 0:
+                self._pending_stop = True
+                self._parked = True
+                return True
+            return False
+        with lock:
+            if getattr(self, "_active_leases", 0) > 0:
+                self._pending_stop = True
+                self._parked = True
+                return True
+            return False
+
+    @contextmanager
+    def lease(self):
+        self.acquire_lease()
+        try:
+            yield self
+        finally:
+            self.release_lease()
+
+    def has_pending_work(self) -> bool:
+        """Return True if this reader has active leases, unacknowledged writes, or unrecorded turns."""
+        lock = getattr(self, "_lock", None)
+        if lock is None:
+            return getattr(self, "_active_leases", 0) > 0
+        with lock:
+            return bool(
+                getattr(self, "_active_leases", 0) > 0
+                or getattr(self, "_pending_inputs", None)
+                or getattr(self, "_pending_mutations", None)
+                or getattr(self, "_pending_command_ids", None)
+                or getattr(self, "_pending_record_rows", None)
+                or getattr(self, "_pending_record_turns", None)
+            )
+
+    @property
+    def parked(self) -> bool:
+        lock = getattr(self, "_lock", None)
+        if lock is None:
+            return bool(getattr(self, "_parked", False))
+        with lock:
+            return bool(getattr(self, "_parked", False))
+
+    @property
+    def mount_epoch(self) -> int:
+        lock = getattr(self, "_lock", None)
+        if lock is None:
+            return int(getattr(self, "_mount_epoch", 0))
+        with lock:
+            return int(getattr(self, "_mount_epoch", 0))
+
+    def mark_parked(self, *, expected_mount_epoch: int | None = None) -> bool:
+        lock = getattr(self, "_lock", None)
+        if lock is None:
+            if expected_mount_epoch is not None and getattr(self, "_mount_epoch", 0) > expected_mount_epoch:
+                return False
+            self._parked = True
+            return True
+        with lock:
+            if expected_mount_epoch is not None and getattr(self, "_mount_epoch", 0) > expected_mount_epoch:
+                return False
+            self._parked = True
+            return True
+
+    def mark_active(self, *, mount_epoch: int | None = None) -> None:
+        lock = getattr(self, "_lock", None)
+        if lock is None:
+            self._parked = False
+            if mount_epoch is not None and mount_epoch > getattr(self, "_mount_epoch", 0):
+                self._mount_epoch = mount_epoch
+            return
+        with lock:
+            self._parked = False
+            if mount_epoch is not None and mount_epoch > getattr(self, "_mount_epoch", 0):
+                self._mount_epoch = mount_epoch
+
+    def is_evictable(self) -> bool:
+        """Only positively parked, idle, unleased readers with no pending work may be evicted."""
+        return (
+            self.parked
+            and not getattr(self, "turn_active", False)
+            and not self.has_pending_work()
+        )
+
+    def release_buffers(self) -> None:
+        """Drop retained event/dedupe buffers after eviction or registry shutdown."""
+        lock = getattr(self, "_lock", None)
+        if lock is None:
+            return
+        with lock:
+            for attr in (
+                "_events",
+                "_open_tools",
+                "_open_messages",
+                "_open_message_chunks",
+                "_open_message_chars",
+                "_open_markdown_proof",
+                "_markdown_settled_rows",
+                "_open_tool_arg_chunks",
+                "_open_tool_arg_chars",
+                "_settled_tools",
+                "_settled_messages",
+                "_settled_message_keys",
+                "_seen_event_keys",
+                "_pending_record_rows",
+                "_pending_record_turns",
+                "_command_results",
+                "_steer_results",
+                "_interrupt_results",
+                "_command_receipts",
+                "_known_command_ids",
+                "_input_errors",
+                "_input_results",
+                "_queue_mutation_results",
+                "_compaction_rows",
+                "_suppressed_reasoning_ids",
+                "_deferred_reasoning",
+                "_open_item_cursors",
+                "_open_text_ids",
+                "_open_occurrence_sources",
+                "_open_tool_occurrence_sources",
+                "_closed_text_sources",
+                "_closed_tool_sources",
+                "_replay_dropped_ids",
+                "_replay_high_water",
+                "_terminated_compactions",
+                "_interrupted_compactions",
+                "_recording_admitted_batches",
+            ):
+                container = getattr(self, attr, None)
+                if container is not None and hasattr(container, "clear"):
+                    container.clear()
 
     def _tail_locked(self, limit: int = 200) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
@@ -903,7 +1224,236 @@ class ObserveReader:
                 )
             self._pending_inputs[client_message_id] = payload
             self._queued_input_ids.add(client_message_id)
-        self._input_queue.put(payload)
+            self._record_stop_diag_queued(client_message_id)
+        self._input_queue.put_front(payload)
+
+    def _record_stop_diag_queued(self, client_message_id: str) -> None:
+        try:
+            now_mono = time.monotonic()
+            captured_session_id = (
+                getattr(self, "expected_session_id", None)
+                or getattr(self, "observed_session_id", None)
+            )
+            slot: dict[str, Any] = {
+                "clientMessageId": client_message_id,
+                "stopId": stop_id_for(client_message_id),
+                "sessionId": captured_session_id,
+                "createdMono": now_mono,
+                "sentMono": None,
+                "sentAtSeq": None,
+                "sentObsRev": None,
+                "sentObsOwner": None,
+                "sentObsState": None,
+                "ackInterrupted": None,
+                "receiptCompleted": False,
+                "rejected": False,
+                "settled": False,
+            }
+            diags = getattr(self, "_stop_diags", None)
+            if not isinstance(diags, dict):
+                diags = self._stop_diags = {}
+            if len(diags) >= 16:
+                oldest = next(iter(diags), None)
+                if oldest is not None:
+                    diags.pop(oldest, None)
+            diags[client_message_id] = slot
+            self._last_stop_diag = slot
+        except Exception:
+            pass
+
+    def _stop_diag_slot(self, client_message_id: str) -> dict[str, Any] | None:
+        diags = getattr(self, "_stop_diags", None)
+        if isinstance(diags, dict) and client_message_id in diags:
+            return diags[client_message_id]
+        last = getattr(self, "_last_stop_diag", None)
+        if isinstance(last, dict) and last.get("clientMessageId") == client_message_id:
+            return last
+        return None
+
+    def _emit_stop_ws_send_diag(self, client_message_id: str) -> None:
+        try:
+            now_mono = time.monotonic()
+            slot = self._stop_diag_slot(client_message_id)
+            snap = getattr(self, "_queue_snapshot", None)
+            obs = snap.get("observation") if isinstance(snap, dict) else None
+            captured_session_id = (
+                getattr(self, "expected_session_id", None)
+                or getattr(self, "observed_session_id", None)
+            )
+            elapsed_ms: float | None = None
+            if slot is not None:
+                slot["sentMono"] = now_mono
+                if not slot.get("sessionId") and captured_session_id:
+                    slot["sessionId"] = captured_session_id
+                slot["sentAtSeq"] = (
+                    _non_negative_int(snap.get("seq")) if isinstance(snap, dict) else 0
+                )
+                slot["sentObsRev"] = (
+                    _non_negative_int(obs.get("revision")) if isinstance(obs, dict) else 0
+                )
+                slot["sentObsOwner"] = obs.get("owner") if isinstance(obs, dict) else None
+                slot["sentObsState"] = obs.get("state") if isinstance(obs, dict) else None
+                if not slot.get("rejected"):
+                    slot["settled"] = False
+                created = slot.get("createdMono")
+                if isinstance(created, (int, float)):
+                    elapsed_ms = (now_mono - float(created)) * 1000.0
+            emit_stop_diag(
+                "ws_send",
+                client_message_id=client_message_id,
+                session_id=captured_session_id,
+                node=getattr(self, "expected_node", None),
+                elapsed_ms=elapsed_ms,
+            )
+        except Exception:
+            pass
+
+    def _emit_stop_ack_diag(self, event: dict[str, Any], cid: str) -> None:
+        try:
+            frame_t = event.get("t")
+            slot = self._stop_diag_slot(cid)
+            now_mono = time.monotonic()
+            elapsed_ms: float | None = None
+            raw_interrupted = event.get("interrupted")
+            ack_interrupted: bool | None = (
+                raw_interrupted if isinstance(raw_interrupted, bool) else None
+            )
+            if slot is not None:
+                if frame_t == "interrupt.err":
+                    slot["rejected"] = True
+                    slot["ackInterrupted"] = False
+                elif frame_t == "interrupt.ack":
+                    slot["ackInterrupted"] = ack_interrupted
+                ref = slot.get("sentMono") or slot.get("createdMono")
+                if isinstance(ref, (int, float)):
+                    elapsed_ms = (now_mono - float(ref)) * 1000.0
+            status = event.get("status")
+            emit_stop_diag(
+                "ack_receive",
+                client_message_id=cid,
+                session_id=(
+                    event.get("sessionId")
+                    or getattr(self, "expected_session_id", None)
+                    or getattr(self, "observed_session_id", None)
+                ),
+                node=getattr(self, "expected_node", None),
+                ack_type=frame_t,
+                status=(
+                    status
+                    if frame_t == "interrupt.err"
+                    and isinstance(status, int)
+                    and not isinstance(status, bool)
+                    else None
+                ),
+                interrupted=(
+                    ack_interrupted if frame_t == "interrupt.ack" else False
+                ),
+                elapsed_ms=elapsed_ms,
+            )
+        except Exception:
+            pass
+
+    def _emit_stop_receipt_diag(self, receipt: dict[str, Any], client_id: str) -> None:
+        try:
+            slot = self._stop_diag_slot(client_id)
+            if slot is None:
+                return
+            receipt_state = receipt.get("state")
+            if receipt_state == "completed":
+                slot["receiptCompleted"] = True
+            elif receipt_state in ("failed", "cancelled"):
+                slot["rejected"] = True
+            now_mono = time.monotonic()
+            ref = slot.get("sentMono") or slot.get("createdMono")
+            elapsed_ms = (
+                (now_mono - float(ref)) * 1000.0
+                if isinstance(ref, (int, float))
+                else None
+            )
+            emit_stop_diag(
+                "receipt_receive",
+                client_message_id=client_id,
+                session_id=(
+                    receipt.get("sessionId")
+                    or getattr(self, "expected_session_id", None)
+                    or getattr(self, "observed_session_id", None)
+                ),
+                node=getattr(self, "expected_node", None),
+                command_id=receipt.get("commandId"),
+                state=receipt_state,
+                revision=receipt.get("revision"),
+                seq=receipt.get("seq"),
+                elapsed_ms=elapsed_ms,
+            )
+        except Exception:
+            pass
+
+    def _emit_stop_verified_idle_diag(
+        self,
+        snapshot: dict[str, Any],
+        accepted: dict[str, Any] | None,
+    ) -> None:
+        try:
+            if accepted is None or accepted.get("state") != "verifiedIdle":
+                return
+            slot = getattr(self, "_last_stop_diag", None)
+            if not isinstance(slot, dict) or slot.get("settled") or slot.get("rejected"):
+                return
+            # Only attribute after ws.send_json actually succeeded; never use
+            # createdMono or consume an unsent Stop's diagnostic slot.
+            sent_mono = slot.get("sentMono")
+            if not isinstance(sent_mono, (int, float)):
+                return
+            now_mono = time.monotonic()
+            if (now_mono - float(sent_mono)) > 60.0:
+                return
+            slot_session_id = slot.get("sessionId")
+            expected_session_id = getattr(self, "expected_session_id", None)
+            snap_session_id = snapshot.get("sessionId") or accepted.get("sessionId")
+            if slot_session_id and snap_session_id and snap_session_id != slot_session_id:
+                return
+            if expected_session_id and snap_session_id and snap_session_id != expected_session_id:
+                return
+            if slot_session_id and expected_session_id and slot_session_id != expected_session_id:
+                return
+            snap_seq = _non_negative_int(snapshot.get("seq"))
+            sent_at_seq = _non_negative_int(slot.get("sentAtSeq"))
+            acc_rev = _non_negative_int(accepted.get("revision"))
+            sent_obs_rev = _non_negative_int(slot.get("sentObsRev"))
+            sent_obs_owner = slot.get("sentObsOwner")
+            if (
+                snap_seq <= sent_at_seq
+                and accepted.get("owner") == sent_obs_owner
+                and acc_rev <= sent_obs_rev
+            ):
+                return
+            if (
+                slot.get("sentObsState") == "verifiedIdle"
+                and accepted.get("owner") == sent_obs_owner
+                and acc_rev <= sent_obs_rev
+            ):
+                return
+            ack_interrupted = slot.get("ackInterrupted")
+            attribution = "effect" if ack_interrupted is True else "observation"
+            slot["settled"] = True
+            emit_stop_diag(
+                "verified_idle",
+                client_message_id=str(slot.get("clientMessageId") or ""),
+                session_id=snap_session_id or slot_session_id or expected_session_id,
+                node=getattr(self, "expected_node", None),
+                state="verifiedIdle",
+                has_owner=bool(accepted.get("owner")),
+                attribution=attribution,
+                interrupted=(
+                    ack_interrupted if isinstance(ack_interrupted, bool) else None
+                ),
+                revision=accepted.get("revision"),
+                seq=snapshot.get("seq"),
+                turn_active=False,
+                elapsed_ms=(now_mono - float(sent_mono)) * 1000.0,
+            )
+        except Exception:
+            pass
 
     def send_queue_mutation(
         self,
@@ -1104,8 +1654,28 @@ class ObserveReader:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
 
+    def _has_verified_captured_binding(self) -> bool:
+        """True when this socket has positively validated session.bound against
+        the captured (agentId, sessionId, node) binding (or has no captured
+        binding to enforce)."""
+        if not (self.expected_agent_id and self.expected_session_id):
+            return True
+        expected = _occurrence_source_tuple(
+            self._base_url,
+            self.expected_agent_id,
+            self.expected_session_id,
+            getattr(self, "expected_node", None),
+        )
+        return getattr(self, "_live_source_bound", None) == expected
+
     async def _run_ws_once(self) -> None:
         self._live_source_bound = None
+        self._ws_binding_ready = asyncio.Event()
+        self._ws_input_loop = asyncio.get_running_loop()
+        self._ws_input_wake = asyncio.Event()
+        input_queue = getattr(self, "_input_queue", None)
+        if input_queue is not None and hasattr(input_queue, "set_asyncio_wake"):
+            input_queue.set_asyncio_wake(self._ws_input_loop, self._ws_input_wake)
         url = self._display_ws_url()
         query = parse_qs(urlsplit(url).query)
         self._ws_sent_after_id = "after" in query or "afterId" in query
@@ -1127,7 +1697,12 @@ class ObserveReader:
                     # never emits queue.restored. Authority stays degraded
                     # until the fresh session-matching snapshot restores it.
                     self._queue_err_typed = False
-                    sender = asyncio.create_task(self._send_inputs(ws))
+                    require_binding = bool(
+                        self.expected_agent_id and self.expected_session_id
+                    )
+                    sender = asyncio.create_task(
+                        self._send_inputs(ws, require_binding=require_binding)
+                    )
                     heartbeat = asyncio.create_task(self._send_heartbeats(ws))
                     receiver = asyncio.create_task(self._receive_messages(ws))
                     tasks = {sender, heartbeat, receiver}
@@ -1151,6 +1726,10 @@ class ObserveReader:
                         self._requeue_pending_inputs()
                         self._requeue_pending_mutations()
         finally:
+            if input_queue is not None and hasattr(input_queue, "set_asyncio_wake"):
+                input_queue.set_asyncio_wake(None, None)
+            self._ws_input_loop = None
+            self._ws_input_wake = None
             self._ws_sent_after_id = False
             self._clear_unconfirmed_stream_id()
 
@@ -1271,7 +1850,16 @@ class ObserveReader:
 
     def _begin_recording_restart(self, new_boot: Any) -> None:
         """Stop old intake before any drain; never clear a failed recorder."""
-        expected = (self._base_url, self.expected_agent_id, self.expected_session_id)
+        expected = (
+            _occurrence_source_tuple(
+                self._base_url,
+                self.expected_agent_id,
+                self.expected_session_id,
+                getattr(self, "expected_node", None),
+            )
+            if self.expected_agent_id and self.expected_session_id
+            else (self._base_url, self.expected_agent_id, self.expected_session_id)
+        )
         turn = getattr(self, "_recording_turn", None)
         previous_boot = getattr(self, "_recording_epoch", None)
         if (getattr(self, "_recording_restart", None) is not None
@@ -1490,7 +2078,16 @@ class ObserveReader:
 
     def _confirm_recording_source(self, value: Any) -> None:
         """Confirm transport capability, never advance a native checkpoint."""
-        expected = (self._base_url, self.expected_agent_id, self.expected_session_id)
+        expected = (
+            _occurrence_source_tuple(
+                self._base_url,
+                self.expected_agent_id,
+                self.expected_session_id,
+                getattr(self, "expected_node", None),
+            )
+            if self.expected_agent_id and self.expected_session_id
+            else (self._base_url, self.expected_agent_id, self.expected_session_id)
+        )
         if (
             not getattr(self, "_retained_recording_requested", False)
             or getattr(self, "_recording_bound", None) != expected
@@ -1521,59 +2118,104 @@ class ObserveReader:
         self._recording_epoch = epoch
         self._recording_source_ready = True
 
-    async def _send_inputs(self, ws: aiohttp.ClientWebSocketResponse) -> None:
-        while not self._stop.is_set():
-            try:
-                payload = self._input_queue.get_nowait()
-            except queue.Empty:
-                await asyncio.sleep(0.05)
-                continue
-            if payload is None:
-                return
-            cid = (
-                payload.get("clientMessageId")
-                # interrupt rides the same correlated-envelope discipline:
-                # without it a sent-then-dropped Stop stayed marked queued
-                # and the reconnect requeue skipped it (Bravo m_164db1e8).
-                if payload.get("t") in ("input", "steer", "interrupt")
-                else None
-            )
-            mutation_id = (
-                payload.get("clientMutationId")
-                if str(payload.get("t", "")).startswith("queue.")
-                else None
-            )
-            if isinstance(cid, str):
-                with self._lock:
-                    if cid not in getattr(self, "_pending_inputs", {}) or self._stop.is_set():
-                        continue
-                    getattr(self, "_queued_input_ids", set()).discard(cid)
-                    if payload.get("t") == "steer":
-                        attempted = getattr(self, "_attempted_steers", None)
-                        if attempted is None:
-                            attempted = self._attempted_steers = set()
-                        # A failed/canceled send can already have reached the
-                        # daemon. Recover the original ID through reads only.
-                        attempted.add(cid)
-            if isinstance(mutation_id, str):
-                with self._lock:
-                    getattr(self, "_queued_mutation_ids", set()).discard(
-                        mutation_id
-                    )
-            try:
-                await ws.send_json(payload)
-            except BaseException:
+    async def _send_inputs(
+        self,
+        ws: aiohttp.ClientWebSocketResponse,
+        *,
+        require_binding: bool = False,
+    ) -> None:
+        loop = asyncio.get_running_loop()
+        wake = getattr(self, "_ws_input_wake", None)
+        owns_wake = False
+        if (
+            not isinstance(wake, asyncio.Event)
+            or getattr(self, "_ws_input_loop", None) is not loop
+        ):
+            wake = asyncio.Event()
+            self._ws_input_loop = loop
+            self._ws_input_wake = wake
+            owns_wake = True
+        input_queue = getattr(self, "_input_queue", None)
+        if input_queue is not None and hasattr(input_queue, "set_asyncio_wake"):
+            input_queue.set_asyncio_wake(loop, wake)
+        try:
+            while not self._stop.is_set():
+                if require_binding and not self._has_verified_captured_binding():
+                    ready = getattr(self, "_ws_binding_ready", None)
+                    if isinstance(ready, asyncio.Event) and not ready.is_set():
+                        try:
+                            await asyncio.wait_for(ready.wait(), timeout=0.05)
+                        except asyncio.TimeoutError:
+                            pass
+                    else:
+                        await asyncio.sleep(0.01)
+                    continue
+                wake.clear()
+                try:
+                    payload = self._input_queue.get_nowait()
+                except queue.Empty:
+                    if self._stop.is_set():
+                        return
+                    try:
+                        await asyncio.wait_for(wake.wait(), timeout=0.05)
+                    except asyncio.TimeoutError:
+                        pass
+                    continue
+                if payload is None:
+                    return
+                cid = (
+                    payload.get("clientMessageId")
+                    # interrupt rides the same correlated-envelope discipline:
+                    # without it a sent-then-dropped Stop stayed marked queued
+                    # and the reconnect requeue skipped it (Bravo m_164db1e8).
+                    if payload.get("t") in ("input", "steer", "interrupt")
+                    else None
+                )
+                mutation_id = (
+                    payload.get("clientMutationId")
+                    if str(payload.get("t", "")).startswith("queue.")
+                    else None
+                )
                 if isinstance(cid, str):
-                    self._requeue_input_at_head(payload)
+                    with self._lock:
+                        if cid not in getattr(self, "_pending_inputs", {}) or self._stop.is_set():
+                            continue
+                        getattr(self, "_queued_input_ids", set()).discard(cid)
+                        if payload.get("t") == "steer":
+                            attempted = getattr(self, "_attempted_steers", None)
+                            if attempted is None:
+                                attempted = self._attempted_steers = set()
+                            # A failed/canceled send can already have reached the
+                            # daemon. Recover the original ID through reads only.
+                            attempted.add(cid)
                 if isinstance(mutation_id, str):
-                    self._requeue_mutation_at_head(payload)
-                raise
-            if payload.get("t") in ("input", "steer", "interrupt", "command"):
-                # Evidence-only send-boundary record (Prism m_647f2264 /
-                # m_8d4c1813): the exact outbound envelope with its
-                # clientMessageId or clientCommandId, direction=sent.
-                # Lab-gated, bounded, swallowed — never read by behavior.
-                self._record_provenance(payload, direction="sent")
+                    with self._lock:
+                        getattr(self, "_queued_mutation_ids", set()).discard(
+                            mutation_id
+                        )
+                try:
+                    await ws.send_json(payload)
+                except BaseException:
+                    if isinstance(cid, str):
+                        self._requeue_input_at_head(payload)
+                    if isinstance(mutation_id, str):
+                        self._requeue_mutation_at_head(payload)
+                    raise
+                if payload.get("t") == "interrupt" and isinstance(cid, str):
+                    self._emit_stop_ws_send_diag(cid)
+                if payload.get("t") in ("input", "steer", "interrupt", "command"):
+                    # Evidence-only send-boundary record (Prism m_647f2264 /
+                    # m_8d4c1813): the exact outbound envelope with its
+                    # clientMessageId or clientCommandId, direction=sent.
+                    # Lab-gated, bounded, swallowed — never read by behavior.
+                    self._record_provenance(payload, direction="sent")
+        finally:
+            if owns_wake:
+                if input_queue is not None and hasattr(input_queue, "set_asyncio_wake"):
+                    input_queue.set_asyncio_wake(None, None)
+                if getattr(self, "_ws_input_wake", None) is wake:
+                    self._ws_input_loop = None
+                    self._ws_input_wake = None
 
     def _requeue_input_at_head(self, payload: dict[str, Any]) -> None:
         cid = payload.get("clientMessageId")
@@ -1591,6 +2233,10 @@ class ObserveReader:
                 return
             queued_ids.add(cid)
             self._input_queue.put_front(payload)
+            if payload.get("t") != "interrupt" and hasattr(
+                self._input_queue, "prioritize_interrupts"
+            ):
+                self._input_queue.prioritize_interrupts()
 
     def _requeue_pending_inputs(self) -> None:
         with self._lock:
@@ -1603,11 +2249,19 @@ class ObserveReader:
                 if cid not in queued_ids
                 and cid not in getattr(self, "_attempted_steers", set())
             ]
+            missing.sort(
+                key=lambda payload: 0 if payload.get("t") == "interrupt" else 1
+            )
             queued_ids.update(
                 str(payload["clientMessageId"]) for payload in missing
             )
             if missing and not self._stop.is_set():
                 self._input_queue.put_front_many(missing)
+            if (
+                not self._stop.is_set()
+                and hasattr(self._input_queue, "prioritize_interrupts")
+            ):
+                self._input_queue.prioritize_interrupts()
 
     def _associate_command_locked(self, cid: str, command_id: Any, *, owned: bool) -> bool:
         if not isinstance(command_id, str) or not command_id.strip():
@@ -1726,13 +2380,20 @@ class ObserveReader:
         if not isinstance(mutation_id, str) or not mutation_id:
             return
         with self._lock:
+            if (
+                mutation_id not in getattr(self, "_pending_mutations", {})
+                or self._stop.is_set()
+            ):
+                return
             queued_ids = getattr(self, "_queued_mutation_ids", None)
             if queued_ids is None:
                 queued_ids = self._queued_mutation_ids = set()
             if mutation_id in queued_ids:
                 return
             queued_ids.add(mutation_id)
-        self._input_queue.put_front(payload)
+            self._input_queue.put_front(payload)
+            if hasattr(self._input_queue, "prioritize_interrupts"):
+                self._input_queue.prioritize_interrupts()
 
     def _requeue_pending_mutations(self) -> None:
         with self._lock:
@@ -1748,8 +2409,13 @@ class ObserveReader:
             queued_ids.update(
                 str(payload["clientMutationId"]) for payload in missing
             )
-        if missing:
-            self._input_queue.put_front_many(missing)
+            if missing and not self._stop.is_set():
+                self._input_queue.put_front_many(missing)
+            if (
+                not self._stop.is_set()
+                and hasattr(self._input_queue, "prioritize_interrupts")
+            ):
+                self._input_queue.prioritize_interrupts()
 
     async def _send_heartbeats(self, ws: aiohttp.ClientWebSocketResponse) -> None:
         while not self._stop.is_set():
@@ -1765,6 +2431,9 @@ class ObserveReader:
             params["agentId"] = self.expected_agent_id
         if self.expected_session_id:
             params["expectedSessionId"] = self.expected_session_id
+        expected_node = getattr(self, "expected_node", None)
+        if expected_node:
+            params["node"] = expected_node
         resume_cursor = self._handshake_resume_cursor_locked()
         legacy_after_id = self._handshake_legacy_after_id_locked()
         if resume_cursor:
@@ -1789,6 +2458,9 @@ class ObserveReader:
         expected_session_id = getattr(self, "expected_session_id", None)
         if expected_session_id:
             params["expectedSessionId"] = expected_session_id
+        expected_node = getattr(self, "expected_node", None)
+        if expected_node:
+            params["node"] = expected_node
         recorder = getattr(self, "_recorder", None)
         self._retained_recording_requested = bool(recorder is not None and getattr(self, "_separate_recording", False))
         self._recording_source_ready = False
@@ -2109,11 +2781,24 @@ class ObserveReader:
                 # Check captured constraints without adopting mutation authority.
                 agent_id = event.get("agentId")
                 session_id = event.get("sessionId")
+                expected_node = getattr(self, "expected_node", None)
+                frame_node_raw = event.get("node")
+                frame_node = (
+                    frame_node_raw.strip().lower()
+                    if isinstance(frame_node_raw, str) and frame_node_raw.strip()
+                    else None
+                )
+                node_mismatch = (
+                    (frame_node is not None or event.get("remote") is True)
+                    if expected_node is None
+                    else (frame_node != expected_node)
+                )
                 if (
                     not isinstance(agent_id, str)
                     or not agent_id.strip()
                     or not isinstance(session_id, str)
                     or not session_id.strip()
+                    or node_mismatch
                     or (
                         self.expected_agent_id is not None
                         and agent_id != self.expected_agent_id
@@ -2127,9 +2812,14 @@ class ObserveReader:
                         "session.bound does not match the captured session binding"
                     )
                 self._live_source_bound = (
-                    (self._base_url, agent_id, session_id)
+                    _occurrence_source_tuple(
+                        self._base_url, agent_id, session_id, expected_node
+                    )
                     if self.expected_agent_id and self.expected_session_id else None
                 )
+                ready = getattr(self, "_ws_binding_ready", None)
+                if isinstance(ready, asyncio.Event) and self._has_verified_captured_binding():
+                    ready.set()
                 self.observed_agent_id = agent_id
                 self.observed_session_id = session_id
                 bound_compaction = event.get("compaction") or event.get("activeCompaction")
@@ -2296,6 +2986,7 @@ class ObserveReader:
                         **({"observation": accepted} if accepted is not None else {}),
                     }
                 )
+                self._emit_stop_verified_idle_diag(snapshot, accepted)
                 return
             if frame_t == "command.transition":
                 try:
@@ -2422,6 +3113,8 @@ class ObserveReader:
                         self._interrupt_results[cid] = event
                         getattr(self, "_pending_inputs", {}).pop(cid, None)
                         getattr(self, "_queued_input_ids", set()).discard(cid)
+                    self._notify_interrupt_waiters(cid)
+                    self._emit_stop_ack_diag(event, cid)
                     input_queue = getattr(self, "_input_queue", None)
                     if input_queue is not None:
                         input_queue.remove_input(cid)
@@ -2502,6 +3195,8 @@ class ObserveReader:
                         getattr(self, "_queued_input_ids", set()).discard(
                             client_id
                         )
+                self._notify_interrupt_waiters(client_id)
+                self._emit_stop_receipt_diag(receipt, client_id)
                 mutation = {
                     "op": "command_receipt",
                     **{
@@ -3540,9 +4235,6 @@ class ObserveReader:
                     }
                     if occurrence is not None:
                         row["occurrenceId"] = occurrence
-                        if generated_message_identity(getattr(self, "_live_source_bound", None), identity,
-                                "user" if role == "operator" else channel, event.get("nexusMessageOrigin")):
-                            row["messageId"] = row["mid"] = occurrence
                     if channel == "reasoning":
                         row["channel"] = "reasoning"
                     if len(self._open_messages) > 64:
@@ -3990,7 +4682,12 @@ class ObserveReader:
                 self._stall_recording("Nexus recording requires exact captured session binding")
             else:
                 if self._bind_recording_source():
-                    self._recording_bound = (self._base_url, *expected)
+                    self._recording_bound = _occurrence_source_tuple(
+                        self._base_url,
+                        expected[0],
+                        expected[1],
+                        getattr(self, "expected_node", None),
+                    )
             return
         if event.get("type") not in {
             "TEXT_MESSAGE_START", "TEXT_MESSAGE_CONTENT", "TEXT_MESSAGE_END",
@@ -3999,11 +4696,19 @@ class ObserveReader:
             "RUN_STARTED", "RUN_FINISHED", "RUN_ERROR",
         }:
             return
-        if not legacy and getattr(self, "_recording_bound", None) != (
-            self._base_url,
-            getattr(self, "expected_agent_id", None),
-            getattr(self, "expected_session_id", None),
-        ):
+        exp_agent = getattr(self, "expected_agent_id", None)
+        exp_session = getattr(self, "expected_session_id", None)
+        expected_rec = (
+            _occurrence_source_tuple(
+                self._base_url,
+                exp_agent,
+                exp_session,
+                getattr(self, "expected_node", None),
+            )
+            if exp_agent and exp_session
+            else (self._base_url, exp_agent, exp_session)
+        )
+        if not legacy and getattr(self, "_recording_bound", None) != expected_rec:
             self._stall_recording("Nexus recording has no verified socket binding")
             return
         if not legacy and any(
@@ -4220,9 +4925,6 @@ class _RecordingTurn:
                 row["channel"] = "reasoning"
             if text:
                 row.update(mid=source_id, sid=self.stream_id)
-                if occurrence and generated_message_identity(source, identity,
-                        "user" if event.get("role") == "user" else channel, event.get("nexusMessageOrigin")):
-                    row["messageId"] = row["mid"] = occurrence
                 self.open_text[bracket_key] = row_id
             else:
                 self.tool_rows[source_id] = row_id
@@ -4530,20 +5232,66 @@ def _normalize(event: Any) -> dict[str, Any] | None:
 class ObserveRegistry:
     """Readers keyed by exact runtime lane; display names are mutable labels."""
 
-    def __init__(self, recorder: Any | None = None) -> None:
-        self._readers: dict[tuple[str, str, str, str], ObserveReader] = {}
+    def __init__(
+        self,
+        recorder: Any | None = None,
+        *,
+        max_readers: int | None = None,
+    ) -> None:
+        self._readers: OrderedDict[tuple[str, str, str, str], ObserveReader] = OrderedDict()
+        self._max_readers = max(
+            1, int(max_readers if max_readers is not None else _MAX_OBSERVE_READERS)
+        )
         self._recorder = recorder
         self._on_mutation = None
         self._lock = threading.Lock()
         self.source_generation = uuid.uuid4().hex
+
+    def _evict_overflow_locked(self, *, reserve_slot: bool = True) -> list[ObserveReader]:
+        """Evict least-recently-used positively parked idle readers to stay within ``self._max_readers``.
+
+        Never evicts mounted/active readers, or readers with an active turn, an
+        active RPC/mount lease, pending outbound inputs/mutations/commands, or
+        unrecorded turns. If all current readers are active/protected, allow
+        temporary overshoot rather than stopping a live lane.
+        """
+        evicted: list[ObserveReader] = []
+        while (
+            len(self._readers) >= self._max_readers
+            if reserve_slot
+            else len(self._readers) > self._max_readers
+        ):
+            victim_key = None
+            for candidate_key, candidate in self._readers.items():
+                is_evictable = getattr(candidate, "is_evictable", None)
+                if callable(is_evictable):
+                    if not is_evictable():
+                        continue
+                else:
+                    if not getattr(candidate, "parked", False):
+                        continue
+                    has_pending = getattr(candidate, "has_pending_work", None)
+                    if (callable(has_pending) and has_pending()) or getattr(candidate, "turn_active", False):
+                        continue
+                victim_key = candidate_key
+                break
+            if victim_key is None:
+                break
+            reader = self._readers.pop(victim_key, None)
+            if reader is not None:
+                evicted.append(reader)
+        return evicted
 
     def invalidate_source(self, source_generation: str) -> None:
         with self._lock:
             self.source_generation = source_generation
             readers = list(self._readers.values())
             self._readers.clear()
-            for reader in readers:
-                self._invalidate_reader(reader)
+        for reader in readers:
+            self._invalidate_reader(reader)
+            release = getattr(reader, "release_buffers", None)
+            if callable(release):
+                release()
 
     @staticmethod
     def _invalidate_reader(reader) -> None:
@@ -4561,11 +5309,20 @@ class ObserveRegistry:
                 callback({**payload, "sourceGeneration": generation})
         return notify
 
-    def lookup(self, base_url: str, agent_id: str, session_id: str):
+    def lookup(
+        self,
+        base_url: str,
+        agent_id: str,
+        session_id: str,
+        expected_node: str | None = None,
+    ):
         with self._lock:
-            reader = self._readers.get(self._reader_key(base_url, "", session_id, agent_id))
+            key = self._reader_key(base_url, "", session_id, agent_id, expected_node)
+            reader = self._readers.get(key)
             if reader is None or (getattr(reader, "_stop", None) and reader._stop.is_set()):
                 return None
+            if hasattr(self._readers, "move_to_end"):
+                self._readers.move_to_end(key)
             return reader
 
     @staticmethod
@@ -4574,13 +5331,15 @@ class ObserveRegistry:
         name: str,
         expected_session_id: str | None,
         expected_agent_id: str | None,
+        expected_node: str | None = None,
     ) -> tuple[str, str, str, str]:
+        node_tag = f"@{expected_node.strip().lower()}" if isinstance(expected_node, str) and expected_node.strip() else ""
         if expected_agent_id and expected_session_id:
-            return ("exact", base_url, expected_agent_id, expected_session_id)
+            return ("exact", base_url, f"{expected_agent_id}{node_tag}", expected_session_id)
         return (
             "legacy",
             base_url,
-            expected_agent_id or "",
+            f"{expected_agent_id or ''}{node_tag}",
             f"{expected_session_id or ''}\x1f{name}",
         )
 
@@ -4593,6 +5352,7 @@ class ObserveRegistry:
             reader.name,
             getattr(reader, "expected_session_id", None),
             getattr(reader, "expected_agent_id", None),
+            getattr(reader, "expected_node", None),
         )
 
     @staticmethod
@@ -4605,8 +5365,10 @@ class ObserveRegistry:
         protocols: tuple[str, ...],
         expected_session_id: str | None,
         expected_agent_id: str | None,
+        expected_node: str | None = None,
         match_name: bool = True,
     ) -> bool:
+        norm_node = expected_node.strip().lower() if isinstance(expected_node, str) and expected_node.strip() else None
         return (
             getattr(reader, "_base_url", None) == base_url
             and getattr(reader, "_headers", None) == headers
@@ -4622,6 +5384,7 @@ class ObserveRegistry:
                 or getattr(reader, "expected_agent_id", None)
                 == expected_agent_id
             )
+            and getattr(reader, "expected_node", None) == norm_node
         )
 
     def set_on_mutation(self, callback) -> None:
@@ -4642,11 +5405,16 @@ class ObserveRegistry:
         protocols: tuple[str, ...] = (),
         expected_agent_id: str | None = None,
         initial_last_stream_id: str | None = None,
+        *,
+        expected_node: str | None = None,
+        acquire_active: bool = True,
+        mount_epoch: int | None = None,
     ) -> ObserveReader:
+        evicted: list[ObserveReader] = []
         with self._lock:
             exact = bool(expected_agent_id and expected_session_id)
             key = self._reader_key(
-                base_url, name, expected_session_id, expected_agent_id
+                base_url, name, expected_session_id, expected_agent_id, expected_node
             )
             reader = self._readers.get(key) if exact else None
             if reader is not None:
@@ -4658,15 +5426,22 @@ class ObserveRegistry:
                     protocols=protocols,
                     expected_session_id=expected_session_id,
                     expected_agent_id=expected_agent_id,
+                    expected_node=expected_node,
                     match_name=False,
                 ):
+                    if hasattr(self._readers, "move_to_end"):
+                        self._readers.move_to_end(key)
+                    if acquire_active:
+                        mark_active = getattr(reader, "mark_active", None)
+                        if callable(mark_active):
+                            mark_active(mount_epoch=mount_epoch)
                     return reader
                 self._invalidate_reader(reader)
                 self._readers.pop(key, None)
             if not exact:
                 matches = [
-                    candidate
-                    for candidate in self._readers.values()
+                    (candidate_key, candidate)
+                    for candidate_key, candidate in self._readers.items()
                     if self._matches_request(
                         candidate,
                         base_url=base_url,
@@ -4675,15 +5450,24 @@ class ObserveRegistry:
                         protocols=protocols,
                         expected_session_id=expected_session_id,
                         expected_agent_id=expected_agent_id,
+                        expected_node=expected_node,
                     )
                 ]
                 if len(matches) == 1:
-                    return matches[0]
+                    matched_key, matched_reader = matches[0]
+                    if hasattr(self._readers, "move_to_end"):
+                        self._readers.move_to_end(matched_key)
+                    if acquire_active:
+                        mark_active = getattr(matched_reader, "mark_active", None)
+                        if callable(mark_active):
+                            mark_active(mount_epoch=mount_epoch)
+                    return matched_reader
                 if len(matches) > 1:
                     raise RuntimeError(
                         f"ambiguous observed session for {name}; "
                         "stable agentId and sessionId are required"
                     )
+            evicted = self._evict_overflow_locked()
             # Reserve validity before the constructor starts its receiver thread.
             active = threading.Event()
             active.set()
@@ -4699,6 +5483,8 @@ class ObserveRegistry:
             }
             if initial_last_stream_id is not None:
                 reader_kwargs["initial_last_stream_id"] = initial_last_stream_id
+            if expected_node is not None:
+                reader_kwargs["expected_node"] = expected_node
             reader = ObserveReader(
                 base_url,
                 headers,
@@ -4707,8 +5493,122 @@ class ObserveRegistry:
             )
             reader._source_active = active
             reader.source_generation = generation
+            if acquire_active:
+                mark_active = getattr(reader, "mark_active", None)
+                if callable(mark_active):
+                    mark_active(mount_epoch=mount_epoch)
+            else:
+                mark_parked = getattr(reader, "mark_parked", None)
+                if callable(mark_parked):
+                    mark_parked()
+                else:
+                    setattr(reader, "_parked", True)
             self._readers[key] = reader
-            return reader
+        for old_reader in evicted:
+            self._invalidate_reader(old_reader)
+            release = getattr(old_reader, "release_buffers", None)
+            if callable(release):
+                release()
+        return reader
+
+    def reap_parked(self) -> int:
+        """Evict any positively parked idle unleased readers above capacity."""
+        with self._lock:
+            evicted = self._evict_overflow_locked(reserve_slot=False)
+        for old_reader in evicted:
+            self._invalidate_reader(old_reader)
+            release = getattr(old_reader, "release_buffers", None)
+            if callable(release):
+                release()
+        return len(evicted)
+
+    def park(
+        self,
+        name: str,
+        expected_session_id: str | None = None,
+        expected_agent_id: str | None = None,
+        base_url: str | None = None,
+        *,
+        expected_source_generation: str | None = None,
+        expected_mount_epoch: int | None = None,
+        expected_node: str | None = None,
+    ) -> bool:
+        """Mark one matching reader as positively parked and reap parked overflow.
+
+        ``expected_node`` selects a peer reader; absent means the local reader.
+        """
+        norm_node = expected_node.strip().lower() if isinstance(expected_node, str) and expected_node.strip() else None
+        evicted: list[ObserveReader] = []
+        parked_any = False
+        with self._lock:
+            if (
+                expected_source_generation is not None
+                and expected_source_generation != self.source_generation
+            ):
+                return False
+            require_unbound = (
+                expected_agent_id is None and expected_session_id is None
+            )
+            matches = [
+                (key, reader)
+                for key, reader in self._readers.items()
+                if (
+                    (
+                        expected_agent_id is not None
+                        and expected_session_id is not None
+                    )
+                    or reader.name == name
+                )
+                and (
+                    not require_unbound
+                    or (
+                        getattr(reader, "expected_agent_id", None) is None
+                        and getattr(reader, "expected_session_id", None) is None
+                    )
+                )
+                and (
+                    expected_session_id is None
+                    or getattr(reader, "expected_session_id", None)
+                    == expected_session_id
+                )
+                and (
+                    expected_agent_id is None
+                    or getattr(reader, "expected_agent_id", None)
+                    == expected_agent_id
+                )
+                and (
+                    base_url is None
+                    or getattr(reader, "_base_url", None) == base_url
+                )
+                and getattr(reader, "expected_node", None) == norm_node
+            ]
+            if not matches:
+                return False
+            if len(matches) > 1:
+                raise RuntimeError(
+                    f"ambiguous observed session for {name}; "
+                    "stable agentId and sessionId are required"
+                )
+            _key, reader = matches[0]
+            if (
+                expected_source_generation is not None
+                and getattr(reader, "source_generation", None) != expected_source_generation
+            ):
+                return False
+            mark_parked = getattr(reader, "mark_parked", None)
+            if callable(mark_parked):
+                if not mark_parked(expected_mount_epoch=expected_mount_epoch):
+                    return False
+            else:
+                setattr(reader, "_parked", True)
+            parked_any = True
+            evicted = self._evict_overflow_locked(reserve_slot=False)
+        for old_reader in evicted:
+            self._invalidate_reader(old_reader)
+            release = getattr(old_reader, "release_buffers", None)
+            if callable(release):
+                release()
+        return parked_any
 
     def stop(
         self,
@@ -4716,7 +5616,10 @@ class ObserveRegistry:
         expected_session_id: str | None = None,
         expected_agent_id: str | None = None,
         base_url: str | None = None,
+        *,
+        expected_node: str | None = None,
     ) -> None:
+        norm_node = expected_node.strip().lower() if isinstance(expected_node, str) and expected_node.strip() else None
         with self._lock:
             require_unbound = (
                 expected_agent_id is None and expected_session_id is None
@@ -4752,6 +5655,7 @@ class ObserveRegistry:
                     base_url is None
                     or getattr(reader, "_base_url", None) == base_url
                 )
+                and getattr(reader, "expected_node", None) == norm_node
             ]
             if not matches:
                 return
@@ -4763,7 +5667,9 @@ class ObserveRegistry:
             key, reader = matches[0]
             self._readers.pop(key, None)
         if reader is not None:
-            self._invalidate_reader(reader)
+            defer = getattr(reader, "defer_stop_until_unleased", None)
+            if not (callable(defer) and defer()):
+                self._invalidate_reader(reader)
 
     def stop_reader(self, target_reader: ObserveReader) -> bool:
         removed = False
@@ -4779,7 +5685,9 @@ class ObserveRegistry:
                         removed = True
                         break
         if removed:
-            self._invalidate_reader(target_reader)
+            defer = getattr(target_reader, "defer_stop_until_unleased", None)
+            if not (callable(defer) and defer()):
+                self._invalidate_reader(target_reader)
         return removed
 
     def rename(
@@ -4832,6 +5740,9 @@ class ObserveRegistry:
             self._readers.clear()
         for reader in readers:
             self._invalidate_reader(reader)
+            release = getattr(reader, "release_buffers", None)
+            if callable(release):
+                release()
 
 
 # -- developer-event bus (reserved sys.* topics over the AG-UI socket) --------

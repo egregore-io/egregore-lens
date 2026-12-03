@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import { Gauge, KeyRound, List, Plus, Route, Server, Trash2, Users } from "lucide-react";
+import { Gauge, KeyRound, Plus, Route, Trash2, Users } from "lucide-react";
 import { Button } from "@/ui/design/primitives";
 import { useNavigation, type ExtensionSurfaceRenderProps } from "@/ui/extensions/host";
 import { parseActiveProviderAgentsResult, useUsage, type ActiveProviderAgent, type UsageProvider } from "@/ports/usage/UsagePort";
 import { useAccountLogin } from "./AccountLogin";
 import { AccountSwitch, Seen, UsageDetails } from "./UsageDetails";
-import { localLabel, profiles, proxyView, readingStatus, useUsageClock, type ProxySection, type UsageData } from "./usagePresentation";
+import { UsageProviderMark } from "./UsageProviderMark";
+import { cliManagerView, countCliManagerAlerts, localLabel, profiles, readingStatus, useUsageClock, type ProxySection, type UsageData } from "./usagePresentation";
 import "./usage.css";
 
 const AGENT_PRESENCE_LABELS: Readonly<Record<string, string>> = {
@@ -33,7 +34,7 @@ type AgentCheckState =
   | { status: "unavailable" };
 
 function VendorAccounts({ provider, usage, now }: {provider: UsageProvider; usage: UsageData; now: number}) {
-  const { name, mark, source } = profiles[provider];
+  const { name, source } = profiles[provider];
   const accounts = usage.accounts.filter(a => a.provider === provider);
   const login = useAccountLogin(provider, usage);
   const [remove, setRemove] = useState<{slot: number; version: string | null} | null>(null);
@@ -95,7 +96,7 @@ function VendorAccounts({ provider, usage, now }: {provider: UsageProvider; usag
     || agentCheck.status === "checking"
     || (provider === "claude" && agentCheck.status === "unavailable" && !acknowledgeUnknown);
   return <section className="usage-group" aria-label={name}>
-    <h3><span className="usage-mark">{mark}</span>{name}<small>{accounts.filter(a => a.connected).length}</small>
+    <h3><UsageProviderMark provider={provider} size={15} />{name}<small>{accounts.filter(a => a.connected).length}</small>
       <Button className="usage-trailing" size="xs" variant="outline" disabled={login.busy || busy}
         onClick={e => void login.start(e.currentTarget)}><Plus />Add account</Button></h3>
     {login.editor}
@@ -195,31 +196,132 @@ function Accounts({usage, now}: {usage: UsageData; now: number}) {
   </>;
 }
 
-export function CliProxyPage({ section, onSection }: { section: ProxySection; onSection: (s: ProxySection) => void }) {
-  const usage = useUsage();
-  const now = useUsageClock();
-  return <div className="usage-page"><div className="usage-page-inner">
-    <h1>CLI Proxy</h1>
-    <div className="usage-page-columns">
-      <nav className="usage-nav" aria-label="CLI Proxy sections">
-        <button type="button" aria-current={section === "accounts" ? "page" : undefined} onClick={() => onSection("accounts")}>
-          <Users />Accounts <small>{usage.accounts.filter(a => a.connected).length}</small></button>
-        <button type="button" aria-current={section === "usage" ? "page" : undefined} onClick={() => onSection("usage")}><Gauge />Usage and quotas</button>
-        {([{ name: "Routing", Icon: Route }, { name: "Proxy", Icon: Server }, { name: "Logs", Icon: List }]).map(({ name, Icon }) =>
-          <button type="button" key={name} disabled><Icon />{name} <small>later</small></button>)}
-      </nav>
-      <section className="usage-page-body">
-        <header><h2>{section === "accounts" ? "Accounts" : "Usage and quotas"}</h2>
-          {section === "usage" && <small>% of allowance left · 100% is full</small>}</header>
-        {section === "accounts" ? <Accounts usage={usage} now={now} /> : <UsageDetails usage={usage} now={now} />}
-      </section>
+function FailoverRoutingHeld() {
+  return (
+    <div className="usage-routing-held" role="note">
+      <div className="usage-routing-held-head">
+        <Route size={15} aria-hidden="true" />
+        <strong>Not available yet</strong>
+        <span className="usage-routing-badge">Soon</span>
+      </div>
+      <p className="usage-muted">
+        Automatic 5-hour overflow failover, provider fallback rules, and per-account routing toggles are not available yet.
+      </p>
+      <p className="usage-muted">
+        Use <strong>Accounts</strong> to manage harness sign-ins and include accounts in usage monitoring, or <strong>Allowance Windows</strong> to track quotas and alert thresholds.
+      </p>
     </div>
-  </div></div>;
+  );
 }
 
-export function CliProxySurface({ contract, pane, updateParams }: ExtensionSurfaceRenderProps) {
+function normalizeSection(raw: unknown): ProxySection {
+  if (raw === "usage" || raw === "routing") return raw;
+  return "accounts";
+}
+
+export function CliManagerPage({
+  section,
+  onSection,
+  showInlineNav = false,
+}: {
+  section: ProxySection;
+  onSection: (s: ProxySection) => void;
+  showInlineNav?: boolean;
+}) {
+  const usage = useUsage();
+  const now = useUsageClock();
+  const connectedCount = usage.accounts.filter((a) => a.connected).length;
+  const alertCount = countCliManagerAlerts(usage, now);
+  const hasObservedReading = usage.accounts.some(
+    (a) => a.enabled && a.observed_at !== null && a.windows.length > 0,
+  );
+
+  const sectionHeading =
+    section === "accounts"
+      ? "Accounts"
+      : section === "usage"
+        ? "Allowance Windows"
+        : "Failover Routing";
+
+  return (
+    <div className={`usage-page${showInlineNav ? "" : " is-solo"}`}>
+      <div className="usage-page-inner">
+        <header className="usage-page-hero">
+          <div>
+            <h1>CLI Manager</h1>
+            <p>Local harness authentication, rolling allowance windows, and usage alerts.</p>
+          </div>
+          <span
+            className="usage-hero-pill"
+            data-tone={
+              alertCount > 0 ? "warn" : hasObservedReading ? "good" : "muted"
+            }
+          >
+            {alertCount > 0
+              ? `${alertCount} ${alertCount === 1 ? "alert" : "alerts"}`
+              : hasObservedReading
+                ? "No current alerts"
+                : "No readings yet"}
+          </span>
+        </header>
+        <div className={`usage-page-columns${showInlineNav ? "" : " is-solo"}`}>
+          {showInlineNav ? (
+            <nav className="usage-nav" aria-label="CLI Manager sections">
+              <button
+                type="button"
+                aria-current={section === "accounts" ? "page" : undefined}
+                onClick={() => onSection("accounts")}
+              >
+                <Users />
+                Accounts <small>{connectedCount}</small>
+              </button>
+              <button
+                type="button"
+                aria-current={section === "usage" ? "page" : undefined}
+                onClick={() => onSection("usage")}
+              >
+                <Gauge />
+                Allowance Windows
+                {alertCount > 0 ? (
+                  <small className="usage-nav-warn">{alertCount} low</small>
+                ) : null}
+              </button>
+              <button
+                type="button"
+                aria-current={section === "routing" ? "page" : undefined}
+                onClick={() => onSection("routing")}
+              >
+                <Route />
+                Failover Routing <small>Soon</small>
+              </button>
+            </nav>
+          ) : null}
+          <section className="usage-page-body">
+            <header>
+              <h2>{sectionHeading}</h2>
+              {section === "usage" && (
+                <small>% of allowance left · 100% is full</small>
+              )}
+            </header>
+            {section === "accounts" ? (
+              <Accounts usage={usage} now={now} />
+            ) : section === "usage" ? (
+              <UsageDetails usage={usage} now={now} />
+            ) : (
+              <FailoverRoutingHeld />
+            )}
+          </section>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export const CliProxyPage = CliManagerPage;
+
+export function CliManagerSurface({ contract, pane, updateParams }: ExtensionSurfaceRenderProps) {
   const navigation = useNavigation();
-  const section = (contract.params ?? pane.params)?.section === "usage" ? "usage" : "accounts";
+  const section = normalizeSection((contract.params ?? pane.params)?.section);
   const surfaceRegionId = contract.chrome?.regionId ?? pane?.slot ?? "main";
   const inMain =
     surfaceRegionId === "main" &&
@@ -234,7 +336,15 @@ export function CliProxySurface({ contract, pane, updateParams }: ExtensionSurfa
       }
       return;
     }
-    navigation.to(proxyView(next));
+    navigation.to(cliManagerView(next));
   };
-  return <CliProxyPage section={section} onSection={selectSection} />;
+  return (
+    <CliManagerPage
+      section={section}
+      onSection={selectSection}
+      showInlineNav={!inMain}
+    />
+  );
 }
+
+export const CliProxySurface = CliManagerSurface;

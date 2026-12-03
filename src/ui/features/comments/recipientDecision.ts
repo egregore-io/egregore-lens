@@ -24,6 +24,12 @@ export type RecipientDecision = {
   targets: readonly CommentDeliveryTarget[] | undefined;
   note: string | null;
   registers: boolean;
+  /**
+   * Of `targets`, the agents this send adds to a thread that already has
+   * recipients (an @mention of a linked agent not on it, T-968). Absent: all
+   * of `targets` join when `registers`, none otherwise.
+   */
+  joins?: readonly CommentDeliveryTarget[];
 };
 
 export const SAVE_ONLY: RecipientDecision = { targets: [], note: null, registers: false };

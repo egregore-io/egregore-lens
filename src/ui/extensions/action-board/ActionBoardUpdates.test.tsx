@@ -386,7 +386,7 @@ describe("Open ticket section order and empty Discussion single-line collapse", 
     );
 
     expect(await screen.findByText("Kickoff update")).toBeTruthy();
-    expect(await screen.findByText("No questions")).toBeTruthy();
+    expect(await screen.findByText("No comments yet.")).toBeTruthy();
 
     const descEl = screen.getByText("Detailed parent description text");
     const subtasksEl = screen.getByText("Subtasks");
@@ -397,14 +397,10 @@ describe("Open ticket section order and empty Discussion single-line collapse", 
     expect(subtasksEl.compareDocumentPosition(updatesEl) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(updatesEl.compareDocumentPosition(discussionEl) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
-    // Collapsed empty discussion shows Ask button and hides textarea
-    const askBtn = screen.getByRole("button", { name: /^Ask$/i });
-    expect(screen.queryByRole("textbox", { name: /Start a comment thread/i })).toBeNull();
-    expect(container.querySelector("textarea")?.closest("[hidden]")).toBeTruthy();
-    expect(within(discussionEl.closest("section")!).getByText("No questions")).toBeTruthy();
-
-    // Clicking Ask expands the Discussion composer
-    fireEvent.click(askBtn);
+    // A-135/A-136 (v27): an empty Discussion says "No comments yet" and its composer is always in view.
+    expect(within(discussionEl.closest("section")!).getByText("No comments yet.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Ask$/i })).toBeNull();
+    expect(container.querySelector("textarea")?.closest("[hidden]")).toBeNull();
     expect(await screen.findByRole("textbox", { name: /Start a comment thread/i })).toBeTruthy();
   });
 });

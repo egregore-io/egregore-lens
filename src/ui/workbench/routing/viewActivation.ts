@@ -9,16 +9,15 @@ import {
   type ViewSlotLocks,
 } from "@/stores/workbench/layout";
 import { uiDebug } from "@/lib/uiLog";
-import { useWindowPort } from "@/stores/workbench/windows";
 import {
   createPaneInputForContribution,
-  findWorkbenchPaneByContributionId,
   getWorkbenchView,
   paneInputsForViewComposition,
   paneContributionIdForPane,
   surfaceOpenInputForViewSeed,
   viewCompositionForView,
   type WorkbenchLayoutState,
+  type WorkbenchPane,
   type WorkbenchSlotId,
   type WorkbenchViewComposition,
   type SurfaceOpenInput,
@@ -358,12 +357,11 @@ export function requestWorkbenchViewDeactivation(viewId: string): void {
 }
 
 export function useWorkbenchViewActivationEvents(): void {
-  const windows = useWindowPort();
   const layout = useLayoutPort();
-  // Port identities change with every layout state update; the handlers read
+  // Port identity changes with every layout state update; the handlers read
   // through this ref so the window listeners register exactly once.
-  const portsRef = useRef({ layout, windows });
-  portsRef.current = { layout, windows };
+  const layoutRef = useRef(layout);
+  layoutRef.current = layout;
 
   // Reload guard. Locks live in memory and activation only happens on user
   // action, so a reload while a takeover view is up would otherwise leave
@@ -393,7 +391,8 @@ export function useWorkbenchViewActivationEvents(): void {
       );
       writeRestoreSnapshot(null);
       setActiveViewSlotLocks({});
-      if (windows.slots.left.length === 0) {
+      const leftPanes = layout.state.regions.left.leftPanes ?? [];
+      if (leftPanes.length === 0) {
         const restoredInputs = (
           snapshot.leftPaneContributions.length
             ? snapshot.leftPaneContributions
@@ -402,7 +401,7 @@ export function useWorkbenchViewActivationEvents(): void {
           .map((contributionId) => createPaneInputForContribution(contributionId))
           .filter((input): input is NonNullable<typeof input> => input !== null)
           .map((input) => ({ ...input, focus: false, slot: "left" as const }));
-        if (restoredInputs.length > 0) windows.openPanes(restoredInputs, []);
+        if (restoredInputs.length > 0) layout.openLeftRailPanes?.(restoredInputs, []);
       }
       window.dispatchEvent(
         new CustomEvent(WORKBENCH_VIEW_DEACTIVATED_EVENT, {
@@ -424,7 +423,8 @@ export function useWorkbenchViewActivationEvents(): void {
   useEffect(() => {
     const handleActivateView = (event: Event) => {
       if (!(event instanceof CustomEvent)) return;
-      const { layout, windows } = portsRef.current;
+      const layout = layoutRef.current;
+      const readState = () => (layout.getState ? layout.getState() : layout.state);
       const viewId = stringValue(event.detail?.viewId);
       if (!viewId) return;
       const view = getWorkbenchView(viewId);
@@ -452,23 +452,23 @@ export function useWorkbenchViewActivationEvents(): void {
 
       // Snapshot the workspace being displaced — once. Re-activating a view
       // that's already up must not overwrite the real workspace snapshot.
+      const currentState = readState();
+      const currentLeftPanes = currentState.regions.left.leftPanes ?? [];
       if (readRestoreSnapshot() === null) {
         uiDebug("view-activation", "workspace snapshot saved");
         writeRestoreSnapshot({
           viewId,
-          layout: serializeLayout(layout.state),
+          layout: serializeLayout(currentState),
           leftPaneContributions: leftPaneContributionIdsForRestoreSnapshot(
-            windows.slots,
+            { left: currentLeftPanes },
             composition,
           ),
         });
       }
 
-      const paneIdsToClose = (view.closeContributionIds ?? [])
-        .map((contributionId) =>
-          findWorkbenchPaneByContributionId(windows, contributionId),
-        )
-        .filter((pane) => pane != null)
+      const closeIds = new Set(view.closeContributionIds ?? []);
+      const paneIdsToClose = currentLeftPanes
+        .filter((pane) => closeIds.has(paneContributionIdForPane(pane)))
         .map((pane) => pane.id);
       // Locks go live BEFORE the policies run: from this point every layout
       // transition is held to the view's slot contract by the stores.
@@ -488,24 +488,25 @@ export function useWorkbenchViewActivationEvents(): void {
         : null;
       if (focusSurfaceId) layout.focusSurface(focusSurfaceId);
 
-      const paneInputs = paneInputsForViewComposition(composition);
+      const paneInputs = paneInputsForViewComposition(composition).filter(
+        (input) => input.slot === "left",
+      );
       // Tear down the left rail only when the view actually claims left
-      // (its own left panes, or a locked-closed policy). A composed view
-      // that leaves left alone keeps the rail — and keeps the active pane
-      // valid, so nothing falls back to refocusing a chat into main.
+      // (its own left panes, or a locked-closed policy).
       const viewClaimsLeft = compositionClaimsRegion(composition, "left");
       const leftPaneIds = viewClaimsLeft
-        ? windows.slots.left.map((pane) => pane.id)
+        ? (readState().regions.left.leftPanes ?? []).map((pane) => pane.id)
         : [];
       const paneIdsToCloseAll = [...paneIdsToClose, ...leftPaneIds];
       if (paneInputs.length > 0 || paneIdsToCloseAll.length > 0) {
-        windows.openPanes(paneInputs, paneIdsToCloseAll);
+        layout.openLeftRailPanes?.(paneInputs, paneIdsToCloseAll);
       }
     };
 
     const handleDeactivateView = (event: Event) => {
       if (!(event instanceof CustomEvent)) return;
-      const { layout, windows } = portsRef.current;
+      const layout = layoutRef.current;
+      const readState = () => (layout.getState ? layout.getState() : layout.state);
       const viewId = stringValue(event.detail?.viewId);
       if (!viewId) return;
       const view = getWorkbenchView(viewId);
@@ -539,25 +540,10 @@ export function useWorkbenchViewActivationEvents(): void {
       writeRestoreSnapshot(null);
       setActiveViewSlotLocks({});
 
-      const viewPanesToClose = windowPaneIdsForComposition(windows, composition);
-
-      const restoredInputs = (snapshot?.leftPaneContributions ?? [])
-        .map((contributionId) => createPaneInputForContribution(contributionId))
-        .filter((input): input is NonNullable<typeof input> => input !== null)
-        .map((input) => ({ ...input, focus: false, slot: "left" as const }));
-      if (restoredInputs.length > 0) {
-        windows.openPanes(restoredInputs, viewPanesToClose);
-      } else {
-        const projectsInput = createPaneInputForContribution("projects");
-        if (projectsInput) {
-          windows.openPanes(
-            [{ ...projectsInput, focus: false, slot: "left" }],
-            viewPanesToClose,
-          );
-        } else {
-          windows.closePanes(viewPanesToClose);
-        }
-      }
+      const viewPanesToClose = leftPaneIdsForComposition(
+        readState().regions.left.leftPanes ?? [],
+        composition,
+      );
 
       const deactivation = deactivationPlanForComposition(
         composition,
@@ -565,7 +551,39 @@ export function useWorkbenchViewActivationEvents(): void {
       );
       if (deactivation.restoredLayout) {
         layout.restoreLayout(deactivation.restoredLayout);
+        // Legacy pre-Step-5 restore snapshots carried leftPaneContributions
+        // separately without regions.left.leftPanes: ensure the rail is populated.
+        if ((deactivation.restoredLayout.regions.left.leftPanes ?? []).length === 0) {
+          const restoredInputs = (
+            snapshot?.leftPaneContributions.length
+              ? snapshot.leftPaneContributions
+              : ["projects"]
+          )
+            .map((contributionId) => createPaneInputForContribution(contributionId))
+            .filter((input): input is NonNullable<typeof input> => input !== null)
+            .map((input) => ({ ...input, focus: false, slot: "left" as const }));
+          if (restoredInputs.length > 0) {
+            layout.openLeftRailPanes?.(restoredInputs, viewPanesToClose);
+          }
+        }
       } else {
+        const restoredInputs = (snapshot?.leftPaneContributions ?? [])
+          .map((contributionId) => createPaneInputForContribution(contributionId))
+          .filter((input): input is NonNullable<typeof input> => input !== null)
+          .map((input) => ({ ...input, focus: false, slot: "left" as const }));
+        if (restoredInputs.length > 0) {
+          layout.openLeftRailPanes?.(restoredInputs, viewPanesToClose);
+        } else {
+          const projectsInput = createPaneInputForContribution("projects");
+          if (projectsInput) {
+            layout.openLeftRailPanes?.(
+              [{ ...projectsInput, focus: false, slot: "left" }],
+              viewPanesToClose,
+            );
+          } else {
+            layout.closeLeftRailPanes?.(viewPanesToClose);
+          }
+        }
         const fallback = deactivation.fallback;
         layout.replaceRegionSurface("main", {
           ...fallback.mainSurface,
@@ -706,8 +724,8 @@ function compositionClaimsRegion(
   );
 }
 
-function windowPaneIdsForComposition(
-  windows: ReturnType<typeof useWindowPort>,
+function leftPaneIdsForComposition(
+  leftPanes: readonly WorkbenchPane[],
   composition: WorkbenchViewComposition,
 ): string[] {
   const exactIds = new Set<string>();
@@ -725,7 +743,7 @@ function windowPaneIdsForComposition(
     exactIds.add(surface.surfaceId);
     if (surface.contributionId) contributionIds.add(surface.contributionId);
   }
-  return windows.slots.left
+  return leftPanes
     .filter(
       (pane) =>
         exactIds.has(pane.id) ||

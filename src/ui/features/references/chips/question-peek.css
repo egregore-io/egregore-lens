@@ -21,5 +21,5 @@
   .lens-question-reply input { flex: 1; min-width: 0; padding: 4px 0; background: transparent; }
   .lens-question-reply button svg, .lens-question-sent svg { width: 14px; height: 14px; }
   .lens-question-sent { padding: 4px 12px; color: var(--lens-good); }
-  .lens-question-complex { max-height: 45vh; overflow: auto; }
+  .lens-question-composer { padding: 6px 12px 8px; }
 }

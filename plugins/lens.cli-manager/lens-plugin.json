@@ -1,0 +1,44 @@
+{
+  "id": "lens.cli-manager",
+  "name": "CLI Manager",
+  "logo": "assets/logo.svg",
+  "version": "0.1.0",
+  "description": "Manage local CLI harness accounts, rolling allowance windows, usage thresholds, and agent alerts.",
+  "kernel": ">=1 <2",
+  "contributes": {
+    "surfaces": [
+      {
+        "id": "cli-manager",
+        "label": "CLI Manager",
+        "slot": "main",
+        "chrome": "main",
+        "headerInset": "offset",
+        "restorableParams": [
+          "section"
+        ]
+      }
+    ],
+    "rail": [
+      {
+        "id": "cli-manager-nav",
+        "placement": "takeover",
+        "label": "CLI Manager"
+      },
+      {
+        "id": "cli-manager-usage-strip",
+        "placement": "footer",
+        "label": "Usage"
+      }
+    ],
+    "commands": [
+      {
+        "id": "open-cli-manager",
+        "title": "CLI Manager: Open"
+      }
+    ]
+  },
+  "capabilities": [],
+  "activation": [
+    "onSurface:cli-manager"
+  ]
+}

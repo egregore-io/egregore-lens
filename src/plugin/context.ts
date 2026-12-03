@@ -65,11 +65,18 @@ export interface SurfaceRenderProps {
    * header contributions) on active-ness — inactive surfaces stay mounted.
    */
   active: boolean;
+  /**
+   * True when the surface is seated in the main workspace region (not docked
+   * in a side rail, floating window, or native popout). Lets surfaces adapt
+   * their internal layout when their contextual left rail is active.
+   */
+  inMain?: boolean;
 }
 
 /** Props every rail-section renderer receives (v1 minimal). */
 export interface RailRenderProps {
-  // TODO P1-7: align rail render props with the builtin rail contract.
+  /** Active surface params when rendered as a takeover rail for a surface. */
+  params?: Params;
 }
 
 /** A surface renderer — plain React component receiving `SurfaceRenderProps`. */

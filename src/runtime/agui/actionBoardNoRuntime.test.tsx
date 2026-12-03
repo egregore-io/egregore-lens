@@ -77,9 +77,10 @@ describe("Action Board with no runtime", () => {
     expect(screen.queryByRole("tab", { name: "QA" })).toBeNull();
   });
 
-  it("Projects view reads no projects without a runtime and says they are unavailable", async () => {
+  // Adapted (iteration 2, C-094): the Projects view is retired from the board
+  // (Projects Center is its own destination); an old route opens the List.
+  it("opens the List for an old Projects view route, with no outline", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    listProjects.mockClear();
     function ProjectsBoard() {
       const [params, setParams] = useState<Record<string, unknown>>({ view: "projects" });
       const update = (patch: Record<string, unknown>) => setParams((current) => ({ ...current, ...patch }));
@@ -94,13 +95,8 @@ describe("Action Board with no runtime", () => {
       );
     }
     render(<ProjectsBoard />);
-    const outline = await screen.findByRole("region", { name: "Projects outline" });
-    expect(within(outline).getByText("Projects are not available in this window.")).toBeTruthy();
-    expect(within(outline).getByText("Tracks are not available in this window.")).toBeTruthy();
     await flush();
-    // Only the surface's own one-shot read (list colours, the assistant) used
-    // the global door; the outline's projects source read nothing.
-    expect(listProjects).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("region", { name: "Projects outline" })).toBeNull();
   });
 
   it("shows the task detail with comments and tracks marked unavailable", async () => {

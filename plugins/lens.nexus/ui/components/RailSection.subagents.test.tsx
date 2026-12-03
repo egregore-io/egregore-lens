@@ -7,10 +7,12 @@ import { makeRailSection } from "./RailSection";
 
 afterEach(cleanup);
 
+const GATEWAY = "http://nexus.test";
+
 function makeSnapshot(withSubagents: boolean): NexusSnapshot {
   const now = Date.now();
   return {
-    status: { configured: true, connected: true },
+    status: { configured: true, connected: true, gatewayUrl: GATEWAY },
     threads: [],
     members: [
       {
@@ -108,9 +110,11 @@ describe("RailSection AgentRow subagents badge", () => {
     expect(screen.getByText("12s")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: /dexter/i }));
+    // A row opens only against the connected Gateway it was drawn from (be5a35be).
     expect(openAgentSession).toHaveBeenCalledWith("dexter", {
       agentId: "a_dexter",
       sessionId: "s_dexter",
+      gatewayUrl: GATEWAY,
     });
   });
 });

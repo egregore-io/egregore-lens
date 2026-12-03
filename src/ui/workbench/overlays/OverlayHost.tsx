@@ -1,14 +1,27 @@
 import { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
+import { cn } from "@/lib/utils";
 import {
   closeOverlay,
+  consumeSkipOverlayFocusRestore,
+  peekTopModalOverlay,
+  registerOverlayHostMount,
   useOverlays,
+  type CloseOverlayOptions,
+  type OverlayInstance,
 } from "@/stores/workbench/overlays/overlayStore";
-import { useLayoutPort } from "@/stores/workbench/layout";
+import { useLayoutPortOptional } from "@/stores/workbench/layout";
 import { resolveRegionExit } from "@/ui/workbench/contracts";
 import { assertOverlayHostSingleton } from "@/ui/workbench/contracts/conformanceGate";
-import { getOverlay, getDismissal } from "./overlayRegistry";
-import { buildEscapeCoordinator } from "./escapeCoordinator";
+import { ReferenceTicketOpener } from "@/ui/features/references/chips/referenceOverlay";
+import {
+  getDismissal,
+  getOverlay,
+  getOverlayBandMeta,
+  type OverlayComponent,
+  type OverlayDismissal,
+} from "./overlayRegistry";
+import { buildEscapeCoordinator, isTopModalLayer } from "./escapeCoordinator";
 import "./overlays.css";
 
 // L7 I1 — single-mount counter. OverlayHost owns the one escape coordinator over
@@ -16,32 +29,122 @@ import "./overlays.css";
 // and break singleton de-dupe + escape precedence. The assert fires on mount.
 let overlayHostMountCount = 0;
 
+function findOverlayBandElement(overlayId: string): HTMLElement | null {
+  if (typeof document === "undefined") return null;
+  const bands = document.querySelectorAll<HTMLElement>("[data-overlay-id]");
+  for (const band of bands) {
+    if (band.dataset.overlayId === overlayId) return band;
+  }
+  return null;
+}
+
+function OverlayBandItem({
+  instance,
+  Component,
+  dismissal,
+  bandClassName,
+  bandPlacement,
+  isTop,
+  close,
+}: {
+  instance: OverlayInstance;
+  Component: OverlayComponent<OverlayInstance["ref"]["kind"]>;
+  dismissal: OverlayDismissal | null;
+  bandClassName?: string;
+  bandPlacement?: "center" | "sheet";
+  isTop: boolean;
+  close: (options?: CloseOverlayOptions) => void;
+}) {
+  const bandRef = useRef<HTMLDivElement | null>(null);
+  const returnFocusRef = useRef<HTMLElement | null>(instance.returnFocusTo ?? null);
+  if (instance.returnFocusTo !== undefined) {
+    returnFocusRef.current = instance.returnFocusTo;
+  }
+
+  // Centralized focus restoration on modal unmount:
+  // - skipped when the close explicitly suppressed focus restore (navigation / origin return)
+  // - skipped when focus was already moved intentionally to another interactive element
+  // - if another modal remains on top of the stack, restores only when the trigger lives
+  //   inside that now-top modal (e.g. closing a Decision dialog over a Ticket pop-up).
+  useEffect(() => {
+    const id = instance.id;
+    return () => {
+      if (consumeSkipOverlayFocusRestore(id)) return;
+      const target = returnFocusRef.current;
+      if (!target || !target.isConnected) return;
+      const active = document.activeElement;
+      const band = bandRef.current;
+      const focusEligible =
+        !active ||
+        active === document.body ||
+        active === document.documentElement ||
+        (band !== null && band.contains(active));
+      if (!focusEligible) return;
+      const remainingTop = peekTopModalOverlay();
+      if (remainingTop) {
+        const topBand = findOverlayBandElement(remainingTop.id);
+        if (!topBand || !topBand.contains(target)) return;
+      }
+      target.focus({ preventScroll: true });
+    };
+  }, [instance.id]);
+
+  // Fence scrim dismissal strictly to the true topmost modal band (same top
+  // witness used by Escape and focus trapping) so background bands cannot
+  // dismiss out of order.
+  const handleBackdropDismiss = dismissal?.backdrop
+    ? (event: { target: EventTarget | null; currentTarget: EventTarget | null }) => {
+        if (event.target === event.currentTarget && isTopModalLayer(instance.id)) {
+          close();
+        }
+      }
+    : undefined;
+
+  return (
+    <div
+      ref={bandRef}
+      className={cn("lens-overlay-band", bandClassName)}
+      data-band={instance.band}
+      data-overlay-kind={instance.ref.kind}
+      data-overlay-id={instance.id}
+      data-overlay-top={isTop ? "true" : "false"}
+      {...(bandPlacement ? { "data-placement": bandPlacement } : {})}
+      onMouseDown={handleBackdropDismiss}
+      onPointerDown={handleBackdropDismiss}
+    >
+      <Component
+        overlayRef={instance.ref}
+        close={close}
+        overlayId={instance.id}
+      />
+    </div>
+  );
+}
+
 /**
- * OverlayHost renders all open overlays into portals on document.body.
- * It owns the single Escape-key coordinator (host modal overlays & registered
- * portaled dialogs first → floating workbench windows second → active takeover
- * exit third → non-takeover exclusive region exit fourth). The coordinator is
- * always armed — it does not gate on whether overlays are currently open, so
- * Escape can fall through to a region exit even with an empty overlay stack.
+ * OverlayHost is the single centralized modal host for the entire workbench.
+ * It renders all open modal overlays (Command Palette, Session Search, Create
+ * Project, Action Board Ticket Pop-up, Reference Overlays, Overview Decision
+ * Pop-up) into portals on document.body, owns the single Escape-key coordinator,
+ * centralizes scrim/backdrop dismissal, and restores focus to trigger origins.
  *
- * Backdrop-click dismissal is also centralized here: when an overlay's
- * `dismissal.backdrop` is true, clicking the `.lens-overlay-band` wrapper
- * (outside the modal panel) closes it. Individual overlays must NOT add their
- * own backdrop `onMouseDown` handler — the host owns this invariant.
+ * Floating pop-outs live in LayoutStore (FloatingSurfaceLayer); Hover Peeks
+ * (ReferencePeek) live in their own transient pointer-preview layer.
  *
  * Mount this once at the App root, as a sibling of ToastHost / ControlRequestsHost.
- * It renders null when the stack is empty.
  */
 export function OverlayHost() {
   const stack = useOverlays();
-  const layout = useLayoutPort();
+  const layout = useLayoutPortOptional();
 
   // L7 I1 — fail loud if a second OverlayHost is mounted (e.g. by a feature that
-  // re-creates the chrome). The counter is balanced on unmount.
+  // re-creates the chrome). The counter and host-mount registration balance on unmount.
   useEffect(() => {
     overlayHostMountCount += 1;
     assertOverlayHostSingleton("OverlayHost", overlayHostMountCount > 1);
+    const releaseHost = registerOverlayHostMount();
     return () => {
+      releaseHost();
       overlayHostMountCount -= 1;
     };
   }, []);
@@ -54,12 +157,14 @@ export function OverlayHost() {
 
   // Single, always-armed Escape coordinator. No dependency on stack.length —
   // the coordinator itself reads overlay + takeover state at event time.
-  // Pass a getter for non-takeover exclusive exits so step 3 of the precedence
+  // Pass a getter for non-takeover exclusive exits so step 4 of the precedence
   // can invoke the active exclusive region's exit when no takeover is present.
   useEffect(() => {
     function getExclusiveRegionExit(): (() => void) | null {
+      const currentLayout = layoutRef.current;
+      if (!currentLayout) return null;
       const { state, closeSurface, replaceRegionSurface, openSurface } =
-        layoutRef.current;
+        currentLayout;
 
       // Resolve the exit only for the ACTIVE/focused region. Scanning all
       // regions in insertion order would fire the exit of an inactive exclusive
@@ -70,13 +175,13 @@ export function OverlayHost() {
       if (!surface) return null;
       if (surface.regionClaim !== "exclusive") return null;
       if (!surface.exit) return null;
-      // If exit is deactivate-view the takeover step (step 2) already covers
-      // it; skip to avoid double-firing.
+      // If exit is deactivate-view the takeover step already covers it; skip to
+      // avoid double-firing.
       if (surface.exit.kind === "deactivate-view") return null;
 
       const ports = {
         deactivateView: () => {
-          /* covered by step 2 */
+          /* covered by takeover step */
         },
         closeSurface,
         replaceRegionSurface: (regionId: string, base: Parameters<typeof replaceRegionSurface>[1]) =>
@@ -92,49 +197,56 @@ export function OverlayHost() {
     return buildEscapeCoordinator({ getExclusiveRegionExit });
   }, []);
 
-  if (stack.length === 0) return null;
+  const bands =
+    stack.length > 0 && typeof document !== "undefined"
+      ? createPortal(
+          <>
+            {stack.map((instance, index) => {
+              // The registry stores components typed to the full OverlayRef union, so
+              // `overlayRef={instance.ref}` (an OverlayRef) is directly assignable —
+              // no cast needed. The prop is NOT named `ref` (React reserves that).
+              const Component = getOverlay(instance.ref.kind);
+              if (!Component) {
+                // L7 I4 makes this unreachable in normal flow: openOverlay hard-rejects
+                // unregistered kinds before they reach the stack. Throw on drift so a
+                // registry/state desync never silently renders nothing.
+                throw new Error(
+                  `[overlay-gate] OverlayHost: instance kind "${instance.ref.kind}"` +
+                    ` has no registered component but reached the render stack.` +
+                    ` This is a registry/state desync — the I4 gate should have rejected it at openOverlay.`,
+                );
+              }
+
+              const dismissal = getDismissal(instance.ref.kind);
+              const bandMeta = getOverlayBandMeta(instance.ref.kind);
+              const close = (options?: CloseOverlayOptions) =>
+                closeOverlay(instance.id, options);
+
+              // All modal bands render as keyed siblings inside ONE document.body
+              // portal so reordering a replaced singleton reorders the real DOM
+              // nodes in lockstep with the stack (paint order === Escape order).
+              return (
+                <OverlayBandItem
+                  key={instance.id}
+                  instance={instance}
+                  Component={Component}
+                  dismissal={dismissal}
+                  isTop={index === stack.length - 1}
+                  {...(bandMeta?.bandClassName ? { bandClassName: bandMeta.bandClassName } : {})}
+                  {...(bandMeta?.bandPlacement ? { bandPlacement: bandMeta.bandPlacement } : {})}
+                  close={close}
+                />
+              );
+            })}
+          </>,
+          document.body,
+        )
+      : null;
 
   return (
     <>
-      {stack.map((instance) => {
-        // The registry stores components typed to the full OverlayRef union, so
-        // `overlayRef={instance.ref}` (an OverlayRef) is directly assignable —
-        // no cast needed. The prop is NOT named `ref` (React reserves that).
-        const Component = getOverlay(instance.ref.kind);
-        if (!Component) {
-          // L7 I4 makes this unreachable in normal flow: openOverlay hard-rejects
-          // unregistered kinds before they reach the stack. Throw on drift so a
-          // registry/state desync never silently renders nothing.
-          throw new Error(
-            `[overlay-gate] OverlayHost: instance kind "${instance.ref.kind}"` +
-              ` has no registered component but reached the render stack.` +
-              ` This is a registry/state desync — the I4 gate should have rejected it at openOverlay.`,
-          );
-        }
-
-        const dismissal = getDismissal(instance.ref.kind);
-        const close = () => closeOverlay(instance.id);
-
-        // createPortal's third argument is the React key for reconciliation.
-        return createPortal(
-          <div
-            className="lens-overlay-band"
-            data-band={instance.band}
-            data-overlay-kind={instance.ref.kind}
-            onMouseDown={
-              dismissal?.backdrop
-                ? (event) => {
-                    if (event.target === event.currentTarget) close();
-                  }
-                : undefined
-            }
-          >
-            <Component overlayRef={instance.ref} close={close} />
-          </div>,
-          document.body,
-          instance.id,
-        );
-      })}
+      <ReferenceTicketOpener />
+      {bands}
     </>
   );
 }

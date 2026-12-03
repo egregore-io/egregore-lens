@@ -9,11 +9,16 @@ import {
 import { toast as showToast } from "@/stores/toasts";
 import { fileEditOpenFailureMessage, fileSaveFailureMessage } from "./fileSaveFailure";
 import {
+  clearInFlightTextSave,
   clearRelocatedTextEditSnapshot,
+  getInFlightTextSave,
   isRelocatedSnapshotValidForSession,
   isSurfacePreserving,
   peekRelocatedTextEditSnapshot,
+  registerInFlightTextSave,
   saveRelocatedTextEditSnapshot,
+  settleInFlightTextSave,
+  type InFlightTextSaveRecord,
 } from "./previewPlacement";
 
 /**
@@ -183,19 +188,32 @@ export function useFileEditing({
       return candidate;
     })(),
   );
+  const initialInFlightRef = useRef<InFlightTextSaveRecord | null>(
+    (() => {
+      if (!surfaceId || !isSurfacePreserving(surfaceId)) return null;
+      const candidate = getInFlightTextSave(surfaceId);
+      if (!candidate || candidate.settled) return null;
+      if (!isRelocatedSnapshotValidForSession(candidate.sessionId, sessionId)) return null;
+      if (owner && candidate.owner && candidate.owner !== owner) return null;
+      return candidate;
+    })(),
+  );
   const initial = initialRelocatedRef.current;
+  const initialInFlight = initialInFlightRef.current;
 
   const [editingPath, setEditingPath] = useState<string | null>(
-    () => initial?.editingPath ?? null,
+    () => initial?.editingPath ?? initialInFlight?.editingPath ?? null,
   );
   const [binding, setBinding] = useState<FileEditBinding | null>(
-    () => (initial?.binding as FileEditBinding | null) ?? null,
+    () => ((initial?.binding ?? initialInFlight?.binding) as FileEditBinding | null) ?? null,
   );
-  const [draft, setDraftState] = useState(() => initial?.draft ?? "");
+  const [draft, setDraftState] = useState(
+    () => initial?.draft ?? initialInFlight?.contents ?? "",
+  );
   const [confirmingSave, setConfirmingSave] = useState(
-    () => initial?.confirmingSave ?? false,
+    () => initial?.confirmingSave ?? Boolean(initialInFlight),
   );
-  const [savePending, setSavePending] = useState(false);
+  const [savePending, setSavePending] = useState(() => Boolean(initialInFlight));
   const [opening, setOpening] = useState(false);
   const [error, setError] = useState<string | null>(() => initial?.error ?? null);
   const [openFailure, setOpenFailure] = useState<
@@ -210,8 +228,10 @@ export function useFileEditing({
     () => initial?.keptDrafts ?? [],
   );
   const [attemptId, setAttemptId] = useState(0);
-  const actionIdRef = useRef<string | null>(initial?.actionId ?? null);
-  const savePendingRef = useRef(false);
+  const actionIdRef = useRef<string | null>(
+    initial?.actionId ?? initialInFlight?.actionId ?? null,
+  );
+  const savePendingRef = useRef(Boolean(initialInFlight));
   const openingRef = useRef(false);
   // Every begin, reset and discard moves the edit generation; an async result
   // from an older generation or visit never publishes into the current edit.
@@ -322,6 +342,39 @@ export function useFileEditing({
     setSavePending(false);
     setError(null);
   }, []);
+
+  // Adopt an in-flight text save that was dispatched before a relayout remount
+  // so Save stays locked until it settles and the outcome updates this mount.
+  useEffect(() => {
+    const adopted = initialInFlightRef.current;
+    const sid = surfaceIdRef.current;
+    if (!adopted || !sid) return;
+    const applySettled = () => {
+      if (initialInFlightRef.current !== adopted) return;
+      initialInFlightRef.current = null;
+      clearInFlightTextSave(sid, adopted);
+      if (adopted.outcome === "saved" || adopted.outcome === "uncertain") {
+        reset();
+      } else {
+        actionIdRef.current = null;
+        savePendingRef.current = false;
+        setSavePending(false);
+        setConfirmingSave(false);
+        if (adopted.error) {
+          setError(adopted.error);
+          showToast({ kind: "error", message: adopted.error });
+        }
+      }
+    };
+    if (adopted.settled) {
+      applySettled();
+      return;
+    }
+    adopted.listeners.add(applySettled);
+    return () => {
+      adopted.listeners.delete(applySettled);
+    };
+  }, [reset]);
 
   const emit = useCallback(
     (phase: "intent" | "cancelled", details?: Record<string, unknown>) => {
@@ -499,10 +552,28 @@ export function useFileEditing({
       const gen = editGenRef.current;
       const visitAtStart = visitRef.current;
       const ownerAtStart = ownerRef.current;
+      const sidAtStart = surfaceIdRef.current;
+      const inFlightRecord: InFlightTextSaveRecord | null = sidAtStart
+        ? {
+            editingPath,
+            binding,
+            contents,
+            actionId,
+            owner: ownerAtStart,
+            sessionId: sessionIdRef.current,
+            keepEditing,
+            settled: false,
+            listeners: new Set(),
+          }
+        : null;
+      if (sidAtStart && inFlightRecord) {
+        registerInFlightTextSave(sidAtStart, inFlightRecord);
+      }
       const ownsUi = () => editGenRef.current === gen && visitRef.current === visitAtStart;
       // The succeeded fact reads these details after the save resolves, so a
       // published-but-unconfirmed outcome is recorded on the fact itself.
       const details: Record<string, unknown> = { source: "file-viewer", mode: binding.writer };
+      let failureMessage: string | null = null;
       // Always the binding chosen at begin: a failure keeps it, never switches it.
       const saved = await runTrackedUserAction(
         async () => {
@@ -521,6 +592,7 @@ export function useFileEditing({
           // the inline error nor the global toast. Its fact still completes.
           toast: false,
           setError: (message) => {
+            failureMessage = message;
             if (!ownsUi()) return;
             setError(message);
             showToast({ kind: "error", message });
@@ -528,7 +600,23 @@ export function useFileEditing({
           target: { kind: "file", id: editingPath },
         },
       );
-      if (editGenRef.current !== gen) return "skipped"; // this save belongs to an edit that is gone
+      if (editGenRef.current !== gen) {
+        if (sidAtStart && inFlightRecord) {
+          settleInFlightTextSave(sidAtStart, inFlightRecord, {
+            outcome: saved
+              ? saved.durability === "unknown"
+                ? "uncertain"
+                : "saved"
+              : "failed",
+            savedResult: saved ?? undefined,
+            error: failureMessage,
+          });
+        }
+        return "skipped"; // this save belongs to an edit that is gone
+      }
+      if (sidAtStart && inFlightRecord) {
+        clearInFlightTextSave(sidAtStart, inFlightRecord);
+      }
       if (saved) {
         const uncertain = saved.durability === "unknown";
         const stillOwned = () => ownsUi() && ownerRef.current === ownerAtStart && filePathRef.current === editingPath;

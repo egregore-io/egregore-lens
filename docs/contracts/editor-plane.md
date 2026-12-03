@@ -4,7 +4,7 @@
 
 **Related:** [file-version-recovery.md](./file-version-recovery.md) (C29, file saves), [comment-threads.md](./comment-threads.md) (C39, `file_range` ranges), [comment-threads-ui.md](./comment-threads-ui.md) (C40), [cardinal-surface-instance-state.md](./cardinal-surface-instance-state.md) (C31), [surface-header-descriptor.md](./surface-header-descriptor.md) (C36), [kernel-internals-doors.md](./kernel-internals-doors.md) (C25, `kernel:*` doors).
 
-Lens has one text editor (`src/ui/features/editor/`). It edits consumer-supplied in-memory documents and reports text and save requests back to its consumer. It has no storage, save, or persistence authority of its own. Files and Coding Mode use it through the compatibility wrapper `src/ui/features/editor/CodeMirrorViewer.tsx`; manifest plugins access it through the `kernel:editor-plane` capability and `ctx.editorPlane`.
+Lens has one text editor (`src/ui/features/editor/`). It edits consumer-supplied in-memory documents and reports text and save requests back to its consumer. It has no storage, save, or persistence authority of its own. Files and Coding Mode use it through the compatibility wrapper `src/ui/features/editor/CodeMirrorViewer.tsx`; manifest plugins access it through the `kernel:editor-plane` capability and `ctx.editorPlane`. (Binary PDF editing uses the separate unified `PdfFileViewer` surface governed by C30, C39, and C40, not C42.)
 
 ## Scope and non-goals
 

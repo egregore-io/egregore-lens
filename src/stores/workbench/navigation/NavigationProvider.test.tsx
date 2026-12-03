@@ -16,6 +16,7 @@
  */
 import { vi, describe, expect, it, beforeEach, afterEach } from "vitest";
 import { EXEMPT_LAYOUT_BOOTSTRAP } from "@/ui/workbench/contracts/conformanceGate";
+import { resetExtensionSubViewsForTests, takeExtensionSubViewRequest } from "./extensionSubView";
 
 // ── minimal stub runtime ──────────────────────────────────────────────────────
 const noopAsync = async () => {};
@@ -228,6 +229,8 @@ import { WindowStoreProvider } from "@/stores/workbench/windows";
 import { SessionStoreProvider } from "@/stores/session/sessions";
 import { NavigationProvider, useNavigation } from "./NavigationProvider";
 import { registerBundledExtension } from "@/stores/extensions/extensionHost";
+import { createDefaultLayout, createIdFactory, openSurface, surfaceIdsInTree } from "@/ui/workbench/protocol";
+import { deserializeLayout, serializeLayout, TILING_LAYOUT_STORAGE_KEY } from "@/stores/workbench/layout/persistence";
 
 function FullProviderWrapper({ children }: { children: React.ReactNode }) {
   return (
@@ -761,6 +764,302 @@ describe("useNavigation", () => {
       });
       expect(result.current.layout.state.surfaces[rightChannelId]?.chatBinding).toEqual(channelBinding);
       expect(result.current.layout.state.regions.right.activeSurfaceId).not.toBe(rightChannelId);
+    } finally {
+      await extension.dispose();
+    }
+  });
+
+  it("review: reselecting the same restored unbound channel is not a new history stop", async () => {
+    const extension = registerBundledExtension(
+      { id: "lens.nexus", name: "Nexus", description: "Nexus test extension", status: "installed", Icon: () => null },
+      (host) => host.surfaces.register({
+        id: "nexus-conversation", label: "Nexus", description: "Nexus conversation", preferredChrome: "main",
+        preferredSlot: "main", headerInset: "under", presentation: "chat",
+        restorableParams: ["mode", "target"], Render: () => null,
+      }),
+      { source: "manifest" },
+    );
+    const ids = createIdFactory();
+    const chipParams = { mode: "thread", target: "Ops" };
+    const opened = openSurface(createDefaultLayout(ids), {
+      kind: "extension", extensionId: "lens.nexus", extensionSurfaceId: "nexus-conversation",
+      surfaceId: "extension:lens.nexus:nexus-conversation:main",
+      regionAffinity: "main", placement: "tab", navProvenance: EXEMPT_LAYOUT_BOOTSTRAP,
+      title: "# Ops", params: chipParams,
+    }, ids);
+    const persisted = serializeLayout(opened.state);
+    expect(deserializeLayout(persisted)?.surfaces[opened.surfaceId].chatBinding).toBeDefined();
+    window.localStorage.setItem(TILING_LAYOUT_STORAGE_KEY, persisted);
+    const hook = renderHook(() => ({ layout: useLayoutPort(), navigation: useNavigation() }), { wrapper: FullProviderWrapper });
+    try {
+      expect(hook.result.current.navigation.canGoBack).toBe(false);
+      act(() => hook.result.current.navigation.to({
+        kind: "extension-surface", extensionId: "lens.nexus", extensionSurfaceId: "nexus-conversation",
+        params: chipParams, title: "# Ops",
+      }));
+      expect(surfaceIdsInTree(hook.result.current.layout.state.regions.main.tree)).toEqual(surfaceIdsInTree(opened.state.regions.main.tree));
+      expect(hook.result.current.navigation.canGoBack).toBe(false);
+    } finally {
+      hook.unmount();
+      window.localStorage.removeItem(TILING_LAYOUT_STORAGE_KEY);
+      await extension.dispose();
+    }
+  });
+
+  it("preserves and refreshes a collision-remapped unbound pane across float and subsequent chip reopen", async () => {
+    const extension = registerBundledExtension(
+      { id: "lens.nexus", name: "Nexus", description: "Nexus test extension", status: "installed", Icon: () => null },
+      (host) => {
+        host.surfaces.register({
+          id: "nexus-conversation", label: "Nexus", description: "Nexus conversation", preferredChrome: "main",
+          preferredSlot: "main", headerInset: "under", presentation: "chat",
+          restorableParams: ["mode", "target", "gatewayUrl", "agentId", "sessionId"], Render: () => null,
+        });
+        host.surfaces.register({
+          id: "review-home", label: "Review Home", description: "Separate center view", preferredChrome: "main",
+          preferredSlot: "main", headerInset: "offset", presentation: "view", Render: () => null,
+        });
+      },
+      { source: "manifest" },
+    );
+
+    try {
+      const { result } = renderHook(
+        () => ({ layout: useLayoutPort(), navigation: useNavigation() }),
+        { wrapper: FullProviderWrapper },
+      );
+
+      const legacySessionBinding = {
+        resolverId: "lens.nexus.conversation",
+        target: {
+          mode: "session",
+          gatewayUrl: "http://127.0.0.1:4100",
+          agentId: "a_legacy",
+          sessionId: "s_legacy",
+        },
+      };
+
+      act(() => {
+        result.current.layout.openSurface({
+          kind: "extension",
+          extensionId: "lens.nexus",
+          extensionSurfaceId: "nexus-conversation",
+          surfaceId: "extension:lens.nexus:nexus-conversation:main",
+          regionAffinity: "main",
+          placement: "tab",
+          navProvenance: EXEMPT_LAYOUT_BOOTSTRAP,
+          title: "legacy-agent",
+          params: {
+            mode: "session",
+            target: "legacy-agent",
+            gatewayUrl: "http://127.0.0.1:4100",
+            agentId: "a_legacy",
+            sessionId: "s_legacy",
+          },
+          chatBinding: legacySessionBinding,
+        });
+      });
+
+      // Open unbound chip -> collides with bound deterministic ID -> remapped to fresh surface ID.
+      act(() => {
+        result.current.navigation.to({
+          kind: "extension-surface",
+          extensionId: "lens.nexus",
+          extensionSurfaceId: "nexus-conversation",
+          params: { mode: "thread", target: "Ops" },
+          title: "# Ops",
+        });
+      });
+
+      const remappedId = result.current.layout.state.regions.main.activeSurfaceId!;
+      expect(remappedId).not.toBe("extension:lens.nexus:nexus-conversation:main");
+      expect(result.current.layout.state.surfaces[remappedId]?.chatBinding).toBeUndefined();
+
+      // Float the collision-remapped unbound pane.
+      act(() => {
+        result.current.layout.floatSurface(remappedId);
+      });
+      expect(result.current.layout.state.floating.map((o) => o.ref.surfaceId)).toEqual([remappedId]);
+      expect(surfaceIdsInTree(result.current.layout.state.regions.main.tree)).not.toContain(remappedId);
+
+      // Reopen via another unbound chip -> must reuse, focus, and refresh the floated remapped pane
+      // without creating a duplicate or touching the bound legacy surface.
+      act(() => {
+        result.current.navigation.to({
+          kind: "extension-surface",
+          extensionId: "lens.nexus",
+          extensionSurfaceId: "nexus-conversation",
+          params: { mode: "thread", target: "Dev" },
+          title: "# Dev",
+        });
+      });
+
+      expect(result.current.layout.state.floating.map((o) => o.ref.surfaceId)).toEqual([remappedId]);
+      expect(result.current.layout.state.activeSurfaceId).toBe(remappedId);
+      expect(result.current.layout.state.surfaces[remappedId]?.params).toEqual({
+        mode: "thread",
+        target: "Dev",
+      });
+      expect(result.current.layout.state.surfaces[remappedId]?.title).toBe("# Dev");
+      const unboundNexusSurfaces = Object.values(result.current.layout.state.surfaces).filter(
+        (s) =>
+          s.kind === "extension" &&
+          s.extensionId === "lens.nexus" &&
+          s.extensionSurfaceId === "nexus-conversation" &&
+          !s.chatBinding,
+      );
+      expect(unboundNexusSurfaces.map((s) => s.id)).toEqual([remappedId]);
+      expect(
+        result.current.layout.state.surfaces["extension:lens.nexus:nexus-conversation:main"]?.chatBinding,
+      ).toEqual(legacySessionBinding);
+      // Center Back (and Forward) must restore the center entry without rewriting the independent float.
+      act(() => result.current.navigation.to({
+        kind: "extension-surface", extensionId: "lens.nexus", extensionSurfaceId: "review-home",
+        params: {}, title: "Review Home",
+      }));
+      const activeCenter = () => {
+        const state = result.current.layout.state;
+        return state.surfaces[state.regions.main.activeSurfaceId ?? ""];
+      };
+      expect(activeCenter()?.extensionSurfaceId).toBe("review-home");
+      expect(result.current.navigation.canGoBack).toBe(true);
+      act(() => result.current.navigation.back());
+      expect(result.current.layout.state.surfaces[remappedId]?.params?.target).toBe("Dev");
+      expect(result.current.navigation.canGoForward).toBe(true);
+      expect(activeCenter()?.params?.target).toBe("Ops");
+      const restoredCenterId = activeCenter()?.id;
+      expect(restoredCenterId).toBeTruthy();
+      expect(restoredCenterId).not.toBe(remappedId);
+
+      act(() => result.current.navigation.forward());
+      expect(result.current.layout.state.surfaces[remappedId]?.params?.target).toBe("Dev");
+      expect(activeCenter()?.extensionSurfaceId).toBe("review-home");
+
+      // Repeated Back reuses the restored center surface (zero duplicate tabs) and leaves float untouched.
+      act(() => result.current.navigation.back());
+      expect(activeCenter()?.id).toBe(restoredCenterId);
+      expect(activeCenter()?.params?.target).toBe("Ops");
+      expect(result.current.layout.state.surfaces[remappedId]?.params?.target).toBe("Dev");
+    } finally {
+      await extension.dispose();
+    }
+  });
+
+  it("delivers a history sub-view to the restored tiled seat, not the separately floated seat", async () => {
+    const extensionId = "lens.review-subviews";
+    const extension = registerBundledExtension(
+      { id: extensionId, name: "Review", description: "Review", status: "installed", Icon: () => null },
+      (host) => {
+        for (const id of ["center", "other"]) {
+          host.surfaces.register({
+            id, label: id, description: id, preferredChrome: "main",
+            preferredSlot: "main", headerInset: "offset", presentation: "view",
+            restorableParams: ["projectId"], Render: () => null,
+          });
+        }
+      },
+      { source: "manifest" },
+    );
+    const hook = renderHook(
+      () => ({ layout: useLayoutPort(), navigation: useNavigation() }),
+      { wrapper: FullProviderWrapper },
+    );
+    const main = () => hook.result.current.layout.state.regions.main.activeSurfaceId;
+    const center = { kind: "extension-surface" as const, extensionId, extensionSurfaceId: "center", params: { projectId: "p1" } };
+    try {
+      act(() => hook.result.current.navigation.to(center));
+      const floated = main()!;
+      act(() => hook.result.current.navigation.record({ ...center, surfaceId: floated, subView: { tab: "threads" } }));
+      act(() => hook.result.current.layout.floatSurface(floated));
+      act(() => hook.result.current.navigation.to({ ...center, extensionSurfaceId: "other" }));
+      act(() => hook.result.current.navigation.back());
+      const restored = main()!;
+      expect(hook.result.current.layout.state.surfaces[restored]?.extensionSurfaceId).toBe("center");
+      expect(restored).not.toBe(floated);
+      expect(takeExtensionSubViewRequest(extensionId, "center", (params) => params.projectId === "p1", restored))
+        .toEqual({ subView: { tab: "threads" } });
+    } finally {
+      hook.unmount();
+      resetExtensionSubViewsForTests();
+      window.localStorage.removeItem(TILING_LAYOUT_STORAGE_KEY);
+      await extension.dispose();
+    }
+  });
+
+  it("restores center history without rewriting a floated name-only Nexus conversation fallback", async () => {
+    const extension = registerBundledExtension(
+      { id: "lens.nexus", name: "Nexus", description: "Nexus test extension", status: "installed", Icon: () => null },
+      (host) => {
+        host.surfaces.register({
+          id: "nexus-conversation", label: "Nexus", description: "Nexus conversation", preferredChrome: "main",
+          preferredSlot: "main", headerInset: "under", presentation: "chat",
+          restorableParams: ["mode", "target", "gatewayUrl", "agentId", "sessionId"], Render: () => null,
+        });
+        host.surfaces.register({
+          id: "review-home", label: "Review Home", description: "Separate center view", preferredChrome: "main",
+          preferredSlot: "main", headerInset: "offset", presentation: "view", Render: () => null,
+        });
+      },
+      { source: "manifest" },
+    );
+
+    try {
+      const { result } = renderHook(
+        () => ({ layout: useLayoutPort(), navigation: useNavigation() }),
+        { wrapper: FullProviderWrapper },
+      );
+
+      // Navigate center to unbound #Ops, then to separate view review-home.
+      act(() => {
+        result.current.navigation.to({
+          kind: "extension-surface",
+          extensionId: "lens.nexus",
+          extensionSurfaceId: "nexus-conversation",
+          params: { mode: "thread", target: "Ops" },
+          title: "# Ops",
+        });
+      });
+      const initialOpsId = result.current.layout.state.regions.main.activeSurfaceId!;
+      act(() => {
+        result.current.navigation.to({
+          kind: "extension-surface",
+          extensionId: "lens.nexus",
+          extensionSurfaceId: "review-home",
+          params: {},
+          title: "Review Home",
+        });
+      });
+      // Close the initial unbound center pane and mount a floated name-only bound #Ops pane
+      // (the layout name-only fallback path in findCrossRegionMatch).
+      act(() => {
+        result.current.layout.closeSurface(initialOpsId);
+        const floatedBoundId = result.current.layout.openSurface({
+          kind: "extension",
+          extensionId: "lens.nexus",
+          extensionSurfaceId: "nexus-conversation",
+          regionAffinity: "right",
+          placement: "tab",
+          title: "Ops Floating",
+          params: { mode: "thread", target: "Ops" },
+          chatBinding: {
+            resolverId: "lens.nexus.conversation",
+            target: { mode: "thread", channel: "Ops" },
+          },
+        });
+        result.current.layout.floatSurface(floatedBoundId);
+      });
+      const floatedId = result.current.layout.state.floating[0]!.ref.surfaceId;
+      expect(result.current.layout.state.surfaces[floatedId]?.title).toBe("Ops Floating");
+
+      // Center Back restores #Ops in center without touching or focusing the floated name-only pane.
+      act(() => result.current.navigation.back());
+      const state = result.current.layout.state;
+      const activeCenter = state.surfaces[state.regions.main.activeSurfaceId ?? ""];
+      expect(activeCenter?.params?.target).toBe("Ops");
+      expect(activeCenter?.id).not.toBe(floatedId);
+      expect(state.surfaces[floatedId]?.title).toBe("Ops Floating");
+      expect(state.floating.map((o) => o.ref.surfaceId)).toEqual([floatedId]);
+      expect(result.current.navigation.canGoForward).toBe(true);
     } finally {
       await extension.dispose();
     }

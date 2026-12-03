@@ -100,6 +100,7 @@ class SessionsResource(Resource):
         agent_id: str,
         session_id: str,
         name: str | None = None,
+        node: str | None = None,
     ) -> "BoundSession":
         gateway = self._client.configured_gateway
         if gateway is None:
@@ -115,6 +116,7 @@ class SessionsResource(Resource):
                 name=name,
                 agent_id=agent_id,
                 session_id=session_id,
+                node=node,
             ),
         )
         self._streams.add(bound.stream)
@@ -262,6 +264,7 @@ class SessionsResource(Resource):
         self, *, name: str, agent_id: str | None = None,
         session_id: str | None = None, gateway: str | None = None,
         client_message_id: str | None = None,
+        node: str | None = None,
     ) -> QueueSnapshot:
         transport = await self._transport()
         captured_auth = self._client.auth
@@ -285,6 +288,8 @@ class SessionsResource(Resource):
             params["agentId"] = agent_id
         if session_id is not None:
             params["expectedSessionId"] = session_id
+        if node:
+            params["node"] = node
         payload = await transport.get(
             "/api/conversation/prompt",
             params=params,
@@ -355,9 +360,12 @@ class BoundSession:
 
     async def models(self) -> SessionModelCatalog | NativeConfigSessionModelCatalog:
         transport = await self._client._transport()
+        params = {"agentId": self.target.agent_id}
+        if self.target.node:
+            params["node"] = self.target.node
         payload = await transport.get(
             f"/api/v1/sessions/{quote(self.target.session_id, safe='')}/models",
-            params={"agentId": self.target.agent_id},
+            params=params,
         )
         try:
             catalog_type = (
@@ -422,10 +430,22 @@ class BoundSession:
             method = "_nexus/session/queue_model_switch"
             options = catalog.model_catalog.options if catalog.model_catalog else []
             matches = [option for option in options if option.model_id == model_id]
-            if (method not in catalog.methods or config_id is not None or len(matches) != 1
+            option = matches[0] if len(matches) == 1 else None
+            effective_effort_availability = (
+                option.effort_availability
+                if option is not None and option.effort_availability in ("unavailable", "unsupported")
+                else catalog.model_catalog.effort_availability
+                if catalog.model_catalog is not None
+                and catalog.model_catalog.effort_availability in ("unavailable", "unsupported")
+                else catalog.effort_availability
+            )
+            if (method not in catalog.methods or config_id is not None or option is None
                     or any(character.isspace() or unicodedata.category(character).startswith("C")
                            for character in model_id)
-                    or (effort is not None and effort not in matches[0].efforts)):
+                    or (effort is not None and (
+                        effective_effort_availability in ("unavailable", "unsupported")
+                        or effort not in option.efforts
+                    ))):
                 raise NexusModelConfigureRefused("native model choice is not offered")
             params["modelId"] = model_id
             if effort is not None:
@@ -635,6 +655,17 @@ class BoundSession:
         )
         if ack.get("t") == "interrupt.err":
             raise NexusProtocolError(str(ack.get("error") or "interrupt rejected"))
+        if (
+            ack.get("t") != "interrupt.ack"
+            or ack.get("sessionId") != self.target.session_id
+            or ack.get("clientMessageId") != correlation
+        ):
+            raise NexusProtocolError("invalid interrupt acknowledgement")
+        if self.target.node:
+            return InterruptResult(
+                interrupted=bool(ack.get("interrupted", True)),
+                commandId=None,
+            )
         receipt = await self._wait(
             self.stream.command_receipt, correlation, timeout
         )

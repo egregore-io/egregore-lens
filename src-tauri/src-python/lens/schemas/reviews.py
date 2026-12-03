@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -87,10 +87,93 @@ class ReviewRemoveArgs(ReviewOpenArgs):
 
 class ReviewSendEntryArgs(ReviewRemoveArgs):
     author: CommentLocalAuthor = CommentLocalAuthor()
+    version: Page | None = None
 
 
 class ReviewKeepArgs(ReviewRemoveArgs):
     version: Page
+
+
+ReviewVersionKind = Literal[
+    "initial", "manual", "ai_accepted", "auto_before_send", "restore", "return"
+]
+ReviewSuggestionKind = Literal[
+    "text_replace", "text_insert", "highlight", "whiteout", "form_value", "note", "pdf_patch"
+]
+ReviewSuggestionStatus = Literal["pending", "accepted", "rejected"]
+
+
+class ReviewSuggestionRect(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    x: Coordinate
+    y: Coordinate
+    width: Positive
+    height: Positive
+
+    @model_validator(mode="after")
+    def fits_page(self):
+        if self.x + self.width > 1.0000001 or self.y + self.height > 1.0000001:
+            raise ValueError("Suggestion region falls outside the page")
+        return self
+
+
+class ReviewRecordSaveArgs(ReviewOpenArgs):
+    model_config = ConfigDict(extra="forbid")
+    author: str = "You"
+    summary: str = "Manual edit"
+    kind: ReviewVersionKind = "manual"
+    merge_window_sec: Annotated[float, Field(ge=0, allow_inf_nan=False)] = 120.0
+    expected_sha256: str | None = Field(default=None, min_length=1, max_length=128)
+    accepted_suggestion_ids: list[str] = Field(default_factory=list, max_length=512)
+
+
+class ReviewSuggestionCreateArgs(ReviewOpenArgs):
+    model_config = ConfigDict(extra="forbid")
+    thread_id: str | None = None
+    author: str
+    summary: str = ""
+    kind: ReviewSuggestionKind
+    page: Page
+    rect: ReviewSuggestionRect | None = None
+    before_text: str = Field("", max_length=16000)
+    after_text: str = Field("", max_length=16000)
+    anchor_key: str = Field("", max_length=2048)
+    payload: dict[str, Any] = Field(default_factory=dict)
+    base_hash: str | None = None
+
+
+class ReviewSuggestionSetStatusArgs(ReviewOpenArgs):
+    model_config = ConfigDict(extra="forbid")
+    suggestion_id: str
+    status: ReviewSuggestionStatus
+
+
+class ReviewRestoreVersion(BaseModel):
+    path: str
+    version: int
+    hash: str
+    data_url: str = ""
+    size_bytes: int = 0
+    blob_path: str | None = None
+
+
+class ReviewSuggestion(BaseModel):
+    id: str
+    path: str
+    thread_id: str | None = None
+    author: str
+    summary: str = ""
+    base_hash: str
+    kind: ReviewSuggestionKind
+    page: int
+    rect: ReviewSuggestionRect | None = None
+    before_text: str = ""
+    after_text: str = ""
+    anchor_key: str = ""
+    payload: dict[str, Any] = Field(default_factory=dict)
+    status: ReviewSuggestionStatus = "pending"
+    created_at: int
+    updated_at: int
 
 
 class ReviewVersion(BaseModel):
@@ -101,6 +184,10 @@ class ReviewVersion(BaseModel):
     created_at: int
     edits: list[ReviewTextEdit]
     texts: dict[str, str]
+    kind: ReviewVersionKind = "manual"
+    summary: str = ""
+    merged_count: int = 1
+    updated_at: int | None = None
 
 
 class ReviewMark(BaseModel):
@@ -124,5 +211,7 @@ class ReviewFile(BaseModel):
     project_id: str | None
     versions: list[ReviewVersion]
     marks: list[ReviewMark]
+    suggestions: list[ReviewSuggestion] = Field(default_factory=list)
+    conflict_suggestion_ids: list[str] = Field(default_factory=list)
     sidecar_error: str | None = None
     created_thread_id: str | None = None

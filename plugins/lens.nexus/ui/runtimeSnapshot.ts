@@ -1,12 +1,26 @@
 import { parseRuntimeModelReport, type RuntimeModelReport } from "./runtimeTelemetry";
 import { normalizeNexusSubagents, type NexusSubagent } from "@/ui/features/subagents";
 
+export type RuntimeSupervisionReport = {
+  state?: string;
+  reason?: string;
+  detail?: string;
+};
+
+export type RuntimeSnapshotIncarnation = {
+  id: string;
+  startedAt: number;
+};
+
 export type RuntimeSnapshotRow = {
   runtimeId: string; agentId: string; harness: string;
   cwd?: string; transport?: string;
   presence: "online" | "busy" | "offline" | "needs_setup" | "not_responding"; active: boolean;
   startedAt: number; stoppedAt?: number; lastHeartbeat?: number;
+  incarnation?: RuntimeSnapshotIncarnation;
+  incarnationRevision?: number;
   modelReport?: RuntimeModelReport;
+  supervisionReport?: RuntimeSupervisionReport;
   subagents?: NexusSubagent[];
 };
 export type RuntimeUnavailableReason = "unauthorized" | "notFound" | "unavailable" | "invalidSnapshot";
@@ -49,7 +63,33 @@ function row(value: unknown): RuntimeSnapshotRow {
     if (wire[key] != null) parsed[key] = text(wire[key], key);
   for (const key of ["stoppedAt", "lastHeartbeat"] as const)
     if (wire[key] != null) parsed[key] = number(wire[key], key);
+  if (wire.incarnation != null) {
+    const inc = object(wire.incarnation);
+    const incId = text(inc.id, "incarnation.id");
+    const incStartedAt = number(inc.startedAt, "incarnation.startedAt");
+    if (
+      !/^ri_[0-9a-f]{64}$/.test(incId) ||
+      !Number.isSafeInteger(incStartedAt) ||
+      incStartedAt < 0
+    ) {
+      return invalid("incarnation");
+    }
+    parsed.incarnation = { id: incId, startedAt: incStartedAt };
+  }
+  if (wire.incarnationRevision != null) {
+    const rev = number(wire.incarnationRevision, "incarnationRevision");
+    if (!Number.isSafeInteger(rev) || rev < 0) return invalid("incarnationRevision");
+    parsed.incarnationRevision = rev;
+  }
   if (wire.modelReport != null) parsed.modelReport = parseRuntimeModelReport(wire.modelReport);
+  if (wire.supervisionReport != null) {
+    const sup = object(wire.supervisionReport);
+    const parsedSup: RuntimeSupervisionReport = {};
+    for (const key of ["state", "reason", "detail"] as const) {
+      if (sup[key] != null) parsedSup[key] = text(sup[key], `supervisionReport.${key}`);
+    }
+    parsed.supervisionReport = parsedSup;
+  }
   if (wire.subagents != null) {
     const subagents = normalizeNexusSubagents(wire.subagents);
     if (subagents) parsed.subagents = subagents;

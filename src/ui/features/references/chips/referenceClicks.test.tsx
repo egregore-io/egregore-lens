@@ -17,9 +17,12 @@ import { ChatPanel } from "@/ui/features/chat/ChatPanel";
 import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown";
 import { ProjectReferenceScope, ReferenceScope, ReferenceText } from "../ReferenceLink";
 import { registerScopedReferenceKind } from "../references";
+import { OverlayHost } from "@/ui/workbench/overlays/OverlayHost";
+import { registerOverlay } from "@/ui/workbench/overlays/overlayRegistry";
+import { __resetOverlaysForTest } from "@/stores/workbench/overlays/overlayStore";
 import { PeekFor } from "./kindChips";
 import { resetReferenceDataForTests } from "./referenceData";
-import { ReferenceOverlayRoot, resetReferenceOverlayForTests } from "./referenceOverlay";
+import { resetReferenceOverlayForTests } from "./referenceOverlay";
 import * as ticketOpen from "@/ui/extensions/action-board/actionBoardTicketOpen";
 
 const calls = vi.hoisted(() => ({
@@ -30,7 +33,12 @@ const calls = vi.hoisted(() => ({
   layout: [] as Array<[string, ...unknown[]]>,
 }));
 
-vi.mock("@/ui/extensions/action-board/ActionBoardTicketPopup", () => ({ ActionBoardTicketPopupHost: () => null }));
+const StubTicketPopupModal = () => null;
+vi.mock("@/ui/extensions/action-board/ActionBoardTicketPopup", () => ({
+  registerTicketPopupOverlay: () => {
+    registerOverlay("ticket-popup", StubTicketPopupModal, { escape: true, backdrop: true });
+  },
+}));
 vi.mock("@/ui/extensions/projects-dashboard/ProjectNeedsYouPanel", () => ({
   DecisionOverlayCard: ({ decisionRef }: { decisionRef: string }) => <div data-testid="decision-card">answerable card {decisionRef}</div>,
 }));
@@ -49,6 +57,9 @@ const layout = vi.hoisted(() => ({
     regions: {
       right: { id: "right", mode: "open", tree: { type: "leaf", id: "r1", surfaceId: "channel", surfaceIds: ["channel"], tabs: ["channel"] } },
       main: { id: "main", mode: "open", tree: null },
+      // A production layout always carries every region (the file Open walks them).
+      left: { id: "left", mode: "closed", tree: null },
+      bottom: { id: "bottom", mode: "closed", tree: null },
     },
     floating: [],
     activeSurfaceId: "channel",
@@ -81,16 +92,17 @@ const scopedOpened: unknown[] = [];
 const disposers: Array<() => void> = [];
 
 beforeEach(() => {
+  __resetOverlaysForTest();
   resetReferenceDataForTests();
   resetReferenceOverlayForTests();
   ticketOpen.resetTicketOpenForTest();
+  registerOverlay("ticket-popup", StubTicketPopupModal, { escape: true, backdrop: true });
   calls.popup.length = 0;
   calls.closePopup = 0;
   calls.files.length = 0;
   calls.to.length = 0;
   calls.layout.length = 0;
   scopedOpened.length = 0;
-  disposers.push(ticketOpen.registerTicketPopupHost("test-host"));
   const unsubPopup = ticketOpen.subscribeTicketPopup(() => {
     const current = ticketOpen.readTicketPopup();
     if (current) {
@@ -155,7 +167,7 @@ const MESSAGE = `m_${"ab".repeat(16)}`;
 function View({ text, children }: { text: string; children?: ReactNode }) {
   return (
     <ReferenceScope value={{ gateway: "g" }}>
-      <ReferenceOverlayRoot />
+      <OverlayHost />
       <StreamdownMarkdown content={text} />
       {children}
     </ReferenceScope>
@@ -194,7 +206,7 @@ describe("a click never opens a split", () => {
       });
       render(
         <ReferenceScope value={{ gateway: "g" }}>
-          <ReferenceOverlayRoot />
+          <OverlayHost />
           <ChatPanel contract={contract} surfaceId="ordinary-chat" />
         </ReferenceScope>,
       );
@@ -288,19 +300,22 @@ describe("a click never opens a split", () => {
     expect(calls.layout).toEqual([]);
   });
 
-  it("opens a named agent from its face and from its hover header in the enclosing scope", async () => {
+  it("opens a named agent from its face in the enclosing scope; focus and hover show no peek, only its name", async () => {
     render(<View text=""><PeekFor openOnClick person={{ name: "nimbus", role: "Wrote this comment" }}>
       <span>author face</span>
     </PeekFor></View>);
     fireEvent.click(screen.getByText("author face"));
     expect(scopedOpened).toEqual([{ target: "nimbus" }]);
     const trigger = screen.getByRole("button", { name: "Open nimbus’s lane" });
+    expect(trigger.getAttribute("title")).toBe("nimbus");
     act(() => trigger.focus());
-    const preview = await screen.findByRole("dialog", {}, { timeout: 2000 });
-    const destination = await screen.findByRole("button", { name: "Open in right rail" });
-    expect(preview.contains(destination)).toBe(true);
-    fireEvent.click(destination);
-    expect(scopedOpened).toEqual([{ target: "nimbus" }, { target: "nimbus" }]);
+    fireEvent.pointerEnter(trigger, { pointerType: "mouse" });
+    fireEvent.pointerMove(trigger, { pointerType: "mouse" });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("tooltip")).toBeNull();
   });
 
   it("outside an Action Board without an overlay host, clicking a ticket falls back without pinning a peek and never opens a split", async () => {
@@ -373,8 +388,7 @@ describe("the right-click menu, the same for every kind", () => {
     expect(scopedOpened).toEqual([{ target: "Nexus" }, { target: "nimbus" }, { target: "ab".repeat(16) }]);
     expect(await menuOf(chip("file"))).toEqual(["Open file", "Copy link", "Copy path"]);
     pick("Open file");
-    await settle();
-    expect(calls.files).toEqual(["/home/u/proj/app.ts"]);
+    await waitFor(() => expect(calls.files).toEqual(["/home/u/proj/app.ts"]));
     expect(noSplit()).toBe(true);
   });
 

@@ -20,6 +20,7 @@ import {
 import { WindowStoreProvider } from "@/stores/workbench/windows";
 import {
   closeFloatingSurface,
+  closeRegion,
   closeSurface,
   createDefaultLayout,
   createIdFactory,
@@ -31,6 +32,7 @@ import {
   moveSurface,
   openSurface,
   registerChatPaneBindingResolver,
+  replaceRegionSurface,
   restoreMaximizedSurface,
   restoreRegion,
   splitSurface,
@@ -74,11 +76,19 @@ function makeLayoutHarness() {
     closeSurface(surfaceId: string) {
       state = closeSurface(state, surfaceId, ids);
     },
+    closeRegion(regionId: "right" | "bottom" | "left" = "right") {
+      state = closeRegion(state, regionId);
+    },
     closeFloatingSurface(overlayId: string) {
       state = closeFloatingSurface(state, overlayId, ids);
     },
     updateSurfaceParams(surfaceId: string, params: Record<string, unknown>, options?: { title?: string }) {
       state = updateSurfaceParams(state, surfaceId, params, options);
+    },
+    replaceRegionSurface(regionId: "main" | "right" | "bottom", input: SurfaceOpenInput) {
+      const res = replaceRegionSurface(state, regionId, input, ids);
+      state = res.state;
+      return res.surfaceId;
     },
     restoreRegion(regionId: "right" | "bottom" | "left") {
       state = restoreRegion(state, regionId, ids);
@@ -1041,4 +1051,1202 @@ describe("openOrMoveBoundChatSurface", () => {
       }
     },
   );
+
+  it("replaces Nexus Home's exclusive nexus-pane companion when opening a DM in the right rail from Nexus Home while keeping main and nav history intact", async () => {
+    const nextAnimationFrame = () =>
+      new Promise<void>((resolve) => {
+        window.requestAnimationFrame(() => resolve());
+      });
+
+    const dmBinding = {
+      resolverId: "lens.nexus.conversation",
+      target: {
+        mode: "dm",
+        target: "echo@echo-fixture",
+        gatewayUrl: "http://127.0.0.1:4100",
+        agentId: "a_echo",
+        sessionId: "s_echo",
+        node: "echo-fixture",
+      },
+      bindingRef: {
+        subject: {
+          kind: "lens.plugins.nexus.dm",
+          id: "echo@echo-fixture",
+          label: "@echo@echo-fixture",
+        },
+        title: "echo@echo-fixture",
+      },
+    };
+
+    const disposeResolver = registerChatPaneBindingResolver({
+      id: "lens.nexus.conversation",
+      resolve: (b) => ({ binding: b, chatId: "dm:echo@echo-fixture" }),
+    });
+    registerBundledExtension(
+      {
+        id: "lens.nexus",
+        name: "Nexus",
+        description: "Test Nexus",
+        status: "installed",
+        Icon: () => null,
+      },
+      (host) => {
+        host.surfaces.register({
+          id: "nexus",
+          label: "Nexus",
+          description: "Dashboard",
+          preferredSlot: "main",
+          preferredChrome: "main",
+          headerInset: "offset",
+          restorableParams: ["view"],
+          Render: () => null,
+        });
+        host.surfaces.register({
+          id: "nexus-conversation",
+          label: "Nexus",
+          description: "Conversation",
+          preferredSlot: "main",
+          preferredChrome: "main",
+          headerInset: "under",
+          presentation: "chat",
+          restorableParams: ["mode", "target", "agentId", "sessionId", "gatewayUrl", "node"],
+          Render: () => null,
+        });
+        host.surfaces.register({
+          id: "nexus-pane",
+          label: "Nexus",
+          description: "Members",
+          preferredSlot: "right",
+          preferredChrome: "inspector",
+          regionClaim: "exclusive",
+          companionOf: "nexus",
+          Render: () => null,
+        });
+      },
+      { source: "manifest" },
+    );
+
+    let layout!: LayoutPort;
+    let navigation!: Navigation;
+    function Probe() {
+      layout = useLayoutPort();
+      navigation = useNavigation();
+      return null;
+    }
+
+    const runtime = createTestRuntime();
+    try {
+      render(
+        createElement(LensRuntimeProvider, {
+          runtime,
+          children: createElement(
+            WorkbenchEngineProvider,
+            null,
+            createElement(
+              WindowStoreProvider,
+              null,
+              createElement(
+                SessionStoreProvider,
+                null,
+                createElement(LayoutStoreProvider, {
+                  ephemeral: true,
+                  children: createElement(
+                    SettingsProvider,
+                    null,
+                    createElement(
+                      NavigationProvider,
+                      null,
+                      createElement(PluginNavBridge),
+                      createElement(Probe),
+                    ),
+                  ),
+                }),
+              ),
+            ),
+          ),
+        }),
+      );
+
+      act(() => {
+        navigation.to({
+          kind: "extension-surface",
+          extensionId: "lens.nexus",
+          extensionSurfaceId: "nexus",
+          params: {},
+          title: "Nexus",
+        });
+      });
+      await act(async () => {
+        await nextAnimationFrame();
+      });
+
+      const beforeState = layout.getState!();
+      const mainHomeId = beforeState.regions.main.activeSurfaceId ?? "";
+      const companionId = beforeState.regions.right.activeSurfaceId ?? "";
+      expect(beforeState.surfaces[mainHomeId]?.extensionSurfaceId).toBe("nexus");
+      expect(beforeState.regions.right.mode).toBe("open");
+      expect(beforeState.surfaces[companionId]).toMatchObject({
+        extensionId: "lens.nexus",
+        extensionSurfaceId: "nexus-pane",
+        regionClaim: "exclusive",
+        companionOf: { extensionId: "lens.nexus", extensionSurfaceId: "nexus" },
+      });
+      expect(navigation.canGoBack).toBe(false);
+
+      const dmParams = {
+        mode: "dm",
+        target: "echo@echo-fixture",
+        agentId: "a_echo",
+        sessionId: "s_echo",
+        node: "echo-fixture",
+        gatewayUrl: "http://127.0.0.1:4100",
+      };
+      act(() => {
+        window.dispatchEvent(
+          new CustomEvent("lens:plugin-nav-open-surface", {
+            detail: {
+              extensionId: "lens.nexus",
+              surfaceId: "nexus-conversation",
+              params: dmParams,
+              placement: {
+                title: "echo@echo-fixture",
+                chatBinding: dmBinding,
+                regionAffinity: "right",
+                moveToRegion: true,
+              },
+            },
+          }),
+        );
+      });
+      await act(async () => {
+        await nextAnimationFrame();
+      });
+
+      const afterState = layout.getState!();
+      const rightDmId = afterState.regions.right.activeSurfaceId ?? "";
+      expect(afterState.regions.right.mode).toBe("open");
+      expect(afterState.surfaces[companionId]).toBeUndefined();
+      expect(surfaceIdsInTree(afterState.regions.right.tree)).toEqual([rightDmId]);
+      expect(afterState.surfaces[rightDmId]).toMatchObject({
+        kind: "extension",
+        extensionId: "lens.nexus",
+        extensionSurfaceId: "nexus-conversation",
+        regionAffinity: "right",
+        title: "echo@echo-fixture",
+        params: dmParams,
+      });
+      expect(afterState.regions.main.activeSurfaceId).toBe(mainHomeId);
+      expect(afterState.surfaces[mainHomeId]?.extensionSurfaceId).toBe("nexus");
+      expect(navigation.canGoBack).toBe(false);
+    } finally {
+      disposeResolver();
+      unregisterExtension("lens.nexus");
+    }
+  });
+
+  it.each([false, true])(
+    "replaces the Nexus Home companion during a bound move without leaving stale previousTree (right rail closed: %s)",
+    (closed) => {
+      const layout = makeLayoutHarness();
+      const homeId = layout.openSurface({
+        kind: "extension",
+        extensionId: "lens.nexus",
+        extensionSurfaceId: "nexus",
+        surfaceId: "extension:lens.nexus:nexus:main",
+        title: "Nexus",
+        placement: "tab",
+        regionAffinity: "main",
+        navProvenance: markNavDriven("to"),
+        params: {},
+      });
+      const companionId = layout.openSurface({
+        kind: "extension",
+        extensionId: "lens.nexus",
+        extensionSurfaceId: "nexus-pane",
+        surfaceId: "extension:lens.nexus:nexus-pane:right",
+        title: "Nexus",
+        placement: "tab",
+        regionAffinity: "right",
+        regionClaim: "exclusive",
+        companionOf: { extensionId: "lens.nexus", extensionSurfaceId: "nexus" },
+        exit: { kind: "close-surface", surfaceId: "extension:lens.nexus:nexus-pane:right" },
+      });
+      const dmParams = { ...sideChatInput.params, mode: "dm", target: "alpha@test-peer", node: "test-peer" };
+      const dmBinding = {
+        resolverId: "lens.nexus.conversation",
+        target: dmParams,
+        bindingRef: { subject: { kind: "lens.plugins.nexus.dm", id: "alpha@test-peer" } },
+      };
+      const dmConvInput: SurfaceOpenInput = {
+        kind: "extension",
+        extensionId: "lens.nexus",
+        extensionSurfaceId: "nexus-conversation",
+        surfaceId: "extension:lens.nexus:nexus-conversation:right:chat-alpha",
+        title: "alpha",
+        placement: "tab",
+        regionAffinity: "right",
+        params: dmParams,
+        chatBinding: dmBinding,
+      };
+      const floatingDmId = layout.openSurface({
+        ...dmConvInput,
+        surfaceId: "extension:lens.nexus:nexus-conversation:main:chat-alpha",
+        regionAffinity: "main",
+        navProvenance: markNavDriven("to"),
+      });
+      layout.float(floatingDmId);
+      layout.focusSurface(homeId);
+      expect(findSurfaceRegion(layout.state, homeId)).toBe("main");
+      expect(findSurfaceRegion(layout.state, companionId)).toBe("right");
+      if (closed) {
+        layout.closeRegion("right");
+        expect(surfaceIdsInTree(layout.state.regions.right.previousTree ?? null)).toContain(companionId);
+      }
+
+      const outcome = openOrMoveBoundChatSurface({
+        layout,
+        extensionId: "lens.nexus",
+        targetRegion: "right",
+        params: dmParams,
+        chatBinding: dmBinding,
+        title: "alpha",
+        openInputs: [dmConvInput],
+      });
+
+      expect(outcome).toBe("moved");
+      expect(layout.state.floating).toHaveLength(0);
+      expect(findSurfaceRegion(layout.state, floatingDmId)).toBe("right");
+      expect(layout.state.regions.right.activeSurfaceId).toBe(floatingDmId);
+      expect(findSurfaceRegion(layout.state, homeId)).toBe("main");
+      expect(layout.state.regions.main.activeSurfaceId).toBe(homeId);
+      expect(surfaceIdsInTree(layout.state.regions.right.previousTree ?? null)).not.toContain(companionId);
+      expect(layout.state.surfaces[companionId]).toBeUndefined();
+
+      // Moving a second DM must tab alongside DM A rather than evicting DM A.
+      const secondParams = {
+        ...dmParams,
+        target: "second@test-peer",
+        agentId: "second-agent",
+        sessionId: "second-session",
+      };
+      const secondBinding = {
+        ...dmBinding,
+        target: secondParams,
+        bindingRef: { subject: { kind: "lens.plugins.nexus.dm", id: "second@test-peer" } },
+      };
+      const secondInput: SurfaceOpenInput = {
+        ...dmConvInput,
+        surfaceId: "extension:lens.nexus:nexus-conversation:right:chat-second",
+        params: secondParams,
+        chatBinding: secondBinding,
+      };
+      const secondId = layout.openSurface({
+        ...secondInput,
+        regionAffinity: "main",
+        navProvenance: markNavDriven("to"),
+      });
+      layout.float(secondId);
+      layout.focusSurface(homeId);
+      expect(
+        openOrMoveBoundChatSurface({
+          layout,
+          extensionId: "lens.nexus",
+          targetRegion: "right",
+          params: secondInput.params!,
+          chatBinding: secondBinding,
+          openInputs: [secondInput],
+        }),
+      ).toBe("moved");
+      expect(surfaceIdsInTree(layout.state.regions.right.tree)).toEqual(
+        expect.arrayContaining([floatingDmId, secondId]),
+      );
+      expect(surfaceIdsInTree(layout.state.regions.right.previousTree ?? null)).not.toContain(companionId);
+      expect(layout.state.surfaces[companionId]).toBeUndefined();
+
+      // Closing and restoring right never resurrects nexus-pane.
+      layout.closeRegion("right");
+      layout.restoreRegion("right");
+      expect(surfaceIdsInTree(layout.state.regions.right.tree)).toEqual(
+        expect.arrayContaining([floatingDmId, secondId]),
+      );
+      expect(layout.state.surfaces[companionId]).toBeUndefined();
+    },
+  );
+
+  it.each([false, true])(
+    "reconciles main focus and nav history via ordinary moveSurface when moving an active main-split DM over nexus-pane (right rail closed: %s)",
+    async (closed) => {
+      const nextAnimationFrame = () =>
+        new Promise<void>((resolve) => {
+          window.requestAnimationFrame(() => resolve());
+        });
+
+      const dmParams = {
+        mode: "dm",
+        target: "echo@echo-fixture",
+        agentId: "a_echo",
+        sessionId: "s_echo",
+        node: "echo-fixture",
+        gatewayUrl: "http://127.0.0.1:4100",
+      };
+      const dmBinding = {
+        resolverId: "lens.nexus.conversation",
+        target: dmParams,
+        bindingRef: {
+          subject: {
+            kind: "lens.plugins.nexus.dm",
+            id: "echo@echo-fixture",
+            label: "@echo@echo-fixture",
+          },
+          title: "echo@echo-fixture",
+        },
+      };
+
+      const disposeResolver = registerChatPaneBindingResolver({
+        id: "lens.nexus.conversation",
+        resolve: (b) => ({ binding: b, chatId: "dm:echo@echo-fixture" }),
+      });
+      registerBundledExtension(
+        {
+          id: "lens.nexus",
+          name: "Nexus",
+          description: "Test Nexus",
+          status: "installed",
+          Icon: () => null,
+        },
+        (host) => {
+          host.surfaces.register({
+            id: "nexus",
+            label: "Nexus",
+            description: "Dashboard",
+            preferredSlot: "main",
+            preferredChrome: "main",
+            headerInset: "offset",
+            restorableParams: ["view"],
+            Render: () => null,
+          });
+          host.surfaces.register({
+            id: "nexus-conversation",
+            label: "Nexus",
+            description: "Conversation",
+            preferredSlot: "main",
+            preferredChrome: "main",
+            headerInset: "under",
+            presentation: "chat",
+            restorableParams: ["mode", "target", "agentId", "sessionId", "gatewayUrl", "node"],
+            Render: () => null,
+          });
+          host.surfaces.register({
+            id: "nexus-pane",
+            label: "Nexus",
+            description: "Members",
+            preferredSlot: "right",
+            preferredChrome: "inspector",
+            regionClaim: "exclusive",
+            companionOf: "nexus",
+            Render: () => null,
+          });
+        },
+        { source: "manifest" },
+      );
+
+      let layout!: LayoutPort;
+      let navigation!: Navigation;
+      function Probe() {
+        layout = useLayoutPort();
+        navigation = useNavigation();
+        return null;
+      }
+
+      const runtime = createTestRuntime();
+      try {
+        render(
+          createElement(LensRuntimeProvider, {
+            runtime,
+            children: createElement(
+              WorkbenchEngineProvider,
+              null,
+              createElement(
+                WindowStoreProvider,
+                null,
+                createElement(
+                  SessionStoreProvider,
+                  null,
+                  createElement(LayoutStoreProvider, {
+                    ephemeral: true,
+                    children: createElement(
+                      SettingsProvider,
+                      null,
+                      createElement(
+                        NavigationProvider,
+                        null,
+                        createElement(PluginNavBridge),
+                        createElement(Probe),
+                      ),
+                    ),
+                  }),
+                ),
+              ),
+            ),
+          }),
+        );
+
+        act(() => {
+          navigation.to({
+            kind: "extension-surface",
+            extensionId: "lens.nexus",
+            extensionSurfaceId: "nexus",
+            params: {},
+            title: "Nexus",
+          });
+        });
+        await act(async () => {
+          await nextAnimationFrame();
+        });
+
+        const homeId = layout.getState!().regions.main.activeSurfaceId ?? "";
+        const companionId = layout.getState!().regions.right.activeSurfaceId ?? "";
+        expect(layout.getState!().surfaces[companionId]?.extensionSurfaceId).toBe("nexus-pane");
+
+        // Split-open a bound DM into main alongside Home and focus it;
+        // layout.focusSurface triggers LAYOUT_MAIN_SURFACE_FOCUSED_EVENT -> rAF reconcile,
+        // so after rAF both main active leaf and nav history head point to the DM
+        // while Home remains visible (keeping nexus-pane alive).
+        let splitDmId = "";
+        act(() => {
+          splitDmId = layout.splitSurface(homeId, "row", {
+            kind: "extension",
+            extensionId: "lens.nexus",
+            extensionSurfaceId: "nexus-conversation",
+            surfaceId: "extension:lens.nexus:nexus-conversation:main:dm-echo",
+            title: "echo@echo-fixture",
+            placement: "tab",
+            regionAffinity: "main",
+            params: dmParams,
+            chatBinding: dmBinding,
+          });
+          if (closed) {
+            layout.closeRegion("right");
+          }
+        });
+        await act(async () => {
+          await nextAnimationFrame();
+        });
+        act(() => {
+          navigation.reconcile();
+        });
+
+        expect(layout.getState!().regions.main.activeSurfaceId).toBe(splitDmId);
+        expect(layout.getState!().surfaces[companionId]?.extensionSurfaceId).toBe("nexus-pane");
+        if (closed) {
+          expect(layout.getState!().regions.right.mode).toBe("closed");
+          expect(
+            surfaceIdsInTree(layout.getState!().regions.right.previousTree ?? null),
+          ).toContain(companionId);
+        }
+        expect(navigation.canGoBack).toBe(true);
+
+        const focusedEvents: string[] = [];
+        const onMainFocused = (event: Event) => {
+          const id = (event as CustomEvent<{ surfaceId?: string }>).detail?.surfaceId;
+          if (id) focusedEvents.push(id);
+        };
+        window.addEventListener("lens:main-surface-focused", onMainFocused);
+
+        // Move the focused main-split DM into right rail over nexus-pane.
+        try {
+          act(() => {
+            window.dispatchEvent(
+              new CustomEvent("lens:plugin-nav-open-surface", {
+                detail: {
+                  extensionId: "lens.nexus",
+                  surfaceId: "nexus-conversation",
+                  params: dmParams,
+                  placement: {
+                    title: "echo@echo-fixture",
+                    chatBinding: dmBinding,
+                    regionAffinity: "right",
+                    moveToRegion: true,
+                  },
+                },
+              }),
+            );
+          });
+          await act(async () => {
+            await nextAnimationFrame();
+          });
+        } finally {
+          window.removeEventListener("lens:main-surface-focused", onMainFocused);
+        }
+
+        expect(focusedEvents).toEqual([homeId]);
+
+        const afterMove = layout.getState!();
+        expect(findSurfaceRegion(afterMove, splitDmId)).toBe("right");
+        expect(afterMove.regions.right.mode).toBe("open");
+        expect(afterMove.regions.right.activeSurfaceId).toBe(splitDmId);
+        expect(afterMove.surfaces[companionId]).toBeUndefined();
+        expect(surfaceIdsInTree(afterMove.regions.right.previousTree ?? null)).toEqual([]);
+        expect(afterMove.regions.main.activeSurfaceId).toBe(homeId);
+
+        // Allow NavigationProvider's 750ms settle invariant check to run;
+        // ordinary moveSurface dispatched LAYOUT_MAIN_SURFACE_FOCUSED_EVENT so
+        // nav history head reconciled to Home without throwing.
+        await act(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 820));
+        });
+
+        // Closing and restoring right never resurrects nexus-pane.
+        act(() => {
+          layout.closeRegion("right");
+          layout.restoreRegion("right");
+        });
+        expect(layout.getState!().surfaces[companionId]).toBeUndefined();
+        expect(surfaceIdsInTree(layout.getState!().regions.right.tree)).toEqual([splitDmId]);
+      } finally {
+        disposeResolver();
+        unregisterExtension("lens.nexus");
+      }
+    },
+  );
+
+  it("cold-opens a DM into a closed right rail holding hidden nexus-pane in previousTree and never resurrects it", async () => {
+    const nextAnimationFrame = () =>
+      new Promise<void>((resolve) => {
+        window.requestAnimationFrame(() => resolve());
+      });
+
+    const dmParams = {
+      mode: "dm",
+      target: "echo@echo-fixture",
+      agentId: "a_echo",
+      sessionId: "s_echo",
+      node: "echo-fixture",
+      gatewayUrl: "http://127.0.0.1:4100",
+    };
+    const dmBinding = {
+      resolverId: "lens.nexus.conversation",
+      target: dmParams,
+      bindingRef: {
+        subject: {
+          kind: "lens.plugins.nexus.dm",
+          id: "echo@echo-fixture",
+        },
+        title: "echo@echo-fixture",
+      },
+    };
+
+    const disposeResolver = registerChatPaneBindingResolver({
+      id: "lens.nexus.conversation",
+      resolve: (b) => ({ binding: b, chatId: "dm:echo@echo-fixture" }),
+    });
+    registerBundledExtension(
+      {
+        id: "lens.nexus",
+        name: "Nexus",
+        description: "Test Nexus",
+        status: "installed",
+        Icon: () => null,
+      },
+      (host) => {
+        host.surfaces.register({
+          id: "nexus",
+          label: "Nexus",
+          description: "Dashboard",
+          preferredSlot: "main",
+          preferredChrome: "main",
+          headerInset: "offset",
+          Render: () => null,
+        });
+        host.surfaces.register({
+          id: "nexus-conversation",
+          label: "Nexus",
+          description: "Conversation",
+          preferredSlot: "main",
+          preferredChrome: "main",
+          headerInset: "under",
+          presentation: "chat",
+          restorableParams: ["mode", "target", "agentId", "sessionId", "gatewayUrl", "node"],
+          Render: () => null,
+        });
+        host.surfaces.register({
+          id: "nexus-pane",
+          label: "Nexus",
+          description: "Members",
+          preferredSlot: "right",
+          preferredChrome: "inspector",
+          regionClaim: "exclusive",
+          companionOf: "nexus",
+          Render: () => null,
+        });
+      },
+      { source: "manifest" },
+    );
+
+    let layout!: LayoutPort;
+    let navigation!: Navigation;
+    function Probe() {
+      layout = useLayoutPort();
+      navigation = useNavigation();
+      return null;
+    }
+
+    const runtime = createTestRuntime();
+    try {
+      render(
+        createElement(LensRuntimeProvider, {
+          runtime,
+          children: createElement(
+            WorkbenchEngineProvider,
+            null,
+            createElement(
+              WindowStoreProvider,
+              null,
+              createElement(
+                SessionStoreProvider,
+                null,
+                createElement(LayoutStoreProvider, {
+                  ephemeral: true,
+                  children: createElement(
+                    SettingsProvider,
+                    null,
+                    createElement(
+                      NavigationProvider,
+                      null,
+                      createElement(PluginNavBridge),
+                      createElement(Probe),
+                    ),
+                  ),
+                }),
+              ),
+            ),
+          ),
+        }),
+      );
+
+      act(() => {
+        navigation.to({
+          kind: "extension-surface",
+          extensionId: "lens.nexus",
+          extensionSurfaceId: "nexus",
+          params: {},
+          title: "Nexus",
+        });
+      });
+      await act(async () => {
+        await nextAnimationFrame();
+      });
+
+      const companionId = layout.getState!().regions.right.activeSurfaceId ?? "";
+      act(() => {
+        layout.closeRegion("right");
+      });
+      expect(layout.getState!().regions.right.mode).toBe("closed");
+      expect(surfaceIdsInTree(layout.getState!().regions.right.previousTree ?? null)).toContain(companionId);
+
+      act(() => {
+        window.dispatchEvent(
+          new CustomEvent("lens:plugin-nav-open-surface", {
+            detail: {
+              extensionId: "lens.nexus",
+              surfaceId: "nexus-conversation",
+              params: dmParams,
+              placement: {
+                title: "echo@echo-fixture",
+                chatBinding: dmBinding,
+                regionAffinity: "right",
+                moveToRegion: true,
+              },
+            },
+          }),
+        );
+      });
+      await act(async () => {
+        await nextAnimationFrame();
+      });
+
+      const afterColdOpen = layout.getState!();
+      const dmId = afterColdOpen.regions.right.activeSurfaceId ?? "";
+      expect(afterColdOpen.regions.right.mode).toBe("open");
+      expect(afterColdOpen.surfaces[companionId]).toBeUndefined();
+      expect(surfaceIdsInTree(afterColdOpen.regions.right.previousTree ?? null)).toEqual([]);
+      expect(surfaceIdsInTree(afterColdOpen.regions.right.tree)).toEqual([dmId]);
+
+      act(() => {
+        layout.closeRegion("right");
+        layout.restoreRegion("right");
+      });
+      expect(layout.getState!().surfaces[companionId]).toBeUndefined();
+      expect(surfaceIdsInTree(layout.getState!().regions.right.tree)).toEqual([dmId]);
+    } finally {
+      disposeResolver();
+      unregisterExtension("lens.nexus");
+    }
+  });
+
+  it("moves only the chosen physical surface when an equal-binding float and main pane coexist over nexus-pane", () => {
+    const layout = makeLayoutHarness();
+    const homeId = layout.openSurface({
+      kind: "extension",
+      extensionId: "lens.nexus",
+      extensionSurfaceId: "nexus",
+      surfaceId: "extension:lens.nexus:nexus:main",
+      title: "Nexus",
+      placement: "tab",
+      regionAffinity: "main",
+      navProvenance: markNavDriven("to"),
+      params: {},
+    });
+    const companionId = layout.openSurface({
+      kind: "extension",
+      extensionId: "lens.nexus",
+      extensionSurfaceId: "nexus-pane",
+      surfaceId: "extension:lens.nexus:nexus-pane:right",
+      title: "Nexus",
+      placement: "tab",
+      regionAffinity: "right",
+      regionClaim: "exclusive",
+      companionOf: { extensionId: "lens.nexus", extensionSurfaceId: "nexus" },
+      exit: { kind: "close-surface", surfaceId: "extension:lens.nexus:nexus-pane:right" },
+    });
+    const dmParams = { ...sideChatInput.params, mode: "dm", target: "alpha@test-peer", node: "test-peer" };
+    const dmBinding = {
+      resolverId: "lens.nexus.conversation",
+      target: dmParams,
+      bindingRef: { subject: { kind: "lens.plugins.nexus.dm", id: "alpha@test-peer" } },
+    };
+    const tiledMainDmId = layout.split(homeId, {
+      kind: "extension",
+      extensionId: "lens.nexus",
+      extensionSurfaceId: "nexus-conversation",
+      surfaceId: "extension:lens.nexus:nexus-conversation:main:split-1",
+      title: "alpha",
+      placement: "tab",
+      regionAffinity: "main",
+      params: dmParams,
+      chatBinding: dmBinding,
+    });
+    const floatingCloneId = layout.split(homeId, {
+      kind: "extension",
+      extensionId: "lens.nexus",
+      extensionSurfaceId: "nexus-conversation",
+      surfaceId: "extension:lens.nexus:nexus-conversation:main:split-2",
+      title: "alpha",
+      placement: "tab",
+      regionAffinity: "main",
+      params: dmParams,
+      chatBinding: dmBinding,
+    });
+    layout.float(floatingCloneId);
+    layout.focusSurface(homeId);
+
+    const outcome = openOrMoveBoundChatSurface({
+      layout,
+      extensionId: "lens.nexus",
+      targetRegion: "right",
+      params: dmParams,
+      chatBinding: dmBinding,
+      title: "alpha",
+    });
+
+    expect(outcome).toBe("moved");
+    expect(findSurfaceRegion(layout.state, tiledMainDmId)).toBe("right");
+    expect(layout.state.floating.map((f) => f.ref.surfaceId)).toEqual([floatingCloneId]);
+    expect(layout.state.surfaces[companionId]).toBeUndefined();
+  });
+
+  it("refuses non-DM nexus-conversation modes (session/thread) and unrelated exclusive occupants in closed previousTree", () => {
+    // 1) Bound session / thread must NOT replace nexus-pane (open or closed).
+    for (const mode of ["session", "thread"] as const) {
+      for (const closed of [false, true]) {
+        const layout = makeLayoutHarness();
+        const homeId = layout.openSurface({
+          kind: "extension",
+          extensionId: "lens.nexus",
+          extensionSurfaceId: "nexus",
+          surfaceId: "extension:lens.nexus:nexus:main",
+          title: "Nexus",
+          placement: "tab",
+          regionAffinity: "main",
+          navProvenance: markNavDriven("to"),
+          params: {},
+        });
+        const companionId = layout.openSurface({
+          kind: "extension",
+          extensionId: "lens.nexus",
+          extensionSurfaceId: "nexus-pane",
+          surfaceId: "extension:lens.nexus:nexus-pane:right",
+          title: "Nexus",
+          placement: "tab",
+          regionAffinity: "right",
+          regionClaim: "exclusive",
+          companionOf: { extensionId: "lens.nexus", extensionSurfaceId: "nexus" },
+          exit: { kind: "close-surface", surfaceId: "extension:lens.nexus:nexus-pane:right" },
+        });
+        const convParams =
+          mode === "session"
+            ? { ...sideChatInput.params, mode: "session" }
+            : { mode: "thread", target: "general", gatewayUrl: "http://127.0.0.1:4100" };
+        const convBinding = {
+          resolverId: "lens.nexus.conversation",
+          target: convParams,
+        };
+        const convId = layout.split(homeId, {
+          kind: "extension",
+          extensionId: "lens.nexus",
+          extensionSurfaceId: "nexus-conversation",
+          surfaceId: `extension:lens.nexus:nexus-conversation:main:${mode}`,
+          title: mode,
+          placement: "tab",
+          regionAffinity: "main",
+          params: convParams,
+          chatBinding: convBinding,
+        });
+        if (closed) layout.closeRegion("right");
+
+        expect(
+          openOrMoveBoundChatSurface({
+            layout,
+            extensionId: "lens.nexus",
+            targetRegion: "right",
+            params: convParams,
+            chatBinding: convBinding,
+            title: mode,
+          }),
+        ).toBe("refused");
+        expect(findSurfaceRegion(layout.state, convId)).toBe("main");
+        expect(layout.state.surfaces[companionId]).toBeDefined();
+      }
+    }
+
+    // 2) Unrelated exclusive occupant in CLOSED right.previousTree must strictly refuse incoming DM.
+    const layoutClosedOther = makeLayoutHarness();
+    const otherExclusiveId = layoutClosedOther.openSurface({
+      kind: "extension",
+      extensionId: "lens.other",
+      extensionSurfaceId: "exclusive-inspector",
+      surfaceId: "extension:lens.other:exclusive-inspector:right",
+      title: "Other Exclusive",
+      placement: "tab",
+      regionAffinity: "right",
+      regionClaim: "exclusive",
+      exit: {
+        kind: "close-surface",
+        surfaceId: "extension:lens.other:exclusive-inspector:right",
+      },
+    });
+    const dmParams = { ...sideChatInput.params, mode: "dm", target: "alpha@test-peer", node: "test-peer" };
+    const dmBinding = {
+      resolverId: "lens.nexus.conversation",
+      target: dmParams,
+      bindingRef: { subject: { kind: "lens.plugins.nexus.dm", id: "alpha@test-peer" } },
+    };
+    const dmId = layoutClosedOther.openSurface({
+      kind: "extension",
+      extensionId: "lens.nexus",
+      extensionSurfaceId: "nexus-conversation",
+      surfaceId: "extension:lens.nexus:nexus-conversation:main:dm-alpha",
+      title: "alpha",
+      placement: "tab",
+      regionAffinity: "main",
+      navProvenance: markNavDriven("to"),
+      params: dmParams,
+      chatBinding: dmBinding,
+    });
+    layoutClosedOther.closeRegion("right");
+
+    // Both bound move AND cold open (not-found) refuse when closed right.previousTree has unrelated exclusive.
+    expect(
+      openOrMoveBoundChatSurface({
+        layout: layoutClosedOther,
+        extensionId: "lens.nexus",
+        targetRegion: "right",
+        params: dmParams,
+        chatBinding: dmBinding,
+        title: "alpha",
+      }),
+    ).toBe("refused");
+    expect(findSurfaceRegion(layoutClosedOther.state, dmId)).toBe("main");
+    expect(surfaceIdsInTree(layoutClosedOther.state.regions.right.previousTree ?? null)).toEqual([
+      otherExclusiveId,
+    ]);
+
+    const coldClosedOther = makeLayoutHarness();
+    const coldOtherId = coldClosedOther.openSurface({
+      kind: "extension",
+      extensionId: "lens.other",
+      extensionSurfaceId: "exclusive-inspector",
+      surfaceId: "extension:lens.other:exclusive-inspector:right",
+      title: "Other Exclusive",
+      placement: "tab",
+      regionAffinity: "right",
+      regionClaim: "exclusive",
+      exit: {
+        kind: "close-surface",
+        surfaceId: "extension:lens.other:exclusive-inspector:right",
+      },
+    });
+    coldClosedOther.closeRegion("right");
+    expect(
+      openOrMoveBoundChatSurface({
+        layout: coldClosedOther,
+        extensionId: "lens.nexus",
+        targetRegion: "right",
+        params: dmParams,
+        chatBinding: dmBinding,
+        title: "alpha",
+        openInputs: [
+          {
+            kind: "extension",
+            extensionId: "lens.nexus",
+            extensionSurfaceId: "nexus-conversation",
+            surfaceId: "extension:lens.nexus:nexus-conversation:right:dm-alpha",
+            title: "alpha",
+            placement: "tab",
+            regionAffinity: "right",
+            params: dmParams,
+            chatBinding: dmBinding,
+          },
+        ],
+      }),
+    ).toBe("refused");
+    expect(surfaceIdsInTree(coldClosedOther.state.regions.right.previousTree ?? null)).toEqual([
+      coldOtherId,
+    ]);
+  });
+
+  it("still refuses unrelated exclusive right occupants and locked-closed right rails on cold open", async () => {
+    const nextAnimationFrame = () =>
+      new Promise<void>((resolve) => {
+        window.requestAnimationFrame(() => resolve());
+      });
+
+    registerBundledExtension(
+      {
+        id: "lens.nexus",
+        name: "Nexus",
+        description: "Test Nexus",
+        status: "installed",
+        Icon: () => null,
+      },
+      (host) => {
+        host.surfaces.register({
+          id: "nexus",
+          label: "Nexus",
+          description: "Dashboard",
+          preferredSlot: "main",
+          preferredChrome: "main",
+          headerInset: "offset",
+          restorableParams: ["view"],
+          Render: () => null,
+        });
+        host.surfaces.register({
+          id: "nexus-conversation",
+          label: "Nexus",
+          description: "Conversation",
+          preferredSlot: "main",
+          preferredChrome: "main",
+          headerInset: "under",
+          presentation: "chat",
+          restorableParams: ["mode", "target"],
+          Render: () => null,
+        });
+        host.surfaces.register({
+          id: "nexus-pane",
+          label: "Nexus",
+          description: "Members",
+          preferredSlot: "right",
+          preferredChrome: "inspector",
+          regionClaim: "exclusive",
+          companionOf: "nexus",
+          Render: () => null,
+        });
+      },
+      { source: "manifest" },
+    );
+    registerBundledExtension(
+      {
+        id: "lens.other",
+        name: "Other",
+        description: "Other plugin",
+        status: "installed",
+        Icon: () => null,
+      },
+      (host) => {
+        host.surfaces.register({
+          id: "exclusive-inspector",
+          label: "Other Exclusive",
+          description: "Exclusive right occupant",
+          preferredSlot: "right",
+          preferredChrome: "inspector",
+          regionClaim: "exclusive",
+          Render: () => null,
+        });
+        host.surfaces.register({
+          id: "other-chat",
+          label: "Other Chat",
+          description: "Other chat",
+          preferredSlot: "main",
+          preferredChrome: "main",
+          headerInset: "under",
+          presentation: "chat",
+          Render: () => null,
+        });
+      },
+      { source: "manifest" },
+    );
+
+    let layout!: LayoutPort;
+    let navigation!: Navigation;
+    function Probe() {
+      layout = useLayoutPort();
+      navigation = useNavigation();
+      return null;
+    }
+
+    const runtime = createTestRuntime();
+    try {
+      render(
+        createElement(LensRuntimeProvider, {
+          runtime,
+          children: createElement(
+            WorkbenchEngineProvider,
+            null,
+            createElement(
+              WindowStoreProvider,
+              null,
+              createElement(
+                SessionStoreProvider,
+                null,
+                createElement(LayoutStoreProvider, {
+                  ephemeral: true,
+                  children: createElement(
+                    SettingsProvider,
+                    null,
+                    createElement(
+                      NavigationProvider,
+                      null,
+                      createElement(PluginNavBridge),
+                      createElement(Probe),
+                    ),
+                  ),
+                }),
+              ),
+            ),
+          ),
+        }),
+      );
+
+      // 1) Unrelated exclusive surface in right strictly refuses nexus-conversation.
+      let otherExclusiveId = "";
+      act(() => {
+        otherExclusiveId = layout.openSurface({
+          kind: "extension",
+          extensionId: "lens.other",
+          extensionSurfaceId: "exclusive-inspector",
+          surfaceId: "extension:lens.other:exclusive-inspector:right",
+          title: "Other Exclusive",
+          placement: "tab",
+          regionAffinity: "right",
+          regionClaim: "exclusive",
+          exit: {
+            kind: "close-surface",
+            surfaceId: "extension:lens.other:exclusive-inspector:right",
+          },
+        });
+      });
+      act(() => {
+        window.dispatchEvent(
+          new CustomEvent("lens:plugin-nav-open-surface", {
+            detail: {
+              extensionId: "lens.nexus",
+              surfaceId: "nexus-conversation",
+              params: { mode: "dm", target: "echo" },
+              placement: {
+                title: "echo",
+                chatBinding: binding,
+                regionAffinity: "right",
+                moveToRegion: true,
+              },
+            },
+          }),
+        );
+      });
+      await act(async () => {
+        await nextAnimationFrame();
+      });
+      expect(layout.getState!().regions.right.activeSurfaceId).toBe(otherExclusiveId);
+
+      // 2) Nexus-pane companion still refuses unrelated incoming extensions.
+      act(() => {
+        navigation.to({
+          kind: "extension-surface",
+          extensionId: "lens.nexus",
+          extensionSurfaceId: "nexus",
+          params: {},
+          title: "Nexus",
+        });
+      });
+      await act(async () => {
+        await nextAnimationFrame();
+      });
+      const companionId = layout.getState!().regions.right.activeSurfaceId ?? "";
+      expect(layout.getState!().surfaces[companionId]?.extensionSurfaceId).toBe("nexus-pane");
+
+      act(() => {
+        window.dispatchEvent(
+          new CustomEvent("lens:plugin-nav-open-surface", {
+            detail: {
+              extensionId: "lens.other",
+              surfaceId: "other-chat",
+              params: { target: "other" },
+              placement: {
+                title: "other",
+                chatBinding: {
+                  resolverId: "lens.other.chat",
+                  target: { target: "other" },
+                },
+                regionAffinity: "right",
+                moveToRegion: true,
+              },
+            },
+          }),
+        );
+      });
+      await act(async () => {
+        await nextAnimationFrame();
+      });
+      expect(layout.getState!().regions.right.activeSurfaceId).toBe(companionId);
+
+      // 3) Locked-closed right rail strictly refuses nexus-conversation even from Nexus Home.
+      act(() => {
+        setActiveViewSlotLocks({ right: { mode: "locked-closed" } });
+        layout.closeRegion("right");
+        window.dispatchEvent(
+          new CustomEvent("lens:plugin-nav-open-surface", {
+            detail: {
+              extensionId: "lens.nexus",
+              surfaceId: "nexus-conversation",
+              params: { mode: "dm", target: "echo" },
+              placement: {
+                title: "echo",
+                chatBinding: binding,
+                regionAffinity: "right",
+                moveToRegion: true,
+              },
+            },
+          }),
+        );
+      });
+      await act(async () => {
+        await nextAnimationFrame();
+      });
+      expect(layout.getState!().regions.right.mode).toBe("closed");
+      expect(layout.getState!().regions.right.activeSurfaceId).toBeNull();
+    } finally {
+      setActiveViewSlotLocks({});
+      unregisterExtension("lens.nexus");
+      unregisterExtension("lens.other");
+    }
+  });
 });

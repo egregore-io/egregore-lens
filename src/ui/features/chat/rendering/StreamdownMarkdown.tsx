@@ -195,7 +195,7 @@ const PLAIN_LINKS_HTML_AS_TEXT_REHYPE = [plainRelativeLinks, ...HTML_AS_TEXT_REH
 // code spans only, so the source bytes of URLs, links and code never change.
 // A stable list, so Streamdown's per-block memo holds. The cap is not here:
 // it is the row's budget, at the output (ReferenceBudget).
-const REMARK_PLUGINS = [...Object.values(defaultRemarkPlugins), [remarkReferences, { pathsInCode: true }]] as RemarkPlugins;
+const REMARK_PLUGINS = [...Object.values(defaultRemarkPlugins), [remarkReferences, { pathsInCode: true, barePaths: true }]] as RemarkPlugins;
 
 const DISCUSSION_PLUGINS: RemarkPlugins = [remarkDiscussionBreaks, ...REMARK_PLUGINS];
 

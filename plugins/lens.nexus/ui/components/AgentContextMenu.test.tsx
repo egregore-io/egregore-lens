@@ -10,7 +10,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { useNexusSnapshot } from "../hooks";
 import type { PluginContext } from "../plugin-api";
 import { NexusUi } from "../runtime";
-import { AgentLifecycleDialog, useAgentMenuActions } from "./AgentContextMenu";
+import { AgentContextMenuContent, AgentLifecycleDialog, useAgentMenuActions } from "./AgentContextMenu";
+import { ContextMenu, ContextMenuTrigger } from "@/ui/design/primitives/overlays";
 
 afterEach(cleanup);
 
@@ -199,5 +200,32 @@ describe("AgentContextMenu + NexusUi ghost delete", () => {
     ).toBeTruthy();
     expect(invoke).not.toHaveBeenCalledWith("delete_agent", expect.anything());
     ui.dispose();
+  });
+
+  it("hides Rename, Kill, and Delete when remote is true even if callbacks are supplied", async () => {
+    render(
+      <ContextMenu>
+        <ContextMenuTrigger asChild>
+          <button type="button">Remote row</button>
+        </ContextMenuTrigger>
+        <AgentContextMenuContent
+          remote
+          onOpenInMain={vi.fn()}
+          onOpenInRail={vi.fn()}
+          onRename={vi.fn()}
+          onKill={vi.fn()}
+          onDelete={vi.fn()}
+        />
+      </ContextMenu>,
+    );
+    fireEvent.contextMenu(screen.getByRole("button", { name: "Remote row" }), {
+      clientX: 20,
+      clientY: 20,
+    });
+    expect(await screen.findByRole("menuitem", { name: "Open DM in main" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "Open DM in rail" })).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: "Rename agent" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "Kill runtime" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "Delete agent…" })).toBeNull();
   });
 });

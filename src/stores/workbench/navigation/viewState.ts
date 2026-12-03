@@ -19,6 +19,20 @@ export type DeriveViewStateInput = {
    * so that this pure reducer never imports them directly.
    */
   paramPolicy: (ref: ViewRef) => readonly string[];
+  /**
+   * An extension surface's own sub-view (extensionSubView.ts), or null for its
+   * default view. Optional: absent, refs carry no subView (as before).
+   */
+  extensionSubView?: (
+    surfaceInstanceId: string,
+    ref: Extract<ViewRef, { kind: "extension-surface" }>,
+  ) => Record<string, string | number | boolean> | null;
+  /**
+   * Whether that exact instance keeps a sub-view: its refs then name the
+   * instance (surfaceId) on every view, its default one included, so a split
+   * holding two of one contribution restores the right one.
+   */
+  extensionSubViewSeat?: (surfaceInstanceId: string) => boolean;
 };
 
 /**
@@ -57,7 +71,7 @@ function activeMainSurface(layout: WorkbenchLayoutState): SurfaceInstance | null
 }
 
 export function deriveViewState(input: DeriveViewStateInput): ViewState {
-  const { layout, activeSessionId, activeTakeoverViewId, activePage, marketplaceSubView, paramPolicy } = input;
+  const { layout, activeSessionId, activeTakeoverViewId, activePage, marketplaceSubView, paramPolicy, extensionSubView, extensionSubViewSeat } = input;
 
   const mainSurfaceIds = mainSurfaces(layout).map((s) => s.id);
   const surface = activeMainSurface(layout);
@@ -123,12 +137,22 @@ export function deriveViewState(input: DeriveViewStateInput): ViewState {
       params: {},
     };
     const allowed = paramPolicy(extSkeleton);
+    const extRef: Extract<ViewRef, { kind: "extension-surface" }> = {
+      kind: "extension-surface",
+      extensionId: surface.extensionId,
+      extensionSurfaceId: surface.extensionSurfaceId,
+      params: primitiveParams(surface.params ?? {}, allowed),
+    };
+    const subView = surface.chatBinding ? null : extensionSubView?.(surface.id, extRef) ?? null;
+    const hasSubView = Boolean(subView && Object.keys(subView).length > 0);
+    const namesSeat = !surface.chatBinding && (hasSubView || Boolean(extensionSubViewSeat?.(surface.id)));
     return {
       ref: {
-        kind: "extension-surface",
-        extensionId: surface.extensionId,
-        extensionSurfaceId: surface.extensionSurfaceId,
-        params: primitiveParams(surface.params ?? {}, allowed),
+        ...extRef,
+        // A sub-view belongs to that exact instance (a split can hold two of
+        // one contribution): name it, as a recorded sub-view ref does.
+        ...(hasSubView && subView ? { subView } : {}),
+        ...(namesSeat ? { surfaceId: surface.id } : {}),
         // RP-4 dynamic title: emit ONLY a meaningful title — an empty string
         // is not identity and must not enter the history ref (6 viewState
         // tests). Real plugin/session titles are non-empty and still flow.

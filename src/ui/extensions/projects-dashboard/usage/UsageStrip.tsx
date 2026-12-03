@@ -97,7 +97,7 @@ export function UsageStrip({ paneRef }: {paneRef?: RefObject<HTMLDivElement | nu
       onKeyDown={e => { if (e.key === "Escape") { e.stopPropagation(); close(); } }}>
       <header className="usage-sheet-header">
         <Gauge /><h2>Usage</h2><small>% of allowance left · 100% is full</small>
-        <button type="button" className="usage-icon usage-trailing" title="Open in CLI Proxy" aria-label="Open in CLI Proxy"
+        <button type="button" className="usage-icon usage-trailing" title="Open in CLI Manager" aria-label="Open in CLI Manager"
           onClick={() => { close(); navigation.to(proxyView("usage")); }}><Maximize2 /></button>
         <button ref={closeButton} type="button" className="usage-icon" aria-label="Close usage" onClick={close}><ChevronDown /></button>
       </header>

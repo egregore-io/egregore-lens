@@ -13,18 +13,27 @@
 // just a facet of the terminal, like if I did nexus attach triage inside a
 // terminal" (Owner 2026-11-25).
 import {
+  createContext,
   lazy,
   Suspense,
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useRef,
   useState,
   useSyncExternalStore,
+  type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from "react";
-import { Check, Copy, Gauge, MessageSquare, Square, SquareTerminal, Unplug } from "lucide-react";
+import { createPortal } from "react-dom";
+import { ArrowLeft, Check, Copy, Eraser, Gauge, Square, SquareTerminal, Unplug } from "lucide-react";
 import { Identicon } from "@/ui/design/primitives";
+import { ModalDialog } from "@/ui/design/patterns/frames";
+import { registerModalEscapeDismissal } from "@/ui/workbench/overlays/escapeCoordinator";
+import { useLayoutPortOptional } from "@/stores/workbench/layout";
+import { isShellSurfaceOpen, openFloatingShell } from "@/ui/scaffolds/shell/openFloatingShell";
+import { LOCAL_SHELL_CWD_PENDING_REASON, useLocalShellCwd } from "@/ui/terminal/useLocalShellCwd";
 import { PresentationMarkView } from "@/ui/workbench/chrome/header/PresentationMark";
 import {
   useSurfaceFrameKey,
@@ -38,11 +47,20 @@ import {
   harnessKind,
   harnessLabel,
   isLivePresence,
+  isRemoteMember,
+  isUnreachablePresence,
   isWaitingPresence,
+  remoteNodeOf,
   runtimeCapabilities,
   type NexusMember,
   type NexusRuntime,
 } from "./model";
+import { NodeBadge } from "./shared";
+import {
+  usePeerLinkLookup,
+  type PeerActiveSessionPresence,
+  type PeerLinkMode,
+} from "./linksApi";
 import { memberPresenceMark, rosterFromCapturedSource } from "./conversationHeader";
 import { agentModel, selectRuntime } from "./agentBrief";
 import { useNexusSnapshot } from "./hooks";
@@ -59,6 +77,39 @@ import { InboxHeaderSlot } from "./inboxHeaderSlot";
 
 export type LaneFace = "chat" | "terminal";
 
+export const TERMINAL_CONFIRM_SKIP_KEY = "lens.terminalDoor.skipConfirm";
+
+export function readSkipTerminalConfirm(): boolean {
+  try {
+    return window.localStorage.getItem(TERMINAL_CONFIRM_SKIP_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function writeSkipTerminalConfirm(skip: boolean): void {
+  try {
+    if (skip) window.localStorage.setItem(TERMINAL_CONFIRM_SKIP_KEY, "1");
+    else window.localStorage.removeItem(TERMINAL_CONFIRM_SKIP_KEY);
+  } catch {
+    // Preference storage is best-effort.
+  }
+}
+
+export type LaneTerminalDoorState = Readonly<{
+  headed: boolean;
+  label: string;
+  disabledReason: string | null;
+  openTerminal: () => void;
+}>;
+
+const LaneTerminalDoorContext = createContext<LaneTerminalDoorState | null>(null);
+
+/** Exposes the enclosing lane's headed-terminal door to the conversation composer. */
+export function useLaneTerminalDoor(): LaneTerminalDoorState | null {
+  return useContext(LaneTerminalDoorContext);
+}
+
 // Loaded on the first flip: the terminal engine (wasm) is not paid for by
 // lanes that never show their terminal.
 const TerminalPane = lazy(() =>
@@ -66,7 +117,7 @@ const TerminalPane = lazy(() =>
 );
 
 export type LaneState = Readonly<{
-  id: "working" | "idle" | "waiting" | "held" | "offline" | "unknown";
+  id: "working" | "idle" | "waiting" | "held" | "offline" | "unreachable" | "unknown";
   label: string;
   tone: SurfaceHeaderTone;
 }>;
@@ -76,6 +127,7 @@ export type LaneState = Readonly<{
 /** Colour and shape first; the word drops when the row is narrow. Unknown never reads as offline. */
 export function laneState(member: NexusMember | null, turnActive: boolean, attention: LaneAttention | null = null): LaneState {
   const presence = member?.presence ?? null;
+  if (isUnreachablePresence(presence)) return { id: "unreachable", label: "unreachable", tone: "warning" };
   if (presence === "offline") return { id: "offline", label: "offline", tone: "neutral" };
   if (attention === "waiting" || isWaitingPresence(presence)) return { id: "waiting", label: "waiting on you", tone: "warning" };
   if (attention === "held" || presence === "held") return { id: "held", label: "held", tone: "warning" };
@@ -91,12 +143,6 @@ function memberHarnessLabel(member: NexusMember | null): string | null {
   return harness && harness !== "human" ? harnessLabel(harness) : null;
 }
 
-function minutesSince(since: number | null, now: number): string | undefined {
-  if (since === null) return undefined;
-  const minutes = Math.floor(Math.max(0, now - since) / 60_000);
-  return minutes < 1 ? "<1m" : `${minutes}m`;
-}
-
 function StateDot() {
   return <span className="nx-lane-state-dot" aria-hidden="true" />;
 }
@@ -107,43 +153,129 @@ export function buildLaneHeader({
   runtime,
   turnActive,
   attention,
-  workingSince,
-  now,
   face,
   setFace,
   onInterrupt,
+  onOpenShell,
+  shellOpen = false,
+  shellWaiting = false,
   avatarSeed,
   card,
   gatewayOffline = false,
   inboxSlotKey,
+  remoteLink,
+  sessionPresence,
+  onOpenMachines,
 }: {
   member: NexusMember | null;
   runtime: NexusRuntime | null;
   turnActive: boolean;
   attention?: LaneAttention | null;
-  workingSince: number | null;
-  now: number;
+  workingSince?: number | null;
+  now?: number;
   face: LaneFace;
   setFace: (face: LaneFace) => void;
   onInterrupt: () => void;
+  onOpenShell?: () => void;
+  shellOpen?: boolean;
+  /** T-970: the project folder is still being read; the Shell opens once it is known. */
+  shellWaiting?: boolean;
   gatewayOffline?: boolean;
   avatarSeed: string;
-  /** Shown in the details card; accepted here so callers pass one record. */
+  /** Accepted for caller compatibility; current model lives in the composer (v23 A-163). */
   model?: string | null;
   card?: ReactNode;
   /** Keys the header's inbox seat to this tile (two tiles of one agent differ). */
   inboxSlotKey?: string;
+  /** Optional peer-link metadata for a remote agent session (Talk only · Dana / My machine). */
+  remoteLink?: { mode: PeerLinkMode; ownerName?: string | null } | null;
+  /** Active remote peer viewers watching this local agent session ("Dana is here"). */
+  sessionPresence?: readonly PeerActiveSessionPresence[] | null;
+  onOpenMachines?: (node?: string) => void;
 }): SurfaceHeaderDeclaration & { items: SurfaceHeaderItem[] } {
   const name = member?.name ?? avatarSeed;
   const state: LaneState = gatewayOffline ? {id:"unknown", label:"Gateway offline", tone:"neutral"} : laneState(member, turnActive, attention);
   const harness = memberHarnessLabel(member);
-  const headed = runtime ? runtimeCapabilities(runtime).includes("attach") : false;
-  const offline = state.id === "offline" || runtime?.presence === "offline";
+  const remoteNode = remoteNodeOf(member);
+  const headed = !isRemoteMember(member) && runtime ? runtimeCapabilities(runtime).includes("attach") : false;
   const mark = member && !gatewayOffline ? memberPresenceMark(member) : null;
   const items: SurfaceHeaderItem[] = [];
+  if (remoteNode) {
+    items.push({
+      id: "remote-node",
+      label: `Remote node ${remoteNode}`,
+      display: "text",
+      content: <NodeBadge node={remoteNode} />,
+    });
+    if (remoteLink) {
+      const chipText =
+        remoteLink.mode === "talk"
+          ? remoteLink.ownerName?.trim()
+            ? `Talk only · ${remoteLink.ownerName.trim()}`
+            : "Talk only"
+          : "My machine";
+      items.push({
+        id: "remote-mode",
+        label: chipText,
+        display: "text",
+        content: onOpenMachines ? (
+          <button
+            type="button"
+            className="nx-remote-mode-chip"
+            data-testid="nexus-remote-mode-chip"
+            data-mode={remoteLink.mode}
+            onClick={() => onOpenMachines(remoteNode)}
+          >
+            {chipText}
+          </button>
+        ) : (
+          <span
+            className="nx-remote-mode-chip"
+            data-testid="nexus-remote-mode-chip"
+            data-mode={remoteLink.mode}
+          >
+            {chipText}
+          </span>
+        ),
+      });
+    }
+  } else if (sessionPresence && sessionPresence.length > 0) {
+    const first = sessionPresence[0]!;
+    const uniqueCallers = Array.from(
+      new Set(sessionPresence.map((entry) => entry.callerName.trim()).filter(Boolean)),
+    );
+    const presenceLabel =
+      uniqueCallers.length <= 1
+        ? `${uniqueCallers[0] ?? first.callerName} is here`
+        : `${uniqueCallers[0]} +${uniqueCallers.length - 1} here`;
+    items.push({
+      id: "session-presence",
+      label: presenceLabel,
+      display: "text",
+      content: onOpenMachines ? (
+        <button
+          type="button"
+          className="nx-session-presence-chip"
+          data-testid="nexus-session-presence-chip"
+          onClick={() => onOpenMachines(first.peerNode)}
+        >
+          <span className="nx-session-presence-dot" aria-hidden="true" />
+          <span>{presenceLabel}</span>
+        </button>
+      ) : (
+        <span
+          className="nx-session-presence-chip"
+          data-testid="nexus-session-presence-chip"
+        >
+          <span className="nx-session-presence-dot" aria-hidden="true" />
+          <span>{presenceLabel}</span>
+        </span>
+      ),
+    });
+  }
   // v23 A-001: at rest the header is the agent's avatar and name. The harness
   // and the compaction warning stay one step away in ⋯; the state is a quiet
-  // dot after the name (its label and working minutes in the tooltip).
+  // dot after the name (active turn elapsed lives only in the working strip: A-167).
   if (harness) {
     items.push({
       id: "harness",
@@ -161,7 +293,6 @@ export function buildLaneHeader({
     display: "icon",
     tone: state.tone,
     icon: state.id === "held" ? <SquareTerminal aria-hidden="true" /> : <StateDot />,
-    ...(state.id === "working" ? { state: minutesSince(workingSince, now) } : {}),
   });
   if (
     !gatewayOffline &&
@@ -187,37 +318,59 @@ export function buildLaneHeader({
       onSelect: onInterrupt,
     });
   }
-  // v23 A-002: the inbox sits in the header, in one group with the terminal
-  // switch (LaneInbox portals its button into this slot).
+  // v23 A-002 / B-114 / B-118: centered [ >_ | inbox ] pair in wide/floating
+  // chat headers (omitted in rail by SurfaceFrameRow). The old header Chat | Terminal
+  // switch is retired in favor of the composer's Monitor door (A-056).
   items.push({
-    id: "inbox",
-    label: "Inbox",
-    kind: "tool",
-    content: <InboxHeaderSlot owner={inboxSlotKey ?? name} />,
+    id: "chat-tools",
+    label: "Shell and Inbox",
+    kind: "center",
+    content: (
+      <div className="lens-surface-frame-center-pill" data-testid="nexus-lane-center-tools">
+        <button
+          type="button"
+          className="lens-surface-frame-center-btn"
+          aria-label={shellOpen ? "Focus Shell" : "Open Shell"}
+          aria-pressed={shellOpen}
+          title={
+            shellWaiting
+              ? LOCAL_SHELL_CWD_PENDING_REASON
+              : shellOpen
+                ? "Focus Shell (your own shell)"
+                : "Open Shell (your own shell)"
+          }
+          data-testid="nexus-lane-shell-btn"
+          disabled={shellWaiting}
+          aria-busy={shellWaiting || undefined}
+          onClick={() => onOpenShell?.()}
+        >
+          <SquareTerminal aria-hidden="true" />
+        </button>
+        <span className="lens-surface-frame-center-sep" aria-hidden="true" />
+        <InboxHeaderSlot owner={inboxSlotKey ?? name} />
+      </div>
+    ),
   });
-  if (headed) {
-    const reason = offline ? `${name} is offline: no terminal session to show` : null;
-    items.push({
-      id: "face",
-      label: "Chat | Terminal",
-      kind: "tool",
-      options: [
-        { id: "chat", label: "Chat", icon: <MessageSquare aria-hidden="true" />, selected: face === "chat", onSelect: () => setFace("chat") },
-        {
-          id: "terminal",
-          label: `Terminal: ${name}'s own session`,
-          icon: <SquareTerminal aria-hidden="true" />,
-          selected: face === "terminal",
-          onSelect: () => setFace("terminal"),
-          disabled: reason,
-        },
-      ],
-    });
-  }
+
+  const terminalLeading = face === "terminal" ? (
+    <button
+      type="button"
+      className="nx-lane-back-btn"
+      data-testid="nexus-lane-header-back-chat"
+      aria-label="Back to chat"
+      title="Back to chat (Esc)"
+      onClick={() => setFace("chat")}
+    >
+      <ArrowLeft aria-hidden="true" />
+      <span>Chat</span>
+    </button>
+  ) : undefined;
+
   return {
     identity: {
+      ...(terminalLeading ? { leading: terminalLeading } : {}),
       mark: <Identicon seed={avatarSeed} className="nx-lane-avatar" />,
-      title: name,
+      title: face === "terminal" ? `${name} · Terminal` : name,
       ...(card ? { card } : {}),
     },
     items,
@@ -246,15 +399,13 @@ function CopyRow({ label, value }: { label: string; value: string }) {
   );
 }
 
-/** Details only (Owner 2026-11-25: "lets remove attach, this should just be details"). */
+/** Details only (v23 A-163 / A-166: model and folder live in the composer, not duplicated here). */
 export function LaneDetailsCard({
   name,
   avatarSeed,
   harness,
   headed,
   state,
-  model,
-  folder,
   session,
 }: {
   name: string;
@@ -262,8 +413,8 @@ export function LaneDetailsCard({
   harness: string | null;
   headed: boolean;
   state: string;
-  model: string | null;
-  folder: string | null;
+  model?: string | null;
+  folder?: string | null;
   session: string | null;
 }) {
   return (
@@ -277,22 +428,9 @@ export function LaneDetailsCard({
           </span>
         </div>
       </div>
-      <CopyRow label="model" value={model ?? "not reported"} />
-      <CopyRow label="folder" value={folder ?? "not reported"} />
       <CopyRow label="session" value={session ?? "not reported"} />
     </div>
   );
-}
-
-function useNow(running: boolean): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!running) return undefined;
-    setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 30_000);
-    return () => clearInterval(timer);
-  }, [running]);
-  return now;
 }
 
 type LaneParams = SurfaceRenderProps["params"];
@@ -317,6 +455,7 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
   const agentId = stringParam(params, "agentId");
   const sessionId = stringParam(params, "sessionId");
   const gatewayUrl = stringParam(params, "gatewayUrl");
+  const nodeParam = stringParam(params, "node").trim().toLowerCase() || undefined;
   const connectedGateway = snapshot.status?.connected ? snapshot.status.gatewayUrl : null;
   const bound = classifySideChatBinding(binding);
   const selectors = ["gatewayUrl", "agentId", "sessionId"] as const;
@@ -330,30 +469,51 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
   const agrees = bound.kind === "exact" ? exactAgentParamsAgree(bound.identity, params)
     : bound.kind === "other" && (!legacy || (
         legacy.mode === "session" && legacy.target === target && !legacy.me &&
-        selectors.every(key => legacy[key] === params[key])
+        selectors.every(key => legacy[key] === params[key]) &&
+        (legacy.node ?? undefined) === (params.node ?? undefined)
       ));
   const liveMember = target && connectedGateway && complete && agrees &&
     (params.me === undefined || params.me === "") && rosterFromCapturedSource(snapshot, connectedGateway)
-    ? ui.memberForAgent(target, hasSelectors ? { gatewayUrl: connectedGateway, agentId, sessionId } : undefined)
+    ? ui.memberForAgent(
+        target,
+        hasSelectors
+          ? {
+              gatewayUrl: connectedGateway,
+              agentId,
+              sessionId,
+              ...(nodeParam ? { node: nodeParam } : {}),
+            }
+          : undefined,
+      )
     : null;
   const memberAgentId = liveMember?.agentId;
   const memberSessionId = liveMember?.sessionId;
+  const memberNode = hasSelectors ? nodeParam : (remoteNodeOf(liveMember) ?? undefined);
   const liveAuthority = useMemo<ExactAgentIdentity | undefined>(() =>
     connectedGateway && memberAgentId && memberSessionId
-      ? { gatewayUrl: connectedGateway, agentId: memberAgentId, sessionId: memberSessionId }
-      : undefined, [connectedGateway, memberAgentId, memberSessionId]);
+      ? {
+          gatewayUrl: connectedGateway,
+          agentId: memberAgentId,
+          sessionId: memberSessionId,
+          ...(memberNode ? { node: memberNode } : {}),
+        }
+      : undefined, [connectedGateway, memberAgentId, memberSessionId, memberNode]);
   const sessionUnretained = Boolean(
     liveAuthority && ui.isSessionUnretained?.(target, liveAuthority),
   );
-  const runtimeSnapshot = useRuntimeSnapshot(ui.ctx, liveAuthority && !sessionUnretained
-    ? { gatewayUrl: liveAuthority.gatewayUrl, agentId: liveAuthority.agentId, runtimeId: liveAuthority.sessionId }
-    : undefined);
+  const isRemoteLane = Boolean(memberNode || isRemoteMember(liveMember));
+  const runtimeSnapshot = useRuntimeSnapshot(
+    ui.ctx,
+    liveAuthority && !sessionUnretained && !isRemoteLane
+      ? { gatewayUrl: liveAuthority.gatewayUrl, agentId: liveAuthority.agentId, runtimeId: liveAuthority.sessionId }
+      : undefined,
+  );
   // Older hosts have no runtime stream. Accept REST evidence only for the
   // exact owner of this read, including when the pane is retargeted in place.
   const [restRead, setRestRead] = useState<{ owner: ExactAgentIdentity; runtime: NexusRuntime | null }>();
   const hasWatch = runtimeSnapshot !== undefined;
   useEffect(() => {
-    if (hasWatch || !liveAuthority || sessionUnretained) return;
+    if (hasWatch || !liveAuthority || sessionUnretained || isRemoteLane) return;
     let cancelled = false;
     void ui.ctx.backend.invoke<{ runtimes: NexusRuntime[] }>("agent_runtimes", {
       agentId: liveAuthority.agentId, expectedGatewayUrl: liveAuthority.gatewayUrl,
@@ -363,7 +523,7 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
       setRestRead({ owner: liveAuthority, runtime: selectRuntime(rows) });
     }).catch(() => { if (!cancelled) setRestRead(undefined); });
     return () => { cancelled = true; };
-  }, [liveAuthority, hasWatch, ui]);
+  }, [liveAuthority, hasWatch, isRemoteLane, sessionUnretained, ui]);
   const liveRuntime = runtimeSnapshot
     ? runtimeSnapshot.phase === "ready" ? runtimeSnapshot.runtime ?? null : null
     : restRead && restRead.owner === liveAuthority ? restRead.runtime : null;
@@ -374,7 +534,8 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
   const retained = useRef<{ member: NexusMember; identity: ExactAgentIdentity; runtime: NexusRuntime; viewer: string | null | undefined; target: string } | null>(null);
   const proved = retained.current?.identity;
   if (liveAuthority && proved && (liveAuthority.gatewayUrl !== proved.gatewayUrl ||
-      liveAuthority.agentId !== proved.agentId || liveAuthority.sessionId !== proved.sessionId)) {
+      liveAuthority.agentId !== proved.agentId || liveAuthority.sessionId !== proved.sessionId ||
+      (liveAuthority.node ?? null) !== (proved.node ?? null))) {
     // A proved replacement owns no capability from the previous runtime,
     // even while its own runtime read is pending under the same name.
     retained.current = null;
@@ -419,8 +580,11 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
   const selectionScope = useRef({key:attachmentScope, owner:{}});
   if (selectionScope.current.key !== attachmentScope) selectionScope.current = {key:attachmentScope,owner:{}};
   const selectionOwner = selectionScope.current.owner;
-  const terminalOpen = attached?.owner === selectionOwner && !!authority && attached.identity.gatewayUrl === authority.gatewayUrl &&
-    attached.identity.agentId === authority.agentId && attached.identity.sessionId === authority.sessionId && !!runtime && runtime.presence !== "offline" &&
+  // A peer lane never shows the local daemon terminal, whatever IDs collide.
+  const terminalOpen = attached?.owner === selectionOwner && !!authority && !authority.node && !isRemoteMember(member) &&
+    attached.identity.gatewayUrl === authority.gatewayUrl &&
+    attached.identity.agentId === authority.agentId && attached.identity.sessionId === authority.sessionId &&
+    (attached.identity.node ?? null) === null && !!runtime && runtime.presence !== "offline" &&
     member?.presence !== "offline" && runtimeCapabilities(runtime).includes("attach");
   const setFace = (next: LaneFace) => setAttached(next === "terminal" && authority ? {identity:authority,owner:selectionOwner} : undefined);
   const turnActive = useSyncExternalStore(
@@ -431,14 +595,24 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
   const endpoint = useMemo(() => member && authority ? agentTerminalEndpoint(member.name, authority) : null, [member?.name, authority?.gatewayUrl, authority?.agentId, authority?.sessionId]);
   const attention = useLaneAttention(endpoint?.endpointId);
   const state: LaneState = disconnected ? {id:"unknown",label:"Gateway offline",tone:"neutral"} : laneState(member, turnActive, attention);
-  const working = state.id === "working";
-  const since = useRef<number | null>(null);
-  if (working && since.current === null) since.current = Date.now();
-  if (!working) since.current = null;
-  const now = useNow(working);
   const model = agentModel(ui, member, runtime);
   const avatarSeed = member ? avatarForMember(member, snapshot.avatars).seed : target;
-  const headed = runtime ? runtimeCapabilities(runtime).includes("attach") : false;
+  const headed = !authority?.node && !isRemoteMember(member) && runtime
+    ? runtimeCapabilities(runtime).includes("attach")
+    : false;
+
+  const layout = useLayoutPortOptional();
+  const shellOpen = layout ? isShellSurfaceOpen(layout) : false;
+  // T-970: the user's own shell starts in the project folder, never the
+  // agent's runtime cwd (~/.nexus/agents/<agent>/sessions/<s>).
+  // While the folder is being read the button waits (opening now would pin a
+  // home shell for good: one shell per folder).
+  const shellCwd = useLocalShellCwd();
+  const shellWaiting = shellCwd.status === "pending";
+  const onOpenShell = useCallback(() => {
+    if (!layout || shellCwd.status === "pending") return;
+    openFloatingShell(layout, { cwd: shellCwd.cwd });
+  }, [layout, shellCwd]);
 
   const onInterrupt = useCallback(() => {
     if (!authority) return;
@@ -450,13 +624,98 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
       avatarSeed={avatarSeed}
       harness={memberHarnessLabel(member)}
       headed={headed}
-      state={state.id === "working" ? `working ${minutesSince(since.current, now) ?? ""}`.trim() : state.label}
-      model={model}
-      folder={runtime?.cwd ?? null}
+      state={state.label}
       session={member.sessionId || null}
     />
   ) : undefined;
   const frameKey = useSurfaceFrameKey();
+  const remoteNode = remoteNodeOf(member) ?? authority?.node ?? null;
+  const peerLookupScopeKey = [
+    snapshot.sourceEpoch ?? 0,
+    snapshot.status?.sourceGeneration?.trim() ?? "",
+    ui.store.cacheAuthority ?? "",
+  ].join("\0");
+  const remoteLink = usePeerLinkLookup(
+    ui.ctx.backend,
+    !disconnected ? authority?.gatewayUrl ?? snapshot.status?.gatewayUrl ?? null : null,
+    remoteNode,
+    peerLookupScopeKey,
+  );
+  const onOpenMachines = useCallback(
+    (node?: string) => {
+      ui.ctx.nav.openSurface("nexus", {
+        view: "links",
+        ...(node ? { node } : {}),
+      });
+    },
+    [ui.ctx.nav],
+  );
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [dontAskAgain, setDontAskAgain] = useState(false);
+  const confirmOpenerRef = useRef<HTMLElement | null>(null);
+  // The lane the confirmation was opened for. A retarget (any change of
+  // Gateway, agent, session, node or selection scope) revokes the dialog.
+  const confirmOwnerRef = useRef<{ identity: ExactAgentIdentity; owner: object } | null>(null);
+  const sameOwner = (a: ExactAgentIdentity, b: ExactAgentIdentity) =>
+    a.gatewayUrl === b.gatewayUrl && a.agentId === b.agentId && a.sessionId === b.sessionId &&
+    (a.node ?? null) === (b.node ?? null);
+  const offline = state.id === "offline" || runtime?.presence === "offline";
+  const terminalDisabledReason = offline
+    ? `${member?.name ?? target} is offline: no terminal session to show`
+    : null;
+  const requestOpenTerminal = useCallback(() => {
+    if (!headed || !authority || terminalDisabledReason) return;
+    if (readSkipTerminalConfirm()) {
+      setAttached({ identity: authority, owner: selectionOwner });
+      return;
+    }
+    confirmOpenerRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    confirmOwnerRef.current = { identity: authority, owner: selectionOwner };
+    setDontAskAgain(false);
+    setConfirmOpen(true);
+  }, [authority, headed, selectionOwner, terminalDisabledReason]);
+  const cancelTerminalConfirm = useCallback(() => {
+    setConfirmOpen(false);
+    confirmOwnerRef.current = null;
+    const opener = confirmOpenerRef.current;
+    confirmOpenerRef.current = null;
+    if (opener && opener.isConnected) {
+      window.requestAnimationFrame(() => opener.focus());
+    }
+  }, []);
+  const acceptTerminalConfirm = useCallback(() => {
+    const opened = confirmOwnerRef.current;
+    confirmOwnerRef.current = null;
+    setConfirmOpen(false);
+    confirmOpenerRef.current = null;
+    // Act only on the exact local, headed lane the dialog was opened for.
+    if (!opened || !authority || !headed || terminalDisabledReason || authority.node ||
+        opened.owner !== selectionOwner || !sameOwner(opened.identity, authority)) return;
+    if (dontAskAgain) writeSkipTerminalConfirm(true);
+    setAttached({ identity: authority, owner: selectionOwner });
+  }, [authority, dontAskAgain, headed, selectionOwner, terminalDisabledReason]);
+  // Revoke an open confirmation as soon as its lane changes under it.
+  useEffect(() => {
+    const opened = confirmOwnerRef.current;
+    if (!confirmOpen || !opened) return;
+    if (!authority || !headed || opened.owner !== selectionOwner || !sameOwner(opened.identity, authority)) {
+      confirmOwnerRef.current = null;
+      confirmOpenerRef.current = null;
+      setConfirmOpen(false);
+    }
+  }, [authority, confirmOpen, headed, selectionOwner]);
+
+  const terminalDoor = useMemo<LaneTerminalDoorState | null>(() => {
+    if (!member || !authority || sessionUnretained || !headed) return null;
+    return {
+      headed: true,
+      label: `Open ${member.name}'s terminal`,
+      disabledReason: terminalDisabledReason,
+      openTerminal: requestOpenTerminal,
+    };
+  }, [authority, headed, member, requestOpenTerminal, sessionUnretained, terminalDisabledReason]);
+
   const decl = member && authority && !sessionUnretained
     ? buildLaneHeader({
         inboxSlotKey: frameKey ?? undefined,
@@ -465,24 +724,45 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
         turnActive,
         gatewayOffline: disconnected,
         attention,
-        workingSince: since.current,
-        now,
         face: terminalOpen ? "terminal" : "chat",
         setFace,
         onInterrupt,
+        onOpenShell,
+        shellOpen,
+        shellWaiting,
         avatarSeed,
         model,
         card,
+        remoteLink: remoteLink ? { mode: remoteLink.mode, ownerName: remoteLink.ownerName } : null,
+        onOpenMachines,
       })
     : null;
+  useEffect(() => {
+    if (!confirmOpen) return;
+    return registerModalEscapeDismissal(cancelTerminalConfirm);
+  }, [cancelTerminalConfirm, confirmOpen]);
+
   const terminal = terminalOpen && !sessionUnretained ? endpoint : null;
-  return { decl, terminal, detach: () => setAttached(undefined) };
+  return {
+    decl,
+    terminal,
+    terminalDoor,
+    agentName: member?.name ?? target,
+    confirmOpen,
+    confirmOpener: confirmOpenerRef.current,
+    dontAskAgain,
+    setDontAskAgain,
+    cancelTerminalConfirm,
+    acceptTerminalConfirm,
+    detach: () => setAttached(undefined),
+  };
 }
 
 function LaneTerminal({ endpoint, onDetach }: {
   endpoint: ReturnType<typeof agentTerminalEndpoint>; onDetach: () => void;
 }) {
   const { title: name, endpointId } = endpoint;
+  const [clearEpoch, setClearEpoch] = useState(0);
   const pane = useMemo(
     () =>
       ({
@@ -496,20 +776,83 @@ function LaneTerminal({ endpoint, onDetach }: {
       }) as unknown as WorkbenchPane,
     [endpoint, endpointId, name],
   );
+
+  // v23 A-062 / B-120: Escape returns to chat ONLY when focus/event originates
+  // inside THIS Monitor terminal frame (never stealing Escape from another pane,
+  // modal/menu, IME composition, or plain Escape destined for xterm's PTY;
+  // Shift+Escape always exits from inside the terminal engine).
+  const containerRef = useRef<HTMLDivElement>(null);
+  const handleContainerKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLDivElement>) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+      const targetEl = event.target instanceof Element ? event.target : null;
+      if (targetEl && !containerRef.current?.contains(targetEl)) return;
+      if (
+        targetEl?.closest(
+          '[role="dialog"], [role="alertdialog"], [role="menu"], [data-radix-popper-content-wrapper]',
+        )
+      ) {
+        return;
+      }
+      // Plain Escape inside xterm's helper textarea belongs to the running PTY
+      // (e.g. vim/readline); Shift+Escape explicitly returns to chat.
+      if (targetEl?.closest(".xterm-helper-textarea") && !event.shiftKey) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      onDetach();
+    },
+    [onDetach],
+  );
+
   return (
-    <div className="nx-lane-terminal" data-testid="nexus-lane-terminal">
+    <div
+      ref={containerRef}
+      tabIndex={-1}
+      className="nx-lane-terminal"
+      data-testid="nexus-lane-terminal"
+      onKeyDown={handleContainerKeyDown}
+    >
       <div className="nx-lane-terminal-strip">
+        <button
+          type="button"
+          className="nx-lane-terminal-back"
+          data-testid="nexus-lane-terminal-back-chat"
+          onClick={onDetach}
+          title="Back to chat (Esc)"
+        >
+          <ArrowLeft aria-hidden="true" />
+          <span>Back to chat</span>
+        </button>
         <SquareTerminal aria-hidden="true" className="nx-lane-terminal-glyph" />
-        <span>attached to</span>
+        <span>Attached to</span>
         <strong>{name}</strong>
         <span className="nx-lane-terminal-spacer" />
-        <button type="button" className="nx-lane-terminal-detach" onClick={onDetach} title="Detach: back to chat">
+        <button
+          type="button"
+          className="nx-lane-terminal-detach"
+          data-testid="nexus-lane-terminal-clear"
+          onClick={() => setClearEpoch((value) => value + 1)}
+          title="Clear terminal viewport"
+        >
+          <Eraser aria-hidden="true" />
+          <span>Clear</span>
+        </button>
+        <button
+          type="button"
+          className="nx-lane-terminal-detach"
+          data-testid="nexus-lane-terminal-detach"
+          onClick={onDetach}
+          title="Detach: back to chat"
+        >
           <Unplug aria-hidden="true" />
-          <span>detach</span>
+          <span>Detach</span>
         </button>
       </div>
       <Suspense fallback={<div className="nx-banner" role="status">Attaching…</div>}>
-        <TerminalPane pane={pane} />
+        <TerminalPane key={clearEpoch} pane={pane} />
       </Suspense>
     </div>
   );
@@ -534,7 +877,7 @@ export function makeFramedConversation(
     [mode, target]);
     useSurfaceHeader(mode === "session" ? lane.decl : dmDecl);
     return (
-      <>
+      <LaneTerminalDoorContext.Provider value={mode === "session" ? lane.terminalDoor : null}>
         {mode === "thread" && target ? <ChannelMembersHeader key={target} ui={ui} target={target} params={params} chatBinding={props.chatBinding} framed /> : null}
         <div className="nx-lane-face" data-face="chat" hidden={!!lane.terminal}>
           <Inner {...props} />
@@ -542,7 +885,55 @@ export function makeFramedConversation(
         {lane.terminal ? (
           <LaneTerminal endpoint={lane.terminal} onDetach={lane.detach} />
         ) : null}
-      </>
+        {lane.confirmOpen && typeof document !== "undefined"
+          ? createPortal(
+              <ModalDialog
+                title={`Open ${lane.agentName}'s terminal?`}
+                onClose={lane.cancelTerminalConfirm}
+                returnFocusTo={lane.confirmOpener}
+                closeOnOverlayMouseDown
+                overlayClassName="nx-modal-overlay"
+                panelClassName="nx-modal-panel nx-terminal-confirm-dialog"
+                titlebarClassName="nx-modal-titlebar"
+                footer={
+                  <div className="nx-modal-actions">
+                    <button
+                      type="button"
+                      className="nx-btn nx-btn-ghost"
+                      onClick={lane.cancelTerminalConfirm}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      className="nx-btn nx-btn-primary"
+                      onClick={lane.acceptTerminalConfirm}
+                    >
+                      Open terminal
+                    </button>
+                  </div>
+                }
+              >
+                <div data-testid="nexus-terminal-confirm-dialog">
+                  <p className="nx-terminal-confirm-copy">
+                    This replaces the chat view in place with {lane.agentName}&apos;s live
+                    terminal session. Your draft and reading position stay intact, and you can
+                    return with Chat, Back to chat, or Esc.
+                  </p>
+                  <label className="nx-terminal-confirm-check">
+                    <input
+                      type="checkbox"
+                      checked={lane.dontAskAgain}
+                      onChange={(event) => lane.setDontAskAgain(event.target.checked)}
+                    />
+                    <span>Don&apos;t ask again</span>
+                  </label>
+                </div>
+              </ModalDialog>,
+              document.body,
+            )
+          : null}
+      </LaneTerminalDoorContext.Provider>
     );
   };
 }

@@ -176,7 +176,8 @@ describe("Action Board in a project tab", () => {
       </Bridge>,
     );
     await waitFor(() => expect(rowTitles(screen.getByTestId("project-tab"))).toEqual(["Wire it", "Ship it"]));
-    expect(tab().getByRole("img", { name: "Scoped to Project One" })).toBeTruthy();
+    // Adapted (iteration 2, C-095): the project board has one toolbar row, its project fixed.
+    expect(tab().getByRole("toolbar", { name: "Project One board" })).toBeTruthy();
     // The Projects view spans every project, so a locked board does not offer it.
     expect(tab().getByRole("button", { name: "List" })).toBeTruthy();
     expect(tab().queryByRole("button", { name: "Projects" })).toBeNull();
@@ -307,11 +308,12 @@ describe("Action Board in a project tab", () => {
     expect(tab().queryByRole("button", { name: "Open T-1 Wire it" })).toBeNull();
     expect(tab().getByRole("button", { name: "Open T-2 Ship it" })).toBeTruthy();
     fireEvent.change(tab().getByRole("textbox", { name: "Search tickets" }), { target: { value: "Ship" } });
-    expect(tab().getByText("2 open")).toBeTruthy();
+    // Adapted (iteration 2, C-095/C-097): the project total is the All pill; grouping is a segment.
+    expect(tab().getByRole("button", { name: "All: 2 counted" })).toBeTruthy();
     fireEvent.click(tab().getByRole("button", { name: "List" }));
-    const grouping = tab().getByRole("combobox", { name: "Group by" });
-    fireEvent.change(grouping, { target: { value: "priority" } });
-    expect((grouping as HTMLSelectElement).value).toBe("priority");
+    const priority = within(tab().getByRole("group", { name: "Group by" })).getByRole("button", { name: "Priority" });
+    fireEvent.click(priority);
+    expect(priority.getAttribute("aria-pressed")).toBe("true");
     expect(tab().getByRole("button", { name: "1 in review" }).getAttribute("aria-pressed")).toBe("true");
   });
 

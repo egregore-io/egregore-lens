@@ -14,13 +14,18 @@ export {
 } from "./codeLineComments";
 export { FileCommentMarks, type FileCommentMarksProps } from "./FileCommentMarks";
 export { FileCommentPanel, type FileCommentPanelProps } from "./FileCommentPanel";
-export { FileOwnerChip, type FileOwnerChipProps } from "./FileOwnerChip";
+export { FileOwnerChip, FileOwnerMenuContent, type FileOwnerChipProps, type FileOwnerMenuContentProps } from "./FileOwnerChip";
 export { FileOwnershipBar, type FileOwnershipBarProps } from "./FileOwnershipBar";
 export {
+  AUTO_PICK_OWNER_ENABLED,
   formatOwnerDisplay,
   HUMAN_OWNER_DEFAULT,
+  matchAutoPickCandidateStrict,
+  resolveAutoPickTarget,
   resolveOwnerTarget,
   useFileOwnership,
+  type FileLastWriterHint,
+  type FileOwnerAutoPickCandidate,
   type FileOwnershipController,
 } from "./useFileOwnership";
 export {

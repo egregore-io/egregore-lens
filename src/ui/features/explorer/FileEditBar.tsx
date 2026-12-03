@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { CircleAlert, Pencil } from "lucide-react";
+import { CircleAlert, Pencil, Undo2 } from "lucide-react";
 import { Button } from "@/ui/design/primitives";
 
 export type PendingLeavePrompt = {
@@ -27,6 +27,8 @@ export function FileEditBar({
   onCancelSave,
   onConfirmSave,
   onRequestSave,
+  onUndo,
+  canUndo = false,
   onRetryValidate,
   onChooseWorkspaceSave,
   pendingLeave = null,
@@ -53,6 +55,9 @@ export function FileEditBar({
   onCancelSave: () => void;
   onConfirmSave: () => void;
   onRequestSave: () => void;
+  /** Optional explicit Undo command connected to the active editor (v27 B-198). */
+  onUndo?: () => void;
+  canUndo?: boolean;
   onRetryValidate?: () => void;
   /** Offered only after a session save failed: an explicit move to the disk writer. */
   onChooseWorkspaceSave?: () => void;
@@ -220,6 +225,18 @@ export function FileEditBar({
           </>
         ) : (
           <>
+            {onUndo ? (
+              <Button
+                disabled={!canUndo || savePending || validating}
+                onClick={onUndo}
+                size="xs"
+                title="Undo last edit (Ctrl+Z)"
+                variant="ghost"
+              >
+                <Undo2 aria-hidden="true" size={12} />
+                Undo
+              </Button>
+            ) : null}
             <Button disabled={savePending || validating} onClick={onCancel} size="xs" variant="ghost">
               Discard edits
             </Button>

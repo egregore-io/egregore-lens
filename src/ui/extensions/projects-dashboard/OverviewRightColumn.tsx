@@ -30,6 +30,15 @@ export type OverviewFleet = {
   manager: AgentRow | null;
   working: number | null;
   partial: boolean;
+  /**
+   * Every row listed: the project's linked agents with a live presence and
+   * its running or waiting sessions, the same sources whose live dots the
+   * Projects bar's Fleet draws. Null only while those sources are unknown.
+   */
+  active: number | null;
+  /** True when the sources themselves are unknown (no detail, no session
+   *  list, or links with no Fleet provider): then the bar draws no live dots. */
+  sourceUnknown: boolean;
 };
 const NO_LINKS: readonly ProjectRuntimeLink[] = [];
 
@@ -81,10 +90,14 @@ export function useOverviewFleet({ projectId, detail, sessions, onOpenSession }:
   }
   if (manager) rows.sort((a, b) => Number(b === manager) - Number(a === manager));
   const working = rows.filter(row => row.state === "working").length;
-  const partial = !project || sessions === null || (links.length > 0 && !hasFleetProvider) || members.some(member =>
+  const sourceUnknown = !project || sessions === null || (links.length > 0 && !hasFleetProvider);
+  const partial = sourceUnknown || members.some(member =>
     member.state === "unavailable" || member.state === "unresolved" || (member.state === "online" && !member.activity),
   );
-  return { rows, manager, working: working || (partial ? null : 0), partial };
+  return {
+    rows, manager, working: working || (partial ? null : 0), partial,
+    active: rows.length || (sourceUnknown ? null : 0), sourceUnknown,
+  };
 }
 
 export function OverviewManagerAvatar({ fleet, projectName }: { fleet: OverviewFleet; projectName: string }) {
@@ -94,6 +107,7 @@ export function OverviewManagerAvatar({ fleet, projectName }: { fleet: OverviewF
 }
 
 const trackStatus = { done: "done", review: "in_review", active: "in_progress" } as const;
+const trackLegend = [["done", "done"], ["review", "in review"], ["active", "in progress"]] as const;
 
 function Panel({ name, count, partial, icon, children }: { name: string; count?: number | null; partial?: boolean; icon: ReactNode; children: ReactNode }) {
   return <PanelSurface variant="flush" className="overview-side-panel" role="region" aria-label={name}>
@@ -138,12 +152,31 @@ export function OverviewRightColumn({ projectId, fleet, actions, actionsUnavaila
   onOpenPlan(slug: string): void;
 }) {
   useActionColumns(projectId);
-  const TrackData = officialProjectIntegration(integrations, "action-board")?.integration.TrackData;
   const digest = statusDigest?.project_id === projectId ? statusDigest : null;
   const docs = projectTrackers(digest);
   return <>
     <Workers key={projectId} fleet={fleet} actions={actions.filter(item => item.egregoreProjectId === projectId)} />
     <Panel name="Tracks" icon={<Folder />}>
+      <OverviewTrackRows projectId={projectId} actions={actions} actionsUnavailable={actionsUnavailable} integrations={integrations} />
+    </Panel>
+    <Panel name="Trackers" count={digest ? docs.length : null} icon={<FileText />}>
+      {docs.length ? <ul>{docs.map(doc => <li key={doc.slug}>
+        <StyledRow as="button" density="compact" className="overview-tracker" type="button" title={doc.title} onClick={() => onOpenPlan(doc.slug)}>
+          <FileText /><span>{doc.title}</span>{doc.status && <Chip>{doc.status}</Chip>}
+        </StyledRow>
+      </li>)}</ul> : <EmptyState body={digest ? "No trackers." : "Tracker data unavailable."} />}
+    </Panel>
+  </>;
+}
+
+/** A project's tracks with their progress (Overview's Tracks panel, and the
+ *  tracks under Active work & tracks at a glance). */
+export function OverviewTrackRows({ projectId, actions, actionsUnavailable, integrations = [] }: {
+  projectId: string; actions: readonly PersistedActionItem[]; actionsUnavailable: boolean;
+  integrations?: readonly OwnedProjectIntegration[];
+}) {
+  const TrackData = officialProjectIntegration(integrations, "action-board")?.integration.TrackData;
+  return <>
       {TrackData && !actionsUnavailable ? <TrackData>{({ tracks, status }) => {
         if (status.state !== "current") return <EmptyState body="Track data unavailable." />;
         const groups = overviewTracks(projectId, tracks, actions);
@@ -160,15 +193,8 @@ export function OverviewRightColumn({ projectId, fleet, actions, actionsUnavaila
             <small>{group.unknown ? "Partial" : `${group.done}/${group.total}`}</small>
           </li>;
         })}</ul>
-        <div className="overview-track-legend"><span><i data-kind="done" data-activity-tone={activityTone(trackStatus.done)} />done</span><span><i data-kind="review" data-activity-tone={activityTone(trackStatus.review)} />in review</span><span><i data-kind="active" data-activity-tone={activityTone(trackStatus.active)} />in progress</span></div></>;
+        <div className="overview-track-legend">{trackLegend.map(([bucket, word]) =>
+          <span key={bucket}><i data-kind={bucket} data-activity-tone={activityTone(trackStatus[bucket])} aria-hidden="true" />{word}</span>)}</div></>;
       }}</TrackData> : <EmptyState body="Track data unavailable." />}
-    </Panel>
-    <Panel name="Trackers" count={digest ? docs.length : null} icon={<FileText />}>
-      {docs.length ? <ul>{docs.map(doc => <li key={doc.slug}>
-        <StyledRow as="button" density="compact" className="overview-tracker" type="button" title={doc.title} onClick={() => onOpenPlan(doc.slug)}>
-          <FileText /><span>{doc.title}</span>{doc.status && <Chip>{doc.status}</Chip>}
-        </StyledRow>
-      </li>)}</ul> : <EmptyState body={digest ? "No trackers." : "Tracker data unavailable."} />}
-    </Panel>
   </>;
 }

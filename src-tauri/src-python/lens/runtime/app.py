@@ -13,9 +13,11 @@ from lens import log_bridge  # noqa: F401 — side-effect import
 
 from typing import Any
 
-from lens.appspace import LOGS_ROOT, configure_egregore_appspace
+from lens.appspace import LOGS_ROOT, declare_environment
 
-configure_egregore_appspace()
+# Publish Lens's EGREGORE_* paths without importing egregore (140+ MiB RSS)
+# until a local Egregore agent/session/catalog command actually runs.
+declare_environment()
 log_bridge.install_file_log_handler(LOGS_ROOT)
 
 # pytauri's Rust extension (`lens.ext_mod`) only loads inside the Tauri host.

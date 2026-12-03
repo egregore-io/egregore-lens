@@ -11,6 +11,7 @@ import {
 } from "@/ui/design/primitives";
 import {
   ChevronDown,
+  ChevronRight,
   Folder,
   FolderPlus,
   MoreHorizontal,
@@ -55,10 +56,13 @@ export function ProjectOverflowMenu({
 
 export function SectionHeader({
   label,
+  count,
   right,
+  open,
   onToggle,
 }: {
   label: string;
+  count?: React.ReactNode;
   right?: React.ReactNode;
   open?: boolean;
   onToggle?: () => void;
@@ -72,7 +76,16 @@ export function SectionHeader({
         disabled={!onToggle}
         className="lens-rail-section-toggle lens-rail-muted u-flex-1"
       >
+        {onToggle ? (
+          <ChevronRight
+            className={`lens-rail-section-chev${open ? " is-open" : ""}`}
+            aria-hidden="true"
+          />
+        ) : null}
         <span>{label}</span>
+        {count !== undefined && count !== null ? (
+          <span className="lens-rail-section-count">{count}</span>
+        ) : null}
       </Button>
       {right}
     </div>

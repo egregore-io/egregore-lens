@@ -43,6 +43,15 @@ export type NexusChannelPeekRuntime = {
     body: string,
     options?: { gatewayUrl?: string },
   ): Promise<void>;
+  ctx?: {
+    nav: {
+      openSurface(
+        surfaceId: string,
+        params?: Record<string, unknown>,
+        options?: { title?: string; placement?: "tab" | "split"; regionAffinity?: "main" | "right" | "bottom" },
+      ): unknown;
+    };
+  };
 };
 
 function parsePeekMessages(
@@ -158,13 +167,47 @@ export function createNexusChannelPeekSession(
         }
       : undefined;
 
+    const memberNames =
+      thread && Array.isArray(thread.members)
+        ? thread.members
+            .map((entry) => (typeof entry === "string" ? entry.trim() : ""))
+            .filter(Boolean)
+            .slice(0, 3)
+        : undefined;
+
+    const openPlacement = (regionAffinity: "main" | "right") => {
+      if (!runtime.ctx?.nav) return;
+      const latest = runtime.store.getSnapshot();
+      if (!liveThread(latest)) return;
+      runtime.ctx.nav.openSurface(
+        "nexus-conversation",
+        {
+          mode: "thread",
+          target: channelName,
+          ...(source.gatewayUrl ? { gatewayUrl: source.gatewayUrl } : {}),
+        },
+        {
+          title: `# ${channelName}`,
+          placement: "tab",
+          regionAffinity,
+        },
+      );
+    };
+
     return Object.freeze({
       name: channelName,
       members,
+      ...(memberNames?.length ? { memberNames } : {}),
       messages: loadedMessages,
       canSend,
       cannotSendReason,
       send,
+      ...(runtime.ctx?.nav
+        ? {
+            openMain: () => openPlacement("main"),
+            openRail: () => openPlacement("right"),
+          }
+        : {}),
     });
   };
 

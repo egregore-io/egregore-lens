@@ -84,9 +84,9 @@ describe("Projects usage", () => {
     const sheet = await screen.findByRole("dialog", { name: "Usage" });
     expect(within(sheet).getByText("Agent alerts")).toBeTruthy();
     expect(within(sheet).getByText(/Claude: 38% weekly left, 52 hours to reset/)).toBeTruthy();
-    fireEvent.click(within(sheet).getByRole("button", { name: "Open in CLI Proxy" }));
+    fireEvent.click(within(sheet).getByRole("button", { name: "Open in CLI Manager" }));
     expect(navigate).toHaveBeenCalledWith({
-      kind: "extension-surface", extensionId: "lens.projects", extensionSurfaceId: "cli-proxy", params: { section: "usage" },
+      kind: "extension-surface", extensionId: "lens.cli-manager", extensionSurfaceId: "cli-manager", params: { section: "usage" },
     });
   });
 
@@ -117,15 +117,13 @@ describe("Projects usage", () => {
     expect(usage.redeemReset).toHaveBeenCalledTimes(1);
   });
 
-  it("labels deferred proxy tools and connects account switches", () => {
+  it("labels held failover routing honestly and connects account switches", () => {
     const onSection = vi.fn();
-    render(<CliProxyPage section="accounts" onSection={onSection} />);
-    for (const name of ["Routing", "Proxy", "Logs"]) {
-      const tab = screen.getByRole("button", { name: name + " later" }) as HTMLButtonElement;
-      expect(tab.disabled).toBe(true);
-    }
-    fireEvent.click(screen.getByRole("button", { name: "Usage and quotas" }));
+    render(<CliProxyPage section="accounts" onSection={onSection} showInlineNav />);
+    fireEvent.click(screen.getByRole("button", { name: /Allowance Windows/ }));
     expect(onSection).toHaveBeenCalledWith("usage");
+    fireEvent.click(screen.getByRole("button", { name: /Failover Routing/ }));
+    expect(onSection).toHaveBeenCalledWith("routing");
     fireEvent.click(screen.getByRole("switch", { name: "Include Codex in usage and alerts" }));
     expect(usage.setEnabled).toHaveBeenCalledWith("codex", false, 1);
   });
@@ -1009,13 +1007,9 @@ describe("Claude sign-out advisory and unknown-impact gate", () => {
         updateParams={updatePaneParams}
       />,
     );
-    fireEvent.click(screen.getByRole("button", { name: /Accounts/ }));
-    expect(updateContractParams).not.toHaveBeenCalled();
-    expect(navigate).toHaveBeenCalledWith({
-      kind: "extension-surface",
-      extensionId: "lens.projects",
-      extensionSurfaceId: "cli-proxy",
-      params: { section: "accounts" },
-    });
+    // In main, section navigation moves to the contextual left rail (CliManagerRail)
+    // and the center body renders in single-column mode without a duplicate inline nav.
+    expect(document.querySelector(".usage-page.is-solo")).toBeTruthy();
+    expect(screen.queryByRole("navigation", { name: "CLI Manager sections" })).toBeNull();
   });
 });

@@ -59,7 +59,7 @@ export function clampCardPosition(
   };
 }
 
-function finalizeCardPlacement(
+export function finalizeCardPlacement(
   placement: CardPlacement,
   bounds: RectBounds,
 ): CardPlacement {

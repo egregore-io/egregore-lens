@@ -5,7 +5,7 @@ import {
   paneContributionIdForPane,
   resolvePaneContribution,
 } from "@/ui/workbench/protocol";
-import { useWindowPort } from "@/stores/workbench/windows";
+import { useLayoutPortOptional } from "@/stores/workbench/layout";
 import type {
   RailContract,
   SurfaceContract,
@@ -13,8 +13,8 @@ import type {
 import type { SurfaceUpdateOptions, WorkbenchPane } from "@/ui/workbench/protocol";
 
 export function usePaneResolver(): PaneResolver {
-  const windows = useWindowPort();
-  return (pane) => resolvePane(pane, windows.updatePaneParams);
+  const layout = useLayoutPortOptional();
+  return (pane) => resolvePane(pane, layout?.updateLeftRailPaneParams);
 }
 
 export const resolvePane = (

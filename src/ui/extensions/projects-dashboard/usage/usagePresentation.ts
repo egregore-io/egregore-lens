@@ -3,7 +3,9 @@ import type { UsageAccount, UsageProvider, UsageWindow, useUsage } from "@/ports
 import type { ViewRef } from "@/ui/extensions/host";
 
 export type UsageData = ReturnType<typeof useUsage>;
-export type ProxySection = "accounts" | "usage";
+export type ProxySection = "accounts" | "usage" | "routing";
+export const CLI_MANAGER_EXTENSION_ID = "lens.cli-manager";
+export const CLI_MANAGER_SURFACE_ID = "cli-manager";
 export const profiles: Record<UsageProvider, { name: string; mark: string; source: string }> = {
   claude: { name: "Claude", mark: "C", source: "Claude subscription" },
   codex: { name: "Codex", mark: "cx", source: "Codex subscription" },
@@ -22,9 +24,13 @@ export function readingStatus(account: UsageAccount, readFailed = false) {
 }
 export function proxyView(section: ProxySection): ViewRef {
   return {
-    kind: "extension-surface", extensionId: "lens.projects", extensionSurfaceId: "cli-proxy", params: { section },
+    kind: "extension-surface",
+    extensionId: CLI_MANAGER_EXTENSION_ID,
+    extensionSurfaceId: CLI_MANAGER_SURFACE_ID,
+    params: { section },
   };
 }
+export const cliManagerView = proxyView;
 export function useUsageClock() {
   const [now, setNow] = useState(() => Math.floor(Date.now() / 1000));
   useEffect(() => {
@@ -165,4 +171,101 @@ export function compactLabel(w: UsageWindow) {
   const bucket = label.match(/\b(pro|flash|opus|sonnet|haiku)\b/);
   if (bucket) return bucket[1][0].toUpperCase() + bucket[1].slice(1);
   return w.label;
+}
+
+export interface RailVendorMeter {
+  provider: UsageProvider;
+  name: string;
+  mark: string;
+  accountCount: number;
+  governingAccount: UsageAccount;
+  percentLeft: number | null;
+  tone: "neutral" | "warn" | "alert" | "off";
+  tooltip: string;
+}
+
+/** Roll up enabled accounts into one compact monochrome rail meter per vendor,
+ * with the tightest active account governing (v27 B-069). */
+export function buildRailVendorMeters(
+  usage: UsageData,
+  now = Math.floor(Date.now() / 1000),
+): RailVendorMeter[] {
+  const groups = groupStripAccounts(usage.accounts, now);
+  return groups.map((group) => {
+    const vendor = profiles[group.provider];
+    let governing = group.accounts[0];
+    let bestPct: number | null = null;
+    let bestWin: UsageWindow | undefined;
+    let allOffline = true;
+
+    for (const acc of group.accounts) {
+      const signedOut = acc.auth_state === "expired" || acc.auth_state === "no_access";
+      if (!signedOut) allOffline = false;
+      const { selected } = allowanceBarWindows(sortedWindows(acc));
+      const main = primaryStripWindow(selected, now);
+      const pct = !acc.stale && !usage.readFailed && main ? currentPercent(main, now) : null;
+      if (pct !== null && (bestPct === null || pct < bestPct)) {
+        bestPct = pct;
+        bestWin = main;
+        governing = acc;
+      } else if (bestPct === null && signedOut && governing.auth_state === "ok") {
+        governing = acc;
+      }
+    }
+
+    const signedOut =
+      allOffline ||
+      governing.auth_state === "expired" ||
+      governing.auth_state === "no_access";
+    const meterTone: RailVendorMeter["tone"] = signedOut
+      ? "off"
+      : tone(bestPct, usage);
+
+    const status = readingStatus(governing, usage.readFailed);
+    const countNote =
+      group.accounts.length > 1
+        ? ` · tightest of ${group.accounts.length} accounts`
+        : "";
+    const detail = signedOut
+      ? `sign in required (${status})`
+      : bestPct !== null && bestWin
+        ? `${Math.round(bestPct)}% left · resets ${resetTime(bestWin, now)}`
+        : bestWin && bestWin.remaining_amount !== null
+          ? `${windowAmount(bestWin, now)}${bestWin.resets_at !== null ? ` · resets ${resetTime(bestWin, now)}` : ""}`
+          : status;
+
+    return {
+      provider: group.provider,
+      name: vendor.name,
+      mark: vendor.mark,
+      accountCount: group.accounts.length,
+      governingAccount: governing,
+      percentLeft: signedOut ? 0 : bestPct,
+      tone: meterTone,
+      tooltip: `${vendor.name}${countNote} · ${detail}`,
+    };
+  });
+}
+
+/** Count enabled accounts currently expired, missing access, or below the alert threshold. */
+export function countCliManagerAlerts(
+  usage: UsageData,
+  now = Math.floor(Date.now() / 1000),
+): number {
+  let alerts = 0;
+  for (const acc of usage.accounts) {
+    if (!acc.enabled) continue;
+    if (acc.auth_state === "expired" || acc.auth_state === "no_access") {
+      alerts += 1;
+      continue;
+    }
+    if (acc.stale || usage.readFailed) continue;
+    const { selected } = allowanceBarWindows(sortedWindows(acc));
+    const main = primaryStripWindow(selected, now);
+    const pct = main ? currentPercent(main, now) : null;
+    if (pct !== null && pct < usage.alert) {
+      alerts += 1;
+    }
+  }
+  return alerts;
 }

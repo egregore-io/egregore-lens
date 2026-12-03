@@ -178,7 +178,7 @@ describe("a task card's discussion", () => {
     card(host);
     await reply("TH-1", "Next step?");
     const row = within(replyRow());
-    expect(row.getByRole("textbox", { name: "Comment on TH-1" }).getAttribute("placeholder")).toBe("Reply");
+    expect(row.getByRole("textbox", { name: "Comment on TH-1" }).getAttribute("placeholder")).toBe("Comment or ask triage about this");
     expect(row.getByRole("button", { name: /^Change recipient/ }).textContent).toContain("triage");
     const send = row.getByRole("button", { name: "Send to triage" });
     fireEvent.click(send);

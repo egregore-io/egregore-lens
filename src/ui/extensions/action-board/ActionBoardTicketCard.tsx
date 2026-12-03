@@ -7,7 +7,7 @@ import { formatAge, isBlocked, subtaskProgress, timeInStatusMs, type DiscussionS
 import { Owner, ParentCrumb, Pie, Talk } from "./ActionBoardList";
 import { PriorityGlyph, TicketTags } from "./ActionBoardShared";
 import { TaskTypeGlyph } from "./ActionBoardTaskOpen";
-import { ticketTargetOf, type TicketTarget } from "./actionBoardTicketOpen";
+import { isRepeatTicketClick, openTicketOnDoubleClick, ticketTargetOf, type TicketTarget } from "./actionBoardTicketOpen";
 import { ActionItemCardBlockedMark } from "./ActionBoardBlockedMark";
 
 export function BoardTicketCard({
@@ -42,8 +42,13 @@ export function BoardTicketCard({
       data-you={reason ? "true" : undefined}
       data-blocked={blocked || undefined}
       onClick={(event) => {
-        if ((event.target as Element).closest("button, a, input")) return;
+        if ((event.target as Element).closest("button, a, input") || isRepeatTicketClick(event)) return;
         onOpen(item.id, ticketTargetOf(event), event.currentTarget);
+      }}
+      // Click: the right rail; double-click: the dialog, returning to that rail tab (v27, C-118).
+      onDoubleClick={(event) => {
+        if ((event.target as Element).closest("button, a, input")) return;
+        openTicketOnDoubleClick(item.id, onOpen, event.currentTarget);
       }}
       onAuxClick={(event) => { if (event.button === 1) onOpen(item.id, "popup", event.currentTarget); }}
       onMouseDown={(event) => {

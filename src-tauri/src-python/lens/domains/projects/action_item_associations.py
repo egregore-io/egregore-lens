@@ -20,7 +20,13 @@ from urllib.parse import urlparse
 from lens.bridge_events import emit_change
 from lens.domains.projects.action_board_rules import has_control_character
 from lens.domains.projects.action_column_rules import ColumnsCache, item_scope
-from lens.domains.projects.action_items import _read_connection, _snapshot, _write_transaction, task_ref
+from lens.domains.projects.action_items import (
+    ActionItemProjectMismatchError,
+    _read_connection,
+    _snapshot,
+    _write_transaction,
+    task_ref,
+)
 from lens.schemas import (
     ActionItem,
     ActionItemAssignee,
@@ -458,6 +464,13 @@ async def action_item_document_add_impl(
     now = time.time()
     with _write_transaction() as conn:
         _require_item_exists(conn, item_id)
+        if body.expected_project_id is not None:
+            row = conn.execute(
+                "SELECT COALESCE(project_id, '') FROM action_items WHERE id = ?",
+                (item_id,),
+            ).fetchone()
+            if row is None or str(row[0] or "") != body.expected_project_id:
+                raise ActionItemProjectMismatchError(item_id)
         if (
             conn.execute(
                 "SELECT 1 FROM action_item_documents WHERE item_id = ? AND target = ?",
@@ -697,6 +710,20 @@ async def action_item_link_add_impl(
     with _write_transaction() as conn:
         _require_item_exists(conn, stored_src)
         _require_item_exists(conn, stored_tgt)
+        if body.expected_source_project_id is not None:
+            src_row = conn.execute(
+                "SELECT COALESCE(project_id, '') FROM action_items WHERE id = ?",
+                (str(body.source_item_id).strip(),),
+            ).fetchone()
+            if src_row is None or str(src_row[0] or "") != body.expected_source_project_id:
+                raise ActionItemProjectMismatchError(str(body.source_item_id).strip())
+        if body.expected_target_project_id is not None:
+            tgt_row = conn.execute(
+                "SELECT COALESCE(project_id, '') FROM action_items WHERE id = ?",
+                (str(body.target_item_id).strip(),),
+            ).fetchone()
+            if tgt_row is None or str(tgt_row[0] or "") != body.expected_target_project_id:
+                raise ActionItemProjectMismatchError(str(body.target_item_id).strip())
         if _link_pair_exists(conn, stored_src, stored_tgt):
             raise RuntimeError("These tickets are already linked.")
         conn.execute(

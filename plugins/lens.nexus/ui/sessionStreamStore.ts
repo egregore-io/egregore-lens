@@ -2,6 +2,7 @@ import {
   parseTerminalCommandReceipt,
   type NexusTerminalCommandReceipt,
 } from "./sessionModelState";
+import type { NexusSlashCommandPayload } from "./components/SlashCommandMarker";
 import type { RecordingEvidence } from "./recordingEvidence";
 
 export type NexusStreamTool = {
@@ -20,6 +21,11 @@ export type NexusCompactionTrigger = "auto" | "manual";
  * chrome without fabricating a "Context compacted" confirmation.
  */
 export const COMPACTION_STALE_TIMEOUT_MS = 180_000;
+
+/** Ended compaction keys remembered per lane (T-969). */
+const ENDED_COMPACTION_MEMORY = 32;
+/** Lanes whose ended keys are remembered, least recently ended first out (T-969). */
+const ENDED_COMPACTION_LANES = 128;
 
 let compactionEpochCounter = 0;
 
@@ -76,8 +82,9 @@ export type NexusStreamRow = {
   messageId?: string | null;
   streamEventId?: string | number | null;
   role: string;
-  channel?: "reasoning" | "compaction" | null;
+  channel?: "reasoning" | "compaction" | "command" | null;
   compaction?: NexusCompactionEpisode | null;
+  slashCommand?: NexusSlashCommandPayload | null;
   from?: string | null;
   when: number;
   text: string;
@@ -151,9 +158,13 @@ export function operatorInput(row: NexusStreamRow): { clientMessageId?: string |
     return null;
   }
   if (row.role !== "operator") return null;
-  // The observer replaces a generated bracket ID with its occurrence ID.
-  const generated = row.messageId === row.occurrenceId && row.messageId?.startsWith("nexus-occurrence:v1:");
-  return { text: row.text, clientMessageId: generated ? null : row.messageId };
+  const id = typeof row.messageId === "string" ? row.messageId.trim() : "";
+  const synthetic =
+    !id ||
+    id.startsWith("nexus-occurrence:v1:") ||
+    id.startsWith("legacy:") ||
+    id.startsWith("legacy-block:");
+  return { text: row.text, clientMessageId: synthetic ? null : id };
 }
 
 export type NexusStreamCursor = {
@@ -301,6 +312,7 @@ export type NexusSessionStreamMutation = {
   gateway?: string;
   agentId?: string;
   runtimeSessionId?: string | null;
+  node?: string;
   op:
     | "upsert"
     | "append_text"
@@ -514,6 +526,17 @@ export class NexusSessionStreamStore {
   // windows it holds (record positions, exclusive). Pages that cover a
   // stretch remove it; eviction never needs to touch it (see historyBreaks).
   private historyGaps = new Map<string, HistoryGap[]>();
+  /**
+   * Per lane, the keys of compaction episodes that already ended here (a
+   * verified completion, a keyed refusal, or the stale ceiling), newest last.
+   * A later start for one of them is a replay of an episode that is over (a
+   * reattach snapshot of a source that never settled it), never a new one, so
+   * it cannot bring the chip back (T-969). Bounded per lane and in lanes;
+   * kept across ordinary remounts and lost observations (disconnect, resync,
+   * reset are not recorded, so a live episode can still be recovered), and
+   * retired with the lane identity (`discard`, a new runtime session).
+   */
+  private endedCompactions = new Map<string, string[]>();
   private compactionTimers = new Map<
     string,
     { epoch: number | undefined; operationId: string; source: string; handle: ReturnType<typeof setTimeout> }
@@ -792,6 +815,8 @@ export class NexusSessionStreamStore {
   /** Drop only the rebuildable live projection for a deleted daemon identity. */
   discard(session: string): void {
     this.clearCompactionTimer(session);
+    // A deleted daemon identity: its ended episodes cannot replay into anything.
+    this.endedCompactions.delete(session);
     const removed = this.sessions.delete(session);
     this.historyGaps.delete(session);
     this.canonicalRows.delete(session);
@@ -950,6 +975,8 @@ export class NexusSessionStreamStore {
   bindRuntimeSession(session: string, runtimeSessionId: string): void {
     const current = this.currentState(session);
     if (current.runtimeSessionId === runtimeSessionId) return;
+    // A replacement runtime session does not inherit the old one's ended episodes.
+    if (current.runtimeSessionId) this.endedCompactions.delete(session);
     this.queueOrdering.delete(session);
     this.dismissedQueueCommands.delete(session);
     this.commit(session, {
@@ -1738,6 +1765,7 @@ export class NexusSessionStreamStore {
         const display = active ?? lastCompleted;
         const clearDisplay = display && (!keyed || sameCompactionKey(keyed, display));
         const clearIdleProof = lostObservation && (current.turnEndRevision || evidence?.liveIdleRevision);
+        if (keyed && !lostObservation) this.rememberEndedCompaction(mutation.session, keyed as NexusCompactionKey);
         if (!episode && !clearDisplay && !clearIdleProof) return;
         this.commit(mutation.session, {
           ...current,
@@ -1758,6 +1786,7 @@ export class NexusSessionStreamStore {
       if (mutation.state === "active" && episode.phase === "started") {
         const previous = current.compaction.active ?? current.compaction.lastCompleted;
         if (sameCompactionKey(episode, previous)) return;
+        if (this.compactionEnded(mutation.session, episode)) return;
         const stamped: NexusCompactionEpisode = {
           ...episode,
           startedEpoch: nextCompactionEpoch(),
@@ -1776,6 +1805,7 @@ export class NexusSessionStreamStore {
         return;
       }
       if (mutation.state === "completed" && episode.phase === "ended") {
+        this.rememberEndedCompaction(mutation.session, episode);
         const active = current.compaction.active;
         if (!active || !sameCompactionKey(episode, active)) {
           // Across an observation gap the request can still recognize its key.
@@ -2811,6 +2841,32 @@ export class NexusSessionStreamStore {
     this.notify();
   }
 
+  private rememberEndedCompaction(session: string, key: NexusCompactionKey): void {
+    const id = JSON.stringify([key.source ?? "", key.operationId]);
+    const ended = this.endedCompactions.get(session) ?? [];
+    // Most recently ended lane last: the oldest lane is the first retired.
+    this.endedCompactions.delete(session);
+    if (!ended.includes(id)) ended.push(id);
+    if (ended.length > ENDED_COMPACTION_MEMORY) ended.splice(0, ended.length - ENDED_COMPACTION_MEMORY);
+    this.endedCompactions.set(session, ended);
+    while (this.endedCompactions.size > ENDED_COMPACTION_LANES) {
+      const oldest = this.endedCompactions.keys().next().value;
+      if (oldest === undefined) break;
+      this.endedCompactions.delete(oldest);
+    }
+  }
+
+  /** Test seam: how many lanes and keys the ended-compaction memory holds. */
+  endedCompactionMemoryForTests(): { lanes: number; keys: number } {
+    let keys = 0;
+    for (const ended of this.endedCompactions.values()) keys += ended.length;
+    return { lanes: this.endedCompactions.size, keys };
+  }
+
+  private compactionEnded(session: string, key: NexusCompactionKey): boolean {
+    return this.endedCompactions.get(session)?.includes(JSON.stringify([key.source ?? "", key.operationId])) ?? false;
+  }
+
   private clearCompactionTimer(session: string): void {
     const existing = this.compactionTimers.get(session);
     if (!existing) return;
@@ -2851,6 +2907,7 @@ export class NexusSessionStreamStore {
       }
     }
     const nextRows = mutatedRows ?? current.rows;
+    this.rememberEndedCompaction(session, live);
     const nextCompaction: NexusLaneCompactionState =
       current.compaction.lastCompleted !== null
         ? { active: null, lastCompleted: current.compaction.lastCompleted }

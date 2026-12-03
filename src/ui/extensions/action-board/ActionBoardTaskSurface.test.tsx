@@ -10,7 +10,7 @@ import {
 } from "@/runtime/agui/__tests__/fakeActionItemsBackend";
 import { CommentThreads, registerBundledExtension } from "@/ui/extensions/host";
 import { readSurfaceHeader } from "@/ui/workbench/frame/surfaceHeader";
-import { ActionBoardTicketPopupHost } from "./ActionBoardTicketPopup";
+import { OverlayHost } from "@/ui/workbench/overlays/OverlayHost";
 import { SurfaceFrame } from "@/ui/workbench/frame/SurfaceFrame";
 import { EMPTY_DRAFT } from "./actionBoardModel";
 import { readSelectedActionId, writeSelectedActionId } from "./actionBoardStore";
@@ -86,7 +86,7 @@ it("shows the ticket's tags beside its metadata and labels the description in th
 });
 
 it("returns a popped-out ticket to its exact main pane and discussion", async () => {
-  render(<ActionBoardTicketPopupHost />);
+  render(<OverlayHost />);
   await createThread("Other thread");
   const thread = await createThread("Main thread");
   const { close, focus } = taskTab(thread.ref, thread.ref, "main");

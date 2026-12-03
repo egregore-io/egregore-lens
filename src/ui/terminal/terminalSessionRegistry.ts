@@ -392,10 +392,13 @@ class TerminalConnectionSession {
     view.setViewerState("active");
 
     this.sizeSettled = true;
+    const target = this.targetPtySize();
     const needsPtyResize =
-      !this.ownsPtySize || fit.cols !== this.cols || fit.rows !== this.rows;
+      !this.ownsPtySize || fit.cols !== target.cols || fit.rows !== target.rows;
     this.ownsPtySize = true;
-    this.applyGridSize(fit.cols, fit.rows);
+    if (!this.remoteSized) {
+      this.applyGridSize(fit.cols, fit.rows);
+    }
     if (needsPtyResize) {
       this.sendPtyResize(fit.cols, fit.rows);
     }
@@ -438,9 +441,12 @@ class TerminalConnectionSession {
     if (!view.host.ownerDocument.hasFocus()) return;
     const fit = measureEngineFit(engine, container, true);
     if (!fit || fit.cols <= 0 || fit.rows <= 0) return;
-    if (this.ownsPtySize && fit.cols === this.cols && fit.rows === this.rows) return;
+    const target = this.targetPtySize();
+    if (this.ownsPtySize && fit.cols === target.cols && fit.rows === target.rows) return;
     this.ownsPtySize = true;
-    this.applyGridSize(fit.cols, fit.rows);
+    if (!this.remoteSized) {
+      this.applyGridSize(fit.cols, fit.rows);
+    }
     this.sendPtyResize(fit.cols, fit.rows);
   }
 
@@ -485,6 +491,14 @@ class TerminalConnectionSession {
     for (const view of this.views) view.resizeEngine(cols, rows);
   }
 
+  private targetPtySize(): GridSize {
+    const lastInFlight =
+      this.inFlightRequestedSizes.length > 0
+        ? this.inFlightRequestedSizes[this.inFlightRequestedSizes.length - 1]
+        : undefined;
+    return this.pendingPtySize ?? lastInFlight ?? { cols: this.cols, rows: this.rows };
+  }
+
   /** Queue a pty resize; sent immediately when connected, else flushed on connect. */
   private sendPtyResize(cols: number, rows: number): void {
     this.pendingPtySize = { cols, rows };
@@ -495,12 +509,26 @@ class TerminalConnectionSession {
     if (!this.drivesPty || !this.connection || !this.pendingPtySize) return;
     const { cols, rows } = this.pendingPtySize;
     this.pendingPtySize = null;
-    this.inFlightRequestedSizes.push({ cols, rows });
+    const requested = { cols, rows };
+    this.inFlightRequestedSizes.push(requested);
     if (this.inFlightRequestedSizes.length > 16) {
       this.inFlightRequestedSizes.splice(0, this.inFlightRequestedSizes.length - 16);
     }
-    this.applyGridSize(cols, rows);
-    void this.connection.resize(cols, rows);
+    // When the backend owns authoritative PTY sizing (`remoteSized`), keep the
+    // grid at the daemon's current size while in-flight bytes finish streaming;
+    // `adoptPtySize` applies the new size in lockstep when `onSize` echoes.
+    if (!this.remoteSized) {
+      this.applyGridSize(cols, rows);
+    }
+    try {
+      void Promise.resolve(this.connection.resize(cols, rows)).catch(() => {
+        const idx = this.inFlightRequestedSizes.indexOf(requested);
+        if (idx !== -1) this.inFlightRequestedSizes.splice(idx, 1);
+      });
+    } catch {
+      const idx = this.inFlightRequestedSizes.indexOf(requested);
+      if (idx !== -1) this.inFlightRequestedSizes.splice(idx, 1);
+    }
   }
 
   registerView(view: TerminalView): Promise<void> | null {

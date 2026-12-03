@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -85,7 +86,7 @@ describe("ChannelMessageTurn social layer", () => {
     ).toBeTruthy();
   });
 
-  it("uses the shared agent peek card on author hover and retires the legacy hovercard", async () => {
+  it("an author's face has no hover peek: its name is the tooltip and its click opens the lane", async () => {
     const open = vi.fn(() => true);
     const dispose = registerScopedReferenceKind({
       id: "test.nexus/agent",
@@ -121,17 +122,13 @@ describe("ChannelMessageTurn social layer", () => {
       fireEvent.pointerEnter(trigger, { pointerType: "mouse" });
       fireEvent.pointerMove(trigger, { pointerType: "mouse" });
 
-      const dialog = await screen.findByRole("dialog", {}, { timeout: 2000 });
-      await waitFor(() => expect(dialog.querySelector(".lens-agent-peek")).toBeTruthy());
-      expect(dialog.textContent).toContain("harbor");
-      const harnessIcon = dialog.querySelector(".lens-peek-harness");
-      expect(harnessIcon?.getAttribute("aria-label")).toBe("Claude Code");
-      expect(harnessIcon?.querySelector("svg")).not.toBeNull();
-      expect(dialog.textContent).not.toContain("Claude Code");
-      expect(dialog.textContent).toContain("Working");
-      expect(dialog.textContent).toContain("reviewing gateway");
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 1200));
+      });
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(document.querySelector(".lens-agent-peek")).toBeNull();
       expect(document.querySelector(".nx-hovercard")).toBeNull();
-      expect(screen.queryByRole("button", { name: "Open in separate pane" })).toBeNull();
+      expect(trigger.getAttribute("title")).toBe("harbor");
 
       fireEvent.click(trigger);
       expect(open).toHaveBeenCalledTimes(1);
@@ -172,7 +169,7 @@ describe("ChannelMessageTurn social layer", () => {
       fireEvent.click(screen.getByRole("button", { name: "Add reaction" }));
       expect(document.querySelector(".nxw-react")?.textContent).toContain("1");
 
-      fireEvent.click(screen.getByRole("button", { name: "Reply in thread" }));
+      fireEvent.click(screen.getByRole("button", { name: "Reply to message" }));
       expect(events).toEqual([
         {
           messageId: "m_1234",

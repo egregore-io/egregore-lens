@@ -1,0 +1,851 @@
+"""Action Board MCP plugin backend (T-781).
+
+Binds the 9 manifest-declared Action Board tools to Lens's real Action Board
+SQLite stores (``action_items``, ``action_item_updates``,
+``action_item_associations``, ``comment_threads`` / ``comment_entries``),
+resolving exact per-project resource scopes and execution fences for resource
+consistency and stamping calling-agent attribution on every mutation.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import time
+import uuid
+from typing import Any
+
+from lens.bridge_events import emit_change
+from lens.domains.comments.availability import require_available as require_comments_available
+from lens.domains.comments.threads import (
+    _CHANGE_CHANNEL as COMMENTS_CHANGE_CHANNEL,
+    comment_threads_list_impl,
+)
+from lens.domains.projects.action_board_rules import multiline_text, single_line_text
+from lens.domains.projects.action_column_rules import ColumnsCache, item_scope, read_scope_columns
+from lens.domains.projects.action_item_associations import (
+    action_item_associations_list_impl,
+    action_item_document_add_impl,
+    action_item_link_add_impl,
+)
+from lens.domains.projects.action_item_updates import (
+    action_item_update_add_impl,
+    action_item_updates_list_impl,
+)
+from lens.domains.projects.action_items import (
+    ActionItemProjectMismatchError,
+    _read_connection,
+    _snapshot,
+    _write_transaction,
+    action_item_create_impl,
+    action_item_delete_impl,
+    action_item_update_impl,
+    action_items_list_impl,
+)
+from lens.json_safety import to_jsonable
+from lens.plugin.host import BackendHost
+from lens.plugin.tool_permissions import PluginToolCaller
+from lens.plugin.tools import (
+    PluginToolError,
+    ResolvedToolAuthorization,
+    ToolConflictError,
+    ToolInvalidInputError,
+    current_authorization_fence,
+)
+from lens.schemas import (
+    ActionItem,
+    ActionItemAssignee,
+    ActionItemAssociationsListArgs,
+    ActionItemCreateArgs,
+    ActionItemDeleteArgs,
+    ActionItemDocumentAddArgs,
+    ActionItemLinkAddArgs,
+    ActionItemOrigin,
+    ActionItemUpdateAddArgs,
+    ActionItemUpdateArgs,
+    ActionItemUpdatesListArgs,
+    CommentThreadsListArgs,
+)
+from lens.stores import comment_lifecycle as lifecycle
+from lens.stores.comment_replies import append_agent_reply
+
+MCP_COMMENT_PROVIDER_ID = "lens.plugin-mcp"
+_TICKET_REF_RE = re.compile(r"^T-([1-9][0-9]*)$")
+_THREAD_REF_RE = re.compile(r"^(?:T-[1-9][0-9]*/)?TH-([1-9][0-9]*)$")
+_TERMINAL_KINDS = frozenset(("done", "dropped"))
+
+
+def _resolve_ticket_row(item_id_or_ref: str) -> tuple[str, str, int | None] | None:
+    """Resolve UUID or ``T-<n>`` to ``(item_id, project_id, ref_number)``."""
+    raw = str(item_id_or_ref or "").strip()
+    if not raw:
+        return None
+    with _read_connection() as conn:
+        match = _TICKET_REF_RE.fullmatch(raw)
+        if match:
+            row = conn.execute(
+                "SELECT id, COALESCE(project_id, ''), ref_number FROM action_items WHERE ref_number = ?",
+                (int(match.group(1)),),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT id, COALESCE(project_id, ''), ref_number FROM action_items WHERE id = ?",
+                (raw,),
+            ).fetchone()
+    if row is None:
+        return None
+    return str(row[0]), str(row[1] or ""), None if row[2] is None else int(row[2])
+
+
+def _require_ticket_row(item_id_or_ref: str) -> tuple[str, str, int | None]:
+    resolved = _resolve_ticket_row(item_id_or_ref)
+    if resolved is None:
+        raise PluginToolError(-32001, "not_found", f"action item not found: {item_id_or_ref}")
+    return resolved
+
+
+def _scope_seg(project_id: str | None) -> str:
+    val = (project_id or "").strip()
+    return val if val else "_"
+
+
+def _effective_create_project_id(arguments: dict[str, Any], caller: PluginToolCaller) -> str:
+    """Resolve the single effective project id for create_item.
+
+    Defaults to the authenticated caller's bound project when ``projectId`` is
+    omitted; refuses unscoped creation when neither supplies a project.
+    """
+    raw = arguments.get("projectId")
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip()
+    caller_proj = (caller.project_id or "").strip()
+    if caller_proj:
+        return caller_proj
+    raise ToolInvalidInputError(
+        "create_item requires projectId when the caller has no bound project"
+    )
+
+
+def _create_scope_resolver(
+    arguments: dict[str, Any],
+    caller: PluginToolCaller,
+) -> ResolvedToolAuthorization:
+    project_id = _effective_create_project_id(arguments, caller)
+    scopes: list[str] = [f"mcp:action_board/write/{_scope_seg(project_id)}"]
+    parent_fence: dict[str, str] | None = None
+    parent_raw = arguments.get("parentId")
+    if isinstance(parent_raw, str) and parent_raw.strip():
+        parent_id, parent_proj, _ = _require_ticket_row(parent_raw)
+        parent_scope = f"mcp:action_board/write/{_scope_seg(parent_proj)}"
+        if parent_scope not in scopes:
+            scopes.append(parent_scope)
+        parent_fence = {"itemId": parent_id, "projectId": parent_proj}
+    return ResolvedToolAuthorization(
+        scopes=tuple(scopes),
+        fence={
+            "effectiveProjectId": project_id,
+            "parent": parent_fence,
+        },
+    )
+
+
+def _ticket_write_scope_resolver(
+    arguments: dict[str, Any],
+    _caller: PluginToolCaller,
+) -> ResolvedToolAuthorization:
+    """Resolve the target ticket's ACTUAL stored project and bind an execution fence.
+
+    Captures the target row's canonical ``id`` and stored ``project_id`` (plus
+    destination ``projectId`` and linked ``parentId`` when present) so the
+    registry can revalidate after any approval wait and the write transaction
+    can enforce exact project constraints atomically.
+    """
+    raw_id = arguments.get("itemId")
+    resolved = _resolve_ticket_row(str(raw_id)) if isinstance(raw_id, str) else None
+    stored_id = resolved[0] if resolved is not None else None
+    stored_project = resolved[1] if resolved is not None else ""
+    scopes = [f"mcp:action_board/write/{_scope_seg(stored_project)}"]
+    dest_project: str | None = None
+    if "projectId" in arguments and isinstance(arguments["projectId"], str):
+        dest_project = arguments["projectId"].strip()
+        dest_scope = f"mcp:action_board/write/{_scope_seg(dest_project)}"
+        if dest_scope not in scopes:
+            scopes.append(dest_scope)
+    parent_fence: dict[str, str] | None = None
+    parent_raw = arguments.get("parentId")
+    if isinstance(parent_raw, str) and parent_raw.strip():
+        parent_resolved = _resolve_ticket_row(parent_raw)
+        if parent_resolved is not None:
+            parent_id, parent_proj, _ = parent_resolved
+            parent_scope = f"mcp:action_board/write/{_scope_seg(parent_proj)}"
+            if parent_scope not in scopes:
+                scopes.append(parent_scope)
+            parent_fence = {"itemId": parent_id, "projectId": parent_proj}
+    return ResolvedToolAuthorization(
+        scopes=tuple(scopes),
+        fence={
+            "itemId": stored_id,
+            "sourceProjectId": stored_project,
+            "destProjectId": dest_project,
+            "parent": parent_fence,
+        },
+    )
+
+
+def _ticket_delete_scope_resolver(
+    arguments: dict[str, Any],
+    _caller: PluginToolCaller,
+) -> ResolvedToolAuthorization:
+    raw_id = arguments.get("itemId")
+    resolved = _resolve_ticket_row(str(raw_id)) if isinstance(raw_id, str) else None
+    stored_id = resolved[0] if resolved is not None else None
+    stored_project = resolved[1] if resolved is not None else ""
+    return ResolvedToolAuthorization(
+        scopes=(f"mcp:action_board/delete/{_scope_seg(stored_project)}",),
+        fence={
+            "itemId": stored_id,
+            "sourceProjectId": stored_project,
+        },
+    )
+
+
+def _link_write_scope_resolver(
+    arguments: dict[str, Any],
+    caller: PluginToolCaller,
+) -> ResolvedToolAuthorization:
+    base = _ticket_write_scope_resolver(arguments, caller)
+    scopes = list(base.scopes)
+    fence = dict(base.fence)
+    target_fence: dict[str, str] | None = None
+    target_raw = arguments.get("targetItemId")
+    if isinstance(target_raw, str) and target_raw.strip():
+        target = _resolve_ticket_row(target_raw)
+        if target is not None:
+            target_scope = f"mcp:action_board/write/{_scope_seg(target[1])}"
+            if target_scope not in scopes:
+                scopes.append(target_scope)
+            target_fence = {"itemId": target[0], "projectId": target[1]}
+    fence["target"] = target_fence
+    return ResolvedToolAuthorization(scopes=tuple(scopes), fence=fence)
+
+
+def _bind_existing_ticket_fence(
+    arguments: dict[str, Any],
+    *,
+    effect: str = "write",
+) -> tuple[str, str, int | None]:
+    """Return ``(item_id, expected_project_id, ref_number)`` bound to the fence.
+
+    Refuses if the caller's optional ``expectedProjectId`` disagrees with the
+    server-captured project, or if the ticket no longer exists.
+    """
+    fence = current_authorization_fence()
+    fence_item_id = fence.get("itemId")
+    if isinstance(fence_item_id, str) and fence_item_id:
+        expected_project = str(fence.get("sourceProjectId") or "")
+        caller_expected = arguments.get("expectedProjectId")
+        if caller_expected is not None and str(caller_expected) != expected_project:
+            raise ToolConflictError(
+                "target ticket project does not match expectedProjectId",
+                resource_scope=f"mcp:action_board/{effect}/{_scope_seg(expected_project)}",
+            )
+        resolved = _resolve_ticket_row(fence_item_id)
+        if resolved is None:
+            raise PluginToolError(-32001, "not_found", f"action item not found: {arguments['itemId']}")
+        return fence_item_id, expected_project, resolved[2]
+    return _require_ticket_row(arguments["itemId"])
+
+
+def _task_subject_json(task_id: str) -> str:
+    return json.dumps(
+        {"kind": "task", "taskId": task_id, "v": 1},
+        separators=(",", ":"),
+        sort_keys=True,
+        ensure_ascii=False,
+    )
+
+
+async def _list_items(
+    arguments: dict[str, Any],
+    _caller: PluginToolCaller,
+    app_handle: Any,
+) -> dict[str, Any]:
+    listed = await action_items_list_impl(app_handle)
+    project_id = arguments.get("projectId")
+    status = arguments.get("status")
+    track_id = arguments.get("trackId")
+    assignee = arguments.get("assignee")
+    parent_id = arguments.get("parentId")
+    query = str(arguments.get("query") or "").strip().lower()
+    include_closed = arguments.get("includeClosed", True)
+    limit = int(arguments.get("limit", 50))
+
+    resolved_parent: str | None = None
+    if isinstance(parent_id, str) and parent_id.strip():
+        parent_row = _resolve_ticket_row(parent_id)
+        resolved_parent = parent_row[0] if parent_row is not None else parent_id.strip()
+
+    with _read_connection() as conn, _snapshot(conn):
+        columns = ColumnsCache(conn)
+        matched: list[dict[str, Any]] = []
+        for item in listed.items:
+            if project_id is not None and item.egregoreProjectId != project_id:
+                continue
+            if status is not None and item.status != status:
+                continue
+            if track_id is not None and (item.trackId or "") != track_id:
+                continue
+            if assignee is not None:
+                item_assignee = (item.assignee.id if item.assignee else "") or item.owner or ""
+                if item_assignee != assignee:
+                    continue
+            if resolved_parent is not None and (item.parent_id or "") != resolved_parent:
+                continue
+            if not include_closed:
+                scope = columns.get(item.egregoreProjectId or "")
+                if scope.kind_of(item.status) in _TERMINAL_KINDS:
+                    continue
+            if query:
+                haystack = " ".join(
+                    part
+                    for part in (
+                        item.ref or "",
+                        item.id,
+                        item.title,
+                        item.description,
+                        " ".join(item.labels),
+                        item.assignee.id if item.assignee else "",
+                    )
+                    if part
+                ).lower()
+                if query not in haystack:
+                    continue
+            matched.append(to_jsonable(item))
+
+    total = len(matched)
+    page = matched[:limit]
+    return {
+        "items": page,
+        "total": total,
+        "truncated": total > limit,
+    }
+
+
+async def _get_item(
+    arguments: dict[str, Any],
+    _caller: PluginToolCaller,
+    app_handle: Any,
+) -> dict[str, Any]:
+    item_id, _project_id, _ref_number = _require_ticket_row(arguments["itemId"])
+    listed = await action_items_list_impl(app_handle)
+    found = next((i for i in listed.items if i.id == item_id), None)
+    if found is None:
+        raise PluginToolError(-32001, "not_found", f"action item not found: {arguments['itemId']}")
+    updates_res = await action_item_updates_list_impl(
+        ActionItemUpdatesListArgs(item_id=item_id),
+        app_handle,
+    )
+    assoc_res = await action_item_associations_list_impl(
+        ActionItemAssociationsListArgs(item_id=item_id),
+        app_handle,
+    )
+    threads: list[dict[str, Any]] = []
+    try:
+        threads_res = await comment_threads_list_impl(
+            CommentThreadsListArgs(
+                subject={"kind": "task", "v": 1, "taskId": item_id},
+                entry_limit=50,
+                thread_limit=50,
+            ),
+            app_handle,
+        )
+        threads = to_jsonable(threads_res.threads)
+    except Exception:
+        threads = []
+    return {
+        "item": to_jsonable(found),
+        "updates": to_jsonable(updates_res.updates),
+        "associations": {
+            "documents": to_jsonable(assoc_res.documents),
+            "links": to_jsonable(assoc_res.links),
+            "blocked": assoc_res.blocked,
+            "blockedByRefs": list(assoc_res.blocked_by_refs),
+        },
+        "threads": threads,
+    }
+
+
+async def _create_item(
+    arguments: dict[str, Any],
+    caller: PluginToolCaller,
+    app_handle: Any,
+) -> dict[str, Any]:
+    now_ms = int(time.time() * 1000)
+    fence = current_authorization_fence()
+    project_id = str(fence.get("effectiveProjectId") or "").strip() or _effective_create_project_id(
+        arguments, caller
+    )
+    parent_fence = fence.get("parent")
+    parent_id: str | None = None
+    expected_parent_project_id: str | None = None
+    if isinstance(parent_fence, dict) and parent_fence.get("itemId"):
+        parent_id = str(parent_fence["itemId"])
+        expected_parent_project_id = str(parent_fence.get("projectId") or "")
+    else:
+        parent_raw = arguments.get("parentId")
+        if isinstance(parent_raw, str) and parent_raw.strip():
+            parent_id, expected_parent_project_id, _ = _require_ticket_row(parent_raw)
+
+    assignee_id = str(arguments.get("assigneeId") or "").strip()
+    assignee_type = str(arguments.get("assigneeType") or ("agent" if assignee_id else "user"))
+    assignee = ActionItemAssignee(type=assignee_type, id=assignee_id)
+    item = ActionItem(
+        id=str(uuid.uuid4()),
+        title=arguments["title"].strip(),
+        description=str(arguments.get("description") or ""),
+        status=str(arguments.get("status") or ""),
+        priority=str(arguments.get("priority") or "medium"),
+        source="mcp",
+        egregoreProjectId=project_id,
+        trackId=(str(arguments["trackId"]).strip() or None) if "trackId" in arguments else None,
+        assignee=assignee,
+        owner=assignee_id or "unassigned",
+        acceptance_criteria=str(arguments.get("acceptanceCriteria") or ""),
+        origin=ActionItemOrigin(type="agent", id=caller.agent_id),
+        parent_id=parent_id,
+        labels=list(arguments.get("labels") or []),
+        dueDate=str(arguments.get("dueDate") or ""),
+        createdAt=now_ms,
+        updatedAt=now_ms,
+        metadata={
+            "createdByAgentId": caller.agent_id,
+            "createdByAgentName": caller.name,
+            **({"createdBySessionId": caller.session_id} if caller.session_id else {}),
+        },
+    )
+    try:
+        created = await action_item_create_impl(
+            ActionItemCreateArgs(
+                item=item,
+                expected_parent_project_id=expected_parent_project_id,
+            ),
+            app_handle,
+        )
+    except ActionItemProjectMismatchError as err:
+        raise ToolConflictError(
+            "linked parent ticket project changed before commit",
+            resource_scope=f"mcp:action_board/write/{_scope_seg(expected_parent_project_id)}",
+        ) from err
+    return {
+        "item": to_jsonable(created),
+        "createdByAgentId": caller.agent_id,
+        "createdByAgentName": caller.name,
+    }
+
+
+async def _update_item(
+    arguments: dict[str, Any],
+    caller: PluginToolCaller,
+    app_handle: Any,
+) -> dict[str, Any]:
+    fence = current_authorization_fence()
+    item_id, expected_project_id, _ref = _bind_existing_ticket_fence(arguments, effect="write")
+    patch: dict[str, Any] = {}
+    if "title" in arguments:
+        patch["title"] = arguments["title"].strip()
+    if "description" in arguments:
+        patch["description"] = arguments["description"]
+    if "status" in arguments:
+        patch["status"] = arguments["status"]
+    if "priority" in arguments:
+        patch["priority"] = arguments["priority"]
+    if "projectId" in arguments:
+        patch["egregoreProjectId"] = arguments["projectId"].strip()
+    if "trackId" in arguments:
+        patch["trackId"] = arguments["trackId"].strip() or None
+    expected_parent_project_id: str | None = None
+    if "parentId" in arguments:
+        raw_parent = arguments["parentId"].strip()
+        if not raw_parent:
+            patch["parent_id"] = None
+        else:
+            parent_fence = fence.get("parent")
+            if isinstance(parent_fence, dict) and parent_fence.get("itemId"):
+                patch["parent_id"] = str(parent_fence["itemId"])
+                expected_parent_project_id = str(parent_fence.get("projectId") or "")
+            else:
+                resolved_parent_id, expected_parent_project_id, _ = _require_ticket_row(raw_parent)
+                patch["parent_id"] = resolved_parent_id
+    if "assigneeId" in arguments or "assigneeType" in arguments:
+        assignee_id = str(arguments.get("assigneeId") or "").strip()
+        assignee_type = str(arguments.get("assigneeType") or ("agent" if assignee_id else "user"))
+        patch["assignee"] = {"type": assignee_type, "id": assignee_id}
+        patch["owner"] = assignee_id or "unassigned"
+    if "labels" in arguments:
+        patch["labels"] = list(arguments["labels"])
+    if "acceptanceCriteria" in arguments:
+        patch["acceptance_criteria"] = arguments["acceptanceCriteria"]
+    if "dueDate" in arguments:
+        patch["dueDate"] = arguments["dueDate"]
+
+    update_note = arguments.get("updateNote")
+    if not patch and update_note is None:
+        raise ToolInvalidInputError("update_item requires at least one field to change or updateNote")
+
+    try:
+        updated = await action_item_update_impl(
+            ActionItemUpdateArgs(
+                id=item_id,
+                patch=patch,
+                expected_project_id=expected_project_id,
+                expected_parent_project_id=expected_parent_project_id,
+                expected_updated_at=arguments.get("expectedUpdatedAt"),
+                update_note=update_note,
+                update_author=caller.name,
+                update_source="cli",
+            ),
+            app_handle,
+        )
+    except ActionItemProjectMismatchError as err:
+        raise ToolConflictError(
+            "target ticket project changed before commit",
+            resource_scope=f"mcp:action_board/write/{_scope_seg(expected_project_id)}",
+        ) from err
+    return {
+        "item": to_jsonable(updated),
+        "updatedByAgentId": caller.agent_id,
+        "updatedByAgentName": caller.name,
+    }
+
+
+async def _close_item(
+    arguments: dict[str, Any],
+    caller: PluginToolCaller,
+    app_handle: Any,
+) -> dict[str, Any]:
+    item_id, project_id, _ref = _bind_existing_ticket_fence(arguments, effect="write")
+    note = str(arguments["note"]).strip()
+    if not note:
+        raise ToolInvalidInputError("close_item requires a non-empty closing note")
+    disposition = str(arguments.get("disposition") or "done")
+    requested_status = arguments.get("status")
+
+    with _read_connection() as conn:
+        scope = read_scope_columns(conn, project_id)
+        if requested_status is not None:
+            col = scope.get(str(requested_status))
+            if col is None:
+                raise ToolInvalidInputError(f"unknown status column {requested_status!r} for project scope")
+            if col.kind != disposition:
+                raise ToolInvalidInputError(
+                    f"status {requested_status!r} has kind {col.kind!r}, expected {disposition!r}"
+                )
+            target_status = col.id
+        else:
+            terminal = next((c for c in scope.columns if c.kind == disposition), None)
+            if terminal is None:
+                raise ToolInvalidInputError(f"no {disposition!r} column configured for project scope")
+            target_status = terminal.id
+
+    try:
+        closed_item = await action_item_update_impl(
+            ActionItemUpdateArgs(
+                id=item_id,
+                patch={"status": target_status},
+                expected_project_id=project_id,
+                expected_updated_at=arguments.get("expectedUpdatedAt"),
+                update_note=note,
+                update_author=caller.name,
+                update_source="cli",
+            ),
+            app_handle,
+        )
+    except ActionItemProjectMismatchError as err:
+        raise ToolConflictError(
+            "target ticket project changed before commit",
+            resource_scope=f"mcp:action_board/write/{_scope_seg(project_id)}",
+        ) from err
+    return {
+        "item": to_jsonable(closed_item),
+        "closedStatus": target_status,
+        "disposition": disposition,
+        "closedByAgentId": caller.agent_id,
+        "closedByAgentName": caller.name,
+    }
+
+
+async def _comment_item(
+    arguments: dict[str, Any],
+    caller: PluginToolCaller,
+    app_handle: Any,
+) -> dict[str, Any]:
+    item_id, project_id, ref_number = _bind_existing_ticket_fence(arguments, effect="write")
+    body_text = multiline_text(arguments["body"], "comment body", max_len=8000)
+    thread_ref_arg = arguments.get("threadRef")
+    title_arg = arguments.get("title")
+    title = (
+        single_line_text(title_arg, "thread title", max_len=200, required=False) or None
+        if title_arg is not None
+        else None
+    )
+
+    with _write_transaction() as conn:
+        ticket_row = conn.execute(
+            "SELECT COALESCE(project_id, '') FROM action_items WHERE id = ?",
+            (item_id,),
+        ).fetchone()
+        if ticket_row is None:
+            raise PluginToolError(-32001, "not_found", f"action item not found: {arguments['itemId']}")
+        if str(ticket_row[0] or "") != project_id:
+            raise ToolConflictError(
+                "target ticket project changed before commit",
+                resource_scope=f"mcp:action_board/write/{_scope_seg(project_id)}",
+            )
+        require_comments_available(conn)
+        if thread_ref_arg is not None:
+            raw_ref = str(thread_ref_arg).strip()
+            match = _THREAD_REF_RE.fullmatch(raw_ref)
+            if match:
+                row = conn.execute(
+                    """
+                    SELECT id, ref_number, state, subject_kind, subject_key
+                    FROM comment_threads
+                    WHERE subject_kind = 'task' AND subject_key = ? AND ref_number = ?
+                    """,
+                    (item_id, int(match.group(1))),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    """
+                    SELECT id, ref_number, state, subject_kind, subject_key
+                    FROM comment_threads
+                    WHERE id = ?
+                    """,
+                    (raw_ref,),
+                ).fetchone()
+            if row is None:
+                raise PluginToolError(-32001, "not_found", f"comment thread not found: {raw_ref}")
+            thread_id, t_ref_num, state, subj_kind, subj_key = row
+            if str(subj_kind) != "task" or str(subj_key) != item_id:
+                raise ToolInvalidInputError(
+                    f"thread {raw_ref!r} does not belong to ticket {arguments['itemId']!r}"
+                )
+            thread_id = str(thread_id)
+            t_ref_num = int(t_ref_num)
+            if str(state) != "open" and not lifecycle.reopen_for_reply(conn, thread_id):
+                raise PluginToolError(
+                    -32002,
+                    "thread_closed",
+                    lifecycle.closed_thread_message(f"TH-{t_ref_num}", lifecycle.closure_reason(conn, thread_id)),
+                )
+            t_ref, word = lifecycle.subject_terminal(conn, "task", item_id)
+            if word is not None:
+                raise PluginToolError(
+                    -32002,
+                    "subject_closed",
+                    f"{t_ref or item_id} is {word}: its discussions are closed",
+                )
+            entry_id = append_agent_reply(
+                conn,
+                thread_id,
+                caller.agent_id,
+                caller.name,
+                body_text,
+                provider_id=MCP_COMMENT_PROVIDER_ID,
+            )
+            if not entry_id:
+                raise RuntimeError("failed to append agent comment reply")
+            action = "replied"
+        else:
+            thread_id, t_ref_num = lifecycle.insert_thread(
+                conn,
+                subject_kind="task",
+                subject_version=1,
+                subject_key=item_id,
+                subject_json=_task_subject_json(item_id),
+                project_id=project_id or None,
+                title=title,
+                now=time.time(),
+            )
+            entry_id = append_agent_reply(
+                conn,
+                thread_id,
+                caller.agent_id,
+                caller.name,
+                body_text,
+                provider_id=MCP_COMMENT_PROVIDER_ID,
+            )
+            if not entry_id:
+                raise RuntimeError("failed to append opening agent comment")
+            action = "opened"
+
+    thread_ref_label = f"T-{ref_number}/TH-{t_ref_num}" if ref_number is not None else f"TH-{t_ref_num}"
+    emit_change(
+        app_handle,
+        COMMENTS_CHANGE_CHANNEL,
+        {
+            "threadId": thread_id,
+            "subjectKind": "task",
+            "subjectKey": item_id,
+            "change": "thread_opened" if action == "opened" else "entry_appended",
+            "entryId": entry_id,
+        },
+    )
+    return {
+        "itemId": item_id,
+        "threadId": thread_id,
+        "threadRef": thread_ref_label,
+        "entryId": entry_id,
+        "action": action,
+        "authorId": caller.agent_id,
+        "authorName": caller.name,
+    }
+
+
+async def _add_update(
+    arguments: dict[str, Any],
+    caller: PluginToolCaller,
+    app_handle: Any,
+) -> dict[str, Any]:
+    item_id, project_id, _ref = _bind_existing_ticket_fence(arguments, effect="write")
+    try:
+        created = await action_item_update_add_impl(
+            ActionItemUpdateAddArgs(
+                item_id=item_id,
+                kind=arguments["kind"],
+                body=arguments["body"],
+                findings=arguments.get("findings"),
+                author=caller.name,
+                source="cli",
+                expected_project_id=project_id,
+            ),
+            app_handle,
+        )
+    except ActionItemProjectMismatchError as err:
+        raise ToolConflictError(
+            "target ticket project changed before commit",
+            resource_scope=f"mcp:action_board/write/{_scope_seg(project_id)}",
+        ) from err
+    return {
+        "update": to_jsonable(created),
+        "authorId": caller.agent_id,
+        "authorName": caller.name,
+    }
+
+
+async def _link_item(
+    arguments: dict[str, Any],
+    caller: PluginToolCaller,
+    app_handle: Any,
+) -> dict[str, Any]:
+    fence = current_authorization_fence()
+    item_id, source_project_id, _ref = _bind_existing_ticket_fence(arguments, effect="write")
+    has_ticket = "targetItemId" in arguments
+    has_doc = "documentKind" in arguments or "target" in arguments
+    if has_ticket and has_doc:
+        raise ToolInvalidInputError("link_item accepts either targetItemId or (documentKind + target), not both")
+    if not has_ticket and not has_doc:
+        raise ToolInvalidInputError("link_item requires targetItemId or (documentKind + target)")
+
+    if has_ticket:
+        target_fence = fence.get("target")
+        if isinstance(target_fence, dict) and target_fence.get("itemId"):
+            target_id = str(target_fence["itemId"])
+            target_project_id = str(target_fence.get("projectId") or "")
+        else:
+            target_id, target_project_id, _ = _require_ticket_row(arguments["targetItemId"])
+        link_kind = str(arguments.get("linkKind") or "relates_to")
+        try:
+            link = await action_item_link_add_impl(
+                ActionItemLinkAddArgs(
+                    source_item_id=item_id,
+                    target_item_id=target_id,
+                    kind=link_kind,  # type: ignore[arg-type]
+                    created_by=caller.name,
+                    expected_source_project_id=source_project_id,
+                    expected_target_project_id=target_project_id,
+                ),
+                app_handle,
+            )
+        except ActionItemProjectMismatchError as err:
+            raise ToolConflictError(
+                "linked ticket project changed before commit",
+                resource_scope=f"mcp:action_board/write/{_scope_seg(source_project_id)}",
+            ) from err
+        return {
+            "kind": "ticket_link",
+            "itemId": item_id,
+            "record": to_jsonable(link),
+            "createdByAgentId": caller.agent_id,
+            "createdByAgentName": caller.name,
+        }
+
+    doc_kind = arguments.get("documentKind")
+    target = arguments.get("target")
+    if not doc_kind or not target:
+        raise ToolInvalidInputError("document links require both documentKind ('file' or 'url') and target")
+    try:
+        doc = await action_item_document_add_impl(
+            ActionItemDocumentAddArgs(
+                item_id=item_id,
+                kind=doc_kind,  # type: ignore[arg-type]
+                target=str(target),
+                label=str(arguments.get("label") or ""),
+                created_by=caller.name,
+                expected_project_id=source_project_id,
+            ),
+            app_handle,
+        )
+    except ActionItemProjectMismatchError as err:
+        raise ToolConflictError(
+            "target ticket project changed before commit",
+            resource_scope=f"mcp:action_board/write/{_scope_seg(source_project_id)}",
+        ) from err
+    return {
+        "kind": "document",
+        "itemId": item_id,
+        "record": to_jsonable(doc),
+        "createdByAgentId": caller.agent_id,
+        "createdByAgentName": caller.name,
+    }
+
+
+async def _delete_item(
+    arguments: dict[str, Any],
+    caller: PluginToolCaller,
+    app_handle: Any,
+) -> dict[str, Any]:
+    item_id, project_id, _ref = _bind_existing_ticket_fence(arguments, effect="delete")
+    try:
+        await action_item_delete_impl(
+            ActionItemDeleteArgs(
+                id=item_id,
+                delete_threads=bool(arguments.get("deleteThreads", False)),
+                expected_project_id=project_id,
+            ),
+            app_handle,
+        )
+    except ActionItemProjectMismatchError as err:
+        raise ToolConflictError(
+            "target ticket project changed before commit",
+            resource_scope=f"mcp:action_board/delete/{_scope_seg(project_id)}",
+        ) from err
+    return {
+        "deleted": True,
+        "itemId": item_id,
+        "deletedByAgentId": caller.agent_id,
+        "deletedByAgentName": caller.name,
+    }
+
+
+def register(host: BackendHost) -> None:
+    """Bind all Action Board MCP agent tools on the plugin host."""
+    host.tool("list_items", _list_items)
+    host.tool("get_item", _get_item)
+    host.tool("create_item", _create_item, scope_resolver=_create_scope_resolver)
+    host.tool("update_item", _update_item, scope_resolver=_ticket_write_scope_resolver)
+    host.tool("close_item", _close_item, scope_resolver=_ticket_write_scope_resolver)
+    host.tool("comment_item", _comment_item, scope_resolver=_ticket_write_scope_resolver)
+    host.tool("add_update", _add_update, scope_resolver=_ticket_write_scope_resolver)
+    host.tool("link_item", _link_item, scope_resolver=_link_write_scope_resolver)
+    host.tool("delete_item", _delete_item, scope_resolver=_ticket_delete_scope_resolver)

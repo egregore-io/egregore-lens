@@ -62,9 +62,18 @@ function renderHeader(ui: ReturnType<typeof fakeUi>) {
 }
 
 function openMembers(count: number) {
-  const trigger = screen.getByRole("button", { name: `Members (${count})` });
-  fireEvent.keyDown(trigger, { key: "ArrowDown" });
-  return screen.getByRole("menu");
+  const inlineTrigger = screen.queryByRole("button", { name: `Members (${count})` });
+  if (inlineTrigger) {
+    fireEvent.keyDown(inlineTrigger, { key: "ArrowDown" });
+    return screen.getByRole("menu");
+  }
+  // v23 B-130: in framed channel headers, Members folds into the ⋯ More menu.
+  const more = screen.getByRole("button", { name: /More for core-leads/i });
+  fireEvent.keyDown(more, { key: "ArrowDown" });
+  const subTrigger = screen.getByRole("menuitem", { name: "Members" });
+  fireEvent.keyDown(subTrigger, { key: "ArrowRight" });
+  const menus = screen.getAllByRole("menu");
+  return menus[menus.length - 1]!;
 }
 
 describe("channel header", () => {

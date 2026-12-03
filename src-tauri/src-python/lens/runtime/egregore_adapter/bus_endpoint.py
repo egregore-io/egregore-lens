@@ -9,6 +9,7 @@ carries scaffold_key/changed_fields, not the state); consumers re-pull as needed
 from __future__ import annotations
 
 import logging
+import sys
 from typing import TYPE_CHECKING, Any, Callable
 
 from pydantic import BaseModel
@@ -37,6 +38,29 @@ BUS_FACT_ALLOWLIST: frozenset[str] = frozenset(
 
 #: channel_id -> unsubscribe callable from egregore's bus.subscribe.
 _subs: dict[str, Callable[[], None]] = {}
+#: channel_id -> (app_handle, handler) awaiting lazy egregore boot.
+_pending_subs: dict[str, tuple[Any, Callable[[Any], None]]] = {}
+
+
+def _attach_to_egregore_bus(channel_id: str, handler: Callable[[Any], None]) -> None:
+    import lens.appspace as appspace_mod
+    from egregore.core.appspace.bus import resolve_bus
+
+    name = getattr(appspace_mod, "APPSPACE_NAME", "lens")
+    bus = resolve_bus(name)
+    _subs[channel_id] = bus.subscribe(handler)
+
+
+def _attach_pending_subs() -> None:
+    pending = list(_pending_subs.items())
+    _pending_subs.clear()
+    for channel_id, (_app_handle, handler) in pending:
+        if channel_id not in _subs:
+            continue
+        try:
+            _attach_to_egregore_bus(channel_id, handler)
+        except Exception:
+            logger.debug("[bus_endpoint] deferred attach failed for %s", channel_id, exc_info=True)
 
 
 def _make_handler(
@@ -84,19 +108,28 @@ class BusService(CommandService):
         # (APPSPACE_NAME == "egregore-lens") — NOT egregore.core.bus.subscribe, which binds
         # appspace.current.bus (a contextvar that does NOT resolve to the agent-turn bus at
         # command-dispatch time; live verification caught the resulting zero-facts bug).
-        import lens.appspace as appspace_mod
-        from egregore.core.appspace.bus import resolve_bus
+        # If egregore has not been imported yet, defer binding until it boots so a
+        # Nexus/Board-only Lens session does not eagerly load the 140+ MiB egregore stack.
+        handler = _make_handler(channel_id, app_handle, BUS_FACT_ALLOWLIST)
+        if "egregore.core.appspace.bus" in sys.modules:
+            _attach_to_egregore_bus(channel_id, handler)
+            return {"ok": True, "channel": channel}
 
-        name = getattr(appspace_mod, "APPSPACE_NAME", "lens")
-        bus = resolve_bus(name)
-        _subs[channel_id] = bus.subscribe(
-            _make_handler(channel_id, app_handle, BUS_FACT_ALLOWLIST)
-        )
+        import lens.appspace as appspace_mod
+
+        if appspace_mod.is_egregore_configured():
+            _attach_to_egregore_bus(channel_id, handler)
+            return {"ok": True, "channel": channel}
+
+        _pending_subs[channel_id] = (app_handle, handler)
+        _subs[channel_id] = lambda cid=channel_id: _pending_subs.pop(cid, None)
+        appspace_mod.register_on_egregore_configured(_attach_pending_subs)
         return {"ok": True, "channel": channel}
 
     @register_command
     def unsubscribe(self, body: SubscribeBusArgs) -> dict[str, Any]:
         """Stop the bus:<channel_id> feed."""
+        _pending_subs.pop(body.channel_id, None)
         unsub = _subs.pop(body.channel_id, None)
         if unsub is not None:
             try:

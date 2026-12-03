@@ -1,6 +1,7 @@
 import asyncio
 import json
 import threading
+import time
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -526,12 +527,13 @@ def test_thread_history_preserves_canonical_message_id(monkeypatch):
 
 
 def test_observe_reader_connects_to_agui_ws_with_cookie_and_after_id(monkeypatch):
-    reader = _bare_observe_reader()
-    reader._base_url = "http://localhost:19999/root"
-    reader._headers = {
-        "Authorization": "Bearer token",
-        "Cookie": "nexus_human=h_cookie",
-    }
+    # Exercise the initialized reader without starting its background reconnect loop.
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    reader = ObserveReader(
+        "http://localhost:19999/root",
+        {"Authorization": "Bearer token", "Cookie": "nexus_human=h_cookie"},
+        "osprey",
+    )
     reader._last_stream_id = "1685811"
     seen = {}
 
@@ -958,6 +960,96 @@ def test_thread_load_read_message_refuses_a_previous_login_generation_on_the_sam
     with pytest.raises(backend_module.PluginCommandError, match="source"):
         _run(backend.read_message(body, None))
     assert requests == []
+
+
+def test_thread_load_read_message_rechecks_generation_after_capture_before_http(monkeypatch):
+    backend = _backend(monkeypatch)
+    gateway = "http://localhost:19999"
+    message_id = "m_" + "2" * 32
+    before = backend._session_source_generation
+    original_capture = backend._captured_source
+    requests = []
+
+    def response(request):
+        requests.append(request.url.path)
+        return httpx.Response(200, json={"id": message_id, "scope": "thread", "thread": "ops", "body": "not for the retired request"})
+
+    _mock_async_client(monkeypatch, response)
+    async def changed_during_capture(expected_gateway, **kwargs):
+        backend._session_source_generation = "successor-login"
+        return await original_capture(expected_gateway, **kwargs)
+    monkeypatch.setattr(backend, "_captured_source", changed_during_capture)
+    body = bridge_models_module.NexusReadMessageArgs.model_validate({
+        "id": message_id, "expectedGatewayUrl": gateway, "expectedSourceGeneration": before,
+    })
+    with pytest.raises(backend_module.PluginCommandError, match="source"):
+        _run(backend.read_message(body, None))
+    assert requests == []
+
+
+def test_thread_load_read_message_rechecks_generation_at_http_dispatch_boundary(monkeypatch):
+    backend = _backend(monkeypatch)
+    gateway = "http://localhost:19999"
+    message_id = "m_" + "3" * 32
+    before = backend._session_source_generation
+    original_client = backend._client
+    requests = []
+
+    def response(request):
+        requests.append(request.url.path)
+        return httpx.Response(200, json={"id": message_id, "scope": "thread", "thread": "ops", "body": "stale dispatch body"})
+
+    _mock_async_client(monkeypatch, response)
+
+    async def changed_during_client_resolution():
+        client, url = await original_client()
+        backend._session_source_generation = "successor-login"
+        return client, url
+
+    monkeypatch.setattr(backend, "_client", changed_during_client_resolution)
+    body = bridge_models_module.NexusReadMessageArgs.model_validate({
+        "id": message_id,
+        "expectedGatewayUrl": gateway,
+        "expectedSourceGeneration": before,
+    })
+    with pytest.raises(backend_module.PluginCommandError, match="source"):
+        _run(backend.read_message(body, None))
+    assert requests == []
+
+
+def test_thread_load_read_message_rechecks_generation_after_pooled_client_before_http(monkeypatch):
+    backend = _backend(monkeypatch)
+    gateway = "http://localhost:19999"
+    message_id = "m_" + "4" * 32
+    before = backend._session_source_generation
+    original_pooled_client = backend._pooled_client
+    dispatched = []
+
+    async def changed_during_pooled_client():
+        client, url = await original_pooled_client()
+
+        async def fail_send(*_args, **_kwargs):
+            dispatched.append(True)
+            raise AssertionError("stale generation dispatched pooled HTTP request")
+
+        monkeypatch.setattr(client, "send", fail_send)
+        monkeypatch.setattr(client, "get", fail_send)
+        backend._session_source_generation = "successor-login"
+        return client, url
+
+    monkeypatch.setattr(backend, "_pooled_client", changed_during_pooled_client)
+    body = bridge_models_module.NexusReadMessageArgs.model_validate({
+        "id": message_id,
+        "expectedGatewayUrl": gateway,
+        "expectedSourceGeneration": before,
+    })
+    try:
+        with pytest.raises(backend_module.PluginCommandError, match="source"):
+            _run(backend.read_message(body, None))
+        assert dispatched == []
+    finally:
+        for client in list(backend._http_pool.values()):
+            _run(client.aclose())
 
 
 def test_thread_load_review_pool_key_matches_built_client_across_gateway_change(monkeypatch):
@@ -1542,6 +1634,147 @@ def test_interrupt_err_raises_typed(monkeypatch):
     assert "no active turn" in str(excinfo.value)
 
 
+def test_interrupt_wakes_immediately_on_ack_and_receipt(monkeypatch):
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    # Set poll interval far longer than the test wait so any poll sleep would fail.
+    monkeypatch.setattr(backend_module, "_COMMAND_POLL_INTERVAL_S", 5.0)
+    monkeypatch.setattr(backend_module, "_STEER_TIMEOUT_S", 5.0)
+    backend = NexusBackend(_CookieHost())
+    reader = ObserveReader(
+        "http://localhost:19999",
+        {},
+        "osprey",
+        expected_agent_id="a_osprey",
+        expected_session_id="s_osprey",
+    )
+    poll_counts = {"ack": 0, "receipt": 0}
+    real_interrupt_result = reader.interrupt_result
+    real_command_receipt = reader.command_receipt
+
+    def counted_interrupt_result(cid):
+        poll_counts["ack"] += 1
+        return real_interrupt_result(cid)
+
+    def counted_command_receipt(cid):
+        poll_counts["receipt"] += 1
+        return real_command_receipt(cid)
+
+    monkeypatch.setattr(reader, "interrupt_result", counted_interrupt_result)
+    monkeypatch.setattr(reader, "command_receipt", counted_command_receipt)
+
+    async def session_reader(
+        _name, expected_session_id=None, expected_agent_id=None
+    ):
+        return reader
+
+    async def member_for_agent(_name):
+        return type("Member", (), {"agent_id": "a_osprey"})()
+
+    monkeypatch.setattr(backend, "_session_reader", session_reader)
+    monkeypatch.setattr(backend, "_member_for_agent", member_for_agent)
+
+    async def scenario():
+        async def feed_when_registered():
+            while "int-fast-1" not in reader._interrupt_waiters:
+                await asyncio.sleep(0)
+            reader._consume_message(
+                json.dumps(
+                    {
+                        "t": "interrupt.ack",
+                        "sessionId": "s_osprey",
+                        "clientMessageId": "int-fast-1",
+                        "interrupted": True,
+                    }
+                )
+            )
+            receipt = _terminal_receipt("harness.interrupt", "int-fast-1")
+            receipt["commandId"] = "cmd_fast"
+            reader._consume_message(json.dumps(receipt))
+
+        feeder = asyncio.create_task(feed_when_registered())
+        try:
+            result = await asyncio.wait_for(
+                backend.interrupt(
+                    NexusInterruptArgs(
+                        name="osprey",
+                        agentId="a_osprey",
+                        sessionId="s_osprey",
+                        clientMessageId="int-fast-1",
+                    ),
+                    object(),
+                ),
+                timeout=1.0,
+            )
+        finally:
+            await feeder
+        return result
+
+    result = _run(scenario())
+    assert poll_counts["ack"] <= 3
+    assert poll_counts["receipt"] <= 3
+    assert result.model_dump() == {
+        "interrupted": True,
+        "sessionId": "s_osprey",
+        "commandId": "cmd_fast",
+        "state": "completed",
+    }
+
+
+def test_interrupt_local_session_still_rejects_ack_without_receipt(monkeypatch):
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    monkeypatch.setattr(backend_module, "_STEER_TIMEOUT_S", 0.04)
+    backend = NexusBackend(_CookieHost())
+    reader = ObserveReader(
+        "http://localhost:19999",
+        {},
+        "osprey",
+        expected_agent_id="a_osprey",
+        expected_session_id="s_osprey",
+    )
+
+    async def session_reader(
+        _name, expected_session_id=None, expected_agent_id=None
+    ):
+        return reader
+
+    async def member_for_agent(_name):
+        return type("Member", (), {"agent_id": "a_osprey"})()
+
+    monkeypatch.setattr(backend, "_session_reader", session_reader)
+    monkeypatch.setattr(backend, "_member_for_agent", member_for_agent)
+
+    async def scenario():
+        async def feed_ack_only():
+            await asyncio.sleep(0.003)
+            reader._consume_message(
+                json.dumps(
+                    {
+                        "t": "interrupt.ack",
+                        "sessionId": "s_osprey",
+                        "clientMessageId": "int-ack-only",
+                        "interrupted": True,
+                    }
+                )
+            )
+
+        feeder = asyncio.create_task(feed_ack_only())
+        try:
+            with pytest.raises(backend_module.PluginCommandError, match="did not confirm"):
+                await backend.interrupt(
+                    NexusInterruptArgs(
+                        name="osprey",
+                        agentId="a_osprey",
+                        sessionId="s_osprey",
+                        clientMessageId="int-ack-only",
+                    ),
+                    object(),
+                )
+        finally:
+            await feeder
+
+    _run(scenario())
+
+
 def test_queue_mutation_waits_for_correlated_durable_ack(monkeypatch):
     backend = NexusBackend(_CookieHost())
     sent = {}
@@ -1718,6 +1951,55 @@ def test_observe_tail_preserves_existing_authenticated_reader(monkeypatch, cooki
         assert [row.text for row in result.events] == ["new output after the durable checkpoint"]
         assert result.live is True
         assert await backend._session_reader("osprey", "s_osprey", "a_osprey") is original
+
+    try:
+        _run(scenario())
+    finally:
+        registry.stop_all()
+
+
+def test_review_visible_idle_observe_tail_is_not_evicted_by_another_lane(monkeypatch):
+    from lens.plugin import PluginCommandError
+
+    backend = _backend(monkeypatch)
+    registry = observe_module.ObserveRegistry(max_readers=1)
+    backend._observers = registry
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    monkeypatch.setattr(backend, "_bind_session_stream_emitter", lambda _app: None)
+    url = "http://localhost:19999"
+
+    async def portable():
+        return SimpleNamespace(
+            configured_gateway=url,
+            sessions=SimpleNamespace(source_generation=registry.source_generation),
+        )
+
+    monkeypatch.setattr(backend, "_nexus", portable)
+
+    async def scenario():
+        async def tail(name):
+            return await backend.observe_tail(
+                NexusObserveArgs(name=name, agentId=f"a_{name}", sessionId=f"s_{name}"),
+                object(),
+            )
+
+        # The mounted renderer's production bootstrap/poll entry point.
+        await tail("osprey")
+        reader = registry.lookup(url, "a_osprey", "s_osprey")
+        assert reader is not None
+        reader.live = True
+        assert not reader.turn_active
+        reader._events.append({
+            "id": "mounted-live-tail", "role": "agent", "when": 1, "text": "keep this live tail",
+        })
+        # An additional exact pane/peek opens while the first remains mounted.
+        try:
+            await tail("aesop")
+        except PluginCommandError:
+            pass  # Backpressure can refuse the new lane, not silently stop the first.
+        assert registry.lookup(url, "a_osprey", "s_osprey") is reader
+        assert not reader._stop.is_set()
+        assert [row.text for row in (await tail("osprey")).events] == ["keep this live tail"]
 
     try:
         _run(scenario())
@@ -2602,7 +2884,8 @@ def test_delete_agent_rejects_stale_source_generation_during_and_after_same_gate
                     json={"ok": True},
                 )
             if request.url.path == "/api/v1/whoami":
-                whoami_entered.set()
+                if "nexus_human=new_cookie" in request.headers.get("cookie", ""):
+                    whoami_entered.set()
                 return httpx.Response(200, json={"name": "new-human"})
             if request.method == "DELETE" and request.url.path == "/api/v1/agents/a_harbor":
                 delete_requests.append(request)
@@ -2610,6 +2893,10 @@ def test_delete_agent_rejects_stale_source_generation_during_and_after_same_gate
             return httpx.Response(404, json={})
 
         _mock_async_client(monkeypatch, handler)
+
+        before_status = await backend.status(NexusEmptyArgs(), object())
+        old_generation = before_status.source_generation
+        assert old_generation
 
         # Wrap backend._get so we can pause right after cookie install inside login(),
         # while /api/v1/whoami is still pending.
@@ -2622,10 +2909,6 @@ def test_delete_agent_rejects_stale_source_generation_during_and_after_same_gate
             return await original_get(path, *args, **kwargs)
 
         monkeypatch.setattr(backend, "_get", gated_get)
-
-        before_status = await backend.status(NexusEmptyArgs(), object())
-        old_generation = before_status.source_generation
-        assert old_generation
 
         login_task = asyncio.create_task(
             backend.login(NexusLoginArgs(name="new-human", password="pw"), object())
@@ -5418,3 +5701,711 @@ def test_submission_recovery_410_session_not_retained_returns_typed_signal(monke
     assert dumped["sessionNotRetained"] is True
     assert dumped["retiredReason"] == "session_not_retained"
     assert dumped["sessionId"] == "s_old"
+
+
+def test_dm_history_prefers_channel_history_identity_for_captured_topic(monkeypatch, tmp_path):
+    backend, _state, _requests = _thread_fence_backend(monkeypatch, tmp_path)
+    monkeypatch.setattr(backend_module, "_local_operator_display_name", lambda: "Fallback OS User")
+    subscribed: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        backend,
+        "_ensure_captured_topic",
+        lambda topic, gateway, _auth, _app: subscribed.append((topic, gateway)),
+    )
+
+    monkeypatch.setattr(backend, "_channel_history_identity", lambda _gw: ("owner", "default"))
+    _run(
+        backend.dm_history(
+            bridge_models_module.NexusDmHistoryArgs(
+                name="echo@echo-fixture",
+                limit=50,
+                expectedGatewayUrl=_THREAD_A,
+            ),
+            object(),
+        )
+    )
+    assert subscribed[-1] == ("sys.dm.owner", _THREAD_A)
+
+    # Empty or missing identity falls back to _local_operator_display_name()
+    monkeypatch.setattr(backend, "_channel_history_identity", lambda _gw: ("", "default"))
+    _run(
+        backend.dm_history(
+            bridge_models_module.NexusDmHistoryArgs(
+                name="echo@echo-fixture",
+                limit=50,
+                expectedGatewayUrl=_THREAD_A,
+            ),
+            object(),
+        )
+    )
+    assert subscribed[-1] == ("sys.dm.Fallback OS User", _THREAD_A)
+
+    # Explicit body.me still wins over _channel_history_identity
+    monkeypatch.setattr(backend, "_channel_history_identity", lambda _gw: ("owner", "default"))
+    _run(
+        backend.dm_history(
+            bridge_models_module.NexusDmHistoryArgs(
+                name="echo@echo-fixture",
+                me="harbor",
+                limit=50,
+                expectedGatewayUrl=_THREAD_A,
+            ),
+            object(),
+        )
+    )
+    assert subscribed[-1] == ("sys.dm.harbor", _THREAD_A)
+
+
+def test_dm_agent_remote_qualified_name_and_exact_recipient_fencing(monkeypatch):
+    backend = _backend(monkeypatch)
+    seen = []
+
+    def handler(request):
+        body = json.loads(request.content)
+        seen.append({
+            "method": request.method,
+            "path": request.url.raw_path.decode(),
+            "body": body,
+        })
+        if body["to"]["agentId"] == "a_echo_old":
+            return httpx.Response(404, json={"error": "unknown agent a_echo_old"})
+        return httpx.Response(201, json={"messageId": "m_remote_1", "fanout": 1})
+
+    _mock_async_client(monkeypatch, handler)
+
+    # 1. Remote qualified name@node + optional node + captured agentId + expectedGatewayUrl succeeds.
+    ok = _run(
+        backend.dm_agent(
+            bridge_models_module.NexusDmAgentArgs(
+                agentId="a_echo_1",
+                name="echo@laptop",
+                node="Laptop",
+                message="hello remote echo",
+                idempotencyKey="dm:remote-1",
+                expectedGatewayUrl="http://localhost:19999",
+            ),
+            object(),
+        )
+    )
+    assert ok.model_dump() == {"status": "accepted", "messageId": "m_remote_1", "reason": ""}
+    assert seen == [{
+        "method": "POST",
+        "path": "/api/v1/messages",
+        "body": {
+            "to": {"verb": "dm", "agentId": "a_echo_1", "name": "echo@laptop"},
+            "body": "hello remote echo",
+            "idempotencyKey": "dm:remote-1",
+        },
+    }]
+
+    # 2. Gateway mismatch refuses with zero dispatch.
+    seen.clear()
+    gw_mismatch = _run(
+        backend.dm_agent(
+            bridge_models_module.NexusDmAgentArgs(
+                agentId="a_echo_1",
+                name="echo@laptop",
+                node="laptop",
+                message="hello remote echo",
+                idempotencyKey="dm:remote-2",
+                expectedGatewayUrl="http://localhost:4100",
+            ),
+            object(),
+        )
+    )
+    assert gw_mismatch.status == "refused"
+    assert "another Gateway" in gw_mismatch.reason
+    assert seen == []
+
+    # 3. Node / qualified name mismatch refuses with zero dispatch.
+    node_mismatch = _run(
+        backend.dm_agent(
+            bridge_models_module.NexusDmAgentArgs(
+                agentId="a_echo_1",
+                name="echo@other-node",
+                node="laptop",
+                message="hello remote echo",
+                idempotencyKey="dm:remote-3",
+                expectedGatewayUrl="http://localhost:19999",
+            ),
+            object(),
+        )
+    )
+    assert node_mismatch.status == "refused"
+    assert "node does not match" in node_mismatch.reason
+    assert seen == []
+
+    # 4. Replaced agentId under the same remote name is refused by Gateway without name fallback.
+    replaced = _run(
+        backend.dm_agent(
+            bridge_models_module.NexusDmAgentArgs(
+                agentId="a_echo_old",
+                name="echo@laptop",
+                node="laptop",
+                message="hello remote echo",
+                idempotencyKey="dm:remote-4",
+                expectedGatewayUrl="http://localhost:19999",
+            ),
+            object(),
+        )
+    )
+    assert replaced.status == "refused"
+    assert replaced.message_id is None
+    assert "unknown agent a_echo_old" in replaced.reason
+
+    # 5. Pending sign-in refuses with zero dispatch.
+    seen.clear()
+    backend._login_in_progress = 1
+    try:
+        during_login = _run(
+            backend.dm_agent(
+                bridge_models_module.NexusDmAgentArgs(
+                    agentId="a_echo_1",
+                    name="echo@laptop",
+                    node="laptop",
+                    message="hello remote echo",
+                    idempotencyKey="dm:remote-5",
+                    expectedGatewayUrl="http://localhost:19999",
+                ),
+                object(),
+            )
+        )
+    finally:
+        backend._login_in_progress = 0
+    assert during_login.status == "refused"
+    assert "Sign-in is in progress" in during_login.reason
+    assert seen == []
+
+
+@pytest.mark.parametrize("ack_interrupted", [True, False, None])
+def test_stop_diag_backend_emits_all_phases_and_ui_clear(monkeypatch, tmp_path, caplog, ack_interrupted):
+    import hashlib
+    import logging
+
+    monkeypatch.delenv("LENS_NEXUS_STOP_DIAG_LOG", raising=False)
+    monkeypatch.delenv("NEXUS_LAB_ROOT", raising=False)
+    monkeypatch.setenv("LENS_DATA_HOME", str(tmp_path))
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    monkeypatch.setattr(backend_module, "_COMMAND_POLL_INTERVAL_S", 5.0)
+
+    backend = NexusBackend(_CookieHost())
+    reader = ObserveReader(
+        "http://localhost:19999",
+        {},
+        "osprey",
+        expected_agent_id="a_osprey",
+        expected_session_id="s_osprey",
+    )
+
+    async def session_reader(_name, expected_session_id=None, expected_agent_id=None):
+        return reader
+
+    async def member_for_agent(_name):
+        return type("Member", (), {"agent_id": "a_osprey"})()
+
+    monkeypatch.setattr(backend, "_session_reader", session_reader)
+    monkeypatch.setattr(backend, "_member_for_agent", member_for_agent)
+
+    class _Socket:
+        async def send_json(self, _payload):
+            def deliver():
+                ack_frame = {
+                    "t": "interrupt.ack",
+                    "sessionId": "s_osprey",
+                    "clientMessageId": "stop-e2e-1",
+                }
+                if ack_interrupted is not None:
+                    ack_frame["interrupted"] = ack_interrupted
+                reader._consume_message(json.dumps(ack_frame))
+                receipt = _terminal_receipt("harness.interrupt", "stop-e2e-1")
+                receipt.update({"commandId": "cmd_e2e_1", "revision": 7, "seq": 14})
+                reader._consume_message(json.dumps(receipt))
+
+            asyncio.get_running_loop().call_soon(deliver)
+
+    async def scenario():
+        sender = asyncio.create_task(reader._send_inputs(_Socket()))
+        try:
+            with caplog.at_level(logging.INFO, logger="lens_nexus_plugin.stop_diagnostics"):
+                result = await asyncio.wait_for(
+                    backend.interrupt(
+                        NexusInterruptArgs(
+                            name="osprey",
+                            agentId="a_osprey",
+                            sessionId="s_osprey",
+                            clientMessageId="stop-e2e-1",
+                            clientClickedAtMs=1700000000123,
+                        ),
+                        object(),
+                    ),
+                    timeout=1.0,
+                )
+                expected_attr = "effect" if ack_interrupted is True else "observation"
+                assert result.interrupted is (ack_interrupted is True)
+                reader._consume_message(
+                    json.dumps(
+                        {
+                            "t": "queue.snapshot",
+                            "target": "osprey",
+                            "sessionId": "s_osprey",
+                            "turnActive": False,
+                            "steerCapability": "none",
+                            "seq": 15,
+                            "revision": 8,
+                            "commands": [],
+                            "observation": {
+                                "sessionId": "s_osprey",
+                                "state": "verifiedIdle",
+                                "owner": "A",
+                                "revision": 8,
+                                "steerCapability": "none",
+                            },
+                        }
+                    )
+                )
+                diag_kwargs = {
+                    "clientMessageId": "stop-e2e-1",
+                    "sessionId": "s_osprey",
+                    "clearedAtMs": 1700000000250,
+                    "observationOwner": "A",
+                    "observationRevision": 8,
+                    "elapsedMs": 127,
+                    "attribution": expected_attr,
+                }
+                if isinstance(ack_interrupted, bool):
+                    diag_kwargs["interrupted"] = ack_interrupted
+                diag_res = await backend.stop_diag(
+                    bridge_models_module.NexusStopDiagArgs(**diag_kwargs),
+                    object(),
+                )
+                assert diag_res.recorded is True
+        finally:
+            reader.stop()
+            await asyncio.wait_for(sender, timeout=1.0)
+
+    from lens_nexus_plugin.stop_diagnostics import flush_stop_diag
+
+    with caplog.at_level(logging.INFO, logger="lens_nexus_plugin.stop_diagnostics"):
+        _run(scenario())
+        assert flush_stop_diag(timeout=2.0) is True
+
+    diag_file = tmp_path / "logs" / "nexus-stop-diag.jsonl"
+    raw = diag_file.read_text(encoding="utf-8")
+    rows = [json.loads(line) for line in raw.splitlines() if line.strip()]
+    expected_stop_id = hashlib.sha256(b"stop-e2e-1").hexdigest()[:16]
+    expected_session_digest = hashlib.sha256(b"s_osprey").hexdigest()[:16]
+    expected_cmd_digest = hashlib.sha256(b"cmd_e2e_1").hexdigest()[:16]
+    assert [r["phase"] for r in rows] == [
+        "ui_click",
+        "backend_receive",
+        "ws_send",
+        "ack_receive",
+        "receipt_receive",
+        "rpc_settle",
+        "verified_idle",
+        "ui_clear",
+    ]
+    assert "stop-e2e-1" not in raw
+    assert "s_osprey" not in raw
+    assert "cmd_e2e_1" not in raw
+    assert all("clientMessageId" not in r for r in rows)
+    assert all("sessionId" not in r for r in rows)
+    assert all("commandId" not in r for r in rows)
+    assert all("owner" not in r for r in rows)
+    assert all("node" not in r for r in rows)
+    assert all(r["stopId"] == expected_stop_id for r in rows)
+    assert all(r["sessionDigest"] == expected_session_digest for r in rows)
+    assert all(r["isRemote"] is False for r in rows)
+    assert rows[0]["tsMs"] == 1700000000123
+    expected_attr = "effect" if ack_interrupted is True else "observation"
+    assert rows[5]["commandDigest"] == expected_cmd_digest
+    assert rows[5]["kind"] == "ok"
+    if isinstance(ack_interrupted, bool):
+        assert rows[5]["interrupted"] is ack_interrupted
+    else:
+        assert "interrupted" not in rows[5]
+    assert rows[6]["hasOwner"] is True
+    assert rows[6]["attribution"] == expected_attr
+    if isinstance(ack_interrupted, bool):
+        assert rows[6]["interrupted"] is ack_interrupted
+    else:
+        assert "interrupted" not in rows[6]
+    assert rows[6]["revision"] == 8
+    assert rows[6]["seq"] == 15
+    assert rows[7]["hasOwner"] is True
+    assert rows[7]["attribution"] == expected_attr
+    if isinstance(ack_interrupted, bool):
+        assert rows[7]["interrupted"] is ack_interrupted
+    else:
+        assert "interrupted" not in rows[7]
+    assert rows[7]["revision"] == 8
+    assert rows[7]["turnActive"] is False
+    logger_msgs = [rec.getMessage() for rec in caplog.records if "t937_stop_diag " in rec.getMessage()]
+    assert logger_msgs
+    assert all("stop-e2e-1" not in msg for msg in logger_msgs)
+
+
+def test_stop_diag_interrupt_err_never_leaks_error_text(monkeypatch, tmp_path):
+    from lens_nexus_plugin.stop_diagnostics import flush_stop_diag
+
+    diag_file = tmp_path / "stop-diag.jsonl"
+    monkeypatch.setenv("LENS_NEXUS_STOP_DIAG_LOG", str(diag_file))
+    backend = NexusBackend(_CookieHost())
+
+    class _Reader:
+        def send_interrupt(self, *, client_message_id, agent_id=None):
+            pass
+
+        def interrupt_result(self, client_message_id):
+            return {
+                "t": "interrupt.err",
+                "sessionId": "s_osprey",
+                "clientMessageId": client_message_id,
+                "status": 409,
+                "error": "SECRET_PROMPT_BODY token=abc123",
+            }
+
+        def command_receipt(self, client_id):
+            return None
+
+    async def session_reader(_name, expected_session_id=None, expected_agent_id=None):
+        return _Reader()
+
+    async def member_for_agent(_name):
+        return type("Member", (), {"agent_id": "a_osprey"})()
+
+    monkeypatch.setattr(backend, "_session_reader", session_reader)
+    monkeypatch.setattr(backend, "_member_for_agent", member_for_agent)
+
+    with pytest.raises(backend_module.PluginCommandError):
+        _run(
+            backend.interrupt(
+                NexusInterruptArgs(
+                    name="osprey",
+                    agentId="a_osprey",
+                    sessionId="s_osprey",
+                    clientMessageId="stop-err-1",
+                ),
+                object(),
+            )
+        )
+
+    assert flush_stop_diag(timeout=2.0) is True
+    raw = diag_file.read_text(encoding="utf-8")
+    assert "SECRET_PROMPT_BODY" not in raw
+    assert "abc123" not in raw
+    assert "stop-err-1" not in raw
+    assert "s_osprey" not in raw
+    rows = [json.loads(line) for line in raw.splitlines() if line.strip()]
+    assert [r["phase"] for r in rows] == ["backend_receive", "rpc_settle"]
+    assert rows[1]["ackType"] == "interrupt.err"
+    assert rows[1]["status"] == 409
+    assert rows[1]["kind"] == "unsupported"
+    assert rows[1]["interrupted"] is False
+
+
+def test_stop_diag_runs_post_admission_and_never_blocks_on_slow_disk_or_logger(
+    monkeypatch, tmp_path
+):
+    import hashlib
+    import logging
+    import threading
+    from pydantic import ValidationError
+    from lens_nexus_plugin import stop_diagnostics
+
+    diag_file = tmp_path / "post-admit.jsonl"
+    monkeypatch.setenv("LENS_NEXUS_STOP_DIAG_LOG", str(diag_file))
+    backend = NexusBackend(_CookieHost())
+
+    async def failing_session_reader(_name, expected_session_id=None, expected_agent_id=None):
+        raise backend_module.PluginCommandError("lane unavailable", kind="not_found")
+
+    monkeypatch.setattr(backend, "_session_reader", failing_session_reader)
+    with pytest.raises(backend_module.PluginCommandError):
+        _run(
+            backend.interrupt(
+                NexusInterruptArgs(
+                    name="osprey",
+                    agentId="a_osprey",
+                    sessionId="s_osprey",
+                    clientMessageId="stop-unadmitted-1",
+                    clientClickedAtMs=1700000000100,
+                ),
+                object(),
+            )
+        )
+    assert stop_diagnostics.flush_stop_diag(timeout=2.0) is True
+    assert not diag_file.exists()
+
+    # Rejection inside send_interrupt must also emit zero diagnostic records.
+    class _RejectingReader:
+        def send_interrupt(self, *, client_message_id, agent_id=None):
+            raise RuntimeError("socket closed")
+
+    async def rejecting_reader(_name, expected_session_id=None, expected_agent_id=None):
+        return _RejectingReader()
+
+    monkeypatch.setattr(backend, "_session_reader", rejecting_reader)
+    with pytest.raises(backend_module.PluginCommandError):
+        _run(
+            backend.interrupt(
+                NexusInterruptArgs(
+                    name="osprey",
+                    agentId="a_osprey",
+                    sessionId="s_osprey",
+                    clientMessageId="stop-unadmitted-2",
+                    clientClickedAtMs=1700000000200,
+                ),
+                object(),
+            )
+        )
+    assert stop_diagnostics.flush_stop_diag(timeout=2.0) is True
+    assert not diag_file.exists()
+
+    # On admission, NO diagnostic record may be written before send_interrupt returns,
+    # and slow disk + slow normal logger handlers must NEVER block Stop settlement.
+    saw_file_during_send_interrupt: list[bool] = []
+    disk_release = threading.Event()
+    logger_release = threading.Event()
+    orig_write = stop_diagnostics._write_bounded_line
+
+    def blocked_write(path, line_bytes, max_bytes):
+        disk_release.wait(timeout=5.0)
+        orig_write(path, line_bytes, max_bytes)
+
+    class _BlockingHandler(logging.Handler):
+        def emit(self, _record):
+            logger_release.wait(timeout=5.0)
+
+    blocking_handler = _BlockingHandler()
+    stop_diagnostics.logger.addHandler(blocking_handler)
+    monkeypatch.setattr(stop_diagnostics, "_write_bounded_line", blocked_write)
+
+    class _AdmittingReader:
+        def send_interrupt(self, *, client_message_id, agent_id=None):
+            stop_diagnostics.flush_stop_diag(timeout=0.05)
+            saw_file_during_send_interrupt.append(diag_file.exists())
+
+        def interrupt_result(self, client_message_id):
+            return {
+                "t": "interrupt.ack",
+                "sessionId": "s_osprey",
+                "clientMessageId": client_message_id,
+                "interrupted": True,
+            }
+
+        def command_receipt(self, client_id):
+            receipt = _terminal_receipt("harness.interrupt", client_id)
+            receipt.update({"commandId": "cmd_fast_1", "revision": 1, "seq": 1})
+            return receipt
+
+    async def admitting_reader(_name, expected_session_id=None, expected_agent_id=None):
+        return _AdmittingReader()
+
+    monkeypatch.setattr(backend, "_session_reader", admitting_reader)
+    try:
+        result = _run(
+            asyncio.wait_for(
+                backend.interrupt(
+                    NexusInterruptArgs(
+                        name="osprey",
+                        agentId="a_osprey",
+                        sessionId="s_osprey",
+                        clientMessageId="stop-fast-1",
+                        clientClickedAtMs=1700000000300,
+                    ),
+                    object(),
+                ),
+                timeout=0.5,
+            )
+        )
+        assert result.interrupted is True
+        assert saw_file_during_send_interrupt == [False]
+    finally:
+        logger_release.set()
+        disk_release.set()
+        stop_diagnostics.logger.removeHandler(blocking_handler)
+        assert stop_diagnostics.flush_stop_diag(timeout=2.0) is True
+
+    rows = [json.loads(line) for line in diag_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert [r["phase"] for r in rows] == ["ui_click", "backend_receive", "rpc_settle"]
+    assert all(r["stopId"] == hashlib.sha256(b"stop-fast-1").hexdigest()[:16] for r in rows)
+
+    # Extra free-form metadata and non-bool interrupted on NexusStopDiagArgs
+    # are rejected at the bridge boundary.
+    with pytest.raises(ValidationError):
+        bridge_models_module.NexusStopDiagArgs(
+            clientMessageId="stop-fast-1",
+            extraSecret="must-fail",
+        )
+    with pytest.raises(ValidationError):
+        bridge_models_module.NexusStopDiagArgs(
+            clientMessageId="stop-fast-1",
+            interrupted="yes",
+        )
+
+
+def test_stop_diag_redacts_opaque_synthetic_markers_in_file_and_logger(
+    monkeypatch, tmp_path, caplog
+):
+    import hashlib
+    import logging
+    from lens_nexus_plugin.stop_diagnostics import flush_stop_diag
+
+    diag_file = tmp_path / "opaque-marker.jsonl"
+    monkeypatch.setenv("LENS_NEXUS_STOP_DIAG_LOG", str(diag_file))
+    backend = NexusBackend(_CookieHost())
+    marker = "OPAQUE_SYNTHETIC_MARKER_98765"
+
+    with caplog.at_level(logging.INFO, logger="lens_nexus_plugin.stop_diagnostics"):
+        _run(
+            backend.stop_diag(
+                bridge_models_module.NexusStopDiagArgs(
+                    clientMessageId=f"cid_{marker}",
+                    sessionId=f"sid_{marker}",
+                    node=f"node_{marker}",
+                    observationOwner=f"owner_{marker}",
+                    clearedAtMs=1700000000400,
+                    observationRevision=9,
+                    elapsedMs=42,
+                ),
+                object(),
+            )
+        )
+        assert flush_stop_diag(timeout=2.0) is True
+
+    raw = diag_file.read_text(encoding="utf-8")
+    assert marker not in raw
+    logger_text = "\n".join(rec.getMessage() for rec in caplog.records)
+    assert marker not in logger_text
+
+    row = json.loads(raw.strip())
+    assert row["stopId"] == hashlib.sha256(f"cid_{marker}".encode()).hexdigest()[:16]
+    assert row["sessionDigest"] == hashlib.sha256(f"sid_{marker}".encode()).hexdigest()[:16]
+    assert row["isRemote"] is True
+    assert row["hasOwner"] is True
+    for forbidden_key in ("clientMessageId", "sessionId", "node", "owner", "commandId"):
+        assert forbidden_key not in row
+
+
+def test_dm_agent_peer_unreachable_503_is_uncertain_unknown_not_refusal(monkeypatch):
+    backend = _backend(monkeypatch)
+    responses: list[httpx.Response] = [
+        httpx.Response(
+            503,
+            json={
+                "error": {
+                    "code": "peer_unreachable",
+                    "message": "peer node echo-fixture-eedac5df is currently unreachable; not delivered",
+                }
+            },
+        ),
+        httpx.Response(
+            503,
+            json={"error": {"code": "peer_unreachable", "message": "peer link disconnected"}},
+        ),
+        httpx.Response(503, json={"error": {"code": "peer_unreachable"}}),
+        httpx.Response(
+            503,
+            json={
+                "error": {
+                    "code": "peer_unreachable",
+                    "message": "peer node bad/node is unreachable",
+                }
+            },
+        ),
+        httpx.Response(
+            503,
+            json={"error": {"code": "upstream_busy", "message": "daemon busy"}},
+        ),
+        httpx.Response(503, text="daemon busy"),
+    ]
+
+    _mock_async_client(monkeypatch, lambda _request: responses.pop(0))
+
+    args = bridge_models_module.NexusDmAgentArgs(
+        agentId="a_echo_1",
+        name="echo@echo-fixture-eedac5df",
+        node="echo-fixture-eedac5df",
+        message="hello unreachable peer",
+        idempotencyKey="dm:peer-unreachable-1",
+        expectedGatewayUrl="http://localhost:19999",
+    )
+
+    for expected_machine in (
+        "echo-fixture-eedac5df",
+        "the remote machine",
+        "the remote machine",
+        "the remote machine",
+    ):
+        outcome = _run(backend.dm_agent(args, object()))
+        assert outcome.status == "unknown"
+        assert outcome.message_id is None
+        assert outcome.reason == (
+            f"Couldn't confirm delivery: {expected_machine} is unreachable. "
+            "Check after it reconnects before resending."
+        )
+        lowered = outcome.reason.lower()
+        assert "couldn't confirm delivery:" in lowered
+        assert "unreachable" in lowered
+        assert "check after it reconnects before resending." in lowered
+        assert "not delivered" not in lowered
+        assert "not sent" not in lowered
+        assert "sending again is safe" not in lowered
+
+    generic_json_503 = _run(backend.dm_agent(args, object()))
+    assert generic_json_503.status == "unknown"
+    assert generic_json_503.message_id is None
+    assert "couldn't confirm delivery" in generic_json_503.reason.lower()
+    assert "check before resending" in generic_json_503.reason.lower()
+    assert "may have been sent" in generic_json_503.reason.lower()
+    assert "sending again is safe" not in generic_json_503.reason.lower()
+
+    generic_text_503 = _run(backend.dm_agent(args, object()))
+    assert generic_text_503.status == "unknown"
+    assert generic_text_503.message_id is None
+    assert "couldn't confirm delivery" in generic_text_503.reason.lower()
+    assert "check before resending" in generic_text_503.reason.lower()
+    assert "may have been sent" in generic_text_503.reason.lower()
+    assert "sending again is safe" not in generic_text_503.reason.lower()
+
+
+def test_dm_agent_post_dispatch_500_timeout_and_missing_id_use_honest_uncertain_wording(monkeypatch):
+    backend = _backend(monkeypatch)
+    seen_keys: list[str] = []
+    mode = {"step": "500"}
+
+    def handler(request):
+        body = json.loads(request.content)
+        seen_keys.append(body["idempotencyKey"])
+        if mode["step"] == "500":
+            return httpx.Response(500, json={"error": {"message": "internal error"}})
+        if mode["step"] == "timeout":
+            raise httpx.ReadTimeout("read timed out", request=request)
+        if mode["step"] == "no_id":
+            return httpx.Response(201, json={"ok": True})
+        return httpx.Response(201, json={"messageId": "m_retry_ok", "fanout": 1})
+
+    _mock_async_client(monkeypatch, handler)
+    args = bridge_models_module.NexusDmAgentArgs(
+        agentId="a_echo_1",
+        name="echo@laptop",
+        node="laptop",
+        message="retry me",
+        idempotencyKey="dm:same-retry-key",
+        expectedGatewayUrl="http://localhost:19999",
+    )
+
+    for step in ("500", "timeout", "no_id"):
+        mode["step"] = step
+        outcome = _run(backend.dm_agent(args, object()))
+        assert outcome.status == "unknown"
+        assert outcome.message_id is None
+        assert "Couldn't confirm delivery" in outcome.reason
+        assert "Check before resending" in outcome.reason
+        assert "sending again is safe" not in outcome.reason.lower()
+
+    mode["step"] = "ok"
+    accepted = _run(backend.dm_agent(args, object()))
+    assert accepted.model_dump() == {"status": "accepted", "messageId": "m_retry_ok", "reason": ""}
+    assert seen_keys == ["dm:same-retry-key"] * 4

@@ -41,7 +41,7 @@ import {
   subscribeActionBoardItems,
 } from "./actionBoardStore";
 
-import { statusLabel } from "./actionBoardModel";
+import { statusLabel, type ActionItem } from "./actionBoardModel";
 
 type ActionBoardFilter =
   | "all"
@@ -88,7 +88,8 @@ export function ActionBoardRail({
 }: ExtensionRailRenderProps) {
   const counts = useActionBoardCounts();
   const navigation = useNavigation();
-  const activeParams = activeRailPaneParams(contract) ?? activePane.params ?? {};
+  const activeParams =
+    activeRailPaneParams(contract, activePane) ?? activePane?.params ?? {};
   const projectCapability = contract.capabilities.project.available
     ? contract.capabilities.project
     : null;
@@ -111,9 +112,8 @@ export function ActionBoardRail({
     typeof activeParams.project === "string"
       ? activeParams.project
       : "";
-  // A filter applies to the Projects view too, so picking one keeps that
-  // view; from any other view it opens the list, as before.
-  const filterView = activeParams.view === "projects" ? "projects" : "list";
+  // Picking a filter opens the list (the Projects view is retired, C-094).
+  const filterView = "list";
   const openFilter = useCallback(
     (filter: ActionBoardFilter) => {
       openActionBoardRailSurface({
@@ -341,21 +341,51 @@ function primitiveNavParams(
   return out;
 }
 
+function matchesActiveRailPane(
+  candidate: {
+    paneId?: string;
+    surfaceId?: string;
+    extensionSurfaceId?: string;
+  },
+  activePane: ExtensionRailRenderProps["activePane"] | undefined,
+): boolean {
+  if (!activePane) return false;
+  return (
+    (candidate.paneId !== undefined && candidate.paneId === activePane.id) ||
+    (activePane.id !== undefined && candidate.surfaceId === activePane.id) ||
+    (activePane.surfaceId !== undefined &&
+      (candidate.surfaceId === activePane.surfaceId ||
+        candidate.extensionSurfaceId === activePane.surfaceId)) ||
+    (activePane.extensionSurfaceId !== undefined &&
+      candidate.extensionSurfaceId === activePane.extensionSurfaceId)
+  );
+}
+
 function activeRailPaneParams(
-  contract: RailContract,
+  contract: RailContract | undefined,
+  activePane: ExtensionRailRenderProps["activePane"] | undefined,
 ): PaneParams | undefined {
-  const { composition } = contract;
-  if (composition.kind === "single") return composition.pane.params;
+  const composition = contract?.composition;
+  if (!composition) return undefined;
+  if (composition.kind === "single") {
+    return matchesActiveRailPane(composition.pane, activePane)
+      ? composition.pane.params
+      : undefined;
+  }
   if (composition.kind === "tabs") {
-    const activePane =
+    const matchingPane =
       composition.panes.find(
         (pane) =>
-          pane.paneId === composition.activePaneId ||
-          pane.surfaceId === composition.activePaneId,
-      ) ?? composition.panes[0];
-    return activePane?.params;
+          (pane.paneId === composition.activePaneId ||
+            pane.surfaceId === composition.activePaneId) &&
+          matchesActiveRailPane(pane, activePane),
+      ) ?? composition.panes.find((pane) => matchesActiveRailPane(pane, activePane));
+    return matchingPane?.params;
   }
-  return composition.panes[0]?.params;
+  const matchingPane = composition.panes.find((pane) =>
+    matchesActiveRailPane(pane, activePane),
+  );
+  return matchingPane?.params;
 }
 
 function noopAction() {}
@@ -380,6 +410,15 @@ function useActionBoardCounts(): ActionBoardCounts {
 }
 
 function readActionBoardCounts(): ActionBoardCounts {
+  try {
+    return countActionBoardItems(readActionBoardItems());
+  } catch {
+    return countActionBoardItems([]);
+  }
+}
+
+/** The scope rail's counts, by the one counting rule (`countedActionItems`: subtasks, Ideas and uncounted columns out). */
+export function countActionBoardItems(parsed: readonly ActionItem[]): ActionBoardCounts {
   const empty: ActionBoardCounts = {
     all: 0,
     today: 0,
@@ -395,8 +434,7 @@ function readActionBoardCounts(): ActionBoardCounts {
     projectIds: {},
     projectNames: {},
   };
-  try {
-    const parsed = readActionBoardItems();
+  {
     const today = toDateKey(new Date());
     const weekEnd = toDateKey(addDays(new Date(), 7));
     // Totals count stories and standalone tickets, never subtasks too.
@@ -424,8 +462,6 @@ function readActionBoardCounts(): ActionBoardCounts {
       if (project)
         empty.projectNames[project] = (empty.projectNames[project] ?? 0) + 1;
     }
-    return empty;
-  } catch {
     return empty;
   }
 }
@@ -476,7 +512,7 @@ function ActionBoardProjectRailItem({
         type="button"
         variant="ghost"
         size="xs"
-        className="u-row u-min-w-0 u-flex-1 u-gap-2"
+        className="lens-board-rail-project-open u-row u-min-w-0 u-flex-1 u-gap-2"
         onClick={onClick}
       >
         <ProjectIcon className="lens-board-rail-heading-glyph u-shrink-0" style={accentStyle} />

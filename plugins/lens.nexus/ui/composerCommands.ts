@@ -45,6 +45,24 @@ const SKILL_SOURCE_ORDER: Record<AgentSkillSource, number> = {
 /** Internal Gateway verbs that are never user-facing slash commands. */
 const INTERNAL_GATEWAY_COMMANDS = new Set(["send_now"]);
 
+/** Read-only TUI/diagnostic commands omitted from the Lens slash-command catalog. */
+export const HIDDEN_READONLY_COMMANDS = new Set([
+  "usage",
+  "status",
+  "context",
+  "cost",
+  "stats",
+  "doctor",
+  "version",
+  "memory",
+  "config",
+  "help",
+]);
+
+export function isHiddenReadonlyCommand(name: string): boolean {
+  return HIDDEN_READONLY_COMMANDS.has(name.trim().toLowerCase());
+}
+
 type HarnessKey = "claude" | "codex" | "agy" | "opencode" | "hermes";
 
 const HARNESS_LABELS: Record<HarnessKey, string> = {
@@ -84,24 +102,8 @@ const HARNESS_PTY_BUILTIN_COMMANDS: Partial<
       argument: "[model]",
     },
     {
-      name: "status",
-      description: "Show session settings and status",
-    },
-    {
       name: "init",
       description: "Write project instructions from the codebase",
-    },
-    {
-      name: "cost",
-      description: "Show token usage and session cost",
-    },
-    {
-      name: "context",
-      description: "Inspect current context window usage",
-    },
-    {
-      name: "doctor",
-      description: "Check Claude Code installation and health",
     },
     {
       name: "mcp",
@@ -191,7 +193,7 @@ function readRecentStore(
       const cleaned = value
         .filter((entry): entry is string => typeof entry === "string")
         .map((entry) => entry.trim().toLowerCase())
-        .filter(Boolean);
+        .filter((entry) => Boolean(entry) && !isHiddenReadonlyCommand(entry));
       const deduped: string[] = [];
       for (const name of cleaned) {
         if (!deduped.includes(name)) deduped.push(name);
@@ -346,10 +348,15 @@ export function buildComposerCommands(options: {
   // 1. Dedicated /compact handler metadata.
   pushUnique(buildCompactCommand(options.harness, options.transport));
 
-  // 2. Gateway commandCatalog descriptors (excluding internal-only verbs).
+  // 2. Gateway commandCatalog descriptors (excluding internal-only & hidden read-only verbs).
   for (const descriptor of options.commandCatalog?.commands ?? []) {
     const lower = descriptor.name.trim().toLowerCase();
-    if (!lower || lower === "compact" || INTERNAL_GATEWAY_COMMANDS.has(lower)) {
+    if (
+      !lower ||
+      lower === "compact" ||
+      INTERNAL_GATEWAY_COMMANDS.has(lower) ||
+      isHiddenReadonlyCommand(lower)
+    ) {
       continue;
     }
     pushUnique(mapCatalogCommand(descriptor));
@@ -358,6 +365,7 @@ export function buildComposerCommands(options: {
   // 3. Headed-only (pty/tmux) harness built-in slash commands.
   if (normalizedHarness && isHeadedTransport(options.transport)) {
     for (const builtin of HARNESS_PTY_BUILTIN_COMMANDS[normalizedHarness] ?? []) {
+      if (isHiddenReadonlyCommand(builtin.name)) continue;
       pushUnique({
         ...builtin,
         source: "builtin",
@@ -378,7 +386,7 @@ export function buildComposerCommands(options: {
   const recentOrder = new Map<string, number>();
   for (const name of options.recentNames ?? []) {
     const key = name.trim().toLowerCase();
-    if (key && !recentOrder.has(key)) {
+    if (key && !isHiddenReadonlyCommand(key) && !recentOrder.has(key)) {
       recentOrder.set(key, recentOrder.size);
     }
     if (recentOrder.size >= MAX_RECENT_COMMANDS) break;

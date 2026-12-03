@@ -233,7 +233,7 @@ export function CommandPalette({ close }: OverlayRenderProps<"command-palette">)
       if (!command) return;
       commandChosen.current = true;
       recordPaletteSelection(command.id);
-      close();
+      close({ restoreFocus: false });
       command.run();
     },
     [close],

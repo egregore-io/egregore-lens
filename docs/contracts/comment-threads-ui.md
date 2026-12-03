@@ -458,6 +458,23 @@ Behaviour (`CommentThreads`, `useCommentThreads.deliver`; each line tested):
        chosen, and the chosen agents join with the first send ("Add <names>
        to thread and send"). Such a pick stands only while the thread has no
        recipient.
+     - **An explicitly picked @mention (T-968, Owner in TH-364; supersedes
+       the not-added case of A-140 / ruling 4 of 2026-12-02).** Picking a
+       linked agent from the @ list, when that agent is not on the thread,
+       adds them on the labeled Send action only ("Add <name> to thread and
+       send to <names>"), through the existing recipient admission path
+       (registration, then admission, with the same membership and link
+       proofs). Nothing else joins anyone: typing a name without picking it,
+       Save only, an @name that is not one of the panel's linked agents, a
+       link that is unknown or no longer current at Send, or pending or
+       failed membership. Membership grants only what any recipient has
+       (later comments and the reply to a delivered comment), and no
+       reference reads.
+     - A thread with no project reads its @mentions against the panel's
+       linked agent links only (all of one project, filtered to the delivery
+       targets' exact identities): a linked agent is the chat's agent chip
+       with its peek; any other agent, a channel or a message id stays text,
+       and nothing is read for them. It is never given a Gateway scope.
      - The full panel keeps one recipient per comment in its select, and
        reaches the SAME audience controls from "Thread recipients": several
        for one comment, Add and Remove (one shared checklist, not a second
@@ -1213,11 +1230,26 @@ not close the overlay into an invisible rail. Retry refreshes the alias cache.
 
 ## Files review layer
 
-The Files toolbar opens review for PDFs, images and HTML. A numbered region
-or text selection owns a discussion. The page and notes rail share selection,
-filter, resolved state and shown version. PDF and HTML text edits can be
-discarded or saved as a new version. The frozen local HTML rendition and text
-hit map are captured inside an isolated desktop renderer.
+Image and HTML files keep `FileReviewHost` via the Files `Review file` toggle:
+a numbered region or text selection owns a discussion, the page and notes rail
+share selection, filter, resolved state and shown version, and HTML text edits
+can be discarded or saved as a new version. The frozen local HTML rendition and
+text hit map are captured inside an isolated desktop renderer.
+
+PDFs open directly in one unified surface (`PdfFileViewer`) combining manual
+editing, inline/ambient AI asks (saving dirty edits fail-closed before agent
+dispatch), beside-mark comments, on-document tracked AI suggestions, and a
+unified undo + version history drawer (`PdfHistoryDrawer`) without a separate
+Review mode switcher. Pending tracked suggestions render by stable original
+page identity (`origin === "source"` + `sourceIndex`), flag and refuse stale
+`base_hash` or deleted-page targets, stay out of saved PDF bytes until
+accepted, and commit durable `accepted` status atomically in
+`comments.review_record_save` only after the C30 binary save succeeds (with
+rejections serialized by a per-suggestion sequence fence). Full-PDF candidate
+loads (version restore and `pdf_patch`) pre-validate candidate bytes before
+replacing live state, refuse when unsaved local edits exist, and preserve
+disk-baseline signature and encryption protections. Legacy overlay versions
+(`edits.length > 0`) cannot be restored as raw PDF bytes.
 
 Saving a note writes locally. Send uses the chosen linked agent in the file’s
 project and freezes the admitted audience for retries. A bus receipt shows

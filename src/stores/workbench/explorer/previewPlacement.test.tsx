@@ -43,10 +43,14 @@ import {
   isFilesFloating,
   isSurfaceRelocating,
   markSurfaceSuspended,
+  peekRelocatedTextEditSnapshot,
+  registerInFlightTextSave,
   resetPreviewPlacementForTest,
   resolveActiveChatSide,
   resolvePreviewSide,
+  saveRelocatedTextEditSnapshot,
   setPreviewPlacement,
+  settleInFlightTextSave,
   usePreviewPlacement,
 } from "./previewPlacement";
 
@@ -149,6 +153,37 @@ afterEach(() => {
 });
 
 describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
+  it("does not reconcile a different session's same-path draft on late save settlement", () => {
+    const id = "files-rebound-while-saving";
+    const path = "/repo/shared.md";
+    const sessionA = {
+      editingPath: path,
+      binding: { owner: "visit-a" },
+      contents: "Save from A",
+      actionId: "action-a",
+      owner: "visit-a",
+      sessionId: "session-a",
+      keepEditing: false,
+      settled: false,
+      listeners: new Set<() => void>(),
+    };
+    registerInFlightTextSave(id, sessionA);
+    markSurfaceSuspended(id);
+    const sessionB = {
+      editingPath: path,
+      binding: { owner: "visit-b" },
+      draft: "Unsaved text from B",
+      actionId: "action-b",
+      sessionId: "session-b",
+      confirmingSave: false,
+      error: null,
+      keptDrafts: [],
+    };
+    saveRelocatedTextEditSnapshot(id, sessionB);
+    settleInFlightTextSave(id, sessionA, { outcome: "saved" });
+    expect(peekRelocatedTextEditSnapshot(id)).toEqual(sessionB);
+  });
+
   it("persists placement mode in localStorage and resolves Auto opposite the active chat", () => {
     expect(getPreviewPlacement()).toBe("auto");
     expect(resolvePreviewSide("auto", "left")).toBe("right");
@@ -334,6 +369,276 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
     });
     expect(port.state.regions.right.mode).toBe("open");
     expect(findSurfaceRegion(port.state, pinnedFilesId)).toBe("right");
+  });
+
+  it.each([
+    "preview placement",
+    "floating return",
+    "floating return then close hidden",
+    "floating return text",
+    "floating return text confirm save",
+  ] as const)(
+    "preserves the live dirty edit and grant (%s)",
+    async (mode) => {
+    const isTextMode =
+      mode === "floating return text" || mode === "floating return text confirm save";
+    const deck = isTextMode
+      ? { ...deckFile("/repo/notes.md"), binary: false, contents: "# Existing", lines: 1 }
+      : deckFile();
+    const onBeginBinaryFileEdit = vi.fn(async (path: string) => ({
+      path,
+      editable: true,
+      reason: null,
+      grant_id: "live-grant-42",
+      staged_path: "/tmp/staging/live-grant-42.pptx",
+      size_bytes: deck.size_bytes,
+      sha256: "sha-live-42",
+    }));
+    const onSaveBinaryFileEdit = vi.fn(
+      async (): Promise<WorkspaceFileEditSaveResult> => ({
+        status: "saved",
+        refusal: null,
+        message: null,
+        path: deck.path,
+        written: true,
+        replayed: false,
+        size_bytes: deck.size_bytes,
+      }),
+    );
+    const onDiscardBinaryFileEdit = vi.fn(async (grantId: string) => ({
+      discarded: true,
+      grant_id: grantId,
+      reason: null,
+    }));
+    const onSaveText = vi.fn(async () => deck);
+
+    function StatefulSlidesEditor(props: SeatedFileEditorProps) {
+      useEffect(() => {
+        props.onEditCapabilityChange({ editable: true, disabledReason: null });
+      }, [props.onEditCapabilityChange]);
+      return (
+        <div
+          data-testid="relocatable-slides"
+          data-mode={props.mode}
+          data-grant={props.binarySession?.grantId ?? ""}
+          data-staged={props.binarySession?.stagedPath ?? ""}
+          data-dirty={props.dirty ? "true" : "false"}
+        >
+          <button type="button" onClick={() => props.onDirtyChange(true, 3)}>
+            Apply 3 edits
+          </button>
+        </div>
+      );
+    }
+
+    registerFileEditor({
+      id: "lens.slides:slides",
+      pluginId: "lens.slides",
+      title: "Slides",
+      extensions: [".pptx"],
+      binaryCapable: true,
+      maxEditBytes: 50 * 1024 * 1024,
+      Component: StatefulSlidesEditor,
+    });
+
+    function FilesHarness({ surface }: { surface: SurfaceInstance }) {
+      const placement = usePreviewPlacement(surface.id);
+      return (
+        <FileViewer
+          surfaceId={surface.id}
+          file={deck}
+          openPaths={[deck.path]}
+          activePath={deck.path}
+          loading={false}
+          error={null}
+          treeOpen={false}
+          onToggleTree={vi.fn()}
+          onSelectFile={vi.fn()}
+          onCloseFile={vi.fn()}
+          canEditFile
+          fileVisit={1}
+          fileEditOwner="visit-relocate"
+          onOpenFileEdit={async (file) => ({
+            writer: "workspace",
+            path: file.path,
+            grantId: "text-review",
+            baseContents: file.contents,
+          })}
+          onSaveFile={onSaveText}
+          onBeginBinaryFileEdit={onBeginBinaryFileEdit}
+          onSaveBinaryFileEdit={onSaveBinaryFileEdit}
+          onDiscardBinaryFileEdit={onDiscardBinaryFileEdit}
+          previewPlacement={placement.mode}
+          activeChatSide={placement.activeChatSide}
+          resolvedPreviewSide={placement.resolvedSide}
+          onSelectPreviewPlacement={placement.selectPlacement}
+        />
+      );
+    }
+
+    let port!: LayoutPort;
+    function WorkbenchHarness() {
+      port = useLayoutPort();
+      return (
+        <>
+          <TiledLayout
+            port={port}
+            renderSurface={(surface) =>
+              surface.kind === "files" ? (
+                <FilesHarness surface={surface} />
+              ) : (
+                <div data-testid="chat-pane">{surface.title}</div>
+              )
+            }
+          />
+          {/* As the app header does: a lone rail pane's row sits in the tab strip. */}
+          <RailStripSeat port={port} />
+        </>
+      );
+    }
+
+    render(
+      <WorkbenchEngineProvider>
+        <LayoutStoreProvider ephemeral>
+          <WorkbenchHarness />
+        </LayoutStoreProvider>
+      </WorkbenchEngineProvider>,
+    );
+
+    let filesId = "";
+    let floatingId = "";
+    let otherLeafId = "";
+    const testFloatingReturn = mode !== "preview placement";
+    act(() => {
+      const contextId = testFloatingReturn
+        ? port.openSurface({ kind: "context", title: "Context", regionAffinity: "right", placement: "tab" })
+        : "";
+      filesId = port.openSurface({
+        kind: "files",
+        title: "Files",
+        regionAffinity: "right",
+        ...(testFloatingReturn ? { placement: "tab" as const } : {}),
+        closePolicy: "close-leaf",
+      });
+      if (testFloatingReturn) {
+        otherLeafId = port.openSurface({ kind: "logs", title: "Logs", regionAffinity: "right" });
+        port.floatSurface(contextId);
+        floatingId = port.getState!().floating.find((overlay) => overlay.ref.surfaceId === contextId)!.id;
+        port.focusSurface(filesId);
+      }
+    });
+
+    if (isTextMode) {
+      Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
+      fireEvent.click(await screen.findByRole("button", { name: "Edit file" }));
+      const dom = await waitFor(() => {
+        const editor = document.querySelector<HTMLElement>(".cm-editor");
+        expect(editor?.querySelector(".cm-content")?.getAttribute("contenteditable")).toBe("true");
+        return editor!;
+      });
+      const editor = EditorView.findFromDOM(dom)!;
+      act(() =>
+        editor.dispatch({
+          changes: { from: editor.state.doc.length, insert: " unsaved text" },
+          userEvent: "input",
+        }),
+      );
+      if (mode === "floating return text confirm save") {
+        fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+        expect(screen.getByRole("button", { name: "Save file" })).toBeTruthy();
+      }
+      act(() => port.focusSurface(otherLeafId));
+      expect(dom.textContent).toContain("unsaved text");
+      act(() => port.dockFloatingSurface(floatingId, "right"));
+      act(() => port.focusSurface(filesId));
+      if (mode === "floating return text confirm save") {
+        const restoredConfirmation = screen.queryByRole("button", { name: "Save file" });
+        if (restoredConfirmation) {
+          fireEvent.click(restoredConfirmation);
+        } else {
+          fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+          fireEvent.click(screen.getByRole("button", { name: "Save file" }));
+        }
+        await waitFor(() => expect(onSaveText).toHaveBeenCalledTimes(1));
+        return;
+      }
+      await waitFor(() => {
+        expect(document.querySelector(".cm-content")?.textContent ?? "(editor unmounted)").toContain(
+          "unsaved text",
+        );
+      });
+      return;
+    }
+
+    // Enter Edit mode and make 3 unsaved edits while docked on Right (Auto).
+    const editBtn = await screen.findByRole("button", { name: "Edit" });
+    fireEvent.click(editBtn);
+    await waitFor(() =>
+      expect(screen.getByTestId("relocatable-slides").getAttribute("data-mode")).toBe("edit"),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Apply 3 edits" }));
+    expect(screen.getByText("Unsaved · 3 edits")).toBeTruthy();
+
+    if (testFloatingReturn) {
+      act(() => port.focusSurface(otherLeafId));
+      expect(screen.getByText("Unsaved · 3 edits")).toBeTruthy();
+      expect(onDiscardBinaryFileEdit).not.toHaveBeenCalled();
+      act(() => port.dockFloatingSurface(floatingId, "right"));
+      expect(onDiscardBinaryFileEdit).not.toHaveBeenCalled();
+      if (mode === "floating return then close hidden") {
+        act(() => port.closeSurface(filesId));
+        expect(onDiscardBinaryFileEdit).toHaveBeenCalledTimes(1);
+        expect(onDiscardBinaryFileEdit).toHaveBeenCalledWith("live-grant-42", expect.any(String));
+        return;
+      }
+      act(() => port.focusSurface(filesId));
+      expect(screen.getByTestId("relocatable-slides").getAttribute("data-grant")).toBe("live-grant-42");
+      expect(screen.getByText("Unsaved · 3 edits")).toBeTruthy();
+      return;
+    }
+
+    // Flip placement: Auto (Right) -> Left (forces unmount in right + remount in main split!)
+    fireEvent.click(screen.getByRole("button", { name: /Preview placement: Right · Auto/ }));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Dock left/ }));
+
+    await waitFor(() => expect(isFilesDockedLeft(port.state, filesId)).toBe(true));
+    expect(onDiscardBinaryFileEdit).not.toHaveBeenCalled();
+    expect(screen.getByTestId("relocatable-slides").getAttribute("data-mode")).toBe("edit");
+    expect(screen.getByTestId("relocatable-slides").getAttribute("data-grant")).toBe("live-grant-42");
+    expect(screen.getByTestId("relocatable-slides").getAttribute("data-staged")).toBe(
+      "/tmp/staging/live-grant-42.pptx",
+    );
+    expect(screen.getByText("Unsaved · 3 edits")).toBeTruthy();
+
+    // Flip placement: Left -> Right (forces unmount in main + remount in right!)
+    fireEvent.click(screen.getByRole("button", { name: /Preview placement: Left/ }));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Dock right/ }));
+
+    await waitFor(() => expect(isFilesDockedRight(port.state, filesId)).toBe(true));
+    expect(onDiscardBinaryFileEdit).not.toHaveBeenCalled();
+    expect(screen.getByTestId("relocatable-slides").getAttribute("data-grant")).toBe("live-grant-42");
+    expect(screen.getByText("Unsaved · 3 edits")).toBeTruthy();
+
+    // Flip placement: Right -> Pinned (shows .lens-file-tab-pinned-badge and preserves edits!)
+    fireEvent.click(screen.getByRole("button", { name: /Preview placement: Right/ }));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Pin preview/ }));
+
+    await waitFor(() =>
+      expect(document.querySelector(".lens-file-tab-pinned-badge")?.textContent).toBe("Pinned"),
+    );
+    expect(screen.getByTestId("relocatable-slides").getAttribute("data-grant")).toBe("live-grant-42");
+    expect(screen.getByText("Unsaved · 3 edits")).toBeTruthy();
+
+    // Confirm save AFTER all placement flips -> commits the exact original grant!
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Save file" }));
+    await waitFor(() => expect(onSaveBinaryFileEdit).toHaveBeenCalledTimes(1));
+    expect(onSaveBinaryFileEdit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        grantId: "live-grant-42",
+        stagedPath: "/tmp/staging/live-grant-42.pptx",
+      }),
+    );
   });
 
   it.each([
@@ -1313,5 +1618,150 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
     expect(screen.getByTestId("session-fenced-slides").getAttribute("data-grant")).toBe("sess-a-grant");
     expect(screen.getByText("Unsaved · 1 edit")).toBeTruthy();
     pinnedMountB.unmount();
+  });
+
+  it("keeps an in-flight Markdown text Save locked across a relayout remount and settles cleanly", async () => {
+    Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
+    const notesFile: WorkspaceFileReadResult = {
+      ...deckFile("/repo/inflight.md"),
+      binary: false,
+      contents: "# Before",
+      lines: 1,
+    };
+    let resolveFirstSave!: (result: WorkspaceFileReadResult) => void;
+    let rejectFirstSave!: (err: Error) => void;
+    let callCount = 0;
+    const onSaveText = vi.fn(
+      () =>
+        new Promise<WorkspaceFileReadResult>((resolve, reject) => {
+          callCount += 1;
+          if (callCount === 1) {
+            resolveFirstSave = resolve;
+            rejectFirstSave = reject;
+          } else {
+            resolve(notesFile);
+          }
+        }),
+    );
+
+    function FilesHarness({ surface }: { surface: SurfaceInstance }) {
+      const placement = usePreviewPlacement(surface.id);
+      return (
+        <FileViewer
+          surfaceId={surface.id}
+          file={notesFile}
+          openPaths={[notesFile.path]}
+          activePath={notesFile.path}
+          loading={false}
+          error={null}
+          treeOpen={false}
+          onToggleTree={vi.fn()}
+          onSelectFile={vi.fn()}
+          onCloseFile={vi.fn()}
+          canEditFile
+          fileVisit={1}
+          fileEditOwner="visit-inflight"
+          onOpenFileEdit={async (file) => ({
+            writer: "workspace",
+            path: file.path,
+            grantId: "text-inflight",
+            baseContents: file.contents,
+          })}
+          onSaveFile={onSaveText}
+          previewPlacement={placement.mode}
+          activeChatSide={placement.activeChatSide}
+          resolvedPreviewSide={placement.resolvedSide}
+          onSelectPreviewPlacement={placement.selectPlacement}
+        />
+      );
+    }
+
+    let port!: LayoutPort;
+    function WorkbenchHarness() {
+      port = useLayoutPort();
+      return (
+        <>
+          <TiledLayout
+            port={port}
+            renderSurface={(surface) =>
+              surface.kind === "files" ? (
+                <FilesHarness surface={surface} />
+              ) : (
+                <div data-testid="chat-pane">{surface.title}</div>
+              )
+            }
+          />
+          {/* As the app header does: a lone rail pane's row sits in the tab strip. */}
+          <RailStripSeat port={port} />
+        </>
+      );
+    }
+
+    render(
+      <WorkbenchEngineProvider>
+        <LayoutStoreProvider ephemeral>
+          <WorkbenchHarness />
+        </LayoutStoreProvider>
+      </WorkbenchEngineProvider>,
+    );
+
+    let contextId = "";
+    let filesId = "";
+    act(() => {
+      contextId = port.openSurface({ kind: "context", title: "Context", regionAffinity: "right", placement: "tab" });
+      filesId = port.openSurface({
+        kind: "files",
+        title: "Files",
+        regionAffinity: "right",
+        placement: "tab",
+        closePolicy: "close-leaf",
+      });
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Edit file" }));
+    const dom = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>(".cm-editor");
+      expect(el?.querySelector(".cm-content")?.getAttribute("contenteditable")).toBe("true");
+      return el!;
+    });
+    const view = EditorView.findFromDOM(dom)!;
+    act(() =>
+      view.dispatch({
+        changes: { from: view.state.doc.length, insert: " in-flight edit" },
+        userEvent: "input",
+      }),
+    );
+
+    // Dispatch Save (held pending!), then immediately relocate via pairSurface while still in flight.
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save file" }));
+    expect(onSaveText).toHaveBeenCalledTimes(1);
+
+    act(() => port.pairSurface!(contextId, filesId, "row"));
+
+    // After remount, the Save lock MUST remain active — editor non-writable and Save disabled.
+    await waitFor(() => {
+      const savingBtn = screen.getByRole("button", { name: /Saving/i }) as HTMLButtonElement;
+      expect(savingBtn.disabled).toBe(true);
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Saving/i }));
+    expect(onSaveText).toHaveBeenCalledTimes(1);
+
+    // Rejecting the in-flight save unlocks the editor, keeps the draft, and lets retry succeed once.
+    await act(async () => {
+      rejectFirstSave(new Error("disk busy"));
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Save changes" })).toBeTruthy();
+    });
+    expect(document.querySelector(".cm-content")?.textContent).toContain("in-flight edit");
+    expect(onSaveText).toHaveBeenCalledTimes(1);
+
+    // Retry Save -> invokes writer a second time and resolves cleanly.
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save file" }));
+    await waitFor(() => expect(onSaveText).toHaveBeenCalledTimes(2));
+    void resolveFirstSave;
   });
 });

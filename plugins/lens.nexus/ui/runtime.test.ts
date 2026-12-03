@@ -8053,6 +8053,115 @@ describe("NexusUi session runtime contract", () => {
       sessionId: "s_harbor",
     });
   });
+
+  it("forwards moveToRegion: true when opening a channel side chat in the right rail", () => {
+    const { ctx } = fakeCtx({
+      status: { configured: true, connected: true, gatewayUrl: "http://nexus.test" },
+    });
+    const ui = new NexusUi(ctx);
+
+    ui.openSideChat("thread", "egregore-lens", undefined, undefined, {
+      moveToRegion: true,
+    });
+    expect(ctx.nav.openSurface).toHaveBeenCalledTimes(1);
+    const [, params, placement] = vi.mocked(ctx.nav.openSurface).mock.calls[0]!;
+    expect(params).toEqual({
+      mode: "thread",
+      target: "egregore-lens",
+    });
+    expect(placement).toMatchObject({
+      regionAffinity: "right",
+      moveToRegion: true,
+    });
+  });
+
+  it("openAgentSessionInRail requests right-rail moveToRegion placement for both remote DMs and local sessions", () => {
+    const { ctx } = fakeCtx({
+      status: {
+        configured: true,
+        connected: true,
+        gatewayUrl: "http://127.0.0.1:4281",
+      },
+      members: {
+        members: [
+          {
+            name: "harbor",
+            agentId: "a_harbor",
+            sessionId: "s_harbor",
+            agent: "claude",
+            presence: "online",
+          },
+          {
+            name: "echo@echo-fixture",
+            agentId: "a_echo",
+            sessionId: "s_echo",
+            agent: "other",
+            presence: "online",
+            node: "echo-fixture",
+          },
+        ],
+      },
+    });
+    const ui = new NexusUi(ctx);
+    return ui.store.refresh().then(() => {
+      ui.openAgentSessionInRail("echo@echo-fixture", {
+        agentId: "a_echo",
+        sessionId: "s_echo",
+        gatewayUrl: "http://127.0.0.1:4281",
+        node: "echo-fixture",
+      });
+      expect(ctx.nav.openSurface).toHaveBeenNthCalledWith(
+        1,
+        "nexus-conversation",
+        {
+          mode: "dm",
+          target: "echo@echo-fixture",
+          agentId: "a_echo",
+          sessionId: "s_echo",
+          node: "echo-fixture",
+          gatewayUrl: "http://127.0.0.1:4281",
+        },
+        expect.objectContaining({
+          title: "✉ echo@echo-fixture",
+          regionAffinity: "right",
+          moveToRegion: true,
+          chatBinding: expect.objectContaining({
+            resolverId: "lens.nexus.conversation",
+            target: expect.objectContaining({
+              mode: "dm",
+              target: "echo@echo-fixture",
+              agentId: "a_echo",
+              sessionId: "s_echo",
+              node: "echo-fixture",
+              gatewayUrl: "http://127.0.0.1:4281",
+            }),
+          }),
+        }),
+      );
+
+      ui.openAgentSessionInRail("harbor", {
+        agentId: "a_harbor",
+        sessionId: "s_harbor",
+        gatewayUrl: "http://127.0.0.1:4281",
+      });
+      expect(ctx.nav.openSurface).toHaveBeenNthCalledWith(
+        2,
+        "nexus-conversation",
+        {
+          mode: "session",
+          target: "harbor",
+          agentId: "a_harbor",
+          sessionId: "s_harbor",
+          gatewayUrl: "http://127.0.0.1:4281",
+        },
+        expect.objectContaining({
+          title: "harbor",
+          regionAffinity: "right",
+          moveToRegion: true,
+        }),
+      );
+    });
+  });
 });
 
 import { routeComposerText, type NexusCommandCatalog } from "./runtime";
@@ -9115,6 +9224,387 @@ describe("exact native model configuration", () => {
       }
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it.each([true, false])("captures clientClickedAtMs and emits truthful stop_diag on clear (interrupted=%s)", async (interrupted) => {
+    const { ctx, invoke } = fakeCtx({
+      ...CONNECTED,
+      interrupt: { interrupted, sessionId: "s_harbor" },
+      stop_diag: new Error("diag disk read-only"),
+    });
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh();
+      ui.sessionStream.bindRuntimeSession("harbor", "s_harbor");
+      ui.sessionStream.apply({
+        session: "harbor",
+        runtimeSessionId: "s_harbor",
+        op: "queue_snapshot",
+        turnActive: true,
+        observation: {
+          sessionId: "s_harbor",
+          state: "nativeOpen",
+          owner: "A",
+          revision: 5,
+          steerCapability: "interrupt_and_send",
+        },
+      } as any);
+      expect(ui.sessionStream.getSnapshot("harbor").turnActive).toBe(true);
+
+      const clickedAtMs = Date.now() - 25;
+      await ui.interruptSession("harbor", "stop-ui-1", undefined, {
+        clientClickedAtMs: clickedAtMs,
+      });
+
+      expect(invoke).toHaveBeenCalledWith(
+        "interrupt",
+        expect.objectContaining({
+          name: "harbor",
+          agentId: "a_harbor",
+          sessionId: "s_harbor",
+          clientMessageId: "stop-ui-1",
+          clientClickedAtMs: clickedAtMs,
+        }),
+      );
+
+      ui.sessionStream.apply({
+        session: "harbor",
+        runtimeSessionId: "s_harbor",
+        op: "queue_snapshot",
+        turnActive: false,
+        observation: {
+          sessionId: "s_harbor",
+          state: "verifiedIdle",
+          owner: "A",
+          revision: 6,
+          steerCapability: "none",
+        },
+      } as any);
+
+      expect(ui.sessionStream.getSnapshot("harbor").turnActive).toBe(false);
+      await Promise.resolve();
+      const stopDiagCalls = invoke.mock.calls.filter(([verb]) => verb === "stop_diag");
+      expect(stopDiagCalls).toHaveLength(1);
+      expect(stopDiagCalls[0]?.[1]).toEqual(
+        expect.objectContaining({
+          clientMessageId: "stop-ui-1",
+          sessionId: "s_harbor",
+          isRemote: false,
+          hasObservationOwner: true,
+          observationRevision: 6,
+          attribution: interrupted ? "effect" : "observation",
+          interrupted,
+        }),
+      );
+      expect(Object.keys(stopDiagCalls[0]?.[1] as object).sort()).toEqual([
+        "attribution",
+        "clearedAtMs",
+        "clientMessageId",
+        "elapsedMs",
+        "hasObservationOwner",
+        "interrupted",
+        "isRemote",
+        "observationRevision",
+        "sessionId",
+      ]);
+      // Diagnostic failure is swallowed and never fails the UI.
+      expect(ctx.fail).not.toHaveBeenCalled();
+    } finally {
+      ui.dispose();
+    }
+  });
+
+  it("emits observation attribution without interrupted when interrupt RPC omits interrupted", async () => {
+    const { ctx, invoke } = fakeCtx({
+      ...CONNECTED,
+      interrupt: { sessionId: "s_harbor" },
+      stop_diag: { recorded: true },
+    });
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh();
+      ui.sessionStream.bindRuntimeSession("harbor", "s_harbor");
+      ui.sessionStream.apply({
+        session: "harbor",
+        runtimeSessionId: "s_harbor",
+        op: "queue_snapshot",
+        turnActive: true,
+        observation: {
+          sessionId: "s_harbor",
+          state: "nativeOpen",
+          owner: "A",
+          revision: 5,
+          steerCapability: "interrupt_and_send",
+        },
+      } as any);
+
+      await ui.interruptSession("harbor", "stop-omit-ui");
+      ui.sessionStream.apply({
+        session: "harbor",
+        runtimeSessionId: "s_harbor",
+        op: "queue_snapshot",
+        turnActive: false,
+        observation: {
+          sessionId: "s_harbor",
+          state: "verifiedIdle",
+          owner: "A",
+          revision: 6,
+          steerCapability: "none",
+        },
+      } as any);
+      await Promise.resolve();
+      const stopDiagCalls = invoke.mock.calls.filter(([verb]) => verb === "stop_diag");
+      expect(stopDiagCalls).toHaveLength(1);
+      expect(stopDiagCalls[0]?.[1]).toEqual(
+        expect.objectContaining({
+          clientMessageId: "stop-omit-ui",
+          sessionId: "s_harbor",
+          attribution: "observation",
+        }),
+      );
+      expect(stopDiagCalls[0]?.[1]).not.toHaveProperty("interrupted");
+    } finally {
+      ui.dispose();
+    }
+  });
+
+  it.each([true, false])("resolves buffered pendingClear attribution after interrupt RPC settles (interrupted=%s)", async (interrupted) => {
+    let settleInterrupt!: (value: { interrupted: boolean; sessionId: string }) => void;
+    const interruptPromise = new Promise<{ interrupted: boolean; sessionId: string }>((resolve) => {
+      settleInterrupt = resolve;
+    });
+    const { ctx, invoke } = fakeCtx({
+      ...CONNECTED,
+      interrupt: () => interruptPromise,
+      stop_diag: { recorded: true },
+    });
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh();
+      ui.sessionStream.bindRuntimeSession("harbor", "s_harbor");
+      ui.sessionStream.apply({
+        session: "harbor",
+        runtimeSessionId: "s_harbor",
+        op: "queue_snapshot",
+        turnActive: true,
+        observation: {
+          sessionId: "s_harbor",
+          state: "nativeOpen",
+          owner: "A",
+          revision: 5,
+          steerCapability: "interrupt_and_send",
+        },
+      } as any);
+
+      const pendingRpc = ui.interruptSession("harbor", "stop-race-1");
+      // turnActive clears to verifiedIdle BEFORE interrupt RPC returns.
+      ui.sessionStream.apply({
+        session: "harbor",
+        runtimeSessionId: "s_harbor",
+        op: "queue_snapshot",
+        turnActive: false,
+        observation: {
+          sessionId: "s_harbor",
+          state: "verifiedIdle",
+          owner: "A",
+          revision: 6,
+          steerCapability: "none",
+        },
+      } as any);
+      await Promise.resolve();
+      expect(invoke.mock.calls.filter(([verb]) => verb === "stop_diag")).toHaveLength(0);
+
+      settleInterrupt({ interrupted, sessionId: "s_harbor" });
+      await pendingRpc;
+      await Promise.resolve();
+
+      const stopDiagCalls = invoke.mock.calls.filter(([verb]) => verb === "stop_diag");
+      expect(stopDiagCalls).toHaveLength(1);
+      expect(stopDiagCalls[0]?.[1]).toEqual(
+        expect.objectContaining({
+          clientMessageId: "stop-race-1",
+          sessionId: "s_harbor",
+          hasObservationOwner: true,
+          observationRevision: 6,
+          attribution: interrupted ? "effect" : "observation",
+          interrupted,
+        }),
+      );
+    } finally {
+      ui.dispose();
+    }
+  });
+
+  it("tracks working-to-idle on one captured lane key and ignores stream/cache loss", async () => {
+    const { ctx, invoke } = fakeCtx({
+      ...CONNECTED,
+      interrupt: { interrupted: true, sessionId: "s_harbor" },
+    });
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh();
+      ui.sessionStream.bindRuntimeSession("harbor", "s_harbor");
+      ui.sessionStream.apply({
+        session: "harbor",
+        runtimeSessionId: "s_harbor",
+        op: "queue_snapshot",
+        turnActive: true,
+        observation: {
+          sessionId: "s_harbor",
+          state: "nativeOpen",
+          owner: "A",
+          revision: 5,
+          steerCapability: "interrupt_and_send",
+        },
+      } as any);
+
+      await ui.interruptSession("harbor", "stop-alias-1");
+      // Unrelated mutation triggers subscription while "harbor" is still active and
+      // the exact-authority alias key is empty: must NOT false-fire stop_diag.
+      ui.sessionStream.apply({
+        session: "osprey",
+        runtimeSessionId: "s_osprey",
+        op: "turn_active",
+        turnActive: false,
+      } as any);
+      await Promise.resolve();
+      expect(invoke.mock.calls.filter(([verb]) => verb === "stop_diag")).toHaveLength(0);
+
+      // Observation loss ("unavailable") or lane cache discard must NOT emit stop_diag.
+      ui.sessionStream.apply({
+        session: "harbor",
+        runtimeSessionId: "s_harbor",
+        op: "queue_snapshot",
+        turnActive: false,
+        observation: {
+          sessionId: "s_harbor",
+          state: "unavailable",
+          owner: "A",
+          revision: 6,
+          steerCapability: "none",
+        },
+      } as any);
+      ui.sessionStream.discard("harbor");
+      await Promise.resolve();
+      expect(invoke.mock.calls.filter(([verb]) => verb === "stop_diag")).toHaveLength(0);
+    } finally {
+      ui.dispose();
+    }
+  });
+});
+
+describe("NexusUi.setAgentJobRole durable agentId targeting", () => {
+  it("never retargets a durable agentId when an earlier member's mutable name equals that id", async () => {
+    const { ctx, invoke } = fakeCtx({
+      ...CONNECTED,
+      members: {
+        members: [
+          { agentId: "a_alias_owner", name: "a_target", sessionId: "s1", agent: "codex", role: "build", presence: "online" },
+          { agentId: "a_target", name: "nel", sessionId: "s2", agent: "codex", role: "build", presence: "online" },
+        ],
+      },
+      set_agent_job_role: () => ({ ok: true, agentRef: "a_target", jobRole: "builder-ui" }),
+    });
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh();
+      await ui.setAgentJobRole("a_target", "builder-ui");
+      const calls = invoke.mock.calls.filter(([cmd]) => cmd === "set_agent_job_role");
+      expect(calls).toHaveLength(1);
+      expect(calls[0]![1]).toEqual({
+        agentRef: "a_target",
+        jobRole: "builder-ui",
+        expectedGatewayUrl: "http://g",
+      });
+    } finally {
+      ui.dispose();
+    }
+  });
+
+  it("preserves dm_agent idempotencyKey across post-dispatch unknown/thrown failures, uses honest uncertain fallback, and isolates by body/viewer/dispose", async () => {
+    let outcome: unknown = { status: "unknown", messageId: null, reason: "" };
+    let viewer: string | null = "viewer-a";
+    const { ctx, invoke } = fakeCtx({
+      ...CONNECTED,
+      status: {
+        ...CONNECTED.status,
+        writeAuthenticated: true,
+        localOperatorName: "Owner",
+        localOperatorProject: "default",
+      },
+      dm_agent: () => {
+        if (outcome instanceof Error) throw outcome;
+        return outcome;
+      },
+    });
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh();
+      Object.defineProperty(ui.store, "cacheAuthority", { get: () => viewer });
+      const recipient = { target: "harbor", agentId: "a_harbor", gatewayUrl: "http://g" };
+
+      // Empty-reason unknown surfaces honest uncertain wording, never "Sending again is safe".
+      await expect(ui.send("dm", "harbor", "hello retry", { dmRecipient: recipient })).rejects.toThrow(
+        /Couldn't confirm delivery.*Check before resending\./,
+      );
+      const dmCalls = () =>
+        invoke.mock.calls
+          .filter(([verb]) => verb === "dm_agent")
+          .map(([, args]) => args as { idempotencyKey: string; message: string });
+      expect(dmCalls()).toHaveLength(1);
+      const k1 = dmCalls()[0]!.idempotencyKey;
+
+      // Post-dispatch throw also keeps the same idempotencyKey for the next retry.
+      outcome = new Error("transport dropped");
+      await expect(ui.send("dm", "harbor", "hello retry", { dmRecipient: recipient })).rejects.toThrow("transport dropped");
+      expect(dmCalls()).toHaveLength(2);
+      expect(dmCalls()[1]!.idempotencyKey).toBe(k1);
+
+      // Viewer change isolates retry keys.
+      viewer = "viewer-b";
+      outcome = { status: "accepted", messageId: "m_viewer_b" };
+      await ui.send("dm", "harbor", "hello retry", { dmRecipient: recipient });
+      expect(dmCalls()).toHaveLength(3);
+      expect(dmCalls()[2]!.idempotencyKey).not.toBe(k1);
+
+      // Switching back to viewer-a still retries with k1; acceptance consumes k1.
+      viewer = "viewer-a";
+      await ui.send("dm", "harbor", "hello retry", { dmRecipient: recipient });
+      expect(dmCalls()).toHaveLength(4);
+      expect(dmCalls()[3]!.idempotencyKey).toBe(k1);
+
+      // Subsequent send of same text mints a fresh key.
+      await ui.send("dm", "harbor", "hello retry", { dmRecipient: recipient });
+      expect(dmCalls()).toHaveLength(5);
+      expect(dmCalls()[4]!.idempotencyKey).not.toBe(k1);
+
+      // First-attempt definite refusal mints a fresh key, whereas a refusal after unknown keeps the uncertain key.
+      outcome = { status: "refused", reason: "Gateway refused DM delivery" };
+      await expect(ui.send("dm", "harbor", "sticky uncertain", { dmRecipient: recipient })).rejects.toThrow("Gateway refused DM delivery");
+      const kRefusedFirst = dmCalls()[5]!.idempotencyKey;
+      outcome = { status: "unknown", messageId: null, reason: "timeout" };
+      await expect(ui.send("dm", "harbor", "sticky uncertain", { dmRecipient: recipient })).rejects.toThrow("timeout");
+      const kUncertain = dmCalls()[6]!.idempotencyKey;
+      expect(kUncertain).not.toBe(kRefusedFirst);
+      outcome = { status: "refused", reason: "Nexus is not connected; nothing was sent" };
+      await expect(ui.send("dm", "harbor", "sticky uncertain", { dmRecipient: recipient })).rejects.toThrow("Nexus is not connected");
+      expect(dmCalls()[7]!.idempotencyKey).toBe(kUncertain);
+      outcome = { status: "accepted", messageId: "m_sticky_ok" };
+      await ui.send("dm", "harbor", "sticky uncertain", { dmRecipient: recipient });
+      expect(dmCalls()[8]!.idempotencyKey).toBe(kUncertain);
+
+      // dispose() clears any pending retry key.
+      outcome = { status: "unknown", messageId: null, reason: "timeout" };
+      await expect(ui.send("dm", "harbor", "after dispose", { dmRecipient: recipient })).rejects.toThrow("timeout");
+      const kBeforeDispose = dmCalls()[9]!.idempotencyKey;
+      ui.dispose();
+      outcome = { status: "accepted", messageId: "m_after_dispose" };
+      await ui.send("dm", "harbor", "after dispose", { dmRecipient: recipient });
+      expect(dmCalls()).toHaveLength(11);
+      expect(dmCalls()[10]!.idempotencyKey).not.toBe(kBeforeDispose);
+    } finally {
+      ui.dispose();
     }
   });
 });

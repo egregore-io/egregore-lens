@@ -177,7 +177,7 @@ class HookWatchRegistry:
             return loop
 
     def start(self, body, gateway, auth, emit):
-        target = SessionTarget(gateway, body.agent_id, body.session_id)
+        target = SessionTarget(gateway, body.agent_id, body.session_id, node=getattr(body, "node", None))
         watch = _Watch(HookStream(target, auth), emit, {**body.model_dump(by_alias=True), "gatewayUrl": gateway})
         with self._lock:
             if body.watch_id in self._watches or len(self._watches) >= 64:
@@ -222,7 +222,7 @@ class HookWatchRegistry:
         watch = self._watches.get(body.watch_id)
         if (watch is None or watch.stream.auth != auth or watch.runtime != body.runtime_id
                 or watch.incarnation != body.stream_incarnation
-                or watch.stream.target != SessionTarget(gateway, body.agent_id, body.session_id)):
+                or watch.stream.target != SessionTarget(gateway, body.agent_id, body.session_id, node=getattr(body, "node", None))):
             raise ValueError("hook watch binding is no longer current")
         entry = watch.receipts.get(body.request_id)
         if entry is not None:
@@ -266,7 +266,7 @@ class HookWatchRegistry:
             watch = self._watches.get(body.watch_id)
             if (watch is None or watch.stream.auth != auth or watch.runtime != body.runtime_id
                     or watch.incarnation != body.stream_incarnation
-                    or watch.stream.target != SessionTarget(gateway, body.agent_id, body.session_id)):
+                    or watch.stream.target != SessionTarget(gateway, body.agent_id, body.session_id, node=getattr(body, "node", None))):
                 return
             offer = watch.offers.get(body.request_id)
             if not _matches_offer(offer, body):

@@ -43,6 +43,11 @@ class Placement:
     #: ``placed`` (the anchor text is there), ``edited`` (a similar block is
     #: there) or ``drifted`` (the anchor text is gone or heavily rewritten).
     state: str
+    #: Unclamped 1-based insertion boundary when a ``drifted`` anchor was
+    #: clamped onto the last line (e.g. ``len(lines) + 1`` after deleting the
+    #: final item under a heading with no trailing newline), keeping its owning
+    #: heading distinct from its clamped display line.
+    drift_line: int | None = None
 
 
 @dataclass(frozen=True)
@@ -75,12 +80,20 @@ def map_line(old_lines: list[str], new_lines: list[str], line: int) -> int:
     if not new_lines:
         return 1
     matcher = difflib.SequenceMatcher(None, old_lines, new_lines, autojunk=False)
-    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+    opcodes = matcher.get_opcodes()
+    if index >= len(old_lines):
+        # An unclamped EOF boundary (after the last line of old_lines) stays
+        # immediately after wherever the last line of old_lines mapped.
+        for _tag, i1, i2, _j1, j2 in reversed(opcodes):
+            if i2 > i1:
+                return j2 + 1
+        return len(new_lines) + 1
+    for tag, i1, i2, j1, j2 in opcodes:
         if i1 <= index < i2:
             if tag == "equal":
                 return j1 + (index - i1) + 1
             return j1 + min(index - i1, max(j2 - j1 - 1, 0)) + 1
-    return len(new_lines)
+    return len(new_lines) + 1
 
 
 def _clamp(value: int, low: int, high: int) -> int:
@@ -138,12 +151,17 @@ def comparable_lines(lines: list[str], *, tags: bool = False) -> list[str]:
 _HEADING = re.compile(r"^\s*#{1,6}\s+(.+?)\s*#*\s*$")
 
 
-def _heading_at(lines: list[str], index: int) -> str | None:
-    """Nearest Markdown ATX heading above ``index`` (ignoring fenced code blocks)."""
+def _heading_occurrence_at(lines: list[str], index: int) -> tuple[str, int, int] | None:
+    """Nearest Markdown ATX heading above ``index`` as ``(title, line_index, ordinal)``.
+
+    ``ordinal`` counts earlier headings with the same normalized title so two
+    adjacent sections sharing a title (e.g. two ``# Notes``) remain distinct.
+    """
     fence: str | None = None
-    heading: str | None = None
+    heading: tuple[str, int, int] | None = None
+    counts: dict[str, int] = {}
     limit = min(max(index, 0), len(lines))
-    for text in lines[:limit]:
+    for line_idx, text in enumerate(lines[:limit]):
         opens = _FENCE.match(text)
         if fence is not None:
             if opens and opens.group(1)[0] == fence[0] and len(opens.group(1)) >= len(fence):
@@ -154,7 +172,10 @@ def _heading_at(lines: list[str], index: int) -> str | None:
             continue
         match = _HEADING.match(text)
         if match:
-            heading = _normal(match.group(1))
+            title = _normal(match.group(1))
+            ordinal = counts.get(title, 0)
+            counts[title] = ordinal + 1
+            heading = (title, line_idx, ordinal)
     return heading
 
 
@@ -205,6 +226,7 @@ def relocate(
     *, quote: str | None = None, block: str | None = None,
     capture_hash: str | None = None, current_hash: str | None = None,
     current_state: str = "placed", placed_start_line: int | None = None,
+    drift_line: int | None = None,
 ) -> Placement:
     """Locate ``anchor`` (last at ``start_line``-``end_line`` of ``old_lines``) in ``new_lines``.
 
@@ -219,16 +241,22 @@ def relocate(
     # A long anchor may be stored truncated (keep its stored extent), while a
     # quoted highlight already proved on a narrower span keeps that proved span
     # across later edits instead of widening back to the full captured block.
-    narrowed_quote = has_quote and current_state == "placed" and current_span < height
+    narrowed_quote = has_quote and current_state in ("placed", "edited") and current_span < height
     span_len = current_span if narrowed_quote else height
     extent = current_span if narrowed_quote else max(height, current_span)
-    hint = map_line(old_lines, new_lines, start_line) if old_lines is not None else start_line
+    effective_start = drift_line if current_state == "drifted" and drift_line is not None else start_line
+    hint = map_line(old_lines, new_lines, effective_start) if old_lines is not None else effective_start
     total = len(new_lines)
     last = max(total, 1)
 
     def at(index: int, state: str) -> Placement:
         start = index + 1
         return Placement(start, _clamp(start + extent - 1, start, last), state)
+
+    def drifted_at() -> Placement:
+        start = _clamp(hint, 1, last)
+        unclamped = hint if hint > last else None
+        return Placement(start, _clamp(start + extent - 1, start, last), "drifted", drift_line=unclamped)
 
     def nearest(indices: list[int]) -> int:
         return min(indices, key=lambda index: (abs(index + 1 - hint), index))
@@ -285,17 +313,21 @@ def relocate(
         normalize_ordinal = is_list_item and not quoted_number
         old_keys = [_canonical_key(line, normalize_ordinal=normalize_ordinal) for line in old_lines]
         new_keys = [_canonical_key(line, normalize_ordinal=normalize_ordinal) for line in new_lines]
-        hint = map_line(old_keys, new_keys, start_line)
-        old_idx = max(0, min(start_line - 1, len(old_lines)))
+        hint = map_line(old_keys, new_keys, effective_start)
+        old_idx = max(0, min(effective_start - 1, len(old_lines)))
         old_end = min(len(old_lines), old_idx + span_len)
         old_occurrence_keys = old_keys[old_idx:old_end]
         opcodes = difflib.SequenceMatcher(None, old_keys, new_keys, autojunk=False).get_opcodes()
         claimed_by_other: set[int] = set()
+        old_to_new: dict[int, int] = {}
+        new_to_old: dict[int, int] = {}
         mapped_spans: list[tuple[int, int]] = []
         direct_equal: int | None = None
         for tag, i1, i2, j1, j2 in opcodes:
             if tag == "equal":
                 for offset in range(i2 - i1):
+                    old_to_new[i1 + offset] = j1 + offset
+                    new_to_old[j1 + offset] = i1 + offset
                     if not (old_idx <= i1 + offset < old_end):
                         claimed_by_other.add(j1 + offset)
                 if i1 <= old_idx and old_end <= i2 and old_end - old_idx == span_len:
@@ -317,11 +349,26 @@ def relocate(
             orig_start = original_idx + 1
             orig_extent = max(height, current_span)
             return Placement(orig_start, _clamp(orig_start + orig_extent - 1, orig_start, last), "placed")
-        old_heading = _heading_at(old_lines, old_idx)
+        old_heading = _heading_occurrence_at(old_lines, old_idx)
         old_before, old_after = _neighbor_lines(old_keys, old_idx, old_end)
 
+        def same_heading_section(new_heading: tuple[str, int, int] | None) -> bool:
+            if old_heading is None and new_heading is None:
+                return True
+            if old_heading is None or new_heading is None:
+                return False
+            old_title, old_h_idx, old_ord = old_heading
+            new_title, new_h_idx, new_ord = new_heading
+            if old_title != new_title:
+                return False
+            if old_h_idx in old_to_new:
+                return old_to_new[old_h_idx] == new_h_idx
+            if new_h_idx in new_to_old:
+                return new_to_old[new_h_idx] == old_h_idx
+            return old_ord == new_ord
+
         def context_score(idx: int) -> tuple[int, int]:
-            same_heading = int(_heading_at(new_lines, idx) == old_heading)
+            same_heading = int(same_heading_section(_heading_occurrence_at(new_lines, idx)))
             before, after = _neighbor_lines(new_keys, idx, idx + span_len)
             neighbors = int(before == old_before) + int(after == old_after)
             return (same_heading, neighbors)
@@ -343,18 +390,17 @@ def relocate(
             # An already-outdated anchor has no live line in old_lines and
             # never rebinds by label alone; it restores only on exact revision
             # recovery (above) or unique in-place restoration at its mapped
-            # drift point under the same heading.
+            # drift point under the same heading occurrence.
             restored = [
                 i for i in indices
                 if matches_item(i)
                 and not all(pos in claimed_by_other for pos in range(i, i + height))
                 and abs((i + 1) - hint) <= 1
-                and _heading_at(new_lines, i) == old_heading
+                and same_heading_section(_heading_occurrence_at(new_lines, i))
             ]
             if len(restored) == 1:
                 return at(restored[0], "placed")
-            start = _clamp(hint, 1, last)
-            return Placement(start, _clamp(start + extent - 1, start, last), "drifted")
+            return drifted_at()
 
         # Live anchor (placed or edited): carry by diff position first, then
         # classify placed vs edited against the stored original anchor (or, for
@@ -375,8 +421,7 @@ def relocate(
             chosen = pick_unique_occurrence(unclaimed_same)
             if chosen is not None:
                 return classify_mapped(chosen)
-            start = _clamp(hint, 1, last)
-            return Placement(start, _clamp(start + extent - 1, start, last), "drifted")
+            return drifted_at()
         if mapped_spans:
             span_start = max(0, min(s for s, _ in mapped_spans))
             span_end = min(total, max(e for _, e in mapped_spans))
@@ -392,8 +437,7 @@ def relocate(
                         chosen = pick_unique_occurrence(same_in_hunk)
                         if chosen is not None:
                             return classify_mapped(chosen)
-                        start = _clamp(hint, 1, last)
-                        return Placement(start, _clamp(start + extent - 1, start, last), "drifted")
+                        return drifted_at()
                 local_excluded = set(range(total)) - set(range(span_start, span_end))
                 if current_state == "edited":
                     if len(old_occurrence_keys) == span_len:
@@ -403,23 +447,54 @@ def relocate(
                         )
                         if similar is not None:
                             index, size = similar
-                            if matches_item(index):
+                            if (
+                                matches_item(index)
+                                and index + height <= span_end
+                                and not any(pos in claimed_by_other for pos in range(index, index + height))
+                            ):
                                 return at(index, "placed")
+                            if has_quote:
+                                restored_spans = [
+                                    (index + q_start, index + q_end)
+                                    for q_start, q_end in _find_quote_spans(
+                                        quote or "",
+                                        new_lines[index:index + size],
+                                        keep_number=keep_quote_number,
+                                    )
+                                    if span_start <= (index + q_start - 1)
+                                    and (index + q_end) <= span_end
+                                    and not any(
+                                        pos in claimed_by_other
+                                        for pos in range(index + q_start - 1, index + q_end)
+                                    )
+                                ]
+                                if len(restored_spans) == 1:
+                                    return Placement(restored_spans[0][0], restored_spans[0][1], "placed")
                             start = index + 1
                             return Placement(start, _clamp(start + max(size, extent) - 1, start, last), "edited")
-                    local_matches = [i for i in hunk_indices if matches_item(i)]
+                    local_matches = [
+                        i for i in hunk_indices
+                        if matches_item(i)
+                        and i + height <= span_end
+                        and not any(pos in claimed_by_other for pos in range(i, i + height))
+                    ]
                     if local_matches:
                         return at(nearest(local_matches), "placed")
                 else:
                     if not narrowed_quote:
-                        local_matches = [i for i in hunk_indices if matches_item(i)]
+                        local_matches = [
+                            i for i in hunk_indices
+                            if matches_item(i)
+                            and i + height <= span_end
+                            and not any(pos in claimed_by_other for pos in range(i, i + height))
+                        ]
                         if local_matches:
                             return at(nearest(local_matches), "placed")
                     if has_quote:
                         hunk_quote_spans = [
                             span for span in _find_quote_spans(quote or "", new_lines, keep_number=keep_quote_number)
                             if span_start <= span[0] - 1 and span[1] <= span_end
-                            and not all(pos in claimed_by_other for pos in range(span[0] - 1, span[1]))
+                            and not any(pos in claimed_by_other for pos in range(span[0] - 1, span[1]))
                         ]
                         if len(hunk_quote_spans) == 1:
                             return Placement(hunk_quote_spans[0][0], hunk_quote_spans[0][1], "placed")
@@ -446,15 +521,41 @@ def relocate(
         if current_state == "placed" and has_quote:
             quote_spans = [
                 span for span in _find_quote_spans(quote or "", new_lines, keep_number=keep_quote_number)
-                if not all(pos in claimed_by_other for pos in range(span[0] - 1, span[1]))
+                if not any(pos in claimed_by_other for pos in range(span[0] - 1, span[1]))
             ]
             if len(quote_spans) == 1:
                 return Placement(quote_spans[0][0], quote_spans[0][1], "placed")
-        start = _clamp(hint, 1, last)
-        return Placement(start, _clamp(start + extent - 1, start, last), "drifted")
+        return drifted_at()
 
     # Fallback when no prior snapshot exists at all (old_lines is None).
+    if current_state == "drifted":
+        # Without prior bytes, an already-outdated thread must never reattach
+        # based on uniqueness in a different revision (which may be the only
+        # surviving duplicate in another section). Restore only on exact
+        # revision recovery at the captured line.
+        original_idx = (placed_start_line if placed_start_line is not None else start_line) - 1
+        if (
+            capture_hash is not None
+            and current_hash is not None
+            and capture_hash == current_hash
+            and matches_item(original_idx)
+        ):
+            orig_start = original_idx + 1
+            orig_extent = max(height, current_span)
+            return Placement(orig_start, _clamp(orig_start + orig_extent - 1, orig_start, last), "placed")
+        return drifted_at()
+
     if is_list_item:
+        # Without prior bytes, a differing capture_hash proves the file moved on
+        # since capture; uniqueness in the newer revision cannot prove that a
+        # surviving item is the captured occurrence (it may be a surviving twin).
+        if (
+            capture_hash is not None
+            and current_hash is not None
+            and capture_hash != current_hash
+        ):
+            start = _clamp(hint, 1, last)
+            return Placement(start, _clamp(start + extent - 1, start, last), "drifted")
         # Never guess between repeated occurrences unless the captured revision
         # matches the current file at the captured line.
         candidates = [i for i in indices if matches_item(i)]
@@ -511,7 +612,7 @@ def _most_similar(
     best: tuple[tuple[float, int], int, int] | None = None
     for size in sorted({max(1, height + delta) for delta in (-1, 0, 1)}):
         for index in range(low, min(high, total - size + 1)):
-            if excluded and all(pos in excluded for pos in range(index, index + size)):
+            if excluded and any(pos in excluded for pos in range(index, index + size)):
                 continue
             window = "\n".join(new_lines[index:index + size])
             if not window.strip():

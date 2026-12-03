@@ -6,15 +6,28 @@ import { Mail } from "lucide-react";
 import { useNexusSnapshot } from "../hooks";
 import type { NexusUi } from "../runtime";
 import {
+  harnessLabel,
   isLivePresence,
+  isRemoteMember,
+  isUnreachablePresence,
+  memberShortName,
+  remoteNodeOf,
   resolveAgentLiveSubagents,
   runtimeCapabilities,
   runtimeForMember,
   shortSession,
   visibleMembers,
 } from "../model";
+import {
+  JobRoleIcon,
+  jobRoleColorVar,
+} from "@/ui/design/patterns/badges/jobRoleVisuals";
+import {
+  resolveJobRole,
+  useJobRoles,
+} from "@/stores/workbench/appChrome/jobRolesSettings";
 import { SubagentListPopover } from "@/ui/features/subagents";
-import { HarnessBadge, Presence } from "../shared";
+import { HarnessBadge, NodeBadge, Presence, RemoteMachineMark } from "../shared";
 import { Identicon } from "../identicon";
 import { avatarForMember } from "../store";
 import { countWaitingMessagesDuringCompaction } from "../sessionStreamStore";
@@ -30,6 +43,7 @@ const NOOP_SUBSCRIBE = () => () => {};
 export function AgentsGrid({ ui }: { ui: NexusUi }) {
   const snapshot = useNexusSnapshot(ui.store);
   const offline = Boolean(snapshot.gatewayOffline);
+  const jobRoles = useJobRoles();
   const streamSubscribe = ui.sessionStream?.subscribe ?? NOOP_SUBSCRIBE;
   const streamVersionRef = useRef(0);
   useSyncExternalStore(
@@ -60,6 +74,7 @@ export function AgentsGrid({ ui }: { ui: NexusUi }) {
           memberPresence: member.presence,
           runtime: exactRuntime,
         });
+        const remoteNode = remoteNodeOf(member);
         const laneKey =
           compactionLive &&
           ui.sessionStream &&
@@ -67,7 +82,11 @@ export function AgentsGrid({ ui }: { ui: NexusUi }) {
             ? ui.sessionLaneKey(
                 member.name,
                 member.agentId && member.sessionId
-                  ? { agentId: member.agentId, sessionId: member.sessionId }
+                  ? {
+                      agentId: member.agentId,
+                      sessionId: member.sessionId,
+                      ...(remoteNode ? { node: remoteNode } : {}),
+                    }
                   : undefined,
               )
             : null;
@@ -81,20 +100,37 @@ export function AgentsGrid({ ui }: { ui: NexusUi }) {
                 ui.sessionStream.isQueueCommandDismissed(laneKey, id),
               )
             : 0;
+        const unreachable = isUnreachablePresence(member.presence);
+        const resolvedJobRole = resolveJobRole(jobRoles, member.jobRole);
         return (
           <div
             className="nx-agent-card"
-            key={`${member.agentId ?? "agent"}:${member.sessionId}`}
+            key={`${remoteNode ? `remote:${remoteNode}:` : ""}${member.agentId ?? "agent"}:${member.sessionId}`}
           >
             <div className="nx-agent-head">
-              <span className="nx-agent-av">
+              <span className="nx-agent-av nx-remote-av-wrap">
                 <Identicon
                   name={avatarForMember(member, snapshot.avatars).seed}
                 />
+                <RemoteMachineMark node={remoteNode} />
               </span>
-              <b>{member.name}</b>
+              <b title={member.name}>{remoteNode ? memberShortName(member) : member.name}</b>
+              <NodeBadge node={remoteNode} />
               <HarnessBadge kind={member.agent} />
-              {!offline && <Presence on={isLivePresence(member.presence)} />}
+              {!offline && (
+                <Presence
+                  on={isLivePresence(member.presence)}
+                  presence={member.presence}
+                />
+              )}
+              {!offline && unreachable ? (
+                <span
+                  className="nx-unreachable-pill"
+                  data-testid={`nexus-agent-card-unreachable-${member.name}`}
+                >
+                  Unreachable
+                </span>
+              ) : null}
               {member.role ? (
                 <span className="nx-lane-tag">{member.role}</span>
               ) : null}
@@ -122,6 +158,38 @@ export function AgentsGrid({ ui }: { ui: NexusUi }) {
                 </span>
               ) : null}
             </div>
+            {resolvedJobRole ? (
+              <div
+                className="nx-agent-meta-line"
+                data-testid={`nexus-agent-card-job-role-${member.name}`}
+              >
+                <span className="nx-agent-meta-role">
+                  <span
+                    className="nx-job-role-dot"
+                    style={{ backgroundColor: jobRoleColorVar(resolvedJobRole.color) }}
+                    aria-hidden="true"
+                  />
+                  <JobRoleIcon
+                    icon={resolvedJobRole.icon}
+                    size={11}
+                    style={{ color: jobRoleColorVar(resolvedJobRole.color) }}
+                  />
+                  <span>{resolvedJobRole.label}</span>
+                </span>
+                {member.agent && member.agent !== "human" ? (
+                  <>
+                    <span className="nx-adp-sep" aria-hidden="true">·</span>
+                    <span>{harnessLabel(member.agent)}</span>
+                  </>
+                ) : null}
+                {runtime?.model ? (
+                  <>
+                    <span className="nx-adp-sep" aria-hidden="true">·</span>
+                    <span className="nx-agent-meta-model">{runtime.model}</span>
+                  </>
+                ) : null}
+              </div>
+            ) : null}
             {!offline && <div className="nx-agent-work">
               {member.currentWork ??
                 (member.presence === "busy" ? "busy" : "idle")}
@@ -147,10 +215,11 @@ export function AgentsGrid({ ui }: { ui: NexusUi }) {
                   ui.openAgentSession(member.name, {
                     agentId: member.agentId ?? "",
                     sessionId: member.sessionId,
+                    ...(remoteNode ? { node: remoteNode } : {}),
                   })
                 }
               >
-                Open session
+                {isRemoteMember(member) ? "Open DM" : "Open session"}
               </button>
               {!offline && <span className="nx-caps">
                 {runtime

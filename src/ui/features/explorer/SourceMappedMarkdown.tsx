@@ -33,16 +33,19 @@ import {
   SOURCE_END_ATTRIBUTE,
   SOURCE_PART_END_ATTRIBUTE,
   SOURCE_PART_START_ATTRIBUTE,
+  SOURCE_REVISION_ATTRIBUTE,
   SOURCE_ROW_ATTRIBUTE,
   SOURCE_START_ATTRIBUTE,
   SOURCE_TABLE_END_ATTRIBUTE,
   SOURCE_TABLE_START_ATTRIBUTE,
+  sourceRevision,
 } from "@/ui/features/comments/fileComments";
 import { markdownSourceSpans, type MarkdownSourceSpan } from "./markdownSourceSpans";
 
 export { markdownSourceSpans } from "./markdownSourceSpans";
 
 const Spans = createContext<readonly MarkdownSourceSpan[]>([]);
+const Revision = createContext<string>("");
 /** The section being rendered, for the lines of its table rows. */
 const Section = createContext<NonNullable<MarkdownSourceSpan> | null>(null);
 
@@ -132,6 +135,7 @@ const ROW_COMPONENTS: AssistantMarkdownComponents = { table: SourceTable, tr: So
 
 function SourceSection(props: BlockProps) {
   const span = useContext(Spans)[props.index];
+  const revision = useContext(Revision);
   const rendered = <Block {...props} />;
   if (!span || span.content !== props.content) return rendered;
   return (
@@ -141,6 +145,7 @@ function SourceSection(props: BlockProps) {
         [SOURCE_START_ATTRIBUTE]: span.start,
         [SOURCE_END_ATTRIBUTE]: span.end,
         [BLOCK_KIND_ATTRIBUTE]: span.kind,
+        ...(revision ? { [SOURCE_REVISION_ATTRIBUTE]: revision } : {}),
       }}
     >
       <Section.Provider value={span}>{rendered}</Section.Provider>
@@ -150,15 +155,18 @@ function SourceSection(props: BlockProps) {
 
 export function SourceMappedMarkdown({ markdown }: { markdown: string }) {
   const spans = useMemo(() => markdownSourceSpans(linkifyBareLocalFilePaths(markdown, { provenance: true })), [markdown]);
+  const revision = useMemo(() => sourceRevision(markdown), [markdown]);
   return (
-    <Spans.Provider value={spans}>
-      <StreamdownMarkdown
-        content={markdown}
-        parseIncompleteMarkdown={false}
-        BlockComponent={SourceSection}
-        components={ROW_COMPONENTS}
-        plugins={{ math: katexMathPlugin }}
-      />
-    </Spans.Provider>
+    <Revision.Provider value={revision}>
+      <Spans.Provider value={spans}>
+        <StreamdownMarkdown
+          content={markdown}
+          parseIncompleteMarkdown={false}
+          BlockComponent={SourceSection}
+          components={ROW_COMPONENTS}
+          plugins={{ math: katexMathPlugin }}
+        />
+      </Spans.Provider>
+    </Revision.Provider>
   );
 }

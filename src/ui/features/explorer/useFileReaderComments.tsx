@@ -5,14 +5,18 @@
 // pane shows.
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { X } from "lucide-react";
-import type { WorkspaceFileReadResult } from "@/lib/types";
+import type { WorkspaceFileReadResult, ToolCallChip } from "@/lib/types";
+import type { SessionMeta } from "@/runtime/types/sessions";
+import type { SurfaceInstance } from "@/ui/workbench/protocol";
 import { IconButton } from "@/ui/design/primitives";
 import type { CommentDelivery } from "@/ports/comments/CommentDeliveryPort";
 import { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
 import { useProjectCommentDelivery } from "@/stores/extensions/commentDelivery";
 import { useSessionStore } from "@/stores/session/sessions";
+import { useSessionStore as useSessionSliceStore } from "@/stores/session/store/sessionStore";
 import { useLayoutPort } from "@/stores/workbench/layout";
 import {
+  AUTO_PICK_OWNER_ENABLED,
   canDeliver,
   detachedListItem,
   FileChangeLog,
@@ -22,10 +26,12 @@ import {
   useFileComments,
   useFileOwnership,
   type FileCommentFocus,
+  type FileOwnerAutoPickCandidate,
   type FileReaderComments,
 } from "@/ui/features/comments/fileReader";
 import { activeProjectIdForRail } from "@/ui/features/projects/rail/projectRailScope";
 import { contentTypeFor } from "./browserTabs";
+import { useCrossProjectCommentDelivery } from "./crossProjectCommentDelivery";
 
 /** Text files shown as rendered Markdown or in the code view carry comments. */
 const COMMENTABLE_TYPES = new Set(["markdown", "code", "html"]);
@@ -36,21 +42,149 @@ export function commentablePath(file: WorkspaceFileReadResult | null, historical
   return typeof route !== "string" && COMMENTABLE_TYPES.has(route.fileType) ? file.path : null;
 }
 
+const WRITE_TOOL_NAME = /(?:^|[\W_])(edit|write|create|apply_patch|patch|multi_edit|notebook_edit|replace_file_content)(?:$|[\W_])/i;
+
+function stringField(value: unknown): string | null {
+  return typeof value === "string" && value.trim() ? value.trim() : null;
+}
+
+function toolCallTargetPath(chip: ToolCallChip): string | null {
+  const params = chip.params ?? {};
+  return (
+    stringField(params.path) ??
+    stringField(params.file_path) ??
+    stringField(params.filePath) ??
+    stringField(params.file) ??
+    stringField(params.target_path) ??
+    stringField(params.Path)
+  );
+}
+
+function isFileWriteToolCall(chip: ToolCallChip): boolean {
+  if (chip.status !== "done") return false;
+  const op = [
+    chip.name,
+    stringField(chip.params?.operation) ?? "",
+    stringField(chip.params?.action) ?? "",
+    stringField(chip.params?.mode) ?? "",
+  ].join(" ");
+  return WRITE_TOOL_NAME.test(op);
+}
+
+function surfaceConversationCandidate(
+  surface: SurfaceInstance | null,
+  currentSessionId: string | null,
+  sessions: readonly SessionMeta[],
+): FileOwnerAutoPickCandidate | null {
+  if (!surface) return null;
+  if (
+    surface.kind === "extension" &&
+    surface.extensionId === "lens.nexus" &&
+    surface.extensionSurfaceId === "nexus-conversation"
+  ) {
+    const bindingTarget = surface.chatBinding?.target;
+    const mode = stringField(surface.params?.mode) ?? stringField(bindingTarget?.mode);
+    const viewAs = stringField(surface.params?.me) ?? stringField(bindingTarget?.me);
+    const node = stringField(surface.params?.node) ?? stringField(bindingTarget?.node);
+    const agentId = stringField(surface.params?.agentId) ?? stringField(bindingTarget?.agentId);
+    const gatewayUrl = stringField(surface.params?.gatewayUrl) ?? stringField(bindingTarget?.gatewayUrl);
+    const target = stringField(surface.params?.target) ?? stringField(bindingTarget?.target);
+    const projectId = stringField(surface.params?.projectId);
+    if (viewAs || (mode !== "dm" && mode !== "session")) return null;
+    if (node || target?.includes("@")) return null;
+    if (!agentId || !gatewayUrl) return null;
+    return {
+      tier: 2,
+      reason: "active conversation",
+      agentId,
+      agentName: target,
+      projectId,
+      source: gatewayUrl,
+      node: null,
+    };
+  }
+  if (surface.kind === "chat") {
+    const sid = surface.sessionId ?? currentSessionId;
+    const meta = sid ? sessions.find((candidate) => candidate.id === sid) ?? null : null;
+    if (!meta || !meta.agent_id) return null;
+    return {
+      tier: 2,
+      reason: "active conversation",
+      agentId: meta.agent_id,
+      agentName: meta.agent_name ?? null,
+      projectId: meta.project_id ?? null,
+    };
+  }
+  return null;
+}
+
+function useActiveSurfaceContext(): {
+  activeProjectId: string | null;
+  conversationCandidates: FileOwnerAutoPickCandidate[];
+  sessions: SessionMeta[];
+  toolCalls: readonly ToolCallChip[];
+} {
+  const layout = useLayoutPort();
+  const sessionState = useSessionStore() as {
+    sessionId?: string | null;
+    activeSessionMeta?: SessionMeta | null;
+    toolCalls?: readonly ToolCallChip[];
+  };
+  const sliceMap = useSessionSliceStore((state) => state.sessions);
+  const sessionId = sessionState.sessionId ?? null;
+  const activeSessionMeta = sessionState.activeSessionMeta ?? null;
+  const toolCalls = sessionState.toolCalls ?? [];
+
+  const sessions = useMemo<SessionMeta[]>(() => {
+    const byId = new Map<string, SessionMeta>();
+    for (const slice of Object.values(sliceMap)) {
+      if (slice?.meta) byId.set(slice.meta.id, slice.meta);
+    }
+    if (activeSessionMeta) byId.set(activeSessionMeta.id, activeSessionMeta);
+    return [...byId.values()];
+  }, [activeSessionMeta, sliceMap]);
+
+  const mainId = layout.state.regions.main.activeSurfaceId;
+  const rightId = layout.state.regions.right?.activeSurfaceId ?? null;
+  const mainSurface = mainId ? layout.state.surfaces[mainId] ?? null : null;
+  const rightSurface = rightId ? layout.state.surfaces[rightId] ?? null : null;
+
+  const activeProjectId =
+    activeProjectIdForRail({
+      currentSessionId: sessionId,
+      sessions,
+      surface: mainSurface,
+    }) ??
+    activeProjectIdForRail({
+      currentSessionId: sessionId,
+      sessions,
+      surface: rightSurface,
+    });
+
+  const conversationCandidates = useMemo(() => {
+    const found: FileOwnerAutoPickCandidate[] = [];
+    for (const surface of [mainSurface, rightSurface]) {
+      const candidate = surfaceConversationCandidate(surface, sessionId, sessions);
+      if (candidate) found.push(candidate);
+    }
+    return found;
+  }, [mainSurface, rightSurface, sessionId, sessions]);
+
+  return {
+    activeProjectId,
+    conversationCandidates,
+    sessions,
+    toolCalls,
+  };
+}
+
 /**
  * The window's active project, as the projects rail scopes to it: the
- * project of the main surface (a project dashboard or other project-scoped
- * surface), or of the chat session shown there.
+ * project of the main (or right) surface (a project dashboard or other
+ * project-scoped surface), or of the chat session shown there.
  */
 export function useActiveProjectId(): string | null {
-  const layout = useLayoutPort();
-  const { sessionId, activeSessionMeta } = useSessionStore();
-  const mainId = layout.state.regions.main.activeSurfaceId;
-  const surface = mainId ? layout.state.surfaces[mainId] ?? null : null;
-  return activeProjectIdForRail({
-    currentSessionId: sessionId ?? null,
-    sessions: activeSessionMeta ? [activeSessionMeta] : [],
-    surface,
-  });
+  return useActiveSurfaceContext().activeProjectId;
 }
 
 /**
@@ -83,6 +217,10 @@ export function useFileReaderComments({
 }): {
   margin: FileReaderComments | null;
   panel: ReactNode;
+  panelOpen: boolean;
+  commentCount: number;
+  canTogglePanel: boolean;
+  togglePanel: () => void;
   close: () => void;
   ownerControl: ReactNode;
   ownershipBar: ReactNode;
@@ -95,7 +233,12 @@ export function useFileReaderComments({
     if (targetPath) void refreshFile(targetPath).catch(() => undefined);
   }, [ownerPath, path, refreshFile]);
   const comments = useFileComments(port, path, reload);
-  const activeProjectId = useActiveProjectId();
+  const {
+    activeProjectId,
+    conversationCandidates,
+    sessions,
+    toolCalls,
+  } = useActiveSurfaceContext();
   const [ownerProjectState, setOwnerProjectState] = useState<{ path: string | null; projectId: string | null; settled: boolean }>({
     path: null,
     projectId: null,
@@ -111,14 +254,53 @@ export function useFileReaderComments({
     activeProjectId,
   });
   const projectDelivery = useProjectCommentDelivery({ projectId });
-  // Outside every linked folder with no active project there are no agents:
-  // comments are saved here only, with no send controls.
-  const delivery: CommentDelivery | null = projectId ? projectDelivery : null;
+  const crossProjectEnabled = effectiveSettled && projectId === null;
+  const crossProjectDelivery = useCrossProjectCommentDelivery({ enabled: crossProjectEnabled });
+  // Outside every linked folder with no active project, offer linked agents
+  // across projects so project-less files can still route comments.
+  const delivery: CommentDelivery | null = projectId
+    ? projectDelivery
+    : crossProjectEnabled
+      ? crossProjectDelivery
+      : null;
+  // C053: handle-only owner hints (e.g. legacy `.mockup-owner` with `recipient: null`)
+  // may resolve only within an active/file project, never across all-project fallback targets.
+  const allowHandleOnlyOwnerResolution = Boolean(projectId);
+
+  const autoPickCandidates = useMemo<FileOwnerAutoPickCandidate[]>(() => {
+    if (!AUTO_PICK_OWNER_ENABLED) return [];
+    const candidates: FileOwnerAutoPickCandidate[] = [];
+    if (ownerPath && toolCalls.length > 0) {
+      for (let index = toolCalls.length - 1; index >= 0; index -= 1) {
+        const chip = toolCalls[index]!;
+        if (!isFileWriteToolCall(chip)) continue;
+        if (toolCallTargetPath(chip) !== ownerPath) continue;
+        const sid = stringField(chip.sessionId);
+        const meta = sid ? sessions.find((candidate) => candidate.id === sid) ?? null : null;
+        if (meta && meta.agent_id) {
+          candidates.push({
+            tier: 1,
+            reason: "wrote or edited this file",
+            agentId: meta.agent_id,
+            agentName: meta.agent_name ?? null,
+            projectId: meta.project_id ?? null,
+          });
+          break;
+        }
+      }
+    }
+    candidates.push(...conversationCandidates);
+    return candidates;
+  }, [conversationCandidates, ownerPath, sessions, toolCalls]);
+
   const ownership = useFileOwnership({
     port,
     path: ownerPath,
     marks: comments.marks,
     delivery,
+    allowHandleOnlyOwnerResolution,
+    autoPickCandidates,
+    lastSent: comments.lastSent,
     onCommentsUpdated: comments.refresh,
   });
   useEffect(() => {
@@ -139,13 +321,18 @@ export function useFileReaderComments({
   // agents it offers; a linked folder's project is the backend's to find.
   const subjectProjectId = effectiveFileProjectId ? null : projectId;
   const [focus, setFocus] = useState<FileCommentFocus | null>(null);
+  const [overviewOpenPath, setOverviewOpenPath] = useState<string | null>(null);
   // The code view's refusal of new exact-line comments (draft differs from the saved file).
   const [sourceBlocked, setSourceBlocked] = useState<string | null>(null);
   useEffect(() => {
     setFocus((current) => (current && current.path === path ? current : null));
+    setOverviewOpenPath((current) => (current === path ? current : null));
     setSourceBlocked(null);
   }, [path]);
-  const close = useCallback(() => setFocus(null), []);
+  const close = useCallback(() => {
+    setFocus(null);
+    setOverviewOpenPath(null);
+  }, []);
   // A fresh read of the saved file (also refreshing what the reader shows).
   const readSaved = useCallback(async () => {
     if (!path) return null;
@@ -196,8 +383,16 @@ export function useFileReaderComments({
       sourceBlocked={sourceBlocked}
       readSaved={readSaved}
       fileOwner={ownership.ownership?.owner ?? null}
+      fileOwnership={ownership.ownership}
+      fileOwnerAutoReason={ownership.autoPickReason}
       fileOwnerSettled={Boolean(ownership.ownership)}
       fileOwnerResolved={Boolean(ownership.ownerTarget)}
+      allowHandleOnlyOwnerResolution={allowHandleOnlyOwnerResolution}
+      ownerTargets={delivery?.targets ?? []}
+      ownerPmLinkId={delivery?.projectManagerLinkId ?? null}
+      ownerSaving={ownership.saving}
+      ownerError={ownership.error}
+      onSelectOwner={(next) => void ownership.setOwner(next)}
       onClose={close}
       onFocus={setFocus}
     />
@@ -222,13 +417,90 @@ export function useFileReaderComments({
       onClose={close}
       onOpenThread={(threadAlias) => setFocus({ kind: "thread", path: current.path, threadAlias })}
     />
+  ) : path && overviewOpenPath === path ? (
+    <aside className="lens-file-comment-panel" aria-label="File comments" data-testid="file-comments-overview">
+      <header className="lens-file-comment-panel-head">
+        <p className="lens-file-comment-panel-lines">
+          Comments{comments.marks.length > 0 ? ` · ${comments.marks.length}` : ""}
+        </p>
+        <IconButton aria-label="Close comments" title="Close comments" variant="ghost" onClick={close}>
+          <X aria-hidden="true" />
+        </IconButton>
+      </header>
+      <div className="lens-file-comment-overview-body">
+        {comments.marks.length === 0 ? (
+          <p className="lens-file-comment-overview-empty">
+            No comments on this file yet. Select text or click a line marker to start a thread.
+          </p>
+        ) : (
+          <ul className="lens-file-comment-overview-list">
+            {comments.marks.map((mark) => {
+              const startLine = mark.thread.location?.placedStartLine ?? 1;
+              const endLine = mark.thread.location?.placedEndLine ?? startLine;
+              const excerpt =
+                mark.latest?.body?.trim() ||
+                mark.thread.location?.quote?.trim() ||
+                mark.thread.alias;
+              const count = mark.thread.entryCount;
+              return (
+                <li key={mark.thread.id}>
+                  <button
+                    type="button"
+                    className="lens-file-comment-overview-item"
+                    onClick={() => {
+                      setOverviewOpenPath(null);
+                      setFocus({
+                        kind: "thread",
+                        path,
+                        threadAlias: mark.thread.alias,
+                      });
+                    }}
+                  >
+                    <span className="lens-file-comment-overview-meta">
+                      <span>{startLine === endLine ? `Line ${startLine}` : `Lines ${startLine}–${endLine}`}</span>
+                      <span>{count} {count === 1 ? "note" : "notes"}</span>
+                    </span>
+                    <span className="lens-file-comment-overview-excerpt">{excerpt}</span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+    </aside>
   ) : null;
+  const panelOpen = Boolean(panel);
+  const canTogglePanel = Boolean(path);
+  const togglePanel = useCallback(() => {
+    if (!path) return;
+    if (panelOpen || current) {
+      setFocus(null);
+      setOverviewOpenPath(null);
+      return;
+    }
+    if (comments.marks.length > 0) {
+      const first = comments.marks[0];
+      setOverviewOpenPath(null);
+      setFocus({
+        kind: "thread",
+        path,
+        threadAlias: first.thread.alias,
+      });
+      return;
+    }
+    setFocus(null);
+    setOverviewOpenPath(path);
+  }, [comments.marks, current, panelOpen, path]);
   const ownershipSupported = Boolean(ownerPath && port && typeof port.getFileOwner === "function");
   const ownerControl = ownershipSupported ? (
     <FileOwnerChip
       ownership={ownership.ownership}
       targets={delivery?.targets ?? []}
       pmLinkId={delivery?.projectManagerLinkId ?? null}
+      hasDrafts={ownership.unsent.length > 0}
+      allowHandleOnly={allowHandleOnlyOwnerResolution}
+      autoPickReason={ownership.autoPickReason}
       loading={ownership.loading}
       saving={ownership.saving}
       error={ownership.error}
@@ -242,6 +514,11 @@ export function useFileReaderComments({
       ownership={ownership.ownership}
       ownerTarget={ownership.ownerTarget}
       pmTarget={ownership.pmTarget}
+      targets={delivery?.targets ?? []}
+      pmLinkId={delivery?.projectManagerLinkId ?? null}
+      allowHandleOnlyOwnerResolution={allowHandleOnlyOwnerResolution}
+      autoPickReason={ownership.autoPickReason}
+      saving={ownership.saving}
       unsentCount={ownership.unsent.length}
       freshCount={ownership.freshCount}
       retryCount={ownership.retryCount}
@@ -255,7 +532,18 @@ export function useFileReaderComments({
       onSaveLocalForHuman={ownership.saveLocalForHuman}
       onAssignPm={() => void ownership.assignPm()}
       onOpenOwnerPicker={() => setOwnerPickerOpen(true)}
+      onSelectOwner={(next) => void ownership.setOwner(next)}
     />
   ) : null;
-  return { margin, panel, close, ownerControl, ownershipBar };
+  return {
+    margin,
+    panel,
+    panelOpen,
+    commentCount: comments.marks.length,
+    canTogglePanel,
+    togglePanel,
+    close,
+    ownerControl,
+    ownershipBar,
+  };
 }

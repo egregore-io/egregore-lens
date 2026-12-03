@@ -14,6 +14,8 @@ import type {
 import type {
   CommentFileOwnershipView,
   CommentFileOwnerView,
+  CommentLastSentView,
+  CommentRecipientInput,
   CommentsPort,
 } from "@/ports/comments/CommentsPort";
 import {
@@ -34,19 +36,25 @@ export const HUMAN_OWNER_DEFAULT: CommentFileOwnerView = {
 };
 
 /**
- * Resolve an agent file owner against the active project's linked targets.
+ * Resolve an agent file owner against linked delivery targets.
  * - Persisted exact recipient identity: MUST match that exact recipient; fails
  *   closed (`null`) if retired/unlinked rather than guessing a namesake.
  * - Unbound handle-only record (e.g. legacy `.mockup-owner`): matches only a
- *   unique ID or unique label within the active project's linked targets.
+ *   unique ID or unique label within the active project's linked targets, and
+ *   returns `null` when `allowHandleOnly === false` (cross-project fallback
+ *   without an active project).
  */
 export function resolveOwnerTarget(
   owner: CommentFileOwnerView | null,
   targets: readonly CommentDeliveryTarget[],
+  options?: { allowHandleOnly?: boolean },
 ): CommentDeliveryTarget | null {
   if (!owner || owner.kind !== "agent") return null;
   if (owner.recipient) {
     return targets.find((target) => sameRecipient(target.recipient, owner.recipient!)) ?? null;
+  }
+  if (options?.allowHandleOnly === false) {
+    return null;
   }
   const needle = owner.id.replace(/^@/, "").trim().toLowerCase();
   if (!needle) return null;
@@ -66,9 +74,119 @@ export function formatOwnerDisplay(owner: CommentFileOwnerView | null): string {
   return clean ? `@${clean}` : "Unassigned";
 }
 
+/**
+ * T-947 (Triage m_dceeffbc): automatic file-owner selection is gated OFF until
+ * the exact-identity follow-up slice ships. Manual one-click owner picking and
+ * explicit Save stay active.
+ */
+export const AUTO_PICK_OWNER_ENABLED = false;
+
+export type FileLastWriterHint = {
+  sessionId: string;
+  agentId: string | null;
+  agentName: string | null;
+  projectId: string | null;
+  source?: string | null;
+};
+
+type FileOwnershipRecordWithHints = CommentFileOwnershipView & {
+  explicitlyCleared?: boolean;
+  lastWriter?: FileLastWriterHint | null;
+};
+
+export type FileOwnerAutoPickCandidate = {
+  tier: 1 | 2 | 3;
+  reason: string;
+  agentId?: string | null;
+  agentName?: string | null;
+  projectId?: string | null;
+  source?: string | null;
+  node?: string | null;
+  remote?: boolean;
+  recipient?: CommentRecipientInput | null;
+};
+
+function normalizeSourceUrl(value: string | null | undefined): string {
+  return typeof value === "string" ? value.trim().replace(/\/+$/, "").toLowerCase() : "";
+}
+
+function isLiveDeliveryTarget(target: CommentDeliveryTarget): boolean {
+  return target.state !== "unresolved";
+}
+
+/**
+ * Exact-identity candidate matcher (used when auto-pick is enabled):
+ * - Rejects remote peer candidates (`node` set, `remote === true`, or `@` in name).
+ * - Requires an explicit `agentId` (or full `recipient`) — never falls back to `agentName`/`label`.
+ * - Requires exact normalized `source`/`gatewayUrl` when comparing Nexus gateway targets.
+ * - Requires strict uniqueness (`matches.length === 1`).
+ */
+export function matchAutoPickCandidateStrict(
+  candidate: FileOwnerAutoPickCandidate,
+  targets: readonly CommentDeliveryTarget[],
+): CommentDeliveryTarget | null {
+  if (!targets.length) return null;
+  if (candidate.remote || candidate.node?.trim() || candidate.agentName?.includes("@")) {
+    return null;
+  }
+  const liveTargets = targets.filter(isLiveDeliveryTarget);
+  if (!liveTargets.length) return null;
+
+  if (candidate.recipient) {
+    const rec = candidate.recipient;
+    const expectedSource = normalizeSourceUrl(rec.source);
+    if (!expectedSource || !rec.targetId.trim() || !rec.projectId.trim() || !rec.kind.trim()) {
+      return null;
+    }
+    const exact = liveTargets.filter(
+      (target) =>
+        target.recipient.projectId === rec.projectId &&
+        target.recipient.kind === rec.kind &&
+        normalizeSourceUrl(target.recipient.source) === expectedSource &&
+        target.recipient.targetId === rec.targetId,
+    );
+    return exact.length === 1 ? exact[0] : null;
+  }
+
+  const agentId = candidate.agentId?.replace(/^@/, "").trim() ?? "";
+  if (!agentId) return null;
+
+  let pool = liveTargets;
+  if (candidate.projectId?.trim()) {
+    pool = pool.filter((target) => target.recipient.projectId === candidate.projectId!.trim());
+  }
+  const candidateSource = normalizeSourceUrl(candidate.source);
+  if (candidateSource) {
+    pool = pool.filter((target) => normalizeSourceUrl(target.recipient.source) === candidateSource);
+  }
+  const byId = pool.filter((target) => target.recipient.targetId === agentId);
+  return byId.length === 1 ? byId[0] : null;
+}
+
+/**
+ * Resolve the highest-priority unambiguous auto-pick target across Tiers 1–3.
+ * Currently gated OFF (`AUTO_PICK_OWNER_ENABLED === false`), returning `null`
+ * so Lens always asks the user via the one-click picker.
+ */
+export function resolveAutoPickTarget(
+  candidates: readonly FileOwnerAutoPickCandidate[],
+  targets: readonly CommentDeliveryTarget[],
+): { target: CommentDeliveryTarget; tier: 1 | 2 | 3; reason: string } | null {
+  if (!AUTO_PICK_OWNER_ENABLED || !candidates.length || !targets.length) return null;
+  const ordered = [...candidates].sort((a, b) => a.tier - b.tier);
+  for (const candidate of ordered) {
+    const target = matchAutoPickCandidateStrict(candidate, targets);
+    if (target) {
+      return { target, tier: candidate.tier, reason: candidate.reason };
+    }
+  }
+  return null;
+}
+
 export type FileOwnershipController = {
   path: string | null;
   ownership: CommentFileOwnershipView | null;
+  autoPickReason: string | null;
   loading: boolean;
   saving: boolean;
   error: string | null;
@@ -103,12 +221,18 @@ export function useFileOwnership({
   path,
   marks,
   delivery,
+  allowHandleOnlyOwnerResolution = true,
+  autoPickCandidates,
+  lastSent,
   onCommentsUpdated,
 }: {
   port: CommentsPort | null;
   path: string | null;
   marks: readonly FileCommentMark[];
   delivery: CommentDelivery | null;
+  allowHandleOnlyOwnerResolution?: boolean;
+  autoPickCandidates?: readonly FileOwnerAutoPickCandidate[];
+  lastSent?: CommentLastSentView | null;
   onCommentsUpdated?: () => void;
 }): FileOwnershipController {
   const visit = useMemo<Visit>(() => ({ port, path }), [port, path]);
@@ -118,6 +242,7 @@ export function useFileOwnership({
   const [state, setState] = useState<{
     visit: Visit | null;
     ownership: CommentFileOwnershipView | null;
+    locallyCleared: boolean;
     loading: boolean;
     saving: boolean;
     error: string | null;
@@ -128,6 +253,7 @@ export function useFileOwnership({
   }>({
     visit: null,
     ownership: null,
+    locallyCleared: false,
     loading: false,
     saving: false,
     error: null,
@@ -142,6 +268,7 @@ export function useFileOwnership({
     : {
         visit,
         ownership: null,
+        locallyCleared: false,
         loading: Boolean(port && path && typeof port.getFileOwner === "function"),
         saving: false,
         error: null,
@@ -161,6 +288,7 @@ export function useFileOwnership({
             : {
                 visit: ownerVisit,
                 ownership: null,
+                locallyCleared: false,
                 loading: false,
                 saving: false,
                 error: null,
@@ -189,6 +317,7 @@ export function useFileOwnership({
         publish(ownerVisit, (current) => ({
           ...current,
           ownership: result,
+          locallyCleared: result.owner ? false : current.locallyCleared,
           loading: false,
           error: null,
         }));
@@ -269,9 +398,71 @@ export function useFileOwnership({
     void readUnsent(visit);
   }, [marks, readUnsent, visit]);
 
-  const owner = own.ownership?.owner ?? null;
+  const rawOwnership = own.ownership as FileOwnershipRecordWithHints | null;
+  const persistedOwner = rawOwnership?.owner ?? null;
+  const explicitlyCleared = Boolean(rawOwnership?.explicitlyCleared) || own.locallyCleared;
+  const readSettled = rawOwnership !== null && !own.loading && !own.error;
   const targets = delivery?.targets ?? [];
-  const ownerTarget = useMemo(() => resolveOwnerTarget(owner, targets), [owner, targets]);
+
+  const autoPick = useMemo(() => {
+    if (!AUTO_PICK_OWNER_ENABLED || !readSettled || persistedOwner !== null || explicitlyCleared || !targets.length) {
+      return null;
+    }
+    const candidates: FileOwnerAutoPickCandidate[] = [];
+    if (autoPickCandidates) {
+      for (const candidate of autoPickCandidates) {
+        if (candidate.tier === 1) candidates.push(candidate);
+      }
+    }
+    const lw = rawOwnership?.lastWriter;
+    if (lw && lw.agentId) {
+      candidates.push({
+        tier: 1,
+        reason: "wrote or edited this file",
+        agentId: lw.agentId,
+        agentName: lw.agentName,
+        projectId: lw.projectId,
+        source: lw.source ?? null,
+      });
+    }
+    if (autoPickCandidates) {
+      for (const candidate of autoPickCandidates) {
+        if (candidate.tier === 2 || candidate.tier === 3) candidates.push(candidate);
+      }
+    }
+    if (lastSent) {
+      candidates.push({
+        tier: 3,
+        reason: "last commented agent",
+        recipient: lastSent,
+      });
+    }
+    return resolveAutoPickTarget(candidates, targets);
+  }, [autoPickCandidates, explicitlyCleared, lastSent, persistedOwner, rawOwnership?.lastWriter, readSettled, targets]);
+
+  const effectiveOwnership = useMemo<CommentFileOwnershipView | null>(() => {
+    if (!own.ownership) return null;
+    if (!autoPick) return own.ownership;
+    const cleanName = autoPick.target.label.replace(/^@/, "").trim() || autoPick.target.recipient.targetId;
+    return {
+      ...own.ownership,
+      owner: {
+        kind: "agent",
+        id: cleanName,
+        label: cleanName,
+        recipient: autoPick.target.recipient,
+      },
+    };
+  }, [autoPick, own.ownership]);
+
+  const owner = effectiveOwnership?.owner ?? null;
+  const ownerTarget = useMemo(
+    () =>
+      resolveOwnerTarget(owner, targets, {
+        allowHandleOnly: allowHandleOnlyOwnerResolution,
+      }),
+    [allowHandleOnlyOwnerResolution, owner, targets],
+  );
   const pmTarget = useMemo(
     () =>
       delivery?.projectManagerLinkId
@@ -332,6 +523,7 @@ export function useFileOwnership({
         publish(visit, (current) => ({
           ...current,
           ownership: result,
+          locallyCleared: nextOwner === null,
           saving: false,
           error: null,
           lastBatchSent: null,
@@ -439,7 +631,8 @@ export function useFileOwnership({
 
   return {
     path,
-    ownership: own.ownership,
+    ownership: effectiveOwnership,
+    autoPickReason: autoPick?.reason ?? null,
     loading: own.loading,
     saving: own.saving,
     error: own.error,

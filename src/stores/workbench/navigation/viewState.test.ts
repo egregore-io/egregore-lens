@@ -118,6 +118,26 @@ describe("deriveViewState", () => {
     expect(result.surfaceIds).toEqual(["s-ext"]);
   });
 
+  it("extension-surface — a sub-view seat is named on every view, its default one included (C-005 split)", () => {
+    const ext = layout([
+      surface({ id: "cc-second", kind: "extension", extensionId: "lens.projects", extensionSurfaceId: "projects-dashboard", params: { projectId: "p1" } }),
+    ]);
+    const seat = (id: string) => id === "cc-second";
+    const atDefault = deriveViewState({ ...base, paramPolicy: allowPolicy(["projectId"]), layout: ext, extensionSubView: () => null, extensionSubViewSeat: seat });
+    expect(atDefault.ref).toEqual({
+      kind: "extension-surface",
+      extensionId: "lens.projects",
+      extensionSurfaceId: "projects-dashboard",
+      params: { projectId: "p1" },
+      surfaceId: "cc-second",
+    });
+    const atThreads = deriveViewState({ ...base, paramPolicy: allowPolicy(["projectId"]), layout: ext, extensionSubView: () => ({ tab: "threads" }), extensionSubViewSeat: seat });
+    expect(atThreads.ref).toMatchObject({ subView: { tab: "threads" }, surfaceId: "cc-second" });
+    // A surface without a seat stays as before: no surfaceId.
+    const plain = deriveViewState({ ...base, paramPolicy: allowPolicy(["projectId"]), layout: ext, extensionSubView: () => null, extensionSubViewSeat: () => false });
+    expect(plain.ref).not.toHaveProperty("surfaceId");
+  });
+
   it("terminal — terminal surface owns main with a binding", () => {
     const terminalBinding = {
       endpoint: {

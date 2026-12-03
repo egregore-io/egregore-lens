@@ -373,6 +373,17 @@ async def action_item_update_add_impl(
     try:
         conn.execute("BEGIN IMMEDIATE")
         try:
+            if body.expected_project_id is not None:
+                from lens.domains.projects.action_items import ActionItemProjectMismatchError
+
+                row = conn.execute(
+                    "SELECT COALESCE(project_id, '') FROM action_items WHERE id = ?",
+                    (item_id,),
+                ).fetchone()
+                if row is None:
+                    raise RuntimeError(f"action item not found: {item_id}")
+                if str(row[0] or "") != body.expected_project_id:
+                    raise ActionItemProjectMismatchError(item_id)
             created = insert_update(
                 conn,
                 item_id=item_id,

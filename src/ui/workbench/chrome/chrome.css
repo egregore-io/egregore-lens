@@ -104,8 +104,18 @@
     min-width: 12rem;
   }
 
+  /* The crumbs share the bar with the window controls: they shrink (never
+     wrap) and the surface chip ends in an ellipsis on a narrow window. */
   .lens-shell-titlebar-crumbs {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
     gap: calc(var(--lens-space-1) * 1.5);
+    white-space: nowrap;
+  }
+
+  .lens-shell-titlebar-crumbs > * {
+    flex: none;
   }
 
   .lens-shell-titlebar-chip {
@@ -115,6 +125,25 @@
     border-radius: calc(var(--lens-radius-md) - 3px);
     padding: calc(var(--lens-space-1) / 2) calc(var(--lens-space-1) * 1.5);
     color: var(--lens-text-muted);
+    white-space: nowrap;
+  }
+
+  .lens-shell-titlebar-crumbs > .lens-shell-titlebar-chip[data-elide="true"] {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+  }
+
+  .lens-shell-titlebar-chip > span[aria-hidden] {
+    flex: none;
+  }
+
+  .lens-shell-titlebar-chip-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .lens-shell-titlebar-chip:hover {

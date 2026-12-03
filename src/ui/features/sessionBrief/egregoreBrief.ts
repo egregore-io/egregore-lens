@@ -344,12 +344,8 @@ export function buildEgregoreBriefContract({
         state: running ? "running" : "idle",
         label: running ? "running" : "idle",
       },
-      model: { id: model },
-      project: stringFromSessionMeta(meta, "project") ?? undefined,
-      worktree:
-        stringFromSessionMeta(meta, "worktree") ??
-        stringFromSessionMeta(meta, "cwd") ??
-        undefined,
+      // v23 A-163 / A-166 (One home per fact): current model and scope
+      // live in the composer, not duplicated in the Brief hero.
       provenance: {
         id: "egregore",
         logo: { kind: "image", src: "/white-sigil.svg", alt: "egregore" },

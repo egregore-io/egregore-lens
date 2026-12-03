@@ -28,10 +28,13 @@ class HookReplyEvidence:
 
 async def _read_hook_response(client, scope, reply):
     path = f"/api/v1/sessions/{quote(scope.session_id, safe='')}/acp-requests"
-    method, options = "GET", {}
+    node = getattr(scope, "node", None)
+    params = {"agentId": scope.agent_id, "node": node} if node else None
+    method, options = "GET", ({"params": params} if params else {})
     if reply is not None:
         path += f"/{quote(reply.request_id, safe='')}/respond"
-        method, options = "POST", {"json": reply.payload()}
+        method = "POST"
+        options = {"json": reply.payload(), **({"params": params} if params else {})}
     try:
         async with client.stream(method, path, follow_redirects=False, **options) as response:
             status = response.status_code

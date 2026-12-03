@@ -11,6 +11,7 @@ import { ActionBoardDecisionSurface } from "./ActionBoardDecisionSurface";
 import { ActionBoardNewSurface } from "./ActionBoardCreation";
 import { ActionBoardRail } from "./ActionBoardRail";
 import { createActionBoardProjectIntegration } from "./ActionBoardProjectIntegration";
+import { registerTicketPopupOverlay } from "./ActionBoardTicketPopup";
 
 export const ACTION_BOARD_EXTENSION_META: ExtensionMeta = {
   id: "lens.action-board",
@@ -26,6 +27,7 @@ export const ACTION_BOARD_EXTENSION_META: ExtensionMeta = {
 };
 
 export function registerActionBoardExtension(host: ExtensionHost): void {
+  registerTicketPopupOverlay();
   registerActionBoardDashboardWidget(host);
   host.projectIntegrations.register(createActionBoardProjectIntegration());
   host.rail.register({

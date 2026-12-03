@@ -32,6 +32,7 @@ export type {
   PluginRailContribution,
   PluginCommandContribution,
   PluginAgentToolContribution,
+  PluginAgentToolEffect,
   PluginFileEditorContribution,
   PluginPanePickerContribution,
   PluginSettingContribution,
@@ -46,7 +47,7 @@ export type {
   RawPluginManifest,
   PluginManifest,
 } from "./manifest";
-export { PLUGIN_ID_PATTERN, pluginNamespace } from "./manifest";
+export { AGENT_TOOL_EFFECTS, PLUGIN_ID_PATTERN, agentToolWireName, pluginNamespace } from "./manifest";
 
 export type { PluginStorage } from "./storage";
 export type { PluginEvents, EventStreamName, Unsubscribe } from "./events";

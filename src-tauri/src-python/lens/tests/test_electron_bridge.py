@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+import pytest
+
 from lens import electron_bridge
 
 
@@ -265,3 +267,133 @@ def test_default_invoke_concurrency_and_primitive_serialization_fast_paths() -> 
     compacted = electron_bridge.compact_for_bridge(serialized)
     assert compacted == serialized
     assert json.loads(json.dumps(compacted)) == serialized
+
+
+def test_allocator_trim_runs_after_cumulative_medium_payloads(monkeypatch) -> None:
+    calls: list[int] = []
+    gc_calls: list[int] = []
+    now = [100.0]
+    monkeypatch.setattr(electron_bridge, "_TRIM_PENDING", False)
+    monkeypatch.setattr(electron_bridge, "_CHARS_SINCE_TRIM", 0)
+    monkeypatch.setattr(electron_bridge, "_LAST_TRIM_AT", None)
+    monkeypatch.setattr(electron_bridge, "_load_malloc_trim", lambda: lambda pad: (calls.append(pad), 1)[1])
+    monkeypatch.setattr(electron_bridge.gc, "collect", lambda: (gc_calls.append(1), 0)[1])
+    monkeypatch.setattr(electron_bridge.time, "monotonic", lambda: now[0])
+
+    # Repeated 256 KiB payloads (each below the 512 KiB single-response trigger)
+    # accumulate until _TRIM_CUMULATIVE_MIN_CHARS and then trigger gc + malloc_trim.
+    chunk = 256 * 1024
+    steps = electron_bridge._TRIM_CUMULATIVE_MIN_CHARS // chunk
+    for _ in range(steps - 1):
+        electron_bridge._note_large_payload(chunk)
+        assert electron_bridge._maybe_trim_allocator() is False
+    assert calls == []
+    assert gc_calls == []
+
+    electron_bridge._note_large_payload(chunk)
+    assert electron_bridge._maybe_trim_allocator() is True
+    assert calls == [0]
+    assert gc_calls == [1]
+    assert electron_bridge._CHARS_SINCE_TRIM == 0
+
+
+def test_deferred_bus_subscribe_does_not_import_egregore_until_boot(monkeypatch) -> None:
+    import sys
+    import types
+    import lens.appspace as appspace
+    from lens.runtime.egregore_adapter import bus_endpoint as be
+
+    # Simulate an unloaded egregore runtime.
+    monkeypatch.setattr(appspace, "_EGREGORE_APPSPACE", None)
+    monkeypatch.setattr(appspace, "_ON_EGREGORE_CONFIGURED", [])
+    monkeypatch.setattr(be, "_subs", {})
+    monkeypatch.setattr(be, "_pending_subs", {})
+    saved_bus = sys.modules.pop("egregore.core.appspace.bus", None)
+    try:
+        svc = be.BusService()
+
+        class Handle:
+            def __init__(self) -> None:
+                self.emitted: list[tuple[str, object]] = []
+
+            def emit(self, event: str, payload: object) -> None:
+                self.emitted.append((event, payload))
+
+        res = svc.subscribe(be.SubscribeBusArgs(channel_id="lazy-c1"), Handle())
+        assert res == {"ok": True, "channel": "bus:lazy-c1"}
+        assert "egregore.core.appspace.bus" not in sys.modules
+        assert "lazy-c1" in be._pending_subs
+
+        attached: list[str] = []
+
+        class FakeBus:
+            def subscribe(self, handler):
+                attached.append("subscribed")
+                return lambda: attached.append("unsubscribed")
+
+        fake_bus_mod = types.ModuleType("egregore.core.appspace.bus")
+        fake_bus_mod.resolve_bus = lambda name: FakeBus()
+        monkeypatch.setitem(sys.modules, "egregore.core.appspace.bus", fake_bus_mod)
+
+        be._attach_pending_subs()
+        assert attached == ["subscribed"]
+        assert "lazy-c1" not in be._pending_subs
+
+        svc.unsubscribe(be.SubscribeBusArgs(channel_id="lazy-c1"))
+        assert attached == ["subscribed", "unsubscribed"]
+    finally:
+        if saved_bus is not None:
+            sys.modules["egregore.core.appspace.bus"] = saved_bus
+
+
+@pytest.mark.parametrize("renderer_boot", [False, True])
+def test_lens_runtime_app_import_does_not_eagerly_import_egregore(tmp_path, renderer_boot) -> None:
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    lens_src = Path(__file__).resolve().parents[2]
+    env = {
+        **os.environ,
+        "HOME": str(tmp_path / "home"),
+        "LENS_DATA_HOME": str(tmp_path / "lens-data"),
+        "PYTHONPATH": str(lens_src),
+    }
+    (tmp_path / "home").mkdir(parents=True, exist_ok=True)
+    script = "\n".join(
+        [
+            "import sys",
+            "import lens.runtime.app",
+            "from lens.domains.scaffolds import registry",
+            "assert 'egregore' not in sys.modules, 'egregore eagerly imported'",
+            "assert 'any_llm' not in sys.modules, 'any_llm eagerly imported'",
+            "assert 'openai' not in sys.modules, 'openai eagerly imported'",
+            "assert 'anthropic' not in sys.modules, 'anthropic eagerly imported'",
+            *(
+                [
+                    "import asyncio",
+                    "lens.runtime.app.construct_services()",
+                    "assert 'egregore' not in sys.modules, 'services eagerly imported egregore'",
+                    "from lens.runtime.command import dispatch",
+                    "result = asyncio.run(dispatch('profile.get_active_profile', {}, None))",
+                    "assert result is not None",
+                    "assert 'egregore' not in sys.modules, 'renderer boot profile read loaded egregore'",
+                    "if result.matched_profile_id:",
+                    "    applied = asyncio.run(dispatch('profile.apply_profile', {'profile_id': result.matched_profile_id}, None))",
+                    "    assert applied is not None",
+                    "assert 'egregore' not in sys.modules, 'renderer boot profile apply loaded egregore'",
+                ]
+                if renderer_boot
+                else []
+            ),
+        ]
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", script],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"stdout={proc.stdout!r} stderr={proc.stderr!r}"

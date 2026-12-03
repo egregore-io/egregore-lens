@@ -160,7 +160,6 @@ it.each(["status", "queue_snapshot"])(
       });
     }
     expect(rail.getByRole("button", { name: /^#\s*ops/i })).toBeTruthy();
-    expect(rail.getByRole("button", { name: "All loops" })).toBeTruthy();
     expect(rail.getByRole("button", { name: /Ada/i })).toBeTruthy();
     for (const { dom, label } of surfaces) {
       expect(dom.getAllByText(`first viewer ${label} original`)).toHaveLength(1);

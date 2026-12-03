@@ -20,33 +20,39 @@ import {
   registerManifestPlugins,
 } from "@/plugin/registerManifestPlugins";
 import type { LensPlugin } from "@/plugin/plugin";
+import { createTestRuntime, installLensRuntime } from "@/runtime";
 import manifest from "../lens-plugin.json";
 import nexus from "./index";
 
 const A = "http://127.0.0.1:7777";
-const fake = vi.hoisted(() => ({
-  members: [] as Record<string, unknown>[],
-  calls: [] as string[],
-}));
+const fake = vi.hoisted(() => {
+  const fake = {
+    members: [] as Record<string, unknown>[],
+    calls: [] as string[],
+    // One fake host: Nexus backend verbs and plugin interop wires alike.
+    async reply(wire: string): Promise<unknown> {
+      fake.calls.push(wire);
+      if (wire === "plugins.interop_bootstrap") {
+        return {
+          ok: true,
+          value: { managementLease: "m", plugins: { "lens.nexus": { callerLease: "c", ownerLease: "o" } } },
+        };
+      }
+      if (wire.startsWith("plugins.interop_")) return { ok: true, value: null };
+      if (wire === "nexus.status") {
+        return { configured: true, connected: true, writeAuthenticated: true, gatewayUrl: "http://127.0.0.1:7777", recordingMode: "gateway" };
+      }
+      if (wire === "nexus.members") return { members: fake.members };
+      if (wire === "nexus.threads") return { threads: [{ name: "general", members: ["one", "two"], lastAt: Date.now() }] };
+      return {};
+    },
+  };
+  return fake;
+});
 
 vi.mock("@/runtime/transports/nativeBackend", () => ({
   hasBackendBridge: () => false,
-  invokeBackend: vi.fn(async (wire: string) => {
-    fake.calls.push(wire);
-    if (wire === "plugins.interop_bootstrap") {
-      return {
-        ok: true,
-        value: { managementLease: "m", plugins: { "lens.nexus": { callerLease: "c", ownerLease: "o" } } },
-      };
-    }
-    if (wire.startsWith("plugins.interop_")) return { ok: true, value: null };
-    if (wire === "nexus.status") {
-      return { configured: true, connected: true, writeAuthenticated: true, gatewayUrl: A, recordingMode: "gateway" };
-    }
-    if (wire === "nexus.members") return { members: fake.members };
-    if (wire === "nexus.threads") return { threads: [{ name: "general", members: ["one", "two"], lastAt: Date.now() }] };
-    return {};
-  }),
+  invokeBackend: vi.fn((wire: string) => fake.reply(wire)),
 }));
 
 vi.mock("@/stores/ai/providers", () => ({
@@ -72,6 +78,8 @@ const THREAD_PANE = {
 } as unknown as WorkbenchPane;
 
 beforeEach(async () => {
+  // Plugin interop reaches the host through the Lens runtime contract (T-568).
+  installLensRuntime(createTestRuntime({ plugins: { invokeInterop: (wire: string) => fake.reply(wire) } }));
   __resetPluginActivations();
   await unregisterExtension("lens.nexus");
   fake.calls.length = 0;
@@ -105,9 +113,11 @@ describe("Nexus conversation header through the lazy manifest registration", () 
     const HeaderControls = resolvePaneContribution(SESSION_PANE)!.HeaderControls!;
     const header = render(<HeaderControls pane={SESSION_PANE} paneId="pane-session" slot="main" />);
     const field = (name: string) => header.container.querySelector(`[data-surface-header="${name}"]`);
-    // The lazy factory activates the plugin; its store has no roster yet.
+    // The lazy factory activates the plugin. Activation reads the roster for
+    // the permission-request watch (9e98ed99), and the descriptor draws the
+    // agent from that read.
     await waitFor(() => expect(fake.calls).toContain("plugins.interop_activate"));
-    expect(field("title")).toBeNull();
+    await waitFor(() => expect(field("title")?.textContent).toBe("one"));
 
     // The manifest-declared right controls render through their own lazy
     // seat; their thread read loads the plugin's store (no second poller).

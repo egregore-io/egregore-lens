@@ -39,8 +39,21 @@ class HttpTransport:
             "GET", path, params=params, anonymous=anonymous
         )
 
-    async def post(self, path: str, payload: dict[str, Any]) -> Any:
-        return await self.request("POST", path, json=payload)
+    async def post(
+        self,
+        path: str,
+        payload: dict[str, Any],
+        *,
+        headers: dict[str, str] | None = None,
+        expected_status: int | tuple[int, ...] | None = None,
+    ) -> Any:
+        return await self.request(
+            "POST",
+            path,
+            json=payload,
+            headers=headers,
+            expected_status=expected_status,
+        )
 
     async def patch(self, path: str, payload: dict[str, Any]) -> Any:
         return await self.request("PATCH", path, json=payload)
@@ -57,6 +70,8 @@ class HttpTransport:
         *,
         params: dict[str, Any] | None = None,
         json: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
+        expected_status: int | tuple[int, ...] | None = None,
         anonymous: bool = False,
     ) -> Any:
         normalized_method = method.upper()
@@ -65,11 +80,13 @@ class HttpTransport:
                 "Sign in to use this gateway — no write credentials are "
                 "stored for it."
             )
-        headers = self.auth.headers_for(self.gateway, anonymous=anonymous)
+        request_headers = self.auth.headers_for(self.gateway, anonymous=anonymous)
+        if headers:
+            request_headers = {**request_headers, **headers}
         try:
             async with httpx.AsyncClient(
                 base_url=self.gateway,
-                headers=headers,
+                headers=request_headers,
                 timeout=self.timeout,
                 transport=self._client_transport,
             ) as client:
@@ -96,6 +113,18 @@ class HttpTransport:
                 error_name=detail.name,
                 thread_id=detail.thread_id,
             )
+        if expected_status is not None:
+            allowed = (
+                (expected_status,)
+                if isinstance(expected_status, int)
+                else expected_status
+            )
+            if response.status_code not in allowed:
+                raise NexusUpstreamError(
+                    f"nexus gateway returned unexpected status {response.status_code} on {path}",
+                    status_code=response.status_code,
+                    path=path,
+                )
         if not response.content:
             return {}
         try:

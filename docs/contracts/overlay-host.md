@@ -85,10 +85,11 @@ the kind.
   app root; a second mount throws at registration (sibling of the surface
   single-renderer invariant #6).
 - **I2 host-owns-escape**: Escape dismisses modal overlays first (host-managed
-  `OverlayHost` modals — with a non-dismissible top modal blocking fall-through
-  — followed by registered portaled modal dialogs via `bindModalEscapeDismissal`,
-  such as reference overlays, the Action Board ticket pop-up, the Overview
-  decision pop-up, and the Nexus sign-in dialog, in LIFO order), then floating workbench windows
+  `OverlayHost` modals — including reference overlays, the Action Board ticket
+  pop-up, and the Overview decision pop-up, with a non-dismissible top modal
+  blocking fall-through — followed by fallback registered portaled modal dialogs
+  via `bindModalEscapeDismissal`, such as the Nexus sign-in dialog, in LIFO
+  order), then floating workbench windows
   (`registerFloatingEscapeDismissal`, e.g. `FloatingChatWindow`, in LIFO order),
   then active takeover exit, then non-takeover exclusive exit
   (`OverlayHost.tsx:58-92`, `escapeCoordinator.ts`). A direct-mount modal cannot

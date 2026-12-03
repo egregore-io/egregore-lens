@@ -5,12 +5,18 @@
 // this source, an ambiguous name or an unloaded message is plain text; a
 // click re-reads the same identity and opens its lane, channel or message.
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import * as nexus from "./nexusReferences";
+import { agentAttentionEndpoint, reportLaneAttention } from "./laneAttention";
+import type { NexusAgentPeekRuntime } from "./nexusAgentPeek";
 import type { NexusMember } from "./model";
 import type { NexusSnapshot } from "./store";
 
-type Scope = { gateway?: string; projectId?: string; links?: readonly { kind: string; source: string | null; targetId: string; provider: string | null }[] };
+type ScopeLink = { kind: string; source: string | null; targetId: string; provider: string | null };
+type Scope = {
+  gateway?: string; projectId?: string; links?: readonly ScopeLink[];
+  agentLinks?: { projectId: string; links: readonly ScopeLink[] };
+};
 type Entry = { id: string; label: string };
 type Owner = {
   index(scope: Scope): ReadonlyMap<string, Entry> | null;
@@ -117,6 +123,87 @@ describe("@agent", () => {
     expect(agent.index({ projectId: "p1", links: [] })?.size ?? 0).toBe(0);
     expect(agent.index({ projectId: "p1", links: [link("a_triage", "http://other")] })?.size ?? 0).toBe(0);
     expect(agent.index({ projectId: "p1", links: [link("a_twin1"), link("a_twin2")] })?.size ?? 0).toBe(0);
+  });
+
+  it("a projectless surface's lookup-only agent links resolve agents only, never channels or messages", () => {
+    const { agent, channel, message } = owners();
+    const agentLink = (targetId: string) => ({ kind: "nexus-agent", source: G, targetId, provider: "lens.nexus" });
+    const lookup = { agentLinks: { projectId: "p1", links: [agentLink("a_triage"), { kind: "nexus-thread", source: G, targetId: "ops", provider: "lens.nexus" }] } };
+    expect(keys(agent.index(lookup))).toEqual(["triage"]);
+    expect(agent.index({ agentLinks: { projectId: "p1", links: [] } })?.size ?? 0).toBe(0);
+    expect(channel.index(lookup)).toBeNull();
+    expect(message.index(lookup)).toBeNull();
+    const entry = agent.index(lookup)!.get("triage")!;
+    expect(agent.confirm("triage", entry, lookup)).toMatchObject({ sideChat: { params: { agentId: "a_triage" } } });
+  });
+
+  it("preserves peer node across @agent confirm, attention peek, and openPeekSession even on same-ID collision", async () => {
+    const local = member("bravo", "a_shared", { sessionId: "s_shared" });
+    const remote = member("bravo@box2", "a_shared", { sessionId: "s_shared", remote: true, node: "box2" });
+    const snapshot = snapshotOf({
+      status: { configured: true, connected: true, gatewayUrl: G, writeAuthenticated: true },
+      members: [local, remote],
+    });
+    const store = { getSnapshot: () => snapshot, subscribe: () => () => undefined };
+    const messages = new api.NexusLoadedMessages();
+    const send = vi.fn(async () => undefined);
+    const openAgentSession = vi.fn();
+    const sessionLaneKey = vi.fn((target: string, auth?: { agentId: string; sessionId: string; node?: string }) =>
+      auth?.node ? `${target}@${auth.node}` : target,
+    );
+    const agentPeek = {
+      store,
+      sessionStream: { getSnapshot: () => ({ rows: new Map(), queueCommands: new Map(), turnActive: false }), subscribe: () => () => undefined },
+      hookRequests: { watchLane: () => () => undefined, forLane: () => [], subscribe: () => () => undefined, reply: vi.fn(), alwaysAllow: vi.fn() },
+      identityName: () => "owner",
+      sessionLaneKey,
+      sessionConversationRows: () => [],
+      send,
+      openAgentSession,
+    } as unknown as NexusAgentPeekRuntime;
+
+    const ownersMap = nexus.createNexusReferenceOwners({ store, messages: messages as never, agentPeek });
+    const remoteEntry = ownersMap.agent.index({ gateway: G })!.get("bravo@box2")!;
+    expect(ownersMap.agent.confirm("bravo@box2", remoteEntry, { gateway: G })).toMatchObject({
+      sideChat: {
+        surfaceId: "nexus-conversation",
+        title: "\u2709 bravo@box2",
+        params: { mode: "dm", target: "bravo@box2", agentId: "a_shared", sessionId: "s_shared", gatewayUrl: G, node: "box2" },
+        chatBinding: { target: { mode: "dm", target: "bravo@box2", agentId: "a_shared", sessionId: "s_shared", gatewayUrl: G, node: "box2" } },
+      },
+    });
+
+    const releaseLocalWaiting = reportLaneAttention(agentAttentionEndpoint(G, local)!, "waiting", 1);
+    try {
+      expect(ownersMap.agent.peek?.("bravo@box2", remoteEntry, { gateway: G }, new AbortController().signal)).toMatchObject({
+        type: "agent",
+        name: "bravo@box2",
+        state: "online",
+      });
+    } finally {
+      releaseLocalWaiting();
+    }
+
+    const session = ownersMap.agent.openPeekSession?.("bravo@box2", remoteEntry, { gateway: G });
+    expect(session).toBeTruthy();
+    const unsub = session!.subscribe(() => undefined);
+    await session!.getSnapshot()!.send!("hello peer");
+    expect(send).toHaveBeenCalledWith("session", "bravo@box2", "hello peer", {
+      sessionAuthority: { gatewayUrl: G, agentId: "a_shared", sessionId: "s_shared", node: "box2" },
+    });
+    expect(sessionLaneKey).toHaveBeenCalledWith("bravo@box2", {
+      gatewayUrl: G,
+      agentId: "a_shared",
+      sessionId: "s_shared",
+      node: "box2",
+    });
+    session!.getSnapshot()!.openMain!();
+    expect(openAgentSession).toHaveBeenCalledWith("bravo@box2", {
+      agentId: "a_shared",
+      sessionId: "s_shared",
+      node: "box2",
+    });
+    unsub();
   });
 });
 
@@ -338,5 +425,44 @@ describe("messages read by id are kept bounded (reviewer P2)", () => {
     expect(message.index({ gateway: G })?.get(token(1))).toBeUndefined();
     // That read triggered a fresh bravo-scoped lookup for token(1), not alice's cached answer.
     expect(dispatched).toHaveLength(3);
+  });
+});
+
+describe("@agent jobRole & authRole metadata projection", () => {
+  it("projects jobRole onto scoped entries and jobRole + authRole onto agent peek", async () => {
+    const state = owners(
+      snapshotOf({
+        members: [
+          member("nel", "a_nel", {
+            tier: "agent",
+            kind: "agent",
+            jobRole: "builder-ui",
+            currentWork: "Polishing T-646",
+          }),
+        ],
+      }),
+    );
+    const entry = state.agent.index({ gateway: G })!.get("nel")!;
+    expect(entry).toEqual({ id: `${G}\na_nel\ns_nel`, label: "nel", jobRole: "builder-ui" });
+
+    const peek = await (
+      state.agent as Owner & {
+        peek?: (
+          token: string,
+          entry: Entry,
+          scope: Scope,
+          signal: AbortSignal,
+        ) => Promise<unknown>;
+      }
+    ).peek?.("nel", entry, { gateway: G }, new AbortController().signal);
+    expect(peek).toEqual({
+      type: "agent",
+      name: "nel",
+      harness: "claude",
+      jobRole: "builder-ui",
+      authRole: "agent",
+      state: "online",
+      work: "Polishing T-646",
+    });
   });
 });

@@ -73,6 +73,7 @@ def _result(scope: ScopeColumns) -> ActionColumnsResult:
                 kind=column.kind,
                 colour=column.colour,
                 position=index,
+                counts_in_metrics=column.counts,
             )
             for index, column in enumerate(scope.columns)
         ],
@@ -214,10 +215,15 @@ async def action_column_create_impl(body: ActionColumnCreateArgs, app_handle: "A
         _materialise(conn, scope, now_s)
         conn.execute(
             """
-            INSERT INTO action_columns (project_scope, id, name, kind, colour, position, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO action_columns (
+                project_scope, id, name, kind, colour, position, created_at, updated_at, counts_in_metrics
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (scope_id, column_id, name, kind, colour, _next_position(conn, scope_id), now_s, now_s),
+            (
+                scope_id, column_id, name, kind, colour, _next_position(conn, scope_id), now_s, now_s,
+                1 if body.counts_in_metrics else 0,
+            ),
         )
         result = _result(read_scope_columns(conn, scope_id))
     emit_change(app_handle, _CHANGE_CHANNEL, _event("created", scope_id, columnId=column_id))
@@ -225,7 +231,7 @@ async def action_column_create_impl(body: ActionColumnCreateArgs, app_handle: "A
 
 
 async def action_column_update_impl(body: ActionColumnUpdateArgs, app_handle: "AppHandle") -> ActionColumnsResult:
-    """Rename, recolour or re-kind a column (omitted fields unchanged)."""
+    """Rename, recolour, re-kind or count/uncount a column (omitted fields unchanged)."""
     name = None if body.name is None else _name(body.name)
     kind = None if body.kind is None else _kind(body.kind)
     colour = None if body.colour is None else _colour(body.colour)
@@ -240,11 +246,15 @@ async def action_column_update_impl(body: ActionColumnUpdateArgs, app_handle: "A
         current = before.get(column_id)
         assert current is not None
         conn.execute(
-            "UPDATE action_columns SET name = ?, kind = ?, colour = ?, updated_at = ? WHERE project_scope = ? AND id = ?",
+            """
+            UPDATE action_columns SET name = ?, kind = ?, colour = ?, counts_in_metrics = ?, updated_at = ?
+            WHERE project_scope = ? AND id = ?
+            """,
             (
                 current.name if name is None else name,
                 current.kind if kind is None else kind,
                 current.colour if colour is None else colour,
+                1 if (current.counts if body.counts_in_metrics is None else body.counts_in_metrics) else 0,
                 now_s,
                 scope_id,
                 column_id,
@@ -256,6 +266,8 @@ async def action_column_update_impl(body: ActionColumnUpdateArgs, app_handle: "A
         result = _result(after)
     lifecycle.announce(app_handle, closed)
     extra: dict[str, Any] = {"columnId": column_id}
+    if body.counts_in_metrics is not None and body.counts_in_metrics != current.counts:
+        extra["countsInMetrics"] = body.counts_in_metrics
     if rewritten:
         extra["rewrittenTaskCount"] = rewritten
     emit_change(app_handle, _CHANGE_CHANNEL, _event("updated", scope_id, **extra))

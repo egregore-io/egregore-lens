@@ -50,7 +50,33 @@
       "commands": [
         { "id": "open-dashboard", "title": "Nexus: Open dashboard" }
       ],
-      "agentTools": [{ "id": "summarize" }],
+      "agentTools": [
+        {
+          "id": "summarize",
+          "title": "Summarize thread",
+          "description": "Summarize a Nexus thread for the calling agent.",
+          "command": "validnexus.summarize",
+          "effect": "read",
+          "resourceScope": "mcp:validnexus/read",
+          "timeoutMs": 15000,
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "threadId": { "type": "string", "minLength": 1, "maxLength": 128 }
+            },
+            "required": ["threadId"],
+            "additionalProperties": false
+          },
+          "outputSchema": {
+            "type": "object",
+            "properties": {
+              "summary": { "type": "string" }
+            },
+            "required": ["summary"],
+            "additionalProperties": false
+          }
+        }
+      ],
       "settings": [
         {
           "id": "settings",
@@ -62,7 +88,7 @@
         }
       ]
     },
-    "capabilities": ["storage", "sidecar", "kernel:chat-plane"],
+    "capabilities": ["storage", "sidecar", "kernel:chat-plane", "mcp:tools"],
     "frontend": { "entry": "ui" },
     "backend": { "kind": "python", "module": "lens_validnexus.backend" },
     "sidecars": [

@@ -40,7 +40,7 @@ import {
 import { TaskDescription } from "./ActionBoardTaskOpen";
 import { ActionBoardProjectView } from "./ActionBoardSurface";
 import { ActionBoardList } from "./ActionBoardList";
-import { ActionBoardTicketPopupHost } from "./ActionBoardTicketPopup";
+import { useTicketOpenCue } from "./actionBoardTicketCue";
 import { useOpenTicket } from "./actionBoardTicketOpen";
 
 export function projectActionRows(
@@ -157,7 +157,7 @@ export function ActionBoardProjectIntegrationView({
   const projectItems = useMemo(
     () =>
       items
-        .filter((item) => item.egregoreProjectId === projectId)
+        .filter((item) => item.egregoreProjectId === projectId && !item.idea)
         .map((row) => ({ ...row, status: optimisticStages.get(row.id) ?? row.status })),
     [items, optimisticStages, projectId],
   );
@@ -232,9 +232,10 @@ export function ActionBoardProjectIntegrationView({
     );
   }
 
+  useTicketOpenCue();
+
   return (
     <div className="lens-project-action-panel lens-project-action-panel-list">
-      <ActionBoardTicketPopupHost />
       <TaskDiscussionSummaries tasks={projectItems}>
         <div className="lens-project-action-cards">{body}</div>
       </TaskDiscussionSummaries>

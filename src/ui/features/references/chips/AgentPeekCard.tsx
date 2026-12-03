@@ -24,7 +24,9 @@ import {
   X,
 } from "lucide-react";
 import { Identicon } from "@/ui/design/primitives";
+import { JobRoleIcon, jobRoleColorVar } from "@/ui/design/patterns/badges/jobRoleVisuals";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
+import { resolveJobRole, useJobRoles } from "@/stores/workbench/appChrome/jobRolesSettings";
 import {
   openScopedPeekSession,
   scopedPeekKey,
@@ -48,6 +50,7 @@ import { HarnessIcon } from "./HarnessIcon";
 import { PeekMessageBody } from "./PeekMessageBody";
 import { decodePeekMessageText, peekPreviewSnippet } from "./peekMessageContent";
 import type { PeekActions, PeekTarget } from "./ReferencePeek";
+import { PeekShell } from "./PeekShell";
 
 function clock(when: number | null | undefined): string {
   if (!when) return "";
@@ -165,6 +168,8 @@ export function AgentPeekCard({
     return {
       name: staticState.data.name,
       harness: staticState.data.harness,
+      jobRole: staticState.data.jobRole ?? null,
+      authRole: staticState.data.authRole ?? null,
       state: staticState.data.state,
       work: staticState.data.work,
       messages: staticState.data.messages ?? [],
@@ -172,6 +177,8 @@ export function AgentPeekCard({
   }, [session, staticState]);
 
   const data = liveSnapshot ?? fallbackSnapshot;
+  const jobRoles = useJobRoles();
+  const resolvedJobRole = resolveJobRole(jobRoles, data?.jobRole);
   const fallbackName = target.reference.value;
 
   const subscribeDraft = useCallback(
@@ -256,7 +263,7 @@ export function AgentPeekCard({
 
   if (!data) {
     return (
-      <div className="lens-agent-peek" data-expanded={expanded ? "true" : "false"}>
+      <PeekShell className="lens-agent-peek" data-expanded={expanded ? "true" : "false"} head={
         <div className="lens-peek-row lens-agent-peek-head">
           {headerPrimaryAction ? (
             <button
@@ -309,7 +316,7 @@ export function AgentPeekCard({
             ) : null}
           </div>
         </div>
-      </div>
+      } />
     );
   }
 
@@ -392,12 +399,7 @@ export function AgentPeekCard({
       ? data.cannotSendReason
       : `Message ${name}`;
 
-  return (
-    <div
-      className="lens-agent-peek"
-      data-expanded={expanded ? "true" : "false"}
-      data-has-req={expanded && waitingRequest ? "true" : undefined}
-    >
+  const head = (
       <div className="lens-peek-row lens-agent-peek-head">
         {headerPrimaryAction ? (
           <button
@@ -470,6 +472,28 @@ export function AgentPeekCard({
           ) : null}
         </div>
       </div>
+  );
+
+  const body = (
+    <>
+      {resolvedJobRole ? (
+        <div className="lens-agent-peek-roles" data-testid="agent-peek-roles-meta">
+          <span className="lens-agent-peek-role-item">
+            <span className="lens-agent-peek-role-key">Job role</span>
+            <span
+              className="lens-agent-peek-role-dot"
+              style={{ backgroundColor: jobRoleColorVar(resolvedJobRole.color) }}
+              aria-hidden="true"
+            />
+            <JobRoleIcon
+              icon={resolvedJobRole.icon}
+              size={11}
+              style={{ color: jobRoleColorVar(resolvedJobRole.color) }}
+            />
+            <span className="lens-agent-peek-role-val">{resolvedJobRole.label}</span>
+          </span>
+        </div>
+      ) : null}
 
       {!expanded ? (
         <>
@@ -687,7 +711,15 @@ export function AgentPeekCard({
               ) : null}
             </div>
           ) : null}
+        </>
+      )}
+    </>
+  );
 
+  const foot = (
+    <>
+      {expanded ? (
+        <>
           {sendError ? (
             <div className="lens-agent-peek-error" role="alert">
               {sendError}
@@ -727,7 +759,7 @@ export function AgentPeekCard({
             </button>
           </form>
         </>
-      )}
+      ) : null}
 
       <button
         ref={chevronRef}
@@ -740,6 +772,18 @@ export function AgentPeekCard({
       >
         {expanded ? <ChevronUp aria-hidden="true" /> : <ChevronDown aria-hidden="true" />}
       </button>
-    </div>
+    </>
+  );
+
+  return (
+    <PeekShell
+      className="lens-agent-peek"
+      data-expanded={expanded ? "true" : "false"}
+      data-has-req={expanded && waitingRequest ? "true" : undefined}
+      head={head}
+      foot={foot}
+    >
+      {body}
+    </PeekShell>
   );
 }

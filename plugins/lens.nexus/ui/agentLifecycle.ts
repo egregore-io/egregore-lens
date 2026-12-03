@@ -1,0 +1,1729 @@
+// T-795 exact-target operator agent lifecycle (Restart, Stop, Resume).
+// Contract: Nexus 54fee9fe / 2d99d912 / d0f0e67c / a0955b23 / 2abcf06c (t795-lens-contract.md).
+// - POST /api/v1/agents/:agentId/lifecycle { sessionId, action } -> 202 generic receipt
+// - GET  /api/v1/agents/:agentId/lifecycle/:commandId?sessionId=... -> RuntimeLifecycleStatus
+// - Settle resumed Restart/Resume strictly on exact AID/SID + reboundIncarnation.id === row.incarnation.id
+//   plus authoritative native idle (`active === true && presence === "online"`), handling either ordering.
+// - Never infer Ready from 202 / done / resumed / memory; canonical runtime/model evidence owns readiness.
+
+import type {
+  NexusMember,
+  NexusRuntime,
+  NexusRuntimeIncarnation,
+  NexusStatus,
+  NexusSupervisionReport,
+} from "./model";
+import { isLivePresence } from "./model";
+import { normalizeGatewayUrl } from "./runtimeSnapshotState";
+
+export type RuntimeLifecycleAction = "restart" | "stop" | "resume";
+
+export type RuntimeIncarnation = NexusRuntimeIncarnation;
+
+export type RuntimeLifecycleMemoryUnavailableReason =
+  | "unsupported_platform"
+  | "process_unavailable"
+  | "ownership_changed"
+  | "measurement_failed"
+  | "idle_not_confirmed";
+
+export type RuntimeLifecycleMemoryAvailable = Readonly<{
+  state: "available";
+  method: "process_tree_rss";
+  rssBeforeBytes: number;
+  rssAfterBytes: number;
+  memoryFreedBytes: number;
+}>;
+
+export type RuntimeLifecycleMemoryUnavailable = Readonly<{
+  state: "unavailable";
+  reason: RuntimeLifecycleMemoryUnavailableReason;
+  rssBeforeBytes?: number;
+}>;
+
+export type RuntimeLifecycleMemory =
+  | RuntimeLifecycleMemoryAvailable
+  | RuntimeLifecycleMemoryUnavailable;
+
+export type RuntimeLifecycleJournalStatus =
+  | "pending"
+  | "claimed"
+  | "done"
+  | "error";
+
+export type RuntimeLifecyclePhase =
+  | "queued"
+  | "waiting_for_idle"
+  | "stopping"
+  | "resuming"
+  | "stopped"
+  | "resumed"
+  | "failed"
+  | "unknown"
+  | "cancelled";
+
+export type RuntimeLifecycleReason =
+  | "busy"
+  | "pending_input"
+  | "draft_present"
+  | "unobservable"
+  | "subagents"
+  | "approval_pending"
+  | "operator_stopped"
+  | "not_running"
+  | "invalid_native_identity"
+  | "ownership_changed"
+  | "exit_unconfirmed"
+  | "outcome_unconfirmed"
+  | "wait_timed_out"
+  | "shutdown"
+  | "superseded"
+  | "resume_failed";
+
+export type RuntimeLifecycleReceipt = {
+  commandId: string;
+  status: RuntimeLifecycleJournalStatus;
+  createdAt: number;
+  revision: number;
+  seq: number;
+  sessionId?: string | null;
+};
+
+export type RuntimeLifecycleStatus = {
+  commandId: string;
+  agentId: string;
+  sessionId: string;
+  action: RuntimeLifecycleAction;
+  phase: RuntimeLifecyclePhase;
+  reason?: RuntimeLifecycleReason | null;
+  memory?: RuntimeLifecycleMemory | null;
+  reboundIncarnation?: RuntimeIncarnation | null;
+  revision: number;
+};
+
+export type AgentLifecycleTarget = Readonly<{
+  gatewayUrl: string;
+  agentId: string;
+  sessionId: string;
+}>;
+
+export type AgentLifecycleOperation = Readonly<{
+  gatewayUrl: string;
+  agentId: string;
+  sessionId: string;
+  action: RuntimeLifecycleAction;
+  idempotencyKey: string;
+  commandId: string | null;
+  receiptStatus: RuntimeLifecycleJournalStatus | null;
+  phase: RuntimeLifecyclePhase;
+  reason: RuntimeLifecycleReason | null;
+  memory?: RuntimeLifecycleMemory | null;
+  reboundIncarnation?: RuntimeIncarnation | null;
+  /** Highest applied status revision (-1 before first GET status response). */
+  revision: number;
+  submitting: boolean;
+  error: string | null;
+  updatedAt: number;
+}>;
+
+export type AgentLifecycleSettledResult = Readonly<{
+  gatewayUrl: string;
+  agentId: string;
+  sessionId: string;
+  action: RuntimeLifecycleAction;
+  incarnationId: string;
+  incarnationRevision: number;
+  memory: RuntimeLifecycleMemoryAvailable;
+  settledAt: number;
+}>;
+
+export type AgentLifecycleAvailability = Readonly<{
+  authorized: boolean;
+  target: AgentLifecycleTarget | null;
+  isOperatorStopped: boolean;
+  isStopped: boolean;
+  canRestart: boolean;
+  canStop: boolean;
+  canResume: boolean;
+}>;
+
+export type AgentLifecycleDisplay = Readonly<{
+  shortLabel: string;
+  detailLabel: string;
+  tone: "active" | "waiting" | "done" | "warn" | "error";
+  isActive: boolean;
+}>;
+
+const VALID_ACTIONS: ReadonlySet<string> = new Set([
+  "restart",
+  "stop",
+  "resume",
+]);
+
+const VALID_JOURNAL_STATUSES: ReadonlySet<string> = new Set([
+  "pending",
+  "claimed",
+  "done",
+  "error",
+]);
+
+const VALID_PHASES: ReadonlySet<string> = new Set([
+  "queued",
+  "waiting_for_idle",
+  "stopping",
+  "resuming",
+  "stopped",
+  "resumed",
+  "failed",
+  "unknown",
+  "cancelled",
+]);
+
+const TERMINAL_PHASES: ReadonlySet<RuntimeLifecyclePhase> = new Set([
+  "stopped",
+  "resumed",
+  "failed",
+  "unknown",
+  "cancelled",
+]);
+
+const VALID_REASONS: ReadonlySet<string> = new Set([
+  "busy",
+  "pending_input",
+  "draft_present",
+  "unobservable",
+  "subagents",
+  "approval_pending",
+  "operator_stopped",
+  "not_running",
+  "invalid_native_identity",
+  "ownership_changed",
+  "exit_unconfirmed",
+  "outcome_unconfirmed",
+  "wait_timed_out",
+  "shutdown",
+  "superseded",
+  "resume_failed",
+]);
+
+const REASON_LABELS: Readonly<Record<RuntimeLifecycleReason, string>> = {
+  busy: "active turn in progress",
+  pending_input: "pending input queued",
+  draft_present: "unsent draft in terminal",
+  unobservable: "terminal state unobservable",
+  subagents: "subagents still running",
+  approval_pending: "approval pending",
+  operator_stopped: "stopped by operator",
+  not_running: "agent is not running — use Resume",
+  invalid_native_identity: "native session identity mismatch",
+  ownership_changed: "runtime ownership changed",
+  exit_unconfirmed: "process exit unconfirmed",
+  outcome_unconfirmed: "operation outcome unconfirmed",
+  wait_timed_out: "timed out waiting for idle",
+  shutdown: "daemon shutting down",
+  superseded: "cancelled by Stop",
+  resume_failed: "failed to resume session",
+};
+
+export function isTerminalLifecyclePhase(
+  phase: RuntimeLifecyclePhase,
+): boolean {
+  return TERMINAL_PHASES.has(phase);
+}
+
+export function isActiveLifecyclePhase(phase: RuntimeLifecyclePhase): boolean {
+  return !TERMINAL_PHASES.has(phase);
+}
+
+/**
+ * UI write gating strictly requires a backend-verified human Admin principal
+ * with `agent:lifecycle` (or covering `admin:*`) scope. `writeAuthenticated`
+ * alone is NEVER sufficient.
+ */
+export function canUseAgentLifecycleControls(
+  status: NexusStatus | null | undefined,
+): boolean {
+  return (
+    status?.connected === true && status.agentLifecycleAuthorized === true
+  );
+}
+
+export function agentLifecycleTargetKey(
+  gatewayUrl: string,
+  agentId: string,
+  sessionId: string,
+): string {
+  return `${normalizeGatewayUrl(gatewayUrl)}\0${agentId}\0${sessionId}`;
+}
+
+export function isValidLifecycleToken(value: unknown): value is string {
+  if (typeof value !== "string" || value.length === 0 || value.length > 256) {
+    return false;
+  }
+  if (value !== value.trim()) return false;
+  for (let idx = 0; idx < value.length; idx += 1) {
+    const code = value.charCodeAt(idx);
+    if (code < 32 || code === 127) return false;
+  }
+  return true;
+}
+
+export function generateLifecycleIdempotencyKey(
+  action: RuntimeLifecycleAction,
+): string {
+  const randomPart =
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID()
+      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+  return `lens-lc-${action}-${randomPart}`;
+}
+
+export function exactRuntimeForAgentLifecycle(
+  member: Pick<NexusMember, "agentId" | "sessionId"> | null | undefined,
+  runtimes: readonly NexusRuntime[] | null | undefined,
+): NexusRuntime | null {
+  const agentId = member?.agentId?.trim() ?? "";
+  const sessionId = member?.sessionId?.trim() ?? "";
+  if (!agentId || !sessionId || !runtimes?.length) return null;
+  return (
+    runtimes.find(
+      (row) => row.agentId === agentId && row.runtimeId === sessionId,
+    ) ?? null
+  );
+}
+
+export function isOperatorStoppedRuntime(
+  runtime:
+    | { supervisionReport?: NexusSupervisionReport | null }
+    | null
+    | undefined,
+): boolean {
+  return runtime?.supervisionReport?.reason === "operator_stop";
+}
+
+export function isRuntimeLiveForLifecycle(
+  member: Pick<NexusMember, "presence"> | null | undefined,
+  runtime:
+    | (Pick<NexusRuntime, "active" | "presence" | "stoppedAt" | "supervisionReport">)
+    | null
+    | undefined,
+): boolean {
+  if (runtime) {
+    if (isOperatorStoppedRuntime(runtime)) return false;
+    if (runtime.active === false) return false;
+    if (runtime.stoppedAt != null) return false;
+    return isLivePresence(runtime.presence);
+  }
+  return Boolean(member && isLivePresence(member.presence));
+}
+
+export function isRuntimeStoppedOrOffline(
+  member: Pick<NexusMember, "presence"> | null | undefined,
+  runtime:
+    | (Pick<NexusRuntime, "active" | "presence" | "stoppedAt" | "supervisionReport">)
+    | null
+    | undefined,
+): boolean {
+  if (runtime) {
+    if (isOperatorStoppedRuntime(runtime)) return true;
+    if (runtime.active === false) return true;
+    if (runtime.stoppedAt != null) return true;
+    return !isLivePresence(runtime.presence);
+  }
+  return Boolean(member && !isLivePresence(member.presence));
+}
+
+export function resolveAgentLifecycleTarget(
+  gatewayUrl: string | null | undefined,
+  member: Pick<NexusMember, "agentId" | "sessionId" | "kind" | "agent"> | null | undefined,
+): AgentLifecycleTarget | null {
+  if (!member) return null;
+  if (member.kind === "human" || member.agent === "human") return null;
+  const normalizedGateway = normalizeGatewayUrl(gatewayUrl ?? "");
+  const agentId = member.agentId?.trim() ?? "";
+  const sessionId = member.sessionId?.trim() ?? "";
+  if (
+    !normalizedGateway ||
+    !isValidLifecycleToken(agentId) ||
+    !isValidLifecycleToken(sessionId)
+  ) {
+    return null;
+  }
+  return {
+    gatewayUrl: normalizedGateway,
+    agentId,
+    sessionId,
+  };
+}
+
+export function resolveAgentLifecycleAvailability(options: {
+  status: NexusStatus | null | undefined;
+  offline: boolean;
+  member: Pick<NexusMember, "agentId" | "sessionId" | "kind" | "agent" | "presence"> | null | undefined;
+  runtime:
+    | (Pick<NexusRuntime, "active" | "presence" | "stoppedAt" | "supervisionReport">)
+    | null
+    | undefined;
+  operation?: AgentLifecycleOperation | null;
+}): AgentLifecycleAvailability {
+  const { status, offline, member, runtime, operation } = options;
+  const authorized = !offline && canUseAgentLifecycleControls(status);
+  const target = authorized
+    ? resolveAgentLifecycleTarget(status?.gatewayUrl, member)
+    : null;
+  const isOperatorStopped = isOperatorStoppedRuntime(runtime);
+  const isStopped = isRuntimeStoppedOrOffline(member, runtime);
+
+  if (!authorized || !target) {
+    return {
+      authorized: false,
+      target: null,
+      isOperatorStopped,
+      isStopped,
+      canRestart: false,
+      canStop: false,
+      canResume: false,
+    };
+  }
+
+  const opActive = Boolean(operation && isActiveLifecyclePhase(operation.phase));
+  const restartInFlight = opActive && operation?.action === "restart";
+  const stopInFlight = opActive && operation?.action === "stop";
+  const resumeInFlight = opActive && operation?.action === "resume";
+
+  // Stopped/offline targets expose Resume as a guarded attempt (never claiming
+  // guaranteed resumability) and omit Restart (cold target refuses with not_running).
+  const effectivelyStopped =
+    operation?.phase === "stopped" ||
+    (isStopped && !restartInFlight && !resumeInFlight);
+
+  const canResume = effectivelyStopped && !resumeInFlight && !stopInFlight;
+  const canRestart = !effectivelyStopped && !opActive;
+  // Stop runs independently of the serial launch lane so it can preempt and
+  // cancel an opening or waiting Restart (yielding cancelled/superseded).
+  const canStop =
+    (!effectivelyStopped || restartInFlight) && !stopInFlight && !resumeInFlight;
+
+  return {
+    authorized: true,
+    target,
+    isOperatorStopped,
+    isStopped: effectivelyStopped,
+    canRestart,
+    canStop,
+    canResume,
+  };
+}
+
+const VALID_MEMORY_UNAVAILABLE_REASONS: ReadonlySet<string> = new Set([
+  "unsupported_platform",
+  "process_unavailable",
+  "ownership_changed",
+  "measurement_failed",
+  "idle_not_confirmed",
+]);
+
+const INCARNATION_ID_RE = /^ri_[0-9a-f]{64}$/;
+
+export function isValidIncarnationId(value: unknown): value is string {
+  return typeof value === "string" && INCARNATION_ID_RE.test(value);
+}
+
+function isNonNegativeSafeInteger(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+export function parseRuntimeIncarnation(
+  value: unknown,
+  field = "incarnation",
+): RuntimeIncarnation {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error(`Invalid ${field} payload`);
+  }
+  const wire = value as Record<string, unknown>;
+  for (const key of Object.keys(wire)) {
+    if (key !== "id" && key !== "startedAt") {
+      throw new Error(`Unexpected ${field} field: ${key}`);
+    }
+  }
+  if (!isValidIncarnationId(wire.id)) {
+    throw new Error(`Invalid ${field}.id`);
+  }
+  if (!isNonNegativeSafeInteger(wire.startedAt)) {
+    throw new Error(`Invalid ${field}.startedAt`);
+  }
+  return { id: wire.id, startedAt: wire.startedAt };
+}
+
+export function parseLifecycleMemory(value: unknown): RuntimeLifecycleMemory {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("Invalid lifecycle status memory payload");
+  }
+  const wire = value as Record<string, unknown>;
+  if (wire.state === "available") {
+    const allowed = new Set([
+      "state",
+      "method",
+      "rssBeforeBytes",
+      "rssAfterBytes",
+      "memoryFreedBytes",
+    ]);
+    for (const key of Object.keys(wire)) {
+      if (!allowed.has(key)) {
+        throw new Error(`Unexpected lifecycle memory field: ${key}`);
+      }
+    }
+    if (wire.method !== "process_tree_rss") {
+      throw new Error("Invalid lifecycle memory method");
+    }
+    if (
+      !isNonNegativeSafeInteger(wire.rssBeforeBytes) ||
+      !isNonNegativeSafeInteger(wire.rssAfterBytes) ||
+      !isNonNegativeSafeInteger(wire.memoryFreedBytes)
+    ) {
+      throw new Error("Invalid lifecycle memory byte counts");
+    }
+    return {
+      state: "available",
+      method: "process_tree_rss",
+      rssBeforeBytes: wire.rssBeforeBytes,
+      rssAfterBytes: wire.rssAfterBytes,
+      memoryFreedBytes: wire.memoryFreedBytes,
+    };
+  }
+  if (wire.state === "unavailable") {
+    const allowed = new Set(["state", "reason", "rssBeforeBytes"]);
+    for (const key of Object.keys(wire)) {
+      if (!allowed.has(key)) {
+        throw new Error(`Unexpected lifecycle memory field: ${key}`);
+      }
+    }
+    if (
+      typeof wire.reason !== "string" ||
+      !VALID_MEMORY_UNAVAILABLE_REASONS.has(wire.reason)
+    ) {
+      throw new Error("Invalid lifecycle memory unavailable reason");
+    }
+    if (
+      wire.rssBeforeBytes !== undefined &&
+      wire.rssBeforeBytes !== null &&
+      !isNonNegativeSafeInteger(wire.rssBeforeBytes)
+    ) {
+      throw new Error("Invalid lifecycle memory rssBeforeBytes");
+    }
+    return {
+      state: "unavailable",
+      reason: wire.reason as RuntimeLifecycleMemoryUnavailableReason,
+      ...(typeof wire.rssBeforeBytes === "number"
+        ? { rssBeforeBytes: wire.rssBeforeBytes }
+        : {}),
+    };
+  }
+  throw new Error("Invalid lifecycle status memory state");
+}
+
+export function formatLifecycleBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"] as const;
+  let value = bytes;
+  let idx = 0;
+  while (value >= 1024 && idx < units.length - 1) {
+    value /= 1024;
+    idx += 1;
+  }
+  if (idx === 0) return `${Math.round(value)} B`;
+  const rounded = value >= 100 ? Math.round(value) : Math.round(value * 10) / 10;
+  return `${rounded} ${units[idx]}`;
+}
+
+export function formatAgentLifecycleMemoryFreed(
+  memory: RuntimeLifecycleMemory | null | undefined,
+): Readonly<{ shortLabel: string; detailLabel: string }> | null {
+  if (!memory || memory.state !== "available") return null;
+  const freed = formatLifecycleBytes(memory.memoryFreedBytes);
+  const before = formatLifecycleBytes(memory.rssBeforeBytes);
+  const after = formatLifecycleBytes(memory.rssAfterBytes);
+  return {
+    shortLabel: `${freed} freed`,
+    detailLabel: `${freed} process-tree RSS freed (${before} → ${after})`,
+  };
+}
+
+export function isRuntimeAuthoritativeIdleForLifecycle(
+  runtime:
+    | Pick<NexusRuntime, "active" | "presence" | "stoppedAt" | "supervisionReport">
+    | null
+    | undefined,
+): boolean {
+  if (!runtime) return false;
+  if (isOperatorStoppedRuntime(runtime)) return false;
+  if (runtime.active !== true) return false;
+  if (runtime.stoppedAt != null) return false;
+  return runtime.presence === "online";
+}
+
+export function lifecycleReasonLabel(
+  reason: RuntimeLifecycleReason | null | undefined,
+): string | null {
+  return reason ? (REASON_LABELS[reason] ?? null) : null;
+}
+
+export function formatAgentLifecycleStatus(
+  operation: AgentLifecycleOperation | null | undefined,
+  settledResult?: AgentLifecycleSettledResult | null,
+): AgentLifecycleDisplay | null {
+  if (!operation) {
+    if (!settledResult) return null;
+    const mem = formatAgentLifecycleMemoryFreed(settledResult.memory);
+    if (!mem) return null;
+    const verb = settledResult.action === "restart" ? "Restarted" : "Resumed";
+    return {
+      shortLabel: `${verb} · ${mem.shortLabel}`,
+      detailLabel: `${verb} — ${mem.detailLabel}`,
+      tone: "done",
+      isActive: false,
+    };
+  }
+  const reasonText = lifecycleReasonLabel(operation.reason);
+  const actionTitle =
+    operation.action === "restart"
+      ? "Restart"
+      : operation.action === "stop"
+        ? "Stop"
+        : "Resume";
+
+  switch (operation.phase) {
+    case "queued":
+      return {
+        shortLabel:
+          operation.action === "restart"
+            ? "Restarting…"
+            : operation.action === "stop"
+              ? "Stopping…"
+              : "Resuming…",
+        detailLabel:
+          operation.action === "restart"
+            ? "Restarting… (queued)"
+            : operation.action === "stop"
+              ? "Stopping… (queued)"
+              : "Resuming… (queued)",
+        tone: "active",
+        isActive: true,
+      };
+    case "waiting_for_idle":
+      return {
+        shortLabel: "Restarting…",
+        detailLabel: reasonText
+          ? `Restarting… waiting for idle (${reasonText})`
+          : "Restarting… waiting for idle",
+        tone: "waiting",
+        isActive: true,
+      };
+    case "stopping":
+      return {
+        shortLabel:
+          operation.action === "restart" ? "Restarting…" : "Stopping…",
+        detailLabel:
+          operation.action === "restart"
+            ? "Restarting… stopping runtime"
+            : "Stopping runtime…",
+        tone: "active",
+        isActive: true,
+      };
+    case "resuming":
+      return {
+        shortLabel:
+          operation.action === "restart" ? "Restarting…" : "Resuming…",
+        detailLabel:
+          operation.action === "restart"
+            ? "Restarting… resuming session"
+            : "Resuming session…",
+        tone: "active",
+        isActive: true,
+      };
+    case "stopped":
+      return {
+        shortLabel: "Stopped",
+        detailLabel: reasonText ? `Stopped (${reasonText})` : "Stopped by operator",
+        tone: "done",
+        isActive: false,
+      };
+    case "resumed": {
+      // Never infer Ready from resumed or memory; canonical runtime/model evidence owns readiness.
+      const mem = formatAgentLifecycleMemoryFreed(operation.memory);
+      if (mem) {
+        return {
+          shortLabel:
+            operation.action === "restart"
+              ? `Restarted · ${mem.shortLabel}`
+              : `Rebound · ${mem.shortLabel}`,
+          detailLabel:
+            operation.action === "restart"
+              ? `Restarted — ${mem.detailLabel}; awaiting live runtime evidence`
+              : `Session rebound — ${mem.detailLabel}; awaiting live runtime evidence`,
+          tone: "done",
+          isActive: false,
+        };
+      }
+      return {
+        shortLabel:
+          operation.action === "restart"
+            ? "Restarted — awaiting runtime"
+            : "Rebound — awaiting runtime",
+        detailLabel:
+          operation.action === "restart"
+            ? "Restarted — awaiting live runtime evidence"
+            : "Session rebound — awaiting live runtime evidence",
+        tone: "done",
+        isActive: false,
+      };
+    }
+    case "cancelled":
+      return {
+        shortLabel:
+          operation.reason === "superseded"
+            ? "Cancelled by Stop"
+            : `${actionTitle} cancelled`,
+        detailLabel: reasonText
+          ? `${actionTitle} cancelled (${reasonText})`
+          : `${actionTitle} cancelled`,
+        tone: "warn",
+        isActive: false,
+      };
+    case "unknown":
+      return {
+        shortLabel: `${actionTitle} outcome unknown`,
+        detailLabel: operation.error
+          ? `${actionTitle} outcome unknown: ${operation.error}`
+          : reasonText
+            ? `${actionTitle} outcome unknown (${reasonText}) — check runtime before retrying`
+            : `${actionTitle} outcome unknown — check runtime before retrying`,
+        tone: "warn",
+        isActive: false,
+      };
+    case "failed":
+      return {
+        shortLabel: `${actionTitle} failed`,
+        detailLabel: reasonText
+          ? `${actionTitle} failed: ${reasonText}`
+          : operation.error
+            ? `${actionTitle} failed: ${operation.error}`
+            : `${actionTitle} failed`,
+        tone: "error",
+        isActive: false,
+      };
+  }
+}
+
+export function parseLifecycleReceipt(value: unknown): RuntimeLifecycleReceipt {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("Invalid lifecycle receipt payload");
+  }
+  const wire = value as Record<string, unknown>;
+  if (!isValidLifecycleToken(wire.commandId)) {
+    throw new Error("Invalid lifecycle receipt commandId");
+  }
+  if (typeof wire.status !== "string" || !VALID_JOURNAL_STATUSES.has(wire.status)) {
+    throw new Error("Invalid lifecycle receipt status");
+  }
+  if (typeof wire.createdAt !== "number" || !Number.isSafeInteger(wire.createdAt)) {
+    throw new Error("Invalid lifecycle receipt createdAt");
+  }
+  if (typeof wire.revision !== "number" || !Number.isSafeInteger(wire.revision) || wire.revision < 0) {
+    throw new Error("Invalid lifecycle receipt revision");
+  }
+  if (typeof wire.seq !== "number" || !Number.isSafeInteger(wire.seq) || wire.seq < 0) {
+    throw new Error("Invalid lifecycle receipt seq");
+  }
+  const sessionId = wire.sessionId;
+  if (sessionId !== undefined && sessionId !== null && !isValidLifecycleToken(sessionId)) {
+    throw new Error("Invalid lifecycle receipt sessionId");
+  }
+  return {
+    commandId: wire.commandId,
+    status: wire.status as RuntimeLifecycleJournalStatus,
+    createdAt: wire.createdAt,
+    revision: wire.revision,
+    seq: wire.seq,
+    ...(typeof sessionId === "string" ? { sessionId } : {}),
+  };
+}
+
+export function parseLifecycleStatus(
+  value: unknown,
+  expected: {
+    commandId: string;
+    agentId: string;
+    sessionId: string;
+    action: RuntimeLifecycleAction;
+  },
+): RuntimeLifecycleStatus {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("Invalid lifecycle status payload");
+  }
+  const wire = value as Record<string, unknown>;
+  // Reject unexpected extra fields (including fabricated result / rss / memoryFreed).
+  const allowed = new Set([
+    "commandId",
+    "agentId",
+    "sessionId",
+    "action",
+    "phase",
+    "reason",
+    "memory",
+    "reboundIncarnation",
+    "revision",
+  ]);
+  for (const key of Object.keys(wire)) {
+    if (!allowed.has(key)) {
+      throw new Error(`Unexpected lifecycle status field: ${key}`);
+    }
+  }
+  if (wire.commandId !== expected.commandId) {
+    throw new Error("Lifecycle status commandId mismatch");
+  }
+  if (wire.agentId !== expected.agentId) {
+    throw new Error("Lifecycle status agentId mismatch");
+  }
+  if (wire.sessionId !== expected.sessionId) {
+    throw new Error("Lifecycle status sessionId mismatch");
+  }
+  if (
+    typeof wire.action !== "string" ||
+    !VALID_ACTIONS.has(wire.action) ||
+    wire.action !== expected.action
+  ) {
+    throw new Error("Lifecycle status action mismatch");
+  }
+  if (typeof wire.phase !== "string" || !VALID_PHASES.has(wire.phase)) {
+    throw new Error("Invalid lifecycle status phase");
+  }
+  if (
+    wire.reason !== undefined &&
+    wire.reason !== null &&
+    (typeof wire.reason !== "string" || !VALID_REASONS.has(wire.reason))
+  ) {
+    throw new Error("Invalid lifecycle status reason");
+  }
+  const memory =
+    wire.memory !== undefined && wire.memory !== null
+      ? parseLifecycleMemory(wire.memory)
+      : null;
+  const reboundIncarnation =
+    wire.reboundIncarnation !== undefined && wire.reboundIncarnation !== null
+      ? parseRuntimeIncarnation(wire.reboundIncarnation, "reboundIncarnation")
+      : null;
+  if (wire.action === "stop" && reboundIncarnation !== null) {
+    throw new Error("Stop lifecycle status cannot include reboundIncarnation");
+  }
+  if (
+    typeof wire.revision !== "number" ||
+    !Number.isSafeInteger(wire.revision) ||
+    wire.revision < 0
+  ) {
+    throw new Error("Invalid lifecycle status revision");
+  }
+  return {
+    commandId: wire.commandId,
+    agentId: wire.agentId,
+    sessionId: wire.sessionId,
+    action: wire.action as RuntimeLifecycleAction,
+    phase: wire.phase as RuntimeLifecyclePhase,
+    reason: (wire.reason ?? null) as RuntimeLifecycleReason | null,
+    ...(memory !== null ? { memory } : {}),
+    ...(reboundIncarnation !== null ? { reboundIncarnation } : {}),
+    revision: wire.revision,
+  };
+}
+
+export type LifecycleTransport = {
+  submit(args: {
+    agentId: string;
+    sessionId: string;
+    action: RuntimeLifecycleAction;
+    idempotencyKey: string;
+    expectedGatewayUrl: string;
+    expectedOperator?: {
+      localOperatorName: string;
+      localOperatorProject: string;
+    };
+    expectedSourceGeneration?: string;
+  }): Promise<unknown>;
+  readStatus(args: {
+    agentId: string;
+    commandId: string;
+    sessionId: string;
+    action: RuntimeLifecycleAction;
+    expectedGatewayUrl: string;
+    expectedOperator?: {
+      localOperatorName: string;
+      localOperatorProject: string;
+    };
+    expectedSourceGeneration?: string;
+  }): Promise<unknown>;
+};
+
+export type LifecycleAuthorityContext = {
+  authorityKey: string;
+  gatewayUrl: string;
+  expectedOperator?: {
+    localOperatorName: string;
+    localOperatorProject: string;
+  };
+  expectedSourceGeneration?: string;
+};
+
+type PollHandle = {
+  timer: ReturnType<typeof setTimeout> | null;
+  cancelled: boolean;
+  consecutiveErrors: number;
+};
+
+const ACTIVE_POLL_MS = 1_000;
+const WAITING_POLL_MS = 2_000;
+const MAX_CONSECUTIVE_POLL_ERRORS = 4;
+
+type RuntimeIncarnationEvidence = {
+  incarnationId: string | null;
+  incarnationStartedAt: number | null;
+  incarnationRevision: number;
+  live: boolean;
+  idle: boolean;
+  operatorStopped: boolean;
+  seq: number;
+};
+
+function runtimeIncarnationEvidenceOf(
+  runtime: NexusRuntime,
+  seq: number,
+): RuntimeIncarnationEvidence {
+  const validInc =
+    runtime.incarnation && isValidIncarnationId(runtime.incarnation.id)
+      ? runtime.incarnation
+      : null;
+  const rev =
+    typeof runtime.incarnationRevision === "number" &&
+    Number.isSafeInteger(runtime.incarnationRevision) &&
+    runtime.incarnationRevision > 0
+      ? runtime.incarnationRevision
+      : 0;
+  return {
+    incarnationId: validInc ? validInc.id : null,
+    incarnationStartedAt:
+      validInc && isNonNegativeSafeInteger(validInc.startedAt)
+        ? validInc.startedAt
+        : null,
+    incarnationRevision: rev,
+    live: isRuntimeLiveForLifecycle(null, runtime),
+    idle: isRuntimeAuthoritativeIdleForLifecycle(runtime),
+    operatorStopped: isOperatorStoppedRuntime(runtime),
+    seq,
+  };
+}
+
+export type ReconcileRuntimeOptions = {
+  /**
+   * Explicit provenance of the runtime rows:
+   * - `"watch"`: live exact-lane WebSocket watch (`runtime.snapshot` frames).
+   * - `"fleet"`: REST fleet poll (`GET /v1/runtimes`, complete or partial).
+   *
+   * When omitted, falls back to `authoritativeFleet === true ? "fleet" : "watch"`
+   * for backwards compatibility with callers that only pass `authoritativeFleet`.
+   */
+  source?: "watch" | "fleet";
+  /** Whether a `"fleet"` payload covers the full fleet (false for truncated REST). */
+  authoritativeFleet?: boolean;
+  /**
+   * Per-subscription witness identifier for `"watch"` observations (e.g. one
+   * mounted Conversation pane's runtime watch). Multiple panes watching the
+   * same target keep independent witnesses; retiring one never invalidates
+   * another active watch.
+   */
+  watchWitnessId?: string;
+};
+
+const DEFAULT_WATCH_WITNESS_ID = "__default__";
+
+/**
+ * Per-(gatewayUrl, agentId, sessionId) operator lifecycle controller.
+ * - Retains exact (agentId, sessionId, action) across 202 acceptance receipts.
+ * - Reuses the frozen Idempotency-Key on retry after uncertain acceptance (lost 202)
+ *   and polls an already-known commandId rather than minting a second operation.
+ * - Polls GET status with monotonic revision enforcement.
+ * - Allows Stop to preempt/supersede an active Restart without blocking.
+ * - Settles terminal `"resumed"` strictly on exact AID/SID + equality of
+ *   `status.reboundIncarnation.id` to the effective row's `incarnation.id`
+ *   plus authoritative native idle (`active === true && presence === "online"`),
+ *   tracking per-subscription live watch witnesses separately from REST fleet
+ *   polls so a delayed fleet `"online"` response cannot override a live exact
+ *   `"busy"` watch while retiring watch priority immediately on unmount,
+ *   disconnect, or row absence.
+ */
+export class AgentLifecycleTracker {
+  private readonly listeners = new Set<() => void>();
+  private readonly operations = new Map<string, AgentLifecycleOperation>();
+  private readonly settledResults = new Map<string, AgentLifecycleSettledResult>();
+  private readonly polls = new Map<string, PollHandle>();
+  private readonly watchWitnesses = new Map<string, Map<string, RuntimeIncarnationEvidence>>();
+  private readonly fleetEvidence = new Map<string, RuntimeIncarnationEvidence>();
+  private readonly seenIncarnationMaxRev = new Map<string, Map<string, number>>();
+  private evidenceSeq = 0;
+  private authorityKey: string | null = null;
+  private snapshotCache: ReadonlyMap<string, AgentLifecycleOperation> = new Map();
+
+  constructor(
+    private readonly transport: LifecycleTransport,
+    private readonly options: {
+      activePollMs?: number;
+      waitingPollMs?: number;
+      now?: () => number;
+      generateKey?: (action: RuntimeLifecycleAction) => string;
+      onTerminal?: (operation: AgentLifecycleOperation) => void;
+    } = {},
+  ) {}
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  };
+
+  getSnapshot = (): ReadonlyMap<string, AgentLifecycleOperation> => {
+    return this.snapshotCache;
+  };
+
+  getOperation(
+    gatewayUrl: string | null | undefined,
+    agentId: string | null | undefined,
+    sessionId: string | null | undefined,
+  ): AgentLifecycleOperation | null {
+    if (!gatewayUrl || !agentId || !sessionId) return null;
+    return (
+      this.operations.get(agentLifecycleTargetKey(gatewayUrl, agentId, sessionId)) ??
+      null
+    );
+  }
+
+  getSettledResult(
+    gatewayUrl: string | null | undefined,
+    agentId: string | null | undefined,
+    sessionId: string | null | undefined,
+  ): AgentLifecycleSettledResult | null {
+    if (!gatewayUrl || !agentId || !sessionId) return null;
+    return (
+      this.settledResults.get(agentLifecycleTargetKey(gatewayUrl, agentId, sessionId)) ??
+      null
+    );
+  }
+
+  clearSettledResult(
+    gatewayUrl: string,
+    agentId: string,
+    sessionId: string,
+  ): void {
+    const key = agentLifecycleTargetKey(gatewayUrl, agentId, sessionId);
+    if (this.settledResults.delete(key)) {
+      this.publish();
+    }
+  }
+
+  /** Cancel all pending polls and clear operations whenever Gateway/authority changes. */
+  syncAuthority(nextAuthorityKey: string | null): void {
+    if (this.authorityKey === nextAuthorityKey) return;
+    const hadAuthority = this.authorityKey !== null;
+    this.authorityKey = nextAuthorityKey;
+    if (hadAuthority || nextAuthorityKey === null) {
+      this.disposeAll();
+    }
+  }
+
+  private activeWatchEvidence(key: string): RuntimeIncarnationEvidence | undefined {
+    const witnesses = this.watchWitnesses.get(key);
+    if (!witnesses || witnesses.size === 0) return undefined;
+    let best: RuntimeIncarnationEvidence | undefined;
+    for (const ev of witnesses.values()) {
+      if (!best) {
+        best = ev;
+        continue;
+      }
+      if (ev.incarnationRevision > 0 && best.incarnationRevision > 0) {
+        if (ev.incarnationRevision > best.incarnationRevision) {
+          best = ev;
+          continue;
+        }
+        if (ev.incarnationRevision < best.incarnationRevision) {
+          continue;
+        }
+      }
+      if (ev.seq > best.seq) {
+        best = ev;
+      }
+    }
+    return best;
+  }
+
+  private recordSeenIncarnation(
+    key: string,
+    evidence: RuntimeIncarnationEvidence,
+  ): void {
+    if (!evidence.live || evidence.incarnationId === null) return;
+    let perTarget = this.seenIncarnationMaxRev.get(key);
+    if (!perTarget) {
+      perTarget = new Map<string, number>();
+      this.seenIncarnationMaxRev.set(key, perTarget);
+    }
+    const prev = perTarget.get(evidence.incarnationId) ?? 0;
+    if (evidence.incarnationRevision >= prev) {
+      perTarget.set(evidence.incarnationId, evidence.incarnationRevision);
+    }
+  }
+
+  /**
+   * Combine active exact-lane watch evidence and REST fleet poll evidence:
+   * - A strictly higher positive `incarnationRevision` always wins.
+   * - For the same live incarnation at equal (or unversioned) revision, an
+   *   active exact watch witness takes precedence over REST fleet polling
+   *   because presence transitions (`online <-> busy`) do not bump
+   *   `incarnationRevision`. Once all watch witnesses retire, fleet evidence
+   *   takes over immediately.
+   * - A live legacy row with omitted/zero revision and no incarnation cannot
+   *   downgrade a positive-revision live observation.
+   * - Otherwise (e.g. a newer non-live / operator-stopped row arriving after
+   *   a prior live observation), prefer the more recently observed channel.
+   */
+  private effectiveEvidence(key: string): RuntimeIncarnationEvidence | undefined {
+    const watch = this.activeWatchEvidence(key);
+    const fleet = this.fleetEvidence.get(key);
+    if (!watch) return fleet;
+    if (!fleet) return watch;
+
+    if (watch.incarnationRevision > 0 && fleet.incarnationRevision > 0) {
+      if (fleet.incarnationRevision > watch.incarnationRevision) return fleet;
+      if (watch.incarnationRevision > fleet.incarnationRevision) return watch;
+    }
+
+    if (
+      watch.live &&
+      fleet.live &&
+      watch.incarnationId !== null &&
+      watch.incarnationId === fleet.incarnationId
+    ) {
+      return watch;
+    }
+
+    if (
+      fleet.live &&
+      fleet.incarnationId === null &&
+      fleet.incarnationRevision === 0 &&
+      watch.incarnationRevision > 0
+    ) {
+      return watch;
+    }
+    if (
+      watch.live &&
+      watch.incarnationId === null &&
+      watch.incarnationRevision === 0 &&
+      fleet.incarnationRevision > 0
+    ) {
+      return fleet;
+    }
+
+    return fleet.seq > watch.seq ? fleet : watch;
+  }
+
+  private reconcileTargetState(key: string, now: () => number): boolean {
+    let changed = false;
+    const effective = this.effectiveEvidence(key);
+    const settled = this.settledResults.get(key);
+    if (settled && effective) {
+      const ownerRevoked =
+        effective.incarnationId === null &&
+        effective.incarnationRevision > 0 &&
+        effective.incarnationRevision > settled.incarnationRevision;
+      const replacedIncarnation =
+        effective.incarnationId !== null &&
+        effective.incarnationId !== settled.incarnationId;
+      if (!effective.live || replacedIncarnation || ownerRevoked) {
+        this.settledResults.delete(key);
+        changed = true;
+      }
+    }
+    const op = this.operations.get(key);
+    if (op && op.phase === "resumed" && op.reboundIncarnation) {
+      if (this.settleResumedIfMatched(key, op, effective, now)) {
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  private settleResumedIfMatched(
+    key: string,
+    op: AgentLifecycleOperation,
+    evidence: RuntimeIncarnationEvidence | undefined,
+    now: () => number,
+  ): boolean {
+    if (op.phase !== "resumed" || !op.reboundIncarnation || !evidence) {
+      return false;
+    }
+    this.recordSeenIncarnation(key, evidence);
+    if (evidence.idle && evidence.incarnationId === op.reboundIncarnation.id) {
+      this.operations.delete(key);
+      if (op.memory?.state === "available") {
+        this.settledResults.set(key, {
+          gatewayUrl: op.gatewayUrl,
+          agentId: op.agentId,
+          sessionId: op.sessionId,
+          action: op.action,
+          incarnationId: op.reboundIncarnation.id,
+          incarnationRevision: evidence.incarnationRevision,
+          memory: op.memory,
+          settledAt: now(),
+        });
+      } else {
+        this.settledResults.delete(key);
+      }
+      return true;
+    }
+    // Retire a superseded terminal "resumed" banner if the rebound incarnation
+    // was already observed live (whether during resuming or resumed) and the
+    // current canonical state is now stopped/non-live or owner-revoked at a
+    // higher revision, or superseded by a strictly newer incarnation birth.
+    const replacedByNewerIncarnation =
+      evidence.incarnationId !== null &&
+      evidence.incarnationId !== op.reboundIncarnation.id &&
+      evidence.incarnationStartedAt !== null &&
+      evidence.incarnationStartedAt > op.reboundIncarnation.startedAt;
+    const seenReboundRev = this.seenIncarnationMaxRev
+      .get(key)
+      ?.get(op.reboundIncarnation.id);
+    const reboundWasSeenLive = seenReboundRev !== undefined;
+    const ownerRevokedAfterRebound =
+      reboundWasSeenLive &&
+      evidence.incarnationId === null &&
+      evidence.incarnationRevision > 0 &&
+      evidence.incarnationRevision > seenReboundRev;
+    const stoppedAfterReboundLive =
+      reboundWasSeenLive &&
+      (!evidence.live || evidence.operatorStopped || ownerRevokedAfterRebound);
+    if (replacedByNewerIncarnation || stoppedAfterReboundLive) {
+      this.operations.delete(key);
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Retire one mounted runtime watch witness (on unmount, disconnect, outage,
+   * or accepted row absence) without disturbing any other active watch witness.
+   * Immediately re-reconciles affected targets against remaining evidence.
+   */
+  retireRuntimeWatchWitness(witnessId: string): void {
+    if (!witnessId) return;
+    const now = this.options.now ?? Date.now;
+    let changed = false;
+    for (const [key, witnesses] of Array.from(this.watchWitnesses.entries())) {
+      if (!witnesses.delete(witnessId)) continue;
+      if (witnesses.size === 0) {
+        this.watchWitnesses.delete(key);
+      }
+      if (this.reconcileTargetState(key, now)) {
+        changed = true;
+      }
+    }
+    if (changed) this.publish();
+  }
+
+  /**
+   * Reconcile terminal `"resumed"` banners and settled memory badges against
+   * canonical runtime incarnation evidence.
+   * - Distinguishes explicit `"watch"` vs `"fleet"` provenance separately from
+   *   `authoritativeFleet` completeness, so truncated REST polls cannot borrow
+   *   live watch priority.
+   * - Binds `"watch"` observations to per-subscription witnesses so retiring a
+   *   closed/disconnected watch releases equal-revision settlement to fleet
+   *   without invalidating another open pane's live watch.
+   * - Records observed live incarnations across all phases so an out-of-band
+   *   higher-revision stop before a delayed `"resumed"` status still retires
+   *   the superseded banner.
+   */
+  reconcileCanonicalRuntimes(
+    gatewayUrl: string | null | undefined,
+    runtimes: readonly NexusRuntime[],
+    options: ReconcileRuntimeOptions = {},
+  ): void {
+    const normalizedGateway = normalizeGatewayUrl(gatewayUrl ?? "");
+    if (!normalizedGateway) return;
+
+    const source: "watch" | "fleet" =
+      options.source ?? (options.authoritativeFleet === true ? "fleet" : "watch");
+    const isFleet = source === "fleet";
+    const witnessId = options.watchWitnessId ?? DEFAULT_WATCH_WITNESS_ID;
+
+    const now = this.options.now ?? Date.now;
+    let changed = false;
+    const touchedKeys = new Set<string>();
+
+    for (const row of runtimes) {
+      if (!row.agentId || !row.runtimeId) continue;
+      const rowKey = agentLifecycleTargetKey(
+        normalizedGateway,
+        row.agentId,
+        row.runtimeId,
+      );
+      touchedKeys.add(rowKey);
+      const nextEvidence = runtimeIncarnationEvidenceOf(row, ++this.evidenceSeq);
+
+      const prevChannel = isFleet
+        ? this.fleetEvidence.get(rowKey)
+        : this.watchWitnesses.get(rowKey)?.get(witnessId);
+      if (
+        prevChannel &&
+        prevChannel.incarnationRevision > 0 &&
+        nextEvidence.incarnationRevision > 0 &&
+        nextEvidence.incarnationRevision < prevChannel.incarnationRevision
+      ) {
+        continue;
+      }
+      const prevOther = isFleet
+        ? this.activeWatchEvidence(rowKey)
+        : this.fleetEvidence.get(rowKey);
+      if (
+        prevOther &&
+        prevOther.incarnationRevision > 0 &&
+        nextEvidence.incarnationRevision > 0 &&
+        nextEvidence.incarnationRevision < prevOther.incarnationRevision
+      ) {
+        continue;
+      }
+
+      this.recordSeenIncarnation(rowKey, nextEvidence);
+
+      if (isFleet) {
+        this.fleetEvidence.set(rowKey, nextEvidence);
+        // Retire stale watch witnesses when fleet observed a strictly higher
+        // positive incarnationRevision or a newer non-live transition.
+        const witnesses = this.watchWitnesses.get(rowKey);
+        if (witnesses) {
+          for (const [wid, wEv] of Array.from(witnesses.entries())) {
+            const supersededByRevision =
+              nextEvidence.incarnationRevision > 0 &&
+              wEv.incarnationRevision > 0 &&
+              nextEvidence.incarnationRevision > wEv.incarnationRevision;
+            const supersededByNonLive = !nextEvidence.live && wEv.live;
+            if (supersededByRevision || supersededByNonLive) {
+              witnesses.delete(wid);
+            }
+          }
+          if (witnesses.size === 0) {
+            this.watchWitnesses.delete(rowKey);
+          }
+        }
+      } else {
+        let witnesses = this.watchWitnesses.get(rowKey);
+        if (!witnesses) {
+          witnesses = new Map<string, RuntimeIncarnationEvidence>();
+          this.watchWitnesses.set(rowKey, witnesses);
+        }
+        witnesses.set(witnessId, nextEvidence);
+        // Retire stale fleet evidence when watch observed a strictly higher
+        // positive incarnationRevision or a newer non-live transition.
+        if (
+          prevOther &&
+          ((nextEvidence.incarnationRevision > 0 &&
+            prevOther.incarnationRevision > 0 &&
+            nextEvidence.incarnationRevision > prevOther.incarnationRevision) ||
+            (!nextEvidence.live && prevOther.live))
+        ) {
+          this.fleetEvidence.delete(rowKey);
+        }
+      }
+
+      if (this.reconcileTargetState(rowKey, now)) {
+        changed = true;
+      }
+    }
+
+    // For an explicit per-subscription watch witness, absence of a previously
+    // witnessed target on the same gateway retires that witness for the absent
+    // target without affecting other witnesses.
+    if (!isFleet && options.watchWitnessId) {
+      const gatewayPrefix = `${normalizedGateway}\u0000`;
+      for (const [key, witnesses] of Array.from(this.watchWitnesses.entries())) {
+        if (!key.startsWith(gatewayPrefix) || touchedKeys.has(key)) continue;
+        if (!witnesses.delete(witnessId)) continue;
+        if (witnesses.size === 0) {
+          this.watchWitnesses.delete(key);
+        }
+        if (this.reconcileTargetState(key, now)) {
+          changed = true;
+        }
+      }
+    }
+
+    if (changed) this.publish();
+  }
+
+  clearOperation(
+    gatewayUrl: string,
+    agentId: string,
+    sessionId: string,
+  ): void {
+    const key = agentLifecycleTargetKey(gatewayUrl, agentId, sessionId);
+    this.cancelPoll(key);
+    const removedOp = this.operations.delete(key);
+    const removedSettled = this.settledResults.delete(key);
+    if (removedOp || removedSettled) {
+      this.publish();
+    }
+  }
+
+  disposeAll(): void {
+    for (const key of Array.from(this.polls.keys())) {
+      this.cancelPoll(key);
+    }
+    this.watchWitnesses.clear();
+    this.fleetEvidence.clear();
+    this.seenIncarnationMaxRev.clear();
+    const hadAny = this.operations.size > 0 || this.settledResults.size > 0;
+    this.operations.clear();
+    this.settledResults.clear();
+    if (hadAny) {
+      this.publish();
+    }
+  }
+
+  async submit(
+    target: AgentLifecycleTarget,
+    action: RuntimeLifecycleAction,
+    context: LifecycleAuthorityContext,
+  ): Promise<AgentLifecycleOperation> {
+    this.syncAuthority(context.authorityKey);
+    const key = agentLifecycleTargetKey(
+      target.gatewayUrl,
+      target.agentId,
+      target.sessionId,
+    );
+    const existing = this.operations.get(key);
+    let reusedIdempotencyKey: string | null = null;
+    if (existing && isActiveLifecyclePhase(existing.phase)) {
+      // Only Stop may preempt an active Restart (independent of serial launch lane).
+      if (!(action === "stop" && existing.action === "restart")) {
+        return existing;
+      }
+      // Supersede the previous Restart poll cleanly before dispatching Stop.
+      this.cancelPoll(key);
+    } else if (existing && existing.phase === "unknown") {
+      if (action === "stop" && existing.action !== "stop") {
+        // Independent newer Stop preemption may mint its own fresh operation.
+        this.cancelPoll(key);
+      } else if (action === existing.action) {
+        if (existing.commandId !== null) {
+          // Already accepted with a known commandId: resume polling instead of
+          // minting a duplicate command.
+          this.startPolling(key, existing, context);
+          return existing;
+        }
+        // Lost 202 receipt after uncertain dispatch: retry the exact frozen
+        // request with the SAME Idempotency-Key so no second command is minted.
+        reusedIdempotencyKey = existing.idempotencyKey;
+        this.cancelPoll(key);
+      } else {
+        // Refuse a different non-Stop action while prior outcome is unconfirmed.
+        return existing;
+      }
+    } else {
+      this.cancelPoll(key);
+    }
+
+    const now = this.options.now ?? Date.now;
+    const idempotencyKey =
+      reusedIdempotencyKey ??
+      (this.options.generateKey ?? generateLifecycleIdempotencyKey)(action);
+
+    this.settledResults.delete(key);
+
+    const pending: AgentLifecycleOperation = {
+      gatewayUrl: target.gatewayUrl,
+      agentId: target.agentId,
+      sessionId: target.sessionId,
+      action,
+      idempotencyKey,
+      commandId: null,
+      receiptStatus: null,
+      phase: "queued",
+      reason: null,
+      memory: null,
+      reboundIncarnation: null,
+      revision: -1,
+      submitting: true,
+      error: null,
+      updatedAt: now(),
+    };
+    this.operations.set(key, pending);
+    this.publish();
+
+    let rawReceipt: unknown;
+    try {
+      rawReceipt = await this.transport.submit({
+        agentId: target.agentId,
+        sessionId: target.sessionId,
+        action,
+        idempotencyKey,
+        expectedGatewayUrl: target.gatewayUrl,
+        ...(context.expectedOperator
+          ? { expectedOperator: context.expectedOperator }
+          : {}),
+        ...(context.expectedSourceGeneration
+          ? { expectedSourceGeneration: context.expectedSourceGeneration }
+          : {}),
+      });
+    } catch (error) {
+      if (this.authorityKey !== context.authorityKey) {
+        return pending;
+      }
+      // Do not overwrite if a newer Stop superseded this request while in flight.
+      const current = this.operations.get(key);
+      if (!current || current.idempotencyKey !== idempotencyKey) {
+        return current ?? pending;
+      }
+      const message = error instanceof Error ? error.message : String(error ?? "Request failed");
+      const rejected =
+        /\b40[01349]\b|not_running|forbidden|unauthorized|Operator lifecycle authority required|Gateway session scope changed|Gateway operator changed|Sign-in is in progress|agent gateway no longer matches/i.test(
+          message,
+        );
+      const settled: AgentLifecycleOperation = {
+        ...current,
+        submitting: false,
+        phase: rejected ? "failed" : "unknown",
+        reason: rejected
+          ? /not_running/i.test(message)
+            ? "not_running"
+            : null
+          : "outcome_unconfirmed",
+        error: message,
+        updatedAt: now(),
+      };
+      this.operations.set(key, settled);
+      this.publish();
+      this.options.onTerminal?.(settled);
+      return settled;
+    }
+
+    if (this.authorityKey !== context.authorityKey) {
+      return pending;
+    }
+    const afterSubmit = this.operations.get(key);
+    if (!afterSubmit || afterSubmit.idempotencyKey !== idempotencyKey) {
+      return afterSubmit ?? pending;
+    }
+
+    let receipt: RuntimeLifecycleReceipt;
+    try {
+      receipt = parseLifecycleReceipt(rawReceipt);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const unknownOp: AgentLifecycleOperation = {
+        ...afterSubmit,
+        submitting: false,
+        phase: "unknown",
+        reason: "outcome_unconfirmed",
+        error: message,
+        updatedAt: now(),
+      };
+      this.operations.set(key, unknownOp);
+      this.publish();
+      this.options.onTerminal?.(unknownOp);
+      return unknownOp;
+    }
+
+    // Retain the original exact (agentId, sessionId, action) — never adopt a
+    // different sessionId from generic receipt or infer phase from receipt.status.
+    const accepted: AgentLifecycleOperation = {
+      ...afterSubmit,
+      commandId: receipt.commandId,
+      receiptStatus: receipt.status,
+      submitting: false,
+      error: null,
+      updatedAt: now(),
+    };
+    this.operations.set(key, accepted);
+    this.publish();
+
+    // Immediately poll GET status once, then continue polling until terminal.
+    this.startPolling(key, accepted, context);
+    return accepted;
+  }
+
+  private startPolling(
+    key: string,
+    accepted: AgentLifecycleOperation,
+    context: LifecycleAuthorityContext,
+  ): void {
+    this.cancelPoll(key);
+    if (!accepted.commandId) return;
+    const handle: PollHandle = {
+      timer: null,
+      cancelled: false,
+      consecutiveErrors: 0,
+    };
+    this.polls.set(key, handle);
+
+    const pollOnce = async (): Promise<void> => {
+      if (handle.cancelled || this.authorityKey !== context.authorityKey) {
+        return;
+      }
+      const current = this.operations.get(key);
+      if (
+        !current ||
+        current.commandId !== accepted.commandId ||
+        current.idempotencyKey !== accepted.idempotencyKey
+      ) {
+        return;
+      }
+
+      const now = this.options.now ?? Date.now;
+      try {
+        const rawStatus = await this.transport.readStatus({
+          agentId: current.agentId,
+          commandId: accepted.commandId!,
+          sessionId: current.sessionId,
+          action: current.action,
+          expectedGatewayUrl: current.gatewayUrl,
+          ...(context.expectedOperator
+            ? { expectedOperator: context.expectedOperator }
+            : {}),
+          ...(context.expectedSourceGeneration
+            ? { expectedSourceGeneration: context.expectedSourceGeneration }
+            : {}),
+        });
+        if (handle.cancelled || this.authorityKey !== context.authorityKey) {
+          return;
+        }
+        const latest = this.operations.get(key);
+        if (
+          !latest ||
+          latest.commandId !== accepted.commandId ||
+          latest.idempotencyKey !== accepted.idempotencyKey
+        ) {
+          return;
+        }
+
+        const status = parseLifecycleStatus(rawStatus, {
+          commandId: accepted.commandId!,
+          agentId: latest.agentId,
+          sessionId: latest.sessionId,
+          action: latest.action,
+        });
+        handle.consecutiveErrors = 0;
+
+        // Monotonic revision guard: ignore stale lower revisions.
+        if (status.revision < latest.revision) {
+          this.scheduleNext(key, handle, latest.phase, pollOnce);
+          return;
+        }
+
+        const next: AgentLifecycleOperation = {
+          ...latest,
+          phase: status.phase,
+          reason: status.reason ?? null,
+          memory: status.memory ?? null,
+          reboundIncarnation: status.reboundIncarnation ?? null,
+          revision: status.revision,
+          error: null,
+          updatedAt: now(),
+        };
+        this.operations.set(key, next);
+        // Handle reverse arrival ordering (e.g. cold Resume where the new
+        // incarnation arrived idle before the status poll returned "resumed").
+        if (next.phase === "resumed") {
+          this.settleResumedIfMatched(
+            key,
+            next,
+            this.effectiveEvidence(key),
+            now,
+          );
+        }
+        this.publish();
+
+        if (isTerminalLifecyclePhase(next.phase)) {
+          this.cancelPoll(key);
+          this.options.onTerminal?.(next);
+          return;
+        }
+        this.scheduleNext(key, handle, next.phase, pollOnce);
+      } catch (error) {
+        if (handle.cancelled || this.authorityKey !== context.authorityKey) {
+          return;
+        }
+        const latest = this.operations.get(key);
+        if (
+          !latest ||
+          latest.commandId !== accepted.commandId ||
+          latest.idempotencyKey !== accepted.idempotencyKey
+        ) {
+          return;
+        }
+        handle.consecutiveErrors += 1;
+        const message = error instanceof Error ? error.message : String(error);
+        const fatal =
+          /mismatch|unexpected lifecycle status field|invalid lifecycle status|40[134]/i.test(
+            message,
+          ) || handle.consecutiveErrors >= MAX_CONSECUTIVE_POLL_ERRORS;
+        if (fatal) {
+          this.cancelPoll(key);
+          const unknownOp: AgentLifecycleOperation = {
+            ...latest,
+            phase: "unknown",
+            reason: "outcome_unconfirmed",
+            error: message,
+            updatedAt: now(),
+          };
+          this.operations.set(key, unknownOp);
+          this.publish();
+          this.options.onTerminal?.(unknownOp);
+          return;
+        }
+        this.scheduleNext(key, handle, latest.phase, pollOnce);
+      }
+    };
+
+    void pollOnce();
+  }
+
+  private scheduleNext(
+    key: string,
+    handle: PollHandle,
+    phase: RuntimeLifecyclePhase,
+    pollOnce: () => Promise<void>,
+  ): void {
+    if (handle.cancelled || this.polls.get(key) !== handle) return;
+    const delay =
+      phase === "waiting_for_idle"
+        ? (this.options.waitingPollMs ?? WAITING_POLL_MS)
+        : (this.options.activePollMs ?? ACTIVE_POLL_MS);
+    handle.timer = setTimeout(() => {
+      handle.timer = null;
+      void pollOnce();
+    }, delay);
+  }
+
+  private cancelPoll(key: string): void {
+    const existing = this.polls.get(key);
+    if (!existing) return;
+    existing.cancelled = true;
+    if (existing.timer !== null) {
+      clearTimeout(existing.timer);
+      existing.timer = null;
+    }
+    this.polls.delete(key);
+  }
+
+  private publish(): void {
+    this.snapshotCache = new Map(this.operations);
+    for (const listener of this.listeners) {
+      listener();
+    }
+  }
+}

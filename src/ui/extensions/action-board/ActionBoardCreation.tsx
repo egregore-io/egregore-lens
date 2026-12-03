@@ -12,7 +12,7 @@ import { openTicket } from "./actionBoardTicketOpen";
 import "./action-board-creation.css";
 
 type TicketFields = Pick<DraftAction, "title"> & Partial<Pick<DraftAction,
-  "description" | "status" | "priority" | "labels" | "assignee" | "parent_id" | "trackId">>;
+  "description" | "status" | "priority" | "labels" | "assignee" | "parent_id" | "trackId" | "kind" | "idea">>;
 
 export function createBoardTicket(intent: BoardIntent, project: string, fields: TicketFields) {
   return dispatchBoardGesture(intent, () => {
@@ -56,7 +56,8 @@ function TicketForm({ scope, project, initialTrack, close }: {
   const columns = useActionColumns(scope);
   const delivery = useProjectCommentDelivery({ projectId: scope || null, assigneeId: null });
   const projectItems = items.filter(item => (item.egregoreProjectId || "") === scope);
-  const parents = projectItems.filter(item => !item.parent_id && isOpen(item));
+  // Ideas hold no subtasks (ruling 3): only records on the board can be a story.
+  const parents = projectItems.filter(item => !item.parent_id && !item.idea && isOpen(item));
   const tags = [...new Set(projectItems.flatMap(item => item.labels).filter(tag => !tag.startsWith("type:")))].sort();
   const assignees = new Map<string, DraftAction["assignee"]>();
   const ownerCounts = new Map<string, number>();

@@ -88,7 +88,7 @@ export function SessionSearchOverlay({
   const openSession = useCallback(
     (session: SessionMeta | undefined) => {
       if (!session) return;
-      close();
+      close({ restoreFocus: false });
       navigation.to({ kind: "session", sessionId: session.id });
     },
     [close, navigation],

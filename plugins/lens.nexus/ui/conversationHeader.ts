@@ -92,7 +92,8 @@ function conversationHeaderDescriptor(
   const sessionId = params.sessionId?.trim() ?? "";
   const gatewayUrl = params.gatewayUrl?.trim() ? params.gatewayUrl : "";
   if (!agentId || !sessionId || !gatewayUrl) return null;
-  const authority = { agentId, sessionId, gatewayUrl };
+  const node = params.node?.trim() ? params.node.trim().toLowerCase() : undefined;
+  const authority = { agentId, sessionId, gatewayUrl, ...(node ? { node } : {}) };
   if (!ui.laneSourceCurrent(authority)) return null;
   if (!rosterFromCapturedSource(ui.store.getSnapshot(), gatewayUrl)) return null;
   const member = ui.memberForAgent(target, authority);

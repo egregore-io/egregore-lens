@@ -90,6 +90,16 @@
     color: var(--lens-danger);
   }
 
+  .lens-job-role-tone--amber { color: var(--lens-project-amber); }
+  .lens-job-role-tone--pink { color: var(--lens-project-pink); }
+  .lens-job-role-tone--blue { color: var(--lens-project-blue); }
+  .lens-job-role-tone--indigo { color: var(--lens-project-indigo); }
+  .lens-job-role-tone--purple { color: var(--lens-project-purple); }
+  .lens-job-role-tone--green { color: var(--lens-project-green); }
+  .lens-job-role-tone--orange { color: var(--lens-project-orange); }
+  .lens-job-role-tone--red { color: var(--lens-project-red); }
+  .lens-job-role-tone--neutral { color: var(--lens-text-muted); }
+
   .lens-keyboard-hint {
     min-height: 20px;
     border: var(--lens-border-width) solid var(--lens-border-default);

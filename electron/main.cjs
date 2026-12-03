@@ -26,6 +26,10 @@ const { installBrowserGuestSecurity } = require("./browserGuestSecurity.cjs");
 const { createTerminalPtyHost } = require("./terminalPtyHost.cjs");
 const { PendingInvokeRegistry } = require("./pendingInvokes.cjs");
 const { installStorageFlush } = require("./storageFlush.cjs");
+const {
+  stopChildGracefully,
+  installGracefulBridgeQuit,
+} = require("./bridgeShutdown.cjs");
 const { openExternalWebUrl } = require("./openExternal.cjs");
 const { exportSlidesPdf } = require("./exportSlidesPdf.cjs");
 
@@ -72,10 +76,18 @@ class PythonBridge {
       maxPending: maxPendingBridgeInvokes,
     });
     this.child = null;
+    this.shuttingDown = false;
+    this.drainingPromise = null;
+  }
+
+  beginShutdown() {
+    if (this.shuttingDown) return;
+    this.shuttingDown = true;
+    this.pending.rejectAll(new Error("Python bridge shutting down"));
   }
 
   start() {
-    if (this.child) return;
+    if (this.shuttingDown || this.child) return false;
     const python = resolvePython();
     const env = {
       ...process.env,
@@ -90,7 +102,7 @@ class PythonBridge {
         .filter(Boolean)
         .join(path.delimiter),
     };
-    this.child = spawn(
+    const child = spawn(
       python,
       ["-m", "lens.electron_bridge"],
       {
@@ -99,37 +111,78 @@ class PythonBridge {
         stdio: ["pipe", "pipe", "pipe"],
       },
     );
+    this.child = child;
 
-    const stdout = readline.createInterface({ input: this.child.stdout });
-    stdout.on("line", (line) => this.#handleLine(line));
-    this.child.stderr.on("data", (chunk) => {
+    const stdout = readline.createInterface({ input: child.stdout });
+    stdout.on("line", (line) => {
+      if (this.child !== child) return;
+      this.#handleLine(line);
+    });
+    child.stderr.on("data", (chunk) => {
       process.stderr.write(`[lens-python] ${chunk}`);
     });
-    this.child.on("exit", (code, signal) => {
+    child.on("exit", (code, signal) => {
+      if (this.child !== child) return;
       this.pending.rejectAll(new Error(`Python bridge exited (${code ?? signal})`));
       this.child = null;
     });
-    this.child.on("error", (error) => {
+    child.on("error", (error) => {
+      if (this.child !== child) return;
       process.stderr.write(`[lens-python] failed to start bridge: ${error.message}\n`);
       this.pending.rejectAll(error);
       this.child = null;
     });
+    return true;
+  }
+
+  isRunning() {
+    return Boolean(
+      this.drainingPromise ||
+        (this.child &&
+          this.child.exitCode === null &&
+          this.child.signalCode === null),
+    );
   }
 
   stop() {
-    if (!this.child) return;
-    this.pending.rejectAll(new Error("Python bridge stopped"));
-    this.child.kill();
+    this.shuttingDown = true;
+    const child = this.child;
+    if (!child) return;
     this.child = null;
+    this.pending.rejectAll(new Error("Python bridge stopped"));
+    child.kill();
+  }
+
+  async stopGracefully(timeoutMs = 1500) {
+    this.shuttingDown = true;
+    if (this.drainingPromise) return this.drainingPromise;
+    const child = this.child;
+    this.child = null;
+    this.pending.rejectAll(new Error("Python bridge stopped"));
+    if (!child) return { forced: false, alreadyExited: true };
+    const drain = stopChildGracefully(child, { timeoutMs }).finally(() => {
+      if (this.drainingPromise === drain) {
+        this.drainingPromise = null;
+      }
+    });
+    this.drainingPromise = drain;
+    return drain;
   }
 
   invoke(command, args) {
+    if (this.shuttingDown) {
+      return Promise.reject(new Error("Python bridge is shutting down"));
+    }
     this.start();
+    const child = this.child;
+    if (!child) {
+      return Promise.reject(new Error("Python bridge is not running"));
+    }
     const id = this.nextId++;
     const payload = JSON.stringify({ type: "invoke", id, command, args });
     return new Promise((resolve, reject) => {
       if (!this.pending.register(id, command, resolve, reject)) return;
-      this.child.stdin.write(`${payload}\n`, "utf8", (error) => {
+      child.stdin.write(`${payload}\n`, "utf8", (error) => {
         if (!error) return;
         this.pending.reject(id, error);
       });
@@ -526,9 +579,7 @@ app.on("activate", () => {
   }
 });
 
-app.on("before-quit", () => {
-  bridge.stop();
-});
+installGracefulBridgeQuit({ app, bridge });
 
 app.on("will-quit", () => {
   void artifactServers.stopAll();

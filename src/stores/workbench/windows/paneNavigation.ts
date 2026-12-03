@@ -2,7 +2,6 @@ import { useCallback, useMemo } from "react";
 import {
   createPaneInputForContribution,
   defaultPaneIdForContribution,
-  findActiveWorkbenchPane,
   getPaneContribution,
   paneContributionIdForPane,
   type OpenPaneInput,
@@ -11,7 +10,6 @@ import {
 } from "@/ui/workbench/protocol";
 import { surfaceKindForContribution } from "@/ui/workbench/surfaces/surfacePaneIds";
 import { useLayoutPort } from "@/stores/workbench/layout";
-import { useWindowPort } from "./windowStore";
 import type { NavProvenance } from "@/ui/workbench/contracts/conformanceGate";
 
 export type OpenPaneContributionOptions = {
@@ -37,11 +35,15 @@ export type PaneNavigation = {
 };
 
 export function usePaneNavigation(): PaneNavigation {
-  const windows = useWindowPort();
   const layout = useLayoutPort();
+  const leftPanes = layout.state.regions.left.leftPanes ?? [];
+  const activeLeftPaneId = layout.state.regions.left.activeLeftPaneId ?? null;
   const activePane = useMemo(
-    () => findActiveWorkbenchPane(windows),
-    [windows.activePaneId, windows.slots],
+    () =>
+      leftPanes.find((pane) => pane.id === activeLeftPaneId) ??
+      leftPanes[0] ??
+      null,
+    [activeLeftPaneId, leftPanes],
   );
   const activePaneContributionId = activePane
     ? paneContributionIdForPane(activePane)
@@ -49,21 +51,19 @@ export function usePaneNavigation(): PaneNavigation {
 
   const focusContributionPane = useCallback(
     (contributionId: string) => {
-      windows.focusPane(defaultPaneIdForContribution(contributionId));
+      layout.focusLeftRailPane?.(defaultPaneIdForContribution(contributionId));
     },
-    [windows],
+    [layout],
   );
 
   const closeActivePane = useCallback(() => {
     if (!activePane) return false;
     // Pinned panes (projects rail, explorer) are permanent chrome — ambient
-    // evictions (navigation's "close the active app-page pane") must never
-    // take them down. Clicking a rail item makes the rail the ACTIVE pane, so
-    // without this guard the very next navigation closed the projects rail.
+    // evictions must never take them down.
     if (activePane.pinned) return false;
-    windows.closePane(activePane.id);
+    layout.closeLeftRailPanes?.([activePane.id]);
     return true;
-  }, [activePane, windows]);
+  }, [activePane, layout]);
 
   const closeActivePaneIfContributionId = useCallback(
     (contributionIds: readonly string[], fallbackContributionId?: string) => {
@@ -72,13 +72,13 @@ export function usePaneNavigation(): PaneNavigation {
         activePaneContributionId &&
         contributionIds.includes(activePaneContributionId)
       ) {
-        windows.closePane(activePane.id);
+        layout.closeLeftRailPanes?.([activePane.id]);
         return true;
       }
       if (fallbackContributionId) focusContributionPane(fallbackContributionId);
       return false;
     },
-    [activePane, activePaneContributionId, focusContributionPane, windows],
+    [activePane, activePaneContributionId, focusContributionPane, layout],
   );
 
   const openContributionPane = useCallback(
@@ -86,14 +86,7 @@ export function usePaneNavigation(): PaneNavigation {
       const input = createPaneInputForContribution(contributionId);
       if (!input) return null;
       if (input.slot === "main") {
-        // Main is a surface region — window panes there render nowhere.
-        // Native-surface contributions open as their own kind; everything
-        // else rides the generic "page" surface with its contribution id.
         const kind = surfaceKindForContribution(contributionId) ?? "page";
-        // The contribution's declared header inset must ride the open so the
-        // frame offsets the page below the header; without it every native app
-        // page (settings, agents, profiles, scaffolds, extensions) renders
-        // UNDER the header — the overlap the conformance gate exists to stop.
         const contrib = getPaneContribution(contributionId);
         const headerInset = contrib?.headerInset;
         const detachable = contrib?.detachable;
@@ -121,9 +114,9 @@ export function usePaneNavigation(): PaneNavigation {
           ...options.params,
         },
       };
-      return windows.openPane(paneInput);
+      return layout.openLeftRailPanes?.([paneInput])[0] ?? null;
     },
-    [layout, windows],
+    [layout],
   );
 
   return useMemo(

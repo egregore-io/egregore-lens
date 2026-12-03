@@ -15,6 +15,7 @@ import {
   type NexusAgentLaunchResult,
 } from "../model";
 import { HarnessMark } from "../shared";
+import { launchBootLine, launchFirstPrompt } from "../roleDriver";
 
 const HARNESSES: readonly LaunchableHarness[] = [
   "claude",
@@ -63,7 +64,10 @@ export function NewAgentModal({
       ...(role.trim() ? { role: role.trim() } : {}),
       ...(cwd.trim() ? { cwd: cwd.trim() } : {}),
       ...(project.trim() ? { project: project.trim() } : {}),
-      ...(prompt.trim() ? { initialPrompt: prompt.trim() } : {}),
+      // R-012: the launch's first prompt starts with the one boot line naming
+      // the skills to load; a typed prompt follows it in the same launch, so
+      // it reaches exactly this agent and is never lost after launch.
+      initialPrompt: launchFirstPrompt(launchBootLine(project), prompt),
       ...(headless ? { headless: true } : {}),
     } satisfies NexusAgentLaunchArgs;
     try {

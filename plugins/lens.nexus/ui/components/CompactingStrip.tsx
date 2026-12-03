@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Check, Mail } from "lucide-react";
 import {
   isLivePresence,
+  isLocalityCompatibleRuntime,
   type NexusMember,
   type NexusRuntime,
 } from "../model";
@@ -67,15 +68,17 @@ export function isRuntimeCompactionLive(options: {
   return true;
 }
 
-/** Resolve the exact runtime row for a member by strict `(agentId, runtimeId)` authority. */
+/** Resolve the exact runtime row for a member by strict `(agentId, runtimeId, locality)` authority. */
 export function findExactRuntimeForMember(
   runtimes: readonly NexusRuntime[] | null | undefined,
-  member: Pick<NexusMember, "agentId" | "sessionId" | "name"> | null | undefined,
+  member: Pick<NexusMember, "agentId" | "sessionId" | "name" | "remote" | "node"> | null | undefined,
 ): NexusRuntime | null {
   if (!runtimes?.length || !member) return null;
+  const scopedRuntimes = runtimes.filter((row) => isLocalityCompatibleRuntime(member, row));
+  if (scopedRuntimes.length === 0) return null;
   if (member.agentId && member.sessionId) {
     return (
-      runtimes.find(
+      scopedRuntimes.find(
         (row) =>
           row.agentId === member.agentId &&
           row.runtimeId === member.sessionId,
@@ -83,7 +86,7 @@ export function findExactRuntimeForMember(
     );
   }
   return (
-    runtimes.find(
+    scopedRuntimes.find(
       (row) => !row.agentId && !row.runtimeId && row.name === member.name,
     ) ?? null
   );

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import inspect
 import re
+import sys
 from abc import ABC
 from functools import wraps
 from typing import Any, Callable
@@ -75,6 +76,22 @@ def register_command(fn: Callable) -> Callable:
     return fn
 
 
+#: Process-local command store used before Egregore boots; merged into
+#: ``egregore.appspace.current.store`` on first ``configure_egregore_appspace()``.
+_LAZY_STORE: dict[str, Any] = {}
+
+
+def _sync_lazy_store_to_egregore() -> None:
+    if not _LAZY_STORE:
+        return
+    from egregore import appspace as egregore_appspace
+
+    current = getattr(egregore_appspace, "current", None)
+    if current is not None and isinstance(getattr(current, "store", None), dict):
+        current.store.update(_LAZY_STORE)
+        _LAZY_STORE.clear()
+
+
 class CommandService(ABC):
     """Base for every command-exposing service.
 
@@ -87,13 +104,21 @@ class CommandService(ABC):
     # --- appspace access for every command (no scattered `from egregore import appspace`) ---
     @property
     def appspace(self) -> Any:
-        from egregore import appspace  # lazy: the runtime imports cold; egregore boots on use
+        from lens.appspace import configure_egregore_appspace
 
-        return appspace.current
+        return configure_egregore_appspace()
 
     @property
     def store(self) -> dict[str, Any]:
-        return self.appspace.store
+        import lens.appspace as lens_appspace
+
+        if lens_appspace.is_egregore_configured():
+            eg_appspace = sys.modules.get("egregore.appspace") or sys.modules.get("egregore.core.appspace")
+            current = getattr(eg_appspace, "current", None) if eg_appspace is not None else None
+            if current is not None and isinstance(getattr(current, "store", None), dict):
+                return current.store
+        lens_appspace.register_on_egregore_configured(_sync_lazy_store_to_egregore)
+        return _LAZY_STORE
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)

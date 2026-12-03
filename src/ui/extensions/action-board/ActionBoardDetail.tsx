@@ -51,10 +51,11 @@ import type { DraftField } from "./actionBoardDraft";
 import { revealBlock } from "./ActionBoardExpand";
 import { TicketTags, CopyAlias, Field, Pill, SelectField, StatusRing, statusTone } from "./ActionBoardShared";
 import {
-  CARD_SUBTASKS_SHOWN, SUBTASKS_SHOWN, TaskCriteria, TaskCut, TaskDescription, TaskMetaLine, TaskPath, TaskSubtasks,
+  CARD_SUBTASKS_SHOWN, SUBTASKS_SHOWN, TaskCriteria, TaskCut, TaskDescription, TaskMetaLine, TaskSubtasks,
   TaskTextField, TaskTitleField, type TaskOwnerControl,
 } from "./ActionBoardTaskOpen";
 import { ActionBoardAssociations, hasDraggedFilePath, LENS_FILE_PATH_MIME } from "./ActionBoardAssociations";
+import { TicketStoryStrip } from "./TicketStoryStrip";
 
 const DRAFT_FIELD_LABEL: Partial<Record<DraftField, string>> = {
   title: "Title",
@@ -139,6 +140,7 @@ export function ActionDetail({
   onEdit,
   onCancel,
   onStatusChange,
+  onMoveToIdeas = null,
   conflicts = [],
   deleteState = { phase: "idle", error: null },
   dirty,
@@ -153,6 +155,7 @@ export function ActionDetail({
   projectNameById,
   projects,
   saveError = null,
+  notice = null,
   selected,
   tracks = [],
   tracksUnavailable = false,
@@ -217,6 +220,13 @@ export function ActionDetail({
   onCancel: () => void;
   /** A pick from the status menu, with the intent taken when that menu opened. */
   onStatusChange: (status: ActionStatus, opened: BoardIntent) => void;
+  /**
+   * Move to Ideas from the ticket's own status menu (the row and card menus'
+   * action). `unsentReply` reads, at the moment it is called, whether this
+   * card's Discussion or Updates composer holds text not yet sent. Absent:
+   * not offered.
+   */
+  onMoveToIdeas?: ((opened: BoardIntent, unsentReply: () => boolean) => void) | null;
   /** User-owned fields another writer changed, with that writer's value. */
   conflicts?: ReadonlyArray<{ field: DraftField; otherValue: unknown }>;
   deleteState?: ActionDeleteState;
@@ -233,6 +243,8 @@ export function ActionDetail({
   projects: ProjectMeta[];
   /** The backend's refusal of the last save, already worded. */
   saveError?: string | null;
+  /** A quiet outcome to show on the ticket (Move to Ideas landed). */
+  notice?: string | null;
   selected: ActionItem | null;
   /** Every project's tracks; the field offers the draft's project's only. */
   tracks?: readonly ActionTrack[];
@@ -256,6 +268,12 @@ export function ActionDetail({
   const showHeader = showHeading || (form && placement !== "card");
   const [tab, setTab] = useState("Details");
   const [fileDropActive, setFileDropActive] = useState(false);
+  // The Discussion and Updates composers keep their drafts in their own
+  // mount: a reply typed and not sent is lost if this card closes, so Move to
+  // Ideas asks here (live) before it closes the card.
+  const discussionRef = useRef<HTMLDivElement>(null);
+  const unsentReply = () =>
+    Array.from(discussionRef.current?.querySelectorAll("textarea") ?? []).some((field) => field.value.trim() !== "");
   const [fileDropRequest, setFileDropRequest] = useState<{ path: string; nonce: number } | null>(null);
   const detailRef = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
@@ -307,6 +325,7 @@ export function ActionDetail({
         (track) => track.state === "active" || track.id === draft.trackId,
       )
     : [];
+  const storedProject = stored.egregoreProjectId ? projectNameById.get(stored.egregoreProjectId) ?? null : null;
   const storedTrack = tracks.find(track => track.id === stored.trackId && track.project_id === stored.egregoreProjectId);
   const trackKnown = !draft.trackId || trackOptions.some((track) => track.id === draft.trackId);
   // The stored task, not the unsaved draft, is what the threads are about.
@@ -355,7 +374,9 @@ export function ActionDetail({
       <div className="u-stack u-min-h-0">
         <div className="lens-board-detail-header" hidden={!showHeader}>
           {/* A task on its own: its story is the first line, above its title (the mock-up, screen 10). */}
-          {depth === 0 && showHeading && !form ? <TaskPath path={path} progress={pathProgress} onOpen={(item) => onOpenTask?.(item)} /> : null}
+          {depth === 0 && showHeading && !form && path.length ? (
+            <TicketStoryStrip ticketId={selected.id} path={path} progress={pathProgress} onOpen={(item) => onOpenTask?.(item)} />
+          ) : null}
           <div className="lens-board-detail-header-row u-row" data-inline-controls={!showHeading || undefined}>
             {showHeading && showBack && (
               <IconButton
@@ -391,6 +412,11 @@ export function ActionDetail({
           {saveError ? (
             <p className="lens-board-detail-error" role="alert">
               {saveError}
+            </p>
+          ) : null}
+          {notice ? (
+            <p className="lens-board-detail-notice" role="status">
+              {notice}
             </p>
           ) : null}
           {editing && conflicts.length ? (
@@ -797,7 +823,15 @@ export function ActionDetail({
                 status={stored.status}
                 busy={changingStatus || pendingSave || closeAction.busy}
                 metadata={placement === "companion" ? <>
+                  {/* The ticket's project and due date sit with its status (v27, C-121). */}
+                  {storedProject ? <span className="lens-task-chip" title={`Project: ${storedProject}`}>{storedProject}</span> : null}
                   {storedTrack && <span className="lens-task-chip">{storedTrack.name}</span>}
+                  {stored.dueDate ? (
+                    <span className="lens-task-chip" title={`Due ${stored.dueDate}`}>
+                      <CalendarDays aria-hidden="true" className="lens-project-action-glyph" />
+                      <span>Due {stored.dueDate}</span>
+                    </span>
+                  ) : null}
                   <TicketTags item={selected} />
                 </> : undefined}
                 editBusy={changingStatus || closeAction.busy}
@@ -805,6 +839,7 @@ export function ActionDetail({
                 dirty={dirty && !form && !inPlace}
                 owner={ownerControl}
                 onStatusChange={onStatusChange}
+                onMoveToIdeas={onMoveToIdeas ? (opened) => onMoveToIdeas(opened, unsentReply) : null}
                 onOpenOwn={depth > 0 && onOpenOwn && selected.ref ? () => onOpenOwn(selected) : null}
                 onEdit={() => {
                   setTab("Details");
@@ -933,7 +968,7 @@ export function ActionDetail({
                 {sections?.documents ? <div className="lens-task-section" data-section="documents">{sections.documents}</div> : null}
                 {sections?.related ? <div className="lens-task-section" data-section="related">{sections.related}</div> : null}
                 {sections?.updates ? <div className="lens-task-section" data-section="updates">{sections.updates}</div> : null}
-                <div className="lens-task-col-discussion">
+                <div className="lens-task-col-discussion" ref={discussionRef}>
                   <ActionBoardUpdates item={selected} />
                   <ActionBoardDiscussion
                     initialThreadRef={initialThreadRef}

@@ -6,6 +6,7 @@ import {
   useRef,
   type ReactNode,
 } from "react";
+import { extensionSubViewFor, hasExtensionSubView, requestExtensionSubView } from "./extensionSubView";
 import { useStore } from "zustand";
 import {
   isSlotStateAllowed,
@@ -38,6 +39,7 @@ import {
   cardinalOccupant,
   chatPaneBindingEquals,
   egregoreSessionChatBinding,
+  findCrossRegionMatch,
   findSurfaceRegion,
   regionHasExclusiveOccupant,
   surfaceIdsInTree,
@@ -260,12 +262,15 @@ function extensionSurfaceMatchesEntry(
 function liveLocationOfSurface(
   state: WorkbenchLayoutState,
   surface: SurfaceInstance,
+  includeFloating = true,
 ): MountedExtensionMatch | null {
-  const overlay = state.floating.find(
-    (candidate) => candidate.ref.surfaceId === surface.id,
-  );
-  if (overlay) {
-    return { placement: "floating", overlayId: overlay.id, surface };
+  if (includeFloating) {
+    const overlay = state.floating.find(
+      (candidate) => candidate.ref.surfaceId === surface.id,
+    );
+    if (overlay) {
+      return { placement: "floating", overlayId: overlay.id, surface };
+    }
   }
   const regionId = findSurfaceRegion(state, surface.id);
   if (regionId) {
@@ -293,11 +298,13 @@ function findMountedExtensionSurface(
     chatBinding?: ChatPaneBinding;
   },
   deterministicSurfaceId?: string,
+  options?: { includeFloating?: boolean },
 ): MountedExtensionMatch | null {
+  const includeFloating = options?.includeFloating ?? true;
   if (entry.surfaceId) {
     const direct = state.surfaces[entry.surfaceId];
     if (extensionSurfaceMatchesEntry(direct, entry)) {
-      const located = liveLocationOfSurface(state, direct);
+      const located = liveLocationOfSurface(state, direct, includeFloating);
       if (located) return located;
     }
   }
@@ -305,18 +312,76 @@ function findMountedExtensionSurface(
     if (deterministicSurfaceId && deterministicSurfaceId !== entry.surfaceId) {
       const direct = state.surfaces[deterministicSurfaceId];
       if (extensionSurfaceMatchesEntry(direct, entry)) {
-        const located = liveLocationOfSurface(state, direct);
+        const located = liveLocationOfSurface(state, direct, includeFloating);
         if (located) return located;
+      }
+    }
+    if (deterministicSurfaceId) {
+      const isRemappedSlotOwner = (
+        surface: SurfaceInstance | undefined,
+      ): surface is SurfaceInstance =>
+        extensionSurfaceMatchesEntry(surface, entry) &&
+        surface.remappedFromSurfaceId === deterministicSurfaceId;
+
+      for (const surface of Object.values(state.surfaces)) {
+        if (!isRemappedSlotOwner(surface)) continue;
+        const located = liveLocationOfSurface(state, surface, false);
+        if (located) return located;
+      }
+      if (includeFloating) {
+        for (const overlay of state.floating) {
+          const candidate = state.surfaces[overlay.ref.surfaceId];
+          if (isRemappedSlotOwner(candidate)) {
+            return { placement: "floating", overlayId: overlay.id, surface: candidate };
+          }
+        }
       }
     }
     return null;
   }
   for (const surface of Object.values(state.surfaces)) {
     if (!extensionSurfaceMatchesEntry(surface, entry)) continue;
-    const located = liveLocationOfSurface(state, surface);
+    const located = liveLocationOfSurface(state, surface, includeFloating);
     if (located) return located;
   }
   return null;
+}
+
+function resolvesToFloatingExtensionSurface(
+  state: WorkbenchLayoutState,
+  ref: ViewRef,
+): boolean {
+  if (ref.kind !== "extension-surface") return false;
+  const inputs = buildExtensionSurfaceOpenInputs({
+    extensionId: ref.extensionId,
+    surfaceId: ref.extensionSurfaceId,
+    params: ref.params,
+    title: ref.title,
+    ...(ref.paneContextBinding
+      ? { paneContextBinding: ref.paneContextBinding }
+      : {}),
+    ...(ref.chatBinding
+      ? { chatBinding: ref.chatBinding, regionAffinity: "main" }
+      : {}),
+  });
+  const deterministicMainId =
+    !ref.chatBinding && inputs[0]?.regionAffinity === "main"
+      ? inputs[0].surfaceId
+      : undefined;
+  const mounted = findMountedExtensionSurface(state, ref, deterministicMainId);
+  if (mounted?.placement === "floating") return true;
+  if (!mounted && inputs[0]) {
+    const crossRegion = findCrossRegionMatch(state, inputs[0]);
+    if (
+      crossRegion &&
+      state.floating.some(
+        (overlay) => overlay.ref.surfaceId === crossRegion.surface.id,
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function focusMainChat(
@@ -330,6 +395,7 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
   const layout = useLayoutPort();
   const layoutRef = useRef(layout);
   layoutRef.current = layout;
+  const navigatingHistoryRef = useRef(false);
   const sessionChrome = useSessionChromePort();
   const panes = usePaneNavigation();
 
@@ -356,6 +422,7 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
         loadSession: sessionChrome.loadSession,
         resolveExtensionSurfaceTitle: (extensionId, extensionSurfaceId) =>
           getExtensionSurface(extensionId, extensionSurfaceId)?.surface.label,
+        requestExtensionSubView,
         openExtensionSurface: (entry) => {
           const inputs = buildExtensionSurfaceOpenInputs({
             extensionId: entry.extensionId,
@@ -369,6 +436,7 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
               ? { chatBinding: entry.chatBinding, regionAffinity: "main" }
               : {}),
           });
+          const isHistoryNav = navigatingHistoryRef.current;
           const deterministicMainId =
             !entry.chatBinding && inputs[0]?.regionAffinity === "main"
               ? inputs[0].surfaceId
@@ -377,6 +445,7 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
             layout.state,
             entry,
             deterministicMainId,
+            { includeFloating: !isHistoryNav },
           );
           const wantsMain =
             Boolean(entry.chatBinding) ||
@@ -398,7 +467,7 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
             if (mounted.placement === "floating") {
               if (!refreshesThroughOpen) {
                 layout.focusFloatingSurface(mounted.overlayId);
-                return;
+                return mounted.surface.id;
               }
             } else {
               if (mounted.regionId !== "main" && wantsMain) {
@@ -415,7 +484,7 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
                 if (canMoveToMain) {
                   layout.moveSurface(mounted.surface.id, "main");
                   if (!refreshesThroughOpen) {
-                    return;
+                    return mounted.surface.id;
                   }
                 } else {
                   if (
@@ -425,7 +494,7 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
                     layout.restoreRegion(mounted.regionId);
                   }
                   layout.focusSurface(mounted.surface.id);
-                  return;
+                  return mounted.surface.id;
                 }
               } else if (!refreshesThroughOpen) {
                 if (
@@ -436,17 +505,18 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
                   layout.restoreRegion(mounted.regionId);
                 }
                 layout.focusSurface(mounted.surface.id);
-                return;
+                return mounted.surface.id;
               }
             }
           }
 
-          if (inputs.length === 0) return;
-          if (!entry.chatBinding && inputs[0]!.regionAffinity !== "main") return;
+          if (inputs.length === 0) return undefined;
+          if (!entry.chatBinding && inputs[0]!.regionAffinity !== "main") return undefined;
 
           const navInputs = inputs.map((input, index) => ({
             ...input,
             ...(index === 0 && mounted ? { surfaceId: mounted.surface.id } : {}),
+            ...(index === 0 && isHistoryNav ? { ignoreFloatingMatch: true } : {}),
             ...(index === 0 && entry.chatBinding
               ? { regionAffinity: "main" as const, placement: "tab" as const }
               : {}),
@@ -457,6 +527,7 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
             layout.openSurface(input);
           }
           if (navInputs.length > 1) layout.focusSurface(openedId);
+          return openedId;
         },
         openAppPage: (page) => {
           panes.openContributionPane(page, {
@@ -550,6 +621,8 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
       activePage,
       marketplaceSubView: subViewForPage(marketplaceSubView, activePage),
       paramPolicy: buildParamPolicy,
+      extensionSubView: (surfaceInstanceId) => extensionSubViewFor(surfaceInstanceId),
+      extensionSubViewSeat: hasExtensionSubView,
       ...overrides,
     };
   }
@@ -692,10 +765,31 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo<Navigation>(
     () => ({
-      to: (ref) => store.getState().actions.openView(ref, effects),
+      to: (ref) => {
+        if (resolvesToFloatingExtensionSurface(layout.state, ref)) {
+          // Float-only focus/refresh leaves center unchanged — keep it out of center history.
+          effects.enterView(ref);
+          return;
+        }
+        store.getState().actions.openView(ref, effects);
+      },
       record: (ref) => store.getState().actions.record(ref),
-      back: () => store.getState().actions.navigate(-1, effects),
-      forward: () => store.getState().actions.navigate(1, effects),
+      back: () => {
+        navigatingHistoryRef.current = true;
+        try {
+          store.getState().actions.navigate(-1, effects);
+        } finally {
+          navigatingHistoryRef.current = false;
+        }
+      },
+      forward: () => {
+        navigatingHistoryRef.current = true;
+        try {
+          store.getState().actions.navigate(1, effects);
+        } finally {
+          navigatingHistoryRef.current = false;
+        }
+      },
       reconcile: () => {
         // Derive the current ViewRef using the existing nullable deriveViewState
         // (the strict-throwing variant is Task 4). No-ops when there is no

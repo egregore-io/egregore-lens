@@ -210,3 +210,50 @@ def test_cancelled_close_still_reaps_owned_unstarted_cli(tmp_path):
                     pass
 
     asyncio.run(scenario())
+
+
+def test_subprocess_terminal_sets_initial_winsize_and_emits_resize_events():
+    async def scenario():
+        emitted = []
+        attach = await SubprocessTerminalAttach.spawn(
+            [
+                sys.executable,
+                "-I",
+                "-S",
+                "-c",
+                "import os, time; s = os.get_terminal_size(0); os.write(1, f'{s.columns}x{s.lines}\\r\\n'.encode()); time.sleep(30)",
+            ],
+            emitted.append,
+            "cli-sized",
+            cols=110,
+            rows=34,
+        )
+        pid = attach._pid
+        try:
+            await asyncio.sleep(0.05)
+            assert emitted == [], "initial resize/output must wait for start()"
+            await attach.start()
+            for _ in range(100):
+                if any(e["kind"] == "output" for e in emitted):
+                    break
+                await asyncio.sleep(0.005)
+            assert emitted[0]["kind"] == "resize"
+            assert (emitted[0]["cols"], emitted[0]["rows"]) == (110, 34)
+            outputs = b"".join(
+                base64.b64decode(e["chunk"]) for e in emitted if e["kind"] == "output"
+            )
+            assert b"110x34" in outputs
+
+            await attach.write_resize(132, 42)
+            resizes = [e for e in emitted if e["kind"] == "resize"]
+            assert (resizes[-1]["cols"], resizes[-1]["rows"]) == (132, 42)
+            assert os.get_terminal_size(attach._fd) == os.terminal_size((132, 42))
+        finally:
+            await attach.close()
+            if pid:
+                try:
+                    await asyncio.to_thread(os.waitpid, pid, 0)
+                except ChildProcessError:
+                    pass
+
+    asyncio.run(scenario())

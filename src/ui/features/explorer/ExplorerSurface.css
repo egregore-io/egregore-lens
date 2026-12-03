@@ -26,7 +26,8 @@
   overflow: hidden;
 }
 
-.explorer-tree-resize-handle {
+.explorer-tree-resize-handle,
+.explorer-comments-resize-handle {
   width: 10px;
   min-width: 10px;
   height: 100%;
@@ -35,7 +36,8 @@
   background: transparent;
 }
 
-.explorer-tree-resize-handle::after {
+.explorer-tree-resize-handle::after,
+.explorer-comments-resize-handle::after {
   inset-block: 0;
   left: 50%;
   width: 1px;
@@ -272,51 +274,76 @@
 .file-preview-body {
   position: relative;
   display: grid;
-  grid-template-columns:
-    minmax(0, 1fr)
-    10px
-    minmax(180px, var(--explorer-tree-width, 320px));
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
   min-width: 0;
   min-height: 0;
   overflow: hidden;
 }
 
-.file-preview-body[data-file-tree-open="false"] {
+/* Independent left seat (Tree or Versions) and right seat (Comments) so all
+   three can sit side-by-side in wide view (v27 B-179, B-194, B-202). */
+.file-preview-body[data-left-pane-open="true"][data-comments-pane-open="false"] {
+  grid-template-columns:
+    minmax(180px, var(--explorer-tree-width, 220px))
+    10px
+    minmax(0, 1fr);
+}
+
+.file-preview-body[data-left-pane-open="false"][data-comments-pane-open="true"] {
+  grid-template-columns:
+    minmax(0, 1fr)
+    10px
+    minmax(220px, var(--explorer-comments-width, clamp(15rem, 34%, 24rem)));
+}
+
+.file-preview-body[data-left-pane-open="true"][data-comments-pane-open="true"] {
+  grid-template-columns:
+    minmax(180px, var(--explorer-tree-width, 220px))
+    10px
+    minmax(0, 1fr)
+    10px
+    minmax(220px, var(--explorer-comments-width, clamp(15rem, 30%, 22rem)));
+}
+
+.file-preview-body[data-left-pane-open="false"][data-comments-pane-open="false"] {
   grid-template-columns: minmax(0, 1fr);
 }
 
-/* File history is a temporary, full-surface chooser. Keeping it beside the
-   file makes a narrow Files pane collapse the actual content to a few glyphs. */
-.file-preview-body[data-version-history-open="true"] {
-  grid-template-columns: minmax(0, 1fr);
-}
+/* At narrow width, left tree/versions becomes an overlay drawer and comments
+   reflows cleanly beneath the document so the file stays readable (B-179). */
+@container file-viewer (max-width: 48rem) {
+  .file-preview-body[data-left-pane-open="true"][data-comments-pane-open="false"],
+  .file-preview-body[data-left-pane-open="true"][data-comments-pane-open="true"] {
+    grid-template-columns: minmax(0, 1fr);
+  }
 
-.file-preview-body[data-version-history-open="true"] > .file-preview-main,
-.file-preview-body[data-version-history-open="true"] > .explorer-tree-resize-handle {
-  display: none;
-}
+  .file-preview-body[data-left-pane-open="true"] > .explorer-tree-resize-handle {
+    display: none;
+  }
 
-.file-preview-body[data-version-history-open="true"] > .file-version-rail {
-  grid-column: 1;
-}
+  .file-preview-body[data-left-pane-open="true"] > .file-tree-pane,
+  .file-preview-body[data-left-pane-open="true"] > .file-version-rail {
+    position: absolute;
+    z-index: 8;
+    inset-block: 0;
+    inset-inline-start: 0;
+    width: min(260px, 84%);
+    border-right: var(--lens-border-width) solid var(--lens-border-subtle);
+    box-shadow: var(--lens-plate-lift);
+  }
 
-/* The comment panel beside a narrow reader (the side panel, about 570 px):
-   side by side, neither column is wide enough to read, so the panel reflows
-   under the document. Both keep the full width; the panel grows with its
-   threads up to 45% of the height and scrolls as a pane past that, and the
-   document keeps the rest. Wider readers keep the panel beside the text. */
-@container file-viewer (max-width: 44rem) {
-  .file-preview-body:has(> .lens-file-comment-panel) {
+  .file-preview-body[data-left-pane-open="false"][data-comments-pane-open="true"],
+  .file-preview-body[data-left-pane-open="true"][data-comments-pane-open="true"] {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr) fit-content(45%);
   }
 
-  .file-preview-body:has(> .lens-file-comment-panel) > .explorer-tree-resize-handle {
+  .file-preview-body[data-comments-pane-open="true"] > .explorer-comments-resize-handle {
     display: none;
   }
 
-  .file-preview-body:has(> .lens-file-comment-panel) > .lens-file-comment-panel {
+  .file-preview-body[data-comments-pane-open="true"] > .lens-file-comment-panel {
     border-top: var(--lens-border-width) solid var(--lens-border-subtle);
   }
 }
@@ -1417,8 +1444,10 @@
 }
 
 /* Surface frame (docs/contracts/surface-frame.md): where the frame row draws
-   the file's Read | Edit, the viewer's own switch drops out of its mode bar. */
-.file-viewer[data-frame-owns-mode="true"] .file-mode-switch[aria-label="File mode"] {
+   the file's Read | Edit and folds Preview placement into ⋯, the viewer's own
+   fallback switches drop out visually. */
+.file-viewer[data-frame-owns-mode="true"] .file-mode-switch[aria-label="File mode"],
+.file-viewer[data-frame-owns-mode="true"] .file-mode-placement {
   display: none;
 }
 
@@ -1433,6 +1462,129 @@
 /* With its Read | Edit in the frame row, a mode bar left with nothing to
    show drops out instead of standing empty. */
 .file-viewer[data-frame-owns-mode="true"]
-  .file-mode-bar:not(:has(.file-mode-switch:not([aria-label="File mode"]), .file-readonly-reason, .file-comments-changes-toggle, .file-review-toggle)) {
+  .file-mode-bar:not(:has(.file-mode-switch:not([aria-label="File mode"]), .file-readonly-reason, .file-comments-changes-toggle, .file-comments-toggle, .file-versions-toggle, .file-review-toggle)) {
   display: none;
+}
+
+.file-comments-count {
+  display: inline-flex;
+  min-width: 16px;
+  height: 16px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  background: var(--lens-accent-wash);
+  color: var(--lens-accent);
+  font-size: 10px;
+  font-weight: 600;
+  padding-inline: 4px;
+}
+
+.file-preview-status-bar {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--lens-space-3);
+}
+
+.file-preview-status-left {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--lens-font-code);
+}
+
+.file-preview-status-right {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: var(--lens-space-2);
+  white-space: nowrap;
+}
+
+.lens-file-comment-overview-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--lens-space-3);
+}
+
+.lens-file-comment-overview-empty {
+  margin: 0;
+  color: var(--lens-text-muted);
+  font-size: var(--lens-text-xs);
+  line-height: 1.5;
+}
+
+.lens-file-comment-overview-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--lens-space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.lens-file-comment-overview-item {
+  display: flex;
+  width: 100%;
+  flex-direction: column;
+  gap: 4px;
+  border: var(--lens-border-width) solid var(--lens-border-subtle);
+  border-radius: var(--lens-radius-sm);
+  background: var(--lens-bg-secondary);
+  padding: var(--lens-space-2);
+  color: var(--lens-text-primary);
+  cursor: pointer;
+  text-align: left;
+}
+
+.lens-file-comment-overview-item:hover {
+  border-color: var(--lens-accent);
+  background: var(--lens-accent-wash);
+}
+
+.lens-file-comment-overview-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--lens-space-2);
+  color: var(--lens-text-muted);
+  font-size: var(--lens-text-micro);
+}
+
+.lens-file-comment-overview-excerpt {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  color: var(--lens-text-secondary);
+  font-size: var(--lens-text-xs);
+  line-height: 1.4;
+}
+
+.file-preview-tab-leading {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  padding-inline-end: var(--lens-space-1);
+}
+
+.file-toolbar-inline-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--lens-space-1);
+  flex: none;
+}
+
+.file-toolbar-inline-tools .file-mode-switch {
+  flex: none;
+}
+
+@container file-viewer (max-width: 44rem) {
+  .file-toolbar-inline-tools .file-mode-option span:not(.file-comments-count) {
+    display: none;
+  }
 }

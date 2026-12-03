@@ -125,7 +125,23 @@ function parseHtmlOpenTag(
   return { tag, selfClosing };
 }
 
-function updateOpaqueHtmlStack(span: string, stack: string[]): void {
+/**
+ * Every raw HTML tag in one parsed HTML node, in order, applied to an opaque
+ * region stack (the source pass's own decision, for `remarkReferences`).
+ */
+export function applyRawHtmlToOpaqueStack(html: string, stack: string[]): void {
+  for (const match of html.matchAll(new RegExp(HTML_TAG_SPAN, "g"))) {
+    updateOpaqueHtmlStack(match[0], stack);
+  }
+}
+
+/** The bytes of a bare path token at the start of `text` (up to its first stopper). */
+export function barePathTokenStart(text: string): string {
+  return /^[^\s`<>"'\u201c\u2018\u201d\u2019\u00bb]*/.exec(text)?.[0] ?? "";
+}
+
+/** One raw HTML tag or comment: whether a link/code region opens or closes (HTML5 rules). Shared with `remarkReferences`. */
+export function updateOpaqueHtmlStack(span: string, stack: string[]): void {
   if (span.startsWith("<!--")) return;
   const close = HTML_CLOSE_TAG_RE.exec(span);
   if (close) {
@@ -151,11 +167,30 @@ const MARKDOWN_PROTECTED_SPAN_RE = new RegExp(
 );
 const BARE_LOCAL_PATH_RE =
   /(^|[\s([<{'"\u201c\u2018])(\/[^\s`<>"'\u201c\u2018\u201d\u2019\u00bb]+(?:[>"'\u201d\u2019\u00bb]+[),.;:!?\]}]*)?)/g;
+
+/**
+ * On the Markdown SOURCE a `*`, `_`, `~` or `|` touching a path may be a
+ * delimiter (emphasis, strikethrough, a table cell) or a filename byte; only
+ * the parsed tree knows. Such a token is left for the parsed pass
+ * (`remarkReferences`), which sees real delimiters already removed: it never
+ * guesses, so a closing `**` is never linked and `/repo/draft_` is never
+ * shortened to `/repo/draft`.
+ */
+function sourceDelimiterAmbiguous(candidate: string): boolean {
+  return /[*|]/.test(candidate) || /[_~]$/.test(candidate);
+}
+
+/** In parsed text a `*` or `|` in a path is literal and not a file a reader opens: left as text. */
+function parsedPathUnlinkable(candidate: string): boolean {
+  return /[*|]/.test(candidate);
+}
 export interface BareLocalFilePathMatch {
   start: number;
   end: number;
   path: string;
   trailingPunct: string;
+  /** Where the written token ends in the text (after any punctuation not kept). */
+  tokenEnd: number;
 }
 
 export function localizeMarkdownFileUrls(content: string): string {
@@ -245,7 +280,8 @@ export function scanBareLocalFilePaths(text: string): BareLocalFilePathMatch[] {
     const prefix = match[1] ?? "";
     const token = match[2] ?? "";
     const [candidate, rawTrailing] = splitTrailingPathPunctuation(token);
-    if (!shouldLinkifyBareLocalPath(candidate)) continue;
+    // Parsed text: delimiters are already gone, so what is left is spelled.
+    if (parsedPathUnlinkable(token) || !shouldLinkifyBareLocalPath(candidate)) continue;
     const trailingPunct = sanitizeTrailingPathPunctuation(rawTrailing.slice(0, 16)) ?? "";
     const start = fullStart + prefix.length;
     matches.push({
@@ -253,6 +289,7 @@ export function scanBareLocalFilePaths(text: string): BareLocalFilePathMatch[] {
       end: start + candidate.length + trailingPunct.length,
       path: candidate,
       trailingPunct,
+      tokenEnd: start + token.length,
     });
   }
   return matches;
@@ -308,7 +345,7 @@ function linkifyPlainTextLocalPaths(text: string, provenance: boolean): string {
   BARE_LOCAL_PATH_RE.lastIndex = 0;
   return text.replace(BARE_LOCAL_PATH_RE, (full, prefix: string, token: string) => {
     const [candidate, suffix] = splitTrailingPathPunctuation(token);
-    if (!shouldLinkifyBareLocalPath(candidate)) return full;
+    if (sourceDelimiterAmbiguous(candidate) || !shouldLinkifyBareLocalPath(candidate)) return full;
     const title = provenance ? ` "${BARE_PATH_TITLE_PREFIX}"` : "";
     return `${prefix}[${escapeMarkdownLinkText(candidate)}](${escapeMarkdownLinkDestination(candidate)}${title})${suffix}`;
   });

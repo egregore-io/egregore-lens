@@ -1,5 +1,6 @@
 import { AppearancePage } from "./AppearancePage";
 import { ArchivedChatsPage } from "./ArchivedChatsPage";
+import { JobRolesPage } from "./JobRolesPage";
 import { PluginsSettings } from "./PluginsSettings";
 import {
   ContextExplorerSettingsPage,
@@ -16,10 +17,24 @@ export const nativeSettingsRenderers = {
   archived: ArchivedChatsPage,
   context: ContextExplorerSettingsPage,
   experimental: ExperimentalPage,
+  "job-roles": JobRolesPage,
   plugins: PluginsSettings,
 } as const;
 
 const nativeSettingsContributions: readonly SettingsContribution[] = [
+  {
+    id: "core.job-roles",
+    owner: "core",
+    title: "Job roles",
+    description:
+      "Roles describe what an agent is for. They never limit what it can do.",
+    category: "core",
+    keywords: ["job roles", "roles", "agents", "metadata"],
+    route: { pageId: "job-roles" },
+    rail: { label: "Job roles", icon: "job-roles", order: 32 },
+    dataBoundary: { kind: "local" },
+    render: { componentId: "job-roles" },
+  },
   {
     id: "core.plugins",
     owner: "core",

@@ -9,15 +9,24 @@ import { useSyncExternalStore } from "react";
 export interface BrowserUrlOpenRequest {
   url: string;
   nonce: number;
+  /** Optional exact Browser surface ID when the caller revealed a specific seat. */
+  targetSurfaceId?: string;
 }
 
 let pending: BrowserUrlOpenRequest | null = null;
 let nonce = 0;
 const listeners = new Set<() => void>();
 
-export function requestBrowserUrlOpen(url: string): void {
+export function requestBrowserUrlOpen(
+  url: string,
+  options?: { targetSurfaceId?: string },
+): void {
   nonce += 1;
-  pending = { nonce, url };
+  pending = {
+    nonce,
+    url,
+    ...(options?.targetSurfaceId ? { targetSurfaceId: options.targetSurfaceId } : {}),
+  };
   for (const listener of listeners) listener();
 }
 

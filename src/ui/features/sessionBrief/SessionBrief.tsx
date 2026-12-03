@@ -1,10 +1,6 @@
 import { useEffect, useState } from "react";
 import type { CSSProperties } from "react";
-import { Users } from "lucide-react";
-import {
-  formatSubagentElapsed,
-  formatSubagentsRunningLabel,
-} from "@/ui/features/subagents";
+import { formatSubagentElapsed } from "@/ui/features/subagents";
 import {
   Button,
   DropdownMenu,
@@ -61,27 +57,33 @@ export function SessionBrief({
   useEffect(() => {
     if (initialTab) setTab(initialTab);
   }, [initialTab]);
-  const liveSubagentCount = !contract.members
-    ? contract.tasks.subagents.filter((task) => task.live).length
-    : 0;
-  const liveTaskCount =
-    contract.tasks.subagents.filter((task) => task.live).length +
-    contract.tasks.background.filter((task) => task.live).length;
+  const liveSubagents = !contract.members
+    ? contract.tasks.subagents.filter((task) => task.live)
+    : [];
+  const nonLiveTaskCount =
+    contract.tasks.subagents.filter((task) => !task.live).length +
+    contract.tasks.background.length;
+  const showLiveTurnCard = !contract.members;
+  const hasTasksTab = Boolean(contract.members) || nonLiveTaskCount > 0;
   const tabTwoLabel = contract.members ? "Members" : "Tasks";
   const tabTwoCount = contract.members
     ? contract.members.rows.length
-    : liveTaskCount;
+    : nonLiveTaskCount;
   const tabItems = [
     {
       id: "drilldown",
       label: (
-        <TabLabel label="Drill down" count={contract.drilldown.latest.length} />
+        <TabLabel label="Artifacts" count={contract.drilldown.latest.length} />
       ),
     },
-    { id: "tasks", label: <TabLabel label={tabTwoLabel} count={tabTwoCount} /> },
-    { id: "session", label: <TabLabel label="Session" /> },
+    ...(hasTasksTab
+      ? [{ id: "tasks", label: <TabLabel label={tabTwoLabel} count={tabTwoCount} /> }]
+      : []),
     { id: "details", label: <TabLabel label="Details" /> },
+    { id: "session", label: <TabLabel label="Session" /> },
   ];
+  const compactFn =
+    contract.context.kind !== "traffic" ? contract.context.compact : undefined;
 
   if (scaffold) {
     return (
@@ -107,21 +109,19 @@ export function SessionBrief({
       ) : null}
       <div className="lens-brief-body">
         <SessionBriefHero contract={contract} />
-        {contract.telemetry && <TelemetrySummary telemetry={contract.telemetry} />}
-        <ContextStrip context={contract.context} actionsOnly={Boolean(contract.telemetry)} />
-        {liveSubagentCount > 0 ? (
-          <button
-            type="button"
-            className="lens-subagents-trigger lens-brief-subagents-bar"
-            data-variant="bar"
-            data-testid="session-brief-subagents-bar"
-            onClick={() => setTab("tasks")}
-          >
-            <Users className="lens-subagents-icon" aria-hidden="true" />
-            <span className="lens-subagents-trigger-label">
-              {formatSubagentsRunningLabel(liveSubagentCount)}
-            </span>
-          </button>
+        {contract.telemetry ? (
+          <TelemetrySummary
+            telemetry={contract.telemetry}
+            onCompact={compactFn}
+          />
+        ) : (
+          <ContextStrip context={contract.context} />
+        )}
+        {showLiveTurnCard ? (
+          <LiveTurnCard
+            live={contract.drilldown.live}
+            subagents={liveSubagents}
+          />
         ) : null}
         <TabStrip
           className="lens-brief-tabs"
@@ -130,7 +130,10 @@ export function SessionBrief({
           onSelect={(id) => setTab(id as SessionBriefTab)}
         />
         {tab === "drilldown" ? (
-          <DrilldownTab drilldown={contract.drilldown} />
+          <DrilldownTab
+            drilldown={contract.drilldown}
+            hideLiveHeader={showLiveTurnCard}
+          />
         ) : tab === "tasks" && contract.members ? (
           <MembersTab members={contract.members} />
         ) : tab === "tasks" ? (
@@ -154,6 +157,90 @@ function TabLabel({ label, count }: { label: string; count?: number }) {
   );
 }
 
+function LiveTurnCard({
+  live,
+  subagents,
+}: {
+  live?: SessionBriefContract["drilldown"]["live"];
+  subagents: readonly SessionBriefTaskRow[];
+}) {
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    if (subagents.length === 0) return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 1_000);
+    return () => window.clearInterval(id);
+  }, [subagents.length]);
+
+  const active = Boolean(live || subagents.length > 0);
+  return (
+    <section
+      className="lens-brief-live-card"
+      data-live={active ? "true" : "false"}
+      data-testid="session-brief-live-turn"
+      aria-label="Live turn"
+    >
+      <div className="lens-brief-live-head">
+        <span className="lens-brief-live-title">Live turn</span>
+        {live?.turnNumber != null ? (
+          <span className="lens-brief-live-turn-num">{`Turn ${live.turnNumber}`}</span>
+        ) : null}
+      </div>
+      <div className="lens-brief-live-status">
+        <span
+          className="lens-brief-livedot"
+          data-live={active ? "true" : "false"}
+          aria-hidden="true"
+        />
+        <span className="lens-brief-live-label">
+          {live?.label ?? (subagents.length > 0 ? "Running subagents" : "Idle")}
+        </span>
+      </div>
+      {subagents.length > 0 ? (
+        <div className="lens-brief-live-subagents" data-testid="session-brief-live-subagents">
+          {subagents.map((row) => {
+            const expanded = expandedId === row.id;
+            return (
+              <div key={row.id} className="lens-brief-live-subagent">
+                <button
+                  type="button"
+                  className="lens-brief-live-subagent-btn"
+                  aria-expanded={expanded}
+                  onClick={() => setExpandedId((prev) => (prev === row.id ? null : row.id))}
+                >
+                  <span className="lens-brief-livedot" data-live="true" aria-hidden="true" />
+                  <span className="lens-brief-live-subagent-name">{row.label}</span>
+                  {row.model ? (
+                    <span className="lens-brief-live-subagent-role">{row.model}</span>
+                  ) : null}
+                  <span className="lens-brief-live-subagent-elapsed">
+                    {formatSubagentElapsed(row.startedAt, nowMs)}
+                  </span>
+                </button>
+                {expanded ? (
+                  <div className="lens-brief-live-subagent-detail">
+                    {row.detail ? (
+                      <div className="lens-brief-live-subagent-task">{row.detail}</div>
+                    ) : (
+                      <div className="lens-brief-live-subagent-task">Active subagent task</div>
+                    )}
+                    {row.stop ? (
+                      <Button variant="outline" size="xs" onClick={() => void row.stop!()}>
+                        Stop
+                      </Button>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+            );
+          })}
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
 // --- hero (wire .hero) ------------------------------------------------------
 
 function SessionBriefHero({ contract }: { contract: SessionBriefContract }) {
@@ -172,9 +259,12 @@ function SessionBriefHero({ contract }: { contract: SessionBriefContract }) {
     <div className="lens-brief-hero">
       <SessionBriefAvatar avatar={contract.hero.avatar} />
       <div className="lens-brief-hero-stack">
-        <span className="lens-brief-hero-name">{contract.hero.name}</span>
-        <div className="lens-brief-hero-meta">
-          <span className="lens-brief-meta-row">
+        <div className="lens-brief-hero-l1">
+          <span className="lens-brief-hero-name">{contract.hero.name}</span>
+          <span
+            className="lens-brief-hero-status"
+            title={contract.hero.status.title ?? contract.hero.status.label}
+          >
             <span
               className="lens-brief-dot"
               data-state={contract.hero.status.state}
@@ -182,6 +272,19 @@ function SessionBriefHero({ contract }: { contract: SessionBriefContract }) {
             />
             {contract.hero.status.label}
           </span>
+        </div>
+        <div className="lens-brief-hero-meta">
+          {contract.hero.role || contract.hero.provenance.title ? (
+            <span className="lens-brief-meta-row lens-brief-hero-subline">
+              {contract.hero.role ? <span>{contract.hero.role}</span> : null}
+              {contract.hero.role && contract.hero.provenance.title ? (
+                <span aria-hidden="true">·</span>
+              ) : null}
+              {contract.hero.provenance.title ? (
+                <span>{contract.hero.provenance.title}</span>
+              ) : null}
+            </span>
+          ) : null}
           {model ? (
             <span className="lens-brief-meta-row">
               <span className="lens-brief-k">Model</span>
@@ -377,8 +480,10 @@ function ContextStrip({ context, actionsOnly = false }: { context: SessionBriefC
 
 function DrilldownTab({
   drilldown,
+  hideLiveHeader = false,
 }: {
   drilldown: SessionBriefContract["drilldown"];
+  hideLiveHeader?: boolean;
 }) {
   const [query, setQuery] = useState("");
   const [history, setHistory] = useState(drilldown.history.initial);
@@ -439,42 +544,43 @@ function DrilldownTab({
         </button>
       ) : null}
 
-      <div className="lens-brief-current">
-        <div className="lens-brief-current-head">
-          <span
-            className="lens-brief-livedot"
-            data-live={drilldown.live ? "true" : "false"}
-            aria-hidden="true"
-          />
-          <span className="lens-brief-micro">Latest</span>
-          <span className="lens-brief-current-scope">current turn</span>
-          {drilldown.latestAt != null ? (
-            <span className="lens-brief-when">{ago(drilldown.latestAt)}</span>
-          ) : null}
-        </div>
-        {drilldown.live ? (
-          <div className="lens-brief-current-live">
-            {drilldown.live.label}
-            {drilldown.live.startedAt != null ? (
-              <span className="lens-brief-meta-right">
-                {elapsed(drilldown.live.startedAt)}
-              </span>
+      {!hideLiveHeader || drilldown.latest.length > 0 ? (
+        <div className="lens-brief-current">
+          <div className="lens-brief-current-head">
+            <span
+              className="lens-brief-livedot"
+              data-live={drilldown.live ? "true" : "false"}
+              aria-hidden="true"
+            />
+            <span className="lens-brief-micro">Latest</span>
+            <span className="lens-brief-current-scope">current turn</span>
+            {drilldown.latestAt != null ? (
+              <span className="lens-brief-when">{ago(drilldown.latestAt)}</span>
             ) : null}
           </div>
-        ) : null}
-        <ArtifactCards
-          artifacts={drilldown.latest}
-          empty={drilldown.latestEmpty ?? "No fresh artifacts."}
-          inTray
-        />
-      </div>
+          {!hideLiveHeader && drilldown.live ? (
+            <div className="lens-brief-current-live">
+              {drilldown.live.label}
+            </div>
+          ) : null}
+          <ArtifactCards
+            artifacts={drilldown.latest}
+            empty={drilldown.latestEmpty ?? "No fresh artifacts."}
+            inTray
+          />
+        </div>
+      ) : null}
 
       <div className="lens-brief-search">
         <span aria-hidden="true">⌕</span>
         <Input
           value={query}
           onChange={(event) => setQuery(event.target.value)}
-          placeholder={`Search artifacts made in this session… (${totalArtifacts})`}
+          placeholder={
+            totalArtifacts > 0
+              ? `Filter artifacts… (${totalArtifacts})`
+              : "Filter artifacts…"
+          }
         />
       </div>
 
@@ -1078,7 +1184,11 @@ function KrowRows({ rows }: { rows: readonly SessionBriefDetailRow[] }) {
       {rows.map((row) => (
         <div key={row.label} className="lens-brief-krow">
           <span className="lens-brief-k">{row.label}</span>
-          <Value value={row.value} mono={row.mono} />
+          {row.node ? (
+            <span className="lens-brief-krow-node">{row.node}</span>
+          ) : (
+            <Value value={row.value} mono={row.mono} />
+          )}
           {row.action ? <ActionButton action={row.action} /> : null}
         </div>
       ))}

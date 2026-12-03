@@ -30,7 +30,7 @@ export function Composer({
   return (
     <div className="lens-composer-root u-min-w-0">
       <div className="lens-chat-bar-column lens-composer-column u-stack">
-        <AuxiliaryChatBar actionBand={actionBand} noticeBand={noticeBand}>
+        <AuxiliaryChatBar actionBand={actionBand} noticeBand={noticeBand} showWorkingState>
           <div className="lens-docked-composer lens-composer-shell u-stack u-relative">
             <ComposerInput defaultValue={defaultValue} onChange={onChange} draftStore={draftStore} />
           </div>

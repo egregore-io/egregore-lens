@@ -165,6 +165,8 @@ def read_scaffold_state(
     whose scaffolds aren't loaded). Egregore imported lazily.
     """
     import lens.appspace as appspace
+
+    appspace.configure_egregore_appspace()
     from egregore.core.appspace.state import resolve_state_manager
 
     from lens.json_safety import to_jsonable

@@ -65,4 +65,10 @@
     font-size: var(--lens-text-sm);
     color: var(--lens-text-muted);
   }
+
+  /* T-970: the Terminal card waits while the project folder is being read. */
+  .lens-new-pane-card:disabled {
+    cursor: progress;
+    opacity: 0.6;
+  }
 }

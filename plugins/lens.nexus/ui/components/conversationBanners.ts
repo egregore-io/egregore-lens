@@ -31,6 +31,30 @@ export function formatRecordingWarningBanner(warning: string): {
   return { primary: RECORDING_PAUSED_PREFIX, detail: trimmed };
 }
 
+export function recordingWarningErrorDetail(formatted: {
+  primary: string;
+  detail: string | null;
+}): string {
+  if (formatted.detail) return formatted.detail;
+  const trimmed = formatted.primary.trim();
+  const normPrefix = normalizeBannerText(RECORDING_PAUSED_PREFIX);
+  if (normalizeBannerText(trimmed) === normPrefix) {
+    return trimmed;
+  }
+  const withoutStdPrefix =
+    /^recording paused\s*[—:-]\s*saved history remains available\.?(?:\s*[—:-]\s*|\s+)(.+)$/i.exec(
+      trimmed,
+    );
+  if (withoutStdPrefix?.[1]) {
+    return withoutStdPrefix[1].trim();
+  }
+  const prefixed = /^recording paused(?:\s*[—:-]\s*|\s+)(.+)$/i.exec(trimmed);
+  if (prefixed?.[1]) {
+    return prefixed[1].trim();
+  }
+  return trimmed;
+}
+
 export function formatLoadErrorBanner(
   message: string,
   detail: string | null | undefined,
@@ -79,7 +103,8 @@ export type ConversationBannerCategory =
   | "recording-warning"
   | "load-error"
   | "queue-authority"
-  | "model-retry";
+  | "model-retry"
+  | "lifecycle";
 
 export function bannerDismissKey(
   laneKey: string,

@@ -12,6 +12,9 @@ import {
   encodeGeneratedTrailingPunct,
   isLinkableLocalPath,
   parseLocalFileLink,
+  applyRawHtmlToOpaqueStack,
+  barePathTokenStart,
+  scanBareLocalFilePaths,
   splitTrailingPathPunctuation,
 } from "@/ui/features/chat/rendering/localFileLink";
 
@@ -67,6 +70,14 @@ export type ReferenceScope = Readonly<{
   gateway?: string;
   projectId?: string;
   links?: readonly ReferenceScopeLink[];
+  /**
+   * Lookup only (T-968): the agent links a surface that owns no project (a
+   * projectless comment thread) may resolve @mentions against, with the
+   * project they are stored in. Never project authority: it sets no
+   * `projectId`, so file chips stay metadata-only (T-312) and tickets,
+   * channels and messages do not resolve through it.
+   */
+  agentLinks?: Readonly<{ projectId: string; links: readonly ReferenceScopeLink[] }>;
 }>;
 
 /** One of the project's runtime links (C35), as stored: who stamped it, what it names, on which source. */
@@ -82,7 +93,11 @@ export type ReferenceGrammar =
   | Readonly<{ type: "prefixed-hex"; prefix: string }>;
 
 /** What an owner resolved a token to in one scope: its identity and label. */
-export type ScopedReferenceEntry = Readonly<{ id: string; label: string }>;
+export type ScopedReferenceEntry = Readonly<{
+  id: string;
+  label: string;
+  jobRole?: string | null;
+}>;
 
 /** The owner of a plugin kind: an index per scope, and a check before opening. */
 export type ScopedReferenceProvider = {
@@ -182,6 +197,8 @@ export type AgentPeekSettledNotice = Readonly<{
 export type AgentPeekLiveState = Readonly<{
   name: string;
   harness?: string | null;
+  jobRole?: string | null;
+  authRole?: string | null;
   state?: string | null;
   work?: string | null;
   liveTool?: Readonly<{ name: string; title: string }> | null;
@@ -205,10 +222,13 @@ export type AgentPeekSession = Readonly<{
 export type ChannelPeekLiveState = Readonly<{
   name: string;
   members: number;
+  memberNames?: readonly string[];
   messages: readonly ReferencePeekMessage[];
   canSend?: boolean;
   cannotSendReason?: string | null;
   send?: (text: string) => Promise<void>;
+  openMain?: () => void;
+  openRail?: () => void;
 }>;
 
 /** Live subscription handle owned by an interactive channel peek while the card is open. */
@@ -239,6 +259,8 @@ export type ReferencePeekData =
       type: "agent";
       name: string;
       harness?: string | null;
+      jobRole?: string | null;
+      authRole?: string | null;
       state?: string | null;
       work?: string | null;
       messages?: readonly AgentPeekMessage[];
@@ -583,9 +605,10 @@ export function resolveScopedReference(ref: Reference, scope: ReferenceScope | n
   try {
     const raw: unknown = behaviour.provider.index(scope)?.get(ref.value);
     if (!raw || typeof raw !== "object") return null;
-    const { id, label } = raw as { id?: unknown; label?: unknown };
+    const { id, label, jobRole } = raw as { id?: unknown; label?: unknown; jobRole?: unknown };
     if (typeof id !== "string" || id.length === 0 || typeof label !== "string") return null;
-    return Object.freeze({ id, label });
+    const cleanJobRole = typeof jobRole === "string" && jobRole.trim() ? jobRole.trim() : null;
+    return Object.freeze(cleanJobRole ? { id, label, jobRole: cleanJobRole } : { id, label });
   } catch {
     return null;
   }
@@ -686,6 +709,8 @@ export function cleanReferencePeek(raw: unknown): ReferencePeekData | null {
       type: "agent",
       name,
       harness: peekString(value.harness, PEEK_NAME),
+      jobRole: peekString(value.jobRole, PEEK_NAME),
+      authRole: peekString(value.authRole, PEEK_NAME),
       state: peekString(value.state, PEEK_NAME),
       work: peekString(value.work, PEEK_TEXT),
       ...(rawMessages ? { messages: Object.freeze(messages) } : {}),
@@ -969,6 +994,12 @@ export type ReferenceMarkdownOptions = {
   pathsInCode?: boolean;
   /** Links per rendered block (default REFERENCE_LINK_LIMIT). */
   limit?: number;
+  /**
+   * A bare absolute local path left in prose text (inside bold, em, a list
+   * item or a table cell, where the source-level pass cannot see its edge)
+   * becomes the same file link a plain paragraph gets (T-968).
+   */
+  barePaths?: boolean;
 };
 
 // The parsed Markdown (mdast), as much of it as this needs.
@@ -988,9 +1019,6 @@ const OPAQUE = new Set([
   "link", "linkReference", "image", "imageReference", "definition", "footnoteReference",
   "code", "inlineCode", "html", "math", "inlineMath", "yaml", "toml",
 ]);
-// Raw inline HTML whose content is a link or code: what follows its open tag stays as written.
-const RAW_OPEN = /^<(a|code|pre|kbd|samp|script|style|textarea|svg|math)(?=[\s>/])/i;
-const RAW_CLOSE = /^<\/(a|code|pre|kbd|samp|script|style|textarea|svg|math)\s*>/i;
 
 /**
  * Marks a link this plugin made (the row's budget counts exactly these): its
@@ -1187,11 +1215,145 @@ function pushScannedSegment(
   else if (at < segment.length) out.push({ type: "text", value: segment.slice(at) });
 }
 
-function linkChildren(parent: MdNode, budget: LinkBudget, options: ReferenceMarkdownOptions): void {
+/**
+ * Source-order facts about the parsed tree that one parent's children cannot
+ * see (Bravo's hold on 0c997e04):
+ * - `opaque`: every node inside a raw HTML link or code region (`<a>`,
+ *   `<code>`, `<pre>`, ...), by the source pass's own HTML5 open/close rules,
+ *   carried across the whole walk, so an open tag inside bold text and its
+ *   close among the enclosing siblings still enclose the text between them.
+ * - `place`: where each text node sits in its block's inline text with the
+ *   Markdown delimiters removed (a paragraph, heading or table cell), so a
+ *   path cut by a formatting boundary is seen as the written token it is.
+ */
+type InlineContext = {
+  opaque: WeakSet<MdNode>;
+  place: WeakMap<MdNode, { block: { text: string }; offset: number }>;
+};
+
+const INLINE_BLOCKS = new Set(["paragraph", "heading", "tableCell"]);
+
+function inlineContext(tree: MdNode): InlineContext {
+  const opaque = new WeakSet<MdNode>();
+  const place: InlineContext["place"] = new WeakMap();
+  const stack: string[] = [];
+  const visit = (node: MdNode, block: { parts: string[]; length: number; text: string } | null) => {
+    if (stack.length > 0) opaque.add(node);
+    const add = (piece: string) => {
+      if (!block) return;
+      block.parts.push(piece);
+      block.length += piece.length;
+    };
+    if (node.type === "html") {
+      applyRawHtmlToOpaqueStack(node.value ?? "", stack);
+      add(" ");
+      return;
+    }
+    if (node.type === "text") {
+      if (block) place.set(node, { block, offset: block.length });
+      add(node.value ?? "");
+      return;
+    }
+    if (node.type === "break") return add("\n");
+    if (node.type === "inlineCode") return add(node.value ? "\u0000".repeat(node.value.length) : "");
+    if (!node.children) {
+      // Any other inline atom (an image, a footnote) is written content, never a token edge.
+      add("\u0000");
+      return;
+    }
+    if (INLINE_BLOCKS.has(node.type)) {
+      const own = { parts: [] as string[], length: 0, text: "" };
+      for (const child of node.children) visit(child, own);
+      own.text = own.parts.join("");
+      return;
+    }
+    for (const child of node.children) visit(child, block);
+  };
+  visit(tree, null);
+  return { opaque, place };
+}
+
+const PATH_PREFIX_EDGE = /[\s([<{'"\u201c\u2018]/;
+
+/**
+ * True when the written token around this path is exactly the path: a token
+ * the parser cut at a formatting boundary (a bold run inside the name, or a
+ * bold path glued to a word) is never linked by a prefix or a tail; it stays
+ * text.
+ */
+function wholePathToken(
+  context: InlineContext | null,
+  node: MdNode | undefined,
+  sliceAt: number,
+  text: string,
+  match: { start: number; path: string; tokenEnd: number },
+): boolean {
+  const where = context && node ? context.place.get(node) : undefined;
+  if (!where) return true;
+  const flat = where.block.text;
+  const base = where.offset + sliceAt;
+  if (match.start === 0) {
+    const before = flat[base - 1];
+    if (before !== undefined && !PATH_PREFIX_EDGE.test(before)) return false;
+  }
+  if (match.tokenEnd < text.length) return true;
+  const continued = barePathTokenStart(flat.slice(base + text.length));
+  if (!continued) return true;
+  const [candidate] = splitTrailingPathPunctuation(text.slice(match.start, match.tokenEnd) + continued);
+  return candidate === match.path;
+}
+
+/**
+ * Prose text: each bare absolute local path in it is a file link (exactly the
+ * link the source-level pass writes for a plain paragraph: the spelled path,
+ * its trailing punctuation outside), and the text around them is scanned for
+ * references as before. The source pass sees a path's edge only after a
+ * space, bracket or quote; on the tree a path in bold, em, a list item or a
+ * table cell starts its own text node, so it is found here.
+ */
+function pushTextWithBarePaths(
+  text: string,
+  textOffset: number,
+  inLabel: (from: number, to: number) => boolean,
+  budget: LinkBudget,
+  out: MdNode[],
+  originalNode: MdNode | undefined,
+  barePaths: { context: InlineContext | null; node: MdNode; sliceAt: number } | null,
+): void {
+  const paths = barePaths
+    ? scanBareLocalFilePaths(text).filter(
+      (match) => !inLabel(textOffset + match.start, textOffset + match.end) &&
+        text.slice(match.start, match.start + match.path.length) === match.path &&
+        wholePathToken(barePaths.context, barePaths.node, barePaths.sliceAt, text, match),
+    )
+    : [];
+  if (!paths.length) {
+    pushScannedSegment(text, textOffset, inLabel, budget, out, originalNode);
+    return;
+  }
+  let at = 0;
+  for (const match of paths) {
+    if (match.start < at) continue;
+    // References before the path are found first (document order), then the
+    // limit is checked: over it, the path stays its text (punctuation and all).
+    pushScannedSegment(text.slice(at, match.start), textOffset + at, inLabel, budget, out);
+    at = match.start;
+    if (budget.left <= 0) break;
+    const encodedPunct = match.trailingPunct ? encodeGeneratedTrailingPunct(match.trailingPunct) : undefined;
+    // A marked link: it counts in the row's budget (ReferenceBudget) like
+    // every generated reference, so many paths never mount many live chips.
+    const link = markedLink(match.path, "path", [{ type: "text", value: match.path }]);
+    out.push(encodedPunct ? { ...link, data: { hProperties: { "data-lens-generated-punct": encodedPunct } } } : link);
+    budget.left -= 1;
+    at = match.end;
+  }
+  pushScannedSegment(text.slice(at), textOffset + at, inLabel, budget, out);
+}
+
+function linkChildren(parent: MdNode, budget: LinkBudget, options: ReferenceMarkdownOptions, context: InlineContext): void {
   const children = parent.children;
   if (!children?.length) return;
   const next: MdNode[] = [];
-  let raw = 0;
   // Link-shaped source the parser did not resolve here (a reference-style
   // link whose definition is in another streamed block: `[label][ref]`,
   // `[label](`): everything inside its label stays as written, whatever the
@@ -1210,9 +1372,11 @@ function linkChildren(parent: MdNode, budget: LinkBudget, options: ReferenceMark
       next.push(child);
       continue;
     }
-    if (raw > 0) {
+    // Inside a raw HTML link or code region (by the whole tree's source
+    // order): written as is. A formatting parent is still entered, since the
+    // region can close inside it.
+    if (child.type === "html" || (context.opaque.has(child) && !(child.children && !OPAQUE.has(child.type)))) {
       stripLeading = 0;
-      if (child.type === "html") raw = rawDepth(raw, child.value ?? "");
       next.push(child);
       continue;
     }
@@ -1246,13 +1410,14 @@ function linkChildren(parent: MdNode, budget: LinkBudget, options: ReferenceMark
       stripLeading = 0;
       const textValue = sliceAt > 0 ? child.value.slice(sliceAt) : child.value;
       if (textValue) {
-        pushScannedSegment(
+        pushTextWithBarePaths(
           textValue,
           at0 + sliceAt,
           inLabel,
           budget,
           next,
           sliceAt > 0 ? undefined : child,
+          options.barePaths === true ? { context, node: child, sliceAt } : null,
         );
       }
       continue;
@@ -1279,8 +1444,7 @@ function linkChildren(parent: MdNode, budget: LinkBudget, options: ReferenceMark
       budget.left -= links.length;
       continue;
     }
-    if (child.type === "html") raw = rawDepth(raw, child.value ?? "");
-    else if (!OPAQUE.has(child.type)) linkChildren(child, budget, options);
+    if (!OPAQUE.has(child.type)) linkChildren(child, budget, options, context);
     next.push(child);
   }
   if (next.length !== children.length || next.some((node, index) => node !== children[index])) {
@@ -1304,13 +1468,6 @@ function unresolvedLabels(children: MdNode[]): Array<[number, number]> {
   return ranges;
 }
 
-// Inline HTML arrives one tag per node: an open tag deepens, its close tag ends it.
-function rawDepth(depth: number, html: string): number {
-  const tag = html.trim();
-  if (RAW_CLOSE.test(tag)) return Math.max(0, depth - 1);
-  return RAW_OPEN.test(tag) && !tag.endsWith("/>") ? depth + 1 : depth;
-}
-
 /**
  * A remark plugin (runs after GFM, on the parsed tree): references in prose
  * text become links, and so do the references inside an inline code span
@@ -1320,6 +1477,6 @@ function rawDepth(depth: number, html: string): number {
 export function remarkReferences(options: ReferenceMarkdownOptions = {}) {
   return (tree: MdNode) => {
     const open = settleOpenCode(tree);
-    linkChildren(tree, { left: options.limit ?? REFERENCE_LINK_LIMIT, open }, options);
+    linkChildren(tree, { left: options.limit ?? REFERENCE_LINK_LIMIT, open }, options, inlineContext(tree));
   };
 }

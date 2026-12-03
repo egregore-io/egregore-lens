@@ -601,6 +601,24 @@
     line-height: var(--lens-line-tight);
   }
 
+  /* Gate 2 fix 6: a long tab title ends in an ellipsis inside the strip
+     instead of being clipped by it. The tab may shrink below its text; the
+     title is the part that gives way (the icon and close keep their size).
+     The Brief's icon-only tab keeps its width. */
+  .lens-header-side-tabs .lens-button[role="tab"]:not(.lens-header-brief-tab) {
+    flex-shrink: 1;
+    min-inline-size: 0;
+  }
+
+  .lens-header-side-tabs .lens-button[role="tab"] .lens-header-pane-tab-label {
+    max-inline-size: 100%;
+    overflow: hidden;
+  }
+
+  .lens-header-side-tabs .lens-header-pane-tab-label > .u-truncate {
+    min-inline-size: 0;
+  }
+
   .lens-header-side-tabs .lens-button[role="tab"] svg {
     inline-size: 13px !important;
     block-size: 13px !important;

@@ -134,7 +134,7 @@ function expectRealNexusBornNativeShape(manifest: PluginManifest) {
     slot: "main",
     chrome: "main",
     headerInset: "offset",
-    restorableParams: ["view"],
+    restorableParams: ["view", "section", "harness"],
   });
   expect(byId.get("nexus-archived-threads")).toMatchObject({
     slot: "main",
@@ -149,7 +149,7 @@ function expectRealNexusBornNativeShape(manifest: PluginManifest) {
     headerRightControls: true,
     presentation: "chat",
     listed: false,
-    restorableParams: ["mode", "target", "me", "view", "projectId", "agentId", "sessionId", "gatewayUrl", "threadId"],
+    restorableParams: ["mode", "target", "me", "view", "projectId", "agentId", "sessionId", "gatewayUrl", "node", "threadId"],
   });
   expect(byId.get("nexus-pane")).toMatchObject({
     slot: "right",
@@ -164,7 +164,7 @@ function expectRealNexusBornNativeShape(manifest: PluginManifest) {
     chrome: "inspector",
     presentation: "inspector",
     listed: false,
-    restorableParams: ["target", "agentId", "sessionId", "gatewayUrl"],
+    restorableParams: ["target", "agentId", "sessionId", "gatewayUrl", "node"],
   });
   expect([...manifest.capabilities].sort()).toEqual([
     "events:fleet",
@@ -848,6 +848,7 @@ describe("registerManifestPlugins", () => {
     ).toBe("under");
     expect(registered!.commands.map((command) => command.id)).toEqual([
       "lens.nexus:open-dashboard",
+      "lens.nexus:open-links",
     ]);
     expect(loader).not.toHaveBeenCalled();
   });
@@ -5755,3 +5756,43 @@ describe("fail-alone under malformed manifests (beatrice's merge blocker)", () =
     expect(c.requiresContext).toEqual({ subjectKinds: ["lens.plugins.nexus.thread"] });
     expect(c.open.paneContext).toEqual({ source: "active" });
   });
+
+describe("backend-only agentTools companion manifests", () => {
+  it("promotes the real Action Board manifest and coexists with the built-in Action Board extension", async () => {
+    const raw = (await import("../../../plugins/lens.action-board/lens-plugin.json")).default;
+    const promoted = promoteManifest("lens.action-board", raw);
+    expect(promoted.error).toBeNull();
+    expect(promoted.manifest?.id).toBe("lens.action-board");
+    expect(promoted.manifest?.contributes.agentTools?.map((t) => t.id)).toEqual([
+      "list_items",
+      "get_item",
+      "create_item",
+      "update_item",
+      "close_item",
+      "comment_item",
+      "add_update",
+      "link_item",
+      "delete_item",
+    ]);
+
+    const reg = registerBundledExtension(
+      ACTION_BOARD_EXTENSION_META,
+      registerActionBoardExtension,
+      { source: "legacy-builtin" },
+    );
+    try {
+      const result = registerManifestPlugins({
+        manifests: loadManifests(() => [{ folder: "lens.action-board", raw }]),
+        entries: {},
+      });
+      expect(result.failed).toEqual([]);
+      expect(result.registered).toContain("lens.action-board");
+      const registered = listRegisteredExtensions().filter(
+        (ext) => ext.id === ACTION_BOARD_EXTENSION_META.id,
+      );
+      expect(registered).toHaveLength(1);
+    } finally {
+      await reg.dispose();
+    }
+  });
+});

@@ -93,6 +93,7 @@ export const SURFACE_REHYDRATION_FIELDS = {
   ownsHeader: persisted(false, isBoolean),
   presentation: persisted(false, isStringLiteral(["chat", "view"])),
   detachable: derivedFromSurfaceKind(isBoolean),
+  remappedFromSurfaceId: persisted(false, isString),
 } satisfies Record<keyof SurfaceInstance, RehydrationPolicy>;
 
 export const SURFACE_REHYDRATION_STRUCTURAL_ONLY_DENYLIST = [

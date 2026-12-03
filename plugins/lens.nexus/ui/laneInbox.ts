@@ -159,7 +159,15 @@ export type SessionDelivery = {
  * it begins on a new line; anything else keeps the whole turn in the
  * conversation, as typed. */
 export function sessionDelivery(row: NexusConversationRow, mode: ConversationMode = "session"): SessionDelivery | null {
-  if (mode !== "session" || !row.mine || row.tool || row.evidence || row.channel === "reasoning") return null;
+  if (
+    mode !== "session" ||
+    !row.mine ||
+    row.tool ||
+    row.evidence ||
+    row.channel === "reasoning" ||
+    row.channel === "compaction" ||
+    row.channel === "command"
+  ) return null;
   // Every transcript change classifies the whole lane (thousands of rows):
   // a row already seen with the same key, time and text is not parsed again.
   const cached = DELIVERY_CACHE.get(row.key);
@@ -433,7 +441,7 @@ export function groupItems(
   if (category !== "notification") {
     const held = rest.filter((item) => item.delivery === "held");
     if (held.length) {
-      groups.push({ key: "held", label: `Held, ${owner} is busy`, tone: "wait", items: held });
+      groups.push({ key: "held", label: `Held · ${owner} is busy, delivered when the turn ends`, tone: "wait", items: held });
       groups.push({ key: "delivered", label: "Delivered", tone: "plain", items: rest.filter((item) => item.delivery !== "held") });
       return groups.filter((group) => group.items.length);
     }

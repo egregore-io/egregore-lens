@@ -155,6 +155,12 @@ export function BrowserSurface({
   const urlOpenRequest = useBrowserUrlOpenRequest();
   useEffect(() => {
     if (!urlOpenRequest) return;
+    if (
+      urlOpenRequest.targetSurfaceId &&
+      urlOpenRequest.targetSurfaceId !== surfaceContract.identity.surfaceId
+    ) {
+      return;
+    }
     if (!consumeBrowserUrlOpenRequest(urlOpenRequest.nonce)) return;
     const normalized = normalizeBrowserUrl(urlOpenRequest.url);
     if (!normalized) return;

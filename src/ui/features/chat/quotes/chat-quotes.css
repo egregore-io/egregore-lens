@@ -323,4 +323,97 @@
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 6;
   }
+
+  /* ── v23 A-097..A-099: whole-message Reply chip + sent reply header ──── */
+
+  .lens-chat-reply-chip {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    padding: 5px 8px;
+    border: 1px solid var(--lens-border-subtle);
+    border-radius: var(--lens-radius-control, 8px);
+    background: color-mix(in srgb, var(--lens-bg-secondary) 88%, transparent);
+    font-size: var(--lens-text-micro, 11px);
+    color: var(--lens-text-secondary);
+  }
+
+  .lens-chat-reply-chip-icon {
+    width: 12px;
+    height: 12px;
+    flex: none;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-chat-reply-chip-prefix {
+    flex: none;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-chat-reply-chip-author {
+    flex: none;
+    font-weight: 600;
+    color: var(--lens-text-primary);
+  }
+
+  .lens-chat-reply-chip-sep {
+    flex: none;
+    color: var(--lens-text-faint);
+  }
+
+  .lens-chat-reply-chip-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-chat-reply-header {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 100%;
+    margin-bottom: 6px;
+    padding: 3px 8px 3px 6px;
+    border: 0;
+    border-left: 2px solid var(--lens-border-strong);
+    border-radius: var(--lens-radius-xs, 4px);
+    background: color-mix(in srgb, var(--lens-bg-secondary) 65%, transparent);
+    font-family: var(--lens-font-ui);
+    font-size: var(--lens-text-micro, 11px);
+    color: var(--lens-text-muted);
+    text-align: left;
+    cursor: pointer;
+    transition:
+      background-color var(--lens-duration-fast, 120ms) var(--lens-easing-standard, ease),
+      color var(--lens-duration-fast, 120ms) var(--lens-easing-standard, ease);
+  }
+
+  .lens-chat-reply-header:hover,
+  .lens-chat-reply-header:focus-visible {
+    background: var(--lens-bg-hover);
+    color: var(--lens-text-primary);
+  }
+
+  .lens-chat-reply-header-icon {
+    width: 11px;
+    height: 11px;
+    flex: none;
+  }
+
+  .lens-chat-reply-header-author {
+    flex: none;
+    font-weight: 600;
+    color: var(--lens-text-secondary);
+  }
+
+  .lens-chat-reply-header-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
 }

@@ -2,7 +2,9 @@
 // T-631: Conversation error and recording banners must be dismissible,
 // deduplicated, and placed inside ChatPanel's header slot below the floating
 // app header (never clipped behind it).
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
 import type { LayoutPort } from "@/ports";
@@ -15,6 +17,10 @@ import {
   splitSurface,
   type WorkbenchLayoutState,
 } from "@/ui/workbench/protocol";
+import {
+  agentLifecycleTargetKey,
+  type AgentLifecycleOperation,
+} from "../agentLifecycle";
 import { makeConversation, makeSideChat } from "./Conversation";
 import {
   bannerDismissKey,
@@ -22,10 +28,12 @@ import {
   formatModelRetryBanner,
   formatRecordingWarningBanner,
   pruneDismissedCategory,
+  recordingWarningErrorDetail,
   resolveConversationBanners,
 } from "./conversationBanners";
-import { formatNewChannelError, NewChannelModal } from "./NewChannelModal";
+import { NewChannelModal, formatNewChannelError } from "./NewChannelModal";
 import { NexusUi } from "../runtime";
+import type { NexusRuntime } from "../model";
 import type { PluginContext } from "../plugin-api";
 
 vi.mock("@/stores/ai/providers", () => ({
@@ -49,12 +57,16 @@ afterEach(() => {
 async function mountConversation(options: {
   warning?: string | null;
   historyError?: string | null;
+  lifecycle?: { id: string; startedAt: number };
 } = {}) {
   let currentWarning: string | null = options.warning ?? null;
   let currentHistoryError: string | null = options.historyError ?? null;
+  let fleet: NexusRuntime[] = [];
+  let watchId: string | undefined;
+  let consumeWatch: ((event: unknown) => void) | undefined;
   const ctx = {
     backend: {
-      invoke: vi.fn(async (verb: string) => {
+      invoke: vi.fn(async (verb: string, args?: { watchId?: string }) => {
         if (verb === "status") {
           return {
             configured: true,
@@ -62,6 +74,7 @@ async function mountConversation(options: {
             writeAuthenticated: true,
             gatewayUrl: "http://gateway",
             recordingMode: "gateway",
+            ...(options.lifecycle ? { agentLifecycleAuthorized: true } : {}),
           };
         }
         if (verb === "members") {
@@ -70,7 +83,21 @@ async function mountConversation(options: {
           };
         }
         if (verb === "threads") return { threads: [] };
-        if (verb === "runtimes") return { runtimes: [] };
+        if (verb === "runtimes") return { runtimes: fleet };
+        if (verb === "runtime_watch") watchId = args?.watchId;
+        if (verb === "agent_lifecycle_submit") {
+          return { commandId: "cmd_watch", status: "pending", createdAt: 100, revision: 1, seq: 1 };
+        }
+        if (verb === "agent_lifecycle_status") {
+          return {
+            ...authority,
+            commandId: "cmd_watch",
+            action: "restart",
+            phase: "resumed",
+            revision: 2,
+            reboundIncarnation: options.lifecycle,
+          };
+        }
         if (verb === "observe_tail") {
           return {
             events: [{ id: "live-1", role: "agent", when: 2, text: "live reply" }],
@@ -88,7 +115,15 @@ async function mountConversation(options: {
         return {};
       }),
     },
-    events: { on: () => () => {} },
+    events: {
+      on: (channel: string, handler: (event: unknown) => void) => {
+        if (channel !== "runtime-snapshot" || !options.lifecycle) return () => {};
+        consumeWatch = handler;
+        return Object.assign(() => {
+          consumeWatch = undefined;
+        }, { ready: Promise.resolve() });
+      },
+    },
     storage: { get: (_key: string, fallback: unknown) => fallback, set: async () => {} },
     fail: vi.fn(),
     chatPlane: createChatPlaneContract(),
@@ -108,6 +143,32 @@ async function mountConversation(options: {
   return {
     ui,
     view,
+    invoke: ctx.backend.invoke,
+    setFleet: (rows: NexusRuntime[]) => {
+      fleet = rows;
+    },
+    emitWatch: (row: NexusRuntime) => {
+      expect(watchId).toBeTruthy();
+      const base = {
+        watchId,
+        gatewayUrl: "http://gateway",
+        agentId: authority.agentId,
+        connectionGeneration: 1,
+        subscriptionId: "one",
+      };
+      consumeWatch!({ ...base, kind: "connecting" });
+      consumeWatch!({
+        ...base,
+        kind: "frame",
+        frame: {
+          t: "runtime.snapshot",
+          agentId: authority.agentId,
+          subscriptionId: "one",
+          sequence: 1,
+          runtimes: [row],
+        },
+      });
+    },
     setWarning: (next: string | null) => {
       currentWarning = next;
     },
@@ -193,6 +254,37 @@ describe("conversationBanners helpers", () => {
 });
 
 describe("mounted Nexus Conversation banners", () => {
+  it("review: closing the busy runtime watch releases equal-revision settlement to fleet", async () => {
+    const incarnation = { id: `ri_${"b".repeat(64)}`, startedAt: 200 };
+    const { ui, view, invoke, setFleet, emitWatch } = await mountConversation({ lifecycle: incarnation });
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("runtime_watch", expect.anything()));
+    const rebound: NexusRuntime = {
+      agentId: authority.agentId,
+      runtimeId: authority.sessionId,
+      active: true,
+      presence: "online",
+      harness: "claude",
+      startedAt: 100,
+      incarnation,
+      incarnationRevision: 2,
+    };
+    act(() => emitWatch({ ...rebound, presence: "busy" }));
+    await act(async () => {
+      await ui.runAgentLifecycleAction({ ...authority, name: "one", agent: "claude", kind: "agent" }, "restart");
+    });
+    const current = () => ui.agentLifecycle.getOperation("http://gateway", authority.agentId, authority.sessionId);
+    await waitFor(() => expect(current()?.phase).toBe("resumed"));
+    view.unmount();
+    expect(invoke).toHaveBeenCalledWith("runtime_unwatch", expect.anything());
+    setFleet([rebound]);
+    await act(async () => {
+      await ui.store.refresh();
+    });
+    expect(ui.store.getSnapshot().runtimesAuthoritative).toBe(true);
+    expect(ui.store.getSnapshot().runtimes).toEqual([rebound]);
+    expect(current()).toBeNull();
+  });
+
   it("pins recording and error banners inside ChatPanel's header slot below the app header", async () => {
     const { view } = await mountConversation({ warning: "Gateway recording gap: source_gap" });
     const banner = screen.getByTestId("recording-warning-banner");
@@ -823,5 +915,444 @@ describe("host inset, available-space clamp, and A->B->A dismissal policy", () =
     expect(mainTile().classList.contains("lens-header-offset")).toBe(false);
     expect(header().style.top).toBe("48px");
     expect(header().style.maxHeight).toBe("max(0px, calc(100% - 48px))");
+  });
+});
+
+describe("complete dismiss, deduplication, and non-clipping contracts", () => {
+  it("extracts underlying error detail from prefixed recording warnings and deduplicates with matching load errors", async () => {
+    expect(
+      recordingWarningErrorDetail(formatRecordingWarningBanner("Recording paused: disk full")),
+    ).toBe("disk full");
+    expect(
+      recordingWarningErrorDetail(
+        formatRecordingWarningBanner("Recording paused — saved history remains available. disk full"),
+      ),
+    ).toBe("disk full");
+    expect(
+      recordingWarningErrorDetail(
+        formatRecordingWarningBanner("Recording paused — saved history remains available."),
+      ),
+    ).toBe("Recording paused — saved history remains available.");
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const mounted = await mountConversation({ warning: "Recording paused: disk full" });
+    expect(screen.getByTestId("recording-warning-banner")).toBeTruthy();
+
+    mounted.setHistoryError("disk full");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+
+    expect(screen.queryByTestId("recording-warning-banner")).toBeNull();
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain("disk full");
+    expect(alert.querySelector(".nx-banner-body")).not.toBeNull();
+    expect(alert.querySelector(".nx-banner-actions")).not.toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss error" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByTestId("recording-warning-banner")).toBeNull();
+  });
+
+  it("dismisses model-retry banners and reappears when a new clientMessageId fails with identical error text", async () => {
+    const mounted = await mountConversation();
+    const makeRetrySnapshot = (clientMessageId: string) => ({
+      catalog: null,
+      desired: null,
+      reportedActive: null,
+      retryDraft: {
+        clientMessageId,
+        text: "run check",
+        selection: {
+          catalogRevision: "catalog-1",
+          modelId: "sonnet",
+          options: { effort: "high" },
+          expectedSessionId: authority.sessionId,
+          expectedRuntimeId: `runtime:${authority.sessionId}`,
+          expectedAdapterGeneration: "adapter-1",
+        },
+        error: { code: -32001, message: "gateway timeout" },
+      },
+    });
+    let currentRetrySnapshot = makeRetrySnapshot("client-msg-1");
+    const spy = vi
+      .spyOn(mounted.ui, "sessionModelSnapshot")
+      .mockImplementation(() => currentRetrySnapshot);
+
+    const Conversation = makeConversation(mounted.ui);
+    mounted.view.rerender(
+      <Conversation
+        params={{ mode: "session", target: "one", ...authority }}
+        active
+        updateParams={() => {}}
+      />,
+    );
+    await act(async () => {});
+
+    const banner = screen.getByTestId("session-model-retry");
+    expect(banner.querySelector(".nx-banner-body")).not.toBeNull();
+    expect(banner.querySelector(".nx-banner-actions")).not.toBeNull();
+    const dismissBtn = within(banner).getByRole("button", {
+      name: "Dismiss model retry error",
+    });
+    expect(dismissBtn.getAttribute("type")).toBe("button");
+    fireEvent.click(dismissBtn);
+    expect(screen.queryByTestId("session-model-retry")).toBeNull();
+
+    // Rerender with the exact same failed clientMessageId: remains dismissed.
+    mounted.view.rerender(
+      <Conversation
+        params={{ mode: "session", target: "one", ...authority }}
+        active
+        updateParams={() => {}}
+      />,
+    );
+    await act(async () => {});
+    expect(screen.queryByTestId("session-model-retry")).toBeNull();
+
+    // A new prompt attempt (new clientMessageId) failing with the same error re-surfaces.
+    currentRetrySnapshot = makeRetrySnapshot("client-msg-2");
+    mounted.view.rerender(
+      <Conversation
+        params={{ mode: "session", target: "one", ...authority }}
+        active
+        updateParams={() => {}}
+      />,
+    );
+    await act(async () => {});
+    expect(screen.getByTestId("session-model-retry")).toBeTruthy();
+    spy.mockRestore();
+  });
+
+  it.each([true, false])("keeps stopped status and Resume after dismiss (operator stopped: %s)", async (operatorStopped) => {
+    const mounted = await mountConversation({
+      lifecycle: { id: `ri_${"c".repeat(64)}`, startedAt: 200 },
+    });
+    const targetKey = agentLifecycleTargetKey(
+      "http://gateway",
+      authority.agentId,
+      authority.sessionId,
+    );
+    let currentOps: ReadonlyMap<string, AgentLifecycleOperation> = new Map([
+      [
+        targetKey,
+        {
+          gatewayUrl: "http://gateway",
+          agentId: authority.agentId,
+          sessionId: authority.sessionId,
+          action: "resume",
+          idempotencyKey: "idem-1",
+          commandId: "cmd-1",
+          receiptStatus: "error",
+          phase: "failed",
+          reason: null,
+          revision: 1,
+          submitting: false,
+          error: "daemon unavailable",
+          updatedAt: 100,
+        },
+      ],
+    ]);
+    const opSpy = vi
+      .spyOn(mounted.ui, "getAgentLifecycleSnapshot")
+      .mockImplementation(() => currentOps);
+    const resumeSpy = vi
+      .spyOn(mounted.ui, "runAgentLifecycleAction")
+      .mockResolvedValue(null);
+    const storeSnapshot = mounted.ui.store.getSnapshot();
+    const stoppedStoreSnapshot = {
+      ...storeSnapshot,
+      runtimes: [
+        {
+          agentId: authority.agentId,
+          runtimeId: authority.sessionId,
+          active: false,
+          presence: "offline" as const,
+          harness: "claude" as const,
+          stoppedAt: 150,
+          ...(operatorStopped ? { supervisionReport: { state: "disabled", reason: "operator_stop" } } : {}),
+        },
+      ],
+    };
+    const storeSpy = vi
+      .spyOn(mounted.ui.store, "getSnapshot")
+      .mockReturnValue(stoppedStoreSnapshot);
+
+    const Conversation = makeConversation(mounted.ui);
+    mounted.view.rerender(
+      <Conversation
+        params={{ mode: "session", target: "one", ...authority }}
+        active
+        updateParams={() => {}}
+      />,
+    );
+    await act(async () => {});
+
+    const banner = screen.getByTestId("nexus-session-lifecycle-banner");
+    expect(banner.getAttribute("role")).toBe("alert");
+    expect(banner.textContent).toContain("Resume failed: daemon unavailable");
+    expect(banner.querySelector(".nx-banner-body")).not.toBeNull();
+    expect(banner.querySelector(".nx-banner-actions")).not.toBeNull();
+    const dismissBtn = within(banner).getByRole("button", {
+      name: "Dismiss lifecycle error",
+    });
+    expect(dismissBtn.getAttribute("type")).toBe("button");
+    const resumeBtnBefore = within(banner).getByRole("button", { name: "Resume" });
+    expect(resumeBtnBefore).toBeTruthy();
+    dismissBtn.focus();
+    fireEvent.click(dismissBtn);
+
+    expect(screen.queryByText(/daemon unavailable/i)).toBeNull();
+    expect(screen.queryByText(/Resume failed/i)).toBeNull();
+    const fallbackBanner = screen.getByTestId("nexus-session-lifecycle-banner");
+    expect(fallbackBanner.getAttribute("role")).toBe("status");
+    expect(fallbackBanner.getAttribute("data-tone")).toBe("done");
+    if (operatorStopped) {
+      expect(fallbackBanner.textContent).toContain("Stopped by operator");
+    } else {
+      expect(fallbackBanner.textContent).not.toContain("Stopped by operator");
+      expect(fallbackBanner.textContent).toContain("Session stopped");
+    }
+    expect(
+      within(fallbackBanner).queryByRole("button", { name: "Dismiss lifecycle error" }),
+    ).toBeNull();
+    const resumeBtnAfter = within(fallbackBanner).getByRole("button", { name: "Resume" });
+    expect(resumeBtnAfter).toBeTruthy();
+    expect(document.activeElement).toBe(resumeBtnAfter);
+
+    // Clicking Resume after dismissing the prior error still triggers a fresh Resume action.
+    fireEvent.click(resumeBtnAfter);
+    expect(resumeSpy).toHaveBeenCalledTimes(1);
+    expect(resumeSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ agentId: authority.agentId, sessionId: authority.sessionId }),
+      "resume",
+    );
+
+    // New failed Resume lifecycle operation re-surfaces the error banner cleanly.
+    currentOps = new Map([
+      [
+        targetKey,
+        {
+          gatewayUrl: "http://gateway",
+          agentId: authority.agentId,
+          sessionId: authority.sessionId,
+          action: "resume",
+          idempotencyKey: "idem-2",
+          commandId: "cmd-2",
+          receiptStatus: "error",
+          phase: "failed",
+          reason: null,
+          revision: 1,
+          submitting: false,
+          error: "daemon unavailable",
+          updatedAt: 200,
+        },
+      ],
+    ]);
+    mounted.view.rerender(
+      <Conversation
+        params={{ mode: "session", target: "one", ...authority }}
+        active
+        updateParams={() => {}}
+      />,
+    );
+    await act(async () => {});
+    const resurfaced = screen.getByTestId("nexus-session-lifecycle-banner");
+    expect(resurfaced.getAttribute("role")).toBe("alert");
+    expect(resurfaced.textContent).toContain("Resume failed: daemon unavailable");
+    expect(within(resurfaced).getByRole("button", { name: "Resume" })).toBeTruthy();
+    expect(
+      within(resurfaced).getByRole("button", { name: "Dismiss lifecycle error" }),
+    ).toBeTruthy();
+
+    opSpy.mockRestore();
+    resumeSpy.mockRestore();
+    storeSpy.mockRestore();
+  });
+
+  it("fully dismisses non-operator-stopped lifecycle error banners and reappears on a new attempt", async () => {
+    const mounted = await mountConversation({
+      lifecycle: { id: `ri_${"d".repeat(64)}`, startedAt: 200 },
+    });
+    const targetKey = agentLifecycleTargetKey(
+      "http://gateway",
+      authority.agentId,
+      authority.sessionId,
+    );
+    let currentOps: ReadonlyMap<string, AgentLifecycleOperation> = new Map([
+      [
+        targetKey,
+        {
+          gatewayUrl: "http://gateway",
+          agentId: authority.agentId,
+          sessionId: authority.sessionId,
+          action: "restart",
+          idempotencyKey: "idem-restart-1",
+          commandId: "cmd-r-1",
+          receiptStatus: "error",
+          phase: "failed",
+          reason: null,
+          revision: 1,
+          submitting: false,
+          error: "restart rejected",
+          updatedAt: 100,
+        },
+      ],
+    ]);
+    const opSpy = vi
+      .spyOn(mounted.ui, "getAgentLifecycleSnapshot")
+      .mockImplementation(() => currentOps);
+    const storeSnapshot = mounted.ui.store.getSnapshot();
+    const liveStoreSnapshot = {
+      ...storeSnapshot,
+      runtimes: [
+        {
+          agentId: authority.agentId,
+          runtimeId: authority.sessionId,
+          active: true,
+          presence: "online" as const,
+          harness: "claude" as const,
+        },
+      ],
+    };
+    const storeSpy = vi
+      .spyOn(mounted.ui.store, "getSnapshot")
+      .mockReturnValue(liveStoreSnapshot);
+
+    const Conversation = makeConversation(mounted.ui);
+    mounted.view.rerender(
+      <Conversation
+        params={{ mode: "session", target: "one", ...authority }}
+        active
+        updateParams={() => {}}
+      />,
+    );
+    await act(async () => {});
+
+    const banner = screen.getByTestId("nexus-session-lifecycle-banner");
+    expect(banner.getAttribute("role")).toBe("alert");
+    expect(banner.textContent).toContain("Restart failed: restart rejected");
+    fireEvent.click(
+      within(banner).getByRole("button", { name: "Dismiss lifecycle error" }),
+    );
+    expect(screen.queryByTestId("nexus-session-lifecycle-banner")).toBeNull();
+
+    currentOps = new Map([
+      [
+        targetKey,
+        {
+          gatewayUrl: "http://gateway",
+          agentId: authority.agentId,
+          sessionId: authority.sessionId,
+          action: "restart",
+          idempotencyKey: "idem-restart-2",
+          commandId: "cmd-r-2",
+          receiptStatus: "error",
+          phase: "failed",
+          reason: null,
+          revision: 1,
+          submitting: false,
+          error: "restart rejected",
+          updatedAt: 200,
+        },
+      ],
+    ]);
+    mounted.view.rerender(
+      <Conversation
+        params={{ mode: "session", target: "one", ...authority }}
+        active
+        updateParams={() => {}}
+      />,
+    );
+    await act(async () => {});
+    expect(screen.getByTestId("nexus-session-lifecycle-banner").textContent).toContain(
+      "Restart failed: restart rejected",
+    );
+
+    opSpy.mockRestore();
+    storeSpy.mockRestore();
+  });
+
+  it("isolates dismissed load errors by conversation mode across identically named thread and dm targets", async () => {
+    const mounted = await mountConversation();
+    mounted.view.unmount();
+    vi.mocked(mounted.invoke).mockImplementation(async (verb: string) => {
+      if (verb === "status") {
+        return {
+          configured: true,
+          connected: true,
+          writeAuthenticated: true,
+          gatewayUrl: "http://gateway",
+          recordingMode: "gateway",
+        };
+      }
+      if (verb === "members") {
+        return { members: [{ name: "ops", ...authority, agent: "claude", presence: "online" }] };
+      }
+      if (verb === "threads") return { threads: [{ name: "ops", members: [] }] };
+      if (verb === "thread_history") throw new Error("channel timeout");
+      if (verb === "dm_history") throw new Error("channel timeout");
+      return {};
+    });
+    await act(async () => {
+      await mounted.ui.store.refresh();
+    });
+
+    const Conversation = makeConversation(mounted.ui);
+    const view = render(
+      <Conversation
+        params={{ mode: "thread", target: "ops" }}
+        active
+        updateParams={() => {}}
+      />,
+    );
+    await waitFor(() => expect(screen.getByRole("button", { name: "Dismiss error" })).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss error" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    // Switching to DM "ops" must not inherit the dismissed thread banner state.
+    view.rerender(
+      <Conversation
+        params={{ mode: "dm", target: "ops" }}
+        active
+        updateParams={() => {}}
+      />,
+    );
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("Could not load ops"));
+  });
+
+  it("enforces non-clipping wrap and flex-shrink CSS rules on banners, text bodies, and action buttons", () => {
+    const css = readFileSync(resolve(process.cwd(), "plugins/lens.nexus/ui/nexus.css"), "utf8");
+    const rule = (selector: string): string => {
+      const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const match = css.match(new RegExp(`${escaped}\\s*\\{(?<body>[^}]*)\\}`));
+      return match?.groups?.body ?? "";
+    };
+
+    for (const selector of [".nx-banner", ".nx-conversation-error"]) {
+      const body = rule(selector);
+      expect(body).toMatch(/flex-shrink:\s*0/);
+      expect(body).toMatch(/flex-wrap:\s*wrap/);
+      expect(body).toMatch(/min-width:\s*0/);
+    }
+
+    const bannerBody = rule(".nx-banner-body");
+    expect(bannerBody).toMatch(/min-width:\s*0/);
+    expect(bannerBody).toMatch(/white-space:\s*normal/);
+    expect(bannerBody).toMatch(/overflow-wrap:\s*anywhere/);
+
+    const bannerBodyChild = rule(".nx-banner-body > *");
+    expect(bannerBodyChild).toMatch(/min-width:\s*0/);
+    expect(bannerBodyChild).toMatch(/white-space:\s*normal/);
+    expect(bannerBodyChild).toMatch(/overflow-wrap:\s*anywhere/);
+
+    const actions = rule(".nx-banner-actions");
+    expect(actions).toMatch(/flex-shrink:\s*0/);
+    expect(actions).toMatch(/flex-wrap:\s*wrap/);
+
+    const actionButton = rule(".nx-banner-actions button");
+    expect(actionButton).toMatch(/flex-shrink:\s*0/);
+    expect(actionButton).toMatch(/var\(--lens-/);
+    expect(actionButton).not.toMatch(/#[0-9a-fA-F]{3,8}|rgba?\(/);
   });
 });

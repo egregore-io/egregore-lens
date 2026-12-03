@@ -65,6 +65,46 @@ describe("agent health alerts", () => {
     source.dispose();
   });
 
+  it("opens the peer health alert on the exact peer, never a same-ID local lane", () => {
+    const local = member("alpha", "unreachable");
+    const peer = { ...local, name: "alpha@box2", node: "box2", remote: true };
+    const { ui } = fakeUi([local, peer]);
+    const source = createAgentHealthSource(ui);
+    const alerts = source.getSnapshot();
+    alerts.find((alert) => alert.agent.name === "alpha@box2")?.open?.();
+    expect(ui.openConversation).toHaveBeenCalledExactlyOnceWith("dm", "alpha@box2", {
+      agentId: "a_alpha", sessionId: "s_alpha", node: "box2",
+    });
+    ui.openConversation.mockClear();
+    alerts.find((alert) => alert.agent.name === "alpha")?.open?.();
+    expect(ui.openConversation).toHaveBeenCalledExactlyOnceWith("session", "alpha", {
+      agentId: "a_alpha", sessionId: "s_alpha",
+    });
+    expect(new Set(alerts.map((alert) => alert.key)).size).toBe(2);
+    source.dispose();
+  });
+
+  it("refuses ambiguous same-namespace health rows and tracks sessionId updates", () => {
+    const peerA = { ...member("alpha", "unreachable"), name: "alpha@box2", node: "box2", remote: true };
+    const peerDup = { ...peerA, name: "alpha-copy@box2" };
+    const { ui, set } = fakeUi([peerA, peerDup]);
+    const source = createAgentHealthSource(ui);
+    source.getSnapshot()[0]?.open?.();
+    expect(ui.openConversation).not.toHaveBeenCalled();
+
+    set([{ ...peerA, sessionId: "s_alpha_1" }]);
+    const first = source.getSnapshot()[0]!;
+    set([{ ...peerA, sessionId: "s_alpha_2" }]);
+    const second = source.getSnapshot()[0]!;
+    first.open?.();
+    expect(ui.openConversation).not.toHaveBeenCalled();
+    second.open?.();
+    expect(ui.openConversation).toHaveBeenCalledExactlyOnceWith("dm", "alpha@box2", {
+      agentId: "a_alpha", sessionId: "s_alpha_2", node: "box2",
+    });
+    source.dispose();
+  });
+
   it("keeps the first-seen time while the state lasts and clears when the agent recovers", () => {
     const { ui, set } = fakeUi([member("Plank", "needs_setup")]);
     const source = createAgentHealthSource(ui);

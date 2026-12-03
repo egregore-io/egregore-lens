@@ -16,7 +16,10 @@ export type ActionOrigin = {
   id: string;
 };
 export type ActionMetadataValue = string | number | boolean | null;
-export type ActionView = "list" | "kanban" | "calendar" | "projects";
+/** The board's views. "ideas" is the uncounted place (ruling 3); the Projects view is retired (C-094). */
+export type ActionView = "list" | "kanban" | "calendar" | "ideas";
+/** Epic, story and ticket are one record with a kind (ruling 2). */
+export type ActionItemKind = "epic" | "story" | "ticket";
 export type CaptureMode = "idle" | "chooser" | "aided";
 export type ActionFilter =
   | "all"
@@ -56,6 +59,10 @@ export interface ActionItem {
   acceptance_criteria: string;
   origin: ActionOrigin;
   parent_id: string | null;
+  /** Epic, story or ticket (`normalizeActionItem` always sets it; older rows read "ticket"). */
+  kind?: ActionItemKind;
+  /** In Ideas: off the board and out of every count until promoted. */
+  idea?: boolean;
   labels: string[];
   dueDate: string;
   scheduledStart: string;
@@ -180,6 +187,8 @@ export const EMPTY_DRAFT: DraftAction = {
   acceptance_criteria: "",
   origin: { type: "user", id: "" },
   parent_id: null,
+  kind: "ticket",
+  idea: false,
   labels: [],
   dueDate: "",
   scheduledStart: "",
@@ -242,6 +251,8 @@ export function normalizeActionItem(raw: unknown): ActionItem | null {
     acceptance_criteria: String(record.acceptance_criteria || ""),
     origin: normalizeOrigin(record.origin),
     parent_id: record.parent_id ? String(record.parent_id) : null,
+    kind: normalizeEnum<ActionItemKind>(record.kind, ["epic", "story", "ticket"], "ticket"),
+    idea: record.idea === true,
     labels: normalizeStringArray(record.labels),
     dueDate: String(record.dueDate || ""),
     scheduledStart: String(record.scheduledStart || ""),
@@ -539,8 +550,9 @@ function normalizeActionFilter(value: string | undefined): ActionFilter {
     : "all";
 }
 
+/** A retired or unknown view (the old Projects view among them) opens the List. */
 function normalizeActionView(value: string | undefined): ActionView {
-  const views: ActionView[] = ["list", "kanban", "calendar", "projects"];
+  const views: ActionView[] = ["list", "kanban", "calendar", "ideas"];
   return views.includes(value as ActionView) ? (value as ActionView) : "list";
 }
 
@@ -613,6 +625,7 @@ export function filterActionItems(
     if (filter === "done" && !isDone(item)) return false;
     if (!query) return true;
     return [
+      item.ref ?? "",
       item.title,
       item.description,
       item.project,

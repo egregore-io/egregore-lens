@@ -32,6 +32,8 @@ export function FileTreePane({
   loadingLabel = "Loading Egregore file tree...",
   emptyLabel = "No file manager tree available.",
   onOpenFile,
+  onOpenInRightRail,
+  onOpenDefault,
   syncedPaths,
   readingPaths,
   onSyncFile,
@@ -47,6 +49,8 @@ export function FileTreePane({
   loadingLabel?: string;
   emptyLabel?: string;
   onOpenFile: (node: FileTreeNode) => void;
+  onOpenInRightRail?: (path: string) => void;
+  onOpenDefault?: (path: string) => Promise<void> | void;
   syncedPaths?: Set<string>;
   readingPaths?: Set<string>;
   onSyncFile?: (path: string) => Promise<void>;
@@ -155,6 +159,8 @@ export function FileTreePane({
                   collapsed={activeCollapsed.has(row.id)}
                   onToggle={() => toggleCollapsed(row.id)}
                   onOpenFile={onOpenFile}
+                  onOpenInRightRail={onOpenInRightRail}
+                  onOpenDefault={onOpenDefault}
                   syncedPaths={syncedPaths}
                   readingPaths={readingPaths}
                   onSyncFile={onSyncFile}
@@ -184,6 +190,8 @@ function FileTreeRow({
   collapsed,
   onToggle,
   onOpenFile,
+  onOpenInRightRail,
+  onOpenDefault,
   syncedPaths,
   readingPaths,
   onSyncFile,
@@ -197,6 +205,8 @@ function FileTreeRow({
   collapsed: boolean;
   onToggle: () => void;
   onOpenFile: (node: FileTreeNode) => void;
+  onOpenInRightRail?: (path: string) => void;
+  onOpenDefault?: (path: string) => Promise<void> | void;
   syncedPaths?: Set<string>;
   readingPaths?: Set<string>;
   onSyncFile?: (path: string) => Promise<void>;
@@ -256,7 +266,7 @@ function FileTreeRow({
     </Button>
   );
 
-  if (node.is_dir || !node.path || (!onOpenFileVersions && (!syncedPaths || !onSyncFile || !onRemoveFromContext))) {
+  if (node.is_dir || !node.path) {
     return button;
   }
 
@@ -264,6 +274,9 @@ function FileTreeRow({
   const synced = Boolean(syncedPaths?.has(path));
   const canSync = Boolean(syncedPaths && onSyncFile && onRemoveFromContext);
   const canOpenVersions = Boolean(hasFileVersions?.(path));
+  const copyPath = () => {
+    void navigator.clipboard?.writeText(path).catch(() => undefined);
+  };
 
   return (
     <ContextMenu
@@ -273,6 +286,23 @@ function FileTreeRow({
     >
       <ContextMenuTrigger asChild>{button}</ContextMenuTrigger>
       <ContextMenuContent>
+        <ContextMenuItem onSelect={() => onOpenFile(node)}>
+          Open
+        </ContextMenuItem>
+        {onOpenInRightRail ? (
+          <ContextMenuItem onSelect={() => onOpenInRightRail(path)}>
+            Open in right rail
+          </ContextMenuItem>
+        ) : null}
+        <ContextMenuItem onSelect={copyPath}>
+          Copy path
+        </ContextMenuItem>
+        {onOpenDefault ? (
+          <ContextMenuItem onSelect={() => void onOpenDefault(path)}>
+            Open in default application
+          </ContextMenuItem>
+        ) : null}
+        {canSync || canOpenVersions ? <ContextMenuSeparator /> : null}
         {canSync && synced ? (
           <ContextMenuItem
             variant="destructive"
@@ -285,7 +315,6 @@ function FileTreeRow({
             Sync to context
           </ContextMenuItem>
         ) : null}
-        {canSync && canOpenVersions ? <ContextMenuSeparator /> : null}
         {canOpenVersions ? (
           <ContextMenuItem onSelect={() => onOpenFileVersions?.(path)}>
             File versions…

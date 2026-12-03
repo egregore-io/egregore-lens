@@ -12,6 +12,7 @@ import {
 } from "@/ui/workbench/protocol/layoutReducer";
 import {
   cardinalOccupant,
+  ownedSurfaceIds,
   regionHasExclusiveOccupant,
 } from "@/ui/workbench/protocol/surfaceCardinality";
 import type {
@@ -37,6 +38,169 @@ type SessionMoveLayout = Pick<
   | "restoreMaximizedSurface"
   | "dockFloatingSurface"
 >;
+
+const NEXUS_EXTENSION_ID = "lens.nexus";
+const NEXUS_HOME_SURFACE_ID = "nexus";
+const NEXUS_HOME_COMPANION_SURFACE_ID = "nexus-pane";
+const NEXUS_CONVERSATION_SURFACE_ID = "nexus-conversation";
+
+function isNexusHomeCompanionSurface(
+  surface: SurfaceInstance | undefined,
+): surface is SurfaceInstance {
+  return (
+    surface?.kind === "extension" &&
+    surface.extensionId === NEXUS_EXTENSION_ID &&
+    surface.extensionSurfaceId === NEXUS_HOME_COMPANION_SURFACE_ID &&
+    surface.regionClaim === "exclusive" &&
+    surface.companionOf?.extensionId === NEXUS_EXTENSION_ID &&
+    surface.companionOf?.extensionSurfaceId === NEXUS_HOME_SURFACE_ID &&
+    surface.closePolicy !== "locked"
+  );
+}
+
+function isNexusDmRequest(args: {
+  extensionId: string;
+  surfaceId?: string;
+  params?: Readonly<Record<string, unknown>>;
+  chatBinding?: ChatPaneBinding;
+}): boolean {
+  if (
+    args.extensionId !== NEXUS_EXTENSION_ID ||
+    args.surfaceId !== NEXUS_CONVERSATION_SURFACE_ID
+  ) {
+    return false;
+  }
+  const bindingMode = args.chatBinding?.target?.mode;
+  const paramMode = args.params?.mode;
+  if (bindingMode !== undefined) {
+    return (
+      bindingMode === "dm" && (paramMode === undefined || paramMode === "dm")
+    );
+  }
+  return paramMode === "dm";
+}
+
+/**
+ * Explicit host-owned replacement for the Nexus Home `nexus-pane` right-rail
+ * companion when opening or moving a `lens.nexus:nexus-conversation` DM into
+ * `right`. `locked-closed` slots, non-DM conversation modes, and all other
+ * exclusive occupants remain strictly refused.
+ */
+export function canReplaceNexusHomeCompanionInRight(args: {
+  state: WorkbenchLayoutState;
+  extensionId: string;
+  surfaceId?: string;
+  params?: Readonly<Record<string, unknown>>;
+  chatBinding?: ChatPaneBinding;
+  targetRegion: "main" | "right";
+  excludingSurfaceId?: string;
+}): boolean {
+  const {
+    state,
+    extensionId,
+    surfaceId,
+    params,
+    chatBinding,
+    targetRegion,
+    excludingSurfaceId,
+  } = args;
+  if (targetRegion !== "right") return false;
+  if (getActiveViewSlotLocks().right?.mode === "locked-closed") return false;
+  if (!isNexusDmRequest({ extensionId, surfaceId, params, chatBinding })) {
+    return false;
+  }
+  const exclusives = ownedSurfaceIds(state, "right")
+    .filter((id) => id !== excludingSurfaceId)
+    .map((id) => state.surfaces[id])
+    .filter((surface) => surface?.regionClaim === "exclusive");
+  return (
+    exclusives.length > 0 &&
+    exclusives.every((surface) => isNexusHomeCompanionSurface(surface))
+  );
+}
+
+/**
+ * Retire only the replaceable Nexus Home `nexus-pane` companion from `right`
+ * (including when `right` is closed with `nexus-pane` in `previousTree`) so
+ * subsequent ordinary `moveSurface` / `dockFloatingSurface` / `openSurface`
+ * calls reconcile `main` focus and navigation history normally and never leave
+ * a stale companion in `previousTree`.
+ */
+export function retireNexusHomeCompanionInRight(args: {
+  layout: SessionMoveLayout;
+  readState: () => WorkbenchLayoutState;
+  extensionId: string;
+  surfaceId?: string;
+  params?: Readonly<Record<string, unknown>>;
+  chatBinding?: ChatPaneBinding;
+  excludingSurfaceId?: string;
+}): boolean {
+  const {
+    layout,
+    readState,
+    extensionId,
+    surfaceId,
+    params,
+    chatBinding,
+    excludingSurfaceId,
+  } = args;
+  const state = readState();
+  if (
+    !canReplaceNexusHomeCompanionInRight({
+      state,
+      extensionId,
+      surfaceId,
+      params,
+      chatBinding,
+      targetRegion: "right",
+      excludingSurfaceId,
+    })
+  ) {
+    return false;
+  }
+  const companionIds = ownedSurfaceIds(state, "right").filter(
+    (id) =>
+      id !== excludingSurfaceId &&
+      isNexusHomeCompanionSurface(state.surfaces[id]),
+  );
+  if (companionIds.length === 0) return false;
+
+  const right = state.regions.right;
+  const hasPreservedCompanion = companionIds.some(
+    (id) =>
+      findSurfaceRegion(state, id) !== "right" &&
+      surfaceIdsInTree(right.previousTree ?? null).includes(id),
+  );
+  if (hasPreservedCompanion && right.mode !== "open" && !right.tree) {
+    layout.restoreRegion("right");
+  }
+
+  for (const companionId of companionIds) {
+    if (findSurfaceRegion(readState(), companionId) === "right") {
+      layout.closeSurface(companionId);
+    }
+  }
+
+  return !regionHasExclusiveOccupant(readState(), "right", excludingSurfaceId);
+}
+
+function isRightRailDestinationBlocked(args: {
+  state: WorkbenchLayoutState;
+  extensionId: string;
+  surfaceId?: string;
+  params?: Readonly<Record<string, unknown>>;
+  chatBinding?: ChatPaneBinding;
+  excludingSurfaceId?: string;
+}): boolean {
+  if (getActiveViewSlotLocks().right?.mode === "locked-closed") return true;
+  if (!regionHasExclusiveOccupant(args.state, "right", args.excludingSurfaceId)) {
+    return false;
+  }
+  return !canReplaceNexusHomeCompanionInRight({
+    ...args,
+    targetRegion: "right",
+  });
+}
 
 type LocatedSurface =
   | { placement: "floating"; overlayId: string; surface: SurfaceInstance }
@@ -145,7 +309,22 @@ function canAdmitMove(
   if (primary.placement === "tiled" && primary.regionId === targetRegion) {
     return true;
   }
-  if (regionHasExclusiveOccupant(state, targetRegion, primary.surface.id)) {
+  const replacingNexusCompanion =
+    targetRegion === "right" &&
+    regionHasExclusiveOccupant(state, "right", primary.surface.id) &&
+    canReplaceNexusHomeCompanionInRight({
+      state,
+      extensionId: primary.surface.extensionId ?? "",
+      surfaceId: primary.surface.extensionSurfaceId,
+      params: primary.surface.params,
+      chatBinding: primary.surface.chatBinding,
+      targetRegion: "right",
+      excludingSurfaceId: primary.surface.id,
+    });
+  if (
+    regionHasExclusiveOccupant(state, targetRegion, primary.surface.id) &&
+    !replacingNexusCompanion
+  ) {
     return false;
   }
   if (primary.placement === "tiled") {
@@ -190,6 +369,34 @@ function moveLocatedSurfaceToRegion(args: {
   } = args;
   if (!canAdmitMove(initialState, primary, targetRegion)) {
     return "refused";
+  }
+  const replacingNexusCompanion =
+    targetRegion === "right" &&
+    !(primary.placement === "tiled" && primary.regionId === "right") &&
+    regionHasExclusiveOccupant(initialState, "right", primary.surface.id) &&
+    canReplaceNexusHomeCompanionInRight({
+      state: initialState,
+      extensionId: primary.surface.extensionId ?? "",
+      surfaceId: primary.surface.extensionSurfaceId,
+      params: primary.surface.params,
+      chatBinding: primary.surface.chatBinding,
+      targetRegion: "right",
+      excludingSurfaceId: primary.surface.id,
+    });
+  if (replacingNexusCompanion) {
+    if (
+      !retireNexusHomeCompanionInRight({
+        layout,
+        readState,
+        extensionId: primary.surface.extensionId ?? "",
+        surfaceId: primary.surface.extensionSurfaceId,
+        params: primary.surface.params,
+        chatBinding: primary.surface.chatBinding,
+        excludingSurfaceId: primary.surface.id,
+      })
+    ) {
+      return "refused";
+    }
   }
   if (primary.placement === "floating") {
     layout.dockFloatingSurface(primary.overlayId, targetRegion);
@@ -261,11 +468,17 @@ export function openOrMoveBoundChatSurface(args: {
     extensionId,
     chatBinding,
   );
+  const incomingSurfaceId = openInputs?.[0]?.extensionSurfaceId;
   if (bound.length === 0 && unbound.length === 0) {
     if (
       targetRegion === "right" &&
-      (getActiveViewSlotLocks().right?.mode === "locked-closed" ||
-        regionHasExclusiveOccupant(initialState, "right"))
+      isRightRailDestinationBlocked({
+        state: initialState,
+        extensionId,
+        surfaceId: incomingSurfaceId,
+        params: openInputs?.[0]?.params ?? params,
+        chatBinding,
+      })
     ) {
       return "refused";
     }
@@ -325,8 +538,13 @@ export function openOrMoveBoundChatSurface(args: {
   // transfers, confirm it landed in right, and only then retire that single
   // source pane (or its floating overlay handle).
   if (
-    getActiveViewSlotLocks().right?.mode === "locked-closed" ||
-    regionHasExclusiveOccupant(initialState, "right")
+    isRightRailDestinationBlocked({
+      state: initialState,
+      extensionId,
+      surfaceId: incomingSurfaceId,
+      params: openInputs?.[0]?.params ?? params,
+      chatBinding,
+    })
   ) {
     return "refused";
   }
@@ -343,6 +561,19 @@ export function openOrMoveBoundChatSurface(args: {
     ) ??
     unbound[0]!;
   const firstInput = openInputs[0]!;
+  if (
+    regionHasExclusiveOccupant(initialState, "right") &&
+    !retireNexusHomeCompanionInRight({
+      layout,
+      readState,
+      extensionId,
+      surfaceId: incomingSurfaceId,
+      params: firstInput.params ?? params,
+      chatBinding,
+    })
+  ) {
+    return "refused";
+  }
   const firstInputWithSource: SurfaceOpenInput = {
     ...firstInput,
     params: {

@@ -12,11 +12,8 @@ import os
 import time
 from typing import Any, Callable, TYPE_CHECKING
 
-from egregore.providers import catalog
-
 from lens.appspace import SESSIONS_ROOT
 from lens.bridge_defaults import DEFAULT_STARTING_CWD
-from lens.provider_catalog import build_catalog as _build_catalog
 from lens.schemas import (
     ProviderGroup,
     ProviderListResult,
@@ -553,6 +550,9 @@ async def list_providers(app_handle: AppHandle) -> ProviderListResult:
     models show up in the dropdown rather than the bundled snapshot.
     """
     global _catalog_refreshed
+    from egregore.providers import catalog
+    from lens.provider_catalog import build_catalog as _build_catalog
+
     if not _catalog_refreshed:
         try:
             # catalog.refresh hits the network; keep it off the event loop.

@@ -133,7 +133,8 @@ describe("rail unread marks", () => {
     const agentButton = screen.getByRole("button", { name: /^trisha,/ });
     expect(agentButton.querySelector(".nx-project-unread")!.getAttribute("data-kind")).toBe("dot");
     expect(agentButton.getAttribute("aria-label")).toContain("unread");
-    expect(agentButton.getAttribute("title")).toContain("New messages");
+    // An agent row's hover is its details card (T-638); the mark carries the detail.
+    expect(agentButton.querySelector(".nx-project-unread")!.getAttribute("title")).toContain("New messages");
 
     for (const name of [/^#quiet,/, /^paul,/]) {
       const row = screen.getByRole("button", { name });

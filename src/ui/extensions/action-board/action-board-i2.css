@@ -160,9 +160,22 @@
     border-block-end: 1px solid var(--lens-border-subtle);
   }
   .lens-board-project-toolbar .lens-board-search-wrap { flex: 0 1 12rem; min-inline-size: 8rem; }
-  .lens-board-project-toolbar .lens-abl-filters { flex: 0 1 auto; min-inline-size: 0; }
-  .lens-board-project-toolbar .lens-abl-tb2 { padding: 0; }
-  .lens-board-toolbar-spacer { flex: 1 1 0; min-inline-size: 0; }
+  /* The pills are one row group: never a column. `.lens-abl` is an
+     inline-size container, which gives it no intrinsic width inside a flex
+     row (its pills then stack one per line); in the toolbar it is a plain
+     box as wide as its pills. When the toolbar is too narrow the group wraps
+     to its own line, whole; narrower than that, it scrolls sideways. */
+  .lens-board-project-toolbar .lens-abl-filters[data-variant="toolbar"] {
+    container-type: normal;
+    flex: 0 1 auto; min-inline-size: 0; max-inline-size: 100%;
+    overflow-x: auto; overflow-y: hidden; scrollbar-width: none;
+  }
+  .lens-board-project-toolbar .lens-abl-filters[data-variant="toolbar"] .lens-abl-tb2,
+  .lens-board-project-toolbar .lens-abl-filters[data-variant="toolbar"] .lens-abl-sum {
+    flex-wrap: nowrap; padding: 0;
+  }
+  .lens-board-project-toolbar .lens-abl-filters[data-variant="toolbar"] .lens-abl-tb2 { inline-size: max-content; }
+  .lens-board-toolbar-spacer { flex: 0 0 0; min-inline-size: 0; }
   .lens-board-segment {
     display: inline-flex; align-items: center; flex: 0 0 auto; gap: 0; padding: 2px;
     border: 1px solid var(--lens-border-subtle); border-radius: var(--lens-radius-md);

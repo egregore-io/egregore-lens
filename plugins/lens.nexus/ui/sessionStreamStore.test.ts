@@ -3903,3 +3903,90 @@ describe("T-629 nativeQueued receipt race and snapshot retention", () => {
     },
   );
 });
+
+describe("T-937 fast Stop turnActive settlement", () => {
+  it("clears turnActive immediately on verifiedIdle queue_snapshot while ignoring stale revision, foreign sessionId, and receipt-only completion", () => {
+    const store = new NexusSessionStreamStore();
+    store.bindRuntimeSession("otto", "s_otto");
+
+    store.apply({
+      session: "otto",
+      runtimeSessionId: "s_otto",
+      op: "queue_snapshot",
+      turnActive: true,
+      observation: {
+        sessionId: "s_otto",
+        state: "nativeOpen",
+        owner: "A",
+        revision: 5,
+        steerCapability: "interrupt_and_send",
+      },
+    } as any);
+    expect(store.getSnapshot("otto").turnActive).toBe(true);
+
+    // Completed harness.interrupt command_receipt alone never clears turnActive.
+    store.apply({
+      session: "otto",
+      runtimeSessionId: "s_otto",
+      op: "command_receipt",
+      commandKind: "harness.interrupt",
+      commandId: "cmd-int-1",
+      clientId: "int-1",
+      sessionId: "s_otto",
+      state: "completed",
+      revision: 6,
+      seq: 10,
+      callerId: "s_human",
+      callerKind: "local.human",
+    });
+    expect(store.getSnapshot("otto").turnActive).toBe(true);
+
+    // Stale revision cannot clear turnActive.
+    store.apply({
+      session: "otto",
+      runtimeSessionId: "s_otto",
+      op: "queue_snapshot",
+      turnActive: false,
+      observation: {
+        sessionId: "s_otto",
+        state: "verifiedIdle",
+        owner: "A",
+        revision: 5,
+        steerCapability: "none",
+      },
+    } as any);
+    expect(store.getSnapshot("otto").turnActive).toBe(true);
+
+    // Foreign sessionId observation cannot clear turnActive.
+    store.apply({
+      session: "otto",
+      runtimeSessionId: "s_otto",
+      op: "queue_snapshot",
+      turnActive: false,
+      observation: {
+        sessionId: "s_foreign",
+        state: "verifiedIdle",
+        owner: "A",
+        revision: 6,
+        steerCapability: "none",
+      },
+    } as any);
+    expect(store.getSnapshot("otto").turnActive).toBe(true);
+
+    // Matching verifiedIdle with revision prev + 1 clears turnActive immediately.
+    store.apply({
+      session: "otto",
+      runtimeSessionId: "s_otto",
+      op: "queue_snapshot",
+      turnActive: false,
+      observation: {
+        sessionId: "s_otto",
+        state: "verifiedIdle",
+        owner: "A",
+        revision: 6,
+        steerCapability: "none",
+      },
+    } as any);
+    expect(store.getSnapshot("otto").turnActive).toBe(false);
+  });
+});

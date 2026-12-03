@@ -6,6 +6,7 @@ import asyncio
 import json
 import queue
 import threading
+import time
 from collections import deque
 from urllib.parse import parse_qs, urlparse
 
@@ -2625,6 +2626,69 @@ def test_sent_interrupt_dropped_before_ack_requeues_exactly_once(
         )
     )
     assert "int-drop" not in reader._pending_inputs
+
+
+def test_send_interrupt_jumps_ahead_of_queued_input(monkeypatch) -> None:
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    reader = ObserveReader(
+        "http://localhost:19999",
+        {},
+        "otto",
+        expected_agent_id="a_otto",
+        expected_session_id="s_otto",
+    )
+
+    reader.send_input("queued message", client_message_id="input-1")
+    reader.send_interrupt(client_message_id="int-priority", agent_id="a_otto")
+
+    first = reader._input_queue.get_nowait()
+    second = reader._input_queue.get_nowait()
+    assert first is not None and first["t"] == "interrupt"
+    assert first["clientMessageId"] == "int-priority"
+    assert second is not None and second["t"] == "input"
+    assert second["clientMessageId"] == "input-1"
+
+
+@pytest.mark.asyncio
+async def test_send_inputs_wakes_immediately_on_send_interrupt(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    reader = ObserveReader(
+        "http://localhost:19999",
+        {},
+        "otto",
+        expected_agent_id="a_otto",
+        expected_session_id="s_otto",
+    )
+    sent: list[dict] = []
+    sent_event = asyncio.Event()
+
+    class Socket:
+        async def send_json(self, frame):
+            sent.append(frame)
+            sent_event.set()
+
+    sender = asyncio.create_task(reader._send_inputs(Socket()))
+    try:
+        await asyncio.sleep(0.005)
+        started = time.monotonic()
+        worker = threading.Thread(
+            target=lambda: reader.send_interrupt(
+                client_message_id="int-wake",
+                agent_id="a_otto",
+            )
+        )
+        worker.start()
+        worker.join(timeout=1.0)
+        await asyncio.wait_for(sent_event.wait(), timeout=0.02)
+        elapsed = time.monotonic() - started
+        assert elapsed < 0.02
+        assert [frame["t"] for frame in sent] == ["interrupt"]
+        assert sent[0]["clientMessageId"] == "int-wake"
+    finally:
+        reader.stop()
+        await asyncio.wait_for(sender, timeout=1.0)
 
 
 # --- Evidence-only provenance extension (Paul m_bacf848f / m_647f2264):

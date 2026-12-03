@@ -1,6 +1,7 @@
 import asyncio
 import json
 import threading
+import time
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -1540,6 +1541,127 @@ def test_interrupt_err_raises_typed(monkeypatch):
         _run(backend.interrupt(NexusInterruptArgs(name="otto", agentId="a_otto", sessionId="s_otto"), object()))
     assert excinfo.value.kind == "unsupported"
     assert "no active turn" in str(excinfo.value)
+
+
+def test_interrupt_wakes_immediately_on_ack_and_receipt(monkeypatch):
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    backend = NexusBackend(_CookieHost())
+    reader = ObserveReader(
+        "http://localhost:19999",
+        {},
+        "otto",
+        expected_agent_id="a_otto",
+        expected_session_id="s_otto",
+    )
+
+    async def session_reader(
+        _name, expected_session_id=None, expected_agent_id=None
+    ):
+        return reader
+
+    async def member_for_agent(_name):
+        return type("Member", (), {"agent_id": "a_otto"})()
+
+    monkeypatch.setattr(backend, "_session_reader", session_reader)
+    monkeypatch.setattr(backend, "_member_for_agent", member_for_agent)
+
+    async def scenario():
+        async def feed_after_5ms():
+            await asyncio.sleep(0.005)
+            reader._consume_message(
+                json.dumps(
+                    {
+                        "t": "interrupt.ack",
+                        "sessionId": "s_otto",
+                        "clientMessageId": "int-fast-1",
+                        "interrupted": True,
+                    }
+                )
+            )
+            receipt = _terminal_receipt("harness.interrupt", "int-fast-1")
+            receipt["commandId"] = "cmd_fast"
+            reader._consume_message(json.dumps(receipt))
+
+        feeder = asyncio.create_task(feed_after_5ms())
+        started = time.monotonic()
+        try:
+            result = await backend.interrupt(
+                NexusInterruptArgs(
+                    name="otto",
+                    agentId="a_otto",
+                    sessionId="s_otto",
+                    clientMessageId="int-fast-1",
+                ),
+                object(),
+            )
+            elapsed = time.monotonic() - started
+        finally:
+            await feeder
+        return result, elapsed
+
+    result, elapsed = _run(scenario())
+    assert elapsed < 0.025
+    assert result.model_dump() == {
+        "interrupted": True,
+        "sessionId": "s_otto",
+        "commandId": "cmd_fast",
+        "state": "completed",
+    }
+
+
+def test_interrupt_local_session_still_rejects_ack_without_receipt(monkeypatch):
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    monkeypatch.setattr(backend_module, "_STEER_TIMEOUT_S", 0.04)
+    backend = NexusBackend(_CookieHost())
+    reader = ObserveReader(
+        "http://localhost:19999",
+        {},
+        "otto",
+        expected_agent_id="a_otto",
+        expected_session_id="s_otto",
+    )
+
+    async def session_reader(
+        _name, expected_session_id=None, expected_agent_id=None
+    ):
+        return reader
+
+    async def member_for_agent(_name):
+        return type("Member", (), {"agent_id": "a_otto"})()
+
+    monkeypatch.setattr(backend, "_session_reader", session_reader)
+    monkeypatch.setattr(backend, "_member_for_agent", member_for_agent)
+
+    async def scenario():
+        async def feed_ack_only():
+            await asyncio.sleep(0.003)
+            reader._consume_message(
+                json.dumps(
+                    {
+                        "t": "interrupt.ack",
+                        "sessionId": "s_otto",
+                        "clientMessageId": "int-ack-only",
+                        "interrupted": True,
+                    }
+                )
+            )
+
+        feeder = asyncio.create_task(feed_ack_only())
+        try:
+            with pytest.raises(backend_module.PluginCommandError, match="did not confirm"):
+                await backend.interrupt(
+                    NexusInterruptArgs(
+                        name="otto",
+                        agentId="a_otto",
+                        sessionId="s_otto",
+                        clientMessageId="int-ack-only",
+                    ),
+                    object(),
+                )
+        finally:
+            await feeder
+
+    _run(scenario())
 
 
 def test_queue_mutation_waits_for_correlated_durable_ack(monkeypatch):

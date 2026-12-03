@@ -4118,38 +4118,66 @@ class NexusBackend:
         deadline = time.monotonic() + _STEER_TIMEOUT_S
         ack: dict[str, Any] | None = None
         receipt: dict[str, Any] | None = None
-        while time.monotonic() < deadline:
-            if ack is None:
-                ack = reader.interrupt_result(client_message_id)
-            if ack is not None:
-                self._validate_session_reply(ack, body.session_id, client_message_id, required=ack.get("t") == "interrupt.ack")
-            if ack is not None and ack.get("t") == "interrupt.err":
-                status = ack.get("status")
-                raise PluginCommandError(
-                    str(ack.get("error") or "interrupt was rejected"),
-                    kind=(
-                        "not_found"
-                        if status == 404
-                        else "unsupported"
-                        if status in (405, 409, 422)
-                        else "upstream"
-                    ),
-                )
-            candidate = reader.command_receipt(client_message_id)
-            if candidate is not None and candidate.get("state") == "completed":
-                self._validate_session_reply(candidate, body.session_id, client_message_id, "clientId")
-                receipt = candidate
-            # Local sessions require BOTH interrupt.ack and the caller-bound
-            # completed command.receipt. Proxied peer interrupts synchronously
-            # await home /api/conversation/interrupt before sending interrupt.ack
-            # and emit no separate command.receipt (Talk-only wire contract).
-            if ack is not None and (receipt is not None or body_node is not None):
-                return NexusInterruptResult(
-                    sessionId=ack.get("sessionId"),
-                    interrupted=bool(ack.get("interrupted", True)),
-                    commandId=receipt.get("commandId") if receipt is not None else None,
-                )
-            await asyncio.sleep(_COMMAND_POLL_INTERVAL_S)
+        has_waiter = hasattr(reader, "register_interrupt_waiter") and hasattr(
+            reader, "unregister_interrupt_waiter"
+        )
+        wake_event = asyncio.Event() if has_waiter else None
+        loop = asyncio.get_running_loop() if has_waiter else None
+        if has_waiter:
+            reader.register_interrupt_waiter(client_message_id, loop, wake_event)
+        try:
+            while time.monotonic() < deadline:
+                if wake_event is not None:
+                    wake_event.clear()
+                if ack is None:
+                    ack = reader.interrupt_result(client_message_id)
+                if ack is not None:
+                    self._validate_session_reply(ack, body.session_id, client_message_id, required=ack.get("t") == "interrupt.ack")
+                if ack is not None and ack.get("t") == "interrupt.err":
+                    status = ack.get("status")
+                    raise PluginCommandError(
+                        str(ack.get("error") or "interrupt was rejected"),
+                        kind=(
+                            "not_found"
+                            if status == 404
+                            else "unsupported"
+                            if status in (405, 409, 422)
+                            else "upstream"
+                        ),
+                    )
+                candidate = reader.command_receipt(client_message_id)
+                if candidate is not None and candidate.get("state") == "completed":
+                    self._validate_session_reply(candidate, body.session_id, client_message_id, "clientId")
+                    receipt = candidate
+                # Local sessions require BOTH interrupt.ack and the caller-bound
+                # completed command.receipt. Proxied peer interrupts synchronously
+                # await home /api/conversation/interrupt before sending interrupt.ack
+                # and emit no separate command.receipt (Talk-only wire contract).
+                if ack is not None and (receipt is not None or body_node is not None):
+                    return NexusInterruptResult(
+                        sessionId=ack.get("sessionId"),
+                        interrupted=bool(ack.get("interrupted", True)),
+                        commandId=receipt.get("commandId") if receipt is not None else None,
+                    )
+                reader_stop = getattr(reader, "_stop", None)
+                if reader_stop is not None and reader_stop.is_set():
+                    break
+                if wake_event is not None:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    try:
+                        await asyncio.wait_for(
+                            wake_event.wait(),
+                            timeout=min(_COMMAND_POLL_INTERVAL_S, remaining),
+                        )
+                    except asyncio.TimeoutError:
+                        pass
+                else:
+                    await asyncio.sleep(_COMMAND_POLL_INTERVAL_S)
+        finally:
+            if has_waiter:
+                reader.unregister_interrupt_waiter(client_message_id, loop, wake_event)
         raise PluginCommandError(
             f"Nexus did not confirm the interrupt for {body.name}; retrying "
             "the same client message id is safe.",

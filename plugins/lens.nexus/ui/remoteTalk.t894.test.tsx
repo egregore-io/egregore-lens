@@ -1065,6 +1065,9 @@ describe("T-894 qualification fixes: live DM updates, remote open routing, and h
     dmAgentResult?: (args?: Record<string, unknown>) => unknown;
   }) {
     let gatewayUrl = options?.gatewayUrl ?? "http://127.0.0.1:8795";
+    let gatewayConnected = true;
+    let writeAuthenticated = true;
+    let sourceGeneration: string | undefined;
     let operatorName = options?.operatorName ?? "earldennison";
     let members = options?.members ?? [LOCAL_SAME_IDS, REMOTE_ONLINE];
     const dmEntries = options?.dmEntries ?? [];
@@ -1074,8 +1077,10 @@ describe("T-894 qualification fixes: live DM updates, remote open routing, and h
       if (verb === "status") {
         return {
           configured: true,
-          connected: true,
-          writeAuthenticated: true,
+          connected: gatewayConnected,
+          writeAuthenticated: gatewayConnected && writeAuthenticated,
+          ...(!gatewayConnected ? { offlineGatewayUrl: gatewayUrl } : {}),
+          ...(sourceGeneration !== undefined ? { sourceGeneration } : {}),
           gatewayUrl,
           localOperatorName: operatorName,
           localOperatorProject: "default",
@@ -1112,6 +1117,9 @@ describe("T-894 qualification fixes: live DM updates, remote open routing, and h
     const ui = new NexusUi(ctx);
     return {
       gatewayUrl,
+      setGatewayConnected: (next: boolean) => { gatewayConnected = next; },
+      setWriteAuthenticated: (next: boolean) => { writeAuthenticated = next; },
+      setSourceGeneration: (next: string | undefined) => { sourceGeneration = next; },
       setGatewayUrl: (next: string) => {
         gatewayUrl = next;
       },
@@ -2361,6 +2369,430 @@ describe("T-894 qualification fixes: live DM updates, remote open routing, and h
       );
       expect(await screen.findByTestId("nexus-remote-unreachable-banner")).toBeTruthy();
       expect((screen.getByRole("button", { name: "Send" }) as HTMLButtonElement).disabled).toBe(true);
+    } finally {
+      h.ui.dispose();
+    }
+  });
+
+  it.each(["editing a separate same-recipient draft", "same-viewer Gateway reconnect"])(
+    "keeps an unconfirmed DM attempt across %s",
+    async (caseName) => {
+      const h = makeLivePluginHarness({
+        dmAgentResult: () => ({ status: "unknown", reason: "Delivery was not confirmed." }),
+      });
+      try {
+        await h.ui.store.refresh();
+        const Conversation = makeConversation(h.ui);
+        const params = {
+          mode: "dm", target: REMOTE_ONLINE.name, gatewayUrl: h.gatewayUrl,
+          agentId: REMOTE_ONLINE.agentId!, sessionId: REMOTE_ONLINE.sessionId,
+          node: REMOTE_ONLINE.node!,
+        };
+        const showSplit = caseName === "editing a separate same-recipient draft";
+        render(<>
+          <SurfaceFrameContext.Provider value={{ key: "draft-a", placement: "split", underAppHeader: false }}>
+            <Conversation params={params} updateParams={() => {}} active />
+          </SurfaceFrameContext.Provider>
+          {showSplit && <SurfaceFrameContext.Provider value={{ key: "draft-b", placement: "split", underAppHeader: false }}>
+            <Conversation params={params} updateParams={() => {}} active />
+          </SurfaceFrameContext.Provider>}
+        </>);
+        await screen.findAllByRole("textbox");
+        const boxes = () => screen.getAllByRole("textbox") as HTMLTextAreaElement[];
+        const send = async () => {
+          await act(async () => {
+            fireEvent.click(screen.getAllByRole("button", { name: "Send" })[0]!);
+          });
+        };
+        const deliveryKeys = () => h.invoke.mock.calls.filter(([verb]) => verb === "dm_agent")
+          .map(([, args]) => (args as { idempotencyKey: string }).idempotencyKey);
+        fireEvent.change(boxes()[0]!, { target: { value: "possibly delivered" } });
+        await send();
+        expect(deliveryKeys()).toHaveLength(1);
+        const original = deliveryKeys()[0];
+
+        if (showSplit) {
+          fireEvent.change(boxes()[1]!, { target: { value: "unrelated draft in other pane" } });
+        } else {
+          const viewer = h.ui.store.cacheAuthority;
+          const epoch = h.ui.store.getSnapshot().sourceEpoch;
+          await act(async () => {
+            h.setGatewayConnected(false);
+            await h.ui.store.refresh();
+          });
+          expect(h.ui.store.getSnapshot().gatewayOffline).toBe(true);
+          expect(h.ui.store.getSnapshot().sourceEpoch).not.toBe(epoch);
+          await act(async () => {
+            h.setGatewayConnected(true);
+            await h.ui.store.refresh();
+          });
+          expect(h.ui.store.getSnapshot().gatewayOffline).toBe(false);
+          expect(h.ui.store.cacheAuthority).toBe(viewer);
+        }
+        expect(boxes()[0]!.value).toBe("possibly delivered");
+        await send();
+        expect(deliveryKeys()).toEqual([original, original]);
+      } finally {
+        h.ui.dispose();
+      }
+    },
+  );
+
+  it("isolates same-text sends across same-recipient splits so Split B acceptance never consumes Split A's retry key", async () => {
+    let dmOutcome: unknown = { status: "unknown", reason: "Delivery was not confirmed." };
+    const h = makeLivePluginHarness({
+      dmAgentResult: () => dmOutcome,
+    });
+    try {
+      await h.ui.store.refresh();
+      const Conversation = makeConversation(h.ui);
+      const params = {
+        mode: "dm",
+        target: REMOTE_ONLINE.name,
+        gatewayUrl: h.gatewayUrl,
+        agentId: REMOTE_ONLINE.agentId!,
+        sessionId: REMOTE_ONLINE.sessionId,
+        node: REMOTE_ONLINE.node!,
+      };
+      render(
+        <>
+          <SurfaceFrameContext.Provider value={{ key: "split-a", placement: "split", underAppHeader: false }}>
+            <Conversation params={params} updateParams={() => {}} active />
+          </SurfaceFrameContext.Provider>
+          <SurfaceFrameContext.Provider value={{ key: "split-b", placement: "split", underAppHeader: false }}>
+            <Conversation params={params} updateParams={() => {}} active />
+          </SurfaceFrameContext.Provider>
+        </>,
+      );
+      await screen.findAllByRole("textbox");
+      const boxes = () => screen.getAllByRole("textbox") as HTMLTextAreaElement[];
+      const sends = () => screen.getAllByRole("button", { name: "Send" });
+      const deliveryKeys = () =>
+        h.invoke.mock.calls
+          .filter(([verb]) => verb === "dm_agent")
+          .map(([, args]) => (args as { idempotencyKey: string }).idempotencyKey);
+
+      fireEvent.change(boxes()[0]!, { target: { value: "same text in both" } });
+      fireEvent.change(boxes()[1]!, { target: { value: "same text in both" } });
+      await act(async () => {
+        fireEvent.click(sends()[0]!);
+      });
+      expect(deliveryKeys()).toHaveLength(1);
+      const splitAKey = deliveryKeys()[0]!;
+
+      // Sending & accepting the exact same text in Split B uses its own fresh key and never touches Split A's attempt.
+      dmOutcome = { status: "accepted", messageId: "m_split_b" };
+      await act(async () => {
+        fireEvent.click(sends()[1]!);
+      });
+      expect(deliveryKeys()).toHaveLength(2);
+      expect(deliveryKeys()[1]).not.toBe(splitAKey);
+      expect(boxes()[1]!.value).toBe("");
+      expect(boxes()[0]!.value).toBe("same text in both");
+
+      // Retrying Split A still reuses Split A's exact original idempotencyKey.
+      await act(async () => {
+        fireEvent.click(sends()[0]!);
+      });
+      expect(deliveryKeys()).toEqual([splitAKey, deliveryKeys()[1], splitAKey]);
+      expect(boxes()[0]!.value).toBe("");
+    } finally {
+      h.ui.dispose();
+    }
+  });
+
+  it("preserves an unconfirmed DM attempt and exact idempotencyKey across layout.moveSurface and Nexus moveToRegion moves", async () => {
+    let dmOutcome: unknown = { status: "unknown", reason: "Delivery was not confirmed." };
+    const h = makeLivePluginHarness({
+      dmAgentResult: () => dmOutcome,
+    });
+    try {
+      await h.ui.store.refresh();
+      const Conversation = makeConversation(h.ui);
+      const SideChat = makeSideChat(h.ui);
+      const params = {
+        mode: "dm",
+        target: REMOTE_ONLINE.name,
+        gatewayUrl: h.gatewayUrl,
+        agentId: REMOTE_ONLINE.agentId!,
+        sessionId: REMOTE_ONLINE.sessionId,
+        node: REMOTE_ONLINE.node!,
+      };
+      const deliveryKeys = () =>
+        h.invoke.mock.calls
+          .filter(([verb]) => verb === "dm_agent")
+          .map(([, args]) => (args as { idempotencyKey: string }).idempotencyKey);
+
+      // 1. layout.moveSurface (same frameSurfaceId, including async unmount through retainedSurfaceDrafts).
+      const view = render(
+        <SurfaceFrameContext.Provider key="main-seat" value={{ key: "move-surface-a", placement: "main", underAppHeader: true }}>
+          <Conversation params={params} updateParams={() => {}} active />
+        </SurfaceFrameContext.Provider>,
+      );
+      fireEvent.change(await screen.findByRole("textbox"), { target: { value: "move retry draft" } });
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      });
+      expect(deliveryKeys()).toHaveLength(1);
+      const originalKey = deliveryKeys()[0]!;
+
+      // Unmount completely so microtask flushes into retainedSurfaceDrafts, then remount same frameSurfaceId in rail.
+      view.rerender(<div />);
+      await act(async () => {
+        await Promise.resolve();
+      });
+      view.rerender(
+        <SurfaceFrameContext.Provider key="rail-seat" value={{ key: "move-surface-a", placement: "rail", underAppHeader: false }}>
+          <SideChat params={params} updateParams={() => {}} active />
+        </SurfaceFrameContext.Provider>,
+      );
+      expect((await screen.findByRole("textbox") as HTMLTextAreaElement).value).toBe("move retry draft");
+
+      // 2. Nexus moveToRegion (openAgentSessionInRail -> new surfaceId with sourceSurfaceId).
+      h.ui.openAgentSession(REMOTE_ONLINE.name, {
+        agentId: REMOTE_ONLINE.agentId!,
+        sessionId: REMOTE_ONLINE.sessionId,
+        gatewayUrl: h.gatewayUrl,
+        node: REMOTE_ONLINE.node!,
+      });
+      view.rerender(
+        <SurfaceFrameContext.Provider key="main-seat-2" value={{ key: "move-surface-b", placement: "main", underAppHeader: true }}>
+          <Conversation params={{ ...params, sourceSurfaceId: "move-surface-a" }} updateParams={() => {}} active />
+        </SurfaceFrameContext.Provider>,
+      );
+      expect((await screen.findByRole("textbox") as HTMLTextAreaElement).value).toBe("move retry draft");
+
+      dmOutcome = { status: "accepted", messageId: "m_after_moves" };
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      });
+      expect(deliveryKeys()).toEqual([originalKey, originalKey]);
+      expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("");
+    } finally {
+      h.ui.dispose();
+    }
+  });
+
+  it("fences late DM settlements by exact attempt token so an older response never clobbers a newer draft attempt", async () => {
+    const pending: Array<{ resolve: (value: unknown) => void }> = [];
+    const h = makeLivePluginHarness({
+      dmAgentResult: () =>
+        new Promise((resolve) => {
+          pending.push({ resolve });
+        }),
+    });
+    try {
+      await h.ui.store.refresh();
+      const Conversation = makeConversation(h.ui);
+      const params = {
+        mode: "dm",
+        target: REMOTE_ONLINE.name,
+        gatewayUrl: h.gatewayUrl,
+        agentId: REMOTE_ONLINE.agentId!,
+        sessionId: REMOTE_ONLINE.sessionId,
+        node: REMOTE_ONLINE.node!,
+      };
+      const view = render(
+        <SurfaceFrameContext.Provider value={{ key: "fence-a", placement: "split", underAppHeader: false }}>
+          <Conversation params={params} updateParams={() => {}} active />
+        </SurfaceFrameContext.Provider>,
+      );
+      const input = () => screen.getByRole("textbox") as HTMLTextAreaElement;
+      await screen.findByRole("textbox");
+      const sendBtn = () => screen.getByRole("button", { name: "Send" });
+      const deliveryCalls = () =>
+        h.invoke.mock.calls
+          .filter(([verb]) => verb === "dm_agent")
+          .map(([, args]) => args as { message: string; idempotencyKey: string });
+
+      // 1. Attempt 1 ("first") starts in-flight; user edits draft to "second" while it is pending.
+      fireEvent.change(input(), { target: { value: "first" } });
+      await act(async () => {
+        fireEvent.click(sendBtn());
+      });
+      expect(deliveryCalls()).toHaveLength(1);
+      const key1 = deliveryCalls()[0]!.idempotencyKey;
+
+      fireEvent.change(input(), { target: { value: "second" } });
+      await act(async () => {
+        pending[0]!.resolve({ status: "unknown", reason: "timed out" });
+      });
+      // Late unknown settlement of attempt 1 must not clobber the edited "second" draft.
+      expect(input().value).toBe("second");
+
+      // 2. Remount same frame with "second" while an older attempt ("alpha") is still pending,
+      //    send "second" -> unknown, then settle "alpha" as accepted late -> "second"'s key is untouched.
+      await act(async () => {
+        fireEvent.click(sendBtn());
+      });
+      expect(deliveryCalls()).toHaveLength(2);
+      const key2 = deliveryCalls()[1]!.idempotencyKey;
+      expect(key2).not.toBe(key1);
+      fireEvent.change(input(), { target: { value: "third" } });
+      view.rerender(<div />);
+      await act(async () => {
+        await Promise.resolve();
+      });
+      view.rerender(
+        <SurfaceFrameContext.Provider value={{ key: "fence-a", placement: "split", underAppHeader: false }}>
+          <Conversation params={params} updateParams={() => {}} active />
+        </SurfaceFrameContext.Provider>,
+      );
+      expect((await screen.findByRole("textbox") as HTMLTextAreaElement).value).toBe("third");
+
+      await act(async () => {
+        fireEvent.click(sendBtn());
+      });
+      expect(deliveryCalls()).toHaveLength(3);
+      const key3 = deliveryCalls()[2]!.idempotencyKey;
+      expect(key3).not.toBe(key2);
+      await act(async () => {
+        pending[2]!.resolve({ status: "unknown", reason: "timed out" });
+      });
+
+      // Late acceptance of superseded attempt 2 must NOT clear attempt 3's retry key.
+      await act(async () => {
+        pending[1]!.resolve({ status: "accepted", messageId: "m_late_2" });
+      });
+      expect(input().value).toBe("third");
+
+      // Retry attempt 3 -> reuses key3.
+      await act(async () => {
+        fireEvent.click(sendBtn());
+      });
+      expect(deliveryCalls()).toHaveLength(4);
+      expect(deliveryCalls()[3]!.idempotencyKey).toBe(key3);
+      await act(async () => {
+        pending[3]!.resolve({ status: "accepted", messageId: "m_3" });
+      });
+      expect(input().value).toBe("");
+    } finally {
+      h.ui.dispose();
+    }
+  });
+
+  it("refuses blind retry (0 dispatch) when recipient proof is replaced, Gateway/viewer changes, or sourceGeneration rotates", async () => {
+    const h = makeLivePluginHarness({
+      dmAgentResult: () => ({ status: "unknown", reason: "Delivery was not confirmed." }),
+    });
+    try {
+      h.setSourceGeneration("gen-1");
+      await h.ui.store.refresh();
+      const Conversation = makeConversation(h.ui);
+      const params = {
+        mode: "dm",
+        target: REMOTE_ONLINE.name,
+        gatewayUrl: h.gatewayUrl,
+        agentId: REMOTE_ONLINE.agentId!,
+        sessionId: REMOTE_ONLINE.sessionId,
+        node: REMOTE_ONLINE.node!,
+      };
+      const view = render(
+        <SurfaceFrameContext.Provider value={{ key: "refuse-a", placement: "split", underAppHeader: false }}>
+          <Conversation params={params} updateParams={() => {}} active />
+        </SurfaceFrameContext.Provider>,
+      );
+      const input = (await screen.findByRole("textbox")) as HTMLTextAreaElement;
+      const deliveryKeys = () =>
+        h.invoke.mock.calls
+          .filter(([verb]) => verb === "dm_agent")
+          .map(([, args]) => (args as { idempotencyKey: string }).idempotencyKey);
+
+      fireEvent.change(input, { target: { value: "proof check" } });
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      });
+      expect(deliveryKeys()).toHaveLength(1);
+      const originalKey = deliveryKeys()[0]!;
+
+      // 1. Replaced recipient in roster (same name, different agentId) -> refuse blind retry with 0 dispatch.
+      await act(async () => {
+        h.setMembers([
+          LOCAL_SAME_IDS,
+          { ...REMOTE_ONLINE, agentId: "a_remote_replaced" },
+        ]);
+        await h.ui.store.refresh();
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      });
+      expect(deliveryKeys()).toHaveLength(1);
+
+      // 2. Restore exact recipient, then rotate sourceGeneration (explicit re-auth) -> old attempt key is retired (mints fresh key).
+      await act(async () => {
+        h.setMembers([LOCAL_SAME_IDS, REMOTE_ONLINE]);
+        h.setSourceGeneration("gen-2");
+        await h.ui.store.refresh();
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      });
+      expect(deliveryKeys()).toHaveLength(2);
+      const gen2Key = deliveryKeys()[1]!;
+      expect(gen2Key).not.toBe(originalKey);
+
+      // 3. Gateway switches away and back -> old attempt key is retired and never dispatched on wrong Gateway.
+      await act(async () => {
+        h.setGatewayUrl("http://127.0.0.1:9999");
+        await h.ui.store.refresh();
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      });
+      expect(deliveryKeys()).toHaveLength(2);
+      await act(async () => {
+        h.setGatewayUrl(h.gatewayUrl);
+        await h.ui.store.refresh();
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      });
+      expect(deliveryKeys()).toHaveLength(3);
+      expect(deliveryKeys()[2]).not.toBe(gen2Key);
+
+      // 4. Direct ui.send with an explicit stale dmAttempt viewer refuses with 0 dispatch.
+      await expect(
+        h.ui.send("dm", REMOTE_ONLINE.name, "proof check", {
+          dmRecipient: {
+            target: REMOTE_ONLINE.name,
+            agentId: REMOTE_ONLINE.agentId!,
+            node: REMOTE_ONLINE.node!,
+            gatewayUrl: h.gatewayUrl,
+          },
+          dmAttempt: {
+            idempotencyKey: "dm:stale-attempt",
+            viewer: "stale-viewer",
+            operator: h.operatorName,
+            sourceGeneration: "gen-2",
+          },
+        }),
+      ).rejects.toThrow(/viewer or source changed/i);
+      expect(deliveryKeys()).toHaveLength(3);
+
+      // 5. Viewer signed out (writeAuthenticated=false) -> refuses blind retry with 0 dispatch.
+      await act(async () => {
+        h.setWriteAuthenticated(false);
+        await h.ui.store.refresh();
+      });
+      view.rerender(
+        <SurfaceFrameContext.Provider value={{ key: "refuse-a", placement: "split", underAppHeader: false }}>
+          <Conversation params={params} updateParams={() => {}} active />
+        </SurfaceFrameContext.Provider>,
+      );
+      await expect(
+        h.ui.send("dm", REMOTE_ONLINE.name, "proof check", {
+          dmRecipient: {
+            target: REMOTE_ONLINE.name,
+            agentId: REMOTE_ONLINE.agentId!,
+            node: REMOTE_ONLINE.node!,
+            gatewayUrl: h.gatewayUrl,
+          },
+          dmAttempt: {
+            idempotencyKey: "dm:unauth",
+          },
+        }),
+      ).rejects.toThrow(/Viewer authority cannot be verified|not connected/i);
+      expect(deliveryKeys()).toHaveLength(3);
     } finally {
       h.ui.dispose();
     }

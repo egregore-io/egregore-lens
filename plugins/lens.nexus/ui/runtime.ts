@@ -127,6 +127,14 @@ export type CapturedDmRecipient = Readonly<{
   gatewayUrl?: string | null;
 }>;
 
+export type DmAttemptOptions = {
+  idempotencyKey: string;
+  viewer?: string | null;
+  operator?: string;
+  sourceGeneration?: string;
+  onSettlement?: (outcome: "accepted" | "refused" | "unknown") => void;
+};
+
 export type CapturedDmVerification =
   | {
       ok: true;
@@ -844,6 +852,7 @@ export class NexusUi {
     let historySource = "";
     let publishedEpoch: number | undefined;
     let previousViewer: string | null = null;
+    let previousSourceGeneration = "";
     let wasOffline = false;
     const unsubscribeStore = this.store.subscribe(() => {
       const snapshot = this.store.getSnapshot();
@@ -876,18 +885,29 @@ export class NexusUi {
         );
       }
       const nextHistorySource = JSON.stringify([status?.gatewayUrl, status?.recordingMode]);
+      const nextSourceGeneration = status?.sourceGeneration?.trim() || "";
       const viewer = this.store.cacheAuthority;
       if (viewer !== undefined) this.retiredColdViewers.clear();
       const previewRetired = viewer !== undefined && this.keptViewer !== null && this.keptViewer !== viewer;
       const epochChanged = publishedEpoch !== undefined && sourceEpoch !== publishedEpoch;
+      const outageTransition = wasOffline || gatewayOffline;
+      const sourceGenerationChanged =
+        status?.connected === true &&
+        previousSourceGeneration !== "" &&
+        nextSourceGeneration !== previousSourceGeneration;
       if (previewRetired || epochChanged) {
-        this.capturedDmRetryKeys.clear();
+        if (
+          previewRetired ||
+          !(outageTransition && viewer && viewer === previousViewer) ||
+          sourceGenerationChanged
+        ) {
+          this.capturedDmRetryKeys.clear();
+        }
         clearPeerLinksCache();
         this.historySourceEpoch = {};
         this.pendingSessionMutations = [];
         this.clearComposerCompactRequests();
         this.sessionStream.clearAllCompactions();
-        const outageTransition = wasOffline || gatewayOffline;
         if (outageTransition && !this.sessionLoginPending) {
           this.sessionSourceEpoch = {};
     this.sessionAuthFenceEpoch = {};
@@ -942,8 +962,12 @@ export class NexusUi {
       if (previousViewer !== null && viewer !== previousViewer) {
         this.capturedDmRetryKeys.clear();
       }
+      if (sourceGenerationChanged) {
+        this.capturedDmRetryKeys.clear();
+      }
       if (status || publishedEpoch !== undefined) publishedEpoch = sourceEpoch;
       previousViewer = viewer ?? null;
+      if (status?.connected === true) previousSourceGeneration = nextSourceGeneration;
       wasOffline = Boolean(gatewayOffline);
       this.reconcileOfflineRetry();
       if (nextHistorySource !== historySource) {
@@ -7957,15 +7981,6 @@ export class NexusUi {
     this.capturedDmRetryKeys.set(bucketKey, { message, idempotencyKey });
   }
 
-  pruneCapturedDmRetryKey(recipient: CapturedDmRecipient, draftText: string): void {
-    const bucketKey = this.capturedDmRetryBucketKey(recipient);
-    const existing = this.capturedDmRetryKeys.get(bucketKey);
-    if (!existing) return;
-    if (existing.message !== draftText && existing.message !== draftText.trim()) {
-      this.capturedDmRetryKeys.delete(bucketKey);
-    }
-  }
-
   verifyCapturedDmRecipient(
     captured: CapturedDmRecipient,
     snapshot: NexusSnapshot = this.store.getSnapshot(),
@@ -8088,6 +8103,7 @@ export class NexusUi {
       modelPrompt?: FrozenSessionModelPrompt;
       sessionAuthority?: NexusSessionLaneAuthority;
       dmRecipient?: CapturedDmRecipient;
+      dmAttempt?: DmAttemptOptions;
       /** The Gateway a thread post or a DM is fenced to (a linked thread, or
        * answers bound to the Gateway their conversation was read from). */
       gatewayUrl?: string;
@@ -8100,14 +8116,58 @@ export class NexusUi {
         if (!verification.ok) {
           throw new Error(verification.reason);
         }
+        const dmAttempt = options.dmAttempt;
+        if (dmAttempt && !verification.exactRecipient) {
+          throw new Error(
+            "This direct chat has no verified recipient identity; nothing was sent. Reopen this agent from Nexus or its project.",
+          );
+        }
         if (verification.exactRecipient) {
-          const bucketKey = this.capturedDmRetryBucketKey(verification.exactRecipient);
+          if (dmAttempt) {
+            if (!/^[A-Za-z0-9._:-]+$/.test(dmAttempt.idempotencyKey)) {
+              throw new Error("Invalid DM idempotency key; nothing was sent.");
+            }
+            const liveSnapshot = this.store.getSnapshot();
+            const liveViewer = this.store.cacheAuthority;
+            const liveOperator = this.identityName();
+            const liveSourceGeneration =
+              liveSnapshot.status?.sourceGeneration?.trim() || "";
+            if (
+              !liveViewer ||
+              liveSnapshot.status?.writeAuthenticated !== true ||
+              !liveSnapshot.status.localOperatorName ||
+              !liveSnapshot.status.localOperatorProject
+            ) {
+              throw new Error(
+                "Viewer authority cannot be verified; nothing was sent.",
+              );
+            }
+            if (
+              (dmAttempt.viewer !== undefined &&
+                dmAttempt.viewer !== liveViewer) ||
+              (dmAttempt.operator !== undefined &&
+                dmAttempt.operator !== liveOperator) ||
+              (dmAttempt.sourceGeneration !== undefined &&
+                dmAttempt.sourceGeneration !== liveSourceGeneration)
+            ) {
+              throw new Error(
+                "This direct chat's viewer or source changed; nothing was sent.",
+              );
+            }
+          }
+          const bucketKey = dmAttempt
+            ? null
+            : this.capturedDmRetryBucketKey(verification.exactRecipient);
           const explicitKey =
-            options.clientMessageId && /^[A-Za-z0-9._:-]+$/.test(options.clientMessageId)
+            dmAttempt?.idempotencyKey ??
+            (options.clientMessageId && /^[A-Za-z0-9._:-]+$/.test(options.clientMessageId)
               ? options.clientMessageId
-              : null;
-          const existingRetry = explicitKey ? undefined : this.capturedDmRetryKeys.get(bucketKey);
-          if (!explicitKey && existingRetry && existingRetry.message !== body) {
+              : null);
+          const existingRetry =
+            !dmAttempt && !explicitKey && bucketKey !== null
+              ? this.capturedDmRetryKeys.get(bucketKey)
+              : undefined;
+          if (!dmAttempt && !explicitKey && bucketKey !== null && existingRetry && existingRetry.message !== body) {
             this.capturedDmRetryKeys.delete(bucketKey);
           }
           const idempotencyKey =
@@ -8115,6 +8175,18 @@ export class NexusUi {
             (existingRetry && existingRetry.message === body
               ? existingRetry.idempotencyKey
               : makeDmIdempotencyKey());
+          const settle = (outcome: "accepted" | "refused" | "unknown") => {
+            if (dmAttempt) {
+              dmAttempt.onSettlement?.(outcome);
+              return;
+            }
+            if (bucketKey === null) return;
+            if (outcome === "accepted" || outcome === "refused") {
+              this.capturedDmRetryKeys.delete(bucketKey);
+            } else if (!explicitKey) {
+              this.rememberCapturedDmRetryKey(bucketKey, body, idempotencyKey);
+            }
+          };
           let result:
             | {
                 status?: string;
@@ -8135,21 +8207,15 @@ export class NexusUi {
               expectedGatewayUrl: verification.exactRecipient.gatewayUrl,
             });
           } catch (error) {
-            if (!explicitKey) {
-              this.rememberCapturedDmRetryKey(bucketKey, body, idempotencyKey);
-            }
+            settle("unknown");
             throw error;
           }
           if (result && typeof result === "object" && "status" in result) {
             if (result.status === "accepted") {
-              this.capturedDmRetryKeys.delete(bucketKey);
+              settle("accepted");
               return;
             }
-            if (result.status === "refused") {
-              this.capturedDmRetryKeys.delete(bucketKey);
-            } else if (!explicitKey) {
-              this.rememberCapturedDmRetryKey(bucketKey, body, idempotencyKey);
-            }
+            settle(result.status === "refused" ? "refused" : "unknown");
             throw new Error(
               typeof result.reason === "string" && result.reason.trim()
                 ? result.reason.trim()
@@ -8158,7 +8224,7 @@ export class NexusUi {
                   : "Direct message was refused; nothing was sent.",
             );
           }
-          this.capturedDmRetryKeys.delete(bucketKey);
+          settle("accepted");
           return;
         }
         await this.ctx.backend.invoke("dm", {
@@ -9469,7 +9535,7 @@ function makeClientCommandId(target: string): string {
 
 let dmIdempotencySeq = 0;
 
-function makeDmIdempotencyKey(): string {
+export function makeDmIdempotencyKey(): string {
   dmIdempotencySeq = (dmIdempotencySeq + 1) % 1_000_000;
   return `dm:${Date.now().toString(36)}:${dmIdempotencySeq.toString(36)}:${Math.random()
     .toString(36)

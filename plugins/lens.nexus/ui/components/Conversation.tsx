@@ -36,8 +36,8 @@ import { ComposerDraft } from "@/ui/features/chat/composer/ComposerDraft";
 import { Composer } from "@/ui/features/chat/composer/Composer";
 import type { ChatInput } from "@/ports/chat/ChatPort";
 import type { SurfaceRenderProps } from "../plugin-api";
-import type { CapturedDmRecipient, NexusSessionLaneAuthority, NexusUi } from "../runtime";
-import { conversationTitle, dmDraftTransferKey } from "../runtime";
+import type { CapturedDmRecipient, DmAttemptOptions, NexusSessionLaneAuthority, NexusUi } from "../runtime";
+import { conversationTitle, dmDraftTransferKey, makeDmIdempotencyKey } from "../runtime";
 import {
   classifySideChatBinding,
   exactAgentParamsAgree,
@@ -216,8 +216,28 @@ export function ReferenceLanding({
 }
 
 let nextComposerId = 0;
+let nextDmAttemptToken = 0;
+type DmDraftAttempt = {
+  idempotencyKey: string;
+  token: number;
+  message: string;
+  gatewayUrl: string;
+  target: string;
+  agentId: string;
+  node: string;
+  viewer: string;
+  operator: string;
+  sourceGeneration: string;
+  settled: boolean;
+};
+
 function newDraft() {
-  return { store: new ComposerDraft(), key: ++nextComposerId, mounts: 0 };
+  return {
+    store: new ComposerDraft(),
+    key: ++nextComposerId,
+    mounts: 0,
+    dmAttempt: null as DmDraftAttempt | null,
+  };
 }
 type HeldDraft = ReturnType<typeof newDraft>;
 
@@ -264,6 +284,7 @@ type RetainedSurfaceDraft = {
   transferKey: string;
   viewer: string | null;
   gateway: string | null;
+  dmAttempt: DmDraftAttempt | null;
 };
 
 const activeSessionDrafts = new WeakMap<
@@ -480,17 +501,35 @@ export function makeConversation(
           viewer: held.viewer,
           gateway: held.gateway,
           current: held.draft,
+          consumedRetainedKey: null as string | null,
         };
       }
-      if (!mismatched && !transferArmed && frameSurfaceId && draftKey) {
-        const retained = retainedSurfaceDrafts.get(ui)?.get(draftKey);
+      const retainedSourceKey = transferArmed
+        ? (requestedSourceKey && retainedSurfaceDrafts.get(ui)?.has(requestedSourceKey)
+            ? requestedSourceKey
+            : draftKey && retainedSurfaceDrafts.get(ui)?.has(draftKey)
+              ? draftKey
+              : null)
+        : frameSurfaceId && draftKey
+          ? draftKey
+          : null;
+      if (!mismatched && retainedSourceKey) {
+        const retained = retainedSurfaceDrafts.get(ui)?.get(retainedSourceKey);
         if (retained && canReuse(retained)) {
           const restored = newDraft();
           restored.store.setText(retained.text);
+          restored.dmAttempt =
+            retained.dmAttempt &&
+            !retained.dmAttempt.settled &&
+            (retained.dmAttempt.message === retained.text ||
+              retained.dmAttempt.message === retained.text.trim())
+              ? retained.dmAttempt
+              : null;
           return {
             viewer: retained.viewer,
             gateway: retained.gateway,
             current: restored,
+            consumedRetainedKey: retainedSourceKey,
           };
         }
       }
@@ -498,6 +537,7 @@ export function makeConversation(
         viewer: null as string | null,
         gateway: null as string | null,
         current: newDraft(),
+        consumedRetainedKey: null as string | null,
       };
     }, [
       mode,
@@ -531,8 +571,30 @@ export function makeConversation(
           snapshot.status.localOperatorName && snapshot.status.localOperatorProject) drafts.viewer = viewer;
     }
     const draft = drafts.current;
+    const currentSourceGeneration = snapshot.status?.sourceGeneration?.trim() || "";
+    const currentOperator = ui.identityName();
+    if (draft.dmAttempt) {
+      const attempt = draft.dmAttempt;
+      const authorityMismatch =
+        attempt.settled ||
+        (!snapshot.gatewayOffline &&
+          snapshot.status?.connected === true &&
+          ((gateway && gateway !== attempt.gatewayUrl) ||
+            (viewer !== undefined && viewer !== attempt.viewer) ||
+            currentOperator !== attempt.operator ||
+            currentSourceGeneration !== attempt.sourceGeneration)) ||
+        (!snapshot.gatewayOffline &&
+          snapshot.status !== null &&
+          snapshot.status.connected !== true);
+      if (authorityMismatch) {
+        draft.dmAttempt = null;
+      }
+    }
     useEffect(() => {
       draft.mounts++;
+      if (drafts.consumedRetainedKey) {
+        retainedSurfaceDrafts.get(ui)?.delete(drafts.consumedRetainedKey);
+      }
       if (draftKey) {
         retainedSurfaceDrafts.get(ui)?.delete(draftKey);
         let activeMap = activeSessionDrafts.get(ui);
@@ -572,6 +634,10 @@ export function makeConversation(
                       transferKey,
                       viewer: drafts.viewer,
                       gateway: drafts.gateway,
+                      dmAttempt:
+                        draft.dmAttempt && !draft.dmAttempt.settled
+                          ? draft.dmAttempt
+                          : null,
                     });
                   } else {
                     retainedSurfaceDrafts.get(ui)?.delete(draftKey);
@@ -583,7 +649,7 @@ export function makeConversation(
           }
         });
       };
-    }, [draft, draftKey, drafts.gateway, drafts.viewer, frameSurfaceId, requestedSourceKey, transferKey]);
+    }, [draft, draftKey, drafts.consumedRetainedKey, drafts.gateway, drafts.viewer, frameSurfaceId, requestedSourceKey, transferKey]);
     if (mismatched) {
       // Nothing loads: no history read, observer, composer or controls.
       return (
@@ -811,15 +877,29 @@ function makeLiveConversation(ui: NexusUi) {
       return draft.store.subscribe(() => {
         const snap = draft.store.getSnapshot();
         if (snap.submitting) {
+          if (
+            draft.dmAttempt &&
+            snap.text !== "" &&
+            snap.text !== draft.dmAttempt.message &&
+            snap.text.trim() !== draft.dmAttempt.message
+          ) {
+            draft.dmAttempt = null;
+          }
           lastText = snap.text;
           return;
         }
         if (snap.text !== lastText) {
           lastText = snap.text;
-          ui.pruneCapturedDmRetryKey?.(dmCapturedRecipient, snap.text);
+          if (
+            draft.dmAttempt &&
+            snap.text !== draft.dmAttempt.message &&
+            snap.text.trim() !== draft.dmAttempt.message
+          ) {
+            draft.dmAttempt = null;
+          }
         }
       });
-    }, [dmCapturedRecipient, draft.store, mode, ui]);
+    }, [dmCapturedRecipient, draft, mode]);
     const briefGatewayKey = JSON.stringify([mode, target, params.agentId, params.sessionId, params.gatewayUrl]);
     const capturedBriefGateway = useRef<{ key: string; gatewayUrl?: string }>({ key: briefGatewayKey });
     if (capturedBriefGateway.current.key !== briefGatewayKey) {
@@ -2681,10 +2761,72 @@ function makeLiveConversation(ui: NexusUi) {
                 remoteDmUnreachableError(displayTarget, remoteUnreachableNode),
               );
             }
+            let dmAttemptOptions: DmAttemptOptions | undefined;
             if (mode === "dm" && dmCapturedRecipient) {
               const verification = ui.verifyCapturedDmRecipient(dmCapturedRecipient);
               if (!verification.ok) {
                 throw new Error(verification.reason);
+              }
+              if (verification.exactRecipient) {
+                const exact = verification.exactRecipient;
+                const liveSnapshot = ui.store.getSnapshot();
+                const liveViewer = ui.store.cacheAuthority;
+                const liveOperator = ui.identityName();
+                const liveSourceGeneration =
+                  liveSnapshot.status?.sourceGeneration?.trim() || "";
+                if (
+                  !liveViewer ||
+                  liveSnapshot.status?.writeAuthenticated !== true ||
+                  !liveSnapshot.status.localOperatorName ||
+                  !liveSnapshot.status.localOperatorProject
+                ) {
+                  throw new Error(
+                    "Viewer authority cannot be verified; nothing was sent.",
+                  );
+                }
+                const existing = draft.dmAttempt;
+                const canReuseAttempt = Boolean(
+                  existing &&
+                    !existing.settled &&
+                    existing.message === text &&
+                    existing.gatewayUrl === exact.gatewayUrl &&
+                    existing.target === exact.name &&
+                    existing.agentId === exact.agentId &&
+                    existing.node === (exact.node ?? "") &&
+                    existing.viewer === liveViewer &&
+                    existing.operator === liveOperator &&
+                    existing.sourceGeneration === liveSourceGeneration,
+                );
+                const attempt: DmDraftAttempt = canReuseAttempt
+                  ? existing!
+                  : {
+                      idempotencyKey: makeDmIdempotencyKey(),
+                      token: ++nextDmAttemptToken,
+                      message: text,
+                      gatewayUrl: exact.gatewayUrl,
+                      target: exact.name,
+                      agentId: exact.agentId,
+                      node: exact.node ?? "",
+                      viewer: liveViewer,
+                      operator: liveOperator,
+                      sourceGeneration: liveSourceGeneration,
+                      settled: false,
+                    };
+                draft.dmAttempt = attempt;
+                dmAttemptOptions = {
+                  idempotencyKey: attempt.idempotencyKey,
+                  viewer: attempt.viewer,
+                  operator: attempt.operator,
+                  sourceGeneration: attempt.sourceGeneration,
+                  onSettlement: (outcome) => {
+                    if (outcome === "accepted" || outcome === "refused") {
+                      attempt.settled = true;
+                      if (draft.dmAttempt?.token === attempt.token) {
+                        draft.dmAttempt = null;
+                      }
+                    }
+                  },
+                };
               }
             }
             if (mode === "thread") {
@@ -2759,6 +2901,7 @@ function makeLiveConversation(ui: NexusUi) {
                     : mode === "dm" && dmCapturedRecipient
                       ? {
                           dmRecipient: dmCapturedRecipient,
+                          ...(dmAttemptOptions ? { dmAttempt: dmAttemptOptions } : {}),
                           ...(answersGateway ? { gatewayUrl: answersGateway } : {}),
                         }
                       : // A linked thread posts only to its captured Gateway, and
@@ -2817,6 +2960,7 @@ function makeLiveConversation(ui: NexusUi) {
         replyTarget,
         load,
         ui,
+        draft,
         requireSendReady,
         dmCapturedRecipient,
         linkedGatewayUrl,

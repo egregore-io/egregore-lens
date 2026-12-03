@@ -185,3 +185,62 @@ describe("T-969 the episode ends on its evidence and stays ended", () => {
     expect(store.getSnapshot(lane).compaction.active?.operationId).toBe(autoEpisode.operationId);
   });
 });
+
+describe("T-969 the ended-episode memory is bounded and retired with its lane", () => {
+  const key = { ...autoEpisode, phase: "started" as const };
+  const startOn = (store: NexusSessionStreamStore, lane: string, operationId = autoEpisode.operationId, observed = true) =>
+    store.apply({ op: "compaction_state", session: lane, state: "active",
+      ...(observed ? {} : { compactionStartObserved: false }),
+      compaction: { ...key, operationId } } as NexusSessionStreamMutation);
+  const endOn = (store: NexusSessionStreamStore, lane: string, operationId = autoEpisode.operationId) =>
+    store.apply({ op: "compaction_state", session: lane, state: "completed",
+      compaction: { operationId, source: autoEpisode.source, phase: "ended" } } as NexusSessionStreamMutation);
+  const clearDisplay = (store: NexusSessionStreamStore, lane: string) =>
+    store.apply({ op: "compaction_state", session: lane, state: "cleared", reason: "disconnect" } as NexusSessionStreamMutation);
+
+  it("the same lane keeps suppressing a replay across a remount (transcript eviction) and a disconnect", () => {
+    const store = new NexusSessionStreamStore();
+    store.bindRuntimeSession("lane-a", "s_a");
+    startOn(store, "lane-a");
+    endOn(store, "lane-a");
+    store.evictTranscriptCache("lane-a");
+    clearDisplay(store, "lane-a");
+    startOn(store, "lane-a", autoEpisode.operationId, false);
+    expect(store.getSnapshot("lane-a").compaction.active).toBeNull();
+  });
+
+  it("a discarded lane identity does not keep its tombstones", () => {
+    const store = new NexusSessionStreamStore();
+    startOn(store, "lane-a");
+    endOn(store, "lane-a");
+    store.discard("lane-a");
+    expect(store.endedCompactionMemoryForTests().lanes).toBe(0);
+    startOn(store, "lane-a");
+    expect(store.getSnapshot("lane-a").compaction.active?.operationId).toBe(autoEpisode.operationId);
+  });
+
+  it("a replacement runtime session does not inherit the old session's tombstones", () => {
+    const store = new NexusSessionStreamStore();
+    store.bindRuntimeSession("lane-a", "s_old");
+    startOn(store, "lane-a");
+    endOn(store, "lane-a");
+    store.bindRuntimeSession("lane-a", "s_new");
+    startOn(store, "lane-a");
+    expect(store.getSnapshot("lane-a").compaction.active?.operationId).toBe(autoEpisode.operationId);
+  });
+
+  it("holds a bounded number of lanes and of keys per lane", () => {
+    const store = new NexusSessionStreamStore();
+    for (let lane = 0; lane < 300; lane += 1) endOn(store, `lane-${lane}`, `cmp-${lane}`);
+    for (let index = 0; index < 100; index += 1) endOn(store, "lane-busy", `busy-${index}`);
+    const memory = store.endedCompactionMemoryForTests();
+    expect(memory.lanes).toBeLessThanOrEqual(128);
+    expect(memory.keys).toBeLessThanOrEqual(128 * 32);
+    // The most recently ended lane still suppresses its latest replay.
+    startOn(store, "lane-busy", "busy-99", false);
+    expect(store.getSnapshot("lane-busy").compaction.active).toBeNull();
+    // Its oldest keys aged out of the per-lane bound.
+    startOn(store, "lane-busy", "busy-0", false);
+    expect(store.getSnapshot("lane-busy").compaction.active?.operationId).toBe("busy-0");
+  });
+});

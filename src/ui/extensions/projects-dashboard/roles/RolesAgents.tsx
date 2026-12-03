@@ -23,7 +23,7 @@ export type RolesAgent = Readonly<{
   name: string;
   /** The Gateway of the agent's project link; null on a legacy link. */
   gatewayUrl: string | null;
-  /** The stored `metadata.lens.jobRole` value, as-is. */
+  /** The stored `metadata.role` value (a role id), as-is. */
   jobRole: string | null;
   activity: "working" | "waiting" | "idle" | null;
   online: boolean;

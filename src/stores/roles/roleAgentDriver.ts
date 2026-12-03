@@ -35,7 +35,8 @@ export type ProjectJobRow = Readonly<{
 /**
  * The seat an agent runtime (the Lens Nexus plugin) fills so the Roles tab
  * can act on its agents. Role assignment is Lens metadata only
- * (`metadata.lens.jobRole`); nothing here touches permissions or Gateway
+ * (`metadata.role`, a neutral key the Gateway's MCP ACL reads; null clears);
+ * nothing here touches permissions or Gateway
  * auth roles.
  */
 export type RoleAgentDriver = Readonly<{

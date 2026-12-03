@@ -13,6 +13,8 @@ import { makeRailSection } from "./RailSection";
 import { AgentsGrid } from "./AgentsGrid";
 import { createPaletteItemSource } from "../paletteItems";
 import { REMOTE_RAIL_KEY } from "../railRemoteGroups";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 
 const GATEWAY = "http://127.0.0.1:4100";
 
@@ -60,11 +62,11 @@ const MEMBERS: NexusMember[] = [
   remote("cy", "laptop"),
 ];
 
-function makeUi(storage = new Map<string, unknown>()) {
-  const snapshot: NexusSnapshot = {
-    status: { configured: true, connected: true, gatewayUrl: GATEWAY, writeAuthenticated: true },
+function snapshotFor(gatewayUrl: string, members: NexusMember[]): NexusSnapshot {
+  return {
+    status: { configured: true, connected: true, gatewayUrl, writeAuthenticated: true },
     threads: [],
-    members: MEMBERS,
+    members,
     runtimes: [],
     avatars: new Map(),
     conversationRevisions: {},
@@ -73,13 +75,21 @@ function makeUi(storage = new Map<string, unknown>()) {
     sourceEpoch: 1,
     rosterEpoch: 1,
   };
+}
+
+function makeUi(storage = new Map<string, unknown>(), initial = snapshotFor(GATEWAY, MEMBERS)) {
+  let snapshot = initial;
+  const listeners = new Set<() => void>();
   const set = vi.fn(async (key: string, value: unknown) => {
     storage.set(key, value);
   });
   const ui = {
     store: {
       getSnapshot: () => snapshot,
-      subscribe: () => () => {},
+      subscribe: (listener: () => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
       refresh: vi.fn(async () => undefined),
     },
     ctx: {
@@ -101,7 +111,17 @@ function makeUi(storage = new Map<string, unknown>()) {
     killAgent: vi.fn(),
     deleteAgent: vi.fn(),
   } as unknown as NexusUi;
-  return { ui, storage, set };
+  const switchTo = (next: NexusSnapshot) => {
+    snapshot = next;
+    for (const listener of [...listeners]) listener();
+  };
+  return { ui, storage, set, switchTo };
+}
+
+/** The stored choices for one Gateway's bucket. */
+function bucket(storage: Map<string, unknown>, gateway = GATEWAY) {
+  return (storage.get(REMOTE_RAIL_KEY) as { byGateway?: Record<string, unknown> } | undefined)
+    ?.byGateway?.[gateway];
 }
 
 function renderRail(ui: NexusUi) {
@@ -157,13 +177,13 @@ describe("T-960 Nexus rail remote agent groups", () => {
     expect(within(group).getByRole("button", { name: /cy@laptop/ })).toBeTruthy();
     // The other node stays folded.
     expect(screen.queryByRole("button", { name: /dee@s7test/ })).toBeNull();
-    expect(storage.get(REMOTE_RAIL_KEY)).toMatchObject({ openNodes: ["laptop"] });
+    expect(bucket(storage)).toMatchObject({ openNodes: ["laptop"] });
 
     fireEvent.click(header("laptop"));
     expect(screen.queryByRole("button", { name: /bob@laptop/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /cy@laptop/ })).toBeNull();
     expect(screen.getByRole("button", { name: /^ada/ })).toBeTruthy();
-    expect(storage.get(REMOTE_RAIL_KEY)).toMatchObject({ openNodes: [] });
+    expect(bucket(storage)).toMatchObject({ openNodes: [] });
   });
 
   it("hides all remote agents from the Agents filter menu and shows them again", () => {
@@ -193,11 +213,11 @@ describe("T-960 Nexus rail remote agent groups", () => {
       }),
     );
     expect(railOrder()).toEqual(["ada", "zed", "Remote · s7test"]);
-    expect(storage.get(REMOTE_RAIL_KEY)).toMatchObject({ hiddenNodes: ["laptop"] });
+    expect(bucket(storage)).toMatchObject({ hiddenNodes: ["laptop"] });
 
     fireEvent.click(within(openFilterMenu()).getByRole("menuitem", { name: "Show laptop" }));
     expect(railOrder()).toEqual(["ada", "zed", "Remote · laptop", "Remote · s7test"]);
-    expect(storage.get(REMOTE_RAIL_KEY)).toMatchObject({ hiddenNodes: [] });
+    expect(bucket(storage)).toMatchObject({ hiddenNodes: [] });
   });
 
   it("hides one remote agent from its row menu, and 'Show <name@node>' brings it back", async () => {
@@ -211,13 +231,13 @@ describe("T-960 Nexus rail remote agent groups", () => {
     expect(screen.queryByRole("button", { name: /bob@laptop/ })).toBeNull();
     expect(screen.getByRole("button", { name: /cy@laptop/ })).toBeTruthy();
     expect(within(screen.getByTestId("nexus-rail-remote-head-laptop")).getByText("1")).toBeTruthy();
-    expect(storage.get(REMOTE_RAIL_KEY)).toMatchObject({
+    expect(bucket(storage)).toMatchObject({
       hiddenAgents: [{ key: "laptop/a_bob", label: "bob@laptop" }],
     });
 
     fireEvent.click(within(openFilterMenu()).getByRole("menuitem", { name: "Show bob@laptop" }));
     expect(screen.getByRole("button", { name: /bob@laptop/ })).toBeTruthy();
-    expect(storage.get(REMOTE_RAIL_KEY)).toMatchObject({ hiddenAgents: [] });
+    expect(bucket(storage)).toMatchObject({ hiddenAgents: [] });
   });
 
   it("local agents' row menus offer no 'Hide from rail'", async () => {
@@ -257,9 +277,13 @@ describe("T-960 Nexus rail remote agent groups", () => {
         REMOTE_RAIL_KEY,
         {
           hideAll: true,
-          hiddenNodes: ["laptop"],
-          hiddenAgents: [{ key: "laptop/a_bob", label: "bob@laptop" }],
-          openNodes: [],
+          byGateway: {
+            [GATEWAY]: {
+              hiddenNodes: ["laptop"],
+              hiddenAgents: [{ key: "laptop/a_bob", label: "bob@laptop" }],
+              openNodes: [],
+            },
+          },
         },
       ],
     ]);
@@ -281,5 +305,125 @@ describe("T-960 Nexus rail remote agent groups", () => {
     for (const name of ["bob", "cy", "dee", "@laptop", "@s7test", "ada", "zed"]) {
       expect(text).toContain(name);
     }
+  });
+
+  it("keeps a long restore list inside a short window: the last 'Show …' is reached by keyboard and restores its agent", () => {
+    const originalHeight = window.innerHeight;
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 320 });
+    const scrolled: Element[] = [];
+    const scrollIntoView = vi.fn(function (this: Element) {
+      scrolled.push(this);
+    });
+    Element.prototype.scrollIntoView = scrollIntoView as unknown as Element["scrollIntoView"];
+    try {
+      // 30 stored hides on this Gateway; the real bob@laptop is the last one.
+      const hiddenAgents = [
+        ...Array.from({ length: 29 }, (_, i) => ({ key: `farm/a_${i}`, label: `worker${i}@farm` })),
+        { key: "laptop/a_bob", label: "bob@laptop" },
+      ];
+      const storage = new Map<string, unknown>([
+        [
+          REMOTE_RAIL_KEY,
+          {
+            hideAll: false,
+            byGateway: { [GATEWAY]: { hiddenNodes: [], hiddenAgents, openNodes: ["laptop"] } },
+          },
+        ],
+      ]);
+      const { ui } = makeUi(storage);
+      renderRail(ui);
+      expect(screen.queryByRole("button", { name: /bob@laptop/ })).toBeNull();
+
+      const menu = openFilterMenu();
+      // Bounded to the window, with its own scroll (the stylesheet scrolls it).
+      const top = parseFloat(menu.style.top);
+      const maxHeight = parseFloat(menu.style.maxHeight);
+      expect(top).toBeGreaterThanOrEqual(8);
+      expect(maxHeight).toBeGreaterThan(0);
+      expect(top + maxHeight).toBeLessThanOrEqual(320);
+      const css = readFileSync(resolve(process.cwd(), "plugins/lens.nexus/ui/nexus.css"), "utf8");
+      const rule = css.match(/\.nx-filtermenu \{[^}]*\}/)?.[0] ?? "";
+      expect(rule).toContain("overflow-y: auto");
+      // 30 restore rows cannot fit in the bounded height (rows are ~30px).
+      const shows = within(menu).getAllByRole("menuitem", { name: /^Show / });
+      expect(shows).toHaveLength(30);
+      expect(shows.length * 30).toBeGreaterThan(maxHeight);
+
+      // Keyboard: into the menu, then End reaches the last restore item and
+      // scrolls it into view.
+      within(menu).getAllByRole("menuitemradio")[0]!.focus();
+      fireEvent.keyDown(document.activeElement!, { key: "End" });
+      const last = shows[shows.length - 1]!;
+      expect(last.textContent).toBe("Show bob@laptop");
+      expect(document.activeElement).toBe(last);
+      expect(scrolled).toContain(last);
+      // ArrowUp / ArrowDown walk the list too.
+      fireEvent.keyDown(document.activeElement!, { key: "ArrowUp" });
+      expect(document.activeElement).toBe(shows[shows.length - 2]);
+      fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
+      expect(document.activeElement).toBe(last);
+
+      fireEvent.click(document.activeElement as HTMLElement);
+      expect(screen.getByRole("button", { name: /bob@laptop/ })).toBeTruthy();
+      expect(within(screen.getByRole("menu", { name: "Filter agents" })).queryByRole("menuitem", { name: "Show bob@laptop" })).toBeNull();
+      expect((bucket(storage) as { hiddenAgents: unknown[] }).hiddenAgents).toHaveLength(29);
+    } finally {
+      Object.defineProperty(window, "innerHeight", { configurable: true, value: originalHeight });
+      delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+    }
+  });
+
+  it("scopes node and agent hides to their Gateway: A hides laptop, C's own laptop stays visible, back on A it is still hidden", async () => {
+    const GATEWAY_A = "http://gateway-a:4100";
+    const GATEWAY_C = "http://gateway-c:4100";
+    const onA = snapshotFor(GATEWAY_A, [local("ada"), remote("a1", "laptop")]);
+    const onC = snapshotFor(GATEWAY_C, [local("ada"), remote("c1", "laptop")]);
+    const { ui, storage, switchTo } = makeUi(new Map(), onA);
+    renderRail(ui);
+
+    fireEvent.click(screen.getByRole("button", { name: "Actions for Remote · laptop" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Hide laptop" }));
+    expect(screen.queryByTestId("nexus-rail-remote-head-laptop")).toBeNull();
+    expect(bucket(storage, GATEWAY_A)).toMatchObject({ hiddenNodes: ["laptop"] });
+
+    act(() => switchTo(onC));
+    expect(railOrder()).toEqual(["ada", "Remote · laptop"]);
+    fireEvent.click(header("laptop"));
+    expect(screen.getByRole("button", { name: /c1@laptop/ })).toBeTruthy();
+    expect(bucket(storage, GATEWAY_C)).toMatchObject({ hiddenNodes: [] });
+    // Hiding one agent on C stays C's.
+    fireEvent.contextMenu(screen.getByRole("button", { name: /c1@laptop/ }), { clientX: 20, clientY: 20 });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Hide from rail" }));
+    expect(bucket(storage, GATEWAY_C)).toMatchObject({
+      hiddenAgents: [{ key: "laptop/a_c1", label: "c1@laptop" }],
+    });
+
+    act(() => switchTo(onA));
+    expect(screen.queryByTestId("nexus-rail-remote-head-laptop")).toBeNull();
+    expect(railOrder()).toEqual(["ada"]);
+    expect(bucket(storage, GATEWAY_A)).toMatchObject({ hiddenNodes: ["laptop"], hiddenAgents: [] });
+    const menu = openFilterMenu();
+    expect(within(menu).getByRole("menuitem", { name: "Show laptop" })).toBeTruthy();
+    expect(within(menu).queryByRole("menuitem", { name: "Show c1@laptop" })).toBeNull();
+  });
+
+  it("an agent with no known node groups under 'Remote · remote' but is never stored as a node or agent hide", async () => {
+    const unknown: NexusMember = { ...remote("ghost", "x"), node: null, name: "ghost" };
+    const { ui, storage } = makeUi(new Map(), snapshotFor(GATEWAY, [local("ada"), unknown]));
+    renderRail(ui);
+    expect(railOrder()).toEqual(["ada", "Remote · remote"]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Actions for Remote · remote" }));
+    const groupMenu = screen.getByRole("menu", { name: "Actions for Remote · remote" });
+    expect(within(groupMenu).getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
+      "Hide remote agents",
+    ]);
+    fireEvent.keyDown(groupMenu, { key: "Escape" });
+
+    fireEvent.click(header("remote"));
+    fireEvent.contextMenu(screen.getByRole("button", { name: /ghost/ }), { clientX: 20, clientY: 20 });
+    expect(await screen.findByRole("menuitem", { name: "Open DM in main" })).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: "Hide from rail" })).toBeNull();
+    expect(bucket(storage)).toMatchObject({ hiddenNodes: [], hiddenAgents: [] });
   });
 });

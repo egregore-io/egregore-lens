@@ -43,6 +43,7 @@ from lens_nexus_plugin.pact.payload_bounds import (
     bounded_text,
     bounded_turn_rows,
 )
+from lens_nexus_plugin.stop_diagnostics import emit_stop_diag, stop_id_for
 
 logger = logging.getLogger(__name__)
 
@@ -335,16 +336,40 @@ class _InputDeque:
     def __init__(self) -> None:
         self._items: deque[dict[str, Any] | None] = deque()
         self._condition = threading.Condition()
+        self._wake_loop: asyncio.AbstractEventLoop | None = None
+        self._wake_event: asyncio.Event | None = None
+
+    def set_asyncio_wake(
+        self,
+        loop: asyncio.AbstractEventLoop | None,
+        event: asyncio.Event | None,
+    ) -> None:
+        with self._condition:
+            self._wake_loop = loop
+            self._wake_event = event
+
+    def _notify_asyncio_wake_locked(self) -> None:
+        loop = self._wake_loop
+        event = self._wake_event
+        if loop is None or event is None:
+            return
+        try:
+            loop.call_soon_threadsafe(event.set)
+        except RuntimeError:
+            pass
 
     def put(self, item: dict[str, Any] | None) -> None:
         with self._condition:
             self._items.append(item)
             self._condition.notify()
+            self._notify_asyncio_wake_locked()
 
     def put_front(self, item: dict[str, Any]) -> None:
         with self._condition:
             self._items.appendleft(item)
+            self._prioritize_interrupts_locked()
             self._condition.notify()
+            self._notify_asyncio_wake_locked()
 
     def put_front_many(self, items: list[dict[str, Any]]) -> None:
         if not items:
@@ -352,7 +377,31 @@ class _InputDeque:
         with self._condition:
             for item in reversed(items):
                 self._items.appendleft(item)
+            self._prioritize_interrupts_locked()
             self._condition.notify_all()
+            self._notify_asyncio_wake_locked()
+
+    def _prioritize_interrupts_locked(self) -> None:
+        if not self._items:
+            return
+        interrupts = [
+            item
+            for item in self._items
+            if isinstance(item, dict) and item.get("t") == "interrupt"
+        ]
+        if not interrupts:
+            return
+        rest = [
+            item
+            for item in self._items
+            if not (isinstance(item, dict) and item.get("t") == "interrupt")
+        ]
+        self._items = deque([*interrupts, *rest])
+
+    def prioritize_interrupts(self) -> None:
+        """Keep waiting interrupt frames ahead of ordinary inputs and mutations across retries."""
+        with self._condition:
+            self._prioritize_interrupts_locked()
 
     def get_nowait(self) -> dict[str, Any] | None:
         with self._condition:
@@ -533,6 +582,13 @@ class ObserveReader:
         self._queued_mutation_ids: set[str] = set()
         self._lock = threading.Lock()
         self._stop = threading.Event()
+        self._interrupt_waiters: dict[
+            str, list[tuple[asyncio.AbstractEventLoop, asyncio.Event]]
+        ] = {}
+        self._ws_input_loop: asyncio.AbstractEventLoop | None = None
+        self._ws_input_wake: asyncio.Event | None = None
+        self._last_stop_diag: dict[str, Any] | None = None
+        self._stop_diags: dict[str, dict[str, Any]] = {}
         self.live = False
         # Per-socket queue hydration state. queue.err is only socket-fatal
         # before the first queue.snapshot of the current socket (subscribe
@@ -754,6 +810,78 @@ class ObserveReader:
             active.clear()
         self._stop.set()
         self._input_queue.put(None)
+        self._wake_input_sender()
+        self._notify_interrupt_waiters()
+
+    def _wake_input_sender(self) -> None:
+        loop = getattr(self, "_ws_input_loop", None)
+        wake = getattr(self, "_ws_input_wake", None)
+        if loop is None or wake is None:
+            return
+        try:
+            loop.call_soon_threadsafe(wake.set)
+        except RuntimeError:
+            pass
+
+    def register_interrupt_waiter(
+        self,
+        client_message_id: str,
+        loop: asyncio.AbstractEventLoop,
+        event: asyncio.Event,
+    ) -> None:
+        with self._lock:
+            waiters = getattr(self, "_interrupt_waiters", None)
+            if waiters is None:
+                waiters = self._interrupt_waiters = {}
+            waiters.setdefault(client_message_id, []).append((loop, event))
+            stopped = bool(getattr(self, "_stop", None) and self._stop.is_set())
+        if stopped:
+            try:
+                loop.call_soon_threadsafe(event.set)
+            except RuntimeError:
+                pass
+
+    def unregister_interrupt_waiter(
+        self,
+        client_message_id: str,
+        loop: asyncio.AbstractEventLoop,
+        event: asyncio.Event,
+    ) -> None:
+        with self._lock:
+            waiters = getattr(self, "_interrupt_waiters", None)
+            if not waiters:
+                return
+            entries = waiters.get(client_message_id)
+            if not entries:
+                return
+            remaining = [
+                (waiter_loop, waiter_event)
+                for (waiter_loop, waiter_event) in entries
+                if not (waiter_loop is loop and waiter_event is event)
+            ]
+            if remaining:
+                waiters[client_message_id] = remaining
+            else:
+                waiters.pop(client_message_id, None)
+
+    def _notify_interrupt_waiters(self, client_id: str | None = None) -> None:
+        with self._lock:
+            waiters = getattr(self, "_interrupt_waiters", None)
+            if not waiters:
+                return
+            if client_id is None:
+                targets = [
+                    entry
+                    for entries in waiters.values()
+                    for entry in entries
+                ]
+            else:
+                targets = list(waiters.get(client_id, ()))
+        for waiter_loop, waiter_event in targets:
+            try:
+                waiter_loop.call_soon_threadsafe(waiter_event.set)
+            except RuntimeError:
+                pass
 
     def _tail_locked(self, limit: int = 200) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
@@ -919,7 +1047,236 @@ class ObserveReader:
                 )
             self._pending_inputs[client_message_id] = payload
             self._queued_input_ids.add(client_message_id)
-        self._input_queue.put(payload)
+            self._record_stop_diag_queued(client_message_id)
+        self._input_queue.put_front(payload)
+
+    def _record_stop_diag_queued(self, client_message_id: str) -> None:
+        try:
+            now_mono = time.monotonic()
+            captured_session_id = (
+                getattr(self, "expected_session_id", None)
+                or getattr(self, "observed_session_id", None)
+            )
+            slot: dict[str, Any] = {
+                "clientMessageId": client_message_id,
+                "stopId": stop_id_for(client_message_id),
+                "sessionId": captured_session_id,
+                "createdMono": now_mono,
+                "sentMono": None,
+                "sentAtSeq": None,
+                "sentObsRev": None,
+                "sentObsOwner": None,
+                "sentObsState": None,
+                "ackInterrupted": None,
+                "receiptCompleted": False,
+                "rejected": False,
+                "settled": False,
+            }
+            diags = getattr(self, "_stop_diags", None)
+            if not isinstance(diags, dict):
+                diags = self._stop_diags = {}
+            if len(diags) >= 16:
+                oldest = next(iter(diags), None)
+                if oldest is not None:
+                    diags.pop(oldest, None)
+            diags[client_message_id] = slot
+            self._last_stop_diag = slot
+        except Exception:
+            pass
+
+    def _stop_diag_slot(self, client_message_id: str) -> dict[str, Any] | None:
+        diags = getattr(self, "_stop_diags", None)
+        if isinstance(diags, dict) and client_message_id in diags:
+            return diags[client_message_id]
+        last = getattr(self, "_last_stop_diag", None)
+        if isinstance(last, dict) and last.get("clientMessageId") == client_message_id:
+            return last
+        return None
+
+    def _emit_stop_ws_send_diag(self, client_message_id: str) -> None:
+        try:
+            now_mono = time.monotonic()
+            slot = self._stop_diag_slot(client_message_id)
+            snap = getattr(self, "_queue_snapshot", None)
+            obs = snap.get("observation") if isinstance(snap, dict) else None
+            captured_session_id = (
+                getattr(self, "expected_session_id", None)
+                or getattr(self, "observed_session_id", None)
+            )
+            elapsed_ms: float | None = None
+            if slot is not None:
+                slot["sentMono"] = now_mono
+                if not slot.get("sessionId") and captured_session_id:
+                    slot["sessionId"] = captured_session_id
+                slot["sentAtSeq"] = (
+                    _non_negative_int(snap.get("seq")) if isinstance(snap, dict) else 0
+                )
+                slot["sentObsRev"] = (
+                    _non_negative_int(obs.get("revision")) if isinstance(obs, dict) else 0
+                )
+                slot["sentObsOwner"] = obs.get("owner") if isinstance(obs, dict) else None
+                slot["sentObsState"] = obs.get("state") if isinstance(obs, dict) else None
+                if not slot.get("rejected"):
+                    slot["settled"] = False
+                created = slot.get("createdMono")
+                if isinstance(created, (int, float)):
+                    elapsed_ms = (now_mono - float(created)) * 1000.0
+            emit_stop_diag(
+                "ws_send",
+                client_message_id=client_message_id,
+                session_id=captured_session_id,
+                node=getattr(self, "expected_node", None),
+                elapsed_ms=elapsed_ms,
+            )
+        except Exception:
+            pass
+
+    def _emit_stop_ack_diag(self, event: dict[str, Any], cid: str) -> None:
+        try:
+            frame_t = event.get("t")
+            slot = self._stop_diag_slot(cid)
+            now_mono = time.monotonic()
+            elapsed_ms: float | None = None
+            raw_interrupted = event.get("interrupted")
+            ack_interrupted: bool | None = (
+                raw_interrupted if isinstance(raw_interrupted, bool) else None
+            )
+            if slot is not None:
+                if frame_t == "interrupt.err":
+                    slot["rejected"] = True
+                    slot["ackInterrupted"] = False
+                elif frame_t == "interrupt.ack":
+                    slot["ackInterrupted"] = ack_interrupted
+                ref = slot.get("sentMono") or slot.get("createdMono")
+                if isinstance(ref, (int, float)):
+                    elapsed_ms = (now_mono - float(ref)) * 1000.0
+            status = event.get("status")
+            emit_stop_diag(
+                "ack_receive",
+                client_message_id=cid,
+                session_id=(
+                    event.get("sessionId")
+                    or getattr(self, "expected_session_id", None)
+                    or getattr(self, "observed_session_id", None)
+                ),
+                node=getattr(self, "expected_node", None),
+                ack_type=frame_t,
+                status=(
+                    status
+                    if frame_t == "interrupt.err"
+                    and isinstance(status, int)
+                    and not isinstance(status, bool)
+                    else None
+                ),
+                interrupted=(
+                    ack_interrupted if frame_t == "interrupt.ack" else False
+                ),
+                elapsed_ms=elapsed_ms,
+            )
+        except Exception:
+            pass
+
+    def _emit_stop_receipt_diag(self, receipt: dict[str, Any], client_id: str) -> None:
+        try:
+            slot = self._stop_diag_slot(client_id)
+            if slot is None:
+                return
+            receipt_state = receipt.get("state")
+            if receipt_state == "completed":
+                slot["receiptCompleted"] = True
+            elif receipt_state in ("failed", "cancelled"):
+                slot["rejected"] = True
+            now_mono = time.monotonic()
+            ref = slot.get("sentMono") or slot.get("createdMono")
+            elapsed_ms = (
+                (now_mono - float(ref)) * 1000.0
+                if isinstance(ref, (int, float))
+                else None
+            )
+            emit_stop_diag(
+                "receipt_receive",
+                client_message_id=client_id,
+                session_id=(
+                    receipt.get("sessionId")
+                    or getattr(self, "expected_session_id", None)
+                    or getattr(self, "observed_session_id", None)
+                ),
+                node=getattr(self, "expected_node", None),
+                command_id=receipt.get("commandId"),
+                state=receipt_state,
+                revision=receipt.get("revision"),
+                seq=receipt.get("seq"),
+                elapsed_ms=elapsed_ms,
+            )
+        except Exception:
+            pass
+
+    def _emit_stop_verified_idle_diag(
+        self,
+        snapshot: dict[str, Any],
+        accepted: dict[str, Any] | None,
+    ) -> None:
+        try:
+            if accepted is None or accepted.get("state") != "verifiedIdle":
+                return
+            slot = getattr(self, "_last_stop_diag", None)
+            if not isinstance(slot, dict) or slot.get("settled") or slot.get("rejected"):
+                return
+            # Only attribute after ws.send_json actually succeeded; never use
+            # createdMono or consume an unsent Stop's diagnostic slot.
+            sent_mono = slot.get("sentMono")
+            if not isinstance(sent_mono, (int, float)):
+                return
+            now_mono = time.monotonic()
+            if (now_mono - float(sent_mono)) > 60.0:
+                return
+            slot_session_id = slot.get("sessionId")
+            expected_session_id = getattr(self, "expected_session_id", None)
+            snap_session_id = snapshot.get("sessionId") or accepted.get("sessionId")
+            if slot_session_id and snap_session_id and snap_session_id != slot_session_id:
+                return
+            if expected_session_id and snap_session_id and snap_session_id != expected_session_id:
+                return
+            if slot_session_id and expected_session_id and slot_session_id != expected_session_id:
+                return
+            snap_seq = _non_negative_int(snapshot.get("seq"))
+            sent_at_seq = _non_negative_int(slot.get("sentAtSeq"))
+            acc_rev = _non_negative_int(accepted.get("revision"))
+            sent_obs_rev = _non_negative_int(slot.get("sentObsRev"))
+            sent_obs_owner = slot.get("sentObsOwner")
+            if (
+                snap_seq <= sent_at_seq
+                and accepted.get("owner") == sent_obs_owner
+                and acc_rev <= sent_obs_rev
+            ):
+                return
+            if (
+                slot.get("sentObsState") == "verifiedIdle"
+                and accepted.get("owner") == sent_obs_owner
+                and acc_rev <= sent_obs_rev
+            ):
+                return
+            ack_interrupted = slot.get("ackInterrupted")
+            attribution = "effect" if ack_interrupted is True else "observation"
+            slot["settled"] = True
+            emit_stop_diag(
+                "verified_idle",
+                client_message_id=str(slot.get("clientMessageId") or ""),
+                session_id=snap_session_id or slot_session_id or expected_session_id,
+                node=getattr(self, "expected_node", None),
+                state="verifiedIdle",
+                has_owner=bool(accepted.get("owner")),
+                attribution=attribution,
+                interrupted=(
+                    ack_interrupted if isinstance(ack_interrupted, bool) else None
+                ),
+                revision=accepted.get("revision"),
+                seq=snapshot.get("seq"),
+                turn_active=False,
+                elapsed_ms=(now_mono - float(sent_mono)) * 1000.0,
+            )
+        except Exception:
+            pass
 
     def send_queue_mutation(
         self,
@@ -1137,6 +1494,11 @@ class ObserveReader:
     async def _run_ws_once(self) -> None:
         self._live_source_bound = None
         self._ws_binding_ready = asyncio.Event()
+        self._ws_input_loop = asyncio.get_running_loop()
+        self._ws_input_wake = asyncio.Event()
+        input_queue = getattr(self, "_input_queue", None)
+        if input_queue is not None and hasattr(input_queue, "set_asyncio_wake"):
+            input_queue.set_asyncio_wake(self._ws_input_loop, self._ws_input_wake)
         url = self._display_ws_url()
         query = parse_qs(urlsplit(url).query)
         self._ws_sent_after_id = "after" in query or "afterId" in query
@@ -1187,6 +1549,10 @@ class ObserveReader:
                         self._requeue_pending_inputs()
                         self._requeue_pending_mutations()
         finally:
+            if input_queue is not None and hasattr(input_queue, "set_asyncio_wake"):
+                input_queue.set_asyncio_wake(None, None)
+            self._ws_input_loop = None
+            self._ws_input_wake = None
             self._ws_sent_after_id = False
             self._clear_unconfirmed_stream_id()
 
@@ -1581,68 +1947,98 @@ class ObserveReader:
         *,
         require_binding: bool = False,
     ) -> None:
-        while not self._stop.is_set():
-            if require_binding and not self._has_verified_captured_binding():
-                ready = getattr(self, "_ws_binding_ready", None)
-                if isinstance(ready, asyncio.Event) and not ready.is_set():
+        loop = asyncio.get_running_loop()
+        wake = getattr(self, "_ws_input_wake", None)
+        owns_wake = False
+        if (
+            not isinstance(wake, asyncio.Event)
+            or getattr(self, "_ws_input_loop", None) is not loop
+        ):
+            wake = asyncio.Event()
+            self._ws_input_loop = loop
+            self._ws_input_wake = wake
+            owns_wake = True
+        input_queue = getattr(self, "_input_queue", None)
+        if input_queue is not None and hasattr(input_queue, "set_asyncio_wake"):
+            input_queue.set_asyncio_wake(loop, wake)
+        try:
+            while not self._stop.is_set():
+                if require_binding and not self._has_verified_captured_binding():
+                    ready = getattr(self, "_ws_binding_ready", None)
+                    if isinstance(ready, asyncio.Event) and not ready.is_set():
+                        try:
+                            await asyncio.wait_for(ready.wait(), timeout=0.05)
+                        except asyncio.TimeoutError:
+                            pass
+                    else:
+                        await asyncio.sleep(0.01)
+                    continue
+                wake.clear()
+                try:
+                    payload = self._input_queue.get_nowait()
+                except queue.Empty:
+                    if self._stop.is_set():
+                        return
                     try:
-                        await asyncio.wait_for(ready.wait(), timeout=0.05)
+                        await asyncio.wait_for(wake.wait(), timeout=0.05)
                     except asyncio.TimeoutError:
                         pass
-                else:
-                    await asyncio.sleep(0.01)
-                continue
-            try:
-                payload = self._input_queue.get_nowait()
-            except queue.Empty:
-                await asyncio.sleep(0.05)
-                continue
-            if payload is None:
-                return
-            cid = (
-                payload.get("clientMessageId")
-                # interrupt rides the same correlated-envelope discipline:
-                # without it a sent-then-dropped Stop stayed marked queued
-                # and the reconnect requeue skipped it (Bob m_164db1e8).
-                if payload.get("t") in ("input", "steer", "interrupt")
-                else None
-            )
-            mutation_id = (
-                payload.get("clientMutationId")
-                if str(payload.get("t", "")).startswith("queue.")
-                else None
-            )
-            if isinstance(cid, str):
-                with self._lock:
-                    if cid not in getattr(self, "_pending_inputs", {}) or self._stop.is_set():
-                        continue
-                    getattr(self, "_queued_input_ids", set()).discard(cid)
-                    if payload.get("t") == "steer":
-                        attempted = getattr(self, "_attempted_steers", None)
-                        if attempted is None:
-                            attempted = self._attempted_steers = set()
-                        # A failed/canceled send can already have reached the
-                        # daemon. Recover the original ID through reads only.
-                        attempted.add(cid)
-            if isinstance(mutation_id, str):
-                with self._lock:
-                    getattr(self, "_queued_mutation_ids", set()).discard(
-                        mutation_id
-                    )
-            try:
-                await ws.send_json(payload)
-            except BaseException:
+                    continue
+                if payload is None:
+                    return
+                cid = (
+                    payload.get("clientMessageId")
+                    # interrupt rides the same correlated-envelope discipline:
+                    # without it a sent-then-dropped Stop stayed marked queued
+                    # and the reconnect requeue skipped it (Bob m_164db1e8).
+                    if payload.get("t") in ("input", "steer", "interrupt")
+                    else None
+                )
+                mutation_id = (
+                    payload.get("clientMutationId")
+                    if str(payload.get("t", "")).startswith("queue.")
+                    else None
+                )
                 if isinstance(cid, str):
-                    self._requeue_input_at_head(payload)
+                    with self._lock:
+                        if cid not in getattr(self, "_pending_inputs", {}) or self._stop.is_set():
+                            continue
+                        getattr(self, "_queued_input_ids", set()).discard(cid)
+                        if payload.get("t") == "steer":
+                            attempted = getattr(self, "_attempted_steers", None)
+                            if attempted is None:
+                                attempted = self._attempted_steers = set()
+                            # A failed/canceled send can already have reached the
+                            # daemon. Recover the original ID through reads only.
+                            attempted.add(cid)
                 if isinstance(mutation_id, str):
-                    self._requeue_mutation_at_head(payload)
-                raise
-            if payload.get("t") in ("input", "steer", "interrupt", "command"):
-                # Evidence-only send-boundary record (Paul m_647f2264 /
-                # m_8d4c1813): the exact outbound envelope with its
-                # clientMessageId or clientCommandId, direction=sent.
-                # Lab-gated, bounded, swallowed — never read by behavior.
-                self._record_provenance(payload, direction="sent")
+                    with self._lock:
+                        getattr(self, "_queued_mutation_ids", set()).discard(
+                            mutation_id
+                        )
+                try:
+                    await ws.send_json(payload)
+                except BaseException:
+                    if isinstance(cid, str):
+                        self._requeue_input_at_head(payload)
+                    if isinstance(mutation_id, str):
+                        self._requeue_mutation_at_head(payload)
+                    raise
+                if payload.get("t") == "interrupt" and isinstance(cid, str):
+                    self._emit_stop_ws_send_diag(cid)
+                if payload.get("t") in ("input", "steer", "interrupt", "command"):
+                    # Evidence-only send-boundary record (Paul m_647f2264 /
+                    # m_8d4c1813): the exact outbound envelope with its
+                    # clientMessageId or clientCommandId, direction=sent.
+                    # Lab-gated, bounded, swallowed — never read by behavior.
+                    self._record_provenance(payload, direction="sent")
+        finally:
+            if owns_wake:
+                if input_queue is not None and hasattr(input_queue, "set_asyncio_wake"):
+                    input_queue.set_asyncio_wake(None, None)
+                if getattr(self, "_ws_input_wake", None) is wake:
+                    self._ws_input_loop = None
+                    self._ws_input_wake = None
 
     def _requeue_input_at_head(self, payload: dict[str, Any]) -> None:
         cid = payload.get("clientMessageId")
@@ -1660,6 +2056,10 @@ class ObserveReader:
                 return
             queued_ids.add(cid)
             self._input_queue.put_front(payload)
+            if payload.get("t") != "interrupt" and hasattr(
+                self._input_queue, "prioritize_interrupts"
+            ):
+                self._input_queue.prioritize_interrupts()
 
     def _requeue_pending_inputs(self) -> None:
         with self._lock:
@@ -1672,11 +2072,19 @@ class ObserveReader:
                 if cid not in queued_ids
                 and cid not in getattr(self, "_attempted_steers", set())
             ]
+            missing.sort(
+                key=lambda payload: 0 if payload.get("t") == "interrupt" else 1
+            )
             queued_ids.update(
                 str(payload["clientMessageId"]) for payload in missing
             )
             if missing and not self._stop.is_set():
                 self._input_queue.put_front_many(missing)
+            if (
+                not self._stop.is_set()
+                and hasattr(self._input_queue, "prioritize_interrupts")
+            ):
+                self._input_queue.prioritize_interrupts()
 
     def _associate_command_locked(self, cid: str, command_id: Any, *, owned: bool) -> bool:
         if not isinstance(command_id, str) or not command_id.strip():
@@ -1795,13 +2203,20 @@ class ObserveReader:
         if not isinstance(mutation_id, str) or not mutation_id:
             return
         with self._lock:
+            if (
+                mutation_id not in getattr(self, "_pending_mutations", {})
+                or self._stop.is_set()
+            ):
+                return
             queued_ids = getattr(self, "_queued_mutation_ids", None)
             if queued_ids is None:
                 queued_ids = self._queued_mutation_ids = set()
             if mutation_id in queued_ids:
                 return
             queued_ids.add(mutation_id)
-        self._input_queue.put_front(payload)
+            self._input_queue.put_front(payload)
+            if hasattr(self._input_queue, "prioritize_interrupts"):
+                self._input_queue.prioritize_interrupts()
 
     def _requeue_pending_mutations(self) -> None:
         with self._lock:
@@ -1817,8 +2232,13 @@ class ObserveReader:
             queued_ids.update(
                 str(payload["clientMutationId"]) for payload in missing
             )
-        if missing:
-            self._input_queue.put_front_many(missing)
+            if missing and not self._stop.is_set():
+                self._input_queue.put_front_many(missing)
+            if (
+                not self._stop.is_set()
+                and hasattr(self._input_queue, "prioritize_interrupts")
+            ):
+                self._input_queue.prioritize_interrupts()
 
     async def _send_heartbeats(self, ws: aiohttp.ClientWebSocketResponse) -> None:
         while not self._stop.is_set():
@@ -2389,6 +2809,7 @@ class ObserveReader:
                         **({"observation": accepted} if accepted is not None else {}),
                     }
                 )
+                self._emit_stop_verified_idle_diag(snapshot, accepted)
                 return
             if frame_t == "command.transition":
                 try:
@@ -2515,6 +2936,8 @@ class ObserveReader:
                         self._interrupt_results[cid] = event
                         getattr(self, "_pending_inputs", {}).pop(cid, None)
                         getattr(self, "_queued_input_ids", set()).discard(cid)
+                    self._notify_interrupt_waiters(cid)
+                    self._emit_stop_ack_diag(event, cid)
                     input_queue = getattr(self, "_input_queue", None)
                     if input_queue is not None:
                         input_queue.remove_input(cid)
@@ -2595,6 +3018,8 @@ class ObserveReader:
                         getattr(self, "_queued_input_ids", set()).discard(
                             client_id
                         )
+                self._notify_interrupt_waiters(client_id)
+                self._emit_stop_receipt_diag(receipt, client_id)
                 mutation = {
                     "op": "command_receipt",
                     **{

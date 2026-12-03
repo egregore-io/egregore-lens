@@ -9117,4 +9117,270 @@ describe("exact native model configuration", () => {
       vi.useRealTimers();
     }
   });
+
+  it.each([true, false])("captures clientClickedAtMs and emits truthful stop_diag on clear (interrupted=%s)", async (interrupted) => {
+    const { ctx, invoke } = fakeCtx({
+      ...CONNECTED,
+      interrupt: { interrupted, sessionId: "s_hugo" },
+      stop_diag: new Error("diag disk read-only"),
+    });
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh();
+      ui.sessionStream.bindRuntimeSession("hugo", "s_hugo");
+      ui.sessionStream.apply({
+        session: "hugo",
+        runtimeSessionId: "s_hugo",
+        op: "queue_snapshot",
+        turnActive: true,
+        observation: {
+          sessionId: "s_hugo",
+          state: "nativeOpen",
+          owner: "A",
+          revision: 5,
+          steerCapability: "interrupt_and_send",
+        },
+      } as any);
+      expect(ui.sessionStream.getSnapshot("hugo").turnActive).toBe(true);
+
+      const clickedAtMs = Date.now() - 25;
+      await ui.interruptSession("hugo", "stop-ui-1", undefined, {
+        clientClickedAtMs: clickedAtMs,
+      });
+
+      expect(invoke).toHaveBeenCalledWith(
+        "interrupt",
+        expect.objectContaining({
+          name: "hugo",
+          agentId: "a_hugo",
+          sessionId: "s_hugo",
+          clientMessageId: "stop-ui-1",
+          clientClickedAtMs: clickedAtMs,
+        }),
+      );
+
+      ui.sessionStream.apply({
+        session: "hugo",
+        runtimeSessionId: "s_hugo",
+        op: "queue_snapshot",
+        turnActive: false,
+        observation: {
+          sessionId: "s_hugo",
+          state: "verifiedIdle",
+          owner: "A",
+          revision: 6,
+          steerCapability: "none",
+        },
+      } as any);
+
+      expect(ui.sessionStream.getSnapshot("hugo").turnActive).toBe(false);
+      await Promise.resolve();
+      const stopDiagCalls = invoke.mock.calls.filter(([verb]) => verb === "stop_diag");
+      expect(stopDiagCalls).toHaveLength(1);
+      expect(stopDiagCalls[0]?.[1]).toEqual(
+        expect.objectContaining({
+          clientMessageId: "stop-ui-1",
+          sessionId: "s_hugo",
+          isRemote: false,
+          hasObservationOwner: true,
+          observationRevision: 6,
+          attribution: interrupted ? "effect" : "observation",
+          interrupted,
+        }),
+      );
+      expect(Object.keys(stopDiagCalls[0]?.[1] as object).sort()).toEqual([
+        "attribution",
+        "clearedAtMs",
+        "clientMessageId",
+        "elapsedMs",
+        "hasObservationOwner",
+        "interrupted",
+        "isRemote",
+        "observationRevision",
+        "sessionId",
+      ]);
+      // Diagnostic failure is swallowed and never fails the UI.
+      expect(ctx.fail).not.toHaveBeenCalled();
+    } finally {
+      ui.dispose();
+    }
+  });
+
+  it("emits observation attribution without interrupted when interrupt RPC omits interrupted", async () => {
+    const { ctx, invoke } = fakeCtx({
+      ...CONNECTED,
+      interrupt: { sessionId: "s_hugo" },
+      stop_diag: { recorded: true },
+    });
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh();
+      ui.sessionStream.bindRuntimeSession("hugo", "s_hugo");
+      ui.sessionStream.apply({
+        session: "hugo",
+        runtimeSessionId: "s_hugo",
+        op: "queue_snapshot",
+        turnActive: true,
+        observation: {
+          sessionId: "s_hugo",
+          state: "nativeOpen",
+          owner: "A",
+          revision: 5,
+          steerCapability: "interrupt_and_send",
+        },
+      } as any);
+
+      await ui.interruptSession("hugo", "stop-omit-ui");
+      ui.sessionStream.apply({
+        session: "hugo",
+        runtimeSessionId: "s_hugo",
+        op: "queue_snapshot",
+        turnActive: false,
+        observation: {
+          sessionId: "s_hugo",
+          state: "verifiedIdle",
+          owner: "A",
+          revision: 6,
+          steerCapability: "none",
+        },
+      } as any);
+      await Promise.resolve();
+      const stopDiagCalls = invoke.mock.calls.filter(([verb]) => verb === "stop_diag");
+      expect(stopDiagCalls).toHaveLength(1);
+      expect(stopDiagCalls[0]?.[1]).toEqual(
+        expect.objectContaining({
+          clientMessageId: "stop-omit-ui",
+          sessionId: "s_hugo",
+          attribution: "observation",
+        }),
+      );
+      expect(stopDiagCalls[0]?.[1]).not.toHaveProperty("interrupted");
+    } finally {
+      ui.dispose();
+    }
+  });
+
+  it.each([true, false])("resolves buffered pendingClear attribution after interrupt RPC settles (interrupted=%s)", async (interrupted) => {
+    let settleInterrupt!: (value: { interrupted: boolean; sessionId: string }) => void;
+    const interruptPromise = new Promise<{ interrupted: boolean; sessionId: string }>((resolve) => {
+      settleInterrupt = resolve;
+    });
+    const { ctx, invoke } = fakeCtx({
+      ...CONNECTED,
+      interrupt: () => interruptPromise,
+      stop_diag: { recorded: true },
+    });
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh();
+      ui.sessionStream.bindRuntimeSession("hugo", "s_hugo");
+      ui.sessionStream.apply({
+        session: "hugo",
+        runtimeSessionId: "s_hugo",
+        op: "queue_snapshot",
+        turnActive: true,
+        observation: {
+          sessionId: "s_hugo",
+          state: "nativeOpen",
+          owner: "A",
+          revision: 5,
+          steerCapability: "interrupt_and_send",
+        },
+      } as any);
+
+      const pendingRpc = ui.interruptSession("hugo", "stop-race-1");
+      // turnActive clears to verifiedIdle BEFORE interrupt RPC returns.
+      ui.sessionStream.apply({
+        session: "hugo",
+        runtimeSessionId: "s_hugo",
+        op: "queue_snapshot",
+        turnActive: false,
+        observation: {
+          sessionId: "s_hugo",
+          state: "verifiedIdle",
+          owner: "A",
+          revision: 6,
+          steerCapability: "none",
+        },
+      } as any);
+      await Promise.resolve();
+      expect(invoke.mock.calls.filter(([verb]) => verb === "stop_diag")).toHaveLength(0);
+
+      settleInterrupt({ interrupted, sessionId: "s_hugo" });
+      await pendingRpc;
+      await Promise.resolve();
+
+      const stopDiagCalls = invoke.mock.calls.filter(([verb]) => verb === "stop_diag");
+      expect(stopDiagCalls).toHaveLength(1);
+      expect(stopDiagCalls[0]?.[1]).toEqual(
+        expect.objectContaining({
+          clientMessageId: "stop-race-1",
+          sessionId: "s_hugo",
+          hasObservationOwner: true,
+          observationRevision: 6,
+          attribution: interrupted ? "effect" : "observation",
+          interrupted,
+        }),
+      );
+    } finally {
+      ui.dispose();
+    }
+  });
+
+  it("tracks working-to-idle on one captured lane key and ignores stream/cache loss", async () => {
+    const { ctx, invoke } = fakeCtx({
+      ...CONNECTED,
+      interrupt: { interrupted: true, sessionId: "s_hugo" },
+    });
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh();
+      ui.sessionStream.bindRuntimeSession("hugo", "s_hugo");
+      ui.sessionStream.apply({
+        session: "hugo",
+        runtimeSessionId: "s_hugo",
+        op: "queue_snapshot",
+        turnActive: true,
+        observation: {
+          sessionId: "s_hugo",
+          state: "nativeOpen",
+          owner: "A",
+          revision: 5,
+          steerCapability: "interrupt_and_send",
+        },
+      } as any);
+
+      await ui.interruptSession("hugo", "stop-alias-1");
+      // Unrelated mutation triggers subscription while "hugo" is still active and
+      // the exact-authority alias key is empty: must NOT false-fire stop_diag.
+      ui.sessionStream.apply({
+        session: "otto",
+        runtimeSessionId: "s_otto",
+        op: "turn_active",
+        turnActive: false,
+      } as any);
+      await Promise.resolve();
+      expect(invoke.mock.calls.filter(([verb]) => verb === "stop_diag")).toHaveLength(0);
+
+      // Observation loss ("unavailable") or lane cache discard must NOT emit stop_diag.
+      ui.sessionStream.apply({
+        session: "hugo",
+        runtimeSessionId: "s_hugo",
+        op: "queue_snapshot",
+        turnActive: false,
+        observation: {
+          sessionId: "s_hugo",
+          state: "unavailable",
+          owner: "A",
+          revision: 6,
+          steerCapability: "none",
+        },
+      } as any);
+      ui.sessionStream.discard("hugo");
+      await Promise.resolve();
+      expect(invoke.mock.calls.filter(([verb]) => verb === "stop_diag")).toHaveLength(0);
+    } finally {
+      ui.dispose();
+    }
+  });
 });

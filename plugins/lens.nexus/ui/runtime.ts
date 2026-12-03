@@ -569,6 +569,27 @@ export class NexusUi {
     string,
     { isCurrent: () => boolean; wake: () => void; unsubscribe: () => void }
   >();
+  private readonly pendingStopDiagnostics = new Map<
+    string,
+    {
+      laneKey: string;
+      sessionId: string;
+      isRemote: boolean;
+      clickedAtMs: number;
+      registeredAtMs: number;
+      sawTurnActiveTrue: boolean;
+      sawLiveSnapshot: boolean;
+      rpcSettled: boolean;
+      rpcInterrupted: boolean | null;
+      pendingClear?: {
+        clearedAtMs: number;
+        elapsedMs: number;
+        hasObservationOwner: boolean;
+        observationRevision: number | null;
+        verifiedOwnedIdle: boolean;
+      };
+    }
+  >();
   private disposed = false;
 
   private assertGatewayOnline(): void {
@@ -919,6 +940,9 @@ export class NexusUi {
     if (typeof unsubscribeSessionStream === "function") {
       this.eventUnsubscribers.push(unsubscribeSessionStream);
     }
+    this.eventUnsubscribers.push(
+      this.sessionStream.subscribe(() => this.checkPendingStopDiagnostics()),
+    );
   }
 
   dispose(): void {
@@ -977,6 +1001,7 @@ export class NexusUi {
     this.blockedSessionBeforeCursors.clear();
     this.nativeQueueReconcileInFlight.clear();
     this.nativeQueueReconcileMisses.clear();
+    this.pendingStopDiagnostics.clear();
   }
 
   private flushSessionMutations(): void {
@@ -5577,19 +5602,217 @@ export class NexusUi {
     target: string,
     clientMessageId = this.createSessionMessageId(target),
     authority?: NexusSessionLaneAuthority,
+    options?: { clientClickedAtMs?: number },
   ): Promise<void> {
+    const clientClickedAtMs = options?.clientClickedAtMs ?? Date.now();
     const lane = this.captureSessionMutation(target, authority);
-    const result = await this.ctx.backend.invoke<{ sessionId?: string }>(
-      "interrupt",
-      {
+    this.registerPendingStopDiagnostic({
+      target,
+      authority,
+      laneArgs: lane.args,
+      clientMessageId,
+      clickedAtMs: clientClickedAtMs,
+    });
+    let result: { sessionId?: string; interrupted?: boolean };
+    try {
+      result = await this.ctx.backend.invoke<{
+        sessionId?: string;
+        interrupted?: boolean;
+      }>("interrupt", {
         ...lane.args,
         clientMessageId,
-      },
-    );
+        clientClickedAtMs,
+      });
+    } catch (error) {
+      this.pendingStopDiagnostics.delete(clientMessageId);
+      throw error;
+    }
     if (!lane.isCurrent() || result?.sessionId !== lane.args.sessionId) {
+      this.pendingStopDiagnostics.delete(clientMessageId);
       throw new Error(
         "Interrupt acknowledgement does not match the captured session binding",
       );
+    }
+    const pending = this.pendingStopDiagnostics.get(clientMessageId);
+    if (pending) {
+      pending.rpcSettled = true;
+      pending.rpcInterrupted =
+        typeof result?.interrupted === "boolean" ? result.interrupted : null;
+      if (pending.pendingClear) {
+        this.pendingStopDiagnostics.delete(clientMessageId);
+        this.emitStopClearDiagnostic(
+          clientMessageId,
+          pending.sessionId,
+          pending.isRemote,
+          pending.pendingClear,
+          pending.rpcInterrupted,
+        );
+      }
+    }
+  }
+
+  private emitStopClearDiagnostic(
+    clientMessageId: string,
+    sessionId: string,
+    isRemote: boolean,
+    clear: {
+      clearedAtMs: number;
+      elapsedMs: number;
+      hasObservationOwner: boolean;
+      observationRevision: number | null;
+      verifiedOwnedIdle: boolean;
+    },
+    rpcInterrupted: boolean | null,
+  ): void {
+    if (typeof this.ctx.backend?.invoke !== "function") return;
+    const attribution: "effect" | "observation" =
+      rpcInterrupted === true && clear.verifiedOwnedIdle
+        ? "effect"
+        : "observation";
+    void Promise.resolve(
+      this.ctx.backend.invoke("stop_diag", {
+        clientMessageId,
+        sessionId,
+        isRemote,
+        clearedAtMs: clear.clearedAtMs,
+        hasObservationOwner: clear.hasObservationOwner,
+        observationRevision: clear.observationRevision,
+        elapsedMs: clear.elapsedMs,
+        attribution,
+        ...(typeof rpcInterrupted === "boolean"
+          ? { interrupted: rpcInterrupted }
+          : {}),
+      }),
+    ).catch(() => {});
+  }
+
+  private registerPendingStopDiagnostic(input: {
+    target: string;
+    authority?: NexusSessionLaneAuthority;
+    laneArgs: {
+      agentId: string;
+      sessionId: string;
+      expectedGatewayUrl: string;
+      node?: string;
+    };
+    clientMessageId: string;
+    clickedAtMs: number;
+  }): void {
+    try {
+      const exactAuthority: NexusSessionLaneAuthority = {
+        agentId: input.laneArgs.agentId,
+        sessionId: input.laneArgs.sessionId,
+        gatewayUrl: input.laneArgs.expectedGatewayUrl,
+        ...(input.laneArgs.node ? { node: input.laneArgs.node } : {}),
+      };
+      const primaryKey = this.sessionLaneKey(input.target, input.authority);
+      const exactKey = this.sessionLaneKey(input.target, exactAuthority);
+      let laneKey = primaryKey;
+      if (input.authority === undefined && exactKey !== primaryKey) {
+        const exactSnap = this.sessionStream.getSnapshot(exactKey);
+        const primarySnap = this.sessionStream.getSnapshot(primaryKey);
+        if (
+          exactSnap.runtimeSessionId === input.laneArgs.sessionId ||
+          exactSnap.revision > 0
+        ) {
+          laneKey = exactKey;
+        } else if (
+          primarySnap.runtimeSessionId === input.laneArgs.sessionId ||
+          primarySnap.revision > 0
+        ) {
+          laneKey = primaryKey;
+        } else {
+          laneKey = exactKey;
+        }
+      }
+      const snap = this.sessionStream.getSnapshot(laneKey);
+      const isLiveForSession =
+        snap.revision > 0 &&
+        snap.runtimeSessionId === input.laneArgs.sessionId &&
+        snap.observation?.state !== "unknown" &&
+        snap.observation?.state !== "unavailable";
+      if (this.pendingStopDiagnostics.size >= 32) {
+        const oldest = this.pendingStopDiagnostics.keys().next().value;
+        if (typeof oldest === "string") {
+          this.pendingStopDiagnostics.delete(oldest);
+        }
+      }
+      this.pendingStopDiagnostics.set(input.clientMessageId, {
+        laneKey,
+        sessionId: input.laneArgs.sessionId,
+        isRemote: Boolean(input.laneArgs.node),
+        clickedAtMs: input.clickedAtMs,
+        registeredAtMs: Date.now(),
+        sawTurnActiveTrue: isLiveForSession && snap.turnActive,
+        sawLiveSnapshot: isLiveForSession,
+        rpcSettled: false,
+        rpcInterrupted: null,
+      });
+    } catch {
+      // Diagnostic only; never interfere with Stop execution.
+    }
+  }
+
+  private checkPendingStopDiagnostics(): void {
+    if (this.disposed || this.pendingStopDiagnostics.size === 0) return;
+    try {
+      const nowMs = Date.now();
+      for (const [clientMessageId, entry] of this.pendingStopDiagnostics) {
+        if (nowMs - entry.registeredAtMs > 60_000) {
+          this.pendingStopDiagnostics.delete(clientMessageId);
+          continue;
+        }
+        const snap = this.sessionStream.getSnapshot(entry.laneKey);
+        if (snap.revision === 0 || !snap.runtimeSessionId) {
+          // Stream/cache eviction or discard must never be misclassified as UI clear.
+          if (entry.sawLiveSnapshot) {
+            this.pendingStopDiagnostics.delete(clientMessageId);
+          }
+          continue;
+        }
+        if (snap.runtimeSessionId !== entry.sessionId) {
+          this.pendingStopDiagnostics.delete(clientMessageId);
+          continue;
+        }
+        if (
+          snap.observation?.state === "unknown" ||
+          snap.observation?.state === "unavailable"
+        ) {
+          continue;
+        }
+        entry.sawLiveSnapshot = true;
+        if (snap.turnActive) {
+          entry.sawTurnActiveTrue = true;
+          entry.pendingClear = undefined;
+          continue;
+        }
+        if (entry.sawTurnActiveTrue && !snap.turnActive) {
+          const clearedAtMs = Date.now();
+          const clear = {
+            clearedAtMs,
+            elapsedMs: Math.max(0, clearedAtMs - entry.clickedAtMs),
+            hasObservationOwner: Boolean(snap.observation?.owner),
+            observationRevision: snap.observation?.revision ?? null,
+            verifiedOwnedIdle:
+              snap.observation?.state === "verifiedIdle" &&
+              Boolean(snap.observation?.owner),
+          };
+          if (entry.rpcSettled) {
+            this.pendingStopDiagnostics.delete(clientMessageId);
+            this.emitStopClearDiagnostic(
+              clientMessageId,
+              entry.sessionId,
+              entry.isRemote,
+              clear,
+              entry.rpcInterrupted,
+            );
+          } else {
+            entry.pendingClear = clear;
+          }
+        }
+      }
+    } catch {
+      // Diagnostic only; never affect UI state or throw.
     }
   }
 

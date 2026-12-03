@@ -2201,6 +2201,13 @@
     overflow-wrap: anywhere;
   }
 
+  .lens-board-detail-notice {
+    margin: 0;
+    font-size: var(--lens-text-xs);
+    color: var(--lens-text-secondary);
+    overflow-wrap: anywhere;
+  }
+
   /* ------------------------------------------------------------------ */
   /* Projects view (ActionBoardProjectsView): project > track > task      */
   /* ------------------------------------------------------------------ */

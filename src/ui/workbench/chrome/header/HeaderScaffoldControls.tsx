@@ -22,7 +22,7 @@ import { useLensRuntime, type SessionToolInfo } from "@/runtime";
 import { scaffoldDisplayName } from "@/ui/features/chat/scaffoldNames";
 import { isSlotStateAllowed, useLayoutPort } from "@/stores/workbench/layout";
 import { isShellSurfaceOpen, openFloatingShell } from "@/ui/scaffolds/shell/openFloatingShell";
-import { useLocalShellCwd } from "@/ui/terminal/useLocalShellCwd";
+import { LOCAL_SHELL_CWD_PENDING_REASON, useLocalShellCwd } from "@/ui/terminal/useLocalShellCwd";
 import { requestNoteOpen } from "@/stores/workbench/notes";
 import { requestPaneActivation } from "@/ui/workbench/routing";
 import type { InternalNotesState, NoteBlock } from "@/lib/types";
@@ -31,10 +31,13 @@ export function HeaderBuiltInScaffoldsPill({ hidden = false }: { hidden?: boolea
   const layout = useLayoutPort();
   const shellOpen = isShellSurfaceOpen(layout);
   const sideOpen = layout.state.regions.right.mode === "open";
+  // T-970: wait for the project folder; home only when there is none.
   const shellCwd = useLocalShellCwd();
+  const shellWaiting = shellCwd.status === "pending";
   const openShell = () => {
+    if (shellCwd.status === "pending") return;
     if (!isSlotStateAllowed("right", true) && !isSlotStateAllowed("bottom", true)) return;
-    openFloatingShell(layout, { cwd: shellCwd });
+    openFloatingShell(layout, { cwd: shellCwd.cwd });
   };
 
   if (hidden) return null;
@@ -45,9 +48,11 @@ export function HeaderBuiltInScaffoldsPill({ hidden = false }: { hidden?: boolea
 
       <IconButton
         type="button"
-        title={shellOpen ? "Focus Shell" : "Open Shell"}
+        title={shellWaiting ? LOCAL_SHELL_CWD_PENDING_REASON : shellOpen ? "Focus Shell" : "Open Shell"}
         aria-label={shellOpen ? "Focus Shell" : "Open Shell"}
         aria-pressed={shellOpen}
+        aria-busy={shellWaiting || undefined}
+        disabled={shellWaiting}
         variant="ghost"
         size="icon-xs"
         onClick={openShell}

@@ -33,7 +33,7 @@ import { ModalDialog } from "@/ui/design/patterns/frames";
 import { registerModalEscapeDismissal } from "@/ui/workbench/overlays/escapeCoordinator";
 import { useLayoutPortOptional } from "@/stores/workbench/layout";
 import { isShellSurfaceOpen, openFloatingShell } from "@/ui/scaffolds/shell/openFloatingShell";
-import { useLocalShellCwd } from "@/ui/terminal/useLocalShellCwd";
+import { LOCAL_SHELL_CWD_PENDING_REASON, useLocalShellCwd } from "@/ui/terminal/useLocalShellCwd";
 import { PresentationMarkView } from "@/ui/workbench/chrome/header/PresentationMark";
 import {
   useSurfaceFrameKey,
@@ -158,6 +158,7 @@ export function buildLaneHeader({
   onInterrupt,
   onOpenShell,
   shellOpen = false,
+  shellWaiting = false,
   avatarSeed,
   card,
   gatewayOffline = false,
@@ -177,6 +178,8 @@ export function buildLaneHeader({
   onInterrupt: () => void;
   onOpenShell?: () => void;
   shellOpen?: boolean;
+  /** T-970: the project folder is still being read; the Shell opens once it is known. */
+  shellWaiting?: boolean;
   gatewayOffline?: boolean;
   avatarSeed: string;
   /** Accepted for caller compatibility; current model lives in the composer (v23 A-163). */
@@ -329,8 +332,16 @@ export function buildLaneHeader({
           className="lens-surface-frame-center-btn"
           aria-label={shellOpen ? "Focus Shell" : "Open Shell"}
           aria-pressed={shellOpen}
-          title={shellOpen ? "Focus Shell (your own shell)" : "Open Shell (your own shell)"}
+          title={
+            shellWaiting
+              ? LOCAL_SHELL_CWD_PENDING_REASON
+              : shellOpen
+                ? "Focus Shell (your own shell)"
+                : "Open Shell (your own shell)"
+          }
           data-testid="nexus-lane-shell-btn"
+          disabled={shellWaiting}
+          aria-busy={shellWaiting || undefined}
           onClick={() => onOpenShell?.()}
         >
           <SquareTerminal aria-hidden="true" />
@@ -594,10 +605,13 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
   const shellOpen = layout ? isShellSurfaceOpen(layout) : false;
   // T-970: the user's own shell starts in the project folder, never the
   // agent's runtime cwd (~/.nexus/agents/<agent>/sessions/<s>).
+  // While the folder is being read the button waits (opening now would pin a
+  // home shell for good: one shell per folder).
   const shellCwd = useLocalShellCwd();
+  const shellWaiting = shellCwd.status === "pending";
   const onOpenShell = useCallback(() => {
-    if (!layout) return;
-    openFloatingShell(layout, { cwd: shellCwd });
+    if (!layout || shellCwd.status === "pending") return;
+    openFloatingShell(layout, { cwd: shellCwd.cwd });
   }, [layout, shellCwd]);
 
   const onInterrupt = useCallback(() => {
@@ -715,6 +729,7 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
         onInterrupt,
         onOpenShell,
         shellOpen,
+        shellWaiting,
         avatarSeed,
         model,
         card,

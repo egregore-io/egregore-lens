@@ -36,6 +36,11 @@ export function localShellTerminalBinding(
   };
 }
 
+/** Does this binding open the user's own local shell (not an agent's or a plugin's terminal)? */
+export function isLocalShellBinding(binding: TerminalPaneBinding | undefined): boolean {
+  return binding?.endpoint.providerId === LOCAL_ELECTRON_TERMINAL_PROVIDER_ID;
+}
+
 export function isLocalShellSurface(surface: SurfaceInstance | undefined): boolean {
   const endpoint = surface?.terminalBinding?.endpoint;
   if (surface?.kind !== "terminal" || !endpoint) return false;

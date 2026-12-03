@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 // T-970: "+" (New pane) → Terminal, and the ">_" Shell buttons, open the user's own shell as a
 // REAL PTY (login shell, project folder) through the SAME TerminalPane as agent terminals —
-// never the static scaffold prompt ("user:~/.nexus/agents/…$") that took no input.
+// never the static scaffold prompt ("user:~/.nexus/agents/…$") that took no input. While the
+// project's folder is still being read they wait; home only when there is truly no folder.
 import { createRequire } from "node:module";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -20,25 +21,41 @@ import {
   resetNativePanePickerContributionsForTest,
 } from "@/ui/workbench/surfaces/nativePanePickerContributions";
 import { isShellSurfaceOpen, openFloatingShell } from "@/ui/scaffolds/shell/openFloatingShell";
+import { HeaderBuiltInScaffoldsPill } from "@/ui/workbench/chrome/header/HeaderScaffoldControls";
+import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import { agentTerminalEndpoint } from "../../../plugins/lens.nexus/ui/terminalEndpoint";
 import { clearTerminalProvidersForTest } from "./provider/terminalProviderRegistry";
 import { registerTerminalPane, terminalPaneContribution } from "./register";
 import { clearTerminalSessionsForTest } from "./terminalSessionRegistry";
 
 const mocks = vi.hoisted(() => ({
-  shellCwd: null as string | null,
   convertSurface: vi.fn(),
+  openFloatingSurface: vi.fn((_input: unknown) => "float-1"),
+  getProject: vi.fn(),
+  layoutState: null as unknown,
   engines: [] as Array<{ host: HTMLElement; onData: (data: string) => void }>,
 }));
 
-vi.mock("@/ui/terminal/useLocalShellCwd", () => ({
-  useLocalShellCwd: () => mocks.shellCwd,
-  useLocalShellCwdFor: () => mocks.shellCwd,
-}));
+// The REAL useLocalShellCwd runs against this layout (its main surface names the project) and
+// this runtime (its projects.get is the deferred folder read).
+vi.mock("@/stores/workbench/layout", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/stores/workbench/layout")>();
+  const port = {
+    get state() {
+      return mocks.layoutState;
+    },
+    convertSurface: mocks.convertSurface,
+    openFloatingSurface: mocks.openFloatingSurface,
+    focusFloatingSurface: vi.fn(),
+    focusSurface: vi.fn(),
+  };
+  return { ...actual, useLayoutPort: () => port, useLayoutPortOptional: () => port };
+});
 
-vi.mock("@/stores/workbench/layout", () => {
-  const port = { convertSurface: mocks.convertSurface };
-  return { useLayoutPort: () => port, useLayoutPortOptional: () => port };
+vi.mock("@/runtime", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/runtime")>();
+  const runtime = { projects: { get: (id: string) => mocks.getProject(id) } };
+  return { ...actual, useLensRuntimeOptional: () => runtime, useLensRuntime: () => runtime };
 });
 
 // Fake VT engine: the Ghostty/WASM engine is proven in wtermGhosttyAdapter tests; here we
@@ -110,9 +127,56 @@ function asSurface(input: SurfaceOpenInput, id = "surface-shell"): SurfaceInstan
   } as SurfaceInstance;
 }
 
-function clickShellCard(): SurfaceOpenInput {
+const PROJECT_LANE = {
+  id: "lane-1",
+  kind: "extension",
+  title: "ada",
+  closePolicy: "locked",
+  regionAffinity: "main",
+  extensionId: "lens.nexus",
+  extensionSurfaceId: "nexus-conversation",
+  params: { projectId: "p1", target: "ada" },
+};
+
+function layoutState(main: Record<string, unknown> | null) {
+  return {
+    surfaces: main ? { [main.id as string]: main } : {},
+    floating: [],
+    regions: {
+      main: { activeSurfaceId: main?.id ?? null },
+      right: { mode: "open", activeSurfaceId: null, tree: null },
+    },
+  };
+}
+
+function folder(path: string, extra: Record<string, unknown> = {}) {
+  return {
+    id: path,
+    project_id: "p1",
+    kind: "repo",
+    label: path,
+    uri: `file://${path}`,
+    path,
+    role: "primary",
+    trust_level: "trusted",
+    created_at: 0,
+    updated_at: 0,
+    metadata: {},
+    ...extra,
+  };
+}
+
+function deferredProjectRead() {
+  let release!: (detail: unknown) => void;
+  mocks.getProject.mockReturnValueOnce(new Promise((resolve) => { release = resolve; }));
+  return (paths: string[]) => act(async () => release({ resources: paths.map((p) => folder(p)) }));
+}
+
+async function clickShellCard(): Promise<SurfaceOpenInput> {
   render(<NewPanePicker {...pickerProps()} />);
-  fireEvent.click(screen.getByTestId("newpane-terminal"));
+  const card = screen.getByTestId("newpane-terminal");
+  await waitFor(() => expect((card as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(card);
   expect(mocks.convertSurface).toHaveBeenCalledTimes(1);
   const [sourceId, input] = mocks.convertSurface.mock.calls[0] as [string, SurfaceOpenInput];
   expect(sourceId).toBe("surface-picker");
@@ -144,8 +208,11 @@ describe("T-970 Shell tab is a live PTY", () => {
     registerNativePanePickerContributions();
     registerTerminalPane();
     mocks.convertSurface.mockReset();
+    mocks.openFloatingSurface.mockClear();
+    mocks.getProject.mockReset();
+    mocks.getProject.mockResolvedValue({ resources: [folder("/home/u/Projects/acme")] });
     mocks.engines.length = 0;
-    mocks.shellCwd = "/home/u/Projects/acme";
+    mocks.layoutState = layoutState(PROJECT_LANE);
   });
 
   afterEach(() => {
@@ -158,7 +225,7 @@ describe("T-970 Shell tab is a live PTY", () => {
 
   it("the Shell card opens the terminal surface wired to a login-shell PTY spawn in the project folder", async () => {
     const { bridge, emit } = installBridge();
-    const input = clickShellCard();
+    const input = await clickShellCard();
 
     expect(input).toMatchObject({
       kind: "terminal",
@@ -197,9 +264,9 @@ describe("T-970 Shell tab is a live PTY", () => {
   });
 
   it("with no project the shell starts in the home folder (no cwd sent, host default)", async () => {
-    mocks.shellCwd = null;
+    mocks.layoutState = layoutState(null);
     const { bridge } = installBridge();
-    const input = clickShellCard();
+    const input = await clickShellCard();
     expect(input.terminalBinding?.endpoint).toEqual({
       providerId: "lens.plugins.local.terminal",
       endpointId: "local-shell",
@@ -218,7 +285,7 @@ describe("T-970 Shell tab is a live PTY", () => {
 
   it("is rendered by the same terminal component as an agent terminal", async () => {
     installBridge();
-    const shellPane = surfaceToPane(asSurface(clickShellCard()), true);
+    const shellPane = surfaceToPane(asSurface(await clickShellCard()), true);
     const agentPane = surfaceToPane(
       asSurface(
         { kind: "terminal", title: "ada", terminalBinding: { endpoint: agentTerminalEndpoint("ada") } },
@@ -272,6 +339,93 @@ describe("T-970 Shell tab is a live PTY", () => {
     );
     expect(screen.getByTestId("terminal-pane")).toBeTruthy();
     expectNoStaticPrompt();
+  });
+
+  it("a cold Terminal click while the project folder read is pending opens nothing, then opens in the project folder", async () => {
+    const { bridge } = installBridge();
+    const release = deferredProjectRead();
+    render(<NewPanePicker {...pickerProps()} />);
+    const card = screen.getByTestId("newpane-terminal") as HTMLButtonElement;
+    await waitFor(() => expect(mocks.getProject).toHaveBeenCalledWith("p1"));
+
+    // Pending is not "no project": the card waits instead of opening a home shell.
+    expect(card.disabled).toBe(true);
+    expect(card.getAttribute("title")).toBe("Finding the project folder…");
+    fireEvent.click(card);
+    expect(mocks.convertSurface).not.toHaveBeenCalled();
+
+    await release(["/home/u/Projects/acme"]);
+    await waitFor(() => expect(card.disabled).toBe(false));
+    fireEvent.click(card);
+    const input = mocks.convertSurface.mock.calls[0]![1] as SurfaceOpenInput;
+    expect(input.terminalBinding?.endpoint.endpointId).toBe("local-shell:/home/u/Projects/acme");
+
+    mountSurface(asSurface(input));
+    await waitFor(() => expect(bridge.terminalAttach).toHaveBeenCalledTimes(1));
+    expect(bridge.terminalAttach.mock.calls[0]![0]).toMatchObject({
+      endpointId: "local-shell:/home/u/Projects/acme",
+      cwd: "/home/u/Projects/acme",
+    });
+    // No home PTY was ever attached.
+    expect(bridge.terminalAttach.mock.calls.map(([arg]) => arg.endpointId)).not.toContain("local-shell");
+  });
+
+  it("the header >_ Shell button waits for a pending project folder, then opens it there", async () => {
+    const release = deferredProjectRead();
+    render(<HeaderBuiltInScaffoldsPill />);
+    const button = screen.getByRole("button", { name: "Open Shell" }) as HTMLButtonElement;
+    await waitFor(() => expect(mocks.getProject).toHaveBeenCalledWith("p1"));
+    expect(button.disabled).toBe(true);
+    fireEvent.click(button);
+    expect(mocks.openFloatingSurface).not.toHaveBeenCalled();
+
+    await release(["/home/u/Projects/acme"]);
+    await waitFor(() => expect(button.disabled).toBe(false));
+    fireEvent.click(button);
+    expect(mocks.openFloatingSurface).toHaveBeenCalledTimes(1);
+    const input = mocks.openFloatingSurface.mock.calls[0]![0] as SurfaceOpenInput;
+    expect(input.kind).toBe("terminal");
+    expect(input.terminalBinding?.endpoint).toMatchObject({
+      endpointId: "local-shell:/home/u/Projects/acme",
+      metadata: { cwd: "/home/u/Projects/acme" },
+    });
+  });
+
+  it("a change to the project's folders updates the folder the next Terminal opens in", async () => {
+    mocks.getProject.mockReset();
+    mocks.getProject.mockResolvedValueOnce({ resources: [folder("/home/u/Projects/old")] });
+    render(<NewPanePicker {...pickerProps()} />);
+    const card = screen.getByTestId("newpane-terminal") as HTMLButtonElement;
+    await waitFor(() => expect(card.disabled).toBe(false));
+    fireEvent.click(card);
+    expect((mocks.convertSurface.mock.calls[0]![1] as SurfaceOpenInput).terminalBinding?.endpoint.endpointId)
+      .toBe("local-shell:/home/u/Projects/old");
+
+    // A folder is linked as the new primary: the backend reports projects.changed for p1.
+    const release = deferredProjectRead();
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent(LENS_PROJECTS_REFRESH_EVENT, { detail: { id: "p1", resource_added: "r2" } }),
+      );
+    });
+    expect(card.disabled).toBe(true);
+    await release(["/home/u/Projects/new"]);
+    await waitFor(() => expect(card.disabled).toBe(false));
+    fireEvent.click(card);
+    expect((mocks.convertSurface.mock.calls[1]![1] as SurfaceOpenInput).terminalBinding?.endpoint)
+      .toMatchObject({ endpointId: "local-shell:/home/u/Projects/new", metadata: { cwd: "/home/u/Projects/new" } });
+  });
+
+  it("a failed project folder read still falls back to a home shell", async () => {
+    const { bridge } = installBridge();
+    mocks.getProject.mockReset();
+    mocks.getProject.mockRejectedValue(new Error("backend offline"));
+    const input = await clickShellCard();
+    expect(input.terminalBinding?.endpoint.endpointId).toBe("local-shell");
+    expect(input.terminalBinding?.endpoint).not.toHaveProperty("metadata");
+    mountSurface(asSurface(input));
+    await waitFor(() => expect(bridge.terminalAttach).toHaveBeenCalledTimes(1));
+    expect(bridge.terminalAttach.mock.calls[0]![0]).not.toHaveProperty("cwd");
   });
 
   it("the PTY host spawns the login shell ($SHELL) in the requested folder through its unchanged allowlist", () => {

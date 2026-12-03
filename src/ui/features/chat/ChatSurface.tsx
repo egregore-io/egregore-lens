@@ -8,7 +8,7 @@ import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
 import { buildFooterStatusContract } from "@/ui/workbench/contracts";
 import { useSurfaceHeader, type SurfaceHeaderDeclaration } from "@/ui/workbench/frame/surfaceHeader";
 import { isShellSurfaceOpen, openFloatingShell } from "@/ui/scaffolds/shell/openFloatingShell";
-import { useLocalShellCwd } from "@/ui/terminal/useLocalShellCwd";
+import { LOCAL_SHELL_CWD_PENDING_REASON, useLocalShellCwd } from "@/ui/terminal/useLocalShellCwd";
 import { ChatPanel } from "./ChatPanel";
 import { useTurnStalled } from "@/stores/session/sessions/runtime/turnStallStore";
 import { useConciergeWikiMarkdown } from "./conciergeWikiLinks";
@@ -53,9 +53,21 @@ export function ChatSurface({
                 className="lens-surface-frame-center-btn"
                 aria-label={shellOpen ? "Focus Shell" : "Open Shell"}
                 aria-pressed={shellOpen}
-                title={shellOpen ? "Focus Shell (your own shell)" : "Open Shell (your own shell)"}
+                title={
+                  shellCwd.status === "pending"
+                    ? LOCAL_SHELL_CWD_PENDING_REASON
+                    : shellOpen
+                      ? "Focus Shell (your own shell)"
+                      : "Open Shell (your own shell)"
+                }
                 data-testid="chat-header-shell-btn"
-                onClick={() => openFloatingShell(layout, { cwd: shellCwd })}
+                disabled={shellCwd.status === "pending"}
+                aria-busy={shellCwd.status === "pending" || undefined}
+                onClick={() => {
+                  // T-970: wait for the project folder; home only when there is none.
+                  if (shellCwd.status === "pending") return;
+                  openFloatingShell(layout, { cwd: shellCwd.cwd });
+                }}
               >
                 <SquareTerminal aria-hidden="true" />
               </button>

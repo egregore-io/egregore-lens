@@ -18,8 +18,11 @@ import {
 } from "@/ui/workbench/protocol/panePickerContribution";
 import type { PanePickerSnapshot } from "@/ui/workbench/protocol/panePickerContribution";
 import { useLayoutPort } from "@/stores/workbench/layout";
-import { withLocalShellCwd } from "@/ui/terminal/localShell";
-import { useLocalShellCwdFor } from "@/ui/terminal/useLocalShellCwd";
+import { isLocalShellBinding, withLocalShellCwd } from "@/ui/terminal/localShell";
+import {
+  LOCAL_SHELL_CWD_PENDING_REASON,
+  useLocalShellCwdFor,
+} from "@/ui/terminal/useLocalShellCwd";
 import "./new-pane-picker.css";
 
 // Blank-canvas surface opened by the side tab bar's "+": pick what this
@@ -46,7 +49,9 @@ const ICONS: Record<string, ComponentType<SVGProps<SVGSVGElement>>> = {
 export function NewPanePicker(props: PaneContributionRenderProps) {
   const layout = useLayoutPort();
   // T-970: the Terminal card's local shell starts in the active project's
-  // folder (home when there is none), stamped at click time.
+  // folder (home only when there is none), stamped at click time. While the
+  // folder is still being read the card waits: opening now would pin a home
+  // shell for good (one shell per folder).
   const shellCwd = useLocalShellCwdFor(layout);
   // Capture the active-context snapshot ONCE from the picker's own pane (the
   // frozen render input). We never re-read focus/active-pane globals after this
@@ -71,13 +76,20 @@ export function NewPanePicker(props: PaneContributionRenderProps) {
         {options.map((option) => {
           const Icon = option.Icon ?? ICONS[option.icon ?? ""] ?? MessageSquarePlus;
           const kind = option.open.surfaceId as SurfaceKind;
+          const waitingForFolder =
+            shellCwd.status === "pending" &&
+            isLocalShellBinding(option.open.terminalBinding);
           return (
             <button
               key={option.id}
               type="button"
               className="lens-new-pane-card u-stack"
               data-testid={PICKER_TESTIDS[kind]}
+              disabled={waitingForFolder}
+              aria-busy={waitingForFolder || undefined}
+              title={waitingForFolder ? LOCAL_SHELL_CWD_PENDING_REASON : undefined}
               onClick={() => {
+                if (waitingForFolder) return;
                 // props.paneId is the CONTRIBUTION id ("new_pane"); the layout
                 // needs the surface instance id carried on the pane.
                 // Every card converts the picker pane IN PLACE — the picker
@@ -86,13 +98,20 @@ export function NewPanePicker(props: PaneContributionRenderProps) {
                 // nexus Agent Brief — routes through PluginNavBridge/navigation.)
                 layout.convertSurface(
                   sourcePaneId,
-                  withLocalShellCwd(panePickerOpenInput(option, snapshot), shellCwd),
+                  withLocalShellCwd(
+                    panePickerOpenInput(option, snapshot),
+                    shellCwd.status === "ready" ? shellCwd.cwd : null,
+                  ),
                 );
               }}
             >
               <Icon className="lens-new-pane-card-icon" />
               <span className="lens-new-pane-card-label">{option.title}</span>
-              {option.description ? (
+              {waitingForFolder ? (
+                <span className="lens-new-pane-card-hint">
+                  {LOCAL_SHELL_CWD_PENDING_REASON}
+                </span>
+              ) : option.description ? (
                 <span className="lens-new-pane-card-hint">
                   {option.description}
                 </span>

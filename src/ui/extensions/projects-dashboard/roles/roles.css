@@ -817,6 +817,20 @@
     border-block-start: var(--lens-border-width) solid var(--lens-border-subtle);
   }
 
+  /* The app's primary fill (bg-tertiary) is almost the dialog's own black, so
+     "Switch role" read the same as Cancel. In the footer the primary gets the
+     mock's raised fill, firmer edge and weight so it is plainly the action. */
+  .lens-roles-dialog-foot .lens-button[data-lens-variant="primary"] {
+    border-color: color-mix(in srgb, var(--lens-text-primary) 18%, transparent);
+    background: color-mix(in srgb, var(--lens-text-primary) 14%, transparent);
+    color: var(--lens-text-primary);
+    font-weight: 520;
+  }
+
+  .lens-roles-dialog-foot .lens-button[data-lens-variant="primary"]:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--lens-text-primary) 22%, transparent);
+  }
+
   .lens-roles-dialog-p {
     margin: 0 0 var(--lens-space-2);
     color: var(--lens-text-secondary);

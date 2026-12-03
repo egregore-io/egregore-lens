@@ -326,6 +326,9 @@ describe("Roles tab", () => {
     expect(within(body).getByRole("list", { name: "Skills" })).toBeTruthy();
     expect(within(foot).getByRole("button", { name: "Cancel" })).toBeTruthy();
     expect(within(foot).getByRole("button", { name: "Switch role" })).toBeTruthy();
+    // Switch role is the primary action; Cancel stays quiet, so the two never look alike.
+    expect(within(foot).getByRole("button", { name: "Switch role" }).getAttribute("data-lens-variant")).toBe("primary");
+    expect(within(foot).getByRole("button", { name: "Cancel" }).getAttribute("data-lens-variant")).toBe("quiet");
 
     fireEvent.click(within(foot).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());

@@ -593,8 +593,10 @@ export function pillsThatFit(available: number, always: number, gap: number, wid
 
 /**
  * Measures the toolbar's pill row and says how many signal pills to show.
- * Widths are remembered once seen (a folded pill is not drawn); without a
- * layout (no width) every pill shows.
+ * The width is the group's own (the free width the toolbar gives it), so a
+ * narrower board (a ticket in the right rail) folds more. Widths are
+ * remembered once seen (a folded pill is not drawn); without a layout (no
+ * width) every pill shows. It also sets the group's floor (--abl-fold-min).
  */
 function usePillFold(enabled: boolean, total: number) {
   const box = useRef<HTMLDivElement>(null);
@@ -610,12 +612,16 @@ function usePillFold(enabled: boolean, total: number) {
       const width = pill.getBoundingClientRect().width;
       if (width) widths.current.set(pill.dataset.pill!, width);
     }
-    const available = el.clientWidth;
-    if (!available) return;
     const gap = parseFloat(getComputedStyle(sum).columnGap) || 6;
     const others = [...row.children].filter((child) => child !== sum)
       .reduce((sumWidth, child) => sumWidth + gap + child.getBoundingClientRect().width, 0);
     const always = (widths.current.get("all") ?? 0) + others;
+    // The group never gets narrower than All, Filter and Clear: the toolbar
+    // wraps what comes after it instead (gate 2 round 1, fix A: Filter sat under Ideas).
+    // Set before reading the width, which then already honours it.
+    if (always) el.style.setProperty("--abl-fold-min", `${Math.ceil(always)}px`);
+    const available = el.clientWidth;
+    if (!available) return;
     const keys = ["you", "review", "blocked", "stale"].slice(0, total);
     const next = pillsThatFit(available, always, gap, keys.map((key) => widths.current.get(key) ?? 0));
     setShown((current) => (current === next ? current : next));

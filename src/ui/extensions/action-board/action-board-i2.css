@@ -155,19 +155,40 @@
 @layer lens-features {
   /* ---------- the project toolbar (C-095, v27): one row ---------- */
   .lens-board-project-toolbar {
+    /* Its narrow rules follow the toolbar's own width (the right rail narrows it), not the window's. */
+    container: abpt / inline-size;
     display: flex; align-items: center; flex-wrap: wrap; gap: var(--lens-space-2);
     padding: var(--lens-space-2) var(--lens-space-4);
     border-block-end: 1px solid var(--lens-border-subtle);
   }
-  .lens-board-project-toolbar .lens-board-search-wrap { flex: 0 1 12rem; min-inline-size: 8rem; }
+  /* Search always shows here: action-board.css hides the old header's search
+     below a 768px window, which took it away at 736 (gate 2 round 1). */
+  .lens-board-project-toolbar .lens-board-search-wrap { display: block; flex: 0 1 12rem; min-inline-size: 8rem; }
+  /* A narrow toolbar keeps search as its icon; focused, or holding a query,
+     the field opens over the pills. */
+  @container abpt (max-width: 640px) {
+    .lens-board-project-toolbar .lens-board-search-wrap { flex: 0 0 32px; min-inline-size: 32px; overflow: visible; }
+    .lens-board-project-toolbar .lens-board-search-input { padding: 0; color: transparent; cursor: pointer; }
+    .lens-board-project-toolbar .lens-board-search-input::placeholder { color: transparent; }
+    .lens-board-project-toolbar .lens-board-search-wrap:is(:focus-within, :has(.lens-board-search-input:not(:placeholder-shown))) .lens-board-search-input {
+      position: absolute; z-index: 6; inset-inline-start: 0; inset-block-start: 50%; transform: translateY(-50%);
+      inline-size: min(16rem, 80cqi); padding-inline: var(--lens-space-8) var(--lens-space-2);
+      color: var(--lens-text-primary); cursor: text;
+    }
+    .lens-board-project-toolbar .lens-board-search-wrap:is(:focus-within, :has(.lens-board-search-input:not(:placeholder-shown))) .lens-board-search-icon { z-index: 7; }
+  }
   /* The pills are one row, never a column. `.lens-abl` is an inline-size
      container, which gives it no intrinsic width inside a flex row (its
      pills then stack one per line); in the toolbar it is a plain box that
      takes the row's free width. Pills that do not fit fold into Filter
-     (SummaryAndFilters measures the row); the row never wraps. */
+     (SummaryAndFilters measures the row); the row never wraps.
+     It never shrinks below the part that always shows (All, Filter, Clear):
+     SummaryAndFilters writes that width to --abl-fold-min, so when the
+     toolbar is too narrow for it the controls after it (Ideas, the views,
+     the grouping) wrap to the next line instead of sliding under Filter. */
   .lens-board-project-toolbar .lens-abl-filters[data-variant="toolbar"] {
     container-type: normal;
-    flex: 1 1 0; min-inline-size: 0;
+    flex: 1 1 0; min-inline-size: var(--abl-fold-min, 0px);
     /* Not a scroll box: the Filter menu opens below the row and must not be clipped. */
     overflow: visible;
   }

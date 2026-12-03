@@ -1,69 +1,150 @@
+const fs = require("node:fs");
 const os = require("node:os");
+const path = require("node:path");
+const { randomUUID } = require("node:crypto");
+
+/**
+ * Lens main owns the user's local shells (shell B, T-975 §5/§6).
+ *
+ * The renderer never chooses what runs: it names a profile, and main resolves the program,
+ * its argv and its environment. The only profile today is `user-shell`: the passwd login
+ * shell, listed in /etc/shells, run as `-l -i` with an allowlisted environment. Every
+ * endpoint belongs to the owner (a webContents) that created it; no other owner can attach,
+ * read its replay, type, resize, or close it.
+ */
 
 const DEFAULT_RING_BYTES = 1_000_000;
 const DEFAULT_COLS = 80;
 const DEFAULT_ROWS = 24;
-const DEFAULT_ALLOWED_COMMANDS = new Set([
-  "bash",
-  "cmd.exe",
-  "fish",
-  "powershell.exe",
-  "pwsh",
-  "sh",
-  "zsh",
-]);
+const MAX_GEOMETRY = 1000;
 
+const USER_SHELL_PROFILE = "user-shell";
+const USER_SHELL_IMPORT_PROFILE = "user-shell-import";
+
+/** Names copied from Lens main's desktop environment into shell B (T-975 §5, D3). */
+const SHELL_ENV_ALLOWED_NAMES = new Set([
+  "PATH",
+  "LANG",
+  "DISPLAY",
+  "WAYLAND_DISPLAY",
+  "XDG_RUNTIME_DIR",
+  "DBUS_SESSION_BUS_ADDRESS",
+  "SSH_AUTH_SOCK",
+]);
+const SHELL_ENV_ALLOWED_PREFIXES = ["LC_"];
+
+/** T-975 §5 deny list; guards the prefix-matched names (LC_*) of the base env. */
+const SHELL_ENV_DENIED = [
+  /^NEXUS_/i,
+  /^CLAUDE_CODE_SESSION_ID$/i,
+  /_KEY$/i,
+  /_TOKEN$/i,
+  /_SECRET$/i,
+  /_PASSWORD$/i,
+  /_CREDENTIALS$/i,
+  /_AUTH/i,
+  /^LD_PRELOAD$/i,
+  /^LD_LIBRARY_PATH$/i,
+  /^BASH_ENV$/i,
+  /^ENV$/i,
+  /^PROMPT_COMMAND$/i,
+  /^NODE_OPTIONS$/i,
+];
+
+const FALLBACK_PATH = "/usr/local/bin:/usr/bin:/bin";
+
+class TerminalAccessError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "TerminalAccessError";
+  }
+}
+
+/**
+ * @param {object} [options]
+ * @param {{spawn: Function}} [options.ptyFactory] node-pty or a test double.
+ * @param {number} [options.maxRingBytes]
+ * @param {object} [options.system] Injectable system facts (tests): `userInfo()`,
+ *   `readEtcShells()`, `realpath(p)`, `stat(p)`, `env` (the source for allowlisted values).
+ */
 function createTerminalPtyHost(options = {}) {
-  const ptyFactory = options.ptyFactory ?? loadNodePty();
+  let ptyFactory = options.ptyFactory ?? null;
   const maxRingBytes = positiveInteger(options.maxRingBytes) ?? DEFAULT_RING_BYTES;
+  const system = { ...defaultSystem(), ...(options.system ?? {}) };
   const sessions = new Map();
 
+  /**
+   * Attach `ownerId` to `endpointId`, creating the endpoint from `profile` when it does not
+   * exist. Renderer-supplied spawn fields (command, args, env, allowedCommands, writable,
+   * resizePty, ...) are never read.
+   */
   function attach(input) {
+    const ownerId = normalizeOwnerId(input?.ownerId);
     const endpointId = normalizeEndpointId(input?.endpointId);
     let session = sessions.get(endpointId);
+    if (session && session.ownerId !== ownerId) {
+      throw new TerminalAccessError(`Terminal endpoint belongs to another window: ${endpointId}`);
+    }
     if (!session) {
+      const spawnPlan = resolveProfile(input, system);
+      ptyFactory ??= loadNodePty();
       session = createSession({
         endpointId,
-        input,
+        ownerId,
+        spawnPlan,
+        cols: boundedGeometry(input?.cols) ?? DEFAULT_COLS,
+        rows: boundedGeometry(input?.rows) ?? DEFAULT_ROWS,
         maxRingBytes,
         ptyFactory,
-        remove: () => sessions.delete(endpointId),
+        remove: () => {
+          if (sessions.get(endpointId) === session) sessions.delete(endpointId);
+        },
       });
       sessions.set(endpointId, session);
     }
-    return session.attach(input);
+    return session.attach({ attachId: input.attachId, onFrame: input.onFrame });
   }
 
-  function close(endpointId) {
+  /** Close an endpoint; only its owner may. Unknown endpoints are a no-op. */
+  function close(endpointId, ownerId) {
+    const owner = normalizeOwnerId(ownerId);
     const session = sessions.get(normalizeEndpointId(endpointId));
     if (!session) return;
+    if (session.ownerId !== owner) {
+      throw new TerminalAccessError(`Terminal endpoint belongs to another window: ${endpointId}`);
+    }
     session.close();
+  }
+
+  /** Kill every endpoint an owner created (its window is gone; nobody else may attach). */
+  function closeOwnedBy(ownerId) {
+    const owner = normalizeOwnerId(ownerId);
+    for (const session of [...sessions.values()]) {
+      if (session.ownerId === owner) session.close();
+    }
   }
 
   return {
     attach,
     close,
+    closeOwnedBy,
     sessionCount: () => sessions.size,
   };
 }
 
-function createSession({ endpointId, input, maxRingBytes, ptyFactory, remove }) {
+function createSession({ endpointId, ownerId, spawnPlan, cols, rows, maxRingBytes, ptyFactory, remove }) {
   const attachers = new Map();
   const ring = [];
   let ringBytes = 0;
   let seq = 0;
   let closed = false;
-  const command = resolveCommand(input.command, optionsAllowedCommands(input.allowedCommands));
-  const pty = ptyFactory.spawn(
-    command,
-    Array.isArray(input.args) ? input.args : [],
-    {
-      cols: positiveInteger(input.cols) ?? DEFAULT_COLS,
-      rows: positiveInteger(input.rows) ?? DEFAULT_ROWS,
-      cwd: input.cwd || os.homedir(),
-      env: { ...process.env, ...(input.env && typeof input.env === "object" ? input.env : {}) },
-    },
-  );
+  const pty = ptyFactory.spawn(spawnPlan.file, spawnPlan.args, {
+    name: spawnPlan.env.TERM,
+    cols,
+    rows,
+    cwd: spawnPlan.cwd,
+    env: spawnPlan.env,
+  });
   const disposables = [
     pty.onData((data) => emitOutput(String(data))),
     pty.onExit((event) => {
@@ -96,7 +177,7 @@ function createSession({ endpointId, input, maxRingBytes, ptyFactory, remove }) 
 
   function attach(attachInput) {
     if (closed) throw new Error(`Terminal session is closed: ${endpointId}`);
-    const attachId = attachInput.attachId || cryptoRandomId();
+    const attachId = attachInput.attachId || randomUUID();
     const onFrame =
       typeof attachInput.onFrame === "function" ? attachInput.onFrame : () => {};
     attachers.set(attachId, { onFrame });
@@ -104,14 +185,16 @@ function createSession({ endpointId, input, maxRingBytes, ptyFactory, remove }) 
     let detached = false;
     return {
       attachId,
+      endpointId,
+      ownerId,
       write(data) {
-        if (detached || !attachInput.writable) return;
-        pty.write(String(data));
+        if (detached || closed || typeof data !== "string") return;
+        pty.write(data);
       },
-      resize(cols, rows) {
-        if (detached || attachInput.resizePty !== true) return;
-        const safeCols = positiveInteger(cols);
-        const safeRows = positiveInteger(rows);
+      resize(nextCols, nextRows) {
+        if (detached || closed) return;
+        const safeCols = boundedGeometry(nextCols);
+        const safeRows = boundedGeometry(nextRows);
         if (!safeCols || !safeRows) return;
         pty.resize(safeCols, safeRows);
       },
@@ -119,12 +202,6 @@ function createSession({ endpointId, input, maxRingBytes, ptyFactory, remove }) 
         if (detached) return;
         detached = true;
         attachers.delete(attachId);
-      },
-      close() {
-        if (detached) return;
-        detached = true;
-        attachers.delete(attachId);
-        close();
       },
     };
   }
@@ -138,8 +215,165 @@ function createSession({ endpointId, input, maxRingBytes, ptyFactory, remove }) 
     remove();
   }
 
-  return { attach, close };
+  return { attach, close, ownerId };
 }
+
+// ---------------------------------------------------------------------------------------
+// Profiles: main decides the program, argv, env and cwd.
+
+function resolveProfile(input, system) {
+  const profile = input?.profile;
+  if (profile === USER_SHELL_PROFILE) return resolveUserShellPlan(input, system);
+  if (profile === USER_SHELL_IMPORT_PROFILE) {
+    throw new TerminalAccessError("Import from session is not available yet.");
+  }
+  throw new TerminalAccessError(`Unknown terminal profile: ${String(profile)}`);
+}
+
+function resolveUserShellPlan(input, system) {
+  if (process.platform === "win32" && !system.forcePosix) {
+    throw new TerminalAccessError("Local shells are not supported on Windows yet.");
+  }
+  const user = system.userInfo();
+  const home = realDirectory(user.homedir, system);
+  if (!home) throw new TerminalAccessError("The user's home folder cannot be resolved.");
+  const shell = resolveLoginShell(user.shell, system);
+  return {
+    file: shell.real,
+    args: ["-l", "-i"],
+    cwd: resolveShellCwd(input?.cwd, home, system),
+    env: buildUserShellEnv({ user, home, shellPath: shell.listed, sourceEnv: system.env }),
+  };
+}
+
+/**
+ * The passwd login shell, accepted only when the path and its real path are both listed in
+ * /etc/shells and the real file is an executable regular file nobody else can write.
+ * `$SHELL` is never consulted: Lens may have been started from an agent.
+ */
+function resolveLoginShell(passwdShell, system) {
+  const listed = typeof passwdShell === "string" ? passwdShell.trim() : "";
+  if (!listed || !path.isAbsolute(listed)) {
+    throw new TerminalAccessError("The user's login shell is not an absolute path.");
+  }
+  const shells = new Set(system.readEtcShells());
+  if (!shells.has(listed)) {
+    throw new TerminalAccessError(`Login shell is not listed in /etc/shells: ${listed}`);
+  }
+  let real;
+  try {
+    real = system.realpath(listed);
+  } catch {
+    throw new TerminalAccessError(`Login shell does not exist: ${listed}`);
+  }
+  if (!shells.has(real)) {
+    throw new TerminalAccessError(
+      `Login shell resolves outside /etc/shells: ${listed} -> ${real}`,
+    );
+  }
+  let stat;
+  try {
+    stat = system.stat(real);
+  } catch {
+    throw new TerminalAccessError(`Login shell cannot be read: ${real}`);
+  }
+  if (!stat.isFile()) throw new TerminalAccessError(`Login shell is not a file: ${real}`);
+  if ((stat.mode & 0o111) === 0) {
+    throw new TerminalAccessError(`Login shell is not executable: ${real}`);
+  }
+  if ((stat.mode & 0o022) !== 0) {
+    throw new TerminalAccessError(`Login shell is writable by other users: ${real}`);
+  }
+  return { listed, real };
+}
+
+/**
+ * The shell starts in `cwd` only when its real path is an existing folder inside the user's
+ * real home folder. No cwd means the home folder; any other cwd is refused (never silently
+ * moved to home, so a wrong folder is visible to the user).
+ */
+function resolveShellCwd(cwd, home, system) {
+  if (cwd === undefined || cwd === null || cwd === "") return home;
+  if (typeof cwd !== "string" || !path.isAbsolute(cwd)) {
+    throw new TerminalAccessError("Terminal folder must be an absolute path.");
+  }
+  const real = realDirectory(cwd, system);
+  if (!real) throw new TerminalAccessError(`Terminal folder does not exist: ${cwd}`);
+  if (real !== home && !real.startsWith(home.endsWith(path.sep) ? home : home + path.sep)) {
+    throw new TerminalAccessError(`Terminal folder is outside the home folder: ${cwd} -> ${real}`);
+  }
+  return real;
+}
+
+function realDirectory(candidate, system) {
+  try {
+    const real = system.realpath(candidate);
+    return system.stat(real).isDirectory() ? real : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Shell B's environment: identity from passwd, then the allowlist; nothing else. */
+function buildUserShellEnv({ user, home, shellPath, sourceEnv }) {
+  const env = {};
+  const source = sourceEnv && typeof sourceEnv === "object" ? sourceEnv : {};
+  for (const [name, value] of Object.entries(source)) {
+    if (!isAllowedShellEnvName(name)) continue;
+    if (typeof value !== "string" || value.includes("\0")) continue;
+    env[name] = value;
+  }
+  env.PATH = sanitizePath(env.PATH);
+  env.HOME = home;
+  env.USER = user.username;
+  env.LOGNAME = user.username;
+  env.SHELL = shellPath;
+  env.TERM = "xterm-256color";
+  env.COLORTERM = "truecolor";
+  return env;
+}
+
+/**
+ * Exact names are allowed as listed (SSH_AUTH_SOCK is allowed by D3 even though the import
+ * deny list's `*_AUTH*` would match it); prefix matches (LC_*) must also pass the deny list.
+ */
+function isAllowedShellEnvName(name) {
+  if (SHELL_ENV_ALLOWED_NAMES.has(name)) return true;
+  return SHELL_ENV_ALLOWED_PREFIXES.some(
+    (prefix) => name.startsWith(prefix) && /^[A-Z_]+$/.test(name) && !isDeniedShellEnvName(name),
+  );
+}
+
+function isDeniedShellEnvName(name) {
+  return SHELL_ENV_DENIED.some((pattern) => pattern.test(name));
+}
+
+/** Keep only absolute PATH entries (no "", ".", or relative dirs). */
+function sanitizePath(value) {
+  const entries = typeof value === "string"
+    ? value.split(path.delimiter).filter((entry) => path.isAbsolute(entry))
+    : [];
+  return entries.length > 0 ? entries.join(path.delimiter) : FALLBACK_PATH;
+}
+
+function defaultSystem() {
+  return {
+    userInfo: () => os.userInfo(),
+    readEtcShells: () => parseEtcShells(fs.readFileSync("/etc/shells", "utf8")),
+    realpath: (target) => fs.realpathSync(target),
+    stat: (target) => fs.statSync(target),
+    env: process.env,
+  };
+}
+
+function parseEtcShells(text) {
+  return String(text)
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line && !line.startsWith("#"));
+}
+
+// ---------------------------------------------------------------------------------------
 
 function loadNodePty() {
   try {
@@ -158,41 +392,30 @@ function normalizeEndpointId(value) {
   return value.trim();
 }
 
+function normalizeOwnerId(value) {
+  if ((typeof value !== "string" || value === "") && !Number.isInteger(value)) {
+    throw new TerminalAccessError("Terminal owner is required.");
+  }
+  return value;
+}
+
 function positiveInteger(value) {
   const numeric = Number(value);
   if (!Number.isFinite(numeric) || numeric <= 0) return null;
   return Math.round(numeric);
 }
 
-function defaultShell() {
-  if (process.platform === "win32") {
-    return process.env.ComSpec || "powershell.exe";
-  }
-  return process.env.SHELL || "/bin/sh";
-}
-
-function resolveCommand(command, allowedCommands = DEFAULT_ALLOWED_COMMANDS) {
-  const resolved = command || defaultShell();
-  const name = pathBasename(resolved).toLowerCase();
-  if (!allowedCommands.has(name)) {
-    throw new Error(`Terminal command is not allowed: ${resolved}`);
-  }
-  return resolved;
-}
-
-function optionsAllowedCommands(value) {
-  if (!Array.isArray(value)) return DEFAULT_ALLOWED_COMMANDS;
-  return new Set(value.map((command) => pathBasename(String(command)).toLowerCase()));
-}
-
-function pathBasename(value) {
-  return String(value).split(/[\\/]/).pop() || "";
-}
-
-function cryptoRandomId() {
-  return Math.random().toString(36).slice(2);
+function boundedGeometry(value) {
+  if (typeof value !== "number") return null;
+  const numeric = positiveInteger(value);
+  return numeric && numeric <= MAX_GEOMETRY ? numeric : null;
 }
 
 module.exports = {
   createTerminalPtyHost,
+  TerminalAccessError,
+  USER_SHELL_PROFILE,
+  USER_SHELL_IMPORT_PROFILE,
+  buildUserShellEnv,
+  parseEtcShells,
 };

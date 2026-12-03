@@ -14,12 +14,12 @@ type TerminalFrame = {
   message?: string;
 };
 
-type TerminalMetadata = {
-  command?: string;
-  args?: string[];
-  cwd?: string;
-  env?: Record<string, string>;
-};
+/**
+ * Local shells are spawned by Lens main from a named profile (T-975 L1): the renderer names
+ * the profile and the folder, never the program, argv or env. `writable`/`resizePty` stay
+ * pane-side gates only; main decides its own authority.
+ */
+const LOCAL_SHELL_PROFILE = "user-shell";
 
 export function createElectronTerminalProvider(): TerminalProvider {
   return {
@@ -36,15 +36,11 @@ export function createElectronTerminalProvider(): TerminalProvider {
         );
       }
 
-      const metadata = parseTerminalMetadata(endpoint.metadata);
+      const cwd = terminalCwd(endpoint.metadata);
       const { attachId } = await bridge.terminalAttach({
         endpointId: endpoint.endpointId,
-        writable: endpoint.writable === true,
-        resizePty: endpoint.resizePty === true,
-        ...(metadata.command ? { command: metadata.command } : {}),
-        ...(metadata.args ? { args: metadata.args } : {}),
-        ...(metadata.cwd ? { cwd: metadata.cwd } : {}),
-        ...(metadata.env ? { env: metadata.env } : {}),
+        profile: LOCAL_SHELL_PROFILE,
+        ...(cwd ? { cwd } : {}),
       });
       const listeners = new Set<(data: string) => void>();
       const off = bridge.on<TerminalFrame>(TERMINAL_FRAME_EVENT, (frame) => {
@@ -83,26 +79,8 @@ export function createElectronTerminalProvider(): TerminalProvider {
   };
 }
 
-function parseTerminalMetadata(metadata: TerminalEndpointRef["metadata"]): TerminalMetadata {
-  if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) {
-    return {};
-  }
-  const record = metadata as Record<string, unknown>;
-  return {
-    ...(typeof record.command === "string" && record.command.trim()
-      ? { command: record.command.trim() }
-      : {}),
-    ...(Array.isArray(record.args) && record.args.every((arg) => typeof arg === "string")
-      ? { args: record.args }
-      : {}),
-    ...(typeof record.cwd === "string" && record.cwd.trim()
-      ? { cwd: record.cwd }
-      : {}),
-    ...(isStringRecord(record.env) ? { env: record.env } : {}),
-  };
-}
-
-function isStringRecord(value: unknown): value is Record<string, string> {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  return Object.values(value).every((item) => typeof item === "string");
+function terminalCwd(metadata: TerminalEndpointRef["metadata"]): string | null {
+  if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) return null;
+  const cwd = (metadata as Record<string, unknown>).cwd;
+  return typeof cwd === "string" && cwd.trim() ? cwd : null;
 }

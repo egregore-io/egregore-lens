@@ -3,7 +3,6 @@
 // REAL PTY (login shell, project folder) through the SAME TerminalPane as agent terminals —
 // never the static scaffold prompt ("user:~/.nexus/agents/…$") that took no input. While the
 // project's folder is still being read they wait; home only when there is truly no folder.
-import { createRequire } from "node:module";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LayoutPort } from "@/ports";
@@ -243,16 +242,12 @@ describe("T-970 Shell tab is a live PTY", () => {
     mountSurface(asSurface(input));
     await waitFor(() => expect(bridge.terminalAttach).toHaveBeenCalledTimes(1));
     const attach = bridge.terminalAttach.mock.calls[0]![0];
+    // Only the profile and folder: Lens main resolves the login shell, argv and env (T-975 L1).
     expect(attach).toEqual({
       endpointId: "local-shell:/home/u/Projects/acme",
-      writable: true,
-      resizePty: true,
+      profile: "user-shell",
       cwd: "/home/u/Projects/acme",
     });
-    // No command: the host resolves the user's login shell ($SHELL) through its allowlist.
-    expect(attach).not.toHaveProperty("command");
-    expect(attach).not.toHaveProperty("args");
-    expect(attach).not.toHaveProperty("allowedCommands");
 
     // Live both ways: PTY output reaches the screen, keystrokes reach the PTY.
     await waitFor(() => expect(mocks.engines).toHaveLength(1));
@@ -278,8 +273,7 @@ describe("T-970 Shell tab is a live PTY", () => {
     await waitFor(() => expect(bridge.terminalAttach).toHaveBeenCalledTimes(1));
     expect(bridge.terminalAttach.mock.calls[0]![0]).toEqual({
       endpointId: "local-shell",
-      writable: true,
-      resizePty: true,
+      profile: "user-shell",
     });
   });
 
@@ -471,36 +465,5 @@ describe("T-970 Shell tab is a live PTY", () => {
     mountSurface(asSurface(input));
     await waitFor(() => expect(bridge.terminalAttach).toHaveBeenCalledTimes(1));
     expect(bridge.terminalAttach.mock.calls[0]![0]).not.toHaveProperty("cwd");
-  });
-
-  it("the PTY host spawns the login shell ($SHELL) in the requested folder through its unchanged allowlist", () => {
-    const require = createRequire(import.meta.url);
-    const { createTerminalPtyHost } = require("../../../electron/terminalPtyHost.cjs");
-    const spawn = vi.fn(() => ({
-      onData: () => ({ dispose() {} }),
-      onExit: () => ({ dispose() {} }),
-      write() {},
-      resize() {},
-      kill() {},
-    }));
-    const previousShell = process.env.SHELL;
-    process.env.SHELL = "/usr/bin/zsh";
-    try {
-      const host = createTerminalPtyHost({ ptyFactory: { spawn } });
-      host.attach({
-        endpointId: "local-shell:/home/u/Projects/acme",
-        writable: true,
-        resizePty: true,
-        cwd: "/home/u/Projects/acme",
-      });
-      expect(spawn).toHaveBeenCalledWith(
-        "/usr/bin/zsh",
-        [],
-        expect.objectContaining({ cwd: "/home/u/Projects/acme" }),
-      );
-    } finally {
-      if (previousShell === undefined) delete process.env.SHELL;
-      else process.env.SHELL = previousShell;
-    }
   });
 });

@@ -2,6 +2,7 @@ import type {
   FloatingWindowState,
   SurfaceAssociation,
   WindowBounds,
+  WorkbenchPane,
 } from "./panes";
 import type { ChatPaneBinding } from "./chatPaneBinding";
 import type { ContextScopeBinding } from "./contextScopeBinding";
@@ -124,6 +125,10 @@ export type SurfaceInstance = {
   presentation?: "chat" | "view" | "inspector";
   /** Whether this surface may open in a detached OS window (gate-checked). */
   detachable?: boolean;
+  /** Positive slot-ownership proof stamped ONLY when an explicit-ID collision
+   * forced `avoidSurfaceIdCollision` to mint a fresh `id`. Never copied by
+   * `surfaceOpenInputFromInstance` (so splits/clones never inherit it). */
+  remappedFromSurfaceId?: string;
 };
 
 export type TileDirection = "row" | "column";
@@ -154,6 +159,9 @@ export type RegionCapabilities = {
   tile: boolean;
 };
 
+export type LeftRailChromeMode = "spine" | "expanded";
+export type LeftRailDomain = "sessions" | "agents" | "extensions" | `ext:${string}`;
+
 export type RegionLayout = {
   id: RegionId;
   mode: RegionMode;
@@ -162,6 +170,14 @@ export type RegionLayout = {
   previousTree?: TileNode | null;
   activeSurfaceId: string | null;
   size: number;
+  /** Left-region rail panes folded from legacy WindowStore (T-639 Step 5). */
+  leftPanes?: WorkbenchPane[];
+  /** Active pane id inside the left rail (T-639 Step 5). */
+  activeLeftPaneId?: string | null;
+  /** Persisted expanded/spine preference for the collapsible left rail. */
+  chromeMode?: LeftRailChromeMode;
+  /** Persisted active spine domain for the left rail. */
+  railDomain?: LeftRailDomain;
 };
 
 /** A floating overlay always references a tiled SURFACE. (Pane-floating was a
@@ -264,6 +280,13 @@ export type SurfaceOpenInput = {
    * Never stored on the surface.
    */
   dedupeParams?: readonly string[];
+  /**
+   * Per-open: skip matching surfaces that currently live in floating overlays.
+   * Used by center Back/Forward history restoration so restoring a center entry
+   * materializes or focuses a tiled center surface instead of rewriting an
+   * independent floating pane. Never stored on the surface.
+   */
+  ignoreFloatingMatch?: boolean;
   /** Optional explicit surface id; otherwise the reducer mints one. */
   surfaceId?: string;
   /** How the user exits this surface when it exclusively claims a region or

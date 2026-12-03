@@ -20,6 +20,7 @@ import { toast } from "@/stores/toasts";
 import { useChatPort } from "@/stores/session/sessions";
 import { useSettings } from "@/stores/workbench/appChrome";
 import { useLayoutPort } from "@/stores/workbench/layout";
+import type { SurfaceInstance, WorkbenchLayoutState } from "@/ui/workbench/protocol/tiling";
 import { usePaneNavigation, useWindowPort } from "@/stores/workbench/windows";
 import { openOverlay } from "@/stores/workbench/overlays/overlayStore";
 import {
@@ -109,11 +110,10 @@ function isMainHistorySurface(
 
 export function useProjectsRailModel() {
   const [view, setView] = useState<SessionView>("recent");
-  // Extensions + Agents groups start COLLAPSED (Earl) — the rail opens on the
-  // operational sections (projects/sessions), not the nav catalog.
+  // v27 B-051: Agent sessions starts folded by default with count + "N live" hint.
   const [contributedSurfacesOpen, setContributedSurfacesOpen] = useState(false);
   const [agentsOpen, setAgentsOpen] = useState(false);
-  const [sessionsOpen, setSessionsOpen] = useState(true);
+  const [sessionsOpen, setSessionsOpen] = useState(false);
   const [projectsOpen, setProjectsOpen] = useState(true);
   const [pinnedOpen, setPinnedOpen] = useState(true);
   const [runningOpen, setRunningOpen] = useState(false);
@@ -154,11 +154,16 @@ export function useProjectsRailModel() {
   const openExtensionSurface = useOpenExtensionSurface();
   const windows = useWindowPort();
   const layout = useLayoutPort();
+  // App pages and primary extension views live in the main region; keep the
+  // main surface's contextual rail active even when focus moves to a right-rail
+  // side chat or panel (e.g. CLI Manager open in main + chat open in right rail).
+  const mainRegion = layout.state.regions.main;
+  const mainSurface = mainRegion.activeSurfaceId
+    ? layout.state.surfaces[mainRegion.activeSurfaceId] ?? null
+    : null;
+  const focusedSurface = railFocusedSurface(layout.state);
   const { activeRailSlot, activeSurfaceKey, surfaces } =
-    useProjectRailSlots(
-      windows,
-      layout.state.surfaces[layout.state.activeSurfaceId] ?? null,
-    );
+    useProjectRailSlots(windows, focusedSurface, mainSurface);
   const {
     isPinned: isExtensionPinned,
     togglePin: toggleExtensionPin,
@@ -168,12 +173,6 @@ export function useProjectsRailModel() {
     [surfaces, isExtensionPinned],
   );
   const { isPinned, togglePin, removePin } = usePinnedSessions();
-  // App pages live in the main region as "page" surfaces; the rail's active
-  // highlight follows the surface, falling back to window-pane state.
-  const mainRegion = layout.state.regions.main;
-  const mainSurface = mainRegion.activeSurfaceId
-    ? layout.state.surfaces[mainRegion.activeSurfaceId]
-    : null;
   const mainPageContributionId =
     mainSurface?.kind === "page" &&
     typeof mainSurface.params?.contributionId === "string"
@@ -605,6 +604,38 @@ export function useProjectsRailModel() {
   const openSessionSearch = useCallback(() => {
     openOverlay({ kind: "session-search" });
   }, []);
+  const openCommandPalette = useCallback(() => {
+    openOverlay({ kind: "command-palette" });
+  }, []);
+  const openFilesSurface = useCallback(() => {
+    layout.openSurface({
+      kind: "files",
+      title: "Files",
+      placement: "tab",
+      regionAffinity: "right",
+    });
+  }, [layout]);
+  const openBrowserSurface = useCallback(() => {
+    layout.openSurface({
+      kind: "browser",
+      title: "Browser",
+      placement: "tab",
+      regionAffinity: "right",
+    });
+  }, [layout]);
+  const focusActiveOrLatestChat = useCallback(() => {
+    closePage();
+    if (activeSessionId) {
+      navigation.to({ kind: "session", sessionId: activeSessionId });
+      return;
+    }
+    const latest = activeSessions[0];
+    if (latest) {
+      navigation.to({ kind: "session", sessionId: latest.id });
+      return;
+    }
+    navigation.focusMainChat();
+  }, [activeSessionId, activeSessions, closePage, navigation]);
 
   const openSettingsPage = useCallback(() => {
     closePage();
@@ -716,10 +747,14 @@ export function useProjectsRailModel() {
     handleSetSessionArchived,
     isPinned,
     openAppPane,
+    openBrowserSurface,
+    openCommandPalette,
+    openFilesSurface,
     openRailSurface,
     openSettingsPage,
     openSession,
     openSessionSearch,
+    focusActiveOrLatestChat,
     pinnedOpen,
     pinnedSessions,
     profileGroups,
@@ -761,4 +796,19 @@ export function useProjectsRailModel() {
     view,
     windows,
   };
+}
+
+/**
+ * The focused surface the left rail may follow: only one in the main region.
+ * A right-rail panel (a ticket tab, a side chat) never takes the rail over
+ * from the main surface, as the note above says; before, a focused ticket
+ * tab swapped the project's rail for the global Action Board rail, because
+ * the focused pane is resolved first and the Action Board has a single rail
+ * that follows all its surfaces (gate 2 round 1).
+ */
+export function railFocusedSurface(
+  state: Pick<WorkbenchLayoutState, "activeRegionId" | "activeSurfaceId" | "surfaces">,
+): SurfaceInstance | null {
+  if (state.activeRegionId !== "main") return null;
+  return state.surfaces[state.activeSurfaceId] ?? null;
 }

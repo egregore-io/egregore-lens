@@ -1,8 +1,9 @@
 import type { ReactNode } from "react";
 import {
-  Bot,
-  MessagesSquare,
-  PanelLeftClose,
+  ClipboardList,
+  FolderKanban,
+  MessageSquare,
+  Network,
   PanelLeftOpen,
   Plus,
   Puzzle,
@@ -14,81 +15,155 @@ import {
   HoverCardTrigger,
   IconButton,
 } from "@/ui/design/primitives";
-import {
-  activateRailDomain,
-  type RailDomain,
-  type RailShellState,
-} from "@/stores/workbench/railShell";
+import type { RailDomain, RailShellState } from "@/stores/workbench/railShell";
 import type { ProjectRailSurfaceEntry } from "./projectRailSlots";
 
-// The 46px icon spine — the left rail's permanent floor (Earl 2026-07-05,
-// internal/design/left-rail-spine.html). Order per the prototype: PINNED
-// EXTENSIONS on top, then the core domains (sessions, agents libraries), then
-// new chat; bottom utility group: extension browser, settings, collapse.
-// Collapsed to spine-only, hovering a domain icon peeks that domain's panel
-// in a flyout (HoverCard primitive) — clicking pins it open.
+// v27 collapsed 48px icon spine (B-008): rendered ONLY when `shell.mode === "spine"`.
+// Exact canonical order:
+//   Projects · Chat · Nexus · Action Board · New agent session (+) · Plugins
+//   [any extra user-pinned extensions] · grow · divider · Settings · Expand sidebar.
+// Badge-free by default; hover peeks show the domain panel in a flyout.
 
 export function RailSpine({
   shell,
   pinned,
-  activeExtensionOwnerId,
+  activeDestination,
   ready,
-  running,
   projects,
+  nexus,
+  actionBoard,
   renderPeek,
+  onOpenChat,
   onNewChat,
+  onOpenPlugins,
   onOpenPinned,
   onOpenSettings,
-  onCollapse,
+  onExpand,
 }: {
   shell: RailShellState;
   pinned: ProjectRailSurfaceEntry[];
-  /** Extension owning the active main surface (its pinned icon highlights). */
-  activeExtensionOwnerId: string | null;
+  activeDestination:
+    | "projects"
+    | "chat"
+    | "nexus"
+    | "action-board"
+    | "plugins"
+    | "other";
   ready: boolean;
-  /** Number of running sessions — surfaces as a live dot on ◆ Sessions. */
-  running: number;
   projects?: {
-    entry: ProjectRailSurfaceEntry;
+    entry?: ProjectRailSurfaceEntry;
     active: boolean;
     renderCount(render: (count: number) => ReactNode): ReactNode;
     open(): void;
   };
-  /** Collapsed-state hover peek: renders `domain`'s panel in a flyout.
-   * Undefined while expanded (the real panel is already visible). */
+  nexus?: {
+    entry: ProjectRailSurfaceEntry;
+    active: boolean;
+    open(): void;
+  };
+  actionBoard?: {
+    entry: ProjectRailSurfaceEntry;
+    active: boolean;
+    open(): void;
+  };
+  /** Collapsed-state hover peek: renders `domain`'s panel in a flyout. */
   renderPeek?: (domain: RailDomain) => ReactNode;
+  onOpenChat: () => void;
   onNewChat: () => void;
+  onOpenPlugins: () => void;
   onOpenPinned: (entry: ProjectRailSurfaceEntry) => void;
   onOpenSettings: () => void;
-  onCollapse: () => void;
+  onExpand: () => void;
 }) {
-  const domainActive = (domain: RailDomain) =>
-    shell.mode === "expanded" && shell.domain === domain;
-  const pinnedExtensions = pinned.filter((entry) => entry.id !== projects?.entry.id);
-  const ProjectsIcon = projects?.entry.Icon;
+  const canonicalIds = new Set<string>(
+    [
+      projects?.entry?.id,
+      nexus?.entry.id,
+      actionBoard?.entry.id,
+    ].filter((id): id is string => Boolean(id)),
+  );
+  const extraPinned = pinned.filter((entry) => !canonicalIds.has(entry.id));
+  const ProjectsIcon = projects?.entry?.Icon ?? FolderKanban;
+  const NexusIcon = nexus?.entry.Icon ?? Network;
+  const BoardIcon = actionBoard?.entry.Icon ?? ClipboardList;
+
   return (
-    <div className="lens-rail-spine" data-testid="rail-spine">
-      {projects && ProjectsIcon && projects.renderCount((count) => (
+    <div
+      className="lens-rail-spine"
+      data-testid="rail-spine"
+      data-rail-mode={shell.mode}
+    >
+      {projects ? (
+        projects.renderCount((count) => (
+          <SpineButton
+            label="Projects"
+            description={
+              count ? `${count} need${count === 1 ? "s" : ""} you` : undefined
+            }
+            active={projects.active || activeDestination === "projects"}
+            onClick={projects.open}
+          >
+            <ProjectsIcon className="lens-rail-icon" />
+          </SpineButton>
+        ))
+      ) : (
         <SpineButton
           label="Projects"
-          description={count ? `${count} need${count === 1 ? "s" : ""} you` : undefined}
-          active={projects.active}
-          onClick={projects.open}
+          active={activeDestination === "projects"}
+          onClick={onOpenChat}
         >
-          <ProjectsIcon className="lens-rail-icon" />
-          {count > 0 && <span aria-hidden className="lens-spine-needs-count">{count}</span>}
+          <FolderKanban className="lens-rail-icon" />
         </SpineButton>
-      ))}
-      {pinnedExtensions.map((entry) => {
+      )}
+      <SpineButton
+        label="Chat"
+        active={activeDestination === "chat"}
+        peek={renderPeek?.("sessions")}
+        onClick={onOpenChat}
+      >
+        <MessageSquare className="lens-rail-icon" />
+      </SpineButton>
+      {nexus ? (
+        <SpineButton
+          label="Nexus"
+          active={nexus.active || activeDestination === "nexus"}
+          peek={renderPeek?.("ext:lens.nexus")}
+          onClick={nexus.open}
+        >
+          <NexusIcon className="lens-rail-icon" />
+        </SpineButton>
+      ) : null}
+      {actionBoard ? (
+        <SpineButton
+          label="Action Board"
+          active={actionBoard.active || activeDestination === "action-board"}
+          onClick={actionBoard.open}
+        >
+          <BoardIcon className="lens-rail-icon" />
+        </SpineButton>
+      ) : null}
+      <SpineButton
+        label="New agent session"
+        disabled={!ready}
+        onClick={onNewChat}
+      >
+        <Plus className="lens-rail-icon" />
+      </SpineButton>
+      <SpineButton
+        label="Plugins"
+        active={activeDestination === "plugins"}
+        peek={renderPeek?.("extensions")}
+        onClick={onOpenPlugins}
+      >
+        <Puzzle className="lens-rail-icon" />
+      </SpineButton>
+      {extraPinned.length > 0 ? <div className="lens-spine-divider" /> : null}
+      {extraPinned.map((entry) => {
         const Icon = entry.Icon;
         return (
           <SpineButton
             key={entry.id}
             label={entry.label}
-            active={
-              domainActive(`ext:${entry.ownerId}`) ||
-              entry.ownerId === activeExtensionOwnerId
-            }
             peek={renderPeek?.(`ext:${entry.ownerId}`)}
             onClick={() => onOpenPinned(entry)}
           >
@@ -96,49 +171,13 @@ export function RailSpine({
           </SpineButton>
         );
       })}
-      {pinnedExtensions.length > 0 || projects ? <div className="lens-spine-divider" /> : null}
-      <SpineButton
-        label="Sessions"
-        active={domainActive("sessions")}
-        peek={renderPeek?.("sessions")}
-        onClick={() => activateRailDomain("sessions")}
-      >
-        <MessagesSquare className="lens-rail-icon" />
-        {running > 0 ? <span className="lens-spine-dot" aria-hidden /> : null}
-      </SpineButton>
-      <SpineButton
-        label="Agents"
-        active={domainActive("agents")}
-        peek={renderPeek?.("agents")}
-        onClick={() => activateRailDomain("agents")}
-      >
-        <Bot className="lens-rail-icon" />
-      </SpineButton>
-      <div className="lens-spine-divider" />
-      <SpineButton label="New chat" disabled={!ready} onClick={onNewChat}>
-        <Plus className="lens-rail-icon" />
-      </SpineButton>
       <div className="lens-spine-grow" />
-      <SpineButton
-        label="Extensions"
-        active={domainActive("extensions")}
-        peek={renderPeek?.("extensions")}
-        onClick={() => activateRailDomain("extensions")}
-      >
-        <Puzzle className="lens-rail-icon" />
-      </SpineButton>
+      <div className="lens-spine-divider" />
       <SpineButton label="Settings" onClick={onOpenSettings}>
         <Settings className="lens-rail-icon" />
       </SpineButton>
-      <SpineButton
-        label={shell.mode === "expanded" ? "Collapse rail" : "Expand rail"}
-        onClick={onCollapse}
-      >
-        {shell.mode === "expanded" ? (
-          <PanelLeftClose className="lens-rail-icon" />
-        ) : (
-          <PanelLeftOpen className="lens-rail-icon" />
-        )}
+      <SpineButton label="Expand rail" onClick={onExpand}>
+        <PanelLeftOpen className="lens-rail-icon" />
       </SpineButton>
     </div>
   );
@@ -165,7 +204,9 @@ function SpineButton({
     <IconButton
       variant="ghost"
       size="icon"
-      title={peek ? undefined : description ? `${label} · ${description}` : label}
+      title={
+        peek ? undefined : description ? `${label} · ${description}` : label
+      }
       aria-label={label}
       aria-description={description}
       disabled={disabled}

@@ -313,6 +313,49 @@ describe("ThreadBrief component", () => {
     expect(openConversation).toHaveBeenCalledWith("thread", "beta");
   });
 
+  it("View opens a channel with a matching durable thread ID and refuses deleted/missing-ID adoption", async () => {
+    const opts = {
+      snapshot: snapshot("https://a", {
+        threads: [{ name: "beta", threadId: "thread-beta", members: [], lastAt: null }],
+      }),
+      threadHistory: vi.fn(async () => [rowB]),
+    };
+    const { ui, openConversation, notify } = makeUi(opts);
+    render(<ThreadBrief ui={ui} name="beta" gatewayUrl="https://a" threadId="thread-beta" />);
+    await screen.findByText("fresh beta row");
+    fireEvent.click(screen.getByRole("button", { name: "View" }));
+    expect(openConversation).toHaveBeenCalledTimes(1);
+
+    // Deleting the channel or losing durable threadId proof refuses View.
+    openConversation.mockReset();
+    opts.snapshot = snapshot("https://a", {
+      threads: [{ name: "beta", members: [], lastAt: null }],
+    });
+    act(() => {
+      notify();
+    });
+    const viewBtn = screen.queryByRole("button", { name: "View" });
+    if (viewBtn) fireEvent.click(viewBtn);
+    expect(openConversation).not.toHaveBeenCalled();
+  });
+
+  it("refuses a tombstoned channel even while the previous same-ID roster row is retained", async () => {
+    const { ui, openConversation } = makeUi({
+      snapshot: snapshot("https://a", {
+        threads: [{ name: "beta", threadId: "thread-beta", members: [], lastAt: null }],
+      }),
+      threadHistory: vi.fn(async () => [rowB]),
+    });
+    const deleted = vi.fn(() => false);
+    ui.isThreadIncarnationDeleted = deleted;
+    render(<ThreadBrief ui={ui} name="beta" gatewayUrl="https://a" threadId="thread-beta" />);
+    await screen.findByText("fresh beta row");
+    deleted.mockReturnValue(true);
+    const viewBtn = screen.queryByRole("button", { name: "View" });
+    if (viewBtn) fireEvent.click(viewBtn);
+    expect(openConversation).not.toHaveBeenCalled();
+  });
+
   it("refreshes the same channel on conversationRevisions and preserves labeled last-known data on transient refresh failure", async () => {
     const rowA2 = {
       messageId: "m3",
@@ -507,5 +550,28 @@ describe("ThreadBrief component", () => {
     expect(briefButtons).toHaveLength(1);
     fireEvent.click(briefButtons[0]!);
     expect(openAgentBrief).toHaveBeenCalledWith("trisha");
+  });
+
+  it("refuses a recreated channel with the same name when captured threadId differs (Bob follow-up)", () => {
+    const history = vi.fn(async () => [
+      { messageId: "m_new", from: "trisha", when: 1_700_000_000, summary: null, body: "recreated channel secret" },
+    ]);
+    const { ui } = makeUi({
+      snapshot: {
+        status: { configured: true, connected: true, gatewayUrl: "https://a", writeAuthenticated: true },
+        threads: [{ name: "ops", threadId: "th_recreated", members: ["trisha"], lastAt: 1_700_000_000 }],
+        members: [],
+        conversationRevisions: {},
+        dmThreads: [],
+        runtimes: [],
+        inbox: [],
+        errors: {},
+        loading: false,
+      } as never,
+      threadHistory: history,
+    });
+    render(<ThreadBrief ui={ui} name="ops" gatewayUrl="https://a" threadId="th_original" />);
+    expect(history).not.toHaveBeenCalled();
+    expect(screen.queryByText("recreated channel secret")).toBeNull();
   });
 });

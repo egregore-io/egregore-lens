@@ -178,7 +178,13 @@ function asRuntimeLink(link: ReferenceScopeLink, projectId: string): ProjectInte
 type Built = Readonly<{ gateway: string; entries: ReadonlyMap<string, ScopedReferenceEntry> }>;
 
 /** Names that occur once keep their entry; a name two identities share names neither. */
-function uniqueBy<T>(items: readonly T[], name: (item: T) => string, identity: (item: T) => string, label: (item: T) => string) {
+function uniqueBy<T>(
+  items: readonly T[],
+  name: (item: T) => string,
+  identity: (item: T) => string,
+  label: (item: T) => string,
+  extra?: (item: T) => Partial<ScopedReferenceEntry> | null | undefined,
+) {
   const byName = new Map<string, { item: T; id: string } | null>();
   for (const item of items) {
     const key = name(item);
@@ -188,7 +194,11 @@ function uniqueBy<T>(items: readonly T[], name: (item: T) => string, identity: (
     else if (seen && seen.id !== id) byName.set(key, null);
   }
   const entries = new Map<string, ScopedReferenceEntry>();
-  for (const [key, hit] of byName) if (hit) entries.set(key, { id: hit.id, label: label(hit.item) });
+  for (const [key, hit] of byName) {
+    if (!hit) continue;
+    const more = extra?.(hit.item);
+    entries.set(key, { id: hit.id, label: label(hit.item), ...(more ?? {}) });
+  }
   return entries;
 }
 
@@ -413,6 +423,7 @@ export function createNexusReferenceOwners(deps: {
         (member) => member.name,
         (member) => `${found.gateway}\n${member.agentId}\n${member.sessionId}\n${remoteNodeOf(member) ?? ""}`,
         (member) => member.name,
+        (member) => (member.jobRole?.trim() ? { jobRole: member.jobRole.trim() } : null),
       );
       return { gateway: found.gateway, entries };
     });
@@ -452,10 +463,16 @@ export function createNexusReferenceOwners(deps: {
       );
       if (!member) return null;
       const waiting = laneAttentionOf(agentAttentionEndpoint(found?.gateway, member)) === "waiting";
+      const authRole =
+        member.tier?.trim() ||
+        member.kind?.trim() ||
+        (member.agent === "human" ? "human" : "agent");
       return {
         type: "agent",
         name: member.name,
         harness: member.agent || null,
+        jobRole: member.jobRole?.trim() || null,
+        authRole,
         state: waiting ? "waiting on you" : member.presence || null,
         work: member.currentWork?.trim() || null,
       };

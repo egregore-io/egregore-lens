@@ -8,13 +8,11 @@ import { Blocks } from "lucide-react";
 import { ProjectsRail } from "../ProjectsRail";
 import type { ProjectRailSlotContribution } from "../projectRailSlots";
 import type { WorkbenchLayoutState } from "@/ui/workbench/protocol";
-import {
-  resetRailShellForTests,
-  setRailDomain,
-} from "@/stores/workbench/railShell";
+import { resetRailShellForTests } from "@/stores/workbench/railShell";
 
 const railModel = vi.hoisted(() => ({ current: null as any }));
 const inlineSections = vi.hoisted(() => ({ current: [] as any[] }));
+const footerSections = vi.hoisted(() => ({ current: [] as any[] }));
 const layoutPort = vi.hoisted(() => ({ current: null as any }));
 
 vi.mock("../rail/useProjectsRailModel", () => ({
@@ -26,6 +24,7 @@ vi.mock("../projectRailSlots", async (importOriginal) => {
   return {
     ...actual,
     listInlineRailSections: () => inlineSections.current,
+    listFooterRailSections: () => footerSections.current,
   };
 });
 
@@ -36,40 +35,96 @@ vi.mock("@/stores/workbench/layout", () => ({
 beforeEach(() => {
   railModel.current = makeRailModel();
   inlineSections.current = [inlineSection("home")];
+  footerSections.current = [footerSection("usage-strip")];
   layoutPort.current = makeLayoutPort();
   resetRailShellForTests();
 });
 
 afterEach(cleanup);
 
-// Collapsible-spine rail contract (Earl 2026-07-05,
-// internal/design/left-rail-spine.html): permanent 46px icon spine + ONE
-// domain panel. The old stacked band composition (nav tree + folds above the
-// session sections) is gone.
-describe("ProjectsRail collapsible-spine contract", () => {
-  it("renders the spine plus the sessions panel by default", () => {
-    const { container, getByTestId } = render(<ProjectsRail />);
+// v27 merged left rail + 48px collapsed spine contract (Iteration 5, B-007..B-070):
+// - Expanded: ONE merged sidebar column (no spine alongside it), with project
+//   switcher + search + collapse header, 4 primary destinations, inline plugin
+//   sections + folded Agent sessions + Workspace doors, and sticky footer with
+//   the generic footer plugin seat + Settings.
+// - Collapsed: 48px icon spine with v27's ordered controls and expand button.
+describe("ProjectsRail v27 merged rail and 48px spine contract", () => {
+  it("renders ONE merged column when expanded (no spine alongside it) with inline sections, Agent sessions, Workspace, and footer seat", () => {
+    const { container, getByTestId, queryByTestId, getByRole, getByText } =
+      render(<ProjectsRail />);
 
-    expect(getByTestId("rail-spine")).toBeTruthy();
-    const panel = container.querySelector('[data-rail-domain="sessions"]');
-    expect(panel).not.toBeNull();
-    // Session sections live in the panel; the old nav folds do not.
-    expect(container.textContent).toContain("New chat");
-    expect(container.textContent).not.toContain("Open Extensions");
-    expect(container.textContent).not.toContain("Back to chat");
+    expect(getByTestId("merged-rail")).toBeTruthy();
+    expect(queryByTestId("rail-spine")).toBeNull();
+    expect(getByRole("navigation", { name: "Primary" })).toBeTruthy();
+    expect(getByRole("button", { name: "Switch project" })).toBeTruthy();
+    expect(getByRole("button", { name: "Search" })).toBeTruthy();
+    expect(getByRole("button", { name: "Collapse rail" })).toBeTruthy();
+    expect(getByText("Nexus section")).toBeTruthy();
+    expect(getByText("Agent sessions")).toBeTruthy();
+    expect(getByRole("region", { name: "Workspace" })).toBeTruthy();
+    expect(getByRole("button", { name: "Nerve Center" })).toBeTruthy();
+    expect(getByRole("button", { name: "Files" })).toBeTruthy();
+    expect(getByRole("button", { name: "Browser" })).toBeTruthy();
+    expect(getByRole("button", { name: "Settings" })).toBeTruthy();
+    expect(
+      container.querySelector('[data-rail-footer-plugin="lens.cli-manager"]'),
+    ).not.toBeNull();
+    expect(getByText("Usage strip")).toBeTruthy();
   });
 
-  it("labels the aggregate Projects sessions list as the recent five", () => {
+  it("leaves the footer plugin seat cleanly empty when no footer plugin is active", () => {
+    footerSections.current = [];
+    const { container, getByRole } = render(<ProjectsRail />);
+
+    expect(container.querySelector('[data-rail-footer-seat="true"]')).toBeNull();
+    expect(getByRole("button", { name: "Settings" })).toBeTruthy();
+  });
+
+  it("collapses to the 48px spine and expands back to the merged rail without closing the left region", () => {
+    const { getByLabelText, getByTestId, queryByTestId } = render(
+      <ProjectsRail />,
+    );
+
+    fireEvent.click(getByLabelText("Collapse rail"));
+    expect(getByTestId("rail-spine")).toBeTruthy();
+    expect(queryByTestId("merged-rail")).toBeNull();
+    expect(getByLabelText("Projects")).toBeTruthy();
+    expect(getByLabelText("Chat")).toBeTruthy();
+    expect(getByLabelText("New agent session")).toBeTruthy();
+    expect(getByLabelText("Plugins")).toBeTruthy();
+    expect(getByLabelText("Settings")).toBeTruthy();
+    expect(layoutPort.current.closeRegion).not.toHaveBeenCalled();
+
+    fireEvent.click(getByLabelText("Expand rail"));
+    expect(getByTestId("merged-rail")).toBeTruthy();
+    expect(queryByTestId("rail-spine")).toBeNull();
+    expect(layoutPort.current.closeRegion).not.toHaveBeenCalled();
+  });
+
+  it("labels the aggregate Projects sessions list and shows live count hint", () => {
     railModel.current = makeRailModel({
       sessionSectionSummary: "Recent 5 · 12 total",
+      runningSessions: [
+        {
+          id: "s-live",
+          title: "Active run",
+          provider: "claude",
+          scaffolds: [],
+          created_at: Date.now() - 60_000,
+          updated_at: Date.now(),
+          is_current: false,
+          is_running: true,
+          project_id: null,
+        },
+      ],
     });
     const { container } = render(<ProjectsRail />);
 
     expect(container.textContent).toContain("Recent 5 · 12 total");
+    expect(container.textContent).toContain("1 live");
   });
 
-  it("switches Projects Center to its searchable project index", () => {
-    setRailDomain("extensions");
+  it("switches Projects Center to its searchable project index inside the merged rail", () => {
     railModel.current = makeRailModel({
       projectsHomeActive: true,
       projectGroups: [
@@ -104,36 +159,21 @@ describe("ProjectsRail collapsible-spine contract", () => {
       <ProjectsRail />,
     );
 
-    expect(container.querySelector('[data-rail-domain="sessions"]')).not.toBeNull();
-    fireEvent.click(getByRole("button", { name: "Projects Center" }));
-    expect(railModel.current.openRailSurface).toHaveBeenCalledWith(
-      "lens.projects", "projects-dashboard", {}, { chrome: "main", slot: "main", title: "Projects Center" },
-    );
     const projectSearch = getByRole("searchbox", { name: "Search projects" });
     expect(projectSearch).toBeTruthy();
     expect(getByText("Egregore")).toBeTruthy();
-    expect(getByRole("button", { name: "Egregore" }).getAttribute("aria-expanded")).toBe("false");
+    expect(
+      getByRole("button", { name: "Egregore" }).getAttribute("aria-expanded"),
+    ).toBe("false");
     expect(container.querySelector('[data-rail-band="sessions"]')).toBeNull();
     fireEvent.change(projectSearch, { target: { value: "missing" } });
     expect(queryByText("Egregore")).toBeNull();
     expect(getByText("No projects match.")).toBeTruthy();
-    expect(container.querySelector('[data-rail-band="running-sessions"]')).toBeNull();
-    expect(container.querySelector('[data-rail-band="pinned-sessions"]')).toBeNull();
   });
 
-  it("seats one Projects icon with the queue total in the spine", () => {
-    const shortcut = {
-      Icon: Blocks,
-      id: "extension:lens.projects:projects-dashboard",
-      label: "Projects Center",
-      ownerId: "lens.projects",
-      ownerKind: "extension",
-      surfaceId: "projects-dashboard",
-    };
+  it("shows the needs-you queue total on Projects in the merged primary nav", () => {
     railModel.current = makeRailModel({
       projectsHomeActive: true,
-      surfaces: [shortcut],
-      pinnedSurfaces: [shortcut],
     });
     layoutPort.current = makeLayoutPort({
       id: "projects-main",
@@ -148,176 +188,119 @@ describe("ProjectsRail collapsible-spine contract", () => {
       usePublishProjectsHomeCounts("projects-main", { p: count }, fleets);
       return null;
     }
-    let pending: readonly WaitingAgentRequest[] = [{
-      key: "offer", kind: "question", title: "Choose a format", openedAtMs: 1,
-      agent: { name: "Ray", harnessLabel: "Codex" }, projectId: null,
-      control: {
-        id: "r", key: "offer", purpose: "elicitation_form", audience: "user", placement: "dock",
-        targetId: "ray", sessionId: "s1", allowedActions: ["accept", "decline"],
-        instructions: "Choose a format", metadata: {}, resolution: null, respond: vi.fn(),
+    let pending: readonly WaitingAgentRequest[] = [
+      {
+        key: "offer",
+        kind: "question",
+        title: "Choose a format",
+        openedAtMs: 1,
+        agent: { name: "Ray", harnessLabel: "Codex" },
+        projectId: null,
+        control: {
+          id: "r",
+          key: "offer",
+          purpose: "elicitation_form",
+          audience: "user",
+          placement: "dock",
+          targetId: "ray",
+          sessionId: "s1",
+          allowedActions: ["accept", "decline"],
+          instructions: "Choose a format",
+          metadata: {},
+          resolution: null,
+          respond: vi.fn(),
+        },
       },
-    }];
+    ];
     let notify = () => {};
     const stop = registerWaitingAgentSource({
       getSnapshot: () => pending,
-      subscribe(listener) { notify = listener; return () => {}; },
+      subscribe(listener) {
+        notify = listener;
+        return () => {};
+      },
     });
     try {
-      const { getByRole, rerender } = render(<><Counts count={3} /><ProjectsRail /></>);
-      const icon = getByRole("button", { name: "Projects" });
-      expect(icon.getAttribute("aria-description")).toBe("4 need you");
-      expect(icon.querySelector(".lens-spine-needs-count")?.textContent).toBe("4");
-      fireEvent.click(icon);
-      expect(railModel.current.openRailSurface).toHaveBeenCalledWith(
-        "lens.projects", "projects-dashboard", {}, { chrome: "main", slot: "main", title: "Projects Center" },
+      const { getByRole, rerender } = render(
+        <>
+          <Counts count={3} />
+          <ProjectsRail />
+        </>,
       );
-      act(() => { pending = []; notify(); });
-      expect(icon.querySelector(".lens-spine-needs-count")?.textContent).toBe("3");
-      rerender(<><Counts count={0} /><ProjectsRail /></>);
-      expect(icon.querySelector(".lens-spine-needs-count")).toBeNull();
+      const projectsBtn = getByRole("button", { name: "Projects" });
+      expect(projectsBtn.getAttribute("aria-description")).toBe("4 need you");
+      expect(projectsBtn.querySelector(".lens-rl-hot")?.textContent).toBe("4");
+      fireEvent.click(projectsBtn);
+      expect(railModel.current.openRailSurface).toHaveBeenCalledWith(
+        "lens.projects",
+        "projects-dashboard",
+        {},
+        { chrome: "main", slot: "main", title: "Projects Center" },
+      );
+      act(() => {
+        pending = [];
+        notify();
+      });
+      expect(projectsBtn.querySelector(".lens-rl-hot")?.textContent).toBe("3");
+      rerender(
+        <>
+          <Counts count={0} />
+          <ProjectsRail />
+        </>,
+      );
+      expect(projectsBtn.querySelector(".lens-rl-hot")).toBeNull();
     } finally {
       act(stop);
     }
   });
 
-  it("spine icons swap the panel domain in place", () => {
-    const { container, getByLabelText } = render(<ProjectsRail />);
+  it("opens Files, Browser, Search, Plugins, and Libraries from the merged rail", () => {
+    const { getByRole } = render(<ProjectsRail />);
 
-    fireEvent.click(getByLabelText("Agents"));
-    expect(container.querySelector('[data-rail-domain="agents"]')).not.toBeNull();
-    expect(container.textContent).toContain("Profiles");
-    expect(container.textContent).toContain("Scaffolds");
+    fireEvent.click(getByRole("button", { name: "Search" }));
+    expect(railModel.current.openCommandPalette).toHaveBeenCalled();
 
-    fireEvent.click(getByLabelText("Extensions"));
-    expect(
-      container.querySelector('[data-rail-domain="extensions"]'),
-    ).not.toBeNull();
-    expect(container.textContent).toContain("Open Extensions");
-    expect(container.querySelector('[data-rail-domain="agents"]')).toBeNull();
-  });
+    fireEvent.click(getByRole("button", { name: "Files" }));
+    expect(railModel.current.openFilesSurface).toHaveBeenCalled();
 
-  it("clicking the active domain icon collapses to spine-only, and back", () => {
-    const { container, getByLabelText, getByTestId } = render(<ProjectsRail />);
+    fireEvent.click(getByRole("button", { name: "Browser" }));
+    expect(railModel.current.openBrowserSurface).toHaveBeenCalled();
 
-    fireEvent.click(getByLabelText("Sessions"));
-    expect(container.querySelector(".lens-rail-panel")).toBeNull();
-    expect(getByTestId("rail-spine")).toBeTruthy();
-    expect(
-      container.querySelector('[data-rail-mode="spine"]'),
-    ).not.toBeNull();
+    fireEvent.click(getByRole("button", { name: "Plugins" }));
+    expect(railModel.current.openAppPane).toHaveBeenCalledWith("extensions");
 
-    fireEvent.click(getByLabelText("Sessions"));
-    expect(container.querySelector('[data-rail-domain="sessions"]')).not.toBeNull();
-  });
-
-  it("collapse rail button toggles expanded and spine while keeping the spine visible (T-613)", () => {
-    const { container, getByLabelText, getByTestId } = render(<ProjectsRail />);
-
-    fireEvent.click(getByLabelText("Collapse rail"));
-    expect(container.querySelector(".lens-rail-panel")).toBeNull();
-    expect(getByTestId("rail-spine")).toBeTruthy();
-    expect(layoutPort.current.closeRegion).not.toHaveBeenCalled();
-
-    // Clicking the button again in spine mode expands back instead of hiding the spine.
-    fireEvent.click(getByLabelText("Expand rail"));
-    expect(container.querySelector('[data-rail-domain="sessions"]')).not.toBeNull();
-    expect(layoutPort.current.closeRegion).not.toHaveBeenCalled();
-  });
-
-  it("agents panel rows open the app panes (setting, not inspecting)", () => {
-    const { getByLabelText, getByText } = render(<ProjectsRail />);
-    fireEvent.click(getByLabelText("Agents"));
-
-    fireEvent.click(getByText("Profiles"));
-    expect(railModel.current.openAppPane).toHaveBeenCalledWith("profiles");
-    fireEvent.click(getByText("Scaffolds"));
-    expect(railModel.current.openAppPane).toHaveBeenCalledWith("scaffolds");
-    fireEvent.click(getByText("Open Agents"));
+    fireEvent.click(getByRole("button", { name: "Libraries" }));
     expect(railModel.current.openAppPane).toHaveBeenCalledWith("agents");
   });
 
-  it("extensions panel lists pinned + installed surfaces with pin toggles", () => {
-    const { container, getByLabelText, getByText } = render(<ProjectsRail />);
-    fireEvent.click(getByLabelText("Extensions"));
-
-    expect(getByText("Projects Dashboard")).toBeTruthy();
-    expect(getByText("Action Board")).toBeTruthy();
-    const unpin = container.querySelector('[aria-label="Unpin extension"]');
-    const pin = container.querySelector('[aria-label="Pin extension"]');
-    expect(unpin).not.toBeNull();
-    expect(pin).not.toBeNull();
-    fireEvent.click(pin!);
-    expect(railModel.current.toggleExtensionPin).toHaveBeenCalledWith(
-      "extension:lens.action-board:action-board",
-    );
-  });
-
-  it("follows an extension takeover into its rail panel — spine stays (no trap)", () => {
+  it("seats a contextual takeover rail inside the merged rail while keeping primary nav and sticky footer", () => {
     railModel.current = makeRailModel({
       activeRailRender: () => <div data-testid="takeover-slot">Slot</div>,
       activeRailSlot: {
         activePane: {
           active: true,
           chrome: "main",
-          extensionId: "lens.action-board",
-          extensionSurfaceId: "action-board",
+          extensionId: "lens.cli-manager",
+          extensionSurfaceId: "cli-manager",
           id: "pane",
           kind: "extension",
           slot: "main",
-          surfaceId: "action-board",
-          title: "Action Board",
+          surfaceId: "cli-manager",
+          title: "CLI Manager",
         },
-        id: "extension:lens.action-board:rail",
-        label: "Action Board",
-        ownerId: "lens.action-board",
+        id: "extension:lens.cli-manager:cli-manager-nav",
+        label: "CLI Manager",
+        ownerId: "lens.cli-manager",
         ownerKind: "extension",
         Render: () => <div data-testid="takeover-slot">Slot</div>,
       } as ProjectRailSlotContribution,
     });
 
-    const { container, getByTestId, getByLabelText } = render(<ProjectsRail />);
+    const { getByTestId, getByRole } = render(<ProjectsRail />);
 
     expect(getByTestId("takeover-slot")).toBeTruthy();
-    // The spine survives takeovers — every domain stays one click away.
-    expect(getByTestId("rail-spine")).toBeTruthy();
-    fireEvent.click(getByLabelText("Sessions"));
-    expect(container.querySelector('[data-rail-domain="sessions"]')).not.toBeNull();
-  });
-
-  it("renders an extension's inline sections as its full domain panel", () => {
-    railModel.current = makeRailModel();
-    inlineSections.current = [inlineSection("home")];
-    const { container, getByLabelText, getByText } = render(<ProjectsRail />);
-
-    // Pin entry for lens.projects exists; nexus sections come from lens.nexus.
-    // Point the domain at nexus via the extensions panel is indirect — instead
-    // assert directly through the pinned-extension spine path.
-    railModel.current = makeRailModel({
-      pinnedSurfaces: [
-        {
-          Icon: Blocks,
-          id: "extension:lens.nexus:nexus",
-          label: "Nexus",
-          ownerId: "lens.nexus",
-          ownerKind: "extension",
-          surfaceId: "nexus",
-        },
-      ],
-    });
-    cleanup();
-    const second = render(<ProjectsRail />);
-    fireEvent.click(second.getByLabelText("Nexus"));
-    expect(railModel.current.openRailSurface).toHaveBeenCalledWith(
-      "lens.nexus",
-      "nexus",
-    );
-    expect(
-      second.container.querySelector('[data-rail-domain="ext:lens.nexus"]'),
-    ).not.toBeNull();
-    expect(second.getByText("Nexus section")).toBeTruthy();
-    void container;
-    void getByLabelText;
-    void getByText;
+    expect(getByRole("navigation", { name: "Primary" })).toBeTruthy();
+    expect(getByRole("button", { name: "Settings" })).toBeTruthy();
   });
 });
 
@@ -336,12 +319,27 @@ function inlineSection(id: string) {
       label: "Nexus",
       placement: "section" as const,
       surfaceId: "nexus",
-      Render: () => (
-        <div>
-          Nexus section
-          <div style={{ minHeight: 10000 }}>Unbounded section {id}</div>
-        </div>
-      ),
+      Render: () => <div>Nexus section</div>,
+    },
+  };
+}
+
+function footerSection(id: string) {
+  return {
+    extension: {
+      Icon: Blocks,
+      id: "lens.cli-manager",
+      name: "CLI Manager",
+      description: "CLI Manager",
+      status: "installed",
+      surfaces: [],
+    },
+    rail: {
+      id,
+      label: "Usage",
+      placement: "footer" as const,
+      surfaceId: "cli-manager",
+      Render: () => <div>Usage strip</div>,
     },
   };
 }
@@ -360,17 +358,9 @@ function makeRailModel(overrides: Record<string, unknown> = {}) {
     closePage: vi.fn(),
     contributedSurfacesOpen: true,
     deletingSessionIds: new Set<string>(),
+    focusActiveOrLatestChat: vi.fn(),
     generatingNameIds: new Set<string>(),
-    groupedSurfaces: [
-      {
-        Icon: Blocks,
-        id: "extension:lens.action-board:action-board",
-        label: "Action Board",
-        ownerId: "lens.action-board",
-        ownerKind: "extension",
-        surfaceId: "action-board",
-      },
-    ],
+    groupedSurfaces: [],
     handleAddProjectFolder: vi.fn(),
     handleAddSessionToProject: vi.fn(),
     handleDeleteSession: vi.fn(),
@@ -383,22 +373,16 @@ function makeRailModel(overrides: Record<string, unknown> = {}) {
     isExtensionPinned: vi.fn(() => false),
     isPinned: vi.fn(() => false),
     openAppPane: vi.fn(),
+    openBrowserSurface: vi.fn(),
+    openCommandPalette: vi.fn(),
+    openFilesSurface: vi.fn(),
     openRailSurface: vi.fn(),
     openSession: vi.fn(),
     openSessionSearch: vi.fn(),
     openSettingsPage: vi.fn(),
     pinnedOpen: true,
     pinnedSessions: [],
-    pinnedSurfaces: [
-      {
-        Icon: Blocks,
-        id: "extension:lens.projects:dashboard",
-        label: "Projects Dashboard",
-        ownerId: "lens.projects",
-        ownerKind: "extension",
-        surfaceId: "dashboard",
-      },
-    ],
+    pinnedSurfaces: [],
     profileGroups: [],
     projectGroups: [],
     projectsHomeActive: false,
@@ -416,7 +400,7 @@ function makeRailModel(overrides: Record<string, unknown> = {}) {
     sessionTree: [],
     sessionsError: null,
     sessionsLoading: false,
-    sessionsOpen: true,
+    sessionsOpen: false,
     setAgentsOpen: vi.fn(),
     setContributedSurfacesOpen: vi.fn(),
     setPinnedOpen: vi.fn(),

@@ -151,6 +151,21 @@ describe("comment threads stylesheet", () => {
     expect(81.5).toBeGreaterThanOrEqual(alias);
   });
 
+  it("in the right rail, the reply is two rows: the field full width, then @, recipient and Send (gate 2 fix 6)", () => {
+    // The reply is its own named container, so the rule follows the reply's width, not the panel's.
+    expect(declarations(".lens-comments-reply").container).toBe("lens-comment-reply / inline-size");
+    const narrow = CONTAINERS["lens-comment-reply (max-width: 30rem)"];
+    expect(narrow).toBeDefined();
+    expect(declarations(".lens-comments-reply-row", narrow)["flex-wrap"]).toBe("wrap");
+    expect(declarations(".lens-comments-reply-row > .lens-comments-reply-input", narrow).flex).toBe("1 1 100%");
+    expect(declarations(".lens-comments-reply-row > .lens-comments-send", narrow)["margin-inline-start"]).toBe("auto");
+    // The recipient keeps its name on the second row (it may only give way, never vanish to an icon by rule).
+    expect(declarations(".lens-comments-reply-row > .lens-comments-recipient-control").flex).toBe("0 1 auto");
+    // Wide (the dialog), the row stays one line; the narrow rule comes after the base one so it wins.
+    expect(declarations(".lens-comments-reply-row")["flex-wrap"]).toBeUndefined();
+    expect(SOURCE.indexOf("@container lens-comment-reply")).toBeGreaterThan(SOURCE.indexOf(".lens-comments-reply-row > .lens-comments-reply-input {"));
+  });
+
   it("draws Lens's focus ring on a control focused by script, and on the focusable heading", () => {
     for (const selector of [
       '.lens-comments-mark[data-focus-ring="auto"]',

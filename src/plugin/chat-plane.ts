@@ -50,6 +50,10 @@ export type ChatPlaneBuildConversationInput = {
     placeholder?: string;
     workingDirectory?: ChatContract["core"]["composer"]["workingDirectory"];
     runtimeMode?: ChatContract["core"]["composer"]["runtimeMode"];
+    terminalDoor?: ChatContract["core"]["composer"]["terminalDoor"];
+    compactAction?: ChatContract["core"]["composer"]["compactAction"];
+    inspectBrief?: ChatContract["core"]["composer"]["inspectBrief"];
+    channelFooter?: ChatContract["core"]["composer"]["channelFooter"];
     readonly?: boolean;
     inFlight?: boolean;
     prepareSubmit?(input: ChatInput): ChatInput;
@@ -164,6 +168,18 @@ export function createChatPlaneContract(
             ...(input.composer.runtimeMode === "headed" ||
             input.composer.runtimeMode === "headless"
               ? { runtimeMode: input.composer.runtimeMode }
+              : {}),
+            ...(input.composer.terminalDoor
+              ? { terminalDoor: input.composer.terminalDoor }
+              : {}),
+            ...(input.composer.compactAction
+              ? { compactAction: input.composer.compactAction }
+              : {}),
+            ...(input.composer.inspectBrief
+              ? { inspectBrief: input.composer.inspectBrief }
+              : {}),
+            ...(input.composer.channelFooter
+              ? { channelFooter: input.composer.channelFooter }
               : {}),
             submit,
             ...(input.composer.defaultSubmitMode

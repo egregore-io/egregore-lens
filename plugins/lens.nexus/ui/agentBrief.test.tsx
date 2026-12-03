@@ -102,7 +102,8 @@ describe("AgentBrief", () => {
     const view = render(<AgentBrief ui={ui} name="hugo" authority={{ agentId: "a_hugo", sessionId: "s_hugo" }} gatewayUrl="http://nexus" />);
     expect(await screen.findByText("kestrel")).toBeTruthy();
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("agent_runtimes", { agentId: "a_hugo" }));
-    expect(screen.getByText("glm-5.2")).toBeTruthy();
+    // v23 A-163: model is owned by the composer, not duplicated in the Brief hero.
+    expect(screen.queryByText("glm-5.2")).toBeNull();
     expect(screen.queryByText("offline")).toBeNull();
     view.unmount(); spy.mockRestore(); ui.dispose();
   });
@@ -376,7 +377,8 @@ describe("AgentBrief", () => {
     expect(await screen.findByTestId("nexus-agent-brief")).toBeTruthy();
     expect(screen.getByText("hugo")).toBeTruthy();
     expect(screen.getByText(/deploying/)).toBeTruthy();
-    expect(screen.getByText("metadata-project")).toBeTruthy();
+    // v23 A-166: project/folder live in the composer footer, not duplicated in the Brief hero or Details.
+    expect(screen.queryByText("metadata-project")).toBeNull();
     expect(
       document.querySelector(".lens-brief-avatar .nx-identicon"),
     ).toBeTruthy();
@@ -389,9 +391,9 @@ describe("AgentBrief", () => {
     );
 
     fireEvent.click(screen.getByRole("tab", { name: "Session" }));
+    expect(screen.getByText("Timeline")).toBeTruthy();
     expect(screen.getByText("Capabilities")).toBeTruthy();
     expect(screen.getByText("shell")).toBeTruthy();
-    expect(screen.getByText("#core-leads")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Compact" }));
     await waitFor(() =>
@@ -404,8 +406,8 @@ describe("AgentBrief", () => {
     );
 
     fireEvent.click(screen.getByRole("tab", { name: "Details" }));
-    expect(screen.getByText("verifier")).toBeTruthy();
-    expect(screen.getAllByText("metadata-project")).toHaveLength(2);
+    expect(screen.getAllByText("verifier").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText("#core-leads")).toBeTruthy();
     expect(screen.getByText("nexus-identity-hugo")).toBeTruthy();
     expect(screen.queryByText("a_hugo")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Kill" }));
@@ -522,7 +524,7 @@ describe("AgentBrief", () => {
       document.querySelector('.lens-brief-card-recency[data-recency="latest"]'),
     ).toBeTruthy();
 
-    fireEvent.change(screen.getByPlaceholderText(/Search artifacts/), {
+    fireEvent.change(screen.getByPlaceholderText(/Filter artifacts/), {
       target: { value: "proof" },
     });
     expect(await screen.findByText("Results · 1")).toBeTruthy();
@@ -706,7 +708,8 @@ describe("AgentBrief", () => {
       ui.sessionModels.replaceCatalog(binding, acpPayload);
     });
 
-    expect(await screen.findByText("A · response · Low")).toBeTruthy();
+    // v23 A-163: model & reasoning live in the composer, while live switch status still projects to hero, Session, and Details.
+    expect(screen.queryByText("A · response · Low")).toBeNull();
 
     const choice = ui.sessionModels.getSnapshot(binding).acpCatalog!.choices[1]!;
     let reqId = 0;
@@ -726,8 +729,7 @@ describe("AgentBrief", () => {
 
     fireEvent.click(screen.getByRole("tab", { name: "Details" }));
     const profileCard = screen.getByText("Profile").closest(".lens-brief-profile") as HTMLElement;
-    expect(within(profileCard).getByText("Reasoning")).toBeTruthy();
-    expect(within(profileCard).getByText("Low")).toBeTruthy();
+    expect(within(profileCard).queryByText("Reasoning")).toBeNull();
     expect(within(profileCard).getByText("Switch rejected: B")).toBeTruthy();
     ui.dispose();
   });
@@ -828,7 +830,7 @@ describe("AgentBrief", () => {
         compaction: { operationId: "cmp-1", phase: "ended", source: "claude", trigger: "auto" },
       });
     });
-    fireEvent.click(screen.getByRole("tab", { name: /Drill down/ }));
+    fireEvent.click(screen.getByRole("tab", { name: /Artifacts/ }));
     expect(await screen.findByText("1 request waiting on you")).toBeTruthy();
 
     // Disconnect clears live context meter & live lane activity fail-closed

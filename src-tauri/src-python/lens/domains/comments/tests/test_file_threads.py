@@ -343,6 +343,87 @@ def test_r5_review_a_located_quote_stays_placed_after_unrelated_edit(doc):
     observe(doc)
     current = anchor_of(doc, thread.id)
     assert (current.start_line, current.end_line, current.state, current.change_ref) == (1, 1, "placed", None)
+
+
+def test_r6_followup_restored_quote_with_surrounding_context_rewrite_refreshes_placed(doc):
+    old = "Review the migration plan tomorrow.\n"
+    write(doc, old, 4_000_000_000)
+    thread = open_file_thread(file_subject(doc, 1, 1, old.rstrip(), "paragraph", quote="migration plan"))
+    observe(doc)
+    # 1) Change the quoted words themselves -> Edited.
+    write(doc, "Review the rollout plan tomorrow.\n", 5_000_000_000)
+    observe(doc)
+    edited = anchor_of(doc, thread.id)
+    assert (edited.start_line, edited.end_line, edited.state) == (1, 1, "edited")
+    assert edited.change_ref is not None
+    # 2) Restore the exact quoted words while also rewriting surrounding context -> back to Placed.
+    write(doc, "Review the migration plan today.\n", 6_000_000_000)
+    observe(doc)
+    restored = anchor_of(doc, thread.id)
+    assert (restored.start_line, restored.end_line, restored.state, restored.change_ref) == (1, 1, "placed", None)
+
+
+def test_review_an_untouched_adjacent_twin_does_not_restore_an_edited_quote(doc):
+    original = "Please keep the migration plan clear for the reviewers before Thursday."
+    twin = "Please keep the migration plan clear for the reviewers before Friday."
+    write(doc, f"{original}\n{twin}\n", 4_000_000_000)
+    thread = open_file_thread(file_subject(doc, 1, 1, original, "paragraph", quote="migration plan"))
+    observe(doc)
+    changed = original.replace("migration", "rollout")
+    write(doc, f"{changed}\n{twin}\n", 5_000_000_000)
+    observe(doc)
+    edited = anchor_of(doc, thread.id)
+    assert (edited.start_line, edited.end_line, edited.state) == (1, 1, "edited")
+
+    write(doc, f"Unrelated.\n{twin}\n", 6_000_000_000)
+    observe(doc)
+    current = anchor_of(doc, thread.id)
+    assert current.state != "placed" or current.start_line != 2
+    assert (current.start_line, current.end_line, current.state) == (1, 1, "drifted")
+
+
+def test_r6_followup_ambiguous_restored_quote_in_edited_window_stays_edited(doc):
+    original = "Please keep the migration plan clear for reviewers before Thursday."
+    write(doc, f"{original}\n", 4_000_000_000)
+    thread = open_file_thread(file_subject(doc, 1, 1, original, "paragraph", quote="migration plan"))
+    observe(doc)
+    write(doc, "Please keep the rollout plan clear for reviewers before Thursday.\n", 5_000_000_000)
+    observe(doc)
+    assert anchor_of(doc, thread.id).state == "edited"
+    # Two occurrences of the quote in the edited window are ambiguous -> stay edited.
+    write(
+        doc,
+        "Please keep the migration plan and backup migration plan clear for reviewers before Thursday.\n",
+        6_000_000_000,
+    )
+    observe(doc)
+    current = anchor_of(doc, thread.id)
+    assert (current.start_line, current.end_line, current.state) == (1, 1, "edited")
+
+
+def test_r6_followup_narrowed_edited_quote_restored_with_context_rewrite_keeps_span_and_placed(doc):
+    before = "Intro sentence.\nKeep the migration plan clear.\nClosing sentence.\n"
+    write(doc, before, 4_000_000_000)
+    thread = open_file_thread(file_subject(doc, 1, 3, before.rstrip(), "paragraph", quote="migration plan"))
+    observe(doc)
+    # 1) Rewrite line 1 so the quote narrows to proved span L2..L2.
+    step1 = "Updated intro sentence.\nKeep the migration plan clear.\nClosing sentence.\n"
+    write(doc, step1, 5_000_000_000)
+    observe(doc)
+    narrowed = anchor_of(doc, thread.id)
+    assert (narrowed.start_line, narrowed.end_line, narrowed.state) == (2, 2, "placed")
+    # 2) Edit the quoted phrase itself on L2 -> Edited on L2..L2.
+    step2 = "Updated intro sentence.\nKeep the rollout plan clear.\nClosing sentence.\n"
+    write(doc, step2, 6_000_000_000)
+    observe(doc)
+    edited = anchor_of(doc, thread.id)
+    assert (edited.start_line, edited.end_line, edited.state) == (2, 2, "edited")
+    # 3) Restore the exact quote alongside surrounding context rewrite on L2 -> Placed on L2..L2.
+    step3 = "Updated intro sentence.\nKeep the migration plan crisp.\nClosing sentence.\n"
+    write(doc, step3, 7_000_000_000)
+    observe(doc)
+    restored = anchor_of(doc, thread.id)
+    assert (restored.start_line, restored.end_line, restored.state, restored.change_ref) == (2, 2, "placed", None)
 BUILD_ROW = "| Build the installer | Ada Lovelace |"
 SMOKE_ROW = "| Run the smoke tests | Grace Hopper |"
 NOTES_ROW = "| Publish release notes | Linus Torvalds |"
@@ -508,19 +589,16 @@ def test_list_item_reanchors_across_edits_and_keeps_outdated_quote_when_removed(
     assert note["payload"]["content"] == "Check both entries."
 
 
-def test_preexisting_drifted_list_item_heals_on_next_observe(doc, store):
+def test_preexisting_drifted_list_item_heals_only_on_exact_revision_recovery(doc, store):
     from lens.domains.comments import file_threads as ft
 
     item = "- Sweep remaining tickets"
     original = f"# Sweep\n{item}\n"
-    shifted = f"# Sweep\n\nIntro\n\n{item}\n"
     write(doc, original, 4_000_000_000)
     version = "sha256:" + hashlib.sha256(doc.read_bytes()).hexdigest()
     thread = open_file_thread(file_subject(doc, 2, 2, item, "list_item", contentHash=version))
     assert not observe(doc).changed
-    write(doc, shifted, 5_000_000_000)
-    assert observe(doc).changed
-    # Simulate an existing DB left drifted at stale lines by an older Lens build before upgrade.
+    # Simulate an existing DB left drifted on the exact captured revision by an older Lens build.
     with sqlite3.connect(store["db"]) as conn:
         conn.execute(
             "UPDATE file_comment_anchors SET start_line = 2, end_line = 2, state = 'drifted' WHERE thread_id = ?",
@@ -529,12 +607,52 @@ def test_preexisting_drifted_list_item_heals_on_next_observe(doc, store):
     ft._HEALED_BASELINES.clear()
     assert anchor_of(doc, thread.id).state == "drifted"
 
-    # Next observe heals the drifted list_item back to its real lines even without a new edit.
+    # Next observe heals the drifted list_item back to placed because the exact captured revision matches.
     assert observe(doc).changed
     healed = anchor_of(doc, thread.id)
-    assert (healed.start_line, healed.end_line, healed.state) == (5, 5, "placed")
+    assert (healed.start_line, healed.end_line, healed.state) == (2, 2, "placed")
     # Subsequent polls on the same unchanged file are no-ops.
     assert not observe(doc).changed
+
+
+def test_t775_outdated_comment_never_jumps_to_sole_surviving_duplicate_without_prior_bytes(doc, store):
+    from lens.domains.comments import file_threads as ft
+
+    original = "# First\n\n- Follow up\n\n# Second\n\n- Follow up\n"
+    after_delete = "# First\n\n# Second\n\n- Follow up\n"
+    write(doc, original, 4_000_000_000)
+    version = "sha256:" + hashlib.sha256(doc.read_bytes()).hexdigest()
+    thread = open_file_thread(file_subject(doc, 3, 3, "- Follow up", "list_item", contentHash=version))
+    assert not observe(doc).changed
+
+    # Delete # First's item -> thread legitimately becomes drifted (Outdated).
+    write(doc, after_delete, 5_000_000_000)
+    assert observe(doc).changed
+    assert anchor_of(doc, thread.id).state == "drifted"
+
+    # 1. Process restart (_HEALED_BASELINES cleared) on the unchanged file must NOT heal it onto # Second's survivor.
+    ft._HEALED_BASELINES.clear()
+    assert not observe(doc).changed
+    assert anchor_of(doc, thread.id).state == "drifted"
+
+    # 2. Missing baseline (legacy DB with no prior bytes) must also keep it drifted even when # Second's item is unique.
+    with sqlite3.connect(store["db"]) as conn:
+        conn.execute("DELETE FROM file_comment_baselines WHERE path = ?", (str(doc),))
+    ft._HEALED_BASELINES.clear()
+    observe(doc)
+    assert anchor_of(doc, thread.id).state == "drifted"
+
+    # 3. Also holds for hashless legacy Outdated items with a quote when prior bytes are missing.
+    no_hash = open_file_thread(file_subject(doc, 3, 3, "- Follow up", "list_item", quote="Follow up"))
+    with sqlite3.connect(store["db"]) as conn:
+        conn.execute(
+            "UPDATE file_comment_anchors SET start_line = 3, end_line = 3, state = 'drifted' WHERE thread_id = ?",
+            (no_hash.id,),
+        )
+        conn.execute("DELETE FROM file_comment_baselines WHERE path = ?", (str(doc),))
+    ft._HEALED_BASELINES.clear()
+    observe(doc)
+    assert anchor_of(doc, no_hash.id).state == "drifted"
 
 
 def test_item_polls_and_timestamp_touches_leave_saved_baseline_content_alone(doc, store):
@@ -608,6 +726,32 @@ def test_review_delayed_capture_cannot_claim_placed_on_already_observed_new_revi
     write(doc, "# Plan\n\n- Send invoice", 5_000_000_000)
     observe(doc)
     thread = open_file_thread(file_subject(doc, 3, 3, "- Audit", "list_item", contentHash=digest))
+    assert anchor_of(doc, thread.id).state == "drifted"
+    observe(doc)
+    assert anchor_of(doc, thread.id).state == "drifted"
+
+
+def test_t776_delayed_pick_cannot_adopt_surviving_twin_in_another_section(doc):
+    old = "# First\n\n- Follow up\n\n# Second\n\n- Follow up\n"
+    write(doc, old, 4_000_000_000)
+    digest = "sha256:" + hashlib.sha256(doc.read_bytes()).hexdigest()
+    open_file_thread(file_subject(doc, 1, 1, "# First", "heading"))
+    observe(doc)
+    write(doc, old.replace("\n- Follow up", "", 1), 5_000_000_000)
+    observe(doc)
+    thread = open_file_thread(file_subject(doc, 3, 3, "- Follow up", "list_item", contentHash=digest))
+    assert anchor_of(doc, thread.id).state == "drifted"
+    observe(doc)
+    assert anchor_of(doc, thread.id).state == "drifted"
+
+
+def test_t776_delayed_first_pick_without_baseline_cannot_adopt_surviving_twin(doc):
+    old = "# First\n\n- Follow up\n\n# Second\n\n- Follow up\n"
+    write(doc, old, 4_000_000_000)
+    digest = "sha256:" + hashlib.sha256(doc.read_bytes()).hexdigest()
+    # Intervening edit deletes # First's item before any thread or baseline exists.
+    write(doc, old.replace("\n- Follow up", "", 1), 5_000_000_000)
+    thread = open_file_thread(file_subject(doc, 3, 3, "- Follow up", "list_item", contentHash=digest))
     assert anchor_of(doc, thread.id).state == "drifted"
     observe(doc)
     assert anchor_of(doc, thread.id).state == "drifted"
@@ -687,6 +831,107 @@ def test_r2_review_in_place_restoration_returns_outdated_item_to_placed(doc):
     observe(doc)
     anchor = anchor_of(doc, thread.id)
     assert (anchor.start_line, anchor.state) == (3, "placed")
+
+
+def test_t782_outdated_item_cannot_reattach_under_neighboring_identical_heading(doc):
+    old = "# Notes\n- Follow up\n# Notes\n- Scope\n"
+    write(doc, old, 4_000_000_000)
+    digest = "sha256:" + hashlib.sha256(doc.read_bytes()).hexdigest()
+    thread = open_file_thread(file_subject(doc, 2, 2, "- Follow up", "list_item", contentHash=digest))
+    observe(doc)
+    deleted = "# Notes\n# Notes\n- Scope\n"
+    write(doc, deleted, 5_000_000_000)
+    observe(doc)
+    assert anchor_of(doc, thread.id).state == "drifted"
+
+    # Adding an equal item right under the SECOND `# Notes` (within 1 line of the hint) must keep it drifted.
+    neighbor_added = "# Notes\n# Notes\n- Follow up\n- Scope\n"
+    write(doc, neighbor_added, 6_000_000_000)
+    observe(doc)
+    assert anchor_of(doc, thread.id).state == "drifted"
+
+    # Restoring it under the FIRST `# Notes` (even with the second `# Notes` intact) returns it to placed.
+    restored_first = "# Notes\n- Follow up\n# Notes\n- Follow up\n- Scope\n"
+    write(doc, restored_first, 7_000_000_000)
+    observe(doc)
+    anchor = anchor_of(doc, thread.id)
+    assert (anchor.start_line, anchor.state) == (2, "placed")
+
+
+@pytest.mark.parametrize("restore_to_original", [False, True])
+def test_t782_review_final_item_restoration_keeps_the_original_heading(doc, restore_to_original):
+    original = "# Notes\n- Scope\n# Notes\n- Follow up"
+    write(doc, original, 4_000_000_000)
+    digest = "sha256:" + hashlib.sha256(doc.read_bytes()).hexdigest()
+    thread = open_file_thread(file_subject(doc, 4, 4, "- Follow up", "list_item", contentHash=digest))
+    observe(doc)
+    write(doc, "# Notes\n- Scope\n# Notes", 5_000_000_000)
+    observe(doc)
+    assert anchor_of(doc, thread.id).state == "drifted"
+
+    current = (
+        "# Notes\n- Revised Scope\n# Notes\n- Follow up"
+        if restore_to_original else "# Notes\n- Scope\n- Follow up\n# Notes"
+    )
+    write(doc, current, 6_000_000_000)
+    observe(doc)
+    anchor = anchor_of(doc, thread.id)
+    if restore_to_original:
+        assert (anchor.start_line, anchor.state) == (4, "placed")
+    else:
+        assert anchor.state == "drifted"
+
+
+def test_t782_first_heading_eof_boundary_without_newline_stays_distinct_from_second(doc):
+    original = "# Notes\n- Follow up\n# Notes\n- Scope"
+    write(doc, original, 4_000_000_000)
+    digest = "sha256:" + hashlib.sha256(doc.read_bytes()).hexdigest()
+    thread = open_file_thread(file_subject(doc, 2, 2, "- Follow up", "list_item", contentHash=digest))
+    observe(doc)
+    write(doc, "# Notes\n# Notes\n- Scope", 5_000_000_000)
+    observe(doc)
+    assert anchor_of(doc, thread.id).state == "drifted"
+
+    # Adding under the second `# Notes` (no trailing newline) must NOT adopt the first `# Notes`'s thread.
+    write(doc, "# Notes\n# Notes\n- Follow up\n- Scope", 6_000_000_000)
+    observe(doc)
+    assert anchor_of(doc, thread.id).state == "drifted"
+
+    # Restoring under the first `# Notes` returns it to placed.
+    write(doc, "# Notes\n- Follow up\n# Notes\n- Follow up\n- Scope", 7_000_000_000)
+    observe(doc)
+    anchor = anchor_of(doc, thread.id)
+    assert (anchor.start_line, anchor.state) == (2, "placed")
+
+
+def test_t782_additive_drift_line_column_upgrades_existing_file_comment_anchors_table(tmp_path):
+    from lens.stores.file_comments_schema import ensure_file_comments_schema
+
+    db_path = tmp_path / "legacy-file-comments.sqlite3"
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            """
+            CREATE TABLE file_comment_anchors (
+                thread_id TEXT PRIMARY KEY,
+                path TEXT NOT NULL,
+                start_line INTEGER NOT NULL CHECK (start_line >= 1),
+                end_line INTEGER NOT NULL CHECK (end_line >= start_line),
+                state TEXT NOT NULL CHECK (state IN ('placed', 'edited', 'drifted')),
+                change_id TEXT,
+                updated_at REAL NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            "INSERT INTO file_comment_anchors VALUES ('th-1', '/doc.md', 3, 3, 'drifted', NULL, 1.0)"
+        )
+        conn.commit()
+        ensure_file_comments_schema(conn)
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(file_comment_anchors)").fetchall()}
+        assert "drift_line" in cols
+        assert conn.execute(
+            "SELECT thread_id, start_line, state, drift_line FROM file_comment_anchors WHERE thread_id = 'th-1'"
+        ).fetchone() == ("th-1", 3, "drifted", None)
 
 
 def test_r3_review_an_edited_item_keeps_its_thread_when_the_old_label_is_reused(doc):

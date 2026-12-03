@@ -42,7 +42,7 @@ import {
 import { useActionCardDrag } from "./useActionCardDrag";
 import { ActionCardFace, ActionItemMeta } from "./ActionBoardCard";
 import { BoardTicketCard } from "./ActionBoardTicketCard";
-import { useListContext } from "./ActionBoardList";
+import { UncountedTag, useListContext } from "./ActionBoardList";
 import { listSignals } from "./actionBoardListModel";
 import { BoardRowMenu, useBoardRowCloseHost } from "./ActionBoardRowMenu";
 import type { TicketTarget } from "./actionBoardTicketOpen";
@@ -320,6 +320,7 @@ export function TickTickActionList({
                   onSelect={onSelect}
                   onCloseTicket={rowClose.openClose}
                   onReopenTicket={rowClose.openReopen}
+                  onMoveToIdeas={rowClose.moveToIdeas}
                 />
                 {/* The open task stays right under its row; then the story's subtasks (reveal, open, add) here in the list. */}
                 {inline?.openId === item.id && inline.content}
@@ -354,6 +355,7 @@ export function TriageRow({
   onSelect,
   onCloseTicket,
   onReopenTicket,
+  onMoveToIdeas,
   projectColor,
   selected,
 }: {
@@ -365,6 +367,7 @@ export function TriageRow({
   onSelect: (id: string) => void;
   onCloseTicket?: (item: ActionItem, invoker?: HTMLElement | null) => void;
   onReopenTicket?: (item: ActionItem) => void;
+  onMoveToIdeas?: (item: ActionItem) => void;
   projectColor: string | null;
   selected: boolean;
 }) {
@@ -435,7 +438,7 @@ export function TriageRow({
       )}
       <ActionItemMeta item={item} />
       {onCloseTicket && onReopenTicket ? (
-        <BoardRowMenu item={item} onCloseTicket={onCloseTicket} onReopenTicket={onReopenTicket} />
+        <BoardRowMenu item={item} onCloseTicket={onCloseTicket} onReopenTicket={onReopenTicket} onMoveToIdeas={onMoveToIdeas} />
       ) : null}
     </ClickableRow>
   );
@@ -500,6 +503,8 @@ export function KanbanBoard({
   const attempt = boardAttempt(setError);
   const move = moveOrRefuse(attempt, onMove);
   const whole = allItems ?? items;
+  // A card's menu: Close… (Done or Abandon, with a note), Reopen, Move to Ideas.
+  const cardClose = useBoardRowCloseHost({ items: whole, onError: setError });
   const { cards, revealed } = onOpenTicket
     ? { cards: items, revealed: new Set<string>() }
     : storyCards(items, whole);
@@ -538,6 +543,8 @@ export function KanbanBoard({
   return (
     <ProjectReferenceScope inActionBoard ticketTarget="rail" projectId={scope}>
     {error ? <p className="lens-board-columns-error" role="alert">{error}</p> : null}
+    {cardClose.noticeBanner}
+    {cardClose.dialog}
     {scope !== null && !editable ? <p className="lens-board-columns-error" role="status">This board's columns could not be read: shown as the defaults, not editable.</p> : null}
     <BoardColumnsViewport className="lens-board-kanban-scroll" columnClassName="lens-board-kanban-col"
       cardMinWidth={onOpenTicket ? 232 : undefined}
@@ -568,6 +575,7 @@ export function KanbanBoard({
             count={columnItems.length}
             countClassName="lens-board-kanban-col-count"
           >
+            {column?.counts_in_metrics === false ? <UncountedTag /> : null}
             {onQuickCreate && column && editable && <QuickAddButton name={name} open={adding?.target === status}
               onToggle={() => {
                 if (isFolded) fold.toggleFold(status, false);
@@ -607,6 +615,9 @@ export function KanbanBoard({
                   <BoardTicketCard item={item} parent={item.parent_id ? parents.get(item.parent_id) : undefined} subtasks={stories.get(item.id) ?? []} signals={signals}
                     discussion={listCtx.discussions.get(item.id) ?? null} now={listCtx.now} selected={selectedId === item.id}
                     dragProps={drag.cardProps(item.id)} onOpen={onOpenTicket} />
+                  <span className="lens-board-card-menu">
+                    <BoardRowMenu item={item} onCloseTicket={cardClose.openClose} onReopenTicket={cardClose.openReopen} onMoveToIdeas={cardClose.moveToIdeas} />
+                  </span>
                 </article>
               ) : (
                 <article

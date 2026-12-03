@@ -25,7 +25,7 @@ from contextlib import contextmanager
 from typing import Any, TYPE_CHECKING
 
 from lens.bridge_events import emit_change
-from lens.domains.projects.action_board_rules import ID_MAX, has_control_character
+from lens.domains.projects.action_board_rules import ID_MAX, has_control_character, single_line_text
 from lens.domains.comments import lifecycle
 from lens.domains.projects.action_column_rules import ColumnsCache, completion_after, item_scope
 from lens.stores.ref_counters import allocate_ref_number
@@ -33,6 +33,8 @@ from lens.schemas import (
     ActionItem,
     ActionItemCreateArgs,
     ActionItemDeleteArgs,
+    ActionItemsGroupIntoStoryArgs,
+    ActionItemsGroupIntoStoryResult,
     ActionItemUpdateArgs,
     ActionItemsListResult,
 )
@@ -59,6 +61,10 @@ class ActionItemProjectMismatchError(RuntimeError):
         )
 
 _ACTION_PRIORITIES = {"urgent", "high", "medium", "low", "none"}
+# One record for every kind of work (ruling 2, Earl 2026-12-02).
+ITEM_KINDS = ("epic", "story", "ticket")
+GROUP_TITLE_MAX = 300
+GROUP_ITEMS_MAX = 200
 _ASSIGNEE_TYPES = {"user", "profile", "squad"}
 _ORIGIN_TYPES = {"user", "agent", "plan", "comment", "autopilot"}
 _PRIMITIVE_METADATA_TYPES = (str, int, float, bool, type(None))
@@ -158,6 +164,10 @@ def _normalize_action_item_dict(raw: dict[str, Any]) -> dict[str, Any]:
     }
     parent_id = item.get("parent_id")
     item["parent_id"] = str(parent_id) if parent_id else None
+    # Rows from before the field are tickets; nothing in Ideas.
+    kind = item.get("kind")
+    item["kind"] = kind if kind in ITEM_KINDS else "ticket"
+    item["idea"] = item.get("idea") is True
     item["egregoreProjectId"] = str(item.get("egregoreProjectId") or item.get("project_id") or "")
     track_id = item.get("trackId")
     item["trackId"] = (track_id.strip() or None) if isinstance(track_id, str) else None
@@ -279,13 +289,15 @@ def _require_story(conn: Any, item_id: str, project_id: str, parent_id: str) -> 
     not itself a subtask, and the ticket is not itself a story with subtasks."""
     if parent_id == item_id:
         raise RuntimeError("a ticket cannot be its own subtask")
-    row = conn.execute("SELECT project_id, parent_id FROM action_items WHERE id = ?", (parent_id,)).fetchone()
+    row = conn.execute("SELECT project_id, parent_id, item_json FROM action_items WHERE id = ?", (parent_id,)).fetchone()
     if row is None:
         raise RuntimeError(f"parent ticket not found: {parent_id}")
     if str(row[0] or "") != project_id:
         raise RuntimeError("a subtask belongs to a story of the same project")
     if row[1]:
         raise RuntimeError("subtasks have one level: that ticket is itself a subtask")
+    if _stored_payload((row[2],)).get("idea") is True:
+        raise RuntimeError("that ticket is in Ideas: promote it before adding subtasks")
     if _subtask_count(conn, item_id):
         raise RuntimeError("a story that has subtasks cannot become a subtask")
 
@@ -331,6 +343,25 @@ def _parent_after_update(
     if moved and not is_request:
         change["detached"] = True
     return {"parentChanged": change}
+
+
+def _require_kind(value: Any) -> str:
+    if value not in ITEM_KINDS:
+        raise RuntimeError(f"invalid kind {value!r}; choose one of: {', '.join(ITEM_KINDS)}")
+    return str(value)
+
+
+def _ideas_after_update(conn: Any, previous: dict[str, Any], patch: dict[str, Any]) -> None:
+    """Moving a record into Ideas (ruling 3): a story with subtasks is refused
+    (detach or move them first); a subtask leaves its story in the same write
+    unless the write names another parent, which is refused below (an echo of
+    the stored parent, as the board sends whole items, is not a request)."""
+    if patch.get("idea") is not True or previous.get("idea") is True:
+        return
+    if _subtask_count(conn, previous["id"]):
+        raise RuntimeError("a story with subtasks cannot move to Ideas: detach or move its subtasks first")
+    if "parent_id" not in patch or patch.get("parent_id") == previous.get("parent_id"):
+        patch["parent_id"] = None
 
 
 def _clear_track_from_items(conn: Any, track_id: str, now_ms: int) -> int:
@@ -546,6 +577,9 @@ async def action_item_create_impl(
     track_id = _requested_track_id(body.item.trackId)
     parent_id = _requested_parent_id(body.item.parent_id)
     requested_status = body.item.status
+    _require_kind(body.item.kind)
+    if body.item.idea and parent_id is not None:
+        raise RuntimeError("an idea is not part of a story; promote it first")
     item = _action_item_json(body.item)
     item["trackId"] = track_id
     item["parent_id"] = parent_id
@@ -553,6 +587,15 @@ async def action_item_create_impl(
         if conn.execute("SELECT 1 FROM action_items WHERE id = ?", (item["id"],)).fetchone() is not None:
             raise RuntimeError(f"action item already exists: {item['id']}; change it with an update")
         if parent_id is not None:
+            if body.expected_parent_project_id is not None:
+                parent_row = conn.execute(
+                    "SELECT COALESCE(project_id, '') FROM action_items WHERE id = ?",
+                    (parent_id,),
+                ).fetchone()
+                if parent_row is None:
+                    raise RuntimeError(f"parent action item not found: {parent_id}")
+                if str(parent_row[0] or "") != body.expected_parent_project_id:
+                    raise ActionItemProjectMismatchError(parent_id)
             _require_story(conn, item["id"], item["egregoreProjectId"], parent_id)
         columns = ColumnsCache(conn)
         scope = columns.get(item_scope(item))
@@ -657,15 +700,32 @@ async def action_item_update_impl(
         if body.expected_updated_at is not None and previous["updatedAt"] != body.expected_updated_at:
             raise RuntimeError("This ticket changed. Review its latest version and try again.")
         patch = dict(body.patch or {})
+        if body.expected_parent_project_id is not None and patch.get("parent_id"):
+            parent_check_id = str(patch["parent_id"]).strip()
+            parent_row = conn.execute(
+                "SELECT COALESCE(project_id, '') FROM action_items WHERE id = ?",
+                (parent_check_id,),
+            ).fetchone()
+            if parent_row is None:
+                raise RuntimeError(f"parent action item not found: {parent_check_id}")
+            if str(parent_row[0] or "") != body.expected_parent_project_id:
+                raise ActionItemProjectMismatchError(parent_check_id)
         patch.pop("statusRaw", None)
         # Owned by the store: a client's echo (it sends whole items) is never a request.
         patch.pop("statusChangedAt", None)
+        if "kind" in patch:
+            _require_kind(patch["kind"])
+        if "idea" in patch and not isinstance(patch["idea"], bool):
+            raise RuntimeError("invalid idea flag")
+        _ideas_after_update(conn, previous, patch)
         patch["id"] = action_id
         patch["updatedAt"] = max(int(time.time() * 1000), previous["updatedAt"] + 1)
         item = _normalize_action_item_dict({**previous, **patch})
         columns = ColumnsCache(conn)
         status_report = _status_after_update(columns, previous, patch, item, patch["updatedAt"])
         parent_report = _parent_after_update(conn, previous, patch, item)
+        if item["idea"] and item["parent_id"] is not None:
+            raise RuntimeError("an idea is not part of a story; promote it first")
         item["trackId"] = _resolve_update_track(conn, previous, patch, item["egregoreProjectId"])
         was_terminal = lifecycle.is_terminal(conn, "task", action_id)
         ref_number = _upsert_action_item(conn, item)
@@ -683,10 +743,18 @@ async def action_item_update_impl(
             old_assignee_id=old_assignee_id,
             new_assignee_id=new_assignee_id,
             now_s=float(patch["updatedAt"]) / 1000.0,
+            author=body.update_author or "system",
         )
         if body.update_note is not None:
-            insert_update(conn, item_id=action_id, kind="note", body=body.update_note,
-                          author="user", source="ui", now_s=patch["updatedAt"] / 1000.0)
+            insert_update(
+                conn,
+                item_id=action_id,
+                kind="note",
+                body=body.update_note,
+                author=body.update_author or "user",
+                source=body.update_source or "ui",
+                now_s=patch["updatedAt"] / 1000.0,
+            )
         latest, count = batch_update_summaries(conn, [action_id]).get(action_id, (None, 0))
         served = served.model_copy(update={"latestUpdate": latest, "updateCount": count})
         from lens.domains.projects.action_item_associations import attach_item_association_summaries
@@ -759,6 +827,15 @@ async def action_item_delete_impl(
     if not action_id:
         raise RuntimeError("action item id cannot be empty")
     with _write_transaction() as conn:
+        if body.expected_project_id is not None:
+            row = conn.execute(
+                "SELECT COALESCE(project_id, '') FROM action_items WHERE id = ?",
+                (action_id,),
+            ).fetchone()
+            if row is None:
+                raise RuntimeError(f"action item not found: {action_id}")
+            if str(row[0] or "") != body.expected_project_id:
+                raise ActionItemProjectMismatchError(action_id)
         # No implicit cascade: a story's subtasks are detached or moved first.
         if _subtask_count(conn, action_id):
             raise RuntimeError("a story with subtasks cannot be deleted: detach or move its subtasks first")
@@ -784,3 +861,88 @@ async def action_item_delete_impl(
             },
         )
     return True
+
+
+async def action_items_group_into_story_impl(
+    body: ActionItemsGroupIntoStoryArgs,
+    app_handle: "AppHandle",
+) -> ActionItemsGroupIntoStoryResult:
+    """Create a story and make the picked tickets its subtasks, in one write.
+
+    Every check runs inside the write transaction; any refusal writes nothing
+    and sends nothing. The tickets keep their ids, aliases, columns, updates
+    and discussions: only their parent (and last-write time) changes.
+    """
+    title = single_line_text(body.title, "story title", max_len=GROUP_TITLE_MAX, required=True)
+    ids = [str(value).strip() for value in body.item_ids]
+    if not ids:
+        raise RuntimeError("pick at least one ticket to group into a story")
+    if len(ids) > GROUP_ITEMS_MAX:
+        raise RuntimeError(f"a story groups at most {GROUP_ITEMS_MAX} tickets at once")
+    if len(set(ids)) != len(ids) or any(not value for value in ids):
+        raise RuntimeError("each ticket is picked once")
+    now_ms = int(time.time() * 1000)
+    with _write_transaction() as conn:
+        project_id = body.project_id
+        if project_id and conn.execute("SELECT 1 FROM projects WHERE id = ?", (project_id,)).fetchone() is None:
+            raise RuntimeError(f"project not found: {project_id}")
+        rows: list[tuple[str, dict[str, Any], Any]] = []
+        for item_id in ids:
+            row = conn.execute(
+                "SELECT item_json, ref_number, COALESCE(project_id, '') FROM action_items WHERE id = ?",
+                (item_id,),
+            ).fetchone()
+            if row is None:
+                raise RuntimeError(f"ticket not found: {item_id}")
+            label = task_ref(row[1]) or item_id
+            if str(row[2]) != project_id:
+                raise RuntimeError(f"{label} is in another project: a story holds tickets of its own project")
+            payload = _stored_payload(row)
+            if payload.get("idea") is True:
+                raise RuntimeError(f"{label} is in Ideas: promote it first")
+            if payload.get("kind") in ("story", "epic"):
+                raise RuntimeError(f"{label} is a {payload['kind']}: only tickets become subtasks")
+            if _subtask_count(conn, item_id):
+                raise RuntimeError(f"{label} has subtasks of its own: subtasks have one level")
+            # Fenced against the snapshot the person picked from: a ticket
+            # changed since (a repeat submit included) is refused, and one
+            # that already has a story moves only when the write names that
+            # story as explicit intent. A repeat never makes a second story.
+            stored = _normalize_action_item_dict(payload)
+            expected_at = body.expected_updated_at.get(item_id)
+            if expected_at is not None and stored["updatedAt"] != expected_at:
+                raise RuntimeError(f"{label} changed since you picked it: nothing was grouped. Review it and pick again.")
+            current_parent = stored.get("parent_id")
+            if current_parent and body.expected_parent_ids.get(item_id) != current_parent:
+                raise RuntimeError(f"{label} is already in a story: nothing was grouped")
+            rows.append((item_id, payload, row[1]))
+        columns = ColumnsCache(conn)
+        scope = columns.get(project_id)
+        story = _normalize_action_item_dict({
+            "id": uuid.uuid4().hex,
+            "title": title,
+            "kind": "story",
+            "egregoreProjectId": project_id,
+            "project": str(rows[0][1].get("project") or ""),
+            "createdAt": now_ms,
+            "updatedAt": now_ms,
+        })
+        story["status"] = scope.require(body.status) if body.status else scope.fallback_id
+        story["completedAt"] = completion_after(None, scope.kind_of(story["status"]), None, None, now_ms)
+        story["statusChangedAt"] = now_ms
+        story_ref = _upsert_action_item(conn, story)
+        grouped: list[ActionItem] = []
+        for item_id, payload, ref_number in rows:
+            # Each ticket's write clock only moves forward (as every update: max(now, previous + 1)).
+            written_at = max(now_ms, _normalize_action_item_dict(payload)["updatedAt"] + 1)
+            _patch_stored_item(conn, item_id, payload, {"parent_id": story["id"], "updatedAt": written_at})
+            conn.execute("UPDATE action_items SET parent_id = ? WHERE id = ?", (story["id"], item_id))
+            stored = _normalize_action_item_dict({**payload, "parent_id": story["id"], "updatedAt": written_at})
+            grouped.append(served_item(columns, _action_item_model(stored, ref_number)))
+        served_story = served_item(columns, _action_item_model(story, story_ref))
+    emit_change(
+        app_handle,
+        "action_items_changed",
+        {"id": story["id"], "created": True, "grouped": [item.id for item in grouped]},
+    )
+    return ActionItemsGroupIntoStoryResult(story=served_story, items=grouped)

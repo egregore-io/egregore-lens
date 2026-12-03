@@ -339,7 +339,7 @@ describe("held messages", () => {
   it("sit in their own amber group at the top of their kind", () => {
     const groups = groupItems(mergeHeld(items(), [held]), "channel", READS(), "trisha");
     expect(groups.map((group) => [group.label, group.tone, group.items.map((item) => item.id)])).toEqual([
-      ["Held, trisha is busy", "wait", ["m_held1"]],
+      ["Held · trisha is busy, delivered when the turn ends", "wait", ["m_held1"]],
       ["Delivered", "plain", ["m_thread1"]],
     ]);
   });

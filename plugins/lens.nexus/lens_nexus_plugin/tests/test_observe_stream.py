@@ -3793,3 +3793,72 @@ def test_stop_diag_observe_omitted_or_nonbool_interrupted_stays_observation(
     assert len(idle_rows) == 1
     assert idle_rows[0]["attribution"] == "observation"
     assert "interrupted" not in idle_rows[0]
+
+
+def test_observe_preserves_producer_message_id_without_occurrence_overwrite() -> None:
+    from lens_nexus_plugin.tests.test_observe_recorder import (
+        FakeRecorder,
+        _bound_reader,
+        _opaque_cursor,
+    )
+
+    reader = _bound_reader(FakeRecorder())
+    reader._queue_snapshot = {}
+    events = [
+        {"type": "TEXT_MESSAGE_START", "messageId": "acp_msg_stable_1", "role": "assistant"},
+        {"type": "TEXT_MESSAGE_CONTENT", "messageId": "acp_msg_stable_1", "delta": "Hello ACP"},
+        {"type": "TEXT_MESSAGE_END", "messageId": "acp_msg_stable_1"},
+        {
+            "type": "TEXT_MESSAGE_START",
+            "messageId": "acp_prompt_1",
+            "role": "user",
+            "nexusMessageOrigin": {
+                "kind": "generated",
+                "sessionId": "session-exact",
+                "sourceEventId": 4,
+                "channel": "user",
+            },
+        },
+        {
+            "type": "TEXT_MESSAGE_CONTENT",
+            "messageId": "acp_prompt_1",
+            "delta": "User prompt",
+            "nexusMessageOrigin": {
+                "kind": "generated",
+                "sessionId": "session-exact",
+                "sourceEventId": 4,
+                "channel": "user",
+            },
+        },
+        {
+            "type": "TEXT_MESSAGE_END",
+            "messageId": "acp_prompt_1",
+            "nexusMessageOrigin": {
+                "kind": "generated",
+                "sessionId": "session-exact",
+                "sourceEventId": 4,
+                "channel": "user",
+            },
+        },
+        {"type": "REASONING_MESSAGE_START", "messageId": "acp_thought_1", "role": "assistant"},
+        {"type": "REASONING_MESSAGE_CONTENT", "messageId": "acp_thought_1", "delta": "Thinking..."},
+        {"type": "REASONING_MESSAGE_END", "messageId": "acp_thought_1"},
+    ]
+    for seq, ev in enumerate(events, start=1):
+        reader._consume_message(
+            json.dumps(
+                {
+                    **ev,
+                    "streamEventId": seq,
+                    "cursor": _opaque_cursor("boot-A", seq),
+                    "epoch": "boot-A",
+                    "timestamp": 123,
+                }
+            )
+        )
+
+    rows = reader.tail()
+    assert [row["messageId"] for row in rows] == ["acp_msg_stable_1", "acp_prompt_1", "acp_thought_1"]
+    assert [row["mid"] for row in rows] == ["acp_msg_stable_1", "acp_prompt_1", "acp_thought_1"]
+    assert all(not str(row["messageId"]).startswith("nexus-occurrence:v1:") for row in rows)
+    assert all(str(row.get("occurrenceId", "")).startswith("nexus-occurrence:v1:") for row in rows)

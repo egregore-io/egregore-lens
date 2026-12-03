@@ -411,3 +411,42 @@ describe("messages read by id are kept bounded (reviewer P2)", () => {
     expect(dispatched).toHaveLength(3);
   });
 });
+
+describe("@agent jobRole & authRole metadata projection", () => {
+  it("projects jobRole onto scoped entries and jobRole + authRole onto agent peek", async () => {
+    const state = owners(
+      snapshotOf({
+        members: [
+          member("nel", "a_nel", {
+            tier: "agent",
+            kind: "agent",
+            jobRole: "builder-ui",
+            currentWork: "Polishing T-646",
+          }),
+        ],
+      }),
+    );
+    const entry = state.agent.index({ gateway: G })!.get("nel")!;
+    expect(entry).toEqual({ id: `${G}\na_nel\ns_nel`, label: "nel", jobRole: "builder-ui" });
+
+    const peek = await (
+      state.agent as Owner & {
+        peek?: (
+          token: string,
+          entry: Entry,
+          scope: Scope,
+          signal: AbortSignal,
+        ) => Promise<unknown>;
+      }
+    ).peek?.("nel", entry, { gateway: G }, new AbortController().signal);
+    expect(peek).toEqual({
+      type: "agent",
+      name: "nel",
+      harness: "claude",
+      jobRole: "builder-ui",
+      authRole: "agent",
+      state: "online",
+      work: "Polishing T-646",
+    });
+  });
+});

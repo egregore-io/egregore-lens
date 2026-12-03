@@ -14,6 +14,7 @@ import {
   type ProjectsHomeFleet,
 } from "@/ui/extensions/projects-dashboard/ProjectsHomeFleet";
 import { useProjectRailAgentsChannels } from "@/ui/extensions/projects-dashboard/ProjectRailAgentsChannels";
+import { resolveJobRole, useJobRoles } from "@/stores/workbench/appChrome/jobRolesSettings";
 import { projectAccentStyle, projectIconForValue } from "../projectRailData";
 
 type OpenProject = (id: string | null, row?: HTMLElement) => void;
@@ -26,6 +27,7 @@ function NeedsCount({ count }: { count: number }) {
 
 function ProjectHomeFleetGroup({ fleet, projectId }: { fleet: ProjectsHomeFleet; projectId: string }) {
   const [showInactive, setShowInactive] = useState(false);
+  const jobRoles = useJobRoles();
   const inactive = fleet.members.filter(member => member.state === "offline");
   const ranks = new Map(fleet.members.map(member => [
     member.linkId, member === fleet.manager ? 0 : member.activity === "working" ? 1 : 2,
@@ -38,10 +40,12 @@ function ProjectHomeFleetGroup({ fleet, projectId }: { fleet: ProjectsHomeFleet;
     home: { visibleLinkIds: shownLinks.map(link => link.id), managerLinkId: fleet.manager?.linkId ?? null },
   });
   function memberRow(member: ProjectsHomeFleet["members"][number]) {
+    const resolvedRole = resolveJobRole(jobRoles, member.jobRole);
+    const titleText = [member.label, resolvedRole?.label, member.statusLabel].filter(Boolean).join(" · ");
     return (
       <StyledRow as="button" density="compact" key={member.id} className="lens-home-rail-fleet-member"
         disabled={!member.openable || member.state === "unavailable"}
-        onClick={() => fleet.open(member)} title={member.statusLabel}>
+        onClick={() => fleet.open(member)} title={titleText}>
         <Identicon seed={member.label} /><span>{member.label}</span>
         {member.compacting && <ProjectsFleetCompactingBadge compacting={member.compacting} />}
         {member.linkId === fleet.manager?.linkId && <Chip>PM</Chip>}

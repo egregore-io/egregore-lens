@@ -13,6 +13,7 @@ import {
 import * as nexusChatContract from "./chatContract";
 import { NEXUS_CHANNEL_MESSAGE_KIND } from "./channelMessage";
 import { NEXUS_CHANNEL_INTRO_KIND } from "./channelIntro";
+import { NEXUS_SLASH_COMMAND_KIND } from "./components/SlashCommandMarker";
 import { EMPTY_SESSION_MODEL_SNAPSHOT } from "./sessionModelState";
 import { createRuntimeSnapshotState, type RuntimeSnapshotState } from "./runtimeSnapshotState";
 import { parseRuntimeModelReport } from "./runtimeTelemetry";
@@ -826,6 +827,127 @@ describe("buildNexusChatContract (session-lane suite)", () => {
     ];
     for (const sample of cases) {
       expect(summarizeBody(sample)).toBe(reference(sample));
+    }
+  });
+
+  it("T-650: projects session control slash commands & channel: command rows to NEXUS_SLASH_COMMAND_KIND while keeping /compact <note> and prompt skills as user bubbles", () => {
+    const contract = buildNexusChatContract({
+      chatPlane: chatPlane2,
+      mode: "session",
+      target: "hugo",
+      operatorName: "me",
+      inFlight: false,
+      onSubmit: async () => {},
+      rows: [
+        { ...ROWS[0], key: "cmd-event", mine: false, channel: "command", body: "/model claude-sonnet-4-6", slashCommand: { command: "model", args: "claude-sonnet-4-6", phase: "done" } },
+        { ...ROWS[0], key: "u-model", mine: true, channel: null, body: "/model claude-opus-4-6" },
+        { ...ROWS[0], key: "u-clear", mine: true, channel: null, body: "/clear" },
+        { ...ROWS[0], key: "u-compact-bare", mine: true, channel: null, body: "/compact" },
+        { ...ROWS[0], key: "u-compact-note", mine: true, channel: null, body: "/compact keep the API decisions" },
+        { ...ROWS[0], key: "u-review", mine: true, channel: null, body: "/review src/app.ts" },
+        { ...ROWS[0], key: "u-plan", mine: true, channel: null, body: "/plan" },
+        { ...ROWS[0], key: "u-skill", mine: true, channel: null, body: "/custom-skill foo" },
+        { ...ROWS[0], key: "a-clear", mine: false, channel: null, body: "/clear" },
+      ],
+    });
+
+    const byId = new Map(
+      contract.core.transcript.rows.map((row) => [row.id, row]),
+    );
+
+    expect(byId.get("cmd-event")).toMatchObject({
+      role: "system",
+      renderKind: NEXUS_SLASH_COMMAND_KIND,
+      metadata: {
+        source: "nexus-slash-command",
+        slashCommand: { command: "model", args: "claude-sonnet-4-6", phase: "done" },
+      },
+    });
+    expect(byId.get("u-model")).toMatchObject({
+      role: "system",
+      renderKind: NEXUS_SLASH_COMMAND_KIND,
+      metadata: {
+        source: "nexus-slash-command",
+        slashCommand: { command: "model", args: "claude-opus-4-6", phase: "sent" },
+      },
+    });
+    expect(byId.get("u-clear")).toMatchObject({
+      role: "system",
+      renderKind: NEXUS_SLASH_COMMAND_KIND,
+      metadata: {
+        source: "nexus-slash-command",
+        slashCommand: { command: "clear", phase: "sent" },
+      },
+    });
+    expect(byId.get("u-compact-bare")).toMatchObject({
+      role: "system",
+      renderKind: NEXUS_SLASH_COMMAND_KIND,
+      metadata: {
+        source: "nexus-slash-command",
+        slashCommand: { command: "compact", phase: "sent" },
+      },
+    });
+
+    for (const userBubbleId of ["u-compact-note", "u-review", "u-plan", "u-skill"]) {
+      const row = byId.get(userBubbleId);
+      expect(row).toMatchObject({ kind: "message", role: "user" });
+      expect(row).not.toHaveProperty("renderKind");
+    }
+
+    const assistantEcho = byId.get("a-clear");
+    expect(assistantEcho).toMatchObject({ kind: "message", role: "assistant" });
+    expect(assistantEcho).not.toHaveProperty("renderKind");
+  });
+
+  it("does not claim context was cleared when only the operator input is known", () => {
+    const contract = buildNexusChatContract({
+      chatPlane: chatPlane2,
+      mode: "session",
+      target: "hugo",
+      operatorName: "me",
+      inFlight: false,
+      onSubmit: async () => {},
+      rows: [
+        { ...ROWS[0], key: "clear-input-only", mine: true, channel: null, body: "/clear" },
+        {
+          ...ROWS[0],
+          key: "typed-no-phase",
+          mine: false,
+          channel: "command",
+          body: "/clear",
+          slashCommand: { command: "clear" },
+        },
+      ],
+    });
+    const row = contract.core.transcript.rows.find((r) => r.id === "clear-input-only");
+    expect(row && row.kind === "message" ? row.metadata?.slashCommand : undefined).not.toMatchObject({ phase: "done" });
+    const typedRow = contract.core.transcript.rows.find((r) => r.id === "typed-no-phase");
+    expect(typedRow && typedRow.kind === "message" ? typedRow.metadata?.slashCommand : undefined).not.toMatchObject({ phase: "done" });
+  });
+
+  it("T-650: keeps /model, /clear, and /compact on the channel renderer in thread and DM modes", () => {
+    for (const mode of ["thread", "dm"] as const) {
+      const contract = buildNexusChatContract({
+        chatPlane: chatPlane2,
+        mode,
+        target: mode === "thread" ? "core-leads" : "hugo",
+        operatorName: "me",
+        inFlight: false,
+        onSubmit: async () => {},
+        rows: [
+          { ...ROWS[0], key: "m1", mine: true, channel: null, body: "/model claude-sonnet-4-6" },
+          { ...ROWS[0], key: "m2", mine: true, channel: null, body: "/clear" },
+          { ...ROWS[0], key: "m3", mine: true, channel: null, body: "/compact" },
+        ],
+      });
+      for (const id of ["m1", "m2", "m3"]) {
+        const row = contract.core.transcript.rows.find((candidate) => candidate.id === id);
+        expect(row).toMatchObject({
+          kind: "message",
+          role: "user",
+          renderKind: NEXUS_CHANNEL_MESSAGE_KIND,
+        });
+      }
     }
   });
 });

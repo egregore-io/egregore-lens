@@ -430,10 +430,22 @@ class BoundSession:
             method = "_nexus/session/queue_model_switch"
             options = catalog.model_catalog.options if catalog.model_catalog else []
             matches = [option for option in options if option.model_id == model_id]
-            if (method not in catalog.methods or config_id is not None or len(matches) != 1
+            option = matches[0] if len(matches) == 1 else None
+            effective_effort_availability = (
+                option.effort_availability
+                if option is not None and option.effort_availability in ("unavailable", "unsupported")
+                else catalog.model_catalog.effort_availability
+                if catalog.model_catalog is not None
+                and catalog.model_catalog.effort_availability in ("unavailable", "unsupported")
+                else catalog.effort_availability
+            )
+            if (method not in catalog.methods or config_id is not None or option is None
                     or any(character.isspace() or unicodedata.category(character).startswith("C")
                            for character in model_id)
-                    or (effort is not None and effort not in matches[0].efforts)):
+                    or (effort is not None and (
+                        effective_effort_availability in ("unavailable", "unsupported")
+                        or effort not in option.efforts
+                    ))):
                 raise NexusModelConfigureRefused("native model choice is not offered")
             params["modelId"] = model_id
             if effort is not None:

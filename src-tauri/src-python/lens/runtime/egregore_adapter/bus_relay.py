@@ -85,6 +85,8 @@ class BusRelay:
         if self._unsubscribe is not None:
             return
         import lens.appspace as appspace
+
+        appspace.configure_egregore_appspace()
         from egregore.core.appspace.bus import resolve_bus
         from egregore.core.appspace.state import resolve_state_manager
 

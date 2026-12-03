@@ -7,6 +7,7 @@ import {
   type NexusAgentLaunchResult,
 } from "../model";
 import type { NexusUi } from "../runtime";
+import { launchBootLine } from "../roleDriver";
 
 /**
  * The ONE launch form (DRY): hosted by the Dashboard's Agents view and by the
@@ -48,6 +49,8 @@ export function LaunchAgentForm({
       ...(name.trim() ? { name: name.trim() } : {}),
       ...(role.trim() ? { role: role.trim() } : {}),
       ...(cwd.trim() ? { cwd: cwd.trim() } : {}),
+      // R-012: the one boot line naming the skills to load, nothing else.
+      initialPrompt: launchBootLine(null),
     } satisfies NexusAgentLaunchArgs;
     try {
       const result = await ui.ctx.backend.invoke<NexusAgentLaunchResult>(

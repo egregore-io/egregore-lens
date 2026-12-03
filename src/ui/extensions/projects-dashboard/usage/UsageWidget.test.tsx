@@ -77,7 +77,7 @@ it("shows every harness in the global quota view without aggregating incompatibl
   expect(within(widget).getAllByText(/Checked 1m 0s ago/)).toHaveLength(5);
   expect(widget.textContent).not.toContain("not-for-display");
   fireEvent.click(within(widget).getByRole("button", { name: "Usage details" }));
-  expect(navigate).toHaveBeenCalledWith({ kind: "extension-surface", extensionId: "lens.projects", extensionSurfaceId: "cli-proxy", params: { section: "usage" } });
+  expect(navigate).toHaveBeenCalledWith({ kind: "extension-surface", extensionId: "lens.cli-manager", extensionSurfaceId: "cli-manager", params: { section: "usage" } });
 });
 
 it("keeps disabled, expired, last-known, count-only and reset-passed evidence honest", () => {

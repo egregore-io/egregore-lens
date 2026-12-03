@@ -118,6 +118,7 @@ def insert_anchor(conn: Any, thread_id: str, subject: dict[str, Any], now: float
         "SELECT content_hash, content FROM file_comment_baselines WHERE path = ?",
         (subject["path"],),
     ).fetchone()
+    disk_snapshot: tuple[str, str] | None = None
     if baseline is None:
         # Seed the bounded last-seen snapshot immediately on first thread
         # creation so an edit made while Lens is closed or before file_observe
@@ -127,6 +128,7 @@ def insert_anchor(conn: Any, thread_id: str, subject: dict[str, Any], now: float
             stat, data = read
             digest = "sha256:" + hashlib.sha256(data).hexdigest()
             text = data.decode("utf-8", errors="replace")
+            disk_snapshot = (digest, text)
             capture_hash = subject.get("contentHash")
             matches_disk = False
             if isinstance(capture_hash, str):
@@ -150,8 +152,9 @@ def insert_anchor(conn: Any, thread_id: str, subject: dict[str, Any], now: float
                     (subject["path"], digest, text, stat.st_size, stat.st_mtime_ns, now),
                 )
                 baseline = (digest, text)
-    if baseline is not None:
-        base_hash, base_content = str(baseline[0]), str(baseline[1])
+    compare = baseline if baseline is not None else disk_snapshot
+    if compare is not None:
+        base_hash, base_content = str(compare[0]), str(compare[1])
         capture_hash = subject.get("contentHash")
         if subject.get("block") == "list_item":
             base_lines = split_lines(base_content)
@@ -258,7 +261,7 @@ def _relocate_all(
     """Locate every comment of ``path`` in ``new_lines``; returns the ones that moved."""
     rows = conn.execute(
         """
-        SELECT t.id, t.ref_number, t.subject_json, a.start_line, a.end_line, a.state, a.change_id
+        SELECT t.id, t.ref_number, t.subject_json, a.start_line, a.end_line, a.state, a.change_id, a.drift_line
         FROM comment_threads t LEFT JOIN file_comment_anchors a ON a.thread_id = t.id
         WHERE t.subject_kind = 'file' AND t.subject_key = ?
         ORDER BY t.ref_number
@@ -266,7 +269,7 @@ def _relocate_all(
         (path,),
     ).fetchall()
     moved: list[dict[str, Any]] = []
-    for thread_id, ref_number, subject_json, start, end, state, linked in rows:
+    for thread_id, ref_number, subject_json, start, end, state, linked, drift_line in rows:
         try:
             subject = json.loads(str(subject_json))
         except ValueError:
@@ -276,6 +279,7 @@ def _relocate_all(
         start = int(start if start is not None else subject["startLine"])
         end = int(end if end is not None else subject["endLine"])
         state = str(state or "placed")
+        stored_drift_line = None if drift_line is None else int(drift_line)
         capture_hash = subject.get("contentHash") if isinstance(subject.get("contentHash"), str) else None
         is_item = subject.get("block") == "list_item"
         should_relocate = previous_hash != current_hash or (
@@ -292,8 +296,12 @@ def _relocate_all(
             current_hash=current_hash,
             current_state=state,
             placed_start_line=int(subject["startLine"]),
+            drift_line=stored_drift_line,
         )
-        if (placement.start_line, placement.end_line, placement.state) == (start, end, state):
+        next_drift_line = placement.drift_line if placement.state == "drifted" else None
+        if (placement.start_line, placement.end_line, placement.state, next_drift_line) == (
+            start, end, state, stored_drift_line,
+        ):
             continue
         if placement.state == "placed":
             linked = None
@@ -301,19 +309,21 @@ def _relocate_all(
             linked = change_id
         conn.execute(
             """
-            INSERT INTO file_comment_anchors (thread_id, path, start_line, end_line, state, change_id, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO file_comment_anchors (thread_id, path, start_line, end_line, state, change_id, updated_at, drift_line)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(thread_id) DO UPDATE SET start_line = excluded.start_line,
                 end_line = excluded.end_line, state = excluded.state,
-                change_id = excluded.change_id, updated_at = excluded.updated_at
+                change_id = excluded.change_id, updated_at = excluded.updated_at,
+                drift_line = excluded.drift_line
             """,
-            (thread_id, path, placement.start_line, placement.end_line, placement.state, linked, now),
+            (thread_id, path, placement.start_line, placement.end_line, placement.state, linked, now, next_drift_line),
         )
-        moved.append({
-            "thread_id": str(thread_id), "thread_ref": f"TH-{int(ref_number)}", "state": placement.state,
-            "from_start": start, "from_end": end,
-            "to_start": placement.start_line, "to_end": placement.end_line,
-        })
+        if (placement.start_line, placement.end_line, placement.state) != (start, end, state):
+            moved.append({
+                "thread_id": str(thread_id), "thread_ref": f"TH-{int(ref_number)}", "state": placement.state,
+                "from_start": start, "from_end": end,
+                "to_start": placement.start_line, "to_end": placement.end_line,
+            })
     return moved
 
 

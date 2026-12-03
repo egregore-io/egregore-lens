@@ -41,7 +41,7 @@ import {
   subscribeActionBoardItems,
 } from "./actionBoardStore";
 
-import { statusLabel } from "./actionBoardModel";
+import { statusLabel, type ActionItem } from "./actionBoardModel";
 
 type ActionBoardFilter =
   | "all"
@@ -111,9 +111,8 @@ export function ActionBoardRail({
     typeof activeParams.project === "string"
       ? activeParams.project
       : "";
-  // A filter applies to the Projects view too, so picking one keeps that
-  // view; from any other view it opens the list, as before.
-  const filterView = activeParams.view === "projects" ? "projects" : "list";
+  // Picking a filter opens the list (the Projects view is retired, C-094).
+  const filterView = "list";
   const openFilter = useCallback(
     (filter: ActionBoardFilter) => {
       openActionBoardRailSurface({
@@ -380,6 +379,15 @@ function useActionBoardCounts(): ActionBoardCounts {
 }
 
 function readActionBoardCounts(): ActionBoardCounts {
+  try {
+    return countActionBoardItems(readActionBoardItems());
+  } catch {
+    return countActionBoardItems([]);
+  }
+}
+
+/** The scope rail's counts, by the one counting rule (`countedActionItems`: subtasks, Ideas and uncounted columns out). */
+export function countActionBoardItems(parsed: readonly ActionItem[]): ActionBoardCounts {
   const empty: ActionBoardCounts = {
     all: 0,
     today: 0,
@@ -395,8 +403,7 @@ function readActionBoardCounts(): ActionBoardCounts {
     projectIds: {},
     projectNames: {},
   };
-  try {
-    const parsed = readActionBoardItems();
+  {
     const today = toDateKey(new Date());
     const weekEnd = toDateKey(addDays(new Date(), 7));
     // Totals count stories and standalone tickets, never subtasks too.
@@ -424,8 +431,6 @@ function readActionBoardCounts(): ActionBoardCounts {
       if (project)
         empty.projectNames[project] = (empty.projectNames[project] ?? 0) + 1;
     }
-    return empty;
-  } catch {
     return empty;
   }
 }
@@ -476,7 +481,7 @@ function ActionBoardProjectRailItem({
         type="button"
         variant="ghost"
         size="xs"
-        className="u-row u-min-w-0 u-flex-1 u-gap-2"
+        className="lens-board-rail-project-open u-row u-min-w-0 u-flex-1 u-gap-2"
         onClick={onClick}
       >
         <ProjectIcon className="lens-board-rail-heading-glyph u-shrink-0" style={accentStyle} />

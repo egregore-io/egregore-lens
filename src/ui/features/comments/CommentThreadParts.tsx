@@ -48,7 +48,6 @@ import {
   TooltipTrigger,
 } from "@/ui/design/primitives";
 import { shouldSubmitComposerKey } from "@/ui/design/utils/composerKeys";
-import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import { Chip } from "@/ui/design/patterns";
 import type {
   CommentEntryView,
@@ -76,6 +75,7 @@ import {
   UNKNOWN_AUTHOR_NAME,
   UNRECOGNISED_SOURCE_TEXT,
   deliveryLine,
+  formatCommentRelativeTime,
   fullTime,
   hasRecordedReceipt,
   isoTime,
@@ -89,6 +89,18 @@ import { AuthoredMarkdown } from "@/ui/features/chat/rendering/AuthoredMarkdown"
 import { ProjectReferenceScope, useReferenceScope } from "@/ui/features/references/ReferenceLink";
 import { ProjectFleetLanes } from "@/ui/features/references/ProjectFleetLanes";
 import { PeekFor, ProjectPersonPeek } from "@/ui/features/references/chips/kindChips";
+import { useCommentMentions, type CommentMentionControl } from "./CommentMentions";
+
+/** One element for a forwarded ref and the composer's own (the mention list needs the field). */
+function useFieldRef(forwarded: Ref<HTMLTextAreaElement>) {
+  const own = useRef<HTMLTextAreaElement | null>(null);
+  const set = (node: HTMLTextAreaElement | null) => {
+    own.current = node;
+    if (typeof forwarded === "function") forwarded(node);
+    else if (forwarded) (forwarded as { current: HTMLTextAreaElement | null }).current = node;
+  };
+  return { own, set };
+}
 
 /**
  * Marks density (a narrow side panel): words that repeat what an icon,
@@ -543,13 +555,20 @@ export function CommentEntryRow({
           <CommentProvenanceMark author={author} provenance={entry.provenance} />
         </span>
         <span className="lens-comments-entry-meta">
-          <time
-            className="lens-comments-time"
-            dateTime={isoTime(entry.createdAt)}
-            title={marks ? `${fullTime(entry.createdAt)} · ${entry.alias}` : fullTime(entry.createdAt)}
-          >
-            {formatRelativeTime(entry.createdAt)}
-          </time>
+          {(() => {
+            const rel = formatCommentRelativeTime(entry.createdAt);
+            if (!rel) return null;
+            const full = fullTime(entry.createdAt);
+            return (
+              <time
+                className="lens-comments-time"
+                dateTime={isoTime(entry.createdAt)}
+                title={marks ? (full ? `${full} · ${entry.alias}` : entry.alias) : full}
+              >
+                {rel}
+              </time>
+            );
+          })()}
           <span className={marks ? "lens-comments-entry-alias lens-comments-sr-only" : "lens-comments-entry-alias"}>
             {entry.alias}
           </span>
@@ -966,6 +985,14 @@ export function CommentTargetChecklist({
   );
 }
 
+function ProjectManagerMark() {
+  return (
+    <span role="img" aria-label="Project manager" title="Project manager" className="lens-comments-target-pm">
+      <Crown aria-hidden="true" className="lens-comments-mark-icon" />
+    </span>
+  );
+}
+
 /** Durable wording of the membership actions (Bob 2026-11-24): they change who later comments go to. */
 export function joinsThreadText(name: string): string {
   return `${name} will receive later comments on this thread`;
@@ -982,6 +1009,7 @@ export function leavesThreadText(name: string): string {
  * nothing; Save only is always there and changes nothing.
  */
 export function CommentMembershipChecklist({
+  projectManagerLinkId = null,
   members,
   others,
   value,
@@ -992,6 +1020,8 @@ export function CommentMembershipChecklist({
   onAdd,
   onRemove,
 }: {
+  /** The project manager is marked in both lists (A-142). */
+  projectManagerLinkId?: string | null;
   /** The thread's registered recipients that are linked here. */
   members: readonly CommentDeliveryTarget[];
   /** Linked agents not on the thread. */
@@ -1031,6 +1061,7 @@ export function CommentMembershipChecklist({
             />
             <Identicon seed={target.recipient.targetId} className="lens-comments-avatar" />
             <span>{target.label}</span>
+            {target.linkId === projectManagerLinkId ? <ProjectManagerMark /> : null}
           </label>
           <Button
             variant="ghost"
@@ -1059,6 +1090,7 @@ export function CommentMembershipChecklist({
           <UserPlus aria-hidden="true" className="lens-comments-mark-icon" />
           <Identicon seed={target.recipient.targetId} className="lens-comments-avatar" />
           <span>{target.label}</span>
+          {target.linkId === projectManagerLinkId ? <ProjectManagerMark /> : null}
         </Button>
       ))}
       <Button
@@ -1164,33 +1196,46 @@ export type CommentComposerProps = {
   saveOnlyBusy?: boolean;
   /** The target picker before Send (the full panel, always: it never moves between renders). Default: when there is no `sendText`. */
   targetFirst?: boolean;
+  /** @mentions of the project's linked agents (absent: no @ list). */
+  mentions?: CommentMentionControl | null;
 };
 
 export const CommentComposer = forwardRef<HTMLTextAreaElement, CommentComposerProps>(
   function CommentComposer(
-    { label, sendLabel, sendText, sendMark, placeholder, value, busy, acknowledgement, onChange, onSend, onCancel, target, note, sendTitle, onSaveOnly, saveOnlyBusy = false, targetFirst = !sendText },
+    { label, sendLabel, sendText, sendMark, placeholder, value, busy, acknowledgement, onChange, onSend, onCancel, target, note, sendTitle, onSaveOnly, saveOnlyBusy = false, targetFirst = !sendText, mentions = null },
     ref,
   ) {
     const marks = useCommentMarks();
+    const field = useFieldRef(ref);
+    const mention = useCommentMentions({ control: mentions, value, onChange, fieldRef: field.own });
     const canSend = Boolean(value.trim()) && !busy;
     const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+      if (mention.handleKeyDown(event)) return;
       if (!shouldSubmitComposerKey(event, "mod-enter")) return;
       event.preventDefault();
       if (canSend) onSend();
     };
     return (
       <div className="lens-comments-composer">
-        <Textarea
-          ref={ref}
-          className="lens-comments-input"
-          aria-label={label}
-          placeholder={placeholder ?? "Write a comment"}
-          rows={3}
-          value={value}
-          onChange={(event) => onChange(event.target.value)}
-          onKeyDown={onKeyDown}
-        />
+        {mention.chips}
+        {mention.list(
+          <Textarea
+            ref={field.set}
+            className="lens-comments-input"
+            aria-label={label}
+            placeholder={placeholder ?? "Write a comment"}
+            rows={3}
+            value={value}
+            {...mention.fieldProps}
+            onChange={(event) => {
+              onChange(event.target.value);
+              mention.handleChange(event);
+            }}
+            onKeyDown={onKeyDown}
+          />,
+        )}
         <div className="lens-comments-composer-row">
+          {mention.button}
           {!sendText && <span className="lens-comments-hint">Ctrl+Enter</span>}
           {onCancel ? (
             <Button variant="ghost" size="xs" onClick={onCancel}>
@@ -1270,9 +1315,20 @@ export function CommentCardEntry({ entry, delivery }: { entry: CommentEntryView;
             <span className="lens-comments-author">{name}</span>
           </CommentAuthorPeek>
           <CommentProvenanceMark author={author} provenance={entry.provenance} />
-          <time className="lens-comments-time" dateTime={isoTime(entry.createdAt)} title={`${fullTime(entry.createdAt)} · ${entry.alias}`}>
-            {formatRelativeTime(entry.createdAt)}
-          </time>
+          {(() => {
+            const rel = formatCommentRelativeTime(entry.createdAt);
+            if (!rel) return null;
+            const full = fullTime(entry.createdAt);
+            return (
+              <time
+                className="lens-comments-time"
+                dateTime={isoTime(entry.createdAt)}
+                title={full ? `${full} · ${entry.alias}` : entry.alias}
+              >
+                {rel}
+              </time>
+            );
+          })()}
         </div>
         <div
           ref={text}
@@ -1324,6 +1380,8 @@ export type CommentReplyLineProps = {
   note?: string | null;
   onSaveOnly?: () => void;
   saveOnlyBusy?: boolean;
+  /** @mentions of the project's linked agents (absent: no @ list). */
+  mentions?: CommentMentionControl | null;
 };
 
 /**
@@ -1336,28 +1394,39 @@ export type CommentReplyLineProps = {
  */
 export const CommentReplyLine = forwardRef<HTMLTextAreaElement, CommentReplyLineProps>(
   function CommentReplyLine(
-    { label, sendLabel, sendTitle, adds, saves, placeholder, value, busy, acknowledgement, onChange, onSend, onCancel, target, note, onSaveOnly, saveOnlyBusy = false },
+    { label, sendLabel, sendTitle, adds, saves, placeholder, value, busy, acknowledgement, onChange, onSend, onCancel, target, note, onSaveOnly, saveOnlyBusy = false, mentions = null },
     ref,
   ) {
+    const field = useFieldRef(ref);
+    const mention = useCommentMentions({ control: mentions, value, onChange, fieldRef: field.own });
     const canSend = Boolean(value.trim()) && !busy;
     const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+      if (mention.handleKeyDown(event)) return;
       if (!shouldSubmitComposerKey(event, "mod-enter")) return;
       event.preventDefault();
       if (canSend) onSend();
     };
     return (
       <div className="lens-comments-reply">
+        {mention.chips}
         <div className="lens-comments-reply-row">
-          <Textarea
-            ref={ref}
-            className="lens-comments-input lens-comments-reply-input"
-            aria-label={label}
-            placeholder={placeholder}
-            rows={1}
-            value={value}
-            onChange={(event) => onChange(event.target.value)}
-            onKeyDown={onKeyDown}
-          />
+          {mention.list(
+            <Textarea
+              ref={field.set}
+              className="lens-comments-input lens-comments-reply-input"
+              aria-label={label}
+              placeholder={placeholder}
+              rows={1}
+              value={value}
+              {...mention.fieldProps}
+              onChange={(event) => {
+                onChange(event.target.value);
+                mention.handleChange(event);
+              }}
+              onKeyDown={onKeyDown}
+            />,
+          )}
+          {mention.button}
           {target}
           {onSaveOnly ? (
             <Button

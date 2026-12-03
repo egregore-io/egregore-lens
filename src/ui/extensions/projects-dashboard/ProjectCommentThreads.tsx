@@ -4,6 +4,7 @@
 // CommentThreads panel a task card's Discuss shows: read, reply, start a
 // thread, send through the project's delivery), so replying never leaves the
 // tab (Earl 2026-11-25). The task reference stays a separate link to the task.
+import "./control-center-tabs.css";
 import { useId, useMemo, useState } from "react";
 import { Button } from "@/ui/design/primitives";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
@@ -83,7 +84,13 @@ export function ProjectCommentThreads({ projectId, rows, unavailable, onRetry, d
   const emptyText = filter === "all" ? "No comment threads." : `No ${filter} comment threads.`;
 
   return (
-    <section className="lens-projects-project-decisions" aria-label="Comment threads">
+    <section className="lens-projects-project-decisions lens-threads-tab" aria-label="Comment threads">
+      {/* v27 C-010: a heading and one line on what the list holds. Page and
+          file threads join when the comments backend aggregates them (held). */}
+      <header className="lens-threads-head">
+        <h2>Threads</h2>
+        <p>Comment threads on this project's tickets and decisions.</p>
+      </header>
       <div className="u-row">
         <div className="lens-board-view-toggle-group u-row" role="group" aria-label="Filter comment threads">
           {FILTERS.map(value => (

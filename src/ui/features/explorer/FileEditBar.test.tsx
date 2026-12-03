@@ -116,4 +116,38 @@ describe("FileEditBar", () => {
     expect(handlers.onCancel).toHaveBeenCalledTimes(1);
     expect(handlers.onRequestSave).not.toHaveBeenCalled();
   });
+
+  it("renders an explicit Undo button wired to the active editor when provided", () => {
+    const onUndo = vi.fn();
+    const view = render(
+      <FileEditBar
+        {...handlers}
+        confirmingSave={false}
+        dirty={false}
+        error={null}
+        fileName="app.ts"
+        savePending={false}
+        onUndo={onUndo}
+        canUndo={false}
+      />,
+    );
+    const undoBtn = screen.getByRole("button", { name: "Undo" }) as HTMLButtonElement;
+    expect(undoBtn.disabled).toBe(true);
+
+    view.rerender(
+      <FileEditBar
+        {...handlers}
+        confirmingSave={false}
+        dirty
+        error={null}
+        fileName="app.ts"
+        savePending={false}
+        onUndo={onUndo}
+        canUndo
+      />,
+    );
+    expect(undoBtn.disabled).toBe(false);
+    fireEvent.click(undoBtn);
+    expect(onUndo).toHaveBeenCalledTimes(1);
+  });
 });

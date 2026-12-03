@@ -559,3 +559,39 @@ channels, lane messages and unsent drafts without submitting them.
 Enforcement: topic socket EOF and real isolated loopback disconnect tests,
 reader replacement/auth-generation gates, store status-confirmation controls,
 and mounted idle-loss/draft/recovery checks.
+
+### Agent job-role metadata merge patch (T-646)
+
+`nexus.set_agent_job_role` addresses an agent strictly by durable `agentId`
+and writes a narrow recursive merge patch to `PATCH /api/v1/agents/:agentId/metadata`:
+`{"metadata": {"role": "<roleId>"}}` to assign or
+`{"metadata": {"role": null}}` to clear. Lens never fetches and
+rewrites the full metadata bag, so sibling metadata keys (including launch
+tags under `metadata.lens.*`) are preserved by the daemon's recursive merge. Pairing requires a Gateway
+build that forwards recursive metadata merges (do not ship this Lens write
+shape against an older replacement-semantics Gateway). Enforcement:
+`test_agent_job_role.py`, `jobRolesSettings.test.ts`,
+`AgentDetailsPeek.test.tsx`, `RailSection.contextMenu.test.tsx`, and
+`runtime.test.ts`.
+
+### Operator runtime lifecycle (T-795)
+
+`AgentsResource.submit_lifecycle` and `AgentsResource.lifecycle_status` (exposed
+through `nexus.agent_lifecycle_submit` and `nexus.agent_lifecycle_status`)
+implement Nexus's exact-target operator lifecycle contract (`POST
+/api/v1/agents/:agentId/lifecycle` with strict `{sessionId, action}` JSON body,
+optional bounded `Idempotency-Key` header, and HTTP `202` generic receipt; `GET
+/api/v1/agents/:agentId/lifecycle/:commandId?sessionId=...` with exact target
+validation and `extra="forbid"` bounded `RuntimeLifecycleStatus`). Both commands
+and `status.agentLifecycleAuthorized` fail closed unless the requester is proved
+to be a human Admin principal with absent `agentId`, consistent dotted
+`entityKind` (`local.human`/`external.human`/`trusted.human` or bare `human`),
+and `agent:lifecycle` or `admin:*` scope (via verified local-operator control
+credentials or `/api/v1/whoami`), enforce captured
+Gateway/operator/`sourceGeneration` zero-await dispatch fences, preserve
+`supervisionReport`, `stoppedAt`, `incarnation`, and `incarnationRevision` on
+fleet and live WebSocket runtime rows (retaining stopped rows by default), and
+strictly validate optional `reboundIncarnation` (forbidden on `stop`) and
+`memory` (`process_tree_rss` available or bounded unavailable reason, never
+fabricating zero bytes). Enforcement: `test_agent_lifecycle_t795.py`,
+`agentLifecycle.test.ts`, and `RailSection.lifecycle.test.tsx`.

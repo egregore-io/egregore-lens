@@ -17,7 +17,7 @@ import asyncio
 import base64
 from collections import OrderedDict
 from collections.abc import Callable
-from contextlib import asynccontextmanager, closing
+from contextlib import asynccontextmanager, closing, contextmanager, nullcontext
 import json
 import logging
 import os
@@ -33,6 +33,21 @@ from urllib.parse import quote, unquote
 import httpx
 
 _REAL_ASYNC_CLIENT = httpx.AsyncClient
+
+
+@contextmanager
+def _lease_reader(reader: Any, observers: Any = None):
+    """Borrow an ObserveReader across an async RPC so parked eviction cannot stop it mid-wait."""
+    lease = getattr(reader, "lease", None)
+    if not callable(lease):
+        yield reader
+        return
+    with lease():
+        yield reader
+    if observers is not None and getattr(reader, "parked", False):
+        reap = getattr(observers, "reap_parked", None)
+        if callable(reap):
+            reap()
 
 from lens.plugin import BackendHost, PluginCommandError
 from lens_nexus import Nexus, NexusAuth
@@ -146,7 +161,16 @@ from lens_nexus_plugin.bridge_models import (
     NexusSessionPresenceResult,
     NexusSessionHitlStatusArgs,
     NexusSessionHitlStatusResult,
+    NexusAgentLifecycleReceiptResult,
+    NexusAgentLifecycleStatusArgs,
+    NexusAgentLifecycleStatusResult,
+    NexusAgentLifecycleSubmitArgs,
+    NexusAgentMemorySettingsGetArgs,
+    NexusAgentMemorySettingsResult,
+    NexusAgentMemorySettingsSetArgs,
     NexusExpectedViewer,
+    NexusSetAgentJobRoleArgs,
+    NexusSetAgentJobRoleResult,
     NexusEmptyArgs,
     NexusHistoryArgs,
     NexusObserveArgs,
@@ -309,6 +333,7 @@ _HEALTH_TTL_S = 10.0
 # A failed probe is cached far shorter than a healthy one so a single false
 # negative can't blank out commands for a full TTL window.
 _HEALTH_FAIL_TTL_S = 2.0
+_HEALTH_CACHE_LIMIT = 64
 _health_cache: dict[str, tuple[float, bool]] = {}
 _health_inflight: dict[str, asyncio.Task[bool]] = {}
 
@@ -348,7 +373,16 @@ async def _run_gateway_health_probe(url: str) -> bool:
         healthy = response.status_code < 500
     except httpx.HTTPError:
         healthy = False
-    _health_cache[url] = (time.monotonic(), healthy)
+    now = time.monotonic()
+    _health_cache[url] = (now, healthy)
+    if len(_health_cache) > _HEALTH_CACHE_LIMIT:
+        for stale_url, (checked_at, was_healthy) in list(_health_cache.items()):
+            ttl = _HEALTH_TTL_S if was_healthy else _HEALTH_FAIL_TTL_S
+            if stale_url != url and (now - checked_at) >= ttl:
+                _health_cache.pop(stale_url, None)
+        while len(_health_cache) > _HEALTH_CACHE_LIMIT:
+            oldest_url = next(iter(_health_cache))
+            _health_cache.pop(oldest_url, None)
     return healthy
 
 
@@ -788,14 +822,32 @@ class _IntegrationTransport:
     dispatch only; an uncertain write is reported, never retried."""
 
     def __init__(
-        self, backend: "NexusBackend", gateway: str, auth: NexusAuth, *, captured: bool = False
+        self,
+        backend: "NexusBackend",
+        gateway: str,
+        auth: NexusAuth,
+        *,
+        captured: bool = False,
+        expected_source_generation: str | None = None,
+        dispatch_guard: Callable[[], None] | None = None,
     ) -> None:
         self._backend = backend
         self.gateway = gateway
         self._auth = auth
         self._captured = captured
-        scope = backend._control_scope
+        self._expected_source_generation = expected_source_generation
+        self._dispatch_guard = dispatch_guard
+        scope = getattr(backend, "_control_scope", None)
         self._control_scope = scope if scope and auth.bearer and backend._control_auth.bearer(scope) == auth.bearer else None
+
+    def _check_source_generation(self, stage: str = "before dispatch") -> None:
+        if (
+            self._expected_source_generation is not None
+            and self._expected_source_generation != self._backend._session_source_generation
+        ):
+            raise PluginCommandError(
+                f"Gateway source generation changed {stage}", kind="upstream"
+            )
 
     async def _check_control_auth(self) -> None:
         if self._control_scope is not None:
@@ -819,12 +871,20 @@ class _IntegrationTransport:
         anonymous: bool = False,
     ) -> Any:
         await self._check_control_auth()
+        self._check_source_generation("before dispatch")
+        generation_kwargs = (
+            {"expected_source_generation": self._expected_source_generation}
+            if self._expected_source_generation is not None
+            else {}
+        )
         if self._captured:
             payload = await self._backend._get(
                 path, params=params, anonymous=anonymous,
                 captured_scope=(self.gateway, self._auth),
+                **generation_kwargs,
             )
             await self._backend._check_captured_source(self.gateway, self._auth)
+            self._check_source_generation("during read")
             return payload
         parts = path.split("/")
         exact_session_models = (
@@ -836,15 +896,34 @@ class _IntegrationTransport:
         if exact_session_models or (path == "/api/conversation/prompt" and params and (
             "expectedSessionId" in params or "eventsAfter" in params
         )):
-            return await self._backend._get(path, params=params, anonymous=anonymous, captured_scope=(self.gateway, self._auth))
+            return await self._backend._get(
+                path, params=params, anonymous=anonymous,
+                captured_scope=(self.gateway, self._auth),
+                **generation_kwargs,
+            )
         return await self._backend._get(
             path, params=params, anonymous=anonymous,
-            **({"captured_scope": (self.gateway, self._auth)} if self._control_scope else {})
+            **({"captured_scope": (self.gateway, self._auth)} if self._control_scope else {}),
+            **generation_kwargs,
         )
 
-    async def post(self, path: str, payload: dict[str, Any]) -> Any:
+    async def post(
+        self,
+        path: str,
+        payload: dict[str, Any],
+        *,
+        headers: dict[str, str] | None = None,
+        expected_status: int | tuple[int, ...] | None = None,
+    ) -> Any:
         await self._check_control_auth()
-        return await self._backend._post_json(path, payload, **self._scope_kwargs())
+        return await self._backend._post_json(
+            path,
+            payload,
+            headers=headers,
+            expected_status=expected_status,
+            dispatch_guard=self._dispatch_guard,
+            **self._scope_kwargs(),
+        )
 
     async def patch(self, path: str, payload: dict[str, Any]) -> Any:
         await self._check_control_auth()
@@ -1142,10 +1221,16 @@ class NexusBackend:
         self._live_writer_id = uuid.uuid4().hex
         self._live_write_epoch = 0
         self._login_in_progress = 0
+        self._operator_lifecycle_auth_cache: dict[
+            tuple[str, str | None, str | None, str | None, str | None], bool
+        ] = {}
 
     def _invalidate_session_sources(self, *, retire_control: bool = True) -> None:
         # Invalidate before replacement: callbacks and reads from a previous
         # incarnation must never acquire the replacement's authority.
+        cache = getattr(self, "_operator_lifecycle_auth_cache", None)
+        if isinstance(cache, dict):
+            cache.clear()
         if hasattr(self, "_hook_watches"):
             self._hook_watches.invalidate_all()
         if hasattr(self, "_runtime_watches"):
@@ -1215,11 +1300,20 @@ class NexusBackend:
         return client
 
     async def _captured_source(
-        self, expected_gateway_url: str, *, mismatch: str = "thread gateway no longer matches the captured gateway"
+        self,
+        expected_gateway_url: str,
+        *,
+        mismatch: str = "thread gateway no longer matches the captured gateway",
+        expected_source_generation: str | None = None,
     ) -> tuple[Nexus, str, NexusAuth]:
         """`_source_client` with a selector, also returning the captured
         Gateway URL and auth for callers that subscribe on that source."""
         portable = await self._nexus()
+        if (
+            expected_source_generation is not None
+            and expected_source_generation != self._session_source_generation
+        ):
+            raise PluginCommandError("Gateway source generation changed before read", kind="upstream")
         # `_nexus()` set the key of the client it returned synchronously, with
         # no await since: (resolved URL as the HTTP client will use it, bearer,
         # cookie, csrf).
@@ -1235,7 +1329,13 @@ class NexusBackend:
         client = Nexus(
             gateway=url,
             auth=auth,
-            http_transport=_IntegrationTransport(self, url, auth, captured=True),
+            http_transport=_IntegrationTransport(
+                self,
+                url,
+                auth,
+                captured=True,
+                expected_source_generation=expected_source_generation,
+            ),
         )
         return client, url, auth
 
@@ -1820,9 +1920,58 @@ class NexusBackend:
             raise PluginCommandError("Gateway HTTP source changed before pool publication", kind="user")
         if len(pool) >= 8:
             oldest_key = next(iter(pool))
-            pool.pop(oldest_key, None)
+            evicted = pool.pop(oldest_key, None)
+            if evicted is not None:
+                self._retire_pooled_client(evicted)
         pool[pool_key] = client
         return client, url
+
+    def _acquire_pooled_client_lease(self, client: httpx.AsyncClient) -> None:
+        inflight = getattr(self, "_http_pool_inflight", None)
+        if inflight is None:
+            inflight = self._http_pool_inflight = {}
+        cid = id(client)
+        inflight[cid] = inflight.get(cid, 0) + 1
+
+    def _release_pooled_client_lease(self, client: httpx.AsyncClient) -> None:
+        inflight = getattr(self, "_http_pool_inflight", None)
+        if not inflight:
+            return
+        cid = id(client)
+        remaining = inflight.get(cid, 0) - 1
+        if remaining > 0:
+            inflight[cid] = remaining
+            return
+        inflight.pop(cid, None)
+        retired = getattr(self, "_http_pool_retired", None)
+        if retired is not None and cid in retired:
+            retired.discard(cid)
+            if not client.is_closed:
+                try:
+                    loop = asyncio.get_running_loop()
+                    if not loop.is_closed():
+                        loop.create_task(client.aclose())
+                except RuntimeError:
+                    pass
+
+    def _retire_pooled_client(self, client: httpx.AsyncClient) -> None:
+        """Close an evicted/cleared pooled client once any active borrower releases it."""
+        if client.is_closed:
+            return
+        inflight = getattr(self, "_http_pool_inflight", None)
+        cid = id(client)
+        if inflight and inflight.get(cid, 0) > 0:
+            retired = getattr(self, "_http_pool_retired", None)
+            if retired is None:
+                retired = self._http_pool_retired = set()
+            retired.add(cid)
+            return
+        try:
+            loop = asyncio.get_running_loop()
+            if not loop.is_closed():
+                loop.create_task(client.aclose())
+        except RuntimeError:
+            pass
 
     def _evict_pooled_client(self, client: httpx.AsyncClient) -> None:
         """Drop only this failed pooled client entry without closing unrelated in-flight clients."""
@@ -1832,6 +1981,7 @@ class NexusBackend:
         for key, entry in list(pool.items()):
             if entry is client:
                 pool.pop(key, None)
+                self._retire_pooled_client(entry)
 
     def _clear_http_pool(self) -> None:
         pool = getattr(self, "_http_pool", None)
@@ -1839,13 +1989,8 @@ class NexusBackend:
             return
         clients = list(pool.values())
         pool.clear()
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            loop = None
         for client in clients:
-            if loop is not None and not loop.is_closed():
-                loop.create_task(client.aclose())
+            self._retire_pooled_client(client)
 
     async def _get(
         self,
@@ -1853,7 +1998,18 @@ class NexusBackend:
         params: dict[str, Any] | None = None,
         anonymous: bool = False,
         captured_scope: tuple[str, NexusAuth] | None = None,
+        expected_source_generation: str | None = None,
     ) -> Any:
+        def _check_source_generation(stage: str = "before dispatch") -> None:
+            if (
+                expected_source_generation is not None
+                and expected_source_generation != self._session_source_generation
+            ):
+                raise PluginCommandError(
+                    f"Gateway source generation changed {stage}", kind="upstream"
+                )
+
+        _check_source_generation("before dispatch")
         pooled = (
             not anonymous
             and httpx.AsyncClient is _REAL_ASYNC_CLIENT
@@ -1861,6 +2017,7 @@ class NexusBackend:
         )
         if pooled:
             client, url = await self._pooled_client()
+            _check_source_generation("before dispatch")
         else:
             client, url = await self._client()
         if anonymous:
@@ -1878,6 +2035,7 @@ class NexusBackend:
             client.headers.get("Authorization") or client.headers.get("Cookie")
         )
         async def _dispatch(http_client: httpx.AsyncClient) -> httpx.Response:
+            _check_source_generation("before dispatch")
             if captured_scope is not None:
                 gateway, auth = captured_scope
                 outgoing = http_client.build_request("GET", path, params=params or {})
@@ -1888,12 +2046,18 @@ class NexusBackend:
                     for key in ("authorization", "cookie", "x-nexus-csrf")
                 ):
                     raise PluginCommandError("queue read HTTP scope changed after client construction", kind="upstream")
+                # Recheck right before the wire send with no awaits remaining.
+                _check_source_generation("before dispatch")
                 # Send the inspected immutable request, without a second ambient header/URL build.
                 return await http_client.send(outgoing, auth=None, follow_redirects=False)
             return await http_client.get(path, params=params or {})
         try:
             if pooled:
-                response = await _dispatch(client)
+                self._acquire_pooled_client_lease(client)
+                try:
+                    response = await _dispatch(client)
+                finally:
+                    self._release_pooled_client_lease(client)
             else:
                 async with client:
                     response = await _dispatch(client)
@@ -1904,6 +2068,7 @@ class NexusBackend:
             raise _GatewayOffline(
                 f"nexus gateway unreachable at {url}: {err}", url, kind="upstream"
             ) from err
+        _check_source_generation("during read")
         if response.status_code >= 400:
             if response.status_code >= 500:
                 message = f"nexus gateway {response.status_code} on {path}: {response.text[:200]}"
@@ -2064,6 +2229,122 @@ class NexusBackend:
         cookie, csrf = self._scoped_pair(url)
         return bool((cookie and csrf) or self._scoped_bearer(url))
 
+    @staticmethod
+    def _is_verified_human_lifecycle_whoami(payload: object) -> bool:
+        """True only when /api/v1/whoami proves a human Admin principal with
+        absent agentId and `agent:lifecycle` or covering `admin:*` scope
+        (Nexus d0f0e67c: accepts canonical dotted entityKind such as
+        `local.human` / `external.human` / `trusted.human` consistent with
+        `locality`; never infers human, never accepts an agent credential with
+        admin tier, and never relies on `writeAuthenticated` alone)."""
+        if not isinstance(payload, dict):
+            return False
+        if payload.get("kind") != "human":
+            return False
+        locality = payload.get("locality")
+        valid_localities = ("local", "external", "trusted")
+        if locality is not None:
+            if not isinstance(locality, str) or locality not in valid_localities:
+                return False
+        entity_kind = payload.get("entityKind")
+        if entity_kind is not None:
+            if not isinstance(entity_kind, str):
+                return False
+            allowed_entity_kinds = (
+                {f"{locality}.human"}
+                if locality is not None
+                else {"human", *(f"{loc}.human" for loc in valid_localities)}
+            )
+            if entity_kind not in allowed_entity_kinds:
+                return False
+        if payload.get("tier") != "admin":
+            return False
+        if payload.get("agentId") is not None:
+            return False
+        scopes = payload.get("scopes")
+        if not isinstance(scopes, list) or not all(isinstance(item, str) for item in scopes):
+            return False
+        return "agent:lifecycle" in scopes or "admin:*" in scopes
+
+    def _operator_lifecycle_cache_key(
+        self, url: str, *, auth: NexusAuth | None = None
+    ) -> tuple[str, str | None, str | None, str | None, str | None]:
+        if auth is not None:
+            bearer, cookie, csrf = auth.bearer, auth.human_cookie, auth.csrf_token
+        else:
+            bearer = self._scoped_bearer(url)
+            cookie, csrf = self._scoped_pair(url)
+        return (
+            url.rstrip("/"),
+            getattr(self, "_session_source_generation", None),
+            bearer,
+            cookie,
+            csrf,
+        )
+
+    def _is_local_operator_control_authorized(
+        self, url: str, *, auth: NexusAuth | None = None
+    ) -> bool:
+        scope = getattr(self, "_control_scope", None)
+        control_auth = getattr(self, "_control_auth", None)
+        if scope is None or control_auth is None:
+            return False
+        if scope.gateway.rstrip("/") != url.rstrip("/"):
+            return False
+        minted = control_auth.bearer(scope)
+        active_bearer = auth.bearer if auth is not None else self._scoped_bearer(url)
+        return bool(minted and active_bearer and minted == active_bearer)
+
+    async def _resolve_operator_lifecycle_authority(
+        self,
+        url: str,
+        *,
+        captured_scope: tuple[str, NexusAuth] | None = None,
+    ) -> bool:
+        if getattr(self, "_login_in_progress", 0) > 0:
+            return False
+        auth = captured_scope[1] if captured_scope is not None else None
+        if not self._write_authenticated(url):
+            return False
+        if self._is_local_operator_control_authorized(url, auth=auth):
+            return True
+        cache = getattr(self, "_operator_lifecycle_auth_cache", None)
+        if not isinstance(cache, dict):
+            cache = {}
+            self._operator_lifecycle_auth_cache = cache
+        key = self._operator_lifecycle_cache_key(url, auth=auth)
+        cached = cache.get(key)
+        if cached is not None:
+            return cached
+        probe_scope = captured_scope
+        if probe_scope is None:
+            bearer = self._scoped_bearer(url)
+            cookie, csrf = self._scoped_pair(url)
+            probe_scope = (
+                url,
+                NexusAuth(
+                    bearer=bearer,
+                    human_cookie=cookie,
+                    csrf_token=csrf,
+                    gateway=url,
+                ),
+            )
+        try:
+            whoami = await self._get(
+                "/api/v1/whoami",
+                captured_scope=probe_scope,
+            )
+        except Exception:  # noqa: BLE001 — fail closed when principal cannot be proved
+            return False
+        if (
+            getattr(self, "_login_in_progress", 0) > 0
+            or self._operator_lifecycle_cache_key(url, auth=auth) != key
+        ):
+            return False
+        authorized = self._is_verified_human_lifecycle_whoami(whoami)
+        cache[key] = authorized
+        return authorized
+
     async def status(
         self, body: NexusEmptyArgs, app_handle: "AppHandle"
     ) -> NexusStatusResult:
@@ -2077,12 +2358,20 @@ class NexusBackend:
                 offlineGatewayUrl=err.offline_gateway_url if isinstance(err, _GatewayOffline) else None,
                 writeAuthenticated=False,
             )
-        identity = (self._control_auth.identity(self._control_scope)
-                    if portable.connected and self._control_scope and self._scoped_bearer(url) else None)
+        write_auth = self._write_authenticated(url)
+        lifecycle_authorized = (
+            await self._resolve_operator_lifecycle_authority(url)
+            if portable.connected and write_auth
+            else False
+        )
+        control_scope = getattr(self, "_control_scope", None)
+        identity = (self._control_auth.identity(control_scope)
+                    if portable.connected and control_scope and self._scoped_bearer(url) else None)
         return NexusStatusResult.model_validate(
             {**portable.model_dump(by_alias=True), "recordingMode": "gateway",
-             "error": portable.error or self._control_auth_error,
-             "writeAuthenticated": self._write_authenticated(url),
+             "error": portable.error or getattr(self, "_control_auth_error", None),
+             "writeAuthenticated": write_auth,
+             "agentLifecycleAuthorized": lifecycle_authorized,
              "localOperatorName": identity[0] if identity else None,
              "localOperatorProject": identity[1] if identity else None,
              "sourceGeneration": (
@@ -2627,30 +2916,34 @@ class NexusBackend:
             **({"captured_scope": captured} if captured else {}),
         )
         metadata = payload.get("metadata", {}) if isinstance(payload, dict) else {}
-        lens = metadata.get("lens", {}) if isinstance(metadata, dict) else {}
-        if not isinstance(lens, dict):
+        if not isinstance(metadata, dict):
             return {}
-        return {
-            key: value.strip()
-            for key in ("project", "role")
-            if isinstance((value := lens.get(key)), str) and value.strip()
-        }
+        out: dict[str, str] = {}
+        lens = metadata.get("lens")
+        if isinstance(lens, dict):
+            for key in ("project", "role"):
+                value = lens.get(key)
+                if isinstance(value, str) and value.strip():
+                    out[key] = value.strip()
+        # Neutral role key shared with Gateway MCP ACL (T-646).
+        top_role = metadata.get("role")
+        if isinstance(top_role, str) and top_role.strip():
+            out["jobRole"] = top_role.strip()
+        return out
 
     async def _patch_lens_agent_affordances(
-        self, agent_ref: str, values: dict[str, str]
+        self, agent_ref: str, values: dict[str, str | None], captured=None
     ) -> None:
-        payload = await self._get(
-            f"/api/v1/agents/{quote(agent_ref, safe='')}/metadata"
-        )
-        current = payload.get("metadata", {}) if isinstance(payload, dict) else {}
-        metadata = dict(current) if isinstance(current, dict) else {}
-        current_lens = metadata.get("lens", {})
-        lens = dict(current_lens) if isinstance(current_lens, dict) else {}
-        lens.update(values)
-        metadata["lens"] = lens
+        lens_patch: dict[str, str | None] = {}
+        for key, value in values.items():
+            clean = value.strip() if isinstance(value, str) else ""
+            lens_patch[key] = clean or None
+        if not lens_patch:
+            return
         await self._patch_json(
             f"/api/v1/agents/{quote(agent_ref, safe='')}/metadata",
-            {"metadata": metadata},
+            {"metadata": {"lens": lens_patch}},
+            **({"captured_scope": captured} if captured is not None else {}),
         )
 
     async def _enrich_member_affordances(self, member: NexusMember, captured=None) -> None:
@@ -2668,6 +2961,7 @@ class NexusBackend:
             return
         member.project = affordances.get("project")
         member.role = affordances.get("role")
+        member.job_role = affordances.get("jobRole")
 
     async def agent_show(
         self, body: NexusAgentArgs, app_handle: "AppHandle"
@@ -2680,6 +2974,7 @@ class NexusBackend:
             **payload["agent"],
             "project": lens_metadata.get("project"),
             "role": lens_metadata.get("role"),
+            "jobRole": lens_metadata.get("jobRole"),
         }
         runtimes = payload["runtimes"]
         return NexusAgentShowResult(
@@ -2869,9 +3164,32 @@ class NexusBackend:
         ):
             raise PluginCommandError("Gateway source generation changed before read", kind="upstream")
         if body.expected_gateway_url:
-            client, _gateway, _auth = await self._captured_source(body.expected_gateway_url)
+            client, _gateway, _auth = await self._captured_source(
+                body.expected_gateway_url,
+                expected_source_generation=body.expected_source_generation,
+            )
         else:
             client = await self._nexus()
+            if body.expected_source_generation is not None and isinstance(client, Nexus):
+                scope = getattr(self, "_portable_scope", None)
+                if scope is not None and scope[0] == client.configured_gateway:
+                    url, bearer, cookie, csrf = scope
+                    auth = NexusAuth(bearer=bearer, human_cookie=cookie, csrf_token=csrf, gateway=url)
+                    client = Nexus(
+                        gateway=url,
+                        auth=auth,
+                        http_transport=_IntegrationTransport(
+                            self,
+                            url,
+                            auth,
+                            expected_source_generation=body.expected_source_generation,
+                        ),
+                    )
+        if (
+            body.expected_source_generation is not None
+            and body.expected_source_generation != self._session_source_generation
+        ):
+            raise PluginCommandError("Gateway source generation changed before read", kind="upstream")
         message = await client.messages.read(body.id)
         if (
             body.expected_source_generation is not None
@@ -2942,18 +3260,41 @@ class NexusBackend:
         *,
         timeout_s: float | None = None,
         captured_scope: tuple[str, NexusAuth] | None = None,
+        headers: dict[str, str] | None = None,
+        expected_status: int | tuple[int, ...] | None = None,
+        dispatch_guard: Callable[[], None] | None = None,
     ) -> Any:
         client, url = await self._client()
         # A captured scope is checked first: a request that resolved to another
         # Gateway or credential is refused as a scope change, not as sign-in.
         self._check_captured_http_auth(client, url, captured_scope)
+        if dispatch_guard is not None:
+            dispatch_guard()
         self._require_csrf_for_cookie_writes(url)
+        hooks = getattr(client, "event_hooks", None)
+        request_hooks: list[Any] | None = None
+        guard_hook: Any = None
+        if (
+            dispatch_guard is not None
+            and isinstance(hooks, dict)
+            and isinstance(hooks.get("request"), list)
+        ):
+            async def _guard_request(_request: httpx.Request) -> None:
+                self._check_captured_http_auth(client, url, captured_scope)
+                dispatch_guard()
+
+            request_hooks = hooks["request"]
+            guard_hook = _guard_request
+            request_hooks.append(guard_hook)
         try:
             async with client:
                 self._check_captured_http_auth(client, url, captured_scope)
+                if dispatch_guard is not None:
+                    dispatch_guard()
                 response = await client.post(
                     path,
                     json=payload,
+                    **({"headers": headers} if headers else {}),
                     **({"timeout": timeout_s} if timeout_s is not None else {}),
                 )
         except httpx.HTTPError as err:
@@ -2961,8 +3302,22 @@ class NexusBackend:
             raise PluginCommandError(
                 f"nexus gateway unreachable at {url}: {err}", kind="upstream"
             ) from err
+        finally:
+            if request_hooks is not None and guard_hook in request_hooks:
+                request_hooks.remove(guard_hook)
         if response.status_code >= 400:
             raise _gateway_http_error(path, response)
+        if expected_status is not None:
+            allowed = (
+                (expected_status,)
+                if isinstance(expected_status, int)
+                else expected_status
+            )
+            if response.status_code not in allowed:
+                raise PluginCommandError(
+                    f"nexus gateway returned unexpected status {response.status_code} on {path}",
+                    kind="upstream",
+                )
         return response.json() if response.content else {}
 
     async def _patch_json(self, path: str, payload: dict[str, Any], *, captured_scope=None) -> Any:
@@ -3125,7 +3480,12 @@ class NexusBackend:
             # path right after the visible login so lab provenance carries it.
             # Bounded: identity echo is evidence, never a login gate.
             try:
-                await self._get("/api/v1/whoami")
+                whoami = await self._get("/api/v1/whoami")
+                cache = getattr(self, "_operator_lifecycle_auth_cache", None)
+                if isinstance(cache, dict) and isinstance(whoami, dict):
+                    cache[self._operator_lifecycle_cache_key(url)] = (
+                        self._is_verified_human_lifecycle_whoami(whoami)
+                    )
             except Exception:  # noqa: BLE001 — login already succeeded
                 logger.exception("post-login whoami read failed")
             current = await self._nexus()
@@ -3806,14 +4166,27 @@ class NexusBackend:
             )
             if initial_last_stream_id is not None:
                 ensure_kwargs["initial_last_stream_id"] = initial_last_stream_id
-            return self._observers.ensure(
+            lookup = getattr(self._observers, "lookup", None)
+            existing = (
+                lookup(url, expected_agent_id, expected_session_id)
+                if exact and callable(lookup)
+                else None
+            )
+            was_parked = True if existing is None else bool(getattr(existing, "parked", False))
+            reader = self._observers.ensure(
                 url,
                 headers,
                 name,
                 expected_session_id,
                 **ensure_kwargs,
             )
-        return self._observers.ensure(url, headers, name, protocols=protocols)
+            if was_parked:
+                mark_parked = getattr(reader, "mark_parked", None)
+                if callable(mark_parked):
+                    mark_parked()
+            return reader
+        reader = self._observers.ensure(url, headers, name, protocols=protocols)
+        return reader
 
     async def prompt(
         self, body: NexusPromptArgs, app_handle: "AppHandle"
@@ -4429,73 +4802,74 @@ class NexusBackend:
             **({"expected_gateway_url": body.expected_gateway_url} if body.expected_gateway_url is not None else {}),
             **({"expected_node": body_node} if body_node is not None else {}),
         )
-        if generation != self._session_source_generation or scope != self._submission_scope(gateway):
-            raise RuntimeError("redirect source changed before dispatch")
-        client_message_id = (
-            body.client_message_id or f"redirect_{uuid.uuid4().hex}"
-        )
-        try:
-            reader.send_steer(
-                body.message,
-                client_message_id=client_message_id,
-                agent_id=body.agent_id,
+        with _lease_reader(reader, self._observers):
+            if generation != self._session_source_generation or scope != self._submission_scope(gateway):
+                raise RuntimeError("redirect source changed before dispatch")
+            client_message_id = (
+                body.client_message_id or f"redirect_{uuid.uuid4().hex}"
             )
-        except RuntimeError as err:
-            raise PluginCommandError(
-                f"Nexus WebStream is not writable for {body.name}: {err}",
-                kind="upstream",
-            ) from err
-        deadline = time.monotonic() + _STEER_TIMEOUT_S
-        deferred_timeout: dict[str, Any] | None = None
-        while time.monotonic() < deadline:
-            result = reader.steer_result(client_message_id)
-            if result is not None:
-                self._validate_session_reply(result, body.session_id, client_message_id, required=result.get("t") == "steer.ack")
-            if result is not None and result.get("t") == "steer.err":
-                if is_steer_acceptance_timeout(result):
-                    deferred_timeout = result
-                else:
-                    status = result.get("status")
-                    raise PluginCommandError(
-                        str(result.get("error") or "redirect was rejected"),
-                        kind=(
-                            "not_found"
-                            if status == 404
-                            else "unsupported"
-                            if status in (405, 409, 422)
-                            else "upstream"
-                        ),
-                    )
-            elif result is not None:
-                try:
-                    return NexusSteerResult.model_validate(result)
-                except Exception as err:  # noqa: BLE001 — malformed upstream wire
-                    raise PluginCommandError(
-                        "Nexus returned an invalid redirect acknowledgement "
-                        f"for {body.name}",
-                        kind="upstream",
-                    ) from err
+            try:
+                reader.send_steer(
+                    body.message,
+                    client_message_id=client_message_id,
+                    agent_id=body.agent_id,
+                )
+            except RuntimeError as err:
+                raise PluginCommandError(
+                    f"Nexus WebStream is not writable for {body.name}: {err}",
+                    kind="upstream",
+                ) from err
+            deadline = time.monotonic() + _STEER_TIMEOUT_S
+            deferred_timeout: dict[str, Any] | None = None
+            while time.monotonic() < deadline:
+                result = reader.steer_result(client_message_id)
+                if result is not None:
+                    self._validate_session_reply(result, body.session_id, client_message_id, required=result.get("t") == "steer.ack")
+                if result is not None and result.get("t") == "steer.err":
+                    if is_steer_acceptance_timeout(result):
+                        deferred_timeout = result
+                    else:
+                        status = result.get("status")
+                        raise PluginCommandError(
+                            str(result.get("error") or "redirect was rejected"),
+                            kind=(
+                                "not_found"
+                                if status == 404
+                                else "unsupported"
+                                if status in (405, 409, 422)
+                                else "upstream"
+                            ),
+                        )
+                elif result is not None:
+                    try:
+                        return NexusSteerResult.model_validate(result)
+                    except Exception as err:  # noqa: BLE001 — malformed upstream wire
+                        raise PluginCommandError(
+                            "Nexus returned an invalid redirect acknowledgement "
+                            f"for {body.name}",
+                            kind="upstream",
+                        ) from err
+                if deferred_timeout is not None:
+                    receipt = reader.command_receipt(client_message_id)
+                    if is_completed_steer_receipt(receipt, client_message_id):
+                        self._validate_session_reply(receipt, body.session_id, client_message_id, "clientId")
+                        return NexusSteerResult(
+                            sessionId=receipt.get("sessionId"),
+                            accepted=True,
+                            delivery="durable_receipt",
+                            turnId=None,
+                        )
+                await asyncio.sleep(_COMMAND_POLL_INTERVAL_S)
             if deferred_timeout is not None:
-                receipt = reader.command_receipt(client_message_id)
-                if is_completed_steer_receipt(receipt, client_message_id):
-                    self._validate_session_reply(receipt, body.session_id, client_message_id, "clientId")
-                    return NexusSteerResult(
-                        sessionId=receipt.get("sessionId"),
-                        accepted=True,
-                        delivery="durable_receipt",
-                        turnId=None,
-                    )
-            await asyncio.sleep(_COMMAND_POLL_INTERVAL_S)
-        if deferred_timeout is not None:
+                raise PluginCommandError(
+                    str(deferred_timeout.get("error") or "redirect timed out"),
+                    kind="upstream",
+                )
             raise PluginCommandError(
-                str(deferred_timeout.get("error") or "redirect timed out"),
+                f"Nexus did not confirm the redirect for {body.name}; "
+                "inspect the original submission before taking further action.",
                 kind="upstream",
             )
-        raise PluginCommandError(
-            f"Nexus did not confirm the redirect for {body.name}; "
-            "inspect the original submission before taking further action.",
-            kind="upstream",
-        )
 
     async def interrupt(
         self, body: NexusInterruptArgs, app_handle: "AppHandle"
@@ -4521,143 +4895,144 @@ class NexusBackend:
                 **({"expected_gateway_url": body.expected_gateway_url} if body.expected_gateway_url is not None else {}),
                 **({"expected_node": body_node} if body_node is not None else {}),
             )
-            try:
-                reader.send_interrupt(
-                    client_message_id=client_message_id,
-                    agent_id=body.agent_id,
-                )
-            except RuntimeError as err:
-                raise PluginCommandError(
-                    f"Nexus WebStream is not writable for {body.name}: {err}",
-                    kind="upstream",
-                ) from err
-            admitted = True
-            if clicked_at_ms is not None:
+            with _lease_reader(reader, self._observers):
+                try:
+                    reader.send_interrupt(
+                        client_message_id=client_message_id,
+                        agent_id=body.agent_id,
+                    )
+                except RuntimeError as err:
+                    raise PluginCommandError(
+                        f"Nexus WebStream is not writable for {body.name}: {err}",
+                        kind="upstream",
+                    ) from err
+                admitted = True
+                if clicked_at_ms is not None:
+                    emit_stop_diag(
+                        "ui_click",
+                        client_message_id=client_message_id,
+                        session_id=body.session_id,
+                        node=body_node,
+                        ts_ms=clicked_at_ms,
+                        recorded_at_ms=backend_received_ts_ms,
+                    )
                 emit_stop_diag(
-                    "ui_click",
+                    "backend_receive",
                     client_message_id=client_message_id,
                     session_id=body.session_id,
                     node=body_node,
-                    ts_ms=clicked_at_ms,
-                    recorded_at_ms=backend_received_ts_ms,
+                    ts_ms=backend_received_ts_ms,
+                    mono_ms=rpc_started_mono * 1000.0,
                 )
-            emit_stop_diag(
-                "backend_receive",
-                client_message_id=client_message_id,
-                session_id=body.session_id,
-                node=body_node,
-                ts_ms=backend_received_ts_ms,
-                mono_ms=rpc_started_mono * 1000.0,
-            )
-            deadline = time.monotonic() + _STEER_TIMEOUT_S
-            ack: dict[str, Any] | None = None
-            receipt: dict[str, Any] | None = None
-            has_waiter = hasattr(reader, "register_interrupt_waiter") and hasattr(
-                reader, "unregister_interrupt_waiter"
-            )
-            wake_event = asyncio.Event() if has_waiter else None
-            loop = asyncio.get_running_loop() if has_waiter else None
-            if has_waiter:
-                reader.register_interrupt_waiter(client_message_id, loop, wake_event)
-            try:
-                while time.monotonic() < deadline:
-                    if wake_event is not None:
-                        wake_event.clear()
-                    if ack is None:
-                        ack = reader.interrupt_result(client_message_id)
-                    if ack is not None:
-                        self._validate_session_reply(ack, body.session_id, client_message_id, required=ack.get("t") == "interrupt.ack")
-                    if ack is not None and ack.get("t") == "interrupt.err":
-                        status = ack.get("status")
-                        err_kind = (
-                            "not_found"
-                            if status == 404
-                            else "unsupported"
-                            if status in (405, 409, 422)
-                            else "upstream"
-                        )
-                        settled_diag = True
-                        emit_stop_diag(
-                            "rpc_settle",
-                            client_message_id=client_message_id,
-                            session_id=ack.get("sessionId") or body.session_id,
-                            node=body_node,
-                            ack_type="interrupt.err",
-                            status=status if isinstance(status, int) and not isinstance(status, bool) else None,
-                            interrupted=False,
-                            kind=err_kind,
-                            elapsed_ms=(time.monotonic() - rpc_started_mono) * 1000.0,
-                        )
-                        raise PluginCommandError(
-                            str(ack.get("error") or "interrupt was rejected"),
-                            kind=err_kind,
-                        )
-                    candidate = reader.command_receipt(client_message_id)
-                    if candidate is not None and candidate.get("state") == "completed":
-                        self._validate_session_reply(candidate, body.session_id, client_message_id, "clientId")
-                        receipt = candidate
-                    # Local sessions require BOTH interrupt.ack and the caller-bound
-                    # completed command.receipt. Proxied peer interrupts synchronously
-                    # await home /api/conversation/interrupt before sending interrupt.ack
-                    # and emit no separate command.receipt (Talk-only wire contract).
-                    if ack is not None and (receipt is not None or body_node is not None):
-                        command_id = receipt.get("commandId") if receipt is not None else None
-                        raw_interrupted = ack.get("interrupted")
-                        diag_interrupted = (
-                            raw_interrupted if isinstance(raw_interrupted, bool) else None
-                        )
-                        interrupted = raw_interrupted is True
-                        settled_diag = True
-                        emit_stop_diag(
-                            "rpc_settle",
-                            client_message_id=client_message_id,
-                            session_id=ack.get("sessionId") or body.session_id,
-                            node=body_node,
-                            command_id=command_id,
-                            state="completed",
-                            interrupted=diag_interrupted,
-                            kind="ok",
-                            elapsed_ms=(time.monotonic() - rpc_started_mono) * 1000.0,
-                        )
-                        return NexusInterruptResult(
-                            sessionId=ack.get("sessionId"),
-                            interrupted=interrupted,
-                            commandId=command_id,
-                        )
-                    reader_stop = getattr(reader, "_stop", None)
-                    if reader_stop is not None and reader_stop.is_set():
-                        break
-                    if wake_event is not None:
-                        remaining = deadline - time.monotonic()
-                        if remaining <= 0:
-                            break
-                        try:
-                            await asyncio.wait_for(
-                                wake_event.wait(),
-                                timeout=min(_COMMAND_POLL_INTERVAL_S, remaining),
-                            )
-                        except asyncio.TimeoutError:
-                            pass
-                    else:
-                        await asyncio.sleep(_COMMAND_POLL_INTERVAL_S)
-            finally:
+                deadline = time.monotonic() + _STEER_TIMEOUT_S
+                ack: dict[str, Any] | None = None
+                receipt: dict[str, Any] | None = None
+                has_waiter = hasattr(reader, "register_interrupt_waiter") and hasattr(
+                    reader, "unregister_interrupt_waiter"
+                )
+                wake_event = asyncio.Event() if has_waiter else None
+                loop = asyncio.get_running_loop() if has_waiter else None
                 if has_waiter:
-                    reader.unregister_interrupt_waiter(client_message_id, loop, wake_event)
-            settled_diag = True
-            emit_stop_diag(
-                "rpc_settle",
-                client_message_id=client_message_id,
-                session_id=body.session_id,
-                node=body_node,
-                interrupted=False,
-                kind="timeout",
-                elapsed_ms=(time.monotonic() - rpc_started_mono) * 1000.0,
-            )
-            raise PluginCommandError(
-                f"Nexus did not confirm the interrupt for {body.name}; retrying "
-                "the same client message id is safe.",
-                kind="upstream",
-            )
+                    reader.register_interrupt_waiter(client_message_id, loop, wake_event)
+                try:
+                    while time.monotonic() < deadline:
+                        if wake_event is not None:
+                            wake_event.clear()
+                        if ack is None:
+                            ack = reader.interrupt_result(client_message_id)
+                        if ack is not None:
+                            self._validate_session_reply(ack, body.session_id, client_message_id, required=ack.get("t") == "interrupt.ack")
+                        if ack is not None and ack.get("t") == "interrupt.err":
+                            status = ack.get("status")
+                            err_kind = (
+                                "not_found"
+                                if status == 404
+                                else "unsupported"
+                                if status in (405, 409, 422)
+                                else "upstream"
+                            )
+                            settled_diag = True
+                            emit_stop_diag(
+                                "rpc_settle",
+                                client_message_id=client_message_id,
+                                session_id=ack.get("sessionId") or body.session_id,
+                                node=body_node,
+                                ack_type="interrupt.err",
+                                status=status if isinstance(status, int) and not isinstance(status, bool) else None,
+                                interrupted=False,
+                                kind=err_kind,
+                                elapsed_ms=(time.monotonic() - rpc_started_mono) * 1000.0,
+                            )
+                            raise PluginCommandError(
+                                str(ack.get("error") or "interrupt was rejected"),
+                                kind=err_kind,
+                            )
+                        candidate = reader.command_receipt(client_message_id)
+                        if candidate is not None and candidate.get("state") == "completed":
+                            self._validate_session_reply(candidate, body.session_id, client_message_id, "clientId")
+                            receipt = candidate
+                        # Local sessions require BOTH interrupt.ack and the caller-bound
+                        # completed command.receipt. Proxied peer interrupts synchronously
+                        # await home /api/conversation/interrupt before sending interrupt.ack
+                        # and emit no separate command.receipt (Talk-only wire contract).
+                        if ack is not None and (receipt is not None or body_node is not None):
+                            command_id = receipt.get("commandId") if receipt is not None else None
+                            raw_interrupted = ack.get("interrupted")
+                            diag_interrupted = (
+                                raw_interrupted if isinstance(raw_interrupted, bool) else None
+                            )
+                            interrupted = raw_interrupted is True
+                            settled_diag = True
+                            emit_stop_diag(
+                                "rpc_settle",
+                                client_message_id=client_message_id,
+                                session_id=ack.get("sessionId") or body.session_id,
+                                node=body_node,
+                                command_id=command_id,
+                                state="completed",
+                                interrupted=diag_interrupted,
+                                kind="ok",
+                                elapsed_ms=(time.monotonic() - rpc_started_mono) * 1000.0,
+                            )
+                            return NexusInterruptResult(
+                                sessionId=ack.get("sessionId"),
+                                interrupted=interrupted,
+                                commandId=command_id,
+                            )
+                        reader_stop = getattr(reader, "_stop", None)
+                        if reader_stop is not None and reader_stop.is_set():
+                            break
+                        if wake_event is not None:
+                            remaining = deadline - time.monotonic()
+                            if remaining <= 0:
+                                break
+                            try:
+                                await asyncio.wait_for(
+                                    wake_event.wait(),
+                                    timeout=min(_COMMAND_POLL_INTERVAL_S, remaining),
+                                )
+                            except asyncio.TimeoutError:
+                                pass
+                        else:
+                            await asyncio.sleep(_COMMAND_POLL_INTERVAL_S)
+                finally:
+                    if has_waiter:
+                        reader.unregister_interrupt_waiter(client_message_id, loop, wake_event)
+                settled_diag = True
+                emit_stop_diag(
+                    "rpc_settle",
+                    client_message_id=client_message_id,
+                    session_id=body.session_id,
+                    node=body_node,
+                    interrupted=False,
+                    kind="timeout",
+                    elapsed_ms=(time.monotonic() - rpc_started_mono) * 1000.0,
+                )
+                raise PluginCommandError(
+                    f"Nexus did not confirm the interrupt for {body.name}; retrying "
+                    "the same client message id is safe.",
+                    kind="upstream",
+                )
         except BaseException:
             if admitted and not settled_diag:
                 emit_stop_diag(
@@ -4715,51 +5090,52 @@ class NexusBackend:
             **({"expected_gateway_url": body.expected_gateway_url} if body.expected_gateway_url is not None else {}),
             **({"expected_node": body_node} if body_node is not None else {}),
         )
-        reader.send_queue_mutation(
-            body.action,
-            client_mutation_id=body.client_mutation_id,
-            agent_id=body.agent_id,
-            command_id=body.command_id,
-            expected_revision=body.expected_revision,
-            text=body.text,
-            command_ids=body.command_ids,
-            expected_revisions=[
-                revision.model_dump(by_alias=True)
-                for revision in body.expected_revisions
-            ],
-        )
-        deadline = time.monotonic() + _STEER_TIMEOUT_S
-        while time.monotonic() < deadline:
-            result = reader.queue_mutation_result(body.client_mutation_id)
-            if result is None:
-                await asyncio.sleep(_COMMAND_POLL_INTERVAL_S)
-                continue
-            if result.get("t") == "queue.mutation.err":
-                self._validate_session_reply(result, body.session_id, body.client_mutation_id, "clientMutationId", required=False)
-                status = result.get("status")
-                raise PluginCommandError(
-                    str(result.get("error") or "queue mutation was rejected"),
-                    kind=(
-                        "not_found"
-                        if status == 404
-                        else "user"
-                        if status in (400, 409, 422)
-                        else "upstream"
-                    ),
-                )
-            try:
-                self._validate_session_reply(result, body.session_id, body.client_mutation_id, "clientMutationId")
-                return NexusQueueMutationResult.model_validate(result)
-            except Exception as err:  # noqa: BLE001 — malformed upstream wire
-                raise PluginCommandError(
-                    "Nexus returned an invalid queue mutation acknowledgement",
-                    kind="upstream",
-                ) from err
-        raise PluginCommandError(
-            "Nexus did not confirm the queue mutation; reconnect hydration "
-            "will reconcile its durable state.",
-            kind="upstream",
-        )
+        with _lease_reader(reader, self._observers):
+            reader.send_queue_mutation(
+                body.action,
+                client_mutation_id=body.client_mutation_id,
+                agent_id=body.agent_id,
+                command_id=body.command_id,
+                expected_revision=body.expected_revision,
+                text=body.text,
+                command_ids=body.command_ids,
+                expected_revisions=[
+                    revision.model_dump(by_alias=True)
+                    for revision in body.expected_revisions
+                ],
+            )
+            deadline = time.monotonic() + _STEER_TIMEOUT_S
+            while time.monotonic() < deadline:
+                result = reader.queue_mutation_result(body.client_mutation_id)
+                if result is None:
+                    await asyncio.sleep(_COMMAND_POLL_INTERVAL_S)
+                    continue
+                if result.get("t") == "queue.mutation.err":
+                    self._validate_session_reply(result, body.session_id, body.client_mutation_id, "clientMutationId", required=False)
+                    status = result.get("status")
+                    raise PluginCommandError(
+                        str(result.get("error") or "queue mutation was rejected"),
+                        kind=(
+                            "not_found"
+                            if status == 404
+                            else "user"
+                            if status in (400, 409, 422)
+                            else "upstream"
+                        ),
+                    )
+                try:
+                    self._validate_session_reply(result, body.session_id, body.client_mutation_id, "clientMutationId")
+                    return NexusQueueMutationResult.model_validate(result)
+                except Exception as err:  # noqa: BLE001 — malformed upstream wire
+                    raise PluginCommandError(
+                        "Nexus returned an invalid queue mutation acknowledgement",
+                        kind="upstream",
+                    ) from err
+            raise PluginCommandError(
+                "Nexus did not confirm the queue mutation; reconnect hydration "
+                "will reconcile its durable state.",
+                kind="upstream",
+            )
 
     async def commands(
         self, body: NexusObserveArgs, app_handle: "AppHandle"
@@ -4775,22 +5151,23 @@ class NexusBackend:
             **({"expected_gateway_url": body.expected_gateway_url} if body.expected_gateway_url is not None else {}),
             **({"expected_node": body_node} if body_node is not None else {}),
         )
-        cached = reader.catalog()
-        if cached is not None:
-            # v1 catalog is static per harness — the first answer stays right.
-            return NexusCommandCatalogResult.model_validate(cached)
-        reader.send_commands_list()
-        deadline = time.monotonic() + 5.0
-        while time.monotonic() < deadline:
-            catalog = reader.catalog()
-            if catalog is not None:
-                return NexusCommandCatalogResult.model_validate(catalog)
-            await asyncio.sleep(0.05)
-        raise PluginCommandError(
-            f"no command catalog for {body.name} — the gateway may predate "
-            "the websocket command surface",
-            kind="upstream",
-        )
+        with _lease_reader(reader, self._observers):
+            cached = reader.catalog()
+            if cached is not None:
+                # v1 catalog is static per harness — the first answer stays right.
+                return NexusCommandCatalogResult.model_validate(cached)
+            reader.send_commands_list()
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                catalog = reader.catalog()
+                if catalog is not None:
+                    return NexusCommandCatalogResult.model_validate(catalog)
+                await asyncio.sleep(0.05)
+            raise PluginCommandError(
+                f"no command catalog for {body.name} — the gateway may predate "
+                "the websocket command surface",
+                kind="upstream",
+            )
 
     def _configured_gateway(self) -> str | None:
         """Best-known configured or active Gateway URL without probing network."""
@@ -4951,50 +5328,51 @@ class NexusBackend:
     ) -> NexusOkResult:
         if reader is None:
             reader = await self._session_command_reader(body)
-        if generation is not None and generation != self._session_source_generation:
-            # The operator source this action was taken under was retired while its reader was being
-            # acquired: never send it with the replacement source's authority, and never retry it.
-            raise PluginCommandError(
-                "Lens switched operator before send now was sent; nothing was sent", kind="stale"
-            )
-        client_command_id = body.client_command_id or uuid.uuid4().hex
-        try:
-            reader.send_command(
-                body.command,
-                args=body.args,
-                client_command_id=client_command_id,
-            )
-        except RuntimeError as err:
-            raise PluginCommandError(
-                f"Nexus observe websocket is not writable for {body.name}: {err}",
-                kind="upstream",
-            ) from err
-        # Outlast the gateway's 10s command-intent timeout so a dead session
-        # surfaces as its real error, not a silent maybe (same window compact
-        # used on REST).
-        deadline = time.monotonic() + 15.0
-        while time.monotonic() < deadline:
-            result = reader.command_result(client_command_id)
-            if result is not None:
-                self._validate_session_reply(result, body.session_id, client_command_id, "clientCommandId", required=False)
-                if result.get("t") == "command.done" and result.get("ok") is True:
-                    return NexusOkResult()
-                error = str(result.get("error") or "command failed")
-                code = str(result.get("code") or "upstream_error")
-                kind = (
-                    "user"
-                    if code in ("unknown_command", "invalid_args", "unauthorized")
-                    else "upstream"
-                )
+        with _lease_reader(reader, self._observers):
+            if generation is not None and generation != self._session_source_generation:
+                # The operator source this action was taken under was retired while its reader was being
+                # acquired: never send it with the replacement source's authority, and never retry it.
                 raise PluginCommandError(
-                    f"nexus command /{body.command}: {error}", kind=kind
+                    "Lens switched operator before send now was sent; nothing was sent", kind="stale"
                 )
-            await asyncio.sleep(0.05)
-        raise PluginCommandError(
-            f"nexus command /{body.command} got no reply within 15s — the "
-            "gateway may predate the websocket command surface",
-            kind="upstream",
-        )
+            client_command_id = body.client_command_id or uuid.uuid4().hex
+            try:
+                reader.send_command(
+                    body.command,
+                    args=body.args,
+                    client_command_id=client_command_id,
+                )
+            except RuntimeError as err:
+                raise PluginCommandError(
+                    f"Nexus observe websocket is not writable for {body.name}: {err}",
+                    kind="upstream",
+                ) from err
+            # Outlast the gateway's 10s command-intent timeout so a dead session
+            # surfaces as its real error, not a silent maybe (same window compact
+            # used on REST).
+            deadline = time.monotonic() + 15.0
+            while time.monotonic() < deadline:
+                result = reader.command_result(client_command_id)
+                if result is not None:
+                    self._validate_session_reply(result, body.session_id, client_command_id, "clientCommandId", required=False)
+                    if result.get("t") == "command.done" and result.get("ok") is True:
+                        return NexusOkResult()
+                    error = str(result.get("error") or "command failed")
+                    code = str(result.get("code") or "upstream_error")
+                    kind = (
+                        "user"
+                        if code in ("unknown_command", "invalid_args", "unauthorized")
+                        else "upstream"
+                    )
+                    raise PluginCommandError(
+                        f"nexus command /{body.command}: {error}", kind=kind
+                    )
+                await asyncio.sleep(0.05)
+            raise PluginCommandError(
+                f"nexus command /{body.command} got no reply within 15s — the "
+                "gateway may predate the websocket command surface",
+                kind="upstream",
+            )
 
     async def compact(
         self, body: NexusCompactArgs, app_handle: "AppHandle"
@@ -5059,6 +5437,32 @@ class NexusBackend:
             )
         return result
 
+    async def set_agent_job_role(
+        self, body: NexusSetAgentJobRoleArgs, app_handle: "AppHandle"
+    ) -> NexusSetAgentJobRoleResult:
+        """Persist or clear neutral metadata.role without touching Gateway auth role."""
+        target_ref = body.agent_ref.strip()
+        if not target_ref:
+            raise PluginCommandError("agentRef must not be empty", kind="user")
+        clean = body.job_role.strip() if isinstance(body.job_role, str) else ""
+        clean_role = clean or None
+        client = await self._source_client(body.expected_gateway_url)
+        captured = (
+            (client.configured_gateway, client.auth)
+            if client.configured_gateway
+            else None
+        )
+        await self._patch_json(
+            f"/api/v1/agents/{quote(target_ref, safe='')}/metadata",
+            {"metadata": {"role": clean_role}},
+            **({"captured_scope": captured} if captured is not None else {}),
+        )
+        return NexusSetAgentJobRoleResult(
+            ok=True,
+            agentRef=target_ref,
+            jobRole=clean_role,
+        )
+
     async def kill_agent(
         self, body: NexusAgentLifecycleArgs, app_handle: "AppHandle"
     ) -> NexusOkResult:
@@ -5098,6 +5502,212 @@ class NexusBackend:
             expected_gateway_url=body.expected_gateway_url,
             expected_operator=body.expected_operator,
             expected_source_generation=body.expected_source_generation,
+        )
+
+    async def _lifecycle_operation_client(
+        self,
+        *,
+        expected_gateway_url: str | None,
+        expected_operator: NexusExpectedViewer | None,
+        expected_source_generation: str | None,
+    ) -> tuple[Nexus, Callable[[], None]]:
+        self._check_lifecycle_source_fence(expected_source_generation)
+        captured_scope: tuple[str, NexusAuth] | None = None
+        if expected_gateway_url is not None:
+            _client, gateway, auth = await self._captured_source(
+                expected_gateway_url,
+                mismatch="agent gateway no longer matches the captured gateway",
+            )
+            captured_scope = (gateway, auth)
+        else:
+            portable = await self._nexus()
+            scope = getattr(self, "_portable_scope", None)
+            gateway = portable.configured_gateway
+            if not scope or not isinstance(gateway, str) or not gateway:
+                raise PluginCommandError("No connected Nexus Gateway available", kind="user")
+            url, bearer, cookie, csrf = scope
+            auth = NexusAuth(bearer=bearer, human_cookie=cookie, csrf_token=csrf, gateway=url)
+            captured_scope = (url, auth)
+        if not await self._resolve_operator_lifecycle_authority(
+            captured_scope[0], captured_scope=captured_scope
+        ):
+            raise PluginCommandError(
+                "Operator lifecycle authority required (verified human admin with agent:lifecycle scope)",
+                kind="user",
+            )
+        dispatch_guard = self._build_lifecycle_dispatch_guard(
+            expected_source_generation=expected_source_generation,
+            captured_scope=captured_scope,
+            expected_operator=expected_operator,
+        )
+        dispatch_guard()
+        url, auth = captured_scope
+        client = Nexus(
+            gateway=url,
+            auth=auth,
+            http_transport=_IntegrationTransport(
+                self,
+                url,
+                auth,
+                captured=expected_gateway_url is not None,
+                dispatch_guard=dispatch_guard,
+            ),
+        )
+        return client, dispatch_guard
+
+    async def _put(
+        self,
+        path: str,
+        payload: dict[str, Any],
+        *,
+        captured_scope: tuple[str, NexusAuth] | None = None,
+        expected_source_generation: str | None = None,
+    ) -> Any:
+        def _check_source_generation(stage: str = "before dispatch") -> None:
+            if (
+                expected_source_generation is not None
+                and expected_source_generation != self._session_source_generation
+            ):
+                raise PluginCommandError(
+                    f"Gateway source generation changed {stage}", kind="upstream"
+                )
+
+        _check_source_generation("before dispatch")
+        client, url = await self._client()
+        _check_source_generation("before dispatch")
+        try:
+            async with client:
+                if captured_scope is not None:
+                    gateway, auth = captured_scope
+                    outgoing = client.build_request("PUT", path, json=payload)
+                    expected_url = httpx.URL(gateway.rstrip("/") + path)
+                    expected_headers = httpx.Headers(auth.headers_for(gateway))
+                    if outgoing.url != expected_url or any(
+                        outgoing.headers.get(key) != expected_headers.get(key)
+                        for key in ("authorization", "cookie", "x-nexus-csrf")
+                    ):
+                        raise PluginCommandError(
+                            "admin write HTTP scope changed after client construction",
+                            kind="upstream",
+                        )
+                    _check_source_generation("before dispatch")
+                    response = await client.send(
+                        outgoing, auth=None, follow_redirects=False
+                    )
+                else:
+                    response = await client.put(path, json=payload)
+        except httpx.HTTPError as err:
+            _invalidate_gateway_health(url)
+            raise _GatewayOffline(
+                f"nexus gateway unreachable at {url}: {err}", url, kind="upstream"
+            ) from err
+        _check_source_generation("during write")
+        if response.status_code >= 400:
+            if response.status_code >= 500:
+                message = f"nexus gateway {response.status_code} on {path}: {response.text[:200]}"
+                raise _GatewayOffline(message, url, kind="upstream")
+            raise _gateway_http_error(path, response)
+        return response.json()
+
+    async def agent_memory_settings_get(
+        self, body: NexusAgentMemorySettingsGetArgs, app_handle: "AppHandle"
+    ) -> NexusAgentMemorySettingsResult:
+        """Read T-661 per-agent/per-harness memory limits from the connected Gateway.
+        wire: nexus.agent_memory_settings_get -> GET /api/v1/admin/settings/agent-memory"""
+        self._check_lifecycle_source_fence(body.expected_source_generation)
+        captured_scope: tuple[str, NexusAuth] | None = None
+        if body.expected_gateway_url is not None:
+            _client, gateway, auth = await self._captured_source(
+                body.expected_gateway_url,
+                mismatch="agent memory gateway no longer matches the captured gateway",
+            )
+            captured_scope = (gateway, auth)
+        payload = await self._get(
+            "/api/v1/admin/settings/agent-memory",
+            captured_scope=captured_scope,
+            expected_source_generation=body.expected_source_generation,
+        )
+        return NexusAgentMemorySettingsResult.model_validate(payload)
+
+    async def agent_memory_settings_set(
+        self, body: NexusAgentMemorySettingsSetArgs, app_handle: "AppHandle"
+    ) -> NexusAgentMemorySettingsResult:
+        """Persist T-661 per-agent/per-harness memory limits on the connected Gateway.
+        wire: nexus.agent_memory_settings_set -> PUT /api/v1/admin/settings/agent-memory"""
+        self._check_lifecycle_source_fence(body.expected_source_generation)
+        captured_scope: tuple[str, NexusAuth] | None = None
+        if body.expected_gateway_url is not None:
+            _client, gateway, auth = await self._captured_source(
+                body.expected_gateway_url,
+                mismatch="agent memory gateway no longer matches the captured gateway",
+            )
+            captured_scope = (gateway, auth)
+        request_body = {
+            "global": body.global_settings.model_dump(by_alias=True),
+            "harnesses": {
+                key: val.model_dump(by_alias=True, exclude_none=True, exclude_defaults=True)
+                for key, val in body.harnesses.items()
+            },
+            "agents": {
+                key: val.model_dump(by_alias=True, exclude_none=True, exclude_defaults=True)
+                for key, val in body.agents.items()
+            },
+        }
+        payload = await self._put(
+            "/api/v1/admin/settings/agent-memory",
+            request_body,
+            captured_scope=captured_scope,
+            expected_source_generation=body.expected_source_generation,
+        )
+        return NexusAgentMemorySettingsResult.model_validate(payload)
+
+    async def agent_lifecycle_submit(
+        self, body: NexusAgentLifecycleSubmitArgs, app_handle: "AppHandle"
+    ) -> NexusAgentLifecycleReceiptResult:
+        """Submit an exact-target operator lifecycle action (restart|stop|resume).
+        wire: nexus.agent_lifecycle_submit -> POST /api/v1/agents/:agentId/lifecycle"""
+        client, dispatch_guard = await self._lifecycle_operation_client(
+            expected_gateway_url=body.expected_gateway_url,
+            expected_operator=body.expected_operator,
+            expected_source_generation=body.expected_source_generation,
+        )
+        dispatch_guard()
+        try:
+            receipt = await client.agents.submit_lifecycle(
+                body.agent_id,
+                body.session_id,
+                body.action,
+                idempotency_key=body.idempotency_key,
+            )
+        except NexusError as error:
+            raise PluginCommandError(str(error), kind=error.kind) from error
+        return NexusAgentLifecycleReceiptResult.model_validate(
+            receipt.model_dump(by_alias=True)
+        )
+
+    async def agent_lifecycle_status(
+        self, body: NexusAgentLifecycleStatusArgs, app_handle: "AppHandle"
+    ) -> NexusAgentLifecycleStatusResult:
+        """Read exact-target operator lifecycle status.
+        wire: nexus.agent_lifecycle_status -> GET /api/v1/agents/:agentId/lifecycle/:commandId?sessionId=..."""
+        client, dispatch_guard = await self._lifecycle_operation_client(
+            expected_gateway_url=body.expected_gateway_url,
+            expected_operator=body.expected_operator,
+            expected_source_generation=body.expected_source_generation,
+        )
+        dispatch_guard()
+        try:
+            status = await client.agents.lifecycle_status(
+                body.agent_id,
+                body.command_id,
+                body.session_id,
+                expected_action=body.action,
+            )
+        except NexusError as error:
+            raise PluginCommandError(str(error), kind=error.kind) from error
+        dispatch_guard()
+        return NexusAgentLifecycleStatusResult.model_validate(
+            status.model_dump(by_alias=True)
         )
 
     def _check_lifecycle_source_fence(
@@ -5271,48 +5881,52 @@ class NexusBackend:
             if body.session_id or body.agent_id
             else self._observers.ensure(url, headers, body.name, protocols=protocols)
         )
-        raw_events, snapshot_stream_id, stream_id_cleared = self._snapshot_reader_tail(
-            reader
-        )
-        writer_id, write_epoch = self._next_live_write_token()
-        events = [NexusObserveEvent.model_validate(e) for e in raw_events]
-        # Liveness refers to this reader's actual rows, including on an empty
-        # delta reply. A restored historical tool cannot prove the reader caught up.
-        live_proof = {"tailAgentSeen": any(event.role != "operator" for event in events)}
-        if body.probe_tool_id:
-            live_proof.update(probedToolId=body.probe_tool_id,
-                              tailHasProbedTool=any(event.tool and event.tool.id == body.probe_tool_id for event in events))
-        meta = {}
-        if body.expected_gateway_url and body.agent_id and body.session_id and viewer:
-            scoped_viewer = self._scoped_lane_viewer(viewer, body.node)
-            def current():
-                return generation == self._session_source_generation and self._channel_history_viewer(url) == viewer
-            try:
-                # Keep observation-only rows. Queue state, command authority and
-                # turn activity always come from the current observer.
-                rows, meta = await asyncio.to_thread(lane_history.keep_live,
-                    lane_history.LaneHistoryStore(self._host.storage_dir, url),
-                    (scoped_viewer, body.agent_id, body.session_id),
-                    [event.model_dump(by_alias=True) for event in events],
-                    body.if_tail_unchanged,
-                    current,
-                    last_stream_id=snapshot_stream_id,
-                    clear_stream_id=(snapshot_stream_id is None and stream_id_cleared),
-                    writer_id=writer_id,
-                    write_epoch=write_epoch)
-                events = [NexusObserveEvent.model_validate(row) for row in rows]
-            except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
-                logger.exception("observed lane copy unavailable")
-            await self._check_captured_source(url, captured_auth)
-            if not current():
-                raise PluginCommandError("Gateway or operator changed; discard stale tail", kind="user")
+        mark_active = getattr(reader, "mark_active", None)
+        if callable(mark_active):
+            mark_active(mount_epoch=body.observer_epoch)
+        with _lease_reader(reader, self._observers):
+            raw_events, snapshot_stream_id, stream_id_cleared = self._snapshot_reader_tail(
+                reader
+            )
+            writer_id, write_epoch = self._next_live_write_token()
+            events = [NexusObserveEvent.model_validate(e) for e in raw_events]
+            # Liveness refers to this reader's actual rows, including on an empty
+            # delta reply. A restored historical tool cannot prove the reader caught up.
+            live_proof = {"tailAgentSeen": any(event.role != "operator" for event in events)}
+            if body.probe_tool_id:
+                live_proof.update(probedToolId=body.probe_tool_id,
+                                  tailHasProbedTool=any(event.tool and event.tool.id == body.probe_tool_id for event in events))
+            meta = {}
+            if body.expected_gateway_url and body.agent_id and body.session_id and viewer:
+                scoped_viewer = self._scoped_lane_viewer(viewer, body.node)
+                def current():
+                    return generation == self._session_source_generation and self._channel_history_viewer(url) == viewer
+                try:
+                    # Keep observation-only rows. Queue state, command authority and
+                    # turn activity always come from the current observer.
+                    rows, meta = await asyncio.to_thread(lane_history.keep_live,
+                        lane_history.LaneHistoryStore(self._host.storage_dir, url),
+                        (scoped_viewer, body.agent_id, body.session_id),
+                        [event.model_dump(by_alias=True) for event in events],
+                        body.if_tail_unchanged,
+                        current,
+                        last_stream_id=snapshot_stream_id,
+                        clear_stream_id=(snapshot_stream_id is None and stream_id_cleared),
+                        writer_id=writer_id,
+                        write_epoch=write_epoch)
+                    events = [NexusObserveEvent.model_validate(row) for row in rows]
+                except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
+                    logger.exception("observed lane copy unavailable")
+                await self._check_captured_source(url, captured_auth)
+                if not current():
+                    raise PluginCommandError("Gateway or operator changed; discard stale tail", kind="user")
         return NexusObserveTailResult(
-            events=events, **meta, **live_proof,
-            live=reader.live,
-            turnActive=reader.turn_active,
-            queue=reader.queue_snapshot(),
-            sourceGeneration=client.sessions.source_generation,
-        )
+                events=events, **meta, **live_proof,
+                live=reader.live,
+                turnActive=reader.turn_active,
+                queue=reader.queue_snapshot(),
+                sourceGeneration=client.sessions.source_generation,
+            )
 
     async def queue_snapshot(
         self, body: NexusObserveArgs, app_handle: "AppHandle"
@@ -5473,6 +6087,98 @@ class NexusBackend:
             delivered=[NexusNativeQueuedItem.model_validate(item) for item in delivered],
             complete=complete,
         )
+
+    async def observe_park(
+        self, body: NexusObserveArgs, app_handle: "AppHandle"
+    ) -> NexusOkResult:
+        """Mark a released warm observer as positively parked and checkpoint its tail.
+
+        wire: nexus.observe_park
+        """
+        generation = self._session_source_generation
+        if body.source_generation is not None and body.source_generation != generation:
+            return NexusOkResult()
+        park_gateway = body.gateway or body.expected_gateway_url
+        target_reader = None
+        raw_events: list[dict[str, Any]] = []
+        snapshot_stream_id: str | None = None
+        stream_id_cleared = False
+        writer_id: str | None = None
+        write_epoch: int | None = None
+        if body.session_id and body.agent_id and park_gateway:
+            lookup = getattr(self._observers, "lookup", None)
+            target_reader = (
+                lookup(park_gateway, body.agent_id, body.session_id)
+                if callable(lookup)
+                else None
+            )
+            if target_reader is not None:
+                if (
+                    body.source_generation is not None
+                    and getattr(target_reader, "source_generation", None) != body.source_generation
+                ):
+                    return NexusOkResult()
+                if (
+                    body.observer_epoch is not None
+                    and getattr(target_reader, "mount_epoch", 0) > body.observer_epoch
+                ):
+                    return NexusOkResult()
+                with _lease_reader(target_reader):
+                    raw_events, snapshot_stream_id, stream_id_cleared = (
+                        self._snapshot_reader_tail(target_reader)
+                    )
+                    if raw_events or stream_id_cleared:
+                        writer_id, write_epoch = self._next_live_write_token()
+                        storage_dir = getattr(getattr(self, "_host", None), "storage_dir", None)
+                        viewer = self._channel_history_viewer(park_gateway)
+                        if storage_dir is not None and viewer:
+                            agent_id = body.agent_id
+                            session_id = body.session_id
+
+                            def current():
+                                return (
+                                    generation == self._session_source_generation
+                                    and self._channel_history_viewer(park_gateway) == viewer
+                                )
+
+                            try:
+                                serialized = [
+                                    NexusObserveEvent.model_validate(event).model_dump(
+                                        by_alias=True
+                                    )
+                                    for event in raw_events
+                                ]
+                                await asyncio.to_thread(
+                                    lane_history.keep_live,
+                                    lane_history.LaneHistoryStore(storage_dir, park_gateway),
+                                    (viewer, agent_id, session_id),
+                                    serialized,
+                                    None,
+                                    current,
+                                    last_stream_id=snapshot_stream_id,
+                                    clear_stream_id=(snapshot_stream_id is None and stream_id_cleared),
+                                    writer_id=writer_id,
+                                    write_epoch=write_epoch,
+                                )
+                            except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
+                                logger.exception("observed lane checkpoint on park unavailable")
+        if generation != self._session_source_generation:
+            return NexusOkResult()
+        park_fn = getattr(self._observers, "park", None)
+        if callable(park_fn):
+            park_kwargs: dict[str, Any] = {
+                "expected_agent_id": body.agent_id,
+                "base_url": park_gateway,
+            }
+            if body.source_generation is not None:
+                park_kwargs["expected_source_generation"] = body.source_generation
+            if body.observer_epoch is not None:
+                park_kwargs["expected_mount_epoch"] = body.observer_epoch
+            if body.session_id:
+                park_fn(body.name, body.session_id, **park_kwargs)
+            else:
+                park_fn(body.name, **park_kwargs)
+        return NexusOkResult()
 
     async def observe_stop(
         self, body: NexusObserveArgs, app_handle: "AppHandle"
@@ -6152,9 +6858,14 @@ def register(host: BackendHost) -> None:
     host.command(backend.send_now)
     host.command(backend.agent_launch)
     host.command(backend.rename_agent)
+    host.command(backend.set_agent_job_role)
     host.command(backend.kill_agent)
     host.command(backend.evict_agent)
     host.command(backend.delete_agent)
+    host.command(backend.agent_lifecycle_submit)
+    host.command(backend.agent_lifecycle_status)
+    host.command(backend.agent_memory_settings_get)
+    host.command(backend.agent_memory_settings_set)
     host.command(backend.observe_tail)
     host.command(backend.session_artifacts)
     host.command(backend.session_transcript)
@@ -6165,6 +6876,7 @@ def register(host: BackendHost) -> None:
     host.command(backend.dm_agent)
     host.command(backend.notify_quota)
     host.command(backend.list_active_agents)
+    host.command(backend.observe_park)
     host.command(backend.observe_stop)
     host.command(backend.links_list)
     host.command(backend.link_detail)

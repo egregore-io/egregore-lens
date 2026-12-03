@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
-import { BookOpen, Code2, Download, ExternalLink, Eye, FileText, History, Lock, MessageSquareDashed, Pencil, Plus, Search, X } from "lucide-react";
+import { BookOpen, Code2, Download, ExternalLink, Eye, FileText, History, Lock, MessageSquare, MessageSquareDashed, PanelLeft, Pencil, Plus, X } from "lucide-react";
 import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown";
 import { katexMathPlugin } from "@/ui/features/chat/rendering/katexMathPlugin";
 import { EmptyState, LoadingPlaceholder } from "@/ui/design/patterns";
@@ -95,6 +95,7 @@ export type LocalhostTrackerEntry = Readonly<{
 export function FileViewer({
   file,
   projectRoot = null,
+  projectId = null,
   openPaths,
   activePath,
   loading,
@@ -102,6 +103,11 @@ export function FileViewer({
   treeOpen,
   treePane,
   treeResizeHandle,
+  commentsPane,
+  commentsResizeHandle,
+  commentsOpen = false,
+  commentCount = 0,
+  onToggleComments,
   onToggleTree,
   onSelectFile,
   onCloseFile,
@@ -158,6 +164,7 @@ export function FileViewer({
   renderReview?: (file: WorkspaceFileReadResult, kind: "pdf" | "image" | "html") => ReactNode;
   file: WorkspaceFileReadResult | null;
   projectRoot?: string | null;
+  projectId?: string | null;
   surfaceId?: string | null;
   sessionId?: string | null;
   cwd?: string | null;
@@ -168,6 +175,11 @@ export function FileViewer({
   treeOpen: boolean;
   treePane?: ReactNode;
   treeResizeHandle?: ReactNode;
+  commentsPane?: ReactNode;
+  commentsResizeHandle?: ReactNode;
+  commentsOpen?: boolean;
+  commentCount?: number;
+  onToggleComments?: () => void;
   onToggleTree: () => void;
   onSelectFile: (path: string) => void;
   onCloseFile: (path: string) => void;
@@ -233,6 +245,14 @@ export function FileViewer({
   const [allowedRemoteHtmlByPath, setAllowedRemoteHtmlByPath] = useState<Record<string, boolean>>({});
   const [pendingLeave, setPendingLeave] = useState<PendingLeave | null>(null);
   const [addressResetCount, setAddressResetCount] = useState(0);
+  const [cursorPosition, setCursorPosition] = useState<{ line: number; column: number } | null>(null);
+  const editorUndoRef = useRef<{ undo: () => void; canUndo: () => boolean } | null>(null);
+  const onUndoReady = useCallback((handle: { undo: () => void; canUndo: () => boolean } | null) => {
+    editorUndoRef.current = handle;
+  }, []);
+  useEffect(() => {
+    setCursorPosition(null);
+  }, [activePath]);
   const displayedFile = versionPreview?.file ?? file;
   const contentType = useMemo(
     () => contentTypeFor(displayedFile?.path ?? ""),
@@ -280,7 +300,7 @@ export function FileViewer({
   const [reviewOpenByPath, setReviewOpenByPath] = useState<Record<string, boolean>>({});
   const reviewDraftsRef = useRef(new Map<string, ReviewTextDraft>());
   const reviewDraftListenersRef = useRef(new Map<string, Set<() => void>>());
-  const reviewKind = fileType === "pdf" || fileType === "image" || fileType === "html" ? fileType : null;
+  const reviewKind = fileType === "image" || fileType === "html" ? fileType : null;
   const hasPreviewMode = !seatedEditor && (fileType === "markdown" || fileType === "html");
   const activeMode: FileViewMode =
     displayedFile && hasPreviewMode
@@ -359,7 +379,7 @@ export function FileViewer({
     file,
     onRefreshCleanPreview,
     !loading && !error && !newFileTabActive && !versionPreview && !reviewing &&
-      !fileEditing.hasPendingEdit && !activeEditing && !activeOpening && !activeSavePending && !activeValidating,
+      !fileEditing.hasPendingEdit && !activeEditing && !activeDirty && !activeOpening && !activeSavePending && !activeValidating,
   );
   const reviewDraftStore = useMemo<ReviewFileDraftStore | null>(() => {
     const targetPath = displayedFile?.path;
@@ -564,7 +584,7 @@ export function FileViewer({
         onCancel?: () => void;
       },
     ) => {
-      if (!editingRef.current) {
+      if (!editingRef.current && !dirtyRef.current) {
         request.run();
         return;
       }
@@ -974,6 +994,51 @@ export function FileViewer({
     () => (seatedEditor && onOpenDefault && displayedFile ? () => void onOpenDefault(displayedFile.path) : null),
     [displayedFile, onOpenDefault, seatedEditor],
   );
+  const onFrameOpenDefaultAction = useMemo(
+    () => (onOpenDefault && displayedFile ? () => void onOpenDefault(displayedFile.path) : null),
+    [displayedFile, onOpenDefault],
+  );
+  const onCopyPathAction = useMemo(
+    () =>
+      displayedFile
+        ? () => {
+            void navigator.clipboard?.writeText(displayedFile.path);
+          }
+        : null,
+    [displayedFile],
+  );
+  const placementOptions = useMemo(
+    () =>
+      previewPlacement && onSelectPreviewPlacement
+        ? [
+            {
+              id: "auto",
+              label: resolvedPlacement === "left" ? "Left · Auto" : "Right · Auto",
+              selected: previewPlacement === "auto",
+              onSelect: () => onSelectPreviewPlacement("auto"),
+            },
+            {
+              id: "left",
+              label: "Dock left",
+              selected: previewPlacement === "left",
+              onSelect: () => onSelectPreviewPlacement("left"),
+            },
+            {
+              id: "right",
+              label: "Dock right",
+              selected: previewPlacement === "right",
+              onSelect: () => onSelectPreviewPlacement("right"),
+            },
+            {
+              id: "pinned",
+              label: "Pin preview",
+              selected: previewPlacement === "pinned",
+              onSelect: () => onSelectPreviewPlacement("pinned"),
+            },
+          ]
+        : undefined,
+    [onSelectPreviewPlacement, previewPlacement, resolvedPlacement],
+  );
   const frameDecl = useMemo<SurfaceHeaderDeclaration | null>(
     () =>
       headerPath
@@ -985,9 +1050,11 @@ export function FileViewer({
             findAvailable: openFind !== null,
             editDisabledReason: editDisabled ? editTitle : null,
             ownerControl: versionPreview ? null : ownerControl,
-            placementControl,
+            hideModeSwitch: isPdfFile,
+            placementOptions,
+            onCopyPath: onCopyPathAction,
             onExportPdf: onExportPdfAction,
-            onOpenDefault: onSeatedOpenDefaultAction,
+            onOpenDefault: onFrameOpenDefaultAction,
             onFind: () => openFind?.(),
             onRead: () => requestReadModeRef.current(),
             onEdit: () => beginEditingRef.current(),
@@ -1000,11 +1067,13 @@ export function FileViewer({
       headerDirty,
       headerEditing,
       headerPath,
+      isPdfFile,
+      onCopyPathAction,
       onExportPdfAction,
-      onSeatedOpenDefaultAction,
+      onFrameOpenDefaultAction,
       openFind,
       ownerControl,
-      placementControl,
+      placementOptions,
       versionPreview,
     ],
   );
@@ -1049,6 +1118,9 @@ export function FileViewer({
     status = (
       <FilePreviewStatus
         file={displayedFile}
+        fileType={fileType}
+        cursor={showingPreview ? null : cursorPosition}
+        editing={activeEditing}
         override={seatedEditor ? seatedStatus : null}
       />
     );
@@ -1062,6 +1134,9 @@ export function FileViewer({
     status = (
       <FilePreviewStatus
         file={displayedFile}
+        fileType={fileType}
+        cursor={showingPreview ? null : cursorPosition}
+        editing={activeEditing}
         override={seatedEditor ? seatedStatus : null}
       />
     );
@@ -1105,8 +1180,14 @@ export function FileViewer({
       ) : fileType === "pdf" ? (
         <PdfFileViewer
           surfaceId={surfaceId}
+          sessionId={sessionId}
           file={displayedFile}
-          editable={pdfEditing.editing}
+          projectRoot={projectRoot}
+          projectId={projectId}
+          editable={Boolean(canEditFile && !versionPreview && !pdfOversize)}
+          editSessionReady={pdfEditing.editing}
+          onEnsureEditReady={pdfEditing.ensureReady}
+          onSavePdf={pdfEditing.saveDirectly}
           saving={pdfEditing.savePending}
           hasDigitalSignature={pdfEditing.hasDigitalSignature}
           needsSignedWriteConsent={pdfEditing.needsSignedWriteConsent}
@@ -1157,7 +1238,9 @@ export function FileViewer({
             contents={fileEditing.editing ? fileEditing.draft : displayedFile.contents}
             editable={fileEditing.editing}
             savePending={fileEditing.savePending}
+            onCursorChange={setCursorPosition}
             onFindReady={onFindReady}
+            onUndoReady={onUndoReady}
             dirty={fileEditing.dirty}
             onChange={editorWritable ? fileEditing.setDraft : undefined}
             onClose={(force) => {
@@ -1185,6 +1268,9 @@ export function FileViewer({
     status = (
       <FilePreviewStatus
         file={displayedFile}
+        fileType={fileType}
+        cursor={showingPreview ? null : cursorPosition}
+        editing={activeEditing}
         override={seatedEditor ? seatedStatus : null}
       />
     );
@@ -1196,6 +1282,99 @@ export function FileViewer({
       />
     );
   }
+
+  const compactTools =
+    !loading && !error && displayedFile ? (
+      <div className="file-toolbar-inline-tools">
+        {reviewAvailable ? (
+          <button
+            type="button"
+            className="file-mode-option file-review-toggle"
+            aria-label="Review file"
+            aria-pressed={reviewing}
+            title="Review file"
+            onClick={() =>
+              setReviewOpenByPath((current) => ({
+                ...current,
+                [displayedFile.path]: !reviewing,
+              }))
+            }
+          >
+            <MessageSquareDashed className="file-mode-glyph" aria-hidden="true" />
+          </button>
+        ) : null}
+        {!versionPreview && file && onOpenFileVersions && hasFileVersions?.(file.path) ? (
+          <button
+            type="button"
+            className="file-mode-option file-versions-toggle"
+            aria-pressed={versionHistoryOpen}
+            aria-label="File versions"
+            onClick={() => onOpenFileVersions(file.path)}
+            title="File versions"
+          >
+            <History className="file-mode-glyph" aria-hidden="true" />
+            <span>Versions</span>
+          </button>
+        ) : null}
+        {!versionPreview && file && onToggleComments ? (
+          <button
+            type="button"
+            className="file-mode-option file-comments-toggle"
+            aria-pressed={commentsOpen}
+            aria-label={commentCount > 0 ? `Comments (${commentCount})` : "Comments"}
+            onClick={onToggleComments}
+            title={commentsOpen ? "Hide comments" : "Show comments"}
+          >
+            <MessageSquare className="file-mode-glyph" aria-hidden="true" />
+            <span>Comments</span>
+            {commentCount > 0 ? (
+              <span className="file-comments-count">{commentCount}</span>
+            ) : null}
+          </button>
+        ) : null}
+        {!versionPreview && file && fileComments?.path === file.path && fileComments.marks.length > 0 ? (
+          <IconButton
+            aria-label="Changes to this commented file"
+            className="file-comments-changes-toggle"
+            onClick={() => fileComments.onFocus({ kind: "changes", path: file.path })}
+            title="Changes to this commented file"
+            type="button"
+            variant="ghost"
+          >
+            <History className="file-preview-mode-glyph" />
+          </IconButton>
+        ) : null}
+        {hasPreviewMode ? (
+          <div className="file-mode-switch" role="group" aria-label="View format">
+            <button
+              type="button"
+              className="file-mode-option file-preview-mode-toggle"
+              aria-pressed={showingPreview && !reviewing}
+              aria-label={showingPreview ? "Preview" : "Switch to preview"}
+              disabled={fileEditing.editing && (fileEditing.savePending || fileEditing.opening)}
+              onClick={requestPreviewView}
+              title={showingPreview ? "Previewing rendered file" : "Switch to preview"}
+            >
+              <FileText className="file-mode-glyph" aria-hidden="true" />
+              <span>Preview</span>
+            </button>
+            <button
+              type="button"
+              className="file-mode-option file-preview-mode-toggle"
+              aria-pressed={!showingPreview}
+              aria-label={showingPreview ? "Switch to source view" : "Source view"}
+              onClick={requestSourceView}
+              title={showingPreview ? "Switch to source view" : "Viewing source"}
+            >
+              <Code2 className="file-mode-glyph" aria-hidden="true" />
+              <span>Source</span>
+            </button>
+          </div>
+        ) : null}
+      </div>
+    ) : null;
+
+  const showAddressBar = !frameOwnsMode || newFileTabActive || !displayedFile;
 
   return (
     <div
@@ -1221,61 +1400,69 @@ export function FileViewer({
         hasFileVersions={hasFileVersions}
         onPrefetchFileVersions={onPrefetchFileVersions}
         onOpenFileVersions={handleOpenFileVersions}
+        trailingTools={frameOwnsMode ? compactTools : null}
       />
-      <AddressBar
-        key={
-          newFileTabActive
-            ? "new-file-tab"
-            : `${activePath ?? "empty-file-path"}:${addressResetCount}`
-        }
-        ariaLabel="File path"
-        autoFocus={newFileTabActive}
-        copiedLabel="File path copied"
-        copyLabel="Copy file path"
-        errorMessage="Enter an absolute path."
-        initialValue={activePath ?? file?.path ?? ""}
-        onOpenDefault={onOpenDefault}
-        onSubmit={handleOpenPath}
-        openDefaultLabel="Open file in default application"
-        placeholder="File path"
-        submitLabel="Open file path"
-        validate={isAbsolutePath}
-      />
-      {!loading && !error && displayedFile ? (
+      {showAddressBar ? (
+        <AddressBar
+          key={
+            newFileTabActive
+              ? "new-file-tab"
+              : `${activePath ?? "empty-file-path"}:${addressResetCount}`
+          }
+          ariaLabel="File path"
+          autoFocus={newFileTabActive}
+          copiedLabel="File path copied"
+          copyLabel="Copy file path"
+          errorMessage="Enter an absolute path."
+          initialValue={activePath ?? file?.path ?? ""}
+          onOpenDefault={onOpenDefault}
+          onSubmit={handleOpenPath}
+          openDefaultLabel="Open file in default application"
+          placeholder="File path"
+          submitLabel="Open file path"
+          validate={isAbsolutePath}
+        />
+      ) : null}
+      {!loading &&
+      !error &&
+      displayedFile &&
+      (!isPdfFile || Boolean(staticReadOnlyReason) || Boolean(placementControl)) ? (
         <div
           className="file-mode-bar"
           data-file-mode={activeEditing ? "edit" : "read"}
           data-file-readonly={staticReadOnlyReason || activeOpenError ? "true" : "false"}
         >
           <div className="file-mode-controls">
-            <div className="file-mode-switch" role="group" aria-label="File mode">
-              <button
-                type="button"
-                className="file-mode-option"
-                aria-pressed={!activeEditing}
-                aria-label="Read mode"
-                disabled={activeEditing && (activeSavePending || activeOpening || activeValidating)}
-                onClick={requestReadMode}
-                title={activeEditing ? "Switch to Read mode" : "Reading file"}
-              >
-                <BookOpen className="file-mode-glyph" aria-hidden="true" />
-                <span>Read</span>
-              </button>
-              <button
-                type="button"
-                className="file-mode-option file-preview-edit-toggle"
-                aria-pressed={activeEditing}
-                aria-busy={activeOpening}
-                aria-label="Edit file"
-                disabled={!activeEditing && editDisabled}
-                onClick={activeEditing ? undefined : beginEditing}
-                title={editTitle}
-              >
-                <Pencil className="file-mode-glyph" aria-hidden="true" />
-                <span>{activeOpening && !activeEditing ? "Opening…" : "Edit"}</span>
-              </button>
-            </div>
-            {reviewAvailable && (
+            {!isPdfFile ? (
+              <div className="file-mode-switch" role="group" aria-label="File mode">
+                <button
+                  type="button"
+                  className="file-mode-option"
+                  aria-pressed={!activeEditing}
+                  aria-label="Read mode"
+                  disabled={activeEditing && (activeSavePending || activeOpening || activeValidating)}
+                  onClick={requestReadMode}
+                  title={activeEditing ? "Switch to Read mode" : "Reading file"}
+                >
+                  <BookOpen className="file-mode-glyph" aria-hidden="true" />
+                  <span>Read</span>
+                </button>
+                <button
+                  type="button"
+                  className="file-mode-option file-preview-edit-toggle"
+                  aria-pressed={activeEditing}
+                  aria-busy={activeOpening}
+                  aria-label="Edit file"
+                  disabled={!activeEditing && editDisabled}
+                  onClick={activeEditing ? undefined : beginEditing}
+                  title={editTitle}
+                >
+                  <Pencil className="file-mode-glyph" aria-hidden="true" />
+                  <span>{activeOpening && !activeEditing ? "Opening…" : "Edit"}</span>
+                </button>
+              </div>
+            ) : null}
+            {!frameOwnsMode && reviewAvailable && (
               <button type="button" className="file-mode-option file-review-toggle" aria-label="Review file"
                 aria-pressed={reviewing} title="Review file"
                 onClick={() =>
@@ -1287,7 +1474,7 @@ export function FileViewer({
                 <MessageSquareDashed className="file-mode-glyph" aria-hidden="true" />
               </button>
             )}
-            {hasPreviewMode ? (
+            {!frameOwnsMode && hasPreviewMode ? (
               <div className="file-mode-switch" role="group" aria-label="View format">
                 <button
                   type="button"
@@ -1325,7 +1512,7 @@ export function FileViewer({
             {!frameOwnsMode && !versionPreview && ownerControl ? (
               <div className="file-mode-owner">{ownerControl}</div>
             ) : null}
-            {!frameOwnsMode && placementControl ? (
+            {placementControl ? (
               <div className="file-mode-placement">{placementControl}</div>
             ) : null}
             {!frameOwnsMode && onExportPdfAction ? (
@@ -1350,7 +1537,40 @@ export function FileViewer({
                 <span>Open in app</span>
               </button>
             ) : null}
-            {!versionPreview && file && fileComments?.path === file.path && fileComments.marks.length > 0 ? (
+            {!frameOwnsMode && !versionPreview && file && onOpenFileVersions && hasFileVersions?.(file.path) ? (
+              <button
+                type="button"
+                className="file-mode-option file-versions-toggle"
+                aria-pressed={versionHistoryOpen}
+                aria-label="File versions"
+                onClick={() => onOpenFileVersions(file.path)}
+                title="File versions"
+              >
+                <History className="file-mode-glyph" aria-hidden="true" />
+                <span>Versions</span>
+              </button>
+            ) : null}
+            {!frameOwnsMode && !versionPreview && file && onToggleComments ? (
+              <button
+                type="button"
+                className="file-mode-option file-comments-toggle"
+                aria-pressed={commentsOpen}
+                aria-label={
+                  commentCount > 0
+                    ? `Comments (${commentCount})`
+                    : "Comments"
+                }
+                onClick={onToggleComments}
+                title={commentsOpen ? "Hide comments" : "Show comments"}
+              >
+                <MessageSquare className="file-mode-glyph" aria-hidden="true" />
+                <span>Comments</span>
+                {commentCount > 0 ? (
+                  <span className="file-comments-count">{commentCount}</span>
+                ) : null}
+              </button>
+            ) : null}
+            {!frameOwnsMode && !versionPreview && file && fileComments?.path === file.path && fileComments.marks.length > 0 ? (
               <IconButton
                 aria-label="Changes to this commented file"
                 className="file-comments-changes-toggle"
@@ -1472,7 +1692,7 @@ export function FileViewer({
           onRequestSave={() => void binaryEditing.requestSave()}
           onRetryValidate={() => void binaryEditing.retryValidate()}
         />
-      ) : activeEditing && file ? (
+      ) : activeEditing && file && (!isPdfFile || Boolean(pendingLeave) || activeConfirmingSave || Boolean(activeError)) ? (
         <FileEditBar
           confirmingSave={activeConfirmingSave}
           dirty={activeDirty}
@@ -1494,6 +1714,14 @@ export function FileViewer({
           onCancelSave={handleCancelSave}
           onConfirmSave={() => void (isPdfFile ? pdfEditing.confirmSave() : fileEditing.confirmSave())}
           onRequestSave={() => (isPdfFile ? pdfEditing.requestSave() : fileEditing.requestSave())}
+          onUndo={
+            !isPdfFile && editorUndoRef.current
+              ? () => editorUndoRef.current?.undo()
+              : undefined
+          }
+          canUndo={
+            !isPdfFile && Boolean(editorUndoRef.current?.canUndo() || activeDirty)
+          }
         />
       ) : null}
       {htmlPreviewPlan?.hasRemoteContent && displayedFile ? (
@@ -1540,11 +1768,15 @@ export function FileViewer({
       <div
         className="file-preview-body"
         data-file-tree-open={sidePaneOpen ? "true" : "false"}
+        data-left-pane-open={Boolean(treePane) ? "true" : "false"}
+        data-comments-pane-open={Boolean(commentsPane) ? "true" : "false"}
         data-version-history-open={versionHistoryOpen ? "true" : "false"}
       >
-        <div className="file-preview-main">{mainContent}</div>
-        {treeResizeHandle}
         {treePane}
+        {treeResizeHandle}
+        <div className="file-preview-main">{mainContent}</div>
+        {commentsResizeHandle}
+        {commentsPane}
       </div>
       <LocalhostTracker entries={localhostEntries} />
       {status}
@@ -1554,12 +1786,19 @@ export function FileViewer({
 
 function FilePreviewStatus({
   file,
+  fileType = "code",
+  cursor = null,
+  editing = false,
   override = null,
 }: {
   file: WorkspaceFileReadResult | null;
+  fileType?: FileDomainType;
+  cursor?: { line: number; column: number } | null;
+  editing?: boolean;
   override?: SeatedFileEditorStatus | null;
 }) {
   const hasOverride = Boolean(override && (override.left || override.right));
+  const extLabel = file ? (fileExtension(file.path) || fileType) : "";
   return (
     <div
       className="file-preview-status-bar"
@@ -1572,11 +1811,25 @@ function FilePreviewStatus({
           <span className="file-preview-status-right">{override.right ?? ""}</span>
         </>
       ) : file ? (
-        <span>
-          {file.lines} lines · {file.tokens} tokens
-          {file.truncated ? " · truncated" : ""}
-          {file.binary ? " · binary preview" : ""}
-        </span>
+        <>
+          <span className="file-preview-status-left" title={file.path}>
+            {file.path}
+          </span>
+          <span className="file-preview-status-right">
+            {extLabel ? <span>{extLabel}</span> : null}
+            <span>
+              {file.lines} lines · {file.tokens} tokens
+              {file.truncated ? " · truncated" : ""}
+              {file.binary ? " · binary preview" : ""}
+            </span>
+            {cursor ? (
+              <span>
+                Ln {cursor.line}, Col {cursor.column}
+              </span>
+            ) : null}
+            <span>{editing ? "Edit" : "Read"}</span>
+          </span>
+        </>
       ) : (
         <span>No file</span>
       )}
@@ -1600,6 +1853,7 @@ function OpenFileTabs({
   hasFileVersions,
   onPrefetchFileVersions,
   onOpenFileVersions,
+  trailingTools,
 }: {
   paths: readonly string[];
   activePath: string | null;
@@ -1616,6 +1870,7 @@ function OpenFileTabs({
   hasFileVersions?: (path: string) => boolean;
   onPrefetchFileVersions?: (path: string) => void;
   onOpenFileVersions?: (path: string) => void;
+  trailingTools?: ReactNode;
 }) {
   const hasContextMenu = Boolean(
     (syncedPaths && onSyncFile && onRemoveFromContext) || onOpenFileVersions,
@@ -1709,6 +1964,19 @@ function OpenFileTabs({
 
   return (
     <div className="file-preview-tabs lens-tab-strip" aria-label="Open files">
+      <div className="file-preview-tab-leading">
+        <IconButton
+          aria-pressed={treeOpen}
+          aria-label={treeOpen ? "Hide file tree" : "Show file tree"}
+          className="file-preview-tree-toggle"
+          onClick={onToggleTree}
+          title={treeOpen ? "Hide file tree" : "Show file tree"}
+          type="button"
+          variant="ghost"
+        >
+          <PanelLeft className="file-preview-mode-glyph" />
+        </IconButton>
+      </div>
       <TabStrip
         activeId={activePath}
         ariaLabel="Open files"
@@ -1729,19 +1997,9 @@ function OpenFileTabs({
           </IconButton>
         }
       />
-      <div className="file-preview-tab-actions">
-        <IconButton
-          aria-pressed={treeOpen}
-          aria-label={treeOpen ? "Hide file tree" : "Show file tree"}
-          className="file-preview-tree-toggle"
-          onClick={onToggleTree}
-          title={treeOpen ? "Hide file tree" : "Show file tree"}
-          type="button"
-          variant="ghost"
-        >
-          <Search className="file-preview-mode-glyph" />
-        </IconButton>
-      </div>
+      {trailingTools ? (
+        <div className="file-preview-tab-actions">{trailingTools}</div>
+      ) : null}
     </div>
   );
 }

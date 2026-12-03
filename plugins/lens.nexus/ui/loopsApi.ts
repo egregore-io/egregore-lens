@@ -108,7 +108,7 @@ export function useLoopsList(backend: LoopsBackend, projectId?: string, targets:
           scope,
           data: old?.scope === scope ? old.data : null,
           globalData: old?.scope === scope ? old.globalData : null,
-          error: "Could not refresh loops from this machine.",
+          error: "Could not refresh jobs from this machine.",
         }));
       }
     }

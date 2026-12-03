@@ -535,4 +535,219 @@ describe("composer model options (T3-style effort column)", () => {
     expect(key1).toBe(key2);
     expect(key1).not.toBe(keyB);
   });
+
+  it("matches Antigravity effort-suffixed active model to its base choice, shows current effort, and sends effort switches (T-817)", async () => {
+    const agyHeaded = {
+      ...r8aFixture,
+      modelCatalog: {
+        source: "antigravity.cli.models",
+        options: [
+          { modelId: "gemini-3-pro", name: "Gemini 3 Pro", efforts: ["low", "medium", "high"] },
+          { modelId: "claude-sonnet-4-6", name: "Claude Sonnet 4.6", efforts: ["low", "high"] },
+        ],
+      },
+      reportedActive: {
+        kind: "responseReported",
+        modelId: "gemini-3-pro-high",
+        source: "antigravity.native.model_footer",
+        observedAt: 99,
+      },
+    };
+    const configureNative = vi.fn(async () => {});
+    const { profile } = profileFor(agyHeaded, { configureNative, programLabel: "Antigravity" });
+    expect(profile.activeChoiceId).toBe("gemini-3-pro");
+    expect(profile.activeModel).toEqual({ provider: "gemini-3-pro-high", reasoningEffort: "high" });
+    expect(profile.presentation?.label).toBe("Gemini 3 Pro");
+    const [reasoning] = profile.modelOptions!.controls;
+    expect(reasoning).toMatchObject({ role: "reasoning", current: "high" });
+    expect(reasoning.choices.map((c) => c.label)).toEqual(["Low", "Medium", "High"]);
+    await reasoning.select("low");
+    expect(configureNative).toHaveBeenCalledWith(expect.objectContaining({ id: "gemini-3-pro" }), "low");
+  });
+
+  it("resolves headed alias current choice and attaches reported version to its model row (T-817)", async () => {
+    const claudeHeaded = {
+      ...r8aFixture,
+      modelCatalog: {
+        ...r8aFixture.modelCatalog,
+        options: [
+          { modelId: "opus", name: "Opus", alias: true, efforts: [] },
+          { modelId: "sonnet", name: "Sonnet", alias: true, efforts: [] },
+          { modelId: "fable", name: "Fable", alias: true, efforts: [] },
+        ],
+      },
+      reportedActive: {
+        kind: "responseReported",
+        modelId: "claude-fable-5-2",
+        source: "claude.transcript.message",
+        observedAt: 1234,
+      },
+    };
+    const { profile } = profileFor(claudeHeaded, { programLabel: "Claude Code" });
+    expect(profile.activeChoiceId).toBe("fable");
+    const groups = await profile.listModelGroups!();
+    const fableRow = groups.flatMap((g) => g.models).find((m) => m.id === "fable");
+    expect(fableRow?.version).toBe("claude-fable-5-2");
+  });
+
+  it("recognizes ACP reasoning_effort config options with category other and preserves harness level names (T-817)", async () => {
+    const payload = {
+      ...fixture,
+      configOptions: [
+        fixture.configOptions[0],
+        {
+          id: "reasoning_effort",
+          name: "Effort",
+          category: "other",
+          type: "select",
+          currentValue: "max",
+          options: [
+            { value: "default", name: "Default" },
+            { value: "low", name: "Low" },
+            { value: "medium", name: "Medium" },
+            { value: "high", name: "High" },
+            { value: "max", name: "Max" },
+          ],
+        },
+      ],
+    };
+    const configureOption = vi.fn(async () => {});
+    const { profile } = profileFor(payload, { configureOption, programLabel: "Claude Code" });
+    const [reasoning] = profile.modelOptions!.controls;
+    expect(reasoning).toMatchObject({ id: "reasoning_effort", role: "reasoning", current: "max" });
+    expect(reasoning.choices.map((c) => c.label)).toEqual(["Default", "Low", "Medium", "High", "Max"]);
+    await reasoning.select("high");
+    expect(configureOption).toHaveBeenCalledWith(expect.objectContaining({ configId: "reasoning_effort" }), "high");
+  });
+
+  it("reads headed resolvedModelId and effortAvailability states from live harness catalogs (T-817)", async () => {
+    const claudeLive = {
+      ...r8aFixture,
+      effortAvailability: "available",
+      modelCatalog: {
+        source: "claude.cli.initialize",
+        effortAvailability: "available",
+        options: [
+          { modelId: "default", name: "Default", resolvedModelId: "claude-opus-4-6", efforts: ["low", "medium", "high", "max"], effortAvailability: "available" },
+          { modelId: "opus", name: "Claude Opus 4.6", resolvedModelId: "claude-opus-4-6", efforts: ["low", "medium", "high", "max"], effortAvailability: "available" },
+          { modelId: "haiku", name: "Claude Haiku 4.5", resolvedModelId: "claude-haiku-4-5", efforts: [], effortAvailability: "unsupported" },
+        ],
+      },
+      reportedActive: {
+        kind: "responseReported",
+        modelId: "claude-opus-4-6",
+        effort: "max",
+        source: "claude.statusline",
+        observedAt: 2000,
+      },
+    };
+    const configureNative = vi.fn(async () => {});
+    const { profile } = profileFor(claudeLive, { configureNative, programLabel: "Claude Code" });
+    expect(profile.activeChoiceId).toBe("opus");
+    const [reasoning] = profile.modelOptions!.controls;
+    expect(reasoning).toMatchObject({ role: "reasoning", current: "max" });
+    expect(reasoning.choices.map((c) => c.label)).toEqual(["Low", "Medium", "High", "Max"]);
+    await reasoning.select("high");
+    expect(configureNative).toHaveBeenCalledWith(expect.objectContaining({ id: "opus" }), "high");
+    const groups = await profile.listModelGroups!();
+    const defaultRow = groups.flatMap((g) => g.models).find((m) => m.id === "default");
+    expect(defaultRow?.version).toBe("claude-opus-4-6");
+
+    const haikuActive = {
+      ...claudeLive,
+      reportedActive: {
+        kind: "responseReported",
+        modelId: "claude-haiku-4-5",
+        source: "claude.statusline",
+        observedAt: 2001,
+      },
+    };
+    const { profile: haikuProfile } = profileFor(haikuActive, { configureNative, programLabel: "Claude Code" });
+    expect(haikuProfile.modelOptions?.controls).toEqual([]);
+    expect(haikuProfile.modelOptions?.reasoningUnavailableReason).toMatch(/doesn't support effort/i);
+  });
+
+  it("T-817 review: does not assign the catalog's Sonnet effort to a runtime-observed Opus alias", () => {
+    const payload = {
+      ...r8aFixture,
+      modelCatalog: { ...r8aFixture.modelCatalog, options: [
+        { modelId: "opus", name: "Opus", alias: true, resolvedModelId: "claude-opus-4-6", efforts: ["low", "high"] },
+        { modelId: "sonnet", name: "Sonnet", alias: true, resolvedModelId: "claude-sonnet-4-6", efforts: ["low", "high"] },
+      ] },
+      reportedActive: { ...r8aFixture.reportedActive, modelId: "claude-sonnet-4-6", effort: "high" },
+    };
+    const { profile } = profileFor(payload, { runtimeSnapshot: observed("responseReported", "claude-opus-4-6") });
+    expect(profile.activeChoiceId).toBe("opus");
+    expect(profile.modelOptions?.controls[0]?.current).toBeNull();
+  });
+
+  it("T-817 review: explicit unavailability vetoes retained effort buttons", () => {
+    const payload = {
+      ...r8aFixture,
+      modelCatalog: { ...r8aFixture.modelCatalog, options: [
+        { modelId: "opus", name: "Opus", alias: true, resolvedModelId: "claude-opus-4-1", efforts: ["low", "high"], effortAvailability: "unavailable" },
+      ] },
+    };
+    const { profile } = profileFor(payload);
+    expect(profile.modelOptions?.controls).toEqual([]);
+    expect(profile.modelOptions?.reasoningUnavailableReason).toMatch(/unavailable/i);
+  });
+
+  it("R2 review: model rows can select a headed model that cannot accept inherited effort", async () => {
+    const configureNative = vi.fn(async () => {});
+    const payload = {
+      ...r8aFixture,
+      modelCatalog: { ...r8aFixture.modelCatalog, options: [
+        { modelId: "opus", name: "Opus", resolvedModelId: "claude-opus-4-6", efforts: ["low", "high"], effortAvailability: "available" },
+        { modelId: "sonnet", name: "Sonnet", resolvedModelId: "claude-sonnet-4-6", efforts: ["low", "high"], effortAvailability: "unavailable" },
+      ] },
+      reportedActive: { ...r8aFixture.reportedActive, modelId: "claude-opus-4-6", effort: "high" },
+    };
+    const { profile } = profileFor(payload, { configureNative });
+    expect(profile.activeModel?.reasoningEffort).toBe("high");
+    const choice = profile.modelGroups?.flatMap((group) => group.models).find((model) => model.id === "sonnet");
+    expect(choice?.catalogOffer).toBeTruthy();
+    await profile.setModel({ provider: "sonnet", reasoningEffort: profile.activeModel!.reasoningEffort, catalogOffer: choice!.catalogOffer });
+    expect(configureNative).toHaveBeenCalledWith(expect.objectContaining({ id: "sonnet" }), undefined);
+  });
+
+  it("R2 review: the exact Antigravity suffix wins over effort on a different reported ID", () => {
+    const payload = {
+      ...r8aFixture,
+      modelCatalog: { source: "antigravity.cli.models", options: [
+        { modelId: "gemini-3-pro", name: "Gemini 3 Pro", efforts: ["low", "high"] },
+      ] },
+      reportedActive: { kind: "responseReported", modelId: "gemini-3-pro", effort: "low", observedAt: 12, source: "model_catalog" },
+    };
+    const { profile } = profileFor(payload, { runtimeSnapshot: observed("responseReported", "gemini-3-pro-high") });
+    expect(profile.activeChoiceId).toBe("gemini-3-pro");
+    expect(profile.activeModel?.reasoningEffort).toBe("high");
+    expect(profile.modelOptions?.controls[0]?.current).toBe("high");
+  });
+
+  it("uses same-snapshot reportedActive.choiceId as exact evidence and surfaces effortReason (T-817 R2)", () => {
+    const payload = {
+      ...r8aFixture,
+      modelCatalog: {
+        ...r8aFixture.modelCatalog,
+        effortReason: "Custom model has no effort probe",
+        options: [
+          { modelId: "default", name: "Default", resolvedModelId: "claude-opus-4-6", efforts: ["low", "high"], effortAvailability: "available" },
+          { modelId: "opus", name: "Opus", resolvedModelId: "claude-opus-4-6", efforts: ["low", "high"], effortAvailability: "available" },
+        ],
+      },
+      reportedActive: { ...r8aFixture.reportedActive, modelId: "claude-opus-4-6", choiceId: "default", effort: "high" },
+    };
+    const { profile } = profileFor(payload);
+    expect(profile.activeChoiceId).toBe("default");
+    expect(profile.modelOptions?.controls[0]?.current).toBe("high");
+
+    const vetoed = {
+      ...payload,
+      modelCatalog: { ...payload.modelCatalog, effortAvailability: "unavailable" },
+    };
+    const { profile: vetoedProfile } = profileFor(vetoed);
+    expect(vetoedProfile.modelOptions?.controls).toEqual([]);
+    expect(vetoedProfile.modelOptions?.reasoningUnavailableReason).toBe("Custom model has no effort probe");
+  });
 });

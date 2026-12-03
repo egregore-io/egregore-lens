@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import ctypes
+import gc
 import json
 import logging
 import os
@@ -47,10 +48,14 @@ _TRANSPORT_KEY = "__lens_transport__"
 _STDOUT_LOCK = threading.Lock()
 
 # Linux glibc retains freed multi-MB transcript/JSON arenas until trimmed.
+# Trim after either one large response (>= 512 KiB) or cumulative medium
+# responses (>= 4 MiB), throttled to at most once every 30 seconds.
 _TRIM_RESPONSE_MIN_CHARS = 512 * 1024
+_TRIM_CUMULATIVE_MIN_CHARS = 4 * 1024 * 1024
 _ALLOCATOR_TRIM_INTERVAL_S = 30.0
 _TRIM_LOCK = threading.Lock()
 _TRIM_PENDING = False
+_CHARS_SINCE_TRIM = 0
 _LAST_TRIM_AT: float | None = None
 _MALLOC_TRIM_FN: Callable[[int], int] | None = None
 _MALLOC_TRIM_LOADED = False
@@ -75,16 +80,18 @@ def _load_malloc_trim() -> Callable[[int], int] | None:
 
 
 def _note_large_payload(chars: int) -> None:
-    global _TRIM_PENDING
-    if chars < _TRIM_RESPONSE_MIN_CHARS:
+    global _TRIM_PENDING, _CHARS_SINCE_TRIM
+    if chars <= 0:
         return
     with _TRIM_LOCK:
-        _TRIM_PENDING = True
+        _CHARS_SINCE_TRIM += chars
+        if chars >= _TRIM_RESPONSE_MIN_CHARS or _CHARS_SINCE_TRIM >= _TRIM_CUMULATIVE_MIN_CHARS:
+            _TRIM_PENDING = True
 
 
 def _maybe_trim_allocator(*, force: bool = False) -> bool:
-    """Release freed glibc arena pages back to Linux after large bridge payloads."""
-    global _TRIM_PENDING, _LAST_TRIM_AT
+    """Collect cyclic Python garbage and release freed glibc arena pages back to Linux."""
+    global _TRIM_PENDING, _CHARS_SINCE_TRIM, _LAST_TRIM_AT
     now = time.monotonic()
     with _TRIM_LOCK:
         if not force and not _TRIM_PENDING:
@@ -96,7 +103,9 @@ def _maybe_trim_allocator(*, force: bool = False) -> bool:
         ):
             return False
         _TRIM_PENDING = False
+        _CHARS_SINCE_TRIM = 0
         _LAST_TRIM_AT = now
+    gc.collect()
     fn = _load_malloc_trim()
     if fn is None:
         return False
@@ -375,6 +384,7 @@ async def main() -> None:
     faulthandler.register(signal.SIGUSR1, all_threads=True)
 
     construct_services()  # populate the command registry
+    _maybe_trim_allocator(force=True)
     logger.info("[electron-bridge] ready — %d commands registered", len(_REGISTRY))
     app_handle = ElectronAppHandle()
     await _start_comment_reply_door(app_handle)

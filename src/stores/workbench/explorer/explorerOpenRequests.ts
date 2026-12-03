@@ -8,15 +8,28 @@ import { useSyncExternalStore } from "react";
 export interface ExplorerFileOpenRequest {
   path: string;
   nonce: number;
+  /** When set, only the Files surface with this exact surfaceId may consume the request. */
+  targetSurfaceId?: string;
+}
+
+export interface ExplorerFileOpenRequestOptions {
+  targetSurfaceId?: string;
 }
 
 let pending: ExplorerFileOpenRequest | null = null;
 let nonce = 0;
 const listeners = new Set<() => void>();
 
-export function requestExplorerFileOpen(path: string): void {
+export function requestExplorerFileOpen(
+  path: string,
+  options?: ExplorerFileOpenRequestOptions,
+): void {
   nonce += 1;
-  pending = { nonce, path };
+  pending = {
+    nonce,
+    path,
+    ...(options?.targetSurfaceId ? { targetSurfaceId: options.targetSurfaceId } : {}),
+  };
   for (const listener of listeners) listener();
 }
 

@@ -10,6 +10,10 @@ import type { NexusMember, NexusThread } from "./model";
 import type { NexusSnapshot } from "./store";
 import { NexusSessionStreamStore } from "./sessionStreamStore";
 import {
+  agentLifecycleTargetKey,
+  type AgentLifecycleOperation,
+} from "./agentLifecycle";
+import {
   NEXUS_AGENT_LINK_KIND,
   NEXUS_THREAD_LINK_KIND,
   ProjectNexusIntegrationView,
@@ -1173,5 +1177,114 @@ describe("T-600 project rail CHANNELS + and AGENTS context menu", () => {
     expect(await screen.findByText("bob")).toBeTruthy();
     expect(screen.queryByText("bob@laptop")).toBeNull();
     expect(screen.queryByText("eve@laptop")).toBeNull();
+  });
+
+  it("shows visible T-795 lifecycle progress/wait-reason and pre-dispatch rejection on Projects-rail agent rows", async () => {
+    const rook: NexusMember = {
+      agentId: "a_rook",
+      sessionId: "s_rook",
+      kind: "agent",
+      name: "rook",
+      agent: "claude",
+      role: null,
+      presence: "online",
+      currentWork: null,
+    };
+    const harness = makeHarness({
+      members: [rook],
+    });
+    harness.setSnapshot({
+      status: {
+        configured: true,
+        connected: true,
+        gatewayUrl: GATEWAY,
+        writeAuthenticated: true,
+        agentLifecycleAuthorized: true,
+        localOperatorName: "Earl",
+        localOperatorProject: "egregore",
+        sourceGeneration: "gen-1",
+      },
+      runtimes: [
+        {
+          agentId: "a_rook",
+          runtimeId: "s_rook",
+          active: true,
+          presence: "online",
+          harness: "claude",
+        },
+      ],
+    });
+    const listeners = new Set<() => void>();
+    let ops: ReadonlyMap<string, AgentLifecycleOperation> = new Map();
+    const runAgentLifecycleAction = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Roster is refreshing after an authority change"))
+      .mockImplementationOnce(async () => {
+        ops = new Map([
+          [
+            agentLifecycleTargetKey(GATEWAY, "a_rook", "s_rook"),
+            {
+              gatewayUrl: GATEWAY,
+              agentId: "a_rook",
+              sessionId: "s_rook",
+              action: "restart",
+              idempotencyKey: "k-proj-1",
+              commandId: "cmd_proj_1",
+              receiptStatus: "pending",
+              phase: "waiting_for_idle",
+              reason: "busy",
+              revision: 1,
+              submitting: false,
+              error: null,
+              updatedAt: 100,
+            },
+          ],
+        ]);
+        for (const fn of listeners) fn();
+        return ops.get(agentLifecycleTargetKey(GATEWAY, "a_rook", "s_rook")) ?? null;
+      });
+    const ui = {
+      ...harness.ui,
+      subscribeAgentLifecycle: (fn: () => void) => {
+        listeners.add(fn);
+        return () => listeners.delete(fn);
+      },
+      getAgentLifecycleSnapshot: () => ops,
+      runAgentLifecycleAction,
+    };
+    const actions: ProjectRuntimeLinkActions = {
+      add: vi.fn(),
+      remove: vi.fn(),
+    };
+
+    render(
+      <ProjectNexusIntegrationView
+        mode="summary"
+        projectId="proj-1"
+        runtimeLinks={[makeLink(NEXUS_AGENT_LINK_KIND, "a_rook", "rook")]}
+        selectedId={null}
+        onSelect={vi.fn()}
+        runtimeLinkActions={actions}
+        ui={ui}
+      />,
+    );
+
+    // 1. Pre-dispatch rejection surfaces visibly on the Projects-rail row (never swallowed).
+    fireEvent.contextMenu(screen.getByRole("button", { name: /^rook/i }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Restart agent" }));
+    const alertBadge = await screen.findByTestId("projects-fleet-lifecycle-a_rook");
+    expect(alertBadge.getAttribute("role")).toBe("alert");
+    expect(alertBadge.textContent).toContain("Roster is refreshing");
+
+    // 2. Active waiting_for_idle Restart renders visible progress + wait reason in the invoking row.
+    fireEvent.contextMenu(screen.getByRole("button", { name: /^rook/i }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Restart agent" }));
+    await waitFor(() => {
+      const badge = screen.getByTestId("projects-fleet-lifecycle-a_rook");
+      expect(badge.textContent).toBe("Restarting…");
+      expect(badge.getAttribute("title")).toBe(
+        "Restarting… waiting for idle (active turn in progress)",
+      );
+    });
   });
 });

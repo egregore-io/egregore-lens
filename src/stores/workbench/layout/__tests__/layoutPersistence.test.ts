@@ -9,11 +9,13 @@ import {
   leaves,
   normalizeLayoutChatBindings,
   openFloatingSurface,
+  openLeftRailPanes,
   openSurface,
   registerChatPaneBindingResolver,
   registerPaneContribution,
   replaceRegionSurface,
   restoreRegion,
+  setLeftRailChrome,
   splitSurface,
   surfaceIdsInTree,
   surfaceOpenInputFromInstance,
@@ -22,6 +24,8 @@ import {
 } from "@/ui/workbench/protocol";
 import {
   deserializeLayout,
+  LEGACY_RAIL_SHELL_STORAGE_KEY,
+  migrateLegacyLeftRailOnBoot,
   serializeLayout,
   TILING_LAYOUT_STORAGE_KEY,
 } from "../persistence";
@@ -137,6 +141,7 @@ test("surface rehydration schema classifies every SurfaceInstance field", () => 
       "presentation",
       "regionAffinity",
       "regionClaim",
+      "remappedFromSurfaceId",
       "sessionId",
       "title",
     ].sort(),
@@ -1334,5 +1339,90 @@ test("reuses a restored name-only unbound channel-chip tab on re-click while kee
   assert.equal(
     unboundOnBound.state.surfaces[boundOpened.surfaceId]?.chatBinding?.target.gatewayUrl,
     "http://127.0.0.1:4100",
+  );
+});
+
+test("T-639 Step 5: round-trips left-rail panes and chromeMode/railDomain inside surface-tiling-layout and migrates legacy railShell one-way", () => {
+  const ids = createIdFactory();
+  const opened = openLeftRailPanes(
+    setLeftRailChrome(createDefaultLayout(ids), {
+      chromeMode: "spine",
+      railDomain: "ext:lens.nexus",
+    }),
+    [
+      {
+        id: "left-custom",
+        kind: "extension",
+        title: "Custom Rail",
+        slot: "left",
+        chrome: "rail",
+        extensionId: "lens.test",
+        extensionSurfaceId: "custom-rail",
+        params: { tab: "all" },
+      },
+    ],
+    [],
+    ids,
+  );
+  const restored = deserializeLayout(serializeLayout(opened.state));
+  assert.ok(restored);
+  assert.equal(restored.regions.left.chromeMode, "spine");
+  assert.equal(restored.regions.left.railDomain, "ext:lens.nexus");
+  assert.equal(restored.regions.left.activeLeftPaneId, "left-custom");
+  assert.equal(
+    restored.regions.left.leftPanes?.some((pane) => pane.id === "left-custom"),
+    true,
+  );
+
+  // Pre-Step-5 persisted layout (no chromeMode/railDomain/leftPanes) migrates
+  // legacy rail-shell preference read-only and drops stranded left companions.
+  const preStep5: WorkbenchLayoutState = {
+    ...createDefaultLayout(ids),
+    regions: {
+      ...createDefaultLayout(ids).regions,
+      left: {
+        ...createDefaultLayout(ids).regions.left,
+        leftPanes: [
+          {
+            id: "stranded-companion",
+            kind: "extension",
+            title: "Coding Files",
+            slot: "left",
+            chrome: "rail",
+            active: true,
+            closable: true,
+            pinned: false,
+            extensionId: "lens.coding",
+            extensionSurfaceId: "coding-files-rail",
+            params: {},
+          },
+        ],
+        activeLeftPaneId: "stranded-companion",
+        chromeMode: undefined,
+        railDomain: undefined,
+      },
+    },
+  };
+  const legacyStorage = {
+    getItem(key: string) {
+      if (key === LEGACY_RAIL_SHELL_STORAGE_KEY) {
+        return JSON.stringify({ mode: "spine", domain: "agents" });
+      }
+      return null;
+    },
+  };
+  const migrated = migrateLegacyLeftRailOnBoot(
+    preStep5,
+    legacyStorage,
+    (pane) =>
+      pane.extensionId === "lens.coding" && pane.extensionSurfaceId === "coding-files-rail"
+        ? { extensionId: "lens.coding", extensionSurfaceId: "coding-main" }
+        : null,
+  );
+  assert.equal(migrated.regions.left.chromeMode, "spine");
+  assert.equal(migrated.regions.left.railDomain, "agents");
+  assert.equal(
+    migrated.regions.left.leftPanes?.some((pane) => pane.id === "stranded-companion"),
+    false,
   );
 });

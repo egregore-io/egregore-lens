@@ -17,9 +17,12 @@ import { ChatPanel } from "@/ui/features/chat/ChatPanel";
 import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown";
 import { ProjectReferenceScope, ReferenceScope, ReferenceText } from "../ReferenceLink";
 import { registerScopedReferenceKind } from "../references";
+import { OverlayHost } from "@/ui/workbench/overlays/OverlayHost";
+import { registerOverlay } from "@/ui/workbench/overlays/overlayRegistry";
+import { __resetOverlaysForTest } from "@/stores/workbench/overlays/overlayStore";
 import { PeekFor } from "./kindChips";
 import { resetReferenceDataForTests } from "./referenceData";
-import { ReferenceOverlayRoot, resetReferenceOverlayForTests } from "./referenceOverlay";
+import { resetReferenceOverlayForTests } from "./referenceOverlay";
 import * as ticketOpen from "@/ui/extensions/action-board/actionBoardTicketOpen";
 
 const calls = vi.hoisted(() => ({
@@ -30,7 +33,12 @@ const calls = vi.hoisted(() => ({
   layout: [] as Array<[string, ...unknown[]]>,
 }));
 
-vi.mock("@/ui/extensions/action-board/ActionBoardTicketPopup", () => ({ ActionBoardTicketPopupHost: () => null }));
+const StubTicketPopupModal = () => null;
+vi.mock("@/ui/extensions/action-board/ActionBoardTicketPopup", () => ({
+  registerTicketPopupOverlay: () => {
+    registerOverlay("ticket-popup", StubTicketPopupModal, { escape: true, backdrop: true });
+  },
+}));
 vi.mock("@/ui/extensions/projects-dashboard/ProjectNeedsYouPanel", () => ({
   DecisionOverlayCard: ({ decisionRef }: { decisionRef: string }) => <div data-testid="decision-card">answerable card {decisionRef}</div>,
 }));
@@ -81,16 +89,17 @@ const scopedOpened: unknown[] = [];
 const disposers: Array<() => void> = [];
 
 beforeEach(() => {
+  __resetOverlaysForTest();
   resetReferenceDataForTests();
   resetReferenceOverlayForTests();
   ticketOpen.resetTicketOpenForTest();
+  registerOverlay("ticket-popup", StubTicketPopupModal, { escape: true, backdrop: true });
   calls.popup.length = 0;
   calls.closePopup = 0;
   calls.files.length = 0;
   calls.to.length = 0;
   calls.layout.length = 0;
   scopedOpened.length = 0;
-  disposers.push(ticketOpen.registerTicketPopupHost("test-host"));
   const unsubPopup = ticketOpen.subscribeTicketPopup(() => {
     const current = ticketOpen.readTicketPopup();
     if (current) {
@@ -155,7 +164,7 @@ const MESSAGE = `m_${"ab".repeat(16)}`;
 function View({ text, children }: { text: string; children?: ReactNode }) {
   return (
     <ReferenceScope value={{ gateway: "g" }}>
-      <ReferenceOverlayRoot />
+      <OverlayHost />
       <StreamdownMarkdown content={text} />
       {children}
     </ReferenceScope>
@@ -194,7 +203,7 @@ describe("a click never opens a split", () => {
       });
       render(
         <ReferenceScope value={{ gateway: "g" }}>
-          <ReferenceOverlayRoot />
+          <OverlayHost />
           <ChatPanel contract={contract} surfaceId="ordinary-chat" />
         </ReferenceScope>,
       );

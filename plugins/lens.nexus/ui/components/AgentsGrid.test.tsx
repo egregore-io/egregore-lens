@@ -1,12 +1,25 @@
 // @vitest-environment jsdom
 import { act, cleanup, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentsGrid } from "./AgentsGrid";
 import { NexusSessionStreamStore } from "../sessionStreamStore";
 import type { NexusSnapshot } from "../store";
 import type { NexusUi } from "../runtime";
+import {
+  resetJobRolesStoreForTest,
+  updateJobRole,
+} from "@/stores/workbench/appChrome/jobRolesSettings";
 
-afterEach(cleanup);
+beforeEach(() => {
+  window.localStorage.clear();
+  resetJobRolesStoreForTest();
+});
+
+afterEach(() => {
+  cleanup();
+  window.localStorage.clear();
+  resetJobRolesStoreForTest();
+});
 
 function makeGridHarness() {
   const stream = new NexusSessionStreamStore();
@@ -246,6 +259,35 @@ describe("AgentsGrid live compaction badge", () => {
     expect(screen.getAllByTestId("nexus-agent-card-compacting")).toHaveLength(1);
     expect(screen.getByTestId("nexus-agent-card-compacting").getAttribute("title")).toBe(
       "Compacting context · manual",
+    );
+  });
+
+  it("renders resolved jobRole in quiet secondary metadata line (zero header pill) and live-updates on Settings rename", () => {
+    const { ui, snapshot, setSnapshot } = makeGridHarness();
+    act(() => {
+      setSnapshot({
+        ...snapshot,
+        members: [
+          { ...snapshot.members[0]!, role: "legacy-pill", jobRole: "builder-ui" },
+          { ...snapshot.members[1]!, role: null, jobRole: null },
+        ],
+      });
+    });
+
+    const { container } = render(<AgentsGrid ui={ui} />);
+    const heads = container.querySelectorAll(".nx-agent-head");
+    expect(heads[0]?.querySelector(".nx-lane-tag")).toBeNull();
+    expect(heads[1]?.querySelector(".nx-lane-tag")).toBeNull();
+
+    const paulMeta = screen.getByTestId("nexus-agent-card-job-role-paul");
+    expect(paulMeta.textContent).toContain("Builder UI");
+    expect(screen.queryByTestId("nexus-agent-card-job-role-bob")).toBeNull();
+
+    act(() => {
+      updateJobRole("builder-ui", { label: "Frontend Craft" });
+    });
+    expect(screen.getByTestId("nexus-agent-card-job-role-paul").textContent).toContain(
+      "Frontend Craft",
     );
   });
 });

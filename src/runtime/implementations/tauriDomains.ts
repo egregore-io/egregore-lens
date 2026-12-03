@@ -523,6 +523,11 @@ export interface ActionColumn {
   /** "" or a board colour token. */
   colour: string;
   position: number;
+  /**
+   * "Count in metrics": false leaves the column's tickets on the board and out
+   * of every count (`countsInMetrics`). Absent (an older backend) = counted.
+   */
+  counts_in_metrics?: boolean;
 }
 
 export interface ActionColumnsResult {
@@ -536,12 +541,35 @@ export interface ActionColumnCreateInput {
   name: string;
   kind: ActionColumnKind;
   colour?: string;
+  counts_in_metrics?: boolean;
 }
 
 export interface ActionColumnUpdateInput {
   name?: string;
   kind?: ActionColumnKind;
   colour?: string;
+  counts_in_metrics?: boolean;
+}
+
+/** Epic, story and ticket are one record with a kind (ruling 2, 2026-12-02). */
+export type ActionItemKind = "epic" | "story" | "ticket";
+
+export interface ActionItemsGroupIntoStoryInput {
+  /** The story's project ("" = no project); every picked ticket is of it. */
+  project_id: string;
+  title: string;
+  item_ids: string[];
+  /** The story's column; empty = the board's start column. */
+  status?: string;
+  /** Each picked ticket's `updatedAt` as seen when picked: a ticket changed since is refused (a repeat submit included). */
+  expected_updated_at?: Record<string, number>;
+  /** Explicit intent to move a ticket out of its story: its current parent id. Without it, a ticket in a story is refused. */
+  expected_parent_ids?: Record<string, string>;
+}
+
+export interface ActionItemsGroupIntoStoryResult {
+  story: PersistedActionItem;
+  items: PersistedActionItem[];
 }
 
 export type ActionTicketPriority = "urgent" | "high" | "medium" | "low" | "none";
@@ -636,6 +664,10 @@ export interface PersistedActionItem {
   acceptance_criteria: string;
   origin: ActionItemOrigin;
   parent_id?: string | null;
+  /** Epic, story or ticket (one record, ruling 2). Absent (older rows) = ticket. */
+  kind?: ActionItemKind;
+  /** In Ideas: off the board and out of every count until promoted (ruling 3). */
+  idea?: boolean;
   labels: string[];
   dueDate: string;
   scheduledStart: string;
@@ -2001,6 +2033,7 @@ export async function createActionColumn(
       name: input.name,
       kind: input.kind,
       ...(input.colour !== undefined ? { colour: input.colour } : {}),
+      ...(input.counts_in_metrics !== undefined ? { counts_in_metrics: input.counts_in_metrics } : {}),
     }),
   );
 }
@@ -2017,6 +2050,7 @@ export async function updateActionColumn(
       ...(patch.name !== undefined ? { name: patch.name } : {}),
       ...(patch.kind !== undefined ? { kind: patch.kind } : {}),
       ...(patch.colour !== undefined ? { colour: patch.colour } : {}),
+      ...(patch.counts_in_metrics !== undefined ? { counts_in_metrics: patch.counts_in_metrics } : {}),
     }),
   );
 }
@@ -2039,6 +2073,24 @@ export async function deleteActionColumn(
   return actionColumnsResult(
     await invokeBackend<ActionColumnsResult>("projects.action_column_delete", { project_scope, id, destination_id }),
   );
+}
+
+/**
+ * Group existing tickets into a new story in one write (C-107): the story is
+ * created and every ticket becomes its subtask, keeping its id, alias and
+ * history; any refusal writes nothing.
+ */
+export async function groupActionItemsIntoStory(
+  input: ActionItemsGroupIntoStoryInput,
+): Promise<ActionItemsGroupIntoStoryResult> {
+  return invokeBackend<ActionItemsGroupIntoStoryResult>("projects.action_items_group_into_story", {
+    project_id: input.project_id,
+    title: input.title,
+    item_ids: input.item_ids,
+    ...(input.status ? { status: input.status } : {}),
+    ...(input.expected_updated_at ? { expected_updated_at: input.expected_updated_at } : {}),
+    ...(input.expected_parent_ids ? { expected_parent_ids: input.expected_parent_ids } : {}),
+  });
 }
 
 export async function setActionColumnFallback(project_scope: string, id: string): Promise<ActionColumnsResult> {

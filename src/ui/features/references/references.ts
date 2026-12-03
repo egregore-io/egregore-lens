@@ -82,7 +82,11 @@ export type ReferenceGrammar =
   | Readonly<{ type: "prefixed-hex"; prefix: string }>;
 
 /** What an owner resolved a token to in one scope: its identity and label. */
-export type ScopedReferenceEntry = Readonly<{ id: string; label: string }>;
+export type ScopedReferenceEntry = Readonly<{
+  id: string;
+  label: string;
+  jobRole?: string | null;
+}>;
 
 /** The owner of a plugin kind: an index per scope, and a check before opening. */
 export type ScopedReferenceProvider = {
@@ -182,6 +186,8 @@ export type AgentPeekSettledNotice = Readonly<{
 export type AgentPeekLiveState = Readonly<{
   name: string;
   harness?: string | null;
+  jobRole?: string | null;
+  authRole?: string | null;
   state?: string | null;
   work?: string | null;
   liveTool?: Readonly<{ name: string; title: string }> | null;
@@ -205,10 +211,13 @@ export type AgentPeekSession = Readonly<{
 export type ChannelPeekLiveState = Readonly<{
   name: string;
   members: number;
+  memberNames?: readonly string[];
   messages: readonly ReferencePeekMessage[];
   canSend?: boolean;
   cannotSendReason?: string | null;
   send?: (text: string) => Promise<void>;
+  openMain?: () => void;
+  openRail?: () => void;
 }>;
 
 /** Live subscription handle owned by an interactive channel peek while the card is open. */
@@ -239,6 +248,8 @@ export type ReferencePeekData =
       type: "agent";
       name: string;
       harness?: string | null;
+      jobRole?: string | null;
+      authRole?: string | null;
       state?: string | null;
       work?: string | null;
       messages?: readonly AgentPeekMessage[];
@@ -583,9 +594,10 @@ export function resolveScopedReference(ref: Reference, scope: ReferenceScope | n
   try {
     const raw: unknown = behaviour.provider.index(scope)?.get(ref.value);
     if (!raw || typeof raw !== "object") return null;
-    const { id, label } = raw as { id?: unknown; label?: unknown };
+    const { id, label, jobRole } = raw as { id?: unknown; label?: unknown; jobRole?: unknown };
     if (typeof id !== "string" || id.length === 0 || typeof label !== "string") return null;
-    return Object.freeze({ id, label });
+    const cleanJobRole = typeof jobRole === "string" && jobRole.trim() ? jobRole.trim() : null;
+    return Object.freeze(cleanJobRole ? { id, label, jobRole: cleanJobRole } : { id, label });
   } catch {
     return null;
   }
@@ -686,6 +698,8 @@ export function cleanReferencePeek(raw: unknown): ReferencePeekData | null {
       type: "agent",
       name,
       harness: peekString(value.harness, PEEK_NAME),
+      jobRole: peekString(value.jobRole, PEEK_NAME),
+      authRole: peekString(value.authRole, PEEK_NAME),
       state: peekString(value.state, PEEK_NAME),
       work: peekString(value.work, PEEK_TEXT),
       ...(rawMessages ? { messages: Object.freeze(messages) } : {}),

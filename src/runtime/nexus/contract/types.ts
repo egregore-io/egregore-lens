@@ -55,6 +55,7 @@ export type NexusMember = {
   agent: NexusAgentKind;
   role: string | null;
   project?: string | null;
+  jobRole?: string | null;
   presence: NexusPresence;
   currentWork: string | null;
   subagents?: readonly NexusSubagent[];
@@ -68,6 +69,7 @@ export type NexusAgent = {
   disabled: boolean;
   role: string | null;
   project: string | null;
+  jobRole?: string | null;
 };
 
 export type NexusAgentShowResult = {

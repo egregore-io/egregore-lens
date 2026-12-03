@@ -8,7 +8,7 @@ import {
   projectIconForValue, surfaceUserActionError, type ProjectMeta,
 } from "@/ui/extensions/host";
 import { CardSurface, EmptyState, PanelSurface, Row, SectionHeader } from "@/ui/design/patterns";
-import { Button, IconButton, ProjectMark } from "@/ui/design/primitives";
+import { Button, IconButton, ProjectMark, Skeleton } from "@/ui/design/primitives";
 import { ProjectCount } from "./ProjectIndicators";
 import "./ProjectsHomeCards.css";
 
@@ -35,6 +35,10 @@ type CardsProps = {
   onGo(projectId: string): void;
   onRestore(project: ProjectMeta): Promise<unknown> | void;
   renderNeeds(projectId: string): ReactNode;
+  /** C-127: the peek above the project's needs (purpose, active tickets). */
+  renderPreview?(project: ProjectMeta): ReactNode;
+  /** C-125/C-130: the home's project filter; an empty match says so. */
+  filter?: { query: string; clear(): void };
 };
 
 function ProjectCard({ row, open, panelId, toggle, onGo, buttonRef }: {
@@ -48,12 +52,7 @@ function ProjectCard({ row, open, panelId, toggle, onGo, buttonRef }: {
       onClick={toggle}>
       <ProjectsHomeProjectMark project={project} working={working} size="lg" />
       <span className="ph-card-name" title={project.name}>{project.name}</span>
-      <span className="ph-card-numbers">
-        <ProjectCount className="ph-card-metric" value={working} label={working === 1 ? "agent working" : "agents working"} Icon={UserRound} tone="working" />
-        <ProjectCount className="ph-card-metric" value={needs} label="need action" Icon={CircleAlert} tone="needs" />
-        <ProjectCount className="ph-card-metric" value={blocked} label="blocked" Icon={Ban} tone="blocked" />
-        <ProjectCount className="ph-card-metric" value={review} label="in review" Icon={Eye} tone="review" />
-      </span>
+      <CardCounts working={working} needs={needs} blocked={blocked} review={review} />
     </Button>
     <div className="ph-card-actions">
       {manager ?? <IconButton size="icon-xs" variant="outline" className="ph-card-assign" onClick={onGo}
@@ -66,9 +65,35 @@ function ProjectCard({ row, open, panelId, toggle, onGo, buttonRef }: {
   </CardSurface>;
 }
 
-function Details({ id, row, open, pointer, onGo, close, renderNeeds }: {
+/**
+ * Gate 2 fix 8: a card shows a counter only when it is above zero, each
+ * named on hover; when none is, one quiet "–" stands for "none" (its hover
+ * says whether the counts are all zero or not known yet).
+ */
+export function CardCounts({ working, needs, blocked, review }: Pick<ProjectsHomeCardRow, "working" | "needs" | "blocked" | "review">) {
+  const counts = [
+    { key: "working", value: working, label: working === 1 ? "agent working" : "agents working", Icon: UserRound, tone: "working" as const },
+    { key: "needs", value: needs, label: "need action", Icon: CircleAlert, tone: "needs" as const },
+    { key: "blocked", value: blocked, label: "blocked", Icon: Ban, tone: "blocked" as const },
+    { key: "review", value: review, label: "in review", Icon: Eye, tone: "review" as const },
+  ];
+  const shown = counts.filter((count) => (count.value ?? 0) > 0);
+  const unknown = counts.some((count) => count.value === null);
+  const none = unknown ? "Not all counts are known yet" : "Nothing working, waiting, blocked or in review";
+  return (
+    <span className="ph-card-numbers">
+      {shown.length ? shown.map(({ key, value, label, Icon, tone }) => (
+        <ProjectCount key={key} className="ph-card-metric" value={value} label={label} Icon={Icon} tone={tone} />
+      )) : (
+        <span className="ph-card-none" title={none} aria-label={none}>–</span>
+      )}
+    </span>
+  );
+}
+
+function Details({ id, row, open, pointer, onGo, close, renderNeeds, renderPreview }: {
   id: string; row: ProjectsHomeCardRow; open: boolean; pointer: string;
-  onGo(): void; close(): void; renderNeeds: CardsProps["renderNeeds"];
+  onGo(): void; close(): void; renderNeeds: CardsProps["renderNeeds"]; renderPreview?: CardsProps["renderPreview"];
 }) {
   // Leave the closing panel in its row until the 200ms exit finishes.
   const [leaving, setLeaving] = useState(false);
@@ -90,6 +115,7 @@ function Details({ id, row, open, pointer, onGo, close, renderNeeds }: {
           <Button size="xs" variant="outline" onClick={onGo}><ArrowUpRight /> Go to project</Button>
           <IconButton size="icon-sm" variant="ghost" className="ph-card-icon" title="Close" aria-label="Close" onClick={close}><X /></IconButton>
         </SectionHeader>
+        {renderPreview?.(row.project)}
         {renderNeeds(row.project.id)}
       </PanelSurface>
     </div>
@@ -120,7 +146,27 @@ function ArchivedProjects({ projects, restore }: {
   </div>;
 }
 
-export function ProjectsHomeCards({ rows, archived, loading = false, expandedId, onExpand, onGo, onRestore, renderNeeds }: CardsProps) {
+/** C-130: the cards' shape while the first read is on its way. */
+function LoadingCards() {
+  return (
+    <div className="ph-cards-loading" role="status">
+      <span className="ph-sr-only">Loading projects…</span>
+      <div className="ph-cards-grid ph-cards-skeleton" aria-hidden="true">
+        {[0, 1, 2, 3].map((index) => (
+          <CardSurface key={index} className="ph-project-card ph-skeleton-card">
+            <Skeleton width="calc(var(--lens-space-8) + var(--lens-space-2))" height="calc(var(--lens-space-8) + var(--lens-space-2))" radius="md" />
+            <span className="ph-skeleton-lines">
+              <Skeleton width="45%" height="var(--lens-space-4)" />
+              <Skeleton width="70%" height="var(--lens-space-3)" />
+            </span>
+          </CardSurface>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+export function ProjectsHomeCards({ rows, archived, loading = false, expandedId, onExpand, onGo, onRestore, renderNeeds, renderPreview, filter }: CardsProps) {
   const root = useRef<HTMLDivElement>(null);
   const triggers = useRef(new Map<string, HTMLButtonElement>());
   const [width, setWidth] = useState(0);
@@ -155,13 +201,22 @@ export function ProjectsHomeCards({ rows, archived, loading = false, expandedId,
     group.forEach((row, index) => {
       cells.push(<Details key={`panel-${row.project.id}`} id={`${baseId}-${row.project.id}`}
         row={row} open={expandedId === row.project.id} pointer={`${100 * (index + .5) / columns}%`}
-        close={close} onGo={() => onGo(row.project.id)} renderNeeds={renderNeeds} />);
+        close={close} onGo={() => onGo(row.project.id)} renderNeeds={renderNeeds} renderPreview={renderPreview} />);
     });
   }
   return <section className="ph-cards-section" aria-label="Projects" ref={root}>
-    <SectionHeader><h2>Projects</h2></SectionHeader>
-    {loading && rows.length === 0 ? (
-      <EmptyState className="ph-cards-loading">Loading projects…</EmptyState>
+    <SectionHeader className="ph-cards-heading">
+      <h2>Projects</h2>
+      {!loading || rows.length ? <span className="ph-cards-count">{rows.length}</span> : null}
+      <span className="ph-cards-hint">Click a project to peek active tickets</span>
+    </SectionHeader>
+    {loading && rows.length === 0 && !filter?.query ? (
+      <LoadingCards />
+    ) : filter?.query && rows.length === 0 ? (
+      <EmptyState className="ph-cards-empty" role="status">
+        <span>No projects match “{filter.query}”.</span>
+        <Button size="xs" variant="outline" onClick={filter.clear}>Clear filter</Button>
+      </EmptyState>
     ) : (
       <>
         <div className="ph-cards-grid" style={{ "--ph-columns": columns } as CSSProperties}

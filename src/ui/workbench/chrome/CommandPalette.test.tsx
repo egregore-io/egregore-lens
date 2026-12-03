@@ -96,7 +96,7 @@ vi.mock("@/stores/workbench/windows", () => ({
   }),
 }));
 
-vi.mock("@/stores/workbench/layout", () => ({ useLayoutPort: () => ({}) }));
+vi.mock("@/stores/workbench/layout", () => ({ useLayoutPort: () => ({}), useLayoutPortOptional: () => ({}) }));
 
 vi.mock("@/ui/design/primitives", () => ({
   Input: React.forwardRef<HTMLInputElement, React.InputHTMLAttributes<HTMLInputElement>>(

@@ -1,12 +1,14 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_APPEARANCE } from "@/lib/appearance";
 import { AppearancePage } from "./AppearancePage";
 
-const { logInteractionMock, toastMock, themeLoader } = vi.hoisted(() => ({
+const { logInteractionMock, toastMock, updateAppearanceMock, replaceAppearanceMock, themeLoader } = vi.hoisted(() => ({
   logInteractionMock: vi.fn(),
   toastMock: vi.fn(),
+  updateAppearanceMock: vi.fn(),
+  replaceAppearanceMock: vi.fn(),
   themeLoader: {
     activeThemeId: null,
     enabledSnippets: [],
@@ -33,16 +35,19 @@ vi.mock("@/lib/interactionLog", () => ({
 vi.mock("@/stores/workbench/appChrome", () => ({
   useSettings: () => ({
     appearance: DEFAULT_APPEARANCE,
-    replaceAppearance: vi.fn(),
-    updateAppearance: vi.fn(),
+    replaceAppearance: replaceAppearanceMock,
+    updateAppearance: updateAppearanceMock,
   }),
   useThemeLoader: () => themeLoader,
 }));
 
 describe("AppearancePage silent-failure surfacing", () => {
+  afterEach(cleanup);
   beforeEach(() => {
     toastMock.mockReset();
     logInteractionMock.mockReset();
+    updateAppearanceMock.mockReset();
+    replaceAppearanceMock.mockReset();
     themeLoader.reload.mockClear();
     vi.stubGlobal("navigator", {
       clipboard: {
@@ -69,6 +74,28 @@ describe("AppearancePage silent-failure surfacing", () => {
       "settings.appearance",
       "copy-theme:error",
       expect.objectContaining({ error: "Error: clipboard locked" }),
+    );
+  });
+
+  it("renders the live miniature Workbench preview, Density toggle, typography presets, and Reset defaults", () => {
+    render(<AppearancePage />);
+
+    const preview = screen.getByTestId("appearance-workbench-preview");
+    expect(preview.getAttribute("data-surface")).toBe("glass");
+    expect(preview.getAttribute("data-density")).toBe("comfortable");
+
+    fireEvent.click(screen.getByTestId("appearance-density-compact"));
+    expect(updateAppearanceMock).toHaveBeenCalledWith({ density: "compact" });
+
+    fireEvent.click(screen.getByTestId("appearance-font-size-small"));
+    expect(updateAppearanceMock).toHaveBeenCalledWith({ uiFontSize: 14 });
+
+    fireEvent.click(screen.getByTestId("appearance-chat-width-narrow"));
+    expect(updateAppearanceMock).toHaveBeenCalledWith({ chatWidth: 42 });
+
+    fireEvent.click(screen.getByTestId("appearance-reset"));
+    expect(replaceAppearanceMock).toHaveBeenCalledWith(
+      expect.objectContaining({ surface: "glass", density: "comfortable" }),
     );
   });
 });

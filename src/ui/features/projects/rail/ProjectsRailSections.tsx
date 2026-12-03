@@ -1,7 +1,32 @@
-import { PROJECTS_CENTER_TITLE } from "@/ui/extensions/projects-dashboard/projectsDashboardNavigation";
-import { useLayoutEffect, useRef, useState, type RefObject } from "react";
-import { Bot, FolderPlus, Home, MessageSquarePlus, Repeat2, SquarePlus } from "lucide-react";
-import { Button, IconButton, ScrollArea } from "@/ui/design/primitives";
+import { useProjectsDashboardPlace } from "@/ui/extensions/projects-dashboard/projectsDashboardNavigation";
+import type { DashboardPlace } from "@/ui/extensions/projects-dashboard/projectsDashboardSubView";
+import type { ProjectWikiKind } from "@/ui/extensions/project-wiki/projectWikiModel";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import {
+  Activity,
+  BookOpen,
+  Bot,
+  ChevronsUpDown,
+  Compass,
+  Folder,
+  GitBranch,
+  Home,
+  Library,
+  Link2,
+  MessageSquarePlus,
+  Plus,
+  Search,
+  SquarePlus,
+  X,
+} from "lucide-react";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+  IconButton,
+  ScrollArea,
+} from "@/ui/design/primitives";
 import type { ProjectMeta, SessionMeta } from "@/ports";
 import {
   projectAccentStyle,
@@ -12,13 +37,19 @@ import type {
   SessionGroup as ProviderSessionGroup,
   SessionTreeNode,
 } from "../projectRailUtils";
-import { buildSessionTree } from "../projectRailUtils";
+import { buildSessionTree, formatRelative } from "../projectRailUtils";
 import type { ActiveProjectRailScope } from "./projectRailScope";
 import { ProjectHomeIndex } from "./ProjectHomeIndex";
+import {
+  LENS_SESSION_LINK_KIND,
+  LENS_SESSION_LINK_SOURCE,
+  useSessionProjectLinks,
+} from "./projectLinkIndex";
+import { ProjectLinkPickerHostContext, type ProjectLinkPickerHost } from "./projectLinkPickerHost";
+import { useProjectNerveIndex } from "./projectNerveIndex";
 import { ProjectGroup, SessionGroup } from "./projectGroups";
 import {
   RunningCount,
-  RunningGlassCard,
   SectionHeader,
   SessionViewToggle,
 } from "./sectionChrome";
@@ -29,6 +60,7 @@ import type { ProjectFleetLinkMember } from "@/ui/extensions/projects-dashboard/
 import { useProjectLinkedFleetAndLinks } from "@/ui/extensions/projects-dashboard/useProjectLinkedFleet";
 import { useProjectRailAgentsChannels } from "@/ui/extensions/projects-dashboard/ProjectRailAgentsChannels";
 import { PresentationMarkView } from "@/ui/workbench/chrome/header/PresentationMark";
+import { resolveJobRole, useJobRoles } from "@/stores/workbench/appChrome/jobRolesSettings";
 
 type ProjectSessionGroup = {
   project: ProjectMeta;
@@ -49,6 +81,8 @@ export const PROJECTS_RAIL_SECTION_BANDS: readonly ProjectsRailSectionBandKind[]
 
 type ProjectsRailSectionsProps = {
   activeAncestorIds: Set<string>;
+  /** Every session the bar knows (a project's linked sessions resolve here). */
+  allSessions?: readonly SessionMeta[];
   /** The project whose dashboard the centre shows right now, if any. */
   activeDashboardProjectId?: string | null;
   homePaneId?: string | null;
@@ -64,7 +98,12 @@ type ProjectsRailSectionsProps = {
   onGenerateSessionName: (session: SessionMeta) => void;
   onMoveSessionToProject: (session: SessionMeta, project: ProjectMeta) => void;
   onOpenSession: (sessionId: string) => void;
+  onOpenSessionSearch?: () => void;
   onOpenProjectDashboard: (projectId: string | null) => void;
+  /** Opens one of a project's Control Center places (a tab, a Nerve Center page). */
+  onOpenProjectPlace?: (projectId: string, place: DashboardPlace) => void;
+  /** Opens the Files door (a Sources row). */
+  onOpenFiles?: () => void;
   onRemoveSessionFromProject: (session: SessionMeta) => void;
   onRenameSession: (session: SessionMeta) => void;
   onStartNewChat: (project?: ProjectMeta | null) => void;
@@ -101,8 +140,13 @@ type ProjectsRailSectionsProps = {
   view: SessionView;
 };
 
+const NO_SESSIONS: readonly SessionMeta[] = [];
+const noPlace = () => {};
+const noFiles = () => {};
+
 export function ProjectsRailSections({
   activeAncestorIds,
+  allSessions = NO_SESSIONS,
   activeDashboardProjectId = null,
   homePaneId = null,
   bands = PROJECTS_RAIL_SECTION_BANDS,
@@ -117,12 +161,15 @@ export function ProjectsRailSections({
   onGenerateSessionName,
   onMoveSessionToProject,
   onOpenSession,
+  onOpenSessionSearch,
   onOpenProjectDashboard,
+  onOpenProjectPlace = noPlace,
+  onOpenFiles = noFiles,
   onRemoveSessionFromProject,
   onRenameSession,
   onStartNewChat,
   onTogglePin,
-  pinnedOpen,
+  pinnedOpen: _pinnedOpen,
   pinnedSessions,
   projectRailScope,
   profileGroups,
@@ -133,7 +180,7 @@ export function ProjectsRailSections({
   projectsLoading = false,
   projectsHomeActive,
   projectsOpen,
-  runningOpen,
+  runningOpen: _runningOpen,
   runningSessions,
   sessionSectionSessions,
   sessionSectionSummary,
@@ -142,9 +189,9 @@ export function ProjectsRailSections({
   sessionsError,
   sessionsLoading,
   sessionsOpen,
-  setPinnedOpen,
+  setPinnedOpen: _setPinnedOpen,
   setProjectsOpen,
-  setRunningOpen,
+  setRunningOpen: _setRunningOpen,
   setSessionsOpen,
   setView,
   shouldHighlightSession,
@@ -160,6 +207,9 @@ export function ProjectsRailSections({
     return (
       <ProjectScopedRail
         activeAncestorIds={activeAncestorIds}
+        allSessions={Array.isArray(allSessions) ? allSessions : NO_SESSIONS}
+        onOpenFiles={onOpenFiles}
+        onOpenProjectPlace={onOpenProjectPlace}
         dashboardActive={activeDashboardProjectId === projectRailScope.project.id}
         deletingSessionIds={deletingSessionIds}
         generatingNameIds={generatingNameIds}
@@ -192,133 +242,23 @@ export function ProjectsRailSections({
       onOpenProjectDashboard={rowFocus.openFromRow} />;
   }
 
+  // v27 merged default rail (B-051..B-062): one collapsible "Agent sessions"
+  // band folded by default, carrying total count + "N live" hint, quick New
+  // session (+), Search sessions, View toggle, and full session tree/groups
+  // (running + pinned + recent/by-provider) when expanded.
+  const totalSessionsCount =
+    runningSessions.length +
+    sessionSectionSessions.filter(
+      (s) => !runningSessions.some((r) => r.id === s.id),
+    ).length;
+
   return (
-    // The column scrolls as a whole (safety net, nothing clips), and each
-    // section body caps its own height + scrolls internally so a long section
-    // (Projects/Sessions) never buries the others — Running/Pinned stay in view
-    // (Earl). Two-level: section scroll first, outer scroll for the rest.
-    // Wire 2a scroll model (Earl): the rail itself NEVER scrolls — the
-    // running card and section headers stay pinned; Projects and Sessions
-    // each scroll internally.
-    <div className="lens-rail-sections lens-rail-sections-pinned u-min-h-0 u-flex-1">
-      {bandSet.has("running-sessions") && (
-        <div data-rail-band="running-sessions">
-          <RunningGlassCard
-            count={runningSessions.length}
-            sub={
-              runningSessions.length > 0
-                ? `live · ${[
-                    ...new Set(
-                      runningSessions.map(
-                        (s) => s.provider.split(":")[0] || "session",
-                      ),
-                    ),
-                  ]
-                    .slice(0, 2)
-                    .join(" · ")}`
-                : "no live sessions"
-            }
-            open={runningOpen}
-            onToggle={() => setRunningOpen(!runningOpen)}
-          />
-          {runningOpen && (
-            <div className="lens-rail-section-body u-stack">
-              {runningSessions.length === 0 ? (
-                <div className="lens-rail-meta lens-rail-note lens-rail-muted">
-                  No running sessions.
-                </div>
-              ) : (
-                runningSessions.map((session) => (
-                  <SessionRow
-                    key={session.id}
-                    session={session}
-                    pinned={isPinned(session.id)}
-                    running
-                    highlightActive={shouldHighlightSession(session, "running")}
-                    projectName={
-                      session.project_id
-                        ? projectNameById.get(session.project_id)
-                        : undefined
-                    }
-                    onTogglePin={() => onTogglePin(session.id)}
-                    onRename={() => onRenameSession(session)}
-                    projectOptions={projects}
-                    onAddToProject={() => onAddSessionToProject(session)}
-                    onMoveToProject={(project) =>
-                      onMoveSessionToProject(session, project)
-                    }
-                    onRemoveFromProject={
-                      session.project_id
-                        ? () => onRemoveSessionFromProject(session)
-                        : undefined
-                    }
-                    onGenerateName={() => onGenerateSessionName(session)}
-                    generatingName={generatingNameIds.has(session.id)}
-                    onArchive={() => onArchiveSession(session, true)}
-                    onDelete={() => onDeleteSession(session)}
-                    deleting={deletingSessionIds.has(session.id)}
-                    onOpen={() => onOpenSession(session.id)}
-                  />
-                ))
-              )}
-            </div>
-          )}
-        </div>
-      )}
-
-      {bandSet.has("pinned-sessions") && (
-        <div data-rail-band="pinned-sessions">
-          <SectionHeader
-            label="Pinned"
-            open={pinnedOpen}
-            onToggle={() => setPinnedOpen(!pinnedOpen)}
-          />
-          {pinnedOpen && (
-            <div className="lens-rail-section-body u-stack">
-              {pinnedSessions.length === 0 ? (
-                <div className="lens-rail-meta lens-rail-note lens-rail-muted">
-                  Nothing pinned. Hover a session to pin it.
-                </div>
-              ) : (
-                pinnedSessions.map((session) => (
-                  <SessionRow
-                    key={session.id}
-                    session={session}
-                    pinned
-                    highlightActive={shouldHighlightSession(session, "pinned")}
-                    projectName={
-                      session.project_id
-                        ? projectNameById.get(session.project_id)
-                        : undefined
-                    }
-                    onTogglePin={() => onTogglePin(session.id)}
-                    onRename={() => onRenameSession(session)}
-                    projectOptions={projects}
-                    onAddToProject={() => onAddSessionToProject(session)}
-                    onMoveToProject={(project) =>
-                      onMoveSessionToProject(session, project)
-                    }
-                    onRemoveFromProject={
-                      session.project_id
-                        ? () => onRemoveSessionFromProject(session)
-                        : undefined
-                    }
-                    onGenerateName={() => onGenerateSessionName(session)}
-                    generatingName={generatingNameIds.has(session.id)}
-                    onArchive={() => onArchiveSession(session, true)}
-                    onDelete={() => onDeleteSession(session)}
-                    deleting={deletingSessionIds.has(session.id)}
-                    onOpen={() => onOpenSession(session.id)}
-                  />
-                ))
-              )}
-            </div>
-          )}
-        </div>
-      )}
-
+    <div className="lens-rail-sections lens-rl-sessions-wrap">
       {bandSet.has("projects") && (
-        <div data-rail-band="projects" data-open={projectsOpen ? "true" : "false"}>
+        <div
+          data-rail-band="projects"
+          data-open={projectsOpen ? "true" : "false"}
+        >
           <SectionHeader
             label="Projects"
             open={projectsOpen}
@@ -332,7 +272,7 @@ export function ProjectsRailSections({
                 onClick={onCreateProject}
                 className="lens-rail-add-project lens-rail-muted"
               >
-                <SquarePlus className="lens-rail-icon-sm"/>
+                <SquarePlus className="lens-rail-icon-sm" />
               </IconButton>
             }
           />
@@ -391,31 +331,148 @@ export function ProjectsRailSections({
           )}
         </div>
       )}
-
       {bandSet.has("sessions") && (
-        <div data-rail-band="sessions" data-open={sessionsOpen ? "true" : "false"}>
+        <div
+          data-rail-band="sessions"
+          data-open={sessionsOpen ? "true" : "false"}
+        >
           <SectionHeader
-            label="Sessions"
+            label="Agent sessions"
+            count={
+              sessionsLoading
+                ? "loading"
+                : sessionSectionSummary ?? totalSessionsCount
+            }
             open={sessionsOpen}
             onToggle={() => setSessionsOpen(!sessionsOpen)}
             right={
               <div className="lens-rail-section-tools u-row">
-                <span className="lens-rail-tiny lens-rail-plain lens-rail-muted">
-                  {sessionsLoading
-                    ? "loading"
-                    : sessionSectionSummary ?? sessionSectionSessions.length}
-                </span>
-                <SessionViewToggle view={view} onChange={setView} />
+                {runningSessions.length > 0 ? (
+                  <span className="lens-rl-sess-live">
+                    {runningSessions.length} live
+                  </span>
+                ) : null}
+                <IconButton
+                  variant="ghost"
+                  size="icon-xs"
+                  title="New agent session"
+                  aria-label="New agent session"
+                  onClick={() => onStartNewChat(null)}
+                  className="lens-rail-muted"
+                >
+                  <Plus className="lens-rail-icon-xs" />
+                </IconButton>
+                {onOpenSessionSearch ? (
+                  <IconButton
+                    variant="ghost"
+                    size="icon-xs"
+                    title="Search sessions"
+                    aria-label="Search sessions"
+                    onClick={onOpenSessionSearch}
+                    className="lens-rail-muted"
+                  >
+                    <Search className="lens-rail-icon-xs" />
+                  </IconButton>
+                ) : null}
+                {sessionsOpen ? (
+                  <SessionViewToggle view={view} onChange={setView} />
+                ) : null}
               </div>
             }
           />
           {sessionsOpen && (
             <div className="lens-rail-section-body u-stack">
+              {runningSessions.length > 0 ? (
+                <div
+                  className="u-stack"
+                  data-rail-band="running-sessions"
+                >
+                  {runningSessions.map((session) => (
+                    <SessionRow
+                      key={session.id}
+                      session={session}
+                      pinned={isPinned(session.id)}
+                      running
+                      highlightActive={shouldHighlightSession(
+                        session,
+                        "running",
+                      )}
+                      projectName={
+                        session.project_id
+                          ? projectNameById.get(session.project_id)
+                          : undefined
+                      }
+                      onTogglePin={() => onTogglePin(session.id)}
+                      onRename={() => onRenameSession(session)}
+                      projectOptions={projects}
+                      onAddToProject={() => onAddSessionToProject(session)}
+                      onMoveToProject={(project) =>
+                        onMoveSessionToProject(session, project)
+                      }
+                      onRemoveFromProject={
+                        session.project_id
+                          ? () => onRemoveSessionFromProject(session)
+                          : undefined
+                      }
+                      onGenerateName={() => onGenerateSessionName(session)}
+                      generatingName={generatingNameIds.has(session.id)}
+                      onArchive={() => onArchiveSession(session, true)}
+                      onDelete={() => onDeleteSession(session)}
+                      deleting={deletingSessionIds.has(session.id)}
+                      onOpen={() => onOpenSession(session.id)}
+                    />
+                  ))}
+                </div>
+              ) : null}
+              {pinnedSessions.filter((s) => !s.is_running).length > 0 ? (
+                <div
+                  className="u-stack"
+                  data-rail-band="pinned-sessions"
+                >
+                  {pinnedSessions
+                    .filter((s) => !s.is_running)
+                    .map((session) => (
+                      <SessionRow
+                        key={session.id}
+                        session={session}
+                        pinned
+                        highlightActive={shouldHighlightSession(
+                          session,
+                          "pinned",
+                        )}
+                        projectName={
+                          session.project_id
+                            ? projectNameById.get(session.project_id)
+                            : undefined
+                        }
+                        onTogglePin={() => onTogglePin(session.id)}
+                        onRename={() => onRenameSession(session)}
+                        projectOptions={projects}
+                        onAddToProject={() => onAddSessionToProject(session)}
+                        onMoveToProject={(project) =>
+                          onMoveSessionToProject(session, project)
+                        }
+                        onRemoveFromProject={
+                          session.project_id
+                            ? () => onRemoveSessionFromProject(session)
+                            : undefined
+                        }
+                        onGenerateName={() => onGenerateSessionName(session)}
+                        generatingName={generatingNameIds.has(session.id)}
+                        onArchive={() => onArchiveSession(session, true)}
+                        onDelete={() => onDeleteSession(session)}
+                        deleting={deletingSessionIds.has(session.id)}
+                        onOpen={() => onOpenSession(session.id)}
+                      />
+                    ))}
+                </div>
+              ) : null}
               {sessionsError ? (
                 <div className="lens-rail-meta lens-rail-error">
                   {sessionsError}
                 </div>
-              ) : sessionSectionSessions.length === 0 ? (
+              ) : sessionSectionSessions.length === 0 &&
+                runningSessions.length === 0 ? (
                 <div className="lens-rail-meta lens-rail-muted u-p-2">
                   {sessionsLoading ? "Loading sessions..." : "No sessions yet."}
                 </div>
@@ -435,7 +492,9 @@ export function ProjectsRailSections({
                   onRemoveSessionFromProject={onRemoveSessionFromProject}
                   onGenerateSessionName={onGenerateSessionName}
                   generatingNameIds={generatingNameIds}
-                  onArchiveSession={(session) => onArchiveSession(session, true)}
+                  onArchiveSession={(session) =>
+                    onArchiveSession(session, true)
+                  }
                   onDeleteSession={onDeleteSession}
                   deletingSessionIds={deletingSessionIds}
                   activeAncestorIds={activeAncestorIds}
@@ -460,7 +519,9 @@ export function ProjectsRailSections({
                     onRemoveSessionFromProject={onRemoveSessionFromProject}
                     onGenerateSessionName={onGenerateSessionName}
                     generatingNameIds={generatingNameIds}
-                    onArchiveSession={(session) => onArchiveSession(session, true)}
+                    onArchiveSession={(session) =>
+                      onArchiveSession(session, true)
+                    }
                     onDeleteSession={onDeleteSession}
                     deletingSessionIds={deletingSessionIds}
                     activeAncestorIds={activeAncestorIds}
@@ -525,6 +586,7 @@ function useProjectRowFocusHandoff(
 
 function ProjectScopedRail({
   activeAncestorIds,
+  allSessions,
   dashboardActive,
   deletingSessionIds,
   generatingNameIds,
@@ -536,12 +598,14 @@ function ProjectScopedRail({
   onGenerateSessionName,
   onMoveSessionToProject,
   onNewChatInProject,
+  onOpenFiles,
   onOpenProjectDashboard,
+  onOpenProjectPlace,
+  projectButtonRef,
   onOpenSession,
   onRemoveSessionFromProject,
   onRenameSession,
   onTogglePin,
-  projectButtonRef,
   projectNameById,
   projectOptions,
   projects,
@@ -550,6 +614,8 @@ function ProjectScopedRail({
   sessionSourceById,
 }: {
   activeAncestorIds: Set<string>;
+  /** Every session the bar knows (resolves the project's linked sessions). */
+  allSessions: readonly SessionMeta[];
   /** The centre shows this project's dashboard right now. */
   dashboardActive: boolean;
   deletingSessionIds: Set<string>;
@@ -562,7 +628,9 @@ function ProjectScopedRail({
   onGenerateSessionName: (session: SessionMeta) => void;
   onMoveSessionToProject: (session: SessionMeta, project: ProjectMeta) => void;
   onNewChatInProject: (project?: ProjectMeta | null) => void;
+  onOpenFiles: () => void;
   onOpenProjectDashboard: (projectId: string | null, row?: HTMLElement) => void;
+  onOpenProjectPlace: (projectId: string, place: DashboardPlace) => void;
   onOpenSession: (sessionId: string) => void;
   onRemoveSessionFromProject: (session: SessionMeta) => void;
   onRenameSession: (session: SessionMeta) => void;
@@ -580,39 +648,89 @@ function ProjectScopedRail({
   sessionSourceById: ReadonlyMap<string, "N" | "E">;
 }) {
   const { openProjectProfile } = useProjectProfileNavigation();
+  const projectId = scope.project.id;
   const ProjectIcon = projectIconForValue(scope.project.icon);
   const accentStyle = projectAccentStyle(scope.project);
-  const switchProjects = projects.filter((project) => project.id !== scope.project.id);
+  const switchProjects = projects.filter((project) => project.id !== projectId);
   const projectSessionTree = buildSessionTree(scope.sessions);
+  const links = useSessionProjectLinks();
+  const place = useProjectsDashboardPlace(projectId, dashboardActive);
+  const nerve = useProjectNerveIndex(projectId);
+  const [openKind, setOpenKind] = useState<ProjectWikiKind | null>(null);
+  useEffect(() => setOpenKind(null), [projectId]);
   // Provider-linked members (e.g. linked agents). Not sessions: they never
   // reach the session row controls and never count as running.
-  const linkedFleet = useProjectLinkedFleetAndLinks(scope.project.id);
+  const linkedFleet = useProjectLinkedFleetAndLinks(projectId);
   // The project's agents and channels with the actions the Overview widget
   // had (PM, Unlink, link picker, open); generic Fleet rows when unavailable.
   const agentsChannels = useProjectRailAgentsChannels({
-    projectId: scope.project.id,
+    projectId,
     links: linkedFleet.links,
     refreshLinks: linkedFleet.refreshLinks,
     isCurrent: linkedFleet.isCurrent,
   });
   const openFleetProfile = () => {
-    void openProjectProfile({
-      projectId: scope.project.id,
-    });
+    void openProjectProfile({ projectId });
   };
+  // Agent sessions linked here from another project (ruling 1: a session can
+  // belong to more than one project; linking never moves it).
+  const sessionById = useMemo(() => new Map(allSessions.map((session) => [session.id, session])), [allSessions]);
+  const linkedSessions = (links?.index.sessionLinksOf(projectId) ?? []).flatMap((link) => {
+    const session = sessionById.get(link.target_id);
+    return session && !session.archived_at && session.project_id !== projectId ? [session] : [];
+  });
+  const sources = links?.index.sourcesOf(projectId) ?? [];
+  const pickerHost = useMemo<ProjectLinkPickerHost | null>(() => {
+    if (!links) return null;
+    const { index } = links;
+    const sessions = allSessions
+      .filter((session) => !session.archived_at)
+      .slice()
+      .sort((left, right) => Number(Boolean(right.is_running)) - Number(Boolean(left.is_running)) || right.updated_at - left.updated_at)
+      .map((session) => {
+        const own = session.project_id === projectId;
+        const linked = own || index.isSessionLinked(projectId, session.id);
+        return {
+          id: session.id,
+          title: session.title?.trim() || "Untitled session",
+          detail: session.is_running ? "running" : formatRelative(session.updated_at),
+          running: Boolean(session.is_running),
+          linked,
+          ...(linked ? { linkedLabel: own ? "In this project" : "Linked" } : {}),
+          alsoIn: index.alsoIn(projectId, LENS_SESSION_LINK_KIND, LENS_SESSION_LINK_SOURCE, session.id),
+        };
+      });
+    return {
+      projectId,
+      projectName: scope.project.name,
+      sessions,
+      alsoIn: (kind, source, targetId) => index.alsoIn(projectId, kind, source, targetId),
+      linkSession: async (sessionId) => {
+        const session = sessionById.get(sessionId);
+        if (!session) return { ok: false, text: "That agent session is gone; nothing was linked." };
+        const label = session.title?.trim() || "Untitled session";
+        const ok = await index.linkSession(projectId, session);
+        return ok
+          ? { ok, text: `Linked ${label}. It stays in its own project too.` }
+          : { ok, text: `Could not link ${label}.` };
+      },
+    };
+  }, [allSessions, links, projectId, scope.project.name, sessionById]);
+
+  const onOverview = dashboardActive && (place?.tab ?? "overview") === "overview";
+  const onNerve = dashboardActive && place?.tab === "nerve-center";
+  const openPage = place?.tab === "nerve-center" ? place.page : null;
+  const fleetBody = agentsChannels.ready ? agentsChannels.body : linkedFleet.members.length > 0 ? (
+    <div className="lens-rail-lanes u-stack" aria-label="Linked agents">
+      {linkedFleet.members.map((member) => (
+        <FleetLinkRow key={member.id} member={member} onOpen={() => linkedFleet.open(member)} />
+      ))}
+    </div>
+  ) : null;
 
   return (
-    <ScrollArea className="u-min-h-0 u-flex-1" viewportClassName="u-min-h-0">
+    <ScrollArea className="u-min-h-0 u-flex-1" viewportClassName="u-min-h-0 lens-rail-project-viewport">
       <div className="lens-rail-project-scope u-stack">
-        <Button
-          variant="ghost"
-          size="sm"
-          className="lens-rail-label lens-rail-nav-item lens-rail-strong"
-          onClick={() => onOpenProjectDashboard(null)}
-        >
-          <Home className="lens-rail-icon" />
-          <span className="u-min-w-0 u-truncate">{PROJECTS_CENTER_TITLE}</span>
-        </Button>
         <div className="lens-rail-project-scope-card">
           {/* The project itself is the way back to its dashboard from any
               project view in the centre (conversation, Coding Mode, wiki,
@@ -624,7 +742,7 @@ function ProjectScopedRail({
             className="lens-rail-project-scope-chip"
             aria-current={dashboardActive ? "page" : "true"}
             title="Open Control Center"
-            onClick={() => onOpenProjectDashboard(scope.project.id)}
+            onClick={() => onOpenProjectDashboard(projectId)}
           >
             <ProjectIcon aria-hidden="true" className="lens-rail-icon-sm" style={accentStyle} />
             <span className="u-min-w-0 u-truncate">{scope.project.name}</span>
@@ -633,152 +751,279 @@ function ProjectScopedRail({
             <IconButton
               variant="ghost"
               size="icon-xs"
-              title="Add project folder"
-              aria-label={`Add folder to ${scope.project.name}`}
-              onClick={() => onAddProjectFolder(scope.project)}
-            >
-              <FolderPlus className="lens-rail-icon-sm" />
-            </IconButton>
-            <IconButton
-              variant="ghost"
-              size="icon-xs"
-              title="New chat in project"
-              aria-label={`New chat in ${scope.project.name}`}
+              title="New agent session in project"
+              aria-label={`New agent session in ${scope.project.name}`}
               onClick={() => onNewChatInProject(scope.project)}
             >
               <MessageSquarePlus className="lens-rail-icon-sm" />
             </IconButton>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <IconButton
+                  variant="ghost"
+                  size="icon-xs"
+                  title="Switch project"
+                  aria-label="Switch project"
+                  disabled={switchProjects.length === 0}
+                >
+                  <ChevronsUpDown className="lens-rail-icon-sm" />
+                </IconButton>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="lens-rl-proj-menu">
+                {switchProjects.map((project) => {
+                  const Icon = projectIconForValue(project.icon);
+                  return (
+                    <DropdownMenuItem key={project.id} onSelect={() => onOpenProjectDashboard(project.id)}>
+                      <Icon className="lens-rail-icon-sm" style={projectAccentStyle(project)} aria-hidden="true" />
+                      <span className="lens-rl-row-txt">{project.name}</span>
+                    </DropdownMenuItem>
+                  );
+                })}
+              </DropdownMenuContent>
+            </DropdownMenu>
           </div>
         </div>
+        {/* C-015: Overview is its own row; it lands on the Overview tab from
+            any other tab or view of this project. */}
+        <button
+          type="button"
+          className={`lens-rl-row${onOverview ? " is-active" : ""}`}
+          aria-current={onOverview ? "page" : undefined}
+          onClick={() => onOpenProjectPlace(projectId, { tab: "overview", page: null })}
+        >
+          <Home className="lens-rail-icon-sm" aria-hidden="true" />
+          <span className="lens-rl-row-txt">Overview</span>
+        </button>
       </div>
 
-      <SectionHeader
-        label="Fleet"
-        right={
-          <>
-            {/* Everything listed below: running sessions and linked agents. */}
-            <RunningCount
-              count={scope.runningSessions.length}
-              total={scope.runningSessions.length + linkedFleet.members.length}
-            />
-            {agentsChannels.header}
-          </>
-        }
-      />
-      <div className="lens-rail-section-body u-stack">
-        {scope.runningSessions.length === 0 && linkedFleet.members.length === 0 && !agentsChannels.ready ? (
-          <div className="lens-rail-meta lens-rail-note lens-rail-muted">
-            No working agents in this project.
-          </div>
-        ) : (
-          scope.runningSessions.map((session) => (
-            <SessionRow
-              key={session.id}
-              session={session}
-              pinned={isPinned(session.id)}
-              running
-              highlightActive={shouldHighlightSession(session, "running")}
-              projectName={scope.project.name}
-              onTogglePin={() => onTogglePin(session.id)}
-              onRename={() => onRenameSession(session)}
-              projectOptions={projectOptions}
-              onAddToProject={() => onAddSessionToProject(session)}
-              onMoveToProject={(project) => onMoveSessionToProject(session, project)}
-              onRemoveFromProject={() => onRemoveSessionFromProject(session)}
-              onGenerateName={() => onGenerateSessionName(session)}
-              generatingName={generatingNameIds.has(session.id)}
-              onArchive={() => onArchiveSession(session, true)}
-              onDelete={() => onDeleteSession(session)}
-              deleting={deletingSessionIds.has(session.id)}
-              onOpen={openFleetProfile}
-            />
-          ))
-        )}
-        {agentsChannels.ready ? agentsChannels.body : linkedFleet.members.length > 0 ? (
-          <div className="lens-rail-lanes u-stack" aria-label="Linked agents">
-            {linkedFleet.members.map((member) => (
-              <FleetLinkRow
-                key={member.id}
-                member={member}
-                onOpen={() => linkedFleet.open(member)}
-              />
-            ))}
-          </div>
-        ) : null}
-      </div>
-
-      <SectionHeader
-        label="Project sessions"
-        right={
-          <span className="lens-rail-tiny lens-rail-plain lens-rail-muted">
-            {scope.sessions.length} in project
-          </span>
-        }
-      />
-      <div className="lens-rail-section-body u-stack">
-        {scope.sessions.length === 0 ? (
-          <div className="lens-rail-meta lens-rail-note lens-rail-muted">
-            No sessions linked to this project.
-          </div>
-        ) : (
-          <SessionTreeList
-            nodes={projectSessionTree}
-            isPinned={isPinned}
-            onTogglePin={onTogglePin}
-            onRenameSession={onRenameSession}
-            projectNameById={projectNameById}
-            projectOptions={projectOptions}
-            shouldHighlightSession={(session) =>
-              shouldHighlightSession(session, "project")
-            }
-            onAddSessionToProject={onAddSessionToProject}
-            onMoveSessionToProject={onMoveSessionToProject}
-            onRemoveSessionFromProject={onRemoveSessionFromProject}
-            onGenerateSessionName={onGenerateSessionName}
-            generatingNameIds={generatingNameIds}
-            onArchiveSession={(session) => onArchiveSession(session, true)}
-            onDeleteSession={onDeleteSession}
-            deletingSessionIds={deletingSessionIds}
-            activeAncestorIds={activeAncestorIds}
-            onOpenSession={onOpenSession}
-            sourceMarkerBySessionId={sessionSourceById}
-          />
-        )}
-      </div>
-
-      <SectionHeader
-        label="Switch project"
-        right={<Repeat2 className="lens-rail-icon-sm lens-rail-muted" />}
-      />
-      <div className="lens-rail-section-body u-stack">
-        {switchProjects.length === 0 ? (
-          <div className="lens-rail-meta lens-rail-note lens-rail-muted">
-            No other projects.
-          </div>
-        ) : (
-          switchProjects.map((project) => {
-            const Icon = projectIconForValue(project.icon);
+      <section className="lens-rail-project-band" aria-label="Nerve Center" data-rail-band="project-nerve">
+        <SectionHeader label="Nerve Center" count={nerve.total ?? undefined} />
+        <div className="lens-rail-section-body u-stack">
+          <button
+            type="button"
+            className={`lens-rl-row${onNerve && !openPage ? " is-active" : ""}`}
+            aria-current={onNerve && !openPage ? "page" : undefined}
+            onClick={() => {
+              setOpenKind(null);
+              onOpenProjectPlace(projectId, { tab: "nerve-center", page: null });
+            }}
+          >
+            <Library className="lens-rail-icon-sm" aria-hidden="true" />
+            <span className="lens-rl-row-txt">Home</span>
+          </button>
+          {nerve.kinds.map(({ kind, label, docs }) => {
+            const KindIcon = NERVE_KIND_ICONS[kind];
+            const expanded = openKind === kind || (onNerve && openPage?.kind === kind);
             return (
-              <Button
-                key={project.id}
-                variant="ghost"
-                size="xs"
-                className="lens-rail-label lens-rail-switch-project lens-rail-muted"
-                onClick={(event) => onOpenProjectDashboard(project.id, event.currentTarget)}
-              >
-                <Icon
-                  className="lens-rail-icon-sm"
-                  style={projectAccentStyle(project)}
-                />
-                <span className="u-min-w-0 u-truncate">{project.name}</span>
-              </Button>
+              <div key={kind} className="u-stack" data-nerve-kind={kind}>
+                <button
+                  type="button"
+                  className="lens-rl-row"
+                  aria-expanded={docs && docs.length > 0 ? expanded : undefined}
+                  onClick={() => {
+                    setOpenKind(expanded ? null : kind);
+                    onOpenProjectPlace(projectId, { tab: "nerve-center", page: null });
+                  }}
+                >
+                  <KindIcon className="lens-rail-icon-sm" aria-hidden="true" />
+                  <span className="lens-rl-row-txt">{label}</span>
+                  <span className="lens-rail-row-count" aria-label={docs ? `${docs.length} pages` : "pages not read"}>
+                    {docs ? docs.length : "–"}
+                  </span>
+                </button>
+                {expanded && docs
+                  ? docs.map((doc) => {
+                      const current = onNerve && openPage?.kind === kind && openPage.slug === doc.slug;
+                      return (
+                        <button
+                          key={doc.slug}
+                          type="button"
+                          className={`lens-rl-row lens-rail-page-row${current ? " is-active" : ""}`}
+                          aria-current={current ? "page" : undefined}
+                          title={doc.title}
+                          onClick={() => onOpenProjectPlace(projectId, { tab: "nerve-center", page: { kind, slug: doc.slug } })}
+                        >
+                          <span className="lens-rl-row-txt">{doc.title || doc.slug}</span>
+                        </button>
+                      );
+                    })
+                  : null}
+              </div>
             );
-          })
-        )}
-      </div>
+          })}
+        </div>
+      </section>
+
+      <section className="lens-rail-project-band" aria-label="Fleet" data-rail-band="project-fleet">
+        <SectionHeader
+          label="Fleet"
+          right={
+            <>
+              {/* Everything listed below: running sessions and linked agents. */}
+              <RunningCount
+                count={scope.runningSessions.length}
+                total={scope.runningSessions.length + linkedFleet.members.length}
+              />
+              {agentsChannels.header}
+            </>
+          }
+        />
+        <div className="lens-rail-section-body u-stack">
+          {scope.runningSessions.length === 0 && linkedFleet.members.length === 0 && !agentsChannels.ready ? (
+            <div className="lens-rail-meta lens-rail-note lens-rail-muted">
+              No working agents in this project.
+            </div>
+          ) : (
+            scope.runningSessions.map((session) => (
+              <SessionRow
+                key={session.id}
+                session={session}
+                pinned={isPinned(session.id)}
+                running
+                highlightActive={shouldHighlightSession(session, "running")}
+                projectName={scope.project.name}
+                onTogglePin={() => onTogglePin(session.id)}
+                onRename={() => onRenameSession(session)}
+                projectOptions={projectOptions}
+                onAddToProject={() => onAddSessionToProject(session)}
+                onMoveToProject={(project) => onMoveSessionToProject(session, project)}
+                onRemoveFromProject={() => onRemoveSessionFromProject(session)}
+                onGenerateName={() => onGenerateSessionName(session)}
+                generatingName={generatingNameIds.has(session.id)}
+                onArchive={() => onArchiveSession(session, true)}
+                onDelete={() => onDeleteSession(session)}
+                deleting={deletingSessionIds.has(session.id)}
+                onOpen={openFleetProfile}
+              />
+            ))
+          )}
+          {/* The provider's agents, then its channels (C-019, C-020). Its +
+              (portalled into the FLEET header) also lists this bar's agent
+              sessions through the picker host (C-023, C-024). */}
+          {pickerHost && fleetBody ? (
+            <ProjectLinkPickerHostContext.Provider value={pickerHost}>{fleetBody}</ProjectLinkPickerHostContext.Provider>
+          ) : (
+            fleetBody
+          )}
+        </div>
+      </section>
+
+      <section className="lens-rail-project-band" aria-label="Agent sessions" data-rail-band="project-sessions">
+        <SectionHeader label="Sessions" count={scope.sessions.length + linkedSessions.length} />
+        <div className="lens-rail-section-body u-stack">
+          {scope.sessions.length === 0 && linkedSessions.length === 0 ? (
+            <div className="lens-rail-meta lens-rail-note lens-rail-muted">
+              No agent sessions in this project.
+            </div>
+          ) : (
+            <SessionTreeList
+              nodes={projectSessionTree}
+              isPinned={isPinned}
+              onTogglePin={onTogglePin}
+              onRenameSession={onRenameSession}
+              projectNameById={projectNameById}
+              projectOptions={projectOptions}
+              shouldHighlightSession={(session) =>
+                shouldHighlightSession(session, "project")
+              }
+              onAddSessionToProject={onAddSessionToProject}
+              onMoveSessionToProject={onMoveSessionToProject}
+              onRemoveSessionFromProject={onRemoveSessionFromProject}
+              onGenerateSessionName={onGenerateSessionName}
+              generatingNameIds={generatingNameIds}
+              onArchiveSession={(session) => onArchiveSession(session, true)}
+              onDeleteSession={onDeleteSession}
+              deletingSessionIds={deletingSessionIds}
+              activeAncestorIds={activeAncestorIds}
+              onOpenSession={onOpenSession}
+              sourceMarkerBySessionId={sessionSourceById}
+            />
+          )}
+          {linkedSessions.length > 0 ? (
+            <div className="u-stack" aria-label="Linked agent sessions" role="group">
+              {linkedSessions.map((session) => {
+                const home = session.project_id ? projectNameById.get(session.project_id) : undefined;
+                const title = session.title?.trim() || "Untitled session";
+                return (
+                  <div key={session.id} className="lens-rail-linked-session" data-linked-session={session.id}>
+                    <button
+                      type="button"
+                      className="lens-rl-row"
+                      title={home ? `${title} · from ${home}` : title}
+                      onClick={() => onOpenSession(session.id)}
+                    >
+                      <Link2 className="lens-rail-icon-sm" aria-hidden="true" />
+                      <span className="lens-rl-row-txt">{title}</span>
+                      {home ? <span className="lens-rail-row-count">{home}</span> : null}
+                    </button>
+                    <IconButton
+                      variant="ghost"
+                      size="icon-xs"
+                      className="lens-rail-linked-unlink"
+                      title={`Unlink from ${scope.project.name} · the agent session itself stays`}
+                      aria-label={`Unlink ${title}`}
+                      onClick={() => void links?.index.unlinkSession(projectId, session.id)}
+                    >
+                      <X className="lens-rail-icon-xs" />
+                    </IconButton>
+                  </div>
+                );
+              })}
+            </div>
+          ) : null}
+        </div>
+      </section>
+
+      <section className="lens-rail-project-band" aria-label="Sources" data-rail-band="project-sources">
+        <SectionHeader
+          label="Sources"
+          count={sources.length}
+          right={
+            <IconButton
+              variant="ghost"
+              size="icon-xs"
+              title="Add folder"
+              aria-label={`Add folder to ${scope.project.name}`}
+              onClick={() => onAddProjectFolder(scope.project)}
+            >
+              <Plus className="lens-rail-icon-xs" />
+            </IconButton>
+          }
+        />
+        <div className="lens-rail-section-body u-stack">
+          {sources.length === 0 ? (
+            <div className="lens-rail-meta lens-rail-note lens-rail-muted">
+              No folders or repositories linked.
+            </div>
+          ) : (
+            sources.map((source) => {
+              const SourceIcon = source.kind === "repo" ? GitBranch : Folder;
+              return (
+                <button
+                  key={source.id}
+                  type="button"
+                  className="lens-rl-row"
+                  title={`${source.path ?? source.label} · Open Files`}
+                  data-source-kind={source.kind}
+                  onClick={onOpenFiles}
+                >
+                  <SourceIcon className="lens-rail-icon-sm" aria-hidden="true" />
+                  <span className="lens-rl-row-txt">{source.label}</span>
+                </button>
+              );
+            })
+          )}
+        </div>
+      </section>
     </ScrollArea>
   );
 }
+
+const NERVE_KIND_ICONS: Record<ProjectWikiKind, typeof Home> = {
+  reports: Activity,
+  plans: Compass,
+  docs: BookOpen,
+};
 
 function FleetLinkRow({
   member,
@@ -787,6 +1032,8 @@ function FleetLinkRow({
   member: ProjectFleetLinkMember;
   onOpen: () => void;
 }) {
+  const jobRoles = useJobRoles();
+  const resolvedJobRole = resolveJobRole(jobRoles, member.jobRole);
   // Provider detail (e.g. a harness) when given, else the declared label.
   // Presence is the dot; a state word appears only when not online.
   const secondary = member.detail ?? member.kindLabel;
@@ -794,6 +1041,9 @@ function FleetLinkRow({
   // The row owns the focus; the mark is not a tab stop of its own, so the
   // row's focus also shows the mark's tooltip.
   const [focused, setFocused] = useState(false);
+  const hoverTitle = resolvedJobRole
+    ? `${member.label} · ${resolvedJobRole.label} · Open in ${member.providerTitle}`
+    : `Open in ${member.providerTitle}`;
   return (
     <button
       type="button"
@@ -802,8 +1052,8 @@ function FleetLinkRow({
       data-status={member.state}
       data-live={member.live ? "true" : "false"}
       disabled={!member.openable}
-      aria-label={[member.label, secondary, member.statusLabel].join(", ")}
-      title={`Open in ${member.providerTitle}`}
+      aria-label={[member.label, resolvedJobRole?.label, secondary, member.statusLabel].filter(Boolean).join(", ")}
+      title={hoverTitle}
       onClick={onOpen}
       onFocus={() => setFocused(true)}
       onBlur={() => setFocused(false)}

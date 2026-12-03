@@ -1,20 +1,27 @@
 // The dedicated ticket pop-up (Earl approved 2026-11-25, mock-ups v4 screens
 // 18 to 24): the same ticket component as the rail, over the board at
 // reading width, the board dimmed behind. It wears the ONE surface frame
-// (surface header v2): the ticket's own row, and close only; "pop out just
-// pops out", so there is no Dock. Close, Esc or a click outside puts a ticket
-// back in the pane it came from. One centred pop-up at a time, drawn by the
-// latest mounted host (a board instance, the Overview widget).
-import { useCallback, useEffect, useId, useMemo, useRef } from "react";
-import { createPortal } from "react-dom";
+// (surface header v2): the ticket's own row, Dock in right rail (v27, C-119)
+// and close. Close, Esc or a click outside puts a ticket back in the pane it
+// came from; Dock puts it in the right rail. Hosted by the single centralized OverlayHost
+// (T-639 Step 6: no separate createPortal or competing host registry).
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import { useLensRuntimeOptional } from "@/runtime";
-import { AgentLaneOpened, goToSource, useLayoutPortOptional, useNavigationOptional } from "@/ui/extensions/host";
-import { SurfaceFrame } from "@/ui/workbench/frame/SurfaceFrame";
-import { bindModalLayer } from "@/ui/workbench/overlays/escapeCoordinator";
 import {
+  AgentLaneOpened,
+  goToSource,
+  isTopModalLayer,
+  registerOverlay,
+  useLayoutPortOptional,
+  useNavigationOptional,
+  type OverlayRenderProps,
+} from "@/ui/extensions/host";
+import { SurfaceFrame } from "@/ui/workbench/frame/SurfaceFrame";
+import {
+  canDockTicketPopup,
   closeTicketPopup,
   closeTicketPopupToOrigin,
-  registerTicketPopupHost,
+  dockTicketPopup,
   useTicketPopup,
   type TicketPopupState,
 } from "./actionBoardTicketOpen";
@@ -22,17 +29,6 @@ import { ActionBoardTicketDetail } from "./ActionBoardSurface";
 import "./action-board-list.css";
 import { useTicketOpenCue } from "./actionBoardTicketCue";
 import { TicketFrameControls } from "./actionBoardTicketHeader";
-
-/** Mount once per place that can show the pop-up; the latest mounted draws it (and the cue). */
-export function ActionBoardTicketPopupHost() {
-  const id = useId();
-  useEffect(() => registerTicketPopupHost(id), [id]);
-  useTicketOpenCue();
-  const popup = useTicketPopup();
-  return popup && popup.host === id && typeof document !== "undefined"
-    ? createPortal(<TicketPopup popup={popup} />, document.body)
-    : null;
-}
 
 const MODAL_FOCUSABLE = [
   'a[href]',
@@ -56,46 +52,72 @@ function insideOwnedPortal(target: Node): boolean {
   );
 }
 
-function TicketPopup({ popup }: { popup: TicketPopupState }) {
+/**
+ * Centralized OverlayHost modal component for Action Board ticket pop-ups.
+ * Backdrop scrim (.lens-ticket-popup-layer), Escape dismissal, and trigger
+ * focus restoration are owned by OverlayHost + escapeCoordinator.
+ */
+export function ActionBoardTicketModal({ overlayId }: OverlayRenderProps<"ticket-popup">) {
+  useTicketOpenCue();
+  const popup = useTicketPopup();
+  if (!popup) return null;
+  return <TicketPopup popup={popup} overlayId={overlayId} />;
+}
+
+/** Register the Action Board ticket pop-up with the single centralized OverlayHost (idempotent). */
+export function registerTicketPopupOverlay(): void {
+  registerOverlay(
+    "ticket-popup",
+    ActionBoardTicketModal,
+    { escape: true, backdrop: true },
+    { bandClassName: "lens-ticket-popup-layer" },
+  );
+}
+
+registerTicketPopupOverlay();
+
+function TicketPopup({
+  popup,
+  overlayId,
+}: {
+  popup: TicketPopupState;
+  overlayId?: string;
+}) {
   const dialog = useRef<HTMLDivElement>(null);
-  const trigger = useRef<HTMLElement | null>(null);
   const lastInsideFocusRef = useRef<HTMLElement | null>(null);
-  const restoreFocusOnUnmountRef = useRef(false);
-  const returnFocusTargetRef = useRef<HTMLElement | null>(null);
-  const isTopModalRef = useRef<() => boolean>(() => true);
   const layout = useLayoutPortOptional();
   const navigation = useNavigationOptional();
   const runtime = useLensRuntimeOptional();
-  returnFocusTargetRef.current = popup.returnFocusTo ?? trigger.current;
+
+  const isTopModal = useCallback(
+    () => (overlayId ? isTopModalLayer(overlayId) : true),
+    [overlayId],
+  );
+
   const close = useCallback(() => {
-    restoreFocusOnUnmountRef.current = !popup.origin;
     closeTicketPopupToOrigin(popup, dialog.current);
   }, [popup]);
+
+  // Dock in right rail (v27, C-119): back to the rail tab it came from, or into the board's rail tab.
+  const dock = useMemo(
+    () => (canDockTicketPopup(popup) ? () => void dockTicketPopup(popup, dialog.current) : undefined),
+    [popup],
+  );
+
+  const closeForNavigation = useCallback(() => {
+    closeTicketPopup({ restoreFocus: false });
+  }, []);
+
   useEffect(() => {
-    if (
-      !popup.returnFocusTo &&
-      !trigger.current &&
-      document.activeElement instanceof HTMLElement &&
-      !document.activeElement.closest(".lens-ticket-popup")
-    ) {
-      trigger.current = document.activeElement;
-    }
-    returnFocusTargetRef.current = popup.returnFocusTo ?? trigger.current;
     dialog.current?.focus({ preventScroll: true });
     lastInsideFocusRef.current = dialog.current;
   }, [popup.returnFocusTo, popup.taskId]);
-  useEffect(() => {
-    return () => {
-      if (!restoreFocusOnUnmountRef.current) return;
-      const target = returnFocusTargetRef.current;
-      if (target?.isConnected) target.focus({ preventScroll: true });
-    };
-  }, []);
+
   useEffect(() => {
     const onFocusIn = (event: FocusEvent) => {
       // Yield focus management while a higher-layer modal (e.g. Decision overlay
-      // opened from a D-### chip inside the ticket, or an OverlayHost modal) owns the top layer.
-      if (!isTopModalRef.current()) return;
+      // opened from a D-### chip inside the ticket, or Command Palette) owns the top layer.
+      if (!isTopModal()) return;
       const container = dialog.current;
       if (!container) return;
       const target = event.target;
@@ -117,13 +139,13 @@ function TicketPopup({ popup }: { popup: TicketPopupState }) {
     return () => {
       document.removeEventListener("focusin", onFocusIn, true);
     };
-  }, []);
+  }, [isTopModal]);
+
   const goToActionBoard = useMemo(() => {
     if (!popup.outsideBoard) return undefined;
     const alias = popup.taskRef ?? popup.taskId;
     return () => {
-      restoreFocusOnUnmountRef.current = false;
-      closeTicketPopup();
+      closeTicketPopup({ restoreFocus: false });
       void goToSource(
         { kind: "ticket", alias },
         {
@@ -134,19 +156,10 @@ function TicketPopup({ popup }: { popup: TicketPopupState }) {
       );
     };
   }, [layout, navigation, popup.outsideBoard, popup.taskId, popup.taskRef, runtime]);
-  const closeRef = useRef(close);
-  closeRef.current = close;
-  useEffect(() => {
-    const layer = bindModalLayer(() => closeRef.current());
-    isTopModalRef.current = layer.isTop;
-    return () => {
-      isTopModalRef.current = () => false;
-      layer.dispose();
-    };
-  }, []);
+
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (!isTopModalRef.current()) return;
+      if (!isTopModal()) return;
       const closeKey = (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "w" && !event.altKey && !event.shiftKey;
       if (closeKey && !event.defaultPrevented) {
         event.preventDefault();
@@ -179,34 +192,40 @@ function TicketPopup({ popup }: { popup: TicketPopupState }) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [close]);
+  }, [close, isTopModal]);
+
   return (
-    <div className="lens-ticket-popup-layer" onPointerDown={(event) => { if (event.target === event.currentTarget) close(); }}>
-      <div ref={dialog} className="lens-ticket-popup" role="dialog" aria-modal="true" aria-label={popup.taskRef ?? "Ticket"} tabIndex={-1}
-        data-ticket-popup={popup.taskId}>
-        <SurfaceFrame
-          frameKey={`ticket-popup:${popup.taskId}`}
-          placement="overlay"
-          title={popup.taskRef ?? "Ticket"}
-          generalAlwaysVisible
-          policy={() => ({ placement: "overlay", title: popup.taskRef ?? "Ticket", handlers: { close } })}
-          className="lens-ticket-popup-frame"
-          data-frame-owns-identity="true"
-        >
-          <TicketFrameControls.Provider value={{ taskId: popup.taskId, ...(goToActionBoard ? { goToActionBoard } : {}) }}>
-            <AgentLaneOpened.Provider value={closeTicketPopup}>
-              <ActionBoardTicketDetail
-                taskId={popup.taskId}
-                initialTask={popup.initialTask}
-                initialThreadRef={popup.origin?.threadRef}
-                showBack={false}
-                outsideBoard={Boolean(popup.outsideBoard)}
-                onClose={close}
-              />
-            </AgentLaneOpened.Provider>
-          </TicketFrameControls.Provider>
-        </SurfaceFrame>
-      </div>
+    <div
+      ref={dialog}
+      className="lens-ticket-popup"
+      role="dialog"
+      aria-modal="true"
+      aria-label={popup.taskRef ?? "Ticket"}
+      tabIndex={-1}
+      data-ticket-popup={popup.taskId}
+    >
+      <SurfaceFrame
+        frameKey={`ticket-popup:${popup.taskId}`}
+        placement="overlay"
+        title={popup.taskRef ?? "Ticket"}
+        generalAlwaysVisible
+        policy={() => ({ placement: "overlay", title: popup.taskRef ?? "Ticket", handlers: { close } })}
+        className="lens-ticket-popup-frame"
+        data-frame-owns-identity="true"
+      >
+        <TicketFrameControls.Provider value={{ taskId: popup.taskId, ...(dock ? { dock } : {}), ...(goToActionBoard ? { goToActionBoard } : {}) }}>
+          <AgentLaneOpened.Provider value={closeForNavigation}>
+            <ActionBoardTicketDetail
+              taskId={popup.taskId}
+              initialTask={popup.initialTask}
+              initialThreadRef={popup.origin?.threadRef}
+              showBack={false}
+              outsideBoard={Boolean(popup.outsideBoard)}
+              onClose={close}
+            />
+          </AgentLaneOpened.Provider>
+        </TicketFrameControls.Provider>
+      </SurfaceFrame>
     </div>
   );
 }

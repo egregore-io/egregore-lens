@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { TelemetrySummary } from "./TelemetrySummary";
 import type { SessionBriefTelemetry } from "./telemetryContract";
@@ -21,14 +21,15 @@ describe("TelemetrySummary", () => {
     view.rerender(<TelemetrySummary telemetry={{ rows: [{ ...telemetry.rows[0]!, status: "unknown" }] }} />);
     expect(screen.queryByRole("meter")).toBeNull();
   });
-  it("renders compact native summaries and semantic disclosures with provenance", () => {
+  it("renders compact native summaries and expandable KPI drawers with provenance", () => {
     render(<TelemetrySummary telemetry={{ rows: [row()] }} />);
     expect(screen.getByText("75% remaining · native")).toBeTruthy();
     expect(screen.getByText("Snapshot")).toBeTruthy();
-    const disclosure = screen.getByText("Context").closest("details");
-    expect(disclosure).not.toBeNull();
-    expect(disclosure?.hasAttribute("open")).toBe(false);
-    expect(disclosure?.querySelector("summary")).toBeTruthy();
+    const tile = screen.getByTestId("telemetry-context");
+    expect(tile.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(tile);
+    expect(tile.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByTestId("telemetry-drawer-context")).toBeTruthy();
     expect(screen.getByText("250 tokens · estimated · native/context-estimator")).toBeTruthy();
     expect(screen.getByText("1970-01-01T00:00:00.031Z")).toBeTruthy();
   });

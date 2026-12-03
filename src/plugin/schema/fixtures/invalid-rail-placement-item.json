@@ -5,8 +5,8 @@
   "errorContains": [
     "[plugin-gate] lens.badrail",
     "contributes.rail[0].placement",
-    "must be \"section\"",
-    "Use \"placement\": \"section\""
+    "must be \"section\", \"takeover\", or \"footer\"",
+    "Use \"placement\": \"section\", \"takeover\", or \"footer\""
   ],
   "raw": {
     "id": "lens.badrail",

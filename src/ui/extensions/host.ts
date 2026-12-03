@@ -99,8 +99,48 @@ export {
 // navigation.to/record/reconcile — this is the sanctioned seam, exposed here
 // so extension UI never imports @/stores directly.
 export { useNavigation, useNavigationOptional } from "@/stores/workbench/navigation/NavigationProvider";
+// Generic extension sub-view (C-005): a surface's own view state in Back/Forward.
+export {
+  extensionSubViewFor,
+  hasExtensionSubView,
+  registerExtensionSubView,
+  requestExtensionSubView,
+  subscribeExtensionSubViewRequests,
+  takeExtensionSubViewRequest,
+  type ExtensionSubView,
+} from "@/stores/workbench/navigation/extensionSubView";
 export type { ViewRef } from "@/stores/workbench/navigation/viewRef";
 export { isSlotStateAllowed, useLayoutPortOptional } from "@/stores/workbench/layout";
+// The real workbench for extension integration tests (engine, layout store and
+// its port, the reference cache reset), so a test stays behind this boundary too.
+export { WorkbenchEngineProvider } from "@/stores/workbench/engine";
+export { LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
+export { resetReferenceDataForTests } from "@/ui/features/references/chips/referenceData";
+// The centralized modal overlay host seam (L7 / T-639 Step 6): extensions
+// register and open modals through OverlayHost via host.ts so extension UI
+// never imports @/stores directly or creates rogue document.body portals.
+export {
+  closeOverlay,
+  closeOverlayKind,
+  getOverlayIdByKind,
+  isOverlayHostMounted,
+  isOverlayKindOpen,
+  openOverlay,
+  registerOverlayHostMount,
+  subscribeOverlayHostMount,
+  suppressOverlayFocusRestore,
+  type CloseOverlayOptions,
+  type OpenOverlayOptions,
+} from "@/stores/workbench/overlays/overlayStore";
+export {
+  getOverlay,
+  registerOverlay,
+  type OverlayBandMeta,
+  type OverlayComponent,
+  type OverlayDismissal,
+  type OverlayRenderProps,
+} from "@/ui/workbench/overlays/overlayRegistry";
+export { isTopModalLayer } from "@/ui/workbench/overlays/escapeCoordinator";
 // Board columns (C37 "Columns"): what a ticket's column means (its kind), for every surface that counts or groups tickets.
 export {
   ACTION_COLUMN_COLOURS,
@@ -109,6 +149,9 @@ export {
   actionColumnOf,
   columnsFor as actionColumnsFor,
   countedActionItems,
+  // The one counting rule (story 4): a column out of metrics and Ideas never count.
+  countsInMetrics,
+  type MetricsItem,
   builtInColumns as builtInActionColumns,
   firstColumnOfKind as firstActionColumnOfKind,
   isDone as isActionItemDone,
@@ -137,7 +180,7 @@ export {
   type ActionColumnsResult,
 } from "@/stores/actionColumns";
 export { surfaceUserActionError } from "@/stores/userActions";
-export { useAgentHealthAlerts, useWaitingAgentRequests } from "@/stores/attention";
+export { registerAgentHealthSource, useAgentHealthAlerts, useWaitingAgentRequests } from "@/stores/attention";
 export { AgentHealthGroup, NeedsYouGroupHeading, WaitingAgentGroup, WaitingAgentToast } from "@/ui/features/attention";
 export { AuthoredMarkdown } from "@/ui/features/chat/rendering/AuthoredMarkdown";
 export { AssistantMarkdown, type AssistantMarkdownComponents } from "@/ui/features/chat/rendering/xmlRenderers";
@@ -393,3 +436,57 @@ export {
   type RunningSubagentItem,
   type SubagentParentSource,
 } from "@/ui/features/subagents";
+
+// T-646 Roles tab: the one shared role list, this project's role setup, the
+// role-switch seat the agent runtime fills, and the project skill files.
+export {
+  addJobRole,
+  deleteJobRole,
+  readJobRoles,
+  resetJobRoles,
+  resetJobRolesStoreForTest,
+  resolveJobRole,
+  updateJobRole,
+  useJobRoles,
+  type JobRoleDefinition,
+} from "@/stores/workbench/appChrome/jobRolesSettings";
+export {
+  BASE_SKILL,
+  addBaseSkill,
+  addRoleJob,
+  addRoleSkill,
+  bootLine,
+  createRoleJob,
+  diffHunks,
+  jobInfo,
+  lineDiff,
+  planRoleSwitch,
+  readProjectRoles,
+  removeBaseSkill,
+  removeRoleJob,
+  removeRoleSkill,
+  resetProjectRolesStoreForTest,
+  roleSetup,
+  roleSkillFile,
+  setRoleJobRun,
+  skillsLoadedFor,
+  switchAgentRole,
+  useProjectRoles,
+  useRoleAgentDriver,
+  type ProjectJobRow,
+  type ProjectRoleSetup,
+  type ProjectRolesState,
+  type RoleAgentDriver,
+  type RoleAgentRef,
+  type RoleJob,
+  type RoleJobKind,
+  type RoleJobRun,
+  type RoleSkillEntry,
+} from "@/stores/roles";
+// Skill files reach extensions through the Projects runtime port.
+export {
+  readProjectSkillFile,
+  readProjectSkillFileVersion,
+  saveProjectSkillFile,
+} from "@/stores/extensions/extensionRuntime";
+export type { ProjectSkillFile } from "@/runtime/types/projects";

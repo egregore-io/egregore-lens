@@ -48,9 +48,16 @@ from lens_nexus.models import (
     PeerSessionPresenceResult,
     PeerSharedThread,
     PeerSharedThreadsPage,
+    RuntimeIncarnation,
+    RuntimeLifecycleAction,
+    RuntimeLifecycleJournalStatus,
+    RuntimeLifecycleMemory,
+    RuntimeLifecyclePhase,
+    RuntimeLifecycleReason,
     SessionModelCatalog,
     SessionModelCatalogV1,
     Subagent,
+    SupervisionReport,
     parse_subagents_field,
 )
 from lens_nexus.models.sessions import ConfigureSessionModelResult, QueueTurnObservation, PromptOutcome
@@ -90,6 +97,13 @@ class NexusStatusResult(_Camel):
     # the (nexus_human + nexus_csrf) pair or a bearer. Surfaces key the
     # sign-in affordance off this, never off any renderer-local identity echo.
     write_authenticated: bool = Field(default=False, alias="writeAuthenticated")
+    # Verified human Admin principal with `agent:lifecycle` (or `admin:*`) scope.
+    # `writeAuthenticated` alone is insufficient for T-795 lifecycle controls.
+    agent_lifecycle_authorized: bool = Field(
+        default=False,
+        alias="agentLifecycleAuthorized",
+        exclude_if=lambda value: not value,
+    )
     recording_mode: Literal["gateway"] = Field(default="gateway", alias="recordingMode")
     local_operator_name: str | None = Field(default=None, alias="localOperatorName")
     local_operator_project: str | None = Field(default=None, alias="localOperatorProject")
@@ -210,10 +224,14 @@ class NexusMember(_Camel):
     # Humans have no harness — agent absent on human rows (Earl registered as
     # a human via login). Defaults to "human" when kind is human, else "other".
     agent: str | None = None
-    # Lens-owned affordances joined from agent metadata.lens after the raw
-    # Gateway roster is read.
+    # Agent affordances joined from agent metadata after the raw Gateway
+    # roster is read (metadata.lens.* for launch labels; neutral metadata.role
+    # for job_role / jobRole).
     role: str | None = None
     project: str | None = None
+    job_role: str | None = Field(
+        default=None, alias="jobRole", exclude_if=lambda value: value is None
+    )
     presence: str
     current_work: str | None = Field(default=None, alias="currentWork")
     remote: bool | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -244,8 +262,9 @@ class NexusAgent(_Camel):
     name: str
     tier: str | None = None
     disabled: bool
-    # Lens-owned presentation labels. These are populated from
-    # GET /agents/:id/metadata, never from the transport identity envelope.
+    # Presentation and role labels populated from GET /agents/:id/metadata
+    # (metadata.lens.* for launch labels; neutral metadata.role for job_role),
+    # never from the transport identity envelope.
     role: str | None = None
     project: str | None = None
     remote: bool | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -253,6 +272,23 @@ class NexusAgent(_Camel):
     remote_name: str | None = Field(
         default=None, alias="remoteName", exclude_if=lambda value: value is None
     )
+    job_role: str | None = Field(
+        default=None, alias="jobRole", exclude_if=lambda value: value is None
+    )
+
+
+class NexusSetAgentJobRoleArgs(_Camel):
+    agent_ref: str = Field(alias="agentRef")
+    job_role: str | None = Field(default=None, alias="jobRole")
+    expected_gateway_url: str | None = Field(
+        default=None, alias="expectedGatewayUrl"
+    )
+
+
+class NexusSetAgentJobRoleResult(_Camel):
+    ok: bool = True
+    agent_ref: str = Field(alias="agentRef")
+    job_role: str | None = Field(default=None, alias="jobRole")
 
 
 class NexusRuntime(_Camel):
@@ -269,7 +305,20 @@ class NexusRuntime(_Camel):
     harness: str
     cwd: str | None = None
     started_at: int | None = Field(default=None, alias="startedAt")
+    stopped_at: int | None = Field(
+        default=None, alias="stoppedAt", exclude_if=lambda value: value is None
+    )
     last_heartbeat: int | None = Field(default=None, alias="lastHeartbeat")
+    incarnation: RuntimeIncarnation | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    incarnation_revision: StrictInt | None = Field(
+        default=None,
+        alias="incarnationRevision",
+        ge=0,
+        le=9007199254740991,
+        exclude_if=lambda value: value is None,
+    )
     capabilities: list[str] | None = None
     # Reported model, straight from the gateway row. Optional: absent rows
     # render as "not reported" — nothing downstream may fabricate one.
@@ -277,6 +326,9 @@ class NexusRuntime(_Camel):
     model_report: RuntimeModelReport | None = Field(default=None, alias="modelReport")
     remote: bool | None = Field(default=None, exclude_if=lambda value: value is None)
     node: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    supervision_report: SupervisionReport | None = Field(
+        default=None, alias="supervisionReport", exclude_if=lambda value: value is None
+    )
     subagents: list[NexusSubagent] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
@@ -1156,6 +1208,10 @@ class NexusObserveArgs(_GatewaySelectorArgs):
     session_id: str | None = Field(default=None, alias="sessionId")
     node: StrictStr | None = None
     gateway: str | None = None
+    source_generation: StrictStr | None = Field(
+        default=None, alias="sourceGeneration", max_length=256
+    )
+    observer_epoch: int | None = Field(default=None, alias="observerEpoch", ge=0)
     # Optional original submission selector for queue_snapshot only, never a resend.
     client_message_id: str | None = Field(default=None, alias="clientMessageId")
 
@@ -1462,3 +1518,232 @@ NexusPeerSharedThread = PeerSharedThread
 NexusLinkThreadsListResult = PeerSharedThreadsPage
 NexusSessionPresenceResult = PeerSessionPresenceResult
 NexusSessionHitlStatusResult = PeerSessionHitlStatusResult
+
+
+def _validate_exact_lifecycle_token(value: str, field: str) -> str:
+    if (
+        not value
+        or len(value) > 256
+        or value != value.strip()
+        or any(ord(ch) < 32 or ord(ch) == 127 for ch in value)
+    ):
+        raise ValueError(f"invalid {field}")
+    return value
+
+
+class NexusAgentLifecycleSubmitArgs(_Camel):
+    """Exact-target T-795 operator lifecycle submission (POST /api/v1/agents/:agentId/lifecycle)."""
+
+    model_config = ConfigDict(
+        populate_by_name=True, serialize_by_alias=True, extra="forbid"
+    )
+
+    agent_id: StrictStr = Field(alias="agentId", min_length=1, max_length=256)
+    session_id: StrictStr = Field(alias="sessionId", min_length=1, max_length=256)
+    action: RuntimeLifecycleAction
+    idempotency_key: StrictStr | None = Field(
+        default=None, alias="idempotencyKey", min_length=1, max_length=256
+    )
+    expected_gateway_url: StrictStr | None = Field(
+        default=None, alias="expectedGatewayUrl", min_length=1, max_length=512
+    )
+    expected_operator: NexusExpectedViewer | None = Field(
+        default=None, alias="expectedOperator"
+    )
+    expected_source_generation: StrictStr | None = Field(
+        default=None, alias="expectedSourceGeneration", min_length=1, max_length=256
+    )
+
+    @field_validator("agent_id", "session_id")
+    @classmethod
+    def _valid_exact_ids(cls, value: str, info) -> str:
+        return _validate_exact_lifecycle_token(value, info.field_name)
+
+    @field_validator("idempotency_key")
+    @classmethod
+    def _valid_idempotency_key(cls, value: str | None) -> str | None:
+        return (
+            _validate_exact_lifecycle_token(value, "idempotencyKey")
+            if value is not None
+            else None
+        )
+
+
+class NexusAgentLifecycleReceiptResult(_Camel):
+    """Generic durable 202 acceptance receipt (acceptance only, never lifecycle phase/readiness)."""
+
+    command_id: StrictStr = Field(alias="commandId")
+    status: RuntimeLifecycleJournalStatus
+    created_at: StrictInt = Field(alias="createdAt")
+    revision: StrictInt
+    seq: StrictInt
+    session_id: StrictStr | None = Field(
+        default=None, alias="sessionId", exclude_if=lambda value: value is None
+    )
+
+
+class NexusAgentLifecycleStatusArgs(_Camel):
+    """Exact-target T-795 operator lifecycle status read (GET /api/v1/agents/:agentId/lifecycle/:commandId?sessionId=...)."""
+
+    model_config = ConfigDict(
+        populate_by_name=True, serialize_by_alias=True, extra="forbid"
+    )
+
+    agent_id: StrictStr = Field(alias="agentId", min_length=1, max_length=256)
+    command_id: StrictStr = Field(alias="commandId", min_length=1, max_length=256)
+    session_id: StrictStr = Field(alias="sessionId", min_length=1, max_length=256)
+    action: RuntimeLifecycleAction | None = None
+    expected_gateway_url: StrictStr | None = Field(
+        default=None, alias="expectedGatewayUrl", min_length=1, max_length=512
+    )
+    expected_operator: NexusExpectedViewer | None = Field(
+        default=None, alias="expectedOperator"
+    )
+    expected_source_generation: StrictStr | None = Field(
+        default=None, alias="expectedSourceGeneration", min_length=1, max_length=256
+    )
+
+    @field_validator("agent_id", "command_id", "session_id")
+    @classmethod
+    def _valid_exact_ids(cls, value: str, info) -> str:
+        return _validate_exact_lifecycle_token(value, info.field_name)
+
+
+class NexusAgentLifecycleStatusResult(_Camel):
+    """Bounded operator lifecycle status DTO (Nexus 54fee9fe / a0955b23 / 2abcf06c)."""
+
+    model_config = ConfigDict(
+        populate_by_name=True, serialize_by_alias=True, extra="forbid"
+    )
+
+    command_id: StrictStr = Field(alias="commandId")
+    agent_id: StrictStr = Field(alias="agentId")
+    session_id: StrictStr = Field(alias="sessionId")
+    action: RuntimeLifecycleAction
+    phase: RuntimeLifecyclePhase
+    reason: RuntimeLifecycleReason | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    memory: RuntimeLifecycleMemory | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    rebound_incarnation: RuntimeIncarnation | None = Field(
+        default=None,
+        alias="reboundIncarnation",
+        exclude_if=lambda value: value is None,
+    )
+    revision: StrictInt = Field(ge=0, le=9007199254740991)
+
+    @model_validator(mode="after")
+    def _validate_rebound_incarnation_action(self) -> "NexusAgentLifecycleStatusResult":
+        if self.action == "stop" and self.rebound_incarnation is not None:
+            raise ValueError("stop lifecycle status cannot carry reboundIncarnation")
+        return self
+
+
+class NexusMemoryProfileOverride(_Camel):
+    """Per-harness or per-agent T-661 memory limit / launch env override."""
+
+    model_config = ConfigDict(
+        populate_by_name=True, serialize_by_alias=True, extra="forbid"
+    )
+
+    memory_high: StrictStr | None = Field(
+        default=None,
+        alias="memoryHigh",
+        max_length=64,
+        exclude_if=lambda value: value is None,
+    )
+    memory_max: StrictStr | None = Field(
+        default=None,
+        alias="memoryMax",
+        max_length=64,
+        exclude_if=lambda value: value is None,
+    )
+    env: dict[StrictStr, StrictStr] = Field(default_factory=dict)
+
+
+class NexusGlobalMemorySettings(_Camel):
+    """Global T-661 MemoryHigh / MemoryMax defaults."""
+
+    model_config = ConfigDict(
+        populate_by_name=True, serialize_by_alias=True, extra="forbid"
+    )
+
+    memory_high: StrictStr | None = Field(
+        default=None, alias="memoryHigh", max_length=64
+    )
+    memory_max: StrictStr | None = Field(
+        default=None, alias="memoryMax", max_length=64
+    )
+
+
+class NexusAgentMemoryDefaults(_Camel):
+    """Factory T-661 defaults reported by the Gateway."""
+
+    model_config = ConfigDict(
+        populate_by_name=True, serialize_by_alias=True, extra="ignore"
+    )
+
+    memory_high: StrictStr = Field(alias="memoryHigh")
+    memory_max: StrictStr = Field(alias="memoryMax")
+    harnesses: dict[StrictStr, NexusMemoryProfileOverride] = Field(
+        default_factory=dict
+    )
+
+
+class NexusAgentMemorySettingsGetArgs(_Camel):
+    """Fenced read of GET /api/v1/admin/settings/agent-memory (T-661)."""
+
+    model_config = ConfigDict(
+        populate_by_name=True, serialize_by_alias=True, extra="forbid"
+    )
+
+    expected_gateway_url: StrictStr | None = Field(
+        default=None, alias="expectedGatewayUrl", min_length=1, max_length=512
+    )
+    expected_source_generation: StrictStr | None = Field(
+        default=None, alias="expectedSourceGeneration", min_length=1, max_length=256
+    )
+
+
+class NexusAgentMemorySettingsSetArgs(_Camel):
+    """Fenced update of PUT /api/v1/admin/settings/agent-memory (T-661)."""
+
+    model_config = ConfigDict(
+        populate_by_name=True, serialize_by_alias=True, extra="forbid"
+    )
+
+    expected_gateway_url: StrictStr | None = Field(
+        default=None, alias="expectedGatewayUrl", min_length=1, max_length=512
+    )
+    expected_source_generation: StrictStr | None = Field(
+        default=None, alias="expectedSourceGeneration", min_length=1, max_length=256
+    )
+    global_settings: NexusGlobalMemorySettings = Field(alias="global")
+    harnesses: dict[StrictStr, NexusMemoryProfileOverride] = Field(
+        default_factory=dict
+    )
+    agents: dict[StrictStr, NexusMemoryProfileOverride] = Field(
+        default_factory=dict
+    )
+
+
+class NexusAgentMemorySettingsResult(_Camel):
+    """T-661 Gateway response for GET/PUT /api/v1/admin/settings/agent-memory."""
+
+    model_config = ConfigDict(
+        populate_by_name=True, serialize_by_alias=True, extra="ignore"
+    )
+
+    defaults: NexusAgentMemoryDefaults
+    global_settings: NexusGlobalMemorySettings = Field(alias="global")
+    harnesses: dict[StrictStr, NexusMemoryProfileOverride] = Field(
+        default_factory=dict
+    )
+    agents: dict[StrictStr, NexusMemoryProfileOverride] = Field(
+        default_factory=dict
+    )
+    apply_policy: StrictStr = Field(
+        default="next_natural_restart", alias="applyPolicy"
+    )

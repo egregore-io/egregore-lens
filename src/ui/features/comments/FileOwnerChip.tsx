@@ -19,6 +19,7 @@ export type FileOwnerChipProps = {
   ownership: CommentFileOwnershipView | null;
   targets: readonly CommentDeliveryTarget[];
   pmLinkId: string | null;
+  hasDrafts?: boolean;
   loading?: boolean;
   saving?: boolean;
   disabledReason?: string | null;
@@ -48,6 +49,7 @@ export function FileOwnerChip({
   ownership,
   targets,
   pmLinkId,
+  hasDrafts = false,
   loading = false,
   saving = false,
   disabledReason = null,
@@ -59,7 +61,16 @@ export function FileOwnerChip({
   const owner = ownership?.owner ?? null;
   const resolvedTarget = owner?.kind === "agent" ? resolveOwnerTarget(owner, targets) : null;
   const ownerMissing = owner?.kind === "agent" && resolvedTarget === null;
-  const tone = !owner || ownerMissing ? "warning" : owner.kind === "human" ? "human" : "agent";
+  // v23 B-200: Neutral chip at rest (assigned or unassigned with no drafts);
+  // amber warning only when unassigned/missing AND drafts are waiting.
+  const tone =
+    !owner || ownerMissing
+      ? hasDrafts
+        ? "warning"
+        : "neutral"
+      : owner.kind === "human"
+        ? "human"
+        : "agent";
   const display = loading && !ownership ? "…" : formatOwnerDisplay(owner);
   const blocked = Boolean(disabledReason) || saving;
 

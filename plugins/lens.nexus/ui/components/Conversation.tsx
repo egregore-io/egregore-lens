@@ -87,6 +87,14 @@ import {
   type ConversationBannerCategory,
 } from "./conversationBanners";
 import {
+  agentLifecycleTargetKey,
+  exactRuntimeForAgentLifecycle,
+  formatAgentLifecycleStatus,
+  isActiveLifecyclePhase,
+  resolveAgentLifecycleAvailability,
+  type AgentLifecycleOperation,
+} from "../agentLifecycle";
+import {
   CompactingStrip,
   compactingTooltip,
   findExactRuntimeForMember,
@@ -116,7 +124,9 @@ const EMPTY_SKILLS: readonly AgentSkillEntry[] = [];
 const EMPTY_RECENTS: readonly string[] = [];
 const NO_DELETED_SUB = () => () => undefined;
 const NO_DELETED_VERSION = () => 0;
+let nextLifecycleWatchWitnessSeq = 0;
 import { LaneInbox, useLaneInboxState } from "../LaneInbox";
+import { useLaneTerminalDoor } from "../laneHeader";
 
 /** The Lens window is visible and focused: what is on screen is being seen. */
 function windowAttended(): boolean {
@@ -218,7 +228,7 @@ type HeldDraft = ReturnType<typeof newDraft>;
  * visible, and any `gapBefore` divider on a suppressed row carries forward.
  */
 function filterActiveCompactionTranscriptRows<
-  T extends { channel?: "reasoning" | "compaction" | null; compaction?: { phase?: string } | null; gapBefore?: boolean },
+  T extends { channel?: "reasoning" | "compaction" | "command" | null; compaction?: { phase?: string } | null; gapBefore?: boolean },
 >(rows: readonly T[]): T[] {
   let hasStartedCompaction = false;
   for (const row of rows) {
@@ -307,6 +317,20 @@ function sessionDraftTransferKey(input: {
     : JSON.stringify([gatewayUrl, agentId, sessionId]);
 }
 
+function threadDraftTransferKey(input: {
+  gatewayUrl?: string | null;
+  threadId?: string | null;
+  target?: string | null;
+}): string | null {
+  const gatewayUrl = typeof input.gatewayUrl === "string" ? input.gatewayUrl.trim() : "";
+  const threadId = typeof input.threadId === "string" ? input.threadId.trim() : "";
+  const target = typeof input.target === "string" ? input.target.trim() : "";
+  if (!gatewayUrl) return null;
+  if (threadId) return JSON.stringify(["thread", gatewayUrl, threadId]);
+  if (target) return JSON.stringify(["thread-name", gatewayUrl, target]);
+  return null;
+}
+
 export function makeConversation(
   ui: NexusUi,
   defaultSurfaceRole: NexusSurfaceRole = "main",
@@ -371,6 +395,12 @@ export function makeConversation(
       typeof params.node === "string" && params.node.trim()
         ? params.node.trim().toLowerCase()
         : (member ? remoteNodeOf(member) ?? undefined : undefined);
+    const resolvedThreadId =
+      exactThread?.threadId?.trim() ||
+      (typeof params.threadId === "string" ? params.threadId.trim() : "") ||
+      (mode === "thread" && target
+        ? snapshot.threads.find((t) => t.name === target)?.threadId?.trim() ?? ""
+        : "");
     const transferKey =
       mode === "session"
         ? sessionDraftTransferKey({
@@ -379,7 +409,13 @@ export function makeConversation(
             sessionId: resolvedSessionId,
             ...(resolvedNode ? { node: resolvedNode } : {}),
           })
-        : mode === "dm"
+        : mode === "thread"
+          ? threadDraftTransferKey({
+              gatewayUrl: resolvedGateway,
+              threadId: resolvedThreadId,
+              target,
+            })
+          : mode === "dm"
           ? dmDraftTransferKey({
               gatewayUrl: resolvedGateway,
               target,
@@ -427,7 +463,7 @@ export function makeConversation(
         return sameViewer && sameGateway;
       };
       const transferArmed = Boolean(
-        transferKey &&
+        !mismatched && transferKey &&
           ui.consumeDraftTransferForSession?.(transferKey, frameSurfaceId),
       );
       const activeMap = activeSessionDrafts.get(ui);
@@ -437,14 +473,14 @@ export function makeConversation(
         : frameSurfaceId && draftKey
           ? activeMap?.get(draftKey)
           : undefined;
-      if (held && canReuse(held)) {
+      if (!mismatched && held && canReuse(held)) {
         return {
           viewer: held.viewer,
           gateway: held.gateway,
           current: held.draft,
         };
       }
-      if (!transferArmed && frameSurfaceId && draftKey) {
+      if (!mismatched && !transferArmed && frameSurfaceId && draftKey) {
         const retained = retainedSurfaceDrafts.get(ui)?.get(draftKey);
         if (retained && canReuse(retained)) {
           const restored = newDraft();
@@ -461,7 +497,20 @@ export function makeConversation(
         gateway: null as string | null,
         current: newDraft(),
       };
-    }, [mode, frameSurfaceId, gatewayUrl, target, agentId, sessionId, params.node, me, member?.agentId, member?.sessionId]);
+    }, [
+      mode,
+      gatewayUrl,
+      target,
+      agentId,
+      sessionId,
+      resolvedThreadId,
+      frameSurfaceId,
+      mismatched,
+      params.node,
+      me,
+      member?.agentId,
+      member?.sessionId,
+    ]);
     // Typing before first sign-in belongs to the open editor. Only replacing
     // a previously verified viewer retires that editor and its held text.
     // A Gateway-captured DM pane stays frozen on its captured Gateway and keeps
@@ -632,6 +681,10 @@ function OfflineConversation({ ui, params, snapshot, surfaceRole }: {
     </div>
   );
 }
+
+const EMPTY_SESSION_LIFECYCLE_OPS: ReadonlyMap<string, AgentLifecycleOperation> =
+  new Map();
+const NOOP_SESSION_LIFECYCLE_SUB = () => () => {};
 
 function makeLiveConversation(ui: NexusUi) {
   return function NexusConversation({ params, chatBinding, active, close, snapshot, draft, surfaceRole }: SurfaceRenderProps & { snapshot: NexusSnapshot; draft: HeldDraft; surfaceRole: NexusSurfaceRole }) {
@@ -871,12 +924,123 @@ function makeLiveConversation(ui: NexusUi) {
         : undefined,
       snapshot.sourceEpoch,
     );
+    const sessionLifecycleOps = useSyncExternalStore(
+      ui.subscribeAgentLifecycle ?? NOOP_SESSION_LIFECYCLE_SUB,
+      ui.getAgentLifecycleSnapshot ?? (() => EMPTY_SESSION_LIFECYCLE_OPS),
+      () => EMPTY_SESSION_LIFECYCLE_OPS,
+    );
+    const sessionLifecycleOp =
+      mode === "session" &&
+      !linkedSourceBlocked &&
+      !sessionUnretained &&
+      sessionAuthority &&
+      expectedRuntimeGateway
+        ? (sessionLifecycleOps.get(
+            agentLifecycleTargetKey(
+              expectedRuntimeGateway,
+              sessionAuthority.agentId,
+              sessionAuthority.sessionId,
+            ),
+          ) ?? null)
+        : null;
+    const exactSessionLifecycleRuntime =
+      mode === "session" && !linkedSourceBlocked && sessionAuthority
+        ? (runtimeSnapshot?.phase === "ready" &&
+          runtimeSnapshot.runtime &&
+          runtimeSnapshot.runtime.agentId === sessionAuthority.agentId &&
+          runtimeSnapshot.runtime.runtimeId === sessionAuthority.sessionId
+            ? runtimeSnapshot.runtime
+            : exactRuntimeForAgentLifecycle(laneMember, snapshot.runtimes))
+        : null;
+    const sessionLifecycleAvail = useMemo(() => {
+      if (mode !== "session" || !sessionAuthority) return null;
+      const lifecycleMember = laneMember ?? {
+        agentId: sessionAuthority.agentId,
+        sessionId: sessionAuthority.sessionId,
+        kind: "agent",
+        agent: "agent",
+        presence: exactSessionLifecycleRuntime?.presence ?? "offline",
+      };
+      return resolveAgentLifecycleAvailability({
+        status,
+        offline: Boolean(snapshot.gatewayOffline || linkedSourceBlocked || sessionUnretained),
+        member: lifecycleMember,
+        runtime: exactSessionLifecycleRuntime,
+        operation: sessionLifecycleOp,
+      });
+    }, [
+      exactSessionLifecycleRuntime,
+      laneMember,
+      linkedSourceBlocked,
+      mode,
+      sessionAuthority,
+      sessionLifecycleOp,
+      sessionUnretained,
+      snapshot.gatewayOffline,
+      status,
+    ]);
+    const sessionLifecycleSettled =
+      expectedRuntimeGateway && sessionAuthority?.agentId && sessionAuthority?.sessionId
+        ? (ui.agentLifecycle?.getSettledResult(
+            expectedRuntimeGateway,
+            sessionAuthority.agentId,
+            sessionAuthority.sessionId,
+          ) ?? null)
+        : null;
+    const sessionLifecycleDisplay = formatAgentLifecycleStatus(
+      sessionLifecycleOp,
+      sessionLifecycleSettled,
+    );
+    const lifecycleWatchWitnessRef = useRef<string | null>(null);
+    if (lifecycleWatchWitnessRef.current === null) {
+      lifecycleWatchWitnessRef.current = `conv-watch-${++nextLifecycleWatchWitnessSeq}`;
+    }
+    const lifecycleWatchWitnessId = lifecycleWatchWitnessRef.current;
+    useEffect(() => {
+      if (
+        mode !== "session" ||
+        !expectedRuntimeGateway ||
+        snapshot.gatewayOffline ||
+        status?.connected !== true ||
+        runtimeSnapshot?.phase !== "ready" ||
+        !runtimeSnapshot.runtime
+      ) {
+        ui.agentLifecycle?.retireRuntimeWatchWitness(lifecycleWatchWitnessId);
+        return;
+      }
+      ui.agentLifecycle?.reconcileCanonicalRuntimes(
+        expectedRuntimeGateway,
+        [runtimeSnapshot.runtime],
+        { source: "watch", watchWitnessId: lifecycleWatchWitnessId },
+      );
+    }, [
+      expectedRuntimeGateway,
+      lifecycleWatchWitnessId,
+      mode,
+      runtimeSnapshot?.phase,
+      runtimeSnapshot?.runtime,
+      sessionLifecycleOp?.phase,
+      snapshot.gatewayOffline,
+      status?.connected,
+      ui,
+    ]);
+    useEffect(() => {
+      return () => {
+        ui.agentLifecycle?.retireRuntimeWatchWitness(lifecycleWatchWitnessId);
+      };
+    }, [lifecycleWatchWitnessId, ui]);
     const composerTelemetry = useMemo(() => mode === "session"
       ? buildComposerTelemetry(runtimeSnapshot, status?.connected === true)
       : undefined, [mode, runtimeSnapshot, status?.connected]);
-    const composerWorkingDirectory = useMemo(() => mode === "session"
-      ? buildComposerWorkingDirectory(runtimeSnapshot, status?.connected === true)
-      : undefined, [mode, runtimeSnapshot, status?.connected]);
+    const laneTerminalDoor = useLaneTerminalDoor();
+    const composerWorkingDirectory = useMemo(() => {
+      if (mode !== "session") return undefined;
+      const base = buildComposerWorkingDirectory(runtimeSnapshot, status?.connected === true);
+      if (!base) return undefined;
+      const member = sessionAuthority ? ui.memberForAgent(target, sessionAuthority) : ui.memberForAgent(target);
+      const project = member?.project?.trim() || null;
+      return project ? { ...base, project } : base;
+    }, [mode, runtimeSnapshot, sessionAuthority, status?.connected, target, ui]);
     const composerRuntimeMode = useMemo(
       () =>
         mode === "session" &&
@@ -2157,6 +2321,7 @@ function makeLiveConversation(ui: NexusUi) {
           !row.evidence &&
           row.channel !== "reasoning" &&
           row.channel !== "compaction" &&
+          row.channel !== "command" &&
           row.messageId
             ? { ...row, boundAgent: true }
             : row,
@@ -2182,7 +2347,7 @@ function makeLiveConversation(ui: NexusUi) {
     );
     const contractIdentity = useMemo(
       () =>
-        conversationIdentity && sourceKey
+        conversationIdentity
           ? { ...conversationIdentity, sourceKey, sourceKeyNow: liveSourceKey }
           : conversationIdentity,
       [conversationIdentity, liveSourceKey, sourceKey],
@@ -2357,6 +2522,47 @@ function makeLiveConversation(ui: NexusUi) {
             : {}),
           ...(composerWorkingDirectory ? { workingDirectory: composerWorkingDirectory } : {}),
           ...(composerRuntimeMode ? { runtimeMode: composerRuntimeMode } : {}),
+          ...(mode === "session" && !isRemoteSession && laneTerminalDoor?.headed
+            ? {
+                terminalDoor: {
+                  label: laneTerminalDoor.label,
+                  disabledReason: laneTerminalDoor.disabledReason,
+                  onOpen: laneTerminalDoor.openTerminal,
+                },
+              }
+            : {}),
+          ...(mode === "session" && !isRemoteSession
+            ? {
+                compactAction: {
+                  label: "Compact",
+                  disabledReason:
+                    phase === "compacting" || phase === "requested"
+                      ? "Compaction already in progress"
+                      : support === "unsupported"
+                        ? "This agent cannot compact from Lens"
+                        : null,
+                  run: () => {
+                    submitCompact("/compact", {});
+                  },
+                },
+                inspectBrief: () => {
+                  if (surfaceRole !== "side" && typeof ui.openAgentBrief === "function") {
+                    ui.openAgentBrief(displayTarget, sessionAuthority);
+                    return;
+                  }
+                  setBrief(displayTarget);
+                  setBriefFromChat(true);
+                },
+              }
+            : {}),
+          ...(mode === "thread"
+            ? {
+                channelFooter: {
+                  name: displayTarget,
+                  description: null,
+                },
+              }
+            : {}),
           ...(mode === "session" && !isRemoteSession
             ? { commands, onCompact: submitCompact, onCompactRefused: refuseCompact }
             : {}),
@@ -2992,6 +3198,67 @@ function makeLiveConversation(ui: NexusUi) {
                         </button>
                       </div>
                     ) : null}
+                    {mode === "session" && !isRemoteSession &&
+                    !linkedSourceBlocked &&
+                    !sessionUnretained &&
+                    (sessionLifecycleDisplay || sessionLifecycleAvail?.isOperatorStopped) ? (
+                      <div
+                        className="nx-banner nx-session-lifecycle-banner"
+                        data-tone={sessionLifecycleDisplay?.tone ?? "done"}
+                        role="status"
+                        data-testid="nexus-session-lifecycle-banner"
+                      >
+                        <span className="nx-banner-body">
+                          {sessionLifecycleDisplay?.detailLabel ?? "Stopped by operator"}
+                        </span>
+                        {sessionLifecycleAvail?.authorized &&
+                        typeof ui.runAgentLifecycleAction === "function" &&
+                        sessionAuthority &&
+                        sessionLifecycleOp &&
+                        isActiveLifecyclePhase(sessionLifecycleOp.phase) &&
+                        sessionLifecycleOp.action === "restart" &&
+                        sessionLifecycleAvail.canStop ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const targetMember = laneMember ?? {
+                                agentId: sessionAuthority.agentId,
+                                sessionId: sessionAuthority.sessionId,
+                                kind: "agent",
+                                agent: "agent",
+                                name: displayTarget,
+                              };
+                              void ui
+                                .runAgentLifecycleAction(targetMember, "stop")
+                                .catch(() => undefined);
+                            }}
+                          >
+                            Stop
+                          </button>
+                        ) : sessionLifecycleAvail?.authorized &&
+                          typeof ui.runAgentLifecycleAction === "function" &&
+                          sessionAuthority &&
+                          sessionLifecycleAvail.canResume ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const targetMember = laneMember ?? {
+                                agentId: sessionAuthority.agentId,
+                                sessionId: sessionAuthority.sessionId,
+                                kind: "agent",
+                                agent: "agent",
+                                name: displayTarget,
+                              };
+                              void ui
+                                .runAgentLifecycleAction(targetMember, "resume")
+                                .catch(() => undefined);
+                            }}
+                          >
+                            Resume
+                          </button>
+                        ) : null}
+                      </div>
+                    ) : null}
                     {visibleBanners.map(({ banner, dismissKeys }) => {
                       switch (banner.kind) {
                         case "dm-recipient-unavailable":
@@ -3388,6 +3655,10 @@ export function makeThreadBriefSurface(ui: NexusUi) {
       typeof params.gatewayUrl === "string" && params.gatewayUrl
         ? params.gatewayUrl
         : undefined;
+    const threadId =
+      typeof params.threadId === "string" && params.threadId
+        ? params.threadId
+        : undefined;
     useEffect(() => {
       const onParams = (event: Event) => {
         if (event instanceof CustomEvent && event.detail) {
@@ -3401,7 +3672,12 @@ export function makeThreadBriefSurface(ui: NexusUi) {
     if (!target) return null;
     return (
       <div className="nx-side" data-testid="nexus-thread-brief-surface">
-        <ThreadBrief ui={ui} name={target} gatewayUrl={gatewayUrl} />
+        <ThreadBrief
+          ui={ui}
+          name={target}
+          gatewayUrl={gatewayUrl}
+          threadId={threadId}
+        />
       </div>
     );
   };

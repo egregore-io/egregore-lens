@@ -24,7 +24,9 @@ import {
   X,
 } from "lucide-react";
 import { Identicon } from "@/ui/design/primitives";
+import { JobRoleIcon, jobRoleColorVar } from "@/ui/design/patterns/badges/jobRoleVisuals";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
+import { resolveJobRole, useJobRoles } from "@/stores/workbench/appChrome/jobRolesSettings";
 import {
   openScopedPeekSession,
   scopedPeekKey,
@@ -165,6 +167,8 @@ export function AgentPeekCard({
     return {
       name: staticState.data.name,
       harness: staticState.data.harness,
+      jobRole: staticState.data.jobRole ?? null,
+      authRole: staticState.data.authRole ?? null,
       state: staticState.data.state,
       work: staticState.data.work,
       messages: staticState.data.messages ?? [],
@@ -172,6 +176,8 @@ export function AgentPeekCard({
   }, [session, staticState]);
 
   const data = liveSnapshot ?? fallbackSnapshot;
+  const jobRoles = useJobRoles();
+  const resolvedJobRole = resolveJobRole(jobRoles, data?.jobRole);
   const fallbackName = target.reference.value;
 
   const subscribeDraft = useCallback(
@@ -470,6 +476,25 @@ export function AgentPeekCard({
           ) : null}
         </div>
       </div>
+
+      {resolvedJobRole ? (
+        <div className="lens-agent-peek-roles" data-testid="agent-peek-roles-meta">
+          <span className="lens-agent-peek-role-item">
+            <span className="lens-agent-peek-role-key">Job role</span>
+            <span
+              className="lens-agent-peek-role-dot"
+              style={{ backgroundColor: jobRoleColorVar(resolvedJobRole.color) }}
+              aria-hidden="true"
+            />
+            <JobRoleIcon
+              icon={resolvedJobRole.icon}
+              size={11}
+              style={{ color: jobRoleColorVar(resolvedJobRole.color) }}
+            />
+            <span className="lens-agent-peek-role-val">{resolvedJobRole.label}</span>
+          </span>
+        </div>
+      ) : null}
 
       {!expanded ? (
         <>

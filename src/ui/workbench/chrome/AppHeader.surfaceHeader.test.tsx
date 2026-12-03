@@ -273,6 +273,47 @@ describe("C36 descriptor through AppHeader", () => {
     expect(view.container.textContent).not.toContain("late first provider");
     expect(firstDispose).toHaveBeenCalledTimes(1);
   });
+
+  it("retires a previous right-rail inspector when a different Brief inspector opens", async () => {
+    let probe: Probe | null = null;
+    render(
+      <Shell onProbe={(next) => { probe = next; }}>
+        <AppHeader />
+      </Shell>,
+    );
+    let agentBriefId = "";
+    let threadBriefId = "";
+    act(() => {
+      agentBriefId = probe!.layout.openSurface({
+        kind: "extension",
+        regionAffinity: "right",
+        placement: "tab",
+        presentation: "inspector",
+        extensionId: "lens.nexus",
+        extensionSurfaceId: "nexus-agent-brief",
+        surfaceId: "ext:nexus-agent-brief",
+        title: "Theo",
+      });
+    });
+    expect(probe!.layout.state.regions.right.activeSurfaceId).toBe(agentBriefId);
+    act(() => {
+      threadBriefId = probe!.layout.openSurface({
+        kind: "extension",
+        regionAffinity: "right",
+        placement: "tab",
+        presentation: "inspector",
+        extensionId: "lens.nexus",
+        extensionSurfaceId: "nexus-thread-brief",
+        surfaceId: "ext:nexus-thread-brief",
+        title: "#core-leads",
+      });
+    });
+    await waitFor(() => {
+      expect(probe!.layout.state.surfaces[agentBriefId]).toBeUndefined();
+      expect(probe!.layout.state.surfaces[threadBriefId]).toBeDefined();
+      expect(probe!.layout.state.regions.right.activeSurfaceId).toBe(threadBriefId);
+    });
+  });
 });
 
 describe("T-883: a split main keeps its panes' row buttons pressable", () => {

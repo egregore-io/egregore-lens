@@ -1,0 +1,354 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  addRoleJob,
+  addRoleSkill,
+  createRoleJob,
+  readProjectRoles,
+  resetJobRolesStoreForTest,
+  resetProjectRolesStoreForTest,
+  readJobRoles,
+  type RoleAgentDriver,
+} from "@/ui/extensions/host";
+import type { ProjectSkillFile } from "@/ui/extensions/host";
+import { RolesView } from "./RolesView";
+import type { RolesAgent } from "./RolesAgents";
+
+const files = new Map<string, ProjectSkillFile>();
+const bodies = new Map<string, string>();
+
+// Skill files reach the tab through the extension host (the Projects runtime
+// port); only those three reads and writes are replaced here.
+vi.mock("@/ui/extensions/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/ui/extensions/host")>()),
+  readProjectSkillFile: vi.fn(async (project_id: string, name: string) =>
+    files.get(name) ?? { project_id, name, path: `/p/${name}/SKILL.md`, exists: false, body: "", versions: [] }),
+  readProjectSkillFileVersion: vi.fn(async (project_id: string, name: string, version_id: string) =>
+    ({ project_id, name, version_id, body: bodies.get(version_id) ?? "" })),
+  saveProjectSkillFile: vi.fn(async (project_id: string, name: string, body: string, base: string | null) => {
+    const current = files.get(name);
+    const seq = (current?.versions[0]?.seq ?? 0) + 1;
+    if ((current?.versions[0]?.id ?? null) !== base) throw new Error("stale");
+    const id = `v${seq}`;
+    bodies.set(id, body);
+    const next: ProjectSkillFile = {
+      project_id, name, path: `/p/${name}/SKILL.md`, exists: true, body,
+      versions: [{ id, seq, at: Date.now(), by: "earl", size: body.length }, ...(current?.versions ?? [])],
+    };
+    files.set(name, next);
+    return next;
+  }),
+}));
+
+const P = "lens";
+const GW = "http://127.0.0.1:7777";
+
+const AGENTS: RolesAgent[] = [
+  { agentId: "a-trisha", name: "trisha", gatewayUrl: GW, jobRole: "pm", activity: "idle", online: true },
+  { agentId: "a-quill", name: "quill", gatewayUrl: GW, jobRole: "builder-ui", activity: "working", online: true },
+  { agentId: "a-pliny", name: "Pliny", gatewayUrl: null, jobRole: null, activity: null, online: true },
+];
+
+function makeDriver(): RoleAgentDriver & { setJobRole: ReturnType<typeof vi.fn>; sendNote: ReturnType<typeof vi.fn> } {
+  return {
+    setJobRole: vi.fn(async () => undefined),
+    sendNote: vi.fn(async () => ({ status: "accepted" as const })),
+    listSkills: vi.fn(async () => [
+      { name: "code-review", description: "Review a diff" },
+      { name: "board-pm", description: "Keep the board current" },
+      { name: "nexus-bus", description: "Read and send on the bus" },
+    ]),
+    listProjectJobs: vi.fn(async () => [
+      { name: "recorder-disk-check", kind: "routine" as const, when: "weekly", summary: "Check recordings", target: "trisha" },
+      { name: "nightly-build", kind: "routine" as const, when: "daily 02:00", summary: "Build", target: null },
+    ]),
+  };
+}
+
+function renderView(driver: RoleAgentDriver | null = makeDriver(), agents = AGENTS) {
+  return render(<RolesView projectId={P} projectName="Lens" agents={agents} driver={driver} by="Earl" />);
+}
+
+function nav() {
+  return screen.getByRole("navigation", { name: "Roles" });
+}
+
+describe("Roles tab", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    resetJobRolesStoreForTest();
+    resetProjectRolesStoreForTest();
+    files.clear();
+    bodies.clear();
+  });
+  afterEach(() => {
+    cleanup();
+    window.localStorage.clear();
+  });
+
+  it("lists Base skill, Agents and the nine roles, with holder counts (R-001)", async () => {
+    renderView();
+    const list = nav();
+    expect(within(list).getByRole("button", { name: /Base skill\s*3/ })).toBeTruthy();
+    expect(within(list).getByRole("button", { name: /Agents\s*1 no role/ })).toBeTruthy();
+    for (const role of readJobRoles()) expect(within(list).getByRole("button", { name: new RegExp(`^${role.label}`) })).toBeTruthy();
+    expect(within(list).getByRole("button", { name: /^PM\s*1$/ })).toBeTruthy();
+    await screen.findByText(/lens-projects\/SKILL.md/, { selector: "span" });
+  });
+
+  it("an agent with no role is sent the base skill only, as one Load skills line (R-012, R-014)", async () => {
+    renderView();
+    const line = screen.getByTestId("roles-boot-line");
+    expect(line.textContent).toBe("Load skills: lens-projects, nexus-bus, lens-commands");
+    await screen.findByText(/not saved yet/);
+  });
+
+  it("the base skill file is read, edited and saved as a version with a red/green diff (R-007, R-011)", async () => {
+    renderView();
+    await screen.findByText(/not saved yet/);
+    fireEvent.click(screen.getByRole("tab", { name: "Edit" }));
+    const editor = screen.getByLabelText("Edit lens-projects/SKILL.md") as HTMLTextAreaElement;
+    expect(editor.value).toMatch(/^---\nname: lens-projects/);
+    fireEvent.change(editor, { target: { value: "first\nkeep\n" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    const updated = await screen.findByRole("button", { name: /updated .* by earl/ });
+    fireEvent.click(screen.getByRole("tab", { name: "Edit" }));
+    fireEvent.change(screen.getByLabelText("Edit lens-projects/SKILL.md"), { target: { value: "second\nkeep\n" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(files.get("lens-projects")?.versions).toHaveLength(2));
+    fireEvent.click(updated);
+    const strip = await screen.findByRole("tablist", { name: "Versions" });
+    expect(within(strip).getAllByRole("tab").map((t) => t.textContent)).toEqual([
+      expect.stringMatching(/^v2/),
+      expect.stringMatching(/^v1/),
+    ]);
+    const diff = await screen.findByLabelText("Changes in this version");
+    const lines = [...diff.querySelectorAll("[data-kind]")].map((el) => `${el.getAttribute("data-kind")}:${el.textContent}`);
+    expect(lines).toEqual(["del:- first", "add:+ second", "same:  keep", "same:  "]);
+  });
+
+  it("adds and removes skills every agent preloads, from the skill library (R-008)", async () => {
+    renderView();
+    fireEvent.click(await screen.findByRole("button", { name: "Add skill" }));
+    const pop = await screen.findByLabelText("Preload a skill");
+    await within(pop).findByText("code-review");
+    expect(within(pop).queryByText("nexus-bus")).toBeNull();
+    fireEvent.click(within(pop).getByText("code-review"));
+    expect(readProjectRoles(P).baseSkills).toEqual(["nexus-bus", "lens-commands", "code-review"]);
+    fireEvent.click(screen.getByRole("button", { name: "Stop preloading nexus-bus" }));
+    expect(readProjectRoles(P).baseSkills).toEqual(["lens-commands", "code-review"]);
+    expect(screen.getByTestId("roles-boot-line").textContent).toBe("Load skills: lens-projects, lens-commands, code-review");
+  });
+
+  it("a role page: role file locked, per-project skills, boot line, holders (R-009, R-010)", async () => {
+    renderView();
+    fireEvent.click(within(nav()).getByRole("button", { name: /^PM/ }));
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toContain("PM");
+    expect(screen.getByText("A role never limits what an agent can do. It only preloads these skills.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Add skill" }));
+    fireEvent.click(await within(await screen.findByLabelText("Preload a skill")).findByText("board-pm"));
+    expect(readProjectRoles(P).roles.pm.skills).toEqual(["board-pm"]);
+    expect(screen.getByTestId("roles-boot-line").textContent).toBe(
+      "Load skills: lens-projects, nexus-bus, lens-commands, role-pm, board-pm",
+    );
+    expect(screen.getByLabelText("Skills this role preloads in Lens").textContent).toContain("role-pm");
+    expect(await screen.findByText("role-pm/SKILL.md")).toBeTruthy();
+    expect(screen.getByText("trisha", { selector: ".lens-roles-who-agent" })).toBeTruthy();
+  });
+
+  it("adds a role, renames it in place, changes icon and colour, deletes it and resets (R-002 to R-006)", async () => {
+    const driver = makeDriver();
+    renderView(driver);
+    fireEvent.click(screen.getByRole("button", { name: "Add a role" }));
+    const input = (await screen.findByLabelText("Role name")) as HTMLInputElement;
+    expect(input.value).toBe("New role");
+    fireEvent.change(input, { target: { value: "Scribe" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(readJobRoles().map((r) => r.label)).toContain("Scribe");
+    const scribe = readJobRoles().find((r) => r.label === "Scribe")!;
+    fireEvent.click(screen.getByRole("button", { name: "Change Scribe's icon and colour" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Blue colour" }));
+    fireEvent.click(screen.getByRole("button", { name: "Wrench icon" }));
+    expect(readJobRoles().find((r) => r.id === scribe.id)).toMatchObject({ color: "blue", icon: "wrench" });
+
+    // Renaming keeps the id.
+    fireEvent.click(within(nav()).getByRole("button", { name: /^PM/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Rename PM" }));
+    const rename = screen.getByLabelText("Role name");
+    fireEvent.change(rename, { target: { value: "Lead" } });
+    fireEvent.keyDown(rename, { key: "Enter" });
+    expect(readJobRoles().find((r) => r.id === "pm")?.label).toBe("Lead");
+
+    // Deleting a held role leaves its agents with no role.
+    fireEvent.click(screen.getByRole("button", { name: /Delete/ }));
+    await screen.findByText("Deleted Lead. trisha now has no role.");
+    expect(driver.setJobRole).toHaveBeenCalledWith({ agentId: "a-trisha", name: "trisha", gatewayUrl: GW }, null, { expected: "pm" });
+    expect(driver.sendNote).not.toHaveBeenCalled();
+    expect(readJobRoles().some((r) => r.id === "pm")).toBe(false);
+
+    fireEvent.click(screen.getByRole("button", { name: "Reset to the nine defaults" }));
+    expect(readJobRoles().map((r) => r.id)).toEqual([
+      "pm", "designer", "builder-backend", "builder-ui", "reviewer", "evaluator", "integrator", "researcher", "assistant",
+    ]);
+  });
+
+  it("role jobs: add from Jobs, create one, each/one agent, remove keeps it in Jobs (R-020 to R-022, R-027)", async () => {
+    renderView();
+    fireEvent.click(within(nav()).getByRole("button", { name: /^Reviewer/ }));
+    expect(screen.getByText("This role brings no jobs.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Add job" }));
+    const pop = await screen.findByLabelText("Add from Jobs");
+    fireEvent.click(await within(pop).findByText("nightly-build"));
+    expect(readProjectRoles(P).roles.reviewer.jobs).toEqual([{ name: "nightly-build", run: "each" }]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Add job" }));
+    fireEvent.click(await screen.findByText("Create a job…"));
+    fireEvent.change(screen.getByLabelText("Job name"), { target: { value: "Review requested" } });
+    fireEvent.click(screen.getByRole("radio", { name: "Notice" }));
+    fireEvent.change(screen.getByLabelText("Trigger"), { target: { value: "when a card enters In Review" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    expect(readProjectRoles(P).roles.reviewer.jobs.map((j) => j.name)).toEqual(["nightly-build", "review-requested"]);
+
+    const rows = screen.getByLabelText("Jobs this role brings in Lens");
+    expect(within(rows).getByText("when a card enters In Review")).toBeTruthy();
+    const who = within(rows).getByRole("group", { name: "Who runs review-requested" });
+    expect(within(who).getByRole("button", { name: "Each agent" }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(within(who).getByRole("button", { name: "One agent" }));
+    expect(readProjectRoles(P).roles.reviewer.jobs[1].run).toBe("one");
+
+    fireEvent.click(within(rows).getByRole("button", { name: "Stop bringing review-requested" }));
+    expect(readProjectRoles(P).roles.reviewer.jobs.map((j) => j.name)).toEqual(["nightly-build"]);
+    expect(readProjectRoles(P).jobs.map((j) => j.name)).toContain("review-requested");
+  });
+
+  it("agents list: each agent's role, exactly what it loads, role jobs and own jobs (R-013, R-024, R-026)", async () => {
+    addRoleSkill(P, "pm", "board-pm");
+    createRoleJob(P, "pm", { name: "check-reviews", kind: "routine", when: "every hour" });
+    addRoleJob(P, "pm", "nightly-build");
+    act(() => undefined);
+    renderView();
+    fireEvent.click(within(nav()).getByRole("button", { name: /^Agents/ }));
+    const trisha = screen.getByTestId("roles-agent-a-trisha");
+    expect(within(trisha).getByLabelText("trisha loads").textContent).toBe(
+      "lens-projects · nexus-bus · lens-commands · role-pm · board-pm",
+    );
+    await waitFor(() => expect(within(trisha).getByLabelText("trisha jobs").textContent).toContain("recorder-disk-check · own"));
+    expect(within(trisha).getByLabelText("trisha jobs").textContent).toContain("check-reviews");
+    const pliny = screen.getByTestId("roles-agent-a-pliny");
+    expect(within(pliny).getByLabelText("Pliny loads").textContent).toBe("lens-projects · nexus-bus · lens-commands");
+    expect(within(pliny).getByRole("button", { name: "Role for Pliny: No role" })).toBeTruthy();
+  });
+
+  it("switching a role confirms skills and jobs, sends one note, records the change (R-015 to R-017, R-023, R-025)", async () => {
+    addRoleSkill(P, "pm", "board-pm");
+    addRoleSkill(P, "reviewer", "code-review");
+    createRoleJob(P, "pm", { name: "check-reviews", kind: "routine", when: "every hour" });
+    createRoleJob(P, "reviewer", { name: "review-requested", kind: "notice", when: "when a card enters In Review" });
+    const driver = makeDriver();
+    renderView(driver);
+    fireEvent.click(within(nav()).getByRole("button", { name: /^Agents/ }));
+    await waitFor(() => expect(driver.listProjectJobs).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole("button", { name: "Role for trisha: PM" }));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Reviewer/ }));
+    const dialog = await screen.findByRole("dialog", { name: "trisha: PM → Reviewer" });
+    expect(dialog.getAttribute("aria-modal")).toBe("true");
+    expect(within(dialog).getByRole("heading", { name: "trisha: PM → Reviewer" })).toBeTruthy();
+    expect(within(dialog).getByText("Nothing trisha can do changes. Only what is loaded for it.")).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: "Cancel" })).toBeTruthy();
+    const skills = within(dialog).getByRole("list", { name: "Skills" });
+    const marks = [...skills.querySelectorAll("li")].map((li) => li.textContent);
+    expect(marks).toEqual(["−role-pm", "−board-pm", "+role-reviewer", "+code-review", "=lens-projects", "=nexus-bus", "=lens-commands"]);
+    const jobs = [...within(dialog).getByRole("list", { name: "Jobs" }).querySelectorAll("li")].map((li) => li.textContent);
+    expect(jobs).toEqual([
+      "−check-reviewsevery hour",
+      "+review-requestedwhen a card enters In Review",
+      "=recorder-disk-checkown job, stays",
+    ]);
+    expect(within(dialog).getByTestId("roles-switch-note").textContent).toBe(
+      "You're now Reviewer. Load skills: lens-projects, nexus-bus, lens-commands, role-reviewer, code-review",
+    );
+    expect(within(dialog).getByText("trisha is idle. The note arrives now.")).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Switch role" }));
+    await screen.findByText("trisha is now Reviewer.");
+    expect(driver.setJobRole).toHaveBeenCalledTimes(1);
+    expect(driver.setJobRole).toHaveBeenCalledWith({ agentId: "a-trisha", name: "trisha", gatewayUrl: GW }, "reviewer", { expected: "pm" });
+    expect(driver.sendNote.mock.calls[0][0]).toEqual({ agentId: "a-trisha", name: "trisha", gatewayUrl: GW });
+    expect(driver.sendNote).toHaveBeenCalledTimes(1);
+    const recent = screen.getByLabelText("Recent role changes");
+    expect(within(recent).getByText("trisha: PM → Reviewer")).toBeTruthy();
+    expect(recent.textContent).toContain("by Earl");
+  });
+
+  it("a working agent gets the note after its turn; without the Nexus plugin nothing can be switched", async () => {
+    renderView(null);
+    fireEvent.click(within(nav()).getByRole("button", { name: /^Agents/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Role for quill: Builder UI" }));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /No role/ }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("quill is working. The note arrives after its current turn.")).toBeTruthy();
+    expect(within(dialog).getByTestId("roles-switch-note").textContent).toBe(
+      "You no longer have a role. Load skills: lens-projects, nexus-bus, lens-commands",
+    );
+    expect((within(dialog).getByRole("button", { name: "Switch role" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("an unconfirmed note is not undone; the operator is told and the change says so", async () => {
+    const driver = makeDriver();
+    driver.sendNote.mockResolvedValue({ status: "unknown", reason: "no receipt" });
+    renderView(driver);
+    fireEvent.click(within(nav()).getByRole("button", { name: /^Agents/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Role for trisha: PM" }));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Reviewer/ }));
+    fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Switch role" }));
+    const status = await screen.findByRole("status");
+    expect(status.textContent).toMatch(/trisha is now Reviewer\. .*could not confirm the note .*It may have arrived/);
+    expect(driver.setJobRole).toHaveBeenCalledTimes(1);
+    expect(screen.getByLabelText("Recent role changes").textContent).toContain("note not confirmed");
+  });
+
+  it("the switch is a centred modal over the Agents page; Cancel and Escape close it without a change", async () => {
+    const driver = makeDriver();
+    const { container } = renderView(driver);
+    fireEvent.click(within(nav()).getByRole("button", { name: /^Agents/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Role for trisha: PM" }));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Reviewer/ }));
+    const dialog = await screen.findByRole("dialog", { name: "trisha: PM → Reviewer" });
+    // Portalled out of the Agents page onto a dimmed backdrop.
+    expect(container.contains(dialog)).toBe(false);
+    expect(dialog.parentElement?.classList.contains("lens-roles-dialog-backdrop")).toBe(true);
+    expect(dialog.classList.contains("lens-roles-dialog")).toBe(true);
+    // The Agents page stays rendered behind it.
+    expect(screen.getByRole("list", { name: "Agents" })).toBeTruthy();
+    // Skills, Jobs and the note scroll in the body; Cancel and Switch sit in the footer that never scrolls.
+    const body = dialog.querySelector(".lens-roles-dialog-body") as HTMLElement;
+    const foot = dialog.querySelector(".lens-roles-dialog-foot") as HTMLElement;
+    expect(within(body).getByRole("list", { name: "Skills" })).toBeTruthy();
+    expect(within(foot).getByRole("button", { name: "Cancel" })).toBeTruthy();
+    expect(within(foot).getByRole("button", { name: "Switch role" })).toBeTruthy();
+    // Switch role is the primary action; Cancel stays quiet, so the two never look alike.
+    expect(within(foot).getByRole("button", { name: "Switch role" }).getAttribute("data-lens-variant")).toBe("primary");
+    expect(within(foot).getByRole("button", { name: "Cancel" }).getAttribute("data-lens-variant")).toBe("quiet");
+
+    fireEvent.click(within(foot).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    fireEvent.click(screen.getByRole("button", { name: "Role for trisha: PM" }));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Reviewer/ }));
+    const again = await screen.findByRole("dialog", { name: "trisha: PM → Reviewer" });
+    fireEvent.keyDown(within(again).getByRole("button", { name: "Cancel" }), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(driver.setJobRole).not.toHaveBeenCalled();
+    expect(driver.sendNote).not.toHaveBeenCalled();
+  });
+
+  it("an agent whose project link names no Gateway cannot be switched", async () => {
+    renderView();
+    fireEvent.click(within(nav()).getByRole("button", { name: /^Agents/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Role for Pliny: No role" }));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Reviewer/ }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/Pliny's project link names no Gateway/)).toBeTruthy();
+    expect((within(dialog).getByRole("button", { name: "Switch role" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+});

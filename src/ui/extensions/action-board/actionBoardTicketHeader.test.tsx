@@ -12,6 +12,7 @@ vi.mock("@/ui/extensions/host", async (load) => ({
   useOpenTaskTabReplacing: () => openInRail,
 }));
 
+import { registerOverlayHostMount } from "@/ui/extensions/host";
 import { ticketHeaderDeclaration } from "./actionBoardTicketHeader";
 import {
   closeTicketPopupToOrigin,
@@ -19,7 +20,6 @@ import {
   keepTicketTabOpen,
   openTicketPopup,
   readTicketPopup,
-  registerTicketPopupHost,
   resetTicketOpenForTest,
   useOpenTicket,
 } from "./actionBoardTicketOpen";
@@ -45,14 +45,16 @@ const ticket = {
 } as unknown as ActionItem;
 
 describe("the ticket's header items", () => {
-  it("number and status ring as identity; title, assignee, priority and Edit as items", () => {
+  it("number and status ring as identity; assignee, priority and Edit as items; the title only as the heading", () => {
     const onEdit = vi.fn();
     const decl = ticketHeaderDeclaration({ task: ticket, onEdit });
     expect(decl.identity?.title).toBe("T-156");
     expect(decl.identity?.mark).toBeTruthy();
     expect(decl.link).toBe("T-156");
     const ids = decl.items?.map((item) => item.id);
-    expect(ids).toEqual(["title", "assignee", "priority", "edit"]);
+    // Gate 2 fix 7: the dialog showed the title twice; the header line no longer carries it.
+    expect(ids).toEqual(["assignee", "priority", "edit"]);
+    expect(decl.items!.some((item) => item.label === ticket.title)).toBe(false);
     const assignee = decl.items!.find((item) => item.id === "assignee")!;
     expect(assignee).toMatchObject({ label: "neon", display: "chip" });
     expect(decl.items!.find((item) => item.id === "priority")).toMatchObject({ label: "urgent", tone: "danger" });
@@ -74,6 +76,15 @@ describe("the ticket's header items", () => {
     expect(decl.items!.some((item) => /pop out|dock/i.test(item.label))).toBe(false);
   });
 
+  it("adds Dock in right rail as an icon tool only when the pop-up supplies it", () => {
+    expect(ticketHeaderDeclaration({ task: ticket, onEdit: () => {} }).items!.some((item) => item.id === "dock")).toBe(false);
+    const dock = vi.fn();
+    const item = ticketHeaderDeclaration({ task: ticket, onEdit: () => {}, dock }).items!.find((entry) => entry.id === "dock");
+    expect(item).toMatchObject({ label: "Dock in right rail", kind: "tool", display: "icon" });
+    item!.onSelect!();
+    expect(dock).toHaveBeenCalledOnce();
+  });
+
   it("includes Go to Action Board tool item only when goToActionBoard is supplied", () => {
     const withoutBoard = ticketHeaderDeclaration({ task: ticket, onEdit: () => {} });
     expect(withoutBoard.items!.some((item) => item.id === "go-to-board")).toBe(false);
@@ -89,21 +100,31 @@ describe("the ticket's header items", () => {
 
 describe("closing the pop-out puts the ticket back where it came from", () => {
   it("from the rail: the rail tab opens again with the ticket", () => {
-    registerTicketPopupHost("board");
-    const origin = { surfaceId: "rail-tab", focus: vi.fn() };
-    openTicketPopup(ticket, origin);
-    expect(readTicketPopup()).toMatchObject({ taskId: "t156", origin });
-    act(() => closeTicketPopupToOrigin(readTicketPopup()!));
-    expect(origin.focus).toHaveBeenCalledOnce();
-    expect(readTicketPopup()).toBeNull();
+    registerTicketPopupOverlay();
+    const release = registerOverlayHostMount();
+    try {
+      const origin = { surfaceId: "rail-tab", focus: vi.fn() };
+      openTicketPopup(ticket, origin);
+      expect(readTicketPopup()).toMatchObject({ taskId: "t156", origin });
+      act(() => closeTicketPopupToOrigin(readTicketPopup()!));
+      expect(origin.focus).toHaveBeenCalledOnce();
+      expect(readTicketPopup()).toBeNull();
+    } finally {
+      release();
+    }
   });
 
   it("from the board (Ctrl+click): it just closes", () => {
-    registerTicketPopupHost("board");
-    openTicketPopup(ticket);
-    act(() => closeTicketPopupToOrigin(readTicketPopup()!));
-    expect(openInRail).not.toHaveBeenCalled();
-    expect(readTicketPopup()).toBeNull();
+    registerTicketPopupOverlay();
+    const release = registerOverlayHostMount();
+    try {
+      openTicketPopup(ticket);
+      act(() => closeTicketPopupToOrigin(readTicketPopup()!));
+      expect(openInRail).not.toHaveBeenCalled();
+      expect(readTicketPopup()).toBeNull();
+    } finally {
+      release();
+    }
   });
 });
 
@@ -124,31 +145,79 @@ function renderHookOpen() {
   return renderHook(() => useOpenTicket({ items: [ticket] }));
 }
 
-// --- The pop-up wears the frame: close only, no Dock, Esc returns -----------
+// --- The pop-up wears the frame: Dock in right rail and close; Esc returns --
 
-vi.mock("./ActionBoardSurface", () => ({
-  ActionBoardTicketDetail: ({ taskId }: { taskId: string }) => <div data-testid="ticket-body">{taskId}</div>,
-}));
+// The ticket body stands in for the real one; like it, it draws the frame's Dock when the pop-up offers one.
+vi.mock("./ActionBoardSurface", async () => {
+  const { useContext } = await import("react");
+  const { TicketFrameControls } = await import("./actionBoardTicketHeader");
+  return {
+    ActionBoardTicketDetail: ({ taskId }: { taskId: string }) => {
+      const frame = useContext(TicketFrameControls);
+      return (
+        <div data-testid="ticket-body">
+          {taskId}
+          {frame?.dock ? <button type="button" onClick={frame.dock}>Dock in right rail</button> : null}
+        </div>
+      );
+    },
+  };
+});
 
-import { ActionBoardTicketPopupHost } from "./ActionBoardTicketPopup";
+import { OverlayHost } from "@/ui/workbench/overlays/OverlayHost";
+import { registerTicketPopupOverlay } from "./ActionBoardTicketPopup";
 
 describe("the pop-up", () => {
-  it("has the frame's close and no dock; close returns it to the rail it came from", async () => {
-    render(<ActionBoardTicketPopupHost />);
+  // v27 (C-119) draws "Dock in right rail" on the ticket dialog; it replaces the earlier "no Dock" rule.
+  it("has the frame's close and Dock in right rail; close returns it to the rail it came from", async () => {
+    registerTicketPopupOverlay();
+    render(<OverlayHost />);
     const origin = { surfaceId: "rail-tab", focus: vi.fn() };
     act(() => void openTicketPopup(ticket, origin));
     const dialog = await screen.findByRole("dialog");
     const row = dialog.querySelector<HTMLElement>('[data-surface-frame-row="overlay"]')!;
     expect(row).toBeTruthy();
     expect(within(row).getByText("T-156")).toBeTruthy();
-    expect(within(dialog).queryByRole("button", { name: /dock/i })).toBeNull();
+    expect(within(dialog).getByRole("button", { name: "Dock in right rail" })).toBeTruthy();
     fireEvent.click(within(row).getByRole("button", { name: /close/i }));
     expect(origin.focus).toHaveBeenCalledOnce();
     expect(readTicketPopup()).toBeNull();
   });
 
+  it("Dock in right rail returns a pop-up to the rail tab it came from", async () => {
+    registerTicketPopupOverlay();
+    render(<OverlayHost />);
+    const origin = { surfaceId: "rail-tab", focus: vi.fn() };
+    act(() => void openTicketPopup(ticket, origin));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Dock in right rail" }));
+    expect(origin.focus).toHaveBeenCalledOnce();
+    expect(readTicketPopup()).toBeNull();
+    expect(openInRail).not.toHaveBeenCalled();
+  });
+
+  it("Dock in right rail opens a pop-up with no tab of its own in the board's rail tab", async () => {
+    registerTicketPopupOverlay();
+    render(<OverlayHost />);
+    renderHookOpen();
+    act(() => void openTicketPopup(ticket));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Dock in right rail" }));
+    expect(openInRail).toHaveBeenLastCalledWith("T-156", null);
+    expect(readTicketPopup()).toBeNull();
+  });
+
+  it("offers no Dock where there is no rail to dock into", async () => {
+    registerTicketPopupOverlay();
+    render(<OverlayHost />);
+    act(() => void openTicketPopup(ticket));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).queryByRole("button", { name: /dock/i })).toBeNull();
+  });
+
   it("Esc closes it back the same way", async () => {
-    render(<ActionBoardTicketPopupHost />);
+    registerTicketPopupOverlay();
+    render(<OverlayHost />);
     const origin = { surfaceId: "rail-tab", focus: vi.fn() };
     act(() => void openTicketPopup(ticket, origin));
     await screen.findByRole("dialog");
@@ -157,7 +226,8 @@ describe("the pop-up", () => {
   });
 
   it("ignores a held close key reaching the popup until W is pressed again", async () => {
-    render(<ActionBoardTicketPopupHost />);
+    registerTicketPopupOverlay();
+    render(<OverlayHost />);
     const origin = { surfaceId: "rail-tab", focus: vi.fn() };
     act(() => void openTicketPopup(ticket, origin));
     const dialog = await screen.findByRole("dialog");

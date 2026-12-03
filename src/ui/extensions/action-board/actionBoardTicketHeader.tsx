@@ -1,10 +1,11 @@
 // The ticket's INDIVIDUAL header (docs/contracts/surface-frame.md; surface
 // header v2, screens 1, 3 and 8). The frame draws it in the rail tab and in
-// the pop-up: status ring and number as identity, then the title (it leaves
-// first when narrow), the assignee chip, the priority and Edit. Pop out is
-// the frame's control; the ticket supplies only what it does.
+// the pop-up: status ring and number as identity, then the assignee chip,
+// the priority and the actions. The title is not in this line: the ticket
+// shows it once, as its heading (gate 2 fix 7). Pop out is the frame's
+// control; the ticket supplies only what it does.
 import { createContext, type ReactNode } from "react";
-import { ArrowUpRight, Clock, Pencil, User } from "lucide-react";
+import { ArrowUpRight, Clock, PanelRight, Pencil, User } from "lucide-react";
 import { Identicon } from "@/ui/design/primitives";
 import type { SurfaceHeaderDeclaration } from "@/ui/workbench/frame/surfaceHeader";
 import { actionDisplayTitle, assigneeLabel, type ActionItem } from "./actionBoardModel";
@@ -16,6 +17,8 @@ export const TicketFrameControls = createContext<{
   popOut?: () => void;
   keepOpen?: { kept: boolean; onToggle: () => void };
   goToActionBoard?: () => void;
+  /** The pop-up's "Dock in right rail" (v27, C-119): back to its rail tab, or into the board's. */
+  dock?: () => void;
 } | null>(null);
 
 export function ticketHeaderDeclaration({
@@ -28,6 +31,7 @@ export function ticketHeaderDeclaration({
   popOut,
   keepOpen,
   goToActionBoard,
+  dock,
 }: {
   task: ActionItem;
   onEdit: () => void;
@@ -38,6 +42,7 @@ export function ticketHeaderDeclaration({
   popOut?: () => void;
   keepOpen?: { kept: boolean; onToggle: () => void };
   goToActionBoard?: () => void;
+  dock?: () => void;
 }): SurfaceHeaderDeclaration {
   const owner = assigneeLabel(task.assignee);
   const title = actionDisplayTitle(task);
@@ -47,7 +52,6 @@ export function ticketHeaderDeclaration({
       title: task.ref ?? title,
     },
     items: [
-      { id: "title", label: title, display: "text", fold: 1, grow: true },
       {
         id: "assignee",
         label: owner || "no owner",
@@ -68,6 +72,16 @@ export function ticketHeaderDeclaration({
       ...(age ? [{ id: "age", label: age.title, fold: 2, icon: <Clock aria-hidden="true" />,
         content: <span title={age.title}>{age.label}</span> }] : []),
       { id: "edit", disabled: editDisabled, label: "Edit ticket", kind: "tool", display: "icon", icon: <Pencil aria-hidden="true" />, onSelect: onEdit },
+      ...(dock
+        ? [{
+            id: "dock",
+            label: "Dock in right rail",
+            kind: "tool" as const,
+            display: "icon" as const,
+            icon: <PanelRight aria-hidden="true" />,
+            onSelect: dock,
+          }]
+        : []),
       ...(goToActionBoard
         ? [{
             id: "go-to-board",

@@ -17,6 +17,11 @@ import type {
 } from "@/runtime/types/workspace";
 import { FileViewer } from "@/ui/features/explorer/FileViewer";
 import {
+  clearRelocatedSnapshots,
+  markSurfaceSuspended,
+  saveRelocatedBinaryEditSnapshot,
+} from "@/stores/workbench/explorer";
+import {
   getFileEditorForPath,
   registerFileEditor,
   resetFileEditorsForTest,
@@ -856,13 +861,15 @@ describe("SlidesEditor Read mode", () => {
     fireEvent.click(screen.getByRole("button", { name: "125%" }));
     expect(screen.getByTestId("slides-canvas").getAttribute("data-zoom")).toBe("125");
 
-    // Speaker notes drawer opens and shows Read-only notes.
+    // Speaker notes drawer is open by default (v27 B-223) and toggles cleanly.
     const drawer = screen.getByTestId("slides-notes-drawer");
-    expect(drawer.classList.contains("is-open")).toBe(false);
-    fireEvent.click(screen.getByRole("button", { name: "Toggle speaker notes" }));
     expect(drawer.classList.contains("is-open")).toBe(true);
     expect(screen.getByTestId("slides-notes-hint").textContent).toBe("Read-only");
     expect(screen.getByTestId("slides-notes-read").textContent).toBe("Slide 1 opening notes.");
+    fireEvent.click(screen.getByRole("button", { name: "Toggle speaker notes" }));
+    expect(drawer.classList.contains("is-open")).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Toggle speaker notes" }));
+    expect(drawer.classList.contains("is-open")).toBe(true);
   });
 });
 
@@ -1416,7 +1423,8 @@ describe("SlidesEditor Edit mode", () => {
     );
     expect(screen.getByTestId("slides-nav-count").textContent).toBe("2 / 2");
     expect(screen.getByTestId("slides-canvas").getAttribute("data-zoom")).toBe("100");
-    expect(screen.getByTestId("slides-notes-drawer").classList.contains("is-open")).toBe(true);
+    // Toggling notes from the B-223 open default to closed must survive remount.
+    expect(screen.getByTestId("slides-notes-drawer").classList.contains("is-open")).toBe(false);
     expect(document.querySelectorAll(".sl-el").length).toBe(3);
     expect(
       document.querySelector<HTMLElement>(".sl-el.is-selected")?.getAttribute("data-path"),
@@ -2275,5 +2283,260 @@ describe("T-519 Bob hold controls — stage failure retention & export completen
       "Unstaged note typed right before tab hide",
     );
     mount2.unmount();
+  });
+
+  it.each(["ready", "inspecting", "host Save while inspecting"] as const)("acknowledges an already-staged blur draft on remount (%s)", async (phase) => {
+    clearSlidesViewStateCacheForTest();
+    const backend = createFakeSlidesBackend();
+    let releaseApply!: () => void;
+    let applyDispatched = false;
+    let holdInspect = false;
+    let releaseInspect!: () => void;
+    const gatedInvoke = asInvoke((async (verb: string, args: Record<string, unknown>) => {
+      if (verb === "apply_ops" && !applyDispatched) {
+        applyDispatched = true;
+        await new Promise<void>((resolve) => {
+          releaseApply = resolve;
+        });
+      }
+      if (verb === "inspect" && holdInspect) {
+        const inspected = await backend.invoke(verb, args);
+        await new Promise<void>((resolve) => {
+          releaseInspect = resolve;
+        });
+        return inspected;
+      }
+      return backend.invoke(verb, args);
+    }) as (...args: never[]) => unknown);
+    const deck = makeDeckFile("/decks/blur-stage-race.pptx");
+    let validateFn: (() => Promise<{ valid: boolean; errors?: readonly string[] }>) | null = null;
+    const binarySession: BinaryEditSession = {
+      grantId: "grant-blur-race",
+      stagedPath: "/tmp/staging/grant-blur-race.pptx",
+      sha256: "sha-blur-race",
+      sizeBytes: deck.size_bytes,
+    };
+
+    const renderEditor = () =>
+      render(
+        <SlidesEditor
+          file={deck}
+          visitId="visit-blur-race"
+          mode="edit"
+          dirty={false}
+          saving={false}
+          binarySession={binarySession}
+          onDirtyChange={vi.fn()}
+          onValidationErrorChange={vi.fn()}
+          onEditCapabilityChange={vi.fn()}
+          onStatusChange={vi.fn()}
+          registerBeforeSaveValidate={(fn) => {
+            validateFn = fn;
+          }}
+          registerDiscardHandler={vi.fn()}
+          registerExportPdfHandler={vi.fn()}
+          onOpenDefault={vi.fn()}
+          onRequestModeChange={vi.fn()}
+          invoke={gatedInvoke}
+        />,
+      );
+
+    // 1. Open notes, type a draft, then blur so staging dispatches while pane unmounts.
+    const mount1 = renderEditor();
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /Notes/i })).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Notes/i }));
+    const notesArea = await screen.findByLabelText("Speaker notes");
+    fireEvent.change(notesArea, {
+      target: { value: "Staged during hide" },
+    });
+    // Trigger blur (starts staging), wait until apply_ops is in flight, then unmount before it resolves.
+    fireEvent.blur(notesArea);
+    await waitFor(() => expect(applyDispatched).toBe(true));
+    mount1.unmount();
+    // Release the in-flight blur stage so it lands on the backend while hidden.
+    await act(async () => {
+      releaseApply();
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(backend.getStagedSlides()[0]?.notes).toBe("Staged during hide");
+    });
+    const applyCountAfterBlur = backend.calls.filter((c) => c.verb === "apply_ops").length;
+    expect(applyCountAfterBlur).toBe(1);
+
+    // 2. Remount on the same grant: inspect reconciles the cached draft against the
+    //    already-staged slide notes instead of scheduling a duplicate restage.
+    holdInspect = phase !== "ready";
+    if (phase === "host Save while inspecting") {
+      const surfaceId = "review-pending-slides-inspect";
+      markSurfaceSuspended(surfaceId);
+      saveRelocatedBinaryEditSnapshot(surfaceId, {
+        ...binarySession,
+        path: deck.path,
+        visitId: "visit-blur-race",
+        dirty: true,
+        editCount: 1,
+        confirmingSave: false,
+        validationError: null,
+        saveError: null,
+      });
+      registerFileEditor({
+        id: "lens.slides:slides",
+        pluginId: "lens.slides",
+        title: "Slides",
+        extensions: [".pptx"],
+        binaryCapable: true,
+        maxEditBytes: FIFTY_MIB,
+        Component: (props) => <SlidesEditor {...props} invoke={gatedInvoke} />,
+      });
+      const host = render(
+        <FileViewer
+          surfaceId={surfaceId}
+          file={deck}
+          openPaths={[deck.path]}
+          activePath={deck.path}
+          loading={false}
+          error={null}
+          treeOpen={false}
+          onToggleTree={vi.fn()}
+          onSelectFile={vi.fn()}
+          onCloseFile={vi.fn()}
+          canEditFile
+          fileVisit={1}
+          fileEditOwner="visit-blur-race"
+          onBeginBinaryFileEdit={vi.fn()}
+          onSaveBinaryFileEdit={vi.fn()}
+          onDiscardBinaryFileEdit={vi.fn()}
+        />,
+      );
+      try {
+        await waitFor(() => expect(releaseInspect).toBeTypeOf("function"));
+        const early = screen.queryByRole<HTMLButtonElement>("button", { name: "Save changes" });
+        const clickedEarly = Boolean(early && !early.disabled);
+        if (clickedEarly) fireEvent.click(early!);
+        await act(async () => releaseInspect());
+        await screen.findByTestId("slides-canvas");
+        if (!clickedEarly) fireEvent.click(await screen.findByRole("button", { name: "Save changes" }));
+        await waitFor(() => expect(backend.calls.filter((c) => c.verb === "validate")).toHaveLength(1));
+        await waitFor(() => expect(screen.queryByRole("button", { name: /Validating/ })).toBeNull());
+        const firstClickConfirmed = Boolean(screen.queryByRole("button", { name: "Save file" }));
+        expect(firstClickConfirmed).toBe(true);
+        expect(backend.calls.filter((c) => c.verb === "apply_ops")).toHaveLength(1);
+      } finally {
+        host.unmount();
+        clearRelocatedSnapshots(surfaceId);
+      }
+      return;
+    }
+    const mount2 = renderEditor();
+    if (holdInspect) {
+      await waitFor(() => {
+        expect(releaseInspect).toBeTypeOf("function");
+        expect(validateFn).toBeTypeOf("function");
+      });
+      let pendingValidation!: Promise<{ valid: boolean; errors?: readonly string[] }>;
+      await act(async () => {
+        pendingValidation = validateFn!();
+      });
+      await act(async () => {
+        releaseInspect();
+        await pendingValidation;
+      });
+      expect(backend.calls.filter((c) => c.verb === "apply_ops")).toHaveLength(1);
+    }
+    const restoredNotes = (await screen.findByLabelText("Speaker notes")) as HTMLTextAreaElement;
+    await waitFor(() => {
+      expect(restoredNotes.value).toBe("Staged during hide");
+    });
+    // Undo reverts the staged note back to the original value.
+    fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+    await waitFor(() => {
+      expect(backend.getStagedSlides()[0]?.notes).toBe("Slide 1 opening notes.");
+    });
+    const applyCountAfterUndo = backend.calls.filter((c) => c.verb === "apply_ops").length;
+
+    // Save validation must NOT restage the undone blur draft!
+    expect(validateFn).toBeTypeOf("function");
+    await act(async () => {
+      const res = await validateFn!();
+      expect(res.valid).toBe(true);
+    });
+    expect(backend.getStagedSlides()[0]?.notes).toBe("Slide 1 opening notes.");
+    expect(backend.calls.filter((c) => c.verb === "apply_ops")).toHaveLength(applyCountAfterUndo);
+    expect(
+      backend.calls.filter(
+        (c) => c.verb === "apply_ops" && JSON.stringify(c.args).includes("set_notes"),
+      ),
+    ).toHaveLength(1);
+    mount2.unmount();
+  });
+
+  it("refuses Save validation when edit-mode inspect fails after a prior Read-mode deck", async () => {
+    clearSlidesViewStateCacheForTest();
+    const backend = createFakeSlidesBackend();
+    const deck = makeDeckFile("/tmp/project/stale-inspect-deck.pptx");
+    const binarySession: BinaryEditSession = {
+      grantId: "g-stale-inspect",
+      stagedPath: "/tmp/staged/stale-inspect.pptx",
+      sha256: "abc123",
+      sizeBytes: deck.size_bytes,
+    };
+
+    const failingEditInvoke = asInvoke((async (verb: string, args: Record<string, unknown> = {}) => {
+      if (verb === "inspect" && args.grant_id) {
+        throw new Error("staged deck inspect failed");
+      }
+      return backend.invoke(verb, args);
+    }) as (...args: never[]) => unknown);
+
+    let validateFn: (() => Promise<{ valid: boolean; errors?: readonly string[] }>) | null = null;
+    const baseProps: SeatedFileEditorProps = {
+      file: deck,
+      cwd: "/tmp/project",
+      visitId: "visit-stale-inspect",
+      mode: "read",
+      binarySession: null,
+      dirty: false,
+      saving: false,
+      onDirtyChange: vi.fn(),
+      onValidationErrorChange: vi.fn(),
+      onEditCapabilityChange: vi.fn(),
+      onStatusChange: vi.fn(),
+      registerBeforeSaveValidate: (fn) => {
+        validateFn = fn;
+      },
+      registerDiscardHandler: vi.fn(),
+      registerExportPdfHandler: vi.fn(),
+      onOpenDefault: vi.fn(),
+      onRequestModeChange: vi.fn(),
+    };
+
+    // 1. Mount in Read mode so deckRef.current is populated.
+    const view = render(<SlidesEditor {...baseProps} invoke={failingEditInvoke} />);
+    await screen.findByTestId("slides-canvas");
+
+    // 2. Transition into Edit mode where inspect rejects; Save validation must fail closed
+    //    instead of reusing the stale Read-mode deckRef.
+    view.rerender(
+      <SlidesEditor
+        {...baseProps}
+        mode="edit"
+        binarySession={binarySession}
+        dirty
+        invoke={failingEditInvoke}
+      />,
+    );
+    await waitFor(() => {
+      expect(screen.getByText(/staged deck inspect failed/i)).toBeTruthy();
+      expect(validateFn).toBeTypeOf("function");
+    });
+
+    const outcome = await validateFn!();
+    expect(outcome.valid).toBe(false);
+    expect(outcome.errors?.[0]).toMatch(/still loading or failed to inspect/i);
+    expect(backend.calls.filter((c) => c.verb === "validate")).toHaveLength(0);
+    view.unmount();
   });
 });

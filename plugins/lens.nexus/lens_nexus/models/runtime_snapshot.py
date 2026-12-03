@@ -1,8 +1,9 @@
 """Canonical runtime snapshot server frames, not a durable replay cursor."""
 from typing import Annotated, Any, Literal
 
-from pydantic import ConfigDict, Field, StrictBool, StrictStr, TypeAdapter, field_validator, model_validator
+from pydantic import ConfigDict, Field, StrictBool, StrictInt, StrictStr, TypeAdapter, field_validator, model_validator
 
+from .agents import RuntimeIncarnation, SupervisionReport
 from .runtime_telemetry import Identity, MAX_SAFE, RuntimeModelReport, Source, TelemetryWire
 from .subagents import Subagent, parse_subagents_field
 
@@ -22,6 +23,19 @@ class RuntimeSnapshotRow(TelemetryWire):
     cwd: StrictStr | None = None
     transport: StrictStr | None = None
     model_report: RuntimeModelReport | None = None
+    supervision_report: SupervisionReport | None = Field(
+        default=None, alias="supervisionReport", exclude_if=lambda value: value is None
+    )
+    incarnation: RuntimeIncarnation | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    incarnation_revision: StrictInt | None = Field(
+        default=None,
+        alias="incarnationRevision",
+        ge=0,
+        le=MAX_SAFE,
+        exclude_if=lambda value: value is None,
+    )
     subagents: list[Subagent] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )

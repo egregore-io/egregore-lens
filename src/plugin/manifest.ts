@@ -8,6 +8,7 @@
 export type {
   ActivationEvent,
   PluginAgentToolContribution,
+  PluginAgentToolEffect,
   PluginBackendDeclaration,
   PluginChrome,
   PluginCommandContribution,
@@ -33,7 +34,9 @@ export type {
   SurfacePresentation,
 } from "./schema/generated";
 export {
+  AGENT_TOOL_EFFECTS,
   PLUGIN_ID_PATTERN,
+  agentToolWireName,
   formatPluginGateError,
   pluginNamespace,
   validateRawPluginManifest,

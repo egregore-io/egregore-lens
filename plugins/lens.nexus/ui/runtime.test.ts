@@ -8053,6 +8053,27 @@ describe("NexusUi session runtime contract", () => {
       sessionId: "s_hugo",
     });
   });
+
+  it("forwards moveToRegion: true when opening a channel side chat in the right rail", () => {
+    const { ctx } = fakeCtx({
+      status: { configured: true, connected: true, gatewayUrl: "http://nexus.test" },
+    });
+    const ui = new NexusUi(ctx);
+
+    ui.openSideChat("thread", "egregore-lens", undefined, undefined, {
+      moveToRegion: true,
+    });
+    expect(ctx.nav.openSurface).toHaveBeenCalledTimes(1);
+    const [, params, placement] = vi.mocked(ctx.nav.openSurface).mock.calls[0]!;
+    expect(params).toEqual({
+      mode: "thread",
+      target: "egregore-lens",
+    });
+    expect(placement).toMatchObject({
+      regionAffinity: "right",
+      moveToRegion: true,
+    });
+  });
 });
 
 import { routeComposerText, type NexusCommandCatalog } from "./runtime";
@@ -9379,6 +9400,35 @@ describe("exact native model configuration", () => {
       ui.sessionStream.discard("hugo");
       await Promise.resolve();
       expect(invoke.mock.calls.filter(([verb]) => verb === "stop_diag")).toHaveLength(0);
+    } finally {
+      ui.dispose();
+    }
+  });
+});
+
+describe("NexusUi.setAgentJobRole durable agentId targeting (T-646 P1 #2)", () => {
+  it("never retargets a durable agentId when an earlier member's mutable name equals that id", async () => {
+    const { ctx, invoke } = fakeCtx({
+      ...CONNECTED,
+      members: {
+        members: [
+          { agentId: "a_alias_owner", name: "a_target", sessionId: "s1", agent: "codex", role: "build", presence: "online" },
+          { agentId: "a_target", name: "nel", sessionId: "s2", agent: "codex", role: "build", presence: "online" },
+        ],
+      },
+      set_agent_job_role: () => ({ ok: true, agentRef: "a_target", jobRole: "builder-ui" }),
+    });
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh();
+      await ui.setAgentJobRole("a_target", "builder-ui");
+      const calls = invoke.mock.calls.filter(([cmd]) => cmd === "set_agent_job_role");
+      expect(calls).toHaveLength(1);
+      expect(calls[0]![1]).toEqual({
+        agentRef: "a_target",
+        jobRole: "builder-ui",
+        expectedGatewayUrl: "http://g",
+      });
     } finally {
       ui.dispose();
     }

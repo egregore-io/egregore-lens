@@ -17,11 +17,12 @@ import {
   type MouseEventHandler,
   type ReactNode,
 } from "react";
-import { Funnel, Mail, Repeat2 } from "lucide-react";
+import { Funnel, Mail, MoreHorizontal } from "lucide-react";
 import {
   ContextMenu,
   ContextMenuTrigger,
 } from "@/ui/design/primitives/overlays";
+import type { RailConversation, RailUnreadMark } from "../railUnread";
 import {
   AgentContextMenuContent,
   AgentLifecycleDialog,
@@ -53,13 +54,20 @@ import {
   memberShortName,
   remoteNodeOf,
   resolveAgentLiveSubagents,
-  shortSession,
   visibleMembers,
   type AgentRailFilter,
   type NexusMember,
   type NexusRuntime,
   type NexusSubagent,
 } from "../model";
+import {
+  agentLifecycleTargetKey,
+  exactRuntimeForAgentLifecycle,
+  formatAgentLifecycleStatus,
+  resolveAgentLifecycleAvailability,
+  type AgentLifecycleDisplay,
+  type AgentLifecycleOperation,
+} from "../agentLifecycle";
 import { SubagentListPopover } from "@/ui/features/subagents";
 import { Identicon } from "../identicon";
 import { AgentWaitingMark, Presence, RemoteMachineMark } from "../shared";
@@ -78,7 +86,12 @@ import {
 const NOOP_SUBSCRIBE = () => () => {};
 
 const FILTER_KEY = "rail.agentFilter";
-type ChannelMenu = { name: string; x: number; y: number } | null;
+type ChannelMenu = {
+  name: string;
+  x: number;
+  y: number;
+  triggerEl?: HTMLElement | null;
+} | null;
 type FilterMenu = { x: number; y: number } | null;
 type RenameState = {
   name: string;
@@ -92,6 +105,10 @@ type DeleteState = {
   busy: boolean;
   error: string | null;
 } | null;
+
+const EMPTY_LIFECYCLE_OPS: ReadonlyMap<string, AgentLifecycleOperation> =
+  new Map();
+const NOOP_LIFECYCLE_SUB = () => () => {};
 
 export function makeRailSection(ui: NexusUi) {
   return function NexusRailSection() {
@@ -111,6 +128,11 @@ export function makeRailSection(ui: NexusUi) {
       () => streamVersionRef.current,
       () => 0,
     );
+    const lifecycleOps = useSyncExternalStore(
+      ui.subscribeAgentLifecycle ?? NOOP_LIFECYCLE_SUB,
+      ui.getAgentLifecycleSnapshot ?? (() => EMPTY_LIFECYCLE_OPS),
+      () => EMPTY_LIFECYCLE_OPS,
+    );
     // Rows peek at their agent or channel on the connected Gateway (Earl: every chip peeks).
     const peekGateway = snapshot.status?.connected === true ? snapshot.status.gatewayUrl ?? null : null;
     const peekScope = useMemo<ReferenceScopeValue | null>(() => (peekGateway ? { gateway: peekGateway } : null), [peekGateway]);
@@ -118,6 +140,15 @@ export function makeRailSection(ui: NexusUi) {
     const [launchOpen, setLaunchOpen] = useState(false);
     const [filterMenu, setFilterMenu] = useState<FilterMenu>(null);
     const [channelMenu, setChannelMenu] = useState<ChannelMenu>(null);
+    const channelMenuRef = useRef<ChannelMenu>(null);
+    channelMenuRef.current = channelMenu;
+    const dismissChannelMenu = useCallback((restoreFocus: boolean) => {
+      const triggerEl = channelMenuRef.current?.triggerEl ?? null;
+      setChannelMenu(null);
+      if (restoreFocus && triggerEl && triggerEl.isConnected) {
+        triggerEl.focus();
+      }
+    }, []);
     const [, setArchiveRevision] = useState(0);
     const [editingChannel, setEditingChannel] = useState<string | null>(null);
     const [renaming, setRenaming] = useState<RenameState>(null);
@@ -179,7 +210,9 @@ export function makeRailSection(ui: NexusUi) {
       };
       const closeOnEscape = (event: KeyboardEvent) => {
         if (event.key === "Escape") {
-          setChannelMenu(null);
+          if (channelMenuRef.current) {
+            dismissChannelMenu(true);
+          }
           setFilterMenu(null);
         }
       };
@@ -244,113 +277,47 @@ export function makeRailSection(ui: NexusUi) {
     );
     const groups = groupUnlinkedThreads(visibleThreads);
 
+    // Wire durable rail unread marks (B-027 / B-039) into the global rail.
+    const unreadTracker = ui.unread ?? null;
+    useSyncExternalStore(
+      unreadTracker ? unreadTracker.subscribe : NOOP_SUBSCRIBE,
+      unreadTracker ? unreadTracker.getVersion : () => 0,
+      () => 0,
+    );
+    const unreadKey = useMemo(() => {
+      if (!peekGateway || offline) return "";
+      const threadNames = visibleThreads.map((t) => t.name).sort().join(",");
+      const agentIds = members
+        .filter((m) => m.agentId && m.sessionId)
+        .map((m) => `${m.agentId}:${m.sessionId}`)
+        .sort()
+        .join(",");
+      return `${peekGateway}|${threadNames}|${agentIds}`;
+    }, [peekGateway, offline, visibleThreads, members]);
+    useEffect(() => {
+      if (!unreadTracker || !peekGateway || offline || !unreadKey) return;
+      const conversations: RailConversation[] = [
+        ...visibleThreads.map(
+          (thread): RailConversation => ({ kind: "thread", name: thread.name }),
+        ),
+        ...members
+          .filter((member): member is NexusMember & { agentId: string } =>
+            Boolean(member.agentId && member.sessionId),
+          )
+          .map(
+            (member): RailConversation => ({
+              kind: "agent",
+              agentId: member.agentId,
+              sessionId: member.sessionId,
+            }),
+          ),
+      ];
+      if (conversations.length === 0) return;
+      return unreadTracker.track(peekGateway, conversations);
+    }, [unreadTracker, peekGateway, offline, unreadKey]);
+
     return (
       <div className="nx-rail-block" data-testid="nexus-rail">
-        {/* Wire dashed ghost, pinned at the TOP of the rail like New chat
-            (Earl 2026-07-10: "New agent should be on top like the one in
-            the new chat"). */}
-        <button
-          type="button"
-          className="nx-rail-newagent"
-          data-testid="nexus-rail-new-agent"
-          disabled={offline}
-          onClick={() => setLaunchOpen(true)}
-        >
-          <span className="nx-rail-newagent-plus" aria-hidden="true">
-            +
-          </span>{" "}
-          New agent
-        </button>
-        <button type="button" className="nx-rail-loops"
-          onClick={() => ui.ctx.nav.openSurface("nexus", { view: "loops" }, { title: "Nexus" })}>
-          <Repeat2 size={15} aria-hidden="true" /> All loops
-        </button>
-        <SectionHead
-          label="Channels"
-          count={visibleThreads.length}
-          action={
-            <>
-              <button
-                type="button"
-                className="nx-rail-add"
-                title="New channel"
-                aria-label="New channel"
-                disabled={offline}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  setModalOpen(true);
-                }}
-              >
-                +
-              </button>
-            </>
-          }
-        />
-        <NewChannelModal
-          ui={ui}
-          open={!offline && modalOpen}
-          onClose={() => setModalOpen(false)}
-          members={members}
-        />
-        <div className="nx-rail-section-body">
-          <div className="nx-rail-scroll">
-            {[...groups.entries()].map(([project, threads]) => (
-              <div key={project}>
-                <div className="nx-rail-glabel nx-rail-sublabel">
-                  {project}
-                  <span className="nx-count">{threads.length}</span>
-                </div>
-                {threads.map((thread) => (
-                  <ChannelRow
-                    key={thread.name}
-                    name={thread.name}
-                    peekScope={peekScope}
-                    memberCount={thread.members.length}
-                    renaming={offline ? null : renaming}
-                    onOpen={() => ui.openConversation("thread", thread.name)}
-                    onContextMenu={(event) => {
-                      event.preventDefault();
-                      if (offline) return;
-                      setFilterMenu(null);
-                      setChannelMenu({
-                        name: thread.name,
-                        x: event.clientX,
-                        y: event.clientY,
-                      });
-                    }}
-                    onRenameValue={(value) => {
-                      if (renaming?.name === thread.name) {
-                        setRenaming({
-                          ...renaming,
-                          value,
-                          fieldError: null,
-                          formError: null,
-                        });
-                      }
-                    }}
-                    onRenameKeyDown={(event) => {
-                      if (event.key === "Enter") {
-                        event.preventDefault();
-                        void commitRename();
-                      } else if (event.key === "Escape") {
-                        event.preventDefault();
-                        renameDone.current = true;
-                        setRenaming(null);
-                      }
-                    }}
-                    onRenameBlur={() => {
-                      void commitRename();
-                    }}
-                  />
-                ))}
-              </div>
-            ))}
-            {groups.size === 0 ? (
-              <div className="nx-rail-empty">No channels yet.</div>
-            ) : null}
-          </div>
-        </div>
-
         <SectionHead
           label="Agents"
           waitingRequests={waitingRequests}
@@ -359,6 +326,7 @@ export function makeRailSection(ui: NexusUi) {
               <button
                 type="button"
                 className="nx-rail-add"
+                data-testid="nexus-rail-new-agent"
                 title="New agent"
                 aria-label="New agent"
                 disabled={offline}
@@ -466,60 +434,296 @@ export function makeRailSection(ui: NexusUi) {
                   capturedSourceEpoch,
                   member,
                 });
+              const exactLifecycleRuntime = exactRuntimeForAgentLifecycle(
+                member,
+                snapshot.runtimes,
+              );
+              const lifecycleOp =
+                peekGateway && member.agentId && member.sessionId
+                  ? (lifecycleOps.get(
+                      agentLifecycleTargetKey(
+                        peekGateway,
+                        member.agentId,
+                        member.sessionId,
+                      ),
+                    ) ?? null)
+                  : null;
+              const lifecycleAvail = resolveAgentLifecycleAvailability({
+                status: snapshot.status,
+                offline: agentActionsDisabled,
+                member,
+                runtime: exactLifecycleRuntime,
+                operation: lifecycleOp,
+              });
+              const lifecycleSettled =
+                peekGateway && member.agentId && member.sessionId
+                  ? (ui.agentLifecycle?.getSettledResult(
+                      peekGateway,
+                      member.agentId,
+                      member.sessionId,
+                    ) ?? null)
+                  : null;
+              const lifecycleDisplay = formatAgentLifecycleStatus(
+                lifecycleOp,
+                lifecycleSettled,
+              );
+              const canInvokeLifecycle = Boolean(
+                !isRemoteMember(member) && lifecycleAvail.authorized && ui.runAgentLifecycleAction,
+              );
+              const agentUnread =
+                !agentActionsDisabled &&
+                unreadTracker &&
+                peekGateway &&
+                member.agentId &&
+                member.sessionId
+                  ? unreadTracker.mark(peekGateway, {
+                      kind: "agent",
+                      agentId: member.agentId,
+                      sessionId: member.sessionId,
+                    })
+                  : null;
               return (
-              <AgentRow
-                key={`${member.node ? `remote:${member.node}:` : ""}${member.agentId ?? "agent"}:${member.sessionId}`}
-                member={member}
-                runtime={runtime}
-                avatarSeed={avatarForMember(member, snapshot.avatars).seed}
-                gatewayUrl={peekGateway}
-                sourceEpoch={snapshot.sourceEpoch}
-                ctx={ui.ctx}
-                peekScope={peekScope}
-                readOnly={agentActionsDisabled}
-                compaction={activeCompaction}
-                waitingCount={waitingCount}
-                subagents={subagents}
-                renaming={agentActionsDisabled ? null : agentMenu.agentRenaming}
-                onOpen={() => {
-                  if (offline) {
-                    ui.openAgentSession(member.name, exactAuthority);
-                    return;
+                <AgentRow
+                  key={`${member.node ? `remote:${member.node}:` : ""}${member.agentId ?? "agent"}:${member.sessionId}`}
+                  member={member}
+                  runtime={runtime}
+                  avatarSeed={avatarForMember(member, snapshot.avatars).seed}
+                  gatewayUrl={peekGateway}
+                  sourceEpoch={snapshot.sourceEpoch}
+                  ctx={ui.ctx}
+                  peekScope={peekScope}
+                  readOnly={agentActionsDisabled}
+                  unreadMark={agentUnread}
+                  compaction={activeCompaction}
+                  waitingCount={waitingCount}
+                  subagents={subagents}
+                  lifecycleDisplay={agentActionsDisabled ? null : lifecycleDisplay}
+                  operatorStopped={
+                    !agentActionsDisabled && lifecycleAvail.isOperatorStopped
                   }
-                  const target = resolveMenuOpenTarget();
-                  if (!target) return;
-                  ui.openAgentSession(target.name, target.authority);
-                }}
-                onOpenInMain={() => {
-                  const target = resolveMenuOpenTarget();
-                  if (!target) return;
-                  ui.openAgentSession(target.name, target.authority);
-                }}
-                onOpenInRail={() => {
-                  const target = resolveMenuOpenTarget();
-                  if (!target) return;
-                  if (typeof ui.openAgentSessionInRail === "function") {
-                    ui.openAgentSessionInRail(target.name, target.authority);
-                  } else {
-                    ui.openSideChat?.(isRemoteMember(member) ? "dm" : "session", target.name, undefined, undefined, {
-                      authority: target.authority,
-                      moveToRegion: true,
-                    });
+                  renaming={agentActionsDisabled ? null : agentMenu.agentRenaming}
+                  onOpen={() => {
+                    if (offline) {
+                      ui.openAgentSession(member.name, exactAuthority);
+                      return;
+                    }
+                    const target = resolveMenuOpenTarget();
+                    if (!target) return;
+                    ui.openAgentSession(target.name, target.authority);
+                  }}
+                  onOpenBrief={
+                    typeof ui.openAgentBrief === "function"
+                      ? () => {
+                          const target = offline ? { name: member.name, authority: exactAuthority } : resolveMenuOpenTarget();
+                          if (!target) return;
+                          ui.openAgentBrief(target.name, target.authority);
+                        }
+                      : undefined
                   }
-                }}
-                onRename={() => agentMenu.startRename(member)}
-                onKill={() => agentMenu.startKill(member)}
-                onDelete={() => agentMenu.startDelete(member)}
-                onRenameValue={(value) =>
-                  agentMenu.updateRenameValue(member, value)
-                }
-                onRenameKeyDown={agentMenu.handleRenameKeyDown}
-                onRenameBlur={() => void agentMenu.commitRename()}
-              />
+                  onOpenInMain={() => {
+                    const target = resolveMenuOpenTarget();
+                    if (!target) return;
+                    ui.openAgentSession(target.name, target.authority);
+                  }}
+                  onOpenInRail={() => {
+                    const target = resolveMenuOpenTarget();
+                    if (!target) return;
+                    if (typeof ui.openAgentSessionInRail === "function") {
+                      ui.openAgentSessionInRail(target.name, target.authority);
+                    } else {
+                      ui.openSideChat?.(
+                        isRemoteMember(member) ? "dm" : "session",
+                        target.name,
+                        undefined,
+                        undefined,
+                        {
+                          authority: target.authority,
+                          moveToRegion: true,
+                        },
+                      );
+                    }
+                  }}
+                  onOpenDetails={
+                    typeof ui.openAgentBrief === "function"
+                      ? () => {
+                          const target = resolveMenuOpenTarget();
+                          if (!target) return;
+                          ui.openAgentBrief(target.name, target.authority);
+                        }
+                      : undefined
+                  }
+                  onSetJobRole={
+                    !agentActionsDisabled && !isRemoteMember(member) &&
+                    typeof ui.setAgentJobRole === "function" &&
+                    member.agentId?.trim()
+                      ? (jobRoleId) => {
+                          const durableAgentId = member.agentId?.trim();
+                          if (!durableAgentId) return Promise.resolve();
+                          const current = ui.store.getSnapshot();
+                          const currentGateway =
+                            current.status?.connected === true
+                              ? (current.status.gatewayUrl ?? null)
+                              : null;
+                          if (
+                            current.gatewayOffline ||
+                            !isRosterCurrentForAuthority(current) ||
+                            (peekGateway && currentGateway !== peekGateway) ||
+                            (current.sourceEpoch ?? 0) !== capturedSourceEpoch
+                          ) {
+                            return Promise.resolve();
+                          }
+                          return ui.setAgentJobRole!(
+                            durableAgentId,
+                            jobRoleId,
+                            peekGateway ?? currentGateway ?? undefined,
+                          );
+                        }
+                      : undefined
+                  }
+                  onRestart={
+                    canInvokeLifecycle && lifecycleAvail.canRestart
+                      ? () => {
+                          void ui
+                            .runAgentLifecycleAction!(member, "restart")
+                            .catch(() => undefined);
+                        }
+                      : undefined
+                  }
+                  onStop={
+                    canInvokeLifecycle && lifecycleAvail.canStop
+                      ? () => {
+                          void ui
+                            .runAgentLifecycleAction!(member, "stop")
+                            .catch(() => undefined);
+                        }
+                      : undefined
+                  }
+                  onResume={
+                    canInvokeLifecycle && lifecycleAvail.canResume
+                      ? () => {
+                          void ui
+                            .runAgentLifecycleAction!(member, "resume")
+                            .catch(() => undefined);
+                        }
+                      : undefined
+                  }
+                  onRename={() => agentMenu.startRename(member)}
+                  onKill={() => agentMenu.startKill(member)}
+                  onDelete={() => agentMenu.startDelete(member)}
+                  onRenameValue={(value) =>
+                    agentMenu.updateRenameValue(member, value)
+                  }
+                  onRenameKeyDown={agentMenu.handleRenameKeyDown}
+                  onRenameBlur={() => void agentMenu.commitRename()}
+                />
               );
             })}
             {filteredMembers.length === 0 ? (
               <div className="nx-rail-empty">No agents match this filter.</div>
+            ) : null}
+          </div>
+        </div>
+
+        <SectionHead
+          label="Channels"
+          count={visibleThreads.length}
+          action={
+            <button
+              type="button"
+              className="nx-rail-add"
+              title="New channel"
+              aria-label="New channel"
+              disabled={offline}
+              onClick={(event) => {
+                event.stopPropagation();
+                setModalOpen(true);
+              }}
+            >
+              +
+            </button>
+          }
+        />
+        <NewChannelModal
+          ui={ui}
+          open={!offline && modalOpen}
+          onClose={() => setModalOpen(false)}
+          members={members}
+        />
+        <div className="nx-rail-section-body">
+          <div className="nx-rail-scroll">
+            {[...groups.entries()].map(([project, threads]) => (
+              <div key={project}>
+                <div className="nx-rail-glabel nx-rail-sublabel">
+                  {project}
+                  <span className="nx-count">{threads.length}</span>
+                </div>
+                {threads.map((thread) => {
+                  const threadUnread =
+                    !offline && unreadTracker && peekGateway
+                      ? unreadTracker.mark(peekGateway, {
+                          kind: "thread",
+                          name: thread.name,
+                        })
+                      : null;
+                  return (
+                    <ChannelRow
+                      key={thread.name}
+                      name={thread.name}
+                      peekScope={peekScope}
+                      memberCount={thread.members.length}
+                      unreadMark={threadUnread}
+                      readOnly={offline}
+                      renaming={offline ? null : renaming}
+                      onOpen={() => ui.openConversation("thread", thread.name)}
+                      onOpenMenu={(x, y, triggerEl) => {
+                        if (offline) return;
+                        setFilterMenu(null);
+                        setChannelMenu({ name: thread.name, x, y, triggerEl });
+                      }}
+                      onContextMenu={(event) => {
+                        event.preventDefault();
+                        if (offline) return;
+                        setFilterMenu(null);
+                        setChannelMenu({
+                          name: thread.name,
+                          x: event.clientX,
+                          y: event.clientY,
+                          triggerEl:
+                            event.currentTarget instanceof HTMLElement
+                              ? event.currentTarget
+                              : null,
+                        });
+                      }}
+                      onRenameValue={(value) => {
+                        if (renaming?.name === thread.name) {
+                          setRenaming({
+                            ...renaming,
+                            value,
+                            fieldError: null,
+                            formError: null,
+                          });
+                        }
+                      }}
+                      onRenameKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          void commitRename();
+                        } else if (event.key === "Escape") {
+                          event.preventDefault();
+                          renameDone.current = true;
+                          setRenaming(null);
+                        }
+                      }}
+                      onRenameBlur={() => {
+                        void commitRename();
+                      }}
+                    />
+                  );
+                })}
+              </div>
+            ))}
+            {groups.size === 0 ? (
+              <div className="nx-rail-empty">No channels yet.</div>
             ) : null}
           </div>
         </div>
@@ -536,6 +740,23 @@ export function makeRailSection(ui: NexusUi) {
         {!offline && channelMenu ? (
           <ChannelContextMenu
             menu={channelMenu}
+            onDismiss={() => dismissChannelMenu(true)}
+            onOpen={() => {
+              const name = channelMenu.name;
+              setChannelMenu(null);
+              ui.openConversation("thread", name);
+            }}
+            onOpenInRail={
+              typeof ui.openSideChat === "function"
+                ? () => {
+                    const name = channelMenu.name;
+                    setChannelMenu(null);
+                    ui.openSideChat("thread", name, undefined, undefined, {
+                      moveToRegion: true,
+                    });
+                  }
+                : undefined
+            }
             onRename={() => {
               renameDone.current = false;
               setRenaming({
@@ -854,14 +1075,23 @@ function AgentRow({
   sourceEpoch,
   ctx = null,
   readOnly,
+  unreadMark = null,
   peekScope = null,
   compaction = null,
   waitingCount = 0,
   subagents = [],
+  lifecycleDisplay = null,
+  operatorStopped = false,
   renaming,
   onOpen,
+  onOpenBrief,
   onOpenInMain,
   onOpenInRail,
+  onOpenDetails,
+  onSetJobRole,
+  onRestart,
+  onStop,
+  onResume,
   onRename,
   onKill,
   onDelete,
@@ -876,15 +1106,24 @@ function AgentRow({
   sourceEpoch?: number;
   ctx?: NexusUi["ctx"] | null;
   readOnly: boolean;
+  unreadMark?: RailUnreadMark | null;
   /** The connected Gateway, used for attention lookup. */
   peekScope?: ReferenceScopeValue | null;
   compaction?: NexusCompactionEpisode | null;
   waitingCount?: number;
   subagents?: readonly NexusSubagent[];
+  lifecycleDisplay?: AgentLifecycleDisplay | null;
+  operatorStopped?: boolean;
   renaming: AgentRenameState;
   onOpen: () => void;
+  onOpenBrief?: () => void;
   onOpenInMain: () => void;
   onOpenInRail: () => void;
+  onOpenDetails?: () => void;
+  onSetJobRole?: (jobRoleId: string | null) => Promise<void> | void;
+  onRestart?: () => void;
+  onStop?: () => void;
+  onResume?: () => void;
   onRename: () => void;
   onKill: () => void;
   onDelete: () => void;
@@ -893,11 +1132,18 @@ function AgentRow({
   onRenameBlur: () => void;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
+  const triggerBtnRef = useRef<HTMLButtonElement | null>(null);
   const waitingRequests = useLaneWaitingCount(agentAttentionEndpoint(readOnly ? null : peekScope?.gateway, member));
   const waitingOnYou = waitingRequests > 0;
   const remoteNode = remoteNodeOf(member);
   const remoteAgent = isRemoteMember(member);
   const unreachable = isUnreachablePresence(member.presence);
+  const presenceTone =
+    member.presence === "busy"
+      ? "busy"
+      : isLivePresence(member.presence)
+        ? "on"
+        : "off";
   if (isRenamingMember(renaming, member)) {
     return (
       <div className="nx-sess-row">
@@ -944,9 +1190,11 @@ function AgentRow({
           ctx={ctx}
           sourceEpoch={sourceEpoch}
           suppressOpen={menuOpen}
+          onSetJobRole={onSetJobRole}
         >
         <ContextMenuTrigger asChild>
           <button
+            ref={triggerBtnRef}
             type="button"
             className="nx-sess-open nx-agent-card-row"
             data-unreachable={!readOnly && unreachable ? "true" : undefined}
@@ -957,7 +1205,18 @@ function AgentRow({
                 <Identicon name={member.name} />
               </span>
               <RemoteMachineMark node={remoteNode} />
-              {waitingOnYou ? <span className="nx-agent-waiting-dot" aria-hidden="true" /> : null}
+              {waitingOnYou ? (
+                <span className="nx-agent-waiting-dot" aria-hidden="true" />
+              ) : !readOnly && remoteAgent ? (
+                <Presence on={isLivePresence(member.presence)} presence={member.presence} />
+              ) : !readOnly ? (
+                <span
+                  className="nx-av-mark"
+                  data-presence={presenceTone}
+                  title={member.presence}
+                  aria-hidden="true"
+                />
+              ) : null}
               {!readOnly && compaction ? (
                 <span
                   className="nx-rail-compact-badge"
@@ -995,12 +1254,6 @@ function AgentRow({
                     <span>{waitingCount}</span>
                   </span>
                 ) : null}
-                {!readOnly && !waitingOnYou && (
-                  <Presence
-                    on={isLivePresence(member.presence)}
-                    presence={member.presence}
-                  />
-                )}
               </span>
               <span className="nx-sess-sub">
                 {railHarnessDisplay(member, runtime)} / {shortSession(member.sessionId)}
@@ -1013,12 +1266,51 @@ function AgentRow({
                 >
                   Unreachable
                 </span>
-              ) : !readOnly && member.currentWork?.trim() ? (
-                <span className="nx-sess-activity">
-                  {agentActivityLine(member)}
+
+              ) : !readOnly && !remoteAgent && lifecycleDisplay ? (
+                <span
+                  className={`nx-rail-lifecycle-badge nx-rail-lifecycle-badge--${lifecycleDisplay.tone}`}
+                  data-testid={`nexus-rail-lifecycle-${member.agentId ?? member.name}`}
+                  title={lifecycleDisplay.detailLabel}
+                >
+                  {lifecycleDisplay.shortLabel}
                 </span>
-              ) : null}
+              ) : !readOnly && !remoteAgent && operatorStopped ? (
+                <span
+                  className="nx-rail-lifecycle-badge nx-rail-lifecycle-badge--done"
+                  data-testid={`nexus-rail-lifecycle-${member.agentId ?? member.name}`}
+                  title="Stopped by operator"
+                >
+                  Stopped
+                </span>
+              ) : (
+                <span
+                  className={
+                    !readOnly && member.currentWork?.trim()
+                      ? "nx-sess-sub nx-sess-activity"
+                      : "nx-sess-sub"
+                  }
+                >
+                  {!readOnly && member.currentWork?.trim()
+                    ? agentActivityLine(member)
+                    : isLivePresence(member.presence)
+                      ? "Idle"
+                      : "Offline"}
+                </span>
+              )}
             </span>
+            {!readOnly && unreadMark ? (
+              unreadMark.kind === "count" ? (
+                <span
+                  className="nx-rail-unread-pill"
+                  aria-label={`${unreadMark.count} unread`}
+                >
+                  {unreadMark.count}
+                </span>
+              ) : (
+                <span className="nx-rail-unread" aria-label="Unread messages" />
+              )
+            ) : null}
             {waitingOnYou && <AgentWaitingMark count={waitingRequests} />}
           </button>
         </ContextMenuTrigger>
@@ -1028,6 +1320,18 @@ function AgentRow({
             remote={remoteAgent}
             onOpenInMain={onOpenInMain}
             onOpenInRail={onOpenInRail}
+            onOpenDetails={onOpenDetails}
+            currentJobRole={member.jobRole}
+            onSetJobRole={
+              onSetJobRole
+                ? (jobRoleId) => {
+                    void Promise.resolve(onSetJobRole(jobRoleId)).catch(() => undefined);
+                  }
+                : undefined
+            }
+            onRestart={onRestart}
+            onStop={onStop}
+            onResume={onResume}
             onRename={remoteAgent ? undefined : onRename}
             onKill={remoteAgent ? undefined : onKill}
             onDelete={remoteAgent ? undefined : onDelete}
@@ -1043,8 +1347,31 @@ function AgentRow({
           align="end"
           side="right"
           stopPropagationOnTrigger
+          onOpenBriefTasks={onOpenBrief}
           testId={`nexus-rail-subagents-${member.name}`}
         />
+      ) : null}
+      {!readOnly ? (
+        <button
+          type="button"
+          className="nx-row-kebab"
+          aria-label="More agent actions"
+          title={`Actions for ${member.name}`}
+          onClick={(event) => {
+            event.stopPropagation();
+            const rect = event.currentTarget.getBoundingClientRect();
+            triggerBtnRef.current?.dispatchEvent(
+              new MouseEvent("contextmenu", {
+                bubbles: true,
+                cancelable: true,
+                clientX: rect.left,
+                clientY: rect.bottom + 2,
+              }),
+            );
+          }}
+        >
+          <MoreHorizontal size={13} aria-hidden="true" />
+        </button>
       ) : null}
     </div>
   );
@@ -1054,8 +1381,11 @@ function ChannelRow({
   name,
   peekScope = null,
   memberCount,
+  unreadMark = null,
+  readOnly = false,
   renaming,
   onOpen,
+  onOpenMenu,
   onContextMenu,
   onRenameValue,
   onRenameKeyDown,
@@ -1065,8 +1395,11 @@ function ChannelRow({
   /** The connected Gateway, so the row's peek reads this channel there. */
   peekScope?: ReferenceScopeValue | null;
   memberCount: number;
+  unreadMark?: RailUnreadMark | null;
+  readOnly?: boolean;
   renaming: RenameState;
   onOpen: () => void;
+  onOpenMenu: (x: number, y: number, triggerEl: HTMLElement | null) => void;
   onContextMenu: MouseEventHandler;
   onRenameValue: (value: string) => void;
   onRenameKeyDown: KeyboardEventHandler<HTMLInputElement>;
@@ -1105,47 +1438,139 @@ function ChannelRow({
     );
   }
   // Hovering a channel peeks at its latest messages (Earl: every chip peeks); click still opens it.
+  // B-039: Unread dot when unseen; member count in the same trailing slot otherwise.
   return (
-    <PeekFor channel={name} scope={peekScope}>
-      <button
-        type="button"
-        className="nx-chan-row"
-        data-nxv-ch={name}
-        onClick={onOpen}
-        onContextMenu={onContextMenu}
-      >
-        <span className="nx-hash">#</span>
-        <span className="nx-name">{name}</span>
-        <span className="nx-rail-count">{memberCount}</span>
-      </button>
-    </PeekFor>
+    <div className="nx-chan-item">
+      <PeekFor channel={name} scope={peekScope}>
+        <button
+          type="button"
+          className="nx-chan-row"
+          data-nxv-ch={name}
+          onClick={onOpen}
+          onContextMenu={onContextMenu}
+        >
+          <span className="nx-hash">#</span>
+          <span className="nx-name">{name}</span>
+          {!readOnly && unreadMark ? (
+            <span
+              className="nx-rail-unread nx-chan-unread"
+              aria-label={
+                unreadMark.kind === "count"
+                  ? `${unreadMark.count} unread`
+                  : "Unread messages"
+              }
+            />
+          ) : (
+            <span className="nx-rail-count">{memberCount}</span>
+          )}
+        </button>
+      </PeekFor>
+      {!readOnly ? (
+        <button
+          type="button"
+          className="nx-row-kebab"
+          aria-label="More channel actions"
+          title={`Actions for #${name}`}
+          onClick={(event) => {
+            event.stopPropagation();
+            const trigger = event.currentTarget;
+            const rect = trigger.getBoundingClientRect();
+            onOpenMenu(rect.left, rect.bottom + 2, trigger);
+          }}
+        >
+          <MoreHorizontal size={13} aria-hidden="true" />
+        </button>
+      ) : null}
+    </div>
   );
 }
 
 function ChannelContextMenu({
   menu,
+  onDismiss,
+  onOpen,
+  onOpenInRail,
   onRename,
   onEdit,
   onArchive,
   onDelete,
 }: {
   menu: Exclude<ChannelMenu, null>;
+  onDismiss: () => void;
+  onOpen: () => void;
+  onOpenInRail?: () => void;
   onRename: () => void;
   onEdit: () => void;
   onArchive: () => void;
   onDelete: () => void;
 }) {
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const first = menuRef.current?.querySelector<HTMLElement>('[role="menuitem"]');
+    first?.focus();
+  }, [menu.name, menu.x, menu.y]);
+
+  const handleKeyDown: KeyboardEventHandler<HTMLDivElement> = (event) => {
+    const items = Array.from(
+      menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [],
+    );
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      onDismiss();
+      return;
+    }
+    if (items.length === 0) return;
+    const currentIndex = items.findIndex((item) => item === document.activeElement);
+    if (event.key === "ArrowDown" || (event.key === "Tab" && !event.shiftKey)) {
+      event.preventDefault();
+      const next = items[(currentIndex + 1 + items.length) % items.length];
+      next?.focus();
+    } else if (event.key === "ArrowUp" || (event.key === "Tab" && event.shiftKey)) {
+      event.preventDefault();
+      const prev = items[(currentIndex - 1 + items.length) % items.length];
+      prev?.focus();
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      items[0]?.focus();
+    } else if (event.key === "End") {
+      event.preventDefault();
+      items[items.length - 1]?.focus();
+    }
+  };
+
   const width = globalThis.window?.innerWidth ?? 1000;
   const height = globalThis.window?.innerHeight ?? 700;
   const left = Math.max(8, Math.min(menu.x, width - 188));
-  const top = Math.max(8, Math.min(menu.y, height - 88));
+  const top = Math.max(8, Math.min(menu.y, height - 160));
   return (
     <div
+      ref={menuRef}
       className="nx-menu"
       role="menu"
+      aria-label={`Actions for #${menu.name}`}
       style={{ left, top }}
       onClick={(event) => event.stopPropagation()}
+      onKeyDown={handleKeyDown}
     >
+      <button
+        type="button"
+        className="nx-menu-item nx-menu-item-l"
+        role="menuitem"
+        onClick={onOpen}
+      >
+        Open channel
+      </button>
+      {onOpenInRail ? (
+        <button
+          type="button"
+          className="nx-menu-item nx-menu-item-l"
+          role="menuitem"
+          onClick={onOpenInRail}
+        >
+          Open in right rail
+        </button>
+      ) : null}
       <button
         type="button"
         className="nx-menu-item nx-menu-item-l"

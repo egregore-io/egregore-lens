@@ -13,6 +13,10 @@ class Identity(WireModel):
     session_id: str | None = Field(default=None, alias="sessionId")
     principal_id: str | None = Field(default=None, alias="principalId")
     kind: str | None = None
+    tier: str | None = None
+    locality: str | None = None
+    project: str | None = None
+    scopes: list[str] | None = None
 
 
 class Member(WireModel):

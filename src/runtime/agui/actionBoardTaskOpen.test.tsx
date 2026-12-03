@@ -264,6 +264,313 @@ describe("changing the owner in place", () => {
   });
 });
 
+describe("Move to Ideas from the ticket's own status menu", () => {
+  const close = vi.fn();
+  const companion = () => render(<Bridge><ActionBoardDetailSurface {...({ contract: { actions: { close } } } as unknown as Parameters<typeof ActionBoardDetailSurface>[0])} /></Bridge>);
+
+  it("does not unmount an unsent nested subtask draft when Ideas detaches it from the parent", async () => {
+    backend.table.set("leaf", item("leaf", { ref: "T-20", title: "Leaf subtask", parent_id: "s" }));
+    // Model production's atomic parent_id=null on a leaf's Ideas move.
+    const invoke = window.lensElectron!.invoke;
+    window.lensElectron!.invoke = ((command: string, args: Record<string, unknown>) => {
+      const patch = args.patch as Record<string, unknown> | undefined;
+      if (command === "projects.action_item_update" && args.id === "leaf" && patch?.idea === true) {
+        return invoke(command, { ...args, patch: { ...patch, parent_id: null } });
+      }
+      return invoke(command, args);
+    }) as typeof invoke;
+    globalActionBoardSelection.write("s");
+    const { container } = companion();
+    await flush();
+    fireEvent.click(await screen.findByRole("button", { name: "Open Leaf subtask" }));
+    const nested = container.querySelector<HTMLElement>('.lens-task-open[data-depth="1"]')!;
+    fireEvent.click(within(nested).getByRole("button", { name: "update" }));
+    const draft = await within(nested).findByRole("textbox", { name: "Write an update" }) as HTMLInputElement;
+    fireEvent.change(draft, { target: { value: "Do not discard this leaf update" } });
+    fireEvent.keyDown(within(nested).getByRole("button", { name: "Change status: Todo" }), { key: "Enter" });
+    await screen.findAllByRole("menuitem");
+    const move = screen.queryByRole("menuitem", { name: "Move to Ideas" });
+    if (move) {
+      fireEvent.click(move);
+      await flush();
+    }
+    expect((screen.getByRole("textbox", { name: "Write an update" }) as HTMLInputElement).value)
+      .toBe("Do not discard this leaf update");
+  });
+
+  it("does not discard an unsent Discussion reply when moving to Ideas", async () => {
+    close.mockClear();
+    const thread = await domain.openCommentThread({ kind: "task", v: 1, taskId: "bare" });
+    await domain.appendComment(thread.id, { kind: "note", body: "Earlier comment" });
+    globalActionBoardSelection.write("bare");
+    companion();
+    await flush();
+    const label = /^Comment on /;
+    const draft = await screen.findByRole("textbox", { name: label }) as HTMLTextAreaElement;
+    fireEvent.change(draft, { target: { value: "This unsent reply must survive" } });
+    expect(draft.value).toBe("This unsent reply must survive");
+    fireEvent.keyDown(screen.getByRole("button", { name: "Change status: Todo" }), { key: "Enter" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Move to Ideas" }));
+    await flush();
+    if (!globalActionBoardSelection.read()) {
+      await act(async () => { globalActionBoardSelection.write("bare"); });
+      await flush();
+    }
+    const reopened = await screen.findByRole("textbox", { name: label }) as HTMLTextAreaElement;
+    expect(reopened.value).toBe("This unsent reply must survive");
+  });
+
+  it("does not discard an unsent Updates draft when moving to Ideas", async () => {
+    globalActionBoardSelection.write("bare");
+    companion();
+    await flush();
+    fireEvent.click(screen.getByRole("button", { name: "update" }));
+    const update = await screen.findByRole("textbox", { name: "Write an update" }) as HTMLInputElement;
+    fireEvent.change(update, { target: { value: "Keep my progress update" } });
+    expect(update.value).toBe("Keep my progress update");
+    fireEvent.keyDown(screen.getByRole("button", { name: "Change status: Todo" }), { key: "Enter" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Move to Ideas" }));
+    await flush();
+    if (!globalActionBoardSelection.read()) {
+      await act(async () => { globalActionBoardSelection.write("bare"); });
+      await flush();
+    }
+    if (!screen.queryByRole("textbox", { name: "Write an update" })) {
+      fireEvent.click(screen.getByRole("button", { name: "update" }));
+    }
+    const reopened = await screen.findByRole("textbox", { name: "Write an update" }) as HTMLInputElement;
+    expect(reopened.value).toBe("Keep my progress update");
+  });
+
+  it("does not discard an old Discussion reply hidden by a blank new-thread composer", async () => {
+    const thread = await domain.openCommentThread({ kind: "task", v: 1, taskId: "bare" });
+    await domain.appendComment(thread.id, { kind: "note", body: "Earlier comment" });
+    globalActionBoardSelection.write("bare");
+    companion();
+    await flush();
+    const label = /^Comment on /;
+    const draft = await screen.findByRole("textbox", { name: label }) as HTMLTextAreaElement;
+    fireEvent.change(draft, { target: { value: "Keep the old thread reply" } });
+    expect(draft.value).toBe("Keep the old thread reply");
+    fireEvent.click(screen.getByRole("button", { name: "New comment thread" }));
+    expect(screen.queryByRole("textbox", { name: label })).toBeNull();
+    expect((await screen.findByRole("textbox", { name: "First comment of a new comment thread" }) as HTMLTextAreaElement).value).toBe("");
+    fireEvent.keyDown(screen.getByRole("button", { name: "Change status: Todo" }), { key: "Enter" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Move to Ideas" }));
+    await flush();
+    if (!globalActionBoardSelection.read()) {
+      await act(async () => { globalActionBoardSelection.write("bare"); });
+      await flush();
+    }
+    const cancelNew = screen.queryByRole("button", { name: /cancel/i });
+    if (cancelNew) fireEvent.click(cancelNew);
+    const reopened = await screen.findByRole("textbox", { name: label }) as HTMLTextAreaElement;
+    expect(reopened.value).toBe("Keep the old thread reply");
+  });
+
+  it("offers Move to Ideas after the columns, sends the row menu's write and keeps the ticket open with a notice", async () => {
+    close.mockClear();
+    globalActionBoardSelection.write("bare");
+    companion();
+    await flush();
+    fireEvent.keyDown(screen.getByRole("button", { name: "Change status: Todo" }), { key: "Enter" });
+    const items = (await screen.findAllByRole("menuitem")).map((node) => node.textContent);
+    expect(items.at(-1)).toBe("Move to Ideas");
+    expect(items).toContain("In Progress");
+    const move = screen.getByRole("menuitem", { name: "Move to Ideas" });
+    expect(move.getAttribute("title")).toBe("Takes it off the board and out of every count");
+    fireEvent.click(move);
+    await flush();
+    const update = backend.state.calls.filter((call) => call.command === "projects.action_item_update").at(-1);
+    expect(update?.args).toMatchObject({ id: "bare", patch: { idea: true } });
+    expect(backend.table.get("bare")!.idea).toBe(true);
+    // Off the board, but the open ticket stays open (no draft in it can be lost) and says so.
+    expect(globalActionBoardSelection.read()).toBe("bare");
+    expect(close).not.toHaveBeenCalled();
+    expect(screen.getByText("Moved to Ideas. It is off the board and out of every count.").getAttribute("role")).toBe("status");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("refuses Move to Ideas if the ticket changed project after the menu opened", async () => {
+    close.mockClear();
+    globalActionBoardSelection.write("bare");
+    companion();
+    await flush();
+    fireEvent.keyDown(screen.getByRole("button", { name: "Change status: Todo" }), { key: "Enter" });
+    await screen.findByRole("menuitem", { name: "Move to Ideas" });
+    await act(async () => {
+      await domain.updateActionItem("bare", { egregoreProjectId: "p2" });
+    });
+    await flush();
+    expect(backend.table.get("bare")!.egregoreProjectId).toBe("p2");
+    fireEvent.click(screen.getByRole("menuitem", { name: "Move to Ideas" }));
+    await flush();
+    const moves = backend.state.calls.filter((call) =>
+      call.command === "projects.action_item_update" &&
+      (call.args.patch as { idea?: boolean } | undefined)?.idea === true,
+    );
+    expect(moves).toEqual([]);
+    expect(globalActionBoardSelection.read()).toBe("bare");
+    expect(close).not.toHaveBeenCalled();
+  });
+
+  /** Hold every action_item_update until released; returns the release. */
+  function holdUpdates() {
+    const invoke = window.lensElectron!.invoke;
+    const sent: Array<() => void> = [];
+    window.lensElectron!.invoke = ((command: string, args: Record<string, unknown>) => {
+      if (command !== "projects.action_item_update") return invoke(command, args);
+      return new Promise((resolve) => sent.push(() => resolve(invoke(command, args))));
+    }) as typeof invoke;
+    return {
+      sent,
+      release: async () => {
+        window.lensElectron!.invoke = invoke;
+        await act(async () => { for (const answer of sent) answer(); });
+        await flush();
+      },
+    };
+  }
+
+  const ideaWrites = () => backend.state.calls.filter((call) =>
+    call.command === "projects.action_item_update" &&
+    (call.args.patch as { idea?: boolean } | undefined)?.idea === true,
+  );
+
+  it("names the ticket's project as the expected one in the write", async () => {
+    globalActionBoardSelection.write("bare");
+    companion();
+    await flush();
+    fireEvent.keyDown(screen.getByRole("button", { name: "Change status: Todo" }), { key: "Enter" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Move to Ideas" }));
+    await flush();
+    expect(ideaWrites().at(-1)?.args).toMatchObject({ id: "bare", expected_project_id: "p1" });
+  });
+
+  it("holds the status control busy while the move is in flight", async () => {
+    globalActionBoardSelection.write("bare");
+    companion();
+    await flush();
+    const held = holdUpdates();
+    fireEvent.keyDown(screen.getByRole("button", { name: "Change status: Todo" }), { key: "Enter" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Move to Ideas" }));
+    await flush();
+    expect(held.sent).toHaveLength(1);
+    expect((screen.getByRole("button", { name: "Change status: Todo" }) as HTMLButtonElement).disabled).toBe(true);
+    await held.release();
+    expect((screen.getByRole("button", { name: "Change status: Todo" }) as HTMLButtonElement).disabled).toBe(false);
+    expect(globalActionBoardSelection.read()).toBe("bare");
+  });
+
+  it("shows nothing on the ticket when the move lands on a later runtime visit", async () => {
+    close.mockClear();
+    globalActionBoardSelection.write("bare");
+    companion();
+    await flush();
+    const held = holdUpdates();
+    fireEvent.keyDown(screen.getByRole("button", { name: "Change status: Todo" }), { key: "Enter" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Move to Ideas" }));
+    await flush();
+    expect(held.sent).toHaveLength(1);
+    // Lens moves to a new runtime visit while the write is out.
+    act(() => installLensRuntime(createTestRuntime({
+      actionItems: domainActionItemsRuntime(),
+      comments: domainCommentsRuntime(),
+      projects: { list: domain.listProjects } as unknown as ReturnType<typeof createTestRuntime>["projects"],
+    })));
+    await held.release();
+    expect(globalActionBoardSelection.read()).toBe("bare");
+    expect(close).not.toHaveBeenCalled();
+    expect(screen.queryByText("Moved to Ideas. It is off the board and out of every count.")).toBeNull();
+  });
+
+  it("refuses the move while the ticket has unsaved edits, and keeps them", async () => {
+    close.mockClear();
+    globalActionBoardSelection.write("bare");
+    companion();
+    await flush();
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    await flush();
+    fireEvent.change(screen.getByRole("textbox", { name: "Title" }), { target: { value: "Only a title, edited" } });
+    fireEvent.keyDown(screen.getByRole("button", { name: "Change status: Todo" }), { key: "Enter" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Move to Ideas" }));
+    await flush();
+    expect(ideaWrites()).toEqual([]);
+    expect(screen.getByRole("alert").textContent).toBe("Not moved to Ideas: save or cancel your edits first.");
+    expect((screen.getByRole("textbox", { name: "Title" }) as HTMLTextAreaElement).value).toBe("Only a title, edited");
+    expect(globalActionBoardSelection.read()).toBe("bare");
+    expect(close).not.toHaveBeenCalled();
+  });
+
+  it("refuses the move while a Discussion reply is unsent, and keeps the reply", async () => {
+    close.mockClear();
+    const thread = await domain.openCommentThread({ kind: "task", v: 1, taskId: "bare" });
+    await domain.appendComment(thread.id, { kind: "note", body: "Earlier comment" });
+    globalActionBoardSelection.write("bare");
+    companion();
+    await flush();
+    const reply = await screen.findByRole("textbox", { name: /^Comment on / }) as HTMLTextAreaElement;
+    fireEvent.change(reply, { target: { value: "Not sent yet" } });
+    fireEvent.keyDown(screen.getByRole("button", { name: "Change status: Todo" }), { key: "Enter" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Move to Ideas" }));
+    await flush();
+    expect(ideaWrites()).toEqual([]);
+    expect(screen.getByRole("alert").textContent).toBe("Not moved to Ideas: send or clear your Discussion reply first.");
+    expect((screen.getByRole("textbox", { name: /^Comment on / }) as HTMLTextAreaElement).value).toBe("Not sent yet");
+    expect(globalActionBoardSelection.read()).toBe("bare");
+    expect(close).not.toHaveBeenCalled();
+  });
+
+  it("keeps the ticket open, reply and all, when a reply is typed while the move is out", async () => {
+    close.mockClear();
+    const thread = await domain.openCommentThread({ kind: "task", v: 1, taskId: "bare" });
+    await domain.appendComment(thread.id, { kind: "note", body: "Earlier comment" });
+    globalActionBoardSelection.write("bare");
+    companion();
+    await flush();
+    const held = holdUpdates();
+    fireEvent.keyDown(screen.getByRole("button", { name: "Change status: Todo" }), { key: "Enter" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Move to Ideas" }));
+    await flush();
+    expect(held.sent).toHaveLength(1);
+    fireEvent.change(await screen.findByRole("textbox", { name: /^Comment on / }), { target: { value: "Typed while it was out" } });
+    await held.release();
+    expect(backend.table.get("bare")!.idea).toBe(true);
+    expect(globalActionBoardSelection.read()).toBe("bare");
+    expect(close).not.toHaveBeenCalled();
+    expect((screen.getByRole("textbox", { name: /^Comment on / }) as HTMLTextAreaElement).value).toBe("Typed while it was out");
+    expect(screen.getByText("Moved to Ideas. It is off the board and out of every count.").getAttribute("role")).toBe("status");
+  });
+
+  it("moves only from the ticket's own detail: inline, a subtask's entry writes nothing and points there", async () => {
+    backend.table.set("leaf", item("leaf", { ref: "T-20", title: "Leaf subtask", parent_id: "s" }));
+    globalActionBoardSelection.write("s");
+    const { container } = companion();
+    await flush();
+    fireEvent.click(await screen.findByRole("button", { name: "Open Leaf subtask" }));
+    const nested = container.querySelector<HTMLElement>('.lens-task-open[data-depth="1"]')!;
+    fireEvent.keyDown(within(nested).getByRole("button", { name: "Change status: Todo" }), { key: "Enter" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Move to Ideas" }));
+    await flush();
+    expect(ideaWrites()).toEqual([]);
+    expect(backend.table.get("leaf")!.idea).toBe(false);
+    expect(within(nested).getByText(
+      "To move T-20 to Ideas, open it on its own: here it would leave this story and close this card.",
+    ).getAttribute("role")).toBe("status");
+    expect(container.querySelector('.lens-task-open[data-depth="1"]')).toBe(nested);
+  });
+
+  it("is not offered for a ticket that is already an idea", async () => {
+    backend.table.set("bare", item("bare", { ref: "T-7", title: "Only a title", updatedAt: 5, idea: true }));
+    globalActionBoardSelection.write("bare");
+    companion();
+    await flush();
+    fireEvent.keyDown(screen.getByRole("button", { name: "Change status: Todo" }), { key: "Enter" });
+    await screen.findAllByRole("menuitem");
+    expect(screen.queryByRole("menuitem", { name: "Move to Ideas" })).toBeNull();
+  });
+});
+
 describe("the same card on every surface", () => {
   const expectCard = (root: HTMLElement) => {
     const open = card(root);

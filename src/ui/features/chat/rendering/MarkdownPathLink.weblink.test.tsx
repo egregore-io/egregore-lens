@@ -54,9 +54,9 @@ describe("MarkdownPathLink web links (Earl: in-app by default, files-style affor
   it("the hover action reveals Browser and requests the target without navigating the current page", async () => {
     render(<MarkdownPathLink href="https://example.com/docs">docs</MarkdownPathLink>);
     fireEvent.pointerEnter(screen.getByRole("link"), { pointerType: "mouse" });
-    await waitFor(() => expect(screen.getByRole("button", { name: "Open in app" })).toBeTruthy());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Open in Browser" })).toBeTruthy());
 
-    fireEvent.click(screen.getByRole("button", { name: "Open in app" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open in Browser" }));
 
     expect(requestPaneActivationMock).toHaveBeenCalledWith("browser", { reveal: true });
     expect(requestBrowserUrlOpenMock).toHaveBeenCalledExactlyOnceWith("https://example.com/docs");

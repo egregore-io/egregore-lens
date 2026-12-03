@@ -962,6 +962,96 @@ def test_thread_load_r2_read_message_refuses_a_previous_login_generation_on_the_
     assert requests == []
 
 
+def test_thread_load_r3_read_message_rechecks_generation_after_capture_before_http(monkeypatch):
+    backend = _backend(monkeypatch)
+    gateway = "http://localhost:19999"
+    message_id = "m_" + "2" * 32
+    before = backend._session_source_generation
+    original_capture = backend._captured_source
+    requests = []
+
+    def response(request):
+        requests.append(request.url.path)
+        return httpx.Response(200, json={"id": message_id, "scope": "thread", "thread": "ops", "body": "not for the retired request"})
+
+    _mock_async_client(monkeypatch, response)
+    async def changed_during_capture(expected_gateway, **kwargs):
+        backend._session_source_generation = "successor-login"
+        return await original_capture(expected_gateway, **kwargs)
+    monkeypatch.setattr(backend, "_captured_source", changed_during_capture)
+    body = bridge_models_module.NexusReadMessageArgs.model_validate({
+        "id": message_id, "expectedGatewayUrl": gateway, "expectedSourceGeneration": before,
+    })
+    with pytest.raises(backend_module.PluginCommandError, match="source"):
+        _run(backend.read_message(body, None))
+    assert requests == []
+
+
+def test_thread_load_read_message_rechecks_generation_at_http_dispatch_boundary(monkeypatch):
+    backend = _backend(monkeypatch)
+    gateway = "http://localhost:19999"
+    message_id = "m_" + "3" * 32
+    before = backend._session_source_generation
+    original_client = backend._client
+    requests = []
+
+    def response(request):
+        requests.append(request.url.path)
+        return httpx.Response(200, json={"id": message_id, "scope": "thread", "thread": "ops", "body": "stale dispatch body"})
+
+    _mock_async_client(monkeypatch, response)
+
+    async def changed_during_client_resolution():
+        client, url = await original_client()
+        backend._session_source_generation = "successor-login"
+        return client, url
+
+    monkeypatch.setattr(backend, "_client", changed_during_client_resolution)
+    body = bridge_models_module.NexusReadMessageArgs.model_validate({
+        "id": message_id,
+        "expectedGatewayUrl": gateway,
+        "expectedSourceGeneration": before,
+    })
+    with pytest.raises(backend_module.PluginCommandError, match="source"):
+        _run(backend.read_message(body, None))
+    assert requests == []
+
+
+def test_thread_load_read_message_rechecks_generation_after_pooled_client_before_http(monkeypatch):
+    backend = _backend(monkeypatch)
+    gateway = "http://localhost:19999"
+    message_id = "m_" + "4" * 32
+    before = backend._session_source_generation
+    original_pooled_client = backend._pooled_client
+    dispatched = []
+
+    async def changed_during_pooled_client():
+        client, url = await original_pooled_client()
+
+        async def fail_send(*_args, **_kwargs):
+            dispatched.append(True)
+            raise AssertionError("stale generation dispatched pooled HTTP request")
+
+        monkeypatch.setattr(client, "send", fail_send)
+        monkeypatch.setattr(client, "get", fail_send)
+        backend._session_source_generation = "successor-login"
+        return client, url
+
+    monkeypatch.setattr(backend, "_pooled_client", changed_during_pooled_client)
+    body = bridge_models_module.NexusReadMessageArgs.model_validate({
+        "id": message_id,
+        "expectedGatewayUrl": gateway,
+        "expectedSourceGeneration": before,
+    })
+    try:
+        with pytest.raises(backend_module.PluginCommandError, match="source"):
+            _run(backend.read_message(body, None))
+        assert dispatched == []
+    finally:
+        for client in list(backend._http_pool.values()):
+            _run(client.aclose())
+
+
 def test_thread_load_review_pool_key_matches_built_client_across_gateway_change(monkeypatch):
     backend = _backend(monkeypatch)
     a, b = "http://localhost:19999", "http://localhost:20000"
@@ -1868,6 +1958,55 @@ def test_observe_tail_preserves_existing_authenticated_reader(monkeypatch, cooki
         registry.stop_all()
 
 
+def test_review_visible_idle_observe_tail_is_not_evicted_by_another_lane(monkeypatch):
+    from lens.plugin import PluginCommandError
+
+    backend = _backend(monkeypatch)
+    registry = observe_module.ObserveRegistry(max_readers=1)
+    backend._observers = registry
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    monkeypatch.setattr(backend, "_bind_session_stream_emitter", lambda _app: None)
+    url = "http://localhost:19999"
+
+    async def portable():
+        return SimpleNamespace(
+            configured_gateway=url,
+            sessions=SimpleNamespace(source_generation=registry.source_generation),
+        )
+
+    monkeypatch.setattr(backend, "_nexus", portable)
+
+    async def scenario():
+        async def tail(name):
+            return await backend.observe_tail(
+                NexusObserveArgs(name=name, agentId=f"a_{name}", sessionId=f"s_{name}"),
+                object(),
+            )
+
+        # The mounted renderer's production bootstrap/poll entry point.
+        await tail("otto")
+        reader = registry.lookup(url, "a_otto", "s_otto")
+        assert reader is not None
+        reader.live = True
+        assert not reader.turn_active
+        reader._events.append({
+            "id": "mounted-live-tail", "role": "agent", "when": 1, "text": "keep this live tail",
+        })
+        # An additional exact pane/peek opens while the first remains mounted.
+        try:
+            await tail("aesop")
+        except PluginCommandError:
+            pass  # Backpressure can refuse the new lane, not silently stop the first.
+        assert registry.lookup(url, "a_otto", "s_otto") is reader
+        assert not reader._stop.is_set()
+        assert [row.text for row in (await tail("otto")).events] == ["keep this live tail"]
+
+    try:
+        _run(scenario())
+    finally:
+        registry.stop_all()
+
+
 def test_observe_tail_accepts_numeric_stream_event_ids(monkeypatch):
     backend = _backend(monkeypatch)
     monkeypatch.setattr(backend, "_bind_session_stream_emitter", lambda _app: None)
@@ -2745,7 +2884,8 @@ def test_delete_agent_rejects_stale_source_generation_during_and_after_same_gate
                     json={"ok": True},
                 )
             if request.url.path == "/api/v1/whoami":
-                whoami_entered.set()
+                if "nexus_human=new_cookie" in request.headers.get("cookie", ""):
+                    whoami_entered.set()
                 return httpx.Response(200, json={"name": "new-human"})
             if request.method == "DELETE" and request.url.path == "/api/v1/agents/a_hugo":
                 delete_requests.append(request)
@@ -2753,6 +2893,10 @@ def test_delete_agent_rejects_stale_source_generation_during_and_after_same_gate
             return httpx.Response(404, json={})
 
         _mock_async_client(monkeypatch, handler)
+
+        before_status = await backend.status(NexusEmptyArgs(), object())
+        old_generation = before_status.source_generation
+        assert old_generation
 
         # Wrap backend._get so we can pause right after cookie install inside login(),
         # while /api/v1/whoami is still pending.
@@ -2765,10 +2909,6 @@ def test_delete_agent_rejects_stale_source_generation_during_and_after_same_gate
             return await original_get(path, *args, **kwargs)
 
         monkeypatch.setattr(backend, "_get", gated_get)
-
-        before_status = await backend.status(NexusEmptyArgs(), object())
-        old_generation = before_status.source_generation
-        assert old_generation
 
         login_task = asyncio.create_task(
             backend.login(NexusLoginArgs(name="new-human", password="pw"), object())

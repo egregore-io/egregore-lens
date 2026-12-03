@@ -212,9 +212,9 @@ derived from the subject at creation that never changes afterwards.
     then local replacement hunks and unique unclaimed moves, and classify
     `placed` vs `edited` afterward against the original anchor or proved quote
     (leaving already-`drifted` anchors detached unless the exact original
-    revision returns or a unique in-place restoration occurs under the same
-    heading). Text matching is used only as a fallback when no prior baseline
-    exists. It records ONE `file_change_log` entry (`FC-<n>`: the file's
+    revision returns or, with prior baseline bytes, a unique in-place
+    restoration occurs under the same heading). Text matching is used only as
+    a fallback for live anchors when no prior baseline exists. It records ONE `file_change_log` entry (`FC-<n>`: the file's
     modification time, a bounded unified diff of the affected lines,
     added/removed counts, the comments it moved; `author` only when actually
     known, never guessed), links each edited or drifted comment to it
@@ -759,20 +759,37 @@ and quote. Opening, replying, resolving, reopening, sending and recording
 delivery evidence use the thread's stable identity.
 
 The `comments.review_open`, `review_content`, `review_note`, `review_edit`,
-`review_keep`, `review_remove` and `review_send_entry` verbs are exposed
-under `runtime.comments.review`. Lens keeps the review in the profile database,
-stores immutable source bytes by hash, and exports a sibling
+`review_keep`, `review_remove`, `review_send_entry`, `review_record_save`,
+`review_suggestion_create`, `review_suggestion_set_status`, and
+`review_restore_version` verbs are exposed under `runtime.comments.review`.
+Lens keeps the review in the profile database, stores immutable source bytes
+by hash (up to 50 MiB via streaming hash for `review_record_save`, 16 MiB for
+base64 IPC `review_content` / inline `review_restore_version` with a bounded
+chunked `blob_path` fallback for 16–50 MiB PDFs), and exports a sibling
 `<filename>.review.json`. An export conflict is visible in the review.
-Human text edits extend a version with anchored replacements. A new source
-file or an agent's returned file establishes a new byte snapshot.
+Image and HTML reviews continue to use `FileReviewHost` with anchored text
+edits (`review_edit`) and returned renditions (`--review-file`). For unified
+PDF editing, `review_record_save` verifies the optional `expected_sha256` save
+receipt against the file on disk, records unified version metadata (`kind`,
+`summary`, `merged_count`, `updated_at`, coalescing rapid manual saves when
+unreferenced by marks/suggestions), and atomically commits
+`accepted_suggestion_ids` from `pending` to `accepted` in the same SQLite write
+transaction so durable acceptance never outlives committed PDF bytes.
+`review_restore_version` refuses legacy versions that still hold unbaked
+`edits` overlays rather than silently returning raw base bytes.
 
 The local `lens_thread.py reply` command accepts `--review-file`,
-`--base-version` and optional `--for-entry` for an addressed mark. A matching
-pending send (unambiguous or identified by `--for-entry`) and base version are
-required; addressed status binds to that delivered entry. The accepted file
-return and reply commit together. Speaker attribution uses the existing
-same-user local script provenance. Thread history includes the version,
-pending-send entry, and text-edit information used for review.
+`--base-version` and optional `--for-entry` for an addressed mark, and for PDF
+reviews also accepts `--suggestions` (inline JSON or `@file`) optionally paired
+with `--base-version` and `--for-entry`. A matching pending send (unambiguous
+or identified by `--for-entry`) and base version are validated using the same
+delivery/version rules when provided, and every created suggestion is stamped
+with `base_hash` from that exact resolved base version's `blob` (or the mark's
+anchored version when omitted). Accepted returns/suggestions and replies commit
+together. Speaker attribution uses the existing same-user local script
+provenance. Thread history includes the version, pending-send entry,
+`--base-version`/`--for-entry` suggestion flags for PDFs, and text-edit
+information used for review.
 
 ## Synthetic file ownership and durable batch delivery (T-660)
 

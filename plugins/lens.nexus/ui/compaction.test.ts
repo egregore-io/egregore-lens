@@ -1243,4 +1243,157 @@ describe("saved Claude compaction history projection (stuck-lane.json)", () => {
       vi.useRealTimers();
     }
   });
+
+  it("keeps an operator request separate from a neighboring automatic or unlabelled compaction", () => {
+    const ui = new NexusUi(makeFakeCtx());
+    const lane = ui.sessionLaneKey("paul");
+    ui.sessionStream.seed(lane, [
+      { id: "request", role: "operator", when: 1, text: "/compact", settled: true },
+      {
+        id: "auto",
+        role: "system",
+        channel: "compaction",
+        when: 2,
+        text: "",
+        compaction: { operationId: "automatic", phase: "ended", trigger: "auto" },
+      },
+      { id: "request-unlabelled", role: "operator", when: 3, text: "/compact", settled: true },
+      {
+        id: "unlabelled",
+        role: "system",
+        channel: "compaction",
+        when: 4,
+        text: "",
+        compaction: { operationId: "unlabelled", phase: "ended" },
+      },
+    ], false);
+    const rows = ui.sessionConversationRows("paul", "Earl");
+    expect(rows.map((row) => row.body)).toContain("/compact");
+    expect(rows.filter((row) => row.body === "/compact")).toHaveLength(2);
+    const unlabelledRow = rows.find((row) => row.compaction?.operationId === "unlabelled");
+    expect(unlabelledRow?.compaction?.trigger).toBeUndefined();
+    ui.dispose();
+  });
+
+  it("T-650: folds bare /compact user bubbles into subsequent manual compaction episodes, preserves gapBefore, and keeps /compact <note>", () => {
+    const ctx = makeFakeCtx();
+    const ui = new NexusUi(ctx);
+    const makeSavedDoc = (
+      id: string,
+      rev: number,
+      when: number,
+      kind: string,
+      data: Record<string, unknown>,
+    ): NexusStreamRow => ({
+      id,
+      occurrenceId: id,
+      role: "evidence",
+      when,
+      text: "",
+      evidence: {
+        binding: { agentId: "a_bea", gateway: "http://127.0.0.1:4100", sessionId: "s_bea" },
+        recordingId: "rec_1",
+        nativeVersion: { branchId: "main", fileIdentity: "file_1", revision: rev },
+        entry: {
+          branch_id: "main",
+          ordinal: 0,
+          revision: rev,
+          record: {
+            schema: "nexus.recording.hook.v1",
+            kind: "nexus.recording.hook.v1",
+            record_id: `rec_${rev}`,
+            payload: { event: { document: { kind, data } } },
+          },
+        },
+        kind,
+        label: "agent hook observation",
+      } as unknown as NexusStreamRow["evidence"],
+    });
+
+    const beaLane = ui.sessionLaneKey("bea");
+    const page1 = [
+      makeSavedDoc("b-0", 1, 1_700_000_000_000, "text", { text: "Before gap" }),
+    ];
+    ui.sessionStream.seed(beaLane, page1, false, 0, {
+      hasBefore: false,
+      beforeCursor: null,
+      canonicalRowIds: page1.map((r) => r.id!),
+      headRootId: "root-fold",
+      headRevision: 1,
+    });
+    const page2 = [
+      // Bare /compact sits right after the unread gap (carries gapBefore: true)
+      makeSavedDoc("b-1", 5, 1_700_000_010_000, "user_input", { text: "/compact" }),
+      // Affirmatively manual compaction -> absorbs bare /compact and preserves gapBefore
+      makeSavedDoc("b-2", 6, 1_700_000_011_000, "compaction", {
+        operationId: "cmp-manual-1",
+        source: "claude-hook",
+        phase: "started",
+        trigger: "manual",
+      }),
+      makeSavedDoc("b-3", 7, 1_700_000_015_000, "compaction", {
+        operationId: "cmp-manual-1",
+        source: "claude-hook",
+        phase: "ended",
+        trigger: "manual",
+      }),
+      // /compact <note> MUST stay visible even when followed by compaction
+      makeSavedDoc("b-4", 8, 1_700_000_020_000, "user_input", { text: "/compact keep the API decisions" }),
+      makeSavedDoc("b-5", 9, 1_700_000_021_000, "compaction", {
+        operationId: "cmp-noted",
+        source: "claude-hook",
+        phase: "started",
+        trigger: "manual",
+      }),
+      // Bare /compact followed by normal assistant message (no compaction) -> stays visible
+      makeSavedDoc("b-6", 10, 1_700_000_030_000, "user_input", { text: "/compact" }),
+      makeSavedDoc("b-7", 11, 1_700_000_031_000, "text", { text: "Still here" }),
+    ];
+    ui.sessionStream.seed(beaLane, page2, false, 0, {
+      hasBefore: false,
+      beforeCursor: null,
+      canonicalRowIds: page2.map((r) => r.id!),
+      headRootId: "root-fold",
+      headRevision: 11,
+    });
+    ui.sessionStream.setFollowingHistory(beaLane, true);
+
+    const rows = ui.sessionConversationRows("bea", "Earl");
+    expect(rows.map((r) => ({ body: r.body, channel: r.channel ?? null, gapBefore: Boolean(r.gapBefore) }))).toEqual([
+      { body: "Before gap", channel: null, gapBefore: false },
+      { body: "", channel: "compaction", gapBefore: true },
+      { body: "/compact keep the API decisions", channel: null, gapBefore: false },
+      { body: "", channel: "compaction", gapBefore: false },
+      { body: "/compact", channel: null, gapBefore: false },
+      { body: "Still here", channel: null, gapBefore: false },
+    ]);
+    const compactions = rows.filter((r) => r.channel === "compaction");
+    expect(compactions[0]?.compaction).toMatchObject({ phase: "ended", trigger: "manual" });
+
+    // Non-followingHistory mixed live+saved stream: bare /compact before affirmative manual compaction folds cleanly too.
+    const paulLane = ui.sessionLaneKey("paul");
+    ui.sessionStream.seed(
+      paulLane,
+      [
+        { id: "u-1", role: "operator", when: 1, text: "/compact", settled: true },
+        {
+          id: "c-1",
+          role: "system",
+          channel: "compaction",
+          when: 2,
+          text: "",
+          compaction: { operationId: "cmp-live", phase: "ended", trigger: "manual" },
+        },
+      ],
+      false,
+    );
+    const paulRows = ui.sessionConversationRows("paul", "Earl");
+    expect(paulRows).toHaveLength(1);
+    expect(paulRows[0]).toMatchObject({
+      channel: "compaction",
+      compaction: { operationId: "cmp-live", phase: "ended", trigger: "manual" },
+    });
+
+    ui.dispose();
+  });
 });

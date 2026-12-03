@@ -715,6 +715,65 @@ describe("useExplorerSurfaceState", () => {
     expect(view.result.current.activePath).toBe("/repo/missing.md");
   });
 
+  it("delivers targetSurfaceId-bound opens only to the addressed Files seat and respects its leave guard", async () => {
+    mockReadFile.mockImplementation(async (path: string) => ({
+      binary: false,
+      contents: `contents:${path}`,
+      lines: 1,
+      path,
+      size_bytes: path.length,
+      tokens: 2,
+      truncated: false,
+    }));
+    const mainHarness = createFilesStateHarness("files-main-seat");
+    const rightHarness = createFilesStateHarness("files-right-seat");
+    let pendingProceed: (() => void) | null = null;
+    const rightGuard = vi.fn((_path: string, run: () => void) => {
+      pendingProceed = run;
+    });
+
+    const mainView = renderHook(() =>
+      useExplorerSurfaceState({
+        instanceState: mainHarness.contract,
+        surfaceId: "files-main-seat",
+      }),
+    );
+    const rightView = renderHook(() =>
+      useExplorerSurfaceState({
+        instanceState: rightHarness.contract,
+        surfaceId: "files-right-seat",
+        onExternalFileOpen: rightGuard,
+      }),
+    );
+
+    await act(async () => {
+      await mainView.result.current.selectOpenFile("/repo/deck.pptx");
+      await rightView.result.current.selectOpenFile("/repo/dirty-slides.pptx");
+    });
+
+    act(() => {
+      requestExplorerFileOpen("/repo/notes.md", {
+        targetSurfaceId: "files-right-seat",
+      });
+    });
+
+    // Originating main pane must never consume or replace its own open file.
+    expect(mainView.result.current.activePath).toBe("/repo/deck.pptx");
+    // Target right seat runs through its leave guard before replacing its dirty file.
+    expect(rightGuard).toHaveBeenCalledTimes(1);
+    expect(rightGuard).toHaveBeenCalledWith("/repo/notes.md", expect.any(Function));
+    expect(rightView.result.current.activePath).toBe("/repo/dirty-slides.pptx");
+
+    // Only after the guard confirms does the target seat switch to the requested file.
+    await act(async () => {
+      pendingProceed?.();
+    });
+    await waitFor(() => {
+      expect(rightView.result.current.activePath).toBe("/repo/notes.md");
+    });
+    expect(mainView.result.current.activePath).toBe("/repo/deck.pptx");
+  });
+
   it("starts a path draft without discarding real tabs and materializes the selected file", async () => {
     mockReadFile.mockImplementation(async (path: string) => ({
       binary: false,
@@ -1400,5 +1459,53 @@ describe("useExplorerSurfaceState", () => {
       "/repo/link.pdf",
       expect.objectContaining({ visitId: result.current.editOwner }),
     );
+  });
+
+  it("revealing the exact file already displayed in the addressed Files seat preserves fileVisit without discarding binary staging (I7 R3 P1)", async () => {
+    const { contract } = createFilesStateHarness("right-files-same-path");
+    const pdf = { ...fileResult("/repo/deck.pdf"), binary: true, contents: "" };
+    mockReadFile.mockResolvedValue(pdf);
+    const onExternalFileOpen = vi.fn((_path: string, run: () => void) => run());
+
+    const { result } = renderHook(() =>
+      useExplorerSurfaceState({
+        instanceState: contract,
+        surfaceId: "right-files-same-path",
+        onExternalFileOpen,
+      }),
+    );
+
+    await act(async () => {
+      await result.current.selectOpenFile("/repo/deck.pdf");
+    });
+    const visitBefore = result.current.fileVisit;
+    expect(result.current.activeFile?.path).toBe("/repo/deck.pdf");
+    mockReadFile.mockClear();
+    onExternalFileOpen.mockClear();
+
+    // Addressed "Open in right rail" for the exact file already shown there.
+    act(() => {
+      requestExplorerFileOpen("/repo/deck.pdf", {
+        targetSurfaceId: "right-files-same-path",
+      });
+    });
+
+    expect(result.current.fileVisit).toBe(visitBefore);
+    expect(onExternalFileOpen).not.toHaveBeenCalled();
+    expect(mockReadFile).not.toHaveBeenCalled();
+
+    // Opening a different file still passes through onExternalFileOpen and advances fileVisit.
+    const other = { ...fileResult("/repo/other.pdf"), binary: true, contents: "" };
+    mockReadFile.mockResolvedValueOnce(other);
+    await act(async () => {
+      requestExplorerFileOpen("/repo/other.pdf", {
+        targetSurfaceId: "right-files-same-path",
+      });
+    });
+    await waitFor(() =>
+      expect(result.current.activeFile?.path).toBe("/repo/other.pdf"),
+    );
+    expect(onExternalFileOpen).toHaveBeenCalledTimes(1);
+    expect(result.current.fileVisit).toBeGreaterThan(visitBefore);
   });
 });

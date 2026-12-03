@@ -229,12 +229,15 @@ export function TitleBar({
           </Chip>
         )}
         {contract.breadcrumbs.profile && <Sep />}
+        {/* The surface title can be a long ticket title: one line, cut with
+            an ellipsis, never wrapped into a second clipped line. */}
         <Chip
           onClick={onPrimaryClick ?? openContextExplorer}
           title={primaryChipTitle(contract.breadcrumbs.primary)}
+          elide
         >
           <span aria-hidden>⌥</span>
-          <span>{contract.breadcrumbs.primary.label}</span>
+          <span className="lens-shell-titlebar-chip-label">{contract.breadcrumbs.primary.label}</span>
         </Chip>
         {contract.breadcrumbs.cwd && (
           <>
@@ -353,10 +356,13 @@ function primaryChipTitle(
 function Chip({
   children,
   onClick,
+  elide = false,
   title,
 }: {
   children: React.ReactNode;
   onClick?: () => void;
+  /** This chip gives up width first and ends in an ellipsis (elides). */
+  elide?: boolean;
   title?: string;
 }) {
   return (
@@ -367,6 +373,7 @@ function Chip({
       variant="ghost"
       size="xs"
       className="lens-shell-titlebar-chip"
+      data-elide={elide ? "true" : undefined}
     >
       {children}
     </Button>

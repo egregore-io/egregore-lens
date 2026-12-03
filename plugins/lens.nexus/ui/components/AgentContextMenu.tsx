@@ -6,13 +6,34 @@ import {
   type KeyboardEventHandler,
 } from "react";
 import { createPortal } from "react-dom";
+import { Check } from "lucide-react";
 import { ConfirmDialog } from "@/ui/design/patterns/frames";
 import {
   ContextMenuContent,
   ContextMenuItem,
   ContextMenuSeparator,
+  ContextMenuSub,
+  ContextMenuSubContent,
+  ContextMenuSubTrigger,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
 } from "@/ui/design/primitives/overlays";
+import {
+  JobRoleIcon,
+  jobRoleColorVar,
+} from "@/ui/design/patterns/badges/jobRoleVisuals";
+import {
+  resolveJobRole,
+  useJobRoles,
+} from "@/stores/workbench/appChrome/jobRolesSettings";
 import { isRemoteMember, type NexusMember } from "../model";
+import type {
+  AgentLifecycleOperation,
+  RuntimeLifecycleAction,
+} from "../agentLifecycle";
 import {
   isRosterCurrentForAuthority,
   type DestructiveAgentConsent,
@@ -107,6 +128,11 @@ export type AgentLifecycleUi = {
     currentName: string,
     nextName: string,
   ): Promise<string | null>;
+  setAgentJobRole?(
+    agentRef: string,
+    jobRole: string | null,
+    expectedGatewayUrl?: string,
+  ): Promise<void>;
   killAgent?(source: string): Promise<void>;
   deleteAgent?(
     source: string,
@@ -118,6 +144,12 @@ export type AgentLifecycleUi = {
     currentName: string,
     consent: DestructiveAgentConsent,
   ): Promise<void>;
+  runAgentLifecycleAction?(
+    member: Pick<NexusMember, "agentId" | "sessionId" | "kind" | "agent" | "name">,
+    action: RuntimeLifecycleAction,
+  ): Promise<AgentLifecycleOperation | null>;
+  subscribeAgentLifecycle?(listener: () => void): () => void;
+  getAgentLifecycleSnapshot?(): ReadonlyMap<string, AgentLifecycleOperation>;
 };
 
 export function agentMenuAuthorityKey(
@@ -492,6 +524,15 @@ export function AgentContextMenuContent({
   remote = false,
   onOpenInMain,
   onOpenInRail,
+  onOpenDetails,
+  currentJobRole,
+  onSetJobRole,
+  onRestart,
+  restartDisabled = false,
+  onStop,
+  stopDisabled = false,
+  onResume,
+  resumeDisabled = false,
   onRename,
   onKill,
   onDelete,
@@ -499,16 +540,23 @@ export function AgentContextMenuContent({
   remote?: boolean;
   onOpenInMain?: () => void;
   onOpenInRail?: () => void;
+  onOpenDetails?: () => void;
+  currentJobRole?: string | null;
+  onSetJobRole?: (jobRoleId: string | null) => void;
+  onRestart?: () => void;
+  restartDisabled?: boolean;
+  onStop?: () => void;
+  stopDisabled?: boolean;
+  onResume?: () => void;
+  resumeDisabled?: boolean;
   onRename?: () => void;
   onKill?: () => void;
   onDelete?: () => void;
 }) {
-  const effectiveRename = remote ? undefined : onRename;
-  const effectiveKill = remote ? undefined : onKill;
-  const effectiveDelete = remote ? undefined : onDelete;
-  const hasMutationActions = Boolean(
-    effectiveRename || effectiveKill || effectiveDelete,
-  );
+  const jobRoles = useJobRoles();
+  const resolvedCurrent = resolveJobRole(jobRoles, currentJobRole);
+
+  const hasLifecycleActions = Boolean(!remote && (onRestart || onStop || onResume));
   return (
     <ContextMenuContent>
       {onOpenInMain ? (
@@ -521,24 +569,134 @@ export function AgentContextMenuContent({
           {remote ? "Open DM in rail" : "Open agent session in rail"}
         </ContextMenuItem>
       ) : null}
-      {(onOpenInMain || onOpenInRail) && hasMutationActions ? (
+      {onOpenDetails ? (
+        <ContextMenuItem onSelect={onOpenDetails}>Details</ContextMenuItem>
+      ) : null}
+      {onOpenInMain || onOpenInRail || onOpenDetails ? (
         <ContextMenuSeparator />
       ) : null}
-      {effectiveRename ? (
-        <ContextMenuItem onSelect={effectiveRename}>Rename agent</ContextMenuItem>
+      {!remote && onSetJobRole ? (
+        <ContextMenuSub>
+          <ContextMenuSubTrigger>Job role</ContextMenuSubTrigger>
+          <ContextMenuSubContent>
+            {jobRoles.map((role) => {
+              const selected = Boolean(
+                resolvedCurrent && !resolvedCurrent.custom && resolvedCurrent.id === role.id,
+              );
+              return (
+                <ContextMenuItem
+                  key={role.id}
+                  data-checked={selected ? "true" : "false"}
+                  onSelect={() => onSetJobRole(role.id)}
+                >
+                  <span className="nx-menu-role-row">
+                    <JobRoleIcon
+                      icon={role.icon}
+                      size={13}
+                      style={{ color: jobRoleColorVar(role.color) }}
+                    />
+                    <span className="nx-menu-role-label">{role.label}</span>
+                    {selected ? (
+                      <Check size={13} className="nx-menu-role-check" aria-hidden="true" />
+                    ) : null}
+                  </span>
+                </ContextMenuItem>
+              );
+            })}
+            {jobRoles.length > 0 ? <ContextMenuSeparator /> : null}
+            <ContextMenuItem
+              disabled={!currentJobRole?.trim()}
+              onSelect={() => onSetJobRole(null)}
+            >
+              None (clear)
+            </ContextMenuItem>
+          </ContextMenuSubContent>
+        </ContextMenuSub>
       ) : null}
-      {effectiveKill ? (
-        <ContextMenuItem onSelect={effectiveKill}>Kill runtime</ContextMenuItem>
-      ) : null}
-      {(effectiveRename || effectiveKill) && effectiveDelete ? (
-        <ContextMenuSeparator />
-      ) : null}
-      {effectiveDelete ? (
-        <ContextMenuItem variant="destructive" onSelect={effectiveDelete}>
-          Delete agent…
+      {!remote && onRestart ? (
+        <ContextMenuItem onSelect={onRestart} disabled={restartDisabled}>
+          Restart agent
         </ContextMenuItem>
       ) : null}
+      {!remote && onStop ? (
+        <ContextMenuItem onSelect={onStop} disabled={stopDisabled}>
+          Stop agent
+        </ContextMenuItem>
+      ) : null}
+      {!remote && onResume ? (
+        <ContextMenuItem onSelect={onResume} disabled={resumeDisabled}>
+          Resume agent
+        </ContextMenuItem>
+      ) : null}
+      {hasLifecycleActions ? <ContextMenuSeparator /> : null}
+      {!remote && onRename ? (
+        <ContextMenuItem onSelect={onRename}>Rename agent</ContextMenuItem>
+      ) : null}
+      {!remote && onKill ? (
+        <ContextMenuItem onSelect={onKill}>Kill runtime</ContextMenuItem>
+      ) : null}
+      {!remote && onDelete ? (
+        <>
+          {onRename || onKill ? <ContextMenuSeparator /> : null}
+          <ContextMenuItem variant="destructive" onSelect={onDelete}>
+            Delete agent…
+          </ContextMenuItem>
+        </>
+      ) : null}
     </ContextMenuContent>
+  );
+}
+
+/** Shared Job role submenu for DropdownMenu (LinkRow kebab menu). */
+export function AgentJobRoleDropdownSubmenu({
+  currentJobRole,
+  disabled = false,
+  onSetJobRole,
+}: {
+  currentJobRole?: string | null;
+  disabled?: boolean;
+  onSetJobRole: (jobRoleId: string | null) => void;
+}) {
+  const jobRoles = useJobRoles();
+  const resolvedCurrent = resolveJobRole(jobRoles, currentJobRole);
+
+  return (
+    <DropdownMenuSub>
+      <DropdownMenuSubTrigger disabled={disabled}>Job role</DropdownMenuSubTrigger>
+      <DropdownMenuSubContent>
+        {jobRoles.map((role) => {
+          const selected = Boolean(
+            resolvedCurrent && !resolvedCurrent.custom && resolvedCurrent.id === role.id,
+          );
+          return (
+            <DropdownMenuItem
+              key={role.id}
+              data-checked={selected ? "true" : "false"}
+              onSelect={() => onSetJobRole(role.id)}
+            >
+              <span className="nx-menu-role-row">
+                <JobRoleIcon
+                  icon={role.icon}
+                  size={13}
+                  style={{ color: jobRoleColorVar(role.color) }}
+                />
+                <span className="nx-menu-role-label">{role.label}</span>
+                {selected ? (
+                  <Check size={13} className="nx-menu-role-check" aria-hidden="true" />
+                ) : null}
+              </span>
+            </DropdownMenuItem>
+          );
+        })}
+        {jobRoles.length > 0 ? <DropdownMenuSeparator /> : null}
+        <DropdownMenuItem
+          disabled={!currentJobRole?.trim()}
+          onSelect={() => onSetJobRole(null)}
+        >
+          None (clear)
+        </DropdownMenuItem>
+      </DropdownMenuSubContent>
+    </DropdownMenuSub>
   );
 }
 

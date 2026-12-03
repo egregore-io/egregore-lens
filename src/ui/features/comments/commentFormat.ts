@@ -122,12 +122,23 @@ export function hasRecordedReceipt(delivery: readonly CommentDeliveryView[]): bo
   return delivery.some((recipient) => recipient.state !== null);
 }
 
+import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
+
+const MIN_VALID_COMMENT_TIME_MS = Date.UTC(2000, 0, 1);
+
+export function formatCommentRelativeTime(ms: number, now?: number): string {
+  if (!Number.isFinite(ms) || ms < MIN_VALID_COMMENT_TIME_MS) return "";
+  return formatRelativeTime(ms, { now, treatZeroAsMissing: true });
+}
+
 export function fullTime(ms: number): string {
+  if (!Number.isFinite(ms) || ms < MIN_VALID_COMMENT_TIME_MS) return "";
   const date = new Date(ms);
   return Number.isNaN(date.getTime()) ? "" : date.toLocaleString();
 }
 
 export function isoTime(ms: number): string | undefined {
+  if (!Number.isFinite(ms) || ms < MIN_VALID_COMMENT_TIME_MS) return undefined;
   const date = new Date(ms);
   return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
 }

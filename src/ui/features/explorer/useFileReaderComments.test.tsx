@@ -95,6 +95,29 @@ afterEach(() => {
 });
 
 describe("the reader's comment panel", () => {
+  it("does not turn an outdated comment into a fresh writable placement when toggled open", async () => {
+    const port = portWith(null);
+    vi.mocked(port.listThreads).mockResolvedValue({
+      threads: [{
+        thread: {
+          id: "first", alias: "TH-1", title: null, state: "open", subjectAlias: null, entryCount: 1, createdAt: 1, closedAt: null,
+          location: {
+            path: PATH, block: "paragraph", startLine: 3, endLine: 3, placedStartLine: 3, placedEndLine: 3,
+            anchor: "Removed original paragraph", state: "drifted", changeAlias: null,
+          },
+        }, entries: [], olderEntries: null,
+      }], olderThreads: null,
+    });
+    hoisted.port = port;
+    const { result } = renderReader();
+    await waitFor(() => expect(result.current.margin?.marks).toHaveLength(1));
+    act(() => result.current.togglePanel());
+    render(<>{result.current.panel}</>);
+    const exposed = hoisted.panelProps.at(-1) as FileCommentPanelProps | undefined;
+    if (exposed) expect(exposed.focus.originalOnly).toBe(true);
+    else expect(result.current.margin?.focus?.kind).not.toBe("place");
+  });
+
   it("keeps a drifted (outdated) list item in the margin instead of detaching it from the file", async () => {
     const port = portWith(null);
     port.listFileChanges = vi.fn(async () => ({ path: PATH, changes: [], olderChanges: null }));

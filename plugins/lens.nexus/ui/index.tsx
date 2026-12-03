@@ -18,6 +18,8 @@ import {
   RecordingEvidenceTurn,
 } from "./recordingEvidence";
 import type { LensPlugin } from "./plugin-api";
+import { registerRoleAgentDriver } from "@/stores/roles";
+import { createNexusRoleDriver } from "./roleDriver";
 import {
   ChannelMessageTurn,
   NEXUS_CHANNEL_MESSAGE_KIND,
@@ -29,6 +31,10 @@ import {
   CompactionTranscriptMarker,
   NEXUS_COMPACTION_KIND,
 } from "./components/CompactionTranscriptMarker";
+import {
+  NEXUS_SLASH_COMMAND_KIND,
+  SlashCommandMarker,
+} from "./components/SlashCommandMarker";
 import { provideSessionBrief } from "@/ui/features/sessionBrief";
 import { AgentBrief } from "./agentBrief";
 import {
@@ -62,6 +68,7 @@ let unregisterChannelIntro: (() => void) | null = null;
 let unregisterSignalTile: (() => void) | null = null;
 let unregisterHarnessNotice: (() => void) | null = null;
 let unregisterCompactionMarker: (() => void) | null = null;
+let unregisterSlashCommandMarker: (() => void) | null = null;
 let unregisterRecordingEvidence: (() => void) | null = null;
 let interactiveDisposers: Array<() => void> = [];
 let unlistenOpenLane: (() => void) | null = null;
@@ -69,6 +76,7 @@ let unregisterConversationResolver: (() => void) | null = null;
 let disposeWaitingRequests: (() => void) | null = null;
 let disposePaletteItems: (() => void) | null = null;
 let activeUi: NexusUi | null = null;
+let unregisterRoleDriver: (() => void) | null = null;
 
 const plugin: LensPlugin = {
   activate(ctx) {
@@ -104,6 +112,9 @@ const plugin: LensPlugin = {
     activeUi?.dispose();
     const ui = new NexusUi(ctx);
     activeUi = ui;
+    // The Control Center's Roles tab acts on agents through this seat (T-646).
+    unregisterRoleDriver?.();
+    unregisterRoleDriver = registerRoleAgentDriver(createNexusRoleDriver(ui));
     unregisterConversationResolver?.();
     unregisterConversationResolver = ctx.chatPlane.registerResolver({
       id: "lens.nexus.conversation",
@@ -177,6 +188,11 @@ const plugin: LensPlugin = {
       NEXUS_COMPACTION_KIND,
       CompactionTranscriptMarker,
     );
+    unregisterSlashCommandMarker?.();
+    unregisterSlashCommandMarker = registerChatRowRenderer(
+      NEXUS_SLASH_COMMAND_KIND,
+      SlashCommandMarker,
+    );
     unregisterSignalTile?.();
     unregisterSignalTile = registerChatRowRenderer(
       NEXUS_SIGNAL_KIND,
@@ -242,7 +258,7 @@ const plugin: LensPlugin = {
         // Thread lanes get the THREAD brief — same shared renderer, thread
         // contract (traffic strip + Members tab), never the agent brief.
         event.preventDefault();
-        ui.openThreadBrief(lane.target, lane.gatewayUrl);
+        ui.openThreadBrief(lane.target, lane.gatewayUrl, lane.threadId);
         return;
       }
       event.preventDefault();
@@ -358,6 +374,8 @@ const plugin: LensPlugin = {
     disposeWaitingRequests = null;
     disposePaletteItems?.();
     disposePaletteItems = null;
+    unregisterRoleDriver?.();
+    unregisterRoleDriver = null;
     activeUi?.dispose();
     activeUi = null;
     unregisterChannelMessage?.();
@@ -370,6 +388,8 @@ const plugin: LensPlugin = {
     unregisterHarnessNotice = null;
     unregisterCompactionMarker?.();
     unregisterCompactionMarker = null;
+    unregisterSlashCommandMarker?.();
+    unregisterSlashCommandMarker = null;
     unregisterConversationResolver?.();
     unregisterConversationResolver = null;
     unlistenOpenLane?.();

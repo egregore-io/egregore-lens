@@ -1,0 +1,25 @@
+{
+  "name": "invalid-agent-tool-no-backend",
+  "folder": "lens.demo",
+  "valid": false,
+  "errorContains": ["lens-plugin.json#contributes.agentTools", "backend"],
+  "raw": {
+    "id": "lens.demo",
+    "name": "Demo",
+    "version": "0.1.0",
+    "capabilities": ["mcp:tools"],
+    "contributes": {
+      "agentTools": [
+        {
+          "id": "list_items",
+          "title": "List items",
+          "description": "Frontend-only plugin cannot publish MCP tools.",
+          "command": "demo.list_items",
+          "effect": "read",
+          "resourceScope": "mcp:demo/read",
+          "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        }
+      ]
+    }
+  }
+}

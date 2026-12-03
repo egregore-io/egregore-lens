@@ -3,13 +3,22 @@ import type { ReactNode } from "react";
 import {
   ArrowLeft,
   Archive,
+  Check,
+  ChevronDown,
   FileSearch,
   FlaskConical,
   Palette,
   Puzzle,
+  Tag,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { Button } from "@/ui/design/primitives";
+import {
+  Button,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/ui/design/primitives";
 import { getExtensionSurface } from "@/stores/extensions";
 import { useSettings } from "@/stores/workbench/appChrome";
 import {
@@ -23,6 +32,7 @@ import type {
 import {
   getSettingsContributionByRoute,
   listSettingsContributions,
+  type SettingsContribution,
 } from "./settings/settingsContribution";
 import { nativeSettingsRenderers } from "./settings/nativeSettingsContributions";
 
@@ -32,6 +42,7 @@ const SETTINGS_ICONS = {
   FileSearch,
   FlaskConical,
   Palette,
+  "job-roles": Tag,
 } as const;
 
 export function SettingsPage() {
@@ -42,7 +53,7 @@ export function SettingsPage() {
       <SettingsNavigation section={section} setSection={setSection} />
 
       <main className="lens-settings-main u-min-w-0 u-flex-1 u-scroll-y">
-        <SettingsContent section={section} />
+        <SettingsContent section={section} setSection={setSection} />
       </main>
     </div>
   );
@@ -65,7 +76,7 @@ export function SettingsRailPane() {
 }
 
 export function SettingsContentPane() {
-  const [section] = useSettingsSection();
+  const [section, setSection] = useSettingsSection();
   return (
     <div
       className={cn(
@@ -75,7 +86,7 @@ export function SettingsContentPane() {
       style={{ height: "100%" }}
     >
       <main className="lens-settings-main u-min-w-0 u-flex-1 u-scroll-y">
-        <SettingsContent section={section} />
+        <SettingsContent section={section} setSection={setSection} />
       </main>
     </div>
   );
@@ -110,15 +121,7 @@ function SettingsNavigation({
           <SettingsNavItem
             key={contribution.id}
             active={section === contribution.route.pageId}
-            icon={
-              contribution.rail.glyph ? (
-                <span aria-hidden="true" className="lens-settings-nav-glyph">
-                  {contribution.rail.glyph}
-                </span>
-              ) : (
-                settingsIcon(contribution.rail.icon)
-              )
-            }
+            icon={settingsNavGraphic(contribution)}
             label={contribution.rail.label}
             testid={`settings-nav-${contribution.route.pageId}`}
             onClick={() => setSection(contribution.route.pageId)}
@@ -132,11 +135,18 @@ function SettingsNavigation({
   );
 }
 
-function SettingsContent({ section }: { section: string }) {
+function SettingsContent({
+  section,
+  setSection,
+}: {
+  section: string;
+  setSection: (section: string) => void;
+}) {
   const { pluginAccessReview, clearPluginAccessReview } = useSettings();
+  const contributions = listSettingsContributions();
   const contribution =
     getSettingsContributionByRoute({ pageId: section }) ??
-    listSettingsContributions()[0] ??
+    contributions[0] ??
     null;
   const componentId = contribution?.render.componentId;
   const Render =
@@ -149,6 +159,12 @@ function SettingsContent({ section }: { section: string }) {
 
   return (
     <>
+      <SettingsCompactNav
+        contributions={contributions}
+        activeContribution={contribution}
+        section={section}
+        setSection={setSection}
+      />
       {contribution ? (
         <header className="lens-settings-shell-head">
           <h1 className="lens-settings-shell-title">{contribution.title}</h1>
@@ -163,6 +179,87 @@ function SettingsContent({ section }: { section: string }) {
         {Render ? <Render reviewPair={pluginAccessReview} onReviewBack={clearPluginAccessReview} /> : surfaceId ? <SettingsExtensionSurface surfaceId={surfaceId} /> : null}
       </div>
     </>
+  );
+}
+
+function SettingsCompactNav({
+  contributions,
+  activeContribution,
+  section,
+  setSection,
+}: {
+  contributions: readonly SettingsContribution[];
+  activeContribution: SettingsContribution | null;
+  section: string;
+  setSection: (section: string) => void;
+}) {
+  const { closeSettings } = useSettings();
+
+  return (
+    <div className="lens-settings-compact-bar">
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="lens-settings-compact-switcher"
+            data-testid="settings-section-switcher"
+            aria-label={
+              activeContribution
+                ? `Settings section: ${activeContribution.rail.label}`
+                : "Settings section"
+            }
+          >
+            {activeContribution ? settingsNavGraphic(activeContribution) : null}
+            <span className="lens-settings-compact-switcher-label">
+              {activeContribution?.rail.label ?? "Settings"}
+            </span>
+            <ChevronDown
+              className="lens-settings-compact-switcher-caret"
+              aria-hidden="true"
+            />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="start" className="lens-settings-compact-menu">
+          {contributions.map((item) => {
+            const isCurrent =
+              section === item.route.pageId ||
+              item.id === activeContribution?.id;
+            return (
+              <DropdownMenuItem
+                key={item.id}
+                data-active={isCurrent ? "true" : "false"}
+                data-testid={`settings-switcher-item-${item.route.pageId}`}
+                className="lens-settings-compact-menu-item"
+                onSelect={() => setSection(item.route.pageId)}
+              >
+                {settingsNavGraphic(item)}
+                <span>{item.rail.label}</span>
+                {isCurrent ? (
+                  <Check
+                    className="lens-settings-compact-menu-check"
+                    aria-hidden="true"
+                  />
+                ) : null}
+              </DropdownMenuItem>
+            );
+          })}
+        </DropdownMenuContent>
+      </DropdownMenu>
+
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        onClick={closeSettings}
+        className="lens-settings-back lens-settings-compact-back"
+        data-testid="settings-compact-back"
+      >
+        <ArrowLeft className="lens-settings-compact-back-icon" aria-hidden="true" />
+        <span>Back to app</span>
+      </Button>
+    </div>
   );
 }
 
@@ -203,6 +300,17 @@ function SettingsNavItem({
       <span>{label}</span>
     </Button>
   );
+}
+
+function settingsNavGraphic(contribution: SettingsContribution): ReactNode {
+  if (contribution.rail.glyph) {
+    return (
+      <span aria-hidden="true" className="lens-settings-nav-glyph">
+        {contribution.rail.glyph}
+      </span>
+    );
+  }
+  return settingsIcon(contribution.rail.icon);
 }
 
 function settingsIcon(iconName: string | undefined): ReactNode {

@@ -5,6 +5,7 @@ import {
   cloneElement,
   Fragment,
   useCallback,
+  useContext,
   useDeferredValue,
   useEffect,
   useId,
@@ -76,7 +77,7 @@ import {
 } from "@/ui/design/primitives";
 import { isImeComposing } from "@/ui/design/utils/composerKeys";
 import { ProviderLogo } from "@/ui/components/ProviderLogo";
-import { modelMarkKey } from "./modelMark";
+import { hasProviderMark, modelMarkKey } from "./modelMark";
 import type { ProviderUsageResult } from "@/ports";
 import { useUsage, type UsageAccount, type UsageWindow } from "@/ports/usage/UsagePort";
 import type { ProviderGroup } from "@/lib/types";
@@ -88,6 +89,8 @@ import {
 import { placeCommandMenu, type CommandMenuPlacement } from "./commandMenuPlacement";
 import { useProviderPort } from "@/stores/ai/providers";
 import { useChatContract } from "../chatContractContext";
+import { useSurfaceFramePlacement } from "@/ui/workbench/frame/surfaceHeader";
+import { ChatRowActionsContext } from "../quotes/chatReplies";
 import type {
   ChatComposerCommand,
   ChatContract,
@@ -673,6 +676,12 @@ export function ComposerInput({
       setCommandMenuMode(null);
       return;
     }
+    if (!showCommandMenu && !composing && e.key === "Escape" && rowActions.activeReply) {
+      e.preventDefault();
+      e.stopPropagation();
+      rowActions.clearReply();
+      return;
+    }
     if (matchingCommands.length > 0 && !composing) {
       if (activeCommand && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
         e.preventDefault();
@@ -739,17 +748,70 @@ export function ComposerInput({
     stopping ||
     !(hasDraftContent || hasPendingContent);
 
+  const placement = useSurfaceFramePlacement();
+  const rowActions = useContext(ChatRowActionsContext);
+  const compactRail = !slim && placement === "rail";
+
+  const insertTokenAtCaret = useCallback(
+    (token: "@" | "#" | "/") => {
+      const el = textareaRef.current;
+      const current = draft;
+      const start = el?.selectionStart ?? current.length;
+      const end = el?.selectionEnd ?? current.length;
+      const before = current.slice(0, start);
+      const after = current.slice(end);
+      const needsSpace = token !== "/" && before.length > 0 && !/\s$/.test(before);
+      const insertion = needsSpace ? ` ${token}` : token;
+      const next = `${before}${insertion}${after}`;
+      const caret = before.length + insertion.length;
+      editDraft(next);
+      window.requestAnimationFrame(() => {
+        const node = textareaRef.current;
+        if (!node) return;
+        node.focus();
+        node.setSelectionRange(caret, caret);
+      });
+    },
+    [draft, editDraft],
+  );
+
+  const openCommandMenu = useCallback(() => {
+    if (commandCatalog && !submissionUnavailable) {
+      setSelectedCommandKey(undefined);
+      setCommandMenuMode("menu");
+      textareaRef.current?.focus();
+    } else if (!disabled) {
+      insertTokenAtCaret("/");
+    }
+  }, [commandCatalog, disabled, insertTokenAtCaret, submissionUnavailable]);
+
   const attachMenu = (
     <AttachmentMenu
+      attachmentCount={attachments.length}
       unavailableReason={imageAttachmentUnavailableReason}
       onPickImage={handlePickImage}
-      onOpenCommands={commandCatalog && !submissionUnavailable ? () => {
-        setSelectedCommandKey(undefined);
-        setCommandMenuMode("menu");
-        textareaRef.current?.focus();
-      } : undefined}
+      onInsertMention={!disabled ? () => insertTokenAtCaret("@") : undefined}
+      onInsertChannel={!disabled ? () => insertTokenAtCaret("#") : undefined}
+      onOpenCommands={commandCatalog && !submissionUnavailable ? openCommandMenu : undefined}
       title={attachTitle}
     />
+  );
+
+  const slashButton = (
+    <Button
+      type="button"
+      title={commandCatalog ? "Commands and skills (/)" : "Insert / command"}
+      aria-label="Commands and skills"
+      disabled={disabled || submissionUnavailable}
+      onClick={openCommandMenu}
+      variant="ghost"
+      size="icon-sm"
+      className="lens-composer-control lens-composer-chip lens-composer-slash-btn"
+      data-icon-only="true"
+      data-testid="composer-slash-button"
+    >
+      <Slash className="lens-composer-icon" aria-hidden="true" />
+    </Button>
   );
 
   const textarea = (
@@ -1047,6 +1109,7 @@ export function ComposerInput({
   const runtimeMode = contract.core.composer.runtimeMode;
   const validRuntimeMode =
     runtimeMode === "headed" || runtimeMode === "headless" ? runtimeMode : null;
+  const terminalDoor = contract.core.composer.terminalDoor;
   const customAddOnChips = contract.addOns.custom
     .filter((addOn) => addOn.capability.available)
     .map((addOn) => (
@@ -1110,8 +1173,9 @@ export function ComposerInput({
       {composerInput}
       {attachmentPreview}
       {attachmentErrorRow}
-      <div className="lens-composer-chrome u-row">
+      <div className="lens-composer-chrome u-row" data-rail={compactRail ? "true" : undefined}>
         {attachMenu}
+        {slashButton}
         {customAddOnChips}
         {contract.addOns.profile.available ? (
           <ModelChip
@@ -1123,17 +1187,52 @@ export function ComposerInput({
           />
         ) : null}
         <div className="u-flex-1" />
-        {validRuntimeMode ? <RuntimeModeIndicator mode={validRuntimeMode} /> : null}
-        {contract.addOns.telemetry ? <UsageRing /> : null}
+        {!compactRail && terminalDoor ? (
+          <TerminalDoorButton door={terminalDoor} />
+        ) : !compactRail && validRuntimeMode ? (
+          <RuntimeModeIndicator mode={validRuntimeMode} />
+        ) : null}
+        {!compactRail && contract.addOns.telemetry ? <UsageRing /> : null}
         {contract.addOns.profile.available && !chatScopedModelCatalog ? (
           <>
-            {!contract.addOns.telemetry ? <UsageRing /> : null}
+            {!compactRail && !contract.addOns.telemetry ? <UsageRing /> : null}
             <ReasoningEffortSelect />
           </>
         ) : null}
         <span className="lens-composer-send-slot">{sendButton}</span>
       </div>
     </>
+  );
+}
+
+function TerminalDoorButton({
+  door,
+}: {
+  door: NonNullable<ChatContract["core"]["composer"]["terminalDoor"]>;
+}) {
+  const disabled = Boolean(door.disabledReason);
+  const tip = door.disabledReason ?? door.label;
+  return (
+    <TooltipProvider>
+      <Tooltip side="top" label={tip}>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          disabled={disabled}
+          aria-label={door.label}
+          title={tip}
+          data-testid="composer-terminal-door"
+          className="lens-composer-control lens-composer-chip lens-composer-terminal-door"
+          data-icon-only="true"
+          onClick={() => {
+            if (!disabled) door.onOpen();
+          }}
+        >
+          <Monitor className="lens-composer-icon" aria-hidden="true" />
+        </Button>
+      </Tooltip>
+    </TooltipProvider>
   );
 }
 
@@ -1199,17 +1298,23 @@ function ChromeChip({
 }
 
 function AttachmentMenu({
+  attachmentCount = 0,
   unavailableReason,
   onPickImage,
+  onInsertMention,
+  onInsertChannel,
   onOpenCommands,
   title,
 }: {
+  attachmentCount?: number;
   unavailableReason?: string | null;
   onPickImage: () => void | Promise<void>;
+  onInsertMention?: () => void;
+  onInsertChannel?: () => void;
   onOpenCommands?: () => void;
   title: string;
 }) {
-  const selectedCommands = useRef(false);
+  const pendingFocusAction = useRef<(() => void) | null>(null);
   const attachmentNote = unavailableReason ?? "PNG, JPEG, WebP, or GIF";
   const attachmentTitle = unavailableReason ?? SUPPORTED_IMAGE_TOOLTIP;
 
@@ -1232,10 +1337,11 @@ function AttachmentMenu({
         align="start"
         className="lens-composer-attach-menu"
         onCloseAutoFocus={(event) => {
-          if (!selectedCommands.current) return;
-          selectedCommands.current = false;
+          const action = pendingFocusAction.current;
+          if (!action) return;
+          pendingFocusAction.current = null;
           event.preventDefault();
-          onOpenCommands?.();
+          action();
         }}
       >
         <DropdownMenuLabel>Insert into message</DropdownMenuLabel>
@@ -1247,33 +1353,48 @@ function AttachmentMenu({
         >
           <ImageIcon className="lens-composer-menu-icon" />
           <span className="lens-composer-menu-copy">
-            <span>Add attachment</span>
+            <span>
+              Add attachment
+              {attachmentCount > 0 ? ` (${attachmentCount})` : ""}
+            </span>
             <span>{attachmentNote}</span>
           </span>
         </DropdownMenuItem>
         <DropdownMenuSeparator />
-        <DropdownMenuItem disabled>
+        <DropdownMenuItem
+          disabled={!onInsertMention}
+          onSelect={() => {
+            if (onInsertMention) pendingFocusAction.current = onInsertMention;
+          }}
+        >
           <AtSign className="lens-composer-menu-icon" />
           <span className="lens-composer-menu-copy">
             <span>Insert @ mention</span>
-            <span>Coming soon</span>
+            <span>Mention an agent or person</span>
           </span>
         </DropdownMenuItem>
-        <DropdownMenuItem disabled>
+        <DropdownMenuItem
+          disabled={!onInsertChannel}
+          onSelect={() => {
+            if (onInsertChannel) pendingFocusAction.current = onInsertChannel;
+          }}
+        >
           <Hash className="lens-composer-menu-icon" />
           <span className="lens-composer-menu-copy">
-            <span>Insert # session</span>
-            <span>Coming soon</span>
+            <span>Insert # channel</span>
+            <span>Link a channel</span>
           </span>
         </DropdownMenuItem>
         <DropdownMenuItem
           disabled={!onOpenCommands}
-          onSelect={() => { selectedCommands.current = true; }}
+          onSelect={() => {
+            if (onOpenCommands) pendingFocusAction.current = onOpenCommands;
+          }}
         >
           <Slash className="lens-composer-menu-icon" />
           <span className="lens-composer-menu-copy">
             <span>Insert / command</span>
-            <span>{onOpenCommands ? "Browse commands" : "Coming soon"}</span>
+            <span>{onOpenCommands ? "Browse commands" : "Unavailable"}</span>
           </span>
         </DropdownMenuItem>
       </DropdownMenuContent>
@@ -1373,6 +1494,9 @@ function ModelChip({
   const provider = desiredProvider ?? activeProvider;
   const desiredPending =
     desiredProvider !== null && desiredProvider !== activeProvider;
+  const checkedModelId = desiredPending
+    ? desiredProvider
+    : (profile.available && profile.activeChoiceId) ? profile.activeChoiceId : provider;
   const reasoningEffort =
     desiredModel?.reasoningEffort ?? activeModel?.reasoningEffort ?? "auto";
   const label = presentation?.label ?? (provider ? formatModelLabel(provider) : "—");
@@ -1501,12 +1625,23 @@ function ModelChip({
       </Tooltip>
     </TooltipProvider>
   );
-  const chipMark = modelMarkKey(modelBrand ?? provider ?? "", provider ?? "");
+  const chipMark = modelMarkKey(modelBrand ?? provider ?? "", provider ?? "", modelBrand);
   const modelLabel = (
     <>
-      {provider ? <ProviderLogo providerKey={chipMark} size={14} />
-        : !warning && <span aria-hidden>◆</span>}
-      {(provider || presentation?.label || !warning) && <span className="lens-composer-chip-model u-truncate">{label}</span>}
+      {provider ? (
+        hasProviderMark(chipMark)
+          ? <ProviderLogo providerKey={chipMark} size={14} />
+          : <span className="lens-composer-model-mark lens-composer-model-mark-fallback" aria-hidden>◆</span>
+      ) : !warning && <span aria-hidden>◆</span>}
+      <span
+        className={
+          !provider && !presentation?.label
+            ? "lens-composer-chip-model lens-composer-chip-unreported u-truncate"
+            : "lens-composer-chip-model u-truncate"
+        }
+      >
+        {provider || presentation?.label ? label : "Model not reported"}
+      </span>
       {effortWord ? (
         // Visual only: the chip's title already states the effort, and its
         // accessible name stays the model's.
@@ -1569,7 +1704,7 @@ function ModelChip({
   const enabledRows = () =>
     Array.from(listRef.current?.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]:not([data-disabled])') ?? []);
   const pickModel = (group: ProviderGroup, model: ProviderGroup["models"][number]) => {
-    if (modelListReadOnly || groupsStale || model.id === provider) return;
+    if (modelListReadOnly || groupsStale || model.id === checkedModelId) return;
     if (!gestureGuard.consumeModelActivation(model.id, model.catalogOffer)) return;
     fireUserAction(
       () =>
@@ -1718,14 +1853,17 @@ function ModelChip({
                       </DropdownMenuLabel>
                     ) : null}
                     {group.models.map((model) => {
-                      const mark = modelMarkKey(group.provider, model.id);
+                      const mark = modelMarkKey(group.provider, model.id, modelBrand);
                       const gap = !headed && !normalizedQuery && previousMark !== null && previousMark !== mark;
                       previousMark = mark;
+                      const versionText =
+                        model.version ??
+                        (model.id.trim().toLowerCase() !== model.label.trim().toLowerCase() ? model.id : undefined);
                       return (
                         <div key={model.id}>
                           {gap ? <div className="lens-composer-model-gap" aria-hidden /> : null}
                           <DropdownMenuCheckboxItem
-                            checked={model.id === provider}
+                            checked={model.id === checkedModelId}
                             disabled={
                               modelListReadOnly || groupsStale || !group.available || (inFlight && !chatScopedCatalog)
                             }
@@ -1749,13 +1887,19 @@ function ModelChip({
                             onCheckedChange={() => pickModel(group, model)}
                             className="lens-composer-model-row"
                           >
-                            <ProviderLogo providerKey={mark} size={14} className="lens-composer-model-mark" />
+                            {hasProviderMark(mark) ? (
+                              <ProviderLogo providerKey={mark} size={14} className="lens-composer-model-mark" />
+                            ) : (
+                              <span className="lens-composer-model-mark lens-composer-model-mark-fallback" aria-hidden>◆</span>
+                            )}
                             <span className="lens-composer-model-name u-truncate">
                               <Highlight text={model.label} query={normalizedQuery} />
                             </span>
-                            <span className="lens-composer-model-id u-truncate">
-                              <Highlight text={model.id} query={normalizedQuery} />
-                            </span>
+                            {versionText ? (
+                              <span className="lens-composer-model-id u-truncate" title={versionText}>
+                                <Highlight text={versionText} query={normalizedQuery} />
+                              </span>
+                            ) : null}
                             {headed && (model.attachment || model.reasoning || model.tool_call) ? (
                               <span className="lens-composer-model-caps" aria-hidden>
                                 {model.attachment && <Paperclip size={11} />}
@@ -1870,7 +2014,7 @@ function permissionCopy(choice: { id: string; label: string }): { label: string;
 }
 
 function levelLabel(label: string): string {
-  return label.replace(/^extra high$/i, "Extra");
+  return label;
 }
 
 type OptionOfferIdentity = string | ChatModelOptionControl["select"];
@@ -2066,8 +2210,6 @@ function optionPressHandlers(
   };
 }
 
-const PLACEHOLDER_LEVELS = ["Low", "Medium", "High", "Extra"];
-
 function ModelOptionsPanel({
   panelRef,
   options,
@@ -2082,6 +2224,7 @@ function ModelOptionsPanel({
   const reasoning = options.controls.find((control) => control.role === "reasoning");
   const others = options.controls.filter((control) => control !== reasoning);
   const planControl = planModeOf(options, confirmedPriorModeId)?.control;
+  const unavailableReason = options.reasoningUnavailableReason ?? "Effort levels are not reported by this harness.";
   return (
     <div ref={panelRef} className="lens-composer-model-options" data-testid="composer-model-options">
       <div className="lens-composer-model-opt">
@@ -2089,18 +2232,15 @@ function ModelOptionsPanel({
         {reasoning ? (
           <ModelOptionLevels control={reasoning} gestureGuard={gestureGuard} />
         ) : (
-          // Drawn but switched off, with the reason on hover and for readers.
+          // Honest unavailable notice instead of fake unclickable placeholder levels.
           <div
-            className="lens-composer-model-seg"
-            data-off="true"
+            className="lens-composer-model-effort-unavailable"
             role="note"
-            aria-label={options.reasoningUnavailableReason ?? "No effort levels"}
-            title={options.reasoningUnavailableReason ?? "No effort levels"}
+            aria-label={unavailableReason}
+            title={unavailableReason}
             data-testid="composer-model-effort-off"
           >
-            {PLACEHOLDER_LEVELS.map((level) => (
-              <span key={level} className="lens-composer-model-seg-item" aria-hidden>{level}</span>
-            ))}
+            {unavailableReason}
           </div>
         )}
       </div>
@@ -2519,7 +2659,10 @@ function matchingVendorAccounts(
 }
 
 function TelemetryUsageRing() {
-  const telemetry = useChatContract().addOns.telemetry!;
+  const contract = useChatContract();
+  const telemetry = contract.addOns.telemetry!;
+  const compactAction = contract.core.composer.compactAction;
+  const inspectBrief = contract.core.composer.inspectBrief;
   const usageStore = useUsage();
   const [open, setOpen] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -2759,6 +2902,47 @@ function TelemetryUsageRing() {
               resetsAt={null}
               title={contextFreshnessTitle}
             />
+            {context.summary ? (
+              <div className="lens-composer-usage-note" data-testid="composer-context-summary">
+                {context.summary}
+              </div>
+            ) : null}
+            {(compactAction || inspectBrief) ? (
+              <div className="lens-composer-usage-actions" data-testid="composer-context-actions">
+                {compactAction ? (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="xs"
+                    disabled={Boolean(compactAction.disabledReason)}
+                    title={compactAction.disabledReason ?? "Compact conversation context (keeps draft)"}
+                    data-testid="composer-context-compact-btn"
+                    onClick={() => {
+                      if (compactAction.disabledReason) return;
+                      setOpen(false);
+                      void compactAction.run();
+                    }}
+                  >
+                    <ChevronsDownUp className="lens-composer-icon-sm" aria-hidden="true" />
+                    <span>{compactAction.label ?? "Compact"}</span>
+                  </Button>
+                ) : null}
+                {inspectBrief ? (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    data-testid="composer-context-open-brief-btn"
+                    onClick={() => {
+                      setOpen(false);
+                      inspectBrief();
+                    }}
+                  >
+                    <span>Open Brief</span>
+                  </Button>
+                ) : null}
+              </div>
+            ) : null}
           </div>
         </TooltipProvider>
       </PopoverContent>

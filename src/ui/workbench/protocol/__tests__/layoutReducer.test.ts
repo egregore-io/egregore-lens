@@ -33,6 +33,7 @@ import {
 } from "../layoutReducer";
 import {
   isTileSplit,
+  surfaceOpenInputFromInstance,
   type TileNode,
   type TileSplit,
   type WorkbenchLayoutState,
@@ -88,6 +89,30 @@ function logicalKindsInRegion(
 function mainHasChat(state: WorkbenchLayoutState): boolean {
   return kindsInRegion(state, "main").includes("chat");
 }
+
+test("review: a floated split is not evidence of a collision-remapped main slot", () => {
+  const { state, ids } = mkState();
+  const input = {
+    kind: "extension" as const,
+    extensionId: "lens.nexus",
+    extensionSurfaceId: "nexus-conversation",
+    surfaceId: "extension:lens.nexus:nexus-conversation:main",
+    regionAffinity: "main" as const,
+    placement: "tab" as const,
+    navProvenance: markNavDriven("to"),
+    title: "# Ops",
+    params: { mode: "thread", target: "Ops" },
+  };
+  const ops = openSurface(state, input, ids);
+  const split = splitSurface(ops.state, ops.surfaceId, "row", surfaceOpenInputFromInstance(ops.state.surfaces[ops.surfaceId]!), ids);
+  const before = closeSurface(floatSurface(split.state, split.surfaceId, ids), ops.surfaceId, ids);
+  assert.equal(before.surfaces[input.surfaceId], undefined);
+  assert.equal(before.floating[0]?.ref.surfaceId, split.surfaceId);
+  const release = openSurface(before, { ...input, title: "# Release", params: { mode: "thread", target: "Release" } }, ids);
+  assert.equal(release.state.surfaces[split.surfaceId]?.params?.target, "Ops");
+  assert.equal(release.state.regions.main.activeSurfaceId, release.surfaceId);
+  assert.notEqual(release.surfaceId, split.surfaceId);
+});
 
 function assertMainInvariant(state: WorkbenchLayoutState): void {
   assert.ok(state.regions.main, "main region exists");
@@ -1804,4 +1829,121 @@ test("unbound extension open on deterministic legacy singleton ID never overwrit
     target: "ops",
   });
   assert.equal(reopenedChannel.state.surfaces[legacyId]?.params?.mode, "session");
+
+  // Floating the collision-remapped unbound surface and reopening with the colliding deterministic ID
+  // must focus and refresh the floated pane instead of creating a duplicate.
+  const floated = floatSurface(reopenedChannel.state, reopenedChannel.surfaceId, ids);
+  assert.deepEqual(
+    floated.floating.map((overlay) => overlay.ref.surfaceId),
+    [reopenedChannel.surfaceId],
+  );
+  const afterFloatReopen = openSurface(
+    floated,
+    {
+      kind: "extension",
+      extensionId: "lens.nexus",
+      extensionSurfaceId: "nexus-conversation",
+      surfaceId: legacyId,
+      regionAffinity: "main",
+      placement: "tab",
+      navProvenance: markNavDriven("to"),
+      title: "# release",
+      params: { mode: "thread", target: "release" },
+    },
+    ids,
+  );
+  assert.equal(afterFloatReopen.surfaceId, reopenedChannel.surfaceId);
+  assert.deepEqual(
+    afterFloatReopen.state.floating.map((overlay) => overlay.ref.surfaceId),
+    [reopenedChannel.surfaceId],
+  );
+  assert.equal(afterFloatReopen.state.activeSurfaceId, reopenedChannel.surfaceId);
+  assert.deepEqual(afterFloatReopen.state.surfaces[reopenedChannel.surfaceId]?.params, {
+    mode: "thread",
+    target: "release",
+  });
+  assert.deepEqual(afterFloatReopen.state.surfaces[legacyId]?.chatBinding, sessionBinding);
+});
+
+test("openFloatingSurface avoids explicit surfaceId collision with an incompatible bound surface", () => {
+  const { state, ids } = mkState();
+  const legacyId = "extension:lens.nexus:nexus-conversation:main";
+  const sessionBinding = {
+    resolverId: "lens.nexus.conversation",
+    target: {
+      mode: "session",
+      gatewayUrl: "http://127.0.0.1:4100",
+      agentId: "a_legacy",
+      sessionId: "s_legacy",
+    },
+  };
+  const withBound = openSurface(
+    state,
+    {
+      kind: "extension",
+      extensionId: "lens.nexus",
+      extensionSurfaceId: "nexus-conversation",
+      surfaceId: legacyId,
+      regionAffinity: "right",
+      placement: "tab",
+      title: "legacy-agent",
+      params: {
+        mode: "session",
+        target: "legacy-agent",
+        gatewayUrl: "http://127.0.0.1:4100",
+        agentId: "a_legacy",
+        sessionId: "s_legacy",
+      },
+      chatBinding: sessionBinding,
+    },
+    ids,
+  );
+
+  const floatedUnbound = openFloatingSurface(
+    withBound.state,
+    {
+      kind: "extension",
+      extensionId: "lens.nexus",
+      extensionSurfaceId: "nexus-conversation",
+      surfaceId: legacyId,
+      regionAffinity: "main",
+      placement: "tab",
+      navProvenance: markNavDriven("to"),
+      title: "# Nexus",
+      params: { mode: "thread", target: "Nexus" },
+    },
+    ids,
+  );
+
+  // Must remap to a fresh floating ID and preserve the bound right-rail surface verbatim.
+  assert.notEqual(floatedUnbound.surfaceId, legacyId);
+  assert.equal(floatedUnbound.state.surfaces[legacyId]?.title, "legacy-agent");
+  assert.deepEqual(floatedUnbound.state.surfaces[legacyId]?.chatBinding, sessionBinding);
+  assert.equal(floatedUnbound.state.surfaces[floatedUnbound.surfaceId]?.chatBinding, undefined);
+  assert.deepEqual(
+    floatedUnbound.state.floating.map((overlay) => overlay.ref.surfaceId),
+    [floatedUnbound.surfaceId],
+  );
+
+  // Repeat openFloatingSurface call reuses the remapped floating pane without duplicating.
+  const repeatFloat = openFloatingSurface(
+    floatedUnbound.state,
+    {
+      kind: "extension",
+      extensionId: "lens.nexus",
+      extensionSurfaceId: "nexus-conversation",
+      surfaceId: legacyId,
+      regionAffinity: "main",
+      placement: "tab",
+      navProvenance: markNavDriven("to"),
+      title: "# Nexus",
+      params: { mode: "thread", target: "Nexus" },
+    },
+    ids,
+  );
+  assert.equal(repeatFloat.surfaceId, floatedUnbound.surfaceId);
+  assert.deepEqual(
+    repeatFloat.state.floating.map((overlay) => overlay.ref.surfaceId),
+    [floatedUnbound.surfaceId],
+  );
 });

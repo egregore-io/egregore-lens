@@ -932,3 +932,676 @@ def test_partially_sent_latest_mark_cannot_commit_return(store):
     done = call("open", path=str(doc))
     assert done.versions[-1].number == 2
     assert done.marks[0].addressed_version == 2
+
+
+def _dispatch(command: str, payload: dict):
+    from lens.domains.comments.service import CommentsService
+    from lens.runtime.command import dispatch
+
+    CommentsService()
+    return run(dispatch(command, payload, _FakeHandle()))
+
+
+def test_legacy_review_versions_table_migrates_idempotently(store):
+    from lens.stores import file_reviews
+
+    doc = store["tmp"] / "legacy.pdf"
+    doc.write_bytes(b"%PDF-1.4\n%legacy\n")
+    with sqlite3.connect(store["db"]) as conn:
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS review_documents (
+               path TEXT PRIMARY KEY, disk_hash TEXT NOT NULL, disk_stamp TEXT NOT NULL, sidecar_hash TEXT)"""
+        )
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS review_versions (
+               path TEXT NOT NULL, number INTEGER NOT NULL, hash TEXT NOT NULL, blob TEXT NOT NULL,
+               author TEXT NOT NULL, created_at REAL NOT NULL, edits TEXT NOT NULL,
+               PRIMARY KEY(path,number))"""
+        )
+        conn.commit()
+
+    opened = _dispatch("comments.review_open", {"path": str(doc)})
+    assert len(opened.versions) == 1
+    assert opened.versions[0].kind == "initial"
+    assert opened.versions[0].merged_count == 1
+    assert opened.versions[0].updated_at == opened.versions[0].created_at
+    assert opened.suggestions == []
+
+    with sqlite3.connect(store["db"]) as conn:
+        file_reviews.ensure(conn)
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(review_versions)").fetchall()}
+        assert {"kind", "summary", "merged_count", "updated_at"} <= cols
+
+
+def test_record_save_quick_save_merging_and_milestones(store):
+    import hashlib
+    from lens.stores import file_reviews
+
+    doc = store["tmp"] / "contract.pdf"
+    doc.write_bytes(b"%PDF-1.4\n%v1\n")
+    opened = _dispatch("comments.review_open", {"path": str(doc)})
+    assert opened.versions[0].kind == "initial"
+
+    # First manual edit creates v2 (does not merge into v1 'initial').
+    doc.write_bytes(b"%PDF-1.4\n%v2a\n")
+    state = _dispatch(
+        "comments.review_record_save",
+        {"path": str(doc), "author": "You", "summary": "First edit", "kind": "manual"},
+    )
+    assert [v.number for v in state.versions] == [1, 2]
+    assert state.versions[-1].kind == "manual"
+    assert state.versions[-1].merged_count == 1
+    assert state.versions[-1].summary == "First edit"
+
+    # Second rapid manual edit by same author merges in place into v2.
+    doc.write_bytes(b"%PDF-1.4\n%v2b\n")
+    state = _dispatch(
+        "comments.review_record_save",
+        {"path": str(doc), "author": "You", "summary": "Second quick edit", "kind": "manual"},
+    )
+    assert [v.number for v in state.versions] == [1, 2]
+    assert state.versions[-1].merged_count == 2
+    assert state.versions[-1].summary == "Second quick edit"
+    assert state.versions[-1].source_hash == hashlib.sha256(b"%PDF-1.4\n%v2b\n").hexdigest()
+
+    # Different author does NOT merge.
+    doc.write_bytes(b"%PDF-1.4\n%v3\n")
+    state = _dispatch(
+        "comments.review_record_save",
+        {"path": str(doc), "author": "Coauthor", "summary": "Other author", "kind": "manual"},
+    )
+    assert [v.number for v in state.versions] == [1, 2, 3]
+
+    # Expired merge_window_sec does NOT merge.
+    doc.write_bytes(b"%PDF-1.4\n%v4\n")
+    with sqlite3.connect(store["db"]) as conn:
+        file_reviews.record_save(
+            conn,
+            store["home"],
+            str(doc),
+            author="Coauthor",
+            summary="After window",
+            kind="manual",
+            merge_window_sec=10.0,
+            now=state.versions[-1].created_at / 1000.0 + 30.0,
+        )
+        conn.commit()
+    state = _dispatch("comments.review_open", {"path": str(doc)})
+    assert [v.number for v in state.versions] == [1, 2, 3, 4]
+
+    # A version referenced by a mark does NOT merge.
+    note(doc, version=4, author={"id": "user", "label": "Earl"})
+    doc.write_bytes(b"%PDF-1.4\n%v5\n")
+    state = _dispatch(
+        "comments.review_record_save",
+        {"path": str(doc), "author": "Coauthor", "summary": "After mark", "kind": "manual"},
+    )
+    assert [v.number for v in state.versions] == [1, 2, 3, 4, 5]
+
+    # A version referenced as base_hash by a suggestion does NOT merge,
+    # AND pending suggestions stay pending across manual saves,
+    # AND subsequent saves on the new v6 merge cleanly into v6.
+    state = _dispatch(
+        "comments.review_suggestion_create",
+        {
+            "path": str(doc),
+            "author": "Bea",
+            "summary": "Fix heading",
+            "kind": "text_replace",
+            "page": 1,
+            "rect": {"x": 0.1, "y": 0.2, "width": 0.5, "height": 0.05},
+            "before_text": "Old",
+            "after_text": "New",
+        },
+    )
+    sug_id = state.suggestions[0].id
+    assert state.suggestions[0].base_hash == state.versions[-1].source_hash
+
+    doc.write_bytes(b"%PDF-1.4\n%v6a\n")
+    state = _dispatch(
+        "comments.review_record_save",
+        {"path": str(doc), "author": "You", "summary": "Manual v6a", "kind": "manual"},
+    )
+    assert [v.number for v in state.versions] == [1, 2, 3, 4, 5, 6]
+    assert state.suggestions[0].id == sug_id and state.suggestions[0].status == "pending"
+
+    doc.write_bytes(b"%PDF-1.4\n%v6b\n")
+    state = _dispatch(
+        "comments.review_record_save",
+        {"path": str(doc), "author": "You", "summary": "Manual v6b", "kind": "manual"},
+    )
+    assert [v.number for v in state.versions] == [1, 2, 3, 4, 5, 6]
+    assert state.versions[-1].merged_count == 2
+    assert state.suggestions[0].status == "pending"
+
+    # Milestones (auto_before_send, ai_accepted, restore) NEVER merge into manual.
+    for milestone in ("auto_before_send", "ai_accepted", "restore"):
+        doc.write_bytes(f"%PDF-1.4\n%{milestone}\n".encode())
+        state = _dispatch(
+            "comments.review_record_save",
+            {"path": str(doc), "author": "You", "summary": milestone, "kind": milestone},
+        )
+        assert state.versions[-1].kind == milestone
+        assert state.versions[-1].merged_count == 1
+    assert [v.number for v in state.versions] == [1, 2, 3, 4, 5, 6, 7, 8, 9]
+
+    # Restore version reads historical v1 bytes cleanly.
+    restored = _dispatch("comments.review_restore_version", {"path": str(doc), "version": 1})
+    assert restored.version == 1
+    assert restored.hash == state.versions[0].source_hash
+    assert base64.b64decode(restored.data_url.split(",", 1)[1]) == b"%PDF-1.4\n%v1\n"
+
+
+def test_suggestion_lifecycle_and_validation(store):
+    doc = store["tmp"] / "memo.pdf"
+    doc.write_bytes(b"%PDF-1.4\n%memo\n")
+    state = _dispatch(
+        "comments.review_suggestion_create",
+        {
+            "path": str(doc),
+            "author": "Trisha",
+            "summary": "Highlight total",
+            "kind": "highlight",
+            "page": 2,
+            "rect": {"x": 0.2, "y": 0.4, "width": 0.3, "height": 0.05},
+            "anchor_key": "p2:total",
+            "payload": {"color": "#fde047"},
+        },
+    )
+    assert len(state.suggestions) == 1
+    sug = state.suggestions[0]
+    assert sug.id.startswith("SUG-") and sug.status == "pending"
+    assert sug.page == 2 and sug.payload == {"color": "#fde047"}
+
+    accepted = _dispatch(
+        "comments.review_suggestion_set_status",
+        {"path": str(doc), "suggestion_id": sug.id, "status": "accepted"},
+    )
+    assert accepted.suggestions[0].status == "accepted"
+
+    reverted = _dispatch(
+        "comments.review_suggestion_set_status",
+        {"path": str(doc), "suggestion_id": sug.id, "status": "pending"},
+    )
+    assert reverted.suggestions[0].status == "pending"
+
+    rejected = _dispatch(
+        "comments.review_suggestion_set_status",
+        {"path": str(doc), "suggestion_id": sug.id, "status": "rejected"},
+    )
+    assert rejected.suggestions[0].status == "rejected"
+
+    with pytest.raises((ValueError, RuntimeError)):
+        _dispatch(
+            "comments.review_suggestion_create",
+            {
+                "path": str(doc),
+                "author": "Trisha",
+                "kind": "text_replace",
+                "page": 1,
+                "rect": {"x": 0.8, "y": 0.8, "width": 0.5, "height": 0.1},
+            },
+        )
+    with pytest.raises((ValueError, RuntimeError)):
+        _dispatch(
+            "comments.review_suggestion_set_status",
+            {"path": str(doc), "suggestion_id": "SUG-missing", "status": "accepted"},
+        )
+
+
+def test_pdf_history_and_reply_suggestions_ingestion(store):
+    from lens.domains.comments.tests.test_comment_admission import project, link
+
+    owner = project("Review")
+    link(owner.id, "a_bea")
+    doc = store["tmp"] / "brief.pdf"
+    doc.write_bytes(b"%PDF-1.4\n%v1\n")
+    mark = note(doc, project_id=owner.id).marks[0]
+    _send_mark(mark, owner.id, agent_id="a_bea", label="Bea")
+
+    home = store["home"]
+    history = cli(home, "history", mark.thread.ref)
+    assert history.returncode == 0, history.stderr
+    context = json.loads(history.stdout.splitlines()[0])
+    assert "submit_suggestions" in context
+    assert "--suggestions" in context["submit_suggestions"]
+    assert "return_version" not in context
+    assert context["suggestions_example"][0]["kind"] == "text_replace"
+
+    inline_suggestions = json.dumps(
+        [
+            {
+                "kind": "text_replace",
+                "page": 1,
+                "rect": {"x": 0.1, "y": 0.2, "width": 0.7, "height": 0.06},
+                "before": "Old text",
+                "after": "New text",
+                "summary": "Clarify opening sentence",
+            }
+        ]
+    )
+    reply1 = cli(
+        home,
+        "--who",
+        "Bea",
+        "reply",
+        mark.thread.ref,
+        "Suggested an inline text edit.",
+        "--suggestions",
+        inline_suggestions,
+    )
+    assert reply1.returncode == 0, reply1.stderr
+    state = call("open", path=str(doc))
+    assert len(state.suggestions) == 1
+    assert state.suggestions[0].thread_id == mark.thread.id
+    assert state.suggestions[0].author == "Bea"
+    assert state.suggestions[0].base_hash == state.versions[0].source_hash
+    assert state.suggestions[0].before_text == "Old text"
+    assert state.suggestions[0].after_text == "New text"
+    assert state.suggestions[0].status == "pending"
+    assert state.marks[0].entries[-1].body == "Suggested an inline text edit."
+    assert not state.marks[0].working
+
+    # Also supports @file.json suggestions payload.
+    sug_file = store["tmp"] / "suggestions.json"
+    sug_file.write_text(
+        json.dumps(
+            {
+                "kind": "note",
+                "page": 1,
+                "rect": {"x": 0.15, "y": 0.5, "width": 0.2, "height": 0.1},
+                "summary": "Check figure 1",
+            }
+        )
+    )
+    reply2 = cli(
+        home,
+        "--who",
+        "Bea",
+        "reply",
+        mark.thread.ref,
+        "Added a note suggestion.",
+        "--suggestions",
+        f"@{sug_file}",
+    )
+    assert reply2.returncode == 0, reply2.stderr
+    state = call("open", path=str(doc))
+    assert len(state.suggestions) == 2
+    assert state.suggestions[1].kind == "note"
+
+    # Malformed --suggestions fails before appending any reply entry.
+    bad = cli(
+        home,
+        "--who",
+        "Bea",
+        "reply",
+        mark.thread.ref,
+        "Bad suggestion",
+        "--suggestions",
+        "{not-json",
+    )
+    assert bad.returncode != 0
+    assert len(call("open", path=str(doc)).marks[0].entries) == 3
+
+
+def test_legacy_review_file_for_pdf_records_pending_pdf_patch_suggestion(store):
+    import hashlib
+    from lens.domains.comments.tests.test_comment_admission import project, link
+
+    owner = project("Review")
+    link(owner.id, "a_trisha")
+    doc = store["tmp"] / "legacy_return.pdf"
+    doc.write_bytes(b"%PDF-1.4\n%base\n")
+    mark = note(doc, project_id=owner.id).marks[0]
+    _send_mark(mark, owner.id, agent_id="a_trisha", label="Trisha")
+
+    revised = store["tmp"] / "revised.pdf"
+    revised_bytes = b"%PDF-1.4\n%revised\n"
+    revised.write_bytes(revised_bytes)
+    reply = cli(
+        store["home"],
+        "--who",
+        "Trisha",
+        "reply",
+        mark.thread.ref,
+        "Returned revised PDF.",
+        "--review-file",
+        str(revised),
+        "--base-version",
+        "1",
+    )
+    assert reply.returncode == 0, reply.stderr
+    state = call("open", path=str(doc))
+    assert state.versions[-1].number == 2
+    assert state.versions[-1].kind == "return"
+    assert state.marks[0].addressed_version == 2
+    assert len(state.suggestions) == 1
+    patch = state.suggestions[0]
+    assert patch.kind == "pdf_patch"
+    assert patch.status == "pending"
+    assert patch.thread_id == mark.thread.id
+    assert patch.base_hash == state.versions[0].source_hash
+    assert patch.payload["returnedVersion"] == 2
+    assert patch.payload["replacementHash"] == hashlib.sha256(revised_bytes).hexdigest()
+
+
+def test_record_save_receipt_atomic_acceptance_and_large_pdf(store):
+    import hashlib
+
+    doc = store["tmp"] / "receipt.pdf"
+    v1_bytes = b"%PDF-1.4\n%v1\n"
+    doc.write_bytes(v1_bytes)
+    opened = _dispatch("comments.review_open", {"path": str(doc)})
+    v1_sha = opened.versions[0].source_hash
+
+    s1 = _dispatch(
+        "comments.review_suggestion_create",
+        {
+            "path": str(doc),
+            "author": "Trisha",
+            "summary": "Accepted change",
+            "kind": "text_replace",
+            "page": 1,
+            "before_text": "Old",
+            "after_text": "New",
+        },
+    ).suggestions[-1].id
+    s2 = _dispatch(
+        "comments.review_suggestion_create",
+        {
+            "path": str(doc),
+            "author": "Peeta",
+            "summary": "Still pending",
+            "kind": "note",
+            "page": 1,
+            "after_text": "Keep pending",
+        },
+    ).suggestions[-1].id
+
+    # Mismatched expected_sha256 (foreign write raced on disk) MUST refuse without touching versions or suggestions.
+    v2_bytes = b"%PDF-1.4\n%v2-saved\n"
+    doc.write_bytes(v2_bytes)
+    v2_sha = hashlib.sha256(v2_bytes).hexdigest()
+    with pytest.raises((ValueError, RuntimeError), match="changed on disk"):
+        _dispatch(
+            "comments.review_record_save",
+            {
+                "path": str(doc),
+                "author": "You",
+                "summary": "Stale receipt",
+                "kind": "ai_accepted",
+                "expected_sha256": v1_sha,
+                "accepted_suggestion_ids": [s1],
+            },
+        )
+    after_mismatch = _dispatch("comments.review_open", {"path": str(doc)})
+    assert {s.id: s.status for s in after_mismatch.suggestions} == {s1: "pending", s2: "pending"}
+
+    # Matching expected_sha256 commits v3 AND atomically marks ONLY s1 accepted while leaving s2 pending.
+    doc.write_bytes(v2_bytes)
+    committed = _dispatch(
+        "comments.review_record_save",
+        {
+            "path": str(doc),
+            "author": "You",
+            "summary": "Accepted @Trisha",
+            "kind": "ai_accepted",
+            "expected_sha256": v2_sha,
+            "accepted_suggestion_ids": [s1],
+        },
+    )
+    assert committed.versions[-1].source_hash == v2_sha
+    assert {s.id: s.status for s in committed.suggestions} == {s1: "accepted", s2: "pending"}
+
+    # >16 MiB PDF (17 MiB, within C30's 50 MiB cap) records history cleanly via streaming hash/blob.
+    large_bytes = b"%PDF-1.4\n" + (b"0" * (17 * 1024 * 1024)) + b"\n%%EOF\n"
+    large_sha = hashlib.sha256(large_bytes).hexdigest()
+    doc.write_bytes(large_bytes)
+    large_saved = _dispatch(
+        "comments.review_record_save",
+        {
+            "path": str(doc),
+            "author": "You",
+            "summary": "Large PDF save",
+            "kind": "manual",
+            "expected_sha256": large_sha,
+        },
+    )
+    assert large_saved.versions[-1].source_hash == large_sha
+    restored = _dispatch(
+        "comments.review_restore_version",
+        {"path": str(doc), "version": large_saved.versions[-1].number},
+    )
+    assert restored.hash == large_sha
+    assert restored.data_url == ""
+    assert restored.blob_path is not None
+    assert restored.size_bytes == len(large_bytes)
+
+    # Attempting to commit an already-rejected suggestion surfaces conflict_suggestion_ids.
+    _dispatch(
+        "comments.review_suggestion_set_status",
+        {"path": str(doc), "suggestion_id": s2, "status": "rejected"},
+    )
+    doc.write_bytes(v2_bytes)
+    conflict_view = _dispatch(
+        "comments.review_record_save",
+        {
+            "path": str(doc),
+            "author": "You",
+            "summary": "Conflict check",
+            "kind": "ai_accepted",
+            "expected_sha256": v2_sha,
+            "accepted_suggestion_ids": [s2],
+        },
+    )
+    assert conflict_view.conflict_suggestion_ids == [s2]
+    assert {s.id: s.status for s in conflict_view.suggestions} == {s1: "accepted", s2: "rejected"}
+
+
+def test_restore_version_refuses_legacy_unbaked_edits(store):
+    doc = store["tmp"] / "legacy_edits.pdf"
+    doc.write_bytes(b"%PDF-1.4\n%v1\n")
+    call("open", path=str(doc))
+    edit = {
+        "key": "pdf:0.0",
+        "page": 1,
+        "before": "Old",
+        "after": "New",
+        "anchor": {"x": 0.1, "y": 0.1, "width": 0.5, "height": 0.1, "page": 1},
+    }
+    state = call("edit", path=str(doc), version=1, edits=[edit], author={"id": "user", "label": "Earl"})
+    assert len(state.versions) == 2 and len(state.versions[1].edits) == 1
+
+    with pytest.raises((ValueError, RuntimeError), match="unbaked text overlays"):
+        _dispatch("comments.review_restore_version", {"path": str(doc), "version": 2})
+
+    # Base unedited v1 remains restorable.
+    restored = _dispatch("comments.review_restore_version", {"path": str(doc), "version": 1})
+    assert restored.version == 1
+
+
+def test_cli_suggestions_bind_base_version_and_for_entry(store):
+    import hashlib
+    from lens.domains.comments.tests.test_comment_admission import project, link, append
+
+    owner = project("Review")
+    link(owner.id, "a_bea")
+    link(owner.id, "a_trisha")
+    doc = store["tmp"] / "bound_suggestions.pdf"
+    v1_bytes = b"%PDF-1.4\n%v1\n"
+    doc.write_bytes(v1_bytes)
+    v1_sha = hashlib.sha256(v1_bytes).hexdigest()
+    mark = note(doc, project_id=owner.id).marks[0]
+    _send_mark(mark, owner.id, agent_id="a_bea", label="Bea")
+
+    # Entry 2 sent to Trisha
+    append(mark.thread.id, "Check v1 clause", kind="note")
+    _send_mark(call("open", path=str(doc)).marks[0], owner.id, agent_id="a_trisha", label="Trisha")
+
+    # Disk advances to v2 while Trisha prepares suggestions against v1
+    v2_bytes = b"%PDF-1.4\n%v2-newer\n"
+    doc.write_bytes(v2_bytes)
+    _dispatch(
+        "comments.review_record_save",
+        {"path": str(doc), "author": "You", "summary": "Newer v2", "kind": "manual"},
+    )
+
+    home = store["home"]
+    history = json.loads(cli(home, "history", mark.thread.ref).stdout.splitlines()[0])
+    assert "--base-version 1 --for-entry 2" in history["submit_suggestions"]
+
+    payload = json.dumps(
+        [
+            {
+                "kind": "text_replace",
+                "page": 1,
+                "rect": {"x": 0.1, "y": 0.2, "width": 0.5, "height": 0.05},
+                "before": "v1 old",
+                "after": "v1 new",
+                "summary": "Fix v1",
+            }
+        ]
+    )
+
+    # Wrong recipient / superseded entry refuses cleanly
+    wrong_entry = cli(
+        home,
+        "--who",
+        "Bea",
+        "reply",
+        mark.thread.ref,
+        "Old reply",
+        "--suggestions",
+        payload,
+        "--base-version",
+        "1",
+        "--for-entry",
+        "1",
+    )
+    assert wrong_entry.returncode != 0
+
+    # Out-of-range --base-version refuses cleanly
+    bad_ver = cli(
+        home,
+        "--who",
+        "Trisha",
+        "reply",
+        mark.thread.ref,
+        "Bad version",
+        "--suggestions",
+        payload,
+        "--base-version",
+        "99",
+        "--for-entry",
+        "2",
+    )
+    assert bad_ver.returncode != 0
+
+    # Wrong version for delivered v1 send (--base-version 2 --for-entry 2) refuses cleanly
+    wrong_ver_for_entry = cli(
+        home,
+        "--who",
+        "Trisha",
+        "reply",
+        mark.thread.ref,
+        "Wrong version for entry 2",
+        "--suggestions",
+        payload,
+        "--base-version",
+        "2",
+        "--for-entry",
+        "2",
+    )
+    assert wrong_ver_for_entry.returncode != 0
+
+    # Exact --base-version 1 --for-entry 2 stamps v1's exact blob (NOT v2's disk blob!)
+    ok = cli(
+        home,
+        "--who",
+        "Trisha",
+        "reply",
+        mark.thread.ref,
+        "Suggestions on v1",
+        "--suggestions",
+        payload,
+        "--base-version",
+        "1",
+        "--for-entry",
+        "2",
+    )
+    assert ok.returncode == 0, ok.stderr
+    final = call("open", path=str(doc))
+    assert len(final.suggestions) == 1
+    assert final.suggestions[0].base_hash == v1_sha
+
+    # Sending a follow-up entry on the v1 mark AFTER v2 exists freezes v2 on that sent entry.
+    v2_sha = hashlib.sha256(v2_bytes).hexdigest()
+    append(mark.thread.id, "Now check v2 update", kind="note")
+    sent_v2 = _dispatch(
+        "comments.review_send_entry",
+        {"path": str(doc), "thread_id": mark.thread.id, "version": 2},
+    )
+    _send_mark(call("open", path=str(doc)).marks[0], owner.id, agent_id="a_trisha", label="Trisha")
+    history_v2 = json.loads(cli(home, "history", mark.thread.ref).stdout.splitlines()[0])
+    assert f"--base-version 2 --for-entry {sent_v2.number}" in history_v2["submit_suggestions"]
+
+    # A rapid manual save while the agent is working must not rewrite v2.
+    v3_bytes = b"%PDF-1.4\n%v3-after-dispatch\n"
+    doc.write_bytes(v3_bytes)
+    latest = _dispatch(
+        "comments.review_record_save",
+        {"path": str(doc), "author": "You", "summary": "Newer v3", "kind": "manual"},
+    )
+    assert latest.versions[-1].number == 3
+    assert next(v for v in latest.versions if v.number == 2).source_hash == v2_sha
+
+    # CLI History surfaces the addressed v2 rendition directly even after v3 exists.
+    from pathlib import Path
+    import sqlite3
+    from lens.stores import file_reviews as fr_store
+
+    history_after_v3 = json.loads(cli(home, "history", mark.thread.ref).stdout.splitlines()[0])
+    assert history_after_v3["latest_rendition"]["version"] == 3
+    assert history_after_v3["addressed_rendition"]["version"] == 2
+    assert history_after_v3["addressed_rendition"]["source_hash"] == v2_sha
+    assert Path(history_after_v3["addressed_rendition"]["file"]).read_bytes() == v2_bytes
+
+    # Already-bound entry refuses being overwritten with a different revision.
+    with sqlite3.connect(store["db"]) as check_conn:
+        with pytest.raises(ValueError, match="already bound to v2"):
+            fr_store.record_send_version(check_conn, mark.thread.id, sent_v2.number, 3)
+
+    # Refuses claiming v1 on the v2-bound entry, accepts v2 and stamps v2's exact blob.
+    wrong_v1 = cli(
+        home,
+        "--who",
+        "Trisha",
+        "reply",
+        mark.thread.ref,
+        "Wrong v1",
+        "--suggestions",
+        payload,
+        "--base-version",
+        "1",
+        "--for-entry",
+        str(sent_v2.number),
+    )
+    assert wrong_v1.returncode != 0
+    ok_v2 = cli(
+        home,
+        "--who",
+        "Trisha",
+        "reply",
+        mark.thread.ref,
+        "Suggestions on v2",
+        "--suggestions",
+        payload,
+        "--base-version",
+        "2",
+        "--for-entry",
+        str(sent_v2.number),
+    )
+    assert ok_v2.returncode == 0, ok_v2.stderr
+    after_v2 = call("open", path=str(doc))
+    assert len(after_v2.suggestions) == 2
+    assert after_v2.suggestions[-1].base_hash == v2_sha

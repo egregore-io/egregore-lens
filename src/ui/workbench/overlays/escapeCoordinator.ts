@@ -144,6 +144,15 @@ export function hasRegisteredModalEscapeDismissal(): boolean {
   return modalEscapeStack.length > 0;
 }
 
+/**
+ * True iff `overlayId` is currently the topmost `OverlayHost` modal layer —
+ * the exact same top witness used by `buildEscapeCoordinator` Step 1 and
+ * `OverlayHost` backdrop fencing.
+ */
+export function isTopModalLayer(overlayId: string): boolean {
+  return peekTopModalOverlay()?.id === overlayId;
+}
+
 function topFloatingEscapeEntry(): EscapeDismissalEntry | undefined {
   const last = floatingEscapeStack[floatingEscapeStack.length - 1];
   if (!last) return undefined;

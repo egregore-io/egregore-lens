@@ -49,7 +49,6 @@ function open(name: string) {
 }
 
 it.each([
-  ["book.pdf", "pdf"],
   ["poster.png", "image"],
   ["mock.html", "html"],
 ])("opens and closes a review of %s from Files", (name, kind) => {
@@ -62,6 +61,12 @@ it.each([
   );
   fireEvent.click(button);
   expect(screen.queryByLabelText("File review")).toBeNull();
+});
+
+it("keeps PDFs on the unified PdfFileViewer surface with no separate Review file toggle", () => {
+  open("book.pdf");
+  expect(screen.queryByRole("button", { name: "Review file" })).toBeNull();
+  expect(screen.getByText("PDF preview")).toBeTruthy();
 });
 
 it("keeps documents outside the supported media in their usual reader", () => {

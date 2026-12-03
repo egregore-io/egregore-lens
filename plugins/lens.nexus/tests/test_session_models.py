@@ -10,7 +10,7 @@ import pytest
 from pydantic import ValidationError
 
 from lens_nexus import Nexus
-from lens_nexus.errors import NexusProtocolError
+from lens_nexus.errors import NexusModelConfigureRefused, NexusProtocolError
 from lens_nexus.models import (
     AppliedSessionModel,
     FrozenSessionModelSelection,
@@ -114,6 +114,69 @@ def test_r8a_catalog_bridge_roundtrip_preserves_claude_global_default_caveat() -
     assert wire["modelCatalog"] == R8A_CATALOG["modelCatalog"]
     assert wire["modelCatalog"]["globalDefaultRisk"] is True
     assert "/model may also update the user's global default" in wire["modelCatalog"]["note"]
+
+
+@pytest.mark.asyncio
+async def test_t817_review_preserves_effort_and_resolved_fields_through_portable_and_ipc() -> None:
+    from lens_nexus_plugin.bridge_models import NexusSessionModelCatalogResult
+
+    option = {
+        **R8A_CATALOG["modelCatalog"]["options"][0],
+        "effortAvailability": "unavailable",
+        "resolvedModelId": "claude-opus-4-1",
+        "description": "Exact version from the harness",
+    }
+    headed = {
+        **R8A_CATALOG["modelCatalog"],
+        "effortAvailability": "unavailable",
+        "effortReason": "Probe failed",
+        "options": [option],
+    }
+    reported = {
+        **R8A_CATALOG["reportedActive"],
+        "choiceId": "opus",
+        "effort": "high",
+    }
+    payload = {
+        **R8A_CATALOG,
+        "effortAvailability": "unavailable",
+        "modelCatalog": headed,
+        "reportedActive": reported,
+    }
+    catalog = await _read_catalog(payload)
+    wire = NexusSessionModelCatalogResult.model_validate(catalog).model_dump(by_alias=True)
+    assert wire == payload
+
+    # Omitted optional fields remain absent through portable validation and IPC serialization.
+    omitted_catalog = await _read_catalog(R8A_CATALOG)
+    omitted_wire = NexusSessionModelCatalogResult.model_validate(omitted_catalog).model_dump(by_alias=True)
+    assert omitted_wire == R8A_CATALOG
+    assert "effortAvailability" not in omitted_wire
+    assert "effortReason" not in omitted_wire["modelCatalog"]
+    assert "resolvedModelId" not in omitted_wire["modelCatalog"]["options"][0]
+    assert "choiceId" not in omitted_wire["reportedActive"]
+
+
+@pytest.mark.asyncio
+async def test_t817_r2_configure_model_refuses_effort_when_unavailable_or_unsupported() -> None:
+    option = {
+        **R8A_CATALOG["modelCatalog"]["options"][0],
+        "efforts": ["low", "high"],
+        "effortAvailability": "unavailable",
+    }
+    payload = {
+        **R8A_CATALOG,
+        "modelCatalog": {**R8A_CATALOG["modelCatalog"], "options": [option]},
+    }
+    client = _nexus(lambda request: httpx.Response(200, json=payload))
+    session = client.sessions.bind(agent_id="a_target", session_id="s_target")
+    with pytest.raises(NexusModelConfigureRefused):
+        await session.configure_model(
+            runtime_id=R8A_CATALOG["binding"]["runtimeId"],
+            revision=R8A_CATALOG["revision"],
+            model_id="opus",
+            effort="high",
+        )
 
 
 @pytest.mark.asyncio

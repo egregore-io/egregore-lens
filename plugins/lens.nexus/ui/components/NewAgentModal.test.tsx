@@ -9,8 +9,16 @@ import { join } from "node:path";
 import type { NexusSnapshot } from "../store";
 import type { NexusUi } from "../runtime";
 import { NewAgentModal } from "./NewAgentModal";
+import { addBaseSkill, addRoleSkill, resetProjectRolesStoreForTest } from "@/stores/roles";
 
-afterEach(cleanup);
+// R-012: every launch's first prompt starts with the one boot line naming the
+// skills; a typed prompt follows it in the same launch.
+const BOOT = "Load skills: lens-projects, nexus-bus, lens-commands";
+
+afterEach(() => {
+  cleanup();
+  resetProjectRolesStoreForTest();
+});
 
 const snapshot: NexusSnapshot = {
   status: { configured: true, connected: true },
@@ -29,13 +37,15 @@ function makeUi() {
   const invoke = vi.fn().mockResolvedValue({ name: "ada", sessionId: "s_ada" });
   const addThreadMember = vi.fn().mockResolvedValue(undefined);
   const refresh = vi.fn();
+  const send = vi.fn().mockResolvedValue(undefined);
   const ui = {
     store: { getSnapshot: () => snapshot, subscribe: () => () => {}, refresh },
     ctx: { backend: { invoke }, fail: vi.fn() },
     archivedThreadNames: () => new Set<string>(),
     addThreadMember,
+    send,
   } as unknown as NexusUi;
-  return { ui, invoke, addThreadMember, refresh };
+  return { ui, invoke, addThreadMember, refresh, send };
 }
 
 function renderModal(ui: NexusUi, onLaunched = vi.fn(), onClose = vi.fn()) {
@@ -74,6 +84,7 @@ describe("NewAgentModal — per-harness launches", () => {
       expect(invoke).toHaveBeenCalledWith("agent_launch", {
         kind: harness,
         name: `test-${harness}`,
+        initialPrompt: BOOT,
       });
     });
   }
@@ -84,7 +95,7 @@ describe("NewAgentModal — launch option contract", () => {
     for (const headless of [false, true]) {
       for (const withPrompt of [false, true]) {
         it(`${kind} headless=${headless} prompt=${withPrompt} submits once`, async () => {
-          const { ui, invoke } = makeUi();
+          const { ui, invoke, send } = makeUi();
           let finish!: (value: { name: string; sessionId: string }) => void;
           invoke.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
           const { onLaunched } = renderModal(ui);
@@ -105,13 +116,15 @@ describe("NewAgentModal — launch option contract", () => {
           const expected = {
             kind,
             name: "launch-contract-agent",
+            initialPrompt: withPrompt ? `${BOOT}\n\nRead <var.cwd>.\nKeep Unicode: λ` : BOOT,
             ...(headless ? { headless: true } : {}),
-            ...(withPrompt ? { initialPrompt: "Read <var.cwd>.\nKeep Unicode: λ" } : {}),
           };
           expect(invoke).toHaveBeenCalledWith("agent_launch", expected);
           expect(onLaunched).not.toHaveBeenCalled();
           finish({ name: "launch-contract-agent", sessionId: "s_launch_probe" });
           await vi.waitFor(() => expect(onLaunched).toHaveBeenCalledExactlyOnceWith("launch-contract-agent"));
+          // The operator's prompt rides the same exact launch: no second send.
+          expect(send).not.toHaveBeenCalled();
 
           // The optional composed gate consumes actual modal output, not a
           // second hand-written request that could drift from this component.
@@ -152,6 +165,7 @@ describe("NewAgentModal — scenarios", () => {
       expect(invoke).toHaveBeenCalledWith("agent_launch", {
         kind: "claude",
         name: "ada",
+        initialPrompt: BOOT,
         headless: true,
       });
     });
@@ -180,12 +194,13 @@ describe("NewAgentModal — scenarios", () => {
         role: "reviewer",
         cwd: "/repo",
         project: "lens",
+        initialPrompt: BOOT,
       });
     });
   });
 
-  it("initial prompt is progressive disclosure and rides the body", async () => {
-    const { ui, invoke } = makeUi();
+  it("initial prompt is progressive disclosure and rides the launch after the boot line", async () => {
+    const { ui, invoke, send } = makeUi();
     renderModal(ui);
 
     expect(screen.queryByLabelText("Initial prompt")).toBeNull();
@@ -202,9 +217,10 @@ describe("NewAgentModal — scenarios", () => {
       expect(invoke).toHaveBeenCalledWith("agent_launch", {
         kind: "claude",
         name: "ada",
-        initialPrompt: "Read the plan.",
+        initialPrompt: `${BOOT}\n\nRead the plan.`,
       });
     });
+    expect(send).not.toHaveBeenCalled();
   });
 
   it("join-on-boot adds the launched agent to each selected channel", async () => {
@@ -225,6 +241,7 @@ describe("NewAgentModal — scenarios", () => {
     expect(invoke).toHaveBeenCalledWith("agent_launch", {
       kind: "claude",
       name: "ada",
+      initialPrompt: BOOT,
     });
     // Joins use the LAUNCH RESULT name (daemon may stage a_* identities).
     expect(addThreadMember).toHaveBeenCalledWith("egregore-lens", "ada");
@@ -252,6 +269,21 @@ describe("NewAgentModal — scenarios", () => {
     expect(onLaunched).not.toHaveBeenCalled();
     // The modal stays open for a retry.
     expect(screen.getByRole("heading", { name: "New agent" })).toBeTruthy();
+  });
+
+  it("the boot line carries the project's preloads for that project (R-012)", async () => {
+    addBaseSkill("lens", "code-review");
+    addRoleSkill("lens", "pm", "board-pm");
+    const { ui, invoke } = makeUi();
+    renderModal(ui);
+    nameAgent("ada");
+    fireEvent.change(screen.getByLabelText(/Project/), { target: { value: "lens" } });
+    fireEvent.click(launchButton());
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalled());
+    const body = invoke.mock.calls[0]![1] as { initialPrompt: string };
+    // No role is chosen at launch, so no role skills; one line, names only.
+    expect(body.initialPrompt).toBe(`${BOOT}, code-review`);
+    expect(body.initialPrompt.split("\n")).toHaveLength(1);
   });
 
   it("Cancel closes without launching", () => {

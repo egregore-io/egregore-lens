@@ -2,9 +2,10 @@ import {
   BoardGestureRefused,
   boardIntentCurrent,
   captureBoardIntent,
+  countedActionItems,
   dispatchBoardGesture,
   isDone,
-  isOpen as isOpenTicket,
+  onBoard,
   reportBoardGesture,
   useActionColumnScopes,
   useActionColumnsRevision,
@@ -13,7 +14,7 @@ import {
 import { useFilteredActionItems } from "./useBoardFilter";
 import "./action-board.css";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { Columns3, CalendarDays, Group, List, ListTree, Plus, Search } from "lucide-react";
+import { Columns3, CalendarDays, List, Plus, Search, Sparkles } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Input } from "@/ui/design/primitives";
 import { SectionHeaderCount } from "@/ui/design/patterns";
@@ -37,7 +38,6 @@ import {
 import { CaptureIncompleteError, createActionPatchesWithAssistant, createAssistantItems } from "./actionBoardAssistant";
 import {
   EMPTY_DRAFT,
-  countedItems,
   actionDisplayTitle,
   filterTitle,
   getActionBoardRouteState,
@@ -93,9 +93,8 @@ import {
   ActionBoardTrackOverview,
 } from "./ActionBoardTracks";
 import { createBoardTicket } from "./ActionBoardCreation";
-import { projectIconForValue } from "./ActionBoardRail";
 import { ActionBoardAssistantBar } from "./ActionBoardAssistantBar";
-import { ActionBoardProjectsView } from "./ActionBoardProjectsView";
+import { ActionBoardIdeas, ideasOf, moveToIdeas } from "./ActionBoardIdeas";
 import {
   draftConflicts,
   markDraftSaved,
@@ -115,9 +114,8 @@ import {
   TickTickActionList,
 } from "./ActionBoardViews";
 import { ActionBoardList, SummaryAndFilters, useListContext, listGrouping, type ListGrouping } from "./ActionBoardList";
-import { EMPTY_LIST_FILTER, filterListItems, listFilterActive, summaryCounts } from "./actionBoardListModel";
-import { ActionBoardTicketPopupHost } from "./ActionBoardTicketPopup";
-import { hasTicketPopupHost, isTicketTabKept, keepTicketTabOpen, openLinkedTicketPopup, openTicketPopup, publishTicketOpenCue, useOpenTicket } from "./actionBoardTicketOpen";
+import { EMPTY_LIST_FILTER, filterListItems, listFilterActive, summaryCounts, type ListFilter } from "./actionBoardListModel";
+import { isTicketTabKept, keepTicketTabOpen, openLinkedTicketPopup, openTicketPopup, publishTicketOpenCue, useHasTicketPopupHost, useOpenTicket } from "./actionBoardTicketOpen";
 import { TicketFrameControls } from "./actionBoardTicketHeader";
 import { useSurfaceFramePlacement } from "@/ui/workbench/frame/surfaceHeader";
 import { useTicketOpenCue } from "./actionBoardTicketCue";
@@ -160,22 +158,12 @@ type ActionBoardInstance = {
 type LockedProject = Readonly<{ id: string; name: string; icon?: string | null; color?: string | null }>;
 
 /**
- * The route a board instance shows. A locked board always shows its project
- * and never the Projects view (which spans every project).
+ * The route a board instance shows. A locked board always shows its project.
+ * The retired Projects view (C-094) reads as the List (getActionBoardRouteState).
  */
 function boardRoute(params: Record<string, unknown>, lockedProject: LockedProject | null) {
   const route = getActionBoardRouteState(params);
-  if (lockedProject) {
-    return {
-      ...route,
-      view: route.view === "projects" ? ("list" as ActionView) : route.view,
-      routeProjectId: lockedProject.id,
-      routeProject: lockedProject.name,
-    };
-  }
-  // The Projects view spans every project: a project left in the route does
-  // not scope it.
-  return route.view === "projects" ? { ...route, routeProjectId: "", routeProject: "" } : route;
+  return lockedProject ? { ...route, routeProjectId: lockedProject.id, routeProject: lockedProject.name } : route;
 }
 
 /** The global Action Board surface (main region): its pane params, the global selection and its detail companion. */
@@ -235,8 +223,10 @@ export function ActionBoardSurface({
   );
 }
 
-function ActionBoard({ params, setParams, selection, openDetail, lockedProject, openItemId, openThreadId, inMain = true }: ActionBoardInstance) {
-  const [items, setItems] = usePersistentActionItems();
+function ActionBoard({ params, setParams, selection, openDetail, lockedProject, openItemId, openThreadId }: ActionBoardInstance) {
+  const [storeItems, setItems] = usePersistentActionItems();
+  // Ideas are on no board view (ruling 3): the board's items are the rest.
+  const items = useMemo(() => storeItems.filter(onBoard), [storeItems]);
   // The items as last rendered, for a write that patches one of them.
   const itemsRef = useRef(items);
   itemsRef.current = items;
@@ -257,11 +247,9 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
   const { filter, routeProject, routeProjectId, routeTrack, search, view } = route;
   // A project tab is that project's board (its own columns); "No project" is the loose tickets' board; otherwise the global board.
   const boardScope = routeProjectId ? routeProjectId : filter === "noproject" ? "" : null;
-  // The Projects view reads every project's tracks (the store's one read).
-  const projectsView = view === "projects";
   // Every board the tickets and projects are on: the filters, the counts and the assistant read their columns (C37).
   useActionColumnScopes(useMemo(() => [...items.map((item) => item.egregoreProjectId || ""), ...projects.map((project) => project.id), ""], [items, projects]));
-  const tracksApi = useActionBoardTracks(Boolean(routeProjectId) || projectsView);
+  const tracksApi = useActionBoardTracks(Boolean(routeProjectId));
   const tracksOfProject = useMemo(
     () => (routeProjectId ? projectTracks(tracksApi.tracks, routeProjectId) : []),
     [routeProjectId, tracksApi.tracks],
@@ -561,12 +549,17 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
   // The board as DISPLAYED (this render's visit and scope): quick create carries it.
   const captureShown = captureBoardIntent(projectDefaults.egregoreProjectId || "", "");
   const trackItems = useMemo(() => {
-    if (!quickCreateView || trackTab === "all") return projectItems;
+    if (!lockedProject || trackTab === "all" || trackTab === "overview") return projectItems;
     return projectItems.filter((item) => trackTab === "none" ? !item.trackId : item.trackId === trackTab);
-  }, [projectItems, quickCreateView, trackTab]);
-  const summaryTasks = routeProjectId && trackTab === "overview" ? [] : quickCreateView ? trackItems : projectsView ? items : filteredItems;
+  }, [projectItems, lockedProject, trackTab]);
+  const summaryTasks = routeProjectId && trackTab === "overview" ? [] : lockedProject ? trackItems : filteredItems;
+  // The project toolbar's quick pills and filter (C-095, C-097), shared by List and Board.
+  const [listFilter, setListFilter] = useState(EMPTY_LIST_FILTER);
+  // Ideas of the board shown: its project's, the loose tickets' on "No project", else every project's.
+  const ideaScope = lockedProject?.id ?? (routeProjectId || (filter === "noproject" ? "" : null));
   const grouping = listGrouping(params.group);
 
+  useTicketOpenCue();
   return (
     <div
       className={cn(
@@ -576,9 +569,14 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
       style={lockedProject ? undefined : { height: "100%" }}
     >
       <main className="u-stack u-min-w-0 u-flex-1">
-        <ActionBoardTicketPopupHost />
         <div className="u-min-h-0 u-flex-1">
           <section className="u-relative u-stack u-min-h-0" style={lockedProject ? undefined : { height: "100%" }}>
+            <TaskDiscussionSummaries tasks={summaryTasks}>
+            {lockedProject ? (
+              <ProjectToolbar project={lockedProject} params={params} writeParams={setParams} items={trackItems}
+                filter={listFilter} setFilter={setListFilter} ideaCount={ideasOf(storeItems, lockedProject.id).length}
+                trackId={currentTrack?.id ?? ""} />
+            ) : null}
             {routeProjectId ? (
               <ActionBoardTrackBar
                 allTasksFirst={Boolean(lockedProject)}
@@ -622,35 +620,16 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
                   }}
                 />
               ) : null}
-              <TaskDiscussionSummaries tasks={summaryTasks}>
-                {routeProjectId && trackTab === "overview" ? null : projectsView ? (
-                  <ActionBoardProjectsView
-                    items={items}
-                    tracks={tracksApi.tracks}
-                    tracksStatus={tracksApi.status}
-                    filter={filter}
-                    search={search}
-                    selectedId={selectedId}
-                    onMove={moveAction}
-                    onSelect={openTicket}
-                    onOpenProject={
-                      inMain
-                        ? undefined
-                        : (project) =>
-                            updateSurfaceParams({
-                              detail: undefined,
-                              filter: "all",
-                              project: project.name,
-                              projectId: project.id,
-                              q: "",
-                              taskRef: undefined,
-                              track: undefined,
-                              view: "list",
-                            })
-                    }
+              <>
+                {routeProjectId && trackTab === "overview" ? null : view === "ideas" ? (
+                  <ActionBoardIdeas
+                    ideas={ideasOf(storeItems, ideaScope)}
+                    scope={ideaScope}
+                    projectName={lockedProject?.name ?? routeProject}
+                    projectLabel={(id) => projects.find((project) => project.id === id)?.name ?? ""}
                   />
                 ) : quickCreateView ? (
-                  <ProjectBoardFilters scope={lockedProject.id} items={filteredItems} trackItems={trackItems}>
+                  <ProjectBoardFilters scope={lockedProject.id} items={filteredItems} filter={listFilter}>
                     {(visible, filtering) => view === "list" ? (
                       <ActionBoardList
                         key={trackTab}
@@ -664,6 +643,7 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
                         openId={selectedId}
                         onOpen={openTicket}
                         onMove={moveAction}
+                        onCreateSubtask={createSubtask}
                       />
                     ) : (
                       <KanbanBoard
@@ -722,9 +702,10 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
                     onSelect={openTicket}
                   />
                 )}
-              </TaskDiscussionSummaries>
+              </>
             </div>
-            <ActionBoardAssistantBar
+            {/* In Ideas the only way in is the jot box (gate 2, fix 5): no New action there. */}
+            {view === "ideas" ? null : <ActionBoardAssistantBar
               assistantMessages={assistantMessages}
               assistantSessionId={assistantSessionId}
               error={assistantError}
@@ -736,7 +717,8 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
               onRefreshHistory={refreshAssistantHistory}
               onSubmit={createActionsFromAssistant}
               running={assistantRunning}
-            />
+            />}
+            </TaskDiscussionSummaries>
           </section>
         </div>
       </main>
@@ -744,24 +726,17 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
   );
 }
 
-/** Both projections read the same filters and the same discussion summary snapshot. */
-function ProjectBoardFilters({ scope, items, trackItems, children }: {
+/** Both projections read the toolbar's filters and the same discussion summary snapshot. */
+function ProjectBoardFilters({ scope, items, filter, children }: {
   scope: string;
   items: ActionItem[];
-  trackItems: ActionItem[];
+  filter: ListFilter;
   children(items: ActionItem[], filtering: boolean): ReactNode;
 }) {
-  const [filter, setFilter] = useState(EMPTY_LIST_FILTER);
   const ctx = useListContext(scope);
   const revision = useActionColumnsRevision();
-  const counts = useMemo(() => summaryCounts(trackItems, ctx), [trackItems, ctx, revision]);
   const visible = useMemo(() => filterListItems(items, filter, ctx), [items, filter, ctx, revision]);
-  return (
-    <>
-      <SummaryAndFilters counts={counts} items={trackItems} filter={filter} setFilter={setFilter} variant="tab" />
-      {children(visible, listFilterActive(filter))}
-    </>
-  );
+  return <>{children(visible, listFilterActive(filter))}</>;
 }
 
 export type ActionBoardViewToggle = Readonly<{
@@ -774,7 +749,6 @@ export const VIEW_TOGGLES: readonly ActionBoardViewToggle[] = [
   { id: "list", Icon: List, label: "List" },
   { id: "kanban", Icon: Columns3, label: "Board" },
   { id: "calendar", Icon: CalendarDays, label: "Calendar" },
-  { id: "projects", Icon: ListTree, label: "Projects" },
 ];
 
 /**
@@ -838,22 +812,20 @@ export function ActionBoardHeaderControls({
     },
     [contract, updateParams],
   );
-  return <ActionBoardControls params={surfaceParams} writeParams={writeParams} lockedProject={null} />;
+  return <ActionBoardControls params={surfaceParams} writeParams={writeParams} />;
 }
 
-/** Title, count, search and view switcher of one board instance (the pane header, or the project tab's toolbar). */
+/** The global board's pane header: title, count (by the one counting rule), search, the Ideas door and the view switch. */
 function ActionBoardControls({
   params,
   writeParams,
-  lockedProject,
 }: {
   params: Record<string, unknown>;
   writeParams(nextParams: Record<string, unknown>): void;
-  lockedProject: LockedProject | null;
 }) {
-  const openSurface = useOpenTiledExtensionSurface();
-  const [items] = usePersistentActionItems();
-  const route = boardRoute(params, lockedProject);
+  const [storeItems] = usePersistentActionItems();
+  const items = useMemo(() => storeItems.filter(onBoard), [storeItems]);
+  const route = boardRoute(params, null);
   const { filter, routeProject, routeProjectId, routeTrack, search, view } = route;
   const { tracks } = useActionBoardTracks(Boolean(routeProjectId));
   const trackTab = resolveTrackTab(
@@ -863,57 +835,40 @@ function ActionBoardControls({
   // Filters that read kinds run again when the boards' columns land (C37).
   const filteredItems = useFilteredActionItems(items, { filter, routeProject, routeProjectId, search, track: trackTab });
   const grouping = listGrouping(params.group);
-  const openCount = lockedProject ? items.filter((item) =>
-    item.egregoreProjectId === lockedProject.id && isOpenTicket(item)).length : 0;
+  const ideaScope = routeProjectId || (filter === "noproject" ? "" : null);
+  const ideaCount = ideasOf(storeItems, ideaScope).length;
 
   const setActionRoute = useCallback(
-    (
-      patch: Partial<{
-        filter: ActionFilter;
-        project: string;
-        projectId: string;
-        q: string;
-        view: ActionView;
-        group: ListGrouping;
-      }>,
-    ) => {
-      // A locked board's route never carries its project: the lock does.
-      const nextParams = lockedProject
-        ? { filter, q: search, view, group: grouping, ...patch }
-        : {
-            filter,
-            project: routeProject,
-            projectId: routeProjectId,
-            q: search,
-            view,
-            group: grouping,
-            ...patch,
-          };
-      writeParams(nextParams);
+    (patch: Partial<{ filter: ActionFilter; project: string; projectId: string; q: string; view: ActionView; group: ListGrouping }>) => {
+      writeParams({
+        filter,
+        project: routeProject,
+        projectId: routeProjectId,
+        q: search,
+        view,
+        group: grouping,
+        ...patch,
+      });
     },
-    [filter, grouping, lockedProject, routeProject, routeProjectId, search, view, writeParams],
+    [filter, grouping, routeProject, routeProjectId, search, view, writeParams],
   );
-  const ProjectIcon = lockedProject?.icon ? projectIconForValue(lockedProject.icon) : null;
-  const toggles = lockedProject ? VIEW_TOGGLES.filter((toggle) => toggle.id !== "projects") : VIEW_TOGGLES;
 
+  // Track Overview (a project chosen on the global board) shows no view:
+  // choosing one, Ideas included, leaves it for All tasks, as on the project tab.
+  const overview = Boolean(routeProjectId) && trackTab === "overview";
+  const chooseView = (next: ActionView) => {
+    if (overview) writeParams({ filter, project: routeProject, projectId: routeProjectId, q: search, view: next, group: grouping, track: "all" });
+    else setActionRoute({ view: next });
+  };
   return (
     <SectionHeaderCount
       className="lens-board-header-controls u-row u-flex-1 u-min-w-0 u-gap-3"
-      style={lockedProject ? undefined : { height: "100%" }}
-      leading={
-        lockedProject ? (
-          <span role="img" aria-label={`Scoped to ${lockedProject.name}`} className="lens-board-project-mark"
-            style={lockedProject.color ? { color: lockedProject.color } : undefined}>
-            {ProjectIcon ? <ProjectIcon aria-hidden="true" /> : lockedProject.name.trim().split(/\s+/u).slice(0, 2).map((word) => [...word][0]).join("").toUpperCase()}
-          </span>
-        ) : (
-          <List className="lens-board-rail-heading-glyph u-shrink-0" />
-        )
-      }
+      style={{ height: "100%" }}
+      leading={<List className="lens-board-rail-heading-glyph u-shrink-0" />}
       title={routeProject || filterTitle(filter)}
-      titleAs={lockedProject ? "h2" : "h1"}
+      titleAs="h1"
       titleClassName="lens-board-header-title u-min-w-0 u-truncate"
-      count={lockedProject ? `${openCount} open` : countedItems(filteredItems, items).length}
+      count={countedActionItems(filteredItems, items).length}
       countClassName="lens-board-header-count"
     >
       <div className="lens-board-search-wrap u-relative">
@@ -921,46 +876,117 @@ function ActionBoardControls({
         <Input
           className="lens-board-search-input"
           aria-label="Search tickets"
-          placeholder={lockedProject ? "Search" : "Search actions..."}
+          placeholder="Search actions..."
           value={search}
           onChange={(event) => setActionRoute({ q: event.target.value })}
         />
       </div>
-      {lockedProject && (view === "list" || view === "kanban") && (
-        <label className="lens-board-group-select" title="Group list by">
-          <Group aria-hidden="true" />
-          <select aria-label="Group by" value={grouping}
-            onChange={(event) => setActionRoute({ group: listGrouping(event.target.value), view: "list" })}>
-            <option value="status">Status</option>
-            <option value="assignee">Assignee</option>
-            <option value="priority">Priority</option>
-          </select>
-        </label>
-      )}
-      <ActionBoardViewToggles
-        toggles={toggles}
-        view={view}
-        onChoose={(id) =>
-          // Projects spans every project, so choosing it leaves the project.
-          setActionRoute(id === "projects" ? { view: id, project: "", projectId: "" } : { view: id })
-        }
-      />
-      {lockedProject ? (
-        // The project and active track travel with the rail form.
-        <button type="button" className="lens-board-new-btn" title="New ticket" aria-label="New ticket"
-          disabled={!openSurface}
-          onClick={() => openSurface?.("lens.action-board", "action-board-new", {
-            projectId: lockedProject.id, project: lockedProject.name,
-            trackId: tracks.find(track => track.id === trackTab)?.id ?? "",
-          })}>
-          <Plus aria-hidden="true" className="lens-board-rail-heading-glyph" />
-          <span>New</span>
-        </button>
-      ) : null}
+      <IdeasDoor view={overview ? "list" : view} count={ideaCount} onChoose={chooseView} />
+      <ActionBoardViewToggles toggles={VIEW_TOGGLES} view={view} onChoose={chooseView} />
     </SectionHeaderCount>
   );
 }
 
+/** The Ideas door (v25): its count; pressed, the board shows Ideas; again, the List. */
+function IdeasDoor({ view, count, onChoose }: { view: ActionView; count: number; onChoose(view: ActionView): void }) {
+  return (
+    <button type="button" className="lens-board-ideas-door" aria-pressed={view === "ideas"}
+      aria-label={`Ideas: ${count}`} title="Not yet tickets. Never counted anywhere."
+      onClick={() => onChoose(view === "ideas" ? "list" : "ideas")}>
+      <Sparkles aria-hidden="true" />
+      <span>Ideas</span>
+      <b>{count}</b>
+    </button>
+  );
+}
+
+const GROUPINGS: ReadonlyArray<{ id: ListGrouping; label: string }> = [
+  { id: "status", label: "Status" },
+  { id: "story", label: "Stories" },
+  { id: "assignee", label: "Owner" },
+  { id: "priority", label: "Priority" },
+];
+
+/**
+ * The project board's toolbar (C-095, v27): search, the quick pills and the
+ * filter, the Ideas door, the view switch, the List's grouping and New
+ * ticket, in one row, with the project fixed. Counts follow the one rule.
+ */
+function ProjectToolbar({ project, params, writeParams, items, filter, setFilter, ideaCount, trackId }: {
+  project: LockedProject;
+  params: Record<string, unknown>;
+  writeParams(next: Record<string, unknown>): void;
+  /** The tickets the pills count (the project's, in the shown track). */
+  items: ActionItem[];
+  filter: ListFilter;
+  setFilter(next: ListFilter): void;
+  ideaCount: number;
+  trackId: string;
+}) {
+  const openSurface = useOpenTiledExtensionSurface();
+  const route = boardRoute(params, project);
+  const grouping = listGrouping(params.group);
+  const ctx = useListContext(project.id);
+  const revision = useActionColumnsRevision();
+  const counts = useMemo(() => summaryCounts(items, ctx), [items, ctx, revision]);
+  // A locked board's route never carries its project: the lock does.
+  const write = (patch: Record<string, unknown>) =>
+    writeParams({ filter: route.filter, q: route.search, view: route.view, group: grouping, ...patch });
+  // Track Overview shows no view: choosing one (Ideas included) leaves it for
+  // the whole board, so every control in this row does what it says.
+  const chooseView = (view: ActionView) => write(route.routeTrack === "overview" ? { view, track: "all" } : { view });
+  return (
+    <div className="lens-board-project-toolbar" role="toolbar" aria-label={`${project.name} board`}>
+      <ToolbarSearch query={route.search} onChange={(q) => write({ q })} />
+      <SummaryAndFilters counts={counts} items={items} filter={filter} setFilter={setFilter} variant="toolbar" />
+      <span className="lens-board-toolbar-spacer" />
+      <IdeasDoor view={route.routeTrack === "overview" ? "list" : route.view} count={ideaCount} onChoose={chooseView} />
+      <ActionBoardViewToggles className="lens-board-segment" toggles={VIEW_TOGGLES} view={route.view} onChoose={chooseView} />
+      {route.view === "list" ? (
+        <div className="lens-board-segment" role="group" aria-label="Group by">
+          {GROUPINGS.map(({ id, label }) => (
+            <button key={id} type="button" className="lens-board-view-btn" aria-pressed={grouping === id}
+              data-active={grouping === id ? "true" : "false"} onClick={() => write({ group: id })}>{label}</button>
+          ))}
+        </div>
+      ) : null}
+      {/* In Ideas the only way in is the jot box (gate 2, fix 5): no New ticket there. */}
+      {route.view === "ideas" && route.routeTrack !== "overview" ? null : (
+        <button type="button" className="lens-board-new-btn" title="New ticket" aria-label="New ticket"
+          disabled={!openSurface}
+          onClick={() => openSurface?.("lens.action-board", "action-board-new", { projectId: project.id, project: project.name, trackId })}>
+          <Plus aria-hidden="true" className="lens-board-rail-heading-glyph" />
+        </button>
+      )}
+    </div>
+  );
+}
+
+/**
+ * The project toolbar's search. On a narrow toolbar it is the search icon,
+ * opening into the field only while focused (Bob's R2 hold: an open field
+ * left over the pills after blur took their clicks). A query left behind
+ * shows as a marked icon named "Search: <query>"; clicking it reopens the
+ * field with the query; Escape empties it.
+ */
+function ToolbarSearch({ query, onChange }: { query: string; onChange(next: string): void }) {
+  const [open, setOpen] = useState(false);
+  const label = query ? `Search: ${query}` : "Search tickets";
+  return (
+    <div className="lens-board-search-wrap u-relative" data-open={open || undefined} data-query={query ? "true" : undefined} title={query ? label : undefined}>
+      <Search className="lens-board-search-icon" />
+      <Input className="lens-board-search-input" aria-label={label} placeholder="Search tickets…"
+        value={query} onChange={(event) => onChange(event.target.value)}
+        onFocus={() => setOpen(true)} onBlur={() => setOpen(false)}
+        onKeyDown={(event) => {
+          if (event.key !== "Escape" || !query) return;
+          event.preventDefault();
+          event.stopPropagation();
+          onChange("");
+        }} />
+    </div>
+  );
+}
 
 /** The global detail companion: the global selection; closing closes its pane. */
 export function ActionBoardDetailSurface({ contract }: ExtensionSurfaceRenderProps) {
@@ -1002,7 +1028,8 @@ function BoundTaskDetail({ taskRef, threadRef, contract }: {
   // Retain the originating tile and its draft while the modal is open.
   const surfaceId = contract.identity?.surfaceId ?? "";
   const focus = contract.actions.focus;
-  const canPopOut = Boolean(surfaceId && task && hasTicketPopupHost());
+  const hasPopupHost = useHasTicketPopupHost();
+  const canPopOut = Boolean(surfaceId && task && hasPopupHost);
   const popOut = useMemo(() => (canPopOut && task ? () => {
     if (!openTicketPopup(task, { surfaceId, threadRef, focus })) return;
     publishTicketOpenCue({ taskId: task.id, taskRef: task.ref ?? null, target: "popup", from: panel.current, surfaceId: null });
@@ -1195,16 +1222,22 @@ function ActionBoardItemDetail({
   const [changingOwner, setChangingOwner] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [changingStatus, setChangingStatus] = useState(false);
+  // A Move to Ideas in flight: shares the status control's busy state.
+  const [movingToIdeas, setMovingToIdeas] = useState(false);
   const editRevision = useRef(0);
   const [projects, setProjects] = useState<ProjectMeta[]>([]);
   const editing = editingId !== null && editingId === selectedId;
   const { tracks, status: tracksStatus } = useActionBoardTracks(editing || Boolean(selected?.trackId));
   const [saveError, setSaveError] = useState<string | null>(null);
+  // A quiet outcome shown on the ticket (Move to Ideas landed).
+  const [notice, setNotice] = useState<string | null>(null);
   const [deleteState, setDeleteState] = useState<ActionDeleteState>({ phase: "idle", error: null });
 
   const { editor, session } = useActionBoardDraft(selection, selected);
   const draft = editor.draft;
   const dirty = isDraftDirty(editor);
+  const dirtyRef = useRef(dirty);
+  dirtyRef.current = dirty;
   const conflicts = useMemo(() => draftConflicts(editor), [editor]);
   const projectNameById = useMemo(
     () => new Map(projects.map((project) => [project.id, project.name])),
@@ -1222,6 +1255,8 @@ function ActionBoardItemDetail({
   useEffect(() => {
     setEditingId(null);
     setChangingStatus(false);
+    setMovingToIdeas(false);
+    setNotice(null);
     // An owner change still in flight belongs to the task it was made on.
     setChangingOwner(false);
     setSaveError(null);
@@ -1290,7 +1325,7 @@ function ActionBoardItemDetail({
   // A pick from the status menu carries the intent taken when THAT menu
   // opened (held through rerenders): resolved now against the ticket.
   const changeStatus = async (status: ActionStatus, opened: BoardIntent) => {
-    if (!selected || changingStatus || status === editor.base.status) return;
+    if (!selected || changingStatus || movingToIdeas || status === editor.base.status) return;
     const visit = visitRef.current;
     const inVisit = () => visitRef.current === visit && selection.read() === selected.id;
     const itemId = opened.target || selected.id;
@@ -1309,6 +1344,53 @@ function ActionBoardItemDetail({
     } finally {
       if (inVisit()) setChangingStatus(false);
     }
+  };
+
+  // Move to Ideas from the ticket's own status menu: the row and card menus'
+  // store call (idea: true), sent with the intent taken when THAT menu opened
+  // (its runtime visit, project and ticket). It is refused if the ticket is
+  // not the open one, moved to another project since (checked against the
+  // cache here and inside the store's write by expectedProjectId), or has
+  // unsaved edits or an unsent Discussion reply. It shares the status
+  // control's busy state. Once it lands the detail stays open, every draft in
+  // it (edits, Discussion and Updates replies, hidden thread replies) kept,
+  // and says "Moved to Ideas" (Bob hold 3: nothing is closed for the person).
+  const sendToIdeas = (opened: BoardIntent, unsentReply: () => boolean = () => false) => {
+    if (!selected || depth !== 0 || changingStatus || movingToIdeas || selected.idea) return;
+    const itemId = selected.id;
+    if (opened.target !== itemId) return;
+    const visit = visitRef.current;
+    const inVisit = () => visitRef.current === visit && selection.read() === itemId && boardIntentCurrent(opened);
+    if (dirtyRef.current) {
+      setSaveError("Not moved to Ideas: save or cancel your edits first.");
+      return;
+    }
+    if (unsentReply()) {
+      setSaveError("Not moved to Ideas: send or clear your Discussion reply first.");
+      return;
+    }
+    setSaveError(null);
+    setNotice(null);
+    setMovingToIdeas(true);
+    const pending = moveToIdeas({ id: itemId, egregoreProjectId: opened.scope }, opened, {
+      currentScope: () => cachedItemScope(itemId),
+    });
+    reportBoardGesture(opened, pending, (message) => {
+      if (inVisit()) setSaveError("Not moved to Ideas: " + message);
+    }, backendRefusalText);
+    pending.then(() => {
+      if (inVisit()) setNotice("Moved to Ideas. It is off the board and out of every count.");
+    }, () => undefined).finally(() => {
+      if (visitRef.current === visit) setMovingToIdeas(false);
+    });
+  };
+
+  // A subtask opened inline under its story: Move to Ideas writes nothing
+  // here and says where it can be done, so the card and its drafts stay.
+  const pointToOwnDetail = () => {
+    if (!selected) return;
+    setSaveError(null);
+    setNotice(`To move ${selected.ref ?? "this subtask"} to Ideas, open it on its own: here it would leave this story and close this card.`);
   };
 
   const finishDelete = useCallback(() => {
@@ -1468,7 +1550,7 @@ function ActionBoardItemDetail({
       onAddSubtask={selected && !selected.parent_id ? (title, intent) => createStorySubtask(selected, title, intent) : null}
       editing={editing}
       pendingSave={editor.saves.length > 0}
-      changingStatus={changingStatus}
+      changingStatus={changingStatus || movingToIdeas}
       stored={editor.saves.length && selected ? selected : editor.base}
       onEdit={() => {
         editRevision.current += 1;
@@ -1483,6 +1565,10 @@ function ActionBoardItemDetail({
         setEditingId(null);
       }}
       onStatusChange={changeStatus}
+      // Only the ticket's own detail moves it (Bob hold 4): moving a subtask
+      // to Ideas detaches it from its story, which unmounts an inline nested
+      // detail and every draft in it. Inline, the entry only points there.
+      onMoveToIdeas={selected && !selected.idea ? (depth === 0 ? sendToIdeas : pointToOwnDetail) : null}
       conflicts={conflicts}
       deleteState={deleteState}
       dirty={dirty}
@@ -1490,6 +1576,7 @@ function ActionBoardItemDetail({
       projects={projects}
       projectNameById={projectNameById}
       saveError={saveError}
+      notice={notice}
       selected={selected}
       tracks={tracks}
       tracksUnavailable={tracksStatus.state === "unavailable"}
@@ -1555,9 +1642,6 @@ function ProjectTabBoard({
   const lockedProject = useMemo<LockedProject>(() => ({ id: projectId, name: projectName, icon: projectIcon, color: projectColor }), [projectId, projectName, projectIcon, projectColor]);
   return (
     <div className="lens-board-project-view u-stack u-min-h-0">
-      <div className="lens-board-project-view-toolbar u-row">
-        <ActionBoardControls params={params} writeParams={scope.writeParams} lockedProject={lockedProject} />
-      </div>
       <ActionBoard
         params={params}
         setParams={scope.writeParams}

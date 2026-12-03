@@ -1,5 +1,7 @@
 import {
   chatPaneBindingKey,
+  isNameOnlyNexusChatBinding,
+  NEXUS_CONVERSATION_RESOLVER_ID,
   type ChatPaneBinding,
 } from "@/ui/workbench/protocol/chatPaneBinding";
 import type { PaneContextBinding } from "@/ui/workbench/protocol/paneContextBinding";
@@ -40,6 +42,11 @@ export type ViewRef =
        * source pane. DESCRIPTIVE ONLY — deliberately EXCLUDED from viewRefKey /
        * viewRefEquals so it is never a nav dedupe/identity key (A2/I5). */
       paneContextBinding?: PaneContextBinding;
+      /** A surface's own view state that joins Back/Forward without being a
+       * surface param (e.g. the Control Center's tab and Nerve Center page).
+       * Absent for the surface's default view; part of viewRefKey only when
+       * non-empty, so existing keys are unchanged. See extensionSubView.ts. */
+      subView?: Record<string, string | number | boolean>;
     }
   | {
       kind: "takeover";
@@ -73,6 +80,41 @@ function canonicalChatBinding(binding: ChatPaneBinding): string {
   }
 }
 
+function canonicalNameOnlyNexusBinding(binding: ChatPaneBinding): string {
+  const mode = binding.target.mode as "thread" | "dm" | "session";
+  const target = (binding.target.target as string).trim();
+  return canonicalChatBinding({
+    resolverId: NEXUS_CONVERSATION_RESOLVER_ID,
+    target: { mode, target },
+  });
+}
+
+function nameOnlyNexusParamsBinding(
+  ref: Extract<ViewRef, { kind: "extension-surface" }>,
+): ChatPaneBinding | null {
+  if (
+    ref.extensionId !== "lens.nexus" ||
+    ref.extensionSurfaceId !== "nexus-conversation"
+  ) {
+    return null;
+  }
+  const keys = Object.keys(ref.params);
+  if (keys.length !== 2) return null;
+  const mode = ref.params.mode;
+  const target = ref.params.target;
+  if (
+    (mode !== "thread" && mode !== "dm" && mode !== "session") ||
+    typeof target !== "string" ||
+    target.trim().length === 0
+  ) {
+    return null;
+  }
+  return {
+    resolverId: NEXUS_CONVERSATION_RESOLVER_ID,
+    target: { mode, target: target.trim() },
+  };
+}
+
 export function viewRefKey(ref: ViewRef): string {
   switch (ref.kind) {
     case "session":
@@ -81,12 +123,26 @@ export function viewRefKey(ref: ViewRef): string {
       return `app:${ref.page}`;
     case "marketplace":
       return `market:${ref.page}:${JSON.stringify(ref.subView)}`;
-    case "extension-surface":
-      return `ext:${ref.extensionId}:${ref.extensionSurfaceId}:${
-        ref.chatBinding
-          ? canonicalChatBinding(ref.chatBinding)
-          : canonicalParams(ref.params)
-      }`;
+    case "extension-surface": {
+      if (ref.chatBinding) {
+        if (
+          ref.extensionId === "lens.nexus" &&
+          ref.extensionSurfaceId === "nexus-conversation" &&
+          isNameOnlyNexusChatBinding(ref.chatBinding)
+        ) {
+          return `ext:${ref.extensionId}:${ref.extensionSurfaceId}:name-only:${canonicalNameOnlyNexusBinding(ref.chatBinding)}`;
+        }
+        return `ext:${ref.extensionId}:${ref.extensionSurfaceId}:${canonicalChatBinding(ref.chatBinding)}`;
+      }
+      const nameOnlyBinding = nameOnlyNexusParamsBinding(ref);
+      if (nameOnlyBinding) {
+        return `ext:${ref.extensionId}:${ref.extensionSurfaceId}:name-only:${canonicalNameOnlyNexusBinding(nameOnlyBinding)}`;
+      }
+      const base = `ext:${ref.extensionId}:${ref.extensionSurfaceId}:${canonicalParams(ref.params)}`;
+      return ref.subView && Object.keys(ref.subView).length > 0
+        ? `${base}:sub:${canonicalParams(ref.subView)}`
+        : base;
+    }
     case "takeover":
       return `take:${ref.viewDefId}:${canonicalParams(ref.params)}`;
     case "terminal":

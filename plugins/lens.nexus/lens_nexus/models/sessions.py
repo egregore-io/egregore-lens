@@ -249,6 +249,9 @@ class ConfiguredSessionModelOption(WireModel):
     value: Any = None
 
 
+EffortAvailability = Literal["available", "unavailable", "unsupported"]
+
+
 class ReportedSessionModel(WireModel):
     """Native observation; configured state is not response-generation evidence."""
 
@@ -257,6 +260,7 @@ class ReportedSessionModel(WireModel):
     source: StrictStr = Field(min_length=1)
     observed_at: StrictInt = Field(alias="observedAt", ge=-9007199254740991, le=9007199254740991)
     effort: StrictStr | None = None
+    choice_id: StrictStr | None = Field(default=None, alias="choiceId", min_length=1)
     provider_id: StrictStr | None = Field(default=None, alias="providerId")
     native_session_id: StrictStr | None = Field(default=None, alias="nativeSessionId")
     native_turn_id: StrictStr | None = Field(default=None, alias="nativeTurnId")
@@ -271,6 +275,9 @@ class HeadedSessionModelOption(WireModel):
     name: StrictStr
     efforts: list[StrictStr]
     alias: StrictBool | None = None
+    description: StrictStr | None = None
+    resolved_model_id: StrictStr | None = Field(default=None, alias="resolvedModelId", min_length=1)
+    effort_availability: EffortAvailability | None = Field(default=None, alias="effortAvailability")
 
 
 class HeadedSessionModelCatalog(WireModel):
@@ -278,6 +285,8 @@ class HeadedSessionModelCatalog(WireModel):
     options: list[HeadedSessionModelOption]
     global_default_risk: StrictBool | None = Field(default=None, alias="globalDefaultRisk")
     note: StrictStr | None = None
+    effort_availability: EffortAvailability | None = Field(default=None, alias="effortAvailability")
+    effort_reason: StrictStr | None = Field(default=None, alias="effortReason")
 
 
 class SessionModelCatalogV1(WireModel):
@@ -289,6 +298,7 @@ class SessionModelCatalogV1(WireModel):
     revision: StrictInt = Field(ge=0, le=9007199254740991)
     availability: Literal["available", "unavailable", "unsupported"]
     reason: StrictStr | None
+    effort_availability: EffortAvailability | None = Field(default=None, alias="effortAvailability")
     # Gateway retains the raw native options, including groups and ACP extensions.
     config_options: list[Any] = Field(alias="configOptions")
     selectors: list[dict[str, Any]]

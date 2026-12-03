@@ -18,6 +18,6 @@ describe("Nexus chat export declaration", () => {
   });
   it("persists the chooser's exact selection separately from its optional advisory hint", () => {
     expect(manifest.contributes.surfaces.find((surface: { id: string }) => surface.id === "nexus-context").restorableParams)
-      .toEqual(["mode", "target", "me", "agentId", "sessionId", "gatewayUrl", "suggestedName"]);
+      .toEqual(["mode", "target", "me", "agentId", "sessionId", "gatewayUrl", "node", "suggestedName"]);
   });
 });

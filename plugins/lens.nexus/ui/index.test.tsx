@@ -375,7 +375,7 @@ describe("activate", () => {
       ].sort(),
     );
     expect([...bound.rail.keys()]).toEqual(["nexus-section"]);
-    expect([...bound.commands.keys()]).toEqual(["open-dashboard"]);
+    expect([...bound.commands.keys()]).toEqual(["open-dashboard", "open-links"]);
   });
 
   it("binds the conversation header controls through the header-right seat", () => {

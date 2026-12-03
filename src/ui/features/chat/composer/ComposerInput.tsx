@@ -968,21 +968,26 @@ export function ComposerInput({
       {attachmentError}
     </div>
   ) : null;
-  const sendButton =
-    !onSubmit && inFlight && !hasDraftContent && !submitting ? (
-      <IconButton
-        type="button"
-        title="Stop the running turn"
-        aria-label="Stop"
-        variant="secondary"
-        size="icon-sm"
-        onClick={() => void stop()}
-        disabled={disabled || contract.core.composer.readonly || stopping}
-        className="lens-composer-action lens-composer-send"
-      >
-        <Square className="lens-composer-icon-sm" />
-      </IconButton>
-    ) : (
+  // Stop stays reachable for the whole active turn: alone in the send slot
+  // while the box is empty, beside Send once the user has typed or pasted
+  // the next input. Both go through the one shared stop coordinator.
+  const showStop = !onSubmit && inFlight && !submitting;
+  const stopButton = showStop ? (
+    <IconButton
+      type="button"
+      title="Stop the running turn"
+      aria-label="Stop"
+      variant="secondary"
+      size="icon-sm"
+      onClick={() => void stop()}
+      disabled={disabled || contract.core.composer.readonly || stopping}
+      className="lens-composer-action lens-composer-send"
+    >
+      <Square className="lens-composer-icon-sm" />
+    </IconButton>
+  ) : null;
+  const submitButton =
+    showStop && !hasDraftContent ? null : (
       <IconButton
         type="button"
         title={
@@ -1016,6 +1021,12 @@ export function ComposerInput({
         <ArrowUp className="lens-composer-icon" />
       </IconButton>
     );
+  const sendButton = (
+    <>
+      {stopButton}
+      {submitButton}
+    </>
+  );
 
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [focusPermissionsOnOpen, setFocusPermissionsOnOpen] = useState(false);

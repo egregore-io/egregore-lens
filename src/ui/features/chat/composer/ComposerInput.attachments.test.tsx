@@ -1456,7 +1456,8 @@ describe("ComposerInput steer fork (core generic, Earl 2026-07-11)", () => {
     fireEvent.change(screen.getByRole("textbox"), {
       target: { value: "look at X instead" },
     });
-    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+    // T-963: Stop stays reachable beside the send action while a draft waits.
+    expect(screen.getByRole("button", { name: "Stop" })).toBeTruthy();
     expect(
       screen.queryByRole("group", { name: "Staged message delivery" }),
     ).toBeNull();

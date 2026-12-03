@@ -390,9 +390,15 @@ code .lens-refchip .lens-refchip-avatar {
 
 /* ---- the peek: the inbox peek's shape and row grammar ---- */
 .lens-hovercard-content.lens-peek {
+  /* T-842: one maximum height for every peek: 70% of the window, never more
+     than the room on the side it opens toward (Radix measures that room). */
+  --peek-max-height: min(70vh, var(--radix-hover-card-content-available-height, 70vh));
+  display: flex;
+  flex-direction: column;
   width: min(340px, calc(100vw - 16px));
   max-width: none;
-  overflow: visible;
+  max-height: var(--peek-max-height);
+  overflow: hidden;
   padding: 5px;
   border: 1px solid var(--lens-border-strong);
   border-radius: var(--lens-radius-xl);
@@ -408,6 +414,37 @@ code .lens-refchip .lens-refchip-avatar {
 
 .lens-hovercard-content.lens-peek[data-expanded="true"] {
   border-color: color-mix(in srgb, var(--lens-text-primary) 26%, transparent);
+}
+
+/* The frame's content wrapper and the shared shell pass the cap down; only
+   the shell's middle scrolls. Short content keeps its own height. */
+.lens-hovercard-content.lens-peek > div,
+.lens-peek-shell {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.lens-peek-shell-head,
+.lens-peek-shell-foot {
+  flex: none;
+  min-width: 0;
+}
+
+.lens-peek-shell-body {
+  flex: 0 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.lens-peek-shell-body:empty,
+.lens-peek-shell-composer:empty {
+  display: none;
 }
 
 @keyframes lens-peek-in {
@@ -617,13 +654,24 @@ code .lens-refchip .lens-refchip-avatar {
   mask-image: linear-gradient(to bottom, var(--lens-text-primary) 72%, transparent);
 }
 
+/* Expanded, the whole description flows in the peek's scrolling middle (T-842). */
 .lens-peek-desc[data-full="true"] {
-  max-height: 22em;
-  overflow: auto;
+  max-height: none;
+  overflow: visible;
   padding-right: 6px;
   -webkit-mask-image: none;
   mask-image: none;
-  scrollbar-width: thin;
+}
+
+/* A row's continuation in the scrolling middle, aligned under the header's text
+   column and spaced as if it were still part of the header row. */
+.lens-peek-row-cont {
+  min-width: 0;
+  padding: 2px 9px 6px calc(6px + 30px + 9px);
+}
+
+.lens-peek-shell:has(> .lens-peek-shell-body > .lens-peek-row-cont:first-child) > .lens-peek-shell-head > .lens-peek-row {
+  padding-bottom: 0;
 }
 
 .lens-peek-desc .markdown-body,
@@ -883,8 +931,6 @@ code .lens-refchip .lens-refchip-avatar {
 .lens-peek-action svg { width: 15px; height: 15px; }
 .lens-peek[data-expanded="true"] {
   width: min(500px, calc(100vw - 16px));
-  max-height: min(70vh, var(--radix-hover-card-content-available-height));
-  overflow: auto;
 }
 .lens-peek[data-expanded="true"]:not([data-peek="agent"]) :is(.lens-peek-text, .lens-peek-title, .lens-peek-snip, .lens-peek-path) {
   display: block;
@@ -1095,9 +1141,6 @@ code .lens-refchip .lens-refchip-avatar {
 
 .lens-hovercard-content.lens-peek[role="dialog"] {
   width: min(372px, calc(100vw - 16px));
-  max-height: min(80vh, var(--radix-hover-card-content-available-height, 80vh));
-  overflow: auto;
-  overscroll-behavior: contain;
 }
 
 .lens-hovercard-content.lens-peek[role="dialog"][data-expanded="true"] {
@@ -1109,35 +1152,12 @@ code .lens-refchip .lens-refchip-avatar {
 .lens-hovercard-content.lens-peek[data-peek="agent"][data-expanded="true"] {
   --agent-peek-width: 23.375rem;
   width: min(var(--agent-peek-width), calc(100vw - 1rem));
-  max-height: min(80vh, var(--radix-hover-card-content-available-height, 80vh));
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
-}
-
-.lens-hovercard-content.lens-peek[data-peek="agent"] > div {
-  display: flex;
-  flex-direction: column;
-  flex: 1 1 auto;
-  min-height: 0;
-  max-height: 100%;
 }
 
 .lens-hovercard-content.lens-peek[data-peek="agent"][data-expanded="true"] {
   border-color: color-mix(in srgb, var(--lens-text-primary) 22%, transparent);
 }
 
-.lens-agent-peek {
-  display: flex;
-  flex-direction: column;
-  flex: 1 1 auto;
-  min-width: 0;
-  min-height: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  scrollbar-width: thin;
-  scrollbar-color: var(--lens-border-strong) transparent;
-}
 
 .lens-agent-peek-head {
   flex: none;

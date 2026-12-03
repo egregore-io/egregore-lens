@@ -8,10 +8,17 @@ import { CommentAuthorAvatar } from "@/ui/features/comments/CommentThreadParts";
 import { replyDoorAuthorText } from "@/ui/features/comments/commentFormat";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import { InlineDiscussionScope, useDiscardPeekReply, usePeekDiscussion } from "./ReferencePeek";
+import { PeekComposer, revealInPeek } from "./PeekShell";
 import "./peekDiscussion.css";
 
 type PeekSubject = Extract<CommentSubjectInput, { kind: "task" | "decision" }>;
-type Props = { subject: PeekSubject; alias: string; renderFooter: (toggle: ReactNode) => ReactNode };
+type Props = {
+  subject: PeekSubject;
+  alias: string;
+  renderFooter: (toggle: ReactNode) => ReactNode;
+  /** Places the open discussion and the footer; a peek shell puts them in its middle and foot. */
+  layout?: (panel: ReactNode, footer: ReactNode) => ReactNode;
+};
 
 function useCount(port: CommentsPort | null, subject: PeekSubject) {
   const kind = subject.kind;
@@ -146,6 +153,7 @@ function DiscussionBody({ editor, port, subject, alias, onPost }: {
       <Entry key={entry.id} entry={entry} posted={posted === entry.id} />)}</ol>}
     {closed && <p>{state.subjectClosed || "Discussion closed"}</p>}
     {chosen && !selected && <p role="status">This discussion is no longer available.</p>}
+    <PeekComposer className="lens-peek-discussion lens-peek-discussion-composer">
     {!canPost && keptDraft}
     {canPost && <form onSubmit={e => { e.preventDefault(); void post(); }}>
       <Input ref={field} type="text" value={draft} autoComplete="off" readOnly={busy}
@@ -158,6 +166,7 @@ function DiscussionBody({ editor, port, subject, alias, onPost }: {
       <button type="submit" aria-label="Post reply" title="Post reply" disabled={busy || !draft.trim()}><ArrowUp aria-hidden="true" /></button>
     </form>}
     {error && <p role="alert">{error}</p>}
+    </PeekComposer>
   </>;
 }
 
@@ -186,8 +195,12 @@ function StandaloneDiscussion(props: Props) {
   return <SubjectDiscussion {...props} owner={owner} />;
 }
 
-function SubjectDiscussion({ subject, alias, renderFooter, owner }: Props & { owner: PeekReplyOwner }) {
+function SubjectDiscussion({ subject, alias, renderFooter, layout, owner }: Props & { owner: PeekReplyOwner }) {
   const { discussionOpen, setDiscussionOpen } = usePeekDiscussion();
+  const section = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (discussionOpen) revealInPeek(section.current);
+  }, [discussionOpen]);
   const { port } = owner;
   const { count, refresh } = useCount(port, subject);
   const panelId = useId();
@@ -202,15 +215,14 @@ function SubjectDiscussion({ subject, alias, renderFooter, owner }: Props & { ow
     return draft;
   }, [owner, key]);
   const label = count === null ? "Discussion" : `Discussion, ${count} ${count === 1 ? "comment" : "comments"}`;
-  return <>
-    {discussionOpen && <section className="lens-peek-discussion" aria-label={alias + " discussion"} id={panelId}>
-      {port ? <DiscussionBody key={visit.current.generation + key} editor={editor}
-        port={port} subject={subject} alias={alias} onPost={refresh} /> : <p>Discussion unavailable</p>}
-    </section>}
-    {renderFooter(<button type="button" className="lens-peek-discuss" data-peek-discuss=""
-      aria-label={label} title={label} aria-expanded={discussionOpen} aria-controls={panelId}
-      onClick={() => setDiscussionOpen(!discussionOpen)}>
-      <MessageSquare aria-hidden="true" />{count != null && count > 0 ? count : null}
-    </button>)}
-  </>;
+  const panel = discussionOpen && <section ref={section} className="lens-peek-discussion" aria-label={alias + " discussion"} id={panelId}>
+    {port ? <DiscussionBody key={visit.current.generation + key} editor={editor}
+      port={port} subject={subject} alias={alias} onPost={refresh} /> : <p>Discussion unavailable</p>}
+  </section>;
+  const footer = renderFooter(<button type="button" className="lens-peek-discuss" data-peek-discuss=""
+    aria-label={label} title={label} aria-expanded={discussionOpen} aria-controls={panelId}
+    onClick={() => setDiscussionOpen(!discussionOpen)}>
+    <MessageSquare aria-hidden="true" />{count != null && count > 0 ? count : null}
+  </button>);
+  return layout ? layout(panel, footer) : <>{panel}{footer}</>;
 }

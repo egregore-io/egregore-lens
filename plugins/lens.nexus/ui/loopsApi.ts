@@ -106,7 +106,10 @@ export function useLoopsList(backend: LoopsBackend, projectId?: string, targets:
       if (request === generation.current && epoch === scopeEpoch.current) {
         setState(old => ({
           scope,
-          data: old?.scope === scope ? old.data : null,
+          // The machine-wide Jobs view's catalog IS the main list: a failed or
+          // invalid machine scan clears its rows (no stale delete/edit), as
+          // the project page's Global group always did.
+          data: project && old?.scope === scope ? old.data : null,
           globalData: old?.scope === scope ? old.globalData : null,
           error: "Could not refresh jobs from this machine.",
         }));

@@ -158,7 +158,7 @@ describe("@agent", () => {
 
     const releaseLocalWaiting = reportLaneAttention(agentAttentionEndpoint(G, local)!, "waiting", 1);
     try {
-      expect(ownersMap.agent.peek?.("bob@box2", remoteEntry, { gateway: G })).toMatchObject({
+      expect(ownersMap.agent.peek?.("bob@box2", remoteEntry, { gateway: G }, new AbortController().signal)).toMatchObject({
         type: "agent",
         name: "bob@box2",
         state: "online",
@@ -170,7 +170,7 @@ describe("@agent", () => {
     const session = ownersMap.agent.openPeekSession?.("bob@box2", remoteEntry, { gateway: G });
     expect(session).toBeTruthy();
     const unsub = session!.subscribe(() => undefined);
-    await session!.getSnapshot()!.send("hello peer");
+    await session!.getSnapshot()!.send!("hello peer");
     expect(send).toHaveBeenCalledWith("session", "bob@box2", "hello peer", {
       sessionAuthority: { gatewayUrl: G, agentId: "a_shared", sessionId: "s_shared", node: "box2" },
     });
@@ -180,7 +180,7 @@ describe("@agent", () => {
       sessionId: "s_shared",
       node: "box2",
     });
-    session!.getSnapshot()!.openMain();
+    session!.getSnapshot()!.openMain!();
     expect(openAgentSession).toHaveBeenCalledWith("bob@box2", {
       agentId: "a_shared",
       sessionId: "s_shared",

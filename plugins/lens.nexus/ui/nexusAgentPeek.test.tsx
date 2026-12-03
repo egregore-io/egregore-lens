@@ -1682,7 +1682,7 @@ describe("Nexus agent peek session wiring", () => {
     expect(snap.state).toBe("online");
     expect(snap.canSend).toBe(true);
 
-    await snap.send("ping box2");
+    await snap.send!("ping box2");
     expect(ctx.send).toHaveBeenCalledWith("session", "Bob@box2", "ping box2", {
       sessionAuthority: { gatewayUrl: GATEWAY, agentId: "a_shared", sessionId: "s_shared", node: "box2" },
     });

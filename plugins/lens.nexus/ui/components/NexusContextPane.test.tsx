@@ -148,7 +148,7 @@ describe("NexusContextPane chat chooser", () => {
       store: {
         getSnapshot: () => remoteSnapshot,
         subscribe: () => () => {},
-      } as NexusUi["store"],
+      } as unknown as NexusUi["store"],
       openConversation,
     });
     const Pane = makeNexusContextPane(ui);

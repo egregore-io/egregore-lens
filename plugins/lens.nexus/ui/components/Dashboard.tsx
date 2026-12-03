@@ -1,28 +1,49 @@
 // The Nexus dashboard — the surface the rail item opens (wire-locked shape:
 // label-led nav tiles, registered notification sources, admin rows, wizard).
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { ArrowRight, Settings } from "lucide-react";
 import type { SurfaceRenderProps } from "../plugin-api";
 import type { NexusUi } from "../runtime";
 import { useIdentityVersion, useNexusSnapshot } from "../hooks";
 import {
+  agentActivityLine,
   harnessKind,
   isLivePresence,
   machineSubagentsFromSnapshot,
   shortSession,
   visibleMembers,
+  type NexusMember,
   type RunningSubagentItem,
 } from "../model";
 import { SubagentListPopover } from "@/ui/features/subagents";
 import { HARNESS_DESCRIPTORS, type HarnessDescriptor } from "../harnesses";
 import { LoopsPage } from "../LoopsPage";
-import { loopTargetGateway, loopTime, useLoopsList } from "../loopsApi";
+import { Toggle } from "../LoopInspector";
+import "../loops.css";
+import {
+  loopSchedule,
+  loopTargetGateway,
+  loopTime,
+  useLoopsList,
+  type LoopRow,
+} from "../loopsApi";
 import { AgentsGrid } from "./AgentsGrid";
 import { LaunchAgentForm } from "./LaunchAgentForm";
+import {
+  NexusSettingsView,
+  normalizeNexusSettingsSection,
+} from "./NexusSettingsView";
 import { openAgentTerminal } from "../agentBrief";
-import { GatewayForm, GatewayOfflineMark, StatusBanner } from "./StatusBanner";
+import { GatewayOfflineMark, StatusBanner } from "./StatusBanner";
 import { Wizard } from "./Wizard";
 import { HarnessMark, Presence } from "../shared";
 import { Identicon } from "../identicon";
+
+function gatewayChipLabel(url: string | null | undefined): string {
+  const raw = (url ?? "").trim();
+  if (!raw) return "Gateway · local";
+  return `Gateway · ${raw.replace(/^https?:\/\//i, "").replace(/\/+$/, "")}`;
+}
 
 export function makeDashboard(ui: NexusUi) {
   return function NexusDashboard({ params, updateParams }: SurfaceRenderProps) {
@@ -56,12 +77,24 @@ export function makeDashboard(ui: NexusUi) {
       await ui.store.refresh();
     }
 
-    if (view === "loops") {
+    if (view === "loops" || view === "jobs") {
       const gateway = loopTargetGateway(snapshot);
       return <LoopsPage backend={ui.ctx.backend}
         targets={gateway ? [...members.map(member => member.name), ...snapshot.threads.map(thread => thread.name)] : []}
         gatewayUrl={gateway}
         onDashboard={() => updateParams({ view: "dashboard" })} />;
+    }
+
+    if (view === "settings") {
+      return (
+        <NexusSettingsView
+          ui={ui}
+          section={normalizeNexusSettingsSection(params.section)}
+          onSection={(section) => updateParams({ view: "settings", section })}
+          onBack={() => updateParams({ view: "dashboard" })}
+          onSetGateway={setGateway}
+        />
+      );
     }
 
     if (view === "agents") {
@@ -127,109 +160,195 @@ export function makeDashboard(ui: NexusUi) {
           onRetry={() => void ui.store.refresh()}
           onSetGateway={setGateway}
         />
-        {snapshot.status?.connected && (
-          // Gateway stays reachable while CONNECTED too (operator request):
-          // pointing Lens at another machine's gateway — e.g. an isolated
-          // candidate container — must not require breaking the current one.
-          <details
-            className="nx-gateway-settings"
-            data-testid="gateway-settings"
-          >
-            <summary>
-              Gateway: {snapshot.status.gatewayUrl ?? "auto-detect"}
-            </summary>
-            <GatewayForm onSetGateway={setGateway} />
-          </details>
-        )}
+        <header className="nx-hero">
+          <div className="nx-hero-copy">
+            <h1>Nexus Bus</h1>
+            <p>
+              Local agent message bus, fleet status, and recurring workspace
+              jobs.
+            </p>
+          </div>
+          <div className="nx-hero-acts">
+            {snapshot.status?.connected ? (
+              <button
+                type="button"
+                className="nx-tag nx-tag-good nx-tag-btn"
+                data-testid="gateway-settings"
+                title="Configure Gateway connection"
+                onClick={() =>
+                  updateParams({ view: "settings", section: "gateway" })
+                }
+              >
+                {gatewayChipLabel(snapshot.status.gatewayUrl)}
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="nx-tag nx-tag-btn"
+                data-testid="gateway-settings"
+                title="Configure Gateway connection"
+                onClick={() =>
+                  updateParams({ view: "settings", section: "gateway" })
+                }
+              >
+                Gateway · offline
+              </button>
+            )}
+            <button
+              type="button"
+              className="nx-qbtn"
+              onClick={() =>
+                updateParams({ view: "settings", section: "memory" })
+              }
+            >
+              <Settings size={13} aria-hidden="true" />
+              <span>Settings</span>
+            </button>
+          </div>
+        </header>
         {snapshot.loading && !snapshot.status && (
           <div className="nx-skeleton" />
         )}
-        <DashboardNavigation gatewayOffline={Boolean(snapshot.gatewayOffline)} ui={ui} members={members.length} online={online} sessions={sessions}
-          channels={snapshot.threads.length} firstChannel={snapshot.threads[0]?.name}
+        <DashboardNavigation
+          gatewayOffline={Boolean(snapshot.gatewayOffline)}
+          ui={ui}
+          members={members}
+          online={online}
+          sessions={sessions}
+          channels={snapshot.threads.length}
+          firstChannel={snapshot.threads[0]?.name}
           machineSubagents={machineSubagents}
-          open={view => updateParams({ view })} />
-
-        <div className="nx-dash-sect">
-          <h3>Admin</h3>
-          <div className="nx-admin-row">
-            Agents &amp; credentials <span className="nx-soon">later</span>
-          </div>
-          <div className="nx-admin-row">
-            Routing rules <span className="nx-soon">later</span>
-          </div>
-        </div>
+          open={(nextView, section) =>
+            updateParams(
+              section ? { view: nextView, section } : { view: nextView },
+            )
+          }
+        />
       </div>
     );
   };
 }
 
-function DashboardNavigation({ ui, gatewayOffline, members, online, sessions, channels, firstChannel, machineSubagents, open }: {
+function DashboardNavigation({
+  ui,
+  gatewayOffline,
+  members,
+  online,
+  sessions,
+  channels,
+  firstChannel,
+  machineSubagents,
+  open,
+}: {
   ui: NexusUi;
   gatewayOffline: boolean;
-  members: number;
+  members: readonly NexusMember[];
   online: number;
   sessions: number;
   channels: number;
   firstChannel?: string;
   machineSubagents: readonly RunningSubagentItem[];
-  open(view: string): void;
+  open(view: string, section?: string): void;
 }) {
-  const { data, error } = useLoopsList(ui.ctx.backend);
+  const { data, error, refresh } = useLoopsList(ui.ctx.backend);
+  const [pendingJobIds, setPendingJobIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const pendingJobIdsRef = useRef<Set<string>>(new Set());
   const loops = data?.loops ?? [];
-  const attention = loops.filter(loop => loop.attention).length;
-  const next = loops.flatMap(loop => loop.enabled && loop.next_run ? [loop.next_run] : [])
-    .sort((a, b) => Date.parse(a) - Date.parse(b))[0];
-  const summary = [String(loops.length)];
-  if (next) summary.push(`next ${loopTime(next)}`);
-  if (attention) summary.push(`${attention} ${attention === 1 ? "needs" : "need"} attention`);
+  const candidates = data?.candidates ?? [];
+  const activeCount = loops.filter((loop) => loop.enabled === true).length;
+  const pausedCount = loops.filter((loop) => loop.enabled === false).length;
+  const attentionCount = loops.filter((loop) => loop.attention).length;
+  const recentJobs = loops.slice(0, 3);
+  const totalJobs = loops.length + candidates.length;
+
+  const toggleJob = async (job: LoopRow) => {
+    if (pendingJobIdsRef.current.has(job.id)) return;
+    pendingJobIdsRef.current.add(job.id);
+    setPendingJobIds(new Set(pendingJobIdsRef.current));
+    try {
+      await ui.ctx.backend.invoke("loops_set_enabled", {
+        loopId: job.id,
+        enabled: !job.enabled,
+      });
+      await refresh();
+    } catch {
+      // Refresh reconciles authoritative state on failure.
+      await refresh();
+    } finally {
+      pendingJobIdsRef.current.delete(job.id);
+      setPendingJobIds(new Set(pendingJobIdsRef.current));
+    }
+  };
+
   return (
     <>
-      <div className="nx-dash-cards">
+      <div className="nx-metrics">
         <button
           type="button"
-          className="nx-card"
-          onClick={() =>
-            ui.openConversation("thread", firstChannel)
-          }
-        >
-          <span className="nx-card-label">Channels</span>
-          <span className="nx-card-sub">{channels}</span>
-        </button>
-        <button
-          type="button"
-          className="nx-card"
+          className="nx-metric-tile nx-metric-tile-btn"
           onClick={() => open("agents")}
         >
-          <span className="nx-card-label">Agents</span>
-          <span className="nx-card-sub">
-            {members} on the bus{!gatewayOffline && ` · ${online} online`}
+          <span className="nx-metric-lbl">Online</span>
+          <span className="nx-metric-val">
+            {gatewayOffline ? "—" : online}
+          </span>
+          <span className="nx-metric-sub">
+            {members.length} on the bus{!gatewayOffline && ` · ${online} online`}
           </span>
         </button>
         <button
           type="button"
-          className="nx-card"
-          onClick={() => open("agents")}
+          className="nx-metric-tile nx-metric-tile-btn"
+          onClick={() => ui.openConversation("thread", firstChannel)}
         >
-          <span className="nx-card-label">Agent sessions</span>
-          <span className="nx-card-sub">{sessions}</span>
+          <span className="nx-metric-lbl">Channels</span>
+          <span className="nx-metric-val">{channels}</span>
+          <span className="nx-metric-sub">active threads</span>
         </button>
         <button
           type="button"
-          className="nx-card"
+          className="nx-metric-tile nx-metric-tile-btn"
+          onClick={() => open("loops")}
+        >
+          <span className="nx-metric-lbl">Active Jobs</span>
+          <span className="nx-metric-val">{data ? activeCount : "—"}</span>
+          <span className="nx-metric-sub">
+            {error
+              ? "unavailable"
+              : !data
+                ? "loading…"
+                : attentionCount > 0
+                  ? `${attentionCount} needs attention`
+                  : `${pausedCount} paused`}
+          </span>
+        </button>
+        <button
+          type="button"
+          className="nx-metric-tile nx-metric-tile-btn"
+          onClick={() => open("agents")}
+        >
+          <span className="nx-metric-lbl">Sessions</span>
+          <span className="nx-metric-val">{sessions}</span>
+          <span className="nx-metric-sub">agent sessions</span>
+        </button>
+        <button
+          type="button"
+          className="nx-metric-tile nx-metric-tile-btn"
           onClick={() => open("harnesses")}
         >
-          <span className="nx-card-label">Harnesses</span>
-          <span className="nx-card-sub">
-            Hermes · Claude · Codex · opencode
-          </span>
-        </button>
-        <button type="button" className="nx-card" onClick={() => open("loops")}>
-          <span className="nx-card-label">Jobs</span>
-          <span className="nx-card-sub">{data ? summary.join(" · ") : error ? "Unavailable" : "Loading…"}</span>
+          <span className="nx-metric-lbl">Harnesses</span>
+          <span className="nx-metric-val">{HARNESS_DESCRIPTORS.length}</span>
+          <span className="nx-metric-sub">configured harnesses</span>
         </button>
       </div>
+
       {machineSubagents.length > 0 ? (
-        <div className="nx-dash-subagents-bar" data-testid="nexus-dashboard-subagents-bar">
+        <div
+          className="nx-dash-subagents-bar"
+          data-testid="nexus-dashboard-subagents-bar"
+        >
           <SubagentListPopover
             items={machineSubagents}
             showParentAgent
@@ -238,21 +357,137 @@ function DashboardNavigation({ ui, gatewayOffline, members, online, sessions, ch
           />
         </div>
       ) : null}
-      <section className="nx-dash-sect" aria-label="Notification sources">
-        <h3>Notification sources</h3>
-        {error && <p role="status">{error}</p>}
-        {loops.slice(0, 3).map(loop => (
-          <div className="nx-admin-row" key={loop.id}>
-            <b>{loop.name}</b><span>{loop.target ?? loop.kind}</span>
-            <span className="nx-admin-spacer" />
-            <span>{loop.attention || (loop.enabled === false ? "Off" : loop.next_run ? loopTime(loop.next_run) : loop.result)}</span>
-          </div>
-        ))}
-        {data && !loops.length && <div className="nx-admin-row">No jobs created yet</div>}
-        <button type="button" className="nx-admin-row nx-admin-agent" onClick={() => open("loops")}>
-          Open all loops <span className="nx-admin-spacer" />
-          {data && <span>{data.candidates.length} found on this machine</span>} →
-        </button>
+
+      <section className="nx-dash-sect" aria-label="Recurring jobs">
+        <div className="nx-sec-head">
+          <h2>Recurring jobs</h2>
+          <span className="nx-quiet-cnt">{loops.length}</span>
+          {totalJobs > recentJobs.length ? (
+            <span className="nx-sec-sub">
+              most recent of {totalJobs}
+            </span>
+          ) : null}
+          <span className="nx-admin-spacer" />
+          <button
+            type="button"
+            className="nx-qbtn"
+            onClick={() => open("loops")}
+          >
+            <span>All jobs</span>
+            <ArrowRight size={12} aria-hidden="true" />
+          </button>
+        </div>
+        {error ? <p role="status" className="nx-sec-err">{error}</p> : null}
+        <div className="nx-hairline-list">
+          {recentJobs.map((job) => {
+            const summaryText =
+              job.attention ||
+              job.command?.trim() ||
+              (job.target ? `→ ${job.target}` : job.kind);
+            const scheduleText =
+              loopSchedule(job.schedule) ||
+              (job.next_run ? loopTime(job.next_run) : job.kind);
+            return (
+              <div
+                className="nx-hrow"
+                key={job.id}
+                data-off={job.enabled === false ? "true" : undefined}
+              >
+                <span
+                  className={`nx-sdot${job.enabled ? " is-online" : ""}`}
+                  aria-hidden="true"
+                />
+                <button
+                  type="button"
+                  className="nx-hrow-mid nx-hrow-link"
+                  onClick={() => open("loops")}
+                >
+                  <span className="nx-hrow-title nx-mono">{job.name}</span>
+                  <span className="nx-hrow-sub">
+                    {summaryText}
+                    {job.target && job.command?.trim() ? ` · → ${job.target}` : ""}
+                  </span>
+                </button>
+                <span className="nx-tag">{scheduleText}</span>
+                <Toggle
+                  row={job}
+                  busy={pendingJobIds.has(job.id)}
+                  toggle={() => void toggleJob(job)}
+                />
+              </div>
+            );
+          })}
+          {data && loops.length === 0 ? (
+            <div className="nx-empty-row">
+              No jobs created yet
+              {candidates.length > 0
+                ? ` · ${candidates.length} found on this machine`
+                : ""}
+            </div>
+          ) : null}
+        </div>
+      </section>
+
+      <section className="nx-dash-sect" aria-label="Connected agents">
+        <div className="nx-sec-head">
+          <h2>Connected agents</h2>
+          <span className="nx-quiet-cnt">{members.length}</span>
+          <span className="nx-admin-spacer" />
+          <button
+            type="button"
+            className="nx-qbtn"
+            onClick={() => open("agents")}
+          >
+            <span>Manage agents</span>
+            <ArrowRight size={12} aria-hidden="true" />
+          </button>
+        </div>
+        <div className="nx-hairline-list">
+          {members.length === 0 ? (
+            <div className="nx-empty-row">No agents connected yet.</div>
+          ) : (
+            members.map((member) => {
+              const subline =
+                !gatewayOffline && member.currentWork?.trim()
+                  ? agentActivityLine(member)
+                  : isLivePresence(member.presence)
+                    ? "Idle"
+                    : "Offline";
+              return (
+                <div
+                  className="nx-hrow"
+                  key={`${member.agentId ?? "agent"}:${member.sessionId || member.name}`}
+                >
+                  <button
+                    type="button"
+                    className="nx-hrow-agent-btn"
+                    onClick={() =>
+                      ui.openAgentSession(member.name, {
+                        agentId: member.agentId ?? "",
+                        sessionId: member.sessionId,
+                      })
+                    }
+                  >
+                    <span className="nx-agent-av">
+                      <Identicon name={member.name} />
+                    </span>
+                    <span className="nx-hrow-mid">
+                      <span className="nx-hrow-title">{member.name}</span>
+                      <span className="nx-hrow-sub">{subline}</span>
+                    </span>
+                  </button>
+                  <span
+                    className="nx-hrow-harness"
+                    title={member.agent}
+                    aria-hidden="true"
+                  >
+                    <HarnessMark kind={harnessKind(member.agent)} />
+                  </span>
+                </div>
+              );
+            })
+          )}
+        </div>
       </section>
     </>
   );

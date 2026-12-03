@@ -139,6 +139,9 @@ from lens_nexus_plugin.bridge_models import (
     NexusAgentLifecycleStatusArgs,
     NexusAgentLifecycleStatusResult,
     NexusAgentLifecycleSubmitArgs,
+    NexusAgentMemorySettingsGetArgs,
+    NexusAgentMemorySettingsResult,
+    NexusAgentMemorySettingsSetArgs,
     NexusExpectedViewer,
     NexusSetAgentJobRoleArgs,
     NexusSetAgentJobRoleResult,
@@ -4923,6 +4926,112 @@ class NexusBackend:
         )
         return client, dispatch_guard
 
+    async def _put(
+        self,
+        path: str,
+        payload: dict[str, Any],
+        *,
+        captured_scope: tuple[str, NexusAuth] | None = None,
+        expected_source_generation: str | None = None,
+    ) -> Any:
+        def _check_source_generation(stage: str = "before dispatch") -> None:
+            if (
+                expected_source_generation is not None
+                and expected_source_generation != self._session_source_generation
+            ):
+                raise PluginCommandError(
+                    f"Gateway source generation changed {stage}", kind="upstream"
+                )
+
+        _check_source_generation("before dispatch")
+        client, url = await self._client()
+        _check_source_generation("before dispatch")
+        try:
+            async with client:
+                if captured_scope is not None:
+                    gateway, auth = captured_scope
+                    outgoing = client.build_request("PUT", path, json=payload)
+                    expected_url = httpx.URL(gateway.rstrip("/") + path)
+                    expected_headers = httpx.Headers(auth.headers_for(gateway))
+                    if outgoing.url != expected_url or any(
+                        outgoing.headers.get(key) != expected_headers.get(key)
+                        for key in ("authorization", "cookie", "x-nexus-csrf")
+                    ):
+                        raise PluginCommandError(
+                            "admin write HTTP scope changed after client construction",
+                            kind="upstream",
+                        )
+                    _check_source_generation("before dispatch")
+                    response = await client.send(
+                        outgoing, auth=None, follow_redirects=False
+                    )
+                else:
+                    response = await client.put(path, json=payload)
+        except httpx.HTTPError as err:
+            _invalidate_gateway_health(url)
+            raise _GatewayOffline(
+                f"nexus gateway unreachable at {url}: {err}", url, kind="upstream"
+            ) from err
+        _check_source_generation("during write")
+        if response.status_code >= 400:
+            if response.status_code >= 500:
+                message = f"nexus gateway {response.status_code} on {path}: {response.text[:200]}"
+                raise _GatewayOffline(message, url, kind="upstream")
+            raise _gateway_http_error(path, response)
+        return response.json()
+
+    async def agent_memory_settings_get(
+        self, body: NexusAgentMemorySettingsGetArgs, app_handle: "AppHandle"
+    ) -> NexusAgentMemorySettingsResult:
+        """Read T-661 per-agent/per-harness memory limits from the connected Gateway.
+        wire: nexus.agent_memory_settings_get -> GET /api/v1/admin/settings/agent-memory"""
+        self._check_lifecycle_source_fence(body.expected_source_generation)
+        captured_scope: tuple[str, NexusAuth] | None = None
+        if body.expected_gateway_url is not None:
+            _client, gateway, auth = await self._captured_source(
+                body.expected_gateway_url,
+                mismatch="agent memory gateway no longer matches the captured gateway",
+            )
+            captured_scope = (gateway, auth)
+        payload = await self._get(
+            "/api/v1/admin/settings/agent-memory",
+            captured_scope=captured_scope,
+            expected_source_generation=body.expected_source_generation,
+        )
+        return NexusAgentMemorySettingsResult.model_validate(payload)
+
+    async def agent_memory_settings_set(
+        self, body: NexusAgentMemorySettingsSetArgs, app_handle: "AppHandle"
+    ) -> NexusAgentMemorySettingsResult:
+        """Persist T-661 per-agent/per-harness memory limits on the connected Gateway.
+        wire: nexus.agent_memory_settings_set -> PUT /api/v1/admin/settings/agent-memory"""
+        self._check_lifecycle_source_fence(body.expected_source_generation)
+        captured_scope: tuple[str, NexusAuth] | None = None
+        if body.expected_gateway_url is not None:
+            _client, gateway, auth = await self._captured_source(
+                body.expected_gateway_url,
+                mismatch="agent memory gateway no longer matches the captured gateway",
+            )
+            captured_scope = (gateway, auth)
+        request_body = {
+            "global": body.global_settings.model_dump(by_alias=True),
+            "harnesses": {
+                key: val.model_dump(by_alias=True, exclude_none=True, exclude_defaults=True)
+                for key, val in body.harnesses.items()
+            },
+            "agents": {
+                key: val.model_dump(by_alias=True, exclude_none=True, exclude_defaults=True)
+                for key, val in body.agents.items()
+            },
+        }
+        payload = await self._put(
+            "/api/v1/admin/settings/agent-memory",
+            request_body,
+            captured_scope=captured_scope,
+            expected_source_generation=body.expected_source_generation,
+        )
+        return NexusAgentMemorySettingsResult.model_validate(payload)
+
     async def agent_lifecycle_submit(
         self, body: NexusAgentLifecycleSubmitArgs, app_handle: "AppHandle"
     ) -> NexusAgentLifecycleReceiptResult:
@@ -5844,6 +5953,8 @@ def register(host: BackendHost) -> None:
     host.command(backend.delete_agent)
     host.command(backend.agent_lifecycle_submit)
     host.command(backend.agent_lifecycle_status)
+    host.command(backend.agent_memory_settings_get)
+    host.command(backend.agent_memory_settings_set)
     host.command(backend.observe_tail)
     host.command(backend.session_artifacts)
     host.command(backend.session_transcript)

@@ -1437,3 +1437,111 @@ class NexusAgentLifecycleStatusResult(_Camel):
         if self.action == "stop" and self.rebound_incarnation is not None:
             raise ValueError("stop lifecycle status cannot carry reboundIncarnation")
         return self
+
+
+class NexusMemoryProfileOverride(_Camel):
+    """Per-harness or per-agent T-661 memory limit / launch env override."""
+
+    model_config = ConfigDict(
+        populate_by_name=True, serialize_by_alias=True, extra="forbid"
+    )
+
+    memory_high: StrictStr | None = Field(
+        default=None,
+        alias="memoryHigh",
+        max_length=64,
+        exclude_if=lambda value: value is None,
+    )
+    memory_max: StrictStr | None = Field(
+        default=None,
+        alias="memoryMax",
+        max_length=64,
+        exclude_if=lambda value: value is None,
+    )
+    env: dict[StrictStr, StrictStr] = Field(default_factory=dict)
+
+
+class NexusGlobalMemorySettings(_Camel):
+    """Global T-661 MemoryHigh / MemoryMax defaults."""
+
+    model_config = ConfigDict(
+        populate_by_name=True, serialize_by_alias=True, extra="forbid"
+    )
+
+    memory_high: StrictStr | None = Field(
+        default=None, alias="memoryHigh", max_length=64
+    )
+    memory_max: StrictStr | None = Field(
+        default=None, alias="memoryMax", max_length=64
+    )
+
+
+class NexusAgentMemoryDefaults(_Camel):
+    """Factory T-661 defaults reported by the Gateway."""
+
+    model_config = ConfigDict(
+        populate_by_name=True, serialize_by_alias=True, extra="ignore"
+    )
+
+    memory_high: StrictStr = Field(alias="memoryHigh")
+    memory_max: StrictStr = Field(alias="memoryMax")
+    harnesses: dict[StrictStr, NexusMemoryProfileOverride] = Field(
+        default_factory=dict
+    )
+
+
+class NexusAgentMemorySettingsGetArgs(_Camel):
+    """Fenced read of GET /api/v1/admin/settings/agent-memory (T-661)."""
+
+    model_config = ConfigDict(
+        populate_by_name=True, serialize_by_alias=True, extra="forbid"
+    )
+
+    expected_gateway_url: StrictStr | None = Field(
+        default=None, alias="expectedGatewayUrl", min_length=1, max_length=512
+    )
+    expected_source_generation: StrictStr | None = Field(
+        default=None, alias="expectedSourceGeneration", min_length=1, max_length=256
+    )
+
+
+class NexusAgentMemorySettingsSetArgs(_Camel):
+    """Fenced update of PUT /api/v1/admin/settings/agent-memory (T-661)."""
+
+    model_config = ConfigDict(
+        populate_by_name=True, serialize_by_alias=True, extra="forbid"
+    )
+
+    expected_gateway_url: StrictStr | None = Field(
+        default=None, alias="expectedGatewayUrl", min_length=1, max_length=512
+    )
+    expected_source_generation: StrictStr | None = Field(
+        default=None, alias="expectedSourceGeneration", min_length=1, max_length=256
+    )
+    global_settings: NexusGlobalMemorySettings = Field(alias="global")
+    harnesses: dict[StrictStr, NexusMemoryProfileOverride] = Field(
+        default_factory=dict
+    )
+    agents: dict[StrictStr, NexusMemoryProfileOverride] = Field(
+        default_factory=dict
+    )
+
+
+class NexusAgentMemorySettingsResult(_Camel):
+    """T-661 Gateway response for GET/PUT /api/v1/admin/settings/agent-memory."""
+
+    model_config = ConfigDict(
+        populate_by_name=True, serialize_by_alias=True, extra="ignore"
+    )
+
+    defaults: NexusAgentMemoryDefaults
+    global_settings: NexusGlobalMemorySettings = Field(alias="global")
+    harnesses: dict[StrictStr, NexusMemoryProfileOverride] = Field(
+        default_factory=dict
+    )
+    agents: dict[StrictStr, NexusMemoryProfileOverride] = Field(
+        default_factory=dict
+    )
+    apply_policy: StrictStr = Field(
+        default="next_natural_restart", alias="applyPolicy"
+    )

@@ -400,7 +400,7 @@ describe("activate", () => {
     plugin.activate(ctx);
     const Dashboard = bound.surfaces.get("nexus")!;
     render(<Dashboard params={{}} updateParams={() => {}} active={false} />);
-    await screen.findByText("Gateway: http://g");
+    await screen.findByText("Gateway · g");
 
     expect(
       resolveChatPaneBinding({
@@ -446,7 +446,7 @@ describe("activate", () => {
     plugin.activate(ctx);
     const Dashboard = bound.surfaces.get("nexus")!;
     render(<Dashboard params={{}} updateParams={() => {}} active={false} />);
-    await screen.findByText("Gateway: http://g");
+    await screen.findByText("Gateway · g");
 
     const legacy = resolveChatPaneBinding({
       resolverId: "lens.nexus.conversation",
@@ -498,7 +498,7 @@ describe("activate", () => {
       plugin.activate(ctx);
       const Dashboard = bound.surfaces.get("nexus")!;
       render(<Dashboard params={{}} updateParams={() => {}} active={false} />);
-      await screen.findByText("Gateway: http://g");
+      await screen.findByText("Gateway · g");
 
       window.dispatchEvent(
         new CustomEvent("lens:nexus-open-lane", {
@@ -601,7 +601,7 @@ describe("activate", () => {
       plugin.activate(ctx);
       const Dashboard = bound.surfaces.get("nexus")!;
       const dashboard = render(<Dashboard params={{}} updateParams={() => {}} active={false} />);
-      await screen.findByText("Gateway: http://g");
+      await screen.findByText("Gateway · g");
       dashboard.unmount();
 
       render(
@@ -653,7 +653,7 @@ describe("activate", () => {
     plugin.activate(ctx);
     const Dashboard = bound.surfaces.get("nexus")!;
     render(<Dashboard params={{}} updateParams={() => {}} active={false} />);
-    await screen.findByText("Gateway: http://g");
+    await screen.findByText("Gateway · g");
 
     const projectTarget = exactAgentSideChatTarget(
       { gatewayUrl: "http://g", agentId: "a1", sessionId: "s_475" },
@@ -835,7 +835,7 @@ describe("dashboard", () => {
     const updateParams = vi.fn();
     const Dashboard = bound.surfaces.get("nexus")!;
     const { rerender } = render(<Dashboard params={{}} updateParams={updateParams} active />);
-    fireEvent.click(await screen.findByRole("button", { name: /^Jobs/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Active Jobs/ }));
     expect(updateParams).toHaveBeenCalledWith({ view: "loops" });
     rerender(<Dashboard params={{ view: "loops" }} updateParams={updateParams} active />);
     expect(await screen.findByRole("button", { name: "New job" })).toBeTruthy();
@@ -3167,8 +3167,21 @@ describe("conversation", () => {
     const Dashboard = bound.surfaces.get("nexus")!;
     const Conversation = bound.surfaces.get("nexus-conversation")!;
 
-    render(<Dashboard params={{}} updateParams={() => {}} active={false} />);
-    await screen.findByText("Gateway: http://gateway-a");
+    let dashParams: Record<string, unknown> = {};
+    const dashView = render(
+      <Dashboard
+        params={dashParams}
+        updateParams={(next) => {
+          dashParams = { ...dashParams, ...next };
+          dashView.rerender(
+            <Dashboard params={dashParams} updateParams={() => {}} active={false} />,
+          );
+        }}
+        active={false}
+      />,
+    );
+    await screen.findByText("Gateway · gateway-a");
+    fireEvent.click(screen.getByTestId("gateway-settings"));
     render(
       <Conversation
         params={{

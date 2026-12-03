@@ -77,11 +77,13 @@ it("routes managed controls by ID and confirms deletion", async () => {
   render(<LoopsPage backend={backend} />);
   fireEvent.click(await screen.findByRole("switch", { name: "Enable Branch check" }));
   expect(invoke).toHaveBeenCalledWith("loops_set_enabled", { loopId: managed.id, enabled: false });
-  await waitFor(() => expect(screen.getByLabelText("Run Branch check now").hasAttribute("disabled")).toBe(false));
-  fireEvent.click(screen.getByLabelText("Run Branch check now"));
+  fireEvent.click(screen.getByRole("button", { name: "Inspect Branch check" }));
+  const inspector = await screen.findByRole("complementary", { name: "Inspect Branch check" });
+  await waitFor(() => expect(within(inspector).getByRole("button", { name: "Run now" }).hasAttribute("disabled")).toBe(false));
+  fireEvent.click(within(inspector).getByRole("button", { name: "Run now" }));
   expect(invoke).toHaveBeenCalledWith("loops_run", { loopId: managed.id });
   await screen.findByText("Run requested for Branch check.");
-  fireEvent.click(screen.getByLabelText("Delete Branch check"));
+  fireEvent.click(within(inspector).getByRole("button", { name: "Delete Branch check" }));
   const dialog = screen.getByRole("dialog");
   expect(invoke.mock.calls.some(([verb]) => verb === "loops_delete")).toBe(false);
   fireEvent.click(within(dialog).getByRole("button", { name: "Delete job" }));
@@ -93,8 +95,7 @@ it("keeps offline fallback schedules editable and suppresses execution while its
   const invoke = vi.fn(async (verb: string) => verb === "loops_list"
     ? { loops: [row], candidates: [], scheduler: "in-process", companion_ready: false } : verb === "loops_history" ? { entries: [] } : { id: row.id });
   render(<LoopsPage backend={{ invoke } as LoopsBackend} />);
-  expect(await screen.findByText(/Nexus loops companion is offline/)).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Run Branch check now" }).hasAttribute("disabled")).toBe(true);
+  expect(await screen.findByText(/Nexus jobs companion is offline/)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Inspect Branch check" }));
   const inspector = screen.getByRole("complementary", { name: "Inspect Branch check" });
   expect(within(inspector).getByRole("button", { name: "Run now" }).hasAttribute("disabled")).toBe(true);

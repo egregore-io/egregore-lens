@@ -144,7 +144,7 @@ export type ProjectNexusUi = {
     backend: { invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> };
     events?: import("./plugin-api").PluginContext["events"];
     /** Opens the plugin's own surfaces (the All jobs door, C-008). */
-    nav?: import("./plugin-api").PluginContext["nav"];
+    nav?: Pick<import("./plugin-api").PluginContext["nav"], "openSurface">;
     fail?: (action: string, error: unknown) => void;
   };
   /**

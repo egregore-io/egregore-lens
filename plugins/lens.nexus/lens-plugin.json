@@ -14,7 +14,8 @@
         "chrome": "main",
         "headerInset": "offset",
         "restorableParams": [
-          "view"
+          "view",
+          "section"
         ]
       },
       {

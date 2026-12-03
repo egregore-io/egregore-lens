@@ -1056,7 +1056,11 @@ describe("T-638 rail agent details-only hover peek & context menu", () => {
         .filter((item) => item.tabIndex === 0 && !item.hasAttribute("disabled") && !item.closest("[hidden]"));
       act(() => controls[controls.indexOf(roleTrigger) + 1]?.focus());
     }
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Next workbench control" }));
+    // The redesigned row has its own ⋯ (More agent actions) after the peek's
+    // control, so Tab leaves the peek onto that row's ⋯.
+    expect(document.activeElement).toBe(
+      screen.getAllByRole("button", { name: "More agent actions" }).find((el) => el.getAttribute("title") === "Actions for rook"),
+    );
 
     act(() => row.focus());
     fireEvent.keyDown(row, { key: "Tab" });

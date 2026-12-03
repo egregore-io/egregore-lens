@@ -167,11 +167,12 @@ describe("NexusRailSection launch affordance", () => {
     await vi.waitFor(() => {
       expect(openAgentSession).toHaveBeenCalledWith("ada");
     });
-    expect(invoke).toHaveBeenCalledWith("agent_launch", {
+    expect(invoke).toHaveBeenCalledWith("agent_launch", expect.objectContaining({
       kind: "claude",
       name: "ada",
       cwd: "/home/earl/Projects/egregore-lens",
-    });
+    }));
+    expect(invoke.mock.calls.filter(([verb]) => verb === "agent_launch")).toHaveLength(1);
     expect(refresh).toHaveBeenCalled();
     expect(screen.queryByRole("heading", { name: "New agent" })).toBeNull();
   });
@@ -396,9 +397,11 @@ describe("NexusRailSection launch affordance", () => {
       const agentRows = Array.from(document.querySelectorAll("button.nx-agent-card-row"));
       const localRow = agentRows.find((el) => !el.textContent?.includes("@box2"))!;
       const peerRow = agentRows.find((el) => el.textContent?.includes("@box2"))!;
-      expect(localRow.textContent).toContain("Claude Code / s_shared");
-      expect(peerRow.textContent).toContain("other / s_shared");
-      expect(peerRow.textContent).not.toContain("Codex / s_shared");
+      // B-024: rows show activity, not a harness/session dump; the colliding
+      // local runtime (codex) must never label the peer row in any form.
+      expect(peerRow.textContent).not.toMatch(/codex/i);
+      expect(peerRow.textContent).not.toContain("s_shared");
+      expect(localRow.textContent).not.toContain("s_shared");
       expect(localRow.querySelector(".nx-agent-waiting-dot")).toBeTruthy();
       expect(peerRow.querySelector(".nx-agent-waiting-dot")).toBeNull();
     } finally {

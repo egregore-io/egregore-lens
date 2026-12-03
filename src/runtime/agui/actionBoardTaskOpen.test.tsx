@@ -290,7 +290,55 @@ describe("Move to Ideas from the ticket's own status menu", () => {
     expect(reopened.value).toBe("This unsent reply must survive");
   });
 
-  it("offers Move to Ideas after the columns, sends the row menu's write and closes the ticket", async () => {
+  it("does not discard an unsent Updates draft when moving to Ideas", async () => {
+    globalActionBoardSelection.write("bare");
+    companion();
+    await flush();
+    fireEvent.click(screen.getByRole("button", { name: "update" }));
+    const update = await screen.findByRole("textbox", { name: "Write an update" }) as HTMLInputElement;
+    fireEvent.change(update, { target: { value: "Keep my progress update" } });
+    expect(update.value).toBe("Keep my progress update");
+    fireEvent.keyDown(screen.getByRole("button", { name: "Change status: Todo" }), { key: "Enter" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Move to Ideas" }));
+    await flush();
+    if (!globalActionBoardSelection.read()) {
+      await act(async () => { globalActionBoardSelection.write("bare"); });
+      await flush();
+    }
+    if (!screen.queryByRole("textbox", { name: "Write an update" })) {
+      fireEvent.click(screen.getByRole("button", { name: "update" }));
+    }
+    const reopened = await screen.findByRole("textbox", { name: "Write an update" }) as HTMLInputElement;
+    expect(reopened.value).toBe("Keep my progress update");
+  });
+
+  it("does not discard an old Discussion reply hidden by a blank new-thread composer", async () => {
+    const thread = await domain.openCommentThread({ kind: "task", v: 1, taskId: "bare" });
+    await domain.appendComment(thread.id, { kind: "note", body: "Earlier comment" });
+    globalActionBoardSelection.write("bare");
+    companion();
+    await flush();
+    const label = /^Comment on /;
+    const draft = await screen.findByRole("textbox", { name: label }) as HTMLTextAreaElement;
+    fireEvent.change(draft, { target: { value: "Keep the old thread reply" } });
+    expect(draft.value).toBe("Keep the old thread reply");
+    fireEvent.click(screen.getByRole("button", { name: "New comment thread" }));
+    expect(screen.queryByRole("textbox", { name: label })).toBeNull();
+    expect((await screen.findByRole("textbox", { name: "First comment of a new comment thread" }) as HTMLTextAreaElement).value).toBe("");
+    fireEvent.keyDown(screen.getByRole("button", { name: "Change status: Todo" }), { key: "Enter" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Move to Ideas" }));
+    await flush();
+    if (!globalActionBoardSelection.read()) {
+      await act(async () => { globalActionBoardSelection.write("bare"); });
+      await flush();
+    }
+    const cancelNew = screen.queryByRole("button", { name: /cancel/i });
+    if (cancelNew) fireEvent.click(cancelNew);
+    const reopened = await screen.findByRole("textbox", { name: label }) as HTMLTextAreaElement;
+    expect(reopened.value).toBe("Keep the old thread reply");
+  });
+
+  it("offers Move to Ideas after the columns, sends the row menu's write and keeps the ticket open with a notice", async () => {
     close.mockClear();
     globalActionBoardSelection.write("bare");
     companion();
@@ -306,8 +354,11 @@ describe("Move to Ideas from the ticket's own status menu", () => {
     const update = backend.state.calls.filter((call) => call.command === "projects.action_item_update").at(-1);
     expect(update?.args).toMatchObject({ id: "bare", patch: { idea: true } });
     expect(backend.table.get("bare")!.idea).toBe(true);
-    // Off the board: the open ticket closes.
-    expect(globalActionBoardSelection.read()).toBeNull();
+    // Off the board, but the open ticket stays open (no draft in it can be lost) and says so.
+    expect(globalActionBoardSelection.read()).toBe("bare");
+    expect(close).not.toHaveBeenCalled();
+    expect(screen.getByText("Moved to Ideas. It is off the board and out of every count.").getAttribute("role")).toBe("status");
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("refuses Move to Ideas if the ticket changed project after the menu opened", async () => {
@@ -377,10 +428,11 @@ describe("Move to Ideas from the ticket's own status menu", () => {
     expect(held.sent).toHaveLength(1);
     expect((screen.getByRole("button", { name: "Change status: Todo" }) as HTMLButtonElement).disabled).toBe(true);
     await held.release();
-    expect(globalActionBoardSelection.read()).toBeNull();
+    expect((screen.getByRole("button", { name: "Change status: Todo" }) as HTMLButtonElement).disabled).toBe(false);
+    expect(globalActionBoardSelection.read()).toBe("bare");
   });
 
-  it("does not close the ticket when the move lands on a later runtime visit", async () => {
+  it("shows nothing on the ticket when the move lands on a later runtime visit", async () => {
     close.mockClear();
     globalActionBoardSelection.write("bare");
     companion();
@@ -399,6 +451,7 @@ describe("Move to Ideas from the ticket's own status menu", () => {
     await held.release();
     expect(globalActionBoardSelection.read()).toBe("bare");
     expect(close).not.toHaveBeenCalled();
+    expect(screen.queryByText("Moved to Ideas. It is off the board and out of every count.")).toBeNull();
   });
 
   it("refuses the move while the ticket has unsaved edits, and keeps them", async () => {
@@ -456,7 +509,7 @@ describe("Move to Ideas from the ticket's own status menu", () => {
     expect(globalActionBoardSelection.read()).toBe("bare");
     expect(close).not.toHaveBeenCalled();
     expect((screen.getByRole("textbox", { name: /^Comment on / }) as HTMLTextAreaElement).value).toBe("Typed while it was out");
-    expect(screen.getByRole("alert").textContent).toBe("Moved to Ideas. Kept open so your unsent reply is not lost.");
+    expect(screen.getByText("Moved to Ideas. It is off the board and out of every count.").getAttribute("role")).toBe("status");
   });
 
   it("is not offered for a ticket that is already an idea", async () => {

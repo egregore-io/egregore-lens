@@ -155,6 +155,7 @@ export function ActionDetail({
   projectNameById,
   projects,
   saveError = null,
+  notice = null,
   selected,
   tracks = [],
   tracksUnavailable = false,
@@ -242,6 +243,8 @@ export function ActionDetail({
   projects: ProjectMeta[];
   /** The backend's refusal of the last save, already worded. */
   saveError?: string | null;
+  /** A quiet outcome to show on the ticket (Move to Ideas landed). */
+  notice?: string | null;
   selected: ActionItem | null;
   /** Every project's tracks; the field offers the draft's project's only. */
   tracks?: readonly ActionTrack[];
@@ -409,6 +412,11 @@ export function ActionDetail({
           {saveError ? (
             <p className="lens-board-detail-error" role="alert">
               {saveError}
+            </p>
+          ) : null}
+          {notice ? (
+            <p className="lens-board-detail-notice" role="status">
+              {notice}
             </p>
           ) : null}
           {editing && conflicts.length ? (

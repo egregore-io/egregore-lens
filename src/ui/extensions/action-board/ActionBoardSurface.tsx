@@ -1229,6 +1229,8 @@ function ActionBoardItemDetail({
   const editing = editingId !== null && editingId === selectedId;
   const { tracks, status: tracksStatus } = useActionBoardTracks(editing || Boolean(selected?.trackId));
   const [saveError, setSaveError] = useState<string | null>(null);
+  // A quiet outcome shown on the ticket (Move to Ideas landed).
+  const [notice, setNotice] = useState<string | null>(null);
   const [deleteState, setDeleteState] = useState<ActionDeleteState>({ phase: "idle", error: null });
 
   const { editor, session } = useActionBoardDraft(selection, selected);
@@ -1254,6 +1256,7 @@ function ActionBoardItemDetail({
     setEditingId(null);
     setChangingStatus(false);
     setMovingToIdeas(false);
+    setNotice(null);
     // An owner change still in flight belongs to the task it was made on.
     setChangingOwner(false);
     setSaveError(null);
@@ -1349,9 +1352,9 @@ function ActionBoardItemDetail({
   // not the open one, moved to another project since (checked against the
   // cache here and inside the store's write by expectedProjectId), or has
   // unsaved edits or an unsent Discussion reply. It shares the status
-  // control's busy state. Once it lands, the detail closes only while the
-  // same runtime visit, the same open ticket, no unsaved edits and no unsent
-  // reply stand; otherwise the detail stays as it is, drafts kept.
+  // control's busy state. Once it lands the detail stays open, every draft in
+  // it (edits, Discussion and Updates replies, hidden thread replies) kept,
+  // and says "Moved to Ideas" (Bob hold 3: nothing is closed for the person).
   const sendToIdeas = (opened: BoardIntent, unsentReply: () => boolean = () => false) => {
     if (!selected || changingStatus || movingToIdeas || selected.idea) return;
     const itemId = selected.id;
@@ -1367,6 +1370,7 @@ function ActionBoardItemDetail({
       return;
     }
     setSaveError(null);
+    setNotice(null);
     setMovingToIdeas(true);
     const pending = moveToIdeas({ id: itemId, egregoreProjectId: opened.scope }, opened, {
       currentScope: () => cachedItemScope(itemId),
@@ -1375,17 +1379,7 @@ function ActionBoardItemDetail({
       if (inVisit()) setSaveError("Not moved to Ideas: " + message);
     }, backendRefusalText);
     pending.then(() => {
-      if (!inVisit()) return;
-      if (dirtyRef.current) {
-        setSaveError("Moved to Ideas. Kept open so your unsaved edits are not lost.");
-        return;
-      }
-      if (unsentReply()) {
-        setSaveError("Moved to Ideas. Kept open so your unsent reply is not lost.");
-        return;
-      }
-      selection.clear();
-      closeDetail();
+      if (inVisit()) setNotice("Moved to Ideas. It is off the board and out of every count.");
     }, () => undefined).finally(() => {
       if (visitRef.current === visit) setMovingToIdeas(false);
     });
@@ -1571,6 +1565,7 @@ function ActionBoardItemDetail({
       projects={projects}
       projectNameById={projectNameById}
       saveError={saveError}
+      notice={notice}
       selected={selected}
       tracks={tracks}
       tracksUnavailable={tracksStatus.state === "unavailable"}

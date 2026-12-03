@@ -328,7 +328,7 @@ export function JobRolesPage() {
     <div className="lens-settings-stack">
       <SettingsGroup
         title="Job roles"
-        hint="Stored as Lens metadata (metadata.lens.jobRole) — strictly distinct from Gateway auth roles (admin, human, system, agent)."
+        hint="Stored as agent metadata (metadata.role) — strictly distinct from Gateway auth roles (admin, human, system, agent)."
         actions={
           <div className="lens-job-role-group-actions">
             <span className="lens-job-role-count-tag">
@@ -457,7 +457,7 @@ export function JobRolesPage() {
               Assigned per-agent in Lens preferences; deleting a role keeps saved agent metadata intact without crashing.
             </div>
           </div>
-          <span className="lens-job-role-readonly-pill">metadata.lens.jobRole</span>
+          <span className="lens-job-role-readonly-pill">metadata.role</span>
         </div>
       </SettingsGroup>
     </div>

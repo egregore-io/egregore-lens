@@ -59,7 +59,7 @@ export interface AgentDetailsPeekProps {
   sourceEpoch?: number;
   /** External close signal (for example when opening the row's context menu). */
   suppressOpen?: boolean;
-  /** Optional interactive handler to assign or clear metadata.lens.jobRole. */
+  /** Optional interactive handler to assign or clear metadata.role. */
   onSetJobRole?: (jobRoleId: string | null) => Promise<void> | void;
   children: ReactElement;
 }

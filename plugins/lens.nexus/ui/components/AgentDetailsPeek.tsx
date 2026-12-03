@@ -11,6 +11,8 @@ import {
 import {
   harnessLabel,
   isLivePresence,
+  isLocalityCompatibleRuntime,
+  isRemoteMember,
   isUnreachablePresence,
   isWaitingPresence,
   memberShortName,
@@ -73,7 +75,7 @@ function isExactRuntimeForMember(
   member: NexusMember,
   runtime: NexusRuntime | null | undefined,
 ): runtime is NexusRuntime {
-  if (!runtime) return false;
+  if (!isLocalityCompatibleRuntime(member, runtime)) return false;
   const memberAgentId = member.agentId?.trim() ?? "";
   const memberSessionId = member.sessionId?.trim() ?? "";
   if (!memberAgentId || !memberSessionId) return false;
@@ -154,8 +156,10 @@ function AgentDetailsPeekBody({
   sourceEpoch,
 }: Omit<AgentDetailsPeekProps, "children" | "suppressOpen">) {
   const exactRuntime = isExactRuntimeForMember(member, runtime) ? runtime : null;
+  const remoteAgent = isRemoteMember(member);
   const binding =
     !offline &&
+    !remoteAgent &&
     ctx &&
     gatewayUrl?.trim() &&
     member.agentId?.trim() &&

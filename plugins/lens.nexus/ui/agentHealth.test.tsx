@@ -65,6 +65,46 @@ describe("agent health alerts (T-480 item 4)", () => {
     source.dispose();
   });
 
+  it("opens the peer health alert on the exact peer, never a same-ID local lane", () => {
+    const local = member("ada", "unreachable");
+    const peer = { ...local, name: "ada@box2", node: "box2", remote: true };
+    const { ui } = fakeUi([local, peer]);
+    const source = createAgentHealthSource(ui);
+    const alerts = source.getSnapshot();
+    alerts.find((alert) => alert.agent.name === "ada@box2")?.open?.();
+    expect(ui.openConversation).toHaveBeenCalledExactlyOnceWith("session", "ada@box2", {
+      agentId: "a_ada", sessionId: "s_ada", node: "box2",
+    });
+    ui.openConversation.mockClear();
+    alerts.find((alert) => alert.agent.name === "ada")?.open?.();
+    expect(ui.openConversation).toHaveBeenCalledExactlyOnceWith("session", "ada", {
+      agentId: "a_ada", sessionId: "s_ada",
+    });
+    expect(new Set(alerts.map((alert) => alert.key)).size).toBe(2);
+    source.dispose();
+  });
+
+  it("refuses ambiguous same-namespace health rows and tracks sessionId updates", () => {
+    const peerA = { ...member("ada", "unreachable"), name: "ada@box2", node: "box2", remote: true };
+    const peerDup = { ...peerA, name: "ada-copy@box2" };
+    const { ui, set } = fakeUi([peerA, peerDup]);
+    const source = createAgentHealthSource(ui);
+    source.getSnapshot()[0]?.open?.();
+    expect(ui.openConversation).not.toHaveBeenCalled();
+
+    set([{ ...peerA, sessionId: "s_ada_1" }]);
+    const first = source.getSnapshot()[0]!;
+    set([{ ...peerA, sessionId: "s_ada_2" }]);
+    const second = source.getSnapshot()[0]!;
+    first.open?.();
+    expect(ui.openConversation).not.toHaveBeenCalled();
+    second.open?.();
+    expect(ui.openConversation).toHaveBeenCalledExactlyOnceWith("session", "ada@box2", {
+      agentId: "a_ada", sessionId: "s_ada_2", node: "box2",
+    });
+    source.dispose();
+  });
+
   it("keeps the first-seen time while the state lasts and clears when the agent recovers", () => {
     const { ui, set } = fakeUi([member("Pliny", "needs_setup")]);
     const source = createAgentHealthSource(ui);

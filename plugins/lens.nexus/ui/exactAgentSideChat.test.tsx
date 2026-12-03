@@ -226,6 +226,41 @@ describe("exact agent side chat: render, restore and rename", () => {
     expect(sessionReads(invoke).every((args) => args.agentId === "a_ada" && args.sessionId === "s_1")).toBe(true);
   });
 
+  it("never retitles a remote session to a local agent with the same IDs", async () => {
+    const local = { name: "ada-local", agentId: "a_ada", sessionId: "s_1", agent: "claude", presence: "online" };
+    const remote = { ...local, name: "ada@box2", node: "box2", remote: true };
+    const { ui, invoke, roster } = await harness([local, remote]);
+    const opened = exactAgentSideChatTarget({ ...ADA, node: "box2" }, "ada@box2", "project-7");
+    const updateParams = vi.fn();
+    const SideChat = makeSideChat(ui);
+    render(<SideChat params={opened.params} chatBinding={opened.chatBinding} active updateParams={updateParams} />);
+    await act(async () => {});
+
+    expect(updateParams).not.toHaveBeenCalled();
+    expect(sessionReads(invoke).some((args) => args.node === "box2")).toBe(true);
+    expect(sessionReads(invoke).every((args) => args.node === "box2")).toBe(true);
+
+    roster.members = [local, { ...remote, name: "ada-renamed@box2" } as typeof remote];
+    await act(async () => { await ui.store.refresh(); });
+    expect(updateParams).toHaveBeenCalledWith({ target: "ada-renamed@box2" }, { title: "ada-renamed@box2" });
+  });
+
+  it("never retitles a local session to a remote peer with the same IDs", async () => {
+    const local = { name: "ada", agentId: "a_ada", sessionId: "s_1", agent: "claude", presence: "online" };
+    const remote = { ...local, name: "ada@box2", node: "box2", remote: true };
+    const { ui, roster } = await harness([local, remote]);
+    const opened = exactAgentSideChatTarget(ADA, "ada", "project-7");
+    const updateParams = vi.fn();
+    const SideChat = makeSideChat(ui);
+    render(<SideChat params={opened.params} chatBinding={opened.chatBinding} active updateParams={updateParams} />);
+    await act(async () => {});
+    expect(updateParams).not.toHaveBeenCalled();
+
+    roster.members = [remote];
+    await act(async () => { await ui.store.refresh(); });
+    expect(updateParams).not.toHaveBeenCalled();
+  });
+
   it("never retitles from a roster of another Gateway or another session", async () => {
     const { ui } = await harness(
       [{ name: "ada-2", agentId: "a_ada", sessionId: "s_1", agent: "claude", presence: "online" }],

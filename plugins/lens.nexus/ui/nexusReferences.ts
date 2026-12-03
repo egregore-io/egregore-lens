@@ -14,7 +14,7 @@ import type {
   ScopedReferenceProvider,
 } from "@/ui/features/references/references";
 import type { ProjectIntegrationRuntimeLink } from "@/ports/extensions/ProjectIntegrationPort";
-import { visibleMembers, type NexusMember, type NexusStatus } from "./model";
+import { remoteNodeOf, visibleMembers, type NexusMember, type NexusStatus } from "./model";
 import { resolveNexusLink } from "./ProjectNexusIntegration";
 import { exactAgentSideChatTarget } from "./exactAgentSideChat";
 import { createNexusAgentPeekSession, type NexusAgentPeekRuntime } from "./nexusAgentPeek";
@@ -417,7 +417,7 @@ export function createNexusReferenceOwners(deps: {
       const entries = uniqueBy(
         found.members,
         (member) => member.name,
-        (member) => `${found.gateway}\n${member.agentId}\n${member.sessionId}`,
+        (member) => `${found.gateway}\n${member.agentId}\n${member.sessionId}\n${remoteNodeOf(member) ?? ""}`,
         (member) => member.name,
       );
       return { gateway: found.gateway, entries };
@@ -428,9 +428,16 @@ export function createNexusReferenceOwners(deps: {
       const built = agents(scope);
       const now = built?.entries.get(token);
       if (!built || !now || now.id !== entry.id) return null;
-      const [, agentId, sessionId] = now.id.split("\n");
+      const [, agentId, sessionId, rawNode] = now.id.split("\n");
       if (!agentId || !sessionId) return null;
-      return { sideChat: exactAgentSideChatTarget({ gatewayUrl: built.gateway, agentId, sessionId }, token, scope.projectId) };
+      const node = rawNode || undefined;
+      return {
+        sideChat: exactAgentSideChatTarget(
+          { gatewayUrl: built.gateway, agentId, sessionId, ...(node ? { node } : {}) },
+          token,
+          scope.projectId,
+        ),
+      };
     },
     subscribe(listener) {
       const off = subscribeAll(listener);
@@ -440,8 +447,15 @@ export function createNexusReferenceOwners(deps: {
     // The hover peek: the member as the roster has it (harness, presence, current work).
     peek(token, entry, scope): ReferencePeekData | null {
       const found = agentsFor(store.getSnapshot(), scope);
-      const [, agentId, sessionId] = entry.id.split("\n");
-      const member = found?.members.find((candidate) => candidate.name === token && candidate.agentId === agentId && candidate.sessionId === sessionId);
+      const [, agentId, sessionId, rawNode] = entry.id.split("\n");
+      const expectedNode = rawNode || null;
+      const member = found?.members.find(
+        (candidate) =>
+          candidate.name === token &&
+          candidate.agentId === agentId &&
+          candidate.sessionId === sessionId &&
+          remoteNodeOf(candidate) === expectedNode,
+      );
       if (!member) return null;
       const waiting = laneAttentionOf(agentAttentionEndpoint(found?.gateway, member)) === "waiting";
       return {
@@ -455,20 +469,34 @@ export function createNexusReferenceOwners(deps: {
     ...(agentPeek
       ? {
           openPeekSession(token, entry, scope) {
-            const [, agentId, sessionId] = entry.id.split("\n");
+            const [, agentId, sessionId, rawNode] = entry.id.split("\n");
+            const expectedNode = rawNode || null;
             const findMember = (snapshot: NexusSnapshot) =>
               agentsFor(snapshot, scope)?.members.find(
-                (candidate) => candidate.name === token && candidate.agentId === agentId && candidate.sessionId === sessionId,
+                (candidate) =>
+                  candidate.name === token &&
+                  candidate.agentId === agentId &&
+                  candidate.sessionId === sessionId &&
+                  remoteNodeOf(candidate) === expectedNode,
               ) ?? null;
             const found = agentsFor(store.getSnapshot(), scope);
             const member = found?.members.find(
-              (candidate) => candidate.name === token && candidate.agentId === agentId && candidate.sessionId === sessionId,
+              (candidate) =>
+                candidate.name === token &&
+                candidate.agentId === agentId &&
+                candidate.sessionId === sessionId &&
+                remoteNodeOf(candidate) === expectedNode,
             );
             if (!found || !member || !agentId || !sessionId) return null;
             return createNexusAgentPeekSession(
               agentPeek,
               member.name,
-              { gatewayUrl: found.gateway, agentId, sessionId },
+              {
+                gatewayUrl: found.gateway,
+                agentId,
+                sessionId,
+                ...(expectedNode ? { node: expectedNode } : {}),
+              },
               findMember,
             );
           },

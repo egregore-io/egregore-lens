@@ -34,6 +34,8 @@ import type { NexusMember, NexusRuntime, NexusSubagent, NexusThread } from "./mo
 import {
   harnessKind,
   isLivePresence,
+  isLocalityCompatibleRuntime,
+  isRemoteMember,
   memberIdentity,
   resolveAgentLiveSubagents,
   runtimeCapabilities,
@@ -144,8 +146,9 @@ export function AgentBrief({
   const setRuntimes = useCallback((rows: readonly NexusRuntime[] | null) => {
     setRuntimeRead({ binding: readBinding, rows });
   }, [readBinding]);
+  const isRemoteBrief = Boolean(authority?.node?.trim() || isRemoteMember(member));
   const runtimeSnapshot = useRuntimeSnapshot(ui.ctx,
-    snapshot.status?.connected && snapshot.status.gatewayUrl && member?.agentId && member.sessionId
+    !isRemoteBrief && snapshot.status?.connected && snapshot.status.gatewayUrl && member?.agentId && member.sessionId
       ? { gatewayUrl: snapshot.status.gatewayUrl, agentId: member.agentId, runtimeId: member.sessionId }
       : undefined);
   // A supported watch owns its complete snapshot, including authoritative absence.
@@ -155,7 +158,7 @@ export function AgentBrief({
   const readRuntimes = useCallback(async (): Promise<
     readonly NexusRuntime[]
   > => {
-    if (!liveSource) return [];
+    if (!liveSource || isRemoteBrief) return [];
     try {
       const result = await ui.ctx.backend.invoke<{ runtimes: NexusRuntime[] }>(
         "agent_runtimes",
@@ -165,7 +168,7 @@ export function AgentBrief({
     } catch {
       return [];
     }
-  }, [name, authority?.agentId, authority?.sessionId, liveSource, ui.ctx.backend, readBinding]);
+  }, [name, authority?.agentId, authority?.sessionId, isRemoteBrief, liveSource, ui.ctx.backend, readBinding]);
 
   useEffect(() => {
     let cancelled = false;
@@ -547,7 +550,7 @@ function buildAgentBriefContract({
       throw new Error("Agent brief no longer matches its captured Gateway and session binding");
     }
   };
-  const exactRuntime = runtime?.agentId && runtime.agentId === member?.agentId && runtime.runtimeId === member?.sessionId;
+  const exactRuntime = runtime?.agentId && runtime.agentId === member?.agentId && runtime.runtimeId === member?.sessionId && isLocalityCompatibleRuntime(member, runtime);
   const harness = harnessKind(exactRuntime ? runtime?.harness : member?.agent);
   const descriptor = harnessDescriptor(harness);
   const presence =

@@ -5608,11 +5608,10 @@ export class NexusUi {
     const gatewayUrl =
       authority.gatewayUrl ?? this.store.getSnapshot().status?.gatewayUrl ?? "";
     if (!gatewayUrl || !authority.agentId || !authority.sessionId) return;
-    const key = JSON.stringify([
-      gatewayUrl.trim(),
-      authority.agentId.trim(),
-      authority.sessionId.trim(),
-    ]);
+    const node = authority.node?.trim().toLowerCase() || "";
+    const key = node
+      ? JSON.stringify([gatewayUrl.trim(), authority.agentId.trim(), authority.sessionId.trim(), node])
+      : JSON.stringify([gatewayUrl.trim(), authority.agentId.trim(), authority.sessionId.trim()]);
     this.pendingDraftTransfers.set(key, { deadline: Date.now() + 2_000 });
   }
 

@@ -1,6 +1,6 @@
 import type { ExactAgentIdentity } from "./exactAgentSideChat";
 import { reportLaneAttention } from "./laneAttention";
-import { isLivePresence, isWaitingPresence } from "./model";
+import { isLivePresence, isLocalityCompatibleRuntime, isWaitingPresence } from "./model";
 import type { PluginContext } from "./plugin-api";
 import type { NexusSnapshot } from "./store";
 import { agentTerminalEndpoint } from "./terminalEndpoint";
@@ -42,6 +42,7 @@ function backgroundEligible(
   if (member.agent !== "codex") return false;
   return runtimes.some(
     (runtime) =>
+      isLocalityCompatibleRuntime(member, runtime) &&
       runtime.agentId === member.agentId &&
       runtime.runtimeId === member.sessionId &&
       runtime.active === true &&

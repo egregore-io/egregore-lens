@@ -5,8 +5,10 @@
 // this source, an ambiguous name or an unloaded message is plain text; a
 // click re-reads the same identity and opens its lane, channel or message.
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import * as nexus from "./nexusReferences";
+import { agentAttentionEndpoint, reportLaneAttention } from "./laneAttention";
+import type { NexusAgentPeekRuntime } from "./nexusAgentPeek";
 import type { NexusMember } from "./model";
 import type { NexusSnapshot } from "./store";
 
@@ -117,6 +119,74 @@ describe("@agent", () => {
     expect(agent.index({ projectId: "p1", links: [] })?.size ?? 0).toBe(0);
     expect(agent.index({ projectId: "p1", links: [link("a_trisha", "http://other")] })?.size ?? 0).toBe(0);
     expect(agent.index({ projectId: "p1", links: [link("a_twin1"), link("a_twin2")] })?.size ?? 0).toBe(0);
+  });
+
+  it("preserves peer node across @agent confirm, attention peek, and openPeekSession even on same-ID collision", async () => {
+    const local = member("bob", "a_shared", { sessionId: "s_shared" });
+    const remote = member("bob@box2", "a_shared", { sessionId: "s_shared", remote: true, node: "box2" });
+    const snapshot = snapshotOf({
+      status: { configured: true, connected: true, gatewayUrl: G, writeAuthenticated: true },
+      members: [local, remote],
+    });
+    const store = { getSnapshot: () => snapshot, subscribe: () => () => undefined };
+    const messages = new api.NexusLoadedMessages();
+    const send = vi.fn(async () => undefined);
+    const openAgentSession = vi.fn();
+    const sessionLaneKey = vi.fn((target: string, auth?: { agentId: string; sessionId: string; node?: string }) =>
+      auth?.node ? `${target}@${auth.node}` : target,
+    );
+    const agentPeek = {
+      store,
+      sessionStream: { getSnapshot: () => ({ rows: new Map(), queueCommands: new Map(), turnActive: false }), subscribe: () => () => undefined },
+      hookRequests: { watchLane: () => () => undefined, forLane: () => [], subscribe: () => () => undefined, reply: vi.fn(), alwaysAllow: vi.fn() },
+      identityName: () => "earl",
+      sessionLaneKey,
+      sessionConversationRows: () => [],
+      send,
+      openAgentSession,
+    } as unknown as NexusAgentPeekRuntime;
+
+    const ownersMap = nexus.createNexusReferenceOwners({ store, messages: messages as never, agentPeek });
+    const remoteEntry = ownersMap.agent.index({ gateway: G })!.get("bob@box2")!;
+    expect(ownersMap.agent.confirm("bob@box2", remoteEntry, { gateway: G })).toMatchObject({
+      sideChat: {
+        surfaceId: "nexus-conversation",
+        params: { mode: "session", target: "bob@box2", agentId: "a_shared", sessionId: "s_shared", gatewayUrl: G, node: "box2" },
+        chatBinding: { target: { mode: "session", agentId: "a_shared", sessionId: "s_shared", gatewayUrl: G, node: "box2" } },
+      },
+    });
+
+    const releaseLocalWaiting = reportLaneAttention(agentAttentionEndpoint(G, local)!, "waiting", 1);
+    try {
+      expect(ownersMap.agent.peek?.("bob@box2", remoteEntry, { gateway: G })).toMatchObject({
+        type: "agent",
+        name: "bob@box2",
+        state: "online",
+      });
+    } finally {
+      releaseLocalWaiting();
+    }
+
+    const session = ownersMap.agent.openPeekSession?.("bob@box2", remoteEntry, { gateway: G });
+    expect(session).toBeTruthy();
+    const unsub = session!.subscribe(() => undefined);
+    await session!.getSnapshot()!.send("hello peer");
+    expect(send).toHaveBeenCalledWith("session", "bob@box2", "hello peer", {
+      sessionAuthority: { gatewayUrl: G, agentId: "a_shared", sessionId: "s_shared", node: "box2" },
+    });
+    expect(sessionLaneKey).toHaveBeenCalledWith("bob@box2", {
+      gatewayUrl: G,
+      agentId: "a_shared",
+      sessionId: "s_shared",
+      node: "box2",
+    });
+    session!.getSnapshot()!.openMain();
+    expect(openAgentSession).toHaveBeenCalledWith("bob@box2", {
+      agentId: "a_shared",
+      sessionId: "s_shared",
+      node: "box2",
+    });
+    unsub();
   });
 });
 

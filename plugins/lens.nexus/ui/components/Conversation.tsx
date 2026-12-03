@@ -29,7 +29,7 @@ import { ASK_USER_ELEMENT_TYPE, type AskUserElementPayload } from "@/ui/features
 import { InteractiveElementDock, InteractiveElementsProvider } from "@/ui/features/chat/interactive/InteractiveElementFrame";
 import type { InteractiveElementInstance } from "@/ui/features/chat/interactive/interactiveElementRegistry";
 import { LaneQuestionStatus } from "../LaneQuestionStatus";
-import { agentTerminalEndpoint } from "../terminalEndpoint";
+import { agentAttentionEndpoint } from "../laneAttention";
 import { projectNexusInteractive } from "../interactiveElements";
 import { AuxNoticeStrip } from "@/ui/features/chat/composer/AuxNoticeStrip";
 import { ComposerDraft } from "@/ui/features/chat/composer/ComposerDraft";
@@ -89,6 +89,7 @@ import {
 import {
   CompactingStrip,
   compactingTooltip,
+  findExactRuntimeForMember,
   isRuntimeCompactionLive,
 } from "./CompactingStrip";
 import {
@@ -261,12 +262,16 @@ function sessionDraftTransferKey(input: {
   gatewayUrl?: string | null;
   agentId?: string | null;
   sessionId?: string | null;
+  node?: string | null;
 }): string | null {
   const gatewayUrl = typeof input.gatewayUrl === "string" ? input.gatewayUrl.trim() : "";
   const agentId = typeof input.agentId === "string" ? input.agentId.trim() : "";
   const sessionId = typeof input.sessionId === "string" ? input.sessionId.trim() : "";
+  const node = typeof input.node === "string" ? input.node.trim().toLowerCase() : "";
   if (!gatewayUrl || !agentId || !sessionId) return null;
-  return JSON.stringify([gatewayUrl, agentId, sessionId]);
+  return node
+    ? JSON.stringify([gatewayUrl, agentId, sessionId, node])
+    : JSON.stringify([gatewayUrl, agentId, sessionId]);
 }
 
 export function makeConversation(
@@ -302,7 +307,11 @@ export function makeConversation(
       !mismatched &&
       snapshot.status?.connected === true &&
       snapshot.status.gatewayUrl === exact.gatewayUrl
-        ? ui.memberForAgent(target, { agentId: exact.agentId, sessionId: exact.sessionId })?.name.trim() ?? ""
+        ? ui.memberForAgent(target, {
+            agentId: exact.agentId,
+            sessionId: exact.sessionId,
+            ...(exact.node ? { node: exact.node } : {}),
+          })?.name.trim() ?? ""
         : "";
     const { updateParams } = props;
     useEffect(() => {
@@ -325,12 +334,17 @@ export function makeConversation(
       typeof sessionId === "string" && sessionId.trim()
         ? sessionId.trim()
         : (member?.sessionId ?? "");
+    const resolvedNode =
+      typeof params.node === "string" && params.node.trim()
+        ? params.node.trim().toLowerCase()
+        : (member ? remoteNodeOf(member) ?? undefined : undefined);
     const transferKey =
       mode === "session"
         ? sessionDraftTransferKey({
             gatewayUrl: resolvedGateway,
             agentId: resolvedAgentId,
             sessionId: resolvedSessionId,
+            ...(resolvedNode ? { node: resolvedNode } : {}),
           })
         : null;
     const draftKey = frameSurfaceId
@@ -1093,8 +1107,13 @@ function makeLiveConversation(ui: NexusUi) {
       }
     }, [catalogGateway, linkedSourceBlocked, sessionAuthority, sessionUnretained, snapshot.sourceEpoch, target, ui]);
     const fleetRuntime = sessionAuthority
-      ? snapshot.runtimes.find((row) =>
-          row.agentId === sessionAuthority.agentId && row.runtimeId === sessionAuthority.sessionId)
+      ? findExactRuntimeForMember(snapshot.runtimes, {
+          agentId: sessionAuthority.agentId,
+          sessionId: sessionAuthority.sessionId,
+          name: target,
+          remote: Boolean(sessionAuthority.node),
+          node: sessionAuthority.node ?? null,
+        })
       : runtimeForMember(laneMember, snapshot.runtimes);
     const laneRuntime = runtimeSnapshot?.runtime ?? fleetRuntime;
     const liveSubagents = useMemo(
@@ -2337,7 +2356,7 @@ function makeLiveConversation(ui: NexusUi) {
 
     const questionEndpoint = mode === "session" && !linkedSourceBlocked && status?.connected &&
       status.gatewayUrl && sessionAuthority && !viewAs
-      ? agentTerminalEndpoint(displayTarget, { ...sessionAuthority, gatewayUrl: status.gatewayUrl }).endpointId
+      ? agentAttentionEndpoint(status.gatewayUrl, sessionAuthority) ?? null
       : null;
 
     const waitingMessagesCount = useMemo(

@@ -809,4 +809,96 @@ describe("T-638 rail agent details-only hover peek & context menu", () => {
     });
     expect(screen.getByTestId("nexus-agent-details-peek").textContent).not.toContain("Compacting");
   });
+
+  it("skips local-only runtime_watch and local runtime telemetry when hovering a remote peer with colliding IDs", async () => {
+    vi.useFakeTimers();
+    const now = Date.now();
+    const snapshot: NexusSnapshot = {
+      status: { configured: true, connected: true, gatewayUrl: GATEWAY },
+      threads: [],
+      members: [
+        {
+          agentId: "a_shared",
+          name: "rook",
+          sessionId: "s_shared",
+          agent: "claude",
+          role: null,
+          presence: "online",
+          currentWork: null,
+        },
+        {
+          agentId: "a_shared",
+          name: "rook@box2",
+          sessionId: "s_shared",
+          agent: "codex",
+          role: null,
+          presence: "online",
+          currentWork: "Peer task",
+          remote: true,
+          node: "box2",
+        },
+      ],
+      runtimes: [
+        {
+          agentId: "a_shared",
+          runtimeId: "s_shared",
+          active: false,
+          stoppedAt: now,
+          harness: "claude",
+          presence: "offline",
+          model: "local-secret-model",
+          cwd: "/home/local/secret-project",
+          lastHeartbeat: now - 120_000,
+          subagents: [{ id: "sub-local", who: "local-subagent", task: "Local only", startedAt: now - 10_000, live: true }],
+        },
+      ],
+      avatars: new Map(),
+      conversationRevisions: {},
+      errors: {},
+      loading: false,
+      sourceEpoch: 1,
+      rosterEpoch: 1,
+    };
+
+    const invoke = vi.fn(async () => ({ ok: true }));
+    const eventsOn = vi.fn(() => Object.assign(() => {}, { ready: Promise.resolve() }));
+    const ui = {
+      store: {
+        getSnapshot: () => snapshot,
+        subscribe: () => () => {},
+        refresh: vi.fn(),
+      },
+      ctx: {
+        storage: { get: (_k: string, f: unknown) => f, set: vi.fn() },
+        events: { on: eventsOn },
+        backend: { invoke },
+        fail: vi.fn(),
+      },
+      onArchiveChange: () => () => {},
+      archivedThreadNames: () => new Set<string>(),
+      openConversation: vi.fn(),
+      openAgentSession: vi.fn(),
+      openAgentSessionInRail: vi.fn(),
+    } as unknown as NexusUi;
+
+    const Rail = makeRailSection(ui);
+    render(<Rail />);
+
+    const peerRow = screen.getByRole("button", { name: /rook@box2/i });
+    fireEvent.pointerEnter(peerRow, { pointerType: "mouse" });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+
+    const peek = screen.getByTestId("nexus-agent-details-peek");
+    expect(peek.textContent).toContain("rook");
+    expect(peek.textContent).toContain("@box2");
+    expect(peek.textContent).toContain("Codex");
+    expect(peek.textContent).toContain("Online");
+    expect(peek.textContent).not.toContain("local-secret-model");
+    expect(peek.textContent).not.toContain("secret-project");
+    expect(peek.textContent).not.toContain("local-subagent");
+    expect(peek.textContent).not.toContain("Offline");
+    expect(invoke).not.toHaveBeenCalledWith("runtime_watch", expect.anything());
+  });
 });

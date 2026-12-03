@@ -47,6 +47,7 @@ import {
   groupUnlinkedThreads,
   harnessLabel,
   isLivePresence,
+  isLocalityCompatibleRuntime,
   isRemoteMember,
   isUnreachablePresence,
   memberShortName,
@@ -837,7 +838,8 @@ function railHarnessDisplay(member: NexusMember, runtime: NexusRuntime | null): 
   if (memberHarness && memberHarness.toLowerCase() !== "other") {
     return harnessLabel(memberHarness);
   }
-  const runtimeHarness = runtime?.harness?.trim() ?? "";
+  const compatibleRuntime = isLocalityCompatibleRuntime(member, runtime) ? runtime : null;
+  const runtimeHarness = compatibleRuntime?.harness?.trim() ?? "";
   if (runtimeHarness && runtimeHarness.toLowerCase() !== "other") {
     return harnessLabel(runtimeHarness);
   }

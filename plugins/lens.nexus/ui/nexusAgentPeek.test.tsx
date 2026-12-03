@@ -1633,4 +1633,92 @@ describe("Nexus agent peek session wiring", () => {
 
     unsub();
   });
+
+  it("scopes remote peer peek reads, watches, quick-send, and runtime liveness by exact node on same-ID collision", async () => {
+    const localMember = makeMember({ name: "Bob", agentId: "a_shared", sessionId: "s_shared", presence: "offline" });
+    const remoteMember = makeMember({
+      name: "Bob@box2",
+      agentId: "a_shared",
+      sessionId: "s_shared",
+      presence: "online",
+      remote: true,
+      node: "box2",
+    });
+    const ctx = setupNexusScope(
+      makeSnapshot({
+        members: [localMember, remoteMember],
+        runtimes: [
+          {
+            agentId: "a_shared",
+            runtimeId: "s_shared",
+            active: false,
+            stoppedAt: 1000,
+            presence: "offline",
+            harness: "codex",
+          },
+        ],
+      }),
+    );
+    cleanupScope = ctx.dispose;
+
+    const sessionLaneKey = vi.fn((target: string, auth?: { agentId: string; sessionId: string; node?: string }) =>
+      `${GATEWAY}\n${auth?.agentId ?? target}\n${auth?.sessionId ?? ""}\n${auth?.node ?? ""}`,
+    );
+    const sessionConversationRows = vi.fn(() => []);
+    const customRuntime: NexusAgentPeekRuntime = {
+      ...ctx.runtime,
+      sessionLaneKey,
+      sessionConversationRows,
+    };
+
+    const peerSession = createNexusAgentPeekSession(
+      customRuntime,
+      "Bob@box2",
+      { gatewayUrl: GATEWAY, agentId: "a_shared", sessionId: "s_shared", node: "box2" },
+      (snapshot) => snapshot.members.find((m) => m.name === "Bob@box2") ?? null,
+    );
+    const unsub = peerSession.subscribe(() => undefined);
+    const snap = peerSession.getSnapshot()!;
+    expect(snap.state).toBe("online");
+    expect(snap.canSend).toBe(true);
+
+    await snap.send("ping box2");
+    expect(ctx.send).toHaveBeenCalledWith("session", "Bob@box2", "ping box2", {
+      sessionAuthority: { gatewayUrl: GATEWAY, agentId: "a_shared", sessionId: "s_shared", node: "box2" },
+    });
+    expect(ctx.retainSessionObserver).toHaveBeenCalledWith("Bob@box2", "s_shared", {
+      gatewayUrl: GATEWAY,
+      agentId: "a_shared",
+      sessionId: "s_shared",
+      node: "box2",
+    });
+    expect(ctx.bootstrapSession).toHaveBeenCalledWith("Bob@box2", "s_shared", true, {
+      gatewayUrl: GATEWAY,
+      agentId: "a_shared",
+      sessionId: "s_shared",
+      node: "box2",
+    });
+    expect(sessionLaneKey).toHaveBeenCalledWith("Bob@box2", {
+      gatewayUrl: GATEWAY,
+      agentId: "a_shared",
+      sessionId: "s_shared",
+      node: "box2",
+    });
+    expect(sessionConversationRows).toHaveBeenCalledWith("Bob@box2", "Earl", {
+      gatewayUrl: GATEWAY,
+      agentId: "a_shared",
+      sessionId: "s_shared",
+      node: "box2",
+    });
+
+    // A node-less local authority refuses to read or mutate a remote peer member.
+    const mismatchedLocal = createNexusAgentPeekSession(
+      customRuntime,
+      "Bob@box2",
+      { gatewayUrl: GATEWAY, agentId: "a_shared", sessionId: "s_shared" },
+      (snapshot) => snapshot.members.find((m) => m.name === "Bob@box2") ?? null,
+    );
+    expect(mismatchedLocal.getSnapshot()).toBeNull();
+    unsub();
+  });
 });

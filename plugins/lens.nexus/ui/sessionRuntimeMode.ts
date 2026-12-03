@@ -1,4 +1,4 @@
-import { isLivePresence, type NexusRuntime } from "./model";
+import { isLivePresence, remoteNodeOf, type NexusRuntime } from "./model";
 import type { RuntimeSnapshotState } from "./runtimeSnapshotState";
 
 export type NexusSessionRuntimeMode = "headed" | "headless";
@@ -79,6 +79,8 @@ export function resolveSessionRuntimeMode(input: {
   if (!fleetProvenanceValid || !fleetRuntimes?.length) return undefined;
   const matches = fleetRuntimes.filter(
     (row) =>
+      !row.remote &&
+      !remoteNodeOf(row) &&
       row.agentId === binding.agentId &&
       row.runtimeId === binding.sessionId &&
       row.active === true &&

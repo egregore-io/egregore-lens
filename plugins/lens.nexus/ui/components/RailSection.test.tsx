@@ -349,4 +349,60 @@ describe("NexusRailSection launch affordance", () => {
     expect(within(editDialog).queryByText(/already exists/i)).toBeNull();
     expect(editInput.getAttribute("aria-invalid")).toBeNull();
   });
+
+  it("never lets a colliding local runtime supply the peer rail label or local attention leak onto the peer row", () => {
+    const gatewayUrl = "http://nexus.test";
+    const localMember = {
+      agentId: "a_shared",
+      name: "ada",
+      sessionId: "s_shared",
+      agent: "claude",
+      role: null,
+      presence: "online",
+      currentWork: null,
+    };
+    const remoteMember = {
+      agentId: "a_shared",
+      name: "ada@box2",
+      sessionId: "s_shared",
+      agent: "other",
+      role: null,
+      presence: "online",
+      currentWork: null,
+      remote: true,
+      node: "box2",
+    };
+    const { ui } = makeUi();
+    vi.spyOn(ui.store, "getSnapshot").mockReturnValue({
+      ...snapshot,
+      status: { configured: true, connected: true, gatewayUrl },
+      members: [localMember, remoteMember],
+      runtimes: [
+        {
+          agentId: "a_shared",
+          runtimeId: "s_shared",
+          active: true,
+          presence: "online",
+          harness: "codex",
+          transport: "pty",
+        },
+      ],
+    });
+    const releaseLocal = reportLaneAttention(agentAttentionEndpoint(gatewayUrl, localMember)!, "waiting", 1);
+    try {
+      const Rail = makeRailSection(ui);
+      render(<Rail />);
+
+      const agentRows = Array.from(document.querySelectorAll("button.nx-agent-card-row"));
+      const localRow = agentRows.find((el) => !el.textContent?.includes("@box2"))!;
+      const peerRow = agentRows.find((el) => el.textContent?.includes("@box2"))!;
+      expect(localRow.textContent).toContain("Claude Code / s_shared");
+      expect(peerRow.textContent).toContain("other / s_shared");
+      expect(peerRow.textContent).not.toContain("Codex / s_shared");
+      expect(localRow.querySelector(".nx-agent-waiting-dot")).toBeTruthy();
+      expect(peerRow.querySelector(".nx-agent-waiting-dot")).toBeNull();
+    } finally {
+      releaseLocal();
+    }
+  });
 });

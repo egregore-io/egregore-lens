@@ -114,7 +114,7 @@ describe("NexusContextPane chat chooser", () => {
       {
         mode: "thread",
         target: "egregore-lens",
-        agentId: null, sessionId: null, gatewayUrl: null, me: null, suggestedName: null,
+        agentId: null, sessionId: null, gatewayUrl: null, node: null, me: null, suggestedName: null,
       },
       { title: "# egregore-lens" },
     );
@@ -133,10 +133,45 @@ describe("NexusContextPane chat chooser", () => {
       {
         mode: "session",
         target: "dexter",
-        agentId: "agent-dexter", sessionId: "s_dexter0001", gatewayUrl: "http://gateway-a", me: null, suggestedName: null,
+        agentId: "agent-dexter", sessionId: "s_dexter0001", gatewayUrl: "http://gateway-a", node: null, me: null, suggestedName: null,
       },
       { title: "dexter" },
     );
+  });
+
+  it("selects the peer session with its explicit node and keeps the bus DM qualified", () => {
+    const updateParams = vi.fn();
+    const openConversation = vi.fn();
+    const remote = { ...snapshot.members[0]!, name: "dexter@box2", node: "box2", remote: true };
+    const remoteSnapshot = { ...snapshot, members: [snapshot.members[0]!, remote] };
+    const { ui } = makeUi({
+      store: {
+        getSnapshot: () => remoteSnapshot,
+        subscribe: () => () => {},
+      } as NexusUi["store"],
+      openConversation,
+    });
+    const Pane = makeNexusContextPane(ui);
+    render(<Pane {...props} params={{ mode: "session", target: "dexter@box2", node: "box2" }} updateParams={updateParams} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "DM dexter@box2" }));
+    expect(openConversation).toHaveBeenCalledWith("dm", "dexter@box2");
+    fireEvent.click(screen.getByRole("button", { name: "Open agent dexter@box2" }));
+    expect(updateParams).toHaveBeenCalledWith(expect.objectContaining({
+      mode: "session", target: "dexter@box2", agentId: "agent-dexter",
+      sessionId: "s_dexter0001", gatewayUrl: "http://gateway-a", node: "box2",
+    }), { title: "dexter@box2" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Open agent dexter" }));
+    expect(updateParams).toHaveBeenLastCalledWith(expect.objectContaining({
+      mode: "session", target: "dexter", agentId: "agent-dexter",
+      sessionId: "s_dexter0001", gatewayUrl: "http://gateway-a", node: null,
+    }), { title: "dexter" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Open thread #egregore-lens" }));
+    expect(updateParams).toHaveBeenLastCalledWith(expect.objectContaining({
+      mode: "thread", target: "egregore-lens", node: null,
+    }), { title: "# egregore-lens" });
   });
 
   it("renders the selected chat inside the Nexus pane when params carry a target", () => {
@@ -215,7 +250,7 @@ describe("chooser exact session authority", () => {
     const updateParams = vi.fn();
     render(<Pane {...props} updateParams={updateParams} />);
     fireEvent.click(screen.getAllByRole("button", { name: "Open agent dexter" })[1]);
-    expect(updateParams).toHaveBeenCalledWith({ ...exact, agentId: "other-agent", sessionId: "other-session", me: null, suggestedName: null }, { title: "dexter" });
+    expect(updateParams).toHaveBeenCalledWith({ ...exact, agentId: "other-agent", sessionId: "other-session", node: null, me: null, suggestedName: null }, { title: "dexter" });
   });
   it("keeps the restored exact tuple when a name has been reused", () => {
     const { ui } = makeUi();
@@ -235,7 +270,7 @@ describe("chooser exact session authority", () => {
     expect(screen.queryByTestId("mock-side-chat")).toBeNull();
     expect(updateParams).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Open agent dexter" }));
-    expect(updateParams).toHaveBeenCalledWith({ ...exact, gatewayUrl: "http://gateway-b", me: null, suggestedName: null }, { title: "dexter" });
+    expect(updateParams).toHaveBeenCalledWith({ ...exact, gatewayUrl: "http://gateway-b", node: null, me: null, suggestedName: null }, { title: "dexter" });
   });
   it.each(["agentId", "sessionId", "gatewayUrl"])("does not select a roster entry without %s", (missing) => {
     const incomplete = { ...snapshot, status: { ...snapshot.status!, ...(missing === "gatewayUrl" ? { gatewayUrl: undefined } : {}) }, members: [{ ...snapshot.members[0], ...(missing !== "gatewayUrl" ? { [missing]: "" } : {}) }] };

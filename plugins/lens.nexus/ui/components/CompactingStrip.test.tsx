@@ -540,6 +540,49 @@ describe("isRuntimeCompactionLive & findExactRuntimeForMember", () => {
         { agentId: "a1", sessionId: "s1", name: "paul" },
       ),
     ).toBeNull();
+
+    // Locality isolation: never match a local runtime for a remote peer or a peer runtime for a local member.
+    const localRuntime: NexusRuntime = {
+      agentId: "a1",
+      runtimeId: "s1",
+      active: true,
+      presence: "online",
+      harness: "claude",
+    };
+    const peerRuntime: NexusRuntime = {
+      agentId: "a1",
+      runtimeId: "s1",
+      active: true,
+      presence: "online",
+      harness: "codex",
+      remote: true,
+      node: "box2",
+    };
+    expect(
+      findExactRuntimeForMember([localRuntime], {
+        agentId: "a1",
+        sessionId: "s1",
+        name: "ada@box2",
+        remote: true,
+        node: "box2",
+      }),
+    ).toBeNull();
+    expect(
+      findExactRuntimeForMember([peerRuntime], {
+        agentId: "a1",
+        sessionId: "s1",
+        name: "ada",
+      }),
+    ).toBeNull();
+    expect(
+      findExactRuntimeForMember([localRuntime, peerRuntime], {
+        agentId: "a1",
+        sessionId: "s1",
+        name: "ada@box2",
+        remote: true,
+        node: "box2",
+      }),
+    ).toBe(peerRuntime);
   });
 });
 

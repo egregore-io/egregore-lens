@@ -96,19 +96,25 @@ function isRuntimeLiveForSubagents(
   return isLivePresence(runtime.presence);
 }
 
+export function isLocalityCompatibleRuntime(
+  member: Pick<NexusMember, "remote" | "node"> | null | undefined,
+  runtime: Pick<NexusRuntime, "remote" | "node"> | null | undefined,
+): runtime is NexusRuntime {
+  if (!member || !runtime) return false;
+  const memberNode = remoteNodeOf(member);
+  const memberIsRemote = isRemoteMember(member);
+  const rowNode = remoteNodeOf(runtime);
+  const rowIsRemote = Boolean(runtime.remote || rowNode);
+  if (memberIsRemote !== rowIsRemote) return false;
+  return memberIsRemote ? rowNode === memberNode : true;
+}
+
 export function runtimeForMember(
   member: Pick<NexusMember, "agentId" | "sessionId" | "name" | "remote" | "node"> | null | undefined,
   runtimes: readonly NexusRuntime[] | null | undefined,
 ): NexusRuntime | null {
   if (!member || !runtimes?.length) return null;
-  const memberNode = remoteNodeOf(member);
-  const memberIsRemote = isRemoteMember(member);
-  const scopedRuntimes = runtimes.filter((row) => {
-    const rowNode = remoteNodeOf(row);
-    const rowIsRemote = Boolean(row.remote || rowNode);
-    if (memberIsRemote !== rowIsRemote) return false;
-    return memberIsRemote ? rowNode === memberNode : true;
-  });
+  const scopedRuntimes = runtimes.filter((row) => isLocalityCompatibleRuntime(member, row));
   if (scopedRuntimes.length === 0) return null;
   const agentId = member.agentId?.trim() || null;
   const sessionId = member.sessionId?.trim() || null;

@@ -63,10 +63,12 @@ export function useLaneWaitingCount(endpointId?: string): number {
   return useSyncExternalStore(subscribeLaneAttention, () => laneWaitingCount(endpointId), () => 0);
 }
 
-type AgentLane = { agentId?: string | null; sessionId?: string | null };
+type AgentLane = { agentId?: string | null; sessionId?: string | null; node?: string | null };
 
 export function agentAttentionEndpoint(gatewayUrl?: string | null, member?: AgentLane | null): string | undefined {
   if (!gatewayUrl || !member?.agentId || !member.sessionId) return undefined;
   const { agentId, sessionId } = member;
-  return agentTerminalEndpoint("", { gatewayUrl, agentId, sessionId }).endpointId;
+  const base = agentTerminalEndpoint("", { gatewayUrl, agentId, sessionId }).endpointId;
+  const node = member.node?.trim().toLowerCase() || undefined;
+  return node ? `${base}@${node}` : base;
 }

@@ -53,6 +53,7 @@ export function createAgentHealthSource(ui: NexusUi) {
   let lastSourceEpoch: number | undefined;
   let lastRosterEpoch: number | null | undefined;
   let lastReplacing: boolean | undefined;
+  let lastSessions: string[] = [];
   let snapshot = NO_ALERTS;
   let active = true;
 
@@ -79,15 +80,19 @@ export function createAgentHealthSource(ui: NexusUi) {
     lastRosterEpoch = raw.rosterEpoch;
     lastReplacing = replacing;
     const keys = new Set<string>();
+    const nextSessions: string[] = [];
     const now = Date.now();
     const next = live ? visibleMembers(live.snapshot.members).flatMap((member): AgentHealthAlert[] => {
       const kind = member.agent === "human" ? null : healthKind(member.presence);
       if (!kind || !member.agentId) return [];
-      const key = `health:${live.gateway}:${member.agentId}:${kind}`;
+      const memberNode = remoteNodeOf(member);
+      const scope = memberNode ? `remote:${memberNode}` : "local";
+      const key = `health:${live.gateway}:${scope}:${member.agentId}:${kind}`;
       keys.add(key);
       if (!firstSeen.has(key)) firstSeen.set(key, now);
       const harness = member.agent;
       const sessionId = member.sessionId?.trim() || "";
+      nextSessions.push(sessionId);
       const capturedGateway = live.gateway;
       const capturedEpoch = live.sourceEpoch;
       return [{
@@ -110,8 +115,15 @@ export function createAgentHealthSource(ui: NexusUi) {
             if (!active) return;
             const currentSource = currentHealthSource(store);
             if (!currentSource || currentSource.gateway !== capturedGateway || currentSource.sourceEpoch !== capturedEpoch) return;
-            const current = visibleMembers(currentSource.snapshot.members).find((entry) => entry.agentId === member.agentId);
-            if (!current || current.agent === "human" || healthKind(current.presence) === null) return;
+            const matches = visibleMembers(currentSource.snapshot.members).filter(
+              (entry) =>
+                entry.agentId === member.agentId &&
+                (entry.sessionId?.trim() || "") === sessionId &&
+                remoteNodeOf(entry) === memberNode,
+            );
+            if (matches.length !== 1) return;
+            const current = matches[0]!;
+            if (current.agent === "human" || healthKind(current.presence) === null) return;
             const currentSessionId = current.sessionId?.trim();
             if (!current.agentId || !currentSessionId) return;
             const currentNode = remoteNodeOf(current);
@@ -130,8 +142,10 @@ export function createAgentHealthSource(ui: NexusUi) {
       alert.title === snapshot[i]!.title &&
       alert.detail === snapshot[i]!.detail &&
       alert.agent.seed === snapshot[i]!.agent.seed &&
+      nextSessions[i] === lastSessions[i] &&
       Boolean(alert.open) === Boolean(snapshot[i]!.open));
     if (same) return;
+    lastSessions = nextSessions;
     snapshot = next.length ? next : NO_ALERTS;
     for (const listener of listeners) listener();
   }

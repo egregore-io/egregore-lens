@@ -47,6 +47,8 @@ import {
 import {
   harnessKind,
   isLivePresence,
+  isRemoteMember,
+  remoteNodeOf,
   resolveAgentLiveSubagents,
   runtimeForMember,
   visibleMembers,
@@ -341,8 +343,14 @@ export function openProjectNexusLink(
   // The agent's chat opens as its own RIGHT-panel tab, one per exact
   // Gateway + agent + session; the dashboard stays in the centre.
   const { member, gatewayUrl } = resolution;
+  const memberNode = remoteNodeOf(member);
   return exactAgentSideChatTarget(
-    { gatewayUrl, agentId: member.agentId!, sessionId: member.sessionId },
+    {
+      gatewayUrl,
+      agentId: member.agentId!,
+      sessionId: member.sessionId,
+      ...(memberNode ? { node: memberNode } : {}),
+    },
     member.name,
     input.projectId,
   );
@@ -375,10 +383,12 @@ function activeMemberCompaction(
   ) {
     return undefined;
   }
+  const memberNode = remoteNodeOf(member);
   const laneKey = source.sessionLaneKey(member.name, {
     gatewayUrl,
     agentId: member.agentId,
     sessionId: member.sessionId,
+    ...(memberNode ? { node: memberNode } : {}),
   });
   const laneStream = source.sessionStream.getSnapshot(laneKey);
   const active = laneStream.compaction.active;
@@ -505,6 +515,7 @@ export async function projectNexusAgentWorkdirs(
   const read = await Promise.all(
     wanted.map(async ({ link, resolution }) => {
       const { member, gatewayUrl } = resolution;
+      if (isRemoteMember(member)) return null;
       let rows: readonly NexusRuntime[];
       try {
         rows = await readRuntimes(member.agentId!);

@@ -968,7 +968,7 @@ describe("T-894 Talk-only chat chips, owner attribution, and Pliny owner-only pe
     const peekSession = createNexusAgentPeekSession(
       peekRuntime,
       "bob@laptop",
-      { gatewayUrl, agentId: "a_shared", sessionId: "s_shared" },
+      { gatewayUrl, agentId: "a_shared", sessionId: "s_shared", node: "laptop" },
       (snap) => snap.members.find((m) => m.name === "bob@laptop") ?? null,
     );
     peekSession.getSnapshot()?.openMain?.();
@@ -977,6 +977,16 @@ describe("T-894 Talk-only chat chips, owner attribution, and Pliny owner-only pe
       sessionId: "s_shared",
       node: "laptop",
     });
+
+    openAgentSession.mockClear();
+    const nodeLessPeek = createNexusAgentPeekSession(
+      peekRuntime,
+      "bob@laptop",
+      { gatewayUrl, agentId: "a_shared", sessionId: "s_shared" },
+      (snap) => snap.members.find((m) => m.name === "bob@laptop") ?? null,
+    );
+    expect(nodeLessPeek.getSnapshot()).toBeNull();
+    expect(openAgentSession).not.toHaveBeenCalled();
 
     const railUi = {
       store: {

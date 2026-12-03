@@ -30,6 +30,7 @@ export type NexusAgentAuthority = Readonly<{
   gatewayUrl: string;
   agentId: string;
   sessionId: string;
+  node?: string;
 }>;
 
 export type NexusAgentPeekRuntime = {
@@ -40,11 +41,11 @@ export type NexusAgentPeekRuntime = {
   sessionStream: Pick<NexusSessionStreamStore, "getSnapshot" | "subscribe">;
   hookRequests: Pick<HookRequestStore, "watchLane" | "forLane" | "subscribe" | "reply" | "alwaysAllow">;
   identityName(): string;
-  sessionLaneKey(target: string, authority?: { agentId: string; sessionId: string }): string;
+  sessionLaneKey(target: string, authority?: { agentId: string; sessionId: string; gatewayUrl?: string; node?: string }): string;
   sessionConversationRows(
     target: string,
     me?: string,
-    authority?: { agentId: string; sessionId: string },
+    authority?: { agentId: string; sessionId: string; gatewayUrl?: string; node?: string },
   ): readonly {
     key: string;
     messageId?: string | null;
@@ -60,7 +61,7 @@ export type NexusAgentPeekRuntime = {
   }[];
   queueProjection?(
     target: string,
-    authority?: { agentId: string; sessionId: string; gatewayUrl?: string },
+    authority?: { agentId: string; sessionId: string; gatewayUrl?: string; node?: string },
   ): {
     messages: readonly {
       id: string;
@@ -74,23 +75,23 @@ export type NexusAgentPeekRuntime = {
   retainSessionObserver?(
     target: string,
     sessionId: string | null,
-    authority?: { agentId: string; sessionId: string; gatewayUrl?: string },
+    authority?: { agentId: string; sessionId: string; gatewayUrl?: string; node?: string },
   ): () => void;
   restoreKeptSession?(
     target: string,
-    authority?: { agentId: string; sessionId: string; gatewayUrl?: string },
+    authority?: { agentId: string; sessionId: string; gatewayUrl?: string; node?: string },
   ): Promise<void>;
   bootstrapSession?(
     target: string,
     runtimeSessionId: string | null,
     verifyRuntime?: boolean,
-    authority?: { agentId: string; sessionId: string; gatewayUrl?: string },
+    authority?: { agentId: string; sessionId: string; gatewayUrl?: string; node?: string },
   ): Promise<void>;
   send(
     mode: "session",
     target: string,
     body: string,
-    options?: { sessionAuthority?: { agentId: string; sessionId: string; gatewayUrl?: string } },
+    options?: { sessionAuthority?: { agentId: string; sessionId: string; gatewayUrl?: string; node?: string } },
   ): Promise<void>;
   openAgentSession(
     target: string | undefined,
@@ -142,8 +143,13 @@ function isExactRuntimeStopped(
   snapshot: NexusSnapshot,
   authority: NexusAgentAuthority,
 ): boolean {
+  const expectedNode = authority.node?.trim().toLowerCase() || null;
   const exactRuntime = snapshot.runtimes.find(
-    (row) => row.agentId === authority.agentId && row.runtimeId === authority.sessionId,
+    (row) =>
+      row.agentId === authority.agentId &&
+      row.runtimeId === authority.sessionId &&
+      remoteNodeOf(row) === expectedNode &&
+      Boolean(row.remote || remoteNodeOf(row)) === Boolean(expectedNode),
   );
   if (!exactRuntime) return false;
   return (
@@ -348,10 +354,12 @@ export function createNexusAgentPeekSession(
       throw new Error("Sign in to message.");
     }
     const currentMember = findMember(latest);
+    const expectedNode = authority.node?.trim().toLowerCase() || null;
     if (
       !currentMember ||
       currentMember.agentId !== authority.agentId ||
-      currentMember.sessionId !== authority.sessionId
+      currentMember.sessionId !== authority.sessionId ||
+      remoteNodeOf(currentMember) !== expectedNode
     ) {
       throw new Error("Agent session is no longer active on this Gateway.");
     }
@@ -385,7 +393,15 @@ export function createNexusAgentPeekSession(
   const buildSnapshot = (): AgentPeekLiveState | null => {
     const storeSnapshot = runtime.store.getSnapshot();
     const member = findMember(storeSnapshot);
-    if (!member) return null;
+    const expectedNode = authority.node?.trim().toLowerCase() || null;
+    if (
+      !member ||
+      member.agentId !== authority.agentId ||
+      member.sessionId !== authority.sessionId ||
+      remoteNodeOf(member) !== expectedNode
+    ) {
+      return null;
+    }
     const laneKey = runtime.sessionLaneKey(member.name, authority);
     const stream = runtime.sessionStream.getSnapshot(laneKey);
     const runtimeStopped = isExactRuntimeStopped(storeSnapshot, authority);
@@ -556,10 +572,12 @@ export function createNexusAgentPeekSession(
           return;
         }
         const currentMember = findMember(latest);
+        const expectedNode = authority.node?.trim().toLowerCase() || null;
         if (
           !currentMember ||
           currentMember.agentId !== authority.agentId ||
-          currentMember.sessionId !== authority.sessionId
+          currentMember.sessionId !== authority.sessionId ||
+          remoteNodeOf(currentMember) !== expectedNode
         ) {
           return;
         }

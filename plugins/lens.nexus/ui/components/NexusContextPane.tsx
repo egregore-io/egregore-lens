@@ -5,6 +5,7 @@ import { useNexusSnapshot } from "../hooks";
 import {
   agentActivityLine,
   isLivePresence,
+  remoteNodeOf,
   shortSession,
   visibleMembers,
 } from "../model";
@@ -116,7 +117,7 @@ export function makeNexusContextPane(ui: NexusUi) {
                   aria-label={`Open thread #${thread.name}`}
                   onClick={() =>
                     props.updateParams(
-                      { mode: "thread", target: thread.name, agentId: null, sessionId: null, gatewayUrl: null, me: null, suggestedName: null },
+                      { mode: "thread", target: thread.name, agentId: null, sessionId: null, gatewayUrl: null, node: null, me: null, suggestedName: null },
                       { title: conversationTitle("thread", thread.name) },
                     )
                   }
@@ -172,9 +173,11 @@ export function makeNexusContextPane(ui: NexusUi) {
               />
             ) : null}
             <div className="nx-chat-choice-list">
-              {agents.map((member) => (
+              {agents.map((member) => {
+                const remoteNode = remoteNodeOf(member);
+                return (
                 <div
-                  key={member.agentId ?? member.sessionId}
+                  key={`${remoteNode ? `remote:${remoteNode}:` : ""}${member.agentId ?? "agent"}:${member.sessionId}`}
                   className="nx-chat-choice-row"
                 >
                   <button
@@ -184,7 +187,16 @@ export function makeNexusContextPane(ui: NexusUi) {
                     disabled={!nonempty(member.agentId) || !nonempty(member.sessionId) || !nonempty(gatewayUrl)}
                     onClick={() =>
                       props.updateParams(
-                        { mode: "session", target: member.name, agentId: member.agentId, sessionId: member.sessionId, gatewayUrl, me: null, suggestedName: null },
+                        {
+                          mode: "session",
+                          target: member.name,
+                          agentId: member.agentId,
+                          sessionId: member.sessionId,
+                          gatewayUrl,
+                          node: remoteNode ?? null,
+                          me: null,
+                          suggestedName: null,
+                        },
                         { title: conversationTitle("session", member.name) },
                       )
                     }
@@ -223,7 +235,8 @@ export function makeNexusContextPane(ui: NexusUi) {
                     ✉
                   </button>
                 </div>
-              ))}
+                );
+              })}
               {agents.length === 0 ? (
                 <div className="nx-chat-choice-empty">No agents available.</div>
               ) : null}

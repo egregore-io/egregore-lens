@@ -1251,20 +1251,27 @@ async def test_electron_bridge_main_sigterm_unregisters_provider(
 
     main_task = asyncio.create_task(electron_bridge.main())
     try:
+        # T-885: the isolated LENS_DATA_HOME is an alternate data home, and LENS_MCP_HUB_STATE_DIR
+        # pairs it explicitly, so it publishes the suffixed id action_board_<tag>, never the bare
+        # desktop id (before T-885 an opted-in alternate home published bare action_board).
+        pid = ""
         for _ in range(80):
-            if "action_board" in hub.providers:
+            tag, _issue = provider_mod.read_mcp_hub_pairing()
+            pid = provider_mod.hub_provider_id_for("action_board", tag) if tag else ""
+            if pid and pid in hub.providers:
                 break
             await asyncio.sleep(0.02)
-        assert "action_board" in hub.providers
-        reg_id = hub.providers["action_board"]["registrationId"]
+        assert pid.startswith("action_board_") and pid in hub.providers
+        assert "action_board" not in hub.providers
+        reg_id = hub.providers[pid]["registrationId"]
 
         # Deliver real POSIX SIGTERM while stdin is still open and blocked.
         os.kill(os.getpid(), signal.SIGTERM)
         await asyncio.wait_for(main_task, timeout=2.0)
 
-        assert "action_board" not in hub.providers
+        assert pid not in hub.providers
         assert any(
-            u["providerId"] == "action_board" and u["registrationId"] == reg_id
+            u["providerId"] == pid and u["registrationId"] == reg_id
             for u in hub.unregisters
         )
     finally:
@@ -1520,28 +1527,29 @@ async def test_shared_hub_publisher_lock_and_xdg_data_home_isolation(
 
     # Two distinct LENS_DATA_HOME + XDG_DATA_HOME roots inheriting the SAME non-default NEXUS_HOME
     # MUST contend on the exact same canonical Hub publisher lock.
+    # T-885: the lock is keyed by (Hub, provider id); these controls use one provider id.
     shared_nexus = tmp_path / "shared-nexus"
     other_nexus = tmp_path / "other-nexus"
     monkeypatch.setenv("NEXUS_HOME", str(shared_nexus))
     monkeypatch.setenv("LENS_DATA_HOME", str(tmp_path / "lens-data-a"))
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg-a"))
-    lock_path_a = resolve_publisher_lock_path()
+    lock_path_a = resolve_publisher_lock_path(provider_id="action_board")
 
     monkeypatch.setenv("LENS_DATA_HOME", str(tmp_path / "lens-data-b"))
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg-b"))
-    lock_path_b = resolve_publisher_lock_path()
+    lock_path_b = resolve_publisher_lock_path(provider_id="action_board")
     assert lock_path_a == lock_path_b
 
-    fd_a = _acquire_publisher_lock()
+    fd_a = _acquire_publisher_lock(provider_id="action_board")
     assert fd_a is not None
     try:
         # Second Lens instance with a different data root targeting the same Hub is blocked by lock.
         monkeypatch.setenv("LENS_DATA_HOME", str(tmp_path / "lens-data-c"))
-        assert _acquire_publisher_lock() is None
+        assert _acquire_publisher_lock(provider_id="action_board") is None
 
         # A distinct Hub gets a distinct lock and succeeds independently.
         monkeypatch.setenv("NEXUS_HOME", str(other_nexus))
-        fd_other = _acquire_publisher_lock()
+        fd_other = _acquire_publisher_lock(provider_id="action_board")
         assert fd_other is not None
         if fd_other >= 0:
             os.close(fd_other)
@@ -1645,12 +1653,13 @@ async def test_inherited_shared_nexus_home_does_not_let_sandbox_claim_owner_firs
     sandbox_lock = None
     desktop_lock = None
     try:
+        # T-885: locks are keyed by (Hub, provider id); the desktop publishes bare action_board.
         if check_mcp_hub_publish_eligibility()[0]:
-            sandbox_lock = _acquire_publisher_lock()
+            sandbox_lock = _acquire_publisher_lock(provider_id="action_board")
 
         monkeypatch.delenv("LENS_DATA_HOME")
         assert check_mcp_hub_publish_eligibility()[0]
-        desktop_lock = _acquire_publisher_lock()
+        desktop_lock = _acquire_publisher_lock(provider_id="action_board")
         assert desktop_lock is not None, "an implicit sandbox publisher occupied the shared Hub first"
     finally:
         for fd in (sandbox_lock, desktop_lock):

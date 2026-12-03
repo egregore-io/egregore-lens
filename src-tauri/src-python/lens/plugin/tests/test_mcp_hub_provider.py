@@ -1527,29 +1527,29 @@ async def test_shared_hub_publisher_lock_and_xdg_data_home_isolation(
 
     # Two distinct LENS_DATA_HOME + XDG_DATA_HOME roots inheriting the SAME non-default NEXUS_HOME
     # MUST contend on the exact same canonical Hub publisher lock.
-    # T-885: the lock is keyed by (Hub, provider id); these controls use one provider id.
+    # T-885: the default home (bare ids) keeps this legacy per-Hub lock; paired homes add per-id locks.
     shared_nexus = tmp_path / "shared-nexus"
     other_nexus = tmp_path / "other-nexus"
     monkeypatch.setenv("NEXUS_HOME", str(shared_nexus))
     monkeypatch.setenv("LENS_DATA_HOME", str(tmp_path / "lens-data-a"))
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg-a"))
-    lock_path_a = resolve_publisher_lock_path(provider_id="action_board")
+    lock_path_a = resolve_publisher_lock_path()
 
     monkeypatch.setenv("LENS_DATA_HOME", str(tmp_path / "lens-data-b"))
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg-b"))
-    lock_path_b = resolve_publisher_lock_path(provider_id="action_board")
+    lock_path_b = resolve_publisher_lock_path()
     assert lock_path_a == lock_path_b
 
-    fd_a = _acquire_publisher_lock(provider_id="action_board")
+    fd_a = _acquire_publisher_lock()
     assert fd_a is not None
     try:
         # Second Lens instance with a different data root targeting the same Hub is blocked by lock.
         monkeypatch.setenv("LENS_DATA_HOME", str(tmp_path / "lens-data-c"))
-        assert _acquire_publisher_lock(provider_id="action_board") is None
+        assert _acquire_publisher_lock() is None
 
         # A distinct Hub gets a distinct lock and succeeds independently.
         monkeypatch.setenv("NEXUS_HOME", str(other_nexus))
-        fd_other = _acquire_publisher_lock(provider_id="action_board")
+        fd_other = _acquire_publisher_lock()
         assert fd_other is not None
         if fd_other >= 0:
             os.close(fd_other)
@@ -1653,13 +1653,12 @@ async def test_inherited_shared_nexus_home_does_not_let_sandbox_claim_owner_firs
     sandbox_lock = None
     desktop_lock = None
     try:
-        # T-885: locks are keyed by (Hub, provider id); the desktop publishes bare action_board.
         if check_mcp_hub_publish_eligibility()[0]:
-            sandbox_lock = _acquire_publisher_lock(provider_id="action_board")
+            sandbox_lock = _acquire_publisher_lock()
 
         monkeypatch.delenv("LENS_DATA_HOME")
         assert check_mcp_hub_publish_eligibility()[0]
-        desktop_lock = _acquire_publisher_lock(provider_id="action_board")
+        desktop_lock = _acquire_publisher_lock()
         assert desktop_lock is not None, "an implicit sandbox publisher occupied the shared Hub first"
     finally:
         for fd in (sandbox_lock, desktop_lock):

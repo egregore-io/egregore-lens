@@ -92,6 +92,9 @@ HUB_CODE_REGISTRATION_REPLACED = "registration_replaced"
 HUB_CODE_LEASE_EXPIRED = "lease_expired"
 HUB_CODE_PROVIDER_OFFLINE = "provider_offline"
 _HUB_LIFECYCLE_STATUSES = frozenset((403, 409, 410))
+# held_publisher_locks entry for the default home's legacy per-Hub lock (see _try_hold_publisher_lock).
+LEGACY_PUBLISHER_LOCK = "<hub>"
+_LEGACY_LOCK_KEY = LEGACY_PUBLISHER_LOCK
 _HUB_LIFECYCLE_CODES = frozenset(
     (HUB_CODE_REGISTRATION_REPLACED, HUB_CODE_LEASE_EXPIRED, HUB_CODE_PROVIDER_OFFLINE)
 )
@@ -247,19 +250,39 @@ def ensure_mcp_hub_pairing(data_home: Path | None = None) -> tuple[str | None, s
         {"tag": new_tag, "createdAtMs": int(time.time() * 1000)},
         separators=(",", ":"),
     ).encode("utf-8")
+    # Write the whole record to a private candidate first, then publish it under the final name
+    # with link(2), which never replaces an existing file. The final name therefore only ever
+    # appears with a complete payload; a failed or interrupted write leaves at most a candidate,
+    # never a malformed final record. A racing first start that loses the link reads the winner's
+    # complete record and uses the same tag.
+    candidate = path.parent / f".{MCP_HUB_PAIRING_FILENAME}.{os.getpid()}.{secrets.token_hex(6)}.tmp"
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
-        fd = os.open(path, flags, 0o600)
-    except FileExistsError:
-        # Another process paired this data home first: use its tag.
-        return read_mcp_hub_pairing(data_home)
+        fd = os.open(candidate, flags, 0o600)
     except OSError as err:
         return None, f"cannot create MCP Hub pairing record {path}: {err}"
     try:
-        os.write(fd, payload)
+        try:
+            view = memoryview(payload)
+            while view:
+                written = os.write(fd, view)
+                view = view[written:]
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        try:
+            os.link(candidate, path, follow_symlinks=False)
+        except FileExistsError:
+            # Another process paired this data home first: use its (complete) tag.
+            return read_mcp_hub_pairing(data_home)
+    except OSError as err:
+        return None, f"cannot create MCP Hub pairing record {path}: {err}"
     finally:
-        os.close(fd)
+        try:
+            os.unlink(candidate)
+        except OSError:
+            pass
     logger.info("[mcp-hub-provider] paired alternate Lens data home %s with tag %s", path.parent, new_tag)
     return new_tag, None
 
@@ -740,6 +763,16 @@ def _extract_bearer(header_value: str | None) -> str | None:
     return token or None
 
 
+def hub_error_code(resp: httpx.Response) -> str | None:
+    """Return the Hub's machine ``code`` from an error body, if any (T-885 Hubs always send one)."""
+    try:
+        data = resp.json()
+    except ValueError:
+        return None
+    code = data.get("code") if isinstance(data, dict) else None
+    return code if isinstance(code, str) and code else None
+
+
 def hub_lifecycle_code(resp: httpx.Response) -> str | None:
     """Return the Hub's lifecycle ``code`` for a 403/409/410 response, or ``None``.
 
@@ -888,7 +921,8 @@ class McpHubProviderHost:
 
     @property
     def held_publisher_locks(self) -> frozenset[str]:
-        """Hub provider ids whose per-(Hub, provider id) publisher lock this host holds."""
+        """Locks this host holds: suffixed Hub provider ids, or ``LEGACY_PUBLISHER_LOCK`` for the
+        default home's per-Hub lock."""
         return frozenset(self._lock_fds)
 
     def hub_provider_id(self, namespace: str) -> str:
@@ -918,13 +952,27 @@ class McpHubProviderHost:
     def _local_namespace(self, hub_provider_id: str) -> str:
         return self._local_namespaces.get(hub_provider_id, hub_provider_id)
 
+    def _lock_key(self, provider_id: str) -> str:
+        """Lock-table key for *provider_id*: one legacy per-Hub lock for all bare ids."""
+        return _LEGACY_LOCK_KEY if self._home_tag is None else provider_id
+
     def _try_hold_publisher_lock(self, provider_id: str) -> bool:
-        """Hold the per-(Hub, provider id) publisher lock for *provider_id* (no-op when disabled)."""
-        if not self._publisher_locks or provider_id in self._lock_fds:
+        """Hold the publisher lock covering *provider_id* (no-op when disabled).
+
+        The default home (bare ids) holds the legacy per-Hub lock ``hub-<hash>.lock`` for its whole
+        publication lifetime, exactly as pre-T-885 Lens does, so an upgraded desktop and a still
+        running older one interlock instead of replacing each other's ``action_board``. A paired
+        alternate home holds one ``hub-<hash>-<id>.lock`` per suffixed id, so it coexists with the
+        desktop and contends only with a twin of the same tag.
+        """
+        key = self._lock_key(provider_id)
+        if not self._publisher_locks or key in self._lock_fds:
             return True
         if self._stopped:
             return False
-        fd = _acquire_publisher_lock(self._state_dir, provider_id=provider_id)
+        fd = _acquire_publisher_lock(
+            self._state_dir, provider_id=None if self._home_tag is None else provider_id
+        )
         if fd is None:
             if provider_id not in self._lock_busy_logged:
                 self._lock_busy_logged.add(provider_id)
@@ -935,7 +983,7 @@ class McpHubProviderHost:
                 )
             return False
         self._lock_busy_logged.discard(provider_id)
-        self._lock_fds[provider_id] = fd
+        self._lock_fds[key] = fd
         return True
 
     def _release_publisher_lock_for(self, provider_id: str) -> None:
@@ -1071,16 +1119,18 @@ class McpHubProviderHost:
                     to_remove.append(self._registrations.pop(provider_id))
         for reg in to_remove:
             await self._teardown_registration(reg, send_unregister=True)
-        for provider_id in list(self._lock_fds):
-            if provider_id not in valid_catalogs:
-                self._release_publisher_lock_for(provider_id)
+        for lock_key in list(self._lock_fds):
+            # The legacy per-Hub lock of the default home is held until stop(), like before T-885.
+            if lock_key != _LEGACY_LOCK_KEY and lock_key not in valid_catalogs:
+                self._release_publisher_lock_for(lock_key)
 
         if not valid_catalogs:
             return True
 
         if discovery is None:
-            # Hub went away (hub.json removed or not ready): drop stale local loops.
-            self._displaced_hub_fingerprints.clear()
+            # Hub went away (hub.json removed or not ready): drop stale local loops. Keep the
+            # displacement witnesses: a missing read is not a new Hub. They are cleared only when
+            # discovery positively shows a different Hub fingerprint (see below).
             stale_regs: list[_ProviderRegistration] = []
             async with self._state_lock:
                 if self._registrations:
@@ -1306,11 +1356,15 @@ class McpHubProviderHost:
             return True
 
         if verdict == "stale" or resp.status_code in _STALE_REGISTRATION_STATUSES:
+            # Never register from catalog settlement: this reply may be late, and by now the
+            # heartbeat or poll may have retired this registration as displaced. Invalidate by
+            # exact registration id only; the next reconcile pass re-registers if, and only if,
+            # this host still has no registration and no same-Hub displacement witness.
             await self._invalidate_registration(
                 reg.provider_id,
                 expected_registration_id=reg.registration_id,
             )
-            return await self._register_provider(discovery, snapshot, tools, digest)
+            return False
 
         logger.warning(
             "[mcp-hub-provider] catalog update %s returned HTTP %s: %s",
@@ -1605,6 +1659,11 @@ class McpHubProviderHost:
             return "displaced"
         if code in (HUB_CODE_LEASE_EXPIRED, HUB_CODE_PROVIDER_OFFLINE):
             return "stale"
+        if hub_error_code(resp) is not None:
+            # A coded Hub that names no lifecycle cause (e.g. a generic ``forbidden``) has not
+            # proven displacement: leave it to the caller's status handling, never the legacy
+            # timing heuristic, which is only for Hubs that send no ``code`` at all.
+            return None
         if self._was_displaced_on_same_hub(reg, resp.status_code):
             return "displaced"
         return None
@@ -1647,15 +1706,19 @@ class McpHubProviderHost:
         return True
 
     async def _retire_displaced_registration(self, reg: _ProviderRegistration) -> None:
-        self._displaced_hub_fingerprints[reg.provider_id] = (
-            reg.hub_base_url,
-            reg.hub_pid,
-            reg.discovery_admin_token,
-        )
         removed: _ProviderRegistration | None = None
         async with self._state_lock:
             current = self._registrations.get(reg.provider_id)
-            if current is not None and current.registration_id == reg.registration_id:
+            if current is not None and current.registration_id != reg.registration_id:
+                # A late displacement verdict for an older registration of ours: this host has
+                # since registered again, so the stamp would wrongly suppress the newer one.
+                return
+            self._displaced_hub_fingerprints[reg.provider_id] = (
+                reg.hub_base_url,
+                reg.hub_pid,
+                reg.discovery_admin_token,
+            )
+            if current is not None:
                 removed = self._registrations.pop(reg.provider_id)
         if removed is not None:
             await self._teardown_registration(removed, send_unregister=False)
@@ -1721,15 +1784,18 @@ class McpHubProviderHost:
 _ACTIVE_HOST: McpHubProviderHost | None = None
 
 
-def resolve_publisher_lock_path(state_dir: Path | None = None, *, provider_id: str) -> Path:
+def resolve_publisher_lock_path(state_dir: Path | None = None, *, provider_id: str | None = None) -> Path:
     """Return the canonical publisher lock path for (*Hub*, *provider_id*).
+
+    ``provider_id=None`` is the legacy per-Hub lock ``hub-<hash>.lock`` that the default home holds
+    for all its bare ids (and that pre-T-885 Lens holds), so old and new desktops interlock.
 
     Keyed by the resolved Hub state directory rather than ``LENS_DATA_HOME`` so parallel Lens
     processes with distinct data roots targeting the same Hub contend on the same lock for the
     same provider id, and by the Hub provider id (T-885) so the desktop's ``action_board`` and a
     paired home's ``action_board_<tag>`` publish side by side without displacing each other.
     """
-    if not _PROVIDER_ID_RE.fullmatch(provider_id):
+    if provider_id is not None and not _PROVIDER_ID_RE.fullmatch(provider_id):
         raise ValueError(f"invalid Hub provider id {provider_id!r}")
     canonical_hub = resolve_hub_state_dir(state_dir).resolve()
     hub_key = hashlib.sha256(str(canonical_hub).encode("utf-8")).hexdigest()[:24]
@@ -1738,10 +1804,12 @@ def resolve_publisher_lock_path(state_dir: Path | None = None, *, provider_id: s
         lock_root = Path(os.path.expanduser(lock_root_env))
     else:
         lock_root = Path.home() / ".cache" / APPSPACE_NAME / "mcp-hub-locks"
+    if provider_id is None:
+        return lock_root / f"hub-{hub_key}.lock"
     return lock_root / f"hub-{hub_key}-{provider_id}.lock"
 
 
-def _acquire_publisher_lock(state_dir: Path | None = None, *, provider_id: str) -> int | None:
+def _acquire_publisher_lock(state_dir: Path | None = None, *, provider_id: str | None = None) -> int | None:
     """Acquire a non-blocking exclusive lock for (canonical MCP Hub state dir, *provider_id*).
 
     Two Lens processes (even with distinct ``LENS_DATA_HOME`` or ``XDG_DATA_HOME`` roots) that

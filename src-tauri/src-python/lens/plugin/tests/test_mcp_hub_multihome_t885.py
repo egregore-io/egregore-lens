@@ -6,8 +6,9 @@
    heuristic still decides.
 2. Option A for several Lens data homes on one Hub: the canonical default data home publishes
    bare ``action_board``; an explicitly paired alternate data home publishes only
-   ``action_board_<tag>``; an unpaired alternate home does not publish. Publisher locks are keyed
-   by (Hub, provider id), so the desktop and a paired home hold theirs side by side.
+   ``action_board_<tag>``; an unpaired alternate home does not publish. The default home keeps the
+   legacy per-Hub publisher lock (so it interlocks with a pre-T-885 desktop); a paired home holds
+   a per-(Hub, provider id) lock, so the desktop and a paired home publish side by side.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ import pytest
 
 import lens.plugin.mcp_hub_provider as provider_mod
 from lens.plugin.mcp_hub_provider import (
+    LEGACY_PUBLISHER_LOCK,
     MCP_HUB_PAIRING_FILENAME,
     McpHubProviderHost,
     check_mcp_hub_publish_eligibility,
@@ -61,9 +63,25 @@ class CodedFakeHub(FakeMcpHub):
         super().__init__(**kwargs)
         self.heartbeat_reply: dict[str, tuple[int, dict[str, Any]]] = {}
         self.poll_reply: dict[str, tuple[int, dict[str, Any]]] = {}
+        # Hold the next catalog PUT until catalog_gate is set, then answer catalog_reply.
+        self.catalog_gate: asyncio.Event | None = None
+        self.catalog_started = asyncio.Event()
+        self.catalog_reply: tuple[int, dict[str, Any]] | None = None
 
     async def handle(self, request: httpx.Request) -> httpx.Response:
         parts = [p for p in request.url.path.split("/") if p]
+        if (
+            request.method == "PUT"
+            and parts[-1:] == ["catalog"]
+            and self.catalog_gate is not None
+            and self.catalog_reply is not None
+        ):
+            gate, reply = self.catalog_gate, self.catalog_reply
+            self.catalog_gate = None
+            self.catalog_reply = None
+            self.catalog_started.set()
+            await gate.wait()
+            return httpx.Response(reply[0], json=reply[1])
         if request.method == "POST" and len(parts) >= 3 and parts[0] == "providers":
             pid = parts[1]
             if parts[2] == "heartbeat" and pid in self.heartbeat_reply:
@@ -306,7 +324,7 @@ async def test_default_data_home_publishes_bare_action_board_and_ignores_pairing
         assert host is not None and host.home_tag is None
         assert await _wait_for(lambda: "action_board" in hub.providers)
         assert sorted(hub.providers) == ["action_board"]
-        assert host.held_publisher_locks == frozenset({"action_board"})
+        assert host.held_publisher_locks == frozenset({LEGACY_PUBLISHER_LOCK})
     finally:
         await stop_mcp_hub_providers()
         await client.aclose()
@@ -450,7 +468,7 @@ async def test_desktop_and_paired_home_hold_their_own_locks_and_publish_side_by_
         assert await _wait_for(
             lambda: "action_board" in hub.providers and "action_board_ab12cd34" in hub.providers
         )
-        assert desktop.held_publisher_locks == frozenset({"action_board"})
+        assert desktop.held_publisher_locks == frozenset({LEGACY_PUBLISHER_LOCK})
         assert paired.held_publisher_locks == frozenset({"action_board_ab12cd34"})
         desktop_reg = hub.providers["action_board"]["registrationId"]
         paired_reg = hub.providers["action_board_ab12cd34"]["registrationId"]
@@ -532,3 +550,243 @@ async def test_suffix_that_pushes_a_wire_name_over_64_keeps_that_tool_local(
         "n" * 25: ["ok"],
     }
     assert await registered("ab12cd34") == {"action_board_ab12cd34": ["list_items"]}
+
+
+# ---------------------------------------------------------------------------
+# Bob hold on 4c503325: late catalog replies, legacy lock interlock, pairing publish
+# ---------------------------------------------------------------------------
+
+
+def _change_catalog(registry: PluginToolRegistry, description: str) -> None:
+    tool = registry._tools["action_board__list_items"]
+    registry._tools["action_board__list_items"] = type(tool)(**{**tool.__dict__, "description": description})
+    registry._notify_list_changed()
+
+
+@pytest.mark.asyncio
+async def test_late_stale_catalog_reply_after_replacement_never_registers_again(
+    tmp_path: Path,
+    action_board_registry: PluginToolRegistry,
+) -> None:
+    state_dir = tmp_path / "hub-late-catalog"
+    base_url = "http://127.0.0.1:4220"
+    _write_hub_state(state_dir, admin_base_url=base_url, admin_token="adm_lc", pid=9301)
+    hub = CodedFakeHub(base_url=base_url, admin_token="adm_lc")
+    client = httpx.AsyncClient(transport=httpx.MockTransport(hub.handle), trust_env=False)
+    host = _host(action_board_registry, state_dir, client)
+    try:
+        host.start()
+        assert await _wait_for(lambda: "action_board" in host.active_registrations)
+        # Hold the catalog reply; it will come back typed lease_expired, late.
+        gate = asyncio.Event()
+        hub.catalog_gate = gate
+        hub.catalog_reply = (410, {"error": "provider 'action_board' is offline: lease expired", "code": "lease_expired"})
+        _change_catalog(action_board_registry, "late catalog reply")
+        await asyncio.wait_for(hub.catalog_started.wait(), timeout=2.0)
+
+        # Meanwhile another publisher replaces the registration on the same live Hub, and the
+        # heartbeat learns it first.
+        hub.providers["action_board"]["registrationId"] = "reg_successor"
+        hub.providers["action_board"]["providerToken"] = "nxprov_successor"
+        hub.heartbeat_reply["action_board"] = (
+            403,
+            {"error": "provider token belongs to a replaced registration", "code": "registration_replaced"},
+        )
+        assert await _wait_for(lambda: "action_board" not in host.active_registrations)
+
+        gate.set()  # the held stale catalog reply settles now
+        await asyncio.sleep(0.3)
+        assert len(hub.register_calls) == 1, "the retired owner must not POST a fresh registration"
+        assert hub.providers["action_board"]["registrationId"] == "reg_successor"
+
+        # A temporary discovery outage is not a new Hub: the same fingerprint coming back keeps
+        # the retirement witness.
+        hub_json = state_dir / "hub.json"
+        saved = hub_json.read_text(encoding="utf-8")
+        hub_json.unlink()
+        host._wake_event.set()
+        await asyncio.sleep(0.2)
+        hub_json.write_text(saved, encoding="utf-8")
+        host._wake_event.set()
+        await asyncio.sleep(0.3)
+        assert len(hub.register_calls) == 1
+        assert hub.providers["action_board"]["registrationId"] == "reg_successor"
+        assert host.active_registrations == {}
+    finally:
+        await host.stop()
+        await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_late_stale_catalog_reply_under_a_restarted_hub_registers_on_the_new_hub(
+    tmp_path: Path,
+    action_board_registry: PluginToolRegistry,
+) -> None:
+    state_dir = tmp_path / "hub-restart-catalog"
+    base_url = "http://127.0.0.1:4221"
+    _write_hub_state(state_dir, admin_base_url=base_url, admin_token="adm_r1", pid=9302)
+    hub = CodedFakeHub(base_url=base_url, admin_token="adm_r1")
+    client = httpx.AsyncClient(transport=httpx.MockTransport(hub.handle), trust_env=False)
+    host = _host(action_board_registry, state_dir, client, heartbeat_interval_sec=5.0)
+    try:
+        host.start()
+        assert await _wait_for(lambda: "action_board" in host.active_registrations)
+        gate = asyncio.Event()
+        hub.catalog_gate = gate
+        hub.catalog_reply = (410, {"error": "provider 'action_board' is offline: lease expired", "code": "lease_expired"})
+        _change_catalog(action_board_registry, "restart catalog reply")
+        await asyncio.wait_for(hub.catalog_started.wait(), timeout=2.0)
+
+        # The Hub genuinely restarts (new URL, admin token, pid) while the reply is held.
+        new_url = "http://127.0.0.1:4222"
+        hub.reset_for_restart(base_url=new_url, admin_token="adm_r2")
+        _write_hub_state(state_dir, admin_base_url=new_url, admin_token="adm_r2", pid=9303)
+        gate.set()
+
+        assert await _wait_for(lambda: "action_board" in hub.providers)
+        assert await _wait_for(lambda: "action_board" in host.active_registrations)
+        assert host._registrations["action_board"].hub_base_url == new_url
+        assert len(hub.register_calls) == 2
+    finally:
+        await host.stop()
+        await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_coded_generic_forbidden_is_not_taken_as_displacement(
+    tmp_path: Path,
+    action_board_registry: PluginToolRegistry,
+) -> None:
+    state_dir = tmp_path / "hub-forbidden"
+    base_url = "http://127.0.0.1:4223"
+    _write_hub_state(state_dir, admin_base_url=base_url, admin_token="adm_f", pid=9304)
+    hub = CodedFakeHub(base_url=base_url, admin_token="adm_f")
+    client = httpx.AsyncClient(transport=httpx.MockTransport(hub.handle), trust_env=False)
+    host = _host(action_board_registry, state_dir, client)
+    try:
+        host.start()
+        assert await _wait_for(lambda: "action_board" in host.active_registrations)
+        reg_id = host.active_registrations["action_board"]
+        # Same live Hub, fresh lease: the no-code fallback would call a 403 displacement.
+        hub.heartbeat_reply["action_board"] = (403, {"error": "invalid provider or admin bearer token", "code": "forbidden"})
+        assert await _wait_for(lambda: "action_board" not in hub.heartbeat_reply), "the coded 403 was delivered"
+        await asyncio.sleep(0.2)
+        assert host.active_registrations.get("action_board") == reg_id
+        assert "action_board" not in host._displaced_hub_fingerprints
+        assert len(hub.register_calls) == 1
+    finally:
+        await host.stop()
+        await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_new_default_interlocks_with_a_pre_t885_desktop_on_the_legacy_lock(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    action_board_registry: PluginToolRegistry,
+) -> None:
+    _isolate_env(monkeypatch, tmp_path)
+    state_dir = tmp_path / "upgrade-hub"
+    base_url = "http://127.0.0.1:4224"
+    _write_hub_state(state_dir, admin_base_url=base_url, admin_token="adm_u", pid=9305)
+    hub = FakeMcpHub(base_url=base_url, admin_token="adm_u")
+    client = httpx.AsyncClient(transport=httpx.MockTransport(hub.handle), trust_env=False)
+
+    # The installed (pre-T-885) desktop holds hub-<hash>.lock and owns bare action_board.
+    legacy_path = provider_mod.resolve_publisher_lock_path(state_dir)
+    assert legacy_path.name.startswith("hub-") and legacy_path.name.count("-") == 1
+    legacy_fd = provider_mod._acquire_publisher_lock(state_dir)
+    assert legacy_fd is not None
+    hub.providers["action_board"] = {"providerId": "action_board", "registrationId": "reg_old", "providerToken": "nxprov_old"}
+
+    desktop = _host(action_board_registry, state_dir, client, publisher_locks=True)
+    paired = _host(action_board_registry, state_dir, client, publisher_locks=True, home_tag="ab12cd34")
+    try:
+        desktop.start()
+        paired.start()
+        assert await _wait_for(lambda: "action_board_ab12cd34" in hub.providers)
+        await asyncio.sleep(0.3)
+        assert [c["providerId"] for c in hub.register_calls] == ["action_board_ab12cd34"]
+        assert hub.providers["action_board"]["registrationId"] == "reg_old"
+        assert desktop.held_publisher_locks == frozenset()
+        assert desktop.active_registrations == {}
+        assert paired.held_publisher_locks == frozenset({"action_board_ab12cd34"})
+
+        # The old desktop quits (its registration goes with it): the new default takes the
+        # legacy lock and publishes bare action_board.
+        hub.providers.pop("action_board")
+        provider_mod._release_lock_fd(legacy_fd)
+        legacy_fd = None
+        assert await _wait_for(lambda: desktop.held_publisher_locks == frozenset({LEGACY_PUBLISHER_LOCK}))
+        assert await _wait_for(lambda: "action_board" in desktop.active_registrations)
+    finally:
+        if legacy_fd is not None:
+            provider_mod._release_lock_fd(legacy_fd)
+        for host in (paired, desktop):
+            if not host._stopped:
+                await host.stop()
+        await client.aclose()
+
+
+def test_racing_first_pairing_publishes_one_complete_record(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _isolate_env(monkeypatch, tmp_path)
+    home = tmp_path / "race-home"
+    home.mkdir()
+    calls: list[int] = []
+
+    def gen() -> str:
+        calls.append(1)
+        if len(calls) == 1:
+            # Another process completes its pairing between our read and our publish.
+            assert ensure_mcp_hub_pairing(home) == ("winner01", None)
+            return "loser002"
+        return "winner01"
+
+    monkeypatch.setattr(provider_mod, "_generate_home_tag", gen)
+    assert ensure_mcp_hub_pairing(home) == ("winner01", None)
+    assert sorted(p.name for p in home.iterdir()) == [MCP_HUB_PAIRING_FILENAME], "no candidate left behind"
+    assert read_mcp_hub_pairing(home) == ("winner01", None)
+
+
+def test_concurrent_first_pairings_agree_on_one_tag(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+
+    _isolate_env(monkeypatch, tmp_path)
+    home = tmp_path / "threads-home"
+    home.mkdir()
+    barrier = threading.Barrier(8)
+    results: list[tuple[str | None, str | None]] = []
+    lock = threading.Lock()
+
+    def worker() -> None:
+        barrier.wait()
+        result = ensure_mcp_hub_pairing(home)
+        with lock:
+            results.append(result)
+
+    threads = [threading.Thread(target=worker) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    tags = {tag for tag, _issue in results}
+    assert len(results) == 8 and all(issue is None for _tag, issue in results)
+    assert len(tags) == 1 and None not in tags
+    assert sorted(p.name for p in home.iterdir()) == [MCP_HUB_PAIRING_FILENAME]
+
+
+def test_interrupted_pairing_write_leaves_no_final_record(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _isolate_env(monkeypatch, tmp_path)
+    home = tmp_path / "interrupted-home"
+    home.mkdir()
+
+    def boom(_fd: int) -> None:
+        raise OSError(5, "simulated I/O error")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(provider_mod.os, "fsync", boom)
+        tag, issue = ensure_mcp_hub_pairing(home)
+    assert tag is None and issue is not None
+    assert list(home.iterdir()) == [], "neither a final record nor a candidate is left"
+    tag, issue = ensure_mcp_hub_pairing(home)
+    assert issue is None and tag is not None

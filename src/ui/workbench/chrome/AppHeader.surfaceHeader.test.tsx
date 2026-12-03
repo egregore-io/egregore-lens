@@ -324,3 +324,56 @@ describe("T-883: a split main keeps its panes' row buttons pressable", () => {
   });
 });
 
+
+describe("T-949: the header's rail edge lets real presses reach the left rail's spine", () => {
+  it("makes the start edge slot (over the spine's Projects button) no window-drag area, with or without a main surface", async () => {
+    const extension = registerBundledExtension(
+      { id: "lens.t949.main", name: "T949", description: "d", status: "installed", Icon },
+      (host) => {
+        host.surfaces.register({
+          id: "page",
+          label: "Page",
+          description: "d",
+          preferredChrome: "main",
+          preferredSlot: "main",
+          headerInset: "offset",
+          Render: () => <div>page body</div>,
+        });
+      },
+      { source: "manifest" },
+    );
+    registered.push(extension);
+    let probe: Probe | null = null;
+    const view = render(
+      <Shell onProbe={(next) => { probe = next; }}>
+        <AppHeader />
+      </Shell>,
+    );
+    const startSlots = () =>
+      Array.from(
+        view.container.querySelectorAll<HTMLElement>(".lens-header-edge-slot-start"),
+      );
+    const expectNoDragOverRail = () => {
+      const slots = startSlots();
+      expect(slots.length).toBeGreaterThan(0);
+      for (const slot of slots) {
+        // The slot is inside the header's drag region; only its own no-drag
+        // marking keeps the OS from taking presses over the spine.
+        expect(slot.closest("[data-tauri-drag-region]")).not.toBeNull();
+        expect(slot.hasAttribute("data-no-drag")).toBe(true);
+      }
+    };
+    expectNoDragOverRail();
+    const [input] = buildExtensionSurfaceOpenInputs({
+      extensionId: extension.id,
+      surfaceId: "page",
+      params: {},
+      regionAffinity: "main",
+    });
+    act(() => { probe!.layout.openSurface({ ...input!, navProvenance: markNavDriven("to") }); });
+    await waitFor(() =>
+      expect(probe!.layout.state.regions.main.activeSurfaceId).toBeTruthy(),
+    );
+    expectNoDragOverRail();
+  });
+});

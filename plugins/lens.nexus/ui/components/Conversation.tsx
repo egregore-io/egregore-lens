@@ -2838,6 +2838,7 @@ function makeLiveConversation(ui: NexusUi) {
       [compactionLive, linkedSourceBlocked, mode, sessionLaneKey, streamSnapshot, ui],
     );
 
+    const lifecycleResumeButtonRef = useRef<HTMLButtonElement | null>(null);
     const [dismissedBanners, setDismissedBanners] = useState<Set<string>>(() => new Set());
     const dismissBannerKeys = useCallback((keys: readonly string[]) => {
       if (!keys.length) return;
@@ -3112,16 +3113,29 @@ function makeLiveConversation(ui: NexusUi) {
       const showResume = Boolean(
         !showStop && canLifecycleControl && sessionLifecycleAvail?.canResume,
       );
+      const isOperatorStoppedFallback = Boolean(
+        sessionLifecycleAvail?.isOperatorStopped &&
+          activeLifecycleDismissKey &&
+          dismissedBanners.has(activeLifecycleDismissKey),
+      );
+      const effectiveLifecycleText = isOperatorStoppedFallback
+        ? "Stopped by operator"
+        : lifecycleText;
+      const effectiveLifecycleTone = isOperatorStoppedFallback
+        ? "done"
+        : lifecycleTone;
       bannerCandidates.push({
         id: "lifecycle",
         kind: "lifecycle",
         dedupeGroup: "lifecycle",
-        text: lifecycleText,
-        tone: lifecycleTone,
+        text: effectiveLifecycleText,
+        tone: effectiveLifecycleTone,
         showStop,
         showResume,
-        ...(activeLifecycleDismissKey ? { dismissKey: activeLifecycleDismissKey } : {}),
-        fullText: lifecycleText,
+        ...(!isOperatorStoppedFallback && activeLifecycleDismissKey
+          ? { dismissKey: activeLifecycleDismissKey }
+          : {}),
+        fullText: effectiveLifecycleText,
         priority: 25,
       });
     }
@@ -3317,6 +3331,7 @@ function makeLiveConversation(ui: NexusUi) {
                                     </button>
                                   ) : banner.showResume && sessionAuthority && typeof ui.runAgentLifecycleAction === "function" ? (
                                     <button
+                                      ref={lifecycleResumeButtonRef}
                                       type="button"
                                       onClick={() => {
                                         const targetMember = laneMember ?? {
@@ -3342,7 +3357,16 @@ function makeLiveConversation(ui: NexusUi) {
                                           ? "Dismiss lifecycle error"
                                           : "Dismiss lifecycle notice"
                                       }
-                                      onClick={() => dismissBannerKeys(dismissKeys)}
+                                      onClick={(event) => {
+                                        const restoreFocusToResume =
+                                          document.activeElement === event.currentTarget &&
+                                          Boolean(sessionLifecycleAvail?.isOperatorStopped) &&
+                                          Boolean(banner.showResume);
+                                        dismissBannerKeys(dismissKeys);
+                                        if (restoreFocusToResume) {
+                                          lifecycleResumeButtonRef.current?.focus();
+                                        }
+                                      }}
                                     >
                                       Dismiss
                                     </button>

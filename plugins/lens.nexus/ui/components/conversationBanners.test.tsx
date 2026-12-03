@@ -1024,7 +1024,7 @@ describe("T-631 complete dismiss, deduplication, and non-clipping contracts", ()
     spy.mockRestore();
   });
 
-  it("dismisses lifecycle error banners even while operator-stopped and reappears on a new attempt", async () => {
+  it("keeps operator-stopped status and Resume control intact when dismissing a failed Resume error and reappears on a new attempt", async () => {
     const mounted = await mountConversation({
       lifecycle: { id: `ri_${"c".repeat(64)}`, startedAt: 200 },
     });
@@ -1045,7 +1045,7 @@ describe("T-631 complete dismiss, deduplication, and non-clipping contracts", ()
           commandId: "cmd-1",
           receiptStatus: "error",
           phase: "failed",
-          reason: "resume_failed",
+          reason: null,
           revision: 1,
           submitting: false,
           error: "daemon unavailable",
@@ -1056,6 +1056,9 @@ describe("T-631 complete dismiss, deduplication, and non-clipping contracts", ()
     const opSpy = vi
       .spyOn(mounted.ui, "getAgentLifecycleSnapshot")
       .mockImplementation(() => currentOps);
+    const resumeSpy = vi
+      .spyOn(mounted.ui, "runAgentLifecycleAction")
+      .mockResolvedValue(null);
     const storeSnapshot = mounted.ui.store.getSnapshot();
     const stoppedStoreSnapshot = {
       ...storeSnapshot,
@@ -1067,6 +1070,7 @@ describe("T-631 complete dismiss, deduplication, and non-clipping contracts", ()
           presence: "offline" as const,
           harness: "claude" as const,
           stoppedAt: 150,
+          supervisionReport: { state: "disabled", reason: "operator_stop" },
         },
       ],
     };
@@ -1086,16 +1090,40 @@ describe("T-631 complete dismiss, deduplication, and non-clipping contracts", ()
 
     const banner = screen.getByTestId("nexus-session-lifecycle-banner");
     expect(banner.getAttribute("role")).toBe("alert");
+    expect(banner.textContent).toContain("Resume failed: daemon unavailable");
     expect(banner.querySelector(".nx-banner-body")).not.toBeNull();
     expect(banner.querySelector(".nx-banner-actions")).not.toBeNull();
     const dismissBtn = within(banner).getByRole("button", {
       name: "Dismiss lifecycle error",
     });
     expect(dismissBtn.getAttribute("type")).toBe("button");
+    const resumeBtnBefore = within(banner).getByRole("button", { name: "Resume" });
+    expect(resumeBtnBefore).toBeTruthy();
+    dismissBtn.focus();
     fireEvent.click(dismissBtn);
-    expect(screen.queryByTestId("nexus-session-lifecycle-banner")).toBeNull();
 
-    // New lifecycle operation re-surfaces the banner.
+    expect(screen.queryByText(/daemon unavailable/i)).toBeNull();
+    expect(screen.queryByText(/Resume failed/i)).toBeNull();
+    const fallbackBanner = screen.getByTestId("nexus-session-lifecycle-banner");
+    expect(fallbackBanner.getAttribute("role")).toBe("status");
+    expect(fallbackBanner.getAttribute("data-tone")).toBe("done");
+    expect(fallbackBanner.textContent).toContain("Stopped by operator");
+    expect(
+      within(fallbackBanner).queryByRole("button", { name: "Dismiss lifecycle error" }),
+    ).toBeNull();
+    const resumeBtnAfter = within(fallbackBanner).getByRole("button", { name: "Resume" });
+    expect(resumeBtnAfter).toBeTruthy();
+    expect(document.activeElement).toBe(resumeBtnAfter);
+
+    // Clicking Resume after dismissing the prior error still triggers a fresh Resume action.
+    fireEvent.click(resumeBtnAfter);
+    expect(resumeSpy).toHaveBeenCalledTimes(1);
+    expect(resumeSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ agentId: authority.agentId, sessionId: authority.sessionId }),
+      "resume",
+    );
+
+    // New failed Resume lifecycle operation re-surfaces the error banner cleanly.
     currentOps = new Map([
       [
         targetKey,
@@ -1108,7 +1136,7 @@ describe("T-631 complete dismiss, deduplication, and non-clipping contracts", ()
           commandId: "cmd-2",
           receiptStatus: "error",
           phase: "failed",
-          reason: "resume_failed",
+          reason: null,
           revision: 1,
           submitting: false,
           error: "daemon unavailable",
@@ -1124,7 +1152,117 @@ describe("T-631 complete dismiss, deduplication, and non-clipping contracts", ()
       />,
     );
     await act(async () => {});
-    expect(screen.getByTestId("nexus-session-lifecycle-banner")).toBeTruthy();
+    const resurfaced = screen.getByTestId("nexus-session-lifecycle-banner");
+    expect(resurfaced.getAttribute("role")).toBe("alert");
+    expect(resurfaced.textContent).toContain("Resume failed: daemon unavailable");
+    expect(within(resurfaced).getByRole("button", { name: "Resume" })).toBeTruthy();
+    expect(
+      within(resurfaced).getByRole("button", { name: "Dismiss lifecycle error" }),
+    ).toBeTruthy();
+
+    opSpy.mockRestore();
+    resumeSpy.mockRestore();
+    storeSpy.mockRestore();
+  });
+
+  it("fully dismisses non-operator-stopped lifecycle error banners and reappears on a new attempt", async () => {
+    const mounted = await mountConversation({
+      lifecycle: { id: `ri_${"d".repeat(64)}`, startedAt: 200 },
+    });
+    const targetKey = agentLifecycleTargetKey(
+      "http://gateway",
+      authority.agentId,
+      authority.sessionId,
+    );
+    let currentOps: ReadonlyMap<string, AgentLifecycleOperation> = new Map([
+      [
+        targetKey,
+        {
+          gatewayUrl: "http://gateway",
+          agentId: authority.agentId,
+          sessionId: authority.sessionId,
+          action: "restart",
+          idempotencyKey: "idem-restart-1",
+          commandId: "cmd-r-1",
+          receiptStatus: "error",
+          phase: "failed",
+          reason: null,
+          revision: 1,
+          submitting: false,
+          error: "restart rejected",
+          updatedAt: 100,
+        },
+      ],
+    ]);
+    const opSpy = vi
+      .spyOn(mounted.ui, "getAgentLifecycleSnapshot")
+      .mockImplementation(() => currentOps);
+    const storeSnapshot = mounted.ui.store.getSnapshot();
+    const liveStoreSnapshot = {
+      ...storeSnapshot,
+      runtimes: [
+        {
+          agentId: authority.agentId,
+          runtimeId: authority.sessionId,
+          active: true,
+          presence: "online" as const,
+          harness: "claude" as const,
+        },
+      ],
+    };
+    const storeSpy = vi
+      .spyOn(mounted.ui.store, "getSnapshot")
+      .mockReturnValue(liveStoreSnapshot);
+
+    const Conversation = makeConversation(mounted.ui);
+    mounted.view.rerender(
+      <Conversation
+        params={{ mode: "session", target: "one", ...authority }}
+        active
+        updateParams={() => {}}
+      />,
+    );
+    await act(async () => {});
+
+    const banner = screen.getByTestId("nexus-session-lifecycle-banner");
+    expect(banner.getAttribute("role")).toBe("alert");
+    expect(banner.textContent).toContain("Restart failed: restart rejected");
+    fireEvent.click(
+      within(banner).getByRole("button", { name: "Dismiss lifecycle error" }),
+    );
+    expect(screen.queryByTestId("nexus-session-lifecycle-banner")).toBeNull();
+
+    currentOps = new Map([
+      [
+        targetKey,
+        {
+          gatewayUrl: "http://gateway",
+          agentId: authority.agentId,
+          sessionId: authority.sessionId,
+          action: "restart",
+          idempotencyKey: "idem-restart-2",
+          commandId: "cmd-r-2",
+          receiptStatus: "error",
+          phase: "failed",
+          reason: null,
+          revision: 1,
+          submitting: false,
+          error: "restart rejected",
+          updatedAt: 200,
+        },
+      ],
+    ]);
+    mounted.view.rerender(
+      <Conversation
+        params={{ mode: "session", target: "one", ...authority }}
+        active
+        updateParams={() => {}}
+      />,
+    );
+    await act(async () => {});
+    expect(screen.getByTestId("nexus-session-lifecycle-banner").textContent).toContain(
+      "Restart failed: restart rejected",
+    );
 
     opSpy.mockRestore();
     storeSpy.mockRestore();

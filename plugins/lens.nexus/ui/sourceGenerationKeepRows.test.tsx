@@ -42,7 +42,9 @@ function harness() {
     if (verb === "members") return { members: [{ name: "one", agentId: binding.agentId, sessionId: binding.sessionId, presence: "online", agent: "claude" }] };
     if (verb === "threads") return { threads: [] };
     if (verb === "runtimes") return { runtimes: [] };
-    if (verb === "observe_tail") return { events: [{ id: "live", occurrenceId: "live-aggregate", messageId: "native", role: "agent", when: 1, text: "live reply" }],
+    if (verb === "observe_tail") return { events: [{ id: "live", occurrenceId: "live-aggregate", messageId: "native", role: "agent", when: 1, text: "live reply" },
+      ...(state.observeGeneration === "g1" ? [] : [{ id: `live-${state.observeGeneration}`, occurrenceId: `live-${state.observeGeneration}`,
+        messageId: `native-${state.observeGeneration}`, role: "agent", when: 2, text: `reply under ${state.observeGeneration}` }])],
       turnActive: false, sourceGeneration: state.observeGeneration };
     if (verb === "session_transcript") {
       if (args?.direction === "before" && args.anchorRowId && state.earlier) {
@@ -104,19 +106,40 @@ it("status-first rotation (g1 -> g2, same proven viewer, no outage) keeps rows a
   release();
 });
 
-it("observe-first rotation, with Earl's exact discarded read, keeps rows quietly; status then agrees", async () => {
+it("observe-first rotation hides the lanes until a g2 status proves the same viewer, then the poll refills them", async () => {
   const { state, fail, ui } = make();
   const { key, errors, release } = await hydrate(ui);
   state.observeGeneration = "g2";
   state.historyError = "nexus.session_transcript: Gateway source scope changed; discard stale read";
   await expect(ui.refreshSessionDelta("one", authority)).resolves.toBeUndefined();
-  expect(rows(ui, key)).toEqual(expect.arrayContaining(HELD));
+  // Unproved g2: nothing of the previous view is shown, and nothing read under g2 settles.
+  expect(rows(ui, key)).toEqual([]);
+  // Status proves g2 for the same viewer: the 2 s history poll re-reads, no manual refresh.
   state.statusGeneration = "g2";
   await ui.store.refresh();
-  expect(rows(ui, key)).toEqual(expect.arrayContaining(HELD));
+  await vi.waitFor(() => expect(rows(ui, key)).toEqual(expect.arrayContaining(HELD)), { timeout: 8_000, interval: 50 });
   expect(errors.filter((detail) => detail !== null)).toEqual([]);
   expect(fail).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
     message: expect.stringContaining("discard stale read") }));
+  release();
+}, 15_000);
+
+it("Bob's control: observe g2 arrives while the g2 status (held back) names another viewer: A's rows never show under g2", async () => {
+  const { state, ui } = make();
+  const { key, release } = await hydrate(ui);
+  // g2 reaches the lane before its status; status is still g1/A.
+  state.observeGeneration = "g2";
+  await ui.refreshSessionDelta("one", authority).catch(() => undefined);
+  expect(rows(ui, key)).toEqual([]);
+  expect(rows(ui, key)).not.toContain("live-g2");
+  // A poll under unproved g2 still settles nothing.
+  await ui.refreshSessionDelta("one", authority).catch(() => undefined);
+  expect(rows(ui, key)).toEqual([]);
+  // The held-back status arrives: g2 belongs to viewer B. A's rows stay gone.
+  state.operator = "viewer-b";
+  state.statusGeneration = "g2";
+  await ui.store.refresh();
+  expect(rows(ui, key).filter((id) => HELD.includes(id) && id !== "live-aggregate")).toEqual([]);
   release();
 });
 

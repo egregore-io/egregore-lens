@@ -463,6 +463,9 @@ export class NexusUi {
   /** T-967: the positively proven viewer key (provenViewerKey of the last published viewer)
    * that the held rows were read under. null = unknown: a rotation then clears, as before. */
   private retainedViewerIdentity: string | null = null;
+  /** T-967: a source generation first seen in a read result, before any status proved its
+   * viewer. Its results are discarded until a status for it is published. */
+  private awaitingGenerationProof: string | null = null;
   private readonly observedLiveAnchors = new Map<
     string,
     { tailRevision: string; toolIds: ReadonlySet<string>; userIds: ReadonlySet<string> }
@@ -724,28 +727,57 @@ export class NexusUi {
       result && typeof result === "object" && "sourceGeneration" in result
         ? result.sourceGeneration
         : null;
+    // T-967: while a generation that arrived ahead of its status awaits proof, NO session read
+    // settles (whether or not its result names a generation): the poll re-reads once status
+    // proves the viewer, so nothing read now lands in the previous viewer's lanes.
+    if (this.awaitingGenerationProof !== null && (typeof source !== "string" || source === this.awaitingGenerationProof
+      || source === this.sessionSourceGeneration)) {
+      throw new Error("Session authentication source changed during read");
+    }
     if (typeof source === "string" && source.length > 0) {
       if (this.sessionSourceGeneration !== source) {
+        let concealed = false;
         if (this.sessionSourceGeneration !== null) {
           clearPeerLinksCache();
           this.historySourceEpoch = {};
           this.pruneExpiredUnretainedSessions();
           // (The first generation learned is not a change.)
+          const published = this.store.getSnapshot().status;
           const identity = provenViewerKey(this.store.cacheAuthority);
-          if (identity !== null && identity === this.retainedViewerIdentity) {
-            // T-967: same Gateway (checked above) and the same proven viewer. The backend only
-            // rotated its credential generation (its auth scope re-resolved, e.g. after a
-            // Gateway restart). Retire every in-flight read, but keep the rows each lane holds
-            // and re-read; wiping them here emptied Earl's lanes. A real viewer or Gateway
-            // change still clears through the status path (previewRetired) and login.
+          if (
+            published?.sourceGeneration?.trim() === source &&
+            identity !== null && identity === this.retainedViewerIdentity
+          ) {
+            // T-967: the status already published for THIS generation names the same proven
+            // viewer on the same Gateway (checked above): only the backend's credential
+            // generation rotated. Retire every in-flight read, keep the rows, re-read.
             this.retireSessionReadsKeepRows();
           } else {
-            // Another viewer (or none proven): nothing a lane holds belongs to it.
+            // Not (yet) proven for this generation: hide every lane now (the kept cache and the
+            // Gateway history are untouched) and wait for status. Same proven viewer: the poll
+            // re-reads; another or unknown viewer: the status path keeps them cleared.
             this.clearKeptSessions();
             this.channelLanes.clear();
+            // A backend whose status advertises no generation can never prove one: the lanes
+            // are cleared (base behaviour) and reads continue. Otherwise wait for the proof.
+            if (published?.sourceGeneration?.trim()) {
+              this.awaitingGenerationProof = source;
+              concealed = true;
+              void this.store.refresh();
+            }
           }
           this.scheduleGatewayHistoryPoll();
           this.sessionAuthFenceEpoch = {};
+        }
+        if (concealed) {
+          this.sessionStream.invalidateCallerCorrelations();
+          this.sessionModels.invalidateCallerCorrelations();
+          this.sessionSourceEpoch = {};
+          this.pendingSessionMutations = [];
+          this.nativeQueueReconcileMisses.clear();
+          this.nativeQueueReconcileInFlight.clear();
+          this.sessionSourceGeneration = source;
+          throw new Error("Session authentication source changed during read");
         }
         this.sessionStream.invalidateCallerCorrelations();
         this.sessionModels.invalidateCallerCorrelations();
@@ -988,6 +1020,13 @@ export class NexusUi {
       if (status || publishedEpoch !== undefined) publishedEpoch = sourceEpoch;
       // The identity later rotations are compared against; offline keeps the last proven one.
       if (!gatewayOffline) this.retainedViewerIdentity = nextIdentity;
+      // A published status for the awaited generation ends the concealment. The epoch path above
+      // has already kept (same proven viewer) or cleared (otherwise) the lanes; re-read them.
+      if (this.awaitingGenerationProof !== null && status?.connected === true &&
+          nextSourceGeneration === this.awaitingGenerationProof) {
+        this.awaitingGenerationProof = null;
+        this.scheduleGatewayHistoryPoll();
+      }
       previousViewer = viewer ?? null;
       if (status?.connected === true) previousSourceGeneration = nextSourceGeneration;
       wasOffline = Boolean(gatewayOffline);
@@ -2980,6 +3019,8 @@ export class NexusUi {
   /** Retire in-flight history reads and tail tokens; rows, cursors and kept caches stay. */
   private retireSessionReadsKeepRows(): void {
     this.sessionBootstraps.clear();
+    // In-flight kept-cache restores are reads too: their completion checks map ownership.
+    this.keptSessionLoads.clear();
     // A retired earlier-page read can no longer release its own loading flag (its finally
     // checks map ownership), so release it here; a successor sets its own afterwards.
     for (const laneKey of this.sessionPageLoads.keys()) this.sessionStream.setHistoryLoading(laneKey, false);
@@ -8692,6 +8733,10 @@ export class NexusUi {
     authority: NexusSessionLaneAuthority | undefined,
     page: Record<string, unknown>,
   ): Promise<NexusTranscriptPageWire> {
+    // T-967: no history settles while a newer source generation awaits its viewer proof.
+    if (this.awaitingGenerationProof !== null) {
+      return Promise.reject(new Error("Session authentication source changed during read"));
+    }
     // Reject only the history read. Live observation and input/control retain
     // their own authority and must still hydrate when recording is unavailable.
     if (this.store.getSnapshot().status?.recordingMode !== "gateway") {

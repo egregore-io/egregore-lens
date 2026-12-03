@@ -65,7 +65,8 @@ class TerminalAccessError extends Error {
  * @param {{spawn: Function}} [options.ptyFactory] node-pty or a test double.
  * @param {number} [options.maxRingBytes]
  * @param {object} [options.system] Injectable system facts (tests): `userInfo()`,
- *   `readEtcShells()`, `realpath(p)`, `stat(p)`, `env` (the source for allowlisted values).
+ *   `readEtcShells()`, `realpath(p)`, `stat(p)`, `accessDirectory(p)` (throws when the user
+ *   cannot enter the folder), `env` (the source for allowlisted values).
  */
 function createTerminalPtyHost(options = {}) {
   let ptyFactory = options.ptyFactory ?? null;
@@ -288,9 +289,10 @@ function resolveLoginShell(passwdShell, system) {
 }
 
 /**
- * The shell starts in `cwd` only when its real path is an existing folder inside the user's
- * real home folder. No cwd means the home folder; any other cwd is refused (never silently
- * moved to home, so a wrong folder is visible to the user).
+ * The shell starts in `cwd` only when it is an absolute path whose real path is an existing
+ * folder the user can enter (projects and worktrees may live outside home, e.g. /mnt or
+ * /data). No cwd means the home folder; a bad cwd is refused, never silently moved to home,
+ * so a wrong folder is visible to the user.
  */
 function resolveShellCwd(cwd, home, system) {
   if (cwd === undefined || cwd === null || cwd === "") return home;
@@ -299,8 +301,10 @@ function resolveShellCwd(cwd, home, system) {
   }
   const real = realDirectory(cwd, system);
   if (!real) throw new TerminalAccessError(`Terminal folder does not exist: ${cwd}`);
-  if (real !== home && !real.startsWith(home.endsWith(path.sep) ? home : home + path.sep)) {
-    throw new TerminalAccessError(`Terminal folder is outside the home folder: ${cwd} -> ${real}`);
+  try {
+    system.accessDirectory(real);
+  } catch {
+    throw new TerminalAccessError(`Terminal folder cannot be entered: ${cwd} -> ${real}`);
   }
   return real;
 }
@@ -362,6 +366,7 @@ function defaultSystem() {
     readEtcShells: () => parseEtcShells(fs.readFileSync("/etc/shells", "utf8")),
     realpath: (target) => fs.realpathSync(target),
     stat: (target) => fs.statSync(target),
+    accessDirectory: (target) => fs.accessSync(target, fs.constants.X_OK),
     env: process.env,
   };
 }

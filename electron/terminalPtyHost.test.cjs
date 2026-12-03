@@ -431,30 +431,47 @@ test("shell B env has no NEXUS_*, *_KEY, *_TOKEN, *_SECRET even when process.env
 });
 
 // ---------------------------------------------------------------------------------------
-// cwd: real path, inside the real home folder; otherwise refused (no silent fallback).
+// cwd: absolute, real path, an existing folder the user can enter; otherwise refused (no
+// silent fallback to home). Folders outside home are allowed.
 
-test("cwd: missing -> home; inside home -> its real path; outside home, symlinked out, relative or missing -> refused", () => {
-  const outside = path.join(root, "outside");
-  fs.mkdirSync(outside);
-  const escape = path.join(home, "Projects", "escape");
-  fs.symlinkSync(outside, escape);
+test("cwd: missing -> home; a folder (inside or outside home, via symlink or not) -> its real path", () => {
+  const outside = path.join(root, "mnt", "data", "worktree");
+  fs.mkdirSync(outside, { recursive: true });
+  const linkOut = path.join(home, "Projects", "worktree-link");
+  fs.symlinkSync(outside, linkOut);
   const insideLink = path.join(home, "acme-link");
   fs.symlinkSync(path.join(home, "Projects", "acme"), insideLink);
 
   const { host, factory } = hostWith();
   host.attach({ ownerId: 1, endpointId: "none", profile: "user-shell" });
   assert.equal(factory.spawns.at(-1).options.cwd, home);
-  host.attach({ ownerId: 1, endpointId: "link", profile: "user-shell", cwd: insideLink });
+  host.attach({ ownerId: 1, endpointId: "inside", profile: "user-shell", cwd: insideLink });
   assert.equal(factory.spawns.at(-1).options.cwd, path.join(home, "Projects", "acme"));
+  host.attach({ ownerId: 1, endpointId: "outside", profile: "user-shell", cwd: outside });
+  assert.equal(factory.spawns.at(-1).options.cwd, outside);
+  host.attach({ ownerId: 1, endpointId: "link-out", profile: "user-shell", cwd: linkOut });
+  assert.equal(factory.spawns.at(-1).options.cwd, outside);
+});
 
-  for (const cwd of [outside, escape, "/", path.join(home, "..", "v"), "Projects/acme", path.join(home, "nope")]) {
+test("cwd: relative, missing, a file, or a folder the user cannot enter -> refused, never home", () => {
+  const file = path.join(home, "notes.txt");
+  fs.writeFileSync(file, "x");
+  const locked = path.join(root, "locked");
+  fs.mkdirSync(locked);
+  const { host, factory } = hostWith({
+    accessDirectory: (target) => {
+      if (target === locked) throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+    },
+  });
+  for (const cwd of ["Projects/acme", "./", path.join(home, "nope"), file, locked, 42]) {
     assert.throws(
-      () => host.attach({ ownerId: 1, endpointId: `bad:${cwd}`, profile: "user-shell", cwd }),
+      () => host.attach({ ownerId: 1, endpointId: `bad:${String(cwd)}`, profile: "user-shell", cwd }),
       TerminalAccessError,
-      cwd,
+      String(cwd),
     );
   }
-  assert.equal(factory.spawns.length, 2);
+  assert.equal(factory.spawns.length, 0);
+  assert.equal(host.sessionCount(), 0);
 });
 
 // ---------------------------------------------------------------------------------------

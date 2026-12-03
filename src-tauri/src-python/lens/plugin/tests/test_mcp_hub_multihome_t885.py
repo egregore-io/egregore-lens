@@ -67,9 +67,24 @@ class CodedFakeHub(FakeMcpHub):
         self.catalog_gate: asyncio.Event | None = None
         self.catalog_started = asyncio.Event()
         self.catalog_reply: tuple[int, dict[str, Any]] | None = None
+        # Provider ids a live successor owns: an ifVacant register is refused (409 provider_owned).
+        self.live_successor: set[str] = set()
+        self.refused_registers: list[dict[str, Any]] = []
+        # Provider ids whose polls hang (no signal of any kind reaches the publisher).
+        self.hang_polls: set[str] = set()
 
     async def handle(self, request: httpx.Request) -> httpx.Response:
         parts = [p for p in request.url.path.split("/") if p]
+        if request.method == "POST" and request.url.path == "/providers/register":
+            body = json.loads(request.content.decode("utf-8"))
+            if body.get("ifVacant") is True and body.get("providerId") in self.live_successor:
+                self.refused_registers.append(body)
+                return httpx.Response(
+                    409,
+                    json={"error": "provider is owned by a live registration", "code": "provider_owned"},
+                )
+        if request.method == "POST" and parts[-2:] == ["invocations", "poll"] and len(parts) > 1 and parts[1] in self.hang_polls:
+            await asyncio.sleep(3600)
         if (
             request.method == "PUT"
             and parts[-1:] == ["catalog"]
@@ -790,3 +805,53 @@ def test_interrupted_pairing_write_leaves_no_final_record(tmp_path: Path, monkey
     assert list(home.iterdir()) == [], "neither a final record nor a candidate is left"
     tag, issue = ensure_mcp_hub_pairing(home)
     assert issue is None and tag is not None
+
+
+@pytest.mark.asyncio
+async def test_recovery_from_a_held_expiry_never_replaces_an_unannounced_live_successor(
+    tmp_path: Path,
+    action_board_registry: PluginToolRegistry,
+) -> None:
+    """Bob R1 pair control: the successor registers, and NO displacement signal reaches the
+    recovering Lens before its held expiry settles. The successor keeps its registration; once the
+    id is vacant again Lens recovers normally."""
+    state_dir = tmp_path / "hub-unannounced-successor"
+    base_url = "http://127.0.0.1:4225"
+    _write_hub_state(state_dir, admin_base_url=base_url, admin_token="adm_us", pid=9306)
+    hub = CodedFakeHub(base_url=base_url, admin_token="adm_us")
+    client = httpx.AsyncClient(transport=httpx.MockTransport(hub.handle), trust_env=False)
+    host = _host(action_board_registry, state_dir, client, heartbeat_interval_sec=30.0)
+    try:
+        host.start()
+        assert await _wait_for(lambda: "action_board" in host.active_registrations)
+        assert hub.register_calls[0].get("ifVacant") is True
+        # From here no heartbeat (30 s interval) and no poll answer reaches Lens.
+        hub.hang_polls.add("action_board")
+        await asyncio.sleep(0.25)
+        gate = asyncio.Event()
+        hub.catalog_gate = gate
+        hub.catalog_reply = (410, {"error": "provider 'action_board' is offline: lease expired", "code": "lease_expired"})
+        _change_catalog(action_board_registry, "held expiry")
+        await asyncio.wait_for(hub.catalog_started.wait(), timeout=2.0)
+
+        # A successor registers; Lens hears nothing about it.
+        hub.providers["action_board"]["registrationId"] = "reg_successor"
+        hub.providers["action_board"]["providerToken"] = "nxprov_successor"
+        hub.live_successor.add("action_board")
+        gate.set()  # the held expiry settles
+
+        assert await _wait_for(lambda: len(hub.refused_registers) >= 2)
+        assert len(hub.register_calls) == 1, "no registration was admitted over the live successor"
+        assert hub.providers["action_board"]["registrationId"] == "reg_successor"
+        assert host.active_registrations == {}
+        assert "action_board" not in host._displaced_hub_fingerprints, "provider_owned is not a displacement"
+
+        # The successor goes away: the id is vacant, and Lens recovers.
+        hub.live_successor.discard("action_board")
+        hub.providers.pop("action_board")
+        hub.hang_polls.discard("action_board")
+        assert await _wait_for(lambda: "action_board" in host.active_registrations)
+        assert len(hub.register_calls) == 2 and hub.register_calls[1].get("ifVacant") is True
+    finally:
+        await host.stop()
+        await client.aclose()

@@ -91,6 +91,9 @@ _TRUTHY_ENV = frozenset(("1", "true", "yes", "on"))
 HUB_CODE_REGISTRATION_REPLACED = "registration_replaced"
 HUB_CODE_LEASE_EXPIRED = "lease_expired"
 HUB_CODE_PROVIDER_OFFLINE = "provider_offline"
+# 409 to an ``ifVacant`` registration: a live registration owns the id. Not a lifecycle cause of
+# OUR registration; we never take the id and retry with backoff until it is vacant.
+HUB_CODE_PROVIDER_OWNED = "provider_owned"
 _HUB_LIFECYCLE_STATUSES = frozenset((403, 409, 410))
 # held_publisher_locks entry for the default home's legacy per-Hub lock (see _try_hold_publisher_lock).
 LEGACY_PUBLISHER_LOCK = "<hub>"
@@ -895,6 +898,7 @@ class McpHubProviderHost:
         # Per-(Hub, provider id) publisher locks (T-885): held while this host owns a provider id.
         self._publisher_locks = publisher_locks
         self._lock_fds: dict[str, int] = {}
+        self._owned_logged: set[str] = set()
         self._lock_busy_logged: set[str] = set()
         # Hub provider id -> Lens plugin namespace, refreshed on every reconcile.
         self._local_namespaces: dict[str, str] = {}
@@ -1210,6 +1214,11 @@ class McpHubProviderHost:
             "leaseTtlSec": self._lease_ttl_sec,
             "invoke": invoke_spec,
             "tools": tools,
+            # T-885 no-takeover: the Hub admits this registration only if no live registration
+            # owns the id (checked atomically with the swap), so recovering from an expiry can
+            # never replace a successor we have not heard about. An older Hub ignores the field
+            # and replaces as before; only the lease-timing fallback applies there.
+            "ifVacant": True,
         }
         if snapshot.version:
             body["version"] = snapshot.version
@@ -1228,6 +1237,15 @@ class McpHubProviderHost:
                 snapshot.provider_id,
                 err,
             )
+            return False
+
+        if resp.status_code == 409 and hub_error_code(resp) == HUB_CODE_PROVIDER_OWNED:
+            if snapshot.provider_id not in self._owned_logged:
+                self._owned_logged.add(snapshot.provider_id)
+                logger.info(
+                    "[mcp-hub-provider] %s is owned by a live registration on the Hub; not taking it, retrying later",
+                    snapshot.provider_id,
+                )
             return False
 
         if resp.status_code != 200:
@@ -1251,6 +1269,7 @@ class McpHubProviderHost:
             return False
         if not isinstance(provider_token, str) or not provider_token:
             return False
+        self._owned_logged.discard(snapshot.provider_id)
 
         if self._stopped:
             # Stopped mid-register: clean up on hub side immediately.

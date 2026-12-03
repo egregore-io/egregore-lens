@@ -4,7 +4,7 @@ import { TicketPresenter } from "@/ui/design/patterns";
 import { blockedTitle } from "./ActionBoardBlockedMark";
 import { QuickAddButton, QuickAddForm, type QuickCreate } from "./ActionBoardCreation";
 import { BoardRowMenu, useBoardRowCloseHost } from "./ActionBoardRowMenu";
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import {
   Ban, ChevronDown, ChevronRight, Clock, Eye, Filter, Flag, Layers, MessageCircle, Plus, Tag, User, UserRound, X,
 } from "lucide-react";
@@ -516,26 +516,36 @@ export function SummaryAndFilters({ counts, filter, setFilter, items, variant }:
   variant: "tab" | "widget" | "toolbar";
 }) {
   const chip = (key: SummaryFilter, lead: ReactNode, n: number, word: string, extra?: string) => (
-    <Button variant="quiet" size="xs" type="button" className={cn("lens-abl-smc", extra)} aria-pressed={filter.summary === key} aria-label={`${n} ${word}`} title={filter.summary === key ? "Click again to clear" : `Show only: ${n} ${word}`}
+    <Button key={key} data-pill={key} variant="quiet" size="xs" type="button" className={cn("lens-abl-smc", extra)} aria-pressed={filter.summary === key} aria-label={`${n} ${word}`} title={filter.summary === key ? "Click again to clear" : `Show only: ${n} ${word}`}
       onClick={() => setFilter({ ...filter, summary: filter.summary === key ? null : key })}>
       {lead}<b>{n}</b><span className="lens-abl-w">{word}</span>
     </Button>
   );
   const options = useMemo(() => filterOptions(items), [items]);
+  const signals: ReadonlyArray<{ key: SummaryFilter; n: number; word: string; pill: ReactNode }> = [
+    { key: "you", n: counts.needYou, word: "need you", pill: chip("you", <UserRound className="lens-abl-human-avatar" aria-hidden="true" />, counts.needYou, "need you") },
+    { key: "review", n: counts.inReview, word: "in review", pill: chip("review", <Eye aria-hidden="true" className="lens-abl-i" />, counts.inReview, "in review") },
+    { key: "blocked", n: counts.blocked, word: "blocked", pill: chip("blocked", <Ban aria-hidden="true" className="lens-abl-i" />, counts.blocked, "blocked", "lens-abl-s-blk") },
+    { key: "stale", n: counts.stale, word: "stale", pill: chip("stale", <Clock aria-hidden="true" className="lens-abl-i" />, counts.stale, "stale", "lens-abl-s-stale") },
+  ];
+  // The toolbar keeps its pills on one row: those that do not fit fold into Filter (v27, gate 2).
+  const fold = usePillFold(variant === "toolbar", signals.length);
+  const folded = signals.slice(fold.shown);
+  const quick = folded.map(({ key, n, word }) => ({
+    key, label: `${n} ${word}`, checked: filter.summary === key,
+    select: () => setFilter({ ...filter, summary: filter.summary === key ? null : key }),
+  }));
   return (
-    <div className="lens-abl lens-abl-filters" data-variant={variant}>
+    <div ref={fold.box} className="lens-abl lens-abl-filters" data-variant={variant}>
       <div className="lens-abl-tb2" role="toolbar" aria-label="Summary and filters">
         <div className="lens-abl-sum">
-          <Button variant="quiet" size="xs" type="button" className="lens-abl-smc lens-abl-all" aria-pressed={filter.summary === null}
+          <Button data-pill="all" variant="quiet" size="xs" type="button" className="lens-abl-smc lens-abl-all" aria-pressed={filter.summary === null}
             aria-label={`All: ${counts.all} counted`}
             title={counts.uncounted ? `${counts.uncounted} more in columns left out of metrics` : "Every counted ticket"}
             onClick={() => setFilter({ ...filter, summary: null })}>
             <span className="lens-abl-w">All</span><b>{counts.all}</b>
           </Button>
-          {chip("you", <UserRound className="lens-abl-human-avatar" aria-hidden="true" />, counts.needYou, "need you")}
-          {chip("review", <Eye aria-hidden="true" className="lens-abl-i" />, counts.inReview, "in review")}
-          {chip("blocked", <Ban aria-hidden="true" className="lens-abl-i" />, counts.blocked, "blocked", "lens-abl-s-blk")}
-          {chip("stale", <Clock aria-hidden="true" className="lens-abl-i" />, counts.stale, "stale", "lens-abl-s-stale")}
+          {signals.slice(0, fold.shown).map((signal) => signal.pill)}
         </div>
         {variant === "tab" ? (
           <>
@@ -554,7 +564,7 @@ export function SummaryAndFilters({ counts, filter, setFilter, items, variant }:
             <FilterMenu all label="Filter" icon={<Filter aria-hidden="true" className="lens-abl-i" />} filter={filter} options={options} setFilter={setFilter} />
           </>
         ) : variant === "toolbar" ? (
-          <FilterMenu all label="Filter" icon={<Filter aria-hidden="true" className="lens-abl-i" />} filter={filter} options={options} setFilter={setFilter} />
+          <FilterMenu all label="Filter" icon={<Filter aria-hidden="true" className="lens-abl-i" />} filter={filter} options={options} setFilter={setFilter} quick={quick} />
         ) : null}
         {listFilterActive(filter) && (
           <Button variant="quiet" size="xs" type="button" className="lens-abl-clear" aria-label="Clear filters" onClick={() => setFilter(EMPTY_LIST_FILTER)}>
@@ -566,9 +576,66 @@ export function SummaryAndFilters({ counts, filter, setFilter, items, variant }:
   );
 }
 
+/**
+ * How many signal pills fit on the toolbar's row: in order, each with its
+ * gap, after the part that always shows (All, Filter, Clear). The rest fold into Filter.
+ */
+export function pillsThatFit(available: number, always: number, gap: number, widths: readonly number[]): number {
+  let used = always;
+  let shown = 0;
+  for (const width of widths) {
+    if (used + gap + width > available) break;
+    used += gap + width;
+    shown += 1;
+  }
+  return shown;
+}
+
+/**
+ * Measures the toolbar's pill row and says how many signal pills to show.
+ * Widths are remembered once seen (a folded pill is not drawn); without a
+ * layout (no width) every pill shows.
+ */
+function usePillFold(enabled: boolean, total: number) {
+  const box = useRef<HTMLDivElement>(null);
+  const widths = useRef(new Map<string, number>());
+  const [shown, setShown] = useState(total);
+  const measure = useCallback(() => {
+    const el = box.current;
+    if (!enabled || !el) return;
+    const row = el.querySelector<HTMLElement>(".lens-abl-tb2");
+    const sum = el.querySelector<HTMLElement>(".lens-abl-sum");
+    if (!row || !sum) return;
+    for (const pill of el.querySelectorAll<HTMLElement>("[data-pill]")) {
+      const width = pill.getBoundingClientRect().width;
+      if (width) widths.current.set(pill.dataset.pill!, width);
+    }
+    const available = el.clientWidth;
+    if (!available) return;
+    const gap = parseFloat(getComputedStyle(sum).columnGap) || 6;
+    const others = [...row.children].filter((child) => child !== sum)
+      .reduce((sumWidth, child) => sumWidth + gap + child.getBoundingClientRect().width, 0);
+    const always = (widths.current.get("all") ?? 0) + others;
+    const keys = ["you", "review", "blocked", "stale"].slice(0, total);
+    const next = pillsThatFit(available, always, gap, keys.map((key) => widths.current.get(key) ?? 0));
+    setShown((current) => (current === next ? current : next));
+  }, [enabled, total]);
+  useLayoutEffect(measure);
+  useEffect(() => {
+    const el = box.current;
+    if (!enabled || !el || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => measure());
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [enabled, measure]);
+  return { box, shown: enabled ? shown : total };
+}
+
 type FilterMenuProps =
   | { all?: false; label: string; icon: ReactNode; values: readonly string[]; name(value: string): string; chosen: ReadonlySet<string>; onChange(next: ReadonlySet<string>): void }
-  | { all: true; label: string; icon: ReactNode; filter: ListFilter; options: ReturnType<typeof filterOptions>; setFilter(next: ListFilter): void };
+  | { all: true; label: string; icon: ReactNode; filter: ListFilter; options: ReturnType<typeof filterOptions>; setFilter(next: ListFilter): void;
+      /** Quick pills that did not fit the toolbar's row, offered here instead. */
+      quick?: ReadonlyArray<{ key: string; label: string; checked: boolean; select(): void }> };
 
 /** A filter chip: a menu of the board's values, each a checkbox; set, it shows how many are chosen. */
 function FilterMenu(props: FilterMenuProps) {
@@ -595,7 +662,8 @@ function FilterMenu(props: FilterMenuProps) {
         set: (next: ReadonlySet<string>) => props.setFilter({ ...props.filter, priorities: next as ReadonlySet<ActionPriority> }) },
     ]
     : [{ label: props.label, values: props.values, chosen: props.chosen, name: props.name, set: props.onChange }];
-  const count = sections.reduce((n, section) => n + section.chosen.size, 0);
+  const quick = props.all ? props.quick ?? [] : [];
+  const count = sections.reduce((n, section) => n + section.chosen.size, 0) + quick.filter((entry) => entry.checked).length;
   return (
     <div ref={ref} className="lens-abl-flwrap" data-all={props.all || undefined}
       onKeyDown={event => {
@@ -615,6 +683,18 @@ function FilterMenu(props: FilterMenuProps) {
       </Button>
       {open ? (
         <div className="lens-abl-menu" role="menu" aria-label={`${props.label} filter`}>
+          {quick.length ? (
+            <div role="group" aria-label="Quick filters">
+              <div className="lens-abl-menu-h">Quick filters</div>
+              {quick.map((entry) => (
+                <Button variant="quiet" size="xs" key={entry.key} type="button" role="menuitemradio" aria-checked={entry.checked}
+                  className="lens-abl-menu-item" onClick={entry.select}>
+                  <span className="lens-abl-check" aria-hidden="true">{entry.checked ? "✓" : ""}</span>
+                  {entry.label}
+                </Button>
+              ))}
+            </div>
+          ) : null}
           {sections.map((section) => (
             <div key={section.label} role="group" aria-label={section.label}>
               {props.all ? <div className="lens-abl-menu-h">{section.label}</div> : null}

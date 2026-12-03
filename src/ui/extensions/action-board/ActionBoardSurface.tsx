@@ -704,7 +704,8 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
                 )}
               </>
             </div>
-            <ActionBoardAssistantBar
+            {/* In Ideas the only way in is the jot box (gate 2, fix 5): no New action there. */}
+            {view === "ideas" ? null : <ActionBoardAssistantBar
               assistantMessages={assistantMessages}
               assistantSessionId={assistantSessionId}
               error={assistantError}
@@ -716,7 +717,7 @@ function ActionBoard({ params, setParams, selection, openDetail, lockedProject, 
               onRefreshHistory={refreshAssistantHistory}
               onSubmit={createActionsFromAssistant}
               running={assistantRunning}
-            />
+            />}
             </TaskDiscussionSummaries>
           </section>
         </div>

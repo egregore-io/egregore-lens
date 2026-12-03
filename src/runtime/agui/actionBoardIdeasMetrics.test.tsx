@@ -207,6 +207,17 @@ describe("Ideas", () => {
     expect(tab().getByText("Pin a hover card")).toBeTruthy();
   });
 
+  // Gate 2 (Pliny, fix 5): in Ideas the only way in is the jot box.
+  it("shows no New action in Ideas, only the jot box", async () => {
+    renderTab();
+    await waitFor(() => expect(tab().getByRole("button", { name: "New action" })).toBeTruthy());
+    fireEvent.click(tab().getByRole("button", { name: /Ideas/ }));
+    expect(tab().getByRole("textbox", { name: "New idea" })).toBeTruthy();
+    expect(tab().queryByRole("button", { name: "New action" })).toBeNull();
+    fireEvent.click(tab().getByRole("button", { name: "List" }));
+    expect(tab().getByRole("button", { name: "New action" })).toBeTruthy();
+  });
+
   it("promotes an idea to a story in a chosen column, and discards another", async () => {
     backend.table.set("i2", item("i2", { ref: "T-5", title: "Drop me", idea: true, updatedAt: 0 }));
     renderTab();

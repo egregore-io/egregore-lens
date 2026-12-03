@@ -528,6 +528,73 @@ describe("T-960 Nexus rail remote agent groups", () => {
       expect(bucket(storage, GATEWAY_C)).toMatchObject({ hiddenNodes: ["laptop"], hiddenAgents: [], openNodes: [] });
     });
 
+    function seededBoth() {
+      const hidden = {
+        hiddenNodes: ["laptop"],
+        hiddenAgents: [{ key: "laptop/a_shared", label: "shared@laptop" }],
+        openNodes: [],
+      };
+      return new Map<string, unknown>([
+        [REMOTE_RAIL_KEY, { hideAll: false, byGateway: { [GATEWAY_A]: hidden, [GATEWAY_C]: hidden } }],
+      ]);
+    }
+
+    for (const [label, next] of [
+      ["a connected switch to C", () => ON_C()],
+      [
+        "a same-URL generation replacement",
+        () => ({
+          ...ON_A(),
+          status: { configured: true, connected: true, gatewayUrl: GATEWAY_A, writeAuthenticated: true, sourceGeneration: "g2" },
+        }),
+      ],
+    ] as const) {
+      it(`the Filter menu closes on ${label}; a focused Show item does nothing on Enter or click`, () => {
+        const storage = seededBoth();
+        const { ui, set, switchTo } = makeUi(storage, ON_A());
+        renderRail(ui);
+        const menu = openFilterMenu();
+        const showNode = within(menu).getByRole("menuitem", { name: "Show laptop" });
+        const showAgent = within(menu).getByRole("menuitem", { name: "Show shared@laptop" });
+        showNode.focus();
+        expect(document.activeElement).toBe(showNode);
+        const before = JSON.stringify(storage.get(REMOTE_RAIL_KEY));
+
+        act(() => switchTo(next()));
+        expect(screen.queryByRole("menu", { name: "Filter agents" })).toBeNull();
+        const filter = screen.getByRole("button", { name: "Filter agents" });
+        expect(filter.getAttribute("aria-expanded")).toBe("false");
+        expect(document.activeElement).toBe(filter);
+        // The retired items can no longer act, by keyboard or pointer.
+        fireEvent.keyDown(showNode, { key: "Enter" });
+        fireEvent.click(showNode);
+        fireEvent.keyDown(showAgent, { key: "Enter" });
+        fireEvent.click(showAgent);
+        expect(JSON.stringify(storage.get(REMOTE_RAIL_KEY))).toBe(before);
+        expect(set).not.toHaveBeenCalled();
+
+        // Only an explicit reopen on the new source shows (and acts on) its own list.
+        const reopened = openFilterMenu();
+        fireEvent.click(within(reopened).getByRole("menuitem", { name: "Show laptop" }));
+        const nextGateway = next().status!.gatewayUrl!;
+        expect(bucket(storage, nextGateway)).toMatchObject({ hiddenNodes: [] });
+        if (nextGateway !== GATEWAY_A) {
+          expect(bucket(storage, GATEWAY_A)).toMatchObject({ hiddenNodes: ["laptop"] });
+        }
+      });
+    }
+
+    it("a Show clicked after the store moved on but before the Filter menu re-rendered is refused", () => {
+      const storage = seededBoth();
+      const { ui, setSilently } = makeUi(storage, ON_A());
+      renderRail(ui);
+      const showNode = within(openFilterMenu()).getByRole("menuitem", { name: "Show laptop" });
+      const before = JSON.stringify(storage.get(REMOTE_RAIL_KEY));
+      setSilently(ON_C());
+      fireEvent.click(showNode);
+      expect(JSON.stringify(storage.get(REMOTE_RAIL_KEY))).toBe(before);
+    });
+
     it("a same-URL source generation change retires an open group menu", () => {
       const generation = (sourceGeneration: string) => ({
         ...ON_A(),

@@ -1059,10 +1059,13 @@ describe("T-894 qualification fixes: live DM updates, remote open routing, and h
     gatewayUrl?: string;
     members?: NexusMember[];
     dmEntries?: Array<{ messageId?: string; from: string; when: number; summary: string | null; body: string }>;
+    dmHistory?: (args?: Record<string, unknown>) => Promise<{
+      entries: Array<{ messageId?: string; from: string; when: number; summary: string | null; body: string }>;
+    }>;
     dmAgentResult?: (args?: Record<string, unknown>) => unknown;
   }) {
     let gatewayUrl = options?.gatewayUrl ?? "http://127.0.0.1:8795";
-    const operatorName = options?.operatorName ?? "earldennison";
+    let operatorName = options?.operatorName ?? "earldennison";
     const members = options?.members ?? [LOCAL_SAME_IDS, REMOTE_ONLINE];
     const dmEntries = options?.dmEntries ?? [];
     const fleetListeners = new Set<(event: unknown) => void>();
@@ -1082,7 +1085,9 @@ describe("T-894 qualification fixes: live DM updates, remote open routing, and h
       if (verb === "members") return { members: [...members] };
       if (verb === "threads") return { threads: [{ name: "general", members: [operatorName, "bob@laptop"], lastAt: 1000 }] };
       if (verb === "runtimes") return { runtimes: [] };
-      if (verb === "dm_history") return { entries: [...dmEntries] };
+      if (verb === "dm_history") {
+        return options?.dmHistory ? options.dmHistory(args) : { entries: [...dmEntries] };
+      }
       if (verb === "dm_agent") {
         return options?.dmAgentResult ? options.dmAgentResult(args) : { status: "accepted", messageId: "m_dm_1" };
       }
@@ -1109,6 +1114,9 @@ describe("T-894 qualification fixes: live DM updates, remote open routing, and h
       gatewayUrl,
       setGatewayUrl: (next: string) => {
         gatewayUrl = next;
+      },
+      setOperatorName: (next: string) => {
+        operatorName = next;
       },
       operatorName,
       ui,
@@ -1245,6 +1253,159 @@ describe("T-894 qualification fixes: live DM updates, remote open routing, and h
       }
       expect(h.invoke.mock.calls.filter(([verb]) => verb === "dm" || verb === "dm_agent")).toEqual([]);
       expect((input as HTMLTextAreaElement).value).toBe("private test draft for the original agent");
+    } finally {
+      h.ui.dispose();
+    }
+  });
+
+  it("does not refresh or restore-read the old DM by name after a same-Gateway recipient replacement (start gate)", async () => {
+    const roster = [{ ...REMOTE_ONLINE }];
+    const h = makeLivePluginHarness({ members: roster });
+    try {
+      await h.ui.store.refresh();
+      const Conversation = makeConversation(h.ui);
+      const params = {
+        mode: "dm",
+        target: REMOTE_ONLINE.name,
+        gatewayUrl: h.gatewayUrl,
+        agentId: REMOTE_ONLINE.agentId!,
+        sessionId: REMOTE_ONLINE.sessionId,
+        node: REMOTE_ONLINE.node!,
+      };
+      const view = render(<Conversation key="original" params={params} updateParams={() => {}} active />);
+      await waitFor(() => expect(h.invoke).toHaveBeenCalledWith("dm_history", expect.anything()));
+      await act(async () => {
+        roster[0] = { ...REMOTE_ONLINE, agentId: "a_replacement", sessionId: "s_replacement" };
+        await h.ui.store.refresh();
+      });
+      expect(screen.getByTestId("nexus-dm-recipient-unavailable").textContent).toMatch(/reopen/i);
+      const reads = h.invoke.mock.calls.filter(([verb]) => verb === "dm_history").length;
+      await act(async () => {
+        h.dmEntries.push({
+          messageId: "replacement-1",
+          from: REMOTE_ONLINE.name,
+          when: 1_700_000_004_000,
+          summary: null,
+          body: "message from a replacement agent",
+        });
+        h.emitFleet({ kind: "message", dm: h.operatorName, from: REMOTE_ONLINE.name, gatewayUrl: h.gatewayUrl });
+      });
+      expect(h.invoke.mock.calls.filter(([verb]) => verb === "dm_history")).toHaveLength(reads);
+      expect(screen.queryByText("message from a replacement agent")).toBeNull();
+
+      // Restoring the exact old pane still must not read from the replacement.
+      await act(async () => {
+        view.rerender(<Conversation key="restored" params={params} updateParams={() => {}} active />);
+      });
+      expect(h.invoke.mock.calls.filter(([verb]) => verb === "dm_history")).toHaveLength(reads);
+      expect(screen.queryByText("message from a replacement agent")).toBeNull();
+      expect(screen.getByTestId("nexus-dm-recipient-unavailable").textContent).toMatch(/reopen/i);
+
+      // Fresh mount when the roster already has the replacement makes 0 dm_history calls.
+      view.unmount();
+      const readsBeforeFreshMount = h.invoke.mock.calls.filter(([verb]) => verb === "dm_history").length;
+      render(<Conversation key="fresh-after-replacement" params={params} updateParams={() => {}} active />);
+      await act(async () => {});
+      expect(h.invoke.mock.calls.filter(([verb]) => verb === "dm_history")).toHaveLength(readsBeforeFreshMount);
+      expect(screen.queryByText("message from a replacement agent")).toBeNull();
+      expect(screen.getByTestId("nexus-dm-recipient-unavailable").textContent).toMatch(/reopen/i);
+    } finally {
+      h.ui.dispose();
+    }
+  });
+
+  it("discards in-flight dm_history rows when the captured DM recipient is replaced before settlement (settlement gate)", async () => {
+    let resolveHistory!: (value: {
+      entries: Array<{ messageId?: string; from: string; when: number; summary: string | null; body: string }>;
+    }) => void;
+    const roster = [{ ...REMOTE_ONLINE }];
+    const h = makeLivePluginHarness({
+      members: roster,
+      dmHistory: () =>
+        new Promise((resolve) => {
+          resolveHistory = resolve;
+        }),
+    });
+    try {
+      await h.ui.store.refresh();
+      const Conversation = makeConversation(h.ui);
+      render(
+        <Conversation
+          params={{
+            mode: "dm",
+            target: REMOTE_ONLINE.name,
+            gatewayUrl: h.gatewayUrl,
+            agentId: REMOTE_ONLINE.agentId!,
+            sessionId: REMOTE_ONLINE.sessionId,
+            node: REMOTE_ONLINE.node!,
+          }}
+          updateParams={() => {}}
+          active
+        />,
+      );
+      await waitFor(() => expect(resolveHistory).toBeTypeOf("function"));
+
+      // Replace the same-name recipient while dm_history is still in flight.
+      await act(async () => {
+        roster[0] = { ...REMOTE_ONLINE, agentId: "a_replacement", sessionId: "s_replacement" };
+        await h.ui.store.refresh();
+      });
+      expect(screen.getByTestId("nexus-dm-recipient-unavailable").textContent).toMatch(/reopen/i);
+
+      // Resolve the in-flight read with replacement rows -> must be discarded.
+      await act(async () => {
+        resolveHistory({
+          entries: [
+            {
+              messageId: "inflight-replacement-1",
+              from: REMOTE_ONLINE.name,
+              when: 1_700_000_005_000,
+              summary: null,
+              body: "leaked replacement history during inflight",
+            },
+          ],
+        });
+      });
+      expect(screen.queryByText("leaked replacement history during inflight")).toBeNull();
+    } finally {
+      h.ui.dispose();
+    }
+  });
+
+  it("hydrates a valid captured remote DM after cold-boot store refresh", async () => {
+    const h = makeLivePluginHarness({
+      members: [REMOTE_ONLINE],
+      dmEntries: [
+        {
+          messageId: "cold-1",
+          from: REMOTE_ONLINE.name,
+          when: 1_700_000_006_000,
+          summary: null,
+          body: "hello from verified remote after cold boot",
+        },
+      ],
+    });
+    try {
+      const Conversation = makeConversation(h.ui);
+      render(
+        <Conversation
+          params={{
+            mode: "dm",
+            target: REMOTE_ONLINE.name,
+            gatewayUrl: h.gatewayUrl,
+            agentId: REMOTE_ONLINE.agentId!,
+            sessionId: REMOTE_ONLINE.sessionId,
+            node: REMOTE_ONLINE.node!,
+          }}
+          updateParams={() => {}}
+          active
+        />,
+      );
+      await screen.findByText("hello from verified remote after cold boot");
+      expect(h.invoke).toHaveBeenCalledWith("dm_history", expect.objectContaining({
+        name: REMOTE_ONLINE.name,
+        expectedGatewayUrl: h.gatewayUrl,
+      }));
     } finally {
       h.ui.dispose();
     }
@@ -1512,6 +1673,129 @@ describe("T-894 qualification fixes: live DM updates, remote open routing, and h
         expectedGatewayUrl: h.gatewayUrl,
       }));
       expect(h.invoke.mock.calls.filter(([verb]) => verb === "dm")).toEqual([]);
+    } finally {
+      h.ui.dispose();
+    }
+  });
+
+  it("keeps a DM draft when a frame move reparents the same surface without a Nexus open request, sends cleanly, and isolates by surface/recipient/viewer/Gateway", async () => {
+    const h = makeLivePluginHarness({ members: [LOCAL_SAME_IDS, REMOTE_ONLINE, REMOTE_UNREACHABLE] });
+    try {
+      await h.ui.store.refresh();
+      const Conversation = makeConversation(h.ui);
+      const SideChat = makeSideChat(h.ui);
+      const params = {
+        mode: "dm",
+        target: REMOTE_ONLINE.name,
+        gatewayUrl: h.gatewayUrl,
+        agentId: REMOTE_ONLINE.agentId!,
+        sessionId: REMOTE_ONLINE.sessionId,
+        node: REMOTE_ONLINE.node!,
+      };
+      const view = render(
+        <SurfaceFrameContext.Provider key="main-region" value={{ key: "same-frame", placement: "main", underAppHeader: true }}>
+          <Conversation params={params} updateParams={() => {}} active />
+        </SurfaceFrameContext.Provider>,
+      );
+      fireEvent.change(await screen.findByRole("textbox"), { target: { value: "unsent on frame move" } });
+      // Frame Move preserves the surface ID and params but not the React tree,
+      // and does not issue a new plugin open request.
+      view.rerender(
+        <SurfaceFrameContext.Provider key="rail-region" value={{ key: "same-frame", placement: "rail", underAppHeader: false }}>
+          <SideChat params={params} updateParams={() => {}} active />
+        </SurfaceFrameContext.Provider>,
+      );
+      expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("unsent on frame move");
+      expect(h.openSurface).not.toHaveBeenCalled();
+
+      // A different surfaceKey without markDraftTransferForDm never inherits the draft.
+      view.rerender(
+        <SurfaceFrameContext.Provider key="other-surface" value={{ key: "chat-surface-2", placement: "rail", underAppHeader: false }}>
+          <SideChat params={params} updateParams={() => {}} active />
+        </SurfaceFrameContext.Provider>,
+      );
+      expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("");
+
+      // Test explicit reparent with "chat-surface-1", sending via dm_agent, and clearing.
+      view.rerender(
+        <SurfaceFrameContext.Provider key="surface-1-main" value={{ key: "chat-surface-1", placement: "main", underAppHeader: true }}>
+          <Conversation params={params} updateParams={() => {}} active />
+        </SurfaceFrameContext.Provider>,
+      );
+      fireEvent.change(screen.getByRole("textbox"), { target: { value: "unsent reparent draft" } });
+      view.rerender(
+        <SurfaceFrameContext.Provider key="surface-1-right" value={{ key: "chat-surface-1", placement: "rail", underAppHeader: false }}>
+          <SideChat params={params} updateParams={() => {}} active />
+        </SurfaceFrameContext.Provider>,
+      );
+      expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("unsent reparent draft");
+
+      // Different recipient, viewer, or Gateway on the same surfaceKey never inherits the draft.
+      view.rerender(
+        <SurfaceFrameContext.Provider key="surface-1-other-recipient" value={{ key: "chat-surface-1", placement: "rail", underAppHeader: false }}>
+          <SideChat
+            params={{
+              ...params,
+              target: REMOTE_UNREACHABLE.name,
+              agentId: REMOTE_UNREACHABLE.agentId!,
+              sessionId: REMOTE_UNREACHABLE.sessionId,
+              node: REMOTE_UNREACHABLE.node!,
+            }}
+            updateParams={() => {}}
+            active
+          />
+        </SurfaceFrameContext.Provider>,
+      );
+      expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("");
+
+      view.rerender(
+        <SurfaceFrameContext.Provider key="surface-1-other-gateway" value={{ key: "chat-surface-1", placement: "rail", underAppHeader: false }}>
+          <SideChat params={{ ...params, gatewayUrl: "http://127.0.0.1:9999" }} updateParams={() => {}} active />
+        </SurfaceFrameContext.Provider>,
+      );
+      expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("");
+
+      // Restore exact surface-1, clear explicitly, and verify reparent keeps it cleared.
+      view.rerender(
+        <SurfaceFrameContext.Provider key="surface-1-back" value={{ key: "chat-surface-1", placement: "main", underAppHeader: true }}>
+          <Conversation params={params} updateParams={() => {}} active />
+        </SurfaceFrameContext.Provider>,
+      );
+      fireEvent.change(screen.getByRole("textbox"), { target: { value: "temporary text" } });
+      fireEvent.change(screen.getByRole("textbox"), { target: { value: "" } });
+      view.rerender(
+        <SurfaceFrameContext.Provider key="surface-1-cleared" value={{ key: "chat-surface-1", placement: "rail", underAppHeader: false }}>
+          <SideChat params={params} updateParams={() => {}} active />
+        </SurfaceFrameContext.Provider>,
+      );
+      expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("");
+
+      // Type "unsent reparent draft", reparent across main -> rail, and send via exact dm_agent.
+      fireEvent.change(screen.getByRole("textbox"), { target: { value: "unsent reparent draft" } });
+      view.rerender(
+        <SurfaceFrameContext.Provider key="surface-1-moved" value={{ key: "chat-surface-1", placement: "main", underAppHeader: true }}>
+          <Conversation params={params} updateParams={() => {}} active />
+        </SurfaceFrameContext.Provider>,
+      );
+      expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("unsent reparent draft");
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      });
+      expect(h.invoke).toHaveBeenCalledWith("dm_agent", expect.objectContaining({
+        agentId: REMOTE_ONLINE.agentId,
+        name: REMOTE_ONLINE.name,
+        message: "unsent reparent draft",
+        expectedGatewayUrl: h.gatewayUrl,
+      }));
+      expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("");
+
+      // Different viewer on the same surfaceKey never inherits a typed draft.
+      fireEvent.change(screen.getByRole("textbox"), { target: { value: "viewer-a draft" } });
+      await act(async () => {
+        h.setOperatorName("other-operator");
+        await h.ui.store.refresh();
+      });
+      expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("");
     } finally {
       h.ui.dispose();
     }

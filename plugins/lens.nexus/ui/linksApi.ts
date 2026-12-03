@@ -545,6 +545,15 @@ function normalizeScopeKey(scopeKey?: string | null): string {
   return scopeKey?.trim() || "";
 }
 
+export function currentPeerLinksScopeId(
+  gatewayUrl?: string | null,
+  scopeKey?: string | null,
+): string {
+  const cleanGateway = gatewayUrl?.trim() || "";
+  const cleanScope = normalizeScopeKey(scopeKey);
+  return `${cleanGateway}\x1f${cleanScope}\x1f${peerLinksCacheEpoch}`;
+}
+
 function peerLinksCacheKey(
   gatewayUrl: string | null | undefined,
   scopeKey?: string | null,
@@ -591,6 +600,12 @@ export function clearPeerLinksCache(): void {
   notifyPeerLinksCache();
 }
 
+type PeerLinkLookupState = {
+  scopeId: string;
+  node: string | null;
+  link: PeerLink | null;
+};
+
 export function usePeerLinkLookup(
   backend: PeerLinksBackend,
   gatewayUrl: string | null | undefined,
@@ -601,21 +616,38 @@ export function usePeerLinkLookup(
   const cleanNode = node?.trim().toLowerCase() || null;
   const cleanScope = normalizeScopeKey(scopeKey);
   const cacheKey = peerLinksCacheKey(cleanGateway, cleanScope);
+  const currentScopeId = currentPeerLinksScopeId(cleanGateway, cleanScope);
   const [clearGeneration, setClearGeneration] = useState(() => peerLinksCacheEpoch);
-  const [link, setLink] = useState<PeerLink | null>(() =>
-    getCachedPeerLink(cleanGateway, cleanNode, cleanScope),
-  );
+  const [lookupState, setLookupState] = useState<PeerLinkLookupState>(() => ({
+    scopeId: currentScopeId,
+    node: cleanNode,
+    link: getCachedPeerLink(cleanGateway, cleanNode, cleanScope),
+  }));
+  const visibleLink =
+    lookupState.scopeId === currentScopeId && lookupState.node === cleanNode
+      ? lookupState.link
+      : getCachedPeerLink(cleanGateway, cleanNode, cleanScope);
 
   useEffect(() => {
     setClearGeneration((prev) =>
       prev !== peerLinksCacheEpoch ? peerLinksCacheEpoch : prev,
     );
-    setLink(getCachedPeerLink(cleanGateway, cleanNode, cleanScope));
+    const liveScopeId = currentPeerLinksScopeId(cleanGateway, cleanScope);
+    setLookupState({
+      scopeId: liveScopeId,
+      node: cleanNode,
+      link: getCachedPeerLink(cleanGateway, cleanNode, cleanScope),
+    });
     if (!cleanGateway || !cleanNode || !cacheKey) return;
     let active = true;
     const onCache = () => {
       if (!active) return;
-      setLink(getCachedPeerLink(cleanGateway, cleanNode, cleanScope));
+      const nextScopeId = currentPeerLinksScopeId(cleanGateway, cleanScope);
+      setLookupState({
+        scopeId: nextScopeId,
+        node: cleanNode,
+        link: getCachedPeerLink(cleanGateway, cleanNode, cleanScope),
+      });
       setClearGeneration((prev) =>
         prev !== peerLinksCacheEpoch ? peerLinksCacheEpoch : prev,
       );
@@ -654,12 +686,13 @@ export function usePeerLinkLookup(
       active = false;
       peerLinksCacheListeners.delete(onCache);
     };
-  }, [backend, cacheKey, cleanGateway, cleanNode, cleanScope, clearGeneration]);
+  }, [backend, cacheKey, cleanGateway, cleanNode, cleanScope, clearGeneration, currentScopeId]);
 
-  return link;
+  return visibleLink;
 }
 
 export type PeerLinksState = {
+  scopeId: string;
   localNode: string | null;
   localOwnerName: string | null;
   localFingerprint: string | null;
@@ -669,13 +702,35 @@ export type PeerLinksState = {
   sharedThreadsByNode: Record<string, PeerSharedThread[]>;
   loading: boolean;
   error: string | null;
+  ready: boolean;
 };
+
+function emptyPeerLinksState(
+  scopeId: string,
+  loading: boolean,
+  error: string | null = null,
+): PeerLinksState {
+  return {
+    scopeId,
+    localNode: null,
+    localOwnerName: null,
+    localFingerprint: null,
+    links: [],
+    invites: [],
+    grantsByNode: {},
+    sharedThreadsByNode: {},
+    loading,
+    error,
+    ready: false,
+  };
+}
 
 function fencePeerLinksApi(
   rawApi: PeerLinksApi,
   isCurrent: () => boolean,
+  isReady?: () => boolean,
 ): PeerLinksApi {
-  const guard = <Args extends unknown[], Result>(
+  const guardRead = <Args extends unknown[], Result>(
     fn: (...args: Args) => Promise<Result>,
   ): ((...args: Args) => Promise<Result>) => {
     return async (...args: Args): Promise<Result> => {
@@ -689,27 +744,44 @@ function fencePeerLinksApi(
       return result;
     };
   };
+  const guardMutation = <Args extends unknown[], Result>(
+    fn: (...args: Args) => Promise<Result>,
+  ): ((...args: Args) => Promise<Result>) => {
+    return async (...args: Args): Promise<Result> => {
+      if (!isCurrent()) {
+        throw new Error("Peer links scope changed; request cancelled");
+      }
+      if (isReady && !isReady()) {
+        throw new Error("Peer links scope is not ready; mutation refused");
+      }
+      const result = await fn(...args);
+      if (!isCurrent()) {
+        throw new Error("Peer links scope changed; discard stale result");
+      }
+      return result;
+    };
+  };
   return {
-    listLinks: guard(rawApi.listLinks),
-    getLinkDetail: guard(rawApi.getLinkDetail),
-    upsertLink: guard(rawApi.upsertLink),
-    removeLink: guard(rawApi.removeLink),
-    approveLink: guard(rawApi.approveLink),
-    refuseLink: guard(rawApi.refuseLink),
-    listInvites: guard(rawApi.listInvites),
-    createInvite: guard(rawApi.createInvite),
-    revokeInvite: guard(rawApi.revokeInvite),
-    previewInvite: guard(rawApi.previewInvite),
-    acceptInvite: guard(rawApi.acceptInvite),
-    listGrants: guard(rawApi.listGrants),
-    upsertGrant: guard(rawApi.upsertGrant),
-    revokeGrant: guard(rawApi.revokeGrant),
-    revokeAllGrants: guard(rawApi.revokeAllGrants),
-    listSharedThreads: guard(rawApi.listSharedThreads),
-    shareThread: guard(rawApi.shareThread),
-    unshareThread: guard(rawApi.unshareThread),
-    getSessionPresence: guard(rawApi.getSessionPresence),
-    getSessionHitlStatus: guard(rawApi.getSessionHitlStatus),
+    listLinks: guardRead(rawApi.listLinks),
+    getLinkDetail: guardRead(rawApi.getLinkDetail),
+    upsertLink: guardMutation(rawApi.upsertLink),
+    removeLink: guardMutation(rawApi.removeLink),
+    approveLink: guardMutation(rawApi.approveLink),
+    refuseLink: guardMutation(rawApi.refuseLink),
+    listInvites: guardRead(rawApi.listInvites),
+    createInvite: guardMutation(rawApi.createInvite),
+    revokeInvite: guardMutation(rawApi.revokeInvite),
+    previewInvite: guardRead(rawApi.previewInvite),
+    acceptInvite: guardMutation(rawApi.acceptInvite),
+    listGrants: guardRead(rawApi.listGrants),
+    upsertGrant: guardMutation(rawApi.upsertGrant),
+    revokeGrant: guardMutation(rawApi.revokeGrant),
+    revokeAllGrants: guardMutation(rawApi.revokeAllGrants),
+    listSharedThreads: guardRead(rawApi.listSharedThreads),
+    shareThread: guardMutation(rawApi.shareThread),
+    unshareThread: guardMutation(rawApi.unshareThread),
+    getSessionPresence: guardRead(rawApi.getSessionPresence),
+    getSessionHitlStatus: guardRead(rawApi.getSessionHitlStatus),
   };
 }
 
@@ -721,38 +793,36 @@ export function usePeerLinks(
   const cleanGateway = gatewayUrl?.trim() || null;
   const cleanScope = normalizeScopeKey(scopeKey);
   const [cacheGeneration, setCacheGeneration] = useState(() => peerLinksCacheEpoch);
-  const [state, setState] = useState<PeerLinksState>({
-    localNode: null,
-    localOwnerName: null,
-    localFingerprint: null,
-    links: [],
-    invites: [],
-    grantsByNode: {},
-    sharedThreadsByNode: {},
-    loading: Boolean(cleanGateway),
-    error: null,
-  });
+  const activeCacheEpoch = Math.max(cacheGeneration, peerLinksCacheEpoch);
+  const currentScopeId = `${cleanGateway ?? ""}\x1f${cleanScope}\x1f${activeCacheEpoch}`;
+  const [state, setState] = useState<PeerLinksState>(() =>
+    emptyPeerLinksState(currentScopeId, Boolean(cleanGateway)),
+  );
+  const visibleState =
+    state.scopeId === currentScopeId
+      ? state
+      : emptyPeerLinksState(currentScopeId, Boolean(cleanGateway));
+
   const epochRef = useRef(0);
   const mountedRef = useRef(true);
   const activeScopeRef = useRef<{
     gatewayUrl: string | null;
     scopeKey: string;
+    scopeId: string;
   }>({
     gatewayUrl: cleanGateway,
     scopeKey: cleanScope,
+    scopeId: currentScopeId,
   });
   activeScopeRef.current = {
     gatewayUrl: cleanGateway,
     scopeKey: cleanScope,
+    scopeId: currentScopeId,
   };
-
-  const scopeTupleKey = `${cleanGateway ?? ""}\x1f${cleanScope}\x1f${cacheGeneration}`;
-  const scopeTupleRef = useRef(scopeTupleKey);
-  const scopeGenerationRef = useRef(0);
-  if (scopeTupleRef.current !== scopeTupleKey) {
-    scopeTupleRef.current = scopeTupleKey;
-    scopeGenerationRef.current += 1;
-  }
+  const readyScopeRef = useRef<string | null>(
+    visibleState.ready ? visibleState.scopeId : null,
+  );
+  readyScopeRef.current = visibleState.ready ? visibleState.scopeId : null;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -773,32 +843,26 @@ export function usePeerLinks(
 
   const refresh = useCallback(async () => {
     const requestEpoch = ++epochRef.current;
-    const requestGeneration = scopeGenerationRef.current;
-    const requestCacheEpoch = peerLinksCacheEpoch;
+    const requestScopeId = currentScopeId;
+    const requestGateway = cleanGateway;
+    const requestScopeKey = cleanScope;
     const isCurrent = () =>
       mountedRef.current &&
       requestEpoch === epochRef.current &&
-      requestGeneration === scopeGenerationRef.current &&
-      requestCacheEpoch === peerLinksCacheEpoch &&
-      activeScopeRef.current.gatewayUrl === cleanGateway &&
-      activeScopeRef.current.scopeKey === cleanScope;
+      activeScopeRef.current.scopeId === requestScopeId &&
+      currentPeerLinksScopeId(requestGateway, requestScopeKey) === requestScopeId;
 
-    if (!cleanGateway) {
-      setState({
-        localNode: null,
-        localOwnerName: null,
-        localFingerprint: null,
-        links: [],
-        invites: [],
-        grantsByNode: {},
-        sharedThreadsByNode: {},
-        loading: false,
-        error: null,
-      });
+    if (!requestGateway) {
+      readyScopeRef.current = null;
+      setState(emptyPeerLinksState(requestScopeId, false));
       return;
     }
-    const rawApi = createPeerLinksApi(backend, cleanGateway);
-    setState((prev) => ({ ...prev, loading: true, error: null }));
+    const rawApi = createPeerLinksApi(backend, requestGateway);
+    setState((prev) =>
+      prev.scopeId === requestScopeId
+        ? { ...prev, loading: true, error: null }
+        : emptyPeerLinksState(requestScopeId, true),
+    );
     try {
       const [linksRes, invitesRes] = await Promise.all([
         rawApi.listLinks(),
@@ -806,7 +870,7 @@ export function usePeerLinks(
       ]);
       if (!isCurrent()) return;
       const links = Array.isArray(linksRes.links) ? linksRes.links : [];
-      publishPeerLinksCache(cleanGateway, links, cleanScope);
+      publishPeerLinksCache(requestGateway, links, requestScopeKey);
       const grantsEntries = await Promise.all(
         links.map(async (link) => {
           const [grantsRes, threadsRes] = await Promise.all([
@@ -829,7 +893,9 @@ export function usePeerLinks(
         grantsByNode[entry.node] = entry.grants;
         sharedThreadsByNode[entry.node] = entry.threads;
       }
+      readyScopeRef.current = requestScopeId;
       setState({
+        scopeId: requestScopeId,
         localNode: linksRes.node ?? invitesRes.node ?? null,
         localOwnerName: linksRes.ownerName ?? null,
         localFingerprint: linksRes.fingerprint ?? null,
@@ -839,41 +905,40 @@ export function usePeerLinks(
         sharedThreadsByNode,
         loading: false,
         error: null,
+        ready: true,
       });
     } catch (error) {
       if (!isCurrent()) return;
-      setState((prev) => ({
-        ...prev,
-        loading: false,
-        error: formatPeerLinkError(error),
-      }));
+      readyScopeRef.current = null;
+      setState(
+        emptyPeerLinksState(requestScopeId, false, formatPeerLinkError(error)),
+      );
     }
-  }, [backend, cleanGateway, cleanScope]);
+  }, [backend, cleanGateway, cleanScope, currentScopeId]);
 
   useEffect(() => {
     void refresh();
     return () => {
       epochRef.current += 1;
     };
-  }, [refresh, cacheGeneration]);
+  }, [refresh]);
 
   const api = useMemo(() => {
-    const capturedGeneration = scopeGenerationRef.current;
-    const capturedCacheEpoch = peerLinksCacheEpoch;
+    const capturedScopeId = currentScopeId;
+    const capturedGateway = cleanGateway;
+    const capturedScopeKey = cleanScope;
     const rawApi = createPeerLinksApi(backend, cleanGateway);
-    return fencePeerLinksApi(
-      rawApi,
-      () =>
-        mountedRef.current &&
-        capturedGeneration === scopeGenerationRef.current &&
-        capturedCacheEpoch === peerLinksCacheEpoch &&
-        activeScopeRef.current.gatewayUrl === cleanGateway &&
-        activeScopeRef.current.scopeKey === cleanScope,
-    );
-  }, [backend, cleanGateway, cleanScope, cacheGeneration]);
+    const isScopeCurrent = () =>
+      mountedRef.current &&
+      activeScopeRef.current.scopeId === capturedScopeId &&
+      currentPeerLinksScopeId(capturedGateway, capturedScopeKey) === capturedScopeId;
+    const isScopeReady = () =>
+      isScopeCurrent() && readyScopeRef.current === capturedScopeId;
+    return fencePeerLinksApi(rawApi, isScopeCurrent, isScopeReady);
+  }, [backend, cleanGateway, cleanScope, currentScopeId]);
 
   return {
-    ...state,
+    ...visibleState,
     api,
     refresh,
   };

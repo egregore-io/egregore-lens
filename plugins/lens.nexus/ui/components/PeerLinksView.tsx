@@ -18,6 +18,7 @@ import {
 } from "../model";
 import {
   classifyAcceptError,
+  currentPeerLinksScopeId,
   decodePeerInviteCode,
   formatPeerLinkError,
   formatRelativeSeen,
@@ -101,9 +102,12 @@ export function PeerLinksView({
     gatewayUrl ?? "",
     snapshot.sourceEpoch ?? 0,
     snapshot.status?.sourceGeneration?.trim() ?? "",
+    snapshot.status?.writeAuthenticated === true ? "1" : "0",
+    snapshot.status?.localOperatorName?.trim() ?? "",
     ui.store.cacheAuthority ?? "",
   ].join("\0");
   const {
+    scopeId,
     localNode,
     localOwnerName,
     localFingerprint,
@@ -112,9 +116,12 @@ export function PeerLinksView({
     sharedThreadsByNode,
     loading,
     error,
+    ready,
     api,
     refresh,
   } = usePeerLinks(ui.ctx.backend, gatewayUrl, linksScopeKey);
+  const expectedScopeId = currentPeerLinksScopeId(gatewayUrl, linksScopeKey);
+  const scopeReady = Boolean(gatewayUrl) && ready && scopeId === expectedScopeId;
 
   const allMembers = useMemo(
     () => visibleMembers(snapshot.members),
@@ -163,27 +170,66 @@ export function PeerLinksView({
     message: string;
   } | null>(null);
 
-  const latestScopeRef = useRef(linksScopeKey);
-  latestScopeRef.current = linksScopeKey;
-  const mountedScopeRef = useRef(linksScopeKey);
+  const latestScopeIdRef = useRef(expectedScopeId);
+  latestScopeIdRef.current = expectedScopeId;
+  const mountedScopeIdRef = useRef(expectedScopeId);
   useEffect(() => {
-    if (mountedScopeRef.current === linksScopeKey) return;
-    mountedScopeRef.current = linksScopeKey;
+    if (mountedScopeIdRef.current === expectedScopeId) return;
+    mountedScopeIdRef.current = expectedScopeId;
+    setSelectedNode(null);
     setModal(null);
     setCreatedInvite(null);
     setUndo(null);
     setActionError(null);
     setAcceptError(null);
     setBusy(false);
-  }, [linksScopeKey]);
+    setInviteNode("");
+    setInvitePublicUrl("");
+    setCopiedField(null);
+    setAcceptManual(false);
+    setAcceptCode("");
+    setAcceptNode("");
+    setAcceptUrl("");
+    setAcceptToken("");
+  }, [expectedScopeId]);
+
+  useEffect(() => {
+    if (error || (!loading && !scopeReady)) {
+      setSelectedNode(null);
+      setModal(null);
+      setCreatedInvite(null);
+      setUndo(null);
+      setBusy(false);
+    } else if (scopeReady && selectedNode && !links.some((l) => l.node === selectedNode)) {
+      setSelectedNode(null);
+      setModal((prev) =>
+        prev?.kind === "remove" && prev.node === selectedNode ? null : prev,
+      );
+    }
+  }, [error, loading, scopeReady, selectedNode, links]);
+
+  const visibleLinks = useMemo(
+    () => (scopeReady ? links : []),
+    [scopeReady, links],
+  );
+  const visibleInvites = useMemo(
+    () => (scopeReady ? invites.filter((invite) => isInviteActive(invite)) : []),
+    [scopeReady, invites],
+  );
+  const visibleLocalNode = scopeReady ? localNode : null;
+  const visibleLocalOwnerName = scopeReady ? localOwnerName : null;
+  const visibleLocalFingerprint = scopeReady ? localFingerprint : null;
+  const visibleSharedThreadsByNode = scopeReady ? sharedThreadsByNode : {};
+  const visibleUndo = scopeReady ? undo : null;
+  const visibleModal = scopeReady ? modal : null;
+  const visibleCreatedInvite = scopeReady ? createdInvite : null;
 
   const selectedLink = useMemo(
-    () => (selectedNode ? links.find((l) => l.node === selectedNode) ?? null : null),
-    [links, selectedNode],
-  );
-  const activeInvites = useMemo(
-    () => invites.filter((invite) => isInviteActive(invite)),
-    [invites],
+    () =>
+      scopeReady && selectedNode && visibleLinks.length > 0
+        ? visibleLinks.find((l) => l.node === selectedNode) ?? null
+        : null,
+    [scopeReady, selectedNode, visibleLinks],
   );
   const invitePreview = useMemo(
     () => decodePeerInviteCode(acceptCode),
@@ -191,6 +237,7 @@ export function PeerLinksView({
   );
 
   function openAddModal(tab: "create" | "accept") {
+    if (!scopeReady) return;
     setActionError(null);
     setAcceptError(null);
     if (tab === "create") {
@@ -218,7 +265,8 @@ export function PeerLinksView({
 
   async function handleCreateInvite(event: React.FormEvent) {
     event.preventDefault();
-    const capturedScope = linksScopeKey;
+    if (!scopeReady) return;
+    const capturedScopeId = expectedScopeId;
     const cleanNode = inviteNode.trim().toLowerCase();
     if (!cleanNode) {
       setActionError("Enter the peer machine name (lowercase slug, e.g. laptop).");
@@ -228,7 +276,9 @@ export function PeerLinksView({
     setActionError(null);
     try {
       const ownerName =
-        snapshot.status?.localOperatorName?.trim() || localOwnerName?.trim() || undefined;
+        snapshot.status?.localOperatorName?.trim() ||
+        visibleLocalOwnerName?.trim() ||
+        undefined;
       const result = await api.createInvite({
         node: cleanNode,
         mode: "owner",
@@ -236,20 +286,21 @@ export function PeerLinksView({
         expiresInMs: inviteExpiryMs,
         ...(invitePublicUrl.trim() ? { publicUrl: invitePublicUrl.trim() } : {}),
       });
-      if (latestScopeRef.current !== capturedScope) return;
+      if (latestScopeIdRef.current !== capturedScopeId) return;
       setCreatedInvite(result);
       await refresh();
     } catch (err) {
-      if (latestScopeRef.current !== capturedScope) return;
+      if (latestScopeIdRef.current !== capturedScopeId) return;
       setActionError(formatPeerLinkError(err));
     } finally {
-      if (latestScopeRef.current === capturedScope) setBusy(false);
+      if (latestScopeIdRef.current === capturedScopeId) setBusy(false);
     }
   }
 
   async function handleAcceptInvite(event: React.FormEvent) {
     event.preventDefault();
-    const capturedScope = linksScopeKey;
+    if (!scopeReady) return;
+    const capturedScopeId = expectedScopeId;
     setBusy(true);
     setAcceptError(null);
     setActionError(null);
@@ -262,7 +313,7 @@ export function PeerLinksView({
             mode: "owner",
           })
         : await api.acceptInvite({ inviteCode: acceptCode.trim() });
-      if (latestScopeRef.current !== capturedScope) return;
+      if (latestScopeIdRef.current !== capturedScopeId) return;
       setAcceptCode("");
       setAcceptNode("");
       setAcceptUrl("");
@@ -271,49 +322,51 @@ export function PeerLinksView({
       setSelectedNode(result.link.node);
       await Promise.all([refresh(), ui.store.refresh()]);
     } catch (err) {
-      if (latestScopeRef.current !== capturedScope) return;
+      if (latestScopeIdRef.current !== capturedScopeId) return;
       setAcceptError(classifyAcceptError(err));
     } finally {
-      if (latestScopeRef.current === capturedScope) setBusy(false);
+      if (latestScopeIdRef.current === capturedScopeId) setBusy(false);
     }
   }
 
   async function handleRevokeInvite(inviteId: string) {
-    const capturedScope = linksScopeKey;
+    if (!scopeReady) return;
+    const capturedScopeId = expectedScopeId;
     setBusy(true);
     setActionError(null);
     try {
       await api.revokeInvite(inviteId);
-      if (latestScopeRef.current !== capturedScope) return;
+      if (latestScopeIdRef.current !== capturedScopeId) return;
       if (createdInvite?.invite.inviteId === inviteId) {
         setCreatedInvite(null);
         setModal(null);
       }
       await refresh();
     } catch (err) {
-      if (latestScopeRef.current !== capturedScope) return;
+      if (latestScopeIdRef.current !== capturedScopeId) return;
       setActionError(formatPeerLinkError(err));
     } finally {
-      if (latestScopeRef.current === capturedScope) setBusy(false);
+      if (latestScopeIdRef.current === capturedScopeId) setBusy(false);
     }
   }
 
   async function handleRemoveLink(node: string) {
-    const capturedScope = linksScopeKey;
+    if (!scopeReady) return;
+    const capturedScopeId = expectedScopeId;
     setBusy(true);
     setActionError(null);
     try {
       await api.removeLink(node);
-      if (latestScopeRef.current !== capturedScope) return;
+      if (latestScopeIdRef.current !== capturedScopeId) return;
       setModal(null);
       if (selectedNode === node) setSelectedNode(null);
       setUndo(null);
       await Promise.all([refresh(), ui.store.refresh()]);
     } catch (err) {
-      if (latestScopeRef.current !== capturedScope) return;
+      if (latestScopeIdRef.current !== capturedScopeId) return;
       setActionError(formatPeerLinkError(err));
     } finally {
-      if (latestScopeRef.current === capturedScope) setBusy(false);
+      if (latestScopeIdRef.current === capturedScopeId) setBusy(false);
     }
   }
 
@@ -322,56 +375,57 @@ export function PeerLinksView({
     threadName: string,
     currentlyShared: boolean,
   ) {
-    const capturedScope = linksScopeKey;
+    if (!scopeReady) return;
+    const capturedScopeId = expectedScopeId;
     setBusy(true);
     setActionError(null);
     try {
       if (currentlyShared) {
         await api.unshareThread(node, threadName);
-        if (latestScopeRef.current !== capturedScope) return;
+        if (latestScopeIdRef.current !== capturedScopeId) return;
         setUndo({
           label: `Stopped sharing #${threadName} with ${node}.`,
           restore: async () => {
-            if (latestScopeRef.current !== capturedScope) return;
+            if (latestScopeIdRef.current !== capturedScopeId) return;
             await api.shareThread(node, threadName);
-            if (latestScopeRef.current === capturedScope) await refresh();
+            if (latestScopeIdRef.current === capturedScopeId) await refresh();
           },
         });
       } else {
         await api.shareThread(node, threadName);
-        if (latestScopeRef.current !== capturedScope) return;
+        if (latestScopeIdRef.current !== capturedScopeId) return;
         setUndo(null);
       }
       await refresh();
     } catch (err) {
-      if (latestScopeRef.current !== capturedScope) return;
+      if (latestScopeIdRef.current !== capturedScopeId) return;
       setActionError(formatPeerLinkError(err));
     } finally {
-      if (latestScopeRef.current === capturedScope) setBusy(false);
+      if (latestScopeIdRef.current === capturedScopeId) setBusy(false);
     }
   }
 
   async function runUndo() {
-    if (!undo) return;
-    const capturedScope = linksScopeKey;
+    if (!scopeReady || !undo) return;
+    const capturedScopeId = expectedScopeId;
     const action = undo;
     setBusy(true);
     setActionError(null);
     try {
       await action.restore();
-      if (latestScopeRef.current === capturedScope) setUndo(null);
+      if (latestScopeIdRef.current === capturedScopeId) setUndo(null);
     } catch (err) {
-      if (latestScopeRef.current === capturedScope) {
+      if (latestScopeIdRef.current === capturedScopeId) {
         setActionError(formatPeerLinkError(err));
       }
     } finally {
-      if (latestScopeRef.current === capturedScope) setBusy(false);
+      if (latestScopeIdRef.current === capturedScopeId) setBusy(false);
     }
   }
 
   function renderAddMachineModal() {
-    if (!modal || modal.kind !== "add") return null;
-    const tab = modal.tab;
+    if (!scopeReady || !visibleModal || visibleModal.kind !== "add") return null;
+    const tab = visibleModal.tab;
     const canSubmitAccept = acceptManual
       ? Boolean(acceptNode.trim() && acceptUrl.trim() && acceptToken.trim().length >= 16)
       : invitePreview.status === "valid";
@@ -394,14 +448,14 @@ export function PeerLinksView({
         onClose={closeModal}
         footer={
           tab === "create" ? (
-            createdInvite ? (
+            visibleCreatedInvite ? (
               <div className="nx-modal-actions">
                 <button
                   type="button"
                   className="nx-btn nx-btn-ghost"
                   disabled={busy}
                   data-testid="nexus-links-modal-cancel-invite"
-                  onClick={() => void handleRevokeInvite(createdInvite.invite.inviteId)}
+                  onClick={() => void handleRevokeInvite(visibleCreatedInvite.invite.inviteId)}
                 >
                   Cancel invite
                 </button>
@@ -411,7 +465,7 @@ export function PeerLinksView({
                   onClick={() =>
                     void copyText(
                       "created",
-                      createdInvite.inviteCode ?? createdInvite.token,
+                      visibleCreatedInvite.inviteCode ?? visibleCreatedInvite.token,
                     )
                   }
                 >
@@ -499,28 +553,28 @@ export function PeerLinksView({
         </div>
 
         {tab === "create" ? (
-          createdInvite ? (
+          visibleCreatedInvite ? (
             <div
               className="nx-links-modal-body"
               data-testid="nexus-links-created-invite"
             >
               <p className="nx-links-modal-copy">
                 Send this to your other machine. It works once and expires in{" "}
-                <b>{formatTimeLeft(createdInvite.invite.expiresAt)}</b>.
+                <b>{formatTimeLeft(visibleCreatedInvite.invite.expiresAt)}</b>.
               </p>
-              {createdInvite.inviteCode ? (
+              {visibleCreatedInvite.inviteCode ? (
                 <div
                   className="nx-codebox"
                   data-testid="nexus-links-invite-code"
                 >
-                  {createdInvite.inviteCode}
+                  {visibleCreatedInvite.inviteCode}
                 </div>
               ) : (
                 <div
                   className="nx-codebox"
                   data-testid="nexus-links-invite-token"
                 >
-                  {createdInvite.token}
+                  {visibleCreatedInvite.token}
                 </div>
               )}
               <div className="nx-links-note" role="status">
@@ -724,8 +778,9 @@ export function PeerLinksView({
   }
 
   function renderRemoveModal() {
-    if (!modal || modal.kind !== "remove") return null;
-    const node = modal.node;
+    if (!scopeReady || !visibleModal || visibleModal.kind !== "remove") return null;
+    const node = visibleModal.node;
+    if (!visibleLinks.some((l) => l.node === node)) return null;
     return createPortal(
       <ModalDialog
         open
@@ -762,7 +817,7 @@ export function PeerLinksView({
   }
 
   // ── Piece 3: One machine's page ───────────────────────────────────────────
-  if (selectedLink) {
+  if (scopeReady && selectedLink) {
     const status = linkStatusInfo(selectedLink);
     const keyMark = displayKeyMark(selectedLink);
     const ownerLabel = selectedLink.ownerName?.trim() || null;
@@ -773,7 +828,7 @@ export function PeerLinksView({
         : selectedLink.lastDisconnectedAt ?? selectedLink.lastConnectedAt,
     );
     const sharedThreadNames = new Set(
-      (sharedThreadsByNode[selectedLink.node] ?? []).map((t) => t.threadName),
+      (visibleSharedThreadsByNode[selectedLink.node] ?? []).map((t) => t.threadName),
     );
     const peerSharedAgents = allMembers.filter(
       (member) => remoteNodeOf(member) === selectedLink.node,
@@ -985,9 +1040,9 @@ export function PeerLinksView({
             )}
           </div>
 
-          {undo ? (
+          {visibleUndo ? (
             <div className="nx-links-note" role="status" data-testid="nexus-links-undo">
-              <span>{undo.label}</span>
+              <span>{visibleUndo.label}</span>
               <button
                 type="button"
                 className="nx-btn nx-btn-ghost nx-links-undo-btn"
@@ -1051,16 +1106,18 @@ export function PeerLinksView({
               <RefreshCw size={13} aria-hidden="true" />
               <span>Refresh</span>
             </button>
-            <button
-              type="button"
-              className="nx-btn nx-btn-primary"
-              data-testid="nexus-links-open-add"
-              onClick={() => openAddModal("create")}
-              disabled={!gatewayUrl}
-            >
-              <Plus size={13} aria-hidden="true" />
-              <span>Add a machine</span>
-            </button>
+            {scopeReady ? (
+              <button
+                type="button"
+                className="nx-btn nx-btn-primary"
+                data-testid="nexus-links-open-add"
+                onClick={() => openAddModal("create")}
+                disabled={!gatewayUrl}
+              >
+                <Plus size={13} aria-hidden="true" />
+                <span>Add a machine</span>
+              </button>
+            ) : null}
           </div>
         </div>
 
@@ -1088,7 +1145,7 @@ export function PeerLinksView({
         ) : null}
 
         <div className="nx-machines-list" data-testid="nexus-links-list">
-          {localNode ? (
+          {visibleLocalNode ? (
             <div
               className="nx-machine-row nx-machine-row--self"
               data-testid="nexus-links-local-node"
@@ -1097,19 +1154,19 @@ export function PeerLinksView({
                 <Monitor size={15} />
               </span>
               <div className="nx-machine-copy">
-                <b>{localNode}</b>
+                <b>{visibleLocalNode}</b>
                 <span>
-                  {localOwnerName ? `${localOwnerName} · ` : ""}
+                  {visibleLocalOwnerName ? `${visibleLocalOwnerName} · ` : ""}
                   This machine · {localAgents.length}{" "}
                   {localAgents.length === 1 ? "agent" : "agents"}
-                  {localFingerprint ? ` · ${localFingerprint}` : ""}
+                  {visibleLocalFingerprint ? ` · ${visibleLocalFingerprint}` : ""}
                 </span>
               </div>
               <span className="nx-link-pill">This machine</span>
             </div>
           ) : null}
 
-          {loading && links.length === 0 ? (
+          {loading && visibleLinks.length === 0 ? (
             <div className="nx-machine-row nx-machine-row--self">
               <div className="nx-machine-copy">
                 <span>Loading linked machines…</span>
@@ -1117,7 +1174,7 @@ export function PeerLinksView({
             </div>
           ) : null}
 
-          {!loading && links.length === 0 && activeInvites.length === 0 ? (
+          {scopeReady && !loading && visibleLinks.length === 0 && visibleInvites.length === 0 ? (
             <div
               className="nx-machine-row nx-machine-row--self"
               data-testid="nexus-links-empty"
@@ -1131,7 +1188,7 @@ export function PeerLinksView({
             </div>
           ) : null}
 
-          {links.map((link) => {
+          {visibleLinks.map((link) => {
             const status = linkStatusInfo(link);
             const seen = formatRelativeSeen(
               link.status === "connected"
@@ -1139,6 +1196,7 @@ export function PeerLinksView({
                 : link.lastDisconnectedAt ?? link.lastConnectedAt,
             );
             const openDetail = () => {
+              if (!scopeReady) return;
               setActionError(null);
               setUndo(null);
               setSelectedNode(link.node);
@@ -1188,7 +1246,7 @@ export function PeerLinksView({
             );
           })}
 
-          {activeInvites.map((invite) => (
+          {visibleInvites.map((invite) => (
             <div
               key={invite.inviteId}
               className="nx-machine-row nx-machine-row--invite"
@@ -1222,9 +1280,9 @@ export function PeerLinksView({
           ))}
         </div>
 
-        {undo ? (
+        {visibleUndo ? (
           <div className="nx-links-note" role="status" data-testid="nexus-links-undo">
-            <span>{undo.label}</span>
+            <span>{visibleUndo.label}</span>
             <button
               type="button"
               className="nx-btn nx-btn-ghost nx-links-undo-btn"

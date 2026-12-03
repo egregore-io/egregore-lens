@@ -337,6 +337,34 @@ describe("usePeerLinkLookup", () => {
       expect(screen.getByTestId("mounted").textContent).toBe("laptop:talk");
     });
   });
+
+  it("synchronously retires visible link on the very first render of a new scopeKey without one-render leakage", async () => {
+    const seenOnRender: Array<{ scopeKey: string; text: string }> = [];
+    const invoke = vi.fn(async () => ({
+      node: "workstation",
+      links: [makeLink("laptop", "owner")],
+    } satisfies PeerLinksListResult));
+    const backend: PeerLinksBackend = { invoke: invoke as PeerLinksBackend["invoke"] };
+    const gatewayUrl = "http://127.0.0.1:8795";
+
+    function SyncProbe({ scopeKey }: { scopeKey: string }) {
+      const link = usePeerLinkLookup(backend, gatewayUrl, "laptop", scopeKey);
+      const text = link ? `${link.node}:${link.mode}` : "none";
+      seenOnRender.push({ scopeKey, text });
+      return React.createElement("div", { "data-testid": "sync-lookup" }, text);
+    }
+
+    const view = render(React.createElement(SyncProbe, { scopeKey: "viewer-a:1" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("sync-lookup").textContent).toBe("laptop:owner");
+    });
+
+    seenOnRender.length = 0;
+    view.rerender(React.createElement(SyncProbe, { scopeKey: "viewer-b:2" }));
+    // The VERY FIRST render with viewer-b:2 must immediately return "none" (never viewer-a's link).
+    expect(seenOnRender[0]).toEqual({ scopeKey: "viewer-b:2", text: "none" });
+    expect(screen.getByTestId("sync-lookup").textContent).toBe("none");
+  });
 });
 
 describe("usePeerLinks", () => {
@@ -347,6 +375,141 @@ describe("usePeerLinks", () => {
   afterEach(() => {
     cleanup();
     clearPeerLinksCache();
+  });
+
+  it("retires loaded machine rows when a new viewer on the same Gateway is denied", async () => {
+    const invoke = vi.fn(async (verb: string) => {
+      if (verb === "links_list") {
+        if (invoke.mock.calls.filter(([name]) => name === "links_list").length > 1) {
+          throw new Error("Gateway link administration unavailable: HTTP 403");
+        }
+        return { node: "workstation", links: [makeLink("old-machine", "owner")] };
+      }
+      return { invites: [], threads: [] };
+    });
+    const backend = { invoke: invoke as PeerLinksBackend["invoke"] };
+    const gateway = "http://127.0.0.1:8795";
+    function Machines({ viewer }: { viewer: string }) {
+      const state = usePeerLinks(backend, gateway, viewer);
+      return React.createElement(
+        "div", null, state.error,
+        ...state.links.map((link) => React.createElement("span", { key: link.node }, link.node)),
+      );
+    }
+    const view = render(React.createElement(Machines, { viewer: "old-viewer" }));
+    await screen.findByText("old-machine");
+    view.rerender(React.createElement(Machines, { viewer: "new-viewer" }));
+    await screen.findByText(/403/);
+    expect(screen.queryByText("old-machine")).toBeNull();
+  });
+
+  it("synchronously retires old scope state on first render of a pending scope change, stays retired on 403, refuses mutations on unready scopes, and recovers on valid scope", async () => {
+    type RenderSnapshot = {
+      scopeKey: string;
+      scopeId: string;
+      ready: boolean;
+      loading: boolean;
+      localNode: string | null;
+      links: string[];
+      error: string | null;
+    };
+    const renderSnapshots: RenderSnapshot[] = [];
+    let resolveViewerB!: (value: PeerLinksListResult) => void;
+    let rejectViewerB!: (reason?: unknown) => void;
+    let latestHook!: ReturnType<typeof usePeerLinks>;
+
+    const invoke = vi.fn((verb: string) => {
+      if (verb === "links_list") {
+        const listCall = invoke.mock.calls.filter(([v]) => v === "links_list").length;
+        if (listCall === 1) {
+          return Promise.resolve({
+            node: "workstation-a",
+            links: [makeLink("laptop", "owner")],
+          } satisfies PeerLinksListResult);
+        }
+        if (listCall === 2) {
+          return new Promise<PeerLinksListResult>((resolve, reject) => {
+            resolveViewerB = resolve;
+            rejectViewerB = reject;
+          });
+        }
+        return Promise.resolve({
+          node: "workstation-c",
+          links: [makeLink("studio", "owner")],
+        } satisfies PeerLinksListResult);
+      }
+      if (verb === "link_invites_list") return Promise.resolve({ node: "workstation", invites: [] });
+      if (verb === "link_threads_list") return Promise.resolve({ node: "laptop", threads: [] });
+      return Promise.resolve({ ok: true });
+    });
+
+    const backend: PeerLinksBackend = { invoke: invoke as PeerLinksBackend["invoke"] };
+    const gatewayUrl = "http://127.0.0.1:8795";
+
+    function ProbeLinks({ scopeKey }: { scopeKey: string }) {
+      const hook = usePeerLinks(backend, gatewayUrl, scopeKey);
+      latestHook = hook;
+      renderSnapshots.push({
+        scopeKey,
+        scopeId: hook.scopeId,
+        ready: hook.ready,
+        loading: hook.loading,
+        localNode: hook.localNode,
+        links: hook.links.map((l) => l.node),
+        error: hook.error,
+      });
+      return React.createElement(
+        "div",
+        { "data-testid": "probe" },
+        `${hook.ready ? "ready" : "unready"}|${hook.localNode ?? "none"}|${hook.links.map((l) => l.node).join(",") || "empty"}|${hook.error ?? ""}`,
+      );
+    }
+
+    // 1. Viewer A loads laptop cleanly.
+    const view = render(React.createElement(ProbeLinks, { scopeKey: "viewer-a:1" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("probe").textContent).toBe("ready|workstation-a|laptop|");
+    });
+
+    // 2. Switch to Viewer B while Viewer B's links_list is still pending.
+    renderSnapshots.length = 0;
+    view.rerender(React.createElement(ProbeLinks, { scopeKey: "viewer-b:2" }));
+    // On the VERY FIRST render for Viewer B (before promise resolves), Viewer A's state is synchronously retired.
+    expect(renderSnapshots[0]).toEqual({
+      scopeKey: "viewer-b:2",
+      scopeId: expect.stringContaining("viewer-b:2"),
+      ready: false,
+      loading: true,
+      localNode: null,
+      links: [],
+      error: null,
+    });
+    expect(screen.getByTestId("probe").textContent).toBe("unready|none|empty|");
+
+    // Mutating on pending Viewer B must refuse without hitting the backend.
+    const callsBeforePendingMutation = invoke.mock.calls.length;
+    await expect(latestHook.api.removeLink("laptop")).rejects.toThrow(/not ready/i);
+    expect(invoke.mock.calls.length).toBe(callsBeforePendingMutation);
+
+    // 3. Viewer B's links_list fails with 403 -> stays retired, error surfaced, mutations refused.
+    rejectViewerB(new Error("Gateway link administration unavailable: HTTP 403"));
+    await waitFor(() => {
+      expect(screen.getByTestId("probe").textContent).toContain("403");
+    });
+    expect(latestHook.ready).toBe(false);
+    expect(latestHook.links).toEqual([]);
+    expect(latestHook.localNode).toBeNull();
+    const callsBeforeRefusedMutation = invoke.mock.calls.length;
+    await expect(latestHook.api.removeLink("laptop")).rejects.toThrow(/not ready/i);
+    await expect(latestHook.api.createInvite({ node: "studio", mode: "owner" })).rejects.toThrow(/not ready/i);
+    expect(invoke.mock.calls.length).toBe(callsBeforeRefusedMutation);
+
+    // 4. Switch to Viewer C -> succeeds with fresh list and ready: true.
+    view.rerender(React.createElement(ProbeLinks, { scopeKey: "viewer-c:3" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("probe").textContent).toBe("ready|workstation-c|studio|");
+    });
+    void resolveViewerB;
   });
 
   it("fences in-flight reads and mutations to (gatewayUrl, scopeKey) and refreshes on clearPeerLinksCache", async () => {

@@ -245,6 +245,15 @@ function filterActiveCompactionTranscriptRows<
   return filtered;
 }
 
+const MAX_RETAINED_SURFACE_DRAFTS = 16;
+
+type RetainedSurfaceDraft = {
+  text: string;
+  transferKey: string;
+  viewer: string | null;
+  gateway: string | null;
+};
+
 const activeSessionDrafts = new WeakMap<
   NexusUi,
   Map<
@@ -257,6 +266,30 @@ const activeSessionDrafts = new WeakMap<
     }
   >
 >();
+
+const retainedSurfaceDrafts = new WeakMap<
+  NexusUi,
+  Map<string, RetainedSurfaceDraft>
+>();
+
+function setRetainedSurfaceDraft(
+  ui: NexusUi,
+  draftKey: string,
+  entry: RetainedSurfaceDraft,
+): void {
+  let map = retainedSurfaceDrafts.get(ui);
+  if (!map) {
+    map = new Map();
+    retainedSurfaceDrafts.set(ui, map);
+  }
+  map.delete(draftKey);
+  map.set(draftKey, entry);
+  while (map.size > MAX_RETAINED_SURFACE_DRAFTS) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey === undefined) break;
+    map.delete(oldestKey);
+  }
+}
 
 function sessionDraftTransferKey(input: {
   gatewayUrl?: string | null;
@@ -365,20 +398,61 @@ export function makeConversation(
       typeof sourceSurfaceId === "string" && sourceSurfaceId.trim()
         ? `surface:${sourceSurfaceId.trim()}`
         : null;
+    const capturedDmGatewayMismatch = Boolean(
+      mode === "dm" &&
+        typeof gatewayUrl === "string" &&
+        gatewayUrl.trim() &&
+        gateway &&
+        gateway !== gatewayUrl,
+    );
     const drafts = useMemo(() => {
-      if (transferKey && ui.consumeDraftTransferForSession?.(transferKey, frameSurfaceId)) {
-        const activeMap = activeSessionDrafts.get(ui);
-        const held =
-          (requestedSourceKey ? activeMap?.get(requestedSourceKey) : undefined) ??
-          (draftKey ? activeMap?.get(draftKey) : undefined);
-        const sameLane = held?.transferKey === transferKey;
-        const sameViewer = !held?.viewer || held.viewer === viewer;
-        const sameGateway = !held?.gateway || !gateway || held.gateway === gateway;
-        if (held && sameLane && sameViewer && sameGateway) {
+      const canReuse = (
+        held:
+          | {
+              transferKey: string | null;
+              viewer: string | null;
+              gateway: string | null;
+            }
+          | undefined,
+      ) => {
+        if (!held || !transferKey || held.transferKey !== transferKey) {
+          return false;
+        }
+        const sameViewer = capturedDmGatewayMismatch
+          ? true
+          : !held.viewer || held.viewer === viewer;
+        const sameGateway = capturedDmGatewayMismatch
+          ? !held.gateway || held.gateway === resolvedGateway
+          : !held.gateway || !gateway || held.gateway === gateway;
+        return sameViewer && sameGateway;
+      };
+      const transferArmed = Boolean(
+        transferKey &&
+          ui.consumeDraftTransferForSession?.(transferKey, frameSurfaceId),
+      );
+      const activeMap = activeSessionDrafts.get(ui);
+      const held = transferArmed
+        ? (requestedSourceKey ? activeMap?.get(requestedSourceKey) : undefined) ??
+          (draftKey ? activeMap?.get(draftKey) : undefined)
+        : frameSurfaceId && draftKey
+          ? activeMap?.get(draftKey)
+          : undefined;
+      if (held && canReuse(held)) {
+        return {
+          viewer: held.viewer,
+          gateway: held.gateway,
+          current: held.draft,
+        };
+      }
+      if (!transferArmed && frameSurfaceId && draftKey) {
+        const retained = retainedSurfaceDrafts.get(ui)?.get(draftKey);
+        if (retained && canReuse(retained)) {
+          const restored = newDraft();
+          restored.store.setText(retained.text);
           return {
-            viewer: held.viewer,
-            gateway: held.gateway,
-            current: held.draft,
+            viewer: retained.viewer,
+            gateway: retained.gateway,
+            current: restored,
           };
         }
       }
@@ -387,18 +461,11 @@ export function makeConversation(
         gateway: null as string | null,
         current: newDraft(),
       };
-    }, [mode, gatewayUrl, target, agentId, sessionId, params.node, me, member?.agentId, member?.sessionId]);
+    }, [mode, frameSurfaceId, gatewayUrl, target, agentId, sessionId, params.node, me, member?.agentId, member?.sessionId]);
     // Typing before first sign-in belongs to the open editor. Only replacing
     // a previously verified viewer retires that editor and its held text.
     // A Gateway-captured DM pane stays frozen on its captured Gateway and keeps
     // its draft intact so the user can see/copy it while sends are refused.
-    const capturedDmGatewayMismatch = Boolean(
-      mode === "dm" &&
-        typeof gatewayUrl === "string" &&
-        gatewayUrl.trim() &&
-        gateway &&
-        gateway !== gatewayUrl,
-    );
     if (
       !capturedDmGatewayMismatch &&
       ((drafts.viewer && viewer !== drafts.viewer) ||
@@ -416,6 +483,7 @@ export function makeConversation(
     useEffect(() => {
       draft.mounts++;
       if (draftKey) {
+        retainedSurfaceDrafts.get(ui)?.delete(draftKey);
         let activeMap = activeSessionDrafts.get(ui);
         if (!activeMap) {
           activeMap = new Map();
@@ -427,6 +495,7 @@ export function makeConversation(
           activeMap.get(requestedSourceKey)?.draft === draft
         ) {
           activeMap.delete(requestedSourceKey);
+          retainedSurfaceDrafts.get(ui)?.delete(requestedSourceKey);
         }
         activeMap.set(draftKey, {
           draft,
@@ -444,13 +513,26 @@ export function makeConversation(
               const activeMap = activeSessionDrafts.get(ui);
               if (activeMap?.get(draftKey)?.draft === draft) {
                 activeMap.delete(draftKey);
+                if (frameSurfaceId && transferKey) {
+                  const text = draft.store.getSnapshot().text;
+                  if (text) {
+                    setRetainedSurfaceDraft(ui, draftKey, {
+                      text,
+                      transferKey,
+                      viewer: drafts.viewer,
+                      gateway: drafts.gateway,
+                    });
+                  } else {
+                    retainedSurfaceDrafts.get(ui)?.delete(draftKey);
+                  }
+                }
               }
             }
             draft.store.dispose();
           }
         });
       };
-    }, [draft, draftKey, requestedSourceKey, transferKey]);
+    }, [draft, draftKey, drafts.gateway, drafts.viewer, frameSurfaceId, requestedSourceKey, transferKey]);
     if (mismatched) {
       // Nothing loads: no history read, observer, composer or controls.
       return (
@@ -659,6 +741,7 @@ function makeLiveConversation(ui: NexusUi) {
       if (!dmCapturedRecipient) return null;
       return ui.verifyCapturedDmRecipient(dmCapturedRecipient, snapshot);
     }, [dmCapturedRecipient, snapshot, ui]);
+    const dmCapturedVerified = !dmCapturedRecipient || Boolean(dmVerification?.ok);
     const dmRecipientRefusal =
       dmVerification && !dmVerification.ok && snapshot.status !== null && !snapshot.loading
         ? dmVerification.reason
@@ -1519,7 +1602,11 @@ function makeLiveConversation(ui: NexusUi) {
       const linkedThreadGateway = mode === "thread" ? linkedGatewayUrl : null;
       const expectedGateway = linkedThreadGateway ?? dmCapturedGatewayUrl;
       if (linkedThreadGateway !== null && linkedSourceBlocked) return;
-      if (dmCapturedGatewayUrl !== null) {
+      if (mode === "dm" && dmCapturedRecipient) {
+        if (!ui.verifyCapturedDmRecipient(dmCapturedRecipient).ok) {
+          return;
+        }
+      } else if (dmCapturedGatewayUrl !== null) {
         const current = ui.store.getSnapshot();
         if (
           current.gatewayOffline ||
@@ -1538,10 +1625,15 @@ function makeLiveConversation(ui: NexusUi) {
           current.status.gatewayUrl === expectedGateway
         );
       };
+      const dmRecipientCurrent = () =>
+        mode !== "dm" ||
+        !dmCapturedRecipient ||
+        ui.verifyCapturedDmRecipient(dmCapturedRecipient).ok;
       const request = ++historyLoadRequest.current;
       const isCurrent = () =>
         historyLoadRequest.current === request &&
         expectedGatewayCurrent() &&
+        dmRecipientCurrent() &&
         (mode !== "session" ||
           ui.sessionLaneKey(target, sessionAuthority) === sessionLaneKey);
       try {
@@ -1660,6 +1752,8 @@ function makeLiveConversation(ui: NexusUi) {
       }
     }, [
       dmCapturedGatewayUrl,
+      dmCapturedRecipient,
+      dmCapturedVerified,
       historyBindable,
       laneGateway,
       linkedGatewayUrl,

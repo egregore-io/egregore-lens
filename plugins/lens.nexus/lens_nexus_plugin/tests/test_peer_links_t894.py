@@ -1444,3 +1444,199 @@ async def test_links_list_fails_closed_during_pending_sign_in_and_never_mints_ol
     with pytest.raises(PluginCommandError, match="scope changed"):
         await pre_login_client.links.list()
     assert not any(auth == "Bearer link-admin-access" for _, path, auth in requests if path == "/api/v1/links")
+
+
+@pytest.mark.asyncio
+async def test_explicit_credential_link_mutations_fail_closed_on_pending_login_and_generation_rotation(
+    monkeypatch, tmp_path
+):
+    import asyncio
+    from lens_nexus_plugin import backend as backend_module
+    from lens_nexus_plugin.bridge_models import NexusLoginArgs
+
+    gateway = "http://127.0.0.1:8796"
+    monkeypatch.delenv("LENS_NEXUS_BEARER", raising=False)
+    monkeypatch.delenv("LENS_NEXUS_GATEWAY_URL", raising=False)
+    monkeypatch.setattr(backend_module, "_legacy_config_path", lambda: tmp_path / "absent.json")
+
+    real_client = httpx.AsyncClient
+    login_post_entered = asyncio.Event()
+    release_login_post = asyncio.Event()
+    requests: list[tuple[str, str, str | None, str | None]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        requests.append(
+            (
+                request.method,
+                path,
+                request.headers.get("authorization"),
+                request.headers.get("cookie"),
+            )
+        )
+        if path == "/api/v1/health":
+            return httpx.Response(200, json={"ok": True})
+        if path == "/api/login" and request.method == "POST":
+            return httpx.Response(
+                200,
+                headers=[
+                    ("set-cookie", "nexus_human=new-human-cookie; Path=/"),
+                    ("set-cookie", "nexus_csrf=new-human-csrf; Path=/"),
+                ],
+                json={"ok": True},
+            )
+        if path == "/api/v1/whoami":
+            return httpx.Response(
+                200,
+                json={
+                    "name": "Earl",
+                    "project": "default",
+                    "sessionId": "session-1",
+                    "kind": "human",
+                    "locality": "remote",
+                    "tier": "admin",
+                },
+            )
+        if path == "/api/v1/links" and request.method == "GET":
+            return httpx.Response(200, json={"node": "workstation", "links": []})
+        if path == "/api/v1/links" and request.method == "POST":
+            return httpx.Response(
+                201,
+                json={
+                    "link": {
+                        "node": "studio",
+                        "direction": "outbound",
+                        "mode": "owner",
+                        "generation": 1,
+                        "status": "connected",
+                        "rosterSynced": False,
+                        "rosterRevision": 0,
+                        "remoteAgentCount": 0,
+                        "createdAt": 1000,
+                        "updatedAt": 1000,
+                    },
+                    "token": "nxlink_secret_123",
+                },
+            )
+        return httpx.Response(200, json={"ok": True})
+
+    class _AsyncTransport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/api/login" and request.method == "POST":
+                login_post_entered.set()
+                await release_login_post.wait()
+            return handler(request)
+
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kwargs: real_client(**{**kwargs, "transport": _AsyncTransport()}),
+    )
+
+    storage_values: dict[str, str] = {
+        "bearer": "explicit-admin-token",
+        "bearerGatewayUrl": gateway,
+    }
+    host = SimpleNamespace(
+        storage=SimpleNamespace(
+            get=lambda key, *_a: storage_values.get(key),
+            set=lambda key, val: (
+                storage_values.__setitem__(key, val)
+                if val is not None
+                else storage_values.pop(key, None)
+            ),
+        ),
+        storage_dir=tmp_path,
+    )
+    backend = NexusBackend(host)
+
+    async def resolve_gateway():
+        return gateway, "storage"
+
+    monkeypatch.setattr(backend, "_resolve_gateway", resolve_gateway)
+    handle = SimpleNamespace(emit=Mock())
+
+    # 1. Explicit bearer works before sign-in and restricts transport routes/methods.
+    pre_login_client = await backend._link_client(gateway)
+    transport = await pre_login_client._transport()
+    for bad_path in ("/api/v1/messages", "/api/v1/links/../messages", "/api/v1/links?q=1"):
+        with pytest.raises(PluginCommandError):
+            await transport._request("GET", bad_path)
+    with pytest.raises(PluginCommandError):
+        await transport._request("HEAD", "/api/v1/links")
+    assert requests == []
+
+    upserted = await backend.link_upsert(
+        NexusLinkUpsertArgs(expectedGatewayUrl=gateway, node="studio", mode="owner"),
+        handle,
+    )
+    assert upserted.link.node == "studio"
+    assert [(m, p, a) for m, p, a, _ in requests] == [
+        ("POST", "/api/v1/links", "Bearer explicit-admin-token")
+    ]
+    requests.clear()
+
+    # 2. While login() is pending, both backend.link_upsert and pre-built client fail closed.
+    login_task = asyncio.create_task(
+        backend.login(NexusLoginArgs(name="Earl", password="secret"), handle)
+    )
+    try:
+        await asyncio.wait_for(login_post_entered.wait(), timeout=2.0)
+
+        with pytest.raises(PluginCommandError, match="Sign-in is in progress"):
+            await backend.link_upsert(
+                NexusLinkUpsertArgs(expectedGatewayUrl=gateway, node="studio", mode="owner"),
+                handle,
+            )
+        with pytest.raises(PluginCommandError, match="Sign-in is in progress"):
+            await pre_login_client.links.upsert(node="studio", mode="owner")
+        with pytest.raises(PluginCommandError, match="Sign-in is in progress"):
+            await pre_login_client.links.remove("studio")
+        with pytest.raises(PluginCommandError, match="Sign-in is in progress"):
+            await pre_login_client.links.list()
+        assert not any(p.startswith("/api/v1/links") for _, p, _, _ in requests)
+    finally:
+        release_login_post.set()
+    await asyncio.wait_for(login_task, timeout=2.0)
+
+    # 3. After login() completes (even with same explicit bearer in storage), pre-login client
+    # stays retired by rotated source generation and dispatches zero HTTP requests.
+    with pytest.raises(PluginCommandError, match="scope changed"):
+        await pre_login_client.links.upsert(node="studio", mode="owner")
+    with pytest.raises(PluginCommandError, match="scope changed"):
+        await pre_login_client.links.list()
+    assert not any(p.startswith("/api/v1/links") for _, p, _, _ in requests)
+
+    # 4. Explicit cookie+csrf client racing with generation rotation during _resolve_gateway
+    # fails closed at HTTP dispatch with zero network request.
+    storage_values.clear()
+    storage_values.update(
+        {
+            "humanCookie": "cookie-1",
+            "csrfToken": "csrf-1",
+            "authGatewayUrl": gateway,
+        }
+    )
+    backend._invalidate_session_sources()
+    cookie_client = await backend._link_client(gateway)
+    requests.clear()
+
+    rotate_on_resolve = False
+
+    async def racing_resolve_gateway():
+        if rotate_on_resolve:
+            backend._invalidate_session_sources()
+        return gateway, "storage"
+
+    monkeypatch.setattr(backend, "_resolve_gateway", racing_resolve_gateway)
+    cookie_upserted = await cookie_client.links.upsert(node="studio", mode="owner")
+    assert cookie_upserted.link.node == "studio"
+    assert [(m, p, c) for m, p, _, c in requests] == [
+        ("POST", "/api/v1/links", "nexus_human=cookie-1; nexus_csrf=csrf-1")
+    ]
+    requests.clear()
+
+    rotate_on_resolve = True
+    with pytest.raises(PluginCommandError, match="scope changed"):
+        await cookie_client.links.upsert(node="studio", mode="owner")
+    assert requests == []

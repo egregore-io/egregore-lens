@@ -911,42 +911,91 @@ def _validate_link_admin_request(
 
 
 class _LinkAdminTransport:
-    """Dedicated HTTP transport for `/api/v1/links*` using `LinkAdminAuth`."""
+    """Dedicated HTTP transport for `/api/v1/links*` (LinkAdminAuth or explicit credentials)."""
 
     def __init__(
         self,
         backend: "NexusBackend",
         gateway: str,
-        scope: RecordingAuthScope,
+        scope: RecordingAuthScope | None,
         bearer: str | None,
         generation: str,
+        *,
+        explicit_auth: NexusAuth | None = None,
     ) -> None:
         self._backend = backend
         self._gateway = gateway
+        self.gateway = gateway
         self._scope = scope
         self._bearer = bearer
         self._generation = generation
+        self._explicit_auth = explicit_auth
 
     @property
     def write_authenticated(self) -> bool:
+        if self._explicit_auth is not None:
+            return self._backend._write_authenticated(self._gateway)
         return bool(self._bearer)
 
-    async def _check_scope(self) -> None:
+    def _check_scope_sync(self) -> None:
         if getattr(self._backend, "_login_in_progress", 0) > 0:
             raise PluginCommandError(
                 "Sign-in is in progress; gateway link action cancelled", kind="user"
             )
+        if self._backend._session_source_generation != self._generation:
+            raise PluginCommandError("Gateway link scope changed before dispatch", kind="user")
+        if self._explicit_auth is not None:
+            if not self._backend._has_explicit_credentials():
+                raise PluginCommandError("Gateway link scope changed before dispatch", kind="user")
+            cookie, csrf = self._backend._scoped_pair(self._gateway)
+            if (
+                self._backend._scoped_bearer(self._gateway),
+                cookie,
+                csrf,
+            ) != (
+                self._explicit_auth.bearer,
+                self._explicit_auth.human_cookie,
+                self._explicit_auth.csrf_token,
+            ):
+                raise PluginCommandError("Gateway link scope changed before dispatch", kind="user")
+            return
         if (
             self._backend._has_explicit_credentials()
-            or self._backend._session_source_generation != self._generation
             or getattr(self._backend, "_link_scope", None) != self._scope
-            or await self._backend._recording_auth_scope() != self._scope
             or (
                 self._bearer is not None
                 and self._backend._link_auth.bearer(self._scope) != self._bearer
             )
         ):
             raise PluginCommandError("Gateway link scope changed before dispatch", kind="user")
+
+    async def _check_scope(self) -> None:
+        self._check_scope_sync()
+        if self._explicit_auth is not None:
+            url, _source = await self._backend._resolve_gateway()
+            if url != self._gateway:
+                raise PluginCommandError("Gateway link scope changed before dispatch", kind="user")
+        else:
+            if await self._backend._recording_auth_scope() != self._scope:
+                raise PluginCommandError("Gateway link scope changed before dispatch", kind="user")
+        self._check_scope_sync()
+
+    def _headers(self) -> dict[str, str]:
+        if self._explicit_auth is not None:
+            return self._explicit_auth.headers_for(self._gateway)
+        return {"Authorization": f"Bearer {self._bearer}"} if self._bearer is not None else {}
+
+    def _verify_outgoing_request(
+        self, request: httpx.Request, path: str, expected_headers: httpx.Headers
+    ) -> None:
+        _validate_link_admin_request(request.method, path, request.url)
+        if request.url.copy_with(path="/", query=None, fragment=None) != httpx.URL(
+            self._gateway.rstrip("/") + "/"
+        ) or any(
+            request.headers.get(key) != expected_headers.get(key)
+            for key in ("authorization", "cookie", "x-nexus-csrf")
+        ):
+            raise PluginCommandError("Gateway link HTTP scope changed before dispatch", kind="user")
 
     async def _request(
         self,
@@ -958,9 +1007,15 @@ class _LinkAdminTransport:
     ) -> Any:
         _validate_link_admin_request(method, path)
         await self._check_scope()
-        headers: dict[str, str] = {}
-        if self._bearer is not None:
-            headers["Authorization"] = f"Bearer {self._bearer}"
+        if self._explicit_auth is not None and method in ("POST", "PUT", "PATCH", "DELETE"):
+            self._backend._require_csrf_for_cookie_writes(self._gateway)
+        headers = self._headers()
+        expected_headers = httpx.Headers(headers)
+
+        async def _on_request(request: httpx.Request) -> None:
+            self._check_scope_sync()
+            self._verify_outgoing_request(request, path, expected_headers)
+
         try:
             async with httpx.AsyncClient(
                 base_url=self._gateway,
@@ -968,29 +1023,25 @@ class _LinkAdminTransport:
                 timeout=_TIMEOUT_S,
                 trust_env=False,
                 follow_redirects=False,
+                event_hooks={"request": [_on_request]},
             ) as client:
                 await self._check_scope()
                 outgoing = client.build_request(
                     method, path, params=params or None, json=json_body
                 )
-                _validate_link_admin_request(outgoing.method, path, outgoing.url)
-                expected_auth = f"Bearer {self._bearer}" if self._bearer is not None else None
-                if (
-                    outgoing.url.copy_with(path="/", query=None, fragment=None)
-                    != httpx.URL(self._gateway.rstrip("/") + "/")
-                    or outgoing.headers.get("authorization") != expected_auth
-                ):
-                    raise PluginCommandError("Gateway link HTTP scope changed before dispatch", kind="user")
+                self._verify_outgoing_request(outgoing, path, expected_headers)
                 await self._check_scope()
+                self._check_scope_sync()
                 response = await client.send(outgoing, auth=None, follow_redirects=False)
                 await response.aread()
         except httpx.HTTPError as err:
+            _invalidate_gateway_health(self._gateway)
             raise NexusUpstreamError(
                 f"nexus gateway unreachable at {self._gateway}: {err}",
                 path=path,
             ) from err
         await self._check_scope()
-        if response.status_code == 401:
+        if response.status_code == 401 and self._explicit_auth is None:
             if self._bearer is not None:
                 self._backend._reject_link_auth(response.status_code)
             raise NexusUpstreamError(
@@ -1536,16 +1587,7 @@ class NexusBackend:
         """Dedicated client for `/api/v1/links*`: uses explicit credentials when configured,
         otherwise local-operator `LinkAdminAuth` (`admin:*`) isolated from `_control_auth`."""
         self._check_link_login_in_progress()
-        if (
-            "_source_client" in self.__dict__
-            or not hasattr(self, "_host")
-            or self._has_explicit_credentials()
-        ):
-            if hasattr(self, "_link_auth") and getattr(self, "_link_scope", None) is not None:
-                self._link_auth.invalidate()
-                self._link_scope = None
-                self._link_auth_error = None
-                self._link_auth_stopped = False
+        if "_source_client" in self.__dict__ or not hasattr(self, "_host"):
             generation = getattr(self, "_session_source_generation", None)
             client = await self._source_client(expected_gateway_url)
             self._check_link_login_in_progress()
@@ -1561,6 +1603,34 @@ class NexusBackend:
         _assert_loopback(url)
         if expected_gateway_url is not None and expected_gateway_url.rstrip("/") != url.rstrip("/"):
             raise PluginCommandError("link gateway no longer matches the captured gateway", kind="user")
+
+        if self._has_explicit_credentials():
+            if hasattr(self, "_link_auth") and getattr(self, "_link_scope", None) is not None:
+                self._link_auth.invalidate()
+                self._link_scope = None
+                self._link_auth_error = None
+                self._link_auth_stopped = False
+            await self._ensure_local_operator_auth((url, source))
+            self._check_link_login_in_progress()
+            if (
+                self._session_source_generation != generation
+                or not self._has_explicit_credentials()
+            ):
+                raise PluginCommandError("Gateway link scope changed before authentication", kind="user")
+            cookie, csrf = self._scoped_pair(url)
+            auth = NexusAuth(
+                bearer=self._scoped_bearer(url),
+                human_cookie=cookie,
+                csrf_token=csrf,
+                gateway=url,
+            )
+            return Nexus(
+                gateway=url,
+                auth=auth,
+                http_transport=_LinkAdminTransport(
+                    self, url, None, None, generation, explicit_auth=auth
+                ),
+            )
 
         scope = await self._recording_auth_scope()
         self._check_link_login_in_progress()

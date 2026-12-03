@@ -16,6 +16,7 @@ import { useSessionStore } from "@/stores/session/sessions";
 import { useSessionStore as useSessionSliceStore } from "@/stores/session/store/sessionStore";
 import { useLayoutPort } from "@/stores/workbench/layout";
 import {
+  AUTO_PICK_OWNER_ENABLED,
   canDeliver,
   detachedListItem,
   FileChangeLog,
@@ -60,7 +61,7 @@ function toolCallTargetPath(chip: ToolCallChip): string | null {
 }
 
 function isFileWriteToolCall(chip: ToolCallChip): boolean {
-  if (chip.status === "error") return false;
+  if (chip.status !== "done") return false;
   const op = [
     chip.name,
     stringField(chip.params?.operation) ?? "",
@@ -81,29 +82,35 @@ function surfaceConversationCandidate(
     surface.extensionId === "lens.nexus" &&
     surface.extensionSurfaceId === "nexus-conversation"
   ) {
-    const mode = stringField(surface.params?.mode);
-    const viewAs = stringField(surface.params?.me);
-    const agentId = stringField(surface.params?.agentId);
-    const target = stringField(surface.params?.target);
+    const bindingTarget = surface.chatBinding?.target;
+    const mode = stringField(surface.params?.mode) ?? stringField(bindingTarget?.mode);
+    const viewAs = stringField(surface.params?.me) ?? stringField(bindingTarget?.me);
+    const node = stringField(surface.params?.node) ?? stringField(bindingTarget?.node);
+    const agentId = stringField(surface.params?.agentId) ?? stringField(bindingTarget?.agentId);
+    const gatewayUrl = stringField(surface.params?.gatewayUrl) ?? stringField(bindingTarget?.gatewayUrl);
+    const target = stringField(surface.params?.target) ?? stringField(bindingTarget?.target);
     const projectId = stringField(surface.params?.projectId);
-    if (viewAs || mode === "thread" || mode === "channel") return null;
-    if (!agentId && !target) return null;
+    if (viewAs || (mode !== "dm" && mode !== "session")) return null;
+    if (node || target?.includes("@")) return null;
+    if (!agentId || !gatewayUrl) return null;
     return {
       tier: 2,
       reason: "active conversation",
       agentId,
       agentName: target,
       projectId,
+      source: gatewayUrl,
+      node: null,
     };
   }
   if (surface.kind === "chat") {
     const sid = surface.sessionId ?? currentSessionId;
     const meta = sid ? sessions.find((candidate) => candidate.id === sid) ?? null : null;
-    if (!meta || (!meta.agent_id && !meta.agent_name)) return null;
+    if (!meta || !meta.agent_id) return null;
     return {
       tier: 2,
       reason: "active conversation",
-      agentId: meta.agent_id ?? null,
+      agentId: meta.agent_id,
       agentName: meta.agent_name ?? null,
       projectId: meta.project_id ?? null,
     };
@@ -115,7 +122,6 @@ function useActiveSurfaceContext(): {
   activeProjectId: string | null;
   conversationCandidates: FileOwnerAutoPickCandidate[];
   sessions: SessionMeta[];
-  sessionId: string | null;
   toolCalls: readonly ToolCallChip[];
 } {
   const layout = useLayoutPort();
@@ -168,7 +174,6 @@ function useActiveSurfaceContext(): {
     activeProjectId,
     conversationCandidates,
     sessions,
-    sessionId,
     toolCalls,
   };
 }
@@ -232,7 +237,6 @@ export function useFileReaderComments({
     activeProjectId,
     conversationCandidates,
     sessions,
-    sessionId,
     toolCalls,
   } = useActiveSurfaceContext();
   const [ownerProjectState, setOwnerProjectState] = useState<{ path: string | null; projectId: string | null; settled: boolean }>({
@@ -261,19 +265,20 @@ export function useFileReaderComments({
       : null;
 
   const autoPickCandidates = useMemo<FileOwnerAutoPickCandidate[]>(() => {
+    if (!AUTO_PICK_OWNER_ENABLED) return [];
     const candidates: FileOwnerAutoPickCandidate[] = [];
     if (ownerPath && toolCalls.length > 0) {
       for (let index = toolCalls.length - 1; index >= 0; index -= 1) {
         const chip = toolCalls[index]!;
         if (!isFileWriteToolCall(chip)) continue;
         if (toolCallTargetPath(chip) !== ownerPath) continue;
-        const sid = chip.sessionId ?? sessionId;
+        const sid = stringField(chip.sessionId);
         const meta = sid ? sessions.find((candidate) => candidate.id === sid) ?? null : null;
-        if (meta && (meta.agent_id || meta.agent_name)) {
+        if (meta && meta.agent_id) {
           candidates.push({
             tier: 1,
             reason: "wrote or edited this file",
-            agentId: meta.agent_id ?? null,
+            agentId: meta.agent_id,
             agentName: meta.agent_name ?? null,
             projectId: meta.project_id ?? null,
           });
@@ -283,7 +288,7 @@ export function useFileReaderComments({
     }
     candidates.push(...conversationCandidates);
     return candidates;
-  }, [conversationCandidates, ownerPath, sessionId, sessions, toolCalls]);
+  }, [conversationCandidates, ownerPath, sessions, toolCalls]);
 
   const ownership = useFileOwnership({
     port,

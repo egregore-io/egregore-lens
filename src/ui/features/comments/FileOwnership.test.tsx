@@ -19,7 +19,14 @@ import { FileOwnerChip } from "./FileOwnerChip";
 import { FileOwnershipBar } from "./FileOwnershipBar";
 import { CommentDeliveryNote } from "./CommentThreadParts";
 import { batchIdempotencyKey } from "./batchSendFileComments";
-import { resolveOwnerTarget, useFileOwnership, type FileOwnerAutoPickCandidate } from "./useFileOwnership";
+import {
+  AUTO_PICK_OWNER_ENABLED,
+  matchAutoPickCandidateStrict,
+  resolveAutoPickTarget,
+  resolveOwnerTarget,
+  useFileOwnership,
+  type FileOwnerAutoPickCandidate,
+} from "./useFileOwnership";
 import { canDeliver } from "./useCommentThreads";
 
 afterEach(cleanup);
@@ -642,50 +649,142 @@ describe("FileOwnerChip + FileOwnershipBar + useFileOwnership (T-660)", () => {
     expect(await screen.findByText("Sent 1 comment to @nel")).toBeTruthy();
   });
 
-  it("T-947: 3-tier auto-pick respects Tier 1 > Tier 2 > Tier 3 and never overrides explicit Unassigned clear or retired owner", async () => {
+  it("T-947: auto-pick is gated OFF and never selects an automatic owner or ambient PM/asker default", async () => {
+    expect(AUTO_PICK_OWNER_ENABLED).toBe(false);
     const initial: CommentFileOwnershipView = {
       path: "/home/user/Downloads/temp/python-refresher.py",
       storageKind: "record",
       owner: null,
       source: "none",
       projectId: null,
+      lastWriter: {
+        sessionId: "s-nel",
+        agentId: nelTarget.recipient.targetId,
+        agentName: "nel",
+        projectId: "proj-1",
+      },
     };
     const candidates: FileOwnerAutoPickCandidate[] = [
       { tier: 3, reason: "last commented agent", recipient: peetaTarget.recipient },
-      { tier: 2, reason: "active conversation", agentId: peetaTarget.recipient.targetId, agentName: "peeta" },
-      { tier: 1, reason: "wrote or edited this file", agentId: nelTarget.recipient.targetId, agentName: "nel" },
+      {
+        tier: 2,
+        reason: "active conversation",
+        agentId: peetaTarget.recipient.targetId,
+        agentName: "peeta",
+        source: peetaTarget.recipient.source,
+      },
+      {
+        tier: 1,
+        reason: "wrote or edited this file",
+        agentId: nelTarget.recipient.targetId,
+        agentName: "nel",
+        source: nelTarget.recipient.source,
+      },
     ];
-    const { unmount } = render(
-      <Harness
-        initialOwnership={initial}
-        marks={[makeDraftMark("t1", "TH-1", "Auto-picked check", 10)]}
-        autoPickCandidates={candidates}
-        send={vi.fn()}
-      />,
-    );
+    const captured: { current: CommentDelivery | null } = { current: null };
+    const send = vi.fn<CommentDelivery["send"]>();
 
-    expect(await screen.findByRole("button", { name: "File owner: @nel" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Send 1 comment to @nel" })).toBeTruthy();
-    expect(screen.getByText(/Auto-picked \(wrote or edited this file\)/i)).toBeTruthy();
-
-    // Explicit clear to Unassigned must stick and not revert to auto-pick
-    fireEvent.click(screen.getByRole("button", { name: "File owner: @nel" }));
-    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Unassigned/i }));
-    await waitFor(() => expect(screen.getByRole("button", { name: "File owner: Unassigned" })).toBeTruthy());
-    expect(screen.getByText(/1 draft · no owner/i)).toBeTruthy();
-    unmount();
-
-    // Backend explicitlyCleared: true must also block auto-pick
     render(
       <Harness
-        initialOwnership={{ ...initial, explicitlyCleared: true } as CommentFileOwnershipView}
-        marks={[makeDraftMark("t2", "TH-2", "Explicit clear check", 20)]}
+        initialOwnership={initial}
+        marks={[makeDraftMark("t1", "TH-1", "Manual pick required", 10)]}
         autoPickCandidates={candidates}
-        send={vi.fn()}
+        send={send}
+        onOwnerDelivery={(d) => {
+          captured.current = d;
+        }}
       />,
     );
+
     expect(await screen.findByRole("button", { name: "File owner: Unassigned" })).toBeTruthy();
-    expect(screen.getByText(/1 draft · no owner/i)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Pick owner to send 1 comment" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Send 1 comment/i })).toBeNull();
+    expect(screen.queryByText(/Auto-picked/i)).toBeNull();
+    expect(captured.current?.askerLinkId).toBeNull();
+    expect(captured.current?.projectManagerLinkId).toBeNull();
+    expect(captured.current?.assigneeLinkId).toBeNull();
+    expect(resolveAutoPickTarget(candidates, [nelTarget, peetaTarget])).toBeNull();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("T-947: strict identity matcher rejects remote peer, other Gateway, retired ID namesake, and cross-project ambiguity", () => {
+    const targets = [nelTarget, peetaTarget];
+
+    // 1. Remote peer (node set or @peer) never matches a local target with the same agentId
+    expect(
+      matchAutoPickCandidateStrict(
+        {
+          tier: 2,
+          reason: "active conversation",
+          agentId: nelTarget.recipient.targetId,
+          agentName: "nel@earl-test",
+          node: "earl-test",
+          source: nelTarget.recipient.source,
+        },
+        targets,
+      ),
+    ).toBeNull();
+
+    // 2. Different Gateway never matches even with the same agentId
+    expect(
+      matchAutoPickCandidateStrict(
+        {
+          tier: 2,
+          reason: "active conversation",
+          agentId: nelTarget.recipient.targetId,
+          agentName: "nel",
+          source: "http://127.0.0.1:4299",
+        },
+        targets,
+      ),
+    ).toBeNull();
+
+    // 3. Retired agentId never falls back to a live namesake
+    expect(
+      matchAutoPickCandidateStrict(
+        {
+          tier: 1,
+          reason: "wrote or edited this file",
+          agentId: "a_nel_retired",
+          agentName: "nel",
+          source: nelTarget.recipient.source,
+        },
+        targets,
+      ),
+    ).toBeNull();
+
+    // 4. Ambiguous cross-project duplicate (same agentId + source in 2 projects, no projectId) -> null
+    const nelProj2: CommentDeliveryTarget = {
+      ...nelTarget,
+      linkId: "link-nel-proj2",
+      recipient: { ...nelTarget.recipient, projectId: "proj-2" },
+    };
+    expect(
+      matchAutoPickCandidateStrict(
+        {
+          tier: 2,
+          reason: "active conversation",
+          agentId: nelTarget.recipient.targetId,
+          agentName: "nel",
+          source: nelTarget.recipient.source,
+        },
+        [nelTarget, nelProj2],
+      ),
+    ).toBeNull();
+
+    // 5. Exact local identity + normalized trailing-slash source matches uniquely
+    expect(
+      matchAutoPickCandidateStrict(
+        {
+          tier: 2,
+          reason: "active conversation",
+          agentId: nelTarget.recipient.targetId,
+          agentName: "nel",
+          source: "HTTP://127.0.0.1:8788/",
+        },
+        targets,
+      ),
+    ).toBe(nelTarget);
   });
 
   it("T-947: CommentDeliveryNote displays 'Sent to <owner>' strictly on accepted_by_bus", () => {

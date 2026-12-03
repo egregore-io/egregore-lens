@@ -68,11 +68,19 @@ export function formatOwnerDisplay(owner: CommentFileOwnerView | null): string {
   return clean ? `@${clean}` : "Unassigned";
 }
 
+/**
+ * T-947 (Trisha m_dceeffbc): automatic file-owner selection is gated OFF until
+ * the exact-identity follow-up slice ships. Manual one-click owner picking and
+ * explicit Save stay active.
+ */
+export const AUTO_PICK_OWNER_ENABLED = false;
+
 export type FileLastWriterHint = {
   sessionId: string;
   agentId: string | null;
   agentName: string | null;
   projectId: string | null;
+  source?: string | null;
 };
 
 type FileOwnershipRecordWithHints = CommentFileOwnershipView & {
@@ -86,53 +94,82 @@ export type FileOwnerAutoPickCandidate = {
   agentId?: string | null;
   agentName?: string | null;
   projectId?: string | null;
+  source?: string | null;
+  node?: string | null;
+  remote?: boolean;
   recipient?: CommentRecipientInput | null;
 };
 
-function matchCandidateTarget(
+function normalizeSourceUrl(value: string | null | undefined): string {
+  return typeof value === "string" ? value.trim().replace(/\/+$/, "").toLowerCase() : "";
+}
+
+function isLiveDeliveryTarget(target: CommentDeliveryTarget): boolean {
+  return target.state !== "unresolved";
+}
+
+/**
+ * Exact-identity candidate matcher (used when auto-pick is enabled):
+ * - Rejects remote peer candidates (`node` set, `remote === true`, or `@` in name).
+ * - Requires an explicit `agentId` (or full `recipient`) — never falls back to `agentName`/`label`.
+ * - Requires exact normalized `source`/`gatewayUrl` when comparing Nexus gateway targets.
+ * - Requires strict uniqueness (`matches.length === 1`).
+ */
+export function matchAutoPickCandidateStrict(
   candidate: FileOwnerAutoPickCandidate,
   targets: readonly CommentDeliveryTarget[],
 ): CommentDeliveryTarget | null {
   if (!targets.length) return null;
+  if (candidate.remote || candidate.node?.trim() || candidate.agentName?.includes("@")) {
+    return null;
+  }
+  const liveTargets = targets.filter(isLiveDeliveryTarget);
+  if (!liveTargets.length) return null;
+
   if (candidate.recipient) {
-    return targets.find((target) => sameRecipient(target.recipient, candidate.recipient!)) ?? null;
-  }
-  const pool = candidate.projectId
-    ? targets.filter((target) => target.recipient.projectId === candidate.projectId)
-    : targets;
-  if (!pool.length) return null;
-
-  const idNeedle = candidate.agentId?.replace(/^@/, "").trim().toLowerCase() ?? "";
-  if (idNeedle) {
-    const byId = pool.filter((target) => target.recipient.targetId.toLowerCase() === idNeedle);
-    if (byId.length === 1) return byId[0];
-    if (byId.length > 1) return null;
-  }
-
-  const nameNeedle = candidate.agentName?.replace(/^@/, "").trim().toLowerCase() ?? "";
-  if (nameNeedle) {
-    const byName = pool.filter(
+    const rec = candidate.recipient;
+    const expectedSource = normalizeSourceUrl(rec.source);
+    if (!expectedSource || !rec.targetId.trim() || !rec.projectId.trim() || !rec.kind.trim()) {
+      return null;
+    }
+    const exact = liveTargets.filter(
       (target) =>
-        target.label.replace(/^@/, "").trim().toLowerCase() === nameNeedle ||
-        target.recipient.targetId.toLowerCase() === nameNeedle,
+        target.recipient.projectId === rec.projectId &&
+        target.recipient.kind === rec.kind &&
+        normalizeSourceUrl(target.recipient.source) === expectedSource &&
+        target.recipient.targetId === rec.targetId,
     );
-    if (byName.length === 1) return byName[0];
+    return exact.length === 1 ? exact[0] : null;
   }
-  return null;
+
+  const agentId = candidate.agentId?.replace(/^@/, "").trim() ?? "";
+  if (!agentId) return null;
+
+  let pool = liveTargets;
+  if (candidate.projectId?.trim()) {
+    pool = pool.filter((target) => target.recipient.projectId === candidate.projectId!.trim());
+  }
+  const candidateSource = normalizeSourceUrl(candidate.source);
+  if (candidateSource) {
+    pool = pool.filter((target) => normalizeSourceUrl(target.recipient.source) === candidateSource);
+  }
+  const byId = pool.filter((target) => target.recipient.targetId === agentId);
+  return byId.length === 1 ? byId[0] : null;
 }
 
 /**
  * Resolve the highest-priority unambiguous auto-pick target across Tiers 1–3.
- * Fails closed (`null`) if no tier matches uniquely.
+ * Currently gated OFF (`AUTO_PICK_OWNER_ENABLED === false`), returning `null`
+ * so Lens always asks the user via the one-click picker.
  */
 export function resolveAutoPickTarget(
   candidates: readonly FileOwnerAutoPickCandidate[],
   targets: readonly CommentDeliveryTarget[],
 ): { target: CommentDeliveryTarget; tier: 1 | 2 | 3; reason: string } | null {
-  if (!candidates.length || !targets.length) return null;
+  if (!AUTO_PICK_OWNER_ENABLED || !candidates.length || !targets.length) return null;
   const ordered = [...candidates].sort((a, b) => a.tier - b.tier);
   for (const candidate of ordered) {
-    const target = matchCandidateTarget(candidate, targets);
+    const target = matchAutoPickCandidateStrict(candidate, targets);
     if (target) {
       return { target, tier: candidate.tier, reason: candidate.reason };
     }
@@ -360,7 +397,7 @@ export function useFileOwnership({
   const targets = delivery?.targets ?? [];
 
   const autoPick = useMemo(() => {
-    if (!readSettled || persistedOwner !== null || explicitlyCleared || !targets.length) {
+    if (!AUTO_PICK_OWNER_ENABLED || !readSettled || persistedOwner !== null || explicitlyCleared || !targets.length) {
       return null;
     }
     const candidates: FileOwnerAutoPickCandidate[] = [];
@@ -370,13 +407,14 @@ export function useFileOwnership({
       }
     }
     const lw = rawOwnership?.lastWriter;
-    if (lw && (lw.agentId || lw.agentName)) {
+    if (lw && lw.agentId) {
       candidates.push({
         tier: 1,
         reason: "wrote or edited this file",
         agentId: lw.agentId,
         agentName: lw.agentName,
         projectId: lw.projectId,
+        source: lw.source ?? null,
       });
     }
     if (autoPickCandidates) {

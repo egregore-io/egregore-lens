@@ -544,8 +544,85 @@ def test_explicitly_cleared_distinguishes_missing_from_tombstone(store, monkeypa
     assert after_clear.explicitly_cleared is True
 
 
+def test_last_writer_ignores_a_newer_failed_write_and_its_start_event(store):
+    from lens.domains.comments.file_ownership import _last_file_writer
+    from lens.domains.comments.threads import _comment_read
+    from lens.stores.event_store import SessionEventStore
+
+    target = store["tmp"] / "script.py"
+    write(target, "print('saved')\n", 1_000_000_000)
+    events = SessionEventStore(store["home"] / "cache" / "session-events.sqlite3")
+    for kind, sid, agent, token, stamp, result in [
+        ("tool_end", "s_saved", "a_saved", "write1", 1000, {"ok": True}),
+        ("tool_start", "s_failed", "a_failed", "write2", 2000, {}),
+        ("tool_end", "s_failed", "a_failed", "write2", 2100, {"ok": False}),
+    ]:
+        events.append(
+            session_id=sid,
+            kind=kind,
+            timestamp_ms=stamp,
+            payload={
+                "tool_call_id": token,
+                "agent_id": agent,
+                "name": "write_file",
+                "params": {"path": str(target)},
+                **result,
+            },
+        )
+    # Auto-pick is gated OFF: get_owner never returns an inferred last_writer.
+    owner = get_owner(target)
+    assert owner.last_writer is None
+
+    # Even when queried directly, _last_file_writer ignores the failed tool_end
+    # and its tool_start, selecting only the positively completed writer.
+    with _comment_read() as conn:
+        lw = _last_file_writer(conn, str(target))
+    assert lw is not None
+    assert lw["agent_id"] == "a_saved"
+
+    # A bare tool_start (no completed tool_end) or tool_end without ok=True never qualifies.
+    unverified = store["tmp"] / "unverified.py"
+    write(unverified, "x = 1\n", 1_000_000_000)
+    events.append(
+        session_id="s_running",
+        kind="tool_start",
+        timestamp_ms=3000,
+        payload={"tool_call_id": "write3", "agent_id": "a_running", "name": "write_file", "params": {"path": str(unverified)}},
+    )
+    events.append(
+        session_id="s_unknown",
+        kind="tool_end",
+        timestamp_ms=3100,
+        payload={"tool_call_id": "write4", "agent_id": "a_unknown", "name": "write_file", "params": {"path": str(unverified)}},
+    )
+    with _comment_read() as conn:
+        assert _last_file_writer(conn, str(unverified)) is None
+
+    # Joining path/name from tool_start when tool_end only carries tool_call_id + ok=True works.
+    joined = store["tmp"] / "joined.py"
+    write(joined, "y = 2\n", 1_000_000_000)
+    events.append(
+        session_id="s_joined",
+        kind="tool_start",
+        timestamp_ms=4000,
+        payload={"call_id": "call_join_1", "agent_id": "a_joined", "name": "edit_file", "params": {"path": str(joined)}},
+    )
+    events.append(
+        session_id="s_joined",
+        kind="tool_end",
+        timestamp_ms=4100,
+        payload={"call_id": "call_join_1", "ok": True},
+    )
+    with _comment_read() as conn:
+        joined_lw = _last_file_writer(conn, str(joined))
+    assert joined_lw is not None
+    assert joined_lw["agent_id"] == "a_joined"
+
+
 def test_last_writer_resolves_latest_write_ignoring_reads(store, monkeypatch):
     import sqlite3
+    from lens.domains.comments.file_ownership import _last_file_writer
+    from lens.domains.comments.threads import _comment_read
     from lens.session_meta import SessionMetaStore
     from lens.stores.event_store import SessionEventStore
 
@@ -569,18 +646,25 @@ def test_last_writer_resolves_latest_write_ignoring_reads(store, monkeypatch):
     # Session 3 only read the file (read_file / view_file) and wrote a different file.
     event_store.append(
         session_id="sess-writer-1",
-        kind="tool_start",
-        payload={"name": "write_file", "params": {"file_path": str(target)}, "agent_id": "a_old"},
+        kind="tool_end",
+        payload={"name": "write_file", "params": {"file_path": str(target)}, "agent_id": "a_old", "ok": True},
         timestamp_ms=1000,
     )
     event_store.append(
         session_id="sess-writer-2",
         kind="tool_start",
         payload={
+            "tool_call_id": "tc-w2",
             "name": "edit_file",
             "params": {"target_path": f"{target.parent}/./{target.name}"},
         },
         timestamp_ms=2000,
+    )
+    event_store.append(
+        session_id="sess-writer-2",
+        kind="tool_end",
+        payload={"tool_call_id": "tc-w2", "ok": True},
+        timestamp_ms=2100,
     )
     event_store.append(
         session_id="sess-reader-3",
@@ -591,13 +675,13 @@ def test_last_writer_resolves_latest_write_ignoring_reads(store, monkeypatch):
     event_store.append(
         session_id="sess-reader-3",
         kind="tool_end",
-        payload={"name": "view_file", "params": {"Path": str(target)}, "agent_id": "a_reader"},
+        payload={"name": "view_file", "params": {"Path": str(target)}, "agent_id": "a_reader", "ok": True},
         timestamp_ms=3500,
     )
     event_store.append(
         session_id="sess-other-4",
-        kind="tool_start",
-        payload={"name": "file_manager_write", "params": {"file": str(other)}, "agent_id": "a_other"},
+        kind="tool_end",
+        payload={"name": "file_manager_write", "params": {"file": str(other)}, "agent_id": "a_other", "ok": True},
         timestamp_ms=4000,
     )
 
@@ -606,14 +690,19 @@ def test_last_writer_resolves_latest_write_ignoring_reads(store, monkeypatch):
         {"agent_id": "a_nel", "agent_name": "nel", "project_id": proj.id},
     )
 
+    # Auto-pick is gated OFF: get_owner returns last_writer=None.
     res = get_owner(target)
     assert res.owner is None
     assert res.explicitly_cleared is False
-    assert res.last_writer is not None
-    assert res.last_writer.session_id == "sess-writer-2"
-    assert res.last_writer.agent_id == "a_nel"
-    assert res.last_writer.agent_name == "nel"
-    assert res.last_writer.project_id == proj.id
+    assert res.last_writer is None
+
+    with _comment_read() as conn:
+        lw = _last_file_writer(conn, str(target))
+    assert lw is not None
+    assert lw["session_id"] == "sess-writer-2"
+    assert lw["agent_id"] == "a_nel"
+    assert lw["agent_name"] == "nel"
+    assert lw["project_id"] == proj.id
 
     # Explicitly clearing suppresses last_writer lookup.
     set_owner(target, None)
@@ -626,11 +715,13 @@ def test_last_writer_resolves_latest_write_ignoring_reads(store, monkeypatch):
     write(unread_write, "x = 1\n", 1_000_000_000)
     event_store.append(
         session_id="sess-reader-only",
-        kind="tool_start",
-        payload={"name": "read_file", "params": {"path": str(unread_write)}, "agent_id": "a_reader"},
+        kind="tool_end",
+        payload={"name": "read_file", "params": {"path": str(unread_write)}, "agent_id": "a_reader", "ok": True},
         timestamp_ms=5000,
     )
     assert get_owner(unread_write).last_writer is None
+    with _comment_read() as conn:
+        assert _last_file_writer(conn, str(unread_write)) is None
 
     # Verify fallback to local session_events + sessions tables in ui-cache DB if present.
     local_target = store["tmp"] / "sub" / "local.py"
@@ -670,14 +761,17 @@ def test_last_writer_resolves_latest_write_ignoring_reads(store, monkeypatch):
             INSERT INTO session_events (event_id, session_id, seq, kind, timestamp_ms, payload_json)
             VALUES ('ev-1', 'sess-local', 1, 'tool_end', 6000, ?)
             """,
-            (f'{{"name":"NotebookEdit","params":{{"Path":"{local_target}"}}}}',),
+            (f'{{"name":"NotebookEdit","params":{{"Path":"{local_target}"}},"ok":true}}',),
         )
     local_res = get_owner(local_target)
-    assert local_res.last_writer is not None
-    assert local_res.last_writer.session_id == "sess-local"
-    assert local_res.last_writer.agent_id == "a_peeta"
-    assert local_res.last_writer.agent_name == "peeta"
-    assert local_res.last_writer.project_id == proj.id
+    assert local_res.last_writer is None
+    with _comment_read() as conn:
+        local_lw = _last_file_writer(conn, str(local_target))
+    assert local_lw is not None
+    assert local_lw["session_id"] == "sess-local"
+    assert local_lw["agent_id"] == "a_peeta"
+    assert local_lw["agent_name"] == "peeta"
+    assert local_lw["project_id"] == proj.id
 
 
 def test_projectless_file_save_owner_set_batch_prepare_admit_and_receipt(store, monkeypatch):

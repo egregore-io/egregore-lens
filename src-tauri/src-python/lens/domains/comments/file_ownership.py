@@ -66,6 +66,9 @@ _BATCH_MESSAGE_MAX = 20_000
 _BATCH_KEY_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 _UNSENT_LIMIT_MAX = 200
 _LAST_WRITER_EVENT_LIMIT = 500
+# T-947 (Trisha m_dceeffbc): gate automatic file-owner auto-pick OFF until the
+# exact-identity matching follow-up slice lands; manual owner picking stays on.
+_AUTO_PICK_LAST_WRITER_ENABLED = False
 _WRITE_TOOL_NAMES = frozenset({
     "write_file",
     "edit_file",
@@ -210,12 +213,7 @@ def _is_write_tool(name: Any) -> bool:
     return False
 
 
-def _event_matches_write_path(payload: dict[str, Any], target_path: str) -> bool:
-    if payload.get("ok") is False:
-        return False
-    tool_name = payload.get("name") or payload.get("tool_name") or payload.get("tool")
-    if not _is_write_tool(tool_name):
-        return False
+def _payload_containers(payload: dict[str, Any]) -> list[dict[str, Any]]:
     containers: list[dict[str, Any]] = []
     for key in ("params", "arguments", "input", "args"):
         sub = payload.get(key)
@@ -229,23 +227,69 @@ def _event_matches_write_path(payload: dict[str, Any], target_path: str) -> bool
             except ValueError:
                 pass
     containers.append(payload)
-    for container in containers:
+    return containers
+
+
+def _payload_path_check(payload: dict[str, Any], target_path: str) -> tuple[bool, bool]:
+    """Return ``(has_path_key, matches_target_path)`` for one event payload."""
+    has_path_key = False
+    for container in _payload_containers(payload):
         for key in _TOOL_PATH_KEYS:
             if key in container:
+                has_path_key = True
                 if _normalize_candidate_path(container.get(key)) == target_path:
-                    return True
+                    return True, True
+    return has_path_key, False
+
+
+def _event_call_id(payload: dict[str, Any]) -> str | None:
+    return _nonempty_str(payload.get("tool_call_id") or payload.get("call_id"))
+
+
+def _event_is_remote(payload: dict[str, Any] | None) -> bool:
+    if not payload:
+        return False
+    return payload.get("remote") is True or _nonempty_str(payload.get("node")) is not None
+
+
+def _event_matches_write_path(
+    end_payload: dict[str, Any],
+    start_payload: dict[str, Any] | None,
+    target_path: str,
+) -> bool:
+    """Match ONLY a positively completed write/edit (`tool_end` with `ok is True`)."""
+    if end_payload.get("ok") is not True:
+        return False
+    if _event_is_remote(end_payload) or _event_is_remote(start_payload):
+        return False
+    tool_name = (
+        end_payload.get("name")
+        or end_payload.get("tool_name")
+        or end_payload.get("tool")
+        or (start_payload.get("name") if start_payload else None)
+        or (start_payload.get("tool_name") if start_payload else None)
+        or (start_payload.get("tool") if start_payload else None)
+    )
+    if not _is_write_tool(tool_name):
+        return False
+    has_end_path, end_matches = _payload_path_check(end_payload, target_path)
+    if has_end_path:
+        return end_matches
+    if start_payload is not None:
+        _, start_matches = _payload_path_check(start_payload, target_path)
+        return start_matches
     return False
 
 
 def _find_matching_writer_event(
     event_conn: Any, target_path: str,
-) -> tuple[str, dict[str, Any]] | None:
+) -> tuple[str, dict[str, Any], dict[str, Any] | None] | None:
     try:
         rows = event_conn.execute(
             """
-            SELECT session_id, payload_json
+            SELECT rowid, kind, session_id, payload_json
             FROM session_events
-            WHERE kind IN ('tool_start', 'tool_end', 'tool_event', 'tool_use')
+            WHERE kind IN ('tool_start', 'tool_end')
             ORDER BY rowid DESC
             LIMIT ?
             """,
@@ -253,7 +297,9 @@ def _find_matching_writer_event(
         ).fetchall()
     except sqlite3.Error:
         return None
-    for session_id, payload_json in rows:
+    parsed_rows: list[tuple[int, str, str, dict[str, Any]]] = []
+    starts_by_call: dict[tuple[str, str], list[tuple[int, dict[str, Any]]]] = {}
+    for rowid, kind, session_id, payload_json in rows:
         sid = _nonempty_str(str(session_id)) if session_id is not None else None
         if sid is None or not isinstance(payload_json, str):
             continue
@@ -261,8 +307,28 @@ def _find_matching_writer_event(
             payload = json.loads(payload_json)
         except ValueError:
             continue
-        if isinstance(payload, dict) and _event_matches_write_path(payload, target_path):
-            return sid, payload
+        if not isinstance(payload, dict):
+            continue
+        rid = int(rowid)
+        k = str(kind)
+        parsed_rows.append((rid, k, sid, payload))
+        if k == "tool_start":
+            call_id = _event_call_id(payload)
+            if call_id:
+                starts_by_call.setdefault((sid, call_id), []).append((rid, payload))
+
+    for rid, k, sid, payload in parsed_rows:
+        if k != "tool_end":
+            continue
+        start_payload: dict[str, Any] | None = None
+        call_id = _event_call_id(payload)
+        if call_id:
+            for start_rid, candidate_start in starts_by_call.get((sid, call_id), ()):
+                if start_rid < rid:
+                    start_payload = candidate_start
+                    break
+        if _event_matches_write_path(payload, start_payload, target_path):
+            return sid, payload, start_payload
     return None
 
 
@@ -305,7 +371,7 @@ def _last_file_writer(conn: Any, normalized_path: str) -> dict[str, str | None] 
     if target is None:
         return None
 
-    match: tuple[str, dict[str, Any]] | None = None
+    match: tuple[str, dict[str, Any], dict[str, Any] | None] | None = None
     separate_events_conn: sqlite3.Connection | None = None
     try:
         try:
@@ -334,10 +400,16 @@ def _last_file_writer(conn: Any, normalized_path: str) -> dict[str, str | None] 
         if match is None:
             return None
 
-        session_id, payload = match
-        agent_id = _nonempty_str(payload.get("agent_id"))
-        agent_name = _nonempty_str(payload.get("agent_name"))
-        project_id = _nonempty_str(payload.get("project_id"))
+        session_id, payload, start_payload = match
+        agent_id = _nonempty_str(payload.get("agent_id")) or (
+            _nonempty_str(start_payload.get("agent_id")) if start_payload else None
+        )
+        agent_name = _nonempty_str(payload.get("agent_name")) or (
+            _nonempty_str(start_payload.get("agent_name")) if start_payload else None
+        )
+        project_id = _nonempty_str(payload.get("project_id")) or (
+            _nonempty_str(start_payload.get("project_id")) if start_payload else None
+        )
 
         for db_conn in (conn, separate_events_conn):
             if db_conn is None:
@@ -358,12 +430,13 @@ def _last_file_writer(conn: Any, normalized_path: str) -> dict[str, str | None] 
             except sqlite3.Error:
                 pass
 
-        if agent_id is None or agent_name is None or project_id is None:
-            meta = SessionMetaStore(appspace.LENS_DATA_HOME / "sessions").read_optional(session_id)
-            if meta is not None:
-                agent_id = agent_id or _nonempty_str(meta.get("agent_id"))
-                agent_name = agent_name or _nonempty_str(meta.get("agent_name"))
-                project_id = project_id or _nonempty_str(meta.get("project_id"))
+        meta = SessionMetaStore(appspace.LENS_DATA_HOME / "sessions").read_optional(session_id)
+        if meta is not None:
+            if meta.get("remote") is True or _nonempty_str(meta.get("node")) is not None:
+                return None
+            agent_id = agent_id or _nonempty_str(meta.get("agent_id"))
+            agent_name = agent_name or _nonempty_str(meta.get("agent_name"))
+            project_id = project_id or _nonempty_str(meta.get("project_id"))
 
         return {
             "session_id": session_id,
@@ -392,7 +465,7 @@ async def comment_file_owner_get_impl(
         state, stored = _read_stored_owner(conn, path)
         if state == "missing":
             migrated = _read_mockup_owner(path)
-            if migrated is None:
+            if migrated is None and _AUTO_PICK_LAST_WRITER_ENABLED:
                 last_writer = _last_file_writer(conn, path)
         else:
             migrated = None

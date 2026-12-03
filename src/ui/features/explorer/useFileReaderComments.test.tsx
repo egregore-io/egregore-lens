@@ -504,54 +504,44 @@ describe("T-947 cross-project discovery, 3-tier auto-pick, and narrow header fol
     return { nelRecipient, ottoRecipient };
   }
 
-  it("discovers cross-project targets for project-less files and auto-picks Tier 1 > Tier 2 > Tier 3", async () => {
-    const { ottoRecipient } = setupCrossProjectRuntime();
+  it("discovers cross-project targets for project-less files with auto-pick gated OFF (manual owner pick works cleanly)", async () => {
+    const { ottoRecipient, nelRecipient } = setupCrossProjectRuntime();
+    let storedOwner: { kind: "agent"; id: string; label: string; recipient: typeof nelRecipient } | null = null;
     const port = portWith(null);
     port.getFileOwner = vi.fn(async () => ({
       path: PY_PATH,
       storageKind: "record" as const,
-      owner: null,
-      source: "none" as const,
+      owner: storedOwner,
+      source: storedOwner ? ("record" as const) : ("none" as const),
       projectId: null,
       explicitlyCleared: false,
       lastWriter: null,
     }));
+    port.setFileOwner = vi.fn(async (_path, next) => {
+      storedOwner = next as typeof storedOwner;
+      return {
+        path: PY_PATH,
+        storageKind: "record" as const,
+        owner: storedOwner,
+        source: storedOwner ? ("record" as const) : ("none" as const),
+        projectId: null,
+        explicitlyCleared: next === null,
+        lastWriter: null,
+      };
+    });
     vi.mocked(port.listThreads).mockResolvedValue({
       threads: [],
       olderThreads: null,
       lastSent: { ...ottoRecipient, label: "otto", sentAt: 100 },
     });
     hoisted.port = port;
-    // Main has a Nexus DM with nel (no projectId param) -> Tier 2 active conversation
+    // Active Nexus DM + completed tool call + lastSent are all present, yet auto-pick stays gated OFF.
     mainSurface({
       kind: "extension",
       extensionId: "lens.nexus",
       extensionSurfaceId: "nexus-conversation",
-      params: { mode: "dm", target: "nel", agentId: "a_nel" },
+      params: { mode: "dm", target: "nel", agentId: "a_nel", gatewayUrl: "http://127.0.0.1:8788" },
     });
-
-    const view = renderHook(() =>
-      useFileReaderComments({ file: pyFile, historical: false, refreshFile: async () => undefined }),
-    );
-    await waitFor(() => {
-      act(() => {
-        view.result.current.margin?.onFocus({
-          kind: "place",
-          path: PY_PATH,
-          exact: true,
-          block: { start: 1, end: 1, kind: "code" },
-          blocks: [{ start: 1, end: 1, kind: "code" }],
-          placement: { startLine: 1, endLine: 1, block: "code", anchor: "print('hi')" },
-        });
-      });
-      render(<>{view.result.current.panel}</>);
-      const props = hoisted.panelProps.at(-1) as FileCommentPanelProps | undefined;
-      expect(props?.delivery?.targets.map((t) => t.label)).toEqual(["nel", "otto"]);
-      expect(props?.fileOwner?.label).toBe("nel");
-      expect(props?.fileOwnerResolved).toBe(true);
-    });
-
-    // Now test Tier 1 (toolCalls write_file by otto's session) beats Tier 2 (nel DM)
     hoisted.session.sessionId = "s-otto";
     hoisted.session.activeSessionMeta = {
       id: "s-otto",
@@ -570,23 +560,92 @@ describe("T-947 cross-project discovery, 3-tier auto-pick, and narrow header fol
         sessionId: "s-otto",
       },
     ];
-    view.rerender();
+
+    const view = renderHook(() =>
+      useFileReaderComments({ file: pyFile, historical: false, refreshFile: async () => undefined }),
+    );
     await waitFor(() => {
+      act(() => {
+        view.result.current.margin?.onFocus({
+          kind: "place",
+          path: PY_PATH,
+          exact: true,
+          block: { start: 1, end: 1, kind: "code" },
+          blocks: [{ start: 1, end: 1, kind: "code" }],
+          placement: { startLine: 1, endLine: 1, block: "code", anchor: "print('hi')" },
+        });
+      });
       render(<>{view.result.current.panel}</>);
       const props = hoisted.panelProps.at(-1) as FileCommentPanelProps | undefined;
-      expect(props?.fileOwner?.label).toBe("otto");
+      expect(props?.delivery?.targets.map((t) => t.label)).toEqual(["nel", "otto"]);
+      expect(props?.fileOwnerSettled).toBe(true);
     });
 
-    // Now test Tier 3 (lastSent) when Tier 1 & Tier 2 are absent
-    hoisted.session.toolCalls = [];
-    hoisted.session.activeSessionMeta = null;
-    hoisted.layout.state.surfaces = {};
-    view.rerender();
+    const initialProps = hoisted.panelProps.at(-1) as FileCommentPanelProps;
+    expect(initialProps.fileOwner).toBeNull();
+    expect(initialProps.fileOwnerResolved).toBe(false);
+    expect(initialProps.fileOwnerAutoReason).toBeNull();
+    expect(initialProps.delivery?.askerLinkId).toBeNull();
+    expect(initialProps.delivery?.projectManagerLinkId).toBeNull();
+    expect(initialProps.delivery?.assigneeLinkId).toBeNull();
+
+    // Manual 1-click owner selection assigns the exact target cleanly.
+    await act(async () => {
+      initialProps.onSelectOwner?.({
+        kind: "agent",
+        id: "nel",
+        label: "nel",
+        recipient: nelRecipient,
+      });
+    });
     await waitFor(() => {
       render(<>{view.result.current.panel}</>);
       const props = hoisted.panelProps.at(-1) as FileCommentPanelProps | undefined;
-      expect(props?.fileOwner?.label).toBe("otto");
+      expect(props?.fileOwner?.label).toBe("nel");
+      expect(props?.fileOwnerResolved).toBe(true);
     });
+  });
+
+  it.each([
+    ["remote/local ID collision", { target: "nel@peer", node: "peer", agentId: "a_nel", gatewayUrl: "http://127.0.0.1:8788" }],
+    ["other Gateway", { target: "nel", agentId: "a_nel", gatewayUrl: "http://other-gateway.test" }],
+    ["retired explicit agent ID", { target: "nel", agentId: "a_retired", gatewayUrl: "http://127.0.0.1:8788" }],
+    ["name-only DM missing agentId and gatewayUrl", { target: "nel" }],
+  ])("does not auto-pick a different agent from an active DM: %s", async (_case, params) => {
+    setupCrossProjectRuntime();
+    const port = portWith(null);
+    port.getFileOwner = vi.fn(async () => ({
+      path: PY_PATH, storageKind: "record" as const, owner: null, source: "none" as const,
+      projectId: null, explicitlyCleared: false, lastWriter: null,
+    }));
+    hoisted.port = port;
+    mainSurface({
+      kind: "extension",
+      extensionId: "lens.nexus",
+      extensionSurfaceId: "nexus-conversation",
+      params: { mode: "dm", ...params },
+    });
+    const view = renderHook(() =>
+      useFileReaderComments({ file: pyFile, historical: false, refreshFile: async () => undefined }),
+    );
+    await waitFor(() => expect(view.result.current.margin).toBeTruthy());
+    act(() => {
+      view.result.current.margin?.onFocus({
+        kind: "place", path: PY_PATH, exact: true,
+        block: { start: 1, end: 1, kind: "code" },
+        blocks: [{ start: 1, end: 1, kind: "code" }],
+        placement: { startLine: 1, endLine: 1, block: "code", anchor: "print('hi')" },
+      });
+    });
+    await waitFor(() => {
+      render(<>{view.result.current.panel}</>);
+      const props = hoisted.panelProps.at(-1) as FileCommentPanelProps | undefined;
+      expect(props?.delivery?.targets.map((target) => target.label)).toEqual(["nel", "otto"]);
+      expect(props?.fileOwnerSettled).toBe(true);
+    });
+    const props = hoisted.panelProps.at(-1) as FileCommentPanelProps;
+    expect(props.fileOwner).toBeNull();
+    expect(props.fileOwnerResolved).toBe(false);
   });
 
   it("inspects regions.right active surface for project scope when main has none", async () => {

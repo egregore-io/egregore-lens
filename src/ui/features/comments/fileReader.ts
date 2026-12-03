@@ -17,8 +17,10 @@ export { FileCommentPanel, type FileCommentPanelProps } from "./FileCommentPanel
 export { FileOwnerChip, FileOwnerMenuContent, type FileOwnerChipProps, type FileOwnerMenuContentProps } from "./FileOwnerChip";
 export { FileOwnershipBar, type FileOwnershipBarProps } from "./FileOwnershipBar";
 export {
+  AUTO_PICK_OWNER_ENABLED,
   formatOwnerDisplay,
   HUMAN_OWNER_EARL,
+  matchAutoPickCandidateStrict,
   resolveAutoPickTarget,
   resolveOwnerTarget,
   useFileOwnership,

@@ -28,6 +28,14 @@ import promptDispositions from "../tests/fixtures/prompt_dispositions.json";
 import telemetryFixture from "../tests/fixtures/runtime.telemetry.json";
 import recordingGapFixture from "../tests/fixtures/recording_gap.json";
 
+// While a turn runs the redesign composer shows Stop twice: the send button
+// turns into Stop, and the auxiliary bar has its own. Both use one stop
+// coordinator; these tests press the send-position Stop.
+async function composerStop(): Promise<HTMLElement> {
+  const stops = await screen.findAllByRole("button", { name: "Stop" });
+  return stops.find((el) => el.classList.contains("lens-composer-send")) ?? stops[0]!;
+}
+
 const { mockListProviders } = vi.hoisted(() => ({
   mockListProviders: vi.fn(async () => ({ groups: [] })),
 }));
@@ -1555,7 +1563,7 @@ describe("conversation", () => {
         sourceEventId: "ws-tool-loop-active",
       }),
     );
-    await screen.findByRole("button", { name: "Stop" });
+    await composerStop();
     fireEvent.change(input, { target: { value: "steer while signed out" } });
     await act(async () => {
       await expect(
@@ -1623,7 +1631,7 @@ describe("conversation", () => {
         sourceEventId: "ws-turn-active",
       }),
     );
-    fireEvent.click(await screen.findByRole("button", { name: "Stop" }));
+    fireEvent.click(await composerStop());
 
     await waitFor(() =>
       expect(
@@ -2511,9 +2519,12 @@ describe("conversation", () => {
         />,
       ); });
       expect(invoke.mock.calls.filter(([verb]) => verb === "session_transcript")).toHaveLength(reads + 2);
-      expect(invoke).toHaveBeenLastCalledWith("session_transcript", expect.objectContaining({
-        expectedGatewayUrl: "http://g", agentId: "a2", sessionId: "e_51",
-      }));
+      // The replaced lane's reader is parked on release (observe_park), so
+      // check the latest transcript read rather than the latest call.
+      expect(invoke.mock.calls.filter(([verb]) => verb === "session_transcript").at(-1)).toEqual([
+        "session_transcript",
+        expect.objectContaining({ expectedGatewayUrl: "http://g", agentId: "a2", sessionId: "e_51" }),
+      ]);
       if (oldSucceeds) expect(screen.getByRole("alert")).toBeTruthy();
       await act(async () => {
         if (oldSucceeds) resolveOld(page);
@@ -2785,7 +2796,7 @@ describe("conversation", () => {
           sourceEventId: "configured-active",
         }),
       );
-      await screen.findByRole("button", { name: "Stop" });
+      await composerStop();
       fireEvent.change(input, { target: { value: "same configured text" } });
       fireEvent.click(screen.getByRole("button", { name: "Send" }));
 
@@ -3099,11 +3110,11 @@ describe("conversation", () => {
       expect.arrayContaining([
         [
           "observe_tail",
-          { name: "worker", agentId: "a_shared", sessionId: "s_old" },
+          expect.objectContaining({ name: "worker", agentId: "a_shared", sessionId: "s_old" }),
         ],
         [
           "observe_tail",
-          { name: "worker", agentId: "a_shared", sessionId: "s_new" },
+          expect.objectContaining({ name: "worker", agentId: "a_shared", sessionId: "s_new" }),
         ],
       ]),
     );
@@ -4114,7 +4125,7 @@ describe("conversation", () => {
           sourceEventId: "native-active",
         }),
       );
-      await screen.findByRole("button", { name: "Stop" });
+      await composerStop();
       fireEvent.change(input, {
         target: { value: "send across the turn boundary" },
       });
@@ -4214,7 +4225,7 @@ describe("conversation", () => {
         sourceEventId: "ws-tool-loop-active",
       }),
     );
-    await screen.findByRole("button", { name: "Stop" });
+    await composerStop();
     fireEvent.change(input, { target: { value: "look here next" } });
     expect(
       screen.queryByRole("group", { name: "Staged message delivery" }),

@@ -3,7 +3,7 @@ import { useState } from "react";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProjectMeta } from "@/ui/extensions/host";
-import { ProjectsHomeCards, type ProjectsHomeCardRow } from "./ProjectsHomeCards";
+import { CardCounts, ProjectsHomeCards, type ProjectsHomeCardRow } from "./ProjectsHomeCards";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
@@ -123,5 +123,25 @@ describe("Projects Center cards", () => {
     expect(cardsCSS).toMatch(/grid-template-rows:\s*1fr/);
     expect(cardsCSS).toMatch(/transition:[^}]*grid-template-rows 200ms/);
     expect(cardsCSS).toMatch(/prefers-reduced-motion: reduce[^}]+transition: none/);
+  });
+
+  // Gate 2 fix 8: only counters above zero, each named on hover; one "–" for none.
+  it("shows only counters above zero, each with a tooltip naming it", () => {
+    render(<CardCounts working={2} needs={0} blocked={null} review={1} />);
+    expect(screen.getByTitle("2 agents working")).toBeTruthy();
+    expect(screen.getByTitle("1 in review")).toBeTruthy();
+    expect(screen.queryByLabelText(/need action/)).toBeNull();
+    expect(screen.queryByLabelText(/blocked/)).toBeNull();
+    expect(screen.queryByText("0")).toBeNull();
+    expect(screen.queryByText("–")).toBeNull();
+  });
+  it("uses one quiet sign for none, whether the counts are zero or not known yet", () => {
+    const { unmount } = render(<CardCounts working={0} needs={0} blocked={0} review={0} />);
+    expect(screen.getByText("–").getAttribute("title")).toBe("Nothing working, waiting, blocked or in review");
+    unmount();
+    render(<CardCounts working={null} needs={0} blocked={null} review={0} />);
+    expect(screen.getAllByText("–")).toHaveLength(1);
+    expect(screen.getByText("–").getAttribute("title")).toBe("Not all counts are known yet");
+    expect(screen.queryByText("0")).toBeNull();
   });
 });

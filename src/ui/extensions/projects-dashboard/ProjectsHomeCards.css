@@ -19,6 +19,7 @@
   .ph-card-actions { display: flex; align-items: center; gap: var(--lens-space-3); }
   .ph-card-assign svg, .ph-card-icon svg, .ph-card-panel-heading button svg { width: 1rem; height: 1rem; }
   .ph-card-numbers { display: flex; align-items: center; gap: var(--lens-space-3); }
+  .ph-card-none { font-family: var(--lens-font-mono); font-size: var(--lens-text-xs); color: var(--lens-text-faint); }
   .ph-project-card { grid-template-columns: minmax(0, 1fr) auto; }
   .ph-card-actions { position: static; transform: none; align-self: center; padding-inline: var(--lens-space-3) var(--lens-space-2); }
   .ph-card-toggle { grid-template-columns: 40px minmax(0, 1fr); row-gap: var(--lens-space-1); padding: var(--lens-space-3) 0 var(--lens-space-3) var(--lens-space-3); }

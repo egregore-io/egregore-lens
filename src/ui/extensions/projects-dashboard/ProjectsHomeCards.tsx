@@ -52,12 +52,7 @@ function ProjectCard({ row, open, panelId, toggle, onGo, buttonRef }: {
       onClick={toggle}>
       <ProjectsHomeProjectMark project={project} working={working} size="lg" />
       <span className="ph-card-name" title={project.name}>{project.name}</span>
-      <span className="ph-card-numbers">
-        <ProjectCount className="ph-card-metric" value={working} label={working === 1 ? "agent working" : "agents working"} Icon={UserRound} tone="working" />
-        <ProjectCount className="ph-card-metric" value={needs} label="need action" Icon={CircleAlert} tone="needs" />
-        <ProjectCount className="ph-card-metric" value={blocked} label="blocked" Icon={Ban} tone="blocked" />
-        <ProjectCount className="ph-card-metric" value={review} label="in review" Icon={Eye} tone="review" />
-      </span>
+      <CardCounts working={working} needs={needs} blocked={blocked} review={review} />
     </Button>
     <div className="ph-card-actions">
       {manager ?? <IconButton size="icon-xs" variant="outline" className="ph-card-assign" onClick={onGo}
@@ -68,6 +63,32 @@ function ProjectCard({ row, open, panelId, toggle, onGo, buttonRef }: {
         onClick={onGo}><ArrowUpRight /></IconButton>
     </div>
   </CardSurface>;
+}
+
+/**
+ * Gate 2 fix 8: a card shows a counter only when it is above zero, each
+ * named on hover; when none is, one quiet "–" stands for "none" (its hover
+ * says whether the counts are all zero or not known yet).
+ */
+export function CardCounts({ working, needs, blocked, review }: Pick<ProjectsHomeCardRow, "working" | "needs" | "blocked" | "review">) {
+  const counts = [
+    { key: "working", value: working, label: working === 1 ? "agent working" : "agents working", Icon: UserRound, tone: "working" as const },
+    { key: "needs", value: needs, label: "need action", Icon: CircleAlert, tone: "needs" as const },
+    { key: "blocked", value: blocked, label: "blocked", Icon: Ban, tone: "blocked" as const },
+    { key: "review", value: review, label: "in review", Icon: Eye, tone: "review" as const },
+  ];
+  const shown = counts.filter((count) => (count.value ?? 0) > 0);
+  const unknown = counts.some((count) => count.value === null);
+  const none = unknown ? "Not all counts are known yet" : "Nothing working, waiting, blocked or in review";
+  return (
+    <span className="ph-card-numbers">
+      {shown.length ? shown.map(({ key, value, label, Icon, tone }) => (
+        <ProjectCount key={key} className="ph-card-metric" value={value} label={label} Icon={Icon} tone={tone} />
+      )) : (
+        <span className="ph-card-none" title={none} aria-label={none}>–</span>
+      )}
+    </span>
+  );
 }
 
 function Details({ id, row, open, pointer, onGo, close, renderNeeds, renderPreview }: {

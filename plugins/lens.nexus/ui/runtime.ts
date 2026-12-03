@@ -464,8 +464,10 @@ export class NexusUi {
    * that the held rows were read under. null = unknown: a rotation then clears, as before. */
   private retainedViewerIdentity: string | null = null;
   /** T-967: a source generation first seen in a read result, before any status proved its
-   * viewer. Its results are discarded until a status for it is published. */
-  private awaitingGenerationProof: string | null = null;
+   * viewer, with the generation it replaced and the Gateway it came from. While set, no
+   * session read or kept-cache restore settles. A status for it ends the wait; a status for
+   * any newer generation, another Gateway, or a login supersedes it (no old rows return). */
+  private awaitingGenerationProof: { generation: string; previous: string | null; gateway: string | null } | null = null;
   private readonly observedLiveAnchors = new Map<
     string,
     { tailRevision: string; toolIds: ReadonlySet<string>; userIds: ReadonlySet<string> }
@@ -730,8 +732,8 @@ export class NexusUi {
     // T-967: while a generation that arrived ahead of its status awaits proof, NO session read
     // settles (whether or not its result names a generation): the poll re-reads once status
     // proves the viewer, so nothing read now lands in the previous viewer's lanes.
-    if (this.awaitingGenerationProof !== null && (typeof source !== "string" || source === this.awaitingGenerationProof
-      || source === this.sessionSourceGeneration)) {
+    if (this.awaitingGenerationProof !== null && (typeof source !== "string" ||
+      source === this.awaitingGenerationProof.generation || source === this.awaitingGenerationProof.previous)) {
       throw new Error("Session authentication source changed during read");
     }
     if (typeof source === "string" && source.length > 0) {
@@ -752,6 +754,8 @@ export class NexusUi {
             // viewer on the same Gateway (checked above): only the backend's credential
             // generation rotated. Retire every in-flight read, keep the rows, re-read.
             this.retireSessionReadsKeepRows();
+            // A proven newer generation supersedes any earlier one still awaiting proof.
+            this.awaitingGenerationProof = null;
           } else {
             // Not (yet) proven for this generation: hide every lane now (the kept cache and the
             // Gateway history are untouched) and wait for status. Same proven viewer: the poll
@@ -761,7 +765,11 @@ export class NexusUi {
             // A backend whose status advertises no generation can never prove one: the lanes
             // are cleared (base behaviour) and reads continue. Otherwise wait for the proof.
             if (published?.sourceGeneration?.trim()) {
-              this.awaitingGenerationProof = source;
+              this.awaitingGenerationProof = {
+                generation: source,
+                previous: this.sessionSourceGeneration,
+                gateway: published.gatewayUrl ?? null,
+              };
               concealed = true;
               void this.store.refresh();
             }
@@ -1022,10 +1030,20 @@ export class NexusUi {
       if (!gatewayOffline) this.retainedViewerIdentity = nextIdentity;
       // A published status for the awaited generation ends the concealment. The epoch path above
       // has already kept (same proven viewer) or cleared (otherwise) the lanes; re-read them.
-      if (this.awaitingGenerationProof !== null && status?.connected === true &&
-          nextSourceGeneration === this.awaitingGenerationProof) {
-        this.awaitingGenerationProof = null;
-        this.scheduleGatewayHistoryPoll();
+      const pending = this.awaitingGenerationProof;
+      if (pending !== null && status?.connected === true) {
+        // Proved (status names the awaited generation), or superseded (a newer generation or
+        // another Gateway was published): the wait ends either way. Lanes were hidden at the
+        // rotation and the epoch path above decided keep/clear for the published viewer, so no
+        // old row comes back; the poll re-reads under what is now published. A late status for
+        // the generation it replaced keeps waiting.
+        const superseded = status.gatewayUrl !== pending.gateway ||
+          (nextSourceGeneration !== "" && nextSourceGeneration !== pending.generation &&
+            nextSourceGeneration !== pending.previous);
+        if (nextSourceGeneration === pending.generation || superseded) {
+          this.awaitingGenerationProof = null;
+          this.scheduleGatewayHistoryPoll();
+        }
       }
       previousViewer = viewer ?? null;
       if (status?.connected === true) previousSourceGeneration = nextSourceGeneration;
@@ -2550,6 +2568,8 @@ export class NexusUi {
     this.sessionAuthFenceEpoch = {};
     this.clearKeptSessions();
     this.channelLanes.clear();
+    // A login replaces the source: an earlier generation still awaiting proof is retired.
+    this.awaitingGenerationProof = null;
     const epoch = this.sessionSourceEpoch;
     this.sessionSourceGeneration = null;
     this.sessionStream.invalidateCallerCorrelations();
@@ -3046,6 +3066,8 @@ export class NexusUi {
 
   restoreKeptSession(target: string, authority?: NexusSessionLaneAuthority): Promise<void> {
     if (normalizeSessionLaneAuthority(authority)?.node) return Promise.resolve();
+    // T-967: no kept-cache restore starts while a generation awaits its viewer proof.
+    if (this.awaitingGenerationProof !== null) return Promise.resolve();
     const args = this.sessionHistoryArgs(target, authority);
     const status = this.store.getSnapshot().status;
     const sessionId = args.sessionId;
@@ -3062,6 +3084,8 @@ export class NexusUi {
     const pending: Promise<void> = this.ctx.backend.invoke<NexusTranscriptPageWire | null>("session_transcript_cached", args)
       .then(page => {
         const source = this.store.getSnapshot().status;
+        // T-967: nor does one settle while a generation awaits proof.
+        if (this.awaitingGenerationProof !== null) return;
         if (this.disposed || this.keptSessionLoads.get(key) !== load || !Array.isArray(page?.events) ||
             (source && (source.gatewayUrl !== args.expectedGatewayUrl || !source.connected ||
               source.recordingMode !== "gateway"))) return;

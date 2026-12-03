@@ -32,6 +32,7 @@ function harness() {
     hasBefore: false,
     historyError: null as string | null,
     earlier: null as null | ((args: HistoryArgs) => Promise<unknown>),
+    cached: false,
   };
   const earlierCalls: HistoryArgs[] = [];
   const page = () => ({ events: state.revisions.map(savedRow), head: { root_id: "file", revision: Math.max(...state.revisions) },
@@ -46,6 +47,11 @@ function harness() {
       ...(state.observeGeneration === "g1" ? [] : [{ id: `live-${state.observeGeneration}`, occurrenceId: `live-${state.observeGeneration}`,
         messageId: `native-${state.observeGeneration}`, role: "agent", when: 2, text: `reply under ${state.observeGeneration}` }])],
       turnActive: false, sourceGeneration: state.observeGeneration };
+    if (verb === "session_transcript_cached") {
+      if (!state.cached) return null;
+      return { events: [savedRow(9)], head: { root_id: "file", revision: 9 }, cursors: {}, has_before: false, has_after: false,
+        viewer: { gatewayUrl: binding.gateway, localOperatorName: state.operator, localOperatorProject: state.project } };
+    }
     if (verb === "session_transcript") {
       if (args?.direction === "before" && args.anchorRowId && state.earlier) {
         earlierCalls.push(args);
@@ -63,7 +69,8 @@ function harness() {
   const fail = vi.fn();
   const ctx = { backend: { invoke }, events: { on: vi.fn(() => () => {}) },
     storage: { get: (_key: string, fallback: unknown) => fallback, set: async () => {} }, fail } as unknown as PluginContext;
-  return { state, invoke, fail, earlierCalls, ui: new NexusUi(ctx) };
+  const calls = (verb: string) => invoke.mock.calls.filter(([name]) => name === verb).length;
+  return { state, invoke, fail, earlierCalls, calls, ui: new NexusUi(ctx) };
 }
 
 async function hydrate(ui: NexusUi) {
@@ -204,5 +211,42 @@ it("a same-viewer rotation during an earlier-page read releases its loading flag
   await ui.loadEarlierSessionPage("one", authority);
   expect(earlierCalls).toHaveLength(2);
   expect(rows(ui, key)).toEqual(expect.arrayContaining(HELD));
+  release();
+});
+
+it("Bob's control 2: g1 status, g2 observed, then g3 published (g2 never is): reads resume under g3 without old rows", async () => {
+  const { state, calls, ui } = make();
+  const { key, release } = await hydrate(ui);
+  state.observeGeneration = "g2";
+  await ui.refreshSessionDelta("one", authority).catch(() => undefined);
+  expect(rows(ui, key)).toEqual([]);
+  // g2 status never publishes; g3 does (same proven viewer).
+  state.statusGeneration = "g3";
+  state.observeGeneration = "g3";
+  await ui.store.refresh();
+  expect(rows(ui, key).filter((id) => id.startsWith("nexus-evidence"))).toEqual([]);
+  const before = calls("session_transcript");
+  // The history poll keeps reading under g3 and the lane refills; nothing stays latched on g2.
+  await vi.waitFor(() => expect(rows(ui, key)).toEqual(expect.arrayContaining(HELD)), { timeout: 8_000, interval: 50 });
+  expect(calls("session_transcript")).toBeGreaterThan(before);
+  await ui.refreshSessionDelta("one", authority);
+  expect(rows(ui, key)).toEqual(expect.arrayContaining(HELD));
+  release();
+}, 15_000);
+
+it("Bob's control 3: a reopen during the hold starts no kept-cache restore and settles nothing", async () => {
+  const { state, calls, ui } = make();
+  const { key, release } = await hydrate(ui);
+  state.cached = true;
+  state.observeGeneration = "g2";
+  await ui.refreshSessionDelta("one", authority).catch(() => undefined);
+  const cachedBefore = calls("session_transcript_cached");
+  // Reopen the lane while g2 awaits proof: a new observer and an explicit restore.
+  const again = ui.retainSessionObserver("one", "s_one", authority);
+  await ui.restoreKeptSession("one", authority);
+  await ui.refreshSessionDelta("one", authority).catch(() => undefined);
+  expect(calls("session_transcript_cached")).toBe(cachedBefore);
+  expect(rows(ui, key)).toEqual([]);
+  again();
   release();
 });

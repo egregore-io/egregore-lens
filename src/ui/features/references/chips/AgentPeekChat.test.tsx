@@ -377,7 +377,8 @@ describe("T-481 agent peek card with chat in place", () => {
 
     hover(agentChip());
     const dialog = await screen.findByRole("dialog", {}, { timeout: 2000 });
-    const harnessIcon = within(dialog).getByRole("img", { name: "Claude Code" });
+    // The peek renders a loading placeholder first; wait for the loaded header.
+    const harnessIcon = await within(dialog).findByRole("img", { name: "Claude Code" }, { timeout: 2000 });
     expect(harnessIcon.getAttribute("data-harness")).toBe("claude");
     expect(harnessIcon.querySelector("svg")).not.toBeNull();
     expect(dialog.textContent).not.toContain("Claude Code");
@@ -386,7 +387,7 @@ describe("T-481 agent peek card with chat in place", () => {
     expect(stateEl?.getAttribute("data-tone")).toBe("good");
     expect(stateEl?.textContent).toContain("Working");
 
-    fireEvent.click(within(dialog).getByRole("button", { name: "Open in main area" }));
+    fireEvent.click(await within(dialog).findByRole("button", { name: "Open in main area" }));
     expect(harness.openMainSpy).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 

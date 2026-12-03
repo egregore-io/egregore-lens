@@ -317,6 +317,8 @@ async function createWindow() {
   });
 
   workbenchWindows.add(win.webContents);
+  // Before the app entry loads, so its commit is witnessed for terminal admission (T-975 L1).
+  terminalIpc.trackWindow(win.webContents);
 
   // Forward renderer console + load/crash diagnostics to the terminal so frontend
   // logs (incl. the [lens:agui] chat path) stream alongside the python bridge.
@@ -453,12 +455,13 @@ function detachBrowserGuestDestroyListener(key) {
   }
 }
 
-createTerminalIpc({
-  // Local shells answer only the main frame of a Lens workbench window while it shows the
-  // pinned Lens app document (T-975 L1).
+// Local shells answer only the main frame of a Lens workbench window whose committed document
+// is the pinned Lens app entry (T-975 L1); createWindow tracks each window before loading it.
+const terminalIpc = createTerminalIpc({
   isWorkbench: (contents) => workbenchWindows.has(contents),
   appEntry: lensAppEntry,
-}).install(ipcMain);
+});
+terminalIpc.install(ipcMain);
 
 ipcMain.handle("lens:browser-resolve-guest", (event, input) => {
   const surfaceId = typeof input?.surfaceId === "string" ? input.surfaceId : "";

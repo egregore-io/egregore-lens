@@ -6,13 +6,19 @@ const { createTerminalPtyHost, TerminalAccessError } = require("./terminalPtyHos
 /**
  * The `lens:terminal-*` IPC (T-975 L1).
  *
- * Admission is per document, not per window: a request is accepted only from the main frame
- * of a Lens workbench webContents whose current document is the pinned Lens app entry (the
- * same entry `loadAppWindow` loads). The same check runs before every outbound frame, replay
- * included, so a window that navigated elsewhere gets nothing. Attach handles belong to the
- * document that made them: a main-frame navigation or reload (`did-navigate`) or a renderer
- * crash (`render-process-gone`) retires them, while the window-owned PTYs keep running so a
- * reloaded Lens document reattaches to them through the normal bounded replay.
+ * Admission is per committed document, not per window or per current address. Each Lens
+ * workbench webContents is tracked (`trackWindow`) before its app entry is loaded, and every
+ * cross-document main-frame commit (`did-navigate`) records a document witness:
+ * `{generation, admitted}`, where `admitted` is whether the COMMITTED url is the pinned Lens
+ * app entry (the same entry `loadAppWindow` loads). Same-document address changes
+ * (`did-navigate-in-page`: pushState, replaceState, hash) can only revoke admission, never
+ * grant it, so a non-entry document cannot rewrite its address into the entry. A renderer
+ * crash (`render-process-gone`) revokes it too. No witness, or an unadmitted one, is refused.
+ *
+ * The same witness gates every verb and every outbound frame, replay included. Attach handles
+ * belong to the document generation that made them and are retired when it ends; the
+ * window-owned PTYs keep running, so the next admitted Lens document of the same window
+ * reattaches through the normal bounded replay.
  *
  * The spawn request carries only `{endpointId, profile, cwd, cols, rows}`; the host resolves
  * everything else.
@@ -85,39 +91,46 @@ function createTerminalIpc(options) {
   const createHost = options.createHost ?? (() => createTerminalPtyHost());
   let host = null;
   const attaches = new Map();
-  const documentGeneration = new WeakMap();
+  /** webContents -> { generation, admitted }; set only by trackWindow's commit listeners. */
+  const witnesses = new WeakMap();
 
-  /** The production admission predicate: Lens window, its main frame, the Lens document. */
-  function isLensDocument(contents) {
+  /** The current document witness, if that document was admitted and still shows the entry. */
+  function admittedWitness(contents) {
     try {
-      return Boolean(contents) && isWorkbench(contents) &&
-        isLensAppDocumentUrl(currentDocumentUrl(contents), appEntry);
+      if (!contents || !isWorkbench(contents)) return null;
+      const witness = witnesses.get(contents);
+      if (!witness || witness.admitted !== true) return null;
+      if (!isLensAppDocumentUrl(currentDocumentUrl(contents), appEntry)) return null;
+      return witness;
     } catch {
-      return false;
+      return null;
     }
   }
 
   function requireTrusted(event) {
     const sender = event?.sender;
-    let trusted = false;
+    let witness = null;
     try {
-      trusted = Boolean(sender) &&
+      if (
+        sender &&
         event.senderFrame != null &&
         event.senderFrame === sender.mainFrame &&
-        isLensAppDocumentUrl(event.senderFrame.url, appEntry) &&
-        isLensDocument(sender);
+        isLensAppDocumentUrl(event.senderFrame.url, appEntry)
+      ) {
+        witness = admittedWitness(sender);
+      }
     } catch {
-      trusted = false;
+      witness = null;
     }
-    if (!trusted) throw new TerminalAccessError("Terminal access is limited to the Lens window.");
-    return sender;
+    if (!witness) throw new TerminalAccessError("Terminal access is limited to the Lens window.");
+    return { sender, witness };
   }
 
   function ownedAttach(event, attachId) {
-    const sender = requireTrusted(event);
+    const { sender, witness } = requireTrusted(event);
     const entry = typeof attachId === "string" ? attaches.get(attachId) : undefined;
     if (!entry) return null;
-    if (entry.sender !== sender || entry.generation !== documentGeneration.get(sender)) {
+    if (entry.sender !== sender || entry.generation !== witness.generation) {
       throw new TerminalAccessError("Terminal attachment belongs to another window or document.");
     }
     return entry;
@@ -131,32 +144,46 @@ function createTerminalIpc(options) {
     }
   }
 
-  function watchSender(sender) {
-    if (documentGeneration.has(sender)) return;
-    documentGeneration.set(sender, 0);
-    const ownerId = sender.id;
-    const nextDocument = () => {
-      documentGeneration.set(sender, (documentGeneration.get(sender) ?? 0) + 1);
-      retireAttaches(sender);
+  /**
+   * Track a Lens workbench webContents. Call before its app entry is loaded, so the first
+   * commit is witnessed; an untracked window has no witness and is refused.
+   */
+  function trackWindow(contents) {
+    if (witnesses.has(contents)) return;
+    const ownerId = contents.id;
+    witnesses.set(contents, { generation: 0, admitted: false });
+    const nextDocument = (admitted) => {
+      const previous = witnesses.get(contents);
+      witnesses.set(contents, { generation: (previous?.generation ?? 0) + 1, admitted });
+      retireAttaches(contents);
     };
-    // did-navigate fires once per committed main-frame cross-document navigation (reloads
-    // included, in-page/hash changes excluded), i.e. exactly when the document changes.
-    sender.on("did-navigate", nextDocument);
-    sender.on("render-process-gone", nextDocument);
-    sender.once("destroyed", () => {
-      retireAttaches(sender);
+    // did-navigate: a committed main-frame cross-document navigation (reloads included);
+    // `url` is the committed document's url, the only point where admission is granted.
+    contents.on("did-navigate", (_event, url) => {
+      nextDocument(isLensAppDocumentUrl(url, appEntry));
+    });
+    // Same-document address changes keep or narrow authority, never grant it.
+    contents.on("did-navigate-in-page", (_event, url, isMainFrame) => {
+      if (isMainFrame === false) return;
+      const witness = witnesses.get(contents);
+      if (!witness?.admitted || isLensAppDocumentUrl(url, appEntry)) return;
+      witnesses.set(contents, { generation: witness.generation + 1, admitted: false });
+      retireAttaches(contents);
+    });
+    contents.on("render-process-gone", () => nextDocument(false));
+    contents.once("destroyed", () => {
+      retireAttaches(contents);
       host?.closeOwnedBy(ownerId);
     });
   }
 
   const handlers = {
     "lens:terminal-attach"(event, input) {
-      const sender = requireTrusted(event);
-      watchSender(sender);
+      const { sender, witness } = requireTrusted(event);
       host ??= createHost();
       const request = input && typeof input === "object" ? input : {};
       const attachId = `pty-${randomUUID()}`;
-      const generation = documentGeneration.get(sender);
+      const generation = witness.generation;
       const handle = host.attach({
         ownerId: sender.id,
         attachId,
@@ -168,7 +195,7 @@ function createTerminalIpc(options) {
         onFrame: (frame) => {
           // Outbound data goes only to the document that attached, and only while it is
           // still the Lens document; otherwise the frame is dropped (fail closed).
-          if (documentGeneration.get(sender) !== generation || !isLensDocument(sender)) return;
+          if (admittedWitness(sender)?.generation !== generation) return;
           try {
             sender.send("lens:event", {
               event: "terminal:frame",
@@ -195,13 +222,14 @@ function createTerminalIpc(options) {
       entry.handle.detach();
     },
     "lens:terminal-close"(event, endpointId) {
-      const sender = requireTrusted(event);
+      const { sender } = requireTrusted(event);
       host?.close(endpointId, sender.id);
     },
   };
 
   return {
     handlers,
+    trackWindow,
     install(ipcMain) {
       for (const channel of TERMINAL_CHANNELS) ipcMain.handle(channel, handlers[channel]);
     },

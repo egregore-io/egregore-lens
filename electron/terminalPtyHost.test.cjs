@@ -87,6 +87,11 @@ function fakeWebContents(id, url = LENS_URL) {
     else wc.mainFrame.url = nextUrl;
     if (emit) wc.emit("did-navigate", {}, nextUrl, 200, "OK");
   };
+  // A same-document address change (history.pushState / replaceState / hash).
+  wc.pushState = (nextUrl) => {
+    wc.mainFrame.url = nextUrl;
+    wc.emit("did-navigate-in-page", {}, nextUrl, true, 1, 1);
+  };
   wc.sent = [];
   wc.destroyed = false;
   wc.isDestroyed = () => wc.destroyed;
@@ -108,7 +113,14 @@ function ipcWith(overrides = {}) {
   });
   const call = (channel, event, ...args) => ipc.handlers[channel](event, ...args);
   const windowEvent = (wc) => ({ sender: wc, senderFrame: wc.mainFrame });
-  return { ipc, factory, windows, call, windowEvent };
+  /** A Lens workbench window as main.cjs makes it: tracked first, then its document commits. */
+  const open = (wc, url = wc.mainFrame.url) => {
+    windows.add(wc);
+    ipc.trackWindow(wc);
+    wc.navigate(url);
+    return wc;
+  };
+  return { ipc, factory, windows, open, call, windowEvent };
 }
 
 const outputFrames = (wc) =>
@@ -118,9 +130,9 @@ const outputFrames = (wc) =>
 // Renderer spawn fields are ignored.
 
 test("renderer spawn fields are ignored: main spawns the passwd login shell -l -i with its own env", () => {
-  const { call, windows, windowEvent, factory } = ipcWith({ env: { PATH: "/usr/bin:/bin" } });
+  const { call, open, windowEvent, factory } = ipcWith({ env: { PATH: "/usr/bin:/bin" } });
   const a = fakeWebContents(1);
-  windows.add(a);
+  open(a);
   const { attachId } = call("lens:terminal-attach", windowEvent(a), {
     endpointId: "local-shell:x",
     profile: "user-shell",
@@ -204,9 +216,9 @@ test("a warm endpoint refuses import, unknown and missing profiles: no new handl
 });
 
 test("through the IPC, a warm endpoint refuses an unsupported profile with no attach and no replay", () => {
-  const { call, ipc, windows, windowEvent, factory } = ipcWith();
+  const { call, ipc, open, windowEvent, factory } = ipcWith();
   const a = fakeWebContents(1);
-  windows.add(a);
+  open(a);
   call("lens:terminal-attach", windowEvent(a), { endpointId: "warm", profile: "user-shell" });
   factory.spawns[0].pty.emit("data", "secret");
   const sentBefore = a.sent.length;
@@ -224,11 +236,11 @@ test("through the IPC, a warm endpoint refuses an unsupported profile with no at
 // Foreign senders are refused for every handler.
 
 test("a second window is refused on attach, input, resize, detach and close, and never sees the replay", () => {
-  const { call, windows, windowEvent, factory } = ipcWith();
+  const { call, open, windowEvent, factory } = ipcWith();
   const a = fakeWebContents(1);
   const b = fakeWebContents(2);
-  windows.add(a);
-  windows.add(b);
+  open(a);
+  open(b);
   const { attachId } = call("lens:terminal-attach", windowEvent(a), {
     endpointId: "local-shell",
     profile: "user-shell",
@@ -259,9 +271,9 @@ test("a second window is refused on attach, input, resize, detach and close, and
 });
 
 test("a subframe or a non-Lens webContents is refused on every handler", () => {
-  const { call, windows, windowEvent, factory } = ipcWith();
+  const { call, open, windowEvent, factory } = ipcWith();
   const a = fakeWebContents(1);
-  windows.add(a);
+  open(a);
   const { attachId } = call("lens:terminal-attach", windowEvent(a), {
     endpointId: "local-shell",
     profile: "user-shell",
@@ -290,9 +302,9 @@ test("a subframe or a non-Lens webContents is refused on every handler", () => {
 });
 
 test("the owner can reattach (gets the replay), detach, and close; closing its window kills its shells", () => {
-  const { call, ipc, windows, windowEvent, factory } = ipcWith();
+  const { call, ipc, open, windowEvent, factory } = ipcWith();
   const a = fakeWebContents(1);
-  windows.add(a);
+  open(a);
   const first = call("lens:terminal-attach", windowEvent(a), { endpointId: "s1", profile: "user-shell" });
   factory.spawns[0].pty.emit("data", "hello");
   const second = call("lens:terminal-attach", windowEvent(a), { endpointId: "s1", profile: "user-shell" });
@@ -331,9 +343,9 @@ function allVerbsRefused(call, event, attachId) {
 }
 
 test("same webContents, foreign document (after did-navigate): every verb refused, no outbound data", () => {
-  const { call, ipc, windows, windowEvent, factory } = ipcWith();
+  const { call, ipc, open, windowEvent, factory } = ipcWith();
   const a = fakeWebContents(1);
-  windows.add(a);
+  open(a);
   const { attachId } = call("lens:terminal-attach", windowEvent(a), {
     endpointId: "local-shell",
     profile: "user-shell",
@@ -353,9 +365,9 @@ test("same webContents, foreign document (after did-navigate): every verb refuse
 });
 
 test("same webContents, foreign document before did-navigate arrives: refused and no output (fail closed)", () => {
-  const { call, windows, windowEvent, factory } = ipcWith();
+  const { call, open, windowEvent, factory } = ipcWith();
   const a = fakeWebContents(1);
-  windows.add(a);
+  open(a);
   const { attachId } = call("lens:terminal-attach", windowEvent(a), {
     endpointId: "local-shell",
     profile: "user-shell",
@@ -380,9 +392,9 @@ test("same webContents, foreign document before did-navigate arrives: refused an
 });
 
 test("a trusted same-window reload retires the old document's handles and reattaches with replay", () => {
-  const { call, ipc, windows, windowEvent, factory } = ipcWith();
+  const { call, ipc, open, windowEvent, factory } = ipcWith();
   const a = fakeWebContents(1);
-  windows.add(a);
+  open(a);
   const old = call("lens:terminal-attach", windowEvent(a), {
     endpointId: "local-shell",
     profile: "user-shell",
@@ -415,15 +427,88 @@ test("a trusted same-window reload retires the old document's handles and reatta
 });
 
 test("a renderer crash retires the document's handles; the PTY survives for the next document", () => {
-  const { call, ipc, windows, windowEvent, factory } = ipcWith();
+  const { call, ipc, open, windowEvent, factory } = ipcWith();
   const a = fakeWebContents(1);
-  windows.add(a);
+  open(a);
   call("lens:terminal-attach", windowEvent(a), { endpointId: "s", profile: "user-shell" });
   a.emit("render-process-gone", {}, { reason: "crashed" });
   assert.equal(ipc.attachCount(), 0);
   assert.equal(factory.spawns[0].killed, false);
+  // Nothing is admitted until the next Lens entry commit (the reload after the crash).
+  allVerbsRefused(call, windowEvent(a), "pty-x");
+  a.navigate(LENS_URL);
   call("lens:terminal-attach", windowEvent(a), { endpointId: "s", profile: "user-shell" });
   assert.equal(factory.spawns.length, 1);
+});
+
+test("a same-origin non-entry document that pushState's to the entry stays denied; the next entry commit restores", () => {
+  const { call, ipc, open, windowEvent, factory } = ipcWith();
+  const a = open(fakeWebContents(1));
+  const { attachId } = call("lens:terminal-attach", windowEvent(a), { endpointId: "local-shell", profile: "user-shell" });
+  const spawn = factory.spawns[0];
+  spawn.pty.emit("data", "scrollback");
+
+  a.navigate("http://localhost:1421/evil.html"); // committed non-entry document, same origin
+  assert.equal(ipc.attachCount(), 0);
+  a.pushState(LENS_URL); // its address now equals the entry
+  a.pushState("http://localhost:1421/");
+  assert.equal(a.mainFrame.url, "http://localhost:1421/");
+  const sentBefore = a.sent.length;
+  allVerbsRefused(call, windowEvent(a), attachId);
+  spawn.pty.emit("data", "live");
+  assert.equal(a.sent.length, sentBefore);
+  assert.deepEqual(spawn.writes, []);
+  assert.equal(factory.spawns.length, 1);
+
+  // The next real Lens entry commit restores eligibility: reattach with replay.
+  a.navigate(LENS_URL);
+  const fresh = call("lens:terminal-attach", windowEvent(a), { endpointId: "local-shell", profile: "user-shell" });
+  const replay = outputFrames(a).filter((f) => f.attachId === fresh.attachId);
+  assert.deepEqual(replay.map((f) => f.data), ["scrollback", "live"]);
+  assert.equal(factory.spawns.length, 1);
+});
+
+test("the same pushState trick in a fresh window that never had a PTY is denied and spawns nothing", () => {
+  const { call, open, windowEvent, factory } = ipcWith();
+  const a = open(fakeWebContents(7, "http://localhost:1421/evil.html"));
+  a.pushState(LENS_URL);
+  allVerbsRefused(call, windowEvent(a), "pty-guess");
+  assert.equal(factory.spawns.length, 0);
+  assert.deepEqual(outputFrames(a), []);
+  a.navigate(LENS_URL);
+  call("lens:terminal-attach", windowEvent(a), { endpointId: "local-shell", profile: "user-shell" });
+  assert.equal(factory.spawns.length, 1);
+});
+
+test("in-page navigation only narrows: leaving the entry revokes, returning does not regrant", () => {
+  const { call, ipc, open, windowEvent, factory } = ipcWith();
+  const a = open(fakeWebContents(1));
+  const { attachId } = call("lens:terminal-attach", windowEvent(a), { endpointId: "s", profile: "user-shell" });
+  a.pushState("http://localhost:1421/#/settings"); // hash change on the entry keeps authority
+  call("lens:terminal-input", windowEvent(a), attachId, "a");
+  assert.deepEqual(factory.spawns[0].writes, ["a"]);
+
+  a.pushState("http://localhost:1421/elsewhere");
+  assert.equal(ipc.attachCount(), 0);
+  a.pushState(LENS_URL);
+  const sentBefore = a.sent.length;
+  allVerbsRefused(call, windowEvent(a), attachId);
+  factory.spawns[0].pty.emit("data", "x");
+  assert.equal(a.sent.length, sentBefore);
+});
+
+test("no witness means refused: an untracked window, or one whose entry has not committed", () => {
+  const { call, ipc, windows, windowEvent, factory } = ipcWith();
+  const untracked = fakeWebContents(1);
+  windows.add(untracked); // a workbench window that was never tracked
+  allVerbsRefused(call, windowEvent(untracked), "pty-x");
+  const pending = fakeWebContents(2);
+  windows.add(pending);
+  ipc.trackWindow(pending); // tracked, but no did-navigate yet
+  allVerbsRefused(call, windowEvent(pending), "pty-x");
+  pending.emit("render-process-gone", {}, { reason: "crashed" });
+  allVerbsRefused(call, windowEvent(pending), "pty-x");
+  assert.equal(factory.spawns.length, 0);
 });
 
 test("the pinned entry: exact dev origin+path, or the packaged index.html; query and hash may vary", () => {

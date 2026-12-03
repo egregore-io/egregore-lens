@@ -50,6 +50,7 @@ import { HarnessIcon } from "./HarnessIcon";
 import { PeekMessageBody } from "./PeekMessageBody";
 import { decodePeekMessageText, peekPreviewSnippet } from "./peekMessageContent";
 import type { PeekActions, PeekTarget } from "./ReferencePeek";
+import { PeekShell } from "./PeekShell";
 
 function clock(when: number | null | undefined): string {
   if (!when) return "";
@@ -262,7 +263,7 @@ export function AgentPeekCard({
 
   if (!data) {
     return (
-      <div className="lens-agent-peek" data-expanded={expanded ? "true" : "false"}>
+      <PeekShell className="lens-agent-peek" data-expanded={expanded ? "true" : "false"} head={
         <div className="lens-peek-row lens-agent-peek-head">
           {headerPrimaryAction ? (
             <button
@@ -315,7 +316,7 @@ export function AgentPeekCard({
             ) : null}
           </div>
         </div>
-      </div>
+      } />
     );
   }
 
@@ -398,12 +399,7 @@ export function AgentPeekCard({
       ? data.cannotSendReason
       : `Message ${name}`;
 
-  return (
-    <div
-      className="lens-agent-peek"
-      data-expanded={expanded ? "true" : "false"}
-      data-has-req={expanded && waitingRequest ? "true" : undefined}
-    >
+  const head = (
       <div className="lens-peek-row lens-agent-peek-head">
         {headerPrimaryAction ? (
           <button
@@ -476,7 +472,10 @@ export function AgentPeekCard({
           ) : null}
         </div>
       </div>
+  );
 
+  const body = (
+    <>
       {resolvedJobRole ? (
         <div className="lens-agent-peek-roles" data-testid="agent-peek-roles-meta">
           <span className="lens-agent-peek-role-item">
@@ -712,7 +711,15 @@ export function AgentPeekCard({
               ) : null}
             </div>
           ) : null}
+        </>
+      )}
+    </>
+  );
 
+  const foot = (
+    <>
+      {expanded ? (
+        <>
           {sendError ? (
             <div className="lens-agent-peek-error" role="alert">
               {sendError}
@@ -752,7 +759,7 @@ export function AgentPeekCard({
             </button>
           </form>
         </>
-      )}
+      ) : null}
 
       <button
         ref={chevronRef}
@@ -765,6 +772,18 @@ export function AgentPeekCard({
       >
         {expanded ? <ChevronUp aria-hidden="true" /> : <ChevronDown aria-hidden="true" />}
       </button>
-    </div>
+    </>
+  );
+
+  return (
+    <PeekShell
+      className="lens-agent-peek"
+      data-expanded={expanded ? "true" : "false"}
+      data-has-req={expanded && waitingRequest ? "true" : undefined}
+      head={head}
+      foot={foot}
+    >
+      {body}
+    </PeekShell>
   );
 }

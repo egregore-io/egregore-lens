@@ -24,6 +24,11 @@
   color: var(--lens-text-secondary);
   font-size: var(--lens-text-sm);
 }
+/* T-842: in a peek the reply composer is drawn in the foot, under the scrolling middle. */
+.lens-peek-discussion.lens-peek-discussion-composer {
+  padding-top: 6px;
+  border-top: 0;
+}
 .lens-peek-discussion ol { list-style: none; display: grid; gap: 8px; padding: 0; margin: 0; }
 .lens-peek-discussion p { margin: 0; }
 .lens-peek-comment {

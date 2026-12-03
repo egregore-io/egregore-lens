@@ -104,14 +104,31 @@ describe("Nexus Dashboard navigation (nav invariant §5.6.3)", () => {
     expect(updateParams).not.toHaveBeenCalled();
   });
 
-  it("navigates Agents, Harnesses, Harness status, and Loops via ctx.nav.openSurface", () => {
+  it("navigates Agents, Harnesses, harness detail, Jobs and Machines via ctx.nav.openSurface with canonical params", async () => {
     const { ui, openSurface } = makeUi(baseSnapshot);
     const Dashboard = makeDashboard(ui);
     const updateParams = vi.fn();
+    const canonical = (params: Record<string, string>) => ["nexus", params, { title: "Nexus" }];
 
     const view = render(<Dashboard params={{}} active updateParams={updateParams} />);
-    fireEvent.click(screen.getByRole("button", { name: /^Agents/ }));
-    expect(openSurface).toHaveBeenLastCalledWith("nexus", { view: "agents" }, { title: "Nexus" });
+    await act(async () => { await Promise.resolve(); });
+    // The redesigned home has no "Agents" tile: Online, Sessions and Manage agents open Agents.
+    const entries: Array<[RegExp, Record<string, string>]> = [
+      [/^Online/, { view: "agents" }],
+      [/^Sessions/, { view: "agents" }],
+      [/^Manage agents$/, { view: "agents" }],
+      [/^Harnesses/, { view: "harnesses" }],
+      [/^Active Jobs/, { view: "loops" }],
+      [/^All jobs$/, { view: "loops" }],
+    ];
+    for (const [name, params] of entries) {
+      fireEvent.click(screen.getByRole("button", { name }));
+      expect(openSurface).toHaveBeenLastCalledWith(...canonical(params));
+    }
+    fireEvent.click(screen.getByTestId("nexus-dashboard-links-card"));
+    expect(openSurface).toHaveBeenLastCalledWith(...canonical({ view: "links" }));
+    expect(openSurface).toHaveBeenCalledTimes(entries.length + 1);
+    expect(updateParams).not.toHaveBeenCalled();
 
     view.rerender(<Dashboard params={{ view: "harnesses" }} active updateParams={updateParams} />);
     fireEvent.click(screen.getByRole("button", { name: /Claude/ }));

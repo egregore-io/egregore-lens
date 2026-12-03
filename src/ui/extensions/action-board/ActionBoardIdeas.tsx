@@ -41,9 +41,23 @@ export function ideasOf(items: readonly ActionItem[], scope: string | null): Act
     .sort((a, b) => b.createdAt - a.createdAt);
 }
 
-/** Move a ticket to Ideas: off the board and out of every count (a subtask leaves its story). */
-export function moveToIdeas(item: Pick<ActionItem, "id" | "egregoreProjectId">, intent: BoardIntent = captureBoardIntent(item.egregoreProjectId || "", item.id)): Promise<unknown> {
-  return dispatchBoardGesture(intent, () => updateActionBoardItem(item.id, { idea: true }, gestureVisit(intent)));
+/**
+ * Move a ticket to Ideas: off the board and out of every count (a subtask
+ * leaves its story). The write names the intent's project as the expected
+ * one, so the store refuses it inside its transaction if the ticket moved to
+ * another project after the control opened. `currentScope`, when given, is
+ * the ticket's project now: a move seen before sending is refused here.
+ */
+export function moveToIdeas(
+  item: Pick<ActionItem, "id" | "egregoreProjectId">,
+  intent: BoardIntent = captureBoardIntent(item.egregoreProjectId || "", item.id),
+  options: { currentScope?: () => string | null } = {},
+): Promise<unknown> {
+  return dispatchBoardGesture(
+    intent,
+    () => updateActionBoardItem(item.id, { idea: true }, gestureVisit(intent), { expectedProjectId: intent.scope }),
+    options.currentScope ? { currentScope: options.currentScope } : {},
+  );
 }
 
 // --- Jots not confirmed yet, kept above the view ---------------------------

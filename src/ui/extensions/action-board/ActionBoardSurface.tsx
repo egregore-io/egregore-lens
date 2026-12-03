@@ -1222,6 +1222,8 @@ function ActionBoardItemDetail({
   const [changingOwner, setChangingOwner] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [changingStatus, setChangingStatus] = useState(false);
+  // A Move to Ideas in flight: shares the status control's busy state.
+  const [movingToIdeas, setMovingToIdeas] = useState(false);
   const editRevision = useRef(0);
   const [projects, setProjects] = useState<ProjectMeta[]>([]);
   const editing = editingId !== null && editingId === selectedId;
@@ -1232,6 +1234,8 @@ function ActionBoardItemDetail({
   const { editor, session } = useActionBoardDraft(selection, selected);
   const draft = editor.draft;
   const dirty = isDraftDirty(editor);
+  const dirtyRef = useRef(dirty);
+  dirtyRef.current = dirty;
   const conflicts = useMemo(() => draftConflicts(editor), [editor]);
   const projectNameById = useMemo(
     () => new Map(projects.map((project) => [project.id, project.name])),
@@ -1249,6 +1253,7 @@ function ActionBoardItemDetail({
   useEffect(() => {
     setEditingId(null);
     setChangingStatus(false);
+    setMovingToIdeas(false);
     // An owner change still in flight belongs to the task it was made on.
     setChangingOwner(false);
     setSaveError(null);
@@ -1317,7 +1322,7 @@ function ActionBoardItemDetail({
   // A pick from the status menu carries the intent taken when THAT menu
   // opened (held through rerenders): resolved now against the ticket.
   const changeStatus = async (status: ActionStatus, opened: BoardIntent) => {
-    if (!selected || changingStatus || status === editor.base.status) return;
+    if (!selected || changingStatus || movingToIdeas || status === editor.base.status) return;
     const visit = visitRef.current;
     const inVisit = () => visitRef.current === visit && selection.read() === selected.id;
     const itemId = opened.target || selected.id;
@@ -1339,25 +1344,42 @@ function ActionBoardItemDetail({
   };
 
   // Move to Ideas from the ticket's own status menu: the row and card menus'
-  // store call (idea: true), sent with the intent taken when that menu
-  // opened. The ticket leaves the board, so the detail closes once it lands;
-  // a refusal shows here while the ticket is still the one open.
+  // store call (idea: true), sent with the intent taken when THAT menu opened
+  // (its runtime visit, project and ticket). It is refused if the ticket is
+  // not the open one, moved to another project since (checked against the
+  // cache here and inside the store's write by expectedProjectId), or has
+  // unsaved edits. It shares the status control's busy state. Once it lands,
+  // the detail closes only while the same runtime visit, the same open ticket
+  // and no unsaved edits stand; otherwise the detail stays as it is.
   const sendToIdeas = (opened: BoardIntent) => {
-    if (!selected || changingStatus || selected.idea) return;
-    const visit = visitRef.current;
+    if (!selected || changingStatus || movingToIdeas || selected.idea) return;
     const itemId = selected.id;
-    const inVisit = () => visitRef.current === visit && selection.read() === itemId;
+    if (opened.target !== itemId) return;
+    const visit = visitRef.current;
+    const inVisit = () => visitRef.current === visit && selection.read() === itemId && boardIntentCurrent(opened);
+    if (dirtyRef.current) {
+      setSaveError("Not moved to Ideas: save or cancel your edits first.");
+      return;
+    }
     setSaveError(null);
-    const pending = moveToIdeas({ id: opened.target || itemId, egregoreProjectId: selected.egregoreProjectId }, opened);
+    setMovingToIdeas(true);
+    const pending = moveToIdeas({ id: itemId, egregoreProjectId: opened.scope }, opened, {
+      currentScope: () => cachedItemScope(itemId),
+    });
     reportBoardGesture(opened, pending, (message) => {
       if (inVisit()) setSaveError("Not moved to Ideas: " + message);
     }, backendRefusalText);
     pending.then(() => {
-      if (inVisit()) {
-        selection.clear();
-        closeDetail();
+      if (!inVisit()) return;
+      if (dirtyRef.current) {
+        setSaveError("Moved to Ideas. Kept open so your unsaved edits are not lost.");
+        return;
       }
-    }, () => undefined);
+      selection.clear();
+      closeDetail();
+    }, () => undefined).finally(() => {
+      if (visitRef.current === visit) setMovingToIdeas(false);
+    });
   };
 
   const finishDelete = useCallback(() => {
@@ -1517,7 +1539,7 @@ function ActionBoardItemDetail({
       onAddSubtask={selected && !selected.parent_id ? (title, intent) => createStorySubtask(selected, title, intent) : null}
       editing={editing}
       pendingSave={editor.saves.length > 0}
-      changingStatus={changingStatus}
+      changingStatus={changingStatus || movingToIdeas}
       stored={editor.saves.length && selected ? selected : editor.base}
       onEdit={() => {
         editRevision.current += 1;

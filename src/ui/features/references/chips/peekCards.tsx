@@ -534,43 +534,45 @@ function TicketBody({ alias, task, ...props }: CardProps & { alias: string; task
         onRetry={closeAction.retryNotify}
         onDismiss={closeAction.clearFeedback}
       />
-      {props.actions.openMain || props.actions.openRail ? (
-        <div className="lens-peek-quick-actions" data-testid="ticket-peek-actions">
-          {props.actions.openMain ? (
-            <button
-              type="button"
-              className="lens-peek-btn lens-peek-btn-primary"
-              onClick={() => {
-                props.onClose?.();
-                props.actions.openMain?.();
-              }}
-            >
-              Open
-            </button>
-          ) : null}
-          {props.actions.openRail ? (
-            <button
-              type="button"
-              className="lens-peek-btn"
-              onClick={() => {
-                props.onClose?.();
-                props.actions.openRail?.();
-              }}
-            >
-              Open in rail
-            </button>
-          ) : null}
-        </div>
-      ) : null}
     </>
   );
+
+  // Quick actions sit in the fixed foot (A-107), not the scrolling middle.
+  const quickActions = props.actions.openMain || props.actions.openRail ? (
+    <div className="lens-peek-quick-actions" data-testid="ticket-peek-actions">
+      {props.actions.openMain ? (
+        <button
+          type="button"
+          className="lens-peek-btn lens-peek-btn-primary"
+          onClick={() => {
+            props.onClose?.();
+            props.actions.openMain?.();
+          }}
+        >
+          Open
+        </button>
+      ) : null}
+      {props.actions.openRail ? (
+        <button
+          type="button"
+          className="lens-peek-btn"
+          onClick={() => {
+            props.onClose?.();
+            props.actions.openRail?.();
+          }}
+        >
+          Open in rail
+        </button>
+      ) : null}
+    </div>
+  ) : null;
 
   return (
     <PeekDiscussion
       key={task.id}
       subject={{ kind: "task", taskId: task.id, alias: task.ref || alias, title: task.title }}
       alias={task.ref || alias}
-      renderFooter={toggle => <Foot {...props} controls={toggle} showClose />}
+      renderFooter={toggle => <>{quickActions}<Foot {...props} controls={toggle} showClose /></>}
       layout={(panel, footer) => <PeekShell head={head} foot={footer}>{middle}{panel}</PeekShell>}
     />
   );
@@ -800,6 +802,41 @@ function FilePeekCard({
     if (!runtime?.workspace?.openDefaultApplication) return;
     void runtime.workspace.openDefaultApplication(path);
   };
+  // Open in app, Open external and Copy path stay in the fixed foot (A-107).
+  const fileActions = (
+    <div className="lens-peek-quick-actions" data-testid="file-peek-actions">
+      {props.actions.open ? (
+        <button
+          type="button"
+          className="lens-peek-btn lens-peek-btn-primary"
+          onClick={() => {
+            props.onClose?.();
+            props.actions.open?.();
+          }}
+        >
+          Open in app
+        </button>
+      ) : null}
+      {canOpenExternal ? (
+        <button
+          type="button"
+          className="lens-peek-btn"
+          onClick={handleOpenExternal}
+        >
+          <ExternalLink aria-hidden="true" />
+          <span>Open external</span>
+        </button>
+      ) : null}
+      <button
+        type="button"
+        className="lens-peek-btn"
+        onClick={handleCopyPath}
+      >
+        {copiedPath ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+        <span>{copiedPath ? "Copied" : "Copy path"}</span>
+      </button>
+    </div>
+  );
   return (
     <PeekShell head={
       <div className="lens-peek-row">
@@ -818,42 +855,10 @@ function FilePeekCard({
           ) : null}
         </div>
       </div>
-    } foot={<Foot {...props} actions={{ ...props.actions, open: undefined }} />}>
+    } foot={<>{fileActions}<Foot {...props} actions={{ ...props.actions, open: undefined }} /></>}>
       {currentReply?.expanded !== expanded ? <Loading /> : data
         ? <FileBody data={data} path={path} line={line} />
         : <div className="lens-peek-note">Preview unavailable.</div>}
-      <div className="lens-peek-quick-actions" data-testid="file-peek-actions">
-        {props.actions.open ? (
-          <button
-            type="button"
-            className="lens-peek-btn lens-peek-btn-primary"
-            onClick={() => {
-              props.onClose?.();
-              props.actions.open?.();
-            }}
-          >
-            Open in app
-          </button>
-        ) : null}
-        {canOpenExternal ? (
-          <button
-            type="button"
-            className="lens-peek-btn"
-            onClick={handleOpenExternal}
-          >
-            <ExternalLink aria-hidden="true" />
-            <span>Open external</span>
-          </button>
-        ) : null}
-        <button
-          type="button"
-          className="lens-peek-btn"
-          onClick={handleCopyPath}
-        >
-          {copiedPath ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
-          <span>{copiedPath ? "Copied" : "Copy path"}</span>
-        </button>
-      </div>
     </PeekShell>
   );
 }

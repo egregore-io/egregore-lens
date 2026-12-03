@@ -164,18 +164,26 @@
   /* Search always shows here: action-board.css hides the old header's search
      below a 768px window, which took it away at 736 (gate 2 round 1). */
   .lens-board-project-toolbar .lens-board-search-wrap { display: block; flex: 0 1 12rem; min-inline-size: 8rem; }
-  /* A narrow toolbar keeps search as its icon; focused, or holding a query,
-     the field opens over the pills. */
+  /* A narrow toolbar keeps search as its icon; only while focused does the
+     field open over the pills (data-open, set by focus and cleared by blur),
+     so a query left behind never leaves an overlay taking the pills' clicks
+     (Bob's R2 hold). A query left behind marks the icon with an accent dot. */
   @container abpt (max-width: 640px) {
     .lens-board-project-toolbar .lens-board-search-wrap { flex: 0 0 32px; min-inline-size: 32px; overflow: visible; }
     .lens-board-project-toolbar .lens-board-search-input { padding: 0; color: transparent; cursor: pointer; }
     .lens-board-project-toolbar .lens-board-search-input::placeholder { color: transparent; }
-    .lens-board-project-toolbar .lens-board-search-wrap:is(:focus-within, :has(.lens-board-search-input:not(:placeholder-shown))) .lens-board-search-input {
+    .lens-board-project-toolbar .lens-board-search-wrap[data-open] .lens-board-search-input {
       position: absolute; z-index: 6; inset-inline-start: 0; inset-block-start: 50%; transform: translateY(-50%);
       inline-size: min(16rem, 80cqi); padding-inline: var(--lens-space-8) var(--lens-space-2);
       color: var(--lens-text-primary); cursor: text;
     }
-    .lens-board-project-toolbar .lens-board-search-wrap:is(:focus-within, :has(.lens-board-search-input:not(:placeholder-shown))) .lens-board-search-icon { z-index: 7; }
+    .lens-board-project-toolbar .lens-board-search-wrap[data-open] .lens-board-search-icon { z-index: 7; }
+    .lens-board-project-toolbar .lens-board-search-wrap[data-query]:not([data-open]) .lens-board-search-icon { color: var(--lens-accent); }
+    .lens-board-project-toolbar .lens-board-search-wrap[data-query]:not([data-open])::after {
+      content: ""; position: absolute; inset-block-start: var(--lens-space-1); inset-inline-end: var(--lens-space-1);
+      inline-size: var(--lens-space-2); block-size: var(--lens-space-2);
+      border-radius: var(--lens-radius-full); background: var(--lens-accent); pointer-events: none;
+    }
   }
   /* The pills are one row, never a column. `.lens-abl` is an inline-size
      container, which gives it no intrinsic width inside a flex row (its

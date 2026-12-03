@@ -937,11 +937,7 @@ function ProjectToolbar({ project, params, writeParams, items, filter, setFilter
   const chooseView = (view: ActionView) => write(route.routeTrack === "overview" ? { view, track: "all" } : { view });
   return (
     <div className="lens-board-project-toolbar" role="toolbar" aria-label={`${project.name} board`}>
-      <div className="lens-board-search-wrap u-relative">
-        <Search className="lens-board-search-icon" />
-        <Input className="lens-board-search-input" aria-label="Search tickets" placeholder="Search tickets…"
-          value={route.search} onChange={(event) => write({ q: event.target.value })} />
-      </div>
+      <ToolbarSearch query={route.search} onChange={(q) => write({ q })} />
       <SummaryAndFilters counts={counts} items={items} filter={filter} setFilter={setFilter} variant="toolbar" />
       <span className="lens-board-toolbar-spacer" />
       <IdeasDoor view={route.routeTrack === "overview" ? "list" : route.view} count={ideaCount} onChoose={chooseView} />
@@ -962,6 +958,32 @@ function ProjectToolbar({ project, params, writeParams, items, filter, setFilter
           <Plus aria-hidden="true" className="lens-board-rail-heading-glyph" />
         </button>
       )}
+    </div>
+  );
+}
+
+/**
+ * The project toolbar's search. On a narrow toolbar it is the search icon,
+ * opening into the field only while focused (Bob's R2 hold: an open field
+ * left over the pills after blur took their clicks). A query left behind
+ * shows as a marked icon named "Search: <query>"; clicking it reopens the
+ * field with the query; Escape empties it.
+ */
+function ToolbarSearch({ query, onChange }: { query: string; onChange(next: string): void }) {
+  const [open, setOpen] = useState(false);
+  const label = query ? `Search: ${query}` : "Search tickets";
+  return (
+    <div className="lens-board-search-wrap u-relative" data-open={open || undefined} data-query={query ? "true" : undefined} title={query ? label : undefined}>
+      <Search className="lens-board-search-icon" />
+      <Input className="lens-board-search-input" aria-label={label} placeholder="Search tickets…"
+        value={query} onChange={(event) => onChange(event.target.value)}
+        onFocus={() => setOpen(true)} onBlur={() => setOpen(false)}
+        onKeyDown={(event) => {
+          if (event.key !== "Escape" || !query) return;
+          event.preventDefault();
+          event.stopPropagation();
+          onChange("");
+        }} />
     </div>
   );
 }

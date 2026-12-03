@@ -1,6 +1,7 @@
 // Where file-reader comments are placed (crit's model) and which rendered
 // block an existing comment belongs to.
 import { describe, expect, it } from "vitest";
+import { formatCommentRelativeTime, fullTime, isoTime } from "./commentFormat";
 import type { CommentThreadView } from "@/ports/comments/CommentsPort";
 import {
   ANCHOR_MAX_CHARS,
@@ -129,5 +130,24 @@ describe("comments and rendered blocks", () => {
     expect(threadInBlock(thread, blocks[2], blocks)).toBe(true);
     expect(threadInBlock(thread, blocks[1], blocks)).toBe(false);
     expect(threadInBlock({ ...thread, location: null }, blocks[2], blocks)).toBe(false);
+  });
+});
+
+describe("comment timestamp formatting (I7 R3 A)", () => {
+  const now = Date.UTC(2026, 11, 3, 12, 0, 0);
+
+  it("formats valid epoch-ms timestamps as compact relative times", () => {
+    expect(formatCommentRelativeTime(now - 14 * 60_000, now)).toBe("14m");
+    expect(formatCommentRelativeTime(now - 2 * 3_600_000, now)).toBe("2h");
+    expect(fullTime(now - 14 * 60_000)).not.toBe("");
+    expect(isoTime(now - 14 * 60_000)).toMatch(/^2026-12-03T/);
+  });
+
+  it("hides unknown, zero, or pre-2000 timestamps instead of rendering 20768d", () => {
+    for (const bad of [0, -1, 1, 1_796_227_200, Number.NaN]) {
+      expect(formatCommentRelativeTime(bad, now)).toBe("");
+      expect(fullTime(bad)).toBe("");
+      expect(isoTime(bad)).toBeUndefined();
+    }
   });
 });

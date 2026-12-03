@@ -1460,4 +1460,52 @@ describe("useExplorerSurfaceState", () => {
       expect.objectContaining({ visitId: result.current.editOwner }),
     );
   });
+
+  it("revealing the exact file already displayed in the addressed Files seat preserves fileVisit without discarding binary staging (I7 R3 P1)", async () => {
+    const { contract } = createFilesStateHarness("right-files-same-path");
+    const pdf = fileResult("/repo/deck.pdf", { binary: true, contents: "" });
+    mockReadFile.mockResolvedValue(pdf);
+    const onExternalFileOpen = vi.fn((_path: string, run: () => void) => run());
+
+    const { result } = renderHook(() =>
+      useExplorerSurfaceState({
+        instanceState: contract,
+        surfaceId: "right-files-same-path",
+        onExternalFileOpen,
+      }),
+    );
+
+    await act(async () => {
+      await result.current.selectOpenFile("/repo/deck.pdf");
+    });
+    const visitBefore = result.current.fileVisit;
+    expect(result.current.activeFile?.path).toBe("/repo/deck.pdf");
+    mockReadFile.mockClear();
+    onExternalFileOpen.mockClear();
+
+    // Addressed "Open in right rail" for the exact file already shown there.
+    act(() => {
+      requestExplorerFileOpen("/repo/deck.pdf", {
+        targetSurfaceId: "right-files-same-path",
+      });
+    });
+
+    expect(result.current.fileVisit).toBe(visitBefore);
+    expect(onExternalFileOpen).not.toHaveBeenCalled();
+    expect(mockReadFile).not.toHaveBeenCalled();
+
+    // Opening a different file still passes through onExternalFileOpen and advances fileVisit.
+    const other = fileResult("/repo/other.pdf", { binary: true, contents: "" });
+    mockReadFile.mockResolvedValueOnce(other);
+    await act(async () => {
+      requestExplorerFileOpen("/repo/other.pdf", {
+        targetSurfaceId: "right-files-same-path",
+      });
+    });
+    await waitFor(() =>
+      expect(result.current.activeFile?.path).toBe("/repo/other.pdf"),
+    );
+    expect(onExternalFileOpen).toHaveBeenCalledTimes(1);
+    expect(result.current.fileVisit).toBeGreaterThan(visitBefore);
+  });
 });

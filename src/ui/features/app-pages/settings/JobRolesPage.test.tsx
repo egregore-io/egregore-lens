@@ -51,11 +51,12 @@ describe("JobRolesPage", () => {
     }
     expect(screen.getByText("9 roles")).toBeTruthy();
     expect(
-      screen.getByText(/Roles describe what an agent is for\. They never limit what it can do\./i),
-    ).toBeTruthy();
-    expect(
       screen.getByText(/Control Center → Roles/i),
     ).toBeTruthy();
+    registerNativeSettingsContributions();
+    expect(
+      getSettingsContributionById("core.job-roles")?.description,
+    ).toBe("Roles describe what an agent is for. They never limit what it can do.");
     expect(
       screen.getByText(/Gateway access permissions/i),
     ).toBeTruthy();

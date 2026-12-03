@@ -220,6 +220,14 @@ export function usePaneActivationEvents(): void {
             targetRegion.tree ?? targetRegion.previousTree ?? null,
           ).find((id) => tiledLayout.state.surfaces[id]?.kind === surfaceKind);
           if (existingId) {
+            // An admitted reveal must clear a conflicting maximized pane so the
+            // target seat is actually visible, while leaving same-seat maximize intact.
+            if (
+              tiledLayout.state.maximized &&
+              tiledLayout.state.maximized.surfaceId !== existingId
+            ) {
+              tiledLayout.restoreMaximizedSurface();
+            }
             // Revealing is visibility-only: generic openSurface refreshes
             // per-open context bindings and can reset the Files tab state.
             revealSlot(paneInput.slot, tiledLayout);
@@ -228,6 +236,10 @@ export function usePaneActivationEvents(): void {
             resolveSurface(existingId);
             return;
           }
+        }
+        // Admitted Files opens must not stay hidden behind a conflicting maximized pane.
+        if (surfaceKind === "files" && tiledLayout.state.maximized) {
+          tiledLayout.restoreMaximizedSurface();
         }
         // `exclusive` rides the surface region-claim contract: the surface
         // owns the whole panel instead of joining the tab stack.

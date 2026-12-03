@@ -320,4 +320,48 @@ describe("pane activation reveal", () => {
       probe.unmount();
     }
   });
+
+  it("explicit right-rail Files reveal clears a conflicting maximized pane, preserves same-seat maximize, and keeps refusals side-effect free (I7 R3 P2)", () => {
+    const harness = mountActivation();
+    const mainId = harness.layout.state.regions.main.activeSurfaceId!;
+    let rightFilesId = "";
+    act(() => {
+      rightFilesId = harness.layout.openSurface({
+        kind: "files",
+        title: "Files",
+        regionAffinity: "right",
+        placement: "tab",
+      });
+      harness.layout.maximizeSurface(mainId);
+    });
+    expect(harness.layout.state.maximized?.surfaceId).toBe(mainId);
+
+    // Explicit addressed right-rail Files reveal clears the conflicting main maximize.
+    act(() => {
+      requestPaneActivation("files", { slot: "right", reveal: true });
+    });
+    expect(harness.layout.state.maximized).toBeNull();
+    expect(harness.layout.state.regions.right.activeSurfaceId).toBe(rightFilesId);
+
+    // Same-seat maximize is left untouched.
+    act(() => {
+      harness.layout.maximizeSurface(rightFilesId);
+    });
+    expect(harness.layout.state.maximized?.surfaceId).toBe(rightFilesId);
+    act(() => {
+      requestPaneActivation("files", { slot: "right", reveal: true });
+    });
+    expect(harness.layout.state.maximized?.surfaceId).toBe(rightFilesId);
+
+    // Locked-closed right rail refusal leaves existing maximize side-effect free.
+    act(() => {
+      harness.layout.restoreMaximizedSurface();
+      harness.layout.maximizeSurface(mainId);
+      setActiveViewSlotLocks({ right: { mode: "locked-closed" } });
+    });
+    act(() => {
+      requestPaneActivation("files", { slot: "right", reveal: true });
+    });
+    expect(harness.layout.state.maximized?.surfaceId).toBe(mainId);
+  });
 });

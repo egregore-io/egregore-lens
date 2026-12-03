@@ -48,7 +48,6 @@ import {
   TooltipTrigger,
 } from "@/ui/design/primitives";
 import { shouldSubmitComposerKey } from "@/ui/design/utils/composerKeys";
-import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import { Chip } from "@/ui/design/patterns";
 import type {
   CommentEntryView,
@@ -76,6 +75,7 @@ import {
   UNKNOWN_AUTHOR_NAME,
   UNRECOGNISED_SOURCE_TEXT,
   deliveryLine,
+  formatCommentRelativeTime,
   fullTime,
   hasRecordedReceipt,
   isoTime,
@@ -543,13 +543,20 @@ export function CommentEntryRow({
           <CommentProvenanceMark author={author} provenance={entry.provenance} />
         </span>
         <span className="lens-comments-entry-meta">
-          <time
-            className="lens-comments-time"
-            dateTime={isoTime(entry.createdAt)}
-            title={marks ? `${fullTime(entry.createdAt)} · ${entry.alias}` : fullTime(entry.createdAt)}
-          >
-            {formatRelativeTime(entry.createdAt)}
-          </time>
+          {(() => {
+            const rel = formatCommentRelativeTime(entry.createdAt);
+            if (!rel) return null;
+            const full = fullTime(entry.createdAt);
+            return (
+              <time
+                className="lens-comments-time"
+                dateTime={isoTime(entry.createdAt)}
+                title={marks ? (full ? `${full} · ${entry.alias}` : entry.alias) : full}
+              >
+                {rel}
+              </time>
+            );
+          })()}
           <span className={marks ? "lens-comments-entry-alias lens-comments-sr-only" : "lens-comments-entry-alias"}>
             {entry.alias}
           </span>
@@ -1270,9 +1277,20 @@ export function CommentCardEntry({ entry, delivery }: { entry: CommentEntryView;
             <span className="lens-comments-author">{name}</span>
           </CommentAuthorPeek>
           <CommentProvenanceMark author={author} provenance={entry.provenance} />
-          <time className="lens-comments-time" dateTime={isoTime(entry.createdAt)} title={`${fullTime(entry.createdAt)} · ${entry.alias}`}>
-            {formatRelativeTime(entry.createdAt)}
-          </time>
+          {(() => {
+            const rel = formatCommentRelativeTime(entry.createdAt);
+            if (!rel) return null;
+            const full = fullTime(entry.createdAt);
+            return (
+              <time
+                className="lens-comments-time"
+                dateTime={isoTime(entry.createdAt)}
+                title={full ? `${full} · ${entry.alias}` : entry.alias}
+              >
+                {rel}
+              </time>
+            );
+          })()}
         </div>
         <div
           ref={text}

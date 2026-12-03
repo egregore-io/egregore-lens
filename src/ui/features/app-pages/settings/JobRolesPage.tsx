@@ -327,7 +327,7 @@ export function JobRolesPage() {
     <div className="lens-settings-stack">
       <SettingsGroup
         title="Job roles"
-        hint="Roles describe what an agent is for. They never limit what it can do. Skills and Jobs for a role are set per project, in Control Center → Roles."
+        hint="Skills and Jobs for a role are set per project, in Control Center → Roles."
         actions={
           <div className="lens-job-role-group-actions">
             <span className="lens-job-role-count-tag">

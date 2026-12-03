@@ -1146,17 +1146,26 @@ describe("T-600 project rail CHANNELS + and AGENTS context menu", () => {
     });
 
     const harness = makeHarness({ members: [localBob, remoteBob, remoteOnly] });
+    const receipt = {
+      id: linkShared.id,
+      kind: linkShared.kind,
+      source: linkShared.source ?? GATEWAY,
+      targetId: linkShared.target_id,
+      role: linkShared.role,
+      createdAt: linkShared.created_at,
+      updatedAt: linkShared.updated_at,
+    };
     render(
       <ProjectNexusIntegrationView
         ui={harness.ui}
         projectId="proj-1"
         runtimeLinks={[]}
-        mode="rail"
+        mode="summary"
         selectedId={null}
         onSelect={vi.fn()}
         runtimeLinkActions={{
-          add: vi.fn(async () => ({ status: "committed" as const, link: linkShared })),
-          remove: vi.fn(async () => ({ status: "committed" as const })),
+          add: vi.fn(async () => ({ status: "committed" as const, receipt })),
+          remove: vi.fn(async () => ({ status: "committed" as const, receipt })),
         }}
       />,
     );

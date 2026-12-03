@@ -74,6 +74,7 @@ import {
   hideRemoteAgent,
   readRemoteRailPrefs,
   remoteAgentRailKey,
+  remoteGroupLabel,
   remoteRailNode,
   remoteRailView,
   setRemoteGroupOpen,
@@ -109,6 +110,10 @@ type ChannelMenu = {
 type FilterMenu = { x: number; y: number } | null;
 type GroupMenu = {
   node: string;
+  /** The proved roster source the menu opened on (null: unproved roster). */
+  authority: string | null;
+  /** That source's Gateway, the bucket a node hide is written to. */
+  gateway: string | null;
   x: number;
   y: number;
   triggerEl?: HTMLElement | null;
@@ -210,6 +215,29 @@ export function makeRailSection(ui: NexusUi) {
         return next;
       });
     };
+    // Node and agent choices are written only for a PROVED roster: the
+    // connected Gateway's current members read (same source epoch, roster
+    // epoch and generation as when the control was drawn or the menu opened).
+    // Retained rows from another source never bind a hide to the new Gateway.
+    const rosterAuthority = agentMenuAuthorityKey(snapshot, { requireGateway: true });
+    const rosterGateway = rosterAuthority
+      ? snapshot.status?.gatewayUrl?.trim() || null
+      : null;
+    const writeForRoster = (
+      authority: string | null,
+      gateway: string | null,
+      change: (prev: RemoteRailPrefs, gateway: string) => RemoteRailPrefs,
+      admit: (live: ReturnType<typeof ui.store.getSnapshot>) => boolean = () => true,
+    ): boolean => {
+      if (!authority || !gateway) return false;
+      const live = ui.store.getSnapshot();
+      if (agentMenuAuthorityKey(live, { requireGateway: true }) !== authority) return false;
+      if (!admit(live)) return false;
+      updateRemotePrefs((prev) => change(prev, gateway));
+      return true;
+    };
+    // While the roster is unproved, open groups are this view's own.
+    const [unprovedOpenNodes, setUnprovedOpenNodes] = useState<readonly string[]>([]);
     useEffect(() => {
       if (!snapshot.status) void ui.store.refresh();
     }, []);
@@ -302,9 +330,18 @@ export function makeRailSection(ui: NexusUi) {
 
     const members = visibleMembers(snapshot.members);
     const filteredMembers = filterAndSortMembers(snapshot.members, filter);
-    // Node and agent hides belong to the Gateway whose roster this is.
-    const rosterGateway = snapshot.status?.gatewayUrl?.trim() || null;
-    const remoteView = remoteRailView(remotePrefs, rosterGateway);
+    // Node and agent hides belong to the Gateway whose PROVED roster this is;
+    // unproved (retained or stale) rows get only the global hide-all.
+    const remoteView: RemoteRailView = rosterGateway
+      ? remoteRailView(remotePrefs, rosterGateway)
+      : { ...remoteRailView(remotePrefs, null), openNodes: unprovedOpenNodes };
+    // A group menu belongs to the roster source it opened on: retire it the
+    // moment that source is no longer the live one.
+    const liveGroupMenu =
+      groupMenu && groupMenu.authority === rosterAuthority ? groupMenu : null;
+    useEffect(() => {
+      if (groupMenu && groupMenu.authority !== rosterAuthority) setGroupMenu(null);
+    }, [groupMenu, rosterAuthority]);
     const railGroups = groupRailMembers(filteredMembers, remoteView);
     const hasRemoteMembers = members.some((member) => remoteRailNode(member) !== null);
     const waitingRequests = useSyncExternalStore(
@@ -597,8 +634,23 @@ export function makeRailSection(ui: NexusUi) {
           onRenameKeyDown={agentMenu.handleRenameKeyDown}
           onRenameBlur={() => void agentMenu.commitRename()}
           onHideFromRail={
-            isRemoteMember(member) && rosterGateway && remoteAgentRailKey(member)
-              ? () => updateRemotePrefs((prev) => hideRemoteAgent(prev, rosterGateway, member))
+            !agentActionsDisabled &&
+            rosterAuthority &&
+            rosterGateway &&
+            isRemoteMember(member) &&
+            remoteAgentRailKey(member)
+              ? () => {
+                  const capturedAuthority = rosterAuthority;
+                  const capturedGateway = rosterGateway;
+                  const key = remoteAgentRailKey(member);
+                  writeForRoster(
+                    capturedAuthority,
+                    capturedGateway,
+                    (prev, gateway) => hideRemoteAgent(prev, gateway, member),
+                    // The row must still be a member of that live roster.
+                    (live) => live.members.some((candidate) => remoteAgentRailKey(candidate) === key),
+                  );
+                }
               : undefined
           }
         />
@@ -666,9 +718,13 @@ export function makeRailSection(ui: NexusUi) {
                       onHideAll: (hidden) =>
                         updateRemotePrefs((prev) => setRemoteHideAll(prev, hidden)),
                       onShowNode: (node) =>
-                        updateRemotePrefs((prev) => setRemoteNodeHidden(prev, rosterGateway, node, false)),
+                        writeForRoster(rosterAuthority, rosterGateway, (prev, gateway) =>
+                          setRemoteNodeHidden(prev, gateway, node, false),
+                        ),
                       onShowAgent: (key) =>
-                        updateRemotePrefs((prev) => showRemoteAgent(prev, rosterGateway, key)),
+                        writeForRoster(rosterAuthority, rosterGateway, (prev, gateway) =>
+                          showRemoteAgent(prev, gateway, key),
+                        ),
                     }}
                   />
                 ) : null}
@@ -680,31 +736,46 @@ export function makeRailSection(ui: NexusUi) {
           <div className="nx-rail-scroll">
             {railGroups.local.map((member) => renderMember(member))}
             {railGroups.groups.map((group) => {
-              const groupId = `nx-rail-remote-${group.node}`;
+              const groupId = `nx-rail-remote-${encodeURIComponent(group.node)}`;
               return (
                 <div
                   key={`remote-group:${group.node}`}
                   className="nx-rail-remote-group"
-                  data-node={group.node}
+                  data-node={remoteGroupLabel(group.node)}
                 >
                   <RemoteGroupHead
-                    node={group.node}
+                    label={remoteGroupLabel(group.node)}
                     count={group.members.length}
                     open={group.open}
                     controlsId={groupId}
-                    onToggle={() =>
-                      updateRemotePrefs((prev) =>
-                        setRemoteGroupOpen(prev, rosterGateway, group.node, !group.open),
-                      )
-                    }
+                    onToggle={() => {
+                      if (
+                        !writeForRoster(rosterAuthority, rosterGateway, (prev, gateway) =>
+                          setRemoteGroupOpen(prev, gateway, group.node, !group.open),
+                        )
+                      ) {
+                        setUnprovedOpenNodes((prev) =>
+                          group.open
+                            ? prev.filter((node) => node !== group.node)
+                            : [...prev.filter((node) => node !== group.node), group.node],
+                        );
+                      }
+                    }}
                     onOpenMenu={(x, y, triggerEl) => {
                       setChannelMenu(null);
                       setFilterMenu(null);
-                      setGroupMenu({ node: group.node, x, y, triggerEl });
+                      setGroupMenu({
+                        node: group.node,
+                        authority: rosterAuthority,
+                        gateway: rosterGateway,
+                        x,
+                        y,
+                        triggerEl,
+                      });
                     }}
                   />
                   {group.open ? (
-                    <div id={groupId} role="group" aria-label={`Remote · ${group.node}`}>
+                    <div id={groupId} role="group" aria-label={`Remote · ${remoteGroupLabel(group.node)}`}>
                       {group.members.map((member) => renderMember(member))}
                     </div>
                   ) : null}
@@ -830,19 +901,26 @@ export function makeRailSection(ui: NexusUi) {
             }}
           />
         ) : null}
-        {groupMenu ? (
+        {liveGroupMenu ? (
           <RemoteGroupMenu
-            menu={groupMenu}
-            canHideNode={Boolean(rosterGateway) && canHideRemoteNode(groupMenu.node)}
+            menu={liveGroupMenu}
+            label={remoteGroupLabel(liveGroupMenu.node)}
+            canHideNode={
+              Boolean(liveGroupMenu.authority && liveGroupMenu.gateway) &&
+              canHideRemoteNode(liveGroupMenu.node)
+            }
             onDismiss={() => {
-              const triggerEl = groupMenu.triggerEl ?? null;
+              const triggerEl = liveGroupMenu.triggerEl ?? null;
               setGroupMenu(null);
               if (triggerEl && triggerEl.isConnected) triggerEl.focus();
             }}
             onHideNode={() => {
-              const node = groupMenu.node;
+              const { node, authority, gateway } = liveGroupMenu;
               setGroupMenu(null);
-              updateRemotePrefs((prev) => setRemoteNodeHidden(prev, rosterGateway, node, true));
+              // Only on the roster source the menu opened on.
+              writeForRoster(authority, gateway, (prev, bucket) =>
+                setRemoteNodeHidden(prev, bucket, node, true),
+              );
             }}
             onHideAll={() => {
               setGroupMenu(null);
@@ -1851,25 +1929,25 @@ function AgentFilterMenu({
 
 /** T-960: a node's header in the Agents list; the chevron folds its rows. */
 function RemoteGroupHead({
-  node,
+  label: nodeLabel,
   count,
   open,
   controlsId,
   onToggle,
   onOpenMenu,
 }: {
-  node: string;
+  label: string;
   count: number;
   open: boolean;
   controlsId: string;
   onToggle: () => void;
   onOpenMenu: (x: number, y: number, triggerEl: HTMLElement | null) => void;
 }) {
-  const label = `Remote · ${node}`;
+  const label = `Remote · ${nodeLabel}`;
   return (
     <div
       className="nx-rail-glabel nx-rail-sublabel nx-rail-remote-head"
-      data-testid={`nexus-rail-remote-head-${node}`}
+      data-testid={`nexus-rail-remote-head-${nodeLabel}`}
     >
       <button
         type="button"
@@ -1905,12 +1983,14 @@ function RemoteGroupHead({
 
 function RemoteGroupMenu({
   menu,
+  label,
   canHideNode,
   onDismiss,
   onHideNode,
   onHideAll,
 }: {
   menu: Exclude<GroupMenu, null>;
+  label: string;
   canHideNode: boolean;
   onDismiss: () => void;
   onHideNode: () => void;
@@ -1929,7 +2009,7 @@ function RemoteGroupMenu({
       ref={menuRef}
       className="nx-menu"
       role="menu"
-      aria-label={`Actions for Remote · ${menu.node}`}
+      aria-label={`Actions for Remote · ${label}`}
       style={{ left, top }}
       onClick={(event) => event.stopPropagation()}
       onKeyDown={(event) => {
@@ -1958,7 +2038,7 @@ function RemoteGroupMenu({
           role="menuitem"
           onClick={onHideNode}
         >
-          Hide {menu.node}
+          Hide {label}
         </button>
       ) : null}
       <button

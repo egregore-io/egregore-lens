@@ -46,8 +46,14 @@ export const DEFAULT_REMOTE_RAIL_PREFS: RemoteRailPrefs = Object.freeze({
 });
 
 /** A remote agent without a node name still groups somewhere truthful, but
- *  that guessed group is never a stored identity (no node or agent hide). */
-export const UNKNOWN_NODE = "remote";
+ *  that group is never a stored identity (no node or agent hide). Its key can
+ *  never be a real node name (node names are trimmed text, never NUL). */
+export const UNRESOLVED_NODE = "\u0000unresolved";
+
+/** The text a group header shows for its node. */
+export function remoteGroupLabel(node: string): string {
+  return node === UNRESOLVED_NODE ? "unknown" : node;
+}
 
 function stringList(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
@@ -124,7 +130,7 @@ function updateGateway(
 /** The group a remote member sits in; null for a local member. */
 export function remoteRailNode(member: NexusMember): string | null {
   if (!isRemoteMember(member)) return null;
-  return remoteNodeOf(member) ?? UNKNOWN_NODE;
+  return remoteNodeOf(member) ?? UNRESOLVED_NODE;
 }
 
 /**
@@ -141,7 +147,7 @@ export function remoteAgentRailKey(member: NexusMember): string | null {
 
 /** Only a real node name can be hidden on its own. */
 export function canHideRemoteNode(node: string): boolean {
-  return node !== UNKNOWN_NODE;
+  return node !== UNRESOLVED_NODE;
 }
 
 export type RemoteRailGroup = Readonly<{
@@ -173,7 +179,7 @@ export function groupRailMembers(
   const hiddenAgents = new Set(prefs.hiddenAgents.map((entry) => entry.key));
   for (const member of members) {
     const node = remoteRailNode(member);
-    if (!node) {
+    if (node === null) {
       local.push(member);
       continue;
     }

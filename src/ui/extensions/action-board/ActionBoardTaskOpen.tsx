@@ -77,7 +77,7 @@ export type TaskOwnerControl = {
 
 /** Status, type, priority, owner, age and Edit, on one line that wraps as a whole. */
 export function TaskMetaLine({
-  item, status, busy, editBusy, dirty, owner, showStatus = true, onStatusChange, onEdit, onOpenOwn, editActions, lifecycleAction, metadata,
+  item, status, busy, editBusy, dirty, owner, showStatus = true, onStatusChange, onMoveToIdeas, onEdit, onOpenOwn, editActions, lifecycleAction, metadata,
 }: {
   item: ActionItem;
   /** The status shown (the stored one). */
@@ -91,6 +91,8 @@ export function TaskMetaLine({
   /** Absent: the owner is shown and cannot be changed here. */
   owner?: TaskOwnerControl | null;
   onStatusChange: (status: ActionStatus, opened: BoardIntent) => void;
+  /** Move to Ideas from the status menu, with that menu's opening intent. Absent: not offered. */
+  onMoveToIdeas?: ((opened: BoardIntent) => void) | null;
   onEdit: () => void;
   /** A nested card: open it in a tab of its own. */
   onOpenOwn?: (() => void) | null;
@@ -160,7 +162,7 @@ export function TaskMetaLine({
   return (
     <div className="lens-task-meta" role="group" aria-label="Task details">
       {showStatus ? (
-        <ActionStatusChip status={status} scope={item.egregoreProjectId} target={item.id} disabled={busy} onChange={onStatusChange} ring />
+        <ActionStatusChip status={status} scope={item.egregoreProjectId} target={item.id} disabled={busy} onChange={onStatusChange} onMoveToIdeas={onMoveToIdeas} ring />
       ) : null}
       <ActionItemBlockedChip item={item} />
       {type ? (

@@ -94,7 +94,7 @@ import {
 } from "./ActionBoardTracks";
 import { createBoardTicket } from "./ActionBoardCreation";
 import { ActionBoardAssistantBar } from "./ActionBoardAssistantBar";
-import { ActionBoardIdeas, ideasOf } from "./ActionBoardIdeas";
+import { ActionBoardIdeas, ideasOf, moveToIdeas } from "./ActionBoardIdeas";
 import {
   draftConflicts,
   markDraftSaved,
@@ -1338,6 +1338,28 @@ function ActionBoardItemDetail({
     }
   };
 
+  // Move to Ideas from the ticket's own status menu: the row and card menus'
+  // store call (idea: true), sent with the intent taken when that menu
+  // opened. The ticket leaves the board, so the detail closes once it lands;
+  // a refusal shows here while the ticket is still the one open.
+  const sendToIdeas = (opened: BoardIntent) => {
+    if (!selected || changingStatus || selected.idea) return;
+    const visit = visitRef.current;
+    const itemId = selected.id;
+    const inVisit = () => visitRef.current === visit && selection.read() === itemId;
+    setSaveError(null);
+    const pending = moveToIdeas({ id: opened.target || itemId, egregoreProjectId: selected.egregoreProjectId }, opened);
+    reportBoardGesture(opened, pending, (message) => {
+      if (inVisit()) setSaveError("Not moved to Ideas: " + message);
+    }, backendRefusalText);
+    pending.then(() => {
+      if (inVisit()) {
+        selection.clear();
+        closeDetail();
+      }
+    }, () => undefined);
+  };
+
   const finishDelete = useCallback(() => {
     selection.clear();
     closeDetail();
@@ -1510,6 +1532,7 @@ function ActionBoardItemDetail({
         setEditingId(null);
       }}
       onStatusChange={changeStatus}
+      onMoveToIdeas={selected && !selected.idea ? sendToIdeas : null}
       conflicts={conflicts}
       deleteState={deleteState}
       dirty={dirty}

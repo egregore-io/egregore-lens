@@ -264,6 +264,41 @@ describe("changing the owner in place", () => {
   });
 });
 
+describe("Move to Ideas from the ticket's own status menu", () => {
+  const close = vi.fn();
+  const companion = () => render(<Bridge><ActionBoardDetailSurface {...({ contract: { actions: { close } } } as unknown as Parameters<typeof ActionBoardDetailSurface>[0])} /></Bridge>);
+
+  it("offers Move to Ideas after the columns, sends the row menu's write and closes the ticket", async () => {
+    close.mockClear();
+    globalActionBoardSelection.write("bare");
+    companion();
+    await flush();
+    fireEvent.keyDown(screen.getByRole("button", { name: "Change status: Todo" }), { key: "Enter" });
+    const items = (await screen.findAllByRole("menuitem")).map((node) => node.textContent);
+    expect(items.at(-1)).toBe("Move to Ideas");
+    expect(items).toContain("In Progress");
+    const move = screen.getByRole("menuitem", { name: "Move to Ideas" });
+    expect(move.getAttribute("title")).toBe("Takes it off the board and out of every count");
+    fireEvent.click(move);
+    await flush();
+    const update = backend.state.calls.filter((call) => call.command === "projects.action_item_update").at(-1);
+    expect(update?.args).toMatchObject({ id: "bare", patch: { idea: true } });
+    expect(backend.table.get("bare")!.idea).toBe(true);
+    // Off the board: the open ticket closes.
+    expect(globalActionBoardSelection.read()).toBeNull();
+  });
+
+  it("is not offered for a ticket that is already an idea", async () => {
+    backend.table.set("bare", item("bare", { ref: "T-7", title: "Only a title", updatedAt: 5, idea: true }));
+    globalActionBoardSelection.write("bare");
+    companion();
+    await flush();
+    fireEvent.keyDown(screen.getByRole("button", { name: "Change status: Todo" }), { key: "Enter" });
+    await screen.findAllByRole("menuitem");
+    expect(screen.queryByRole("menuitem", { name: "Move to Ideas" })).toBeNull();
+  });
+});
+
 describe("the same card on every surface", () => {
   const expectCard = (root: HTMLElement) => {
     const open = card(root);

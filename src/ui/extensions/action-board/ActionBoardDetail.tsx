@@ -140,6 +140,7 @@ export function ActionDetail({
   onEdit,
   onCancel,
   onStatusChange,
+  onMoveToIdeas = null,
   conflicts = [],
   deleteState = { phase: "idle", error: null },
   dirty,
@@ -218,6 +219,8 @@ export function ActionDetail({
   onCancel: () => void;
   /** A pick from the status menu, with the intent taken when that menu opened. */
   onStatusChange: (status: ActionStatus, opened: BoardIntent) => void;
+  /** Move to Ideas from the ticket's own status menu (the row and card menus' action). Absent: not offered. */
+  onMoveToIdeas?: ((opened: BoardIntent) => void) | null;
   /** User-owned fields another writer changed, with that writer's value. */
   conflicts?: ReadonlyArray<{ field: DraftField; otherValue: unknown }>;
   deleteState?: ActionDeleteState;
@@ -817,6 +820,7 @@ export function ActionDetail({
                 dirty={dirty && !form && !inPlace}
                 owner={ownerControl}
                 onStatusChange={onStatusChange}
+                onMoveToIdeas={onMoveToIdeas}
                 onOpenOwn={depth > 0 && onOpenOwn && selected.ref ? () => onOpenOwn(selected) : null}
                 onEdit={() => {
                   setTab("Details");

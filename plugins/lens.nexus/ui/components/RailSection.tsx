@@ -107,7 +107,14 @@ type ChannelMenu = {
   y: number;
   triggerEl?: HTMLElement | null;
 } | null;
-type FilterMenu = { x: number; y: number } | null;
+type FilterMenu = {
+  x: number;
+  y: number;
+  /** The proved roster source the menu opened on (null: unproved roster):
+   *  its restore items act only while that source is live. */
+  authority: string | null;
+  gateway: string | null;
+} | null;
 type GroupMenu = {
   node: string;
   /** The proved roster source the menu opened on (null: unproved roster). */
@@ -164,6 +171,7 @@ export function makeRailSection(ui: NexusUi) {
     const [modalOpen, setModalOpen] = useState(false);
     const [launchOpen, setLaunchOpen] = useState(false);
     const [filterMenu, setFilterMenu] = useState<FilterMenu>(null);
+    const filterButtonRef = useRef<HTMLButtonElement | null>(null);
     const [groupMenu, setGroupMenu] = useState<GroupMenu>(null);
     const [channelMenu, setChannelMenu] = useState<ChannelMenu>(null);
     const channelMenuRef = useRef<ChannelMenu>(null);
@@ -342,6 +350,18 @@ export function makeRailSection(ui: NexusUi) {
     useEffect(() => {
       if (groupMenu && groupMenu.authority !== rosterAuthority) setGroupMenu(null);
     }, [groupMenu, rosterAuthority]);
+    // The Filter menu's restore list belongs to its source too: on any change
+    // it closes (focus back on Filter), never retargeting a focused "Show …".
+    const liveFilterMenu =
+      filterMenu && filterMenu.authority === rosterAuthority ? filterMenu : null;
+    useEffect(() => {
+      if (!filterMenu || filterMenu.authority === rosterAuthority) return;
+      setFilterMenu(null);
+      const active = document.activeElement;
+      if (!active || active === document.body || !active.isConnected) {
+        filterButtonRef.current?.focus();
+      }
+    }, [filterMenu, rosterAuthority]);
     const railGroups = groupRailMembers(filteredMembers, remoteView);
     const hasRemoteMembers = members.some((member) => remoteRailNode(member) !== null);
     const waitingRequests = useSyncExternalStore(
@@ -683,11 +703,12 @@ export function makeRailSection(ui: NexusUi) {
               </span>
               <span className="nx-rail-filter-wrap">
                 <button
+                  ref={filterButtonRef}
                   type="button"
                   className="nx-agentfilter-btn"
                   title="Filter agents"
                   aria-label="Filter agents"
-                  aria-expanded={filterMenu !== null}
+                  aria-expanded={liveFilterMenu !== null}
                   data-on={
                     filter.harness !== "all" ||
                     filter.presence !== "all" ||
@@ -701,28 +722,36 @@ export function makeRailSection(ui: NexusUi) {
                     setChannelMenu(null);
                     const rect = event.currentTarget.getBoundingClientRect();
                     setFilterMenu((open) =>
-                      open ? null : { x: rect.left, y: rect.bottom + 6 },
+                      open && open.authority === rosterAuthority
+                        ? null
+                        : {
+                            x: rect.left,
+                            y: rect.bottom + 6,
+                            authority: rosterAuthority,
+                            gateway: rosterGateway,
+                          },
                     );
                   }}
                 >
                   <Funnel size={13} aria-hidden="true" />
                 </button>
-                {filterMenu ? (
+                {liveFilterMenu ? (
                   <AgentFilterMenu
                     filter={filter}
-                    menu={filterMenu}
+                    menu={liveFilterMenu}
                     onChange={updateFilter}
                     remote={{
                       prefs: remoteView,
                       hasRemoteMembers,
                       onHideAll: (hidden) =>
                         updateRemotePrefs((prev) => setRemoteHideAll(prev, hidden)),
+                      // Only into the bucket the menu opened on, while it is live.
                       onShowNode: (node) =>
-                        writeForRoster(rosterAuthority, rosterGateway, (prev, gateway) =>
+                        writeForRoster(liveFilterMenu.authority, liveFilterMenu.gateway, (prev, gateway) =>
                           setRemoteNodeHidden(prev, gateway, node, false),
                         ),
                       onShowAgent: (key) =>
-                        writeForRoster(rosterAuthority, rosterGateway, (prev, gateway) =>
+                        writeForRoster(liveFilterMenu.authority, liveFilterMenu.gateway, (prev, gateway) =>
                           showRemoteAgent(prev, gateway, key),
                         ),
                     }}
@@ -1804,7 +1833,7 @@ function AgentFilterMenu({
   remote,
 }: {
   filter: AgentRailFilter;
-  menu: Exclude<FilterMenu, null>;
+  menu: Pick<Exclude<FilterMenu, null>, "x" | "y">;
   onChange: (patch: Partial<AgentRailFilter>) => void;
   remote?: RemoteFilterControls;
 }) {

@@ -43,7 +43,8 @@ import {
   CommentDeliveryNote,
   CommentKeptDraft,
   CommentMembershipChecklist,
-  CommentGatewayProvider,
+  CommentLinkedAgentsProvider,
+  type CommentLinkedAgents,
   CommentMarksProvider,
   CommentNoticeLine,
   CommentStoreAnnouncer,
@@ -203,15 +204,19 @@ function namesOf(targets: readonly CommentDeliveryTarget[]): string {
  * comments port; nothing here is sent anywhere.
  */
 export function CommentThreads(props: CommentThreadsProps) {
-  const sources = new Set((props.delivery?.targets ?? []).map((target) => target.recipient.source).filter(Boolean));
-  const gateway = sources.size === 1 ? [...sources][0]! : null;
+  const targets = props.delivery?.targets;
+  const linked = useMemo<CommentLinkedAgents | null>(() => {
+    const projects = new Set((targets ?? []).map((target) => target.recipient.projectId));
+    if (projects.size !== 1) return null;
+    return { projectId: [...projects][0]!, agents: (targets ?? []).map((target) => target.recipient) };
+  }, [targets]);
   return (
     <CommentMarksProvider value={props.marks ?? false}>
-      <CommentGatewayProvider value={gateway}>
+      <CommentLinkedAgentsProvider value={linked}>
         <CommentThreadsBoundary label={props.label}>
           <CommentThreadsPanel {...props} />
         </CommentThreadsBoundary>
-      </CommentGatewayProvider>
+      </CommentLinkedAgentsProvider>
     </CommentMarksProvider>
   );
 }

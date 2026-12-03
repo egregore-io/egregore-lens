@@ -1,8 +1,11 @@
 // @vitest-environment jsdom
-// T-968 (Earl, TH-364): an @mention in a comment thread is the same reference
-// chip as in chat, and an @mention of a linked agent not on the thread adds
-// them to it, so the thread's later comments reach them. An @name that is
-// not one of the panel's linked agents adds nobody. Through the REAL comments
+// T-968 (Earl, TH-364; Bob's hold on bce2946f): an @mention in a comment
+// thread is the same reference chip as in chat. A thread with no project
+// resolves only the panel's linked agents: an unlinked agent, a channel and a
+// message id stay text and nothing is read for them. An explicitly PICKED
+// mention of a linked agent not on the thread adds them on the labeled Send,
+// so later comments reach them; typing a name without picking it, Save only,
+// or an @name that is not a linked agent adds nobody. Through the REAL comments
 // port and runtime bindings, with the fake backend behind `window.lensElectron`.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -69,25 +72,74 @@ function type(field: HTMLTextAreaElement, value: string) {
   field.setSelectionRange(value.length, value.length);
 }
 
-/** The agents' own reference kind, as a plugin registers it: @name resolves per scope. */
+/**
+ * The agent, channel and message kinds as the Nexus owner resolves them: a
+ * Gateway scope admits every agent, channel and message (and reads messages);
+ * a project scope admits only its links of each kind.
+ */
 let scopes: ReferenceScope[] = [];
+let messageReads = 0;
 let unregister = () => {};
-function registerAgents() {
-  unregister = registerScopedReferenceKind({
-    id: "test.agents/agent",
-    grammar: { type: "sigil-name", sigil: "@" },
-    provider: {
-      index: (scope) => {
-        scopes.push(scope);
-        return scope.projectId === "p1" || scope.gateway === SOURCE
-          ? new Map([["trisha", { id: "a_trisha", label: "trisha" }], ["ray", { id: "a_ray", label: "ray" }]])
-          : null;
+const AGENT_LINK = "nexus-agent";
+const ALL_AGENTS = ["trisha", "ray", "zed"];
+function registerKinds() {
+  const offs = [
+    registerScopedReferenceKind({
+      id: "test.agents/agent",
+      grammar: { type: "sigil-name", sigil: "@" },
+      provider: {
+        index: (scope) => {
+          scopes.push(scope);
+          const names = scope.gateway === SOURCE ? ALL_AGENTS
+            : scope.links ? scope.links.filter((link) => link.kind === AGENT_LINK && link.source === SOURCE)
+              .map((link) => link.targetId.replace(/^a_/, "")) : null;
+          return names ? new Map(names.map((name) => [name, { id: `a_${name}`, label: name }])) : null;
+        },
+        confirm: () => ({ target: "ray" }),
       },
-      confirm: () => ({ target: "ray" }),
-    },
-    open: () => true,
-  });
+      open: () => true,
+    }),
+    registerScopedReferenceKind({
+      id: "test.agents/channel",
+      grammar: { type: "sigil-name", sigil: "#" },
+      provider: {
+        index: (scope) => {
+          scopes.push(scope);
+          const names = scope.gateway === SOURCE ? ["ops"]
+            : scope.links ? scope.links.filter((link) => link.kind === "nexus-thread").map((link) => link.targetId) : null;
+          return names ? new Map(names.map((name) => [name, { id: name, label: name }])) : null;
+        },
+        confirm: () => ({ target: "ops" }),
+      },
+      open: () => true,
+    }),
+    registerScopedReferenceKind({
+      id: "test.agents/message",
+      grammar: { type: "prefixed-hex", prefix: "m_" },
+      provider: {
+        index: (scope) => {
+          scopes.push(scope);
+          if (scope.gateway !== SOURCE) return null;
+          messageReads += 1;
+          return new Map([["m_0123456789abcdef", { id: "m_0123456789abcdef", label: "a message" }]]);
+        },
+        confirm: () => ({ target: "m" }),
+      },
+      open: () => true,
+    }),
+  ];
+  unregister = () => offs.forEach((off) => off());
 }
+
+/** Project p1's stored runtime links: trisha and ray (agents), zed (agent, not a delivery target), #ops (a channel). */
+const P1_LINKS = [
+  ...["trisha", "ray", "zed"].map((name) => ({
+    id: `link-${name}`, project_id: "p1", kind: AGENT_LINK, source: SOURCE, target_id: `a_${name}`,
+    role: "", created_at: 1, updated_at: 1, metadata: {}, provider_id: "lens.agents", integration_id: null,
+  })),
+  { id: "link-ops", project_id: "p1", kind: "nexus-thread", source: SOURCE, target_id: "ops",
+    role: "", created_at: 1, updated_at: 1, metadata: {}, provider_id: "lens.agents", integration_id: null },
+];
 
 async function recipientTargets(threadId: string): Promise<string[]> {
   const listed = await listCommentRecipients(threadId);
@@ -98,12 +150,17 @@ beforeEach(() => {
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
   backend.reset();
   backend.install();
-  installLensRuntime(createTestRuntime({ actionItems: domainActionItemsRuntime(), comments: domainCommentsRuntime() }));
+  installLensRuntime(createTestRuntime({
+    actionItems: domainActionItemsRuntime(),
+    comments: domainCommentsRuntime(),
+    projects: { get: async (id: string) => ({ project: { id, name: "Project one" }, runtime_links: id === "p1" ? P1_LINKS : [] }) },
+  } as never));
   backend.table.set("a1", {
     id: "a1", ref: "T-1", title: "Plan release", egregoreProjectId: "p1", createdAt: 1, updatedAt: 1, metadata: {},
   } as unknown as PersistedActionItem);
   scopes = [];
-  registerAgents();
+  messageReads = 0;
+  registerKinds();
 });
 
 afterEach(async () => {
@@ -133,13 +190,23 @@ describe("a mention in a comment renders the chat's agent chip", () => {
     expect(chip.closest(".lens-comments-markdown")).not.toBeNull();
   });
 
-  it("in a file thread outside every project, on the Gateway its linked agents are on", async () => {
+  it("in a file thread outside every project: a linked agent resolves; an unlinked agent, a channel and a message id stay text, with no reads", async () => {
     const thread = await openCommentThread({ kind: "file", v: 1, path: PATH, ...PLACE });
-    await appendComment(thread.id, { kind: "note", body: "@ray can you fix this block" });
+    await appendComment(thread.id, { kind: "note", body: "@ray can you fix this, with @zed in #ops about m_0123456789abcdef" });
     render(<Bridge><CommentThreads subject={{ kind: "file", path: PATH, placement: PLACE }} delivery={delivery()} presentation="card" /></Bridge>);
     const chip = await agentChip("ray");
     expect(chip.getAttribute("data-chip")).toBe("agent");
-    expect(scopes.some((scope) => scope.gateway === SOURCE && scope.projectId === undefined)).toBe(true);
+    const body = chip.closest(".lens-comments-markdown")!;
+    expect(body.textContent).toContain("with @zed in #ops about m_0123456789abcdef");
+    expect(body.querySelectorAll(".lens-refchip")).toHaveLength(1);
+    // Never a Gateway scope: only the delivery targets' exact agent links.
+    expect(scopes.length).toBeGreaterThan(0);
+    for (const scope of scopes) {
+      expect(scope.gateway).toBeUndefined();
+      expect(scope.projectId).toBe("p1");
+      expect((scope.links ?? []).map((link) => link.targetId).sort()).toEqual(["a_ray", "a_trisha"]);
+    }
+    expect(messageReads).toBe(0);
   });
 });
 
@@ -170,6 +237,38 @@ describe("an @mention adds that linked agent to the thread", () => {
     await waitFor(() => expect(host.send).toHaveBeenCalledTimes(1));
     expect(host.send.mock.calls[0]![0].linkId).toBe(RAY.linkId);
     expect(await recipientTargets(thread.id)).toEqual(["a_ray", "a_trisha"]);
+  });
+
+  it("typing a linked agent's name without picking it adds nobody", async () => {
+    const thread = await openCommentThread({ kind: "task", v: 1, taskId: "a1" });
+    await appendComment(thread.id, { kind: "note", body: "Is this gate right?" });
+    await addCommentRecipient(thread.id, identity(TRISHA));
+    const host = delivery();
+    render(<Bridge><CommentThreads subject={task} delivery={host} presentation="card" /></Bridge>);
+    const field = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Comment on TH-1" });
+    type(field, "fyi @ray please look");
+    fireEvent.click(await screen.findByRole("button", { name: "Send to trisha" }));
+    await waitFor(() => expect(host.send).toHaveBeenCalledTimes(1));
+    expect(host.send.mock.calls[0]![0].linkId).toBe(TRISHA.linkId);
+    expect(await recipientTargets(thread.id)).toEqual(["a_trisha"]);
+  });
+
+  it("Save only after picking a linked agent adds nobody and sends nothing", async () => {
+    const thread = await openCommentThread({ kind: "task", v: 1, taskId: "a1" });
+    await appendComment(thread.id, { kind: "note", body: "Is this gate right?" });
+    await addCommentRecipient(thread.id, identity(TRISHA));
+    const host = delivery();
+    render(<Bridge><CommentThreads subject={task} delivery={host} presentation="card" /></Bridge>);
+    const field = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Comment on TH-1" });
+    type(field, "noting @ra");
+    fireEvent.keyDown(field, { key: "Enter" });
+    fireEvent.click(screen.getByRole("button", { name: /^Change recipient/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Save only" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save comment" }));
+    expect(await screen.findByText(/noting @ray/)).toBeTruthy();
+    await flush();
+    expect(host.send).not.toHaveBeenCalled();
+    expect(await recipientTargets(thread.id)).toEqual(["a_trisha"]);
   });
 
   it("an unresolved @name adds nobody", async () => {

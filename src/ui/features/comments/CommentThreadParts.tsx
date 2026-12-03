@@ -5,6 +5,7 @@ import {
   useEffect,
   useId,
   useImperativeHandle,
+  useMemo,
   useRef,
   useState,
   type KeyboardEvent,
@@ -87,6 +88,8 @@ import {
 import type { CommentDeliveryIssue, CommentDeliveryRequest, CommentNotice } from "./useCommentThreads";
 import { AuthoredMarkdown } from "@/ui/features/chat/rendering/AuthoredMarkdown";
 import { ProjectReferenceScope, ReferenceScope, useReferenceScope } from "@/ui/features/references/ReferenceLink";
+import { useProjectReferenceScope } from "@/ui/features/references/useProjectReferenceScope";
+import type { ReferenceScope as ReferenceScopeValue } from "@/ui/features/references/references";
 import { ProjectFleetLanes } from "@/ui/features/references/ProjectFleetLanes";
 import { PeekFor, ProjectPersonPeek } from "@/ui/features/references/chips/kindChips";
 import { useCommentMentions, type CommentMentionControl } from "./CommentMentions";
@@ -401,20 +404,34 @@ function CommentHintMark({ icon: Icon, label }: { icon: LucideIcon; label: strin
 }
 
 /**
- * The Gateway the panel's linked agents are on (one source, else null). A
- * thread with no project (a file outside every project) reads its references
- * there, as a chat on that Gateway does (T-968, TH-364): an @agent in a
- * comment is the same agent chip, with its peek.
+ * The panel's linked agents, when they are all of one project: the exact
+ * runtime-link identities a comment can be sent to. A thread with no project
+ * (a file outside every project) reads its @mentions against these links
+ * only (T-968, TH-364; Bob's hold on bce2946f): a linked agent is the chat's
+ * agent chip with its peek, while any other agent, a channel or a message id
+ * stays text. Never a Gateway scope, so no channel or message reads.
  */
-const CommentGatewayContext = createContext<string | null>(null);
-export const CommentGatewayProvider = CommentGatewayContext.Provider;
+export type CommentLinkedAgents = Readonly<{ projectId: string; agents: readonly CommentRecipientInput[] }>;
+const CommentLinkedAgentsContext = createContext<CommentLinkedAgents | null>(null);
+export const CommentLinkedAgentsProvider = CommentLinkedAgentsContext.Provider;
+
+function LinkedAgentsScope({ linked, children }: { linked: CommentLinkedAgents; children: ReactNode }) {
+  const project = useProjectReferenceScope(linked.projectId);
+  const value = useMemo<ReferenceScopeValue | null>(() => project ? {
+    projectId: linked.projectId,
+    links: (project.links ?? []).filter((link) => linked.agents.some((agent) =>
+      agent.projectId === linked.projectId && agent.kind === link.kind && agent.source === link.source &&
+      agent.targetId === link.targetId)),
+  } : null, [linked, project]);
+  return <ReferenceScope value={value}><ProjectFleetLanes projectId={null}>{children}</ProjectFleetLanes></ReferenceScope>;
+}
 
 /** Stored threads keep their original project even when the selected workspace changes. */
 export function CommentThreadScope({ thread, children }: { thread: CommentThreadView; children: ReactNode }) {
   const inherited = useReferenceScope();
-  const gateway = useContext(CommentGatewayContext);
-  if (!thread.projectId && !inherited && gateway) {
-    return <ReferenceScope value={{ gateway }}><ProjectFleetLanes projectId={null}>{children}</ProjectFleetLanes></ReferenceScope>;
+  const linked = useContext(CommentLinkedAgentsContext);
+  if (!thread.projectId && !inherited && linked?.agents.length) {
+    return <LinkedAgentsScope linked={linked}>{children}</LinkedAgentsScope>;
   }
   if (!thread.projectId || (inherited?.projectId === thread.projectId && !inherited.gateway)) {
     return <ProjectFleetLanes projectId={thread.projectId ?? null}>{children}</ProjectFleetLanes>;

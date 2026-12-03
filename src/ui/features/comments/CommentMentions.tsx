@@ -1,12 +1,16 @@
 // @mentions in a comment composer (v27, the ticket's comment dock; register
-// rows A-137 to A-140, C-123 and C-124; ruling 4 of 2026-12-02).
+// rows A-137 to A-140, C-123 and C-124; ruling 4 of 2026-12-02, whose
+// not-added case is superseded by T-968 / TH-364: see C40, "Sending to an
+// agent", explicit membership actions).
 //
 // - Typing @ (or pressing the @ button) opens a list of the project's linked
 //   agents, filtered by what follows the @; Enter or Tab picks, Escape closes.
 // - A picked name is written into the draft as "@name" and shown as a chip
 //   above the field. Picking also adds that agent to this comment's Send to;
-//   a linked agent not on the thread joins it when the comment is sent
-//   (T-968, TH-364), so the thread's later comments reach them.
+//   a linked agent not on the thread joins it only on the labeled Send
+//   ("Add <name> to thread and send ...", T-968, TH-364), so the thread's
+//   later comments reach them. Typing a name without picking it, Save only,
+//   or a link unknown or gone at Send adds nobody.
 // - A chip says whether this comment will notify them. With Save only the
 //   mention is kept in the text, nobody is notified, and the chip says so.
 //
@@ -57,7 +61,7 @@ export type CommentMentionControl = {
   onRemove(key: string): void;
 };
 
-/** What a chip says when a mention does not notify (ruling 4: kept, nobody notified, said so). */
+/** What a chip says when a mention does not notify (kept, nobody notified, said so). */
 export const MENTION_SAVE_ONLY = "Save only: the mention is kept, nobody is notified";
 export const MENTION_NOT_ON_THREAD = "Not on this thread: the mention is kept, not notified";
 export const MENTION_NOT_IN_SEND_TO = "Not in Send to: the mention is kept, not notified";

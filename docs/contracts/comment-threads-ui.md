@@ -458,6 +458,23 @@ Behaviour (`CommentThreads`, `useCommentThreads.deliver`; each line tested):
        chosen, and the chosen agents join with the first send ("Add <names>
        to thread and send"). Such a pick stands only while the thread has no
        recipient.
+     - **An explicitly picked @mention (T-968, Earl in TH-364; supersedes
+       the not-added case of A-140 / ruling 4 of 2026-12-02).** Picking a
+       linked agent from the @ list, when that agent is not on the thread,
+       adds them on the labeled Send action only ("Add <name> to thread and
+       send to <names>"), through the existing recipient admission path
+       (registration, then admission, with the same membership and link
+       proofs). Nothing else joins anyone: typing a name without picking it,
+       Save only, an @name that is not one of the panel's linked agents, a
+       link that is unknown or no longer current at Send, or pending or
+       failed membership. Membership grants only what any recipient has
+       (later comments and the reply to a delivered comment), and no
+       reference reads.
+     - A thread with no project reads its @mentions against the panel's
+       linked agent links only (all of one project, filtered to the delivery
+       targets' exact identities): a linked agent is the chat's agent chip
+       with its peek; any other agent, a channel or a message id stays text,
+       and nothing is read for them. It is never given a Gateway scope.
      - The full panel keeps one recipient per comment in its select, and
        reaches the SAME audience controls from "Thread recipients": several
        for one comment, Add and Remove (one shared checklist, not a second

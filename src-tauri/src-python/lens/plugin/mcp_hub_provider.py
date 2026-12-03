@@ -48,6 +48,7 @@ from lens.plugin.tool_permissions import PluginToolCaller
 from lens.plugin.tools import (
     PluginToolError,
     PluginToolRegistry,
+    hub_wire_name_issue,
     ProviderCatalogSnapshot,
     RegisteredPluginTool,
     ToolInvalidInputError,
@@ -104,9 +105,34 @@ def _has_control(text: str) -> bool:
     return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in text)
 
 
+def expand_nexus_tilde(path: str) -> str:
+    """Expand a leading ``~`` exactly as Nexus does (nexus-common config.rs ``expand_tilde``).
+
+    Only ``~`` and ``~/...`` expand, using a non-empty ``HOME``, else the account's home
+    directory. ``~user/...`` and every other form stay literal (Python's ``expanduser`` would
+    expand ``~user`` and handle an empty ``HOME`` differently, pointing Lens at another Hub).
+    """
+    if path != "~" and not path.startswith("~/"):
+        return path
+    home = os.environ.get("HOME") or ""
+    if not home:
+        try:
+            import pwd
+
+            home = pwd.getpwuid(os.getuid()).pw_dir
+        except (ImportError, KeyError, OSError):
+            home = os.environ.get("USERPROFILE") or ""
+    if not home:
+        return path
+    return home if path == "~" else os.path.join(home, path[2:])
+
+
 def default_hub_state_dir() -> Path:
-    """Return the default shared Nexus MCP Hub state directory."""
-    return Path.home() / ".nexus" / "mcp-hub"
+    """Return the default shared Nexus MCP Hub state directory (Nexus's ``~/.nexus``)."""
+    nexus_home = expand_nexus_tilde("~/.nexus")
+    if nexus_home == "~/.nexus":
+        nexus_home = "/tmp/.nexus"  # Nexus's own fallback when no user home is available
+    return Path(nexus_home) / "mcp-hub"
 
 
 def default_lens_data_home() -> Path:
@@ -122,17 +148,17 @@ def default_lens_data_home() -> Path:
 def resolve_hub_state_dir(explicit: Path | None = None) -> Path:
     """Resolve the local Nexus MCP Hub runtime state directory.
 
-    Expands a leading ``~`` in ``LENS_MCP_HUB_STATE_DIR`` and ``NEXUS_HOME``
-    to match Nexus's canonical path expansion.
+    Precedence: explicit argument, ``LENS_MCP_HUB_STATE_DIR``, ``NEXUS_HOME``, then Nexus's
+    default. A leading ``~`` expands exactly as Nexus expands it (``expand_nexus_tilde``).
     """
     if explicit is not None:
-        return Path(os.path.expanduser(str(explicit)))
+        return Path(expand_nexus_tilde(str(explicit)))
     override = os.environ.get("LENS_MCP_HUB_STATE_DIR", "").strip()
     if override:
-        return Path(os.path.expanduser(override))
+        return Path(expand_nexus_tilde(override))
     nexus_home = os.environ.get("NEXUS_HOME", "").strip()
     if nexus_home:
-        return Path(os.path.expanduser(nexus_home)) / "mcp-hub"
+        return Path(expand_nexus_tilde(nexus_home)) / "mcp-hub"
     return default_hub_state_dir()
 
 
@@ -334,12 +360,8 @@ def build_hub_tool_spec(tool: RegisteredPluginTool) -> dict[str, Any]:
 
 
 def is_hub_compatible_tool(provider_id: str, tool: RegisteredPluginTool) -> bool:
-    """Return True if *tool* satisfies Nexus MCP Hub wire-name rules."""
-    if not _PROVIDER_ID_RE.fullmatch(provider_id):
-        return False
-    if not _TOOL_ID_RE.fullmatch(tool.tool_id) or "__" in tool.tool_id:
-        return False
-    return len(f"{provider_id}__{tool.tool_id}") <= _MAX_HUB_WIRE_NAME_LEN
+    """Return True if *tool* satisfies Nexus MCP Hub wire-name rules (one shared rule, T-881)."""
+    return hub_wire_name_issue(provider_id, tool.tool_id) is None
 
 
 def build_provider_tool_specs(snapshot: ProviderCatalogSnapshot) -> list[dict[str, Any]]:
@@ -351,12 +373,13 @@ def build_provider_tool_specs(snapshot: ProviderCatalogSnapshot) -> list[dict[st
     """
     specs: list[dict[str, Any]] = []
     for tool in snapshot.tools:
-        if not is_hub_compatible_tool(snapshot.provider_id, tool):
+        issue = hub_wire_name_issue(snapshot.provider_id, tool.tool_id)
+        if issue is not None:
             logger.warning(
-                "[mcp-hub-provider] skipping incompatible tool %s__%s (must match Hub wire-name rules, <= %d chars)",
-                snapshot.provider_id,
+                "[mcp-hub-provider] skipping tool %s of provider %s: %s",
                 tool.tool_id,
-                _MAX_HUB_WIRE_NAME_LEN,
+                snapshot.provider_id,
+                issue,
             )
             continue
         specs.append(build_hub_tool_spec(tool))

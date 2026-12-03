@@ -15,6 +15,7 @@ import asyncio
 import contextvars
 import inspect
 import json
+import logging
 import re
 import time
 from dataclasses import dataclass, field
@@ -23,6 +24,8 @@ from typing import Any, Awaitable, Callable
 
 from lens.json_safety import to_jsonable
 from lens.plugin.gate import PluginGateError
+
+logger = logging.getLogger(__name__)
 from lens.plugin.generated_schema import (
     AgentToolContribution,
     PluginManifest,
@@ -115,6 +118,32 @@ class ToolOutputInvalidError(PluginToolError):
         super().__init__(-32005, "invalid_output", message)
 
 
+# T-881: the Nexus MCP Hub's own identifier rules (nexus-mcp-hub types.rs validate_provider_id,
+# validate_tool_id, wire_tool_name). A plugin tool that breaks them stays usable locally but
+# cannot be published to the Hub; the reason is surfaced where the manifest is registered.
+HUB_MAX_WIRE_NAME_LEN = 64
+_HUB_PROVIDER_ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
+_HUB_TOOL_ID_RE = re.compile(r"^[a-zA-Z0-9_-]+$")
+
+
+def hub_wire_name_issue(provider_id: str, tool_id: str) -> str | None:
+    """Why ``provider_id__tool_id`` cannot be a Nexus MCP Hub tool, or None when it can."""
+    if not provider_id or len(provider_id) > 32:
+        return f'plugin namespace "{provider_id}" must be 1..32 characters to be a Hub provider id'
+    if not _HUB_PROVIDER_ID_RE.fullmatch(provider_id):
+        return f'plugin namespace "{provider_id}" must be [a-z][a-z0-9_]* to be a Hub provider id'
+    if not tool_id or len(tool_id) > HUB_MAX_WIRE_NAME_LEN:
+        return f'tool id "{tool_id}" must be 1..{HUB_MAX_WIRE_NAME_LEN} characters'
+    if "__" in tool_id:
+        return f'tool id "{tool_id}" must not contain the Hub namespace separator "__"'
+    if not _HUB_TOOL_ID_RE.fullmatch(tool_id):
+        return f'tool id "{tool_id}" must contain only [a-zA-Z0-9_-]'
+    wire = f"{provider_id}__{tool_id}"
+    if len(wire) > HUB_MAX_WIRE_NAME_LEN:
+        return f'Hub wire name "{wire}" is {len(wire)} characters; the Hub allows {HUB_MAX_WIRE_NAME_LEN}'
+    return None
+
+
 @dataclass(frozen=True)
 class RegisteredPluginTool:
     plugin_id: str
@@ -133,6 +162,8 @@ class RegisteredPluginTool:
     scope_resolver: ScopeResolver | None = None
     plugin_name: str = ""
     plugin_version: str = ""
+    #: Why this tool cannot be published to the Nexus MCP Hub (None = publishable).
+    hub_issue: str | None = None
 
     def mcp_annotations(self) -> dict[str, bool]:
         return {
@@ -166,6 +197,9 @@ class RegisteredPluginTool:
             out["permission"] = evaluation
         if focus is not None:
             out["focus"] = focus
+        out["hubPublishable"] = self.hub_issue is None
+        if self.hub_issue is not None:
+            out["hubIssue"] = self.hub_issue
         return out
 
 
@@ -319,8 +353,17 @@ class PluginToolRegistry:
                 scope_resolver=scope_resolver,
                 plugin_name=manifest.name,
                 plugin_version=manifest.version,
+                hub_issue=hub_wire_name_issue(manifest.namespace, tool.id),
             )
             registered_names.append(wire_name)
+
+        # T-881: say at the manifest boundary which tools cannot reach the Hub (others are unaffected).
+        for entry in new_entries.values():
+            if entry.hub_issue is not None:
+                logger.warning(
+                    "[plugin-tools] %s: tool %s stays local; it cannot be published to the Nexus MCP Hub: %s",
+                    manifest.id, entry.tool_id, entry.hub_issue,
+                )
 
         # Atomic swap for this plugin's tool set
         for old_name in self._plugin_tools.get(manifest.id, []):
@@ -373,6 +416,14 @@ class PluginToolRegistry:
         if tool is None or not self.is_plugin_enabled(tool.plugin_id):
             return None
         return tool
+
+    def hub_compatibility_issues(self) -> list[dict[str, str]]:
+        """Registered tools that cannot be published to the Nexus MCP Hub, with the reason."""
+        return [
+            {"pluginId": tool.plugin_id, "toolId": tool.tool_id, "issue": tool.hub_issue}
+            for _name, tool in sorted(self._tools.items())
+            if tool.hub_issue is not None
+        ]
 
     def provider_catalogs(self) -> dict[str, ProviderCatalogSnapshot]:
         """Return enabled registered tools grouped by client-neutral provider id."""

@@ -268,6 +268,36 @@ describe("Move to Ideas from the ticket's own status menu", () => {
   const close = vi.fn();
   const companion = () => render(<Bridge><ActionBoardDetailSurface {...({ contract: { actions: { close } } } as unknown as Parameters<typeof ActionBoardDetailSurface>[0])} /></Bridge>);
 
+  it("does not unmount an unsent nested subtask draft when Ideas detaches it from the parent", async () => {
+    backend.table.set("leaf", item("leaf", { ref: "T-20", title: "Leaf subtask", parent_id: "s" }));
+    // Model production's atomic parent_id=null on a leaf's Ideas move.
+    const invoke = window.lensElectron!.invoke;
+    window.lensElectron!.invoke = ((command: string, args: Record<string, unknown>) => {
+      const patch = args.patch as Record<string, unknown> | undefined;
+      if (command === "projects.action_item_update" && args.id === "leaf" && patch?.idea === true) {
+        return invoke(command, { ...args, patch: { ...patch, parent_id: null } });
+      }
+      return invoke(command, args);
+    }) as typeof invoke;
+    globalActionBoardSelection.write("s");
+    const { container } = companion();
+    await flush();
+    fireEvent.click(await screen.findByRole("button", { name: "Open Leaf subtask" }));
+    const nested = container.querySelector<HTMLElement>('.lens-task-open[data-depth="1"]')!;
+    fireEvent.click(within(nested).getByRole("button", { name: "update" }));
+    const draft = await within(nested).findByRole("textbox", { name: "Write an update" }) as HTMLInputElement;
+    fireEvent.change(draft, { target: { value: "Do not discard this leaf update" } });
+    fireEvent.keyDown(within(nested).getByRole("button", { name: "Change status: Todo" }), { key: "Enter" });
+    await screen.findAllByRole("menuitem");
+    const move = screen.queryByRole("menuitem", { name: "Move to Ideas" });
+    if (move) {
+      fireEvent.click(move);
+      await flush();
+    }
+    expect((screen.getByRole("textbox", { name: "Write an update" }) as HTMLInputElement).value)
+      .toBe("Do not discard this leaf update");
+  });
+
   it("does not discard an unsent Discussion reply when moving to Ideas", async () => {
     close.mockClear();
     const thread = await domain.openCommentThread({ kind: "task", v: 1, taskId: "bare" });
@@ -510,6 +540,24 @@ describe("Move to Ideas from the ticket's own status menu", () => {
     expect(close).not.toHaveBeenCalled();
     expect((screen.getByRole("textbox", { name: /^Comment on / }) as HTMLTextAreaElement).value).toBe("Typed while it was out");
     expect(screen.getByText("Moved to Ideas. It is off the board and out of every count.").getAttribute("role")).toBe("status");
+  });
+
+  it("moves only from the ticket's own detail: inline, a subtask's entry writes nothing and points there", async () => {
+    backend.table.set("leaf", item("leaf", { ref: "T-20", title: "Leaf subtask", parent_id: "s" }));
+    globalActionBoardSelection.write("s");
+    const { container } = companion();
+    await flush();
+    fireEvent.click(await screen.findByRole("button", { name: "Open Leaf subtask" }));
+    const nested = container.querySelector<HTMLElement>('.lens-task-open[data-depth="1"]')!;
+    fireEvent.keyDown(within(nested).getByRole("button", { name: "Change status: Todo" }), { key: "Enter" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Move to Ideas" }));
+    await flush();
+    expect(ideaWrites()).toEqual([]);
+    expect(backend.table.get("leaf")!.idea).toBe(false);
+    expect(within(nested).getByText(
+      "To move T-20 to Ideas, open it on its own: here it would leave this story and close this card.",
+    ).getAttribute("role")).toBe("status");
+    expect(container.querySelector('.lens-task-open[data-depth="1"]')).toBe(nested);
   });
 
   it("is not offered for a ticket that is already an idea", async () => {

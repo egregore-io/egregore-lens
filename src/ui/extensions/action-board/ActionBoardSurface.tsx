@@ -1356,7 +1356,7 @@ function ActionBoardItemDetail({
   // it (edits, Discussion and Updates replies, hidden thread replies) kept,
   // and says "Moved to Ideas" (Bob hold 3: nothing is closed for the person).
   const sendToIdeas = (opened: BoardIntent, unsentReply: () => boolean = () => false) => {
-    if (!selected || changingStatus || movingToIdeas || selected.idea) return;
+    if (!selected || depth !== 0 || changingStatus || movingToIdeas || selected.idea) return;
     const itemId = selected.id;
     if (opened.target !== itemId) return;
     const visit = visitRef.current;
@@ -1383,6 +1383,14 @@ function ActionBoardItemDetail({
     }, () => undefined).finally(() => {
       if (visitRef.current === visit) setMovingToIdeas(false);
     });
+  };
+
+  // A subtask opened inline under its story: Move to Ideas writes nothing
+  // here and says where it can be done, so the card and its drafts stay.
+  const pointToOwnDetail = () => {
+    if (!selected) return;
+    setSaveError(null);
+    setNotice(`To move ${selected.ref ?? "this subtask"} to Ideas, open it on its own: here it would leave this story and close this card.`);
   };
 
   const finishDelete = useCallback(() => {
@@ -1557,7 +1565,10 @@ function ActionBoardItemDetail({
         setEditingId(null);
       }}
       onStatusChange={changeStatus}
-      onMoveToIdeas={selected && !selected.idea ? sendToIdeas : null}
+      // Only the ticket's own detail moves it (Bob hold 4): moving a subtask
+      // to Ideas detaches it from its story, which unmounts an inline nested
+      // detail and every draft in it. Inline, the entry only points there.
+      onMoveToIdeas={selected && !selected.idea ? (depth === 0 ? sendToIdeas : pointToOwnDetail) : null}
       conflicts={conflicts}
       deleteState={deleteState}
       dirty={dirty}

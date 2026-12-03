@@ -92,7 +92,8 @@ async def test_public_lifecycle_restart_delta_and_earlier(tmp_path, monkeypatch)
     suffix = await restarted.session_transcript(held, None)
     assert suffix["mode"] == "append"
     assert [r["id"] for r in suffix["events"]] == ["first-file-7", "first-file-8", "first-file-9"]
-    assert recording.reads[-2:] == [(None, 1, [9]), ("9:9", 2, [7, 8])]
+    # T-946: after the probe, one full page reaches the copy's last row (6).
+    assert recording.reads[-2:] == [(None, 1, [9]), ("9:9", 3, [6, 7, 8])]
     cached = await restarted.session_transcript_cached(args, None)
     assert cached["cursors"] == {"before": {"row_id": "6:4"}, "after": {"row_id": "9:9"}}
     earlier = await recording.read("6:4", 3)
@@ -1502,8 +1503,11 @@ async def test_t616_latest_window_catchup_respects_page_limit_cuts_and_root_repl
     recording.n = 260
     suffix, contiguous = await lanes.latest_window(recording.read, old, 80, max_catchup=lanes.MAX_RECORDS)
     assert contiguous is True
-    assert len(suffix["events"]) == 250
-    assert suffix["events"][0]["id"] == "first-file-11"
+    # T-946: probe, then full 80-row pages; the last page reaches back into
+    # the copy (rows 1-10), which callers de-duplicate.
+    assert [len(indices) for _cursor, _limit, indices in recording.reads] == [1, 80, 80, 80, 19]
+    assert len(suffix["events"]) == 260
+    assert suffix["events"][0]["id"] == "first-file-1"
     assert suffix["events"][-1]["id"] == "first-file-260"
     assert all(limit <= lanes.MAX_PAGE_LIMIT for _cursor, limit, _indices in recording.reads)
     assert len(suffix.get("_cuts", {})) >= 2
@@ -1513,6 +1517,7 @@ async def test_t616_latest_window_catchup_respects_page_limit_cuts_and_root_repl
     recording.root = "replaced-file"
     replaced, contiguous = await lanes.latest_window(recording.read, old, 80, max_catchup=lanes.MAX_RECORDS)
     assert contiguous is False
+    assert [len(indices) for _cursor, _limit, indices in recording.reads] == [1, 79]
     assert len(replaced["events"]) == 80
     assert replaced["events"][0]["id"] == "replaced-file-181"
     assert replaced["events"][-1]["id"] == "replaced-file-260"
@@ -1603,7 +1608,7 @@ async def test_t616_r2_wide_burst_never_certifies_append_past_ipc_wire_budget(tm
 
 
 @pytest.mark.asyncio
-async def test_t616_r2_same_revision_repeated_ordinal_burst_ramps_without_overshoot():
+async def test_t616_r2_same_revision_repeated_ordinal_burst_reads_full_pages():
     # 180 visible hooks batched into ONE revision (revision 11, ordinals 0..179).
     records = [(i, 0) for i in range(1, 11)] + [(11, o) for o in range(180)]
     reads = []
@@ -1652,11 +1657,13 @@ async def test_t616_r2_same_revision_repeated_ordinal_burst_ramps_without_oversh
 
     suffix, contiguous = await lanes.latest_window(read, old, 80, max_catchup=lanes.MAX_RECORDS)
     assert contiguous is True
-    assert len(suffix["events"]) == 180
-    assert suffix["events"][0]["id"] == "r-11-0"
+    # T-946: probe, then full pages: 180 same-revision hooks in four reads. The
+    # last page reaches into the copy (r-1-0 .. r-10-0, its last row included).
+    assert [(limit, rows) for _cursor, limit, rows in reads] == [(1, 1), (80, 80), (80, 80), (80, 29)]
+    assert len(suffix["events"]) == 190
+    assert suffix["events"][0]["id"] == "r-1-0"
+    assert [row["id"] for row in suffix["events"]][9:11] == ["r-10-0", "r-11-0"]
     assert suffix["events"][-1]["id"] == "r-11-179"
-    # Exponential ramp fetches 180 same-revision hooks in <= 10 reads, never 180!
-    assert len(reads) <= 10
 
 
 @pytest.mark.asyncio
@@ -1843,8 +1850,9 @@ async def test_t616_r3_adaptive_sdk_retry_when_narrow_newest_precedes_wide_rows(
     old = lanes.page_header(await Recording(10).read(None, 10))
     suffix, contiguous = await lanes.latest_window(read, old, 80, max_catchup=lanes.MAX_RECORDS)
     assert contiguous is True
-    assert len(suffix["events"]) == 20
-    assert lanes.position(suffix["events"][0])[0] == 11
+    # T-946: the last full page reaches the copy's last row (10), de-duplicated by callers.
+    assert len(suffix["events"]) == 21
+    assert lanes.position(suffix["events"][0])[0] == 10
     assert lanes.position(suffix["events"][-1])[0] == 30
     # Must have retried with smaller real cursor limits after the oversized read failed.
     assert any(limit < 19 for cursor, limit in requested_limits if cursor is not None)
@@ -2130,10 +2138,13 @@ async def test_t616_r5_oversized_older_row_keeps_valid_newest_suffix_without_cla
         await lanes.read_page_adaptive(read_oversized_row_28, suffix["cursors"]["before"]["row_id"], 80)
 
     # Auth failures on older pages must NEVER fall back to partial suffix.
+    # (A gap wider than the one newest page, so the walk reads an older page.)
+    wide = Recording(200)
+
     async def read_auth_fail_on_older(cursor, limit):
         if cursor is not None:
             raise RecordingReadAuthError("HTTP 401")
-        return await recording.read(cursor, limit)
+        return await wide.read(cursor, limit)
 
     with pytest.raises(RecordingReadAuthError):
         await lanes.latest_window(read_auth_fail_on_older, old, 80, max_catchup=lanes.MAX_RECORDS)
@@ -2339,5 +2350,208 @@ async def test_t645_oversized_initial_page_preserves_anchor_for_held_burst_and_c
     # SQLite copy now holds the bounded narrow suffix (<= MAX_RECORDS and <= MAX_COPY_BYTES).
     persisted = store.read(lane, "saved")
     assert persisted is not None
-    assert len(persisted["events"]) == 155
+    # T-946: the last full page reaches back into the anchored rows (115-120);
+    # the copy keeps them as one real page from its own cut, the reply did not.
+    assert len(persisted["events"]) == 161
+    assert persisted["events"][0]["id"] == "first-file-115"
+    assert persisted["cursors"]["before"] == {"row_id": "275:115", "seq": 115}
     assert len(lanes.encoded(persisted)) <= lanes.MAX_COPY_BYTES
+
+
+class BusyRecording:
+    """PA-shaped hook recording (T-946): ~1.7 visible rows per revision.
+
+    Revisions cycle 2, 2, 1 visible rows; the second row of a revision sits at
+    ordinal 2 (ordinal 1 is a hidden fragment), so it never starts a revision.
+    Cursors are opaque indexes pinned to the snapshot that minted them.
+    """
+
+    def __init__(self, revisions, root="busy-file", text=""):
+        self.root, self.text = root, text
+        self.records = []
+        self.reads = []
+        self.grow(revisions)
+
+    def grow(self, revisions):
+        start = self.records[-1][0] + 1 if self.records else 1
+        for rev in range(start, start + revisions):
+            ordinals = (0, 2) if rev % 3 else (0,)
+            self.records.extend((rev, ordinal) for ordinal in ordinals)
+
+    @property
+    def head(self):
+        return self.records[-1][0]
+
+    def row(self, rev, ordinal):
+        entry = {"revision": rev, "ordinal": ordinal, "branch_id": "main"}
+        if self.text:
+            entry["record"] = {"payload": {"text": self.text}}
+        return {"id": f"{self.root}-{rev}-{ordinal}", "evidence": {
+            "binding": {"agentId": LANE[1], "sessionId": LANE[2], "gateway": "http://127.0.0.1:4100"},
+            "nativeVersion": {"fileIdentity": self.root, "branchId": "main"}, "entry": entry}}
+
+    async def read(self, cursor, limit):
+        head, end = (self.head, len(self.records)) if cursor is None else map(int, cursor.split(":"))
+        start = max(0, end - limit)
+        chunk = self.records[start:end]
+        self.reads.append((limit, len(chunk)))
+        return {"events": [self.row(*point) for point in chunk],
+                "head": {"root_id": self.root, "revision": head},
+                "has_before": start > 0, "has_after": end < len(self.records),
+                "cursors": {"before": {"row_id": f"{head}:{start}"} if chunk else None,
+                            "after": {"row_id": f"{head}:{end}"} if chunk else None}}
+
+
+async def _busy_copy(revisions=200):
+    recording = BusyRecording(revisions)
+    old = lanes.page_header(await recording.read(None, 80))
+    recording.reads.clear()
+    return recording, old
+
+
+def _new_rows(page, old):
+    return [row["id"] for row in page["events"] if lanes.position(row)[0] > old["head"]["revision"]]
+
+
+@pytest.mark.asyncio
+async def test_t946_unchanged_busy_recording_is_one_row_probe():
+    # The dominant case (every open lane, every ~2 s) stays one 1-row read.
+    recording, old = await _busy_copy()
+    page, contiguous = await lanes.latest_window(recording.read, old, 80, max_catchup=lanes.MAX_CATCHUP_RECORDS)
+    assert contiguous is True and page["events"] == []
+    assert recording.reads == [(1, 1)]
+    assert page["head"] == old["head"] and lanes.token(page, "after") == old["after"]
+
+
+@pytest.mark.parametrize(("revisions", "new_rows"), [(5, 8), (20, 33)])
+@pytest.mark.asyncio
+async def test_t946_small_busy_gap_is_probe_plus_one_page(revisions, new_rows):
+    # Measured before T-946 on PA: 5 revisions -> 7 requests (1, 18, 7, 3, 2, 1, 1);
+    # 20 revisions -> 7 requests (1, 20, 9, 3, 1, 1, 1).
+    recording, old = await _busy_copy()
+    recording.grow(revisions)
+    expected = [f"busy-file-{rev}-{ordinal}" for rev, ordinal in recording.records if rev > old["head"]["revision"]]
+    assert len(expected) == new_rows
+    page, contiguous = await lanes.latest_window(recording.read, old, 80, max_catchup=lanes.MAX_CATCHUP_RECORDS)
+    assert recording.reads == [(1, 1), (80, 80)]
+    assert contiguous is True
+    assert _new_rows(page, old) == expected
+    # The page reaches back into the copy; the copy's last row is in it.
+    assert old["last"] in [row["id"] for row in page["events"]]
+    assert page["cursors"]["after"] == {"row_id": f"{recording.head}:{len(recording.records)}"}
+    assert len(page["_cuts"]) == 2
+    assert page["_cuts"][page["events"][0]["id"]] == [page["cursors"]["before"], True]
+
+
+@pytest.mark.parametrize(("revisions", "row_counts"), [
+    (50, [1, 80, 80]),            # 83 new rows; measured before: 9 requests (1, 50, 22, 7, 4, 1, 1, 1, 1)
+    (150, [1, 80, 80, 80, 80]),   # 250 new rows; measured before: 5 requests (1, 80, 80, 55, 20)
+])
+@pytest.mark.asyncio
+async def test_t946_wide_busy_gap_walks_back_in_full_pages(revisions, row_counts):
+    recording, old = await _busy_copy()
+    recording.grow(revisions)
+    expected = [f"busy-file-{rev}-{ordinal}" for rev, ordinal in recording.records if rev > old["head"]["revision"]]
+    page, contiguous = await lanes.latest_window(recording.read, old, 80, max_catchup=lanes.MAX_CATCHUP_RECORDS)
+    assert recording.reads == [(min(count, 80) if index else 1, count) for index, count in enumerate(row_counts)]
+    assert len(recording.reads) <= -(-len(expected) // 80) + 1
+    assert contiguous is True
+    assert _new_rows(page, old) == expected
+    assert old["last"] in [row["id"] for row in page["events"]]
+    # Every page start is a real cut; the window's before cursor is the oldest page's.
+    assert len(page["_cuts"]) == len(row_counts)
+    assert page["_cuts"][page["events"][0]["id"]] == [page["cursors"]["before"], page["has_before"]]
+
+
+@pytest.mark.asyncio
+async def test_t946_burst_wider_than_window_stays_bounded_and_not_contiguous():
+    recording, old = await _busy_copy()
+    recording.grow(700)  # ~1167 new rows > MAX_IPC_EVENTS
+    page, contiguous = await lanes.latest_window(recording.read, old, 80, max_catchup=lanes.MAX_CATCHUP_RECORDS)
+    assert contiguous is False
+    assert len(page["events"]) == lanes.MAX_IPC_EVENTS
+    assert [count for _limit, count in recording.reads] == [1] + [80] * 12 + [39]
+    assert page["has_before"] is True
+    assert page["_cuts"][page["events"][0]["id"]] == [page["cursors"]["before"], True]
+
+
+@pytest.mark.asyncio
+async def test_t946_replaced_file_reads_probe_plus_one_page_and_replaces():
+    recording, old = await _busy_copy()
+    replaced = BusyRecording(210, root="other-file")
+    page, contiguous = await lanes.latest_window(replaced.read, old, 80, max_catchup=lanes.MAX_CATCHUP_RECORDS)
+    assert contiguous is False
+    assert replaced.reads == [(1, 1), (79, 79)]
+    assert len(page["events"]) == 80 and page["events"][-1]["id"].startswith("other-file-210-")
+
+
+@pytest.mark.asyncio
+async def test_t946_full_pages_stay_within_sdk_and_ipc_wire_caps():
+    wide = "w" * 150_000  # 80 rows ~12 MB > 8 MiB wire budget and 6 MiB SDK headroom
+    recording = BusyRecording(200, text=wide)
+    old = lanes.page_header(await recording.read(None, 10))
+    recording.reads.clear()
+    recording.grow(2)
+    page, contiguous = await lanes.latest_window(recording.read, old, 80, max_catchup=lanes.MAX_CATCHUP_RECORDS)
+    # The page after the probe is sized from the probe's row width: 6 MiB // ~150 KB = 41 rows.
+    assert recording.reads == [(1, 1), (41, 41)]
+    assert contiguous is True
+    assert lanes.fits_ipc_wire(page)
+    assert _new_rows(page, old) == [f"busy-file-{rev}-{ordinal}" for rev, ordinal in recording.records
+                                    if rev > old["head"]["revision"]]
+
+
+@pytest.mark.asyncio
+async def test_t946_backend_held_reply_carries_only_new_rows_and_copy_has_no_duplicates(tmp_path, monkeypatch):
+    """The over-read rows are de-duplicated: the held append reply filters to
+    revisions past the copy head, and join_pages merges the copy by row id."""
+    from types import SimpleNamespace
+    from lens_nexus import NexusAuth
+    from lens_nexus_plugin.backend import NexusBackend
+    from lens_nexus_plugin.channel_history import channel_viewer
+
+    recording = BusyRecording(200)
+    gateway = "http://127.0.0.1:4100"
+    identity = ("earl", "default")
+    auth = NexusAuth(gateway=gateway, bearer="test")
+    instance = NexusBackend.__new__(NexusBackend)
+    instance._host = SimpleNamespace(storage_dir=tmp_path)
+    instance._session_source_generation = "g"
+    instance._portable_scope = (gateway, auth.bearer, auth.human_cookie, auth.csrf_token)
+    instance._control_scope = SimpleNamespace(gateway=gateway, generation="g")
+    instance._control_auth = SimpleNamespace(identity=lambda _scope: identity)
+    monkeypatch.setattr(instance, "_has_explicit_credentials", lambda: False)
+
+    async def captured(expected):
+        assert expected == gateway
+        return None, gateway, auth
+
+    monkeypatch.setattr(instance, "_captured_source", captured)
+    monkeypatch.setattr(instance, "_check_captured_source", lambda *_args: asyncio.sleep(0))
+    monkeypatch.setattr(instance, "_gateway_session_transcript",
+                        lambda body: recording.read(body.anchor_row_id, body.limit))
+    args = NexusSessionTranscriptArgs(name="pa", agentId=LANE[1], sessionId=LANE[2],
+                                      expectedGatewayUrl=gateway, syncLatest=True, limit=80)
+    first = await instance.session_transcript(args, None)
+    assert first["mode"] == "replace" and len(first["events"]) == 80
+    held = args.model_copy(update={"direction": "after", "anchor_row_id": first["cursors"]["after"]["row_id"],
+                                   "anchor_seq": first["head"]["revision"]})
+    store = lanes.LaneHistoryStore(tmp_path, gateway)
+    lane = (channel_viewer(gateway, *identity), LANE[1], LANE[2])
+    before_ids = [row["id"] for row in store.read(lane, "saved")["events"]]
+
+    recording.reads.clear()
+    unchanged = await instance.session_transcript(held, None)
+    assert unchanged["mode"] == "append" and unchanged["events"] == []
+    assert recording.reads == [(1, 1)]
+
+    recording.reads.clear()
+    recording.grow(5)
+    delta = await instance.session_transcript(held, None)
+    new = [f"busy-file-{rev}-{ordinal}" for rev, ordinal in recording.records if rev > 200]
+    assert recording.reads == [(1, 1), (80, 80)]
+    assert delta["mode"] == "append"
+    assert [row["id"] for row in delta["events"]] == new
+    saved_ids = [row["id"] for row in store.read(lane, "saved")["events"]]
+    assert len(saved_ids) == len(set(saved_ids))
+    assert saved_ids == before_ids + new

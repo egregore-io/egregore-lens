@@ -248,8 +248,16 @@ prefix. The saved history still holds the agent's records. Then:
 - Same-file burst catch-up & wire budget (T-616): `latest_window` walks backward
   on the same file within `MAX_IPC_EVENTS` (1000), `MAX_IPC_PAYLOAD_BYTES`
   (8 MiB), `MAX_CATCHUP_REQUESTS` (16), and `MAX_CATCHUP_SECONDS` (5 s),
-  adapting single-page reads to stay under Gateway's 8 MiB SDK limit and ramping
-  same-revision ordinal reads without overshooting `previous_rev`. `fit_ipc_window`
+  adapting single-page reads to stay under Gateway's 8 MiB SDK limit. Its
+  newest read stays a one-row probe, so an unchanged recording costs one
+  one-row Gateway request; once the recording changed it walks back in full
+  pages and stops as soon as the copy's last row is in hand, so a small gap
+  costs the probe plus one page (T-946). Ordinals count hidden fragments, so
+  the last page may reach up to one page past `previous_rev`; those rows are
+  real rows with real cuts, de-duplicated by row id in the kept copy and
+  dropped from a held append reply (revisions after the copy head only).
+  Contiguity holds when the copy's last row or the first visible row of
+  `previous_rev + 1` is in the suffix. `fit_ipc_window`
   enforces real `_cuts` page boundaries on every wire reply, downgrading to
   `mode: "replace"` if an append cannot fit whole so generic IPC compaction
   never truncates or certifies a cursor past unsent records.

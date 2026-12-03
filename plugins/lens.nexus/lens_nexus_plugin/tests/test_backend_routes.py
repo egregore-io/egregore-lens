@@ -1545,6 +1545,9 @@ def test_interrupt_err_raises_typed(monkeypatch):
 
 def test_interrupt_wakes_immediately_on_ack_and_receipt(monkeypatch):
     monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    # Set poll interval far longer than the test wait so any poll sleep would fail.
+    monkeypatch.setattr(backend_module, "_COMMAND_POLL_INTERVAL_S", 5.0)
+    monkeypatch.setattr(backend_module, "_STEER_TIMEOUT_S", 5.0)
     backend = NexusBackend(_CookieHost())
     reader = ObserveReader(
         "http://localhost:19999",
@@ -1553,6 +1556,20 @@ def test_interrupt_wakes_immediately_on_ack_and_receipt(monkeypatch):
         expected_agent_id="a_otto",
         expected_session_id="s_otto",
     )
+    poll_counts = {"ack": 0, "receipt": 0}
+    real_interrupt_result = reader.interrupt_result
+    real_command_receipt = reader.command_receipt
+
+    def counted_interrupt_result(cid):
+        poll_counts["ack"] += 1
+        return real_interrupt_result(cid)
+
+    def counted_command_receipt(cid):
+        poll_counts["receipt"] += 1
+        return real_command_receipt(cid)
+
+    monkeypatch.setattr(reader, "interrupt_result", counted_interrupt_result)
+    monkeypatch.setattr(reader, "command_receipt", counted_command_receipt)
 
     async def session_reader(
         _name, expected_session_id=None, expected_agent_id=None
@@ -1566,8 +1583,9 @@ def test_interrupt_wakes_immediately_on_ack_and_receipt(monkeypatch):
     monkeypatch.setattr(backend, "_member_for_agent", member_for_agent)
 
     async def scenario():
-        async def feed_after_5ms():
-            await asyncio.sleep(0.005)
+        async def feed_when_registered():
+            while "int-fast-1" not in reader._interrupt_waiters:
+                await asyncio.sleep(0)
             reader._consume_message(
                 json.dumps(
                     {
@@ -1582,25 +1600,27 @@ def test_interrupt_wakes_immediately_on_ack_and_receipt(monkeypatch):
             receipt["commandId"] = "cmd_fast"
             reader._consume_message(json.dumps(receipt))
 
-        feeder = asyncio.create_task(feed_after_5ms())
-        started = time.monotonic()
+        feeder = asyncio.create_task(feed_when_registered())
         try:
-            result = await backend.interrupt(
-                NexusInterruptArgs(
-                    name="otto",
-                    agentId="a_otto",
-                    sessionId="s_otto",
-                    clientMessageId="int-fast-1",
+            result = await asyncio.wait_for(
+                backend.interrupt(
+                    NexusInterruptArgs(
+                        name="otto",
+                        agentId="a_otto",
+                        sessionId="s_otto",
+                        clientMessageId="int-fast-1",
+                    ),
+                    object(),
                 ),
-                object(),
+                timeout=1.0,
             )
-            elapsed = time.monotonic() - started
         finally:
             await feeder
-        return result, elapsed
+        return result
 
-    result, elapsed = _run(scenario())
-    assert elapsed < 0.025
+    result = _run(scenario())
+    assert poll_counts["ack"] <= 3
+    assert poll_counts["receipt"] <= 3
     assert result.model_dump() == {
         "interrupted": True,
         "sessionId": "s_otto",
@@ -5540,3 +5560,188 @@ def test_submission_recovery_410_session_not_retained_returns_typed_signal(monke
     assert dumped["sessionNotRetained"] is True
     assert dumped["retiredReason"] == "session_not_retained"
     assert dumped["sessionId"] == "s_old"
+
+
+def test_stop_diag_backend_emits_all_phases_and_ui_clear(monkeypatch, tmp_path, caplog):
+    import hashlib
+    import logging
+
+    monkeypatch.delenv("LENS_NEXUS_STOP_DIAG_LOG", raising=False)
+    monkeypatch.delenv("NEXUS_LAB_ROOT", raising=False)
+    monkeypatch.setenv("LENS_DATA_HOME", str(tmp_path))
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    monkeypatch.setattr(backend_module, "_COMMAND_POLL_INTERVAL_S", 5.0)
+
+    backend = NexusBackend(_CookieHost())
+    reader = ObserveReader(
+        "http://localhost:19999",
+        {},
+        "otto",
+        expected_agent_id="a_otto",
+        expected_session_id="s_otto",
+    )
+
+    async def session_reader(_name, expected_session_id=None, expected_agent_id=None):
+        return reader
+
+    async def member_for_agent(_name):
+        return type("Member", (), {"agent_id": "a_otto"})()
+
+    monkeypatch.setattr(backend, "_session_reader", session_reader)
+    monkeypatch.setattr(backend, "_member_for_agent", member_for_agent)
+
+    class _Socket:
+        async def send_json(self, _payload):
+            def deliver():
+                reader._consume_message(
+                    json.dumps(
+                        {
+                            "t": "interrupt.ack",
+                            "sessionId": "s_otto",
+                            "clientMessageId": "stop-e2e-1",
+                            "interrupted": True,
+                        }
+                    )
+                )
+                receipt = _terminal_receipt("harness.interrupt", "stop-e2e-1")
+                receipt.update({"commandId": "cmd_e2e_1", "revision": 7, "seq": 14})
+                reader._consume_message(json.dumps(receipt))
+
+            asyncio.get_running_loop().call_soon(deliver)
+
+    async def scenario():
+        sender = asyncio.create_task(reader._send_inputs(_Socket()))
+        try:
+            with caplog.at_level(logging.INFO, logger="lens_nexus_plugin.stop_diagnostics"):
+                result = await asyncio.wait_for(
+                    backend.interrupt(
+                        NexusInterruptArgs(
+                            name="otto",
+                            agentId="a_otto",
+                            sessionId="s_otto",
+                            clientMessageId="stop-e2e-1",
+                            clientClickedAtMs=1700000000123,
+                        ),
+                        object(),
+                    ),
+                    timeout=1.0,
+                )
+                assert result.interrupted is True
+                reader._consume_message(
+                    json.dumps(
+                        {
+                            "t": "queue.snapshot",
+                            "target": "otto",
+                            "sessionId": "s_otto",
+                            "turnActive": False,
+                            "steerCapability": "none",
+                            "seq": 15,
+                            "revision": 8,
+                            "commands": [],
+                            "observation": {
+                                "sessionId": "s_otto",
+                                "state": "verifiedIdle",
+                                "owner": "A",
+                                "revision": 8,
+                                "steerCapability": "none",
+                            },
+                        }
+                    )
+                )
+                diag_res = await backend.stop_diag(
+                    bridge_models_module.NexusStopDiagArgs(
+                        clientMessageId="stop-e2e-1",
+                        sessionId="s_otto",
+                        clearedAtMs=1700000000250,
+                        observationOwner="A",
+                        observationRevision=8,
+                        elapsedMs=127,
+                    ),
+                    object(),
+                )
+                assert diag_res.recorded is True
+        finally:
+            reader.stop()
+            await asyncio.wait_for(sender, timeout=1.0)
+
+    _run(scenario())
+
+    diag_file = tmp_path / "logs" / "nexus-stop-diag.jsonl"
+    rows = [json.loads(line) for line in diag_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+    expected_stop_id = hashlib.sha256(b"stop-e2e-1").hexdigest()[:16]
+    assert [r["phase"] for r in rows] == [
+        "ui_click",
+        "backend_receive",
+        "ws_send",
+        "ack_receive",
+        "receipt_receive",
+        "rpc_settle",
+        "verified_idle",
+        "ui_clear",
+    ]
+    assert all(r["clientMessageId"] == "stop-e2e-1" for r in rows)
+    assert all(r["stopId"] == expected_stop_id for r in rows)
+    assert rows[0]["tsMs"] == 1700000000123
+    assert rows[5]["commandId"] == "cmd_e2e_1"
+    assert rows[5]["kind"] == "ok"
+    assert rows[6]["owner"] == "A"
+    assert rows[6]["revision"] == 8
+    assert rows[6]["seq"] == 15
+    assert rows[7]["owner"] == "A"
+    assert rows[7]["revision"] == 8
+    assert rows[7]["turnActive"] is False
+    assert any("t937_stop_diag " in rec.getMessage() for rec in caplog.records)
+
+
+def test_stop_diag_interrupt_err_never_leaks_error_text(monkeypatch, tmp_path):
+    diag_file = tmp_path / "stop-diag.jsonl"
+    monkeypatch.setenv("LENS_NEXUS_STOP_DIAG_LOG", str(diag_file))
+    backend = NexusBackend(_CookieHost())
+
+    class _Reader:
+        def send_interrupt(self, *, client_message_id, agent_id=None):
+            pass
+
+        def interrupt_result(self, client_message_id):
+            return {
+                "t": "interrupt.err",
+                "sessionId": "s_otto",
+                "clientMessageId": client_message_id,
+                "status": 409,
+                "error": "SECRET_PROMPT_BODY token=abc123",
+            }
+
+        def command_receipt(self, client_id):
+            return None
+
+    async def session_reader(_name, expected_session_id=None, expected_agent_id=None):
+        return _Reader()
+
+    async def member_for_agent(_name):
+        return type("Member", (), {"agent_id": "a_otto"})()
+
+    monkeypatch.setattr(backend, "_session_reader", session_reader)
+    monkeypatch.setattr(backend, "_member_for_agent", member_for_agent)
+
+    with pytest.raises(backend_module.PluginCommandError):
+        _run(
+            backend.interrupt(
+                NexusInterruptArgs(
+                    name="otto",
+                    agentId="a_otto",
+                    sessionId="s_otto",
+                    clientMessageId="stop-err-1",
+                ),
+                object(),
+            )
+        )
+
+    raw = diag_file.read_text(encoding="utf-8")
+    assert "SECRET_PROMPT_BODY" not in raw
+    assert "abc123" not in raw
+    rows = [json.loads(line) for line in raw.splitlines() if line.strip()]
+    assert [r["phase"] for r in rows] == ["backend_receive", "rpc_settle"]
+    assert rows[1]["ackType"] == "interrupt.err"
+    assert rows[1]["status"] == 409
+    assert rows[1]["kind"] == "unsupported"
+    assert rows[1]["interrupted"] is False

@@ -528,6 +528,17 @@ export class NexusUi {
     string,
     { isCurrent: () => boolean; wake: () => void; unsubscribe: () => void }
   >();
+  private readonly pendingStopDiagnostics = new Map<
+    string,
+    {
+      laneKeys: readonly string[];
+      sessionId: string;
+      node?: string;
+      clickedAtMs: number;
+      registeredAtMs: number;
+      sawTurnActiveTrue: boolean;
+    }
+  >();
   private disposed = false;
 
   private assertGatewayOnline(): void {
@@ -871,6 +882,9 @@ export class NexusUi {
     if (typeof unsubscribeSessionStream === "function") {
       this.eventUnsubscribers.push(unsubscribeSessionStream);
     }
+    this.eventUnsubscribers.push(
+      this.sessionStream.subscribe(() => this.checkPendingStopDiagnostics()),
+    );
   }
 
   dispose(): void {
@@ -929,6 +943,7 @@ export class NexusUi {
     this.blockedSessionBeforeCursors.clear();
     this.nativeQueueReconcileInFlight.clear();
     this.nativeQueueReconcileMisses.clear();
+    this.pendingStopDiagnostics.clear();
   }
 
   private flushSessionMutations(): void {
@@ -5498,19 +5513,139 @@ export class NexusUi {
     target: string,
     clientMessageId = this.createSessionMessageId(target),
     authority?: NexusSessionLaneAuthority,
+    options?: { clientClickedAtMs?: number },
   ): Promise<void> {
+    const clientClickedAtMs = options?.clientClickedAtMs ?? Date.now();
     const lane = this.captureSessionMutation(target, authority);
-    const result = await this.ctx.backend.invoke<{ sessionId?: string }>(
-      "interrupt",
-      {
-        ...lane.args,
-        clientMessageId,
-      },
-    );
+    this.registerPendingStopDiagnostic({
+      target,
+      authority,
+      laneArgs: lane.args,
+      clientMessageId,
+      clickedAtMs: clientClickedAtMs,
+    });
+    let result: { sessionId?: string };
+    try {
+      result = await this.ctx.backend.invoke<{ sessionId?: string }>(
+        "interrupt",
+        {
+          ...lane.args,
+          clientMessageId,
+          clientClickedAtMs,
+        },
+      );
+    } catch (error) {
+      this.pendingStopDiagnostics.delete(clientMessageId);
+      throw error;
+    }
     if (!lane.isCurrent() || result?.sessionId !== lane.args.sessionId) {
+      this.pendingStopDiagnostics.delete(clientMessageId);
       throw new Error(
         "Interrupt acknowledgement does not match the captured session binding",
       );
+    }
+  }
+
+  private registerPendingStopDiagnostic(input: {
+    target: string;
+    authority?: NexusSessionLaneAuthority;
+    laneArgs: {
+      agentId: string;
+      sessionId: string;
+      expectedGatewayUrl: string;
+      node?: string;
+    };
+    clientMessageId: string;
+    clickedAtMs: number;
+  }): void {
+    try {
+      const exactAuthority: NexusSessionLaneAuthority = {
+        agentId: input.laneArgs.agentId,
+        sessionId: input.laneArgs.sessionId,
+        gatewayUrl: input.laneArgs.expectedGatewayUrl,
+        ...(input.laneArgs.node ? { node: input.laneArgs.node } : {}),
+      };
+      const laneKeys = Array.from(
+        new Set([
+          this.sessionLaneKey(input.target, input.authority),
+          this.sessionLaneKey(input.target, exactAuthority),
+        ]),
+      );
+      let sawTurnActiveTrue = false;
+      for (const key of laneKeys) {
+        const snap = this.sessionStream.getSnapshot(key);
+        if (
+          (!snap.runtimeSessionId ||
+            snap.runtimeSessionId === input.laneArgs.sessionId) &&
+          snap.turnActive
+        ) {
+          sawTurnActiveTrue = true;
+          break;
+        }
+      }
+      if (this.pendingStopDiagnostics.size >= 32) {
+        const oldest = this.pendingStopDiagnostics.keys().next().value;
+        if (typeof oldest === "string") {
+          this.pendingStopDiagnostics.delete(oldest);
+        }
+      }
+      this.pendingStopDiagnostics.set(input.clientMessageId, {
+        laneKeys,
+        sessionId: input.laneArgs.sessionId,
+        ...(input.laneArgs.node ? { node: input.laneArgs.node } : {}),
+        clickedAtMs: input.clickedAtMs,
+        registeredAtMs: Date.now(),
+        sawTurnActiveTrue,
+      });
+    } catch {
+      // Diagnostic only; never interfere with Stop execution.
+    }
+  }
+
+  private checkPendingStopDiagnostics(): void {
+    if (this.disposed || this.pendingStopDiagnostics.size === 0) return;
+    try {
+      const nowMs = Date.now();
+      for (const [clientMessageId, entry] of this.pendingStopDiagnostics) {
+        if (nowMs - entry.registeredAtMs > 60_000) {
+          this.pendingStopDiagnostics.delete(clientMessageId);
+          continue;
+        }
+        for (const key of entry.laneKeys) {
+          const snap = this.sessionStream.getSnapshot(key);
+          if (
+            snap.runtimeSessionId &&
+            snap.runtimeSessionId !== entry.sessionId
+          ) {
+            continue;
+          }
+          if (snap.turnActive) {
+            entry.sawTurnActiveTrue = true;
+            continue;
+          }
+          if (entry.sawTurnActiveTrue && !snap.turnActive) {
+            this.pendingStopDiagnostics.delete(clientMessageId);
+            const clearedAtMs = Date.now();
+            const elapsedMs = Math.max(0, clearedAtMs - entry.clickedAtMs);
+            if (typeof this.ctx.backend?.invoke === "function") {
+              void Promise.resolve(
+                this.ctx.backend.invoke("stop_diag", {
+                  clientMessageId,
+                  sessionId: entry.sessionId,
+                  ...(entry.node ? { node: entry.node } : {}),
+                  clearedAtMs,
+                  observationOwner: snap.observation?.owner ?? null,
+                  observationRevision: snap.observation?.revision ?? null,
+                  elapsedMs,
+                }),
+              ).catch(() => {});
+            }
+            break;
+          }
+        }
+      }
+    } catch {
+      // Diagnostic only; never affect UI state or throw.
     }
   }
 

@@ -9117,4 +9117,86 @@ describe("exact native model configuration", () => {
       vi.useRealTimers();
     }
   });
+
+  it("captures clientClickedAtMs on interruptSession and emits non-secret stop_diag when turnActive clears", async () => {
+    const { ctx, invoke } = fakeCtx({
+      ...CONNECTED,
+      interrupt: { interrupted: true, sessionId: "s_hugo" },
+      stop_diag: new Error("diag disk read-only"),
+    });
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh();
+      ui.sessionStream.bindRuntimeSession("hugo", "s_hugo");
+      ui.sessionStream.apply({
+        session: "hugo",
+        runtimeSessionId: "s_hugo",
+        op: "queue_snapshot",
+        turnActive: true,
+        observation: {
+          sessionId: "s_hugo",
+          state: "nativeOpen",
+          owner: "A",
+          revision: 5,
+          steerCapability: "interrupt_and_send",
+        },
+      } as any);
+      expect(ui.sessionStream.getSnapshot("hugo").turnActive).toBe(true);
+
+      const clickedAtMs = Date.now() - 25;
+      await ui.interruptSession("hugo", "stop-ui-1", undefined, {
+        clientClickedAtMs: clickedAtMs,
+      });
+
+      expect(invoke).toHaveBeenCalledWith(
+        "interrupt",
+        expect.objectContaining({
+          name: "hugo",
+          agentId: "a_hugo",
+          sessionId: "s_hugo",
+          clientMessageId: "stop-ui-1",
+          clientClickedAtMs: clickedAtMs,
+        }),
+      );
+
+      ui.sessionStream.apply({
+        session: "hugo",
+        runtimeSessionId: "s_hugo",
+        op: "queue_snapshot",
+        turnActive: false,
+        observation: {
+          sessionId: "s_hugo",
+          state: "verifiedIdle",
+          owner: "A",
+          revision: 6,
+          steerCapability: "none",
+        },
+      } as any);
+
+      expect(ui.sessionStream.getSnapshot("hugo").turnActive).toBe(false);
+      await Promise.resolve();
+      const stopDiagCalls = invoke.mock.calls.filter(([verb]) => verb === "stop_diag");
+      expect(stopDiagCalls).toHaveLength(1);
+      expect(stopDiagCalls[0]?.[1]).toEqual(
+        expect.objectContaining({
+          clientMessageId: "stop-ui-1",
+          sessionId: "s_hugo",
+          observationOwner: "A",
+          observationRevision: 6,
+        }),
+      );
+      expect(Object.keys(stopDiagCalls[0]?.[1] as object).sort()).toEqual([
+        "clearedAtMs",
+        "clientMessageId",
+        "elapsedMs",
+        "observationOwner",
+        "observationRevision",
+        "sessionId",
+      ]);
+      // Diagnostic failure is swallowed and never fails the UI.
+      expect(ctx.fail).not.toHaveBeenCalled();
+    } finally {
+      ui.dispose();
+    }
+  });
 });

@@ -2663,6 +2663,24 @@ async def test_send_inputs_wakes_immediately_on_send_interrupt(
     )
     sent: list[dict] = []
     sent_event = asyncio.Event()
+    in_wake = asyncio.Event()
+    wake_stats = {"completions": 0, "timeouts": 0}
+    real_wait_for = asyncio.wait_for
+
+    async def deterministic_wait_for(awaitable, timeout):
+        # Prove _send_inputs wakes via the asyncio.Event rather than the 50ms poll timeout.
+        if timeout == 0.05:
+            in_wake.set()
+            try:
+                result = await real_wait_for(awaitable, timeout=2.0)
+                wake_stats["completions"] += 1
+                return result
+            except asyncio.TimeoutError:
+                wake_stats["timeouts"] += 1
+                raise
+        return await real_wait_for(awaitable, timeout=timeout)
+
+    monkeypatch.setattr(observe.asyncio, "wait_for", deterministic_wait_for)
 
     class Socket:
         async def send_json(self, frame):
@@ -2671,8 +2689,7 @@ async def test_send_inputs_wakes_immediately_on_send_interrupt(
 
     sender = asyncio.create_task(reader._send_inputs(Socket()))
     try:
-        await asyncio.sleep(0.005)
-        started = time.monotonic()
+        await real_wait_for(in_wake.wait(), timeout=1.0)
         worker = threading.Thread(
             target=lambda: reader.send_interrupt(
                 client_message_id="int-wake",
@@ -2681,14 +2698,54 @@ async def test_send_inputs_wakes_immediately_on_send_interrupt(
         )
         worker.start()
         worker.join(timeout=1.0)
-        await asyncio.wait_for(sent_event.wait(), timeout=0.02)
-        elapsed = time.monotonic() - started
-        assert elapsed < 0.02
+        await real_wait_for(sent_event.wait(), timeout=1.0)
+        assert wake_stats["timeouts"] == 0
+        assert wake_stats["completions"] >= 1
         assert [frame["t"] for frame in sent] == ["interrupt"]
         assert sent[0]["clientMessageId"] == "int-wake"
     finally:
         reader.stop()
-        await asyncio.wait_for(sender, timeout=1.0)
+        await real_wait_for(sender, timeout=1.0)
+
+
+def test_requeue_pending_inputs_preserves_interrupt_priority_over_ordinary_retries(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    reader = ObserveReader(
+        "http://localhost:19999",
+        {},
+        "otto",
+        expected_agent_id="a_otto",
+        expected_session_id="s_otto",
+    )
+    reader.send_input("first", client_message_id="input-1")
+    popped = reader._input_queue.get_nowait()
+    assert popped is not None and popped["clientMessageId"] == "input-1"
+    reader._queued_input_ids.discard("input-1")
+    # Stop sits in _input_queue while popped input-1 is missing from _input_queue.
+    reader.send_interrupt(client_message_id="int-requeue", agent_id="a_otto")
+
+    reader._requeue_pending_inputs()
+
+    first = reader._input_queue.get_nowait()
+    second = reader._input_queue.get_nowait()
+    assert first is not None and first["t"] == "interrupt"
+    assert first["clientMessageId"] == "int-requeue"
+    assert second is not None and second["clientMessageId"] == "input-1"
+
+    # Also when both frames were popped (dropped socket) and requeued together.
+    reader.send_input("third", client_message_id="input-2")
+    reader._input_queue.get_nowait()
+    reader._queued_input_ids.clear()
+    reader._requeue_pending_inputs()
+    ordered = [
+        reader._input_queue.get_nowait()["clientMessageId"],
+        reader._input_queue.get_nowait()["clientMessageId"],
+        reader._input_queue.get_nowait()["clientMessageId"],
+    ]
+    assert ordered[0] == "int-requeue"
+    assert set(ordered[1:]) == {"input-1", "input-2"}
 
 
 # --- Evidence-only provenance extension (Paul m_bacf848f / m_647f2264):
@@ -3211,3 +3268,185 @@ def test_input_ack_tags_terminal_receipt_only_when_completed() -> None:
     assert "terminalReceiptOnly" not in transitions[0]
     assert transitions[1]["command"]["commandId"] == "cmd-completed"
     assert transitions[1]["terminalReceiptOnly"] is True
+
+
+def test_stop_diag_observe_emits_ws_send_ack_receipt_and_single_verified_idle(
+    monkeypatch, tmp_path
+) -> None:
+    import hashlib
+
+    monkeypatch.delenv("LENS_NEXUS_STOP_DIAG_LOG", raising=False)
+    monkeypatch.delenv("NEXUS_LAB_ROOT", raising=False)
+    monkeypatch.setenv("LENS_DATA_HOME", str(tmp_path))
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+
+    reader = ObserveReader(
+        "http://localhost:19999",
+        {},
+        "otto",
+        expected_agent_id="a_otto",
+        expected_session_id="s_otto",
+    )
+    reader.send_interrupt(client_message_id="stop-obs-1", agent_id="a_otto")
+    reader._input_queue.put(None)
+
+    class Socket:
+        async def send_json(self, _payload):
+            pass
+
+    asyncio.run(reader._send_inputs(Socket()))
+    _feed(
+        reader,
+        {
+            "t": "interrupt.ack",
+            "sessionId": "s_otto",
+            "clientMessageId": "stop-obs-1",
+            "interrupted": True,
+        },
+    )
+    receipt = _terminal_receipt("harness.interrupt", "stop-obs-1")
+    receipt.update({"commandId": "cmd_obs_1", "revision": 4, "seq": 9})
+    _feed(reader, receipt)
+
+    # Active snapshot first, then two verifiedIdle snapshots -> only first idle emits.
+    _feed(
+        reader,
+        {
+            "t": "queue.snapshot",
+            "target": "otto",
+            "sessionId": "s_otto",
+            "turnActive": True,
+            "steerCapability": "interrupt_and_send",
+            "seq": 10,
+            "revision": 4,
+            "commands": [],
+            "observation": {
+                "sessionId": "s_otto",
+                "state": "nativeOpen",
+                "owner": "A",
+                "revision": 4,
+                "steerCapability": "interrupt_and_send",
+            },
+        },
+    )
+    assert reader.turn_active is True
+
+    for seq, rev in ((11, 5), (12, 6)):
+        _feed(
+            reader,
+            {
+                "t": "queue.snapshot",
+                "target": "otto",
+                "sessionId": "s_otto",
+                "turnActive": False,
+                "steerCapability": "none",
+                "seq": seq,
+                "revision": rev,
+                "commands": [],
+                "observation": {
+                    "sessionId": "s_otto",
+                    "state": "verifiedIdle",
+                    "owner": "A",
+                    "revision": rev,
+                    "steerCapability": "none",
+                },
+            },
+        )
+    assert reader.turn_active is False
+
+    diag_file = tmp_path / "logs" / "nexus-stop-diag.jsonl"
+    assert diag_file.is_file()
+    rows = [json.loads(line) for line in diag_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert [r["phase"] for r in rows] == [
+        "ws_send",
+        "ack_receive",
+        "receipt_receive",
+        "verified_idle",
+    ]
+    expected_stop_id = hashlib.sha256(b"stop-obs-1").hexdigest()[:16]
+    assert all(r["event"] == "t937_stop_diag" for r in rows)
+    assert all(r["clientMessageId"] == "stop-obs-1" for r in rows)
+    assert all(r["stopId"] == expected_stop_id for r in rows)
+    assert rows[1]["ackType"] == "interrupt.ack"
+    assert rows[1]["interrupted"] is True
+    assert rows[2]["commandId"] == "cmd_obs_1"
+    assert rows[2]["state"] == "completed"
+    assert rows[3]["state"] == "verifiedIdle"
+    assert rows[3]["owner"] == "A"
+    assert rows[3]["revision"] == 5
+    assert rows[3]["seq"] == 11
+    assert rows[3]["turnActive"] is False
+
+
+def test_stop_diag_swallows_io_errors_and_strips_secrets(
+    monkeypatch, tmp_path
+) -> None:
+    from lens_nexus_plugin import stop_diagnostics
+
+    diag_file = tmp_path / "stop-diag.jsonl"
+    monkeypatch.setenv("LENS_NEXUS_STOP_DIAG_LOG", str(diag_file))
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+
+    reader = ObserveReader(
+        "http://localhost:19999",
+        {"Authorization": "Bearer super-secret-token"},
+        "otto",
+        expected_agent_id="a_otto",
+        expected_session_id="s_otto",
+    )
+    reader.send_interrupt(client_message_id="stop-secret-1", agent_id="a_otto")
+    _feed(
+        reader,
+        {
+            "t": "interrupt.err",
+            "sessionId": "s_otto",
+            "clientMessageId": "stop-secret-1",
+            "status": 409,
+            "error": "Bearer super-secret-token prompt=secret-body",
+        },
+    )
+    raw = diag_file.read_text(encoding="utf-8")
+    assert "super-secret-token" not in raw
+    assert "secret-body" not in raw
+    row = json.loads(raw.splitlines()[-1])
+    assert row["phase"] == "ack_receive"
+    assert row["ackType"] == "interrupt.err"
+    assert row["status"] == 409
+    assert row["interrupted"] is False
+
+    # Unwritable path / I/O failure is completely swallowed and never fails Stop.
+    def boom(*_args, **_kwargs):
+        raise PermissionError("disk read-only")
+
+    monkeypatch.setattr(stop_diagnostics, "_write_bounded_line", boom)
+    reader.send_interrupt(client_message_id="stop-io-err", agent_id="a_otto")
+    _feed(
+        reader,
+        {
+            "t": "interrupt.ack",
+            "sessionId": "s_otto",
+            "clientMessageId": "stop-io-err",
+            "interrupted": True,
+        },
+    )
+    assert reader.interrupt_result("stop-io-err")["t"] == "interrupt.ack"
+
+
+def test_stop_diag_rotates_bounded_file(monkeypatch, tmp_path) -> None:
+    from lens_nexus_plugin.stop_diagnostics import emit_stop_diag
+
+    diag_file = tmp_path / "nexus-stop-diag.jsonl"
+    monkeypatch.setenv("LENS_NEXUS_STOP_DIAG_LOG", str(diag_file))
+    for i in range(15):
+        emit_stop_diag(
+            "ws_send",
+            client_message_id=f"stop-rot-{i}",
+            session_id="s_otto",
+            max_bytes=512,
+        )
+
+    backup = tmp_path / "nexus-stop-diag.jsonl.1"
+    assert diag_file.is_file()
+    assert backup.is_file()
+    assert diag_file.stat().st_size <= 512
+    assert backup.stat().st_size <= 512

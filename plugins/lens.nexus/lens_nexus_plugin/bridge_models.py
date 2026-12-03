@@ -880,6 +880,9 @@ class NexusInterruptArgs(_ExactSessionMutationArgs):
     input (the visible session Stop). Distinct from steer: no message."""
 
     client_message_id: str | None = Field(default=None, alias="clientMessageId")
+    client_clicked_at_ms: int | float | None = Field(
+        default=None, alias="clientClickedAtMs"
+    )
 
 
 class NexusInterruptResult(_Camel):
@@ -889,6 +892,24 @@ class NexusInterruptResult(_Camel):
     interrupted: bool
     command_id: str | None = Field(default=None, alias="commandId")
     state: Literal["completed"] = "completed"
+
+
+class NexusStopDiagArgs(_Camel):
+    """Diagnostic-only UI turnActive clear marker for T-937."""
+
+    client_message_id: str = Field(alias="clientMessageId")
+    session_id: str | None = Field(default=None, alias="sessionId")
+    node: str | None = None
+    cleared_at_ms: int | float | None = Field(default=None, alias="clearedAtMs")
+    observation_owner: str | None = Field(default=None, alias="observationOwner")
+    observation_revision: int | None = Field(
+        default=None, alias="observationRevision"
+    )
+    elapsed_ms: int | float | None = Field(default=None, alias="elapsedMs")
+
+
+class NexusStopDiagResult(_Camel):
+    recorded: bool = True
 
 
 class NexusQueueExpectedRevision(_Camel):

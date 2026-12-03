@@ -2157,6 +2157,7 @@ function makeLiveConversation(ui: NexusUi) {
                 // without replacement input. Agent-session lanes ONLY —
                 // thread/DM never gain a wired stop.
                 onStop: async () => {
+                  const clientClickedAtMs = Date.now();
                   requireSendReady();
                   const clientMessageId = ui.createSessionMessageId(target);
                   try {
@@ -2164,6 +2165,7 @@ function makeLiveConversation(ui: NexusUi) {
                       target,
                       clientMessageId,
                       sessionAuthority,
+                      { clientClickedAtMs },
                     );
                   } catch (error) {
                     ui.ctx.fail(`nexus.interrupt(${target})`, error);

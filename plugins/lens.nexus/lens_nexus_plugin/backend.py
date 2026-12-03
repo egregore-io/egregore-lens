@@ -203,6 +203,8 @@ from lens_nexus_plugin.bridge_models import (
     NexusSessionTranscriptArgs,
     NexusInterruptArgs,
     NexusInterruptResult,
+    NexusStopDiagArgs,
+    NexusStopDiagResult,
     NexusSteerArgs,
     NexusSteerResult,
     NexusRegisterArgs,
@@ -232,6 +234,7 @@ from lens_nexus_plugin.bridge_models import (
     NexusChannelRosterArgs,
     NexusThreadsResult,
 )
+from .stop_diagnostics import emit_stop_diag
 
 if TYPE_CHECKING:
     from pytauri import AppHandle
@@ -4097,92 +4100,177 @@ class NexusBackend:
         only state == "completed" is terminal success."""
         self._bind_session_stream_emitter(app_handle)
         body_node = getattr(body, "node", None)
-        reader = await self._session_reader(
-            body.name or body.agent_id, body.session_id, body.agent_id,
-            **({"expected_gateway_url": body.expected_gateway_url} if body.expected_gateway_url is not None else {}),
-            **({"expected_node": body_node} if body_node is not None else {}),
-        )
         client_message_id = (
             body.client_message_id or f"interrupt_{uuid.uuid4().hex}"
         )
-        try:
-            reader.send_interrupt(
+        rpc_started_mono = time.monotonic()
+        clicked_at_ms = getattr(body, "client_clicked_at_ms", None)
+        if clicked_at_ms is not None:
+            emit_stop_diag(
+                "ui_click",
                 client_message_id=client_message_id,
-                agent_id=body.agent_id,
+                session_id=body.session_id,
+                node=body_node,
+                ts_ms=clicked_at_ms,
+                recorded_at_ms=int(time.time() * 1000),
             )
-        except RuntimeError as err:
-            raise PluginCommandError(
-                f"Nexus WebStream is not writable for {body.name}: {err}",
-                kind="upstream",
-            ) from err
-        deadline = time.monotonic() + _STEER_TIMEOUT_S
-        ack: dict[str, Any] | None = None
-        receipt: dict[str, Any] | None = None
-        has_waiter = hasattr(reader, "register_interrupt_waiter") and hasattr(
-            reader, "unregister_interrupt_waiter"
+        emit_stop_diag(
+            "backend_receive",
+            client_message_id=client_message_id,
+            session_id=body.session_id,
+            node=body_node,
         )
-        wake_event = asyncio.Event() if has_waiter else None
-        loop = asyncio.get_running_loop() if has_waiter else None
-        if has_waiter:
-            reader.register_interrupt_waiter(client_message_id, loop, wake_event)
+        settled_diag = False
         try:
-            while time.monotonic() < deadline:
-                if wake_event is not None:
-                    wake_event.clear()
-                if ack is None:
-                    ack = reader.interrupt_result(client_message_id)
-                if ack is not None:
-                    self._validate_session_reply(ack, body.session_id, client_message_id, required=ack.get("t") == "interrupt.ack")
-                if ack is not None and ack.get("t") == "interrupt.err":
-                    status = ack.get("status")
-                    raise PluginCommandError(
-                        str(ack.get("error") or "interrupt was rejected"),
-                        kind=(
+            reader = await self._session_reader(
+                body.name or body.agent_id, body.session_id, body.agent_id,
+                **({"expected_gateway_url": body.expected_gateway_url} if body.expected_gateway_url is not None else {}),
+                **({"expected_node": body_node} if body_node is not None else {}),
+            )
+            try:
+                reader.send_interrupt(
+                    client_message_id=client_message_id,
+                    agent_id=body.agent_id,
+                )
+            except RuntimeError as err:
+                raise PluginCommandError(
+                    f"Nexus WebStream is not writable for {body.name}: {err}",
+                    kind="upstream",
+                ) from err
+            deadline = time.monotonic() + _STEER_TIMEOUT_S
+            ack: dict[str, Any] | None = None
+            receipt: dict[str, Any] | None = None
+            has_waiter = hasattr(reader, "register_interrupt_waiter") and hasattr(
+                reader, "unregister_interrupt_waiter"
+            )
+            wake_event = asyncio.Event() if has_waiter else None
+            loop = asyncio.get_running_loop() if has_waiter else None
+            if has_waiter:
+                reader.register_interrupt_waiter(client_message_id, loop, wake_event)
+            try:
+                while time.monotonic() < deadline:
+                    if wake_event is not None:
+                        wake_event.clear()
+                    if ack is None:
+                        ack = reader.interrupt_result(client_message_id)
+                    if ack is not None:
+                        self._validate_session_reply(ack, body.session_id, client_message_id, required=ack.get("t") == "interrupt.ack")
+                    if ack is not None and ack.get("t") == "interrupt.err":
+                        status = ack.get("status")
+                        err_kind = (
                             "not_found"
                             if status == 404
                             else "unsupported"
                             if status in (405, 409, 422)
                             else "upstream"
-                        ),
-                    )
-                candidate = reader.command_receipt(client_message_id)
-                if candidate is not None and candidate.get("state") == "completed":
-                    self._validate_session_reply(candidate, body.session_id, client_message_id, "clientId")
-                    receipt = candidate
-                # Local sessions require BOTH interrupt.ack and the caller-bound
-                # completed command.receipt. Proxied peer interrupts synchronously
-                # await home /api/conversation/interrupt before sending interrupt.ack
-                # and emit no separate command.receipt (Talk-only wire contract).
-                if ack is not None and (receipt is not None or body_node is not None):
-                    return NexusInterruptResult(
-                        sessionId=ack.get("sessionId"),
-                        interrupted=bool(ack.get("interrupted", True)),
-                        commandId=receipt.get("commandId") if receipt is not None else None,
-                    )
-                reader_stop = getattr(reader, "_stop", None)
-                if reader_stop is not None and reader_stop.is_set():
-                    break
-                if wake_event is not None:
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        break
-                    try:
-                        await asyncio.wait_for(
-                            wake_event.wait(),
-                            timeout=min(_COMMAND_POLL_INTERVAL_S, remaining),
                         )
-                    except asyncio.TimeoutError:
-                        pass
-                else:
-                    await asyncio.sleep(_COMMAND_POLL_INTERVAL_S)
-        finally:
-            if has_waiter:
-                reader.unregister_interrupt_waiter(client_message_id, loop, wake_event)
-        raise PluginCommandError(
-            f"Nexus did not confirm the interrupt for {body.name}; retrying "
-            "the same client message id is safe.",
-            kind="upstream",
+                        settled_diag = True
+                        emit_stop_diag(
+                            "rpc_settle",
+                            client_message_id=client_message_id,
+                            session_id=ack.get("sessionId") or body.session_id,
+                            node=body_node,
+                            ack_type="interrupt.err",
+                            status=status if isinstance(status, int) and not isinstance(status, bool) else None,
+                            interrupted=False,
+                            kind=err_kind,
+                            elapsed_ms=(time.monotonic() - rpc_started_mono) * 1000.0,
+                        )
+                        raise PluginCommandError(
+                            str(ack.get("error") or "interrupt was rejected"),
+                            kind=err_kind,
+                        )
+                    candidate = reader.command_receipt(client_message_id)
+                    if candidate is not None and candidate.get("state") == "completed":
+                        self._validate_session_reply(candidate, body.session_id, client_message_id, "clientId")
+                        receipt = candidate
+                    # Local sessions require BOTH interrupt.ack and the caller-bound
+                    # completed command.receipt. Proxied peer interrupts synchronously
+                    # await home /api/conversation/interrupt before sending interrupt.ack
+                    # and emit no separate command.receipt (Talk-only wire contract).
+                    if ack is not None and (receipt is not None or body_node is not None):
+                        command_id = receipt.get("commandId") if receipt is not None else None
+                        interrupted = bool(ack.get("interrupted", True))
+                        settled_diag = True
+                        emit_stop_diag(
+                            "rpc_settle",
+                            client_message_id=client_message_id,
+                            session_id=ack.get("sessionId") or body.session_id,
+                            node=body_node,
+                            command_id=command_id,
+                            state="completed",
+                            interrupted=interrupted,
+                            kind="ok",
+                            elapsed_ms=(time.monotonic() - rpc_started_mono) * 1000.0,
+                        )
+                        return NexusInterruptResult(
+                            sessionId=ack.get("sessionId"),
+                            interrupted=interrupted,
+                            commandId=command_id,
+                        )
+                    reader_stop = getattr(reader, "_stop", None)
+                    if reader_stop is not None and reader_stop.is_set():
+                        break
+                    if wake_event is not None:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            break
+                        try:
+                            await asyncio.wait_for(
+                                wake_event.wait(),
+                                timeout=min(_COMMAND_POLL_INTERVAL_S, remaining),
+                            )
+                        except asyncio.TimeoutError:
+                            pass
+                    else:
+                        await asyncio.sleep(_COMMAND_POLL_INTERVAL_S)
+            finally:
+                if has_waiter:
+                    reader.unregister_interrupt_waiter(client_message_id, loop, wake_event)
+            settled_diag = True
+            emit_stop_diag(
+                "rpc_settle",
+                client_message_id=client_message_id,
+                session_id=body.session_id,
+                node=body_node,
+                interrupted=False,
+                kind="timeout",
+                elapsed_ms=(time.monotonic() - rpc_started_mono) * 1000.0,
+            )
+            raise PluginCommandError(
+                f"Nexus did not confirm the interrupt for {body.name}; retrying "
+                "the same client message id is safe.",
+                kind="upstream",
+            )
+        except BaseException:
+            if not settled_diag:
+                emit_stop_diag(
+                    "rpc_settle",
+                    client_message_id=client_message_id,
+                    session_id=body.session_id,
+                    node=body_node,
+                    interrupted=False,
+                    kind="error",
+                    elapsed_ms=(time.monotonic() - rpc_started_mono) * 1000.0,
+                )
+            raise
+
+    async def stop_diag(
+        self, body: NexusStopDiagArgs, app_handle: "AppHandle"
+    ) -> NexusStopDiagResult:
+        """Diagnostic-only T-937 UI turnActive clear marker. Never throws."""
+        emit_stop_diag(
+            "ui_clear",
+            client_message_id=body.client_message_id,
+            session_id=body.session_id,
+            node=body.node,
+            ts_ms=body.cleared_at_ms,
+            owner=body.observation_owner,
+            revision=body.observation_revision,
+            turn_active=False,
+            elapsed_ms=body.elapsed_ms,
         )
+        return NexusStopDiagResult(recorded=True)
 
     async def queue_mutate(
         self, body: NexusQueueMutationArgs, app_handle: "AppHandle"
@@ -5614,6 +5702,7 @@ def register(host: BackendHost) -> None:
     host.command(backend.inbox_times)
     host.command(backend.steer)
     host.command(backend.interrupt)
+    host.command(backend.stop_diag)
     host.command(backend.queue_mutate)
     host.command(backend.queue_snapshot)
     host.command(backend.reconcile_native_queued)

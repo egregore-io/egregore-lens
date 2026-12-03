@@ -88,7 +88,8 @@ export function ActionBoardRail({
 }: ExtensionRailRenderProps) {
   const counts = useActionBoardCounts();
   const navigation = useNavigation();
-  const activeParams = activeRailPaneParams(contract) ?? activePane.params ?? {};
+  const activeParams =
+    activeRailPaneParams(contract, activePane) ?? activePane?.params ?? {};
   const projectCapability = contract.capabilities.project.available
     ? contract.capabilities.project
     : null;
@@ -340,21 +341,51 @@ function primitiveNavParams(
   return out;
 }
 
+function matchesActiveRailPane(
+  candidate: {
+    paneId?: string;
+    surfaceId?: string;
+    extensionSurfaceId?: string;
+  },
+  activePane: ExtensionRailRenderProps["activePane"] | undefined,
+): boolean {
+  if (!activePane) return false;
+  return (
+    (candidate.paneId !== undefined && candidate.paneId === activePane.id) ||
+    (activePane.id !== undefined && candidate.surfaceId === activePane.id) ||
+    (activePane.surfaceId !== undefined &&
+      (candidate.surfaceId === activePane.surfaceId ||
+        candidate.extensionSurfaceId === activePane.surfaceId)) ||
+    (activePane.extensionSurfaceId !== undefined &&
+      candidate.extensionSurfaceId === activePane.extensionSurfaceId)
+  );
+}
+
 function activeRailPaneParams(
-  contract: RailContract,
+  contract: RailContract | undefined,
+  activePane: ExtensionRailRenderProps["activePane"] | undefined,
 ): PaneParams | undefined {
-  const { composition } = contract;
-  if (composition.kind === "single") return composition.pane.params;
+  const composition = contract?.composition;
+  if (!composition) return undefined;
+  if (composition.kind === "single") {
+    return matchesActiveRailPane(composition.pane, activePane)
+      ? composition.pane.params
+      : undefined;
+  }
   if (composition.kind === "tabs") {
-    const activePane =
+    const matchingPane =
       composition.panes.find(
         (pane) =>
-          pane.paneId === composition.activePaneId ||
-          pane.surfaceId === composition.activePaneId,
-      ) ?? composition.panes[0];
-    return activePane?.params;
+          (pane.paneId === composition.activePaneId ||
+            pane.surfaceId === composition.activePaneId) &&
+          matchesActiveRailPane(pane, activePane),
+      ) ?? composition.panes.find((pane) => matchesActiveRailPane(pane, activePane));
+    return matchingPane?.params;
   }
-  return composition.panes[0]?.params;
+  const matchingPane = composition.panes.find((pane) =>
+    matchesActiveRailPane(pane, activePane),
+  );
+  return matchingPane?.params;
 }
 
 function noopAction() {}

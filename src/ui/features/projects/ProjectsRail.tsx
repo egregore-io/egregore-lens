@@ -28,6 +28,7 @@ import {
   FolderKanban,
   FolderOpen,
   Globe,
+  MessageSquare,
   Network,
   PanelLeftClose,
   Plus,
@@ -131,9 +132,9 @@ export function resolveRailExitAction(
 
 // v27 merged left rail (Iteration 5, B-007..B-070):
 //   - Expanded: ONE merged column (project switcher + search + collapse header,
-//     4 primary destinations, contextual middle bands OR default Nexus Agents ->
-//     Channels -> folded Agent sessions -> Workspace doors, sticky footer with
-//     generic footer plugin seat + Settings). No second spine bar beside it!
+//     5 primary destinations matching the spine, contextual middle bands OR default
+//     Nexus Agents -> Channels -> folded Agent sessions -> Workspace doors, sticky footer
+//     with generic footer plugin seat + Settings). No second spine bar beside it!
 //   - Collapsed: 48px icon spine with v27's 8 ordered controls + hover peeks.
 
 export function ProjectsRail({
@@ -276,6 +277,11 @@ export function ProjectsRail({
       { section: "accounts" },
       { chrome: "main", slot: "main", title: "CLI Manager" },
     );
+  };
+
+  const openChat = () => {
+    finishNarrowNav();
+    rail.focusActiveOrLatestChat();
   };
 
   const openPluginsCatalog = () => {
@@ -690,10 +696,7 @@ export function ProjectsRail({
           renderPeek={(domain) => (
             <div className="lens-rail-peek">{renderPeekDomain(domain)}</div>
           )}
-          onOpenChat={() => {
-            finishNarrowNav();
-            rail.focusActiveOrLatestChat();
-          }}
+          onOpenChat={openChat}
           onNewChat={() => {
             finishNarrowNav();
             rail.startNewChat(null);
@@ -799,7 +802,7 @@ export function ProjectsRail({
             </button>
           </div>
 
-          {/* Primary destinations: Projects · Nexus · Action Board · Plugins */}
+          {/* Primary destinations: Projects · Chat · Nexus · Action Board · Plugins */}
           <nav className="lens-rl-nav" aria-label="Primary">
             <ProjectsNeedsBadge
               homePaneId={rail.projectsHomeActive ? activeMainSurfaceId : null}
@@ -838,6 +841,20 @@ export function ProjectsRail({
                 </button>
               )}
             </ProjectsNeedsBadge>
+            <button
+              type="button"
+              className={`lens-rl-row lens-rl-nav-row${
+                chatActive ? " is-active" : ""
+              }`}
+              aria-current={chatActive ? "page" : undefined}
+              onClick={openChat}
+            >
+              <MessageSquare
+                className="lens-rail-icon-sm"
+                aria-hidden="true"
+              />
+              <span className="lens-rl-row-txt">Chat</span>
+            </button>
             {nexusAvailable ? (
               <button
                 type="button"

@@ -273,6 +273,65 @@ describe("ProjectsRail v27 merged rail and 48px spine contract", () => {
     expect(railModel.current.openAppPane).toHaveBeenCalledWith("agents");
   });
 
+  it("renders Chat in the merged primary nav and navigates back to chat when an extension rail like Action Board takes over", () => {
+    const extensionSlot = {
+      activePane: {
+        active: true,
+        chrome: "main",
+        extensionId: "lens.action-board",
+        extensionSurfaceId: "action-board",
+        id: "extension:lens.action-board:action-board",
+        kind: "extension",
+        slot: "main",
+        surfaceId: "action-board",
+        title: "Action Board",
+      },
+      id: "extension:lens.action-board:action-board-rail",
+      label: "Action Board",
+      ownerId: "lens.action-board",
+      ownerKind: "extension",
+      Render: () => <div data-testid="action-board-takeover">Action Board rail</div>,
+    } as ProjectRailSlotContribution;
+
+    railModel.current = makeRailModel({
+      activeRailRender: extensionSlot.Render,
+      activeRailSlot: extensionSlot,
+    });
+    layoutPort.current = makeLayoutPort({
+      id: "extension:lens.action-board:action-board:main",
+      kind: "extension",
+      extensionId: "lens.action-board",
+      extensionSurfaceId: "action-board",
+      regionAffinity: "main",
+      title: "Action Board",
+    });
+
+    const { getByRole, getByTestId, queryByText, rerender } = render(<ProjectsRail />);
+
+    expect(getByTestId("action-board-takeover")).toBeTruthy();
+    expect(queryByText("Agent sessions")).toBeNull();
+
+    const primaryNav = getByRole("navigation", { name: "Primary" });
+    const navLabels = Array.from(primaryNav.querySelectorAll("button")).map((btn) =>
+      btn.textContent?.trim(),
+    );
+    expect(navLabels.slice(0, 2)).toEqual(["Projects", "Chat"]);
+    expect(navLabels[navLabels.length - 1]).toBe("Plugins");
+
+    const chatBtn = getByRole("button", { name: "Chat" });
+    expect(chatBtn.getAttribute("aria-current")).toBeNull();
+    fireEvent.click(chatBtn);
+    expect(railModel.current.focusActiveOrLatestChat).toHaveBeenCalledTimes(1);
+
+    railModel.current = makeRailModel();
+    layoutPort.current = makeLayoutPort();
+    rerender(<ProjectsRail />);
+
+    const activeChatBtn = getByRole("button", { name: "Chat" });
+    expect(activeChatBtn.getAttribute("aria-current")).toBe("page");
+    expect(activeChatBtn.classList.contains("is-active")).toBe(true);
+  });
+
   it("seats a contextual takeover rail inside the merged rail while keeping primary nav and sticky footer", () => {
     railModel.current = makeRailModel({
       activeRailRender: () => <div data-testid="takeover-slot">Slot</div>,

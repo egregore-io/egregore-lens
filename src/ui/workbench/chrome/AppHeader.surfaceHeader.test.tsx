@@ -23,6 +23,7 @@ import { SettingsProvider } from "@/stores/workbench/appChrome";
 import { WindowStoreProvider } from "@/stores/workbench/windows";
 import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
+import { markNavDriven } from "@/ui/workbench/contracts/conformanceGate";
 import { AppHeader } from "./AppHeader";
 
 type Probe = {
@@ -273,3 +274,53 @@ describe("C36 descriptor through AppHeader", () => {
     expect(firstDispose).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("T-883: a split main keeps its panes' row buttons pressable", () => {
+  it("makes the header band over a split main no window-drag area; a lone main keeps it", async () => {
+    const extension = registerBundledExtension(
+      { id: "lens.t883.split", name: "T883", description: "d", status: "installed", Icon },
+      (host) => {
+        host.surfaces.register({
+          id: "chat",
+          label: "Chat",
+          description: "d",
+          preferredChrome: "main",
+          preferredSlot: "main",
+          headerInset: "offset",
+          Render: () => <div>chat body</div>,
+        });
+      },
+      { source: "manifest" },
+    );
+    registered.push(extension);
+    let probe: Probe | null = null;
+    const view = render(
+      <Shell onProbe={(next) => { probe = next; }}>
+        <AppHeader />
+      </Shell>,
+    );
+    const strip = () => view.container.querySelector(".lens-header-main-strip") as HTMLElement;
+    const [first] = buildExtensionSurfaceOpenInputs({
+      extensionId: extension.id,
+      surfaceId: "chat",
+      params: { target: "bea" },
+      regionAffinity: "main",
+    });
+    let firstId = "";
+    act(() => { firstId = probe!.layout.openSurface({ ...first!, navProvenance: markNavDriven("to") }); });
+    // Alone in main the row is seated in the header: the band stays a drag area.
+    await waitFor(() => expect(strip().hasAttribute("data-no-drag")).toBe(false));
+    const [second] = buildExtensionSurfaceOpenInputs({
+      extensionId: extension.id,
+      surfaceId: "chat",
+      params: { target: "trisha" },
+      regionAffinity: "main",
+    });
+    act(() => { probe!.layout.splitSurface(firstId, "row", { ...second!, regionAffinity: "main" }); });
+    // Split, each pane's own row sits under the band: it must not be a drag
+    // region (Electron takes presses in one before the page sees them).
+    await waitFor(() => expect(strip().getAttribute("data-main-split")).toBe("true"));
+    expect(strip().hasAttribute("data-no-drag")).toBe(true);
+  });
+});
+

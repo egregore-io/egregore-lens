@@ -1646,6 +1646,127 @@ describe("conversation", () => {
     expect((clientMessageId as string).length).toBeGreaterThan(0);
   });
 
+  it("keeps session Stop beside Send while a draft waits, and Send still queues it (T-963)", async () => {
+    const { ctx, bound, emitEvent, invoke } = fakeCtx({
+      responses: {
+        ...CONNECTED,
+        observe_tail: {
+          events: [],
+          live: true,
+          turnActive: false,
+          queue: {
+            target: "hugo",
+            sessionId: "s_475",
+            turnActive: false,
+            steerCapability: "interrupt_and_send",
+            seq: 3,
+            revision: 3,
+            commands: [],
+          },
+        },
+        interrupt: {
+          sessionId: "s_475",
+          interrupted: true,
+          commandId: "cmd_9",
+          state: "completed",
+        },
+        prompt: { ok: true },
+      },
+      identity: { name: "Earl Tan" },
+    });
+    plugin.activate(ctx);
+    const Conversation = bound.surfaces.get("nexus-conversation")!;
+    render(
+      <Conversation
+        params={{ mode: "session", target: "hugo", view: "chat" }}
+        updateParams={() => {}}
+        active
+      />,
+    );
+
+    const input = (await screen.findByRole("textbox")) as HTMLTextAreaElement;
+    emitEvent(
+      "session-stream",
+      exactHugoStreamMutation({
+        op: "turn_active",
+        turnActive: true,
+        sourceEventId: "ws-turn-active",
+      }),
+    );
+    await composerStop();
+    fireEvent.change(input, { target: { value: "pasted next input" } });
+
+    const send = screen.getByRole("button", { name: "Send" });
+    const stop = await composerStop();
+    expect(stop.classList.contains("lens-composer-send")).toBe(true);
+    expect(send).not.toBe(stop);
+
+    fireEvent.click(stop);
+    await waitFor(() =>
+      expect(
+        invoke.mock.calls.filter(([verb]) => verb === "interrupt"),
+      ).toHaveLength(1),
+    );
+    expect(invoke.mock.calls.find(([verb]) => verb === "interrupt")).toEqual([
+      "interrupt",
+      {
+        name: "hugo",
+        agentId: "a1",
+        sessionId: "s_475",
+        expectedGatewayUrl: "http://g",
+        clientMessageId: expect.any(String),
+        clientClickedAtMs: expect.any(Number),
+      },
+    ]);
+    expect(input.value).toBe("pasted next input");
+    expect(invoke.mock.calls.filter(([verb]) => verb === "prompt")).toHaveLength(0);
+
+    // A second Stop is a fresh request with its own clientMessageId.
+    await waitFor(() =>
+      expect((stop as HTMLButtonElement).disabled).toBe(false),
+    );
+    fireEvent.click(await composerStop());
+    await waitFor(() =>
+      expect(
+        invoke.mock.calls.filter(([verb]) => verb === "interrupt"),
+      ).toHaveLength(2),
+    );
+    const stopIds = invoke.mock.calls
+      .filter(([verb]) => verb === "interrupt")
+      .map(([, args]) => (args as { clientMessageId: string }).clientMessageId);
+    expect(new Set(stopIds).size).toBe(2);
+
+    await waitFor(() =>
+      expect(
+        (screen.getByRole("button", { name: "Send" }) as HTMLButtonElement)
+          .disabled,
+      ).toBe(false),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(
+        invoke.mock.calls.filter(([verb]) => verb === "prompt"),
+      ).toHaveLength(1),
+    );
+    expect(invoke.mock.calls.find(([verb]) => verb === "prompt")).toEqual([
+      "prompt",
+      {
+        name: "hugo",
+        agentId: "a1",
+        sessionId: "s_475",
+        message: "pasted next input",
+        expectedGatewayUrl: "http://g",
+        clientMessageId: expect.stringMatching(/^lens:nexus:hugo:/),
+      },
+    ]);
+    expect(
+      invoke.mock.calls.filter(
+        ([verb]) => verb === "steer" || verb === "interrupt",
+      ),
+    ).toHaveLength(2);
+    expect(input.value).toBe("");
+  });
+
   it("thread surface paints no wired Stop (LP11 scope guard)", async () => {
     const { ctx, bound, invoke } = fakeCtx({
       responses: { ...CONNECTED },

@@ -668,7 +668,16 @@ export function AppHeader() {
           </TitlebarPortal>
         </div>
 
-        <div className="lens-header-main-strip">
+        <div
+          className="lens-header-main-strip"
+          // T-883 (Earl): with the main split, each pane's own row sits in
+          // this band. The header is a window drag region, which takes every
+          // press before the page sees it, so the panes' buttons (⋯ and the
+          // rest) were dead. Split, this strip is no drag area and lets
+          // presses through to the pane rows.
+          data-main-split={mainSplit ? "true" : undefined}
+          data-no-drag={mainSplit ? "" : undefined}
+        >
           {mainSeated && mainSurface ? (
             <div
               className="lens-header-frame-seat"

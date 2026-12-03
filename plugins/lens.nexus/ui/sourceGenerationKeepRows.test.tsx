@@ -250,3 +250,35 @@ it("Bob's control 3: a reopen during the hold starts no kept-cache restore and s
   again();
   release();
 });
+
+it("Bob's control 4: g1 -> g2 observe -> g3 observe; store notifications carrying g1 or g2 never lift the hold", async () => {
+  const { state, calls, ui } = make();
+  const { key, release } = await hydrate(ui);
+  state.cached = true;
+  state.observeGeneration = "g2";
+  await ui.refreshSessionDelta("one", authority).catch(() => undefined);
+  state.observeGeneration = "g3";
+  await ui.refreshSessionDelta("one", authority).catch(() => undefined);
+  expect(rows(ui, key)).toEqual([]);
+  const historyBefore = calls("session_transcript");
+  const cachedBefore = calls("session_transcript_cached");
+  // An unrelated store notification still carrying the original witness g1.
+  await ui.store.refresh();
+  await ui.refreshSessionDelta("one", authority).catch(() => undefined);
+  await ui.restoreKeptSession("one", authority);
+  expect(rows(ui, key)).toEqual([]);
+  // A status for the superseded observation g2 is fenced too.
+  state.statusGeneration = "g2";
+  await ui.store.refresh();
+  await ui.refreshSessionDelta("one", authority).catch(() => undefined);
+  await ui.restoreKeptSession("one", authority);
+  expect(rows(ui, key)).toEqual([]);
+  // Nothing was admitted while held: no history read and no kept-cache restore reached the backend.
+  expect(calls("session_transcript")).toBe(historyBefore);
+  expect(calls("session_transcript_cached")).toBe(cachedBefore);
+  // Only the status proving the current generation g3 (same viewer) releases it; the poll refills.
+  state.statusGeneration = "g3";
+  await ui.store.refresh();
+  await vi.waitFor(() => expect(rows(ui, key)).toEqual(expect.arrayContaining(HELD)), { timeout: 8_000, interval: 50 });
+  release();
+}, 15_000);

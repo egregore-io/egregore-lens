@@ -467,7 +467,10 @@ export class NexusUi {
    * viewer, with the generation it replaced and the Gateway it came from. While set, no
    * session read or kept-cache restore settles. A status for it ends the wait; a status for
    * any newer generation, another Gateway, or a login supersedes it (no old rows return). */
-  private awaitingGenerationProof: { generation: string; previous: string | null; gateway: string | null } | null = null;
+  private awaitingGenerationProof: { generation: string; witness: string | null; gateway: string | null } | null = null;
+  /** T-967: generations observed in reads that were superseded before any status proved them.
+   * They never lift a hold and never settle a read. Bounded. */
+  private readonly fencedGenerations = new Set<string>();
   private readonly observedLiveAnchors = new Map<
     string,
     { tailRevision: string; toolIds: ReadonlySet<string>; userIds: ReadonlySet<string> }
@@ -732,8 +735,9 @@ export class NexusUi {
     // T-967: while a generation that arrived ahead of its status awaits proof, NO session read
     // settles (whether or not its result names a generation): the poll re-reads once status
     // proves the viewer, so nothing read now lands in the previous viewer's lanes.
-    if (this.awaitingGenerationProof !== null && (typeof source !== "string" ||
-      source === this.awaitingGenerationProof.generation || source === this.awaitingGenerationProof.previous)) {
+    if ((typeof source === "string" && this.fencedGenerations.has(source)) ||
+      (this.awaitingGenerationProof !== null && (typeof source !== "string" ||
+        source === this.awaitingGenerationProof.generation || source === this.awaitingGenerationProof.witness))) {
       throw new Error("Session authentication source changed during read");
     }
     if (typeof source === "string" && source.length > 0) {
@@ -755,7 +759,7 @@ export class NexusUi {
             // generation rotated. Retire every in-flight read, keep the rows, re-read.
             this.retireSessionReadsKeepRows();
             // A proven newer generation supersedes any earlier one still awaiting proof.
-            this.awaitingGenerationProof = null;
+            this.releaseGenerationHold(source);
           } else {
             // Not (yet) proven for this generation: hide every lane now (the kept cache and the
             // Gateway history are untouched) and wait for status. Same proven viewer: the poll
@@ -765,10 +769,14 @@ export class NexusUi {
             // A backend whose status advertises no generation can never prove one: the lanes
             // are cleared (base behaviour) and reads continue. Otherwise wait for the proof.
             if (published?.sourceGeneration?.trim()) {
+              const held = this.awaitingGenerationProof;
+              // A further unproved generation during a hold: fence the one it replaces, and keep
+              // the ORIGINAL published witness and Gateway (they are what the hold is against).
+              if (held !== null) this.fenceGeneration(held.generation);
               this.awaitingGenerationProof = {
                 generation: source,
-                previous: this.sessionSourceGeneration,
-                gateway: published.gatewayUrl ?? null,
+                witness: held ? held.witness : published.sourceGeneration.trim(),
+                gateway: held ? held.gateway : published.gatewayUrl ?? null,
               };
               concealed = true;
               void this.store.refresh();
@@ -1032,16 +1040,17 @@ export class NexusUi {
       // has already kept (same proven viewer) or cleared (otherwise) the lanes; re-read them.
       const pending = this.awaitingGenerationProof;
       if (pending !== null && status?.connected === true) {
-        // Proved (status names the awaited generation), or superseded (a newer generation or
-        // another Gateway was published): the wait ends either way. Lanes were hidden at the
-        // rotation and the epoch path above decided keep/clear for the published viewer, so no
-        // old row comes back; the poll re-reads under what is now published. A late status for
-        // the generation it replaced keeps waiting.
-        const superseded = status.gatewayUrl !== pending.gateway ||
-          (nextSourceGeneration !== "" && nextSourceGeneration !== pending.generation &&
-            nextSourceGeneration !== pending.previous);
-        if (nextSourceGeneration === pending.generation || superseded) {
-          this.awaitingGenerationProof = null;
+        // Only a status that proves its own CURRENT generation ends the hold: the awaited one, a
+        // newer one never observed, or another Gateway. The original witness (g1) and every
+        // fenced observation (g2, ...) keep waiting, so an ordinary store notification that still
+        // carries them cannot lift it. Lanes were hidden at the rotation and the epoch path above
+        // decided keep/clear for the published viewer, so no old row returns; the poll re-reads.
+        const releases = status.gatewayUrl !== pending.gateway || (
+          nextSourceGeneration !== "" &&
+          nextSourceGeneration !== pending.witness &&
+          !this.fencedGenerations.has(nextSourceGeneration));
+        if (releases) {
+          this.releaseGenerationHold(nextSourceGeneration);
           this.scheduleGatewayHistoryPoll();
         }
       }
@@ -2569,7 +2578,7 @@ export class NexusUi {
     this.clearKeptSessions();
     this.channelLanes.clear();
     // A login replaces the source: an earlier generation still awaiting proof is retired.
-    this.awaitingGenerationProof = null;
+    this.releaseGenerationHold(null);
     const epoch = this.sessionSourceEpoch;
     this.sessionSourceGeneration = null;
     this.sessionStream.invalidateCallerCorrelations();
@@ -3034,6 +3043,22 @@ export class NexusUi {
     this.startSubmissionRecovery(target, authority);
     this.restoreKeptSession(target, authority);
     return this.refreshSessionDelta(target, authority);
+  }
+
+  /** T-967: end a generation hold. The awaited generation is fenced unless it is the one proved. */
+  private releaseGenerationHold(proved: string | null): void {
+    const held = this.awaitingGenerationProof;
+    this.awaitingGenerationProof = null;
+    if (held !== null && held.generation !== proved) this.fenceGeneration(held.generation);
+  }
+
+  private fenceGeneration(generation: string): void {
+    this.fencedGenerations.add(generation);
+    while (this.fencedGenerations.size > 16) {
+      const oldest = this.fencedGenerations.values().next().value;
+      if (oldest === undefined) break;
+      this.fencedGenerations.delete(oldest);
+    }
   }
 
   /** Retire in-flight history reads and tail tokens; rows, cursors and kept caches stay. */

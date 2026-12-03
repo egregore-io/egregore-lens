@@ -562,13 +562,12 @@ and mounted idle-loss/draft/recovery checks.
 
 ### Agent job-role metadata merge patch (T-646)
 
-`nexus.agent_set_job_role` and `AgentsResource.set_job_role` address an agent
-strictly by durable `agentId` and write a narrow recursive merge patch to
-`PUT /api/v1/agents/:agentId/metadata`:
-`{"metadata": {"lens": {"jobRole": "<roleId>"}}}` to assign or
-`{"metadata": {"lens": {"jobRole": null}}}` to clear. Lens never fetches and
+`nexus.set_agent_job_role` addresses an agent strictly by durable `agentId`
+and writes a narrow recursive merge patch to `PATCH /api/v1/agents/:agentId/metadata`:
+`{"metadata": {"role": "<roleId>"}}` to assign or
+`{"metadata": {"role": null}}` to clear. Lens never fetches and
 rewrites the full metadata bag, so sibling metadata keys (including launch
-tags) are preserved by the daemon's recursive merge. Pairing requires a Gateway
+tags under `metadata.lens.*`) are preserved by the daemon's recursive merge. Pairing requires a Gateway
 build that forwards recursive metadata merges (do not ship this Lens write
 shape against an older replacement-semantics Gateway). Enforcement:
 `test_agent_job_role.py`, `jobRolesSettings.test.ts`,

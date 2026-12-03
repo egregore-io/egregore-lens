@@ -222,7 +222,7 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
   [C32](./nexus-python-client-boundary.md#agent-job-role-metadata-merge-patch-t-646):
   configurable agent job roles write/clear strictly by durable `agentId` using
   the narrow `PATCH /api/v1/agents/:agentId/metadata` recursive merge patch
-  (`{"metadata": {"lens": {"jobRole": "<id>" | null}}}`), preserving sibling
+  (`{"metadata": {"role": "<id>" | null}}`), preserving sibling
   metadata (requires a paired recursive-merge Gateway; do not ship against a
   replacement-semantics Gateway). Retired role IDs stop before display-label
   fallback so recreating a label never silently reassigns existing agents, and

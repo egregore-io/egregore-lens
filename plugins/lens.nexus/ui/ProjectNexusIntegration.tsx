@@ -75,7 +75,12 @@ import {
   type NexusThread,
   type NexusRuntime,
 } from "./model";
-import { agentAttentionEndpoint, useLaneWaitingCount } from "./laneAttention";
+import {
+  agentAttentionEndpoint,
+  laneWaitingCount,
+  subscribeLaneAttention,
+  useLaneWaitingCount,
+} from "./laneAttention";
 import { AgentWaitingMark } from "./shared";
 import {
   avatarForMember,
@@ -494,6 +499,14 @@ export function projectNexusFleetRows(
           snapshot,
           compactionSource,
         );
+        const waiting =
+          currentRoster &&
+          laneWaitingCount(agentAttentionEndpoint(resolution.gatewayUrl, member)) > 0;
+        const activity = waiting
+          ? ("waiting" as const)
+          : currentRoster && member.presence === "busy"
+            ? ("working" as const)
+            : undefined;
         return {
           linkId: link.id,
           label: member.name,
@@ -501,7 +514,7 @@ export function projectNexusFleetRows(
           ...(member.agentId ? { agentId: member.agentId } : {}),
           ...(member.sessionId ? { sessionId: member.sessionId } : {}),
           ...(subagents.length > 0 ? { subagents } : {}),
-          ...(currentRoster && member.presence === "busy" ? { activity: "working" as const } : {}),
+          ...(activity ? { activity } : {}),
           ...(currentRoster && member.currentWork?.trim() ? { currentWork: member.currentWork.trim() } : {}),
           ...(compacting ? { compacting } : {}),
           ...(member.jobRole?.trim() ? { jobRole: member.jobRole.trim() } : {}),
@@ -667,11 +680,12 @@ export function createProjectNexusIntegrationBinding(
       getSnapshot: (links) => projectNexusFleetRows(links, ui.store.getSnapshot(), ui),
       subscribe: (listener) => {
         const unsubStore = ui.store.subscribe(listener);
-        if (!ui.sessionStream) return unsubStore;
-        const unsubStream = ui.sessionStream.subscribe(listener);
+        const unsubAttention = subscribeLaneAttention(listener);
+        const unsubStream = ui.sessionStream?.subscribe(listener);
         return () => {
           unsubStore();
-          unsubStream();
+          unsubAttention();
+          unsubStream?.();
         };
       },
       refresh: async (links) => {

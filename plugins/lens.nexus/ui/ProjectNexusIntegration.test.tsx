@@ -1727,6 +1727,43 @@ describe("Nexus project integration: fleet source", () => {
       expect(setAgentJobRole).toHaveBeenCalledWith("a_ada", "reviewer", GATEWAY);
     });
   });
+
+  it("reports activity='waiting' on fleet rows from live lane attention and notifies fleet subscribers (C-014)", () => {
+    const ada = member({
+      agentId: "a_ada",
+      name: "ada",
+      sessionId: "s1",
+      presence: "busy",
+    });
+    const ui = fakeUi({ members: [ada], sourceEpoch: 1, rosterEpoch: 1 });
+    const binding = createProjectNexusIntegrationBinding(ui);
+    const links = [agentLink("a_ada")];
+    const listener = vi.fn();
+    const unsub = binding.fleet!.subscribe(listener);
+
+    try {
+      expect(binding.fleet!.getSnapshot(links)?.[0]?.activity).toBe("working");
+
+      const settle = reportLaneAttention(agentAttentionEndpoint(GATEWAY, ada)!, "waiting", 1);
+      try {
+        expect(listener).toHaveBeenCalledTimes(1);
+        expect(binding.fleet!.getSnapshot(links)?.[0]?.activity).toBe("waiting");
+
+        // Failed roster refresh must not report live waiting activity.
+        const staleBinding = createProjectNexusIntegrationBinding(
+          fakeUi({ members: [ada], errors: { members: "roster unavailable" } }),
+        );
+        expect(staleBinding.fleet!.getSnapshot(links)?.[0]?.activity).toBeUndefined();
+      } finally {
+        settle();
+      }
+
+      expect(listener).toHaveBeenCalledTimes(2);
+      expect(binding.fleet!.getSnapshot(links)?.[0]?.activity).toBe("working");
+    } finally {
+      unsub();
+    }
+  });
 });
 
 describe("Nexus project integration: manifest entry", () => {

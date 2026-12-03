@@ -1,4 +1,4 @@
-"""Contract tests for metadata.lens.jobRole plumbing and set_agent_job_role RPC."""
+"""Contract tests for neutral metadata.role plumbing and set_agent_job_role RPC."""
 
 from __future__ import annotations
 
@@ -118,11 +118,12 @@ def test_members_and_agent_show_read_job_role_without_touching_auth_role(monkeyp
                 200,
                 json={
                     "metadata": {
+                        "role": "  builder-ui  ",
                         "lens": {
                             "project": "egregore-lens",
                             "role": "ui",
-                            "jobRole": "  builder-ui  ",
-                        }
+                            "jobRole": "legacy-ignored",
+                        },
                     }
                 },
             )
@@ -146,6 +147,39 @@ def test_members_and_agent_show_read_job_role_without_touching_auth_role(monkeyp
     assert show_result.agent.job_role == "builder-ui"
     assert show_result.agent.tier == "agent"
     assert show_result.agent.model_dump(by_alias=True)["jobRole"] == "builder-ui"
+
+
+def test_agent_role_reads_neutral_metadata_role_without_lens_subobject(monkeypatch):
+    backend = NexusBackend(_Host())
+
+    async def resolve_gateway():
+        return "http://localhost:19999", "test"
+
+    monkeypatch.setattr(backend, "_resolve_gateway", resolve_gateway)
+
+    def handler(request: httpx.Request):
+        if request.url.path == "/api/v1/agents/a_bob":
+            return httpx.Response(
+                200,
+                json={
+                    "agent": {
+                        "agentId": "a_bob",
+                        "name": "bob",
+                        "tier": "agent",
+                        "disabled": False,
+                    },
+                    "runtimes": [],
+                },
+            )
+        if request.url.path == "/api/v1/agents/a_bob/metadata":
+            return httpx.Response(200, json={"metadata": {"role": "reviewer"}})
+        raise AssertionError(f"unexpected path {request.url.path}")
+
+    _mock_async_client(monkeypatch, handler)
+    show_result = _run(backend.agent_show(NexusAgentArgs(agentId="a_bob"), app_handle=object()))
+    assert show_result.agent.job_role == "reviewer"
+    assert show_result.agent.project is None
+    assert show_result.agent.role is None
 
 
 def _apply_rfc7396_merge_patch(target: dict, patch: dict) -> dict:
@@ -211,12 +245,12 @@ def test_set_agent_job_role_sets_and_clears_via_narrow_merge_patch_preserving_co
         "jobRole": "builder-ui",
     }
     assert seen_methods == ["PATCH"]
-    assert patch_payloads[0] == {"metadata": {"lens": {"jobRole": "builder-ui"}}}
+    assert patch_payloads[0] == {"metadata": {"role": "builder-ui"}}
     assert stored_metadata == {
+        "role": "builder-ui",
         "lens": {
             "project": "lens",
             "role": "builder",
-            "jobRole": "builder-ui",
         },
         "other": {"revision": 2},
     }
@@ -241,7 +275,7 @@ def test_set_agent_job_role_sets_and_clears_via_narrow_merge_patch_preserving_co
         "jobRole": None,
     }
     assert seen_methods == ["PATCH", "PATCH"]
-    assert patch_payloads[1] == {"metadata": {"lens": {"jobRole": None}}}
+    assert patch_payloads[1] == {"metadata": {"role": None}}
     assert stored_metadata == {
         "lens": {
             "project": "lens",

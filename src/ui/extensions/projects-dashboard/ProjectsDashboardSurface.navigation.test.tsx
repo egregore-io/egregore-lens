@@ -1629,6 +1629,68 @@ describe("ProjectsDashboardSurface navigation", () => {
       expect(screen.getByRole("tab", { name: "Nerve Center" }).getAttribute("aria-selected")).toBe("true");
     });
 
+    it("draws one header for the whole Control Center: the tab row first on every tab, the project's identity only inside Overview (gate 2, fix 1)", async () => {
+      mockGetProject.mockResolvedValue({ project, resources: [], sessions: [], runtime_links: [] });
+      for (const layout of ["glance", "widgets"]) {
+        storageState.set("overview:layout:v1", layout);
+        const view = renderProject();
+        const heading = await screen.findByRole("heading", { name: "Nexus", level: 1 });
+        const inner = document.querySelector<HTMLElement>(".lens-projects-dashboard-inner")!;
+        expect(inner.dataset.project).toBe("true");
+        const panel = document.getElementById("project-dashboard-panel")!;
+        const tabRow = inner.querySelector(":scope > .lens-projects-tab-row")!;
+        // The hero sits inside the page, below the tab row, in both Overview layouts.
+        expect(panel.contains(heading)).toBe(true);
+        expect(tabRow.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        for (const tab of ["Action Board", "Threads", "Roles", "Decisions", "Nerve Center"]) {
+          fireEvent.click(screen.getAllByRole("tab").find(each => each.textContent?.startsWith(tab))!);
+          // No second header: nothing of the project's identity or shortcuts above the tabs.
+          expect(screen.queryByRole("heading", { name: "Nexus", level: 1 })).toBeNull();
+          expect(screen.queryByRole("button", { name: "Coding mode" })).toBeNull();
+          expect(screen.queryByRole("button", { name: "New session" })).toBeNull();
+          const row = inner.querySelector(":scope > .lens-projects-tab-row")!;
+          const before = [...inner.children].slice(0, [...inner.children].indexOf(row));
+          expect(before.filter(child => child.matches("section, header, h1") || child.querySelector("section, header, h1"))).toEqual([]);
+        }
+        view.unmount();
+      }
+    });
+
+    it("keeps New session, Documents and Coding mode in one menu at the tab row's end off Overview, and Edit opens the hero's editor", async () => {
+      mockGetProject.mockResolvedValue({ project, resources: [], sessions: [], runtime_links: [] });
+      renderProject();
+      await screen.findByRole("heading", { name: "Nexus", level: 1 });
+      // On Overview the hero's own menu holds them; the tab row has none.
+      const tabRow = () => document.querySelector<HTMLElement>(".lens-projects-dashboard-inner > .lens-projects-tab-row")!;
+      expect(within(tabRow()).queryByRole("button", { name: "More project actions" })).toBeNull();
+      fireEvent.click(screen.getAllByRole("tab").find(each => each.textContent?.startsWith("Threads"))!);
+      const more = within(tabRow()).getByRole("button", { name: "More project actions" });
+      expect(more.classList.contains("lens-projects-tab-actions")).toBe(true);
+      fireEvent.keyDown(more, { key: "Enter" });
+      let menu = within(await screen.findByRole("menu"));
+      expect(menu.getAllByRole("menuitem").map(item => item.textContent)).toEqual([
+        "New session", "Documents", "Coding mode", "Projects Center", "Edit", "Concierge",
+      ]);
+      expect(menu.getByRole("menuitem", { name: "Coding mode" }).getAttribute("aria-disabled")).toBe("true");
+      fireEvent.click(menu.getByRole("menuitem", { name: "Documents" }));
+      expect(screen.getByRole("tab", { name: "Nerve Center" }).getAttribute("aria-selected")).toBe("true");
+      fireEvent.keyDown(within(tabRow()).getByRole("button", { name: "More project actions" }), { key: "Enter" });
+      menu = within(await screen.findByRole("menu"));
+      fireEvent.click(menu.getByRole("menuitem", { name: "Edit" }));
+      expect(screen.getByRole("tab", { name: "Overview" }).getAttribute("aria-selected")).toBe("true");
+      expect(await screen.findByRole("textbox", { name: "Purpose" })).toBeTruthy();
+    });
+
+    it("places the tab row by one rule for every tab, not only at a glance", () => {
+      const css = readFileSync(resolve(process.cwd(), "src/ui/extensions/projects-dashboard/projects-dashboard.css"), "utf8");
+      const glance = readFileSync(resolve(process.cwd(), "src/ui/extensions/projects-dashboard/project-glance.css"), "utf8");
+      expect(css).toMatch(/\.lens-projects-dashboard-inner\[data-project\] \{\s*padding: 0 clamp\(/);
+      expect(css).toMatch(/\.lens-projects-dashboard-inner\[data-project\] > \.lens-projects-tab-row \{\s*margin-block: 0 var\(--lens-space-4\);\s*min-block-size: 42px;/);
+      // Nothing at a glance moves or re-insets the tab row itself.
+      expect(glance).not.toMatch(/\[data-glance\] > \.lens-projects-tab-row/);
+      expect(glance).not.toMatch(/\.lens-projects-dashboard-inner\[data-glance\] \{/);
+    });
+
     const railWidthKey = "overview:rail-width:v1";
     const findRailHandle = () => screen.findByRole("separator", { name: "Resize Overview rail" });
 

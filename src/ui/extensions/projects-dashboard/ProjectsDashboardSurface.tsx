@@ -168,6 +168,8 @@ export function ProjectsDashboardSurface({
   // "Project settings" (rail) opens the dashboard with edit=1 to drop the
   // hero straight into its purpose/instructions editor.
   const editRequested = surfaceParams.edit === "1";
+  // Edit chosen from the tab row's menu on another tab: the hero opens on Overview in its editor.
+  const [editAsked, setEditAsked] = useState(false);
   const [projectsInventoryState, setProjectsInventoryState] = useState<{
     source: LensRuntimeContract["projects"] | null;
     projects: ProjectMeta[];
@@ -921,10 +923,13 @@ export function ProjectsDashboardSurface({
     <ProjectHero
       glance={glance}
       onOpenActionBoard={() => openActionBoardTab(null)}
-      autoEdit={editRequested}
+      autoEdit={editRequested || editAsked}
       detail={projectDetail}
       fallbackName={selectedProject?.name ?? "Project"}
-      onEditConsumed={() => updateSurfaceParams({ edit: "" })}
+      onEditConsumed={() => {
+        setEditAsked(false);
+        if (editRequested) updateSurfaceParams({ edit: "" });
+      }}
       onHome={() => openDashboardScope(null)}
       onNewSession={startNewSession}
       onOpenCodingMode={openCodingMode}
@@ -952,9 +957,10 @@ export function ProjectsDashboardSurface({
     <div ref={projectsPane} className={"lens-projects-dashboard" + (scope.kind === "home" ? " lens-projects-dashboard-home" : "")}>
       {/* Must stay the FIRST child: see ProjectVisitFence. */}
       <ProjectVisitFence visit={projectGeneration} current={currentProjectGeneration} />
-      <div className="lens-projects-dashboard-inner" data-glance={scope.kind === "project" && atAGlance || undefined}>
-        {scope.kind === "project" && !atAGlance && renderProjectHero()}
-
+      {/* One header for every tab (gate 2, fix 1): the tab row first, in the same place on
+          every tab; the project's identity is Overview's hero, inside the page. */}
+      <div className="lens-projects-dashboard-inner" data-project={scope.kind === "project" || undefined}
+        data-glance={scope.kind === "project" && atAGlance || undefined}>
         {(error || projectsListError) ? (
           <div className="lens-projects-error">{error || projectsListError}</div>
         ) : null}
@@ -1029,6 +1035,19 @@ export function ProjectsDashboardSurface({
                 {overviewEditing ? "Done editing" : "Edit widgets"}
               </Button>
             ) : null}
+            {effectiveDashboardTab !== "overview" ? (
+              <ProjectActionsMenu
+                className="lens-projects-tab-actions"
+                shortcuts={projectShortcuts({ codingModeAvailable, onOpenCodingMode: openCodingMode, onOpenProjectWiki: () => openProjectWiki() })}
+                onNewSession={startNewSession}
+                onHome={() => openDashboardScope(null)}
+                onEdit={projectDetail?.project.id === scope.projectId ? () => {
+                  chooseDashboardTab("overview");
+                  setEditAsked(true);
+                } : undefined}
+                onOpenConcierge={openConcierge}
+              />
+            ) : null}
           </div>
         ) : null}
 
@@ -1054,7 +1073,8 @@ export function ProjectsDashboardSurface({
                 }}
                 renderHeader={renderProjectHero}
               />
-            ) : effectiveDashboardTab === "overview" ? (
+            ) : effectiveDashboardTab === "overview" ? (<>
+              {renderProjectHero()}
               <ProjectOverview
                 key={scope.projectId}
                 projectId={scope.projectId}
@@ -1087,7 +1107,7 @@ export function ProjectsDashboardSurface({
                 onLinkFolder={linkFolder}
                 editing={overviewEditing}
               />
-            ) : effectiveDashboardTab === "action-board" ? (
+            </>) : effectiveDashboardTab === "action-board" ? (
               <ProjectActionBoardTab
                 key={boardTarget?.landing ?? scope.projectId}
                 integrations={projectIntegrations}
@@ -1508,6 +1528,68 @@ function hostRefusalText(error: unknown): string {
     .replace(/^[a-z_]+\.[a-z_]+:\s*/, "");
 }
 
+type ProjectShortcut = {
+  label: string;
+  Icon: typeof BookOpen;
+  open(): void;
+  disabled?: boolean;
+  title?: string;
+};
+
+/** Documents and Coding mode: beside the hero's title, or in a project menu. */
+function projectShortcuts({ codingModeAvailable, onOpenCodingMode, onOpenProjectWiki }: {
+  codingModeAvailable: boolean;
+  onOpenCodingMode(): void;
+  onOpenProjectWiki(): void;
+}): ProjectShortcut[] {
+  return [
+    { label: DOCUMENTS_TITLE, Icon: BookOpen, open: onOpenProjectWiki },
+    {
+      label: "Coding mode", Icon: Code2, open: onOpenCodingMode,
+      disabled: !codingModeAvailable,
+      title: codingModeAvailable
+        ? "Open Coding Mode for this project"
+        : "Link a folder before opening Coding Mode",
+    },
+  ];
+}
+
+/**
+ * The project's actions at the tab row's end on every tab but Overview, where
+ * the hero's own menu holds them (gate 2, fix 1): New session, Documents and
+ * Coding mode, then the administration the hero's menu has.
+ */
+function ProjectActionsMenu({ className, shortcuts, onNewSession, onHome, onEdit, onOpenConcierge }: {
+  className?: string;
+  shortcuts: readonly ProjectShortcut[];
+  onNewSession(): void;
+  onHome(): void;
+  onEdit?: () => void;
+  onOpenConcierge(): void;
+}) {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button size="icon-sm" variant="ghost" className={className} aria-label="More project actions" title="More project actions">
+          <MoreHorizontal aria-hidden="true" className="lens-projects-button-icon" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        <DropdownMenuItem onSelect={onNewSession}>New session</DropdownMenuItem>
+        {shortcuts.map(({ label, open, disabled, title }) => (
+          <DropdownMenuItem key={label} onSelect={open} disabled={disabled} title={title}>
+            {label}
+          </DropdownMenuItem>
+        ))}
+        <DropdownMenuSeparator />
+        <DropdownMenuItem onSelect={onHome}>{PROJECTS_CENTER_TITLE}</DropdownMenuItem>
+        {onEdit && <DropdownMenuItem onSelect={onEdit}>Edit</DropdownMenuItem>}
+        <DropdownMenuItem onSelect={onOpenConcierge}>Concierge</DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 function ProjectHero({
   glance,
   onOpenActionBoard,
@@ -1559,16 +1641,7 @@ function ProjectHero({
     observer.observe(secondaryRef.current);
     return () => observer.disconnect();
   }, [syncShortcutVisibility]);
-  const shortcuts = [
-    { label: DOCUMENTS_TITLE, Icon: BookOpen, open: onOpenProjectWiki },
-    {
-      label: "Coding mode", Icon: Code2, open: onOpenCodingMode,
-      disabled: !codingModeAvailable,
-      title: codingModeAvailable
-        ? "Open Coding Mode for this project"
-        : "Link a folder before opening Coding Mode",
-    },
-  ];
+  const shortcuts = projectShortcuts({ codingModeAvailable, onOpenCodingMode, onOpenProjectWiki });
 
   const beginEdit = () => {
     setPurpose(project?.purpose ?? "");

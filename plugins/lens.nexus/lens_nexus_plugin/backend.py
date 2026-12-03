@@ -2833,7 +2833,7 @@ class NexusBackend:
                 name=body.name,
                 idempotency_key=body.idempotency_key,
             )
-        except PluginCommandError as error:
+        except (PluginCommandError, NexusUpstreamError) as error:
             return _dm_outcome_for_error(error)
         except NexusAuthError as error:
             return _dm_refused(f"{error}; nothing was sent")
@@ -6691,15 +6691,43 @@ def _dm_refused(reason: str) -> NexusDmAgentResult:
     return NexusDmAgentResult(status="refused", reason=reason)
 
 
-def _dm_outcome_for_error(error: PluginCommandError) -> NexusDmAgentResult:
-    """Refused only when the Gateway was never reached or answered 4xx;
-    anything else may have been sent (a lost answer, a 5xx)."""
+def _dm_gateway_error_detail(error: PluginCommandError | NexusUpstreamError) -> str:
+    raw_message = getattr(error, "error_message", None)
+    if isinstance(raw_message, str) and raw_message.strip():
+        return " ".join(raw_message.split())[:160]
+    return _gateway_error_words(getattr(error, "gateway_text", ""))
+
+
+def _dm_outcome_for_error(error: PluginCommandError | NexusUpstreamError) -> NexusDmAgentResult:
+    """Refused when the Gateway was never reached, answered 4xx, or returned
+    a definite non-delivery 503 (`peer_unreachable`); anything else may have
+    been sent (a lost answer, a generic 5xx)."""
     status = getattr(error, "status_code", None)
     cause = error.__cause__
+    gateway_text = getattr(error, "gateway_text", "")
+    raw_code = getattr(error, "error_code", None) or parse_gateway_error(gateway_text).code
+    error_code = raw_code.strip().lower() if isinstance(raw_code, str) else ""
     if isinstance(status, int) and 400 <= status < 500:
-        detail = _gateway_error_words(getattr(error, "gateway_text", ""))
+        detail = _dm_gateway_error_detail(error)
         words = f"Nexus refused the message ({status})"
         return _dm_refused(f"{words}: {detail}" if detail else words)
+    if status == 503 and error_code == "peer_unreachable":
+        detail = _dm_gateway_error_detail(error)
+        lowered = detail.lower()
+        if (
+            detail
+            and "unreachable" in lowered
+            and "not delivered" in lowered
+            and "may have been sent" not in lowered
+        ):
+            return _dm_refused(f"Nexus refused the message (503): {detail}")
+        if detail and "may have been sent" not in lowered:
+            return _dm_refused(
+                f"Peer is unreachable — message was not delivered ({detail}). Try again when it reconnects."
+            )
+        return _dm_refused(
+            "Peer is unreachable — message was not delivered. Try again when it reconnects."
+        )
     if isinstance(cause, (httpx.ConnectError, httpx.ConnectTimeout)):
         return _dm_refused("Nexus is not reachable; nothing was sent")
     if status is None and cause is None:

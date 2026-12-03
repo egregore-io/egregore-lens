@@ -8074,6 +8074,94 @@ describe("NexusUi session runtime contract", () => {
       moveToRegion: true,
     });
   });
+
+  it("openAgentSessionInRail requests right-rail moveToRegion placement for both remote DMs and local sessions", () => {
+    const { ctx } = fakeCtx({
+      status: {
+        configured: true,
+        connected: true,
+        gatewayUrl: "http://127.0.0.1:4281",
+      },
+      members: {
+        members: [
+          {
+            name: "hugo",
+            agentId: "a_hugo",
+            sessionId: "s_hugo",
+            agent: "claude",
+            presence: "online",
+          },
+          {
+            name: "echo@echo-fixture",
+            agentId: "a_echo",
+            sessionId: "s_echo",
+            agent: "other",
+            presence: "online",
+            node: "echo-fixture",
+          },
+        ],
+      },
+    });
+    const ui = new NexusUi(ctx);
+    return ui.store.refresh().then(() => {
+      ui.openAgentSessionInRail("echo@echo-fixture", {
+        agentId: "a_echo",
+        sessionId: "s_echo",
+        gatewayUrl: "http://127.0.0.1:4281",
+        node: "echo-fixture",
+      });
+      expect(ctx.nav.openSurface).toHaveBeenNthCalledWith(
+        1,
+        "nexus-conversation",
+        {
+          mode: "dm",
+          target: "echo@echo-fixture",
+          agentId: "a_echo",
+          sessionId: "s_echo",
+          node: "echo-fixture",
+          gatewayUrl: "http://127.0.0.1:4281",
+        },
+        expect.objectContaining({
+          title: "✉ echo@echo-fixture",
+          regionAffinity: "right",
+          moveToRegion: true,
+          chatBinding: expect.objectContaining({
+            resolverId: "lens.nexus.conversation",
+            target: expect.objectContaining({
+              mode: "dm",
+              target: "echo@echo-fixture",
+              agentId: "a_echo",
+              sessionId: "s_echo",
+              node: "echo-fixture",
+              gatewayUrl: "http://127.0.0.1:4281",
+            }),
+          }),
+        }),
+      );
+
+      ui.openAgentSessionInRail("hugo", {
+        agentId: "a_hugo",
+        sessionId: "s_hugo",
+        gatewayUrl: "http://127.0.0.1:4281",
+      });
+      expect(ctx.nav.openSurface).toHaveBeenNthCalledWith(
+        2,
+        "nexus-conversation",
+        {
+          mode: "session",
+          target: "hugo",
+          agentId: "a_hugo",
+          sessionId: "s_hugo",
+          gatewayUrl: "http://127.0.0.1:4281",
+        },
+        expect.objectContaining({
+          title: "hugo",
+          regionAffinity: "right",
+          moveToRegion: true,
+        }),
+      );
+    });
+  });
 });
 
 import { routeComposerText, type NexusCommandCatalog } from "./runtime";

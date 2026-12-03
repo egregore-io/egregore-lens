@@ -6286,3 +6286,59 @@ def test_stop_diag_redacts_opaque_synthetic_markers_in_file_and_logger(
     assert row["hasOwner"] is True
     for forbidden_key in ("clientMessageId", "sessionId", "node", "owner", "commandId"):
         assert forbidden_key not in row
+
+
+def test_dm_agent_peer_unreachable_503_is_definite_refusal_not_unknown(monkeypatch):
+    backend = _backend(monkeypatch)
+    responses: list[httpx.Response] = [
+        httpx.Response(
+            503,
+            json={
+                "error": {
+                    "code": "peer_unreachable",
+                    "message": "peer node echo-fixture-eedac5df is currently unreachable; not delivered",
+                }
+            },
+        ),
+        httpx.Response(503, json={"error": {"code": "peer_unreachable"}}),
+        httpx.Response(
+            503,
+            json={"error": {"code": "upstream_busy", "message": "daemon busy"}},
+        ),
+        httpx.Response(503, text="daemon busy"),
+    ]
+
+    _mock_async_client(monkeypatch, lambda _request: responses.pop(0))
+
+    args = bridge_models_module.NexusDmAgentArgs(
+        agentId="a_echo_1",
+        name="echo@echo-fixture-eedac5df",
+        node="echo-fixture-eedac5df",
+        message="hello unreachable peer",
+        idempotencyKey="dm:peer-unreachable-1",
+        expectedGatewayUrl="http://localhost:19999",
+    )
+
+    refused_with_msg = _run(backend.dm_agent(args, object()))
+    assert refused_with_msg.status == "refused"
+    assert refused_with_msg.message_id is None
+    assert "unreachable" in refused_with_msg.reason.lower()
+    assert "not delivered" in refused_with_msg.reason.lower()
+    assert "may have been sent" not in refused_with_msg.reason.lower()
+
+    refused_without_msg = _run(backend.dm_agent(args, object()))
+    assert refused_without_msg.status == "refused"
+    assert refused_without_msg.message_id is None
+    assert "unreachable" in refused_without_msg.reason.lower()
+    assert "not delivered" in refused_without_msg.reason.lower()
+    assert "may have been sent" not in refused_without_msg.reason.lower()
+
+    generic_json_503 = _run(backend.dm_agent(args, object()))
+    assert generic_json_503.status == "unknown"
+    assert generic_json_503.message_id is None
+    assert "may have been sent" in generic_json_503.reason.lower()
+
+    generic_text_503 = _run(backend.dm_agent(args, object()))
+    assert generic_text_503.status == "unknown"
+    assert generic_text_503.message_id is None
+    assert "may have been sent" in generic_text_503.reason.lower()

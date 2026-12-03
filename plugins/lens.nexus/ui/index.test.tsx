@@ -836,7 +836,7 @@ describe("dashboard", () => {
     const Dashboard = bound.surfaces.get("nexus")!;
     const { rerender } = render(<Dashboard params={{}} updateParams={updateParams} active />);
     fireEvent.click(await screen.findByRole("button", { name: /^Active Jobs/ }));
-    expect(updateParams).toHaveBeenCalledWith({ view: "loops" });
+    expect(ctx.nav.openSurface).toHaveBeenCalledWith("nexus", { view: "loops" }, { title: "Nexus" });
     rerender(<Dashboard params={{ view: "loops" }} updateParams={updateParams} active />);
     expect(await screen.findByRole("button", { name: "New job" })).toBeTruthy();
     const Rail = bound.rail.get("nexus-section") as RailRender;

@@ -52,6 +52,7 @@ import {
   remoteNodeOf,
   resolveAgentLiveSubagents,
   runtimeForMember,
+  type NexusMember,
   type NexusStatus,
 } from "../model";
 import {
@@ -897,7 +898,12 @@ function makeLiveConversation(ui: NexusUi) {
         ui,
       ],
     );
-    const laneMember = mode === "session" ? ui.memberForAgent(target, sessionAuthority) : null;
+    const laneMember =
+      mode === "session"
+        ? ui.memberForAgent(target, sessionAuthority)
+        : mode === "dm" && !viewAs
+          ? resolveRemoteDmMember(ui, snapshot, target, dmCapturedRecipient)
+          : null;
     const isRemoteSession =
       mode === "session" &&
       Boolean(sessionAuthority?.node || isRemoteMember(laneMember));
@@ -2373,10 +2379,13 @@ function makeLiveConversation(ui: NexusUi) {
         })
       : undefined;
     const remoteUnreachable =
-      mode === "session" &&
-      !linkedSourceBlocked &&
-      !sessionUnretained &&
-      Boolean(laneMember && isUnreachablePresence(laneMember.presence));
+      ((mode === "session" && !linkedSourceBlocked && !sessionUnretained) ||
+        (mode === "dm" && !viewAs && dmCapturedVerified)) &&
+      Boolean(
+        laneMember &&
+          isRemoteMember(laneMember) &&
+          isUnreachablePresence(laneMember.presence),
+      );
     const remoteUnreachableNode = remoteUnreachable ? remoteNodeOf(laneMember) : null;
     const contract = useMemo(
       () =>
@@ -2631,6 +2640,32 @@ function makeLiveConversation(ui: NexusUi) {
             : {}),
           onSubmit: async (text, preparedClientMessageId, answersSource) => {
             requireSendReady();
+            if (mode === "dm" && !viewAs) {
+              const liveRemoteMember = resolveRemoteDmMember(
+                ui,
+                ui.store.getSnapshot(),
+                target,
+                dmCapturedRecipient,
+              );
+              if (
+                remoteUnreachable ||
+                (liveRemoteMember &&
+                  isRemoteMember(liveRemoteMember) &&
+                  isUnreachablePresence(liveRemoteMember.presence))
+              ) {
+                throw new Error(
+                  remoteDmUnreachableError(
+                    displayTarget,
+                    remoteNodeOf(liveRemoteMember) ?? remoteUnreachableNode,
+                  ),
+                );
+              }
+            }
+            if (mode === "session" && remoteUnreachable) {
+              throw new Error(
+                remoteDmUnreachableError(displayTarget, remoteUnreachableNode),
+              );
+            }
             if (mode === "dm" && dmCapturedRecipient) {
               const verification = ui.verifyCapturedDmRecipient(dmCapturedRecipient);
               if (!verification.ok) {
@@ -2770,6 +2805,8 @@ function makeLiveConversation(ui: NexusUi) {
         requireSendReady,
         dmCapturedRecipient,
         linkedGatewayUrl,
+        remoteUnreachable,
+        remoteUnreachableNode,
         laneGateway,
         laneSnapshot?.hasBefore,
         laneSnapshot?.loadingBefore,
@@ -3281,9 +3318,11 @@ function makeLiveConversation(ui: NexusUi) {
                         data-testid="nexus-remote-unreachable-banner"
                       >
                         <span className="nx-banner-body">
-                          {remoteUnreachableNode
-                            ? `Can't reach ${remoteUnreachableNode} — this is what was loaded before it dropped.`
-                            : "Can't reach remote machine — this is what was loaded before it dropped."}
+                          {mode === "dm"
+                            ? remoteDmUnreachableBannerText(displayTarget, remoteUnreachableNode)
+                            : remoteUnreachableNode
+                              ? `Can't reach ${remoteUnreachableNode} — this is what was loaded before it dropped.`
+                              : "Can't reach remote machine — this is what was loaded before it dropped."}
                         </span>
                         <button
                           type="button"
@@ -3842,6 +3881,47 @@ function provedAgents(roster: readonly BoundRosterMember[]): ReadonlyMap<string,
  */
 function isAgentKind(kind: string | null | undefined): boolean {
   return typeof kind === "string" && (kind === "agent" || kind.endsWith(".agent"));
+}
+
+function resolveRemoteDmMember(
+  ui: NexusUi,
+  snapshot: NexusSnapshot,
+  target: string,
+  dmCapturedRecipient: CapturedDmRecipient | undefined,
+): NexusMember | null {
+  if (dmCapturedRecipient) {
+    if (
+      dmCapturedRecipient.gatewayUrl &&
+      (snapshot.gatewayOffline ||
+        snapshot.status?.connected !== true ||
+        snapshot.status.gatewayUrl !== dmCapturedRecipient.gatewayUrl)
+    ) {
+      return null;
+    }
+    if (dmCapturedRecipient.agentId || dmCapturedRecipient.node) {
+      if (!dmCapturedRecipient.agentId) return null;
+      const expectedNode = dmCapturedRecipient.node ?? null;
+      const matches = snapshot.members.filter(
+        (member) =>
+          member.agentId?.trim() === dmCapturedRecipient.agentId &&
+          (remoteNodeOf(member) ?? null) === expectedNode &&
+          isRemoteMember(member),
+      );
+      return matches.length === 1 ? matches[0] : null;
+    }
+  }
+  const member = ui.memberForAgent(target);
+  return member && isRemoteMember(member) ? member : null;
+}
+
+function remoteDmUnreachableBannerText(targetName: string, node: string | null): string {
+  const linkCopy = node ? `the link to ${node} is offline` : "the peer link is offline";
+  return `${targetName} is unreachable: ${linkCopy}. Nothing is queued; try again when it reconnects.`;
+}
+
+function remoteDmUnreachableError(targetName: string, node: string | null): string {
+  const linkCopy = node ? `the link to ${node} is offline` : "the peer link is offline";
+  return `${targetName} is unreachable: ${linkCopy}. Nothing was sent; try again when it reconnects.`;
 }
 
 function errorMessage(error: unknown): string {

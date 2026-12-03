@@ -48,7 +48,7 @@ function gatewayChipLabel(url: string | null | undefined): string {
 }
 
 export function makeDashboard(ui: NexusUi) {
-  return function NexusDashboard({ params, updateParams }: SurfaceRenderProps) {
+  return function NexusDashboard({ params }: SurfaceRenderProps) {
     const snapshot = useNexusSnapshot(ui.store);
     useIdentityVersion(ui); // re-render when first-boot completes
     // Sign-in-on-demand: opened from the banner below, closed by the same
@@ -57,6 +57,10 @@ export function makeDashboard(ui: NexusUi) {
     // gateway's member list can show this human while this backend still has
     // no minted pair for it (Earl's candidate repro, thread m_dce1533b).
     const [signInOpen, setSignInOpen] = useState(false);
+    const [selectedHarness, setSelectedHarness] = useState("codex");
+    const openDashboardView = (nextParams: Record<string, string>) => {
+      ui.ctx.nav.openSurface("nexus", nextParams, { title: "Nexus" });
+    };
     useEffect(() => {
       void ui.store.refresh();
     }, []);
@@ -84,7 +88,7 @@ export function makeDashboard(ui: NexusUi) {
       return <LoopsPage backend={ui.ctx.backend}
         targets={gateway ? [...members.map(member => member.name), ...snapshot.threads.map(thread => thread.name)] : []}
         gatewayUrl={gateway}
-        onDashboard={() => updateParams({ view: "dashboard" })} />;
+        onDashboard={() => openDashboardView({})} />;
     }
 
     if (view === "links") {
@@ -96,7 +100,7 @@ export function makeDashboard(ui: NexusUi) {
         <PeerLinksView
           ui={ui}
           initialNode={initialNode}
-          onBack={() => updateParams({ view: "dashboard", node: undefined })}
+          onBack={() => openDashboardView({})}
         />
       );
     }
@@ -105,8 +109,8 @@ export function makeDashboard(ui: NexusUi) {
         <NexusSettingsView
           ui={ui}
           section={normalizeNexusSettingsSection(params.section)}
-          onSection={(section) => updateParams({ view: "settings", section })}
-          onBack={() => updateParams({ view: "dashboard" })}
+          onSection={(section) => openDashboardView({ view: "settings", section })}
+          onBack={() => openDashboardView({ view: "dashboard" })}
           onSetGateway={setGateway}
         />
       );
@@ -116,7 +120,7 @@ export function makeDashboard(ui: NexusUi) {
       return (
         <AgentsView
           ui={ui}
-          onBack={() => updateParams({ view: "dashboard" })}
+          onBack={() => openDashboardView({})}
         />
       );
     }
@@ -124,21 +128,22 @@ export function makeDashboard(ui: NexusUi) {
       return (
         <HarnessesView
           ui={ui}
-          onBack={() => updateParams({ view: "dashboard" })}
-          onOpen={(harness) =>
-            updateParams({ view: "harness-status", harness })
-          }
+          onBack={() => openDashboardView({})}
+          onOpen={(harness) => {
+            setSelectedHarness(harness);
+            openDashboardView({ view: "harness-status" });
+          }}
         />
       );
     }
     if (view === "harness-status") {
       const harness =
-        typeof params.harness === "string" ? params.harness : "codex";
+        typeof params.harness === "string" ? params.harness : selectedHarness;
       return (
         <HarnessStatusView
           ui={ui}
           harness={harness}
-          onBack={() => updateParams({ view: "harnesses" })}
+          onBack={() => openDashboardView({ view: "harnesses" })}
         />
       );
     }
@@ -191,7 +196,7 @@ export function makeDashboard(ui: NexusUi) {
                 data-testid="gateway-settings"
                 title="Configure Gateway connection"
                 onClick={() =>
-                  updateParams({ view: "settings", section: "gateway" })
+                  openDashboardView({ view: "settings", section: "gateway" })
                 }
               >
                 {gatewayChipLabel(snapshot.status.gatewayUrl)}
@@ -203,7 +208,7 @@ export function makeDashboard(ui: NexusUi) {
                 data-testid="gateway-settings"
                 title="Configure Gateway connection"
                 onClick={() =>
-                  updateParams({ view: "settings", section: "gateway" })
+                  openDashboardView({ view: "settings", section: "gateway" })
                 }
               >
                 Gateway · offline
@@ -213,7 +218,7 @@ export function makeDashboard(ui: NexusUi) {
               type="button"
               className="nx-qbtn"
               onClick={() =>
-                updateParams({ view: "settings", section: "memory" })
+                openDashboardView({ view: "settings", section: "memory" })
               }
             >
               <Settings size={13} aria-hidden="true" />
@@ -234,7 +239,7 @@ export function makeDashboard(ui: NexusUi) {
           firstChannel={snapshot.threads[0]?.name}
           machineSubagents={machineSubagents}
           open={(nextView, section) =>
-            updateParams(
+            openDashboardView(
               section ? { view: nextView, section } : { view: nextView },
             )
           }

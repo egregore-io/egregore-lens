@@ -1066,7 +1066,7 @@ describe("T-894 qualification fixes: live DM updates, remote open routing, and h
   }) {
     let gatewayUrl = options?.gatewayUrl ?? "http://127.0.0.1:8795";
     let operatorName = options?.operatorName ?? "earldennison";
-    const members = options?.members ?? [LOCAL_SAME_IDS, REMOTE_ONLINE];
+    let members = options?.members ?? [LOCAL_SAME_IDS, REMOTE_ONLINE];
     const dmEntries = options?.dmEntries ?? [];
     const fleetListeners = new Set<(event: unknown) => void>();
     const openSurface = vi.fn();
@@ -1117,6 +1117,9 @@ describe("T-894 qualification fixes: live DM updates, remote open routing, and h
       },
       setOperatorName: (next: string) => {
         operatorName = next;
+      },
+      setMembers: (next: NexusMember[]) => {
+        members = [...next];
       },
       operatorName,
       ui,
@@ -2218,5 +2221,138 @@ describe("T-894 qualification fixes: live DM updates, remote open routing, and h
       expect.any(Object),
     );
     h.ui.dispose();
+  });
+
+  it("disables remote DM composer with unreachable banner on peer drop, preserves draft, recovers on online, and surfaces definite 503 peer_unreachable refusal", async () => {
+    let dmOutcome: unknown = {
+      status: "refused",
+      reason: "Nexus refused the message (503): peer node earl-test is currently unreachable; not delivered",
+    };
+    const remoteEchoOnline: NexusMember = {
+      agentId: "a_echo",
+      name: "echo@earl-test",
+      sessionId: "s_echo",
+      agent: "claude",
+      kind: "remote.agent",
+      role: null,
+      presence: "online",
+      currentWork: null,
+      remote: true,
+      node: "earl-test",
+      remoteName: "echo",
+    };
+    const remoteEchoUnreachable: NexusMember = {
+      ...remoteEchoOnline,
+      presence: "unreachable",
+    };
+    const localSameAgentId: NexusMember = {
+      agentId: "a_echo",
+      name: "echo",
+      sessionId: "s_echo",
+      agent: "claude",
+      kind: "local.agent",
+      role: null,
+      presence: "unreachable",
+      currentWork: null,
+    };
+    const h = makeLivePluginHarness({
+      members: [localSameAgentId, remoteEchoOnline],
+      dmAgentResult: () => dmOutcome,
+    });
+    try {
+      await h.ui.store.refresh();
+      const Conversation = makeConversation(h.ui);
+      const view = render(
+        <Conversation
+          params={{
+            mode: "dm",
+            target: remoteEchoOnline.name,
+            gatewayUrl: h.gatewayUrl,
+            agentId: remoteEchoOnline.agentId!,
+            sessionId: remoteEchoOnline.sessionId,
+            node: remoteEchoOnline.node!,
+          }}
+          updateParams={() => {}}
+          active
+        />,
+      );
+
+      const input = (await screen.findByRole("textbox")) as HTMLTextAreaElement;
+      const sendBtn = screen.getByRole("button", { name: "Send" }) as HTMLButtonElement;
+      expect(screen.queryByTestId("nexus-remote-unreachable-banner")).toBeNull();
+
+      // Local unreachable agent with same agentId does NOT falsely trigger unreachable on remote DM.
+      fireEvent.change(input, { target: { value: "draft before link drop" } });
+      expect(sendBtn.disabled).toBe(false);
+
+      // Remote peer transitions to unreachable -> banner renders, Send disables, Enter does not dispatch, draft stays.
+      await act(async () => {
+        h.setMembers([localSameAgentId, remoteEchoUnreachable]);
+        await h.ui.store.refresh();
+      });
+      const banner = await screen.findByTestId("nexus-remote-unreachable-banner");
+      expect(banner.textContent).toContain(
+        "echo@earl-test is unreachable: the link to earl-test is offline. Nothing is queued; try again when it reconnects.",
+      );
+      expect((screen.getByRole("button", { name: "Send" }) as HTMLButtonElement).disabled).toBe(true);
+      expect(input.placeholder).toBe("Can't send: earl-test is unreachable. Nothing is queued.");
+      expect(input.value).toBe("draft before link drop");
+
+      await act(async () => {
+        fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+      });
+      expect(h.invoke.mock.calls.filter(([verb]) => verb === "dm" || verb === "dm_agent")).toEqual([]);
+      expect(input.value).toBe("draft before link drop");
+
+      // Peer recovers -> banner clears, composer re-enables, draft remains intact.
+      await act(async () => {
+        h.setMembers([localSameAgentId, remoteEchoOnline]);
+        await h.ui.store.refresh();
+      });
+      await waitFor(() => {
+        expect(screen.queryByTestId("nexus-remote-unreachable-banner")).toBeNull();
+      });
+      expect((screen.getByRole("button", { name: "Send" }) as HTMLButtonElement).disabled).toBe(false);
+      expect(input.value).toBe("draft before link drop");
+
+      // Race before presence updates: definite 503 peer_unreachable refusal keeps draft and never says "it may have been sent".
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      });
+      expect(input.value).toBe("draft before link drop");
+      const failCall = (h.ui.ctx.fail as ReturnType<typeof vi.fn>).mock.calls.at(-1);
+      expect(String(failCall?.[1])).toContain("not delivered");
+      expect(String(failCall?.[1])).not.toMatch(/may have been sent/i);
+
+      // Accepted send clears draft and dispatches exact dm_agent.
+      dmOutcome = { status: "accepted", messageId: "m_recovered_1" };
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      });
+      expect(h.invoke).toHaveBeenCalledWith("dm_agent", expect.objectContaining({
+        agentId: remoteEchoOnline.agentId,
+        name: remoteEchoOnline.name,
+        message: "draft before link drop",
+        expectedGatewayUrl: h.gatewayUrl,
+      }));
+      expect(input.value).toBe("");
+
+      // Unbound remote DM (without explicit agentId/node params) also disables & shows banner when unreachable.
+      await act(async () => {
+        h.setMembers([localSameAgentId, remoteEchoUnreachable]);
+        await h.ui.store.refresh();
+      });
+      view.rerender(
+        <Conversation
+          params={{ mode: "dm", target: remoteEchoOnline.name }}
+          updateParams={() => {}}
+          active
+        />,
+      );
+      expect(await screen.findByTestId("nexus-remote-unreachable-banner")).toBeTruthy();
+      expect((screen.getByRole("button", { name: "Send" }) as HTMLButtonElement).disabled).toBe(true);
+    } finally {
+      h.ui.dispose();
+    }
   });
 });

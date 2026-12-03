@@ -54,7 +54,10 @@ import {
   type ProjectSideOpenRequest,
 } from "./projectIntegrationSideOpen";
 import { openTaskDiscussionSide, registerTaskDiscussionResolver } from "./taskDiscussionSideOpen";
-import { openOrMoveBoundChatSurface } from "./sessionSurfaceMove";
+import {
+  canReplaceNexusHomeCompanionInRight,
+  openOrMoveBoundChatSurface,
+} from "./sessionSurfaceMove";
 import {
   registerTerminalProvider,
   setTerminalProviderActivationHint,
@@ -693,7 +696,13 @@ export function PluginNavBridge() {
           const currentState = layout.getState ? layout.getState() : layout.state;
           if (
             getActiveViewSlotLocks().right?.mode === "locked-closed" ||
-            regionHasExclusiveOccupant(currentState, "right")
+            (regionHasExclusiveOccupant(currentState, "right") &&
+              !canReplaceNexusHomeCompanionInRight({
+                state: currentState,
+                extensionId,
+                surfaceId,
+                targetRegion: "right",
+              }))
           ) {
             return;
           }

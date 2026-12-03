@@ -1,0 +1,296 @@
+// @vitest-environment jsdom
+import { createElement } from "react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createTestRuntime, LensRuntimeProvider } from "@/runtime";
+import { registerBundledExtension, unregisterExtension } from "@/stores/extensions/extensionHost";
+import { SessionStoreProvider } from "@/stores/session/sessions";
+import { SettingsProvider } from "@/stores/workbench/appChrome";
+import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
+import { LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
+import {
+  NavigationProvider,
+  useNavigation,
+  type Navigation,
+} from "@/stores/workbench/navigation/NavigationProvider";
+import { WindowStoreProvider } from "@/stores/workbench/windows";
+import { PluginNavBridge } from "@/plugin/registerManifestPlugins";
+import type { LayoutPort } from "@/ports/layout/LayoutPort";
+import type { NexusSnapshot } from "../store";
+import type { NexusUi } from "../runtime";
+import { makeDashboard } from "./Dashboard";
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  unregisterExtension("lens.nexus");
+});
+
+function makeUi(snapshot: NexusSnapshot) {
+  const openSurface = vi.fn();
+  const ui = {
+    store: {
+      getSnapshot: () => snapshot,
+      subscribe: () => () => {},
+      refresh: vi.fn().mockResolvedValue(undefined),
+    },
+    ctx: {
+      backend: {
+        invoke: vi.fn(async (verb: string) => {
+          if (verb === "loops_list") {
+            return { loops: [], candidates: [] };
+          }
+          if (verb === "peer_links_list") {
+            return { localNode: "desktop", localOwnerName: "earl", links: [], invites: [] };
+          }
+          return {};
+        }),
+      },
+      nav: { openSurface },
+      fail: vi.fn(),
+    },
+    showFirstBootWizard: () => false,
+    dismissFirstBoot: vi.fn(),
+    onIdentityChange: () => () => {},
+    needsFirstBoot: () => false,
+    openConversation: vi.fn(),
+    openAgentSession: vi.fn(),
+  } as unknown as NexusUi;
+  return { ui, openSurface };
+}
+
+const baseSnapshot: NexusSnapshot = {
+  status: {
+    configured: true,
+    connected: true,
+    writeAuthenticated: true,
+    gatewayUrl: "http://127.0.0.1:4551",
+  },
+  threads: [],
+  members: [],
+  runtimes: [],
+  avatars: new Map(),
+  conversationRevisions: {},
+  errors: {},
+  loading: false,
+};
+
+describe("Nexus Dashboard navigation (nav invariant §5.6.3)", () => {
+  it("opens Machines and returns to Nexus home via ctx.nav.openSurface instead of updateParams", () => {
+    const { ui, openSurface } = makeUi(baseSnapshot);
+    const Dashboard = makeDashboard(ui);
+    const updateParams = vi.fn();
+
+    const view = render(<Dashboard params={{}} active updateParams={updateParams} />);
+    fireEvent.click(screen.getByTestId("nexus-dashboard-links-card"));
+    expect(openSurface).toHaveBeenNthCalledWith(
+      1,
+      "nexus",
+      { view: "links" },
+      { title: "Nexus" },
+    );
+    expect(updateParams).not.toHaveBeenCalled();
+
+    view.rerender(<Dashboard params={{ view: "links" }} active updateParams={updateParams} />);
+    expect(screen.getByTestId("nexus-links-view")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Nexus" }));
+    expect(openSurface).toHaveBeenNthCalledWith(
+      2,
+      "nexus",
+      {},
+      { title: "Nexus" },
+    );
+    expect(updateParams).not.toHaveBeenCalled();
+  });
+
+  it("navigates Agents, Harnesses, Harness status, and Loops via ctx.nav.openSurface", () => {
+    const { ui, openSurface } = makeUi(baseSnapshot);
+    const Dashboard = makeDashboard(ui);
+    const updateParams = vi.fn();
+
+    const view = render(<Dashboard params={{}} active updateParams={updateParams} />);
+    fireEvent.click(screen.getByRole("button", { name: /^Agents/ }));
+    expect(openSurface).toHaveBeenLastCalledWith("nexus", { view: "agents" }, { title: "Nexus" });
+
+    view.rerender(<Dashboard params={{ view: "harnesses" }} active updateParams={updateParams} />);
+    fireEvent.click(screen.getByRole("button", { name: /Claude/ }));
+    expect(openSurface).toHaveBeenLastCalledWith(
+      "nexus",
+      { view: "harness-status" },
+      { title: "Nexus" },
+    );
+
+    view.rerender(
+      <Dashboard params={{ view: "harness-status" }} active updateParams={updateParams} />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /← Harnesses/ }));
+    expect(openSurface).toHaveBeenLastCalledWith(
+      "nexus",
+      { view: "harnesses" },
+      { title: "Nexus" },
+    );
+    expect(updateParams).not.toHaveBeenCalled();
+  });
+
+  it("keeps history head aligned with live main view across Dashboard -> Machines -> Nexus breadcrumb -> Back/Forward", async () => {
+    vi.useFakeTimers();
+    const { ui } = makeUi(baseSnapshot);
+    const Dashboard = makeDashboard(ui);
+
+    let layout!: LayoutPort;
+    let navigation!: Navigation;
+    let currentDashboard: ReturnType<typeof makeDashboard> = Dashboard;
+    function Probe() {
+      layout = useLayoutPort();
+      navigation = useNavigation();
+      return null;
+    }
+
+    registerBundledExtension(
+      {
+        id: "lens.nexus",
+        name: "Nexus",
+        description: "Test Nexus",
+        status: "installed",
+        Icon: () => null,
+      },
+      (host) => {
+        host.surfaces.register({
+          id: "nexus",
+          label: "Nexus",
+          description: "Dashboard",
+          preferredSlot: "main",
+          preferredChrome: "main",
+          headerInset: "offset",
+          restorableParams: ["view"],
+          Render: () => null,
+        });
+      },
+      { source: "manifest" },
+    );
+
+    // Bridge ui.ctx.nav.openSurface to PluginNavBridge event just like the host plugin context.
+    (ui.ctx.nav.openSurface as unknown as ReturnType<typeof vi.fn>).mockImplementation(
+      (surfaceId: string, params?: Record<string, unknown>, placement?: { title?: string }) => {
+        window.dispatchEvent(
+          new CustomEvent("lens:plugin-nav-open-surface", {
+            detail: {
+              extensionId: "lens.nexus",
+              surfaceId,
+              params,
+              placement,
+            },
+          }),
+        );
+      },
+    );
+
+    function Harness() {
+      const port = useLayoutPort();
+      const activeId = port.state.regions.main.activeSurfaceId ?? "";
+      const activeSurface = port.state.surfaces[activeId];
+      if (
+        activeSurface?.kind === "extension" &&
+        activeSurface.extensionId === "lens.nexus" &&
+        activeSurface.extensionSurfaceId === "nexus"
+      ) {
+        const Comp = currentDashboard;
+        return (
+          <Comp
+            params={activeSurface.params ?? {}}
+            active
+            updateParams={(next) => port.updateSurfaceParams(activeId, next)}
+          />
+        );
+      }
+      return null;
+    }
+
+    const runtime = createTestRuntime();
+    render(
+      createElement(LensRuntimeProvider, {
+        runtime,
+        children: createElement(
+          WorkbenchEngineProvider,
+          null,
+          createElement(
+            WindowStoreProvider,
+            null,
+            createElement(
+              SessionStoreProvider,
+              null,
+              createElement(LayoutStoreProvider, {
+                ephemeral: true,
+                children: createElement(
+                  SettingsProvider,
+                  null,
+                  createElement(
+                    NavigationProvider,
+                    null,
+                    createElement(PluginNavBridge),
+                    createElement(Probe),
+                    createElement(Harness),
+                  ),
+                ),
+              }),
+            ),
+          ),
+        ),
+      }),
+    );
+
+    act(() => {
+      navigation.to({
+        kind: "extension-surface",
+        extensionId: "lens.nexus",
+        extensionSurfaceId: "nexus",
+        params: {},
+        title: "Nexus",
+      });
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(800);
+    });
+    expect(screen.getByTestId("nexus-dashboard")).toBeTruthy();
+
+    act(() => {
+      fireEvent.click(screen.getByTestId("nexus-dashboard-links-card"));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(800);
+    });
+    expect(screen.getByTestId("nexus-links-view")).toBeTruthy();
+    expect(
+      layout.getState!().surfaces[layout.getState!().regions.main.activeSurfaceId ?? ""]?.params,
+    ).toEqual({ view: "links" });
+    expect(navigation.canGoBack).toBe(true);
+
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Nexus" }));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(800);
+    });
+    expect(screen.getByTestId("nexus-dashboard")).toBeTruthy();
+    expect(
+      layout.getState!().surfaces[layout.getState!().regions.main.activeSurfaceId ?? ""]?.params,
+    ).toEqual({});
+
+    act(() => {
+      navigation.back();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(800);
+    });
+    expect(screen.getByTestId("nexus-links-view")).toBeTruthy();
+
+    act(() => {
+      navigation.forward();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(800);
+    });
+    expect(screen.getByTestId("nexus-dashboard")).toBeTruthy();
+  });
+});

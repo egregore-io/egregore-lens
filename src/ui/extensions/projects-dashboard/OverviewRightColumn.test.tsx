@@ -2,7 +2,9 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ActionTrack, PersistedActionItem, ProjectStatusDigestResult } from "@/runtime/types/projects";
-import { OverviewManagerAvatar, OverviewRightColumn, type OverviewFleet } from "./OverviewRightColumn";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { OverviewManagerAvatar, OverviewRightColumn, OverviewTrackRows, type OverviewFleet } from "./OverviewRightColumn";
 import { createActionBoardProjectIntegration } from "../action-board/ActionBoardProjectIntegration";
 import { overviewTracks } from "./overviewTracks";
 import type { OwnedProjectIntegration } from "./projectDependencyState";
@@ -88,4 +90,24 @@ it("uses the shared avatar action and PM badge for its designated manager", () =
   expect(within(pm).getByText("PM").classList.contains("lens-chip")).toBe(true);
   fireEvent.click(pm);
   expect(enter).toHaveBeenCalledOnce();
+});
+
+it("gives each word under the tracks the swatch of the bar colour it names, at a glance as in the panel (Pliny gate 2, fix 3)", () => {
+  // At a glance the rows sit outside the widget panel; the swatch and the bar share one ink there too.
+  const { container } = render(<section className="lens-glance-tracks">
+    <OverviewTrackRows projectId="p1" actions={items} actionsUnavailable={false} integrations={integrations} />
+  </section>);
+  const legend = container.querySelector(".overview-track-legend")!;
+  const entries = [...legend.children].map(entry => {
+    const swatch = entry.querySelector("i[data-kind]")!;
+    return [entry.textContent, swatch.getAttribute("data-kind"), swatch.getAttribute("data-activity-tone")];
+  });
+  expect(entries).toEqual([["done", "done", "good"], ["in review", "review", "accent"], ["in progress", "active", "warning"]]);
+  const bar = container.querySelector(".overview-track-bar")!;
+  for (const [, kind, tone] of entries) {
+    expect(bar.querySelector(`i[data-kind="${kind}"]`)?.getAttribute("data-activity-tone")).toBe(tone);
+  }
+  const css = readFileSync(resolve(__dirname, "OverviewRightColumn.css"), "utf8");
+  expect(css).toMatch(/:is\(\.overview-track-bar, \.overview-track-legend\) i\[data-kind\] \{ background: var\(--activity-ink\); \}/);
+  expect(css).not.toMatch(/\.overview-side-panel i\[data-kind\]/);
 });

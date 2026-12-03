@@ -94,6 +94,7 @@ export function OverviewManagerAvatar({ fleet, projectName }: { fleet: OverviewF
 }
 
 const trackStatus = { done: "done", review: "in_review", active: "in_progress" } as const;
+const trackLegend = [["done", "done"], ["review", "in review"], ["active", "in progress"]] as const;
 
 function Panel({ name, count, partial, icon, children }: { name: string; count?: number | null; partial?: boolean; icon: ReactNode; children: ReactNode }) {
   return <PanelSurface variant="flush" className="overview-side-panel" role="region" aria-label={name}>
@@ -179,7 +180,8 @@ export function OverviewTrackRows({ projectId, actions, actionsUnavailable, inte
             <small>{group.unknown ? "Partial" : `${group.done}/${group.total}`}</small>
           </li>;
         })}</ul>
-        <div className="overview-track-legend"><span><i data-kind="done" data-activity-tone={activityTone(trackStatus.done)} />done</span><span><i data-kind="review" data-activity-tone={activityTone(trackStatus.review)} />in review</span><span><i data-kind="active" data-activity-tone={activityTone(trackStatus.active)} />in progress</span></div></>;
+        <div className="overview-track-legend">{trackLegend.map(([bucket, word]) =>
+          <span key={bucket}><i data-kind={bucket} data-activity-tone={activityTone(trackStatus[bucket])} aria-hidden="true" />{word}</span>)}</div></>;
       }}</TrackData> : <EmptyState body="Track data unavailable." />}
   </>;
 }

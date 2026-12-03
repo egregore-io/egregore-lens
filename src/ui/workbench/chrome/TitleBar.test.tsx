@@ -161,6 +161,12 @@ describe("TitleBar File menu", () => {
     render(<TitleBar contract={contract} />);
 
     expect(screen.getByRole("button", { name: /action board/i })).toBeTruthy();
+    // The surface chip is the one that gives up width: its label is the
+    // single-line ellipsis span, the profile chip keeps its size.
+    const primaryChip = screen.getByRole("button", { name: /action board/i });
+    expect(primaryChip.getAttribute("data-elide")).toBe("true");
+    expect(screen.getByText("Action Board").classList.contains("lens-shell-titlebar-chip-label")).toBe(true);
+    expect(screen.getByText("Haiku test").closest("button")?.hasAttribute("data-elide")).toBe(false);
     expect(screen.queryByText("Stale chat title")).toBeNull();
     expect(screen.getByText("Haiku test")).toBeTruthy();
     expect(screen.getByText("~/Projects/egregore-lens")).toBeTruthy();

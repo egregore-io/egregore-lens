@@ -527,12 +527,13 @@ def test_thread_history_preserves_canonical_message_id(monkeypatch):
 
 
 def test_observe_reader_connects_to_agui_ws_with_cookie_and_after_id(monkeypatch):
-    reader = _bare_observe_reader()
-    reader._base_url = "http://localhost:19999/root"
-    reader._headers = {
-        "Authorization": "Bearer token",
-        "Cookie": "nexus_human=h_cookie",
-    }
+    # Exercise the initialized reader without starting its background reconnect loop.
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    reader = ObserveReader(
+        "http://localhost:19999/root",
+        {"Authorization": "Bearer token", "Cookie": "nexus_human=h_cookie"},
+        "otto",
+    )
     reader._last_stream_id = "1685811"
     seen = {}
 

@@ -1463,7 +1463,7 @@ describe("useExplorerSurfaceState", () => {
 
   it("revealing the exact file already displayed in the addressed Files seat preserves fileVisit without discarding binary staging (I7 R3 P1)", async () => {
     const { contract } = createFilesStateHarness("right-files-same-path");
-    const pdf = fileResult("/repo/deck.pdf", { binary: true, contents: "" });
+    const pdf = { ...fileResult("/repo/deck.pdf"), binary: true, contents: "" };
     mockReadFile.mockResolvedValue(pdf);
     const onExternalFileOpen = vi.fn((_path: string, run: () => void) => run());
 
@@ -1495,7 +1495,7 @@ describe("useExplorerSurfaceState", () => {
     expect(mockReadFile).not.toHaveBeenCalled();
 
     // Opening a different file still passes through onExternalFileOpen and advances fileVisit.
-    const other = fileResult("/repo/other.pdf", { binary: true, contents: "" });
+    const other = { ...fileResult("/repo/other.pdf"), binary: true, contents: "" };
     mockReadFile.mockResolvedValueOnce(other);
     await act(async () => {
       requestExplorerFileOpen("/repo/other.pdf", {

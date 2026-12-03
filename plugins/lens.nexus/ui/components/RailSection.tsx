@@ -69,15 +69,19 @@ import {
 import { SubagentListPopover } from "@/ui/features/subagents";
 import {
   REMOTE_RAIL_KEY,
+  canHideRemoteNode,
   groupRailMembers,
   hideRemoteAgent,
   readRemoteRailPrefs,
+  remoteAgentRailKey,
   remoteRailNode,
+  remoteRailView,
   setRemoteGroupOpen,
   setRemoteHideAll,
   setRemoteNodeHidden,
   showRemoteAgent,
   type RemoteRailPrefs,
+  type RemoteRailView,
 } from "../railRemoteGroups";
 import { Identicon } from "../identicon";
 import { AgentWaitingMark, Presence, RemoteMachineMark } from "../shared";
@@ -298,7 +302,10 @@ export function makeRailSection(ui: NexusUi) {
 
     const members = visibleMembers(snapshot.members);
     const filteredMembers = filterAndSortMembers(snapshot.members, filter);
-    const railGroups = groupRailMembers(filteredMembers, remotePrefs);
+    // Node and agent hides belong to the Gateway whose roster this is.
+    const rosterGateway = snapshot.status?.gatewayUrl?.trim() || null;
+    const remoteView = remoteRailView(remotePrefs, rosterGateway);
+    const railGroups = groupRailMembers(filteredMembers, remoteView);
     const hasRemoteMembers = members.some((member) => remoteRailNode(member) !== null);
     const waitingRequests = useSyncExternalStore(
       subscribeLaneAttention,
@@ -590,8 +597,8 @@ export function makeRailSection(ui: NexusUi) {
           onRenameKeyDown={agentMenu.handleRenameKeyDown}
           onRenameBlur={() => void agentMenu.commitRename()}
           onHideFromRail={
-            isRemoteMember(member)
-              ? () => updateRemotePrefs((prev) => hideRemoteAgent(prev, member))
+            isRemoteMember(member) && rosterGateway && remoteAgentRailKey(member)
+              ? () => updateRemotePrefs((prev) => hideRemoteAgent(prev, rosterGateway, member))
               : undefined
           }
         />
@@ -633,9 +640,9 @@ export function makeRailSection(ui: NexusUi) {
                     filter.harness !== "all" ||
                     filter.presence !== "all" ||
                     filter.sort !== "az" ||
-                    remotePrefs.hideAll ||
-                    remotePrefs.hiddenNodes.length > 0 ||
-                    remotePrefs.hiddenAgents.length > 0
+                    remoteView.hideAll ||
+                    remoteView.hiddenNodes.length > 0 ||
+                    remoteView.hiddenAgents.length > 0
                   }
                   onClick={(event) => {
                     event.stopPropagation();
@@ -654,14 +661,14 @@ export function makeRailSection(ui: NexusUi) {
                     menu={filterMenu}
                     onChange={updateFilter}
                     remote={{
-                      prefs: remotePrefs,
+                      prefs: remoteView,
                       hasRemoteMembers,
                       onHideAll: (hidden) =>
                         updateRemotePrefs((prev) => setRemoteHideAll(prev, hidden)),
                       onShowNode: (node) =>
-                        updateRemotePrefs((prev) => setRemoteNodeHidden(prev, node, false)),
+                        updateRemotePrefs((prev) => setRemoteNodeHidden(prev, rosterGateway, node, false)),
                       onShowAgent: (key) =>
-                        updateRemotePrefs((prev) => showRemoteAgent(prev, key)),
+                        updateRemotePrefs((prev) => showRemoteAgent(prev, rosterGateway, key)),
                     }}
                   />
                 ) : null}
@@ -687,7 +694,7 @@ export function makeRailSection(ui: NexusUi) {
                     controlsId={groupId}
                     onToggle={() =>
                       updateRemotePrefs((prev) =>
-                        setRemoteGroupOpen(prev, group.node, !group.open),
+                        setRemoteGroupOpen(prev, rosterGateway, group.node, !group.open),
                       )
                     }
                     onOpenMenu={(x, y, triggerEl) => {
@@ -826,6 +833,7 @@ export function makeRailSection(ui: NexusUi) {
         {groupMenu ? (
           <RemoteGroupMenu
             menu={groupMenu}
+            canHideNode={Boolean(rosterGateway) && canHideRemoteNode(groupMenu.node)}
             onDismiss={() => {
               const triggerEl = groupMenu.triggerEl ?? null;
               setGroupMenu(null);
@@ -834,7 +842,7 @@ export function makeRailSection(ui: NexusUi) {
             onHideNode={() => {
               const node = groupMenu.node;
               setGroupMenu(null);
-              updateRemotePrefs((prev) => setRemoteNodeHidden(prev, node, true));
+              updateRemotePrefs((prev) => setRemoteNodeHidden(prev, rosterGateway, node, true));
             }}
             onHideAll={() => {
               setGroupMenu(null);
@@ -1700,8 +1708,11 @@ function ChannelContextMenu({
   );
 }
 
+/** The filter menu keeps at least this much height on screen before it scrolls. */
+const FILTER_MENU_MIN_HEIGHT = 160;
+
 type RemoteFilterControls = {
-  prefs: RemoteRailPrefs;
+  prefs: RemoteRailView;
   hasRemoteMembers: boolean;
   onHideAll: (hidden: boolean) => void;
   onShowNode: (node: string) => void;
@@ -1726,14 +1737,37 @@ function AgentFilterMenu({
       remote.prefs.hiddenNodes.length > 0 ||
       remote.prefs.hiddenAgents.length > 0);
   const width = globalThis.window?.innerWidth ?? 1000;
+  const height = globalThis.window?.innerHeight ?? 700;
   const left = Math.max(8, Math.min(menu.x, width - 194));
-  const top = Math.max(8, menu.y);
+  // T-960: the menu stays inside the window and scrolls when its restore
+  // list is long, so every "Show …" stays reachable.
+  const top = Math.max(8, Math.min(menu.y, height - FILTER_MENU_MIN_HEIGHT - 8));
+  const maxHeight = Math.max(0, height - top - 8);
   return (
     <div
       className="nx-menu nx-filtermenu"
       role="menu"
-      style={{ left, top }}
+      aria-label="Filter agents"
+      style={{ left, top, maxHeight }}
       onClick={(event) => event.stopPropagation()}
+      onKeyDown={(event) => {
+        const items = Array.from(
+          event.currentTarget.querySelectorAll<HTMLElement>(
+            '[role="menuitem"], [role="menuitemradio"]',
+          ),
+        );
+        if (items.length === 0) return;
+        const index = items.findIndex((item) => item === document.activeElement);
+        let next: HTMLElement | undefined;
+        if (event.key === "ArrowDown") next = items[(index + 1 + items.length) % items.length];
+        else if (event.key === "ArrowUp") next = items[(index - 1 + items.length) % items.length];
+        else if (event.key === "Home") next = items[0];
+        else if (event.key === "End") next = items[items.length - 1];
+        if (!next) return;
+        event.preventDefault();
+        next.focus();
+        next.scrollIntoView?.({ block: "nearest" });
+      }}
     >
       <FilterSegment label="Harness">
         {(["all", "codex", "claude", "opencode"] as const).map((value) => (
@@ -1871,11 +1905,13 @@ function RemoteGroupHead({
 
 function RemoteGroupMenu({
   menu,
+  canHideNode,
   onDismiss,
   onHideNode,
   onHideAll,
 }: {
   menu: Exclude<GroupMenu, null>;
+  canHideNode: boolean;
   onDismiss: () => void;
   onHideNode: () => void;
   onHideAll: () => void;
@@ -1915,14 +1951,16 @@ function RemoteGroupMenu({
         }
       }}
     >
-      <button
-        type="button"
-        className="nx-menu-item nx-menu-item-l"
-        role="menuitem"
-        onClick={onHideNode}
-      >
-        Hide {menu.node}
-      </button>
+      {canHideNode ? (
+        <button
+          type="button"
+          className="nx-menu-item nx-menu-item-l"
+          role="menuitem"
+          onClick={onHideNode}
+        >
+          Hide {menu.node}
+        </button>
+      ) : null}
       <button
         type="button"
         className="nx-menu-item nx-menu-item-l"

@@ -2354,7 +2354,14 @@
   background: color-mix(in srgb, var(--lens-danger, #e5484d) 14%, transparent);
   color: var(--lens-danger, #e5484d);
 }
-.nx-filtermenu { min-width: 186px; }
+.nx-filtermenu {
+  min-width: 186px;
+  /* T-960: bounded to the window (max-height set inline); a long restore
+     list scrolls inside the menu. */
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.nx-filtermenu > * { flex-shrink: 0; }
 .nx-fm-seg { display: flex; gap: 4px; padding: 1px 7px 8px; }
 .nx-fm-opt {
   flex: 1; border: 1px solid var(--lens-border-strong, #2c2c2c);

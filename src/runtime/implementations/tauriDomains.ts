@@ -1122,12 +1122,21 @@ export interface CommentFileOwner {
   recipient?: CommentRecipientIdentity | null;
 }
 
+export interface CommentFileLastWriter {
+  session_id: string;
+  agent_id: string | null;
+  agent_name: string | null;
+  project_id: string | null;
+}
+
 export interface CommentFileOwnerResult {
   path: string;
   storage_kind: "record";
   owner: CommentFileOwner | null;
   source: "record" | "mockup_owner" | "none";
   project_id: string | null;
+  explicitly_cleared?: boolean;
+  last_writer?: CommentFileLastWriter | null;
 }
 
 export interface CommentFileUnsentItem {

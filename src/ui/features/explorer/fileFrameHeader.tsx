@@ -68,7 +68,6 @@ export function fileFrameDeclaration({
             id: "owner",
             label: "File owner",
             kind: "tool" as const,
-            fold: 1,
             content: ownerControl,
           }]
         : []),

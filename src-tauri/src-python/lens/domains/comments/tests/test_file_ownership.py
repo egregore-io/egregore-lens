@@ -516,3 +516,316 @@ def test_file_unsent_list_returns_all_earlier_unsent_entries_and_batch_receipt_a
                 None,
             )
         )
+
+
+def test_explicitly_cleared_distinguishes_missing_from_tombstone(store, monkeypatch):
+    monkeypatch.setattr("lens.domains.comments.file_ownership.emit_change", _record(store))
+    md = store["tmp"] / "notes.md"
+    write(md, "# Notes\n", 1_000_000_000)
+
+    initial = get_owner(md)
+    assert initial.owner is None
+    assert initial.source == "none"
+    assert initial.explicitly_cleared is False
+
+    assigned = set_owner(md, CommentFileOwner(kind="human", id="earl", label="Earl"))
+    assert assigned.owner is not None
+    assert assigned.source == "record"
+    assert assigned.explicitly_cleared is False
+
+    cleared = set_owner(md, None)
+    assert cleared.owner is None
+    assert cleared.source == "none"
+    assert cleared.explicitly_cleared is True
+
+    after_clear = get_owner(md)
+    assert after_clear.owner is None
+    assert after_clear.source == "none"
+    assert after_clear.explicitly_cleared is True
+
+
+def test_last_writer_resolves_latest_write_ignoring_reads(store, monkeypatch):
+    import sqlite3
+    from lens.session_meta import SessionMetaStore
+    from lens.stores.event_store import SessionEventStore
+
+    monkeypatch.setattr("lens.domains.comments.file_ownership.emit_change", _record(store))
+    target = store["tmp"] / "sub" / "script.py"
+    target.parent.mkdir(parents=True)
+    write(target, "print('hi')\n", 1_000_000_000)
+    other = store["tmp"] / "sub" / "other.py"
+    write(other, "print('other')\n", 1_000_000_000)
+
+    # No session-events DB yet -> returns None cleanly without error.
+    empty = get_owner(target)
+    assert empty.last_writer is None
+    assert empty.explicitly_cleared is False
+
+    events_db = store["home"] / "cache" / "session-events.sqlite3"
+    event_store = SessionEventStore(events_db)
+    proj = project("Writers")
+
+    # Session 1 wrote the file earlier; Session 2 edited it later (using unnormalized Path);
+    # Session 3 only read the file (read_file / view_file) and wrote a different file.
+    event_store.append(
+        session_id="sess-writer-1",
+        kind="tool_start",
+        payload={"name": "write_file", "params": {"file_path": str(target)}, "agent_id": "a_old"},
+        timestamp_ms=1000,
+    )
+    event_store.append(
+        session_id="sess-writer-2",
+        kind="tool_start",
+        payload={
+            "name": "edit_file",
+            "params": {"target_path": f"{target.parent}/./{target.name}"},
+        },
+        timestamp_ms=2000,
+    )
+    event_store.append(
+        session_id="sess-reader-3",
+        kind="tool_start",
+        payload={"name": "read_file", "params": {"path": str(target)}, "agent_id": "a_reader"},
+        timestamp_ms=3000,
+    )
+    event_store.append(
+        session_id="sess-reader-3",
+        kind="tool_end",
+        payload={"name": "view_file", "params": {"Path": str(target)}, "agent_id": "a_reader"},
+        timestamp_ms=3500,
+    )
+    event_store.append(
+        session_id="sess-other-4",
+        kind="tool_start",
+        payload={"name": "file_manager_write", "params": {"file": str(other)}, "agent_id": "a_other"},
+        timestamp_ms=4000,
+    )
+
+    SessionMetaStore(store["home"] / "sessions").write(
+        "sess-writer-2",
+        {"agent_id": "a_nel", "agent_name": "nel", "project_id": proj.id},
+    )
+
+    res = get_owner(target)
+    assert res.owner is None
+    assert res.explicitly_cleared is False
+    assert res.last_writer is not None
+    assert res.last_writer.session_id == "sess-writer-2"
+    assert res.last_writer.agent_id == "a_nel"
+    assert res.last_writer.agent_name == "nel"
+    assert res.last_writer.project_id == proj.id
+
+    # Explicitly clearing suppresses last_writer lookup.
+    set_owner(target, None)
+    cleared = get_owner(target)
+    assert cleared.explicitly_cleared is True
+    assert cleared.last_writer is None
+
+    # Also verify a path with only read events has last_writer=None.
+    unread_write = store["tmp"] / "sub" / "readonly.py"
+    write(unread_write, "x = 1\n", 1_000_000_000)
+    event_store.append(
+        session_id="sess-reader-only",
+        kind="tool_start",
+        payload={"name": "read_file", "params": {"path": str(unread_write)}, "agent_id": "a_reader"},
+        timestamp_ms=5000,
+    )
+    assert get_owner(unread_write).last_writer is None
+
+    # Verify fallback to local session_events + sessions tables in ui-cache DB if present.
+    local_target = store["tmp"] / "sub" / "local.py"
+    write(local_target, "y = 2\n", 1_000_000_000)
+    with sqlite3.connect(store["db"]) as conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS sessions (
+                session_id TEXT PRIMARY KEY,
+                agent_id TEXT,
+                agent_name TEXT,
+                project_id TEXT
+            )
+            """
+        )
+        conn.execute(
+            "INSERT INTO sessions (session_id, agent_id, agent_name, project_id) VALUES (?, ?, ?, ?)",
+            ("sess-local", "a_peeta", "peeta", proj.id),
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS session_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                event_id TEXT NOT NULL UNIQUE,
+                session_id TEXT NOT NULL,
+                seq INTEGER NOT NULL,
+                kind TEXT NOT NULL,
+                turn_id TEXT,
+                cycle_id TEXT,
+                timestamp_ms INTEGER NOT NULL,
+                payload_json TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO session_events (event_id, session_id, seq, kind, timestamp_ms, payload_json)
+            VALUES ('ev-1', 'sess-local', 1, 'tool_end', 6000, ?)
+            """,
+            (f'{{"name":"NotebookEdit","params":{{"Path":"{local_target}"}}}}',),
+        )
+    local_res = get_owner(local_target)
+    assert local_res.last_writer is not None
+    assert local_res.last_writer.session_id == "sess-local"
+    assert local_res.last_writer.agent_id == "a_peeta"
+    assert local_res.last_writer.agent_name == "peeta"
+    assert local_res.last_writer.project_id == proj.id
+
+
+def test_projectless_file_save_owner_set_batch_prepare_admit_and_receipt(store, monkeypatch):
+    from lens.domains.comments.file_threads import project_for_path
+    from lens.domains.comments.threads import _comment_read
+
+    monkeypatch.setattr("lens.domains.comments.threads.emit_change", _record(store))
+    monkeypatch.setattr("lens.domains.comments.file_ownership.emit_change", _record(store))
+
+    proj = project("ScratchHost")
+    add_project_link(proj.id, "a_nel")
+    rec_dict = identity(proj.id, "a_nel")
+    rec = CommentRecipientIdentity(**rec_dict)
+
+    # Unlinked file outside any project folder.
+    loose_dir = store["tmp"] / "downloads" / "temp"
+    loose_dir.mkdir(parents=True)
+    py_file = loose_dir / "python-refresher.py"
+    write(py_file, "def greet():\n    return 'hello'\n", 1_000_000_000)
+
+    with _comment_read() as conn:
+        assert project_for_path(conn, str(py_file)) is None
+        link_id = str(
+            conn.execute(
+                "SELECT id FROM project_runtime_links WHERE project_id = ? AND target_id = ?",
+                (proj.id, "a_nel"),
+            ).fetchone()[0]
+        )
+
+    # 1. Save draft thread (thread.project_id starts as None) and append note.
+    thread = _run(
+        comment_thread_open_impl(
+            CommentThreadOpenArgs(
+                subject={
+                    "kind": "file",
+                    "v": 1,
+                    "path": str(py_file),
+                    "startLine": 1,
+                    "endLine": 2,
+                    "block": "code",
+                    "anchor": "def greet():\n    return 'hello'",
+                },
+            ),
+            None,
+        )
+    )
+    assert thread.project_id is None
+    draft = _run(
+        comment_entry_append_impl(
+            CommentEntryAppendArgs(thread_id=thread.id, kind="note", body="Add a docstring"),
+            None,
+        )
+    )
+
+    # 2. Assign owner backed by a real linked (project_id, kind, source, target_id).
+    owner_res = set_owner(
+        py_file,
+        CommentFileOwner(kind="agent", id="nel", label="nel", recipient=rec),
+    )
+    assert owner_res.project_id is None
+    assert owner_res.owner is not None and owner_res.owner.recipient == rec
+    assert owner_res.explicitly_cleared is False
+
+    # 3. Add recipient with expected_links -> _adopt_recipient_project binds thread.project_id.
+    proof = [{"link_id": link_id, "recipient": rec_dict}]
+    thread_rec = _run(
+        comment_recipient_add_impl(
+            CommentRecipientAddArgs(thread_id=thread.id, recipient=rec, expected_links=proof),
+            None,
+        )
+    )
+    assert thread_rec.recipient == rec
+
+    # 4. Admit for batch delivery with expected_links, prepare batch, and record receipt.
+    admitted = _run(
+        comment_entry_admit_impl(
+            CommentEntryAdmitArgs(
+                entry_id=draft.id,
+                recipients=[{"thread_recipient_id": thread_rec.id, "label": "nel"}],
+                expected_links=proof,
+                for_batch=True,
+            ),
+            None,
+        )
+    )
+    assert len(admitted.recipients) == 1
+    snap_id = admitted.recipients[0].snapshot_id
+
+    prepared = _run(
+        comment_batch_prepare_impl(
+            CommentDeliveryBatchPrepareArgs(
+                path=str(py_file),
+                recipient=rec,
+                recipient_label="nel",
+                message_body="1 comment on python-refresher.py",
+                members=[
+                    CommentDeliveryBatchMemberInput(
+                        entry_recipient_id=snap_id, thread_id=thread.id, entry_id=draft.id,
+                    )
+                ],
+            ),
+            None,
+        )
+    )
+    assert prepared.batch is not None
+    assert prepared.batch.state == "pending"
+
+    recorded = _run(
+        comment_batch_record_receipt_impl(
+            CommentDeliveryBatchReceiptArgs(
+                batch_id=prepared.batch.id,
+                state="accepted_by_bus",
+                provider_id="lens.nexus",
+                message_id="m_projectless_batch_1",
+            ),
+            None,
+        )
+    )
+    assert recorded.state == "accepted_by_bus"
+    assert recorded.message_id == "m_projectless_batch_1"
+
+    # Also verify standalone entry_admit -> receipt_record on a second draft for the same project-less file.
+    draft2 = _run(
+        comment_entry_append_impl(
+            CommentEntryAppendArgs(thread_id=thread.id, kind="ask", body="Type hints too?"),
+            None,
+        )
+    )
+    admitted2 = _run(
+        comment_entry_admit_impl(
+            CommentEntryAdmitArgs(
+                entry_id=draft2.id,
+                recipients=[{"thread_recipient_id": thread_rec.id, "label": "nel"}],
+                expected_links=proof,
+            ),
+            None,
+        )
+    )
+    receipt2 = _run(
+        comment_receipt_record_impl(
+            CommentReceiptArgs(
+                entry_recipient_id=admitted2.recipients[0].snapshot_id,
+                state="accepted_by_bus",
+                provider_id="lens.nexus",
+                message_id="m_projectless_single_2",
+            ),
+            None,
+        )
+    )
+    assert receipt2.state == "accepted_by_bus"
+    assert receipt2.message_id == "m_projectless_single_2"

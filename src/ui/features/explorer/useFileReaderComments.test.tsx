@@ -6,16 +6,43 @@ import { act, cleanup, render, renderHook, screen, waitFor } from "@testing-libr
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CommentsPort } from "@/ports/comments/CommentsPort";
 import type { FileCommentPanelProps } from "@/ui/features/comments/fileReader";
+import { fileFrameDeclaration } from "./fileFrameHeader";
+import { splitFoldedItems } from "@/ui/workbench/frame/SurfaceFrameRow";
 import { commentablePath, fileCommentProjectId, useFileReaderComments } from "./useFileReaderComments";
 
 const PATH = "/home/user/Downloads/temp/recap.md";
 
 const hoisted = vi.hoisted(() => ({
   port: null as unknown,
-  layout: { state: { regions: { main: { activeSurfaceId: null as string | null } }, surfaces: {} as Record<string, unknown> } },
-  session: { sessionId: null as string | null, activeSessionMeta: null as unknown },
+  runtime: null as unknown,
+  integrations: [] as unknown[],
+  layout: {
+    state: {
+      regions: {
+        main: { activeSurfaceId: null as string | null },
+        right: { activeSurfaceId: null as string | null },
+      },
+      surfaces: {} as Record<string, unknown>,
+    },
+  },
+  session: {
+    sessionId: null as string | null,
+    activeSessionMeta: null as unknown,
+    toolCalls: [] as unknown[],
+  },
   deliveryFor: [] as Array<string | null>,
   panelProps: [] as unknown[],
+  barElements: [] as unknown[],
+}));
+
+vi.mock("@/runtime", () => ({
+  useLensRuntimeOptional: () => hoisted.runtime,
+}));
+
+vi.mock("@/stores/extensions/extensionHost", () => ({
+  listRegisteredProjectIntegrations: () => hoisted.integrations,
+  registeredExtensionsRevision: () => 0,
+  subscribeRegisteredExtensions: () => () => undefined,
 }));
 
 vi.mock("@/ports/comments/runtimeCommentsPort", () => ({
@@ -82,10 +109,14 @@ function openPanel(result: ReturnType<typeof renderReader>["result"]) {
 }
 
 beforeEach(() => {
+  hoisted.runtime = null;
+  hoisted.integrations = [];
   hoisted.layout.state.regions.main.activeSurfaceId = null;
+  hoisted.layout.state.regions.right.activeSurfaceId = null;
   hoisted.layout.state.surfaces = {};
   hoisted.session.sessionId = null;
   hoisted.session.activeSessionMeta = null;
+  hoisted.session.toolCalls = [];
   hoisted.deliveryFor.length = 0;
   hoisted.panelProps.length = 0;
 });
@@ -384,5 +415,211 @@ describe("fileCommentProjectId", () => {
     expect(fileCommentProjectId({ fileProjectId: null, settled: false, activeProjectId: "a" })).toBeNull();
     expect(fileCommentProjectId({ fileProjectId: null, settled: true, activeProjectId: "a" })).toBe("a");
     expect(fileCommentProjectId({ fileProjectId: null, settled: true, activeProjectId: null })).toBeNull();
+  });
+});
+
+describe("T-947 cross-project discovery, 3-tier auto-pick, and narrow header folding", () => {
+  const PY_PATH = "/home/user/Downloads/temp/python-refresher.py";
+  const pyFile = {
+    path: PY_PATH,
+    contents: "print('hi')\n",
+    lines: 1,
+    tokens: 3,
+    size_bytes: 12,
+    truncated: false,
+    binary: false,
+  };
+
+  function setupCrossProjectRuntime() {
+    const nelRecipient = {
+      projectId: "proj-a",
+      kind: "nexus_agent",
+      source: "http://127.0.0.1:8788",
+      targetId: "a_nel",
+    };
+    const ottoRecipient = {
+      projectId: "proj-b",
+      kind: "nexus_agent",
+      source: "http://127.0.0.1:8788",
+      targetId: "a_otto",
+    };
+    hoisted.integrations = [
+      {
+        extension: { id: "lens.nexus" },
+        integration: {
+          fleetDeclaration: { kinds: ["nexus_agent"] },
+          fleet: {
+            getSnapshot: (links: Array<{ id: string; target_id: string }>) =>
+              links.map((l) => ({
+                linkId: l.id,
+                label: l.target_id === "a_nel" ? "nel" : "otto",
+                state: "online",
+              })),
+            subscribe: () => () => undefined,
+            refresh: async () => undefined,
+          },
+          commentDelivery: { send: vi.fn(async () => ({ status: "accepted", messageId: "m-1" })) },
+        },
+      },
+    ];
+    hoisted.runtime = {
+      projects: {
+        list: vi.fn(async () => ({
+          projects: [
+            { id: "proj-a", name: "Proj A" },
+            { id: "proj-b", name: "Proj B" },
+          ],
+        })),
+        get: vi.fn(async (id: string) =>
+          id === "proj-a"
+            ? {
+                project: { id: "proj-a", name: "Proj A" },
+                runtime_links: [
+                  {
+                    id: "link-nel",
+                    project_id: "proj-a",
+                    kind: "nexus_agent",
+                    source: "http://127.0.0.1:8788",
+                    target_id: "a_nel",
+                    metadata: { label: "nel" },
+                  },
+                ],
+              }
+            : {
+                project: { id: "proj-b", name: "Proj B" },
+                runtime_links: [
+                  {
+                    id: "link-otto",
+                    project_id: "proj-b",
+                    kind: "nexus_agent",
+                    source: "http://127.0.0.1:8788",
+                    target_id: "a_otto",
+                    metadata: { label: "otto" },
+                  },
+                ],
+              },
+        ),
+      },
+    };
+    return { nelRecipient, ottoRecipient };
+  }
+
+  it("discovers cross-project targets for project-less files and auto-picks Tier 1 > Tier 2 > Tier 3", async () => {
+    const { ottoRecipient } = setupCrossProjectRuntime();
+    const port = portWith(null);
+    port.getFileOwner = vi.fn(async () => ({
+      path: PY_PATH,
+      storageKind: "record" as const,
+      owner: null,
+      source: "none" as const,
+      projectId: null,
+      explicitlyCleared: false,
+      lastWriter: null,
+    }));
+    vi.mocked(port.listThreads).mockResolvedValue({
+      threads: [],
+      olderThreads: null,
+      lastSent: { ...ottoRecipient, label: "otto", sentAt: 100 },
+    });
+    hoisted.port = port;
+    // Main has a Nexus DM with nel (no projectId param) -> Tier 2 active conversation
+    mainSurface({
+      kind: "extension",
+      extensionId: "lens.nexus",
+      extensionSurfaceId: "nexus-conversation",
+      params: { mode: "dm", target: "nel", agentId: "a_nel" },
+    });
+
+    const view = renderHook(() =>
+      useFileReaderComments({ file: pyFile, historical: false, refreshFile: async () => undefined }),
+    );
+    await waitFor(() => {
+      act(() => {
+        view.result.current.margin?.onFocus({
+          kind: "place",
+          path: PY_PATH,
+          exact: true,
+          block: { start: 1, end: 1, kind: "code" },
+          blocks: [{ start: 1, end: 1, kind: "code" }],
+          placement: { startLine: 1, endLine: 1, block: "code", anchor: "print('hi')" },
+        });
+      });
+      render(<>{view.result.current.panel}</>);
+      const props = hoisted.panelProps.at(-1) as FileCommentPanelProps | undefined;
+      expect(props?.delivery?.targets.map((t) => t.label)).toEqual(["nel", "otto"]);
+      expect(props?.fileOwner?.label).toBe("nel");
+      expect(props?.fileOwnerResolved).toBe(true);
+    });
+
+    // Now test Tier 1 (toolCalls write_file by otto's session) beats Tier 2 (nel DM)
+    hoisted.session.sessionId = "s-otto";
+    hoisted.session.activeSessionMeta = {
+      id: "s-otto",
+      agent_id: "a_otto",
+      agent_name: "otto",
+      project_id: "proj-b",
+    };
+    hoisted.session.toolCalls = [
+      {
+        id: "tc-1",
+        kind: "tool_call",
+        name: "write_file",
+        params: { path: PY_PATH },
+        status: "done",
+        timestamp: 200,
+        sessionId: "s-otto",
+      },
+    ];
+    view.rerender();
+    await waitFor(() => {
+      render(<>{view.result.current.panel}</>);
+      const props = hoisted.panelProps.at(-1) as FileCommentPanelProps | undefined;
+      expect(props?.fileOwner?.label).toBe("otto");
+    });
+
+    // Now test Tier 3 (lastSent) when Tier 1 & Tier 2 are absent
+    hoisted.session.toolCalls = [];
+    hoisted.session.activeSessionMeta = null;
+    hoisted.layout.state.surfaces = {};
+    view.rerender();
+    await waitFor(() => {
+      render(<>{view.result.current.panel}</>);
+      const props = hoisted.panelProps.at(-1) as FileCommentPanelProps | undefined;
+      expect(props?.fileOwner?.label).toBe("otto");
+    });
+  });
+
+  it("inspects regions.right active surface for project scope when main has none", async () => {
+    hoisted.port = portWith(null);
+    hoisted.layout.state.regions.right.activeSurfaceId = "right-nx";
+    hoisted.layout.state.surfaces = {
+      "right-nx": {
+        id: "right-nx",
+        kind: "extension",
+        extensionId: "lens.nexus",
+        extensionSurfaceId: "nexus-conversation",
+        params: { mode: "dm", target: "nel", projectId: "p-right" },
+      },
+    };
+    renderReader();
+    await waitFor(() => expect(hoisted.deliveryFor.at(-1)).toBe("p-right"));
+  });
+
+  it("keeps file owner control in the header row at narrow (<= 520px) fold level without creating a disabled More row", () => {
+    const decl = fileFrameDeclaration({
+      path: PY_PATH,
+      editing: false,
+      dirty: false,
+      busy: false,
+      findAvailable: true,
+      editDisabledReason: null,
+      ownerControl: <span data-testid="owner-chip">Owner</span>,
+      onFind: () => undefined,
+      onRead: () => undefined,
+      onEdit: () => undefined,
+    });
+    const { shown, folded } = splitFoldedItems(decl.items ?? [], 1);
+    expect(shown.some((item) => item.id === "owner")).toBe(true);
+    expect(folded.some((item) => item.id === "owner")).toBe(false);
   });
 });

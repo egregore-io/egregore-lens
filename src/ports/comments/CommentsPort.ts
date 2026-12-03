@@ -118,6 +118,14 @@ export type CommentFileOwnerView = {
   recipient?: CommentRecipientInput | null;
 };
 
+/** Tier-1 lookup of the session that most recently wrote or edited a file. */
+export type CommentFileLastWriterView = {
+  sessionId: string;
+  agentId: string | null;
+  agentName: string | null;
+  projectId: string | null;
+};
+
 /** Resolved file ownership stored in Lens's own database (with legacy .mockup-owner fallback). */
 export type CommentFileOwnershipView = {
   path: string;
@@ -125,6 +133,8 @@ export type CommentFileOwnershipView = {
   owner: CommentFileOwnerView | null;
   source: "record" | "mockup_owner" | "none";
   projectId: string | null;
+  explicitlyCleared?: boolean;
+  lastWriter?: CommentFileLastWriterView | null;
 };
 
 /** One open unsent local user comment on a file (including earlier drafts on multi-entry threads). */

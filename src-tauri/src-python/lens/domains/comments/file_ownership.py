@@ -27,16 +27,21 @@ Durable batch delivery rules (C39/C40):
 from __future__ import annotations
 
 import hashlib
+import json
+import posixpath
 import re
+import sqlite3
 import time
 import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from lens import appspace
 from lens.bridge_events import emit_change
 from lens.domains.comments.file_threads import project_for_path
 from lens.domains.comments.subjects import absolute_path
 from lens.domains.projects.action_board_rules import entity_id, multiline_text, single_line_text
+from lens.session_meta import SessionMetaStore
 from lens.schemas import (
     CommentDeliveryBatch,
     CommentDeliveryBatchMember,
@@ -60,6 +65,24 @@ _MOCKUP_OWNER_MAX_BYTES = 4096
 _BATCH_MESSAGE_MAX = 20_000
 _BATCH_KEY_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 _UNSENT_LIMIT_MAX = 200
+_LAST_WRITER_EVENT_LIMIT = 500
+_WRITE_TOOL_NAMES = frozenset({
+    "write_file",
+    "edit_file",
+    "file_manager_write",
+    "file_manager_edit",
+    "replace_file_content",
+    "multi_replace_file_content",
+    "notebook_edit",
+    "notebookedit",
+    "write",
+    "edit",
+    "create_file",
+    "patch_file",
+    "file_write",
+    "file_edit",
+})
+_TOOL_PATH_KEYS = ("path", "file_path", "file", "target_path", "Path", "TargetFile", "FilePath")
 
 
 def _normalize_handle(raw: str | None) -> str | None:
@@ -151,6 +174,211 @@ def _validate_owner_input(owner: CommentFileOwner) -> CommentFileOwner:
     return CommentFileOwner(kind=owner.kind, id=owner_id, label=owner_label, recipient=recipient)
 
 
+def _nonempty_str(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    return text if text else None
+
+
+def _normalize_candidate_path(raw: Any) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip()
+    if not text:
+        return None
+    if text.startswith("~/"):
+        text = str(Path.home() / text[2:])
+    text = text.replace("\\", "/")
+    if not text.startswith("/"):
+        return None
+    while "//" in text:
+        text = text.replace("//", "/")
+    return posixpath.normpath(text)
+
+
+def _is_write_tool(name: Any) -> bool:
+    if not isinstance(name, str):
+        return False
+    cleaned = name.strip().lower()
+    if not cleaned:
+        return False
+    if cleaned in _WRITE_TOOL_NAMES:
+        return True
+    if "::" in cleaned:
+        return cleaned.rsplit("::", 1)[-1] in _WRITE_TOOL_NAMES
+    return False
+
+
+def _event_matches_write_path(payload: dict[str, Any], target_path: str) -> bool:
+    if payload.get("ok") is False:
+        return False
+    tool_name = payload.get("name") or payload.get("tool_name") or payload.get("tool")
+    if not _is_write_tool(tool_name):
+        return False
+    containers: list[dict[str, Any]] = []
+    for key in ("params", "arguments", "input", "args"):
+        sub = payload.get(key)
+        if isinstance(sub, dict):
+            containers.append(sub)
+        elif isinstance(sub, str) and sub.lstrip().startswith("{"):
+            try:
+                parsed = json.loads(sub)
+                if isinstance(parsed, dict):
+                    containers.append(parsed)
+            except ValueError:
+                pass
+    containers.append(payload)
+    for container in containers:
+        for key in _TOOL_PATH_KEYS:
+            if key in container:
+                if _normalize_candidate_path(container.get(key)) == target_path:
+                    return True
+    return False
+
+
+def _find_matching_writer_event(
+    event_conn: Any, target_path: str,
+) -> tuple[str, dict[str, Any]] | None:
+    try:
+        rows = event_conn.execute(
+            """
+            SELECT session_id, payload_json
+            FROM session_events
+            WHERE kind IN ('tool_start', 'tool_end', 'tool_event', 'tool_use')
+            ORDER BY rowid DESC
+            LIMIT ?
+            """,
+            (_LAST_WRITER_EVENT_LIMIT,),
+        ).fetchall()
+    except sqlite3.Error:
+        return None
+    for session_id, payload_json in rows:
+        sid = _nonempty_str(str(session_id)) if session_id is not None else None
+        if sid is None or not isinstance(payload_json, str):
+            continue
+        try:
+            payload = json.loads(payload_json)
+        except ValueError:
+            continue
+        if isinstance(payload, dict) and _event_matches_write_path(payload, target_path):
+            return sid, payload
+    return None
+
+
+def _read_sessions_table_row(
+    db_conn: Any, session_id: str,
+) -> tuple[str | None, str | None, str | None]:
+    try:
+        cols = {
+            str(row[1])
+            for row in db_conn.execute("PRAGMA table_info(sessions)").fetchall()
+        }
+    except sqlite3.Error:
+        return None, None, None
+    key_col = "session_id" if "session_id" in cols else ("id" if "id" in cols else None)
+    if key_col is None:
+        return None, None, None
+    wanted = [c for c in ("agent_id", "agent_name", "project_id") if c in cols]
+    if not wanted:
+        return None, None, None
+    try:
+        row = db_conn.execute(
+            f"SELECT {', '.join(wanted)} FROM sessions WHERE {key_col} = ? LIMIT 1",
+            (session_id,),
+        ).fetchone()
+    except sqlite3.Error:
+        return None, None, None
+    if row is None:
+        return None, None, None
+    by_col = dict(zip(wanted, row))
+    return (
+        _nonempty_str(by_col.get("agent_id")),
+        _nonempty_str(by_col.get("agent_name")),
+        _nonempty_str(by_col.get("project_id")),
+    )
+
+
+def _last_file_writer(conn: Any, normalized_path: str) -> dict[str, str | None] | None:
+    """Fast, bounded read-only lookup of the latest session that wrote/edited ``normalized_path``."""
+    target = _normalize_candidate_path(normalized_path)
+    if target is None:
+        return None
+
+    match: tuple[str, dict[str, Any]] | None = None
+    separate_events_conn: sqlite3.Connection | None = None
+    try:
+        try:
+            has_local_events = (
+                conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_events'"
+                ).fetchone()
+                is not None
+            )
+        except sqlite3.Error:
+            has_local_events = False
+
+        if has_local_events:
+            match = _find_matching_writer_event(conn, target)
+
+        if match is None:
+            events_db = appspace.CACHE_ROOT / "session-events.sqlite3"
+            try:
+                if events_db.is_file():
+                    uri = events_db.absolute().as_uri() + "?mode=ro"
+                    separate_events_conn = sqlite3.connect(uri, uri=True, timeout=1.0)
+                    match = _find_matching_writer_event(separate_events_conn, target)
+            except (sqlite3.Error, OSError):
+                match = None
+
+        if match is None:
+            return None
+
+        session_id, payload = match
+        agent_id = _nonempty_str(payload.get("agent_id"))
+        agent_name = _nonempty_str(payload.get("agent_name"))
+        project_id = _nonempty_str(payload.get("project_id"))
+
+        for db_conn in (conn, separate_events_conn):
+            if db_conn is None:
+                continue
+            s_agent_id, s_agent_name, s_project_id = _read_sessions_table_row(db_conn, session_id)
+            agent_id = s_agent_id or agent_id
+            agent_name = s_agent_name or agent_name
+            project_id = s_project_id or project_id
+
+        if project_id is None:
+            try:
+                ui_row = conn.execute(
+                    "SELECT project_id FROM session_ui WHERE session_id = ? LIMIT 1",
+                    (session_id,),
+                ).fetchone()
+                if ui_row is not None:
+                    project_id = _nonempty_str(ui_row[0])
+            except sqlite3.Error:
+                pass
+
+        if agent_id is None or agent_name is None or project_id is None:
+            meta = SessionMetaStore(appspace.LENS_DATA_HOME / "sessions").read_optional(session_id)
+            if meta is not None:
+                agent_id = agent_id or _nonempty_str(meta.get("agent_id"))
+                agent_name = agent_name or _nonempty_str(meta.get("agent_name"))
+                project_id = project_id or _nonempty_str(meta.get("project_id"))
+
+        return {
+            "session_id": session_id,
+            "agent_id": agent_id,
+            "agent_name": agent_name,
+            "project_id": project_id,
+        }
+    finally:
+        if separate_events_conn is not None:
+            try:
+                separate_events_conn.close()
+            except sqlite3.Error:
+                pass
+
+
 async def comment_file_owner_get_impl(
     body: CommentFileOwnerGetArgs, app_handle: "AppHandle",
 ) -> CommentFileOwnerResult:
@@ -158,9 +386,16 @@ async def comment_file_owner_get_impl(
     from lens.domains.comments.threads import _comment_read
 
     path = absolute_path(body.path)
+    last_writer: dict[str, str | None] | None = None
     with _comment_read() as conn:
         project_id = project_for_path(conn, path)
         state, stored = _read_stored_owner(conn, path)
+        if state == "missing":
+            migrated = _read_mockup_owner(path)
+            if migrated is None:
+                last_writer = _last_file_writer(conn, path)
+        else:
+            migrated = None
 
     if state == "stored" and stored is not None:
         return CommentFileOwnerResult(
@@ -169,6 +404,8 @@ async def comment_file_owner_get_impl(
             owner=stored,
             source="record",
             project_id=project_id,
+            explicitly_cleared=False,
+            last_writer=None,
         )
     if state == "cleared":
         return CommentFileOwnerResult(
@@ -177,8 +414,9 @@ async def comment_file_owner_get_impl(
             owner=None,
             source="none",
             project_id=project_id,
+            explicitly_cleared=True,
+            last_writer=None,
         )
-    migrated = _read_mockup_owner(path)
     if migrated is not None:
         return CommentFileOwnerResult(
             path=path,
@@ -186,6 +424,8 @@ async def comment_file_owner_get_impl(
             owner=_owner_from_handle(migrated),
             source="mockup_owner",
             project_id=project_id,
+            explicitly_cleared=False,
+            last_writer=None,
         )
     return CommentFileOwnerResult(
         path=path,
@@ -193,6 +433,8 @@ async def comment_file_owner_get_impl(
         owner=None,
         source="none",
         project_id=project_id,
+        explicitly_cleared=False,
+        last_writer=last_writer,
     )
 
 
@@ -274,6 +516,8 @@ async def comment_file_owner_set_impl(
         owner=owner,
         source="none" if owner is None else "record",
         project_id=project_id,
+        explicitly_cleared=owner is None,
+        last_writer=None,
     )
 
 

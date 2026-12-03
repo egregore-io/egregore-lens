@@ -331,6 +331,24 @@
   align-self: flex-start;
 }
 
+.lens-file-owner-draft-pill[data-interactive="true"] {
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.lens-file-owner-draft-pill[data-interactive="true"]:hover:not(:disabled),
+.lens-file-owner-draft-pill[data-interactive="true"]:focus-visible {
+  background: var(--lens-bg-hover);
+  border-color: var(--lens-border-focus, var(--lens-border-strong));
+  color: var(--lens-text-primary);
+  outline: none;
+}
+
+.lens-file-owner-draft-pill[data-interactive="true"]:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
 .lens-file-owner-draft-pill[data-state="human"] {
   border-color: color-mix(in srgb, var(--lens-good, #23c483) 38%, transparent);
   background: color-mix(in srgb, var(--lens-good, #23c483) 12%, transparent);

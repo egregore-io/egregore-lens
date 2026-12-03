@@ -514,4 +514,187 @@ describe("file comment panel", () => {
     expect(within(panel).queryByRole("button", { name: "Show older comment threads" })).toBeNull();
     expect(document.activeElement).toBe(outside);
   });
+
+  it("T-947: inline one-click owner picker on the draft pill and draft entry card works for code and markdown files, and Save works in both new & reply composers", async () => {
+    const PY_PATH = "/home/user/Downloads/temp/python-refresher.py";
+    const PY_CONTENTS = "def greet():\n    return 'hi'\n";
+    const existing = await domain.openCommentThread({
+      kind: "file",
+      v: 1,
+      path: PY_PATH,
+      startLine: 1,
+      endLine: 1,
+      block: "code",
+      anchor: "def greet():",
+    });
+    await domain.appendComment(existing.id, { kind: "note", body: "Initial draft note" });
+    const port = createRuntimeCommentsPort(domainCommentsRuntime());
+    const nelTarget = {
+      linkId: "link-nel",
+      label: "nel",
+      recipient: {
+        projectId: "proj-1",
+        kind: "nexus_agent",
+        source: "http://127.0.0.1:8788",
+        targetId: "a_nel",
+      },
+      state: "online" as const,
+    };
+    const delivery = {
+      loading: false,
+      targets: [nelTarget],
+      askerLinkId: null,
+      projectManagerLinkId: null,
+      assigneeLinkId: null,
+      unavailableReason: null,
+      send: vi.fn(async () => ({ status: "accepted" as const, providerId: "lens.nexus", messageId: "m-1" })),
+    };
+
+    const focus: Extract<FileCommentFocus, { kind: "place" }> = {
+      kind: "place",
+      path: PY_PATH,
+      exact: true,
+      intent: "open",
+      threadAlias: existing.ref,
+      block: { start: 1, end: 1, kind: "code" },
+      blocks: [{ start: 1, end: 1, kind: "code" }],
+      placement: { startLine: 1, endLine: 1, block: "code", anchor: "def greet():" },
+    };
+
+    const onSelectOwner = vi.fn();
+    const { rerender } = render(
+      <FileCommentPanel
+        focus={focus}
+        marks={[]}
+        port={port}
+        delivery={delivery}
+        contents={PY_CONTENTS}
+        readSaved={async () => ({ contents: PY_CONTENTS, truncated: false })}
+        fileOwner={null}
+        fileOwnerSettled
+        fileOwnerResolved={false}
+        ownerTargets={[nelTarget]}
+        onSelectOwner={onSelectOwner}
+        onClose={() => undefined}
+        onFocus={() => undefined}
+      />,
+    );
+
+    // Reply composer Save on non-project code file works cleanly
+    const replyBox = await screen.findByRole("textbox", { name: `Comment on ${existing.ref}` });
+    fireEvent.change(replyBox, { target: { value: "fdaf" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save comment" }));
+    await waitFor(() => expect(screen.getByText("fdaf")).toBeTruthy());
+
+    // Inline 1-click owner picker directly on the draft pill
+    const pillBtn = screen.getByRole("button", { name: /Draft · needs owner/i });
+    fireEvent.click(pillBtn);
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /@nel/i }));
+    expect(onSelectOwner).toHaveBeenCalledWith({
+      kind: "agent",
+      id: "nel",
+      label: "nel",
+      recipient: nelTarget.recipient,
+    });
+    await waitFor(() => expect(screen.queryByRole("menuitemradio")).toBeNull());
+
+    // Inline 1-click "Pick owner" button directly on the saved draft entry card
+    const pickEntryBtns = screen.getAllByRole("button", { name: /Pick owner/i });
+    fireEvent.click(pickEntryBtns[0]!);
+    await waitFor(() => expect(pickEntryBtns[0]!.getAttribute("aria-expanded")).toBe("true"));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /@nel/i }));
+    expect(onSelectOwner).toHaveBeenCalledTimes(2);
+
+    // When owner updates to @nel, draft pill updates and new-thread Save works on code file too
+    rerender(
+      <FileCommentPanel
+        focus={{ ...focus, intent: "create", threadAlias: undefined }}
+        marks={[]}
+        port={port}
+        delivery={{ ...delivery, askerLinkId: nelTarget.linkId }}
+        contents={PY_CONTENTS}
+        readSaved={async () => ({ contents: PY_CONTENTS, truncated: false })}
+        fileOwner={{ kind: "agent", id: "nel", label: "nel", recipient: nelTarget.recipient }}
+        fileOwnerSettled
+        fileOwnerResolved
+        ownerTargets={[nelTarget]}
+        onSelectOwner={onSelectOwner}
+        onClose={() => undefined}
+        onFocus={() => undefined}
+      />,
+    );
+    expect(screen.getByRole("button", { name: /Draft · goes to @nel/i })).toBeTruthy();
+
+    // Also verify new-comment Save works on a non-project code file with no owner
+    rerender(
+      <FileCommentPanel
+        focus={{
+          kind: "place",
+          path: PY_PATH,
+          exact: true,
+          intent: "create",
+          block: { start: 2, end: 2, kind: "code" },
+          blocks: [{ start: 2, end: 2, kind: "code" }],
+          placement: { startLine: 2, endLine: 2, block: "code", anchor: "    return 'hi'" },
+        }}
+        marks={[]}
+        port={port}
+        delivery={delivery}
+        contents={PY_CONTENTS}
+        readSaved={async () => ({ contents: PY_CONTENTS, truncated: false })}
+        fileOwner={null}
+        fileOwnerSettled
+        fileOwnerResolved={false}
+        ownerTargets={[nelTarget]}
+        onSelectOwner={onSelectOwner}
+        onClose={() => undefined}
+        onFocus={() => undefined}
+      />,
+    );
+    const newBox = await screen.findByRole("textbox", { name: "Start a comment thread" });
+    fireEvent.change(newBox, { target: { value: "New code line draft" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save comment" }));
+    await waitFor(() => expect(screen.getByText("New code line draft")).toBeTruthy());
+
+    // Also verify Save in both new & reply composers works cleanly on a non-project Markdown file
+    const MD_PATH = "/home/user/Downloads/temp/notes.md";
+    const mdThread = await domain.openCommentThread({
+      kind: "file",
+      v: 1,
+      path: MD_PATH,
+      startLine: 1,
+      endLine: 1,
+      block: "paragraph",
+      anchor: "Hello markdown",
+    });
+    await domain.appendComment(mdThread.id, { kind: "note", body: "Initial md note" });
+    rerender(
+      <FileCommentPanel
+        focus={{
+          kind: "place",
+          path: MD_PATH,
+          intent: "open",
+          threadAlias: mdThread.ref,
+          block: { start: 1, end: 1, kind: "paragraph" },
+          blocks: [{ start: 1, end: 1, kind: "paragraph" }],
+          placement: { startLine: 1, endLine: 1, block: "paragraph", anchor: "Hello markdown" },
+        }}
+        marks={[]}
+        port={port}
+        delivery={delivery}
+        contents={"Hello markdown\n"}
+        fileOwner={null}
+        fileOwnerSettled
+        fileOwnerResolved={false}
+        ownerTargets={[nelTarget]}
+        onSelectOwner={onSelectOwner}
+        onClose={() => undefined}
+        onFocus={() => undefined}
+      />,
+    );
+    const mdReplyBox = await screen.findByRole("textbox", { name: `Comment on ${mdThread.ref}` });
+    fireEvent.change(mdReplyBox, { target: { value: "Markdown reply draft" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save comment" }));
+    await waitFor(() => expect(screen.getByText("Markdown reply draft")).toBeTruthy());
+  });
 });

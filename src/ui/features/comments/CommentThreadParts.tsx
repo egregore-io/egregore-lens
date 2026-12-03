@@ -664,6 +664,8 @@ export type CommentDeliveryControls = {
   /** False when the thread is closed or comments are read-only. */
   canAct: boolean;
   onDeliver: (request: CommentDeliveryRequest) => void;
+  /** Optional inline one-click owner picker rendered on unsent drafts with no recipients. */
+  draftOwnerPicker?: ReactNode;
   /**
    * In a send to several: an admitted recipient's own outcome that is not a
    * receipt (thread recipient row → notice), shown on that recipient's record
@@ -800,6 +802,7 @@ export function CommentDeliveryNote({
               </Button>
             );
           })}
+          {controls?.canAct && controls.sendTargets.length === 0 ? controls.draftOwnerPicker : null}
         </div>
       </>
     );
@@ -832,7 +835,7 @@ export function CommentDeliveryNote({
                 ) : (
                   record.state === "accepted_by_bus" ? (
                     <span className="lens-comments-delivery-sent" title={deliveryLine(record, displayLabel)}>
-                      <span aria-hidden="true">✓</span> {displayLabel}
+                      <span aria-hidden="true">✓</span> Sent to {displayLabel}
                     </span>
                   ) : (
                     <><span>{deliveryLine(record, displayLabel)}</span>{retry}</>

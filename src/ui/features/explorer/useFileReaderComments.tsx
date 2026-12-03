@@ -5,12 +5,15 @@
 // pane shows.
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { X } from "lucide-react";
-import type { WorkspaceFileReadResult } from "@/lib/types";
+import type { WorkspaceFileReadResult, ToolCallChip } from "@/lib/types";
+import type { SessionMeta } from "@/runtime/types/sessions";
+import type { SurfaceInstance } from "@/ui/workbench/protocol";
 import { IconButton } from "@/ui/design/primitives";
 import type { CommentDelivery } from "@/ports/comments/CommentDeliveryPort";
 import { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
 import { useProjectCommentDelivery } from "@/stores/extensions/commentDelivery";
 import { useSessionStore } from "@/stores/session/sessions";
+import { useSessionStore as useSessionSliceStore } from "@/stores/session/store/sessionStore";
 import { useLayoutPort } from "@/stores/workbench/layout";
 import {
   canDeliver,
@@ -22,10 +25,12 @@ import {
   useFileComments,
   useFileOwnership,
   type FileCommentFocus,
+  type FileOwnerAutoPickCandidate,
   type FileReaderComments,
 } from "@/ui/features/comments/fileReader";
 import { activeProjectIdForRail } from "@/ui/features/projects/rail/projectRailScope";
 import { contentTypeFor } from "./browserTabs";
+import { useCrossProjectCommentDelivery } from "./crossProjectCommentDelivery";
 
 /** Text files shown as rendered Markdown or in the code view carry comments. */
 const COMMENTABLE_TYPES = new Set(["markdown", "code", "html"]);
@@ -36,21 +41,145 @@ export function commentablePath(file: WorkspaceFileReadResult | null, historical
   return typeof route !== "string" && COMMENTABLE_TYPES.has(route.fileType) ? file.path : null;
 }
 
+const WRITE_TOOL_NAME = /(?:^|[\W_])(edit|write|create|apply_patch|patch|multi_edit|notebook_edit|replace_file_content)(?:$|[\W_])/i;
+
+function stringField(value: unknown): string | null {
+  return typeof value === "string" && value.trim() ? value.trim() : null;
+}
+
+function toolCallTargetPath(chip: ToolCallChip): string | null {
+  const params = chip.params ?? {};
+  return (
+    stringField(params.path) ??
+    stringField(params.file_path) ??
+    stringField(params.filePath) ??
+    stringField(params.file) ??
+    stringField(params.target_path) ??
+    stringField(params.Path)
+  );
+}
+
+function isFileWriteToolCall(chip: ToolCallChip): boolean {
+  if (chip.status === "error") return false;
+  const op = [
+    chip.name,
+    stringField(chip.params?.operation) ?? "",
+    stringField(chip.params?.action) ?? "",
+    stringField(chip.params?.mode) ?? "",
+  ].join(" ");
+  return WRITE_TOOL_NAME.test(op);
+}
+
+function surfaceConversationCandidate(
+  surface: SurfaceInstance | null,
+  currentSessionId: string | null,
+  sessions: readonly SessionMeta[],
+): FileOwnerAutoPickCandidate | null {
+  if (!surface) return null;
+  if (
+    surface.kind === "extension" &&
+    surface.extensionId === "lens.nexus" &&
+    surface.extensionSurfaceId === "nexus-conversation"
+  ) {
+    const mode = stringField(surface.params?.mode);
+    const viewAs = stringField(surface.params?.me);
+    const agentId = stringField(surface.params?.agentId);
+    const target = stringField(surface.params?.target);
+    const projectId = stringField(surface.params?.projectId);
+    if (viewAs || mode === "thread" || mode === "channel") return null;
+    if (!agentId && !target) return null;
+    return {
+      tier: 2,
+      reason: "active conversation",
+      agentId,
+      agentName: target,
+      projectId,
+    };
+  }
+  if (surface.kind === "chat") {
+    const sid = surface.sessionId ?? currentSessionId;
+    const meta = sid ? sessions.find((candidate) => candidate.id === sid) ?? null : null;
+    if (!meta || (!meta.agent_id && !meta.agent_name)) return null;
+    return {
+      tier: 2,
+      reason: "active conversation",
+      agentId: meta.agent_id ?? null,
+      agentName: meta.agent_name ?? null,
+      projectId: meta.project_id ?? null,
+    };
+  }
+  return null;
+}
+
+function useActiveSurfaceContext(): {
+  activeProjectId: string | null;
+  conversationCandidates: FileOwnerAutoPickCandidate[];
+  sessions: SessionMeta[];
+  sessionId: string | null;
+  toolCalls: readonly ToolCallChip[];
+} {
+  const layout = useLayoutPort();
+  const sessionState = useSessionStore() as {
+    sessionId?: string | null;
+    activeSessionMeta?: SessionMeta | null;
+    toolCalls?: readonly ToolCallChip[];
+  };
+  const sliceMap = useSessionSliceStore((state) => state.sessions);
+  const sessionId = sessionState.sessionId ?? null;
+  const activeSessionMeta = sessionState.activeSessionMeta ?? null;
+  const toolCalls = sessionState.toolCalls ?? [];
+
+  const sessions = useMemo<SessionMeta[]>(() => {
+    const byId = new Map<string, SessionMeta>();
+    for (const slice of Object.values(sliceMap)) {
+      if (slice?.meta) byId.set(slice.meta.id, slice.meta);
+    }
+    if (activeSessionMeta) byId.set(activeSessionMeta.id, activeSessionMeta);
+    return [...byId.values()];
+  }, [activeSessionMeta, sliceMap]);
+
+  const mainId = layout.state.regions.main.activeSurfaceId;
+  const rightId = layout.state.regions.right?.activeSurfaceId ?? null;
+  const mainSurface = mainId ? layout.state.surfaces[mainId] ?? null : null;
+  const rightSurface = rightId ? layout.state.surfaces[rightId] ?? null : null;
+
+  const activeProjectId =
+    activeProjectIdForRail({
+      currentSessionId: sessionId,
+      sessions,
+      surface: mainSurface,
+    }) ??
+    activeProjectIdForRail({
+      currentSessionId: sessionId,
+      sessions,
+      surface: rightSurface,
+    });
+
+  const conversationCandidates = useMemo(() => {
+    const found: FileOwnerAutoPickCandidate[] = [];
+    for (const surface of [mainSurface, rightSurface]) {
+      const candidate = surfaceConversationCandidate(surface, sessionId, sessions);
+      if (candidate) found.push(candidate);
+    }
+    return found;
+  }, [mainSurface, rightSurface, sessionId, sessions]);
+
+  return {
+    activeProjectId,
+    conversationCandidates,
+    sessions,
+    sessionId,
+    toolCalls,
+  };
+}
+
 /**
  * The window's active project, as the projects rail scopes to it: the
- * project of the main surface (a project dashboard or other project-scoped
- * surface), or of the chat session shown there.
+ * project of the main (or right) surface (a project dashboard or other
+ * project-scoped surface), or of the chat session shown there.
  */
 export function useActiveProjectId(): string | null {
-  const layout = useLayoutPort();
-  const { sessionId, activeSessionMeta } = useSessionStore();
-  const mainId = layout.state.regions.main.activeSurfaceId;
-  const surface = mainId ? layout.state.surfaces[mainId] ?? null : null;
-  return activeProjectIdForRail({
-    currentSessionId: sessionId ?? null,
-    sessions: activeSessionMeta ? [activeSessionMeta] : [],
-    surface,
-  });
+  return useActiveSurfaceContext().activeProjectId;
 }
 
 /**
@@ -99,7 +228,13 @@ export function useFileReaderComments({
     if (targetPath) void refreshFile(targetPath).catch(() => undefined);
   }, [ownerPath, path, refreshFile]);
   const comments = useFileComments(port, path, reload);
-  const activeProjectId = useActiveProjectId();
+  const {
+    activeProjectId,
+    conversationCandidates,
+    sessions,
+    sessionId,
+    toolCalls,
+  } = useActiveSurfaceContext();
   const [ownerProjectState, setOwnerProjectState] = useState<{ path: string | null; projectId: string | null; settled: boolean }>({
     path: null,
     projectId: null,
@@ -115,14 +250,48 @@ export function useFileReaderComments({
     activeProjectId,
   });
   const projectDelivery = useProjectCommentDelivery({ projectId });
-  // Outside every linked folder with no active project there are no agents:
-  // comments are saved here only, with no send controls.
-  const delivery: CommentDelivery | null = projectId ? projectDelivery : null;
+  const crossProjectEnabled = effectiveSettled && projectId === null;
+  const crossProjectDelivery = useCrossProjectCommentDelivery({ enabled: crossProjectEnabled });
+  // Outside every linked folder with no active project, offer linked agents
+  // across projects so project-less files can still route comments.
+  const delivery: CommentDelivery | null = projectId
+    ? projectDelivery
+    : crossProjectEnabled
+      ? crossProjectDelivery
+      : null;
+
+  const autoPickCandidates = useMemo<FileOwnerAutoPickCandidate[]>(() => {
+    const candidates: FileOwnerAutoPickCandidate[] = [];
+    if (ownerPath && toolCalls.length > 0) {
+      for (let index = toolCalls.length - 1; index >= 0; index -= 1) {
+        const chip = toolCalls[index]!;
+        if (!isFileWriteToolCall(chip)) continue;
+        if (toolCallTargetPath(chip) !== ownerPath) continue;
+        const sid = chip.sessionId ?? sessionId;
+        const meta = sid ? sessions.find((candidate) => candidate.id === sid) ?? null : null;
+        if (meta && (meta.agent_id || meta.agent_name)) {
+          candidates.push({
+            tier: 1,
+            reason: "wrote or edited this file",
+            agentId: meta.agent_id ?? null,
+            agentName: meta.agent_name ?? null,
+            projectId: meta.project_id ?? null,
+          });
+          break;
+        }
+      }
+    }
+    candidates.push(...conversationCandidates);
+    return candidates;
+  }, [conversationCandidates, ownerPath, sessionId, sessions, toolCalls]);
+
   const ownership = useFileOwnership({
     port,
     path: ownerPath,
     marks: comments.marks,
     delivery,
+    autoPickCandidates,
+    lastSent: comments.lastSent,
     onCommentsUpdated: comments.refresh,
   });
   useEffect(() => {
@@ -205,8 +374,15 @@ export function useFileReaderComments({
       sourceBlocked={sourceBlocked}
       readSaved={readSaved}
       fileOwner={ownership.ownership?.owner ?? null}
+      fileOwnership={ownership.ownership}
+      fileOwnerAutoReason={ownership.autoPickReason}
       fileOwnerSettled={Boolean(ownership.ownership)}
       fileOwnerResolved={Boolean(ownership.ownerTarget)}
+      ownerTargets={delivery?.targets ?? []}
+      ownerPmLinkId={delivery?.projectManagerLinkId ?? null}
+      ownerSaving={ownership.saving}
+      ownerError={ownership.error}
+      onSelectOwner={(next) => void ownership.setOwner(next)}
       onClose={close}
       onFocus={setFocus}
     />
@@ -313,6 +489,7 @@ export function useFileReaderComments({
       targets={delivery?.targets ?? []}
       pmLinkId={delivery?.projectManagerLinkId ?? null}
       hasDrafts={ownership.unsent.length > 0}
+      autoPickReason={ownership.autoPickReason}
       loading={ownership.loading}
       saving={ownership.saving}
       error={ownership.error}
@@ -326,6 +503,10 @@ export function useFileReaderComments({
       ownership={ownership.ownership}
       ownerTarget={ownership.ownerTarget}
       pmTarget={ownership.pmTarget}
+      targets={delivery?.targets ?? []}
+      pmLinkId={delivery?.projectManagerLinkId ?? null}
+      autoPickReason={ownership.autoPickReason}
+      saving={ownership.saving}
       unsentCount={ownership.unsent.length}
       freshCount={ownership.freshCount}
       retryCount={ownership.retryCount}
@@ -339,6 +520,7 @@ export function useFileReaderComments({
       onSaveLocalForHuman={ownership.saveLocalForHuman}
       onAssignPm={() => void ownership.assignPm()}
       onOpenOwnerPicker={() => setOwnerPickerOpen(true)}
+      onSelectOwner={(next) => void ownership.setOwner(next)}
     />
   ) : null;
   return {

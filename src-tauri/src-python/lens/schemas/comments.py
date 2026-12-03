@@ -649,6 +649,15 @@ class CommentFileOwnerSetArgs(BaseModel):
     owner: CommentFileOwner | None = None
 
 
+class CommentFileLastWriter(BaseModel):
+    """Tier-1 lookup of the session that most recently wrote or edited a file."""
+
+    session_id: str
+    agent_id: str | None = None
+    agent_name: str | None = None
+    project_id: str | None = None
+
+
 class CommentFileOwnerResult(BaseModel):
     path: str
     #: Always ``record`` (stored in Lens SQLite; files on disk are never mutated).
@@ -657,6 +666,9 @@ class CommentFileOwnerResult(BaseModel):
     #: ``record`` | ``mockup_owner`` | ``none``.
     source: str
     project_id: str | None = None
+    #: ``True`` only when an explicit ``owner_kind = 'none'`` tombstone is stored.
+    explicitly_cleared: bool = False
+    last_writer: CommentFileLastWriter | None = None
 
 
 class CommentFileUnsentListArgs(BaseModel):

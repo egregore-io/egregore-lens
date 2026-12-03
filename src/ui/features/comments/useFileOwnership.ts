@@ -14,6 +14,8 @@ import type {
 import type {
   CommentFileOwnershipView,
   CommentFileOwnerView,
+  CommentLastSentView,
+  CommentRecipientInput,
   CommentsPort,
 } from "@/ports/comments/CommentsPort";
 import {
@@ -66,9 +68,82 @@ export function formatOwnerDisplay(owner: CommentFileOwnerView | null): string {
   return clean ? `@${clean}` : "Unassigned";
 }
 
+export type FileLastWriterHint = {
+  sessionId: string;
+  agentId: string | null;
+  agentName: string | null;
+  projectId: string | null;
+};
+
+type FileOwnershipRecordWithHints = CommentFileOwnershipView & {
+  explicitlyCleared?: boolean;
+  lastWriter?: FileLastWriterHint | null;
+};
+
+export type FileOwnerAutoPickCandidate = {
+  tier: 1 | 2 | 3;
+  reason: string;
+  agentId?: string | null;
+  agentName?: string | null;
+  projectId?: string | null;
+  recipient?: CommentRecipientInput | null;
+};
+
+function matchCandidateTarget(
+  candidate: FileOwnerAutoPickCandidate,
+  targets: readonly CommentDeliveryTarget[],
+): CommentDeliveryTarget | null {
+  if (!targets.length) return null;
+  if (candidate.recipient) {
+    return targets.find((target) => sameRecipient(target.recipient, candidate.recipient!)) ?? null;
+  }
+  const pool = candidate.projectId
+    ? targets.filter((target) => target.recipient.projectId === candidate.projectId)
+    : targets;
+  if (!pool.length) return null;
+
+  const idNeedle = candidate.agentId?.replace(/^@/, "").trim().toLowerCase() ?? "";
+  if (idNeedle) {
+    const byId = pool.filter((target) => target.recipient.targetId.toLowerCase() === idNeedle);
+    if (byId.length === 1) return byId[0];
+    if (byId.length > 1) return null;
+  }
+
+  const nameNeedle = candidate.agentName?.replace(/^@/, "").trim().toLowerCase() ?? "";
+  if (nameNeedle) {
+    const byName = pool.filter(
+      (target) =>
+        target.label.replace(/^@/, "").trim().toLowerCase() === nameNeedle ||
+        target.recipient.targetId.toLowerCase() === nameNeedle,
+    );
+    if (byName.length === 1) return byName[0];
+  }
+  return null;
+}
+
+/**
+ * Resolve the highest-priority unambiguous auto-pick target across Tiers 1–3.
+ * Fails closed (`null`) if no tier matches uniquely.
+ */
+export function resolveAutoPickTarget(
+  candidates: readonly FileOwnerAutoPickCandidate[],
+  targets: readonly CommentDeliveryTarget[],
+): { target: CommentDeliveryTarget; tier: 1 | 2 | 3; reason: string } | null {
+  if (!candidates.length || !targets.length) return null;
+  const ordered = [...candidates].sort((a, b) => a.tier - b.tier);
+  for (const candidate of ordered) {
+    const target = matchCandidateTarget(candidate, targets);
+    if (target) {
+      return { target, tier: candidate.tier, reason: candidate.reason };
+    }
+  }
+  return null;
+}
+
 export type FileOwnershipController = {
   path: string | null;
   ownership: CommentFileOwnershipView | null;
+  autoPickReason: string | null;
   loading: boolean;
   saving: boolean;
   error: string | null;
@@ -103,12 +178,16 @@ export function useFileOwnership({
   path,
   marks,
   delivery,
+  autoPickCandidates,
+  lastSent,
   onCommentsUpdated,
 }: {
   port: CommentsPort | null;
   path: string | null;
   marks: readonly FileCommentMark[];
   delivery: CommentDelivery | null;
+  autoPickCandidates?: readonly FileOwnerAutoPickCandidate[];
+  lastSent?: CommentLastSentView | null;
   onCommentsUpdated?: () => void;
 }): FileOwnershipController {
   const visit = useMemo<Visit>(() => ({ port, path }), [port, path]);
@@ -118,6 +197,7 @@ export function useFileOwnership({
   const [state, setState] = useState<{
     visit: Visit | null;
     ownership: CommentFileOwnershipView | null;
+    locallyCleared: boolean;
     loading: boolean;
     saving: boolean;
     error: string | null;
@@ -128,6 +208,7 @@ export function useFileOwnership({
   }>({
     visit: null,
     ownership: null,
+    locallyCleared: false,
     loading: false,
     saving: false,
     error: null,
@@ -142,6 +223,7 @@ export function useFileOwnership({
     : {
         visit,
         ownership: null,
+        locallyCleared: false,
         loading: Boolean(port && path && typeof port.getFileOwner === "function"),
         saving: false,
         error: null,
@@ -161,6 +243,7 @@ export function useFileOwnership({
             : {
                 visit: ownerVisit,
                 ownership: null,
+                locallyCleared: false,
                 loading: false,
                 saving: false,
                 error: null,
@@ -189,6 +272,7 @@ export function useFileOwnership({
         publish(ownerVisit, (current) => ({
           ...current,
           ownership: result,
+          locallyCleared: result.owner ? false : current.locallyCleared,
           loading: false,
           error: null,
         }));
@@ -269,8 +353,63 @@ export function useFileOwnership({
     void readUnsent(visit);
   }, [marks, readUnsent, visit]);
 
-  const owner = own.ownership?.owner ?? null;
+  const rawOwnership = own.ownership as FileOwnershipRecordWithHints | null;
+  const persistedOwner = rawOwnership?.owner ?? null;
+  const explicitlyCleared = Boolean(rawOwnership?.explicitlyCleared) || own.locallyCleared;
+  const readSettled = rawOwnership !== null && !own.loading && !own.error;
   const targets = delivery?.targets ?? [];
+
+  const autoPick = useMemo(() => {
+    if (!readSettled || persistedOwner !== null || explicitlyCleared || !targets.length) {
+      return null;
+    }
+    const candidates: FileOwnerAutoPickCandidate[] = [];
+    if (autoPickCandidates) {
+      for (const candidate of autoPickCandidates) {
+        if (candidate.tier === 1) candidates.push(candidate);
+      }
+    }
+    const lw = rawOwnership?.lastWriter;
+    if (lw && (lw.agentId || lw.agentName)) {
+      candidates.push({
+        tier: 1,
+        reason: "wrote or edited this file",
+        agentId: lw.agentId,
+        agentName: lw.agentName,
+        projectId: lw.projectId,
+      });
+    }
+    if (autoPickCandidates) {
+      for (const candidate of autoPickCandidates) {
+        if (candidate.tier === 2 || candidate.tier === 3) candidates.push(candidate);
+      }
+    }
+    if (lastSent) {
+      candidates.push({
+        tier: 3,
+        reason: "last commented agent",
+        recipient: lastSent,
+      });
+    }
+    return resolveAutoPickTarget(candidates, targets);
+  }, [autoPickCandidates, explicitlyCleared, lastSent, persistedOwner, rawOwnership?.lastWriter, readSettled, targets]);
+
+  const effectiveOwnership = useMemo<CommentFileOwnershipView | null>(() => {
+    if (!own.ownership) return null;
+    if (!autoPick) return own.ownership;
+    const cleanName = autoPick.target.label.replace(/^@/, "").trim() || autoPick.target.recipient.targetId;
+    return {
+      ...own.ownership,
+      owner: {
+        kind: "agent",
+        id: cleanName,
+        label: cleanName,
+        recipient: autoPick.target.recipient,
+      },
+    };
+  }, [autoPick, own.ownership]);
+
+  const owner = effectiveOwnership?.owner ?? null;
   const ownerTarget = useMemo(() => resolveOwnerTarget(owner, targets), [owner, targets]);
   const pmTarget = useMemo(
     () =>
@@ -332,6 +471,7 @@ export function useFileOwnership({
         publish(visit, (current) => ({
           ...current,
           ownership: result,
+          locallyCleared: nextOwner === null,
           saving: false,
           error: null,
           lastBatchSent: null,
@@ -439,7 +579,8 @@ export function useFileOwnership({
 
   return {
     path,
-    ownership: own.ownership,
+    ownership: effectiveOwnership,
+    autoPickReason: autoPick?.reason ?? null,
     loading: own.loading,
     saving: own.saving,
     error: own.error,

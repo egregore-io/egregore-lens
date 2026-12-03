@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type ReactNode,
   type RefObject,
 } from "react";
 import { ChevronRight, CircleCheck, MessageSquarePlus, Send, UserPlus, Users } from "lucide-react";
@@ -160,6 +161,8 @@ export type CommentThreadsProps = {
    * thread. Drafts are kept either way.
    */
   composeRequest?: { create: boolean } | null;
+  /** Optional inline one-click owner picker rendered on unsent drafts with no recipients. */
+  renderDraftOwnerPicker?: () => ReactNode;
 };
 
 // undefined while initial reads are pending, [] for Save only.
@@ -226,6 +229,7 @@ function CommentThreadsPanel({
   newThreadBlocked = null,
   checkBeforeNew,
   composeRequest = null,
+  renderDraftOwnerPicker,
 }: CommentThreadsProps) {
   const seatOwner = useCommentPanelStateOwner();
   const runtime = useLensRuntimeOptional();
@@ -1113,9 +1117,9 @@ function CommentThreadsPanel({
       ) : storeRefused ? (
         <CommentKeptDraft text={readCommentDraft(drafts, key)} />
       ) : null;
-    const canAct = canWrite && open && members !== null;
+    const canAct = canWrite && open && (!deliveryOn || members !== null);
     const entryDelivery =
-      deliveryOn && delivery
+      (deliveryOn && delivery) || renderDraftOwnerPicker
         ? (comment: CommentEntryView) => (
             <CommentDeliveryNote
               entry={comment}
@@ -1123,9 +1127,14 @@ function CommentThreadsPanel({
                 nameForRecipient,
                 sendingTo: entry.sending[comment.id] ?? null,
                 notice: entry.deliveryNotices[comment.id] ?? null,
-                sendTargets,
+                sendTargets: deliveryOn && delivery ? sendTargets : [],
                 canAct,
-                onDeliver: (request) => void threads.deliver(thread.id, comment.id, request, delivery, roster),
+                onDeliver: (request) => {
+                  if (deliveryOn && delivery) {
+                    void threads.deliver(thread.id, comment.id, request, delivery, roster);
+                  }
+                },
+                draftOwnerPicker: canAct ? renderDraftOwnerPicker?.() : undefined,
                 recipientNotices: entry.recipientNotices[comment.id],
               }}
             />
@@ -1192,7 +1201,7 @@ function CommentThreadsPanel({
           }))
         : firstRecipients.map((first) => ({ target: first, request: { kind: "target" as const, target: first } }));
       const open = thread.state === "open" || (subject.kind === "decision" && thread.closedReason === "decision decided" && !subjectClosed);
-      const canAct = canWrite && open && members !== null;
+      const canAct = canWrite && open && (!deliveryOn || members !== null);
       const addressed = Boolean(initialThreadRef && initial?.thread.id === thread.id);
       const all = addressed || earlierShown[thread.id] === true;
       const latest = all ? entry.entries : entry.entries.slice(-2);
@@ -1223,7 +1232,7 @@ function CommentThreadsPanel({
           </Button>
         )
       ) : null;
-      const entryDelivery = deliveryOn && delivery
+      const entryDelivery = (deliveryOn && delivery) || renderDraftOwnerPicker
         ? (comment: CommentEntryView) => (
             <CommentDeliveryNote
               entry={comment}
@@ -1231,9 +1240,14 @@ function CommentThreadsPanel({
                 nameForRecipient,
                 sendingTo: entry.sending[comment.id] ?? null,
                 notice: entry.deliveryNotices[comment.id] ?? null,
-                sendTargets,
+                sendTargets: deliveryOn && delivery ? sendTargets : [],
                 canAct,
-                onDeliver: (request) => void threads.deliver(thread.id, comment.id, request, delivery, roster),
+                onDeliver: (request) => {
+                  if (deliveryOn && delivery) {
+                    void threads.deliver(thread.id, comment.id, request, delivery, roster);
+                  }
+                },
+                draftOwnerPicker: canAct ? renderDraftOwnerPicker?.() : undefined,
                 recipientNotices: entry.recipientNotices[comment.id],
               }}
             />

@@ -5,14 +5,24 @@
 // - Human owner (Earl): "Save N notes for Earl" (local only, zero agent ping)
 // - Unassigned: no-owner guard with optional "Assign PM @pm" + "Pick owner"
 import "./file-ownership.css";
+import { useState } from "react";
+import { Popover, PopoverContent, PopoverTrigger } from "@/ui/design/primitives";
 import type { CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
-import type { CommentFileOwnershipView } from "@/ports/comments/CommentsPort";
+import type {
+  CommentFileOwnershipView,
+  CommentFileOwnerView,
+} from "@/ports/comments/CommentsPort";
+import { FileOwnerMenuContent } from "./FileOwnerChip";
 import { formatOwnerDisplay } from "./useFileOwnership";
 
 export type FileOwnershipBarProps = {
   ownership: CommentFileOwnershipView | null;
   ownerTarget: CommentDeliveryTarget | null;
   pmTarget: CommentDeliveryTarget | null;
+  targets?: readonly CommentDeliveryTarget[];
+  pmLinkId?: string | null;
+  autoPickReason?: string | null;
+  saving?: boolean;
   unsentCount: number;
   freshCount?: number;
   retryCount?: number;
@@ -26,12 +36,17 @@ export type FileOwnershipBarProps = {
   onSaveLocalForHuman: () => void;
   onAssignPm: () => void;
   onOpenOwnerPicker: () => void;
+  onSelectOwner?: (owner: CommentFileOwnerView | null) => void;
 };
 
 export function FileOwnershipBar({
   ownership,
   ownerTarget,
   pmTarget,
+  targets = [],
+  pmLinkId = null,
+  autoPickReason = null,
+  saving = false,
   unsentCount,
   freshCount,
   retryCount = 0,
@@ -45,7 +60,9 @@ export function FileOwnershipBar({
   onSaveLocalForHuman,
   onAssignPm,
   onOpenOwnerPicker,
+  onSelectOwner,
 }: FileOwnershipBarProps) {
+  const [pickerOpen, setPickerOpen] = useState(false);
   const showErrorOnly = unsentCount === 0 && !lastBatchSent && Boolean(ownerError || batchError);
   if (unsentCount === 0 && !lastBatchSent && !showErrorOnly) return null;
 
@@ -54,6 +71,54 @@ export function FileOwnershipBar({
   const plural = unsentCount === 1 ? "comment" : "comments";
   const draftWord = unsentCount === 1 ? "draft" : "drafts";
   const noteWord = unsentCount === 1 ? "note" : "notes";
+
+  const renderPickOwnerControl = () => {
+    const label = `Pick owner to send ${unsentCount} ${plural}`;
+    if (!onSelectOwner) {
+      return (
+        <button
+          type="button"
+          className="lens-file-batch-btn"
+          data-variant="warning"
+          onClick={onOpenOwnerPicker}
+        >
+          {label}
+        </button>
+      );
+    }
+    return (
+      <Popover open={pickerOpen} onOpenChange={setPickerOpen}>
+        <PopoverTrigger asChild>
+          <button
+            type="button"
+            className="lens-file-batch-btn"
+            data-variant="warning"
+            disabled={saving}
+          >
+            {label}
+          </button>
+        </PopoverTrigger>
+        <PopoverContent
+          align="end"
+          sideOffset={6}
+          className="lens-file-owner-popover"
+          aria-label="Pick file owner"
+        >
+          <FileOwnerMenuContent
+            ownership={ownership}
+            targets={targets}
+            pmLinkId={pmLinkId}
+            autoPickReason={autoPickReason}
+            error={ownerError}
+            onChoose={(next) => {
+              setPickerOpen(false);
+              onSelectOwner(next);
+            }}
+          />
+        </PopoverContent>
+      </Popover>
+    );
+  };
 
   if (showErrorOnly) {
     return (
@@ -105,14 +170,7 @@ export function FileOwnershipBar({
               Assign PM {pmName}
             </button>
           ) : null}
-          <button
-            type="button"
-            className="lens-file-batch-btn"
-            data-variant="warning"
-            onClick={onOpenOwnerPicker}
-          >
-            Pick owner to send {unsentCount} {plural}
-          </button>
+          {renderPickOwnerControl()}
         </div>
         {ownerError || batchError ? (
           <div className="lens-file-batch-error" role="alert">
@@ -165,9 +223,11 @@ export function FileOwnershipBar({
   const freshDraftWord = effectiveFresh === 1 ? "draft" : "drafts";
 
   const storageProvenance =
-    ownership?.source === "mockup_owner"
-      ? "Synced from legacy .mockup-owner"
-      : "Stored in Lens for this file";
+    ownership?.source === "none" && autoPickReason
+      ? `Auto-picked (${autoPickReason})`
+      : ownership?.source === "mockup_owner"
+        ? "Synced from legacy .mockup-owner"
+        : "Stored in Lens for this file";
   const sendDisabled = batchSending || !canDeliver || !ownerTarget || isOtherOnly;
   const unlinkedReason = !ownerTarget
     ? `Owner not found — ${display} is not linked to this project. Pick an owner to send.`
@@ -204,14 +264,7 @@ export function FileOwnershipBar({
       </div>
       <div className="lens-file-batch-actions">
         {!ownerTarget ? (
-          <button
-            type="button"
-            className="lens-file-batch-btn"
-            data-variant="warning"
-            onClick={onOpenOwnerPicker}
-          >
-            Pick owner to send {unsentCount} {plural}
-          </button>
+          renderPickOwnerControl()
         ) : (
           <button
             type="button"

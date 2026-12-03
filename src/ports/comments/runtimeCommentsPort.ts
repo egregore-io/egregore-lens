@@ -610,6 +610,15 @@ function fileOwnershipView(result: CommentFileOwnerResult): CommentFileOwnership
         ? result.source
         : "none",
     projectId: typeof result.project_id === "string" && result.project_id ? result.project_id : null,
+    explicitlyCleared: result.explicitly_cleared === true,
+    lastWriter: result.last_writer
+      ? {
+          sessionId: result.last_writer.session_id,
+          agentId: result.last_writer.agent_id ?? null,
+          agentName: result.last_writer.agent_name ?? null,
+          projectId: result.last_writer.project_id ?? null,
+        }
+      : null,
   };
 }
 

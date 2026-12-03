@@ -17,8 +17,9 @@ import type {
 import type { FileCommentMark } from "./useFileComments";
 import { FileOwnerChip } from "./FileOwnerChip";
 import { FileOwnershipBar } from "./FileOwnershipBar";
+import { CommentDeliveryNote } from "./CommentThreadParts";
 import { batchIdempotencyKey } from "./batchSendFileComments";
-import { resolveOwnerTarget, useFileOwnership } from "./useFileOwnership";
+import { resolveOwnerTarget, useFileOwnership, type FileOwnerAutoPickCandidate } from "./useFileOwnership";
 import { canDeliver } from "./useCommentThreads";
 
 afterEach(cleanup);
@@ -117,17 +118,21 @@ function Harness({
   marks,
   listedUnsent,
   targets = [nelTarget, peetaTarget],
+  autoPickCandidates,
   send,
   onOwnerDelivery,
   readOwner,
+  hideChip = false,
 }: {
   initialOwnership: CommentFileOwnershipView;
   marks: FileCommentMark[];
   listedUnsent?: CommentFileUnsentItemView[];
   targets?: readonly CommentDeliveryTarget[];
+  autoPickCandidates?: readonly FileOwnerAutoPickCandidate[];
   send: CommentDelivery["send"];
   onOwnerDelivery?: (delivery: CommentDelivery | null) => void;
   readOwner?: () => Promise<CommentFileOwnershipView>;
+  hideChip?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [liveMarks, setLiveMarks] = useState<FileCommentMark[]>(marks);
@@ -270,26 +275,34 @@ function Harness({
     path: initialOwnership.path,
     marks: liveMarks,
     delivery,
+    autoPickCandidates,
   });
   onOwnerDelivery?.(ownership.ownerDelivery);
 
   return (
     <div>
-      <FileOwnerChip
-        ownership={ownership.ownership}
-        targets={delivery.targets}
-        pmLinkId={delivery.projectManagerLinkId}
-        loading={ownership.loading}
-        saving={ownership.saving}
-        error={ownership.error}
-        open={open}
-        onOpenChange={setOpen}
-        onSelectOwner={(next) => void ownership.setOwner(next)}
-      />
+      {!hideChip ? (
+        <FileOwnerChip
+          ownership={ownership.ownership}
+          targets={delivery.targets}
+          pmLinkId={delivery.projectManagerLinkId}
+          autoPickReason={ownership.autoPickReason}
+          loading={ownership.loading}
+          saving={ownership.saving}
+          error={ownership.error}
+          open={open}
+          onOpenChange={setOpen}
+          onSelectOwner={(next) => void ownership.setOwner(next)}
+        />
+      ) : null}
       <FileOwnershipBar
         ownership={ownership.ownership}
         ownerTarget={ownership.ownerTarget}
         pmTarget={ownership.pmTarget}
+        targets={delivery.targets}
+        pmLinkId={delivery.projectManagerLinkId}
+        autoPickReason={ownership.autoPickReason}
+        saving={ownership.saving}
         unsentCount={ownership.unsent.length}
         freshCount={ownership.freshCount}
         retryCount={ownership.retryCount}
@@ -303,6 +316,7 @@ function Harness({
         onSaveLocalForHuman={ownership.saveLocalForHuman}
         onAssignPm={() => void ownership.assignPm()}
         onOpenOwnerPicker={() => setOpen(true)}
+        onSelectOwner={(next) => void ownership.setOwner(next)}
       />
     </div>
   );
@@ -591,5 +605,153 @@ describe("FileOwnerChip + FileOwnershipBar + useFileOwnership (T-660)", () => {
     );
     expect(screen.getByRole("button", { name: "Send 1 comment to @peeta" })).toBeTruthy();
     expect(send).not.toHaveBeenCalled();
+  });
+
+  it("T-947: FileOwnershipBar Pick owner button opens an interactive picker directly on the bar even without header chip (narrow pane)", async () => {
+    const send = vi.fn<CommentDelivery["send"]>(async () => ({
+      status: "accepted" as const,
+      providerId: "lens.nexus",
+      messageId: "m-narrow-1",
+    }));
+    const initial: CommentFileOwnershipView = {
+      path: "/home/user/Downloads/temp/python-refresher.py",
+      storageKind: "record",
+      owner: null,
+      source: "none",
+      projectId: null,
+    };
+
+    render(
+      <Harness
+        hideChip
+        initialOwnership={initial}
+        marks={[makeDraftMark("t1", "TH-1", "Check syntax", 10)]}
+        send={send}
+      />,
+    );
+
+    const pickBtn = await screen.findByRole("button", { name: "Pick owner to send 1 comment" });
+    fireEvent.click(pickBtn);
+    const nelOption = await screen.findByRole("menuitemradio", { name: /@nel/i });
+    fireEvent.click(nelOption);
+
+    const sendBtn = await screen.findByRole("button", { name: "Send 1 comment to @nel" });
+    fireEvent.click(sendBtn);
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    expect(send.mock.calls[0]![0]).toBe(nelTarget);
+    expect(await screen.findByText("Sent 1 comment to @nel")).toBeTruthy();
+  });
+
+  it("T-947: 3-tier auto-pick respects Tier 1 > Tier 2 > Tier 3 and never overrides explicit Unassigned clear or retired owner", async () => {
+    const initial: CommentFileOwnershipView = {
+      path: "/home/user/Downloads/temp/python-refresher.py",
+      storageKind: "record",
+      owner: null,
+      source: "none",
+      projectId: null,
+    };
+    const candidates: FileOwnerAutoPickCandidate[] = [
+      { tier: 3, reason: "last commented agent", recipient: peetaTarget.recipient },
+      { tier: 2, reason: "active conversation", agentId: peetaTarget.recipient.targetId, agentName: "peeta" },
+      { tier: 1, reason: "wrote or edited this file", agentId: nelTarget.recipient.targetId, agentName: "nel" },
+    ];
+    const { unmount } = render(
+      <Harness
+        initialOwnership={initial}
+        marks={[makeDraftMark("t1", "TH-1", "Auto-picked check", 10)]}
+        autoPickCandidates={candidates}
+        send={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByRole("button", { name: "File owner: @nel" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Send 1 comment to @nel" })).toBeTruthy();
+    expect(screen.getByText(/Auto-picked \(wrote or edited this file\)/i)).toBeTruthy();
+
+    // Explicit clear to Unassigned must stick and not revert to auto-pick
+    fireEvent.click(screen.getByRole("button", { name: "File owner: @nel" }));
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Unassigned/i }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "File owner: Unassigned" })).toBeTruthy());
+    expect(screen.getByText(/1 draft · no owner/i)).toBeTruthy();
+    unmount();
+
+    // Backend explicitlyCleared: true must also block auto-pick
+    render(
+      <Harness
+        initialOwnership={{ ...initial, explicitlyCleared: true } as CommentFileOwnershipView}
+        marks={[makeDraftMark("t2", "TH-2", "Explicit clear check", 20)]}
+        autoPickCandidates={candidates}
+        send={vi.fn()}
+      />,
+    );
+    expect(await screen.findByRole("button", { name: "File owner: Unassigned" })).toBeTruthy();
+    expect(screen.getByText(/1 draft · no owner/i)).toBeTruthy();
+  });
+
+  it("T-947: CommentDeliveryNote displays 'Sent to <owner>' strictly on accepted_by_bus", () => {
+    const baseEntry = makeDraftMark("t1", "TH-1", "Body", 10).latest!;
+    const { rerender } = render(
+      <CommentDeliveryNote
+        entry={{
+          ...baseEntry,
+          delivery: [
+            {
+              snapshotId: "snap-ok",
+              threadRecipientId: "rec-1",
+              recipientLabel: "nel",
+              targetId: "a_nel",
+              recipient: nelTarget.recipient,
+              state: "accepted_by_bus",
+              detail: "",
+              messageId: "m_99",
+            },
+          ],
+        }}
+      />,
+    );
+    expect(screen.getByText(/Sent to nel/)).toBeTruthy();
+
+    rerender(
+      <CommentDeliveryNote
+        entry={{
+          ...baseEntry,
+          delivery: [
+            {
+              snapshotId: "snap-fail",
+              threadRecipientId: "rec-1",
+              recipientLabel: "nel",
+              targetId: "a_nel",
+              recipient: nelTarget.recipient,
+              state: "failed",
+              detail: "bus offline",
+              messageId: null,
+            },
+          ],
+        }}
+      />,
+    );
+    expect(screen.queryByText(/Sent to/)).toBeNull();
+    expect(screen.getByText("Not sent")).toBeTruthy();
+
+    rerender(
+      <CommentDeliveryNote
+        entry={{
+          ...baseEntry,
+          delivery: [
+            {
+              snapshotId: "snap-unk",
+              threadRecipientId: "rec-1",
+              recipientLabel: "nel",
+              targetId: "a_nel",
+              recipient: nelTarget.recipient,
+              state: "unknown",
+              detail: "timed out",
+              messageId: null,
+            },
+          ],
+        }}
+      />,
+    );
+    expect(screen.queryByText(/Sent to/)).toBeNull();
   });
 });

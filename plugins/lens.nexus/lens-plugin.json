@@ -15,7 +15,8 @@
         "headerInset": "offset",
         "restorableParams": [
           "view",
-          "section"
+          "section",
+          "harness"
         ]
       },
       {

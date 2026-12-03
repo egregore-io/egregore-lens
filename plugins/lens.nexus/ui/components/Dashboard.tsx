@@ -57,7 +57,6 @@ export function makeDashboard(ui: NexusUi) {
     // gateway's member list can show this human while this backend still has
     // no minted pair for it (Earl's candidate repro, thread m_dce1533b).
     const [signInOpen, setSignInOpen] = useState(false);
-    const [selectedHarness, setSelectedHarness] = useState("codex");
     const openDashboardView = (nextParams: Record<string, string>) => {
       ui.ctx.nav.openSurface("nexus", nextParams, { title: "Nexus" });
     };
@@ -130,15 +129,16 @@ export function makeDashboard(ui: NexusUi) {
           ui={ui}
           onBack={() => openDashboardView({})}
           onOpen={(harness) => {
-            setSelectedHarness(harness);
-            openDashboardView({ view: "harness-status" });
+            openDashboardView({ view: "harness-status", harness });
           }}
         />
       );
     }
     if (view === "harness-status") {
-      const harness =
-        typeof params.harness === "string" ? params.harness : selectedHarness;
+      const rawHarness = typeof params.harness === "string" ? params.harness.trim() : "";
+      const harness = HARNESS_DESCRIPTORS.some((item) => item.id === rawHarness)
+        ? rawHarness
+        : "codex";
       return (
         <HarnessStatusView
           ui={ui}

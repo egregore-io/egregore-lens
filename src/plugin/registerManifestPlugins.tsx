@@ -57,6 +57,7 @@ import { openTaskDiscussionSide, registerTaskDiscussionResolver } from "./taskDi
 import {
   canReplaceNexusHomeCompanionInRight,
   openOrMoveBoundChatSurface,
+  retireNexusHomeCompanionInRight,
 } from "./sessionSurfaceMove";
 import {
   registerTerminalProvider,
@@ -701,8 +702,24 @@ export function PluginNavBridge() {
                 state: currentState,
                 extensionId,
                 surfaceId,
+                params: navParams,
+                chatBinding: placement.chatBinding,
                 targetRegion: "right",
               }))
+          ) {
+            return;
+          }
+          if (
+            inputs.length > 0 &&
+            regionHasExclusiveOccupant(currentState, "right") &&
+            !retireNexusHomeCompanionInRight({
+              layout,
+              readState: () => (layout.getState ? layout.getState() : layout.state),
+              extensionId,
+              surfaceId,
+              params: navParams,
+              chatBinding: placement.chatBinding,
+            })
           ) {
             return;
           }

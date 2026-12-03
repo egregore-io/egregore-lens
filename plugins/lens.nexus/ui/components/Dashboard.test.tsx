@@ -20,10 +20,10 @@ import type { NexusSnapshot } from "../store";
 import type { NexusUi } from "../runtime";
 import { makeDashboard } from "./Dashboard";
 
-afterEach(() => {
+afterEach(async () => {
   cleanup();
   vi.useRealTimers();
-  unregisterExtension("lens.nexus");
+  await unregisterExtension("lens.nexus");
 });
 
 function makeUi(snapshot: NexusSnapshot) {
@@ -117,13 +117,14 @@ describe("Nexus Dashboard navigation (nav invariant §5.6.3)", () => {
     fireEvent.click(screen.getByRole("button", { name: /Claude/ }));
     expect(openSurface).toHaveBeenLastCalledWith(
       "nexus",
-      { view: "harness-status" },
+      { view: "harness-status", harness: "claude" },
       { title: "Nexus" },
     );
 
     view.rerender(
-      <Dashboard params={{ view: "harness-status" }} active updateParams={updateParams} />,
+      <Dashboard params={{ view: "harness-status", harness: "claude" }} active updateParams={updateParams} />,
     );
+    expect(screen.getByRole("heading", { name: /Claude status/ })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /← Harnesses/ }));
     expect(openSurface).toHaveBeenLastCalledWith(
       "nexus",
@@ -131,22 +132,26 @@ describe("Nexus Dashboard navigation (nav invariant §5.6.3)", () => {
       { title: "Nexus" },
     );
     expect(updateParams).not.toHaveBeenCalled();
+
+    view.rerender(
+      <Dashboard params={{ view: "harness-status", harness: "invalid-harness" }} active updateParams={updateParams} />,
+    );
+    expect(screen.getByRole("heading", { name: /Codex status/ })).toBeTruthy();
   });
 
-  it("keeps history head aligned with live main view across Dashboard -> Machines -> Nexus breadcrumb -> Back/Forward", async () => {
-    vi.useFakeTimers();
+  async function mountDashboardWithNavigation(initialParams: Record<string, string> = {}) {
     const { ui } = makeUi(baseSnapshot);
     const Dashboard = makeDashboard(ui);
-
     let layout!: LayoutPort;
     let navigation!: Navigation;
-    let currentDashboard: ReturnType<typeof makeDashboard> = Dashboard;
+
     function Probe() {
       layout = useLayoutPort();
       navigation = useNavigation();
       return null;
     }
 
+    await unregisterExtension("lens.nexus");
     registerBundledExtension(
       {
         id: "lens.nexus",
@@ -163,7 +168,7 @@ describe("Nexus Dashboard navigation (nav invariant §5.6.3)", () => {
           preferredSlot: "main",
           preferredChrome: "main",
           headerInset: "offset",
-          restorableParams: ["view"],
+          restorableParams: ["view", "harness"],
           Render: () => null,
         });
       },
@@ -195,9 +200,8 @@ describe("Nexus Dashboard navigation (nav invariant §5.6.3)", () => {
         activeSurface.extensionId === "lens.nexus" &&
         activeSurface.extensionSurfaceId === "nexus"
       ) {
-        const Comp = currentDashboard;
         return (
-          <Comp
+          <Dashboard
             params={activeSurface.params ?? {}}
             active
             updateParams={(next) => port.updateSurfaceParams(activeId, next)}
@@ -208,7 +212,7 @@ describe("Nexus Dashboard navigation (nav invariant §5.6.3)", () => {
     }
 
     const runtime = createTestRuntime();
-    render(
+    const rendered = render(
       createElement(LensRuntimeProvider, {
         runtime,
         children: createElement(
@@ -245,10 +249,26 @@ describe("Nexus Dashboard navigation (nav invariant §5.6.3)", () => {
         kind: "extension-surface",
         extensionId: "lens.nexus",
         extensionSurfaceId: "nexus",
-        params: {},
+        params: initialParams,
         title: "Nexus",
       });
     });
+
+    const activeParams = () =>
+      layout.getState!().surfaces[layout.getState!().regions.main.activeSurfaceId ?? ""]?.params;
+
+    return {
+      rendered,
+      get navigation() {
+        return navigation;
+      },
+      activeParams,
+    };
+  }
+
+  it("keeps history head aligned with live main view across Dashboard -> Machines -> Nexus breadcrumb -> Back/Forward", async () => {
+    vi.useFakeTimers();
+    const mounted = await mountDashboardWithNavigation({});
     await act(async () => {
       await vi.advanceTimersByTimeAsync(800);
     });
@@ -261,10 +281,8 @@ describe("Nexus Dashboard navigation (nav invariant §5.6.3)", () => {
       await vi.advanceTimersByTimeAsync(800);
     });
     expect(screen.getByTestId("nexus-links-view")).toBeTruthy();
-    expect(
-      layout.getState!().surfaces[layout.getState!().regions.main.activeSurfaceId ?? ""]?.params,
-    ).toEqual({ view: "links" });
-    expect(navigation.canGoBack).toBe(true);
+    expect(mounted.activeParams()).toEqual({ view: "links" });
+    expect(mounted.navigation.canGoBack).toBe(true);
 
     act(() => {
       fireEvent.click(screen.getByRole("button", { name: "Nexus" }));
@@ -273,12 +291,10 @@ describe("Nexus Dashboard navigation (nav invariant §5.6.3)", () => {
       await vi.advanceTimersByTimeAsync(800);
     });
     expect(screen.getByTestId("nexus-dashboard")).toBeTruthy();
-    expect(
-      layout.getState!().surfaces[layout.getState!().regions.main.activeSurfaceId ?? ""]?.params,
-    ).toEqual({});
+    expect(mounted.activeParams()).toEqual({});
 
     act(() => {
-      navigation.back();
+      mounted.navigation.back();
     });
     await act(async () => {
       await vi.advanceTimersByTimeAsync(800);
@@ -286,11 +302,149 @@ describe("Nexus Dashboard navigation (nav invariant §5.6.3)", () => {
     expect(screen.getByTestId("nexus-links-view")).toBeTruthy();
 
     act(() => {
-      navigation.forward();
+      mounted.navigation.forward();
     });
     await act(async () => {
       await vi.advanceTimersByTimeAsync(800);
     });
     expect(screen.getByTestId("nexus-dashboard")).toBeTruthy();
+  });
+
+  it("preserves exact harness in canonical nav history across Back/Forward, real remount, and Machines visits", async () => {
+    vi.useFakeTimers();
+    const first = await mountDashboardWithNavigation({});
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(800);
+    });
+    expect(screen.getByTestId("nexus-dashboard")).toBeTruthy();
+
+    // Visit Harnesses -> Claude
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: /^Harnesses/ }));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(800);
+    });
+    expect(screen.getByTestId("nexus-harnesses")).toBeTruthy();
+    expect(first.activeParams()).toEqual({ view: "harnesses" });
+
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: /Claude/ }));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(800);
+    });
+    expect(screen.getByTestId("nexus-harness-status")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: /Claude status/ })).toBeTruthy();
+    expect(first.activeParams()).toEqual({ view: "harness-status", harness: "claude" });
+
+    // Return to Harnesses (no leftover harness key) -> visit Codex
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: /← Harnesses/ }));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(800);
+    });
+    expect(screen.getByTestId("nexus-harnesses")).toBeTruthy();
+    expect(first.activeParams()).toEqual({ view: "harnesses" });
+
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: /Codex/ }));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(800);
+    });
+    expect(screen.getByRole("heading", { name: /Codex status/ })).toBeTruthy();
+    expect(first.activeParams()).toEqual({ view: "harness-status", harness: "codex" });
+
+    // Back twice -> restores Claude (not Codex), Forward twice -> restores Codex
+    act(() => {
+      first.navigation.back();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(800);
+    });
+    expect(screen.getByTestId("nexus-harnesses")).toBeTruthy();
+
+    act(() => {
+      first.navigation.back();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(800);
+    });
+    expect(screen.getByRole("heading", { name: /Claude status/ })).toBeTruthy();
+    expect(first.activeParams()).toEqual({ view: "harness-status", harness: "claude" });
+
+    act(() => {
+      first.navigation.forward();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(800);
+    });
+    expect(screen.getByTestId("nexus-harnesses")).toBeTruthy();
+
+    act(() => {
+      first.navigation.forward();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(800);
+    });
+    expect(screen.getByRole("heading", { name: /Codex status/ })).toBeTruthy();
+    expect(first.activeParams()).toEqual({ view: "harness-status", harness: "codex" });
+
+    // Machines Back/Forward stays clean past the 750ms assertNavHeadMatchesView settle window
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: /← Harnesses/ }));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(800);
+    });
+    act(() => {
+      fireEvent.click(screen.getByRole("button", { name: /← Dashboard/ }));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(800);
+    });
+    expect(first.activeParams()).toEqual({});
+
+    act(() => {
+      fireEvent.click(screen.getByTestId("nexus-dashboard-links-card"));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(800);
+    });
+    expect(screen.getByTestId("nexus-links-view")).toBeTruthy();
+    expect(first.activeParams()).toEqual({ view: "links" });
+
+    act(() => {
+      first.navigation.back();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(800);
+    });
+    expect(screen.getByTestId("nexus-dashboard")).toBeTruthy();
+    expect(first.activeParams()).toEqual({});
+
+    act(() => {
+      first.navigation.forward();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(800);
+    });
+    expect(screen.getByTestId("nexus-links-view")).toBeTruthy();
+    expect(first.activeParams()).toEqual({ view: "links" });
+
+    // Real remount with restored { view: "harness-status", harness: "claude" } renders Claude (not Codex)
+    first.rendered.unmount();
+    const remounted = await mountDashboardWithNavigation({
+      view: "harness-status",
+      harness: "claude",
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(800);
+    });
+    expect(screen.getByTestId("nexus-harness-status")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: /Claude status/ })).toBeTruthy();
+    expect(remounted.activeParams()).toEqual({ view: "harness-status", harness: "claude" });
   });
 });

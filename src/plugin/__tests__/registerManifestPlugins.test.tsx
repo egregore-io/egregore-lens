@@ -134,7 +134,7 @@ function expectRealNexusBornNativeShape(manifest: PluginManifest) {
     slot: "main",
     chrome: "main",
     headerInset: "offset",
-    restorableParams: ["view"],
+    restorableParams: ["view", "harness"],
   });
   expect(byId.get("nexus-archived-threads")).toMatchObject({
     slot: "main",
@@ -149,7 +149,7 @@ function expectRealNexusBornNativeShape(manifest: PluginManifest) {
     headerRightControls: true,
     presentation: "chat",
     listed: false,
-    restorableParams: ["mode", "target", "me", "view", "projectId", "agentId", "sessionId", "gatewayUrl", "threadId"],
+    restorableParams: ["mode", "target", "me", "view", "projectId", "agentId", "sessionId", "gatewayUrl", "node", "threadId"],
   });
   expect(byId.get("nexus-pane")).toMatchObject({
     slot: "right",
@@ -164,7 +164,7 @@ function expectRealNexusBornNativeShape(manifest: PluginManifest) {
     chrome: "inspector",
     presentation: "inspector",
     listed: false,
-    restorableParams: ["target", "agentId", "sessionId", "gatewayUrl"],
+    restorableParams: ["target", "agentId", "sessionId", "gatewayUrl", "node"],
   });
   expect([...manifest.capabilities].sort()).toEqual([
     "events:fleet",

@@ -2223,10 +2223,11 @@ describe("T-894 qualification fixes: live DM updates, remote open routing, and h
     h.ui.dispose();
   });
 
-  it("disables remote DM composer with unreachable banner on peer drop, preserves draft, recovers on online, and surfaces definite 503 peer_unreachable refusal", async () => {
+  it("disables remote DM composer with unreachable banner on peer drop, preserves draft, recovers on online, and surfaces uncertain 503 peer_unreachable outcome", async () => {
     let dmOutcome: unknown = {
-      status: "refused",
-      reason: "Nexus refused the message (503): peer node earl-test is currently unreachable; not delivered",
+      status: "unknown",
+      reason:
+        "Couldn't confirm delivery: earl-test is unreachable. Check after it reconnects before resending.",
     };
     const remoteEchoOnline: NexusMember = {
       agentId: "a_echo",
@@ -2315,14 +2316,16 @@ describe("T-894 qualification fixes: live DM updates, remote open routing, and h
       expect((screen.getByRole("button", { name: "Send" }) as HTMLButtonElement).disabled).toBe(false);
       expect(input.value).toBe("draft before link drop");
 
-      // Race before presence updates: definite 503 peer_unreachable refusal keeps draft and never says "it may have been sent".
+      // Race before presence updates: 503 peer_unreachable surfaces uncertain wording, keeps draft, and never says "not delivered" or "Sending again is safe".
       await act(async () => {
         fireEvent.click(screen.getByRole("button", { name: "Send" }));
       });
       expect(input.value).toBe("draft before link drop");
       const failCall = (h.ui.ctx.fail as ReturnType<typeof vi.fn>).mock.calls.at(-1);
-      expect(String(failCall?.[1])).toContain("not delivered");
-      expect(String(failCall?.[1])).not.toMatch(/may have been sent/i);
+      expect(String(failCall?.[1])).toContain("Couldn't confirm delivery:");
+      expect(String(failCall?.[1])).toContain("earl-test is unreachable");
+      expect(String(failCall?.[1])).toContain("Check after it reconnects before resending.");
+      expect(String(failCall?.[1])).not.toMatch(/not delivered|not sent|sending again is safe/i);
 
       // Accepted send clears draft and dispatches exact dm_agent.
       dmOutcome = { status: "accepted", messageId: "m_recovered_1" };

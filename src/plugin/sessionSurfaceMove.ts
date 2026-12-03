@@ -37,8 +37,7 @@ type SessionMoveLayout = Pick<
   | "restoreRegion"
   | "restoreMaximizedSurface"
   | "dockFloatingSurface"
-> &
-  Partial<Pick<LayoutPort, "replaceRegionSurface">>;
+>;
 
 const NEXUS_EXTENSION_ID = "lens.nexus";
 const NEXUS_HOME_SURFACE_ID = "nexus";
@@ -59,26 +58,55 @@ function isNexusHomeCompanionSurface(
   );
 }
 
+function isNexusDmRequest(args: {
+  extensionId: string;
+  surfaceId?: string;
+  params?: Readonly<Record<string, unknown>>;
+  chatBinding?: ChatPaneBinding;
+}): boolean {
+  if (
+    args.extensionId !== NEXUS_EXTENSION_ID ||
+    args.surfaceId !== NEXUS_CONVERSATION_SURFACE_ID
+  ) {
+    return false;
+  }
+  const bindingMode = args.chatBinding?.target?.mode;
+  const paramMode = args.params?.mode;
+  if (bindingMode !== undefined) {
+    return (
+      bindingMode === "dm" && (paramMode === undefined || paramMode === "dm")
+    );
+  }
+  return paramMode === "dm";
+}
+
 /**
  * Explicit host-owned replacement for the Nexus Home `nexus-pane` right-rail
- * companion when opening or moving a `lens.nexus:nexus-conversation` DM or
- * session into `right`. `locked-closed` slots and all other exclusive
- * occupants remain strictly refused.
+ * companion when opening or moving a `lens.nexus:nexus-conversation` DM into
+ * `right`. `locked-closed` slots, non-DM conversation modes, and all other
+ * exclusive occupants remain strictly refused.
  */
 export function canReplaceNexusHomeCompanionInRight(args: {
   state: WorkbenchLayoutState;
   extensionId: string;
   surfaceId?: string;
+  params?: Readonly<Record<string, unknown>>;
+  chatBinding?: ChatPaneBinding;
   targetRegion: "main" | "right";
   excludingSurfaceId?: string;
 }): boolean {
-  const { state, extensionId, surfaceId, targetRegion, excludingSurfaceId } = args;
+  const {
+    state,
+    extensionId,
+    surfaceId,
+    params,
+    chatBinding,
+    targetRegion,
+    excludingSurfaceId,
+  } = args;
   if (targetRegion !== "right") return false;
   if (getActiveViewSlotLocks().right?.mode === "locked-closed") return false;
-  if (
-    extensionId !== NEXUS_EXTENSION_ID ||
-    surfaceId !== NEXUS_CONVERSATION_SURFACE_ID
-  ) {
+  if (!isNexusDmRequest({ extensionId, surfaceId, params, chatBinding })) {
     return false;
   }
   const exclusives = ownedSurfaceIds(state, "right")
@@ -91,10 +119,77 @@ export function canReplaceNexusHomeCompanionInRight(args: {
   );
 }
 
+/**
+ * Retire only the replaceable Nexus Home `nexus-pane` companion from `right`
+ * (including when `right` is closed with `nexus-pane` in `previousTree`) so
+ * subsequent ordinary `moveSurface` / `dockFloatingSurface` / `openSurface`
+ * calls reconcile `main` focus and navigation history normally and never leave
+ * a stale companion in `previousTree`.
+ */
+export function retireNexusHomeCompanionInRight(args: {
+  layout: SessionMoveLayout;
+  readState: () => WorkbenchLayoutState;
+  extensionId: string;
+  surfaceId?: string;
+  params?: Readonly<Record<string, unknown>>;
+  chatBinding?: ChatPaneBinding;
+  excludingSurfaceId?: string;
+}): boolean {
+  const {
+    layout,
+    readState,
+    extensionId,
+    surfaceId,
+    params,
+    chatBinding,
+    excludingSurfaceId,
+  } = args;
+  const state = readState();
+  if (
+    !canReplaceNexusHomeCompanionInRight({
+      state,
+      extensionId,
+      surfaceId,
+      params,
+      chatBinding,
+      targetRegion: "right",
+      excludingSurfaceId,
+    })
+  ) {
+    return false;
+  }
+  const companionIds = ownedSurfaceIds(state, "right").filter(
+    (id) =>
+      id !== excludingSurfaceId &&
+      isNexusHomeCompanionSurface(state.surfaces[id]),
+  );
+  if (companionIds.length === 0) return false;
+
+  const right = state.regions.right;
+  const hasPreservedCompanion = companionIds.some(
+    (id) =>
+      findSurfaceRegion(state, id) !== "right" &&
+      surfaceIdsInTree(right.previousTree ?? null).includes(id),
+  );
+  if (hasPreservedCompanion && right.mode !== "open" && !right.tree) {
+    layout.restoreRegion("right");
+  }
+
+  for (const companionId of companionIds) {
+    if (findSurfaceRegion(readState(), companionId) === "right") {
+      layout.closeSurface(companionId);
+    }
+  }
+
+  return !regionHasExclusiveOccupant(readState(), "right", excludingSurfaceId);
+}
+
 function isRightRailDestinationBlocked(args: {
   state: WorkbenchLayoutState;
   extensionId: string;
   surfaceId?: string;
+  params?: Readonly<Record<string, unknown>>;
+  chatBinding?: ChatPaneBinding;
   excludingSurfaceId?: string;
 }): boolean {
   if (getActiveViewSlotLocks().right?.mode === "locked-closed") return true;
@@ -221,6 +316,8 @@ function canAdmitMove(
       state,
       extensionId: primary.surface.extensionId ?? "",
       surfaceId: primary.surface.extensionSurfaceId,
+      params: primary.surface.params,
+      chatBinding: primary.surface.chatBinding,
       targetRegion: "right",
       excludingSurfaceId: primary.surface.id,
     });
@@ -260,7 +357,6 @@ function moveLocatedSurfaceToRegion(args: {
   targetRegion: "main" | "right";
   params: Record<string, unknown>;
   updateOptions: { title?: string };
-  openInputs?: readonly SurfaceOpenInput[];
 }): SessionSurfaceMoveOutcome {
   const {
     layout,
@@ -270,7 +366,6 @@ function moveLocatedSurfaceToRegion(args: {
     targetRegion,
     params,
     updateOptions,
-    openInputs,
   } = args;
   if (!canAdmitMove(initialState, primary, targetRegion)) {
     return "refused";
@@ -283,34 +378,27 @@ function moveLocatedSurfaceToRegion(args: {
       state: initialState,
       extensionId: primary.surface.extensionId ?? "",
       surfaceId: primary.surface.extensionSurfaceId,
+      params: primary.surface.params,
+      chatBinding: primary.surface.chatBinding,
       targetRegion: "right",
       excludingSurfaceId: primary.surface.id,
     });
   if (replacingNexusCompanion) {
-    if (!layout.replaceRegionSurface) {
+    if (
+      !retireNexusHomeCompanionInRight({
+        layout,
+        readState,
+        extensionId: primary.surface.extensionId ?? "",
+        surfaceId: primary.surface.extensionSurfaceId,
+        params: primary.surface.params,
+        chatBinding: primary.surface.chatBinding,
+        excludingSurfaceId: primary.surface.id,
+      })
+    ) {
       return "refused";
     }
-    const baseInput = openInputs?.[0];
-    layout.replaceRegionSurface("right", {
-      ...(baseInput ?? {
-        kind: primary.surface.kind,
-        ...(primary.surface.extensionId
-          ? { extensionId: primary.surface.extensionId }
-          : {}),
-        ...(primary.surface.extensionSurfaceId
-          ? { extensionSurfaceId: primary.surface.extensionSurfaceId }
-          : {}),
-      }),
-      surfaceId: primary.surface.id,
-      regionAffinity: "right",
-      placement: "tab",
-      params,
-      ...(primary.surface.chatBinding
-        ? { chatBinding: primary.surface.chatBinding }
-        : {}),
-      ...(updateOptions.title ? { title: updateOptions.title } : {}),
-    });
-  } else if (primary.placement === "floating") {
+  }
+  if (primary.placement === "floating") {
     layout.dockFloatingSurface(primary.overlayId, targetRegion);
   } else if (primary.regionId !== targetRegion) {
     if (
@@ -388,6 +476,8 @@ export function openOrMoveBoundChatSurface(args: {
         state: initialState,
         extensionId,
         surfaceId: incomingSurfaceId,
+        params: openInputs?.[0]?.params ?? params,
+        chatBinding,
       })
     ) {
       return "refused";
@@ -438,7 +528,6 @@ export function openOrMoveBoundChatSurface(args: {
       targetRegion: "right",
       params,
       updateOptions,
-      openInputs,
     });
   }
 
@@ -453,6 +542,8 @@ export function openOrMoveBoundChatSurface(args: {
       state: initialState,
       extensionId,
       surfaceId: incomingSurfaceId,
+      params: openInputs?.[0]?.params ?? params,
+      chatBinding,
     })
   ) {
     return "refused";
@@ -470,6 +561,19 @@ export function openOrMoveBoundChatSurface(args: {
     ) ??
     unbound[0]!;
   const firstInput = openInputs[0]!;
+  if (
+    regionHasExclusiveOccupant(initialState, "right") &&
+    !retireNexusHomeCompanionInRight({
+      layout,
+      readState,
+      extensionId,
+      surfaceId: incomingSurfaceId,
+      params: firstInput.params ?? params,
+      chatBinding,
+    })
+  ) {
+    return "refused";
+  }
   const firstInputWithSource: SurfaceOpenInput = {
     ...firstInput,
     params: {

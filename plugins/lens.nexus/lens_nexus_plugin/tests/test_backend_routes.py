@@ -6288,7 +6288,7 @@ def test_stop_diag_redacts_opaque_synthetic_markers_in_file_and_logger(
         assert forbidden_key not in row
 
 
-def test_dm_agent_peer_unreachable_503_is_definite_refusal_not_unknown(monkeypatch):
+def test_dm_agent_peer_unreachable_503_is_uncertain_unknown_not_refusal(monkeypatch):
     backend = _backend(monkeypatch)
     responses: list[httpx.Response] = [
         httpx.Response(
@@ -6300,7 +6300,20 @@ def test_dm_agent_peer_unreachable_503_is_definite_refusal_not_unknown(monkeypat
                 }
             },
         ),
+        httpx.Response(
+            503,
+            json={"error": {"code": "peer_unreachable", "message": "peer link disconnected"}},
+        ),
         httpx.Response(503, json={"error": {"code": "peer_unreachable"}}),
+        httpx.Response(
+            503,
+            json={
+                "error": {
+                    "code": "peer_unreachable",
+                    "message": "peer node bad/node is unreachable",
+                }
+            },
+        ),
         httpx.Response(
             503,
             json={"error": {"code": "upstream_busy", "message": "daemon busy"}},
@@ -6319,19 +6332,26 @@ def test_dm_agent_peer_unreachable_503_is_definite_refusal_not_unknown(monkeypat
         expectedGatewayUrl="http://localhost:19999",
     )
 
-    refused_with_msg = _run(backend.dm_agent(args, object()))
-    assert refused_with_msg.status == "refused"
-    assert refused_with_msg.message_id is None
-    assert "unreachable" in refused_with_msg.reason.lower()
-    assert "not delivered" in refused_with_msg.reason.lower()
-    assert "may have been sent" not in refused_with_msg.reason.lower()
-
-    refused_without_msg = _run(backend.dm_agent(args, object()))
-    assert refused_without_msg.status == "refused"
-    assert refused_without_msg.message_id is None
-    assert "unreachable" in refused_without_msg.reason.lower()
-    assert "not delivered" in refused_without_msg.reason.lower()
-    assert "may have been sent" not in refused_without_msg.reason.lower()
+    for expected_machine in (
+        "echo-fixture-eedac5df",
+        "the remote machine",
+        "the remote machine",
+        "the remote machine",
+    ):
+        outcome = _run(backend.dm_agent(args, object()))
+        assert outcome.status == "unknown"
+        assert outcome.message_id is None
+        assert outcome.reason == (
+            f"Couldn't confirm delivery: {expected_machine} is unreachable. "
+            "Check after it reconnects before resending."
+        )
+        lowered = outcome.reason.lower()
+        assert "couldn't confirm delivery:" in lowered
+        assert "unreachable" in lowered
+        assert "check after it reconnects before resending." in lowered
+        assert "not delivered" not in lowered
+        assert "not sent" not in lowered
+        assert "sending again is safe" not in lowered
 
     generic_json_503 = _run(backend.dm_agent(args, object()))
     assert generic_json_503.status == "unknown"

@@ -22,6 +22,7 @@ import json
 import logging
 import os
 import posixpath
+import re
 import sqlite3
 import time
 import uuid
@@ -6698,10 +6699,39 @@ def _dm_gateway_error_detail(error: PluginCommandError | NexusUpstreamError) -> 
     return _gateway_error_words(getattr(error, "gateway_text", ""))
 
 
+_PEER_NODE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+_PEER_NODE_MSG_RE = re.compile(
+    r"\bpeer\s+node\s+([^\s:;,.!?]+)\s+(?:is|was|unreachable|offline|disconnected)\b",
+    re.IGNORECASE,
+)
+
+
+def _extract_unreachable_peer_node(detail: str) -> str | None:
+    """Extract a validated non-whitespace peer node id from a Gateway error."""
+    match = _PEER_NODE_MSG_RE.search(detail)
+    if not match:
+        return None
+    candidate = match.group(1)
+    if candidate.lower() in {
+        "is",
+        "was",
+        "not",
+        "currently",
+        "unreachable",
+        "offline",
+        "disconnected",
+        "link",
+    }:
+        return None
+    if not _PEER_NODE_ID_RE.fullmatch(candidate):
+        return None
+    return candidate
+
+
 def _dm_outcome_for_error(error: PluginCommandError | NexusUpstreamError) -> NexusDmAgentResult:
-    """Refused when the Gateway was never reached, answered 4xx, or returned
-    a definite non-delivery 503 (`peer_unreachable`); anything else may have
-    been sent (a lost answer, a generic 5xx)."""
+    """Refused when the Gateway was never reached or answered 4xx; anything else
+    (including 503 ``peer_unreachable``, lost answers, or generic 5xx) may have
+    been sent and returns ``unknown``."""
     status = getattr(error, "status_code", None)
     cause = error.__cause__
     gateway_text = getattr(error, "gateway_text", "")
@@ -6712,21 +6742,14 @@ def _dm_outcome_for_error(error: PluginCommandError | NexusUpstreamError) -> Nex
         words = f"Nexus refused the message ({status})"
         return _dm_refused(f"{words}: {detail}" if detail else words)
     if status == 503 and error_code == "peer_unreachable":
-        detail = _dm_gateway_error_detail(error)
-        lowered = detail.lower()
-        if (
-            detail
-            and "unreachable" in lowered
-            and "not delivered" in lowered
-            and "may have been sent" not in lowered
-        ):
-            return _dm_refused(f"Nexus refused the message (503): {detail}")
-        if detail and "may have been sent" not in lowered:
-            return _dm_refused(
-                f"Peer is unreachable — message was not delivered ({detail}). Try again when it reconnects."
-            )
-        return _dm_refused(
-            "Peer is unreachable — message was not delivered. Try again when it reconnects."
+        peer_node = _extract_unreachable_peer_node(_dm_gateway_error_detail(error))
+        machine = peer_node if peer_node else "the remote machine"
+        return NexusDmAgentResult(
+            status="unknown",
+            reason=(
+                f"Couldn't confirm delivery: {machine} is unreachable. "
+                "Check after it reconnects before resending."
+            ),
         )
     if isinstance(cause, (httpx.ConnectError, httpx.ConnectTimeout)):
         return _dm_refused("Nexus is not reachable; nothing was sent")

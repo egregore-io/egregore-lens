@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { render, screen } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_APPEARANCE } from "@/lib/appearance";
 import { SettingsContentPane, SettingsRailPane } from "./SettingsPage";
 import {
@@ -28,16 +28,20 @@ vi.mock("@/stores/extensions", () => ({
   })),
 }));
 
-const { settingsState } = vi.hoisted(() => ({
+const { settingsState, closeSettingsSpy, setSectionSpy } = vi.hoisted(() => ({
   settingsState: {
     section: "custom-experimental",
   },
+  closeSettingsSpy: vi.fn(),
+  setSectionSpy: vi.fn((section: string) => {
+    settingsState.section = section;
+  }),
 }));
 
 vi.mock("@/stores/workbench/appChrome", () => ({
   useSettings: () => ({
     appearance: DEFAULT_APPEARANCE,
-    closeSettings: vi.fn(),
+    closeSettings: closeSettingsSpy,
     experimental: {
       contextExplorerEnabled: false,
       contextExplorerMaxChars: 24_000,
@@ -46,9 +50,7 @@ vi.mock("@/stores/workbench/appChrome", () => ({
     },
     replaceAppearance: vi.fn(),
     section: settingsState.section,
-    setSection: vi.fn((section: string) => {
-      settingsState.section = section;
-    }),
+    setSection: setSectionSpy,
     updateAppearance: vi.fn(),
     updateExperimental: vi.fn(),
   }),
@@ -69,6 +71,8 @@ vi.mock("@/stores/workbench/appChrome", () => ({
 describe("SettingsPage contribution shell", () => {
   beforeEach(() => {
     clearSettingsContributionsForTest();
+    closeSettingsSpy.mockClear();
+    setSectionSpy.mockClear();
     settingsState.section = "custom-experimental";
     registerSettingsContribution({
       id: "core.custom-experimental",
@@ -80,6 +84,10 @@ describe("SettingsPage contribution shell", () => {
       dataBoundary: { kind: "local" },
       render: { componentId: "experimental" },
     });
+  });
+
+  afterEach(() => {
+    cleanup();
   });
 
   it("renders settings navigation from registered contributions", () => {
@@ -137,5 +145,31 @@ describe("SettingsPage contribution shell", () => {
     render(<SettingsContentPane />);
     expect(screen.getByRole("heading", { level: 1, name: /^job roles$/i })).toBeTruthy();
     expect(screen.getByLabelText("New job role name")).toBeTruthy();
+  });
+
+  it("renders the compact section switcher menu and Back to app action in SettingsContentPane", async () => {
+    registerSettingsContribution({
+      id: "core.job-roles",
+      owner: "core",
+      title: "Job roles",
+      category: "core",
+      route: { pageId: "job-roles" },
+      rail: { label: "Job roles", icon: "job-roles", order: 32 },
+      dataBoundary: { kind: "local" },
+      render: { componentId: "job-roles" },
+    });
+
+    render(<SettingsContentPane />);
+
+    const switcher = screen.getByTestId("settings-section-switcher");
+    expect(switcher.textContent).toContain("Custom experimental");
+
+    fireEvent.click(screen.getByTestId("settings-compact-back"));
+    expect(closeSettingsSpy).toHaveBeenCalledTimes(1);
+
+    fireEvent.pointerDown(switcher, { pointerType: "mouse", button: 0 });
+    const jobRolesItem = await screen.findByTestId("settings-switcher-item-job-roles");
+    fireEvent.click(jobRolesItem);
+    expect(setSectionSpy).toHaveBeenCalledWith("job-roles");
   });
 });

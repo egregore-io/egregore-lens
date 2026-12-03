@@ -92,6 +92,8 @@
     border-radius: var(--lens-radius-lg);
     border: 1px solid var(--lens-border-subtle);
     background: var(--lens-bg-secondary);
+    container-type: inline-size;
+    container-name: settings-section;
   }
 
   /* Section header bar: border-b px-4 py-3 */
@@ -187,12 +189,13 @@
     align-items: center;
   }
 
-  /* relative flex h-9 w-32 items-center (FontFamilyRow short select) */
+  /* relative flex h-9 items-center (FontFamilyRow short select) */
   .lens-settings-select-wrapper-short {
     position: relative;
     display: flex;
     height: 2.25rem;
-    width: 8rem; /* lens-style-allow: w-32 legacy fixed width */
+    width: 9.25rem; /* lens-style-allow: fits Google Sans + caret without clipping */
+    flex: 0 0 auto;
     align-items: center;
   }
 
@@ -219,12 +222,12 @@
     line-height: 1.45;
   }
 
-  /* px-3 variant for short selects in FontFamilyRow */
+  /* px-3 start + space-8 end for short selects in FontFamilyRow so text never hits caret */
   .lens-settings-select-px3 {
     height: 2.25rem;
     width: 100%;
     background: var(--lens-bg-hover);
-    padding-inline: var(--lens-space-3);
+    padding-inline: var(--lens-space-3) var(--lens-space-8);
     font-size: var(--lens-text-sm);
     line-height: 1.45;
   }
@@ -1273,6 +1276,8 @@
     border: 1px solid var(--lens-border-subtle);
     border-radius: 0.75rem; /* lens-style-allow: settings-final metrics */
     min-width: 0;
+    container-type: inline-size;
+    container-name: settings-card;
   }
 
   .lens-settings-card[data-span2="true"] {
@@ -1402,11 +1407,55 @@
   }
 
   .lens-settings-card-rows .lens-settings-input-wide {
-    flex: 1 1 10rem;
+    flex: 1 1 0%;
     min-width: 0;
     width: auto;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+
+  /* When a settings card or section is narrow (e.g. 2-col bento at 736px),
+     stack row labels above their controls so labels never break across lines. */
+  @container settings-card (max-width: 26rem) {
+    .lens-settings-card-rows .lens-settings-row {
+      grid-template-columns: minmax(0, 1fr);
+      gap: var(--lens-space-2);
+      align-items: stretch;
+    }
+
+    .lens-settings-card-rows .lens-settings-font-family-row {
+      justify-content: flex-start;
+    }
+
+    .lens-settings-card-rows .lens-settings-slider-row {
+      width: 100%;
+    }
+
+    .lens-settings-card-rows .lens-settings-surface-row {
+      flex-direction: column;
+      align-items: flex-start;
+    }
+  }
+
+  @container settings-card (max-width: 34rem) {
+    .lens-settings-identity-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      grid-auto-flow: row;
+    }
+  }
+
+  @container settings-section (max-width: 26rem) {
+    .lens-settings-row {
+      grid-template-columns: minmax(0, 1fr);
+      gap: var(--lens-space-2);
+      align-items: stretch;
+    }
+
+    .lens-settings-input-wide,
+    .lens-settings-select-wrapper,
+    .lens-settings-slider-row {
+      width: 100%;
+    }
   }
 
   .lens-settings-surface-bar {

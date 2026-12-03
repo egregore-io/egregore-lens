@@ -1363,6 +1363,16 @@
   /* (core .lens-settings-* are in src/app/styles/projects.css)          */
   /* ------------------------------------------------------------------ */
 
+  .lens-settings-page {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .lens-settings-page:has(> .lens-settings-sidebar) {
+    container-type: inline-size;
+    container-name: settings-page;
+  }
+
   .lens-settings-sidebar-inner {
     display: flex;
     width: 100%;
@@ -1424,6 +1434,103 @@
     margin: 0;
     font: 400 13px/1.5 var(--lens-font-ui); /* lens-style-allow: settings-final metrics */
     color: var(--lens-text-muted);
+  }
+
+  /* Compact top switcher (< 900px): replaces the sidebar column with a
+     one-line section menu ("Appearance ▾") and "Back to app" beside it. */
+  .lens-settings-compact-bar {
+    display: none;
+    align-items: center;
+    justify-content: flex-start;
+    gap: var(--lens-space-3);
+    flex-wrap: nowrap;
+    min-width: 0;
+    padding: var(--lens-space-3) 26px; /* lens-style-allow: settings-final metrics */
+    border-bottom: 1px solid var(--lens-border-subtle);
+    background: color-mix(in srgb, var(--lens-bg-secondary) 55%, transparent);
+  }
+
+  .lens-settings-compact-switcher {
+    max-width: 100%;
+    min-width: 0;
+    border: 1px solid var(--lens-border-default);
+    border-radius: var(--lens-radius-md);
+    background: var(--lens-surface-inset);
+    color: var(--lens-text-primary);
+    white-space: nowrap;
+  }
+
+  .lens-settings-compact-switcher:hover {
+    border-color: var(--lens-border-strong);
+    background: var(--lens-bg-hover);
+  }
+
+  .lens-settings-compact-switcher-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .lens-settings-compact-switcher-caret {
+    width: var(--lens-space-4);
+    height: var(--lens-space-4);
+    flex-shrink: 0;
+    color: var(--lens-text-muted);
+  }
+
+  .lens-settings-compact-back {
+    flex-shrink: 0;
+    margin-bottom: 0;
+    white-space: nowrap;
+  }
+
+  .lens-settings-compact-back-icon {
+    width: var(--lens-space-4);
+    height: var(--lens-space-4);
+    flex-shrink: 0;
+  }
+
+  .lens-settings-compact-menu {
+    min-width: 12.5rem;
+  }
+
+  .lens-settings-compact-menu-item {
+    display: flex;
+    align-items: center;
+    gap: var(--lens-space-2);
+  }
+
+  .lens-settings-compact-menu-item[data-active="true"] {
+    background: var(--lens-accent-faint);
+    color: var(--lens-text-primary);
+    font-weight: 600;
+  }
+
+  .lens-settings-compact-menu-check {
+    margin-left: auto;
+    width: 0.875rem;
+    height: 0.875rem;
+    color: var(--lens-accent);
+  }
+
+  @media (max-width: 899px) {
+    .lens-settings-page > .lens-settings-sidebar {
+      display: none;
+    }
+
+    .lens-settings-compact-bar {
+      display: flex;
+    }
+  }
+
+  @container settings-page (max-width: 899px) {
+    .lens-settings-page > .lens-settings-sidebar {
+      display: none;
+    }
+
+    .lens-settings-compact-bar {
+      display: flex;
+    }
   }
 
   /* ------------------------------------------------------------------ */

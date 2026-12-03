@@ -33,6 +33,7 @@ import { ModalDialog } from "@/ui/design/patterns/frames";
 import { registerModalEscapeDismissal } from "@/ui/workbench/overlays/escapeCoordinator";
 import { useLayoutPortOptional } from "@/stores/workbench/layout";
 import { isShellSurfaceOpen, openFloatingShell } from "@/ui/scaffolds/shell/openFloatingShell";
+import { useLocalShellCwd } from "@/ui/terminal/useLocalShellCwd";
 import { PresentationMarkView } from "@/ui/workbench/chrome/header/PresentationMark";
 import {
   useSurfaceFrameKey,
@@ -591,10 +592,13 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
 
   const layout = useLayoutPortOptional();
   const shellOpen = layout ? isShellSurfaceOpen(layout) : false;
+  // T-970: the user's own shell starts in the project folder, never the
+  // agent's runtime cwd (~/.nexus/agents/<agent>/sessions/<s>).
+  const shellCwd = useLocalShellCwd();
   const onOpenShell = useCallback(() => {
     if (!layout) return;
-    openFloatingShell(layout, { cwd: runtime?.cwd ?? null });
-  }, [layout, runtime?.cwd]);
+    openFloatingShell(layout, { cwd: shellCwd });
+  }, [layout, shellCwd]);
 
   const onInterrupt = useCallback(() => {
     if (!authority) return;

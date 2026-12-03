@@ -8,6 +8,7 @@ import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
 import { buildFooterStatusContract } from "@/ui/workbench/contracts";
 import { useSurfaceHeader, type SurfaceHeaderDeclaration } from "@/ui/workbench/frame/surfaceHeader";
 import { isShellSurfaceOpen, openFloatingShell } from "@/ui/scaffolds/shell/openFloatingShell";
+import { useLocalShellCwd } from "@/ui/terminal/useLocalShellCwd";
 import { ChatPanel } from "./ChatPanel";
 import { useTurnStalled } from "@/stores/session/sessions/runtime/turnStallStore";
 import { useConciergeWikiMarkdown } from "./conciergeWikiLinks";
@@ -36,6 +37,7 @@ export function ChatSurface({
     overseerStatus,
   } = chat;
   const shellOpen = layout ? isShellSurfaceOpen(layout) : false;
+  const shellCwd = useLocalShellCwd();
   const chatHeaderDecl = useMemo<SurfaceHeaderDeclaration | null>(() => {
     if (!layout) return null;
     return {
@@ -53,7 +55,7 @@ export function ChatSurface({
                 aria-pressed={shellOpen}
                 title={shellOpen ? "Focus Shell (your own shell)" : "Open Shell (your own shell)"}
                 data-testid="chat-header-shell-btn"
-                onClick={() => openFloatingShell(layout)}
+                onClick={() => openFloatingShell(layout, { cwd: shellCwd })}
               >
                 <SquareTerminal aria-hidden="true" />
               </button>
@@ -62,7 +64,7 @@ export function ChatSurface({
         },
       ],
     };
-  }, [layout, shellOpen]);
+  }, [layout, shellOpen, shellCwd]);
   useSurfaceHeader(chatHeaderDecl);
   const conciergeWikiMarkdown = useConciergeWikiMarkdown(
     isConciergeSession(activeSessionMeta) ? activeSessionMeta?.project_id : null,

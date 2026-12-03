@@ -22,6 +22,7 @@ import { useLensRuntime, type SessionToolInfo } from "@/runtime";
 import { scaffoldDisplayName } from "@/ui/features/chat/scaffoldNames";
 import { isSlotStateAllowed, useLayoutPort } from "@/stores/workbench/layout";
 import { isShellSurfaceOpen, openFloatingShell } from "@/ui/scaffolds/shell/openFloatingShell";
+import { useLocalShellCwd } from "@/ui/terminal/useLocalShellCwd";
 import { requestNoteOpen } from "@/stores/workbench/notes";
 import { requestPaneActivation } from "@/ui/workbench/routing";
 import type { InternalNotesState, NoteBlock } from "@/lib/types";
@@ -30,9 +31,10 @@ export function HeaderBuiltInScaffoldsPill({ hidden = false }: { hidden?: boolea
   const layout = useLayoutPort();
   const shellOpen = isShellSurfaceOpen(layout);
   const sideOpen = layout.state.regions.right.mode === "open";
+  const shellCwd = useLocalShellCwd();
   const openShell = () => {
     if (!isSlotStateAllowed("right", true) && !isSlotStateAllowed("bottom", true)) return;
-    openFloatingShell(layout);
+    openFloatingShell(layout, { cwd: shellCwd });
   };
 
   if (hidden) return null;

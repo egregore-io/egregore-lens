@@ -1,9 +1,11 @@
 import type { LayoutPort } from "@/ports";
 import { surfaceIdsInTree, type SurfaceInstance } from "@/ui/workbench/protocol";
+import { isLocalShellSurface, localShellOpenInput } from "@/ui/terminal/localShell";
 
 function isShellSurface(surface: SurfaceInstance | undefined): boolean {
   if (!surface) return false;
   return (
+    isLocalShellSurface(surface) ||
     surface.kind === "shell" ||
     surface.params?.contributionId === "shell"
   );
@@ -29,26 +31,26 @@ export function openFloatingShell(
   layout: LayoutPort,
   options: { cwd?: string | null; title?: string } = {},
 ): string {
+  const input = localShellOpenInput(options);
+  const endpointId = input.terminalBinding?.endpoint.endpointId;
+  const sameShell = (surface: SurfaceInstance | undefined) =>
+    isLocalShellSurface(surface) &&
+    surface?.terminalBinding?.endpoint.endpointId === endpointId;
   const { surfaces, floating, regions } = layout.state;
-  const existingFloat = floating.find((overlay) =>
-    isShellSurface(surfaces[overlay.ref.surfaceId]),
-  );
+  const existingFloat = floating.find((overlay) => sameShell(surfaces[overlay.ref.surfaceId]));
   if (existingFloat) {
     layout.focusFloatingSurface(existingFloat.id);
     return existingFloat.ref.surfaceId;
   }
 
   if (regions.right.mode === "open" && regions.right.tree) {
-    const rightId = surfaceIdsInTree(regions.right.tree).find((id) =>
-      isShellSurface(surfaces[id]),
-    );
+    const rightId = surfaceIdsInTree(regions.right.tree).find((id) => sameShell(surfaces[id]));
     if (rightId) {
       layout.focusSurface(rightId);
       return rightId;
     }
   }
 
-  const trimmedCwd = options.cwd?.trim() || null;
   // v23 B-115: open the floating Shell in the lower part of the pane above the
   // composer, clear of the pane header and its own trigger; still draggable.
   const vw = typeof window !== "undefined" && window.innerWidth > 0 ? window.innerWidth : 1280;
@@ -57,17 +59,7 @@ export function openFloatingShell(
   const height = Math.min(280, Math.max(190, Math.round(vh * 0.34)));
   const x = Math.max(84, Math.round((vw - width) / 2));
   const y = Math.max(96, vh - height - 210);
-  return layout.openFloatingSurface(
-    {
-      kind: "shell",
-      title: options.title ?? "Shell",
-      regionAffinity: "right",
-      detachable: true,
-      params: {
-        contributionId: "shell",
-        ...(trimmedCwd ? { cwd: trimmedCwd } : {}),
-      },
-    },
-    { x, y, width, height },
-  );
+  // T-970: a real PTY running the user's login shell in the project folder,
+  // rendered by the same TerminalPane as agent terminals.
+  return layout.openFloatingSurface(input, { x, y, width, height });
 }

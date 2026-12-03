@@ -18,6 +18,8 @@ import {
 } from "@/ui/workbench/protocol/panePickerContribution";
 import type { PanePickerSnapshot } from "@/ui/workbench/protocol/panePickerContribution";
 import { useLayoutPort } from "@/stores/workbench/layout";
+import { withLocalShellCwd } from "@/ui/terminal/localShell";
+import { useLocalShellCwdFor } from "@/ui/terminal/useLocalShellCwd";
 import "./new-pane-picker.css";
 
 // Blank-canvas surface opened by the side tab bar's "+": pick what this
@@ -26,7 +28,7 @@ import "./new-pane-picker.css";
 const PICKER_TESTIDS: Partial<Record<SurfaceKind, string>> = {
   files: "newpane-files",
   browser: "newpane-browser",
-  shell: "newpane-terminal",
+  terminal: "newpane-terminal",
   chat: "newpane-side-chat",
   events: "newpane-notes",
   logs: "newpane-logs",
@@ -43,6 +45,9 @@ const ICONS: Record<string, ComponentType<SVGProps<SVGSVGElement>>> = {
 
 export function NewPanePicker(props: PaneContributionRenderProps) {
   const layout = useLayoutPort();
+  // T-970: the Terminal card's local shell starts in the active project's
+  // folder (home when there is none), stamped at click time.
+  const shellCwd = useLocalShellCwdFor(layout);
   // Capture the active-context snapshot ONCE from the picker's own pane (the
   // frozen render input). We never re-read focus/active-pane globals after this
   // — eligibility and materialization both use this same snapshot (C16 §2.5).
@@ -79,7 +84,10 @@ export function NewPanePicker(props: PaneContributionRenderProps) {
                 // lives on the rail, so what it opens stays on the rail.
                 // (Main terminals still exist: plugin terminal.open — e.g. the
                 // nexus Agent Brief — routes through PluginNavBridge/navigation.)
-                layout.convertSurface(sourcePaneId, panePickerOpenInput(option, snapshot));
+                layout.convertSurface(
+                  sourcePaneId,
+                  withLocalShellCwd(panePickerOpenInput(option, snapshot), shellCwd),
+                );
               }}
             >
               <Icon className="lens-new-pane-card-icon" />

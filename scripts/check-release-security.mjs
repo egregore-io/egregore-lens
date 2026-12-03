@@ -8,6 +8,8 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
 const workspaceSuite = "src-tauri/src-python/lens/domains/workspace/tests/test_file_edit_admission.py";
 const requiredFiles = [
+  "src/bobRefsRound5.test.tsx",
+  "src/plugin/__tests__/editorPlaneBoundary.test.ts",
   "src/plugin/__tests__/interopRuntimeFencing.test.ts",
   "src/runtime/implementations/workspaceFileEditRefusals.test.ts",
   "src/runtime/transports/electronArtifactServer.test.ts",
@@ -21,10 +23,12 @@ const requiredFiles = [
   "src/ui/features/chat/ChatPanel.ticketLinks.test.tsx",
   "src/ui/features/chat/composer/ComposerInput.submit-boundary.test.tsx",
   "src/ui/features/chat/iteration3.test.tsx",
+  "src/ui/features/chat/lens-copilot/boundary.test.ts",
   "src/ui/features/chat/rendering/ChatCodeBlock.test.tsx",
   "src/ui/features/chat/rendering/MarkdownPathLink.weblink.test.tsx",
   "src/ui/features/chat/rendering/StreamdownMarkdown.pathLink.test.tsx",
   "src/ui/features/chat/rendering/localFileLink.test.ts",
+  "src/ui/features/comments/commentsBoundary.test.ts",
   "src/ui/features/references/chips/fileProbe.security.test.tsx",
   "src/ui/features/references/chips/fileRoots.security.test.tsx",
   "src/ui/features/references/chips/referenceChips.test.tsx",

@@ -792,6 +792,14 @@ describe("T-947 cross-project discovery, 3-tier auto-pick, and narrow header fol
 
     // Open the picker: both cross-project options are available, and @nel is NOT pre-checked.
     fireEvent.click(chip);
+    // The controlled picker state lives in the hook's separate render root.
+    rendered.rerender(
+      <>
+        {view.result.current.ownerControl}
+        {view.result.current.ownershipBar}
+        {view.result.current.panel}
+      </>,
+    );
     const nelOption = await screen.findByRole("menuitemradio", { name: /@nel/i });
     expect(nelOption.getAttribute("aria-checked")).toBe("false");
     expect(await screen.findByRole("menuitemradio", { name: /@otto/i })).toBeTruthy();

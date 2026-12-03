@@ -134,7 +134,7 @@ function expectRealNexusBornNativeShape(manifest: PluginManifest) {
     slot: "main",
     chrome: "main",
     headerInset: "offset",
-    restorableParams: ["view", "harness"],
+    restorableParams: ["view", "section", "harness"],
   });
   expect(byId.get("nexus-archived-threads")).toMatchObject({
     slot: "main",

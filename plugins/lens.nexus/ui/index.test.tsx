@@ -3168,6 +3168,17 @@ describe("conversation", () => {
     const Conversation = bound.surfaces.get("nexus-conversation")!;
 
     let dashParams: Record<string, unknown> = {};
+    // The Gateway chip navigates through the canonical nav event
+    // (ctx.nav.openSurface); the host reopens the Nexus surface with them.
+    (ctx as unknown as { nav: { openSurface: ReturnType<typeof vi.fn> } }).nav.openSurface.mockImplementation(
+      (surfaceId: string, next: Record<string, unknown>) => {
+        if (surfaceId !== "nexus") return;
+        dashParams = { ...next };
+        dashView.rerender(
+          <Dashboard params={dashParams} updateParams={() => {}} active={false} />,
+        );
+      },
+    );
     const dashView = render(
       <Dashboard
         params={dashParams}

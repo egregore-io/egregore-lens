@@ -1348,10 +1348,11 @@ function ActionBoardItemDetail({
   // (its runtime visit, project and ticket). It is refused if the ticket is
   // not the open one, moved to another project since (checked against the
   // cache here and inside the store's write by expectedProjectId), or has
-  // unsaved edits. It shares the status control's busy state. Once it lands,
-  // the detail closes only while the same runtime visit, the same open ticket
-  // and no unsaved edits stand; otherwise the detail stays as it is.
-  const sendToIdeas = (opened: BoardIntent) => {
+  // unsaved edits or an unsent Discussion reply. It shares the status
+  // control's busy state. Once it lands, the detail closes only while the
+  // same runtime visit, the same open ticket, no unsaved edits and no unsent
+  // reply stand; otherwise the detail stays as it is, drafts kept.
+  const sendToIdeas = (opened: BoardIntent, unsentReply: () => boolean = () => false) => {
     if (!selected || changingStatus || movingToIdeas || selected.idea) return;
     const itemId = selected.id;
     if (opened.target !== itemId) return;
@@ -1359,6 +1360,10 @@ function ActionBoardItemDetail({
     const inVisit = () => visitRef.current === visit && selection.read() === itemId && boardIntentCurrent(opened);
     if (dirtyRef.current) {
       setSaveError("Not moved to Ideas: save or cancel your edits first.");
+      return;
+    }
+    if (unsentReply()) {
+      setSaveError("Not moved to Ideas: send or clear your Discussion reply first.");
       return;
     }
     setSaveError(null);
@@ -1373,6 +1378,10 @@ function ActionBoardItemDetail({
       if (!inVisit()) return;
       if (dirtyRef.current) {
         setSaveError("Moved to Ideas. Kept open so your unsaved edits are not lost.");
+        return;
+      }
+      if (unsentReply()) {
+        setSaveError("Moved to Ideas. Kept open so your unsent reply is not lost.");
         return;
       }
       selection.clear();

@@ -219,8 +219,13 @@ export function ActionDetail({
   onCancel: () => void;
   /** A pick from the status menu, with the intent taken when that menu opened. */
   onStatusChange: (status: ActionStatus, opened: BoardIntent) => void;
-  /** Move to Ideas from the ticket's own status menu (the row and card menus' action). Absent: not offered. */
-  onMoveToIdeas?: ((opened: BoardIntent) => void) | null;
+  /**
+   * Move to Ideas from the ticket's own status menu (the row and card menus'
+   * action). `unsentReply` reads, at the moment it is called, whether this
+   * card's Discussion or Updates composer holds text not yet sent. Absent:
+   * not offered.
+   */
+  onMoveToIdeas?: ((opened: BoardIntent, unsentReply: () => boolean) => void) | null;
   /** User-owned fields another writer changed, with that writer's value. */
   conflicts?: ReadonlyArray<{ field: DraftField; otherValue: unknown }>;
   deleteState?: ActionDeleteState;
@@ -260,6 +265,12 @@ export function ActionDetail({
   const showHeader = showHeading || (form && placement !== "card");
   const [tab, setTab] = useState("Details");
   const [fileDropActive, setFileDropActive] = useState(false);
+  // The Discussion and Updates composers keep their drafts in their own
+  // mount: a reply typed and not sent is lost if this card closes, so Move to
+  // Ideas asks here (live) before it closes the card.
+  const discussionRef = useRef<HTMLDivElement>(null);
+  const unsentReply = () =>
+    Array.from(discussionRef.current?.querySelectorAll("textarea") ?? []).some((field) => field.value.trim() !== "");
   const [fileDropRequest, setFileDropRequest] = useState<{ path: string; nonce: number } | null>(null);
   const detailRef = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
@@ -820,7 +831,7 @@ export function ActionDetail({
                 dirty={dirty && !form && !inPlace}
                 owner={ownerControl}
                 onStatusChange={onStatusChange}
-                onMoveToIdeas={onMoveToIdeas}
+                onMoveToIdeas={onMoveToIdeas ? (opened) => onMoveToIdeas(opened, unsentReply) : null}
                 onOpenOwn={depth > 0 && onOpenOwn && selected.ref ? () => onOpenOwn(selected) : null}
                 onEdit={() => {
                   setTab("Details");
@@ -949,7 +960,7 @@ export function ActionDetail({
                 {sections?.documents ? <div className="lens-task-section" data-section="documents">{sections.documents}</div> : null}
                 {sections?.related ? <div className="lens-task-section" data-section="related">{sections.related}</div> : null}
                 {sections?.updates ? <div className="lens-task-section" data-section="updates">{sections.updates}</div> : null}
-                <div className="lens-task-col-discussion">
+                <div className="lens-task-col-discussion" ref={discussionRef}>
                   <ActionBoardUpdates item={selected} />
                   <ActionBoardDiscussion
                     initialThreadRef={initialThreadRef}

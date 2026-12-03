@@ -268,6 +268,28 @@ describe("Move to Ideas from the ticket's own status menu", () => {
   const close = vi.fn();
   const companion = () => render(<Bridge><ActionBoardDetailSurface {...({ contract: { actions: { close } } } as unknown as Parameters<typeof ActionBoardDetailSurface>[0])} /></Bridge>);
 
+  it("does not discard an unsent Discussion reply when moving to Ideas", async () => {
+    close.mockClear();
+    const thread = await domain.openCommentThread({ kind: "task", v: 1, taskId: "bare" });
+    await domain.appendComment(thread.id, { kind: "note", body: "Earlier comment" });
+    globalActionBoardSelection.write("bare");
+    companion();
+    await flush();
+    const label = /^Comment on /;
+    const draft = await screen.findByRole("textbox", { name: label }) as HTMLTextAreaElement;
+    fireEvent.change(draft, { target: { value: "This unsent reply must survive" } });
+    expect(draft.value).toBe("This unsent reply must survive");
+    fireEvent.keyDown(screen.getByRole("button", { name: "Change status: Todo" }), { key: "Enter" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Move to Ideas" }));
+    await flush();
+    if (!globalActionBoardSelection.read()) {
+      await act(async () => { globalActionBoardSelection.write("bare"); });
+      await flush();
+    }
+    const reopened = await screen.findByRole("textbox", { name: label }) as HTMLTextAreaElement;
+    expect(reopened.value).toBe("This unsent reply must survive");
+  });
+
   it("offers Move to Ideas after the columns, sends the row menu's write and closes the ticket", async () => {
     close.mockClear();
     globalActionBoardSelection.write("bare");
@@ -395,6 +417,46 @@ describe("Move to Ideas from the ticket's own status menu", () => {
     expect((screen.getByRole("textbox", { name: "Title" }) as HTMLTextAreaElement).value).toBe("Only a title, edited");
     expect(globalActionBoardSelection.read()).toBe("bare");
     expect(close).not.toHaveBeenCalled();
+  });
+
+  it("refuses the move while a Discussion reply is unsent, and keeps the reply", async () => {
+    close.mockClear();
+    const thread = await domain.openCommentThread({ kind: "task", v: 1, taskId: "bare" });
+    await domain.appendComment(thread.id, { kind: "note", body: "Earlier comment" });
+    globalActionBoardSelection.write("bare");
+    companion();
+    await flush();
+    const reply = await screen.findByRole("textbox", { name: /^Comment on / }) as HTMLTextAreaElement;
+    fireEvent.change(reply, { target: { value: "Not sent yet" } });
+    fireEvent.keyDown(screen.getByRole("button", { name: "Change status: Todo" }), { key: "Enter" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Move to Ideas" }));
+    await flush();
+    expect(ideaWrites()).toEqual([]);
+    expect(screen.getByRole("alert").textContent).toBe("Not moved to Ideas: send or clear your Discussion reply first.");
+    expect((screen.getByRole("textbox", { name: /^Comment on / }) as HTMLTextAreaElement).value).toBe("Not sent yet");
+    expect(globalActionBoardSelection.read()).toBe("bare");
+    expect(close).not.toHaveBeenCalled();
+  });
+
+  it("keeps the ticket open, reply and all, when a reply is typed while the move is out", async () => {
+    close.mockClear();
+    const thread = await domain.openCommentThread({ kind: "task", v: 1, taskId: "bare" });
+    await domain.appendComment(thread.id, { kind: "note", body: "Earlier comment" });
+    globalActionBoardSelection.write("bare");
+    companion();
+    await flush();
+    const held = holdUpdates();
+    fireEvent.keyDown(screen.getByRole("button", { name: "Change status: Todo" }), { key: "Enter" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Move to Ideas" }));
+    await flush();
+    expect(held.sent).toHaveLength(1);
+    fireEvent.change(await screen.findByRole("textbox", { name: /^Comment on / }), { target: { value: "Typed while it was out" } });
+    await held.release();
+    expect(backend.table.get("bare")!.idea).toBe(true);
+    expect(globalActionBoardSelection.read()).toBe("bare");
+    expect(close).not.toHaveBeenCalled();
+    expect((screen.getByRole("textbox", { name: /^Comment on / }) as HTMLTextAreaElement).value).toBe("Typed while it was out");
+    expect(screen.getByRole("alert").textContent).toBe("Moved to Ideas. Kept open so your unsent reply is not lost.");
   });
 
   it("is not offered for a ticket that is already an idea", async () => {

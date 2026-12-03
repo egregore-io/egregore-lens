@@ -1049,7 +1049,11 @@ describe("T-894 Talk-only chat chips, owner attribution, and Pliny owner-only pe
     } as unknown as NexusUi;
     const Rail = makeRailSection(railUi);
     render(<Rail />);
-    expect(screen.getByText(/Claude Code \/ s_mira00/)).toBeTruthy();
+    // Retired (0.2.0): the rail's harness/session line is gone (redesign
+    // B-024), so its runtime.harness fallback has nothing to label. The row
+    // still renders and shows no session dump.
+    const miraRow = screen.getByRole("button", { name: /mira/i });
+    expect(miraRow.textContent).not.toContain("s_mira00");
   });
 });
 

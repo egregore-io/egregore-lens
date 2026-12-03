@@ -9579,15 +9579,30 @@ describe("NexusUi.setAgentJobRole durable agentId targeting (T-646 P1 #2)", () =
       expect(dmCalls()).toHaveLength(5);
       expect(dmCalls()[4]!.idempotencyKey).not.toBe(k1);
 
+      // First-attempt definite refusal mints a fresh key, whereas a refusal after unknown keeps the uncertain key.
+      outcome = { status: "refused", reason: "Gateway refused DM delivery" };
+      await expect(ui.send("dm", "hugo", "sticky uncertain", { dmRecipient: recipient })).rejects.toThrow("Gateway refused DM delivery");
+      const kRefusedFirst = dmCalls()[5]!.idempotencyKey;
+      outcome = { status: "unknown", messageId: null, reason: "timeout" };
+      await expect(ui.send("dm", "hugo", "sticky uncertain", { dmRecipient: recipient })).rejects.toThrow("timeout");
+      const kUncertain = dmCalls()[6]!.idempotencyKey;
+      expect(kUncertain).not.toBe(kRefusedFirst);
+      outcome = { status: "refused", reason: "Nexus is not connected; nothing was sent" };
+      await expect(ui.send("dm", "hugo", "sticky uncertain", { dmRecipient: recipient })).rejects.toThrow("Nexus is not connected");
+      expect(dmCalls()[7]!.idempotencyKey).toBe(kUncertain);
+      outcome = { status: "accepted", messageId: "m_sticky_ok" };
+      await ui.send("dm", "hugo", "sticky uncertain", { dmRecipient: recipient });
+      expect(dmCalls()[8]!.idempotencyKey).toBe(kUncertain);
+
       // dispose() clears any pending retry key.
       outcome = { status: "unknown", messageId: null, reason: "timeout" };
       await expect(ui.send("dm", "hugo", "after dispose", { dmRecipient: recipient })).rejects.toThrow("timeout");
-      const kBeforeDispose = dmCalls()[5]!.idempotencyKey;
+      const kBeforeDispose = dmCalls()[9]!.idempotencyKey;
       ui.dispose();
       outcome = { status: "accepted", messageId: "m_after_dispose" };
       await ui.send("dm", "hugo", "after dispose", { dmRecipient: recipient });
-      expect(dmCalls()).toHaveLength(7);
-      expect(dmCalls()[6]!.idempotencyKey).not.toBe(kBeforeDispose);
+      expect(dmCalls()).toHaveLength(11);
+      expect(dmCalls()[10]!.idempotencyKey).not.toBe(kBeforeDispose);
     } finally {
       ui.dispose();
     }

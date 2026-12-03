@@ -229,6 +229,8 @@ type DmDraftAttempt = {
   operator: string;
   sourceGeneration: string;
   settled: boolean;
+  everUncertain: boolean;
+  pending: boolean;
 };
 
 function newDraft() {
@@ -237,6 +239,7 @@ function newDraft() {
     key: ++nextComposerId,
     mounts: 0,
     dmAttempt: null as DmDraftAttempt | null,
+    pendingAttemptToken: null as number | null,
   };
 }
 type HeldDraft = ReturnType<typeof newDraft>;
@@ -285,6 +288,7 @@ type RetainedSurfaceDraft = {
   viewer: string | null;
   gateway: string | null;
   dmAttempt: DmDraftAttempt | null;
+  pendingAttemptToken: number | null;
 };
 
 const activeSessionDrafts = new WeakMap<
@@ -321,6 +325,96 @@ function setRetainedSurfaceDraft(
     const oldestKey = map.keys().next().value;
     if (oldestKey === undefined) break;
     map.delete(oldestKey);
+  }
+}
+
+function settleDmDraft(
+  targetDraft: HeldDraft,
+  attempt: DmDraftAttempt,
+  outcome: "accepted" | "refused" | "unknown",
+  restoreText: boolean,
+): void {
+  if (
+    targetDraft.dmAttempt?.token !== attempt.token &&
+    targetDraft.pendingAttemptToken !== attempt.token
+  ) {
+    return;
+  }
+  if (targetDraft.pendingAttemptToken === attempt.token) {
+    targetDraft.pendingAttemptToken = null;
+  }
+  if (restoreText) {
+    targetDraft.store.setSubmitting(false);
+    if (
+      (outcome === "unknown" || outcome === "refused") &&
+      targetDraft.store.getSnapshot().text === ""
+    ) {
+      targetDraft.store.setText(attempt.message);
+    }
+  }
+  if (attempt.settled && targetDraft.dmAttempt?.token === attempt.token) {
+    targetDraft.dmAttempt = null;
+  }
+}
+
+function settleDmAttemptAcrossSeats(
+  ui: NexusUi,
+  originDraft: HeldDraft,
+  attempt: DmDraftAttempt,
+  outcome: "accepted" | "refused" | "unknown",
+): void {
+  attempt.pending = false;
+  if (outcome === "unknown") {
+    attempt.everUncertain = true;
+  } else if (outcome === "accepted") {
+    attempt.settled = true;
+  } else if (!attempt.everUncertain) {
+    attempt.settled = true;
+  }
+
+  const visited = new Set<HeldDraft>();
+  const applyToDraft = (candidate: HeldDraft) => {
+    if (visited.has(candidate)) return;
+    visited.add(candidate);
+    const shouldRestoreText = candidate !== originDraft || candidate.mounts === 0;
+    settleDmDraft(candidate, attempt, outcome, shouldRestoreText);
+  };
+
+  applyToDraft(originDraft);
+  const activeMap = activeSessionDrafts.get(ui);
+  if (activeMap) {
+    for (const held of activeMap.values()) {
+      applyToDraft(held.draft);
+    }
+  }
+
+  const retainedMap = retainedSurfaceDrafts.get(ui);
+  if (retainedMap) {
+    for (const [key, entry] of retainedMap.entries()) {
+      const matchesAttempt = entry.dmAttempt?.token === attempt.token;
+      const matchesPending = entry.pendingAttemptToken === attempt.token;
+      if (!matchesAttempt && !matchesPending) continue;
+      entry.pendingAttemptToken = null;
+      if (outcome === "accepted") {
+        if (
+          matchesPending ||
+          (matchesAttempt &&
+            (entry.text === attempt.message ||
+              entry.text.trim() === attempt.message))
+        ) {
+          retainedMap.delete(key);
+        } else if (matchesAttempt) {
+          entry.dmAttempt = null;
+        }
+        continue;
+      }
+      if (!entry.text) {
+        entry.text = attempt.message;
+      }
+      if (attempt.settled && matchesAttempt) {
+        entry.dmAttempt = null;
+      }
+    }
   }
 }
 
@@ -517,14 +611,25 @@ export function makeConversation(
         const retained = retainedSurfaceDrafts.get(ui)?.get(retainedSourceKey);
         if (retained && canReuse(retained)) {
           const restored = newDraft();
-          restored.store.setText(retained.text);
-          restored.dmAttempt =
+          const matchesRetainedAttempt = Boolean(
             retained.dmAttempt &&
-            !retained.dmAttempt.settled &&
-            (retained.dmAttempt.message === retained.text ||
-              retained.dmAttempt.message === retained.text.trim())
-              ? retained.dmAttempt
-              : null;
+              !retained.dmAttempt.settled &&
+              (retained.dmAttempt.message === retained.text ||
+                retained.dmAttempt.message === retained.text.trim()),
+          );
+          const stillPending = Boolean(
+            matchesRetainedAttempt &&
+              retained.dmAttempt?.pending &&
+              retained.pendingAttemptToken === retained.dmAttempt.token,
+          );
+          if (stillPending) {
+            restored.store.setText("");
+            restored.store.setSubmitting(true);
+            restored.pendingAttemptToken = retained.pendingAttemptToken;
+          } else {
+            restored.store.setText(retained.text);
+          }
+          restored.dmAttempt = matchesRetainedAttempt ? retained.dmAttempt : null;
           return {
             viewer: retained.viewer,
             gateway: retained.gateway,
@@ -627,7 +732,15 @@ export function makeConversation(
               if (activeMap?.get(draftKey)?.draft === draft) {
                 activeMap.delete(draftKey);
                 if (frameSurfaceId && transferKey) {
-                  const text = draft.store.getSnapshot().text;
+                  const snap = draft.store.getSnapshot();
+                  const pendingAttempt =
+                    draft.dmAttempt &&
+                    !draft.dmAttempt.settled &&
+                    draft.dmAttempt.pending
+                      ? draft.dmAttempt
+                      : null;
+                  const text =
+                    snap.text || (pendingAttempt ? pendingAttempt.message : "");
                   if (text) {
                     setRetainedSurfaceDraft(ui, draftKey, {
                       text,
@@ -638,6 +751,8 @@ export function makeConversation(
                         draft.dmAttempt && !draft.dmAttempt.settled
                           ? draft.dmAttempt
                           : null,
+                      pendingAttemptToken:
+                        pendingAttempt && !snap.text ? pendingAttempt.token : null,
                     });
                   } else {
                     retainedSurfaceDrafts.get(ui)?.delete(draftKey);
@@ -2762,6 +2877,8 @@ function makeLiveConversation(ui: NexusUi) {
               );
             }
             let dmAttemptOptions: DmAttemptOptions | undefined;
+            let activeDmAttempt: DmDraftAttempt | null = null;
+            let dmAttemptSettled = false;
             if (mode === "dm" && dmCapturedRecipient) {
               const verification = ui.verifyCapturedDmRecipient(dmCapturedRecipient);
               if (!verification.ok) {
@@ -2811,7 +2928,11 @@ function makeLiveConversation(ui: NexusUi) {
                       operator: liveOperator,
                       sourceGeneration: liveSourceGeneration,
                       settled: false,
+                      everUncertain: false,
+                      pending: false,
                     };
+                attempt.pending = true;
+                activeDmAttempt = attempt;
                 draft.dmAttempt = attempt;
                 dmAttemptOptions = {
                   idempotencyKey: attempt.idempotencyKey,
@@ -2819,16 +2940,13 @@ function makeLiveConversation(ui: NexusUi) {
                   operator: attempt.operator,
                   sourceGeneration: attempt.sourceGeneration,
                   onSettlement: (outcome) => {
-                    if (outcome === "accepted" || outcome === "refused") {
-                      attempt.settled = true;
-                      if (draft.dmAttempt?.token === attempt.token) {
-                        draft.dmAttempt = null;
-                      }
-                    }
+                    dmAttemptSettled = true;
+                    settleDmAttemptAcrossSeats(ui, draft, attempt, outcome);
                   },
                 };
               }
             }
+            try {
             if (mode === "thread") {
               const live = ui.store.getSnapshot();
               const liveGateway = linkedGatewayUrl ?? live.status?.gatewayUrl ?? "";
@@ -2929,6 +3047,11 @@ function makeLiveConversation(ui: NexusUi) {
               // draft — swallowing here made failed sends (e.g. dead agent →
               // gateway intent timeout) look like silent success.
               throw error;
+            }
+            } finally {
+              if (activeDmAttempt && !dmAttemptSettled) {
+                activeDmAttempt.pending = false;
+              }
             }
           },
         }),

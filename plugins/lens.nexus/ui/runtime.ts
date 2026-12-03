@@ -500,7 +500,7 @@ export class NexusUi {
   private static readonly CAPTURED_DM_RETRY_KEY_MAX = 64;
   private capturedDmRetryKeys = new Map<
     string,
-    { message: string; idempotencyKey: string }
+    { message: string; idempotencyKey: string; everUncertain: boolean }
   >();
   private static readonly WARM_OBSERVER_TTL_MS = 60_000;
   private static readonly WARM_CLOSED_CHAT_MAX = 5;
@@ -7971,6 +7971,7 @@ export class NexusUi {
     bucketKey: string,
     message: string,
     idempotencyKey: string,
+    everUncertain: boolean,
   ): void {
     this.capturedDmRetryKeys.delete(bucketKey);
     while (this.capturedDmRetryKeys.size >= NexusUi.CAPTURED_DM_RETRY_KEY_MAX) {
@@ -7978,7 +7979,7 @@ export class NexusUi {
       if (oldest === undefined) break;
       this.capturedDmRetryKeys.delete(oldest);
     }
-    this.capturedDmRetryKeys.set(bucketKey, { message, idempotencyKey });
+    this.capturedDmRetryKeys.set(bucketKey, { message, idempotencyKey, everUncertain });
   }
 
   verifyCapturedDmRecipient(
@@ -8181,10 +8182,15 @@ export class NexusUi {
               return;
             }
             if (bucketKey === null) return;
-            if (outcome === "accepted" || outcome === "refused") {
+            if (outcome === "accepted") {
               this.capturedDmRetryKeys.delete(bucketKey);
+            } else if (outcome === "refused") {
+              const current = this.capturedDmRetryKeys.get(bucketKey);
+              if (!current?.everUncertain) {
+                this.capturedDmRetryKeys.delete(bucketKey);
+              }
             } else if (!explicitKey) {
-              this.rememberCapturedDmRetryKey(bucketKey, body, idempotencyKey);
+              this.rememberCapturedDmRetryKey(bucketKey, body, idempotencyKey, true);
             }
           };
           let result:

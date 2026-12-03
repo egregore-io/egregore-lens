@@ -2501,6 +2501,174 @@ describe("T-894 qualification fixes: live DM updates, remote open routing, and h
     }
   });
 
+  it("keeps the original uncertain DM attempt after a later retry was refused before dispatch", async () => {
+    const replies = [
+      { status: "unknown", reason: "Couldn't confirm delivery. Check before resending." },
+      { status: "refused", reason: "Nexus is not connected; nothing was sent" },
+      { status: "accepted", messageId: "confirmed" },
+    ];
+    const h = makeLivePluginHarness({ dmAgentResult: () => replies.shift() });
+    try {
+      await h.ui.store.refresh();
+      const Conversation = makeConversation(h.ui);
+      render(
+        <SurfaceFrameContext.Provider value={{ key: "retry-a", placement: "split", underAppHeader: false }}>
+          <Conversation
+            params={{
+              mode: "dm", target: REMOTE_ONLINE.name, gatewayUrl: h.gatewayUrl,
+              agentId: REMOTE_ONLINE.agentId!, sessionId: REMOTE_ONLINE.sessionId,
+              node: REMOTE_ONLINE.node!,
+            }}
+            updateParams={() => {}}
+            active
+          />
+        </SurfaceFrameContext.Provider>,
+      );
+      const input = await screen.findByRole("textbox") as HTMLTextAreaElement;
+      fireEvent.change(input, { target: { value: "possibly delivered before the outage" } });
+      const send = async () => {
+        await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Send" })); });
+      };
+      const keys = () => h.invoke.mock.calls.filter(([verb]) => verb === "dm_agent")
+        .map(([, args]) => (args as { idempotencyKey: string }).idempotencyKey);
+      await send();
+      const initialKey = keys()[0];
+      expect(initialKey).toBeTruthy();
+      await send();
+      expect(keys()).toEqual([initialKey, initialKey]);
+      expect(input.value).toBe("possibly delivered before the outage");
+      await send();
+      expect(keys()).toEqual([initialKey, initialKey, initialKey]);
+    } finally {
+      h.ui.dispose();
+    }
+  });
+
+  it("retains an unconfirmed in-flight DM when the same right rail is hidden and reopened", async () => {
+    let finish!: (result: { status: string; reason: string }) => void;
+    const response = new Promise<{ status: string; reason: string }>((resolve) => { finish = resolve; });
+    const h = makeLivePluginHarness({ dmAgentResult: () => response });
+    try {
+      await h.ui.store.refresh();
+      const Conversation = makeConversation(h.ui);
+      const rail = (
+        <SurfaceFrameContext.Provider value={{ key: "hidden-right-dm", placement: "rail", underAppHeader: false }}>
+          <Conversation
+            params={{
+              mode: "dm", target: REMOTE_ONLINE.name, gatewayUrl: h.gatewayUrl,
+              agentId: REMOTE_ONLINE.agentId!, sessionId: REMOTE_ONLINE.sessionId,
+              node: REMOTE_ONLINE.node!,
+            }}
+            updateParams={() => {}}
+            active
+          />
+        </SurfaceFrameContext.Provider>
+      );
+      const view = render(rail);
+      const input = await screen.findByRole("textbox");
+      fireEvent.change(input, { target: { value: "retain this unconfirmed submission" } });
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Send" })); });
+      expect(h.invoke.mock.calls.filter(([verb]) => verb === "dm_agent")).toHaveLength(1);
+      // The wide rail can be hidden without deleting the seat; restoring it
+      // mounts the same physical surface ID in a later commit.
+      await act(async () => { view.rerender(<div />); });
+      await act(async () => { finish({ status: "unknown", reason: "Delivery could not be confirmed" }); });
+      view.rerender(rail);
+      const reopened = await screen.findByRole("textbox") as HTMLTextAreaElement;
+      expect(reopened.value).toBe("retain this unconfirmed submission");
+    } finally {
+      h.ui.dispose();
+    }
+  });
+
+  it("mints a fresh DM key after a first-attempt definite refusal and clears retained draft on unmount-during-Send acceptance", async () => {
+    const replies: Array<{ status: string; reason?: string; messageId?: string } | Promise<{ status: string; reason?: string; messageId?: string }>> = [
+      { status: "refused", reason: "Gateway refused DM delivery" },
+      { status: "accepted", messageId: "after_first_refusal" },
+    ];
+    let finishPending!: (result: { status: string; reason?: string; messageId?: string }) => void;
+    const h = makeLivePluginHarness({
+      dmAgentResult: () => replies.shift() ?? new Promise((resolve) => { finishPending = resolve; }),
+    });
+    try {
+      await h.ui.store.refresh();
+      const Conversation = makeConversation(h.ui);
+      const params = {
+        mode: "dm",
+        target: REMOTE_ONLINE.name,
+        gatewayUrl: h.gatewayUrl,
+        agentId: REMOTE_ONLINE.agentId!,
+        sessionId: REMOTE_ONLINE.sessionId,
+        node: REMOTE_ONLINE.node!,
+      };
+      const rail = (
+        <SurfaceFrameContext.Provider value={{ key: "refusal-and-accept-rail", placement: "rail", underAppHeader: false }}>
+          <Conversation params={params} updateParams={() => {}} active />
+        </SurfaceFrameContext.Provider>
+      );
+      const view = render(rail);
+      const keys = () =>
+        h.invoke.mock.calls
+          .filter(([verb]) => verb === "dm_agent")
+          .map(([, args]) => (args as { idempotencyKey: string }).idempotencyKey);
+      const send = async () => {
+        await act(async () => {
+          fireEvent.click(screen.getByRole("button", { name: "Send" }));
+        });
+      };
+
+      // 1. First-attempt definite refusal keeps draft text but retires the attempt, so retry mints a fresh key.
+      const input = (await screen.findByRole("textbox")) as HTMLTextAreaElement;
+      fireEvent.change(input, { target: { value: "definitely refused first" } });
+      await send();
+      expect(input.value).toBe("definitely refused first");
+      const refusedKey = keys()[0];
+      expect(refusedKey).toBeTruthy();
+
+      await send();
+      expect(keys()).toHaveLength(2);
+      expect(keys()[1]).not.toBe(refusedKey);
+      expect(input.value).toBe("");
+
+      // 2. Unmount while Send is pending -> accepted while unmounted must NOT resurrect the already-sent draft.
+      fireEvent.change(input, { target: { value: "sent while hidden" } });
+      await send();
+      expect(keys()).toHaveLength(3);
+      await act(async () => {
+        view.rerender(<div />);
+      });
+      await act(async () => {
+        finishPending({ status: "accepted", messageId: "m_accepted_hidden" });
+      });
+      view.rerender(rail);
+      const reopened = (await screen.findByRole("textbox")) as HTMLTextAreaElement;
+      expect(reopened.value).toBe("");
+
+      // 3. Unmount while Send is pending -> unknown while unmounted preserves BOTH draft text and exact idempotencyKey on reopen.
+      fireEvent.change(reopened, { target: { value: "unknown while hidden then retry" } });
+      await send();
+      expect(keys()).toHaveLength(4);
+      const uncertainHiddenKey = keys()[3];
+      await act(async () => {
+        view.rerender(<div />);
+      });
+      await act(async () => {
+        finishPending({ status: "unknown", reason: "Delivery could not be confirmed" });
+      });
+      view.rerender(rail);
+      const reopenedUnknown = (await screen.findByRole("textbox")) as HTMLTextAreaElement;
+      expect(reopenedUnknown.value).toBe("unknown while hidden then retry");
+
+      replies.push({ status: "accepted", messageId: "m_after_hidden_unknown" });
+      await send();
+      expect(keys()).toHaveLength(5);
+      expect(keys()[4]).toBe(uncertainHiddenKey);
+      expect(reopenedUnknown.value).toBe("");
+    } finally {
+      h.ui.dispose();
+    }
+  });
+
   it("preserves an unconfirmed DM attempt and exact idempotencyKey across layout.moveSurface and Nexus moveToRegion moves", async () => {
     let dmOutcome: unknown = { status: "unknown", reason: "Delivery was not confirmed." };
     const h = makeLivePluginHarness({

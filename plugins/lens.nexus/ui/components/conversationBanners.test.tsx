@@ -1024,7 +1024,7 @@ describe("T-631 complete dismiss, deduplication, and non-clipping contracts", ()
     spy.mockRestore();
   });
 
-  it("keeps operator-stopped status and Resume control intact when dismissing a failed Resume error and reappears on a new attempt", async () => {
+  it.each([true, false])("keeps stopped status and Resume after dismiss (operator stopped: %s)", async (operatorStopped) => {
     const mounted = await mountConversation({
       lifecycle: { id: `ri_${"c".repeat(64)}`, startedAt: 200 },
     });
@@ -1070,7 +1070,7 @@ describe("T-631 complete dismiss, deduplication, and non-clipping contracts", ()
           presence: "offline" as const,
           harness: "claude" as const,
           stoppedAt: 150,
-          supervisionReport: { state: "disabled", reason: "operator_stop" },
+          ...(operatorStopped ? { supervisionReport: { state: "disabled", reason: "operator_stop" } } : {}),
         },
       ],
     };
@@ -1107,7 +1107,12 @@ describe("T-631 complete dismiss, deduplication, and non-clipping contracts", ()
     const fallbackBanner = screen.getByTestId("nexus-session-lifecycle-banner");
     expect(fallbackBanner.getAttribute("role")).toBe("status");
     expect(fallbackBanner.getAttribute("data-tone")).toBe("done");
-    expect(fallbackBanner.textContent).toContain("Stopped by operator");
+    if (operatorStopped) {
+      expect(fallbackBanner.textContent).toContain("Stopped by operator");
+    } else {
+      expect(fallbackBanner.textContent).not.toContain("Stopped by operator");
+      expect(fallbackBanner.textContent).toContain("Session stopped");
+    }
     expect(
       within(fallbackBanner).queryByRole("button", { name: "Dismiss lifecycle error" }),
     ).toBeNull();

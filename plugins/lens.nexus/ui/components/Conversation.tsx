@@ -3113,15 +3113,18 @@ function makeLiveConversation(ui: NexusUi) {
       const showResume = Boolean(
         !showStop && canLifecycleControl && sessionLifecycleAvail?.canResume,
       );
-      const isOperatorStoppedFallback = Boolean(
-        sessionLifecycleAvail?.isOperatorStopped &&
+      const isStoppedResumeFallback = Boolean(
+        (sessionLifecycleAvail?.isOperatorStopped || showResume) &&
           activeLifecycleDismissKey &&
           dismissedBanners.has(activeLifecycleDismissKey),
       );
-      const effectiveLifecycleText = isOperatorStoppedFallback
+      const fallbackLifecycleText = sessionLifecycleAvail?.isOperatorStopped
         ? "Stopped by operator"
+        : "Session stopped";
+      const effectiveLifecycleText = isStoppedResumeFallback
+        ? fallbackLifecycleText
         : lifecycleText;
-      const effectiveLifecycleTone = isOperatorStoppedFallback
+      const effectiveLifecycleTone = isStoppedResumeFallback
         ? "done"
         : lifecycleTone;
       bannerCandidates.push({
@@ -3132,7 +3135,7 @@ function makeLiveConversation(ui: NexusUi) {
         tone: effectiveLifecycleTone,
         showStop,
         showResume,
-        ...(!isOperatorStoppedFallback && activeLifecycleDismissKey
+        ...(!isStoppedResumeFallback && activeLifecycleDismissKey
           ? { dismissKey: activeLifecycleDismissKey }
           : {}),
         fullText: effectiveLifecycleText,
@@ -3360,7 +3363,6 @@ function makeLiveConversation(ui: NexusUi) {
                                       onClick={(event) => {
                                         const restoreFocusToResume =
                                           document.activeElement === event.currentTarget &&
-                                          Boolean(sessionLifecycleAvail?.isOperatorStopped) &&
                                           Boolean(banner.showResume);
                                         dismissBannerKeys(dismissKeys);
                                         if (restoreFocusToResume) {

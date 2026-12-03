@@ -54,6 +54,7 @@ import {
   memberShortName,
   remoteNodeOf,
   resolveAgentLiveSubagents,
+  shortSession,
   visibleMembers,
   type AgentRailFilter,
   type NexusMember,

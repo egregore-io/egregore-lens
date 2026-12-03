@@ -188,6 +188,8 @@ export type FileOwnerChipProps = {
   ownership: CommentFileOwnershipView | null;
   targets: readonly CommentDeliveryTarget[];
   pmLinkId: string | null;
+  /** Unsent comment drafts wait on this file: an unassigned chip turns amber (v23 B-200). */
+  hasDrafts?: boolean;
   allowHandleOnly?: boolean;
   autoPickReason?: string | null;
   loading?: boolean;

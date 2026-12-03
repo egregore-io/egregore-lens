@@ -1,12 +1,9 @@
 @layer lens-features {
-  .lens-projects-dashboard-inner[data-glance] {
+  /* At a glance the page under the tab row is centred, as v27 draws it; the
+     tab row itself stays where every other tab has it. */
+  .lens-projects-dashboard-inner[data-glance] > .lens-projects-tab-panel {
     max-inline-size: 1180px;
     margin-inline: auto;
-    padding: 0 clamp(var(--lens-space-3), 3cqi, 2.25rem) var(--lens-space-8);
-  }
-  .lens-projects-dashboard-inner[data-glance] > .lens-projects-tab-row {
-    margin-block: 0 var(--lens-space-4);
-    min-block-size: 42px;
   }
   .lens-overview-layout-toggle { margin-inline-start: auto; }
   .lens-overview-layout-toggle + .lens-projects-edit-widgets { margin-inline-start: 0; }

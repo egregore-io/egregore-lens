@@ -1455,7 +1455,7 @@ describe("ProjectsDashboardSurface navigation", () => {
       const counts = () => within(screen.getByRole("group", { name: "Project counts" }));
       // Working now is folded into the Active agents tile (names under the count).
       const workers = () => within(screen.getByRole("group", { name: "Project counts" }));
-      expect(await counts().findByLabelText("1 agents working")).toBeTruthy();
+      expect(await counts().findByLabelText("1 agents active")).toBeTruthy();
       fireEvent.click(workers().getByRole("button", { name: /Ada/ }));
       expect(mockTo).toHaveBeenLastCalledWith({ kind: "session", sessionId: "local" });
       expect(mockListSessions).toHaveBeenCalledWith({ fallback: false });
@@ -1463,26 +1463,27 @@ describe("ProjectsDashboardSurface navigation", () => {
       const detailReads = mockGetProject.mock.calls.length;
       act(() => window.dispatchEvent(new CustomEvent("lens:sessions-refresh", { detail: { id: "other", turn_changed: true } })));
       expect(mockListSessions).toHaveBeenCalledTimes(rosterReads);
-      expect(counts().getByLabelText("1 agents working")).toBeTruthy();
+      expect(counts().getByLabelText("1 agents active")).toBeTruthy();
 
       let finish!: (rows: unknown) => void;
       mockListSessions.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
       act(() => window.dispatchEvent(new CustomEvent("lens:sessions-refresh", { detail: { id: "local", turn_changed: true } })));
-      expect(counts().getByLabelText("agents working unavailable")).toBeTruthy();
+      expect(counts().getByLabelText("active agents unavailable")).toBeTruthy();
       expect(workers().queryByRole("button", { name: /Ada/ })).toBeNull();
       expect(mockGetProject).toHaveBeenCalledTimes(detailReads);
 
       mockListSessions.mockResolvedValueOnce({ sessions: [] }).mockRejectedValueOnce(new Error("lost runtime"));
       view.rerender(projectSurface("project-2"));
-      expect(await counts().findByLabelText("0 agents working")).toBeTruthy();
+      expect(await counts().findByLabelText("0 agents active")).toBeTruthy();
       view.rerender(projectSurface("project-1"));
       await act(async () => finish({ sessions: [local] }));
-      expect(counts().getByLabelText("agents working unavailable")).toBeTruthy();
+      expect(counts().getByLabelText("active agents unavailable")).toBeTruthy();
       expect(workers().queryByRole("button", { name: /Ada/ })).toBeNull();
       mockListSessions.mockResolvedValueOnce({ sessions: [{ ...local, is_running: false, active_task_id: null }] });
       act(() => window.dispatchEvent(new CustomEvent("lens:sessions-refresh")));
-      expect(await counts().findByLabelText("0 agents working")).toBeTruthy();
-      // Ada now waits on Earl: not working, but still named, with the waiting dot (Pliny, 2 Dec).
+      // Ada now waits on Earl: not working, but still named with the waiting dot (Pliny, 2 Dec)
+      // and, since gate 2 fix 2, counted as an active agent like the bar's Fleet shows her.
+      expect(await counts().findByLabelText("1 agents active")).toBeTruthy();
       expect(workers().getByLabelText("waiting on you")).toBeTruthy();
     });
 
@@ -1626,6 +1627,68 @@ describe("ProjectsDashboardSurface navigation", () => {
       fireEvent.click(menu.getByRole("menuitem", { name: "Documents" }));
       // Documents is the Nerve Center tab (C-004).
       expect(screen.getByRole("tab", { name: "Nerve Center" }).getAttribute("aria-selected")).toBe("true");
+    });
+
+    it("draws one header for the whole Control Center: the tab row first on every tab, the project's identity only inside Overview (gate 2, fix 1)", async () => {
+      mockGetProject.mockResolvedValue({ project, resources: [], sessions: [], runtime_links: [] });
+      for (const layout of ["glance", "widgets"]) {
+        storageState.set("overview:layout:v1", layout);
+        const view = renderProject();
+        const heading = await screen.findByRole("heading", { name: "Nexus", level: 1 });
+        const inner = document.querySelector<HTMLElement>(".lens-projects-dashboard-inner")!;
+        expect(inner.dataset.project).toBe("true");
+        const panel = document.getElementById("project-dashboard-panel")!;
+        const tabRow = inner.querySelector(":scope > .lens-projects-tab-row")!;
+        // The hero sits inside the page, below the tab row, in both Overview layouts.
+        expect(panel.contains(heading)).toBe(true);
+        expect(tabRow.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        for (const tab of ["Action Board", "Threads", "Roles", "Decisions", "Nerve Center"]) {
+          fireEvent.click(screen.getAllByRole("tab").find(each => each.textContent?.startsWith(tab))!);
+          // No second header: nothing of the project's identity or shortcuts above the tabs.
+          expect(screen.queryByRole("heading", { name: "Nexus", level: 1 })).toBeNull();
+          expect(screen.queryByRole("button", { name: "Coding mode" })).toBeNull();
+          expect(screen.queryByRole("button", { name: "New session" })).toBeNull();
+          const row = inner.querySelector(":scope > .lens-projects-tab-row")!;
+          const before = [...inner.children].slice(0, [...inner.children].indexOf(row));
+          expect(before.filter(child => child.matches("section, header, h1") || child.querySelector("section, header, h1"))).toEqual([]);
+        }
+        view.unmount();
+      }
+    });
+
+    it("keeps New session, Documents and Coding mode in one menu at the tab row's end off Overview, and Edit opens the hero's editor", async () => {
+      mockGetProject.mockResolvedValue({ project, resources: [], sessions: [], runtime_links: [] });
+      renderProject();
+      await screen.findByRole("heading", { name: "Nexus", level: 1 });
+      // On Overview the hero's own menu holds them; the tab row has none.
+      const tabRow = () => document.querySelector<HTMLElement>(".lens-projects-dashboard-inner > .lens-projects-tab-row")!;
+      expect(within(tabRow()).queryByRole("button", { name: "More project actions" })).toBeNull();
+      fireEvent.click(screen.getAllByRole("tab").find(each => each.textContent?.startsWith("Threads"))!);
+      const more = within(tabRow()).getByRole("button", { name: "More project actions" });
+      expect(more.classList.contains("lens-projects-tab-actions")).toBe(true);
+      fireEvent.keyDown(more, { key: "Enter" });
+      let menu = within(await screen.findByRole("menu"));
+      expect(menu.getAllByRole("menuitem").map(item => item.textContent)).toEqual([
+        "New session", "Documents", "Coding mode", "Projects Center", "Edit", "Concierge",
+      ]);
+      expect(menu.getByRole("menuitem", { name: "Coding mode" }).getAttribute("aria-disabled")).toBe("true");
+      fireEvent.click(menu.getByRole("menuitem", { name: "Documents" }));
+      expect(screen.getByRole("tab", { name: "Nerve Center" }).getAttribute("aria-selected")).toBe("true");
+      fireEvent.keyDown(within(tabRow()).getByRole("button", { name: "More project actions" }), { key: "Enter" });
+      menu = within(await screen.findByRole("menu"));
+      fireEvent.click(menu.getByRole("menuitem", { name: "Edit" }));
+      expect(screen.getByRole("tab", { name: "Overview" }).getAttribute("aria-selected")).toBe("true");
+      expect(await screen.findByRole("textbox", { name: "Purpose" })).toBeTruthy();
+    });
+
+    it("places the tab row by one rule for every tab, not only at a glance", () => {
+      const css = readFileSync(resolve(process.cwd(), "src/ui/extensions/projects-dashboard/projects-dashboard.css"), "utf8");
+      const glance = readFileSync(resolve(process.cwd(), "src/ui/extensions/projects-dashboard/project-glance.css"), "utf8");
+      expect(css).toMatch(/\.lens-projects-dashboard-inner\[data-project\] \{\s*padding: 0 clamp\(/);
+      expect(css).toMatch(/\.lens-projects-dashboard-inner\[data-project\] > \.lens-projects-tab-row \{\s*margin-block: 0 var\(--lens-space-4\);\s*min-block-size: 42px;/);
+      // Nothing at a glance moves or re-insets the tab row itself.
+      expect(glance).not.toMatch(/\[data-glance\] > \.lens-projects-tab-row/);
+      expect(glance).not.toMatch(/\.lens-projects-dashboard-inner\[data-glance\] \{/);
     });
 
     const railWidthKey = "overview:rail-width:v1";

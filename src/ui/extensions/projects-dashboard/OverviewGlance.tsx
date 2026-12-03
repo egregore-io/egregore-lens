@@ -26,6 +26,7 @@ import { useProjectActivity } from "./useProjectActivity";
 import "./control-center-tabs.css";
 
 const NAMES_SHOWN = 3;
+const AGENT_ORDER = { waiting: 0, working: 1, online: 2, idle: 3 } as const;
 
 function Tile({
   label,
@@ -93,10 +94,12 @@ export function OverviewTiles({
   onOpenTicket(id: string): void;
 }) {
   const counts = overviewTicketTiles(projectId, tickets);
-  const active = fleet.rows.filter((row) => row.state === "working" || row.state === "waiting");
+  // Counted from the Projects bar's Fleet sources (gate 2, fix 2): every agent
+  // with a live dot there. One waiting on you is named first, then the working.
+  const active = [...fleet.rows].sort((a, b) => AGENT_ORDER[a.state] - AGENT_ORDER[b.state]);
   const shown = active.slice(0, NAMES_SHOWN);
   const more = active.slice(NAMES_SHOWN);
-  const agents = countLabel(fleet.working, fleet.partial);
+  const agents = countLabel(fleet.active, fleet.sourceUnknown);
   const open = ticketsUnavailable ? "—" : countLabel(counts.open, counts.partial);
   const review = ticketsUnavailable ? "—" : countLabel(counts.review.length, counts.partial);
   return (
@@ -104,8 +107,8 @@ export function OverviewTiles({
       <Tile
         label="Active agents"
         value={agents}
-        tone={fleet.working ? "working" : "neutral"}
-        description={agents === "—" ? "agents working unavailable" : `${agents} agents working`}
+        tone={active.length ? "working" : "neutral"}
+        description={agents === "—" ? "active agents unavailable" : `${agents} agents active`}
       >
         {shown.length ? (
           <span className="lens-glance-names">
@@ -139,7 +142,7 @@ export function OverviewTiles({
             ) : null}
           </span>
         ) : (
-          <span>{fleet.partial ? "Work status unavailable" : "No agents working"}</span>
+          <span>{fleet.sourceUnknown ? "Fleet unavailable" : "No agents active"}</span>
         )}
       </Tile>
       <Tile

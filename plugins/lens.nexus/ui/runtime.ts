@@ -489,6 +489,11 @@ export class NexusUi {
     timer: ReturnType<typeof setInterval> | null;
   }>();
   private static readonly WARM_OBSERVER_MAX = 5;
+  private static readonly CAPTURED_DM_RETRY_KEY_MAX = 64;
+  private capturedDmRetryKeys = new Map<
+    string,
+    { message: string; idempotencyKey: string }
+  >();
   private static readonly WARM_OBSERVER_TTL_MS = 60_000;
   private static readonly WARM_CLOSED_CHAT_MAX = 5;
   private static readonly WARM_CLOSED_ROW_LIMIT = 100;
@@ -876,6 +881,7 @@ export class NexusUi {
       const previewRetired = viewer !== undefined && this.keptViewer !== null && this.keptViewer !== viewer;
       const epochChanged = publishedEpoch !== undefined && sourceEpoch !== publishedEpoch;
       if (previewRetired || epochChanged) {
+        this.capturedDmRetryKeys.clear();
         clearPeerLinksCache();
         this.historySourceEpoch = {};
         this.pendingSessionMutations = [];
@@ -933,12 +939,18 @@ export class NexusUi {
           }
         }
       }
+      if (previousViewer !== null && viewer !== previousViewer) {
+        this.capturedDmRetryKeys.clear();
+      }
       if (status || publishedEpoch !== undefined) publishedEpoch = sourceEpoch;
       previousViewer = viewer ?? null;
       wasOffline = Boolean(gatewayOffline);
       this.reconcileOfflineRetry();
       if (nextHistorySource !== historySource) {
-        if (historySource) clearPeerLinksCache();
+        if (historySource) {
+          clearPeerLinksCache();
+          this.capturedDmRetryKeys.clear();
+        }
         historySource = nextHistorySource;
         this.historySourceEpoch = {};
       }
@@ -1002,6 +1014,7 @@ export class NexusUi {
 
   dispose(): void {
     this.disposed = true;
+    this.capturedDmRetryKeys.clear();
     this.clearCompactPrompts();
     this.clearComposerCompactRequests();
     this.composerCompactListeners.clear();
@@ -7910,6 +7923,49 @@ export class NexusUi {
     });
   }
 
+  private capturedDmRetryBucketKey(recipient: {
+    gatewayUrl?: string | null;
+    target?: string | null;
+    name?: string | null;
+    agentId?: string | null;
+    node?: string | null;
+  }): string {
+    const gatewayUrl = typeof recipient.gatewayUrl === "string" ? recipient.gatewayUrl : "";
+    const target = typeof recipient.target === "string"
+      ? recipient.target.trim()
+      : typeof recipient.name === "string"
+        ? recipient.name.trim()
+        : "";
+    const agentId = typeof recipient.agentId === "string" ? recipient.agentId.trim() : "";
+    const node = typeof recipient.node === "string" ? recipient.node.trim().toLowerCase() : "";
+    const viewer = this.store.cacheAuthority ?? "";
+    const operator = this.identityName();
+    return JSON.stringify([gatewayUrl, target, agentId, node, viewer, operator]);
+  }
+
+  private rememberCapturedDmRetryKey(
+    bucketKey: string,
+    message: string,
+    idempotencyKey: string,
+  ): void {
+    this.capturedDmRetryKeys.delete(bucketKey);
+    while (this.capturedDmRetryKeys.size >= NexusUi.CAPTURED_DM_RETRY_KEY_MAX) {
+      const oldest = this.capturedDmRetryKeys.keys().next().value;
+      if (oldest === undefined) break;
+      this.capturedDmRetryKeys.delete(oldest);
+    }
+    this.capturedDmRetryKeys.set(bucketKey, { message, idempotencyKey });
+  }
+
+  pruneCapturedDmRetryKey(recipient: CapturedDmRecipient, draftText: string): void {
+    const bucketKey = this.capturedDmRetryBucketKey(recipient);
+    const existing = this.capturedDmRetryKeys.get(bucketKey);
+    if (!existing) return;
+    if (existing.message !== draftText && existing.message !== draftText.trim()) {
+      this.capturedDmRetryKeys.delete(bucketKey);
+    }
+  }
+
   verifyCapturedDmRecipient(
     captured: CapturedDmRecipient,
     snapshot: NexusSnapshot = this.store.getSnapshot(),
@@ -8045,35 +8101,64 @@ export class NexusUi {
           throw new Error(verification.reason);
         }
         if (verification.exactRecipient) {
-          const idempotencyKey =
+          const bucketKey = this.capturedDmRetryBucketKey(verification.exactRecipient);
+          const explicitKey =
             options.clientMessageId && /^[A-Za-z0-9._:-]+$/.test(options.clientMessageId)
               ? options.clientMessageId
-              : makeDmIdempotencyKey();
-          const result = await this.ctx.backend.invoke<{
-            status?: string;
-            messageId?: string | null;
-            reason?: string;
-          }>("dm_agent", {
-            agentId: verification.exactRecipient.agentId,
-            name: verification.exactRecipient.name,
-            message: body,
-            idempotencyKey,
-            expectedGatewayUrl: verification.exactRecipient.gatewayUrl,
-          });
-          if (
-            result &&
-            typeof result === "object" &&
-            "status" in result &&
-            result.status !== "accepted"
-          ) {
+              : null;
+          const existingRetry = explicitKey ? undefined : this.capturedDmRetryKeys.get(bucketKey);
+          if (!explicitKey && existingRetry && existingRetry.message !== body) {
+            this.capturedDmRetryKeys.delete(bucketKey);
+          }
+          const idempotencyKey =
+            explicitKey ??
+            (existingRetry && existingRetry.message === body
+              ? existingRetry.idempotencyKey
+              : makeDmIdempotencyKey());
+          let result:
+            | {
+                status?: string;
+                messageId?: string | null;
+                reason?: string;
+              }
+            | undefined;
+          try {
+            result = await this.ctx.backend.invoke<{
+              status?: string;
+              messageId?: string | null;
+              reason?: string;
+            }>("dm_agent", {
+              agentId: verification.exactRecipient.agentId,
+              name: verification.exactRecipient.name,
+              message: body,
+              idempotencyKey,
+              expectedGatewayUrl: verification.exactRecipient.gatewayUrl,
+            });
+          } catch (error) {
+            if (!explicitKey) {
+              this.rememberCapturedDmRetryKey(bucketKey, body, idempotencyKey);
+            }
+            throw error;
+          }
+          if (result && typeof result === "object" && "status" in result) {
+            if (result.status === "accepted") {
+              this.capturedDmRetryKeys.delete(bucketKey);
+              return;
+            }
+            if (result.status === "refused") {
+              this.capturedDmRetryKeys.delete(bucketKey);
+            } else if (!explicitKey) {
+              this.rememberCapturedDmRetryKey(bucketKey, body, idempotencyKey);
+            }
             throw new Error(
               typeof result.reason === "string" && result.reason.trim()
                 ? result.reason.trim()
                 : result.status === "unknown"
-                  ? "Nexus did not confirm the message; it may have been sent."
+                  ? "Couldn't confirm delivery: Nexus did not confirm the message; it may have been sent. Check before resending."
                   : "Direct message was refused; nothing was sent.",
             );
           }
+          this.capturedDmRetryKeys.delete(bucketKey);
           return;
         }
         await this.ctx.backend.invoke("dm", {

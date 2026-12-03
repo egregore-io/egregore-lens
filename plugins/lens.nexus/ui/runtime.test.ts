@@ -9521,4 +9521,75 @@ describe("NexusUi.setAgentJobRole durable agentId targeting (T-646 P1 #2)", () =
       ui.dispose();
     }
   });
+
+  it("preserves dm_agent idempotencyKey across post-dispatch unknown/thrown failures, uses honest uncertain fallback, and isolates by body/viewer/dispose", async () => {
+    let outcome: unknown = { status: "unknown", messageId: null, reason: "" };
+    let viewer: string | null = "viewer-a";
+    const { ctx, invoke } = fakeCtx({
+      ...CONNECTED,
+      status: {
+        ...CONNECTED.status,
+        writeAuthenticated: true,
+        localOperatorName: "Earl",
+        localOperatorProject: "default",
+      },
+      dm_agent: () => {
+        if (outcome instanceof Error) throw outcome;
+        return outcome;
+      },
+    });
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh();
+      Object.defineProperty(ui.store, "cacheAuthority", { get: () => viewer });
+      const recipient = { target: "hugo", agentId: "a_hugo", gatewayUrl: "http://g" };
+
+      // Empty-reason unknown surfaces honest uncertain wording, never "Sending again is safe".
+      await expect(ui.send("dm", "hugo", "hello retry", { dmRecipient: recipient })).rejects.toThrow(
+        /Couldn't confirm delivery.*Check before resending\./,
+      );
+      const dmCalls = () =>
+        invoke.mock.calls
+          .filter(([verb]) => verb === "dm_agent")
+          .map(([, args]) => args as { idempotencyKey: string; message: string });
+      expect(dmCalls()).toHaveLength(1);
+      const k1 = dmCalls()[0]!.idempotencyKey;
+
+      // Post-dispatch throw also keeps the same idempotencyKey for the next retry.
+      outcome = new Error("transport dropped");
+      await expect(ui.send("dm", "hugo", "hello retry", { dmRecipient: recipient })).rejects.toThrow("transport dropped");
+      expect(dmCalls()).toHaveLength(2);
+      expect(dmCalls()[1]!.idempotencyKey).toBe(k1);
+
+      // Viewer change isolates retry keys.
+      viewer = "viewer-b";
+      outcome = { status: "accepted", messageId: "m_viewer_b" };
+      await ui.send("dm", "hugo", "hello retry", { dmRecipient: recipient });
+      expect(dmCalls()).toHaveLength(3);
+      expect(dmCalls()[2]!.idempotencyKey).not.toBe(k1);
+
+      // Switching back to viewer-a still retries with k1; acceptance consumes k1.
+      viewer = "viewer-a";
+      await ui.send("dm", "hugo", "hello retry", { dmRecipient: recipient });
+      expect(dmCalls()).toHaveLength(4);
+      expect(dmCalls()[3]!.idempotencyKey).toBe(k1);
+
+      // Subsequent send of same text mints a fresh key.
+      await ui.send("dm", "hugo", "hello retry", { dmRecipient: recipient });
+      expect(dmCalls()).toHaveLength(5);
+      expect(dmCalls()[4]!.idempotencyKey).not.toBe(k1);
+
+      // dispose() clears any pending retry key.
+      outcome = { status: "unknown", messageId: null, reason: "timeout" };
+      await expect(ui.send("dm", "hugo", "after dispose", { dmRecipient: recipient })).rejects.toThrow("timeout");
+      const kBeforeDispose = dmCalls()[5]!.idempotencyKey;
+      ui.dispose();
+      outcome = { status: "accepted", messageId: "m_after_dispose" };
+      await ui.send("dm", "hugo", "after dispose", { dmRecipient: recipient });
+      expect(dmCalls()).toHaveLength(7);
+      expect(dmCalls()[6]!.idempotencyKey).not.toBe(kBeforeDispose);
+    } finally {
+      ui.dispose();
+    }
+  });
 });

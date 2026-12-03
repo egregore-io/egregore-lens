@@ -2841,12 +2841,18 @@ class NexusBackend:
         except NexusProtocolError:
             return NexusDmAgentResult(
                 status="unknown",
-                reason="Nexus answered with no message id; it may have been sent. Sending again is safe.",
+                reason=(
+                    "Couldn't confirm delivery: Nexus answered with no message id; "
+                    "it may have been sent. Check before resending."
+                ),
             )
         except Exception:  # noqa: BLE001 - the outcome is not known
             return NexusDmAgentResult(
                 status="unknown",
-                reason="Nexus did not confirm the message; it may have been sent. Sending again is safe.",
+                reason=(
+                    "Couldn't confirm delivery: Nexus did not confirm the message; "
+                    "it may have been sent. Check before resending."
+                ),
             )
         return NexusDmAgentResult(status="accepted", messageId=sent.message_id)
 
@@ -6758,7 +6764,10 @@ def _dm_outcome_for_error(error: PluginCommandError | NexusUpstreamError) -> Nex
         return _dm_refused(f"{error}; nothing was sent")
     return NexusDmAgentResult(
         status="unknown",
-        reason="Nexus did not confirm the message; it may have been sent. Sending again is safe.",
+        reason=(
+            "Couldn't confirm delivery: Nexus did not confirm the message; "
+            "it may have been sent. Check before resending."
+        ),
     )
 
 

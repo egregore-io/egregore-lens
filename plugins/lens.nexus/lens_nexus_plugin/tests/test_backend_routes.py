@@ -6356,9 +6356,56 @@ def test_dm_agent_peer_unreachable_503_is_uncertain_unknown_not_refusal(monkeypa
     generic_json_503 = _run(backend.dm_agent(args, object()))
     assert generic_json_503.status == "unknown"
     assert generic_json_503.message_id is None
+    assert "couldn't confirm delivery" in generic_json_503.reason.lower()
+    assert "check before resending" in generic_json_503.reason.lower()
     assert "may have been sent" in generic_json_503.reason.lower()
+    assert "sending again is safe" not in generic_json_503.reason.lower()
 
     generic_text_503 = _run(backend.dm_agent(args, object()))
     assert generic_text_503.status == "unknown"
     assert generic_text_503.message_id is None
+    assert "couldn't confirm delivery" in generic_text_503.reason.lower()
+    assert "check before resending" in generic_text_503.reason.lower()
     assert "may have been sent" in generic_text_503.reason.lower()
+    assert "sending again is safe" not in generic_text_503.reason.lower()
+
+
+def test_dm_agent_post_dispatch_500_timeout_and_missing_id_use_honest_uncertain_wording(monkeypatch):
+    backend = _backend(monkeypatch)
+    seen_keys: list[str] = []
+    mode = {"step": "500"}
+
+    def handler(request):
+        body = json.loads(request.content)
+        seen_keys.append(body["idempotencyKey"])
+        if mode["step"] == "500":
+            return httpx.Response(500, json={"error": {"message": "internal error"}})
+        if mode["step"] == "timeout":
+            raise httpx.ReadTimeout("read timed out", request=request)
+        if mode["step"] == "no_id":
+            return httpx.Response(201, json={"ok": True})
+        return httpx.Response(201, json={"messageId": "m_retry_ok", "fanout": 1})
+
+    _mock_async_client(monkeypatch, handler)
+    args = bridge_models_module.NexusDmAgentArgs(
+        agentId="a_echo_1",
+        name="echo@laptop",
+        node="laptop",
+        message="retry me",
+        idempotencyKey="dm:same-retry-key",
+        expectedGatewayUrl="http://localhost:19999",
+    )
+
+    for step in ("500", "timeout", "no_id"):
+        mode["step"] = step
+        outcome = _run(backend.dm_agent(args, object()))
+        assert outcome.status == "unknown"
+        assert outcome.message_id is None
+        assert "Couldn't confirm delivery" in outcome.reason
+        assert "Check before resending" in outcome.reason
+        assert "sending again is safe" not in outcome.reason.lower()
+
+    mode["step"] = "ok"
+    accepted = _run(backend.dm_agent(args, object()))
+    assert accepted.model_dump() == {"status": "accepted", "messageId": "m_retry_ok", "reason": ""}
+    assert seen_keys == ["dm:same-retry-key"] * 4

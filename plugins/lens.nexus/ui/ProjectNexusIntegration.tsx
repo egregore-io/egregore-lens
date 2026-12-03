@@ -606,7 +606,7 @@ export async function projectNexusAgentWorkdirs(
   );
 }
 
-const DM_LOST = "Nexus did not confirm the message; it may have been sent. Sending again is safe.";
+const DM_LOST = "Couldn't confirm delivery: Nexus did not confirm the message; it may have been sent. Check before resending.";
 
 function deliveryRefused(reason: string): ProjectCommentDeliveryResult {
   return { status: "refused", reason };

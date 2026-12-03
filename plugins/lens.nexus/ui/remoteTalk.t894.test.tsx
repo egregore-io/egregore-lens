@@ -2338,6 +2338,13 @@ describe("T-894 qualification fixes: live DM updates, remote open routing, and h
         message: "draft before link drop",
         expectedGatewayUrl: h.gatewayUrl,
       }));
+      // A user retry of the same retained, unconfirmed DM must not look like
+      // an unrelated new delivery if the remote peer committed the first.
+      const deliveryKeys = h.invoke.mock.calls
+        .filter(([verb]) => verb === "dm_agent")
+        .map(([, args]) => (args as { idempotencyKey: string }).idempotencyKey);
+      expect(deliveryKeys).toHaveLength(2);
+      expect(deliveryKeys[1]).toBe(deliveryKeys[0]);
       expect(input.value).toBe("");
 
       // Unbound remote DM (without explicit agentId/node params) also disables & shows banner when unreachable.
@@ -2354,6 +2361,189 @@ describe("T-894 qualification fixes: live DM updates, remote open routing, and h
       );
       expect(await screen.findByTestId("nexus-remote-unreachable-banner")).toBeTruthy();
       expect((screen.getByRole("button", { name: "Send" }) as HTMLButtonElement).disabled).toBe(true);
+    } finally {
+      h.ui.dispose();
+    }
+  });
+
+  it("reuses the exact idempotencyKey when retrying an unconfirmed DM and mints a fresh key after acceptance, draft edit, or recipient/Gateway change", async () => {
+    const REMOTE_OTHER: NexusMember = {
+      agentId: "a_remote_other",
+      name: "cara@laptop",
+      sessionId: "s_remote_other",
+      agent: "claude",
+      role: null,
+      presence: "online",
+      currentWork: null,
+      remote: true,
+      node: "laptop",
+      remoteName: "cara",
+    };
+    let dmOutcome:
+      | { status: "unknown"; messageId?: null; reason: string }
+      | { status: "accepted"; messageId: string } = {
+      status: "unknown",
+      messageId: null,
+      reason: "Couldn't confirm delivery: Nexus did not confirm the message; it may have been sent. Check before resending.",
+    };
+    const h = makeLivePluginHarness({
+      members: [LOCAL_SAME_IDS, REMOTE_ONLINE, REMOTE_OTHER],
+      dmAgentResult: () => dmOutcome,
+    });
+    const dmKeys = () =>
+      h.invoke.mock.calls
+        .filter(([verb]) => verb === "dm_agent")
+        .map(([, args]) => args as { agentId: string; message: string; idempotencyKey: string; expectedGatewayUrl: string });
+    try {
+      await h.ui.store.refresh();
+      const Conversation = makeConversation(h.ui);
+      const view = render(
+        <Conversation
+          params={{
+            mode: "dm",
+            target: REMOTE_ONLINE.name,
+            gatewayUrl: h.gatewayUrl,
+            agentId: REMOTE_ONLINE.agentId!,
+            sessionId: REMOTE_ONLINE.sessionId,
+            node: REMOTE_ONLINE.node!,
+          }}
+          updateParams={() => {}}
+          active
+        />,
+      );
+      const input = (await screen.findByRole("textbox")) as HTMLTextAreaElement;
+
+      // 1. Generic 503/timeout unknown keeps draft and surfaces honest uncertain wording (never "Sending again is safe").
+      fireEvent.change(input, { target: { value: "retry me" } });
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      });
+      expect(input.value).toBe("retry me");
+      const firstFail = (h.ui.ctx.fail as ReturnType<typeof vi.fn>).mock.calls.at(-1);
+      expect(String(firstFail?.[1])).toContain("Couldn't confirm delivery");
+      expect(String(firstFail?.[1])).toContain("Check before resending");
+      expect(String(firstFail?.[1])).not.toMatch(/sending again is safe/i);
+      expect(dmKeys()).toHaveLength(1);
+      const firstKey = dmKeys()[0]!.idempotencyKey;
+
+      // 2. Retrying unchanged draft uses the exact same idempotencyKey; on acceptance, draft clears.
+      dmOutcome = { status: "accepted", messageId: "m_retry_ok_1" };
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      });
+      expect(dmKeys()).toHaveLength(2);
+      expect(dmKeys()[1]!.idempotencyKey).toBe(firstKey);
+      expect(input.value).toBe("");
+
+      // 3. After acceptance, sending the exact same text "retry me" again mints a fresh idempotencyKey.
+      await act(async () => {
+        fireEvent.change(input, { target: { value: "retry me" } });
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      });
+      expect(dmKeys()).toHaveLength(3);
+      expect(dmKeys()[2]!.idempotencyKey).not.toBe(firstKey);
+
+      // 4. Fail again, then edit draft to "different text" -> fresh idempotencyKey (even if edited before sending).
+      dmOutcome = {
+        status: "unknown",
+        messageId: null,
+        reason: "Couldn't confirm delivery: Nexus did not confirm the message; it may have been sent. Check before resending.",
+      };
+      await act(async () => {
+        fireEvent.change(input, { target: { value: "retry me" } });
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      });
+      expect(dmKeys()).toHaveLength(4);
+      const failedKey2 = dmKeys()[3]!.idempotencyKey;
+      expect(failedKey2).not.toBe(firstKey);
+
+      await act(async () => {
+        fireEvent.change(input, { target: { value: "different text" } });
+      });
+      dmOutcome = { status: "accepted", messageId: "m_diff_ok_1" };
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      });
+      expect(dmKeys()).toHaveLength(5);
+      expect(dmKeys()[4]!.message).toBe("different text");
+      expect(dmKeys()[4]!.idempotencyKey).not.toBe(failedKey2);
+
+      // 5. Fail for REMOTE_ONLINE, then switch recipient and Gateway -> stored key is never reused across recipients/Gateways.
+      dmOutcome = {
+        status: "unknown",
+        messageId: null,
+        reason: "Couldn't confirm delivery: Nexus did not confirm the message; it may have been sent. Check before resending.",
+      };
+      await act(async () => {
+        fireEvent.change(input, { target: { value: "scoped retry" } });
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      });
+      expect(dmKeys()).toHaveLength(6);
+      const bobFailedKey = dmKeys()[5]!.idempotencyKey;
+
+      // Switch to a different recipient on the same Gateway and send the same text -> fresh key.
+      view.rerender(
+        <Conversation
+          params={{
+            mode: "dm",
+            target: REMOTE_OTHER.name,
+            gatewayUrl: h.gatewayUrl,
+            agentId: REMOTE_OTHER.agentId!,
+            sessionId: REMOTE_OTHER.sessionId,
+            node: REMOTE_OTHER.node!,
+          }}
+          updateParams={() => {}}
+          active
+        />,
+      );
+      const otherInput = (await screen.findByRole("textbox")) as HTMLTextAreaElement;
+      dmOutcome = { status: "accepted", messageId: "m_other_1" };
+      await act(async () => {
+        fireEvent.change(otherInput, { target: { value: "scoped retry" } });
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      });
+      expect(dmKeys()).toHaveLength(7);
+      expect(dmKeys()[6]!.agentId).toBe(REMOTE_OTHER.agentId);
+      expect(dmKeys()[6]!.idempotencyKey).not.toBe(bobFailedKey);
+
+      // Gateway change clears stored retry keys even when returning to REMOTE_ONLINE on the new Gateway.
+      const nextGateway = "http://gateway-b.local";
+      h.setGatewayUrl(nextGateway);
+      await act(async () => {
+        await h.ui.store.refresh();
+      });
+      view.rerender(
+        <Conversation
+          params={{
+            mode: "dm",
+            target: REMOTE_ONLINE.name,
+            gatewayUrl: nextGateway,
+            agentId: REMOTE_ONLINE.agentId!,
+            sessionId: REMOTE_ONLINE.sessionId,
+            node: REMOTE_ONLINE.node!,
+          }}
+          updateParams={() => {}}
+          active
+        />,
+      );
+      const newGwInput = (await screen.findByRole("textbox")) as HTMLTextAreaElement;
+      await act(async () => {
+        fireEvent.change(newGwInput, { target: { value: "scoped retry" } });
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      });
+      expect(dmKeys()).toHaveLength(8);
+      expect(dmKeys()[7]!.expectedGatewayUrl).toBe(nextGateway);
+      expect(dmKeys()[7]!.idempotencyKey).not.toBe(bobFailedKey);
     } finally {
       h.ui.dispose();
     }

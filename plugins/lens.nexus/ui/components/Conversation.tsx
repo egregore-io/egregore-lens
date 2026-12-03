@@ -805,6 +805,21 @@ function makeLiveConversation(ui: NexusUi) {
       dmVerification && !dmVerification.ok && snapshot.status !== null && !snapshot.loading
         ? dmVerification.reason
         : null;
+    useEffect(() => {
+      if (mode !== "dm" || !dmCapturedRecipient) return;
+      let lastText = draft.store.getSnapshot().text;
+      return draft.store.subscribe(() => {
+        const snap = draft.store.getSnapshot();
+        if (snap.submitting) {
+          lastText = snap.text;
+          return;
+        }
+        if (snap.text !== lastText) {
+          lastText = snap.text;
+          ui.pruneCapturedDmRetryKey?.(dmCapturedRecipient, snap.text);
+        }
+      });
+    }, [dmCapturedRecipient, draft.store, mode, ui]);
     const briefGatewayKey = JSON.stringify([mode, target, params.agentId, params.sessionId, params.gatewayUrl]);
     const capturedBriefGateway = useRef<{ key: string; gatewayUrl?: string }>({ key: briefGatewayKey });
     if (capturedBriefGateway.current.key !== briefGatewayKey) {

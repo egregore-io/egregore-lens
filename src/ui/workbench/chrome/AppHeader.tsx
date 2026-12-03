@@ -545,7 +545,7 @@ export function AppHeader() {
           style={headerStyle}
         >
           <div aria-hidden="true" className="lens-header-divider" />
-          <div className="lens-header-edge-slot lens-header-edge-slot-start">
+          <div className="lens-header-edge-slot lens-header-edge-slot-start" data-no-drag="">
             <TitlebarPortal slot="start">
               <HeaderNavigationControls
                 canGoBack={canGoBack}
@@ -593,7 +593,7 @@ export function AppHeader() {
         data-side-open={sideOpen ? "true" : "false"}
         style={headerStyle}
       >
-        <div className="lens-header-edge-slot lens-header-edge-slot-start">
+        <div className="lens-header-edge-slot lens-header-edge-slot-start" data-no-drag="">
           <TitlebarPortal slot="start">
             <HeaderNavigationControls
               canGoBack={canGoBack}
@@ -705,7 +705,13 @@ export function AppHeader() {
         style={headerStyle}
       >
         <div aria-hidden="true" className="lens-header-divider" />
-        <div className="lens-header-edge-slot lens-header-edge-slot-start">
+        {/* T-949 (Earl): this slot sits over the top of the left rail, where
+          the spine's Projects button is. The header is a window drag region,
+          and the OS takes a real press inside one before the page sees it
+          (pointer-events: none does not exempt it; 034e8def fixed only the
+          page's own hit-testing). The slot is no drag area, so presses reach
+          the spine. Same rule in the app-page and rail-only branches. */}
+        <div className="lens-header-edge-slot lens-header-edge-slot-start" data-no-drag="">
           {/* Header is a transparent overlay sitting on top of the layout
             panels. Each control re-enables pointer events so clicks land,
             but the strip itself shows whichever panel background is behind

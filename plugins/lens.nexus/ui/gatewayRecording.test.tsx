@@ -423,6 +423,44 @@ it("counts incoming live rows at the cap and retains live/open rows during older
   ui.dispose();
 });
 
+it("does not acknowledge a live tail deferred at the cap when saved evidence conflicts; the retry installs it", async () => {
+  // Combined control from the T-953 source hold (Bob, 54212441).
+  const { ui, invoke } = setup();
+  await ui.store.refresh();
+  const original = invoke.getMockImplementation()!;
+  const event = (n: number) => ({ ...row, id: `e${n}`, occurrenceId: `e${n}`,
+    evidence: { ...evidence, entry: { ...evidence.entry, revision: n, record: { record_id: `event${n}` } } } });
+  const loaded = Array.from({ length: 5000 }, (_, i) => event(i + 1));
+  ui.sessionStream.seed("one", loaded, false, 0, { canonicalRowIds: loaded.map(r => r.id), canonicalContent: loaded,
+    headRootId: "file", headRevision: 5000, beforeCursor: { rowId: "b1" }, afterCursor: { rowId: "a5000" }, hasBefore: false });
+  const saved = event(5000);
+  const conflicting = { ...saved, evidence: { ...saved.evidence, entry: { ...saved.evidence.entry, record: { record_id: "event5000", payload: "changed" } } } };
+  let repaired = false;
+  const tailArgs: Array<Record<string, unknown>> = [];
+  invoke.mockImplementation((verb, args) => {
+    if (verb === "observe_tail") {
+      const request = (args ?? {}) as Record<string, unknown>;
+      tailArgs.push(request);
+      // The backend omits rows the caller says it already holds (lane_history.py).
+      if (request.ifTailUnchanged === "t1") return Promise.resolve({ events: [], tailUnchanged: true, tailRevision: "t1" });
+      return Promise.resolve({ events: [{ id: "live-new", role: "agent", text: "deferred live reply", when: 2 }], tailRevision: "t1" });
+    }
+    if (verb !== "session_transcript") return original(verb, args);
+    return Promise.resolve({ events: [repaired ? saved : conflicting], head: { root_id: "file", revision: 5000 },
+      cursors: { before: { row_id: "b5000" }, after: { row_id: "a5000" } }, has_before: true, has_after: false });
+  });
+  try {
+    await expect(ui.refreshSessionDelta("one")).rejects.toThrow(/evidence identity conflict/);
+    expect(ui.sessionStream.getSnapshot("one").rows.get("e5000")?.evidence).toEqual(saved.evidence);
+    expect(ui.sessionStream.getSnapshot("one").rows.has("live-new")).toBe(false);
+    repaired = true;
+    await ui.refreshSessionDelta("one");
+    expect(tailArgs[1]?.ifTailUnchanged).not.toBe("t1");
+    expect(ui.sessionStream.getSnapshot("one").rows.has("live-new")).toBe(true);
+    expect(ui.sessionStream.getSnapshot("one").rows.get("e5000")?.evidence).toEqual(saved.evidence);
+  } finally { ui.dispose(); }
+});
+
 it("releases the stale earlier-read loading flag after same-lane authentication rotation", async () => {
   const { ui, invoke } = setup();
   await ui.store.refresh();

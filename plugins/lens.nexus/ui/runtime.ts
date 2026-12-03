@@ -3017,13 +3017,16 @@ export class NexusUi {
     // immediately rather than blocking on the slower of the two reads.
     void observe.then((tail) => {
       if (bothSettled || !isCurrentHydration()) return;
-      if (tail.tailRevision) this.observedTailRevisions.set(key, tail.tailRevision);
       const held = this.sessionStream.getSnapshot(key).rows;
       // At the row cap a cursorless live paint would evict saved rows while
       // the lane still claimed their before cursor; leave that window to the
       // settled reconciliation below, which moves the cursor with the trim.
-      if (tail.events.length > 0 &&
-          new Set([...held.keys(), ...tail.events.map(rowIdentity)]).size <= SESSION_STREAM_ROW_LIMIT) {
+      // The tail revision is recorded only with the rows it names: a deferred
+      // tail must not be acknowledged, or the next read would omit its rows.
+      const deferTail = tail.events.length > 0 &&
+        new Set([...held.keys(), ...tail.events.map(rowIdentity)]).size > SESSION_STREAM_ROW_LIMIT;
+      if (tail.tailRevision && !deferTail) this.observedTailRevisions.set(key, tail.tailRevision);
+      if (tail.events.length > 0 && !deferTail) {
         this.sessionStream.seed(
           key,
           tail.events,
@@ -3120,8 +3123,6 @@ export class NexusUi {
           observeResult.status === "fulfilled"
             ? observeResult.value.events
             : [];
-        if (observeResult.status === "fulfilled" && observeResult.value.tailRevision)
-          this.observedTailRevisions.set(key, observeResult.value.tailRevision);
         const rows = reconcilePactAndLiveRows(durableRows, tailRows);
         const current = this.sessionStream.getSnapshot(key);
         const meta = pactResult.status === "fulfilled" ? transcriptPageMeta(pactResult.value) : undefined;
@@ -3175,6 +3176,10 @@ export class NexusUi {
             observedOrder,
           );
         }
+        // Acknowledge the live tail only once its rows are installed (or there
+        // were none to install); a throw above leaves it unacknowledged.
+        if (observeResult.status === "fulfilled" && observeResult.value.tailRevision)
+          this.observedTailRevisions.set(key, observeResult.value.tailRevision);
         const observationCurrent = activityReadCurrent();
         if (
           observeResult.status === "fulfilled" &&

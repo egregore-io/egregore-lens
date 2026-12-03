@@ -1530,7 +1530,8 @@ code .lens-refchip .lens-refchip-avatar {
   height: 12px;
 }
 
-:is(.lens-agent-peek-msg, .lens-peek-row):is(:hover, :focus-within) .lens-peek-msg-copy,
+/* .lens-peek-row-cont: a message's text in a peek's scrolling middle (T-842). */
+:is(.lens-agent-peek-msg, .lens-peek-row, .lens-peek-row-cont):is(:hover, :focus-within) .lens-peek-msg-copy,
 .lens-peek-msg-copy:focus-visible {
   opacity: 1;
 }

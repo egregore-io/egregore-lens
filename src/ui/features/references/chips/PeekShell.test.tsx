@@ -111,6 +111,31 @@ describe("the peek frame's one maximum height (chips.css)", () => {
   });
 });
 
+describe("message copy reveal in a peek's middle (Bob R1 hold)", () => {
+  const reveal = () => {
+    const match = chipsCss.match(/([^{}]*\.lens-peek-msg-copy,\s*\.lens-peek-msg-copy:focus-visible)\s*\{([^}]*)\}/);
+    expect(match?.[2]).toMatch(/opacity:\s*1/);
+    return match![1].replace(/\/\*[\s\S]*?\*\//g, "").trim();
+  };
+
+  it("covers the continuation row a standalone message's text moved into", () => {
+    expect(reveal()).toMatch(/:is\([^)]*\.lens-peek-row-cont[^)]*\):is\(:hover, :focus-within\) \.lens-peek-msg-copy/);
+    expect(reveal()).toMatch(/\.lens-peek-msg-copy:focus-visible$/);
+  });
+
+  it.each(["hover", "focus-within"])("reveals the copy button on %s of the row, header row or continuation", state => {
+    const selector = reveal().replace(/:hover/g, "[data-hover]").replace(/:focus-within/g, "[data-focus-within]");
+    for (const wrapper of ["lens-peek-row", "lens-peek-row-cont", "lens-agent-peek-msg"]) {
+      document.body.innerHTML = `<div class="${wrapper}"><div class="lens-peek-text"><button class="lens-peek-msg-copy"></button></div></div>`;
+      const copy = document.querySelector<HTMLElement>(".lens-peek-msg-copy")!;
+      expect(copy.matches(selector)).toBe(false);
+      document.querySelector(`.${wrapper}`)!.setAttribute(`data-${state}`, "");
+      expect(copy.matches(selector)).toBe(true);
+    }
+    document.body.innerHTML = "";
+  });
+});
+
 describe("a discussion inside a peek", () => {
   const subject = { kind: "task", taskId: "task-1", alias: "T-1" } satisfies CommentSubjectInput;
   const listeners = new Set<(change: CommentsChange) => void>();

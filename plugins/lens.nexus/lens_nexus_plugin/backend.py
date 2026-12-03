@@ -4174,8 +4174,9 @@ class NexusBackend:
             if initial_last_stream_id is not None:
                 ensure_kwargs["initial_last_stream_id"] = initial_last_stream_id
             lookup = getattr(self._observers, "lookup", None)
+            node_scope = {"expected_node": expected_node} if expected_node else {}
             existing = (
-                lookup(url, expected_agent_id, expected_session_id)
+                lookup(url, expected_agent_id, expected_session_id, **node_scope)
                 if exact and callable(lookup)
                 else None
             )

@@ -749,7 +749,7 @@ async def test_deferred_read_fences_retired_credentials_before_ensure_and_interr
         entered = asyncio.Event()
         release = asyncio.Event()
 
-        async def paused_cache(_url, _agent_id, _session_id):
+        async def paused_cache(_url, _agent_id, _session_id, _node=None):
             entered.set()
             await release.wait()
             return "11"

@@ -3,8 +3,8 @@
 // ruling 4 of 2026-12-02). Through the REAL comments port and runtime
 // bindings, with the fake backend behind `window.lensElectron`. Typing @
 // opens the list; a picked name becomes a chip and joins Send to; Save only
-// notifies no one and says so; a mention of someone not on the thread is kept
-// and says it notifies no one.
+// notifies no one and says so; a linked agent not on the thread joins it on
+// Send (T-968, TH-364).
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -26,7 +26,6 @@ import type { CommentDelivery, CommentDeliveryTarget } from "@/ports/comments/Co
 import { useGlobalAguiBridge } from "@/stores/session/sessions/runtime/useGlobalAguiBridge";
 import { CommentThreads } from "./CommentThreads";
 import {
-  MENTION_NOT_ON_THREAD,
   MENTION_SAVE_ONLY,
   insertMention,
   mentionQueryAt,
@@ -148,8 +147,8 @@ describe("@ in a ticket comment (acceptance: typing @ opens the list; a pick bec
     expect(field.getAttribute("aria-expanded")).toBe("true");
     expect(optionNames()[0]).toContain("ray");
     expect(within(screen.getByRole("listbox")).getByRole("img", { name: "Project manager" })).toBeTruthy();
-    // Someone not on the thread is listed as such.
-    expect(optionNames().find((name) => name.startsWith("ray"))).toContain("not on this thread");
+    // Someone not on the thread is listed as joining it (T-968, TH-364).
+    expect(optionNames().find((name) => name.startsWith("ray"))).toContain("joins this thread");
     type(field, "Can you check @bo");
     expect(optionNames()).toEqual(["bob"]);
     fireEvent.keyDown(field, { key: "Enter" });
@@ -264,7 +263,7 @@ describe("a mention never notifies on its own (ruling 4)", () => {
     expect(host.send).not.toHaveBeenCalled();
   });
 
-  it("someone not on the thread is mentioned without being added or notified, and the chip says so", async () => {
+  it("someone not on the thread joins it when the comment is sent, and the button says so (T-968, replaces ruling 4's not-added case)", async () => {
     await savedThread(TRISHA);
     const host = delivery();
     card(host);
@@ -272,10 +271,9 @@ describe("a mention never notifies on its own (ruling 4)", () => {
     type(field, "fyi @ra");
     fireEvent.keyDown(field, { key: "Enter" });
     const chips = screen.getByRole("group", { name: "Mentions" });
-    expect(within(chips).getByText(MENTION_NOT_ON_THREAD)).toBeTruthy();
-    // Send to is unchanged: trisha only.
-    fireEvent.click(screen.getByRole("button", { name: "Send to trisha" }));
-    await waitFor(() => expect(host.send).toHaveBeenCalledTimes(1));
-    expect(host.send.mock.calls[0]![0].linkId).toBe(TRISHA.linkId);
+    expect(within(chips).getByText("will be notified")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /^Add ray to thread and send to (trisha and ray|ray and trisha)/ }));
+    await waitFor(() => expect(host.send).toHaveBeenCalledTimes(2));
+    expect(host.send.mock.calls.map(([target]) => target.linkId).sort()).toEqual([RAY.linkId, TRISHA.linkId]);
   });
 });

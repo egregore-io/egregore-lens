@@ -4,13 +4,11 @@
 // - Typing @ (or pressing the @ button) opens a list of the project's linked
 //   agents, filtered by what follows the @; Enter or Tab picks, Escape closes.
 // - A picked name is written into the draft as "@name" and shown as a chip
-//   above the field. Picking also adds that agent to this comment's Send to.
-// - A chip says whether this comment will notify them. A mention never
-//   notifies on its own: with Save only, or for someone who is not on the
-//   thread, the mention is kept in the text and nobody is notified, and the
-//   chip says so (ruling 4). Real @ delivery to someone outside the thread's
-//   recipients needs the mention schema extended (A-140); until then a
-//   mention only adds to Send to.
+//   above the field. Picking also adds that agent to this comment's Send to;
+//   a linked agent not on the thread joins it when the comment is sent
+//   (T-968, TH-364), so the thread's later comments reach them.
+// - A chip says whether this comment will notify them. With Save only the
+//   mention is kept in the text, nobody is notified, and the chip says so.
 //
 // Who is sent to stays the panel's decision (`recipientDecision`); this file
 // only edits the draft and asks the panel to add or drop one pick.
@@ -64,8 +62,8 @@ export const MENTION_SAVE_ONLY = "Save only: the mention is kept, nobody is noti
 export const MENTION_NOT_ON_THREAD = "Not on this thread: the mention is kept, not notified";
 export const MENTION_NOT_IN_SEND_TO = "Not in Send to: the mention is kept, not notified";
 export const MENTION_PENDING = "Who this comment goes to is still being read";
-/** Said once under the chips, so the limit is never hidden (A-140 held). */
-export const MENTION_SEND_TO_ONLY = "A mention adds the agent to Send to for this comment; it does not notify anyone on its own.";
+/** Said once under the chips, so what a mention does is never hidden. */
+export const MENTION_SEND_TO_ONLY = "A mention adds the agent to Send to for this comment, and to the thread when they are not on it.";
 
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const mentionPattern = (label: string, flags = "") =>

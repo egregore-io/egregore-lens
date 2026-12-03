@@ -86,7 +86,7 @@ import {
 } from "./commentFormat";
 import type { CommentDeliveryIssue, CommentDeliveryRequest, CommentNotice } from "./useCommentThreads";
 import { AuthoredMarkdown } from "@/ui/features/chat/rendering/AuthoredMarkdown";
-import { ProjectReferenceScope, useReferenceScope } from "@/ui/features/references/ReferenceLink";
+import { ProjectReferenceScope, ReferenceScope, useReferenceScope } from "@/ui/features/references/ReferenceLink";
 import { ProjectFleetLanes } from "@/ui/features/references/ProjectFleetLanes";
 import { PeekFor, ProjectPersonPeek } from "@/ui/features/references/chips/kindChips";
 import { useCommentMentions, type CommentMentionControl } from "./CommentMentions";
@@ -400,9 +400,22 @@ function CommentHintMark({ icon: Icon, label }: { icon: LucideIcon; label: strin
   );
 }
 
+/**
+ * The Gateway the panel's linked agents are on (one source, else null). A
+ * thread with no project (a file outside every project) reads its references
+ * there, as a chat on that Gateway does (T-968, TH-364): an @agent in a
+ * comment is the same agent chip, with its peek.
+ */
+const CommentGatewayContext = createContext<string | null>(null);
+export const CommentGatewayProvider = CommentGatewayContext.Provider;
+
 /** Stored threads keep their original project even when the selected workspace changes. */
 export function CommentThreadScope({ thread, children }: { thread: CommentThreadView; children: ReactNode }) {
   const inherited = useReferenceScope();
+  const gateway = useContext(CommentGatewayContext);
+  if (!thread.projectId && !inherited && gateway) {
+    return <ReferenceScope value={{ gateway }}><ProjectFleetLanes projectId={null}>{children}</ProjectFleetLanes></ReferenceScope>;
+  }
   if (!thread.projectId || (inherited?.projectId === thread.projectId && !inherited.gateway)) {
     return <ProjectFleetLanes projectId={thread.projectId ?? null}>{children}</ProjectFleetLanes>;
   }

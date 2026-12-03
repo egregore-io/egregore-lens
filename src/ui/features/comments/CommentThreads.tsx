@@ -43,6 +43,7 @@ import {
   CommentDeliveryNote,
   CommentKeptDraft,
   CommentMembershipChecklist,
+  CommentGatewayProvider,
   CommentMarksProvider,
   CommentNoticeLine,
   CommentStoreAnnouncer,
@@ -202,11 +203,15 @@ function namesOf(targets: readonly CommentDeliveryTarget[]): string {
  * comments port; nothing here is sent anywhere.
  */
 export function CommentThreads(props: CommentThreadsProps) {
+  const sources = new Set((props.delivery?.targets ?? []).map((target) => target.recipient.source).filter(Boolean));
+  const gateway = sources.size === 1 ? [...sources][0]! : null;
   return (
     <CommentMarksProvider value={props.marks ?? false}>
-      <CommentThreadsBoundary label={props.label}>
-        <CommentThreadsPanel {...props} />
-      </CommentThreadsBoundary>
+      <CommentGatewayProvider value={gateway}>
+        <CommentThreadsBoundary label={props.label}>
+          <CommentThreadsPanel {...props} />
+        </CommentThreadsBoundary>
+      </CommentGatewayProvider>
     </CommentMarksProvider>
   );
 }
@@ -551,11 +556,24 @@ function CommentThreadsPanel({
     const unread = membershipUnread(entry);
     if (unread) return unread;
     if (!allLinked(picked)) return chooseAgain;
-    const asRegistered = choice.every((pick) => pick.rowId !== null
-      && entry.recipients.some((row) => row.id === pick.rowId && identityKey(row) === pick.identity));
+    const registered = (pick: Choice) => pick.rowId !== null
+      && entry.recipients.some((row) => row.id === pick.rowId && identityKey(row) === pick.identity);
+    const asRegistered = choice.every(registered);
     if (asRegistered) return { targets: picked, note: null, registers: false };
     const joining = entry.recipients.length === 0 && choice.every((pick) => pick.rowId === null);
-    return joining ? { targets: picked, note: null, registers: true } : chooseAgain;
+    if (joining) return { targets: picked, note: null, registers: true };
+    // An @mention of a linked agent not on the thread adds them to it with
+    // this send (T-968, TH-364): every other pick is a registered member, and
+    // each joiner is one the text still mentions and is not already a member.
+    const mentioned = mentionPicks[key]?.added ?? [];
+    const memberIds = new Set(membersOf(entry).map((member) => member.target.linkId));
+    const joiners = choice.filter((pick) => !registered(pick));
+    const mentionJoin = joiners.length > 0 && joiners.every((pick) =>
+      pick.rowId === null && mentioned.includes(pick.linkId) && !memberIds.has(pick.linkId)
+      && !entry.recipients.some((row) => identityKey(row) === pick.identity));
+    if (!mentionJoin) return chooseAgain;
+    const joins = picked.filter((target) => joiners.some((pick) => pick.linkId === target.linkId));
+    return { targets: picked, note: null, registers: true, joins };
   };
   /** link id → thread recipient row, for the thread's registered recipients (sent through their rows). */
   const registeredOf = (entry: CommentThreadState | null): Record<string, string> => registeredRowsOf(targets, entry);
@@ -640,13 +658,14 @@ function CommentThreadsPanel({
       : undefined;
     return { linkId: target.linkId, identity: identityKey(target.recipient), rowId: row?.id ?? null };
   };
-  // @mentions (A-137 to A-140, ruling 4): picking a name adds that agent to
-  // this comment's Send to, through the same explicit choice as the picker
-  // (so the thread rules hold: on a thread with recipients only a member can
-  // be picked; joining says so on Send). A mention never notifies by itself:
-  // Save only, someone not on the thread, or pending membership keeps the
-  // mention in the text and the chip says nobody is notified. Real @ delivery
-  // outside the thread's recipients needs the mention schema (A-140, held).
+  // @mentions (A-137 to A-140; T-968 from TH-364): picking a name adds that
+  // agent to this comment's Send to, through the same explicit choice as the
+  // picker. A linked agent not on the thread joins it with this send (the
+  // button says "Add <name> to thread"), so later comments reach them and
+  // their reply is accepted like any recipient's. Only the panel's linked
+  // agents can be picked: an @name that is not one adds nobody. Save only or
+  // pending membership keeps the mention in the text and the chip says
+  // nobody is notified.
   const mentionsFor = (key: string, decision: Decision, entry: CommentThreadState | null): CommentMentionControl | null => {
     if (!deliveryOn || !targets.length) return null;
     const projectManager = delivery.projectManagerLinkId ?? null;
@@ -662,7 +681,7 @@ function CommentThreadsPanel({
         seed: target.recipient.targetId,
         pm: target.linkId === projectManager,
         projectId: target.recipient.projectId,
-        note: outside(target.linkId) ? "not on this thread" : null,
+        note: outside(target.linkId) ? "joins this thread" : null,
       })),
       reachOf: (linkId) => {
         const chosen = decision.targets;
@@ -672,8 +691,9 @@ function CommentThreadsPanel({
         return { notified: false, reason: outside(linkId) ? MENTION_NOT_ON_THREAD : MENTION_NOT_IN_SEND_TO };
       },
       onPick: (linkId) => {
+        // Someone not on the thread is picked too: sending adds them (the button says so).
         const target = targets.find((candidate) => candidate.linkId === linkId);
-        if (!target || unknown || outside(linkId)) return;
+        if (!target || unknown) return;
         const defaults = (decision.targets ?? []).map((chosen) => pickOf(chosen, entry));
         const had = key in choices;
         const base = choices[key] ?? defaults;
@@ -830,8 +850,13 @@ function CommentThreadsPanel({
   const composerLabels = (base: string, decision: Decision) => {
     const chosen = decision.targets;
     const names = chosen?.length ? namesOf(chosen) : null;
-    const adds = names && decision.registers ? `Add ${names} to thread and send` : null;
-    const sendTitle = adds ? `${joinsThreadText(names!)}.` : undefined;
+    const joinNames = decision.joins?.length ? namesOf(decision.joins) : names;
+    const adds = names && decision.registers
+      ? decision.joins?.length && decision.joins.length < (chosen?.length ?? 0)
+        ? `Add ${joinNames} to thread and send to ${names}`
+        : `Add ${names} to thread and send`
+      : null;
+    const sendTitle = adds ? `${joinsThreadText(joinNames!)}.` : undefined;
     if (!compact) {
       if (adds) {
         return {

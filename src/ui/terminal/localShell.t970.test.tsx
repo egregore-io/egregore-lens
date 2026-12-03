@@ -416,6 +416,51 @@ describe("T-970 Shell tab is a live PTY", () => {
       .toMatchObject({ endpointId: "local-shell:/home/u/Projects/new", metadata: { cwd: "/home/u/Projects/new" } });
   });
 
+  it("A→B→A with A's folder changed meanwhile: a click before A's new read opens nothing, then the new folder", async () => {
+    const { bridge } = installBridge();
+    const laneB = { ...PROJECT_LANE, id: "lane-2", params: { projectId: "p2", target: "bea" } };
+    mocks.getProject.mockReset();
+    mocks.getProject.mockResolvedValueOnce({ resources: [folder("/home/u/Projects/a-old")] });
+    const view = render(<NewPanePicker {...pickerProps()} />);
+    const card = () => screen.getByTestId("newpane-terminal") as HTMLButtonElement;
+    await waitFor(() => expect(card().disabled).toBe(false));
+
+    // To B, whose read stays pending; A's folders change while B is shown.
+    mocks.getProject.mockReturnValueOnce(new Promise(() => {}));
+    mocks.layoutState = layoutState(laneB);
+    view.rerender(<NewPanePicker {...pickerProps()} />);
+    act(() => {
+      window.dispatchEvent(new CustomEvent(LENS_PROJECTS_REFRESH_EVENT, { detail: { id: "p1" } }));
+    });
+
+    // Back to A before A's fresh read lands.
+    const releaseA = deferredProjectRead();
+    mocks.layoutState = layoutState(PROJECT_LANE);
+    view.rerender(<NewPanePicker {...pickerProps()} />);
+    expect(card().disabled).toBe(true);
+    fireEvent.click(card());
+    await waitFor(() => expect(mocks.getProject).toHaveBeenCalledTimes(3));
+    fireEvent.click(card());
+    expect(mocks.convertSurface).not.toHaveBeenCalled();
+
+    await releaseA(["/home/u/Projects/a-new"]);
+    await waitFor(() => expect(card().disabled).toBe(false));
+    fireEvent.click(card());
+    expect(mocks.convertSurface).toHaveBeenCalledTimes(1);
+    const input = mocks.convertSurface.mock.calls[0]![1] as SurfaceOpenInput;
+    expect(input.terminalBinding?.endpoint).toMatchObject({
+      endpointId: "local-shell:/home/u/Projects/a-new",
+      metadata: { cwd: "/home/u/Projects/a-new" },
+    });
+    mountSurface(asSurface(input));
+    await waitFor(() => expect(bridge.terminalAttach).toHaveBeenCalledTimes(1));
+    const attached = bridge.terminalAttach.mock.calls.map(([arg]) => arg);
+    expect(attached).toEqual([
+      expect.objectContaining({ endpointId: "local-shell:/home/u/Projects/a-new", cwd: "/home/u/Projects/a-new" }),
+    ]);
+    expect(attached.some((arg) => String(arg.cwd ?? "").includes("a-old"))).toBe(false);
+  });
+
   it("a failed project folder read still falls back to a home shell", async () => {
     const { bridge } = installBridge();
     mocks.getProject.mockReset();

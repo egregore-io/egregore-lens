@@ -10,20 +10,18 @@ import { useSessionStore as useSessionSliceStore } from "@/stores/session/store/
 import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import { useLocalShellCwd } from "./useLocalShellCwd";
 
-const mocks = vi.hoisted(() => ({
-  layout: null as unknown,
-  getProject: vi.fn(),
-}));
+const mocks = vi.hoisted(() => {
+  const getProject = vi.fn();
+  const makeRuntime = () => ({ projects: { get: (id: string) => getProject(id) } });
+  return { layout: null as unknown, getProject, makeRuntime, runtime: makeRuntime() };
+});
 
 vi.mock("@/stores/workbench/layout", () => ({
   useLayoutPortOptional: () => mocks.layout,
 }));
 
-vi.mock("@/runtime", () => {
-  // The runtime is a stable context value in the app; keep it stable here too.
-  const runtime = { projects: { get: (id: string) => mocks.getProject(id) } };
-  return { useLensRuntimeOptional: () => runtime };
-});
+// The runtime is a stable context value in the app; it only changes when a test replaces it.
+vi.mock("@/runtime", () => ({ useLensRuntimeOptional: () => mocks.runtime }));
 
 function layoutWithMain(surface: SurfaceInstance | null) {
   return {
@@ -76,6 +74,7 @@ const pending = { status: "pending" };
 describe("T-970 useLocalShellCwd", () => {
   beforeEach(() => {
     mocks.getProject.mockReset();
+    mocks.runtime = mocks.makeRuntime();
     useSessionSliceStore.setState({ sessions: {}, currentSessionId: null });
   });
 
@@ -162,6 +161,54 @@ describe("T-970 useLocalShellCwd", () => {
     });
     expect(result.current).toEqual(ready("/home/u/Projects/new"));
     expect(mocks.getProject).toHaveBeenCalledTimes(2);
+  });
+
+  it("A→B→A never reuses A's earlier folder: pending until A's fresh read settles", async () => {
+    const laneB = { ...nexusLane, id: "lane-2", params: { projectId: "p2", target: "bea" } } as SurfaceInstance;
+    mocks.layout = layoutWithMain(nexusLane);
+    mocks.getProject.mockResolvedValueOnce({ resources: [resource("old", "/home/u/Projects/a-old")] });
+    const { result, rerender } = renderHook(() => useLocalShellCwd());
+    await waitFor(() => expect(result.current).toEqual(ready("/home/u/Projects/a-old")));
+
+    // B's read never settles while we are there.
+    mocks.getProject.mockReturnValueOnce(new Promise(() => {}));
+    mocks.layout = layoutWithMain(laneB);
+    rerender();
+    expect(result.current).toEqual(pending);
+    // A's folders change while B is shown (B's listener ignores it).
+    act(() => {
+      window.dispatchEvent(new CustomEvent(LENS_PROJECTS_REFRESH_EVENT, { detail: { id: "p1" } }));
+    });
+
+    let releaseA!: (detail: unknown) => void;
+    mocks.getProject.mockReturnValueOnce(new Promise((resolve) => { releaseA = resolve; }));
+    mocks.layout = layoutWithMain(nexusLane);
+    rerender();
+    // Back on A: the first render already refuses the settled result of the earlier visit.
+    expect(result.current).toEqual(pending);
+    await waitFor(() => expect(mocks.getProject).toHaveBeenCalledTimes(3));
+    expect(result.current).toEqual(pending);
+    await act(async () => {
+      releaseA({ resources: [resource("new", "/home/u/Projects/a-new", { role: "primary" })] });
+    });
+    expect(result.current).toEqual(ready("/home/u/Projects/a-new"));
+  });
+
+  it("a replaced runtime on the same project is pending until its own read settles", async () => {
+    mocks.layout = layoutWithMain(nexusLane);
+    mocks.getProject.mockResolvedValueOnce({ resources: [resource("old", "/home/u/Projects/old")] });
+    const { result, rerender } = renderHook(() => useLocalShellCwd());
+    await waitFor(() => expect(result.current).toEqual(ready("/home/u/Projects/old")));
+
+    let release!: (detail: unknown) => void;
+    mocks.getProject.mockReturnValueOnce(new Promise((resolve) => { release = resolve; }));
+    mocks.runtime = mocks.makeRuntime();
+    rerender();
+    expect(result.current).toEqual(pending);
+    await act(async () => {
+      release({ resources: [resource("new", "/home/u/Projects/new")] });
+    });
+    expect(result.current).toEqual(ready("/home/u/Projects/new"));
   });
 
   it("no project, a project with no folder, or a failed read all fall back to home", async () => {

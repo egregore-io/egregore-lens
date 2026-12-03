@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import { useLensRuntimeOptional } from "@/runtime";
 import type { SessionMeta } from "@/runtime/types/sessions";
@@ -49,6 +49,12 @@ export type LocalShellCwd =
 
 export const LOCAL_SHELL_CWD_PENDING_REASON = "Finding the project folder…";
 
+type ShellCwdVisit = Readonly<{
+  projectId: string | null;
+  runtime: ReturnType<typeof useLensRuntimeOptional>;
+  generation: number;
+}>;
+
 const PENDING: LocalShellCwd = Object.freeze({ status: "pending" });
 const HOME: LocalShellCwd = Object.freeze({ status: "ready", cwd: null });
 
@@ -70,8 +76,22 @@ export function useLocalShellCwdFor(
   // Bumped when the backend reports this project changed: the folder is read again, and the
   // shell's cwd is pending until that read settles (never a detached folder).
   const [generation, setGeneration] = useState(0);
+  // The visit: one continuous stay on one project, with one runtime, at one refresh token. Any
+  // change — switching A→B→A, a new runtime, a refresh — starts a NEW visit, and a folder read
+  // settled for an earlier visit is never used (it may name a folder since detached).
+  const visitRef = useRef<ShellCwdVisit | null>(null);
+  const previous = visitRef.current;
+  if (
+    !previous ||
+    previous.projectId !== projectId ||
+    previous.runtime !== runtime ||
+    previous.generation !== generation
+  ) {
+    visitRef.current = { projectId, runtime, generation };
+  }
+  const visit = visitRef.current!;
   const [resolved, setResolved] = useState<
-    { projectId: string; generation: number; cwd: string | null } | null
+    { visit: ShellCwdVisit; cwd: string | null } | null
   >(null);
 
   useEffect(() => {
@@ -88,18 +108,15 @@ export function useLocalShellCwdFor(
   }, [projectId]);
 
   useEffect(() => {
-    if (!projectId || !runtime) return undefined;
+    const { projectId: visitProjectId, runtime: visitRuntime } = visit;
+    if (!visitProjectId || !visitRuntime) return undefined;
     let cancelled = false;
     const settle = (cwd: string | null) => {
       if (cancelled) return;
-      setResolved((prev) =>
-        prev?.projectId === projectId && prev.generation === generation && prev.cwd === cwd
-          ? prev
-          : { projectId, generation, cwd },
-      );
+      setResolved({ visit, cwd });
     };
     Promise.resolve()
-      .then(() => runtime.projects.get(projectId))
+      .then(() => visitRuntime.projects.get(visitProjectId))
       .then(
         (detail) => {
           const resource = defaultCodingRepoResource(detail?.resources ?? []);
@@ -110,13 +127,13 @@ export function useLocalShellCwdFor(
     return () => {
       cancelled = true;
     };
-  }, [projectId, runtime, generation]);
+  }, [visit]);
 
   return useMemo<LocalShellCwd>(() => {
-    if (!projectId) return HOME;
+    if (!visit.projectId) return HOME;
     // No runtime to read the project with: nothing will ever settle, so use home.
-    if (!runtime) return HOME;
-    if (resolved?.projectId !== projectId || resolved.generation !== generation) return PENDING;
+    if (!visit.runtime) return HOME;
+    if (resolved?.visit !== visit) return PENDING;
     return resolved.cwd ? { status: "ready", cwd: resolved.cwd } : HOME;
-  }, [generation, projectId, resolved, runtime]);
+  }, [resolved, visit]);
 }

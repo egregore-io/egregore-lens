@@ -93,7 +93,12 @@ describe("the project toolbar's quick pills", () => {
     const narrow = css.match(/@container abpt \(max-width: (\d+)px\) \{([\s\S]*?)\n {2}\}/);
     expect(narrow, "a narrow-toolbar rule").toBeTruthy();
     expect(narrow![2]).toMatch(/\.lens-board-search-wrap \{[^}]*flex: 0 0 32px/);
-    expect(narrow![2]).toMatch(/:focus-within[^{]*\.lens-board-search-input \{[^}]*position: absolute[^}]*cursor: text/);
+    // Open only while focused (data-open), never because a query is left in it (Bob's R2 hold).
+    expect(narrow![2]).toMatch(/\.lens-board-search-wrap\[data-open\] \.lens-board-search-input \{[^}]*position: absolute[^}]*cursor: text/);
+    expect(narrow![2]).not.toMatch(/placeholder-shown\)\)/);
+    expect(narrow![2]).not.toMatch(/:focus-within|:has\(/);
+    // A query left behind marks the closed icon.
+    expect(narrow![2]).toMatch(/\[data-query\]:not\(\[data-open\]\)::after \{[^}]*background: var\(--lens-accent\)/);
   });
 
   it("count the pills that fit, in order, after All, Filter and Clear", () => {

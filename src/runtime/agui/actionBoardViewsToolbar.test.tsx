@@ -105,4 +105,37 @@ describe("board views", () => {
     await waitFor(() => expect(tab().queryByText("Wire it")).toBeNull());
     expect(tab().getByText("Ship it")).toBeTruthy();
   });
+
+  // Bob's R2 hold (narrow toolbar, 736): a query left behind kept the field
+  // open over the pills after blur, so clicks on All and Filter hit search.
+  // The field is open only while focused; a query left behind shows as a
+  // marked icon named for it; focus reopens it with the query; Escape empties it.
+  it("search opens only while focused, and a query left behind shows on its icon", async () => {
+    render(<Bridge><div data-testid="project-tab"><ActionBoardProjectView projectId="p1" projectName="Project One" /></div></Bridge>);
+    await waitFor(() => expect(tab().getByText("Wire it")).toBeTruthy());
+    const input = tab().getByRole("textbox", { name: "Search tickets" }) as HTMLInputElement;
+    const wrap = input.closest(".lens-board-search-wrap") as HTMLElement;
+    expect(wrap.hasAttribute("data-open")).toBe(false);
+    expect(wrap.hasAttribute("data-query")).toBe(false);
+    fireEvent.focus(input);
+    expect(wrap.hasAttribute("data-open")).toBe(true);
+    fireEvent.change(input, { target: { value: "T-52" } });
+    await waitFor(() => expect(tab().queryByText("Wire it")).toBeNull());
+    fireEvent.blur(input);
+    // Blurred with a query: closed, marked, named for the query.
+    expect(wrap.hasAttribute("data-open")).toBe(false);
+    expect(wrap.getAttribute("data-query")).toBe("true");
+    expect(wrap.getAttribute("title")).toBe("Search: T-52");
+    expect(tab().getByRole("textbox", { name: "Search: T-52" })).toBe(input);
+    // Clicking the icon focuses the field: open again, the query kept.
+    fireEvent.focus(input);
+    expect(wrap.hasAttribute("data-open")).toBe(true);
+    expect(input.value).toBe("T-52");
+    // Escape empties it; the list comes back.
+    fireEvent.keyDown(input, { key: "Escape" });
+    await waitFor(() => expect(input.value).toBe(""));
+    expect(wrap.hasAttribute("data-query")).toBe(false);
+    expect(tab().getByRole("textbox", { name: "Search tickets" })).toBe(input);
+    await waitFor(() => expect(tab().getByText("Wire it")).toBeTruthy());
+  });
 });

@@ -1939,6 +1939,7 @@ export class NexusUi {
         name: entry.target,
         agentId: entry.authority.agentId,
         ...(entry.sessionId ? { sessionId: entry.sessionId } : {}),
+        ...(entry.authority.node ? { node: entry.authority.node } : {}),
         ...(entry.gateway ? { gateway: entry.gateway } : {}),
         ...(this.sessionSourceGeneration
           ? { sourceGeneration: this.sessionSourceGeneration }

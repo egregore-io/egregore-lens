@@ -5531,8 +5531,13 @@ class ObserveRegistry:
         *,
         expected_source_generation: str | None = None,
         expected_mount_epoch: int | None = None,
+        expected_node: str | None = None,
     ) -> bool:
-        """Mark one matching reader as positively parked and reap parked overflow."""
+        """Mark one matching reader as positively parked and reap parked overflow.
+
+        ``expected_node`` selects a peer reader; absent means the local reader.
+        """
+        norm_node = expected_node.strip().lower() if isinstance(expected_node, str) and expected_node.strip() else None
         evicted: list[ObserveReader] = []
         parked_any = False
         with self._lock:
@@ -5575,6 +5580,7 @@ class ObserveRegistry:
                     base_url is None
                     or getattr(reader, "_base_url", None) == base_url
                 )
+                and getattr(reader, "expected_node", None) == norm_node
             ]
             if not matches:
                 return False

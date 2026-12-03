@@ -1640,3 +1640,89 @@ async def test_explicit_credential_link_mutations_fail_closed_on_pending_login_a
     with pytest.raises(PluginCommandError, match="scope changed"):
         await cookie_client.links.upsert(node="studio", mode="owner")
     assert requests == []
+
+
+@pytest.mark.asyncio
+async def test_peer_observer_park_with_colliding_ids_keeps_local_active_and_checkpoints_only_peer(
+    tmp_path, monkeypatch
+):
+    """Bob P1: releasing a peer lane whose agent/session IDs equal a local
+    lane must park and checkpoint only the peer reader (absent node = local)."""
+    from lens_nexus_plugin import backend as backend_mod
+    from lens_nexus_plugin import lane_history
+
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    registry = ObserveRegistry(max_readers=8)
+    be = object.__new__(NexusBackend)
+    be._observers = registry
+    be._session_source_generation = registry.source_generation
+    be._live_write_epoch = 0
+    be._live_writer_id = "test-writer"
+    be._host = SimpleNamespace(storage_dir=tmp_path, storage={})
+    be._scoped_bearer = lambda _url: "test"
+    be._scoped_pair = lambda _url: (None, None)
+    be._bind_session_stream_emitter = lambda _app: None
+    be._channel_history_viewer = lambda _url: "viewer-1"
+    be._will_await_cached_live_stream_id = lambda *_a, **_kw: False
+    be._control_scope = None
+    url = "http://127.0.0.1:4242"
+    cached_reads: list[tuple] = []
+
+    async def spy_cached_stream_id(*args, **kwargs):
+        cached_reads.append(args)
+        return None
+
+    async def noop(*_args, **_kwargs):
+        return None
+
+    async def fake_nexus():
+        return SimpleNamespace(
+            configured_gateway=url,
+            sessions=SimpleNamespace(source_generation=registry.source_generation),
+        )
+
+    be._cached_live_stream_id = spy_cached_stream_id
+    be._fence_observer_read = noop
+    be._check_captured_source = noop
+    be._nexus = fake_nexus
+
+    def args(name: str, node: str | None, **extra):
+        return backend_mod.NexusObserveArgs(
+            name=name,
+            agentId="a_shared",
+            sessionId="s_shared",
+            observerEpoch=1,
+            **({"node": node} if node is not None else {}),
+            **extra,
+        )
+
+    await be.observe_tail(args("bob", None, expectedGatewayUrl=url), object())
+    await be.observe_tail(args("bob@laptop", "laptop", expectedGatewayUrl=url), object())
+    # The cached resume read carries the exact node (absent = local).
+    assert [call[3] if len(call) > 3 else None for call in cached_reads] == [None, "laptop"]
+
+    local_reader = registry.lookup(url, "a_shared", "s_shared")
+    peer_reader = registry.lookup(url, "a_shared", "s_shared", "laptop")
+    assert local_reader is not None and peer_reader is not None
+    assert local_reader is not peer_reader
+    local_reader._events.append({"id": "ev-local", "role": "agent", "when": 100, "text": "local-row"})
+    peer_reader._events.append({"id": "ev-peer", "role": "agent", "when": 101, "text": "peer-row"})
+
+    await be.observe_park(args("bob@laptop", "laptop", gateway=url), object())
+
+    assert peer_reader.parked
+    assert not local_reader.parked
+    assert not local_reader._stop.is_set()
+    assert registry.lookup(url, "a_shared", "s_shared") is local_reader
+
+    store = lane_history.LaneHistoryStore(tmp_path, url)
+    peer_key = (NexusBackend._scoped_lane_viewer("viewer-1", "laptop"), "a_shared", "s_shared")
+    local_key = ("viewer-1", "a_shared", "s_shared")
+
+    def texts(key):
+        saved = store.read(key, "live")
+        return [row.get("text") for row in (saved or {}).get("events", [])] if isinstance(saved, dict) else []
+
+    assert texts(peer_key) == ["peer-row"]
+    assert "peer-row" not in texts(local_key)
+    assert "local-row" not in texts(local_key)

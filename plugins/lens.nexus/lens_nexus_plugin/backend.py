@@ -5858,10 +5858,10 @@ class NexusBackend:
         exact = bool(body.agent_id and body.session_id)
         viewer = self._channel_history_viewer(url) if exact else None
         will_await_cache = self._will_await_cached_live_stream_id(
-            url, body.agent_id, body.session_id, viewer
+            url, body.agent_id, body.session_id, viewer, body.node
         )
         initial_last_stream_id = await self._cached_live_stream_id(
-            url, body.agent_id, body.session_id
+            url, body.agent_id, body.session_id, body.node
         )
         await self._fence_observer_read(
             url,
@@ -6113,10 +6113,11 @@ class NexusBackend:
         stream_id_cleared = False
         writer_id: str | None = None
         write_epoch: int | None = None
+        park_node_scope = {"expected_node": body.node} if body.node is not None else {}
         if body.session_id and body.agent_id and park_gateway:
             lookup = getattr(self._observers, "lookup", None)
             target_reader = (
-                lookup(park_gateway, body.agent_id, body.session_id)
+                lookup(park_gateway, body.agent_id, body.session_id, **park_node_scope)
                 if callable(lookup)
                 else None
             )
@@ -6150,6 +6151,7 @@ class NexusBackend:
                                 )
 
                             try:
+                                scoped_viewer = self._scoped_lane_viewer(viewer, body.node)
                                 serialized = [
                                     NexusObserveEvent.model_validate(event).model_dump(
                                         by_alias=True
@@ -6159,7 +6161,7 @@ class NexusBackend:
                                 await asyncio.to_thread(
                                     lane_history.keep_live,
                                     lane_history.LaneHistoryStore(storage_dir, park_gateway),
-                                    (viewer, agent_id, session_id),
+                                    (scoped_viewer, agent_id, session_id),
                                     serialized,
                                     None,
                                     current,
@@ -6182,6 +6184,7 @@ class NexusBackend:
                 park_kwargs["expected_source_generation"] = body.source_generation
             if body.observer_epoch is not None:
                 park_kwargs["expected_mount_epoch"] = body.observer_epoch
+            park_kwargs.update(park_node_scope)
             if body.session_id:
                 park_fn(body.name, body.session_id, **park_kwargs)
             else:

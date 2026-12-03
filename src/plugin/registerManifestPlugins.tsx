@@ -339,8 +339,13 @@ function bindReferenceKinds(
   unbindReferenceKinds(manifest.id);
   const live = () => isCurrent() && !registeredExtensionIsDisabled(manifest.id);
   // An owner reads only the project links its own plugin stamped (C35 owner).
-  const ownScope = (scope: ReferenceScope): ReferenceScope =>
-    scope.links ? { ...scope, links: scope.links.filter((link) => link.provider === manifest.id) } : scope;
+  const ownScope = (scope: ReferenceScope): ReferenceScope => ({
+    ...scope,
+    ...(scope.links ? { links: scope.links.filter((link) => link.provider === manifest.id) } : {}),
+    ...(scope.agentLinks
+      ? { agentLinks: { ...scope.agentLinks, links: scope.agentLinks.links.filter((link) => link.provider === manifest.id) } }
+      : {}),
+  });
   const unbinds: Array<() => void> = [];
   for (const kind of manifest.contributes?.referenceKinds ?? []) {
     const owner = owners.get(kind.id);

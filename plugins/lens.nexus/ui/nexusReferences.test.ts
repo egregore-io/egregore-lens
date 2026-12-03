@@ -121,6 +121,18 @@ describe("@agent", () => {
     expect(agent.index({ projectId: "p1", links: [link("a_twin1"), link("a_twin2")] })?.size ?? 0).toBe(0);
   });
 
+  it("a projectless surface's lookup-only agent links resolve agents only, never channels or messages (T-968)", () => {
+    const { agent, channel, message } = owners();
+    const agentLink = (targetId: string) => ({ kind: "nexus-agent", source: G, targetId, provider: "lens.nexus" });
+    const lookup = { agentLinks: { projectId: "p1", links: [agentLink("a_trisha"), { kind: "nexus-thread", source: G, targetId: "ops", provider: "lens.nexus" }] } };
+    expect(keys(agent.index(lookup))).toEqual(["trisha"]);
+    expect(agent.index({ agentLinks: { projectId: "p1", links: [] } })?.size ?? 0).toBe(0);
+    expect(channel.index(lookup)).toBeNull();
+    expect(message.index(lookup)).toBeNull();
+    const entry = agent.index(lookup)!.get("trisha")!;
+    expect(agent.confirm("trisha", entry, lookup)).toMatchObject({ sideChat: { params: { agentId: "a_trisha" } } });
+  });
+
   it("preserves peer node across @agent confirm, attention peek, and openPeekSession even on same-ID collision", async () => {
     const local = member("bob", "a_shared", { sessionId: "s_shared" });
     const remote = member("bob@box2", "a_shared", { sessionId: "s_shared", remote: true, node: "box2" });

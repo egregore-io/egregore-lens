@@ -214,11 +214,15 @@ function agentsFor(snapshot: NexusSnapshot, scope: ReferenceScope): { gateway: s
       ),
     };
   }
-  if (!scope.projectId || !scope.links) return null;
+  // A projectless surface's lookup-only agent links (T-968): agents only.
+  const lookup = !scope.projectId && scope.agentLinks ? scope.agentLinks : null;
+  const projectId = scope.projectId ?? lookup?.projectId;
+  const links = scope.projectId ? scope.links : lookup?.links;
+  if (!projectId || !links) return null;
   const members: NexusMember[] = [];
-  for (const link of scope.links) {
+  for (const link of links) {
     if (link.kind !== NEXUS_AGENT_LINK_KIND) continue;
-    const resolution = resolveNexusLink(asRuntimeLink(link, scope.projectId), snapshot);
+    const resolution = resolveNexusLink(asRuntimeLink(link, projectId), snapshot);
     if (
       resolution.state === "resolved" &&
       resolution.kind === NEXUS_AGENT_LINK_KIND &&
@@ -252,6 +256,9 @@ function scopeKey(scope: ReferenceScope): string {
     scope.gateway ?? null,
     scope.projectId ?? null,
     (scope.links ?? []).map((link) => [link.kind, link.source, link.targetId]),
+    scope.agentLinks
+      ? [scope.agentLinks.projectId, scope.agentLinks.links.map((link) => [link.kind, link.source, link.targetId])]
+      : null,
   ]);
 }
 

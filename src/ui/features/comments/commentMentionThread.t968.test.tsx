@@ -78,6 +78,12 @@ function type(field: HTMLTextAreaElement, value: string) {
  * a project scope admits only its links of each kind.
  */
 let scopes: ReferenceScope[] = [];
+/** Workspace reads: [path, bytes, automatic project] per call. */
+let reads: Array<[string, number, string | undefined]> = [];
+const readFile = vi.fn(async (path: string, _line: unknown, bytes: number, _end: unknown, _target: unknown, automaticProject?: string) => {
+  reads.push([path, bytes, automaticProject]);
+  return { path, automatic_preview: automaticProject === "p1", contents: bytes > 0 ? "# Secret plan\nline two" : "", lines: 2, tokens: 0, size_bytes: 22, binary: false };
+});
 let messageReads = 0;
 let unregister = () => {};
 const AGENT_LINK = "nexus-agent";
@@ -90,8 +96,10 @@ function registerKinds() {
       provider: {
         index: (scope) => {
           scopes.push(scope);
+          // As the Nexus owner: a project's links, or a projectless surface's lookup-only agent links.
+          const links = scope.projectId ? scope.links : scope.agentLinks?.links;
           const names = scope.gateway === SOURCE ? ALL_AGENTS
-            : scope.links ? scope.links.filter((link) => link.kind === AGENT_LINK && link.source === SOURCE)
+            : links ? links.filter((link) => link.kind === AGENT_LINK && link.source === SOURCE)
               .map((link) => link.targetId.replace(/^a_/, "")) : null;
           return names ? new Map(names.map((name) => [name, { id: `a_${name}`, label: name }])) : null;
         },
@@ -106,7 +114,7 @@ function registerKinds() {
         index: (scope) => {
           scopes.push(scope);
           const names = scope.gateway === SOURCE ? ["ops"]
-            : scope.links ? scope.links.filter((link) => link.kind === "nexus-thread").map((link) => link.targetId) : null;
+            : scope.projectId && scope.links ? scope.links.filter((link) => link.kind === "nexus-thread").map((link) => link.targetId) : null;
           return names ? new Map(names.map((name) => [name, { id: name, label: name }])) : null;
         },
         confirm: () => ({ target: "ops" }),
@@ -154,7 +162,10 @@ beforeEach(() => {
     actionItems: domainActionItemsRuntime(),
     comments: domainCommentsRuntime(),
     projects: { get: async (id: string) => ({ project: { id, name: "Project one" }, runtime_links: id === "p1" ? P1_LINKS : [] }) },
+    workspace: { readFile },
   } as never));
+  reads = [];
+  readFile.mockClear();
   backend.table.set("a1", {
     id: "a1", ref: "T-1", title: "Plan release", egregoreProjectId: "p1", createdAt: 1, updatedAt: 1, metadata: {},
   } as unknown as PersistedActionItem);
@@ -203,10 +214,57 @@ describe("a mention in a comment renders the chat's agent chip", () => {
     expect(scopes.length).toBeGreaterThan(0);
     for (const scope of scopes) {
       expect(scope.gateway).toBeUndefined();
-      expect(scope.projectId).toBe("p1");
-      expect((scope.links ?? []).map((link) => link.targetId).sort()).toEqual(["a_ray", "a_trisha"]);
+      // Lookup only: no project authority on the scope itself.
+      expect(scope.projectId).toBeUndefined();
+      expect(scope.links).toBeUndefined();
+      expect(scope.agentLinks?.projectId).toBe("p1");
+      expect((scope.agentLinks?.links ?? []).map((link) => link.targetId).sort()).toEqual(["a_ray", "a_trisha"]);
     }
     expect(messageReads).toBe(0);
+  });
+});
+
+describe("a projectless thread's agent lookup is never file-preview authority (Bob's hold on 13f1aa61)", () => {
+  const NOTES = "/home/user/Projects/app/notes.md";
+  const PLAN = "/home/user/Projects/app/plan.md";
+
+  async function hoverFileChip(path: string) {
+    const chip = await waitFor(() => {
+      const found = [...document.querySelectorAll<HTMLElement>(".lens-refchip--file")].find((element) => element.textContent === path);
+      expect(found).toBeTruthy();
+      return found!;
+    }, { timeout: 5000 });
+    fireEvent.pointerEnter(chip, { pointerType: "mouse" });
+    fireEvent.pointerMove(chip, { pointerType: "mouse" });
+    return screen.findByRole("tooltip", {}, { timeout: 3000 });
+  }
+
+  it.each([["a plain path", NOTES], ["a bold path", PLAN]])(
+    "%s next to a linked agent's mention: the agent is a chip, the file peek reads metadata only",
+    async (_label, path) => {
+      const thread = await openCommentThread({ kind: "file", v: 1, path: PATH, ...PLACE });
+      await appendComment(thread.id, { kind: "note", body: `@ray see ${NOTES} and **${PLAN}** please` });
+      render(<Bridge><CommentThreads subject={{ kind: "file", path: PATH, placement: PLACE }} delivery={delivery()} presentation="card" /></Bridge>);
+      await agentChip("ray");
+      const peek = await hoverFileChip(path);
+      await waitFor(() => expect(reads.some(([read]) => read === path)).toBe(true));
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      });
+      const forPath = reads.filter(([read]) => read === path);
+      // Metadata only: a size read with no automatic project, never contents or a thumbnail.
+      expect(forPath.every(([, bytes, project]) => bytes === 0 && project === undefined)).toBe(true);
+      expect(peek.textContent).not.toContain("Secret plan");
+    },
+  );
+
+  it("a genuinely project-scoped comment keeps its authorized automatic preview", async () => {
+    const thread = await openCommentThread({ kind: "task", v: 1, taskId: "a1" });
+    await appendComment(thread.id, { kind: "note", body: `see ${NOTES} please` });
+    render(<Bridge><CommentThreads subject={task} delivery={null} presentation="card" /></Bridge>);
+    const peek = await hoverFileChip(NOTES);
+    await waitFor(() => expect(reads.some(([read, bytes, project]) => read === NOTES && bytes > 0 && project === "p1")).toBe(true));
+    await waitFor(() => expect(peek.textContent).toContain("Secret plan"));
   });
 });
 

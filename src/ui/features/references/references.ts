@@ -70,6 +70,14 @@ export type ReferenceScope = Readonly<{
   gateway?: string;
   projectId?: string;
   links?: readonly ReferenceScopeLink[];
+  /**
+   * Lookup only (T-968): the agent links a surface that owns no project (a
+   * projectless comment thread) may resolve @mentions against, with the
+   * project they are stored in. Never project authority: it sets no
+   * `projectId`, so file chips stay metadata-only (T-312) and tickets,
+   * channels and messages do not resolve through it.
+   */
+  agentLinks?: Readonly<{ projectId: string; links: readonly ReferenceScopeLink[] }>;
 }>;
 
 /** One of the project's runtime links (C35), as stored: who stamped it, what it names, on which source. */

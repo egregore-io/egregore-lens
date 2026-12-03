@@ -409,7 +409,10 @@ function CommentHintMark({ icon: Icon, label }: { icon: LucideIcon; label: strin
  * (a file outside every project) reads its @mentions against these links
  * only (T-968, TH-364; Bob's hold on bce2946f): a linked agent is the chat's
  * agent chip with its peek, while any other agent, a channel or a message id
- * stays text. Never a Gateway scope, so no channel or message reads.
+ * stays text. Never a Gateway scope, so no channel or message reads, and
+ * never the project's authority: the links ride `agentLinks` with no
+ * `projectId`, so a file path here stays metadata-only until Expand (Bob's
+ * hold on 13f1aa61), as in any projectless context.
  */
 export type CommentLinkedAgents = Readonly<{ projectId: string; agents: readonly CommentRecipientInput[] }>;
 const CommentLinkedAgentsContext = createContext<CommentLinkedAgents | null>(null);
@@ -418,10 +421,12 @@ export const CommentLinkedAgentsProvider = CommentLinkedAgentsContext.Provider;
 function LinkedAgentsScope({ linked, children }: { linked: CommentLinkedAgents; children: ReactNode }) {
   const project = useProjectReferenceScope(linked.projectId);
   const value = useMemo<ReferenceScopeValue | null>(() => project ? {
-    projectId: linked.projectId,
-    links: (project.links ?? []).filter((link) => linked.agents.some((agent) =>
-      agent.projectId === linked.projectId && agent.kind === link.kind && agent.source === link.source &&
-      agent.targetId === link.targetId)),
+    agentLinks: {
+      projectId: linked.projectId,
+      links: (project.links ?? []).filter((link) => linked.agents.some((agent) =>
+        agent.projectId === linked.projectId && agent.kind === link.kind && agent.source === link.source &&
+        agent.targetId === link.targetId)),
+    },
   } : null, [linked, project]);
   return <ReferenceScope value={value}><ProjectFleetLanes projectId={null}>{children}</ProjectFleetLanes></ReferenceScope>;
 }

@@ -119,6 +119,27 @@ describe("declared reference kinds", () => {
     })]);
   });
 
+  it("hands an owner only its own lookup-only agent links, and never a project id with them (T-968)", async () => {
+    const seen: unknown[] = [];
+    await activate(manifest([AGENT]), plugin((ctx) => refs(ctx).bind("agent", {
+      index: (scope: unknown) => { seen.push(scope); return null; },
+      confirm: () => null,
+    })));
+    const ref = referenceFor("@trisha")!;
+    resolveScopedReference(ref, {
+      agentLinks: {
+        projectId: "p1",
+        links: [
+          { provider: PLUGIN_ID, kind: "nexus-agent", source: "http://g", targetId: "a_trisha" },
+          { provider: "lens.other", kind: "nexus-agent", source: "http://g", targetId: "a_foreign" },
+        ],
+      },
+    });
+    expect(seen.at(-1)).toEqual({
+      agentLinks: { projectId: "p1", links: [{ provider: PLUGIN_ID, kind: "nexus-agent", source: "http://g", targetId: "a_trisha" }] },
+    });
+  });
+
   it("refuses params that are not plain values, and opens nothing", async () => {
     await activate(manifest([AGENT]), plugin((ctx) => refs(ctx).bind("agent", owner(() => ({ target: { nested: true } })))));
     const ref = referenceFor("@trisha")!;

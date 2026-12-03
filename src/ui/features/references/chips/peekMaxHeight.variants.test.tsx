@@ -36,7 +36,15 @@ beforeEach(() => {
     if (ref === "D-9") return { ref, kind: "decision", decision };
     throw new Error("reference not found");
   });
-  installLensRuntime(createTestRuntime({ projects: { lookupRef } } as never));
+  const readFile = vi.fn(async (path: string, _cwd?: string | null, maxBytes?: number | null) => ({
+    path, size_bytes: 9000, binary: false, automatic_preview: true,
+    // The peek shows up to five lines of up to 400 characters: give it the most.
+    contents: maxBytes ? Array.from({ length: 200 }, (_, index) => `const line${index + 1} = "${"x".repeat(380)}";`).join("\n") : "",
+  }));
+  installLensRuntime(createTestRuntime({
+    projects: { lookupRef },
+    workspace: { getUserHomePath: async () => "/home/u", readFile, openDefaultApplication: vi.fn(async () => undefined) },
+  } as never));
 });
 
 afterEach(async () => {
@@ -77,6 +85,49 @@ describe("ticket peek", () => {
       return panel!;
     });
     expect(head.contains(form)).toBe(false);
+  });
+});
+
+describe("quick actions stay in the fixed foot (A-107)", () => {
+  it("a long ticket's Open and Open in rail sit in the foot, not the scrolling body", async () => {
+    const order: string[] = [];
+    const openMain = vi.fn(() => order.push("openMain"));
+    const openRail = vi.fn(() => order.push("openRail"));
+    const onClose = vi.fn(() => order.push("close"));
+    render(<PeekCard target={{ kind: "ticket", alias: "T-842" }} actions={{ openMain, openRail }} expanded onExpand={() => {}} onClose={onClose} />);
+    await screen.findByText("Peeks have a maximum height");
+    const { body, foot } = parts();
+    expect(body.textContent).toContain("Paragraph 80");
+    const open = screen.getByRole("button", { name: "Open" });
+    const rail = screen.getByRole("button", { name: "Open in rail" });
+    const row = screen.getByTestId("ticket-peek-actions");
+    for (const node of [row, open, rail]) {
+      expect(foot.contains(node)).toBe(true);
+      expect(body.contains(node)).toBe(false);
+    }
+    fireEvent.click(open);
+    fireEvent.click(rail);
+    expect(order).toEqual(["close", "openMain", "close", "openRail"]);
+  });
+
+  it("a long file's Open in app, Open external and Copy path sit in the foot, with one Open in app", async () => {
+    const open = vi.fn();
+    render(<PeekCard target={{ kind: "file", path: "/home/u/proj/src/long.ts" }} actions={{ open }} expanded onExpand={() => {}} onClose={() => {}} />);
+    await waitFor(() => expect(document.querySelector(".lens-peek-code, .lens-peek-shell-body pre, .lens-peek-shell-body code")).toBeTruthy());
+    const { body, foot } = parts();
+    expect(body.textContent).toContain("line5");
+    const row = screen.getByTestId("file-peek-actions");
+    const buttons = [
+      screen.getByRole("button", { name: "Open in app" }),
+      screen.getByRole("button", { name: "Open external" }),
+      screen.getByRole("button", { name: "Copy path" }),
+    ];
+    for (const node of [row, ...buttons]) {
+      expect(foot.contains(node)).toBe(true);
+      expect(body.contains(node)).toBe(false);
+    }
+    expect(screen.getAllByRole("button", { name: /^Open in app/ })).toHaveLength(1);
+    expect(body.querySelectorAll("button").length).toBe(0);
   });
 });
 

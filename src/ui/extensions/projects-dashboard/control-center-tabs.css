@@ -135,10 +135,24 @@
     font-size: var(--lens-text-sm);
   }
 
+  /* Four tiles: one row of four, two by two in a narrow pane (never three
+     and one), one column when very narrow. */
   .lens-glance-tiles {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr));
+    grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: var(--lens-space-3);
+  }
+
+  @container projects-dashboard (max-width: 860px) {
+    .lens-glance-tiles {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+
+  @container projects-dashboard (max-width: 420px) {
+    .lens-glance-tiles {
+      grid-template-columns: minmax(0, 1fr);
+    }
   }
 
   .lens-glance-tile {

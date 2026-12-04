@@ -248,14 +248,17 @@ export function PeerLinksView({
   }
   const usedLookupExpired = createdUsed && usedSeenRef.current !== null &&
     Date.now() - usedSeenRef.current.at > USED_INVITE_RECONCILE_MS;
-  // Unchanged polls do not re-render, so the poll itself re-renders once the lookup ends.
-  const [, setUsedLookupDeadline] = useState(0);
-  const usedLookupPendingRef = useRef(false);
-  usedLookupPendingRef.current = createdUsed && !witnessedLink && !usedLookupExpired;
+  // Unchanged polls do not re-render; each poll re-renders once so the time-based bounds above
+  // (the used lookup and an unread receipt's expiry) are re-evaluated for this invite alone.
+  const [, setPollRender] = useState(0);
   const resultOpen = Boolean(
     scopeReady && createdInvite && modal?.kind === "add" && modal.tab === "create");
+  // An unread receipt (the invite list can fail independently of links) is bounded by the
+  // invite's own expiry; it never keeps a background loop alive by itself.
   const resultUnfinished = resultOpen && !witnessedLink && !usedLookupExpired &&
-    (!createdReceipt || createdUsed || isInviteActive(createdReceipt));
+    (createdReceipt
+      ? createdUsed || isInviteActive(createdReceipt)
+      : Boolean(createdInvite && createdInvite.invite.expiresAt > Date.now()));
   const shouldPoll = scopeReady && (visibleInvites.length > 0 || resultUnfinished);
   useEffect(() => {
     if (!shouldPoll) return;
@@ -265,17 +268,14 @@ export function PeerLinksView({
     let timer: ReturnType<typeof setTimeout> | undefined;
     const tick = async () => {
       if (stopped) return;
-      const seen = usedSeenRef.current;
-      if (usedLookupPendingRef.current && seen && Date.now() - seen.at > USED_INVITE_RECONCILE_MS) {
-        setUsedLookupDeadline((n) => n + 1);
-        return;
-      }
       try {
         await refresh();
       } catch {
         // usePeerLinks surfaces its own read errors; keep polling while still needed.
       }
-      if (!stopped) timer = setTimeout(() => void tick(), PENDING_INVITE_REFRESH_MS);
+      if (stopped) return;
+      setPollRender((n) => n + 1);
+      timer = setTimeout(() => void tick(), PENDING_INVITE_REFRESH_MS);
     };
     timer = setTimeout(() => void tick(), PENDING_INVITE_REFRESH_MS);
     return () => {

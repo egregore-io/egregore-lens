@@ -336,4 +336,83 @@ describe("T-1002 Talk invites from Lens", () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(12_000); });
     expect(invoke.mock.calls.filter(([verb]) => verb === "links_list").length).toBe(settled);
   });
+
+  it("times out one used invite's lookup without stopping polls another active invite needs", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { ui, invoke } = setup();
+    const expiresAt = Date.now() + 60 * 60_000;
+    const live = { aUsed: false, bUsed: false, links: [] as PeerLink[] };
+    invoke.mockImplementation((verb: string): Promise<unknown> => {
+      if (verb === "links_list") return Promise.resolve({ node: "pop-os", links: live.links });
+      if (verb === "link_invites_list") {
+        return Promise.resolve({ node: "pop-os", invites: [
+          { inviteId: "inv_a", node: live.aUsed ? "gone" : "*", mode: "talk", expiresAt, createdAt: 1000, grants: [],
+            ...(live.aUsed ? { consumedAt: REDEEMED_AT } : {}) },
+          { inviteId: "inv_b", node: live.bUsed ? "beta" : "*", mode: "talk", expiresAt, createdAt: 1100, grants: [],
+            ...(live.bUsed ? { consumedAt: REDEEMED_AT + 100_000 } : {}) },
+        ] });
+      }
+      if (verb === "link_invite_create") {
+        return Promise.resolve({
+          invite: { inviteId: "inv_a", node: "*", mode: "talk", expiresAt, createdAt: 1000, grants: [] },
+          token: "nxinv_1234567890abcdef", inviteCode: "nxinvite_a",
+        });
+      }
+      return Promise.resolve({ ok: true });
+    });
+    render(<PeerLinksView ui={ui} onBack={vi.fn()} />);
+    await waitFor(() => expect(screen.getByTestId("nexus-links-open-add")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("nexus-links-open-add"));
+    fireEvent.click(screen.getByTestId("nexus-links-create-submit"));
+    await waitFor(() => expect(screen.getByTestId("nexus-links-invite-code")).toBeTruthy());
+
+    live.aUsed = true; // A's exact link never appears (removed)
+    for (let step = 0; step < 24; step += 1) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
+    }
+    const used = screen.getByTestId("nexus-links-invite-used").textContent ?? "";
+    expect(used).toContain("Used.");
+    expect(used).not.toContain("Waiting");
+
+    // B is still active: polling continues, and B's machine appears once B is redeemed.
+    live.bUsed = true;
+    live.links = [talkLink("beta", REDEEMED_AT + 100_000)];
+    const before = invoke.mock.calls.filter(([verb]) => verb === "links_list").length;
+    for (let step = 0; step < 2; step += 1) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
+    }
+    expect(invoke.mock.calls.filter(([verb]) => verb === "links_list").length).toBeGreaterThan(before);
+    fireEvent.click(screen.getByText("Done"));
+    await waitFor(() => expect(screen.getByTestId("nexus-link-card-beta")).toBeTruthy());
+  });
+
+  it("an unreadable invite list keeps the open result polling only until the invite expires", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { ui, invoke } = setup();
+    const expiresAt = Date.now() + 20_000;
+    invoke.mockImplementation((verb: string): Promise<unknown> => {
+      if (verb === "links_list") return Promise.resolve({ node: "pop-os", links: [] });
+      if (verb === "link_invites_list") return Promise.reject(new Error("invite list unavailable"));
+      if (verb === "link_invite_create") {
+        return Promise.resolve({
+          invite: { inviteId: "inv_x", node: "*", mode: "talk", expiresAt, createdAt: 1000, grants: [] },
+          token: "nxinv_1234567890abcdef", inviteCode: "nxinvite_x",
+        });
+      }
+      return Promise.resolve({ ok: true });
+    });
+    render(<PeerLinksView ui={ui} onBack={vi.fn()} />);
+    await waitFor(() => expect(screen.getByTestId("nexus-links-open-add")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("nexus-links-open-add"));
+    fireEvent.click(screen.getByTestId("nexus-links-create-submit"));
+    await waitFor(() => expect(screen.getByTestId("nexus-links-invite-code")).toBeTruthy());
+    for (let step = 0; step < 10; step += 1) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
+    }
+    const settled = invoke.mock.calls.filter(([verb]) => verb === "links_list").length;
+    for (let step = 0; step < 4; step += 1) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
+    }
+    expect(invoke.mock.calls.filter(([verb]) => verb === "links_list").length).toBe(settled);
+  });
 });

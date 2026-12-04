@@ -161,4 +161,123 @@ describe("T-1002 Talk invites from Lens", () => {
     fireEvent.click(screen.getByText("Done"));
     await waitFor(() => expect(screen.getByTestId("nexus-link-card-box")).toBeTruthy());
   });
+
+  it("never offers a token-only Talk result as a code: it withdraws it and recovers with a reachable URL", async () => {
+    const { ui, invoke } = setup();
+    const expiresAt = Date.now() + 15 * 60_000;
+    invoke.mockImplementation((verb: string, args?: Record<string, unknown>): Promise<unknown> => {
+      if (verb === "links_list") return Promise.resolve({ node: "pop-os", links: [] });
+      if (verb === "link_invites_list") return Promise.resolve({ node: "pop-os", invites: [] });
+      if (verb === "link_invite_create") {
+        const invite = { inviteId: args?.publicUrl ? "inv_2" : "inv_1", node: "*", mode: "talk", expiresAt, createdAt: 1000, grants: [] };
+        return Promise.resolve(args?.publicUrl
+          ? { invite, token: "nxinv_1234567890abcdef", inviteCode: "nxinvite_with_url" }
+          : { invite, token: "nxinv_1234567890abcdef" });
+      }
+      return Promise.resolve({ ok: true });
+    });
+    render(<PeerLinksView ui={ui} onBack={vi.fn()} />);
+    await waitFor(() => expect(screen.getByTestId("nexus-links-open-add")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("nexus-links-open-add"));
+    fireEvent.click(screen.getByTestId("nexus-links-create-submit"));
+
+    await waitFor(() => expect(screen.getAllByRole("alert").some((el) =>
+      (el.textContent ?? "").includes("Reachable Gateway URL"))).toBe(true));
+    expect(invoke).toHaveBeenCalledWith("link_invite_revoke", { expectedGatewayUrl: GATEWAY, inviteId: "inv_1" });
+    expect(screen.queryByTestId("nexus-links-created-invite")).toBeNull();
+    expect(screen.queryByTestId("nexus-links-invite-token")).toBeNull();
+    expect(document.body.textContent).not.toContain("Enter URL and pairing token manually");
+
+    fireEvent.change(screen.getByPlaceholderText("e.g. http://100.64.0.10:8795"), {
+      target: { value: "http://100.64.0.10:4100" },
+    });
+    fireEvent.click(screen.getByTestId("nexus-links-create-submit"));
+    await waitFor(() => expect(screen.getByTestId("nexus-links-invite-code").textContent).toBe("nxinvite_with_url"));
+    expect(invoke.mock.calls.filter(([verb]) => verb === "link_invite_create").at(-1)?.[1])
+      .toMatchObject({ mode: "talk", publicUrl: "http://100.64.0.10:4100" });
+  });
+
+  it("keeps honest manual instructions for a token-only My machine invite", async () => {
+    const { ui, invoke } = setup();
+    invoke.mockImplementation((verb: string): Promise<unknown> => {
+      if (verb === "links_list") return Promise.resolve({ node: "pop-os", links: [] });
+      if (verb === "link_invites_list") return Promise.resolve({ node: "pop-os", invites: [] });
+      if (verb === "link_invite_create") {
+        return Promise.resolve({
+          invite: { inviteId: "inv_o", node: "laptop", mode: "owner", expiresAt: Date.now() + 60_000, createdAt: 1000, grants: [] },
+          token: "nxinv_ownertoken12345",
+        });
+      }
+      return Promise.resolve({ ok: true });
+    });
+    render(<PeerLinksView ui={ui} onBack={vi.fn()} />);
+    await waitFor(() => expect(screen.getByTestId("nexus-links-open-add")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("nexus-links-open-add"));
+    fireEvent.click(screen.getByTestId("nexus-links-invite-mode-owner"));
+    fireEvent.change(screen.getByTestId("nexus-links-invite-node"), { target: { value: "laptop" } });
+    fireEvent.click(screen.getByTestId("nexus-links-create-submit"));
+    await waitFor(() => expect(screen.getByTestId("nexus-links-invite-token").textContent).toBe("nxinv_ownertoken12345"));
+    const help = screen.getByTestId("nexus-links-manual-token-help").textContent ?? "";
+    expect(help).toContain("not an invite code");
+    expect(help).toContain("Enter URL and pairing token manually");
+    expect(help).toContain("pop-os");
+  });
+
+  it("serializes background reads: a read held past two ticks still publishes Used and the machine, without overlap", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { ui, invoke, state } = setup();
+    const base = invoke.getMockImplementation()!;
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let hold: (() => void) | null = null;
+    let holdNext = false;
+    invoke.mockImplementation((verb: string, args?: Record<string, unknown>): Promise<unknown> => {
+      if (verb !== "links_list") return base(verb, args);
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      const done = () => { inFlight -= 1; };
+      if (holdNext) {
+        holdNext = false;
+        return new Promise((resolve) => {
+          hold = () => { done(); resolve(base(verb, args)); };
+        });
+      }
+      return (base(verb, args) as Promise<unknown>).finally(done);
+    });
+    render(<PeerLinksView ui={ui} onBack={vi.fn()} />);
+    await waitFor(() => expect(screen.getByTestId("nexus-links-open-add")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("nexus-links-open-add"));
+    fireEvent.click(screen.getByTestId("nexus-links-create-submit"));
+    await waitFor(() => expect(screen.getByTestId("nexus-links-invite-code")).toBeTruthy());
+
+    state.consumed = true;
+    state.links = [talkLink("box")];
+    holdNext = true;
+    await act(async () => { await vi.advanceTimersByTimeAsync(3_200); });
+    expect(hold).not.toBeNull();
+    const callsWhileHeld = invoke.mock.calls.filter(([verb]) => verb === "links_list").length;
+    await act(async () => { await vi.advanceTimersByTimeAsync(7_000); });
+    expect(invoke.mock.calls.filter(([verb]) => verb === "links_list").length).toBe(callsWhileHeld);
+    await act(async () => { hold!(); await Promise.resolve(); });
+    await waitFor(() => expect(screen.getByTestId("nexus-links-invite-used").textContent).toContain("box"));
+    expect(maxInFlight).toBe(1);
+  });
+
+  it("starts no more background reads once the result is closed and no invite is active", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { ui, invoke, state } = setup();
+    render(<PeerLinksView ui={ui} onBack={vi.fn()} />);
+    await waitFor(() => expect(screen.getByTestId("nexus-links-open-add")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("nexus-links-open-add"));
+    fireEvent.click(screen.getByTestId("nexus-links-create-submit"));
+    await waitFor(() => expect(screen.getByTestId("nexus-links-invite-code")).toBeTruthy());
+    state.consumed = true;
+    await act(async () => { await vi.advanceTimersByTimeAsync(3_500); });
+    await waitFor(() => expect(screen.getByTestId("nexus-links-invite-used")).toBeTruthy());
+    fireEvent.click(screen.getByText("Done"));
+    const settled = invoke.mock.calls.filter(([verb]) => verb === "links_list").length;
+    await act(async () => { await vi.advanceTimersByTimeAsync(12_000); });
+    expect(invoke.mock.calls.filter(([verb]) => verb === "links_list").length).toBe(settled);
+  });
 });
+

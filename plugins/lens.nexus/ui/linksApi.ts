@@ -267,7 +267,9 @@ export function decodePeerInviteCode(
   const node = typeof obj.node === "string" ? obj.node.trim().toLowerCase() : "";
   const url = typeof obj.url === "string" ? obj.url.trim() : "";
   const token = typeof obj.token === "string" ? obj.token.trim() : "";
-  const mode: PeerLinkMode = obj.mode === "owner" ? "owner" : obj.mode === "talk" ? "talk" : "talk";
+  // The Gateway's schema defaults a missing mode to Talk; any other explicit mode is unsupported.
+  if (obj.mode !== undefined && obj.mode !== "owner" && obj.mode !== "talk") return malformed;
+  const mode: PeerLinkMode = obj.mode === "owner" ? "owner" : "talk";
   const owner = typeof obj.owner === "string" && obj.owner.trim() ? obj.owner.trim() : undefined;
   const fingerprint =
     typeof obj.fingerprint === "string" && obj.fingerprint.trim()

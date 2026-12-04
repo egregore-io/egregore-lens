@@ -19,8 +19,6 @@ from lens_nexus_plugin.backend import NexusBackend
 from lens_nexus_plugin.bridge_models import (
     NexusLinkAcceptArgs,
     NexusLinkAcceptPreviewArgs,
-    NexusLinkGrantRevokeArgs,
-    NexusLinkGrantUpsertArgs,
     NexusLinkInviteCreateArgs,
     NexusLinkInviteRevokeArgs,
     NexusLinkNodeArgs,
@@ -362,32 +360,10 @@ async def test_peer_links_backend_commands_cover_full_api_and_501():
     )
     assert accepted.link.node == "peerbox"
 
-    grants = await backend.link_grants_list(
-        NexusLinkNodeArgs(expectedGatewayUrl=gateway, node="laptop"), handle
-    )
-    assert len(grants.grants) == 1 and grants.grants[0].subject_id == "a_ada"
+    # T-1000: peer grants were retired in Nexus 0.2.2; Lens no longer exposes grant commands.
+    for retired in ("link_grants_list", "link_grant_upsert", "link_grant_revoke", "link_grants_revoke_all"):
+        assert not hasattr(backend, retired)
 
-    granted = await backend.link_grant_upsert(
-        NexusLinkGrantUpsertArgs(
-            expectedGatewayUrl=gateway,
-            node="laptop",
-            subjectKind="agent",
-            subjectId="a_bob",
-            capabilities=["session.read", "dm"],
-        ),
-        handle,
-    )
-    assert granted.grant.subject_id == "a_bob"
-
-    await backend.link_grant_revoke(
-        NexusLinkGrantRevokeArgs(
-            expectedGatewayUrl=gateway,
-            node="laptop",
-            subjectKind="agent",
-            subjectId="a_ada",
-        ),
-        handle,
-    )
     threads = await backend.link_threads_list(
         NexusLinkNodeArgs(expectedGatewayUrl=gateway, node="laptop"), handle
     )
@@ -689,11 +665,6 @@ async def test_talk_only_endpoints_preview_approval_presence_and_hitl_status():
         NexusLinkNodeArgs(expectedGatewayUrl=gateway, node="dana-desktop"), handle
     )
     assert refused.link.approval_state == "refused"
-
-    revoked = await backend.link_grants_revoke_all(
-        NexusLinkNodeArgs(expectedGatewayUrl=gateway, node="dana-desktop"), handle
-    )
-    assert revoked.revoked_count == 3
 
     presence = await backend.session_presence(
         NexusSessionPresenceArgs(

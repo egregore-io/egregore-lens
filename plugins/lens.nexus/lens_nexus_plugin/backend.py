@@ -151,11 +151,6 @@ from lens_nexus_plugin.bridge_models import (
     NexusLinkInviteRevokeArgs,
     NexusLinkAcceptPreviewArgs,
     NexusLinkAcceptArgs,
-    NexusLinkGrantsListResult,
-    NexusLinkGrantUpsertArgs,
-    NexusLinkGrantUpsertResult,
-    NexusLinkGrantRevokeArgs,
-    NexusLinkGrantsRevokeAllResult,
     NexusLinkThreadsListResult,
     NexusLinkThreadArgs,
     NexusSessionPresenceArgs,
@@ -1852,24 +1847,26 @@ class NexusBackend:
                     raise PluginCommandError("Gateway control HTTP scope changed before dispatch", kind="user")
             async def check_response(response):
                 await self._check_control_scope(scope, bearer)
-                if response.status_code in (401, 403):
-                    if response.status_code == 401:
-                        self._reject_control_auth(response.status_code)
-                    if (
-                        response.status_code == 403
-                        and response.request is not None
-                        and response.request.url.path.startswith("/api/v1/links")
-                    ):
-                        error = PluginCommandError(
-                            "Gateway link administration unavailable: HTTP 403",
-                            kind="auth",
-                        )
-                        error.status_code = 403
-                        raise error
-                    # A route-scope denial does not revoke an otherwise valid
-                    # credential (administrative scopes are deliberately absent).
+                if response.status_code == 401:
+                    self._reject_control_auth(response.status_code)
                     raise PluginCommandError(
                         f"Gateway control request unavailable: HTTP {response.status_code}", kind="user")
+                if response.status_code == 403:
+                    # T-1000: a 403 can be the Gateway's (or a linked peer's)
+                    # typed refusal. Keep its code and message so callers show
+                    # the real reason instead of a bare status.
+                    await response.aread()
+                    await self._check_control_scope(scope, bearer)
+                    if (
+                        response.request is not None
+                        and response.request.url.path.startswith("/api/v1/links")
+                    ):
+                        raise _control_refusal(
+                            "Gateway link administration unavailable", response, kind="auth")
+                    # A route-scope denial does not revoke an otherwise valid
+                    # credential (administrative scopes are deliberately absent).
+                    raise _control_refusal(
+                        "Gateway control request unavailable", response, kind="user")
                 # Headers alone are not acceptance: the body can suspend while
                 # source/auth changes. Buffer before the final ownership check.
                 await response.aread()
@@ -6507,55 +6504,6 @@ class NexusBackend:
             self._raise_link_error(error)
         return NexusLinkUpsertResult.model_validate(result.model_dump(by_alias=True))
 
-    async def link_grants_list(
-        self, body: NexusLinkNodeArgs, app_handle: "AppHandle"
-    ) -> NexusLinkGrantsListResult:
-        client = await self._link_client(body.expected_gateway_url)
-        try:
-            page = await client.links.list_grants(body.node)
-        except (NexusError, PluginCommandError) as error:
-            self._raise_link_error(error)
-        return NexusLinkGrantsListResult.model_validate(page.model_dump(by_alias=True))
-
-    async def link_grant_upsert(
-        self, body: NexusLinkGrantUpsertArgs, app_handle: "AppHandle"
-    ) -> NexusLinkGrantUpsertResult:
-        client = await self._link_client(body.expected_gateway_url)
-        try:
-            result = await client.links.upsert_grant(
-                body.node,
-                subject_kind=body.subject_kind,
-                subject_id=body.subject_id,
-                capabilities=body.capabilities,
-            )
-        except (NexusError, PluginCommandError) as error:
-            self._raise_link_error(error)
-        return NexusLinkGrantUpsertResult.model_validate(result.model_dump(by_alias=True))
-
-    async def link_grant_revoke(
-        self, body: NexusLinkGrantRevokeArgs, app_handle: "AppHandle"
-    ) -> NexusOkResult:
-        client = await self._link_client(body.expected_gateway_url)
-        try:
-            await client.links.revoke_grant(
-                body.node,
-                subject_kind=body.subject_kind,
-                subject_id=body.subject_id,
-            )
-        except (NexusError, PluginCommandError) as error:
-            self._raise_link_error(error)
-        return NexusOkResult()
-
-    async def link_grants_revoke_all(
-        self, body: NexusLinkNodeArgs, app_handle: "AppHandle"
-    ) -> NexusLinkGrantsRevokeAllResult:
-        client = await self._link_client(body.expected_gateway_url)
-        try:
-            result = await client.links.revoke_all_grants(body.node)
-        except (NexusError, PluginCommandError) as error:
-            self._raise_link_error(error)
-        return NexusLinkGrantsRevokeAllResult.model_validate(result.model_dump(by_alias=True))
-
     async def link_threads_list(
         self, body: NexusLinkNodeArgs, app_handle: "AppHandle"
     ) -> NexusLinkThreadsListResult:
@@ -6775,6 +6723,34 @@ def _dm_outcome_for_error(error: PluginCommandError | NexusUpstreamError) -> Nex
     )
 
 
+def _control_refusal(prefix: str, response: httpx.Response, *, kind: str) -> PluginCommandError:
+    """A control-lane 403 with the Gateway's typed reason attached (T-1000).
+
+    Only the Gateway's typed envelope {"error": {"code", "message"}} is shown;
+    any other body (free text, a bare error string) is never echoed."""
+    text = response.text
+    detail = parse_gateway_error(text)
+    typed = False
+    try:
+        envelope = json.loads(text)
+        error_obj = envelope.get("error") if isinstance(envelope, dict) else None
+        typed = isinstance(error_obj, dict) and bool(detail.code) and bool(detail.message)
+    except ValueError:
+        typed = False
+    reason = " ".join((detail.message or "").split())[:300] if typed else ""
+    message = f"{prefix}: HTTP {response.status_code}"
+    if reason:
+        message = f"{message}: {reason}"
+    error = PluginCommandError(message, kind=kind)
+    error.status_code = response.status_code
+    if typed:
+        error.error_code = detail.code
+        error.error_message = reason
+        error.error_name = detail.name
+        error.thread_id = detail.thread_id
+    return error
+
+
 def _gateway_http_error(path: str, response: httpx.Response) -> PluginCommandError:
     text = response.text
     detail = parse_gateway_error(text)
@@ -6960,10 +6936,6 @@ def register(host: BackendHost) -> None:
     host.command(backend.link_invite_revoke)
     host.command(backend.link_accept_preview)
     host.command(backend.link_accept)
-    host.command(backend.link_grants_list)
-    host.command(backend.link_grant_upsert)
-    host.command(backend.link_grant_revoke)
-    host.command(backend.link_grants_revoke_all)
     host.command(backend.link_threads_list)
     host.command(backend.link_thread_share)
     host.command(backend.link_thread_unshare)

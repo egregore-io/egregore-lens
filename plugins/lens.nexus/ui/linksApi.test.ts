@@ -539,9 +539,6 @@ describe("usePeerLinks", () => {
       if (verb === "link_invites_list") {
         return Promise.resolve({ node: "workstation", invites: [] });
       }
-      if (verb === "link_grants_list") {
-        return Promise.resolve({ node: "laptop", grants: [] });
-      }
       if (verb === "link_threads_list") {
         return Promise.resolve({ node: "laptop", threads: [] });
       }
@@ -577,6 +574,9 @@ describe("usePeerLinks", () => {
     await waitFor(() => {
       expect(screen.getByTestId("links-state").textContent).toBe("laptop:talk");
     });
+    // T-1000: a Talk link refresh lists shared threads only; peer grants are retired (410).
+    expect(invoke.mock.calls.some(([v]) => v === "link_threads_list")).toBe(true);
+    expect(invoke.mock.calls.some(([v]) => String(v).startsWith("link_grant"))).toBe(false);
 
     // Late resolution of scope A's links_list must be discarded and not overwrite scope B.
     resolveLinksA({

@@ -443,7 +443,7 @@ describe("@agent jobRole & authRole metadata projection", () => {
       }),
     );
     const entry = state.agent.index({ gateway: G })!.get("nel")!;
-    expect(entry).toEqual({ id: `${G}\na_nel\ns_nel`, label: "nel", jobRole: "builder-ui" });
+    expect(entry).toEqual({ id: `${G}\na_nel\ns_nel\n`, label: "nel", jobRole: "builder-ui" });
 
     const peek = await (
       state.agent as Owner & {

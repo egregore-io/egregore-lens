@@ -37,6 +37,8 @@ function harness() {
     loginGate: null as Promise<void> | null,
     // The generation the login reply captured (independent of the published status); null = same as status.
     loginGeneration: null as string | null,
+    // Each status request takes (and waits on) the next gate, if any.
+    statusGates: [] as Promise<void>[],
   };
   const earlierCalls: HistoryArgs[] = [];
   const page = () => ({ events: state.revisions.map(savedRow), head: { root_id: "file", revision: Math.max(...state.revisions) },
@@ -47,6 +49,10 @@ function harness() {
       const captured = state.loginGeneration ?? state.statusGeneration;
       if (state.loginGate) await state.loginGate;
       return { sourceGeneration: captured };
+    }
+    if (verb === "status") {
+      const gate = state.statusGates.shift();
+      if (gate) await gate;
     }
     if (verb === "status") return { configured: true, connected: true, gatewayUrl: binding.gateway, recordingMode: "gateway",
       localOperatorName: state.operator, localOperatorProject: state.project, sourceGeneration: state.statusGeneration };
@@ -522,3 +528,71 @@ it("a sign-in reply naming a stale generation is reconciled to the unchanged pub
   expect(rows(ui, key)).not.toContain("late-g2");
   release();
 }, 20_000);
+
+it("Bob's control 10: a superseded refresh (Auto reselects the same Gateway) never lets the stale g1 snapshot fence the signed-in g2", async () => {
+  const { state, push, ui } = make();
+  const { key, release } = await hydrate(ui);
+  state.loginGeneration = "g2";
+  let releaseFirst!: () => void;
+  let releaseReplacement!: () => void;
+  state.statusGates.push(new Promise<void>((resolve) => { releaseFirst = resolve; }));
+  state.statusGates.push(new Promise<void>((resolve) => { releaseReplacement = resolve; }));
+  // The reply establishes g2; the sign-in's own status refresh is held.
+  const login = ui.completeFirstBoot("operator", "test-only");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  // Auto is selected: same effective Gateway, but the source epoch advances and a replacement
+  // refresh starts (held). The connected g1 status stays in the snapshot.
+  ui.store.noteAuthorityChange();
+  const replacement = ui.store.refresh();
+  // The first refresh finishes under the retired epoch and publishes nothing.
+  releaseFirst();
+  await expect(login).resolves.toBeNull();
+  expect(ui.store.getSnapshot().status?.sourceGeneration).toBe("g1");
+  // The replacement publishes the legitimate g2: it is admitted, and g2 reads and pushes work.
+  state.statusGeneration = "g2";
+  state.observeGeneration = "g2";
+  releaseReplacement();
+  await replacement;
+  expect(ui.store.getSnapshot().status?.sourceGeneration).toBe("g2");
+  await ui.refreshSessionDelta("one", authority);
+  expect(rows(ui, key)).toEqual(expect.arrayContaining(["nexus-evidence:v1:1", "nexus-evidence:v1:3"]));
+  push({ id: "late-g1", text: "late under g1" }, "g1");
+  push({ id: "fresh-g2", text: "fresh under g2" }, "g2");
+  await vi.waitFor(() => expect(rows(ui, key)).toContain("fresh-g2"), { timeout: 4_000, interval: 25 });
+  expect(rows(ui, key)).not.toContain("late-g1");
+  release();
+}, 20_000);
+
+it("store proof for the sign-in: only a refresh started after the mark, published under the still-current epoch, proves a status", async () => {
+  const { state, ui } = make();
+  await ui.store.refresh();
+  // A cycle already in flight at the mark: a refresh requested after the mark joins it, and its
+  // publication (here g1) is not proof for the mark.
+  let releaseEarly!: () => void;
+  state.statusGates.push(new Promise<void>((resolve) => { releaseEarly = resolve; }));
+  const early = ui.store.refresh();
+  const mark = ui.store.refreshSequence();
+  const joined = ui.store.refresh();
+  expect(joined).toBe(early);
+  releaseEarly();
+  await early;
+  expect(ui.store.getSnapshot().status?.sourceGeneration).toBe("g1");
+  expect(ui.store.provedStatusSince(mark)).toBeNull();
+  // A refresh that starts after the mark proves its (unchanged or new) status.
+  state.statusGeneration = "g2";
+  await ui.store.refresh();
+  expect(ui.store.provedStatusSince(mark)?.sourceGeneration).toBe("g2");
+  // A refresh retired by an authority change (e.g. Auto reselecting the same Gateway) publishes
+  // nothing and proves nothing; an earlier proof no longer counts under the new epoch.
+  let releaseRetired!: () => void;
+  state.statusGates.push(new Promise<void>((resolve) => { releaseRetired = resolve; }));
+  const mark2 = ui.store.refreshSequence();
+  const retired = ui.store.refresh();
+  ui.store.noteAuthorityChange();
+  state.statusGeneration = "g3";
+  releaseRetired();
+  await retired;
+  expect(ui.store.provedStatusSince(mark2)).toBeNull();
+  expect(ui.store.provedStatusSince(mark)).toBeNull();
+  expect(ui.store.getSnapshot().status?.sourceGeneration).toBe("g2");
+});

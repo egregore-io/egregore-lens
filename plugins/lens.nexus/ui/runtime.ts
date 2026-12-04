@@ -2649,14 +2649,21 @@ export class NexusUi {
       this.notifyIdentity();
       // Login rotates the write credentials — status must re-evaluate
       // writeAuthenticated so sign-in affordances retire themselves.
+      const sinceReply = this.store.refreshSequence();
       await this.store.refresh();
-      // Reconcile from the final published status (T-967): the generation it proves is the
-      // current one, even when this refresh did not change it (a status published during the RPC
-      // may already have proved a generation newer than the reply's). Pushes stay blocked until the
-      // finally below clears the pending sign-in.
-      if (attempt === this.loginAttempt) {
-        const published = this.store.getSnapshot().status;
-        const proved = published?.connected === true ? published.sourceGeneration?.trim() ?? "" : "";
+      // T-967: reconcile only from a status PROVED after the reply: published with its own roster by
+      // a refresh that started after the reply, under the epoch still current (an unchanged status
+      // freshly revalidated counts). If that refresh joined an older cycle, run one more; a refresh
+      // retired or superseded (e.g. an Auto reselection of the same Gateway) proves nothing, and the
+      // snapshot it leaves behind is never used to admit or fence. Pushes stay blocked until the
+      // finally below clears the pending sign-in; later statuses still admit through the status path.
+      let provedStatus = attempt === this.loginAttempt ? this.store.provedStatusSince(sinceReply) : null;
+      if (provedStatus === null && attempt === this.loginAttempt && this.store.refreshSequence() === sinceReply) {
+        await this.store.refresh();
+        provedStatus = attempt === this.loginAttempt ? this.store.provedStatusSince(sinceReply) : null;
+      }
+      if (attempt === this.loginAttempt && provedStatus?.connected === true) {
+        const proved = provedStatus.sourceGeneration?.trim() ?? "";
         if (proved && !this.fencedGenerations.has(proved) && this.sessionSourceGeneration !== proved) {
           this.admitProvedGeneration(proved, [this.sessionSourceGeneration]);
         }

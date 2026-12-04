@@ -2206,3 +2206,67 @@ it("T-659: waitingRequestContext returns the full coalesced unkeyed reply", asyn
     { kind: "agent", text: fullReply },
   ]);
 });
+
+it("T-1003: a mid-turn live gap is filled from saved history once live has moved on to the next turn", async () => {
+  vi.useFakeTimers();
+  const tool = (id: string, name = "Bash") => ({ id, name, status: "completed", args: "{}", result: `${id} ok` });
+  const savedEvents = [
+    savedHookEvent(1, { kind: "user_input", data: { clientMessageId: "u-x", text: "yeah in lens I mean" } }, 10),
+    savedHookEvent(2, { kind: "tool_call", data: tool("tool-a") }, 11),
+    savedHookEvent(3, { kind: "tool_call", data: tool("tool-b") }, 12),
+    savedHookEvent(4, { kind: "tool_call", data: tool("tool-c") }, 13),
+    savedHookEvent(5, { kind: "text", data: { text: "Lens already has the start of this" } }, 14),
+    savedHookEvent(6, { kind: "turn_end", data: {} }, 15),
+    savedHookEvent(7, { kind: "user_input", data: { clientMessageId: "u-y", text: "in our build sometimes the chat doesnt update" } }, 20),
+    savedHookEvent(8, { kind: "tool_call", data: tool("tool-d") }, 21),
+  ];
+  // The connected live stream lost tool-c and the reply, then carried on with the next turn.
+  const { ui } = setupCustom({
+    memberAgent: "claude",
+    initialTail: {
+      live: true,
+      turnActive: true,
+      tailAgentSeen: true,
+      probedToolId: "tool-d",
+      tailHasProbedTool: true,
+      events: [
+        { id: "live-u-x", messageId: "u-x", role: "operator", when: 10, text: "yeah in lens I mean" },
+        { id: "tool:tool-a", role: "tool", when: 11, text: "", tool: tool("tool-a") },
+        { id: "tool:tool-b", role: "tool", when: 12, text: "", tool: tool("tool-b") },
+        { id: "live-u-y", messageId: "u-y", role: "operator", when: 20, text: "in our build sometimes the chat doesnt update" },
+        { id: "tool:tool-d", role: "tool", when: 21, text: "", tool: tool("tool-d") },
+      ],
+    },
+    initialTranscript: {
+      events: savedEvents,
+      head: { root_id: "file-trisha", revision: 8 },
+      cursors: { before: null, after: null },
+      has_before: false,
+      has_after: false,
+    },
+  });
+  await ui.store.refresh();
+  const release = ui.retainSessionObserver("trisha", authority.sessionId, authority);
+  try {
+    await ui.bootstrapSession("trisha", authority.sessionId, true, authority);
+    await vi.advanceTimersByTimeAsync(14_000);
+    const rows = ui.sessionConversationRows("trisha", "Earl", authority);
+    const order = rows.map((row) => row.tool ? `tool:${row.tool.id}` : row.body);
+    expect(order).toContain("tool:tool-c");
+    expect(order).toContain("Lens already has the start of this");
+    const at = (value: string) => order.indexOf(value);
+    expect(at("tool:tool-b")).toBeLessThan(at("tool:tool-c"));
+    expect(at("tool:tool-c")).toBeLessThan(at("Lens already has the start of this"));
+    expect(at("Lens already has the start of this")).toBeLessThan(at("in our build sometimes the chat doesnt update"));
+    expect(order.filter((value) => value === "tool:tool-c")).toHaveLength(1);
+    const contract = buildNexusChatContract({
+      chatPlane: createChatPlaneContract(), mode: "session", target: "trisha", operatorName: "Earl",
+      inFlight: false, onSubmit: async () => undefined, rows,
+    });
+    const rendered = JSON.stringify(contract.core.transcript.rows);
+    expect(rendered).toContain("Lens already has the start of this");
+    expect(rendered).toContain("tool-c");
+  } finally {
+    release();
+  }
+});

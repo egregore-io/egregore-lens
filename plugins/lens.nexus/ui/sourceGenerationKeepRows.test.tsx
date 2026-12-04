@@ -34,11 +34,16 @@ function harness() {
     earlier: null as null | ((args: HistoryArgs) => Promise<unknown>),
     cached: false,
     holdHistory: null as Promise<void> | null,
+    loginGate: null as Promise<void> | null,
   };
   const earlierCalls: HistoryArgs[] = [];
   const page = () => ({ events: state.revisions.map(savedRow), head: { root_id: "file", revision: Math.max(...state.revisions) },
     cursors: { before: { row_id: "b" }, after: { row_id: "a" } }, has_before: state.hasBefore, has_after: false, mode: "replace" });
   const invoke = vi.fn(async (verb: string, args?: HistoryArgs): Promise<unknown> => {
+    if (verb === "login") {
+      if (state.loginGate) await state.loginGate;
+      return { sourceGeneration: state.statusGeneration };
+    }
     if (verb === "status") return { configured: true, connected: true, gatewayUrl: binding.gateway, recordingMode: "gateway",
       localOperatorName: state.operator, localOperatorProject: state.project, sourceGeneration: state.statusGeneration };
     if (verb === "members") return { members: [{ name: "one", agentId: binding.agentId, sessionId: binding.sessionId, presence: "online", agent: "claude" }] };
@@ -345,5 +350,64 @@ it("Bob's control 6: g2 published under a different viewer; before the first g2 
   await vi.waitFor(() => expect(rows(ui, key)).toContain("fresh-g2"), { timeout: 4_000, interval: 25 });
   expect(rows(ui, key)).not.toContain("late-g1");
   expect(rows(ui, key)).not.toContain("late-g1-again");
+  release();
+}, 20_000);
+
+it("Bob's control 7: status-first g1 -> g2 for a different viewer, first g2 reread held: g1 pushes never land, a fresh g2 push does", async () => {
+  const { state, push, ui } = make();
+  const { key, release } = await hydrate(ui);
+  // No observe-first hold: the g2 status and roster (viewer B) publish before any g2 observe call.
+  let releaseReread!: () => void;
+  state.holdHistory = new Promise<void>((resolve) => { releaseReread = resolve; });
+  state.operator = "viewer-b";
+  state.statusGeneration = "g2";
+  state.observeGeneration = "g2";
+  await ui.store.refresh();
+  // The previous viewer's rows are gone at once.
+  for (const row of HELD) expect(rows(ui, key)).not.toContain(row);
+  // Before the held first g2 read completes: a delayed g1 push cannot land; a fresh g2 push can.
+  push({ id: "late-g1", text: "late under g1" }, "g1");
+  push({ id: "fresh-g2-early", text: "fresh under g2, before the reread" }, "g2");
+  await vi.waitFor(() => expect(rows(ui, key)).toContain("fresh-g2-early"), { timeout: 4_000, interval: 25 });
+  expect(rows(ui, key)).not.toContain("late-g1");
+  // The reread completes under g2; g1 still never lands, g2 still does.
+  releaseReread();
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  push({ id: "late-g1-again", text: "late under g1 again" }, "g1");
+  push({ id: "fresh-g2", text: "fresh under g2" }, "g2");
+  await vi.waitFor(() => expect(rows(ui, key)).toContain("fresh-g2"), { timeout: 4_000, interval: 25 });
+  expect(rows(ui, key)).not.toContain("late-g1");
+  expect(rows(ui, key)).not.toContain("late-g1-again");
+  release();
+}, 20_000);
+
+it("status-first g1 -> g2 for the SAME viewer admits g2 at the status: rows stay, g1 pushes are fenced, g2 pushes land", async () => {
+  const { state, push, ui } = make();
+  const { key, release } = await hydrate(ui);
+  state.statusGeneration = "g2";
+  await ui.store.refresh();
+  expect(rows(ui, key)).toEqual(expect.arrayContaining(HELD));
+  push({ id: "late-g1", text: "late under g1" }, "g1");
+  push({ id: "fresh-g2", text: "fresh under g2" }, "g2");
+  await vi.waitFor(() => expect(rows(ui, key)).toContain("fresh-g2"), { timeout: 4_000, interval: 25 });
+  expect(rows(ui, key)).not.toContain("late-g1");
+  expect(rows(ui, key)).toEqual(expect.arrayContaining(HELD));
+  release();
+}, 20_000);
+
+it("a pending sign-in blocks pushed rows at the shared fence, as it blocks reads", async () => {
+  const { state, push, ui } = make();
+  const { key, release } = await hydrate(ui);
+  let finishLogin!: () => void;
+  state.loginGate = new Promise<void>((resolve) => { finishLogin = resolve; });
+  const login = ui.completeFirstBoot("operator", "test-only");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  push({ id: "during-login-g1", text: "tagged push during sign-in" }, "g1");
+  push({ id: "during-login-untagged", text: "untagged push during sign-in" });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  expect(rows(ui, key)).not.toContain("during-login-g1");
+  expect(rows(ui, key)).not.toContain("during-login-untagged");
+  finishLogin();
+  await expect(login).resolves.toBeNull();
   release();
 }, 20_000);

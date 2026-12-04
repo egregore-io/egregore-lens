@@ -832,6 +832,9 @@ export class NexusUi {
     // ingress or at the delayed flush, which both come through here); a fenced (superseded,
     // never proved) generation is never admitted at all.
     if (this.awaitingGenerationProof !== null) return null;
+    // A pending sign-in has retired the active generation and blocks reads; it blocks pushes too,
+    // so a tagged push cannot slip through while no generation is admitted.
+    if (this.sessionLoginPending) return null;
     if (mutation.sourceGeneration && this.fencedGenerations.has(mutation.sourceGeneration)) return null;
     if (
       mutation.sourceGeneration &&
@@ -1058,17 +1061,38 @@ export class NexusUi {
         if (releases) {
           this.releaseGenerationHold(nextSourceGeneration);
           if (nextSourceGeneration !== "") {
-            // Admit the published generation NOW, not at the first reread: the replaced witness
-            // (g1) is retired at the moment of proof, so a delayed g1 push or read result can
-            // neither settle nor be marked caller-current under the newly proved viewer.
-            if (pending.witness && pending.witness !== nextSourceGeneration) this.fenceGeneration(pending.witness);
-            this.sessionSourceGeneration = nextSourceGeneration;
-            this.sessionStream.invalidateCallerCorrelations();
-            this.sessionModels.invalidateCallerCorrelations();
-            this.pendingSessionMutations = [];
+            // Admit the published generation NOW, not at the first reread (see
+            // admitProvedGeneration): the replaced witness (g1) is retired at the moment of proof.
+            this.admitProvedGeneration(nextSourceGeneration, [pending.witness]);
           }
           this.scheduleGatewayHistoryPoll();
         }
+      } else if (
+        sourceGenerationChanged &&
+        nextSourceGeneration !== "" &&
+        !this.fencedGenerations.has(nextSourceGeneration) &&
+        this.sessionSourceGeneration !== nextSourceGeneration
+      ) {
+        // T-967 status-first rotation (no observe-first hold): this published status is the proof
+        // of the new generation, so it is admitted here too, not at the first session read. The
+        // lanes are kept for the same proven viewer and cleared for any other (the epoch path may
+        // already have done the same), and the generation(s) it replaces are retired now, so a
+        // delayed g1 push or read can never land or be marked caller-current under g2, while a
+        // fresh g2 push is admitted before the first reread completes.
+        if (sameProvenViewer) {
+          this.retireSessionReadsKeepRows();
+        } else {
+          this.clearKeptSessions();
+          this.channelLanes.clear();
+        }
+        clearPeerLinksCache();
+        this.historySourceEpoch = {};
+        this.sessionSourceEpoch = {};
+        this.admitProvedGeneration(nextSourceGeneration, [
+          previousSourceGeneration,
+          this.sessionSourceGeneration,
+        ]);
+        this.scheduleGatewayHistoryPoll();
       }
       previousViewer = viewer ?? null;
       if (status?.connected === true) previousSourceGeneration = nextSourceGeneration;
@@ -3066,6 +3090,22 @@ export class NexusUi {
     const held = this.awaitingGenerationProof;
     this.awaitingGenerationProof = null;
     if (held !== null && held.generation !== proved) this.fenceGeneration(held.generation);
+  }
+
+  /**
+   * T-967: admit a generation a published status has just proved, with or without an observe-first
+   * hold. The generation(s) it replaces are fenced at the moment of proof, caller correlations are
+   * reset and queued mutations dropped, so nothing tagged with a retired generation can settle or be
+   * marked caller-current under the newly proved viewer.
+   */
+  private admitProvedGeneration(proved: string, replaced: Array<string | null>): void {
+    for (const generation of replaced) {
+      if (generation && generation !== proved) this.fenceGeneration(generation);
+    }
+    this.sessionSourceGeneration = proved;
+    this.sessionStream.invalidateCallerCorrelations();
+    this.sessionModels.invalidateCallerCorrelations();
+    this.pendingSessionMutations = [];
   }
 
   private fenceGeneration(generation: string): void {

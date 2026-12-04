@@ -81,17 +81,16 @@ declare global {
         purpose: string;
         pid: number | null;
       }>>;
-      terminalAttach?(input: {
-        endpointId: string;
-        writable?: boolean;
-        resizePty?: boolean;
-        command?: string;
-        args?: string[];
-        cwd?: string;
-        env?: Record<string, string>;
-        cols?: number;
-        rows?: number;
-      }): Promise<{ attachId: string }>;
+      /**
+       * Attach to (or create) a local shell. Lens main resolves the program, argv and env
+       * from the profile; `user-shell-import` is reserved and refused until import lands.
+       */
+      terminalAttach?(
+        input: { endpointId: string; cols?: number; rows?: number } & (
+          | { profile: "user-shell"; cwd?: string }
+          | { profile: "user-shell-import"; importToken: string }
+        ),
+      ): Promise<{ attachId: string }>;
       terminalInput?(attachId: string, data: string): Promise<void>;
       terminalResize?(attachId: string, cols: number, rows: number): Promise<void>;
       terminalDetach?(attachId: string): Promise<void>;

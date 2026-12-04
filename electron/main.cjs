@@ -23,7 +23,7 @@ const {
 const { createArtifactServerRegistry } = require("./artifactServer.cjs");
 const { createBrowserGuestHost } = require("./browserGuestHost.cjs");
 const { installBrowserGuestSecurity } = require("./browserGuestSecurity.cjs");
-const { createTerminalPtyHost } = require("./terminalPtyHost.cjs");
+const { createTerminalIpc } = require("./terminalIpc.cjs");
 const { PendingInvokeRegistry } = require("./pendingInvokes.cjs");
 const { installStorageFlush } = require("./storageFlush.cjs");
 const {
@@ -227,8 +227,6 @@ const bridge = new PythonBridge();
 const artifactServers = createArtifactServerRegistry({
   allowedOrigins: allowedArtifactOrigins(),
 });
-let terminalHost = null;
-const terminalAttachHandles = new Map();
 const browserGuestHost = createBrowserGuestHost({
   artifactRoots: {},
   electronSession: session,
@@ -277,17 +275,23 @@ function resolvePython() {
 const legacyChat =
   process.argv.includes("--legacy-chat") || process.env.LENS_LEGACY_CHAT === "1";
 
+// The one Lens app document a workbench window loads: the configured dev server URL in dev,
+// the packaged index.html otherwise. The terminal IPC pins the same entry (T-975 L1).
+const lensAppEntry = isDev
+  ? { devUrl }
+  : { packagedEntry: path.join(rootDir, "dist", "index.html") };
+
 function loadAppWindow(win) {
   const params = new URLSearchParams();
   if (legacyChat) params.set("legacyChat", "1");
   const search = params.toString() ? `?${params.toString()}` : "";
-  if (isDev) {
-    return win.loadURL(`${devUrl}${search}`);
+  if (lensAppEntry.devUrl) {
+    return win.loadURL(`${lensAppEntry.devUrl}${search}`);
   } else {
     const query = search
       ? Object.fromEntries(new URLSearchParams(search.slice(1)))
       : undefined;
-    return win.loadFile(path.join(rootDir, "dist", "index.html"), query ? { query } : undefined);
+    return win.loadFile(lensAppEntry.packagedEntry, query ? { query } : undefined);
   }
 }
 
@@ -313,6 +317,8 @@ async function createWindow() {
   });
 
   workbenchWindows.add(win.webContents);
+  // Before the app entry loads, so its commit is witnessed for terminal admission (T-975 L1).
+  terminalIpc.trackWindow(win.webContents);
 
   // Forward renderer console + load/crash diagnostics to the terminal so frontend
   // logs (incl. the [lens:agui] chat path) stream alongside the python bridge.
@@ -449,56 +455,13 @@ function detachBrowserGuestDestroyListener(key) {
   }
 }
 
-ipcMain.handle("lens:terminal-attach", (event, input) => {
-  terminalHost ??= createTerminalPtyHost();
-  const attachId = `pty-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-  const sender = event.sender;
-  const handle = terminalHost.attach({
-    ...(input || {}),
-    attachId,
-    onFrame: (frame) => {
-      if (sender.isDestroyed()) return;
-      sender.send("lens:event", {
-        event: "terminal:frame",
-        payload: {
-          attachId,
-          ...frame,
-        },
-      });
-    },
-  });
-  const onDestroyed = () => {
-    const entry = terminalAttachHandles.get(attachId);
-    if (!entry) return;
-    terminalAttachHandles.delete(attachId);
-    entry.handle.detach();
-  };
-  terminalAttachHandles.set(attachId, { handle, sender, onDestroyed });
-  sender.once("destroyed", onDestroyed);
-  return { attachId };
+// Local shells answer only the main frame of a Lens workbench window whose committed document
+// is the pinned Lens app entry (T-975 L1); createWindow tracks each window before loading it.
+const terminalIpc = createTerminalIpc({
+  isWorkbench: (contents) => workbenchWindows.has(contents),
+  appEntry: lensAppEntry,
 });
-
-ipcMain.handle("lens:terminal-input", (_event, attachId, data) => {
-  terminalAttachHandles.get(attachId)?.handle.write(data);
-});
-
-ipcMain.handle("lens:terminal-resize", (_event, attachId, cols, rows) => {
-  terminalAttachHandles.get(attachId)?.handle.resize(cols, rows);
-});
-
-ipcMain.handle("lens:terminal-detach", (_event, attachId) => {
-  const entry = terminalAttachHandles.get(attachId);
-  if (!entry) return;
-  terminalAttachHandles.delete(attachId);
-  if (entry.sender && !entry.sender.isDestroyed()) {
-    entry.sender.removeListener("destroyed", entry.onDestroyed);
-  }
-  entry.handle.detach();
-});
-
-ipcMain.handle("lens:terminal-close", (_event, endpointId) => {
-  terminalHost?.close(endpointId);
-});
+terminalIpc.install(ipcMain);
 
 ipcMain.handle("lens:browser-resolve-guest", (event, input) => {
   const surfaceId = typeof input?.surfaceId === "string" ? input.surfaceId : "";

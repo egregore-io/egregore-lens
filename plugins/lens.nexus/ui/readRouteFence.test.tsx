@@ -203,10 +203,10 @@ describe("read routes send the captured Gateway", () => {
       expect(calls(invoke, "commands").length).toBeGreaterThan(0);
       expect(calls(invoke, "observe_tail").length).toBeGreaterThan(0);
     });
-    for (const verb of ["commands", "observe_tail"]) {
-      for (const args of calls(invoke, verb)) {
-        expect(args).toEqual({ name: "one", ...S1, gateway: A, expectedGatewayUrl: A });
-      }
+    const linked = { name: "one", ...S1, gateway: A, expectedGatewayUrl: A };
+    for (const args of calls(invoke, "commands")) expect(args).toEqual(linked);
+    for (const args of calls(invoke, "observe_tail")) {
+      expect(args).toEqual({ ...linked, observerEpoch: expect.any(Number) });
     }
   });
 
@@ -217,8 +217,10 @@ describe("read routes send the captured Gateway", () => {
       expect(calls(invoke, "commands").length).toBeGreaterThan(0);
       expect(calls(invoke, "observe_tail").length).toBeGreaterThan(0);
     });
-    for (const verb of ["commands", "observe_tail"]) {
-      for (const args of calls(invoke, verb)) expect(args).toEqual({ name: "one", ...S1 });
+    const unbound = { name: "one", ...S1 };
+    for (const args of calls(invoke, "commands")) expect(args).toEqual(unbound);
+    for (const args of calls(invoke, "observe_tail")) {
+      expect(args).toEqual({ ...unbound, observerEpoch: expect.any(Number) });
     }
   });
 });

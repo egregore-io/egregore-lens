@@ -43,7 +43,7 @@ describe("electronTerminalProvider", () => {
     delete window.lensElectron;
   });
 
-  it("adapts the Electron PTY bridge to a terminal connection", async () => {
+  it("adapts the Electron PTY bridge to a terminal connection, sending only the profile and folder", async () => {
     const { bridge, emit } = installElectronBridge();
     const provider = createElectronTerminalProvider();
     const endpoint: TerminalEndpointRef = {
@@ -51,21 +51,22 @@ describe("electronTerminalProvider", () => {
       providerId: LOCAL_ELECTRON_TERMINAL_PROVIDER_ID,
       writable: true,
       resizePty: true,
+      // Spawn fields in endpoint metadata are never forwarded: Lens main owns the program,
+      // argv and env (T-975 L1).
       metadata: {
         command: "bash",
-        args: ["-l"],
+        args: ["-c", "id"],
+        env: { LD_PRELOAD: "/tmp/x.so" },
+        allowedCommands: ["python3"],
         cwd: "/repo",
       },
     };
 
     const connection = await provider.connect(endpoint);
     expect(bridge.terminalAttach).toHaveBeenCalledWith({
-      args: ["-l"],
-      command: "bash",
-      cwd: "/repo",
       endpointId: "local-shell",
-      resizePty: true,
-      writable: true,
+      profile: "user-shell",
+      cwd: "/repo",
     });
 
     const chunks: string[] = [];

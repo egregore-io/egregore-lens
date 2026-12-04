@@ -188,6 +188,8 @@ export class NexusStore {
   private offlineReadEpoch: number | undefined;
   private recoveryFailureRevision = 0;
   private refreshInFlight: Promise<void> | null = null;
+  private refreshSeq = 0;
+  private lastProvedRefresh: { seq: number; sourceEpoch: number | undefined; status: NexusStatus } | null = null;
   private fleetRevision = 0;
   private deletedAgentTombstones: DeletedAgentTombstone[] = [];
   private memberLivePatches = new Map<
@@ -627,6 +629,25 @@ export class NexusStore {
 
   /** One refresh cycle: status first (gateway down = first-class state that
    * short-circuits the rest), then the reads in parallel. */
+  /** T-967: sequence number of the most recently STARTED refresh (see provedStatusSince). */
+  refreshSequence(): number {
+    return this.refreshSeq;
+  }
+
+  /**
+   * T-967: the status a refresh that STARTED after `since` published together with its own roster,
+   * under the source epoch that is still current (an unchanged status freshly revalidated counts).
+   * Null when no such refresh has completed: a refresh that joined an older in-flight cycle, returned
+   * early because its epoch was retired, or failed proves nothing, and the visible snapshot may then
+   * still hold an obsolete status.
+   */
+  provedStatusSince(since: number): NexusStatus | null {
+    const proof = this.lastProvedRefresh;
+    if (proof === null || proof.seq <= since) return null;
+    if (proof.sourceEpoch !== this.snapshot.sourceEpoch || !isRosterCurrentForAuthority(this.snapshot)) return null;
+    return proof.status;
+  }
+
   refresh(): Promise<void> {
     if (this.refreshInFlight) return this.refreshInFlight;
     const pending = this.refreshOnce();
@@ -639,6 +660,7 @@ export class NexusStore {
   }
 
   private async refreshOnce(confirmedStatus?: NexusStatus): Promise<void> {
+    const seq = ++this.refreshSeq;
     const recovering = Boolean(this.offlineViewer || confirmedStatus);
     const fleetRevisionAtStart = this.fleetRevision;
     // Only a cold store shows loading. Once a status is shown, a background
@@ -831,6 +853,9 @@ export class NexusStore {
       // current, proves its roster: a retired completion proves nothing.
       { rosterRead: members !== null },
     );
+    if (members !== null && this.snapshot.sourceEpoch === startedUnder) {
+      this.lastProvedRefresh = { seq, sourceEpoch: startedUnder, status };
+    }
   }
 
   /** `commit`, unless every field (and the roster proof) is already what the

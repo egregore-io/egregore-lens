@@ -94,7 +94,16 @@ contextBridge.exposeInMainWorld("lensElectron", {
     return ipcRenderer.invoke("lens:localhost-tracker-list");
   },
   terminalAttach(input) {
-    return ipcRenderer.invoke("lens:terminal-attach", input || {});
+    // Main resolves the program, argv and env from the profile; nothing else is forwarded.
+    const request = input || {};
+    return ipcRenderer.invoke("lens:terminal-attach", {
+      endpointId: request.endpointId,
+      profile: request.profile,
+      cwd: request.cwd,
+      importToken: request.importToken,
+      cols: request.cols,
+      rows: request.rows,
+    });
   },
   terminalInput(attachId, data) {
     return ipcRenderer.invoke("lens:terminal-input", attachId, data);

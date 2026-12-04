@@ -267,7 +267,9 @@ export function decodePeerInviteCode(
   const node = typeof obj.node === "string" ? obj.node.trim().toLowerCase() : "";
   const url = typeof obj.url === "string" ? obj.url.trim() : "";
   const token = typeof obj.token === "string" ? obj.token.trim() : "";
-  const mode: PeerLinkMode = obj.mode === "owner" ? "owner" : obj.mode === "talk" ? "talk" : "talk";
+  // The Gateway's schema defaults a missing mode to Talk; any other explicit mode is unsupported.
+  if (obj.mode !== undefined && obj.mode !== "owner" && obj.mode !== "talk") return malformed;
+  const mode: PeerLinkMode = obj.mode === "owner" ? "owner" : "talk";
   const owner = typeof obj.owner === "string" && obj.owner.trim() ? obj.owner.trim() : undefined;
   const fingerprint =
     typeof obj.fingerprint === "string" && obj.fingerprint.trim()
@@ -454,40 +456,6 @@ export function createPeerLinksApi(
       backend.invoke<PeerLinkUpsertResult>("link_accept", {
         ...scope,
         ...input,
-      }),
-    listGrants: (node: string) =>
-      backend.invoke<PeerGrantsListResult>("link_grants_list", {
-        ...scope,
-        node,
-      }),
-    upsertGrant: (
-      node: string,
-      input: {
-        subjectKind: PeerGrantSubjectKind;
-        subjectId: string;
-        capabilities?: PeerGrantCapability[];
-      },
-    ) =>
-      backend.invoke<PeerGrantUpsertResult>("link_grant_upsert", {
-        ...scope,
-        node,
-        ...input,
-      }),
-    revokeGrant: (
-      node: string,
-      subjectKind: PeerGrantSubjectKind,
-      subjectId: string,
-    ) =>
-      backend.invoke<{ ok: boolean }>("link_grant_revoke", {
-        ...scope,
-        node,
-        subjectKind,
-        subjectId,
-      }),
-    revokeAllGrants: (node: string) =>
-      backend.invoke<PeerGrantsRevokeAllResult>("link_grants_revoke_all", {
-        ...scope,
-        node,
       }),
     listSharedThreads: (node: string) =>
       backend.invoke<PeerSharedThreadsListResult>("link_threads_list", {
@@ -698,7 +666,6 @@ export type PeerLinksState = {
   localFingerprint: string | null;
   links: PeerLink[];
   invites: PeerInvite[];
-  grantsByNode: Record<string, PeerGrant[]>;
   sharedThreadsByNode: Record<string, PeerSharedThread[]>;
   loading: boolean;
   error: string | null;
@@ -717,7 +684,6 @@ function emptyPeerLinksState(
     localFingerprint: null,
     links: [],
     invites: [],
-    grantsByNode: {},
     sharedThreadsByNode: {},
     loading,
     error,
@@ -773,10 +739,6 @@ function fencePeerLinksApi(
     revokeInvite: guardMutation(rawApi.revokeInvite),
     previewInvite: guardRead(rawApi.previewInvite),
     acceptInvite: guardMutation(rawApi.acceptInvite),
-    listGrants: guardRead(rawApi.listGrants),
-    upsertGrant: guardMutation(rawApi.upsertGrant),
-    revokeGrant: guardMutation(rawApi.revokeGrant),
-    revokeAllGrants: guardMutation(rawApi.revokeAllGrants),
     listSharedThreads: guardRead(rawApi.listSharedThreads),
     shareThread: guardMutation(rawApi.shareThread),
     unshareThread: guardMutation(rawApi.unshareThread),
@@ -871,26 +833,22 @@ export function usePeerLinks(
       if (!isCurrent()) return;
       const links = Array.isArray(linksRes.links) ? linksRes.links : [];
       publishPeerLinksCache(requestGateway, links, requestScopeKey);
-      const grantsEntries = await Promise.all(
+      // Peer grants were retired in Nexus 0.2.2 (410 peer_grants_retired); only
+      // shared-thread mappings remain per link.
+      const threadEntries = await Promise.all(
         links.map(async (link) => {
-          const [grantsRes, threadsRes] = await Promise.all([
-            link.mode === "talk"
-              ? rawApi.listGrants(link.node).catch(() => ({ node: link.node, grants: [] }))
-              : Promise.resolve({ node: link.node, grants: [] as PeerGrant[] }),
-            rawApi.listSharedThreads(link.node).catch(() => ({ node: link.node, threads: [] })),
-          ]);
+          const threadsRes = await rawApi
+            .listSharedThreads(link.node)
+            .catch(() => ({ node: link.node, threads: [] }));
           return {
             node: link.node,
-            grants: Array.isArray(grantsRes.grants) ? grantsRes.grants : [],
             threads: Array.isArray(threadsRes.threads) ? threadsRes.threads : [],
           };
         }),
       );
       if (!isCurrent()) return;
-      const grantsByNode: Record<string, PeerGrant[]> = {};
       const sharedThreadsByNode: Record<string, PeerSharedThread[]> = {};
-      for (const entry of grantsEntries) {
-        grantsByNode[entry.node] = entry.grants;
+      for (const entry of threadEntries) {
         sharedThreadsByNode[entry.node] = entry.threads;
       }
       readyScopeRef.current = requestScopeId;
@@ -901,7 +859,6 @@ export function usePeerLinks(
         localFingerprint: linksRes.fingerprint ?? null,
         links,
         invites: Array.isArray(invitesRes.invites) ? invitesRes.invites : [],
-        grantsByNode,
         sharedThreadsByNode,
         loading: false,
         error: null,

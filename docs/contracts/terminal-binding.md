@@ -143,10 +143,28 @@ The local Electron host provider uses:
 - A persistent main-process `PtySession` map keyed by opaque endpoint id.
 - A bounded output ring replayed on attach, with live fan-out to every
   attached renderer.
-- `writable` as the only authority for input and `resizePty` as the only
-  authority for backing PTY resize.
-- An allowlisted shell command policy. Renderer-provided arbitrary commands are
-  rejected before spawn.
+- A profile contract (T-975 L1). `terminalAttach` carries only
+  `{endpointId, profile, cwd?, cols?, rows?}`; the renderer never names a
+  program, argv or env, and any such fields are ignored by main.
+  - `user-shell`: main runs the passwd login shell with `-l -i`. It is accepted
+    only when the path and its real path are both listed in `/etc/shells` and
+    the file is executable and not writable by group or others. `$SHELL` is
+    never read.
+  - `user-shell-import` (with `importToken`) is reserved for "Import from
+    session" and refused until it lands.
+  - `cwd` must be absolute and realpath to an existing folder the user can
+    enter (it may be outside home). No `cwd` starts in the home folder; a bad
+    `cwd` is refused, never moved to home.
+- An env allowlist built by main, never `process.env`: HOME, USER, LOGNAME and
+  SHELL from passwd; PATH (absolute entries only), LANG, `LC_*`, DISPLAY,
+  WAYLAND_DISPLAY, XDG_RUNTIME_DIR, DBUS_SESSION_BUS_ADDRESS and SSH_AUTH_SOCK
+  from main's desktop env; TERM=`xterm-256color` and COLORTERM=`truecolor`.
+- Per-window endpoint binding. Only the main frame of a Lens workbench window
+  may call the verbs. Each endpoint belongs to the webContents that created it;
+  attach (and its replay), input, resize, detach and close from any other
+  sender are refused, and a destroyed window's shells are killed.
+- Main grants the owning window input and resize. `writable` and `resizePty`
+  remain pane-side gates: a pane may restrict itself, never grant itself more.
 
 The Nexus provider uses:
 
@@ -166,7 +184,7 @@ The built-in workbench terminal talks to an Electron main-process `node-pty`
 host:
 
 - Main owns the `node-pty` process and output ring; renderer reloads and pane
-  remounts reattach by endpoint id.
+  remounts in the owning window reattach by endpoint id.
 - Attach replays the ring before live fan-out.
 - Pane close detaches; explicit endpoint close kills the PTY.
 - Missing or ABI-broken `node-pty` rejects attach loudly.

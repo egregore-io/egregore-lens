@@ -7,9 +7,10 @@ import { LOCAL_ELECTRON_TERMINAL_PROVIDER_ID } from "./provider/electronTerminal
 
 /**
  * The user's own shell (T-970): a real PTY from the Electron terminal host, rendered by the
- * same `TerminalPane` as agent terminals. No `command` is sent, so the host spawns the user's
- * login shell (`$SHELL`) through its existing allowlist; `metadata.cwd` is the project folder
- * when one is known, else the host starts in the home folder.
+ * same `TerminalPane` as agent terminals. The renderer names only the `user-shell` profile and
+ * the folder; Lens main resolves the passwd login shell (`-l -i`, checked against
+ * /etc/shells) and its allowlisted env (T-975 L1). `metadata.cwd` is the project folder when
+ * one is known, else main starts the shell in the home folder.
  *
  * The endpoint is keyed by folder: one live shell per project folder (reopening refocuses it,
  * like a tmux session), and shells of different projects never share a PTY.

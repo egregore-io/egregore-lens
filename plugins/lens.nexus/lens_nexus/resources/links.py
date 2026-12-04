@@ -7,11 +7,6 @@ from urllib.parse import quote
 
 from ..models.common import Ok
 from ..models.links import (
-    PeerGrantCapability,
-    PeerGrantsPage,
-    PeerGrantsRevokeAllResult,
-    PeerGrantSubjectKind,
-    PeerGrantUpsertResult,
     PeerInviteCreateResult,
     PeerInviteGrantSpec,
     PeerInvitePreviewResult,
@@ -155,51 +150,6 @@ class LinksResource(Resource):
             body["mode"] = mode
         payload = await (await self._transport()).post("/api/v1/links/accept", body)
         return PeerLinkUpsertResult.model_validate(payload)
-
-    async def list_grants(self, node: str) -> PeerGrantsPage:
-        payload = await (await self._transport()).get(
-            f"/api/v1/links/{quote(node, safe='')}/grants"
-        )
-        return PeerGrantsPage.model_validate(payload)
-
-    async def upsert_grant(
-        self,
-        node: str,
-        *,
-        subject_kind: PeerGrantSubjectKind,
-        subject_id: str,
-        capabilities: Sequence[PeerGrantCapability] | None = None,
-    ) -> PeerGrantUpsertResult:
-        body: dict[str, Any] = {
-            "subjectKind": subject_kind,
-            "subjectId": subject_id,
-        }
-        if capabilities is not None:
-            body["capabilities"] = list(capabilities)
-        payload = await (await self._transport()).post(
-            f"/api/v1/links/{quote(node, safe='')}/grants",
-            body,
-        )
-        return PeerGrantUpsertResult.model_validate(payload)
-
-    async def revoke_grant(
-        self,
-        node: str,
-        *,
-        subject_kind: PeerGrantSubjectKind,
-        subject_id: str,
-    ) -> Ok:
-        await (await self._transport()).delete(
-            f"/api/v1/links/{quote(node, safe='')}/grants/"
-            f"{quote(subject_kind, safe='')}/{quote(subject_id, safe='')}"
-        )
-        return Ok()
-
-    async def revoke_all_grants(self, node: str) -> PeerGrantsRevokeAllResult:
-        payload = await (await self._transport()).delete(
-            f"/api/v1/links/{quote(node, safe='')}/grants"
-        )
-        return PeerGrantsRevokeAllResult.model_validate(payload)
 
     async def list_threads(self, node: str) -> PeerSharedThreadsPage:
         payload = await (await self._transport()).get(

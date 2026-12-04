@@ -85,6 +85,11 @@ function isInviteActive(invite: PeerInvite, now = Date.now()): boolean {
   return !invite.revokedAt && !invite.consumedAt && invite.expiresAt > now;
 }
 
+/** T-1002: while an invite waits to be used, re-read links so the new machine appears. */
+const PENDING_INVITE_REFRESH_MS = 3_000;
+/** After an invite is used, look for its exact link this long before showing Used unnamed. */
+const USED_INVITE_RECONCILE_MS = 60_000;
+
 export function PeerLinksView({
   ui,
   initialNode = null,
@@ -149,7 +154,8 @@ export function PeerLinksView({
   const [undo, setUndo] = useState<UndoRecord | null>(null);
   const [busy, setBusy] = useState(false);
 
-  // Create invite modal state (owner-only pin)
+  // Create invite modal state. Talk is the 0.2.2 default (as `nexus link invite`).
+  const [inviteMode, setInviteMode] = useState<PeerLinkMode>("talk");
   const [inviteNode, setInviteNode] = useState("");
   const [inviteExpiryMs, setInviteExpiryMs] = useState<number>(
     EXPIRY_OPTIONS[1]!.ms,
@@ -183,6 +189,7 @@ export function PeerLinksView({
     setActionError(null);
     setAcceptError(null);
     setBusy(false);
+    setInviteMode("talk");
     setInviteNode("");
     setInvitePublicUrl("");
     setCopiedField(null);
@@ -216,6 +223,66 @@ export function PeerLinksView({
     () => (scopeReady ? invites.filter((invite) => isInviteActive(invite)) : []),
     [scopeReady, invites],
   );
+  // The created invite's own receipt (read from the invite list), and the link its redemption
+  // created. The Gateway redeems in one transaction: it stamps the receipt with the admitted
+  // local node label and consumedAt, and inserts that inbound link with createdAt = consumedAt.
+  // Only that exact row names the machine; any other link (another invite's, or a later
+  // re-created link with the same label) never does.
+  const createdReceipt = scopeReady && createdInvite
+    ? invites.find((invite) => invite.inviteId === createdInvite.invite.inviteId)
+    : undefined;
+  const consumedAt = createdReceipt?.consumedAt ?? null;
+  const createdUsed = consumedAt != null;
+  const witnessedLink = createdUsed && createdInvite && createdReceipt && createdReceipt.node !== "*"
+    ? visibleLinks.find((link) =>
+        link.node === createdReceipt.node &&
+        link.direction === "inbound" &&
+        link.mode === createdInvite.invite.mode &&
+        link.createdAt === consumedAt)
+    : undefined;
+  // Bounded: if the exact link never shows (removed, or an older Gateway), stop looking a
+  // while after Lens first saw the used receipt (Lens's own clock, not the Gateway's).
+  const usedSeenRef = useRef<{ inviteId: string; at: number } | null>(null);
+  if (createdUsed && createdReceipt && usedSeenRef.current?.inviteId !== createdReceipt.inviteId) {
+    usedSeenRef.current = { inviteId: createdReceipt.inviteId, at: Date.now() };
+  }
+  const usedLookupExpired = createdUsed && usedSeenRef.current !== null &&
+    Date.now() - usedSeenRef.current.at > USED_INVITE_RECONCILE_MS;
+  // Unchanged polls do not re-render; each poll re-renders once so the time-based bounds above
+  // (the used lookup and an unread receipt's expiry) are re-evaluated for this invite alone.
+  const [, setPollRender] = useState(0);
+  const resultOpen = Boolean(
+    scopeReady && createdInvite && modal?.kind === "add" && modal.tab === "create");
+  // An unread receipt (the invite list can fail independently of links) is bounded by the
+  // invite's own expiry; it never keeps a background loop alive by itself.
+  const resultUnfinished = resultOpen && !witnessedLink && !usedLookupExpired &&
+    (createdReceipt
+      ? createdUsed || isInviteActive(createdReceipt)
+      : Boolean(createdInvite && createdInvite.invite.expiresAt > Date.now()));
+  const shouldPoll = scopeReady && (visibleInvites.length > 0 || resultUnfinished);
+  useEffect(() => {
+    if (!shouldPoll) return;
+    // One background read at a time: the next starts only after the previous settles, so a
+    // slow read is never superseded by the next tick.
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const tick = async () => {
+      if (stopped) return;
+      try {
+        await refresh();
+      } catch {
+        // usePeerLinks surfaces its own read errors; keep polling while still needed.
+      }
+      if (stopped) return;
+      setPollRender((n) => n + 1);
+      timer = setTimeout(() => void tick(), PENDING_INVITE_REFRESH_MS);
+    };
+    timer = setTimeout(() => void tick(), PENDING_INVITE_REFRESH_MS);
+    return () => {
+      stopped = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [shouldPoll, refresh]);
   const visibleLocalNode = scopeReady ? localNode : null;
   const visibleLocalOwnerName = scopeReady ? localOwnerName : null;
   const visibleLocalFingerprint = scopeReady ? localFingerprint : null;
@@ -268,7 +335,7 @@ export function PeerLinksView({
     if (!scopeReady) return;
     const capturedScopeId = expectedScopeId;
     const cleanNode = inviteNode.trim().toLowerCase();
-    if (!cleanNode) {
+    if (!cleanNode && inviteMode === "owner") {
       setActionError("Enter the peer machine name (lowercase slug, e.g. laptop).");
       return;
     }
@@ -280,13 +347,26 @@ export function PeerLinksView({
         visibleLocalOwnerName?.trim() ||
         undefined;
       const result = await api.createInvite({
-        node: cleanNode,
-        mode: "owner",
+        // A Talk invite without a name works for any machine (the CLI's wildcard invite).
+        ...(cleanNode ? { node: cleanNode } : {}),
+        mode: inviteMode,
         ...(ownerName ? { ownerName } : {}),
         expiresInMs: inviteExpiryMs,
         ...(invitePublicUrl.trim() ? { publicUrl: invitePublicUrl.trim() } : {}),
       });
       if (latestScopeIdRef.current !== capturedScopeId) return;
+      if (result.invite.mode === "talk" && !result.inviteCode) {
+        // Without a reachable address the Gateway returns only a raw token. A Talk invite is
+        // accepted by code alone, so this one is unusable: withdraw it and ask for an address.
+        await api.revokeInvite(result.invite.inviteId).catch(() => undefined);
+        if (latestScopeIdRef.current !== capturedScopeId) return;
+        setActionError(
+          "This machine has no address the other machine can reach, so there is no invite code to send. " +
+            "Enter a Reachable Gateway URL (for example its Tailscale address) and create the invite again.",
+        );
+        await refresh();
+        return;
+      }
       setCreatedInvite(result);
       await refresh();
     } catch (err) {
@@ -496,7 +576,7 @@ export function PeerLinksView({
                 <button
                   type="button"
                   className="nx-btn nx-btn-primary"
-                  disabled={busy || !inviteNode.trim()}
+                  disabled={busy || (inviteMode === "owner" && !inviteNode.trim())}
                   data-testid="nexus-links-create-submit"
                   onClick={(event) => void handleCreateInvite(event)}
                 >
@@ -558,10 +638,22 @@ export function PeerLinksView({
               className="nx-links-modal-body"
               data-testid="nexus-links-created-invite"
             >
-              <p className="nx-links-modal-copy">
-                Send this to your other machine. It works once and expires in{" "}
-                <b>{formatTimeLeft(visibleCreatedInvite.invite.expiresAt)}</b>.
-              </p>
+              {visibleCreatedInvite.inviteCode ? (
+                <p className="nx-links-modal-copy">
+                  Send this to the other machine ({modeLabel(visibleCreatedInvite.invite.mode)}). It
+                  works once and expires in{" "}
+                  <b>{formatTimeLeft(visibleCreatedInvite.invite.expiresAt)}</b>. On that machine,
+                  paste it under I have an invite, or run <code>nexus link accept</code> with it.
+                </p>
+              ) : (
+                <p className="nx-links-modal-copy" data-testid="nexus-links-manual-token-help">
+                  This is a pairing token, not an invite code. It works once and expires in{" "}
+                  <b>{formatTimeLeft(visibleCreatedInvite.invite.expiresAt)}</b>. On the other
+                  machine, choose I have an invite, then Enter URL and pairing token manually, with
+                  this machine&apos;s name{visibleLocalNode ? <> (<b>{visibleLocalNode}</b>)</> : null},
+                  its Gateway URL, and this token.
+                </p>
+              )}
               {visibleCreatedInvite.inviteCode ? (
                 <div
                   className="nx-codebox"
@@ -577,12 +669,28 @@ export function PeerLinksView({
                   {visibleCreatedInvite.token}
                 </div>
               )}
-              <div className="nx-links-note" role="status">
-                <Clock size={14} aria-hidden="true" />
-                <span>
-                  Waiting for it to be used. You can close this; the invite stays in the Machines list until it is used, expires, or you cancel it.
-                </span>
-              </div>
+              {createdUsed ? (
+                <div className="nx-links-note" role="status" data-testid="nexus-links-invite-used">
+                  <Check size={14} aria-hidden="true" />
+                  <span>
+                    Used.{" "}
+                    {witnessedLink ? (
+                      <>
+                        <b>{witnessedLink.node}</b> is now in the Machines list.
+                      </>
+                    ) : usedLookupExpired ? null : (
+                      "Waiting for the new machine to show in the Machines list."
+                    )}
+                  </span>
+                </div>
+              ) : (
+                <div className="nx-links-note" role="status">
+                  <Clock size={14} aria-hidden="true" />
+                  <span>
+                    Waiting for it to be used. You can close this; the invite stays in the Machines list until it is used, expires, or you cancel it.
+                  </span>
+                </div>
+              )}
             </div>
           ) : (
             <form
@@ -590,20 +698,50 @@ export function PeerLinksView({
               data-testid="nexus-links-create-form"
               onSubmit={(event) => void handleCreateInvite(event)}
             >
+              <div className="nx-links-field">
+                <span>Link type</span>
+                <div
+                  className="nx-seg"
+                  role="radiogroup"
+                  aria-label="Link type"
+                  data-testid="nexus-links-invite-mode"
+                >
+                  {(["talk", "owner"] as const).map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      role="radio"
+                      aria-checked={inviteMode === mode}
+                      data-on={inviteMode === mode ? "true" : undefined}
+                      data-testid={`nexus-links-invite-mode-${mode}`}
+                      onClick={() => setInviteMode(mode)}
+                    >
+                      {modeLabel(mode)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               <label className="nx-links-field">
-                <span>Peer machine name</span>
+                <span>
+                  {inviteMode === "owner"
+                    ? "Peer machine name"
+                    : "Peer machine name (optional)"}
+                </span>
                 <input
                   type="text"
                   value={inviteNode}
                   onChange={(e) => setInviteNode(e.target.value)}
-                  placeholder="e.g. laptop"
-                  required
+                  placeholder={inviteMode === "owner" ? "e.g. laptop" : "any machine"}
+                  required={inviteMode === "owner"}
+                  data-testid="nexus-links-invite-node"
                 />
               </label>
 
               <p className="nx-links-modal-copy">
-                Your own machines share everything with each other: agents,
-                threads, and permission prompts.
+                {inviteMode === "owner"
+                  ? "Your own machines share everything with each other: agents, threads, and permission prompts."
+                  : "Agents on both machines can message each other and share channels. Each machine keeps its own sessions and settings."}
               </p>
 
               <div className="nx-links-field">
@@ -670,7 +808,7 @@ export function PeerLinksView({
                   >
                     <Monitor size={14} aria-hidden="true" />
                     <span>
-                      Links this machine to <b>{resolvedPreview.machine}</b>
+                      The invite says it links this machine to <b>{resolvedPreview.machine}</b>
                       {resolvedPreview.owner ? (
                         <>
                           {" "}
@@ -687,8 +825,10 @@ export function PeerLinksView({
                           · key mark <code>{resolvedPreview.fingerprint}</code>
                         </>
                       ) : null}
-                      {" "}({resolvedPreview.url}). Both machines share agents,
-                      threads, and permission prompts.
+                      {" "}({resolvedPreview.url}).{" "}
+                      {resolvedPreview.mode === "owner"
+                        ? "Both machines share agents, threads, and permission prompts."
+                        : "Agents on both machines can message each other; each machine keeps its own sessions."}
                     </span>
                   </div>
                 ) : invitePreview.status === "expired" ? (

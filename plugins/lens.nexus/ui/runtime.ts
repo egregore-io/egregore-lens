@@ -451,7 +451,7 @@ export class NexusUi {
   private composerCompactListeners = new Set<() => void>();
   private sessionBootstraps = new Map<
     string,
-    { generation: number; promise: Promise<void>; startedAt?: number }
+    { generation: number; promise: Promise<void> }
   >();
   // Cached panes share one viewer, including before the first status reply.
   private keptViewer: string | null = null;
@@ -1891,17 +1891,6 @@ export class NexusUi {
     for (const listener of this.laneListeners) listener();
   }
 
-  /** T-1003: a lane read that never settles is abandoned so the lane can be read again. */
-  private abandonStuckHistoryRead(key: string): boolean {
-    const read = this.sessionBootstraps.get(key);
-    if (!read) return false;
-    if (Date.now() - (read.startedAt ?? Date.now()) < HISTORY_READ_STUCK_MS) return true;
-    // Retire the stuck read's generation so its late result cannot land, then allow a new read.
-    this.sessionPactGenerations.set(key, (this.sessionPactGenerations.get(key) ?? 0) + 1);
-    this.sessionBootstraps.delete(key);
-    return false;
-  }
-
   /** Keep one backend observer per mounted runtime lane, including side chat. */
   private scheduleGatewayHistoryPoll(): void {
     if (this.disposed || this.store.getSnapshot().gatewayOffline || this.gatewayHistoryTimer !== null || this.gatewayHistoryPolling ||
@@ -1918,7 +1907,7 @@ export class NexusUi {
       const lanes = [...this.sessionObserverRefs.entries()].filter(([, entry]) =>
         entry.count > 0 && !entry.authority?.node && entry.gateway === gateway && !entry.historyFailureCurrent?.() &&
         !this.isSessionObserverUnretained(entry) &&
-        !this.abandonStuckHistoryRead(this.sessionLaneKey(entry.target, entry.authority)) &&
+        !this.sessionBootstraps.has(this.sessionLaneKey(entry.target, entry.authority)) &&
         !this.sessionPageLoads.has(this.sessionLaneKey(entry.target, entry.authority)));
       this.gatewayHistoryPolling = true;
       const round = Promise.all(lanes.map(([key, entry]) => {
@@ -1937,9 +1926,9 @@ export class NexusUi {
           }
         });
       }));
-      // A slow or hung lane must not hold the next round for every lane: wait at most one
-      // poll interval. A lane whose own read is still in flight is skipped by the next round
-      // (sessionBootstraps) until it settles or is abandoned as stuck.
+      // T-1003: a slow or hung lane must not hold the next round for every lane: wait at most
+      // one poll interval. A lane whose own read is still in flight is skipped by the next
+      // round (sessionBootstraps) until that read settles.
       let roundBound: ReturnType<typeof setTimeout> | undefined;
       void Promise.race([round, new Promise<void>((resolve) => {
         roundBound = setTimeout(resolve, HISTORY_POLL_ROUND_MS);
@@ -3508,8 +3497,16 @@ export class NexusUi {
         // tail page so older pages load on scroll-up without a gap divider.
         const append = pactResult.status === "fulfilled" && pactResult.value.mode === "append";
         if (!pactPaintedEarly && append && (!anchor || current.pactRootId !== meta?.headRootId ||
-            current.afterCursor?.rowId !== anchor.rowId))
-          throw new Error(SUPERSEDED_HISTORY_DELTA);
+            current.afterCursor?.rowId !== anchor.rowId)) {
+          // T-1003: only an anchored request whose same-file cursor another read moved meanwhile
+          // lost its place (a re-read fixes it). An unanchored or other-file append is a
+          // protocol fault and stays a visible failure.
+          const superseded = anchor !== null && Boolean(meta?.headRootId) &&
+            current.pactRootId === meta?.headRootId && Boolean(current.afterCursor?.rowId) &&
+            current.afterCursor?.rowId !== anchor.rowId;
+          throw new Error(superseded ? SUPERSEDED_HISTORY_DELTA
+            : "Gateway history delta does not continue the selected lane");
+        }
         const overlapsCurrent =
           Boolean(meta) &&
           current.pactRootId === meta?.headRootId &&
@@ -3741,7 +3738,7 @@ export class NexusUi {
           this.retryPendingClosedEviction(key);
         }
       });
-    this.sessionBootstraps.set(key, { generation, promise: pending, startedAt: Date.now() });
+    this.sessionBootstraps.set(key, { generation, promise: pending });
     return pending;
   }
 
@@ -9540,8 +9537,6 @@ function sessionPageMovesBefore(
 
 /** How long a live stream may stay behind its saved history before the lane follows the history. */
 const HISTORY_FOLLOW_AFTER_MS = 10_000;
-/** T-1003: a lane read pending this long is abandoned (Gateway reads time out at 40 s). */
-const HISTORY_READ_STUCK_MS = 60_000;
 /** T-1003: the longest one poll round holds the next round for the other lanes. */
 const HISTORY_POLL_ROUND_MS = 2_000;
 
@@ -10057,7 +10052,7 @@ const STALE_SOURCE_READ_MARKERS = [
 ] as const;
 
 /** T-1003: a saved-history delta that no longer continues the lane's cursor (a re-read fixes it). */
-const SUPERSEDED_HISTORY_DELTA = "Gateway history delta does not continue the selected lane";
+const SUPERSEDED_HISTORY_DELTA = "Gateway history delta was superseded by a newer read of the lane";
 
 export function isSupersededHistoryDelta(error: unknown): boolean {
   return error instanceof Error && error.message === SUPERSEDED_HISTORY_DELTA;

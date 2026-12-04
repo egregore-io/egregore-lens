@@ -3,8 +3,9 @@
 // live, while the Gateway recording held both. The chat draws live rows and fills any live gap
 // from the saved history it polls every 2 s per open lane, so a lane whose poll stops never gets
 // its lost rows back. These cases keep that poll alive without changing the reviewed pause on a
-// real read failure (runtimeHistoryPollingFailure.test.ts): a superseded delta is re-read quietly,
-// and one hung read stalls neither the other lanes nor, after a bound, its own lane.
+// real read failure (runtimeHistoryPollingFailure.test.ts): an anchored delta superseded by a
+// newer read of the same lane is re-read quietly (an unanchored append still fails visibly), and
+// one hung read no longer stops polling for the other lanes.
 import { afterEach, expect, it, vi } from "vitest";
 import type { PluginContext } from "./plugin-api";
 import { NexusUi } from "./runtime";
@@ -39,12 +40,12 @@ function saved(binding: { agentId: string; sessionId: string }, revision: number
   };
 }
 
-function page(binding: { agentId: string; sessionId: string }, events: unknown[], revision: number) {
+function page(binding: { agentId: string; sessionId: string }, events: unknown[], revision: number, after: string | null = null) {
   return { events, head: { root_id: `file-${binding.sessionId}`, revision },
-    cursors: { before: null, after: null }, has_before: false, has_after: false };
+    cursors: { before: null, after: after ? { row_id: after } : null }, has_before: false, has_after: false };
 }
 
-type Reply = unknown | Error | "hang";
+type Reply = unknown | Error | "hang" | (() => Promise<unknown>);
 
 function setup() {
   const replies = new Map<string, Reply>();
@@ -65,6 +66,7 @@ function setup() {
       reads.set(sessionId, (reads.get(sessionId) ?? 0) + 1);
       const reply = replies.get(sessionId);
       if (reply === "hang") return new Promise(() => {});
+      if (typeof reply === "function") return (reply as () => Promise<unknown>)();
       if (reply instanceof Error) throw reply;
       return reply;
     }
@@ -99,33 +101,66 @@ async function advance(ms: number) {
 const bodies = (ui: NexusUi, name: string, binding: { agentId: string; sessionId: string }) =>
   ui.sessionConversationRows(name, "Earl", binding).map((row) => (row.tool ? `tool:${row.tool.id}` : row.body));
 
-it("a saved-history delta that no longer continues the lane is re-read quietly, not paused", async () => {
+it("an anchored delta whose cursor another read moved meanwhile is re-read quietly, not paused", async () => {
+  vi.useFakeTimers();
+  const { ui, fail, replies, reads } = setup();
+  replies.set(trisha.sessionId, page(trisha, lostTurn.slice(0, 1), 1, "c1"));
+  await ui.store.refresh();
+  const release = await openLane(ui, trisha, "trisha");
+  const key = ui.sessionLaneKey("trisha", trisha);
+  const stream = (ui as unknown as { sessionStream: {
+    getSnapshot(key: string): { afterCursor: { rowId: string } | null };
+    appendPage(key: string, rows: unknown[], meta: Record<string, unknown>): boolean;
+  } }).sessionStream;
+  try {
+    expect(stream.getSnapshot(key).afterCursor?.rowId).toBe("c1");
+    // The poll's held read was sent from c1 (a valid anchored "after" request)...
+    let answer!: (value: unknown) => void;
+    replies.set(trisha.sessionId, () => new Promise((resolve) => { answer = resolve; }));
+    await advance(2_500);
+    const held = reads(trisha.sessionId);
+    // ...while another read of the same lane committed and moved the cursor to c2.
+    expect(stream.appendPage(key, lostTurn.slice(1, 2), {
+      headRootId: `file-${trisha.sessionId}`, headRevision: 2, afterCursor: { rowId: "c2", seq: null },
+      hasAfter: false, hasBefore: false, beforeCursor: null,
+    })).toBe(true);
+    expect(stream.getSnapshot(key).afterCursor?.rowId).toBe("c2");
+    replies.set(trisha.sessionId, page(trisha, lostTurn, 4, "c4"));
+    await vi.advanceTimersByTimeAsync(0);
+    answer({ ...page(trisha, lostTurn.slice(1, 2), 2, "c2"), mode: "append" });
+    await advance(5_000);
+
+    // Not a failure and not paused: the next poll re-reads and the lost reply lands.
+    expect(fail).not.toHaveBeenCalled();
+    expect(reads(trisha.sessionId)).toBeGreaterThan(held);
+    const shown = bodies(ui, "trisha", trisha);
+    expect(shown).toContain("tool:tool-c");
+    expect(shown).toContain("Lens already has the start of this");
+  } finally {
+    release();
+  }
+});
+
+it("an unanchored append is still a visible failure that pauses the lane", async () => {
   vi.useFakeTimers();
   const { ui, fail, replies, reads } = setup();
   replies.set(trisha.sessionId, page(trisha, [], 0));
   await ui.store.refresh();
   const release = await openLane(ui, trisha, "trisha");
   try {
-    // Another read moved the lane's cursor: this append reply no longer continues it.
+    // The backend answers append only to an anchored request it proved held; this one has none.
     replies.set(trisha.sessionId, { ...page(trisha, lostTurn.slice(1), 4), mode: "append" });
     await advance(2_500);
-    const afterSuperseded = reads(trisha.sessionId);
-    expect(afterSuperseded).toBeGreaterThan(1);
-
-    // The lane is not paused: the next poll reads from its current position and the lost turn lands.
-    replies.set(trisha.sessionId, page(trisha, lostTurn, 4));
-    await advance(4_500);
-    expect(reads(trisha.sessionId)).toBeGreaterThan(afterSuperseded);
-    const shown = bodies(ui, "trisha", trisha);
-    expect(shown).toContain("tool:tool-c");
-    expect(shown).toContain("Lens already has the start of this");
-    expect(fail).not.toHaveBeenCalled();
+    expect(fail).toHaveBeenCalledTimes(1);
+    const paused = reads(trisha.sessionId);
+    await advance(10_000);
+    expect(reads(trisha.sessionId)).toBe(paused);
   } finally {
     release();
   }
 });
 
-it("one hung saved-history read stalls neither the other lanes nor, after a bound, its own lane", async () => {
+it("one hung saved-history read does not stop polling for the other lanes", async () => {
   vi.useFakeTimers();
   const { ui, replies, reads } = setup();
   replies.set(trisha.sessionId, page(trisha, [], 0));
@@ -138,16 +173,10 @@ it("one hung saved-history read stalls neither the other lanes nor, after a boun
     await advance(2_500);
     const trishaHung = reads(trisha.sessionId);
     const paulBefore = reads(paul.sessionId);
-
-    // Paul's lane keeps polling while trisha's read hangs.
     await advance(10_000);
-    expect(reads(paul.sessionId)).toBeGreaterThan(paulBefore);
-
-    // After the bound, trisha's lane is read again and its rows arrive.
-    replies.set(trisha.sessionId, page(trisha, lostTurn, 4));
-    await advance(65_000);
-    expect(reads(trisha.sessionId)).toBeGreaterThan(trishaHung);
-    expect(bodies(ui, "trisha", trisha)).toContain("Lens already has the start of this");
+    // Paul's lane keeps polling; trisha's lane is not read again while its own read is pending.
+    expect(reads(paul.sessionId)).toBeGreaterThan(paulBefore + 2);
+    expect(reads(trisha.sessionId)).toBe(trishaHung);
   } finally {
     releaseTrisha();
     releasePaul();

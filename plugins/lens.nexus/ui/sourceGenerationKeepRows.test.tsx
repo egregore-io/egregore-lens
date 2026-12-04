@@ -411,3 +411,60 @@ it("a pending sign-in blocks pushed rows at the shared fence, as it blocks reads
   await expect(login).resolves.toBeNull();
   release();
 }, 20_000);
+
+it("Bob's control 8: a status that admits g2 during a held sign-in neither strands it nor unblocks pushes early; the sign-in completes and reads/pushes resume", async () => {
+  const { state, push, ui } = make();
+  const { key, release } = await hydrate(ui);
+  let finishLogin!: () => void;
+  state.loginGate = new Promise<void>((resolve) => { finishLogin = resolve; });
+  const login = ui.completeFirstBoot("operator", "test-only");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  // The backend rotated before awaiting the login; a concurrent refresh publishes that generation.
+  state.statusGeneration = "g2";
+  await ui.store.refresh();
+  push({ id: "during-login-g2", text: "g2 push while sign-in pending" }, "g2");
+  push({ id: "during-login-g1", text: "g1 push while sign-in pending" }, "g1");
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  expect(rows(ui, key)).not.toContain("during-login-g2");
+  expect(rows(ui, key)).not.toContain("during-login-g1");
+  // The sole sign-in settles with its actual final generation; its own refresh publishes it.
+  state.statusGeneration = "g3";
+  state.observeGeneration = "g3";
+  finishLogin();
+  await expect(login).resolves.toBeNull();
+  // Not stranded: a fresh read and a fresh push succeed under g3; retired generations stay out.
+  await ui.refreshSessionDelta("one", authority);
+  expect(rows(ui, key)).toEqual(expect.arrayContaining(["nexus-evidence:v1:1", "nexus-evidence:v1:3"]));
+  push({ id: "late-g2", text: "late under g2" }, "g2");
+  push({ id: "fresh-g3", text: "fresh under g3" }, "g3");
+  await vi.waitFor(() => expect(rows(ui, key)).toContain("fresh-g3"), { timeout: 4_000, interval: 25 });
+  expect(rows(ui, key)).not.toContain("late-g2");
+  release();
+}, 20_000);
+
+it("a second sign-in still supersedes the first: only the newer one completes and clears the pending state", async () => {
+  const { state, push, ui } = make();
+  const { key, release } = await hydrate(ui);
+  let finishFirst!: () => void;
+  state.loginGate = new Promise<void>((resolve) => { finishFirst = resolve; });
+  const first = ui.completeFirstBoot("operator", "test-only");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  let finishSecond!: () => void;
+  state.loginGate = new Promise<void>((resolve) => { finishSecond = resolve; });
+  const second = ui.completeFirstBoot("operator", "test-only");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  finishFirst();
+  await expect(first).resolves.toBe("A newer sign-in replaced this request");
+  // Still pending for the newer sign-in: pushes stay blocked.
+  push({ id: "between-logins", text: "push between sign-ins" }, "g1");
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  expect(rows(ui, key)).not.toContain("between-logins");
+  state.statusGeneration = "g4";
+  state.observeGeneration = "g4";
+  finishSecond();
+  await expect(second).resolves.toBeNull();
+  await ui.refreshSessionDelta("one", authority);
+  push({ id: "fresh-g4", text: "fresh under g4" }, "g4");
+  await vi.waitFor(() => expect(rows(ui, key)).toContain("fresh-g4"), { timeout: 4_000, interval: 25 });
+  release();
+}, 20_000);

@@ -590,6 +590,9 @@ export class NexusUi {
   private readonly channelRowCache = new WeakMap<ChannelEntry, HistoryRow>();
   private sessionSourceGeneration: string | null = null;
   private sessionLoginPending = false;
+  // T-967: identity of the sign-in in flight. Only a newer sign-in replaces it; a status refresh
+  // that admits a generation (and resets the read epoch) never orphans its reply or its cleanup.
+  private loginAttempt: object | null = null;
   private readonly compactPrompts = new Map<string, Map<string, DispatchedCompactPrompt>>();
   // One in-flight send per exact lane, tagged with the source epoch it started under: a caller under a
   // newer source never joins (or inherits the result of) an older send.
@@ -2619,7 +2622,8 @@ export class NexusUi {
     this.channelLanes.clear();
     // A login replaces the source: an earlier generation still awaiting proof is retired.
     this.releaseGenerationHold(null);
-    const epoch = this.sessionSourceEpoch;
+    const attempt = {};
+    this.loginAttempt = attempt;
     this.sessionSourceGeneration = null;
     this.sessionStream.invalidateCallerCorrelations();
     this.sessionModels.invalidateCallerCorrelations();
@@ -2629,7 +2633,7 @@ export class NexusUi {
       const result = await this.ctx.backend.invoke<{
         sourceGeneration?: string;
       }>("login", { name, password });
-      if (epoch !== this.sessionSourceEpoch)
+      if (attempt !== this.loginAttempt)
         return "A newer sign-in replaced this request";
       if (
         typeof result?.sourceGeneration === "string" &&
@@ -2653,7 +2657,8 @@ export class NexusUi {
       }
       return error instanceof Error ? error.message : String(error);
     } finally {
-      if (epoch === this.sessionSourceEpoch) {
+      if (attempt === this.loginAttempt) {
+        this.loginAttempt = null;
         this.sessionLoginPending = false;
         this.submissionRecovery.reconnect();
       }

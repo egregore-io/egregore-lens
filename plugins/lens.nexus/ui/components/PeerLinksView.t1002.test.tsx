@@ -30,10 +30,14 @@ function encodeInvite(payload: Record<string, unknown>): string {
   return `nxinvite_${Buffer.from(JSON.stringify(payload), "utf8").toString("base64url")}`;
 }
 
-function talkLink(node: string): PeerLink {
+// The Gateway redeems in one transaction: the receipt gets the admitted label and consumedAt,
+// and the inbound link is inserted with createdAt = consumedAt (store.ts consumePeerInvite).
+const REDEEMED_AT = 5_000;
+
+function talkLink(node: string, createdAt = REDEEMED_AT): PeerLink {
   return {
     node, direction: "inbound", mode: "talk", generation: 1, status: "connected",
-    rosterSynced: true, rosterRevision: 1, remoteAgentCount: 2, createdAt: 1000, updatedAt: 2000,
+    rosterSynced: true, rosterRevision: 1, remoteAgentCount: 2, createdAt, updatedAt: createdAt,
   } as PeerLink;
 }
 
@@ -46,8 +50,9 @@ function setup() {
       return Promise.resolve({
         node: "pop-os",
         invites: [{
-          inviteId: "inv_talk", node: "*", mode: "talk", expiresAt, createdAt: 1000, grants: [],
-          ...(state.consumed ? { consumedAt: Date.now() } : {}),
+          inviteId: "inv_talk", node: state.consumed ? "box" : "*", mode: "talk", expiresAt,
+          createdAt: 1000, grants: [],
+          ...(state.consumed ? { consumedAt: REDEEMED_AT } : {}),
         }],
       });
     }
@@ -279,5 +284,56 @@ describe("T-1002 Talk invites from Lens", () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(12_000); });
     expect(invoke.mock.calls.filter(([verb]) => verb === "links_list").length).toBe(settled);
   });
-});
 
+  it("names only the exact redeemed link: never an unrelated or re-created Talk link", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { ui, state } = setup();
+    render(<PeerLinksView ui={ui} onBack={vi.fn()} />);
+    await waitFor(() => expect(screen.getByTestId("nexus-links-open-add")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("nexus-links-open-add"));
+    fireEvent.click(screen.getByTestId("nexus-links-create-submit"));
+    await waitFor(() => expect(screen.getByTestId("nexus-links-invite-code")).toBeTruthy());
+
+    // Used, but the list holds only an unrelated, newer Talk link (another invite's machine).
+    state.consumed = true;
+    state.links = [talkLink("aaa-other", REDEEMED_AT + 7)];
+    await act(async () => { await vi.advanceTimersByTimeAsync(3_500); });
+    await waitFor(() => expect(screen.getByTestId("nexus-links-invite-used")).toBeTruthy());
+    expect(screen.getByTestId("nexus-links-invite-used").textContent).not.toContain("aaa-other");
+    expect(screen.getByTestId("nexus-links-invite-used").textContent).toContain("Waiting");
+
+    // A link with the admitted label but another creation time is a re-created link, not this one.
+    state.links = [talkLink("aaa-other", REDEEMED_AT + 7), talkLink("box", REDEEMED_AT + 9_000)];
+    await act(async () => { await vi.advanceTimersByTimeAsync(3_500); });
+    expect(screen.getByTestId("nexus-links-invite-used").textContent).not.toContain("box");
+    expect(screen.getByTestId("nexus-links-invite-used").textContent).toContain("Waiting");
+
+    // Both rows, the unrelated one sorted first: only the exact redemption is named.
+    state.links = [talkLink("aaa-other", REDEEMED_AT + 7), talkLink("box", REDEEMED_AT)];
+    await act(async () => { await vi.advanceTimersByTimeAsync(3_500); });
+    await waitFor(() => expect(screen.getByTestId("nexus-links-invite-used").textContent).toContain("box"));
+    expect(screen.getByTestId("nexus-links-invite-used").textContent).not.toContain("aaa-other");
+  });
+
+  it("stops looking for the redeemed link after a bounded time and shows Used unnamed", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { ui, invoke, state } = setup();
+    render(<PeerLinksView ui={ui} onBack={vi.fn()} />);
+    await waitFor(() => expect(screen.getByTestId("nexus-links-open-add")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("nexus-links-open-add"));
+    fireEvent.click(screen.getByTestId("nexus-links-create-submit"));
+    await waitFor(() => expect(screen.getByTestId("nexus-links-invite-code")).toBeTruthy());
+    state.consumed = true; // the exact link was removed before Lens saw it
+    // Polls run every ~3 s; the first poll after the 60 s lookup ends it. Advance poll by poll:
+    // one long act() would hold React's updates until it ends.
+    for (let step = 0; step < 24; step += 1) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
+    }
+    const used = screen.getByTestId("nexus-links-invite-used").textContent ?? "";
+    expect(used).toContain("Used.");
+    expect(used).not.toContain("Waiting");
+    const settled = invoke.mock.calls.filter(([verb]) => verb === "links_list").length;
+    await act(async () => { await vi.advanceTimersByTimeAsync(12_000); });
+    expect(invoke.mock.calls.filter(([verb]) => verb === "links_list").length).toBe(settled);
+  });
+});

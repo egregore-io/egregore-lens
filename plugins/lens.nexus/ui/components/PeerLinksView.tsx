@@ -87,6 +87,8 @@ function isInviteActive(invite: PeerInvite, now = Date.now()): boolean {
 
 /** T-1002: while an invite waits to be used, re-read links so the new machine appears. */
 const PENDING_INVITE_REFRESH_MS = 3_000;
+/** After an invite is used, look for its exact link this long before showing Used unnamed. */
+const USED_INVITE_RECONCILE_MS = 60_000;
 
 export function PeerLinksView({
   ui,
@@ -221,22 +223,38 @@ export function PeerLinksView({
     () => (scopeReady ? invites.filter((invite) => isInviteActive(invite)) : []),
     [scopeReady, invites],
   );
-  // The created invite's own receipt (read from the invite list), and the link it produced:
-  // invites and links are read separately, so a machine is reported only once the link list
-  // itself shows a new link of the invite's mode created after the invite.
+  // The created invite's own receipt (read from the invite list), and the link its redemption
+  // created. The Gateway redeems in one transaction: it stamps the receipt with the admitted
+  // local node label and consumedAt, and inserts that inbound link with createdAt = consumedAt.
+  // Only that exact row names the machine; any other link (another invite's, or a later
+  // re-created link with the same label) never does.
   const createdReceipt = scopeReady && createdInvite
     ? invites.find((invite) => invite.inviteId === createdInvite.invite.inviteId)
     : undefined;
-  const createdUsed = Boolean(createdReceipt?.consumedAt);
-  const witnessedLink = createdUsed && createdInvite
+  const consumedAt = createdReceipt?.consumedAt ?? null;
+  const createdUsed = consumedAt != null;
+  const witnessedLink = createdUsed && createdInvite && createdReceipt && createdReceipt.node !== "*"
     ? visibleLinks.find((link) =>
+        link.node === createdReceipt.node &&
+        link.direction === "inbound" &&
         link.mode === createdInvite.invite.mode &&
-        link.createdAt >= createdInvite.invite.createdAt &&
-        (createdInvite.invite.node === "*" || link.node === createdInvite.invite.node))
+        link.createdAt === consumedAt)
     : undefined;
+  // Bounded: if the exact link never shows (removed, or an older Gateway), stop looking a
+  // while after Lens first saw the used receipt (Lens's own clock, not the Gateway's).
+  const usedSeenRef = useRef<{ inviteId: string; at: number } | null>(null);
+  if (createdUsed && createdReceipt && usedSeenRef.current?.inviteId !== createdReceipt.inviteId) {
+    usedSeenRef.current = { inviteId: createdReceipt.inviteId, at: Date.now() };
+  }
+  const usedLookupExpired = createdUsed && usedSeenRef.current !== null &&
+    Date.now() - usedSeenRef.current.at > USED_INVITE_RECONCILE_MS;
+  // Unchanged polls do not re-render, so the poll itself re-renders once the lookup ends.
+  const [, setUsedLookupDeadline] = useState(0);
+  const usedLookupPendingRef = useRef(false);
+  usedLookupPendingRef.current = createdUsed && !witnessedLink && !usedLookupExpired;
   const resultOpen = Boolean(
     scopeReady && createdInvite && modal?.kind === "add" && modal.tab === "create");
-  const resultUnfinished = resultOpen && !witnessedLink &&
+  const resultUnfinished = resultOpen && !witnessedLink && !usedLookupExpired &&
     (!createdReceipt || createdUsed || isInviteActive(createdReceipt));
   const shouldPoll = scopeReady && (visibleInvites.length > 0 || resultUnfinished);
   useEffect(() => {
@@ -247,6 +265,11 @@ export function PeerLinksView({
     let timer: ReturnType<typeof setTimeout> | undefined;
     const tick = async () => {
       if (stopped) return;
+      const seen = usedSeenRef.current;
+      if (usedLookupPendingRef.current && seen && Date.now() - seen.at > USED_INVITE_RECONCILE_MS) {
+        setUsedLookupDeadline((n) => n + 1);
+        return;
+      }
       try {
         await refresh();
       } catch {
@@ -655,7 +678,7 @@ export function PeerLinksView({
                       <>
                         <b>{witnessedLink.node}</b> is now in the Machines list.
                       </>
-                    ) : (
+                    ) : usedLookupExpired ? null : (
                       "Waiting for the new machine to show in the Machines list."
                     )}
                   </span>

@@ -586,9 +586,9 @@ describe("T-894 PeerLinksView (Owner-only Machines, Invite Modal, and Machine pa
       });
     });
 
-    // Open Add a machine modal -> Talk-only radio option is absent -> Create owner invite
+    // Open Add a machine modal -> choose My machine (T-1002: Talk is the default) -> Create owner invite
     fireEvent.click(screen.getByTestId("nexus-links-open-add"));
-    expect(screen.queryByRole("radio", { name: /Talk only/i })).toBeNull();
+    fireEvent.click(screen.getByTestId("nexus-links-invite-mode-owner"));
     fireEvent.change(screen.getByPlaceholderText("e.g. laptop"), {
       target: { value: "studio" },
     });

@@ -2635,9 +2635,14 @@ export class NexusUi {
       }>("login", { name, password });
       if (attempt !== this.loginAttempt)
         return "A newer sign-in replaced this request";
+      // The sign-in cleared the generation at its start. If a published status has proved and
+      // admitted one while the RPC was pending, that proof wins: this reply may be older (the backend
+      // rotates before awaiting the login), and must not move the pointer back. A newer generation in
+      // the reply reaches us through status (this sign-in's own refresh below), which admits it.
       if (
         typeof result?.sourceGeneration === "string" &&
-        result.sourceGeneration
+        result.sourceGeneration &&
+        this.sessionSourceGeneration === null
       )
         this.sessionSourceGeneration = result.sourceGeneration;
       await this.ctx.storage.set(IDENTITY_KEY, { name, registered: true });
@@ -2645,6 +2650,17 @@ export class NexusUi {
       // Login rotates the write credentials — status must re-evaluate
       // writeAuthenticated so sign-in affordances retire themselves.
       await this.store.refresh();
+      // Reconcile from the final published status (T-967): the generation it proves is the
+      // current one, even when this refresh did not change it (a status published during the RPC
+      // may already have proved a generation newer than the reply's). Pushes stay blocked until the
+      // finally below clears the pending sign-in.
+      if (attempt === this.loginAttempt) {
+        const published = this.store.getSnapshot().status;
+        const proved = published?.connected === true ? published.sourceGeneration?.trim() ?? "" : "";
+        if (proved && !this.fencedGenerations.has(proved) && this.sessionSourceGeneration !== proved) {
+          this.admitProvedGeneration(proved, [this.sessionSourceGeneration]);
+        }
+      }
       return null;
     } catch (error) {
       this.ctx.fail("nexus.login", error);

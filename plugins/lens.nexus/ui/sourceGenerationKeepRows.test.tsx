@@ -35,14 +35,18 @@ function harness() {
     cached: false,
     holdHistory: null as Promise<void> | null,
     loginGate: null as Promise<void> | null,
+    // The generation the login reply captured (independent of the published status); null = same as status.
+    loginGeneration: null as string | null,
   };
   const earlierCalls: HistoryArgs[] = [];
   const page = () => ({ events: state.revisions.map(savedRow), head: { root_id: "file", revision: Math.max(...state.revisions) },
     cursors: { before: { row_id: "b" }, after: { row_id: "a" } }, has_before: state.hasBefore, has_after: false, mode: "replace" });
   const invoke = vi.fn(async (verb: string, args?: HistoryArgs): Promise<unknown> => {
     if (verb === "login") {
+      // Capture the reply's generation when the login is dispatched (the backend rotates first).
+      const captured = state.loginGeneration ?? state.statusGeneration;
       if (state.loginGate) await state.loginGate;
-      return { sourceGeneration: state.statusGeneration };
+      return { sourceGeneration: captured };
     }
     if (verb === "status") return { configured: true, connected: true, gatewayUrl: binding.gateway, recordingMode: "gateway",
       localOperatorName: state.operator, localOperatorProject: state.project, sourceGeneration: state.statusGeneration };
@@ -417,9 +421,10 @@ it("Bob's control 8: a status that admits g2 during a held sign-in neither stran
   const { key, release } = await hydrate(ui);
   let finishLogin!: () => void;
   state.loginGate = new Promise<void>((resolve) => { finishLogin = resolve; });
+  state.loginGeneration = "g3"; // the reply carries the actual final generation
   const login = ui.completeFirstBoot("operator", "test-only");
   await new Promise((resolve) => setTimeout(resolve, 20));
-  // The backend rotated before awaiting the login; a concurrent refresh publishes that generation.
+  // The backend rotated before awaiting the login; a concurrent refresh publishes that interim generation.
   state.statusGeneration = "g2";
   await ui.store.refresh();
   push({ id: "during-login-g2", text: "g2 push while sign-in pending" }, "g2");
@@ -466,5 +471,54 @@ it("a second sign-in still supersedes the first: only the newer one completes an
   await ui.refreshSessionDelta("one", authority);
   push({ id: "fresh-g4", text: "fresh under g4" }, "g4");
   await vi.waitFor(() => expect(rows(ui, key)).toContain("fresh-g4"), { timeout: 4_000, interval: 25 });
+  release();
+}, 20_000);
+
+it("Bob's control 9: a late sign-in reply captured as g2 never rolls back g3 that status proved during the RPC", async () => {
+  const { state, push, ui } = make();
+  const { key, release } = await hydrate(ui);
+  let finishLogin!: () => void;
+  state.loginGate = new Promise<void>((resolve) => { finishLogin = resolve; });
+  state.loginGeneration = "g2";
+  const login = ui.completeFirstBoot("operator", "test-only");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  // Status proves g3 while the sign-in RPC (captured as g2) is still pending.
+  state.statusGeneration = "g3";
+  state.observeGeneration = "g3";
+  await ui.store.refresh();
+  // Hold the first reread, then settle the same sign-in with its late g2 reply; its refresh sees unchanged g3.
+  let releaseReread!: () => void;
+  state.holdHistory = new Promise<void>((resolve) => { releaseReread = resolve; });
+  finishLogin();
+  await expect(login).resolves.toBeNull();
+  // Pending cleared; g3 pushes are accepted at once (before the held reread), g2 never lands or is current.
+  push({ id: "late-g2", text: "late under g2" }, "g2");
+  push({ id: "fresh-g3-early", text: "fresh under g3 before the reread" }, "g3");
+  await vi.waitFor(() => expect(rows(ui, key)).toContain("fresh-g3-early"), { timeout: 4_000, interval: 25 });
+  expect(rows(ui, key)).not.toContain("late-g2");
+  releaseReread();
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  push({ id: "late-g2-again", text: "late under g2 again" }, "g2");
+  push({ id: "fresh-g3", text: "fresh under g3" }, "g3");
+  await vi.waitFor(() => expect(rows(ui, key)).toContain("fresh-g3"), { timeout: 4_000, interval: 25 });
+  expect(rows(ui, key)).not.toContain("late-g2");
+  expect(rows(ui, key)).not.toContain("late-g2-again");
+  release();
+}, 20_000);
+
+it("a sign-in reply naming a stale generation is reconciled to the unchanged published status (no status change during the RPC)", async () => {
+  const { state, push, ui } = make();
+  const { key, release } = await hydrate(ui);
+  // g3 is already published and admitted before the sign-in starts.
+  state.statusGeneration = "g3";
+  state.observeGeneration = "g3";
+  await ui.store.refresh();
+  // The reply carries a stale g2; the sign-in's own refresh sees the same g3 (no change to admit).
+  state.loginGeneration = "g2";
+  await expect(ui.completeFirstBoot("operator", "test-only")).resolves.toBeNull();
+  push({ id: "late-g2", text: "late under g2" }, "g2");
+  push({ id: "fresh-g3", text: "fresh under g3" }, "g3");
+  await vi.waitFor(() => expect(rows(ui, key)).toContain("fresh-g3"), { timeout: 4_000, interval: 25 });
+  expect(rows(ui, key)).not.toContain("late-g2");
   release();
 }, 20_000);

@@ -1,8 +1,7 @@
 import type { ToolCallChip } from "@/lib/types";
-import { requestExplorerFileOpen } from "@/stores/workbench/explorer";
 import { requestNoteOpen } from "@/stores/workbench/notes";
 import { requestPaneActivation } from "@/ui/workbench/routing";
-import { FILES_SURFACE_ID } from "@/ui/features/files/filesSurface";
+import { openChatFileInRail } from "@/ui/workbench/routing/openChatFile";
 import type { ParsedXml } from "./types";
 import {
   isFileManagerTool,
@@ -20,7 +19,7 @@ export interface ToolOpenAction {
 }
 
 // Direct "Open …" entry for the row's status menu — file_manager calls focus
-// the touched file in the explorer, internal_notes calls focus the note pane.
+// the touched file in the rail Editor, internal_notes calls focus the note pane.
 // Null when the call has nothing to open.
 export function toolOpenAction(
   chip: ToolCallChip,
@@ -57,8 +56,7 @@ export function toolOpenAction(
       label: "Open file",
       run: () => {
         if (!path) return;
-        requestPaneActivation(FILES_SURFACE_ID);
-        requestExplorerFileOpen(path);
+        openChatFileInRail(path);
       },
     };
   }

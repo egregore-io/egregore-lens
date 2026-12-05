@@ -23,6 +23,7 @@ import { TiledLayout } from "@/ui/workbench/layout/TiledLayout";
 import { browserSurfaceState } from "@/ui/features/browser/browserSurfaceState";
 import { browserTabFromSource } from "@/ui/features/explorer/browserTabs";
 import { filesSurfaceState } from "@/ui/features/files/filesSurfaceState";
+import { readWorkspaceFilesMode } from "@/ui/features/files/filesSurface";
 import {
   registerPaneContribution,
   surfaceIdsInTree,
@@ -257,6 +258,29 @@ describe("pane activation reveal", () => {
     act(() => requestPaneActivation("files", { reveal: true }));
     expect(harness.layout.state.regions.main.activeSurfaceId).toBe(filesId);
     expect(Object.values(harness.layout.state.surfaces).filter((surface) => surface.kind === "files").map((surface) => surface.id)).toEqual([filesId]);
+    expect(harness.engine.stores.surfaceState.getState().records[filesId]!.snapshot).toEqual(snapshots.files);
+  });
+
+  it("moves a centered Files seat to the rail as Editor while keeping the exact center chat and file tabs", () => {
+    const harness = mountActivation();
+    const chatId = harness.layout.state.regions.main.activeSurfaceId!;
+    let filesId = "";
+    act(() => {
+      filesId = harness.layout.openSurface({ kind: "files", regionAffinity: "right", contextScopeBinding: binding });
+      harness.engine.stores.surfaceState.getState().patch(filesId, snapshots.files);
+      harness.layout.moveSurface(filesId, "main");
+      harness.layout.focusSurface(chatId);
+    });
+    expect(readWorkspaceFilesMode(harness.layout.state.surfaces[filesId])).toBe("browse");
+    let opened: string | undefined;
+    act(() => {
+      opened = requestPaneActivation("files", { slot: "right", reveal: true, filesMode: "edit" });
+    });
+    expect(opened).toBe(filesId);
+    expect(harness.layout.state.regions.main.activeSurfaceId).toBe(chatId);
+    expect(harness.layout.state.regions.right.activeSurfaceId).toBe(filesId);
+    expect(readWorkspaceFilesMode(harness.layout.state.surfaces[filesId])).toBe("edit");
+    expect(harness.layout.state.surfaces[filesId]?.contextScopeBinding).toEqual(binding);
     expect(harness.engine.stores.surfaceState.getState().records[filesId]!.snapshot).toEqual(snapshots.files);
   });
 

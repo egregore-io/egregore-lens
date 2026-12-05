@@ -16,7 +16,7 @@ import type {
   WorkbenchPane,
   WorkbenchSlotId,
 } from "@/ui/workbench/protocol";
-import { FILES_SURFACE_ID } from "@/ui/features/files/filesSurface";
+import { FILES_SURFACE_ID, type WorkspaceFilesMode } from "@/ui/features/files/filesSurface";
 import { BROWSER_SURFACE_ID } from "@/ui/features/browser/browserSurface";
 import { openWorkspaceFilesPane } from "./openWorkspaceFilesPane";
 
@@ -64,6 +64,8 @@ export type PaneActivationOptions = {
   exclusive?: boolean;
   /** Focus an existing target-region surface without refreshing its bindings. */
   reveal?: boolean;
+  /** Choose the Files pane's face, without replacing it or changing its bindings. */
+  filesMode?: WorkspaceFilesMode;
   slot?: WorkbenchSlotId;
 };
 
@@ -122,8 +124,10 @@ export function usePaneActivationEvents(): void {
         const target = explicitSlot && (paneInput.slot === "right" || paneInput.slot === "bottom")
           ? paneInput.slot
           : undefined;
+        const mode = event.detail?.filesMode;
         resolveSurface(openWorkspaceFilesPane(tiledLayout, {
           target,
+          ...(mode === "browse" || mode === "edit" ? { mode } : {}),
           floatIfRightUnavailable: !explicitSlot,
         }));
         return;

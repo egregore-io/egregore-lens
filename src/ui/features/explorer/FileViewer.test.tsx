@@ -2,6 +2,7 @@
 import { vi, describe, it, expect, afterEach, beforeAll } from "vitest";
 import { act, fireEvent, render, screen, cleanup, waitFor, within } from "@testing-library/react";
 import { EditorView } from "@codemirror/view";
+import type { ComponentProps } from "react";
 import type { WorkspaceFileReadResult } from "@/lib/types";
 import { FileViewer } from "./FileViewer";
 import { subscribeUserActions, type UserActionFact } from "@/stores/userActions";
@@ -100,6 +101,81 @@ describe("FileViewer skeleton", () => {
     view.rerender(<FileViewer {...baseProps} fileVisit={2} onOpenPath={onOpenPath} onChooseFile={onChooseFile} />);
     await act(async () => choose("/repo/from-old-visit.md"));
     expect(onOpenPath).not.toHaveBeenCalled();
+  });
+
+  it("New file opens only the file the native chooser created and starts editing that file", async () => {
+    const created = fileResult("/repo/new.txt");
+    const onOpenPath = vi.fn();
+    const onOpenFileEdit = vi.fn(async () => ({
+      path: created.path, grantId: "new-file-grant", baseContents: created.contents, writer: "workspace" as const,
+    }));
+    const onSaveFile = vi.fn(async () => created);
+    const onCreateFile = vi.fn(async () => ({ status: "created" as const, path: created.path }));
+    const view = render(<FileViewer {...baseProps} fileVisit={3} canEditFile onOpenPath={onOpenPath}
+      onOpenFileEdit={onOpenFileEdit} onSaveFile={onSaveFile} onCreateFile={onCreateFile} />);
+    fireEvent.click(screen.getByRole("button", { name: "New file" }));
+    await waitFor(() => expect(onOpenPath).toHaveBeenCalledExactlyOnceWith(created.path));
+    expect(onOpenFileEdit).not.toHaveBeenCalled();
+    view.rerender(<FileViewer {...baseProps} file={created} activePath={created.path} fileVisit={4}
+      canEditFile onOpenPath={onOpenPath} onOpenFileEdit={onOpenFileEdit} onSaveFile={onSaveFile} onCreateFile={onCreateFile} />);
+    await waitFor(() => expect(onOpenFileEdit).toHaveBeenCalledTimes(1));
+  });
+
+  it("New file does not open an existing path or apply a late result to another visit", async () => {
+    const onOpenPath = vi.fn();
+    let complete!: (value: { status: "created"; path: string }) => void;
+    const onCreateFile = vi.fn<NonNullable<ComponentProps<typeof FileViewer>["onCreateFile"]>>()
+      .mockResolvedValueOnce({ status: "exists" })
+      .mockImplementationOnce(() => new Promise((resolve) => { complete = resolve; }));
+    const view = render(<FileViewer {...baseProps} onOpenPath={onOpenPath} onCreateFile={onCreateFile} fileVisit={1} />);
+    fireEvent.click(screen.getByRole("button", { name: "New file" }));
+    expect((await screen.findByRole("status")).textContent).toContain("already exists");
+    fireEvent.click(screen.getByRole("button", { name: "New file" }));
+    view.rerender(<FileViewer {...baseProps} onOpenPath={onOpenPath} onCreateFile={onCreateFile} fileVisit={2} />);
+    await act(async () => complete({ status: "created", path: "/repo/not-this-visit.txt" }));
+    expect(onOpenPath).not.toHaveBeenCalled();
+  });
+
+  it("does not hide a save confirmation behind Browse Files", async () => {
+    const file = fileResult("/repo/notes.ts");
+    const onBrowseFiles = vi.fn();
+    const onBrowsingBlockedChange = vi.fn();
+    const onSaveFile = vi.fn(async () => file);
+    const { container } = render(
+      <FileViewer
+        {...baseProps}
+        file={file}
+        openPaths={[file.path]}
+        activePath={file.path}
+        canEditFile
+        onBrowseFiles={onBrowseFiles}
+        onBrowsingBlockedChange={onBrowsingBlockedChange}
+        onOpenFileEdit={async () => ({
+          writer: "workspace",
+          path: file.path,
+          grantId: "active-workspace-edit",
+          baseContents: file.contents,
+        })}
+        onSaveFile={onSaveFile}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Edit file" }));
+    await waitFor(() => expect(container.querySelector('.cm-content[contenteditable="true"]')).toBeTruthy());
+    const view = EditorView.findFromDOM(container.querySelector<HTMLElement>(".cm-editor")!)!;
+    act(() => view.dispatch({ changes: { from: 0, insert: "unsaved " }, userEvent: "input" }));
+    const browse = screen.getByRole<HTMLButtonElement>("button", { name: "Browse Files" });
+    await waitFor(() => expect(browse.disabled).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+
+    expect(screen.getByRole("button", { name: "Save file" })).toBeTruthy();
+    expect(browse.disabled).toBe(true);
+    expect(onBrowsingBlockedChange).toHaveBeenLastCalledWith(true);
+    fireEvent.click(browse);
+    expect(onBrowseFiles).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Keep editing" }));
+    expect(browse.disabled).toBe(false);
+    expect(onBrowsingBlockedChange).toHaveBeenLastCalledWith(false);
+    expect(onSaveFile).not.toHaveBeenCalled();
   });
 
   it("exposes file tabs as native tab roles", () => {
@@ -350,8 +426,8 @@ describe("FileViewer skeleton", () => {
     expect(screen.queryByText("image viewer pending")).toBeNull();
   });
 
-  it("gives html files the same preview and source modes as markdown", () => {
-    render(
+  it("gives html files the same preview and source modes as markdown", async () => {
+    const { container } = render(
       <FileViewer
         {...baseProps}
         file={{
@@ -370,7 +446,7 @@ describe("FileViewer skeleton", () => {
 
     expect(screen.getByTitle("index.html HTML preview")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Switch to source view" }));
-    expect(screen.getByLabelText("Loading editor...")).toBeTruthy();
+    await waitFor(() => expect(container.querySelector(".cm-content")?.textContent).toBe("<h1>Hello</h1>"));
   });
 
   it("renders markdown files through the shared themeable markdown surface", () => {

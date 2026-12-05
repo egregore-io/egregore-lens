@@ -2,6 +2,7 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { EventEmitter } = require("node:events");
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const vm = require("node:vm");
@@ -10,7 +11,7 @@ const vm = require("node:vm");
 // No app, Python process, IPC server, window or Browser guest is started.
 function host(production = false, showOpenDialog = async () => {
   throw new Error("must not open a file chooser");
-}) {
+}, showSaveDialog = async () => { throw new Error("must not open a save chooser"); }) {
   const handlers = new Map();
   const windows = [];
   let readyCallback = null;
@@ -64,7 +65,7 @@ function host(production = false, showOpenDialog = async () => {
     },
     BrowserWindow,
     ipcMain: { handle: (id, handler) => handlers.set(id, handler) },
-    dialog: { showOpenDialog },
+    dialog: { showOpenDialog, showSaveDialog },
     session: {},
   };
   const inert = {
@@ -210,4 +211,60 @@ test("Open file refuses subframes and does not return a path across a document c
   win.commitDocument(url);
   choose({ canceled: false, filePaths: ["/workspace/notes.md"] });
   assert.equal(await pending, null);
+});
+
+test("New file creates only the confirmed path, never overwrites, and cancel has no side effect", async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "lens-new-file-test-"));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const selected = path.join(directory, "real name.txt ");
+  const cancelled = path.join(directory, "cancel.txt");
+  let choice = { canceled: false, filePath: selected };
+  const seen = [];
+  const h = host(false, undefined, async (win, options) => {
+    seen.push({ win, defaultPath: options.defaultPath });
+    return choice;
+  });
+  h.triggerReady();
+  h.resolveLoad();
+  await Promise.resolve();
+  const win = h.windows[0];
+  const event = { sender: win.webContents, senderFrame: win.webContents.mainFrame };
+  const create = h.handlers.get("lens:new-file");
+  assert.equal((await create(event, directory)).path, selected);
+  assert.equal(seen[0].win, win);
+  assert.equal(seen[0].defaultPath, path.join(directory, "untitled.txt"));
+  assert.equal(fs.readFileSync(selected, "utf8"), "");
+  fs.writeFileSync(selected, "keep me");
+  assert.equal((await create(event)).status, "exists");
+  assert.equal(seen[1].defaultPath, path.join(os.homedir(), "untitled.txt"));
+  assert.equal(fs.readFileSync(selected, "utf8"), "keep me");
+  const link = path.join(directory, "link.txt");
+  fs.symlinkSync(selected, link);
+  choice = { canceled: false, filePath: link };
+  assert.equal((await create(event)).status, "exists");
+  assert.equal(fs.readFileSync(selected, "utf8"), "keep me");
+  choice = { canceled: true, filePath: cancelled };
+  assert.equal((await create(event)).status, "cancelled");
+  assert.ok(!fs.existsSync(cancelled));
+});
+
+test("New file ignores a subframe and a native dialog that returns after a reload", async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "lens-new-file-test-"));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const selected = path.join(directory, "never.txt");
+  let finish;
+  const h = host(true, undefined, () => new Promise((resolve) => { finish = resolve; }));
+  h.triggerReady();
+  h.resolveLoad();
+  await Promise.resolve();
+  const win = h.windows[0];
+  const contents = win.webContents;
+  const create = h.handlers.get("lens:new-file");
+  assert.equal((await create({ sender: contents, senderFrame: { url: contents.mainFrame.url } })).status, "unavailable");
+  assert.equal(finish, undefined);
+  const pending = create({ sender: contents, senderFrame: contents.mainFrame });
+  win.commitDocument(contents.mainFrame.url);
+  finish({ canceled: false, filePath: selected });
+  assert.equal((await pending).status, "cancelled");
+  assert.ok(!fs.existsSync(selected));
 });

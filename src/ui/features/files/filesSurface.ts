@@ -7,6 +7,21 @@ export const EDITOR_SURFACE_TITLE = "Editor";
 export const FILES_SCAFFOLD_KEY = "file_manager";
 
 export type FilesSeat = "main" | "right" | "bottom";
+export type WorkspaceFilesMode = "browse" | "edit";
+
+export function readWorkspaceFilesMode(pane?: {
+  title?: string;
+  params?: Readonly<Record<string, unknown>>;
+} | null): WorkspaceFilesMode {
+  const mode = pane?.params?.filesMode;
+  if (mode === "browse" || mode === "edit") return mode;
+  // Older layouts persisted only the title. Do not migrate or fork the pane.
+  return !pane || pane.title === EDITOR_SURFACE_TITLE ? "edit" : "browse";
+}
+
+export function workspaceFilesTitle(mode: WorkspaceFilesMode): string {
+  return mode === "edit" ? EDITOR_SURFACE_TITLE : FILES_SURFACE_TITLE;
+}
 
 /** Resolve the same Files pane across live, parked and floating seats. If an
  * older layout already has two, prefer the requested seat without closing

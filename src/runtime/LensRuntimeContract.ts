@@ -305,10 +305,16 @@ export interface LensLogsRuntime {
   window: typeof Domain.readLogWindow;
 }
 
+export type LensCreateLocalFileResult =
+  | Readonly<{ status: "created"; path: string }>
+  | Readonly<{ status: "cancelled" | "unavailable" | "exists" | "failed" }>;
+
 export interface LensWindowsRuntime {
   pickFolderPath(): Promise<string | null | undefined>;
   /** Exact local path, null if canceled, undefined if there is no native chooser. */
   pickFilePath?(): Promise<string | null | undefined>;
+  /** Opens an operator-owned native dialog; never overwrites an existing path. */
+  createLocalFile?(startDirectory?: string): Promise<LensCreateLocalFileResult>;
   pickImageFilePath(): Promise<string | null | undefined>;
   getPathForFile(file: File): string | null;
   writeImageAttachment(input: LensImageAttachmentWriteInput): Promise<string | null | undefined>;

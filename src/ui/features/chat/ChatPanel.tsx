@@ -21,6 +21,7 @@ import {
   isPanelDragActive,
   subscribePanelDragActive,
 } from "@/ui/workbench/routing/panelDragSignals";
+import { ChatFileOpenContext } from "@/ui/workbench/routing/openChatFile";
 import { ChatTicketReferenceTarget, TicketReferenceTarget } from "@/ui/features/references/ReferenceScope";
 import { useSurfaceFrameUnderAppHeader } from "@/ui/workbench/frame/surfaceHeader";
 import { PanelSurface } from "@/ui/design/patterns";
@@ -342,15 +343,17 @@ export function ChatPanel({
           <ChatListItemRepliesContext.Provider
             value={composer != null ? chatQuotes.listItemReplies : INERT_LIST_ITEM_REPLIES}
           >
-            <LensChatHistory
-              assistantMarkdownComponents={assistantMarkdownComponents}
-              assistantMarkdownTransform={assistantMarkdownTransform}
-              bottomOcclusionPx={bottomOcclusionPx}
-              className="lens-chat-shell-history"
-              contract={contract}
-              surfaceId={surfaceId}
-              topOcclusionPx={topOcclusionPx}
-            />
+            <ChatFileOpenContext.Provider value>
+              <LensChatHistory
+                assistantMarkdownComponents={assistantMarkdownComponents}
+                assistantMarkdownTransform={assistantMarkdownTransform}
+                bottomOcclusionPx={bottomOcclusionPx}
+                className="lens-chat-shell-history"
+                contract={contract}
+                surfaceId={surfaceId}
+                topOcclusionPx={topOcclusionPx}
+              />
+            </ChatFileOpenContext.Provider>
           </ChatListItemRepliesContext.Provider>
         </ChatQuoteMenu>
       ) : (

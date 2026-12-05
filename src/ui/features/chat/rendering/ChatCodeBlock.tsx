@@ -1,6 +1,7 @@
 import {
   Children,
   isValidElement,
+  useContext,
   useEffect,
   useRef,
   useState,
@@ -14,6 +15,7 @@ import { toast } from "@/stores/toasts";
 import { useLayoutPortOptional } from "@/stores/workbench/layout/layoutStore";
 import { fileLoader } from "@/ui/features/references/chips/referenceLoaders";
 import { openFileInApp } from "@/ui/features/references/chips/referenceSource";
+import { ChatFileOpenContext, openChatFileInRail } from "@/ui/workbench/routing/openChatFile";
 import { javascript } from "@codemirror/lang-javascript";
 import { markdown } from "@codemirror/lang-markdown";
 import { python } from "@codemirror/lang-python";
@@ -55,6 +57,7 @@ export function ChatCodeBlock(props: ChatCodeBlockProps) {
 
   const runtime = useLensRuntimeOptional();
   const layout = useLayoutPortOptional();
+  const fromChat = useContext(ChatFileOpenContext);
   const languageName = languageNameFromClass(className);
   const fileName = fileNameFromFence(explicitFileName, className, node);
   const [verifiedPath, setVerifiedPath] = useState<string | null>(null);
@@ -80,7 +83,8 @@ export function ChatCodeBlock(props: ChatCodeBlockProps) {
   }, [fileName, runtime]);
   const openVerifiedFile = () => {
     if (!verifiedPath) return;
-    openFileInApp(verifiedPath, layout);
+    if (fromChat) openChatFileInRail(verifiedPath);
+    else openFileInApp(verifiedPath, layout);
   };
   const code = childrenToText(children).replace(/\n$/, "");
 

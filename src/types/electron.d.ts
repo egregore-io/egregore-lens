@@ -25,6 +25,7 @@ declare global {
       windowCommand(command: "minimize" | "maximize" | "close"): Promise<void>;
       pickFolderPath(): Promise<string | null>;
       pickFilePath?(): Promise<string | null>;
+      createLocalFile?(startDirectory?: string): Promise<import("@/runtime/LensRuntimeContract").LensCreateLocalFileResult>;
       pickImageFilePath(): Promise<string | null>;
       getUserHomePath(): Promise<string | null>;
       /** Commit this window's localStorage to disk now (it is otherwise written seconds later). */

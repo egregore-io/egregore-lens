@@ -522,6 +522,41 @@ ipcMain.handle("lens:pick-file-path", async (event) => {
   return typeof selected === "string" && path.isAbsolute(selected) ? selected : null;
 });
 
+const pendingNewFileDialogs = new WeakSet();
+ipcMain.handle("lens:new-file", async (event, startDirectory) => {
+  const stillTrusted = terminalIpc.captureTrustedDocument(event);
+  if (!stillTrusted) return { status: "unavailable" };
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (!win || win.isDestroyed() || pendingNewFileDialogs.has(win)) return { status: "unavailable" };
+  pendingNewFileDialogs.add(win);
+  try {
+    // This is a starting location only. Only the native dialog can supply the
+    // final path, and no renderer input can turn this into a write/overwrite.
+    const directory = typeof startDirectory === "string" && startDirectory.length < 4096 &&
+      !startDirectory.includes("\0") && path.isAbsolute(startDirectory)
+      ? startDirectory : null;
+    const result = await dialog.showSaveDialog(win, {
+      title: "New file",
+      buttonLabel: "Create file",
+      defaultPath: path.join(directory || os.homedir(), "untitled.txt"),
+    });
+    if (result.canceled || !stillTrusted()) return { status: "cancelled" };
+    const selected = result.filePath;
+    if (typeof selected !== "string" || !path.isAbsolute(selected) || selected.includes("\0")) {
+      return { status: "failed" };
+    }
+    // Exclusive creation refuses a real file, directory or symlink at the
+    // destination, even when it appeared between selection and this call.
+    const file = await fs.promises.open(selected, "wx", 0o666);
+    await file.close();
+    return stillTrusted() ? { status: "created", path: selected } : { status: "cancelled" };
+  } catch (error) {
+    return { status: error?.code === "EEXIST" ? "exists" : "failed" };
+  } finally {
+    pendingNewFileDialogs.delete(win);
+  }
+});
+
 ipcMain.handle("lens:pick-image-file-path", async (event) => {
   const win = BrowserWindow.fromWebContents(event.sender);
   const result = await dialog.showOpenDialog(win ?? undefined, {

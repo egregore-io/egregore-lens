@@ -120,8 +120,8 @@ function nameOnlyNexusParamsBinding(
 export function viewRefKey(ref: ViewRef): string {
   switch (ref.kind) {
     case "files":
-      // Files and Editor address the same pane; file contents and tabs are
-      // pane state, not locations in the workbench history.
+      // Browse/edit, contents, and tabs are faces of the same pane, not
+      // separate destinations in workbench history.
       return "files";
     case "session":
       return `session:${ref.sessionId}`;

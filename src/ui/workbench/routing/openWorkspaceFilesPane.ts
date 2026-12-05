@@ -6,7 +6,9 @@ import {
   FILES_SURFACE_ID,
   FILES_SURFACE_TITLE,
   findWorkspaceFilesPane,
+  workspaceFilesTitle,
   type FilesSeat,
+  type WorkspaceFilesMode,
 } from "@/ui/features/files/filesSurface";
 import { findSurfaceRegion, regionHasExclusiveOccupant } from "@/ui/workbench/protocol";
 import type { SurfaceOpenInput } from "@/ui/workbench/protocol";
@@ -27,9 +29,8 @@ export function workspaceFilesSeatUnavailable(
 }
 
 /**
- * Files and Editor are doors to one pane, not separately registered
- * surfaces. Reopening it does not reapply the invoking view's bindings.
- * Use the layout moves so its instance state and edit handoff stay intact.
+ * Files and Editor are two faces of one pane. Mode changes do not reapply
+ * the invoking view's bindings or replace its instance state.
  */
 export function openWorkspaceFilesPane(
   layout: LayoutPort,
@@ -37,13 +38,17 @@ export function openWorkspaceFilesPane(
     target?: FilesSeat;
     pickerId?: string;
     input?: SurfaceOpenInput;
-    editorTitle?: string;
+    mode?: WorkspaceFilesMode;
     floatIfRightUnavailable?: boolean;
   } = {},
 ): string | undefined {
   const read = () => layout.getState?.() ?? layout.state;
   const state = read();
-  const { target, pickerId, input, editorTitle } = options;
+  const { target, pickerId, input, mode } = options;
+  const modeInput = mode ? {
+    title: workspaceFilesTitle(mode),
+    params: { ...input?.params, filesMode: mode },
+  } : {};
   if (pickerId && state.surfaces[pickerId]?.kind !== "picker") return;
   const pane = findWorkspaceFilesPane(state, target);
   const destination = target ?? pane?.seat ?? "right";
@@ -55,6 +60,7 @@ export function openWorkspaceFilesPane(
         title: FILES_SURFACE_TITLE,
         regionAffinity: "right",
         closePolicy: "close-leaf",
+        ...modeInput,
       });
     }
     return;
@@ -66,7 +72,7 @@ export function openWorkspaceFilesPane(
     placement: "tab",
     ...input,
     regionAffinity: destination,
-    ...(editorTitle ? { title: editorTitle } : {}),
+    ...modeInput,
   };
   if (!pane) {
     if (state.maximized && state.maximized.surfaceId !== pickerId) layout.restoreMaximizedSurface();
@@ -81,7 +87,9 @@ export function openWorkspaceFilesPane(
   if (!target && !pane.overlayId && pane.seat !== "main" && getActiveViewSlotLocks()[pane.seat]?.mode === "locked-closed") {
     if (!options.floatIfRightUnavailable || pane.surface.closePolicy === "locked") return;
     layout.floatSurface(id);
-    return !layout.getState || read().floating.some((overlay) => overlay.ref.surfaceId === id) ? id : undefined;
+    if (layout.getState && !read().floating.some((overlay) => overlay.ref.surfaceId === id)) return;
+    if (mode) layout.updateSurfaceParams(id, { filesMode: mode }, { title: workspaceFilesTitle(mode) });
+    return id;
   }
   if (state.maximized && state.maximized.surfaceId !== id) layout.restoreMaximizedSurface();
   if (pane.overlayId) {
@@ -96,8 +104,8 @@ export function openWorkspaceFilesPane(
   }
   if (target && layout.getState && findSurfaceRegion(read(), id) !== target) return;
   if (target) setPreviewPlacement(target === "main" ? "center" : target);
-  if (editorTitle && pane.surface.title !== editorTitle) {
-    layout.updateSurfaceParams(id, {}, { title: editorTitle });
+  if (mode && (pane.surface.params?.filesMode !== mode || pane.surface.title !== workspaceFilesTitle(mode))) {
+    layout.updateSurfaceParams(id, { filesMode: mode }, { title: workspaceFilesTitle(mode) });
   }
   if (pickerId) layout.closeSurface(pickerId);
   notifySurfaceOpenRequested({ surfaceId: id });

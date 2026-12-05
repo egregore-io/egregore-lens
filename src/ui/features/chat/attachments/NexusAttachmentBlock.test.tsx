@@ -5,7 +5,7 @@ import { NexusAttachmentCards } from "./NexusAttachmentBlock";
 
 const { requestExplorerFileOpen, requestPaneActivation } = vi.hoisted(() => ({
   requestExplorerFileOpen: vi.fn(),
-  requestPaneActivation: vi.fn(),
+  requestPaneActivation: vi.fn(() => "rail-editor"),
 }));
 
 vi.mock("@/stores/workbench/explorer", () => ({ requestExplorerFileOpen }));
@@ -17,7 +17,7 @@ describe("NexusAttachmentCards", () => {
     vi.clearAllMocks();
   });
 
-  it("opens the full image path in Files while keeping the thumbnail display-only", async () => {
+  it("sends the full image path to the admitted rail Editor; the thumbnail is display-only", async () => {
     const readToolImageThumbnail = vi
       .fn()
       .mockResolvedValue("data:image/jpeg;base64,AAAA");
@@ -46,12 +46,9 @@ describe("NexusAttachmentCards", () => {
 
     fireEvent.click(screen.getByRole("link", { name: "Open attachment image.png" }));
 
-    expect(requestPaneActivation).toHaveBeenCalledWith("files");
-    expect(requestExplorerFileOpen).toHaveBeenCalledWith(
-      "/tmp/egregore-lens/attachments/image.png",
-    );
-    expect(requestExplorerFileOpen).not.toHaveBeenCalledWith(
-      "/tmp/egregore-lens/attachments/image-thumb.jpg",
+    expect(requestPaneActivation).toHaveBeenCalledExactlyOnceWith("files", { slot: "right", reveal: true, filesMode: "edit" });
+    expect(requestExplorerFileOpen).toHaveBeenCalledExactlyOnceWith(
+      "/tmp/egregore-lens/attachments/image.png", { targetSurfaceId: "rail-editor" },
     );
   });
 });

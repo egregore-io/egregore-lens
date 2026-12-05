@@ -609,7 +609,7 @@ export function useProjectsRailModel() {
     openOverlay({ kind: "command-palette" });
   }, []);
   const openFilesSurface = useCallback(() => {
-    openWorkspaceFilesPane(layout, { floatIfRightUnavailable: true });
+    openWorkspaceFilesPane(layout, { mode: "browse", floatIfRightUnavailable: true });
   }, [layout]);
   const openBrowserSurface = useCallback(() => {
     layout.openSurface({

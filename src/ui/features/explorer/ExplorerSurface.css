@@ -26,6 +26,50 @@
   overflow: hidden;
 }
 
+.explorer-browser-face {
+  display: grid;
+  min-width: 0;
+  min-height: 0;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.explorer-browser-face[hidden],
+.explorer-body[hidden] {
+  display: none;
+}
+
+.explorer-browser-toolbar {
+  display: flex;
+  align-items: center;
+  min-height: var(--explorer-head-height);
+  padding-inline: var(--lens-space-3);
+  border-block-end: var(--lens-border-width) solid var(--lens-border-subtle);
+}
+
+.explorer-browser-scroll {
+  min-height: 0;
+  overflow: auto;
+  padding-block: var(--lens-space-2);
+}
+
+.explorer-browser-workspace {
+  display: grid;
+  min-width: 0;
+  min-height: 12rem;
+  block-size: min(23rem, 55vh);
+  grid-template-rows: auto minmax(0, 1fr);
+  padding-block-start: var(--lens-space-3);
+  border-block-start: var(--lens-border-width) solid var(--lens-border-subtle);
+}
+
+.explorer-browser-workspace > h2 {
+  margin: 0;
+  padding-inline: var(--lens-space-4);
+  color: var(--lens-text-muted);
+  font-size: var(--lens-text-xs);
+  font-weight: 600;
+}
+
 .explorer-tree-resize-handle,
 .explorer-comments-resize-handle {
   width: 10px;
@@ -61,10 +105,6 @@
   overflow: hidden;
   padding: var(--lens-space-3);
   background: var(--lens-bg-primary);
-}
-
-.file-project-tree-pane {
-  overflow: auto;
 }
 
 .file-tree-pane::before {
@@ -948,6 +988,12 @@
   justify-items: start;
   gap: var(--lens-space-2);
   text-align: start;
+}
+
+.file-create-error {
+  margin: 0;
+  padding: var(--lens-space-2) var(--lens-space-3);
+  color: var(--lens-text-muted);
 }
 
 /* The failure reads as one group: what failed, why, and Try again. */

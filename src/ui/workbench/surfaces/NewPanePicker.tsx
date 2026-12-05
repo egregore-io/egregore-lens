@@ -22,7 +22,7 @@ import type { PanePickerSnapshot } from "@/ui/workbench/protocol/panePickerContr
 import { useLayoutPort } from "@/stores/workbench/layout";
 import { requestNarrowRightRailHide } from "@/stores/workbench/layout/narrowRightRail";
 import { useNavigationOptional } from "@/stores/workbench/navigation/NavigationProvider";
-import { EDITOR_SURFACE_TITLE, findWorkspaceFilesPane } from "@/ui/features/files/filesSurface";
+import { findWorkspaceFilesPane } from "@/ui/features/files/filesSurface";
 import { openWorkspaceFilesPane, workspaceFilesSeatUnavailable } from "@/ui/workbench/routing/openWorkspaceFilesPane";
 import { isLocalShellBinding, withLocalShellCwd } from "@/ui/terminal/localShell";
 import {
@@ -142,7 +142,8 @@ export function NewPanePicker(props: PaneContributionRenderProps) {
                   openWorkspaceFilesPane(layout, {
                     pickerId: sourcePaneId,
                     input,
-                    ...(railEditor ? { target: "right", editorTitle: EDITOR_SURFACE_TITLE } : {}),
+                    mode: railEditor ? "edit" : "browse",
+                    ...(railEditor ? { target: "right" } : {}),
                   });
                   return;
                 }

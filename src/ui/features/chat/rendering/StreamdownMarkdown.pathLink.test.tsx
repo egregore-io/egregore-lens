@@ -122,7 +122,7 @@ describe("StreamdownMarkdown local file links", () => {
     expect(peek.querySelector(".lens-peek-path")?.textContent).toBe("/home/user/Projects/app/src/");
 
     fireEvent.click(chip);
-    expect(requestPaneActivation).toHaveBeenCalledWith("files", { reveal: true });
+    expect(requestPaneActivation).toHaveBeenCalledWith("files", { reveal: true, filesMode: "edit" });
     expect(requestExplorerFileOpen).toHaveBeenCalledWith(
       "/home/user/Projects/app/src/App.tsx",
     );
@@ -150,7 +150,7 @@ describe("StreamdownMarkdown local file links", () => {
     expect(link.className).toContain("lens-markdown-link-local");
 
     fireEvent.click(link);
-    expect(requestPaneActivation).toHaveBeenCalledWith("files", { reveal: true });
+    expect(requestPaneActivation).toHaveBeenCalledWith("files", { reveal: true, filesMode: "edit" });
     expect(requestExplorerFileOpen).toHaveBeenCalledWith(path);
   });
 
@@ -198,7 +198,7 @@ describe("Markdown links to local files from any harness", () => {
     expect(parsed?.path).toBe(FILE);
     expect(parsed?.line).toBe(line);
     fireEvent.click(link);
-    expect(requestPaneActivation).toHaveBeenCalledWith("files", { reveal: true });
+    expect(requestPaneActivation).toHaveBeenCalledWith("files", { reveal: true, filesMode: "edit" });
     expect(requestExplorerFileOpen).toHaveBeenCalledWith(FILE);
   });
 

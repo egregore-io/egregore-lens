@@ -445,7 +445,7 @@ describe("Iteration 3 transcript tool raw payload & code card Open (A-087, A-093
     expect(screen.getByText("src/ui/App.tsx")).toBeTruthy();
     const openBtn = await screen.findByTestId("chat-code-open-file");
     fireEvent.click(openBtn);
-    expect(requestPaneActivation).toHaveBeenCalledWith("files", { reveal: true });
+    expect(requestPaneActivation).toHaveBeenCalledWith("files", { reveal: true, filesMode: "edit" });
     expect(requestExplorerFileOpen).toHaveBeenCalledWith("src/ui/App.tsx");
   });
 

@@ -14,7 +14,7 @@ export function registerNativePanePickerContributions(): void {
     id: "core.files",
     owner: "core",
     title: FILES_SURFACE_TITLE,
-    description: "Open files and project paths",
+    description: "Browse files and linked project folders",
     icon: "FileDiff",
     category: "core",
     open: {

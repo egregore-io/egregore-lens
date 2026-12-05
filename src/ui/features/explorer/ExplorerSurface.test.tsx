@@ -1,13 +1,18 @@
 // @vitest-environment jsdom
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState, type ReactNode } from "react";
 import { ExplorerSurface } from "./ExplorerSurface";
-import { FILES_SURFACE_ID } from "@/ui/features/files/filesSurface";
+import { FILES_SURFACE_ID, workspaceFilesTitle, type WorkspaceFilesMode } from "@/ui/features/files/filesSurface";
+import { defaultChromeForSlot } from "@/ui/workbench/protocol";
+import type { WorkspaceFileReadResult } from "@/lib/types";
 
 const openFile = vi.fn();
+const selectOpenFile = vi.fn();
 const startNewFileTab = vi.fn();
 const openSurface = vi.fn();
+const updatePane = vi.fn();
+let mockActiveFile: WorkspaceFileReadResult | null = null;
 const { registerArtifactRoot } = vi.hoisted(() => ({
   registerArtifactRoot: vi.fn(),
 }));
@@ -94,9 +99,9 @@ vi.mock("@/stores/workbench/explorer", () => ({
       tree: mockTree,
       treeLoading: false,
       treeError: null,
-      activeFile: null,
+      activeFile: mockActiveFile,
       openPaths: [],
-      activePath: null,
+      activePath: mockActiveFile?.path ?? null,
       fileLoading: false,
       fileError: null,
       syncedPaths: new Set<string>(),
@@ -104,7 +109,7 @@ vi.mock("@/stores/workbench/explorer", () => ({
       syncFileToContext: vi.fn(),
       removeFileFromContext: vi.fn(),
       openFile,
-      selectOpenFile: vi.fn(),
+      selectOpenFile,
       closeOpenFile: vi.fn(),
       newFileTabActive: false,
       startNewFileTab,
@@ -120,18 +125,31 @@ vi.mock("./FileViewer", () => ({
     treePane,
     treeOpen,
     onToggleTree,
+    onBrowseFiles,
+    onBrowsingBlockedChange,
     onNewTab,
   }: {
     treePane?: ReactNode;
     treeOpen: boolean;
     onToggleTree: () => void;
+    onBrowseFiles?: () => void;
+    onBrowsingBlockedChange?: (blocked: boolean) => void;
     onNewTab: () => void;
   }) {
     return (
       <div>
-        <button type="button" onClick={onToggleTree}>
-          {treeOpen ? "Hide tree" : "Show tree"}
-        </button>
+        {onBrowseFiles ? (
+          <>
+            <button type="button" onClick={onBrowseFiles}>Browse Files</button>
+            <button type="button" onClick={() => onBrowsingBlockedChange?.(true)}>Hold editor confirmation</button>
+            <button type="button" onClick={() => onBrowsingBlockedChange?.(false)}>Settle editor confirmation</button>
+            <textarea aria-label="Draft text" />
+          </>
+        ) : (
+          <button type="button" onClick={onToggleTree}>
+            {treeOpen ? "Hide tree" : "Show tree"}
+          </button>
+        )}
         <button type="button" onClick={onNewTab}>
           New file tab
         </button>
@@ -140,6 +158,39 @@ vi.mock("./FileViewer", () => ({
     );
   },
 }));
+
+const notesPath = "/repo/linked project/notes.md";
+vi.mock("./ProjectFilesTree", () => ({
+  ProjectFilesTree: ({ onOpenFile }: { onOpenFile: (path: string) => void }) => (
+    <section aria-label="Project files">
+      <button type="button" onClick={() => onOpenFile(notesPath)}>Project notes</button>
+    </section>
+  ),
+}));
+
+function FaceHarness() {
+  const [mode, setMode] = useState<WorkspaceFilesMode>("edit");
+  return (
+    <>
+      <button type="button" onClick={() => setMode("browse")}>Rail Files shortcut</button>
+      <ExplorerSurface
+        pane={{
+          id: "the-shared-editor",
+          kind: "files",
+          active: true,
+          slot: "right",
+          chrome: defaultChromeForSlot("right"),
+          title: workspaceFilesTitle(mode),
+          params: { filesMode: mode },
+        }}
+        updatePaneParams={(id, params, options) => {
+          updatePane(id, params, options);
+          setMode(params.filesMode === "browse" ? "browse" : "edit");
+        }}
+      />
+    </>
+  );
+}
 
 describe("ExplorerSurface file-owned opens", () => {
   beforeAll(() => {
@@ -179,6 +230,9 @@ describe("ExplorerSurface file-owned opens", () => {
       ],
     };
     openFile.mockClear();
+    selectOpenFile.mockClear();
+    updatePane.mockClear();
+    mockActiveFile = null;
     openSurface.mockClear();
     startNewFileTab.mockClear();
     registerArtifactRoot.mockReset();
@@ -214,7 +268,7 @@ describe("ExplorerSurface file-owned opens", () => {
       fireEvent.click(screen.getByRole("menuitem", { name: "Open in right rail" }));
       // The dispatch carries a private reply slot in addition to its public request.
       expect(activations).toMatchObject([
-        { paneId: FILES_SURFACE_ID, slot: "right", reveal: true },
+        { paneId: FILES_SURFACE_ID, slot: "right", reveal: true, filesMode: "edit" },
       ]);
       // No right-rail seat was admitted (no layout handler mounted), so no unaddressed
       // file open request may be queued onto the originating Files pane.
@@ -373,5 +427,70 @@ describe("ExplorerSurface file-owned opens", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "New file tab" }));
     expect(startNewFileTab).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows linked projects only in Files and preserves the open Editor draft and focus in the same pane", () => {
+    render(<FaceHarness />);
+
+    expect(screen.queryByRole("region", { name: "Project files" })).toBeNull();
+    const editor = screen.getByRole("region", { name: "Editor" });
+    const draft = within(editor).getByRole<HTMLTextAreaElement>("textbox", { name: "Draft text" });
+    fireEvent.change(draft, { target: { value: "unsaved text" } });
+    fireEvent.click(within(editor).getByRole("button", { name: "Browse Files" }));
+
+    const browser = screen.getByRole("region", { name: "Files browser" });
+    const back = within(browser).getByRole("button", { name: "Back to Editor" });
+    expect(screen.queryByRole("region", { name: "Editor" })).toBeNull();
+    expect(within(browser).getByRole("region", { name: "Project files" })).toBeTruthy();
+    expect(document.activeElement).toBe(back);
+    fireEvent.click(back);
+
+    expect(screen.getByRole("region", { name: "Editor" })).toBe(editor);
+    expect(within(editor).getByRole("textbox", { name: "Draft text" })).toBe(draft);
+    expect(draft.value).toBe("unsaved text");
+    expect(document.activeElement).toBe(editor);
+    expect(updatePane.mock.calls).toEqual([
+      ["the-shared-editor", { filesMode: "browse" }, { title: "Files" }],
+      ["the-shared-editor", { filesMode: "edit" }, { title: "Editor" }],
+    ]);
+    expect(requestExplorerFileOpenMock).not.toHaveBeenCalled();
+  });
+
+  it("opens a project file at its exact path and morphs Files to Editor in place", async () => {
+    render(<FaceHarness />);
+    fireEvent.click(screen.getByRole("button", { name: "Browse Files" }));
+    fireEvent.click(screen.getByRole("button", { name: "Project notes" }));
+
+    await waitFor(() => expect(selectOpenFile).toHaveBeenCalledExactlyOnceWith(notesPath));
+    expect(screen.queryByRole("region", { name: "Files browser" })).toBeNull();
+    expect(screen.getByRole("region", { name: "Editor" })).toBeTruthy();
+    expect(updatePane).toHaveBeenLastCalledWith("the-shared-editor", { filesMode: "edit" }, { title: "Editor" });
+    expect(openSurface).not.toHaveBeenCalled();
+    expect(requestExplorerFileOpenMock).not.toHaveBeenCalled();
+  });
+
+  it("returns to a matching open file without reading it again or retiring the current edit", () => {
+    mockActiveFile = {
+      path: notesPath, contents: "current", lines: 1, tokens: 1, size_bytes: 7,
+      binary: false, truncated: false,
+    };
+    render(<FaceHarness />);
+    fireEvent.click(screen.getByRole("button", { name: "Browse Files" }));
+    fireEvent.click(screen.getByRole("button", { name: "Project notes" }));
+
+    expect(screen.getByRole("region", { name: "Editor" })).toBeTruthy();
+    expect(selectOpenFile).not.toHaveBeenCalled();
+    expect(openFile).not.toHaveBeenCalled();
+  });
+
+  it("keeps an Editor confirmation reachable if the rail Files shortcut is used while it is pending", () => {
+    render(<FaceHarness />);
+    fireEvent.click(screen.getByRole("button", { name: "Hold editor confirmation" }));
+    fireEvent.click(screen.getByRole("button", { name: "Rail Files shortcut" }));
+
+    expect(screen.getByRole("region", { name: "Editor" })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Files browser" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Settle editor confirmation" }));
+    expect(screen.getByRole("region", { name: "Files browser" })).toBeTruthy();
   });
 });

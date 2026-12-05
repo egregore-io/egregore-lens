@@ -46,7 +46,7 @@ import {
 import { PromptDialog } from "@/ui/design/patterns";
 import { useLayoutPort } from "@/stores/workbench/layout";
 import { requestNarrowRightRailHide } from "@/stores/workbench/layout/narrowRightRail";
-import { EDITOR_SURFACE_TITLE } from "@/ui/features/files/filesSurface";
+import { EDITOR_SURFACE_TITLE, readWorkspaceFilesMode } from "@/ui/features/files/filesSurface";
 import {
   resolveRegionExit,
   type RegionExitPorts,
@@ -203,7 +203,7 @@ export function ProjectsRail({
   const chatActive =
     activeMainSurface?.kind === "chat" || nexusConversationActive;
   const editorActive =
-    activeMainSurface?.kind === "files" && activeMainSurface.title === EDITOR_SURFACE_TITLE;
+    activeMainSurface?.kind === "files" && readWorkspaceFilesMode(activeMainSurface) === "edit";
 
   const projectsShortcut = rail.surfaces.find(
     (entry) =>

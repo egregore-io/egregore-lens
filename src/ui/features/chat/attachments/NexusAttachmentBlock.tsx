@@ -1,7 +1,5 @@
 import { useEffect, useState } from "react";
-import { requestExplorerFileOpen } from "@/stores/workbench/explorer";
-import { requestPaneActivation } from "@/ui/workbench/routing";
-import { FILES_SURFACE_ID } from "@/ui/features/files/filesSurface";
+import { openChatFileInRail } from "@/ui/workbench/routing/openChatFile";
 
 export type NexusAttachmentRef = {
   label: string;
@@ -102,8 +100,7 @@ function NexusAttachmentCard({
       href={attachment.path}
       onClick={(event) => {
         event.preventDefault();
-        requestPaneActivation(FILES_SURFACE_ID);
-        requestExplorerFileOpen(attachment.path);
+        openChatFileInRail(attachment.path);
       }}
       title={attachment.label}
     >

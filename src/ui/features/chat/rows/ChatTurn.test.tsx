@@ -16,7 +16,7 @@ import { ChatTurn } from "./ChatTurn";
 
 const { requestExplorerFileOpen, requestPaneActivation } = vi.hoisted(() => ({
   requestExplorerFileOpen: vi.fn(),
-  requestPaneActivation: vi.fn(),
+  requestPaneActivation: vi.fn(() => "rail-editor"),
 }));
 
 vi.mock("@/stores/workbench/explorer", () => ({ requestExplorerFileOpen }));
@@ -224,9 +224,9 @@ describe("ChatTurn", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "Open attachment diagram.png" }),
     );
-    expect(requestPaneActivation).toHaveBeenCalledWith("files");
-    expect(requestExplorerFileOpen).toHaveBeenCalledWith(
-      "/tmp/session/media/blobs/extensionless-sha",
+    expect(requestPaneActivation).toHaveBeenCalledExactlyOnceWith("files", { slot: "right", reveal: true, filesMode: "edit" });
+    expect(requestExplorerFileOpen).toHaveBeenCalledExactlyOnceWith(
+      "/tmp/session/media/blobs/extensionless-sha", { targetSurfaceId: "rail-editor" },
     );
   });
 

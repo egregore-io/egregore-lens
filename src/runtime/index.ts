@@ -2,6 +2,7 @@ export type {
   LensAgentsRuntime,
   LensArtifactsRuntime,
   LensChatRuntime,
+  LensCreateLocalFileResult,
   LensDisplayRuntime,
   LensEventsRuntime,
   LensLogsRuntime,

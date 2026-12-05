@@ -185,13 +185,16 @@ useSurfaceHeader({
 | Ticket, rail and pop-up (`actionBoardTicketHeader.tsx`) | status ring, number | title (folds first), owner picker, priority, update age, Edit | the ticket's own Pop out; the pop-up's Dock and Link; the body keeps its reading title, status and type chips. Its owner, priority, age and Edit appear only in the frame |
 | File viewer (`FileViewer.tsx`) | path crumb, file name | saved state while editing, Find opens the mounted source editor's search field in either keymap | frame-row Read \| Edit; the labeled switch is always in the file pane, including the right rail |
 
-**T-1019 — Editor seating.** The rail's New pane picker offers Editor and
-Editor in center. Both select the native Files pane, not a second surface
-definition. An existing pane keeps its identity and bindings when focused or
-moved; its open tabs and drafts follow the pane. Files shortcuts reveal that
-same pane. Center Editor participates in Back/Forward; individual files are
-pane tabs, not workbench history. Opening an empty right rail while that pane
-is elsewhere offers New pane instead of creating another Files pane.
+**T-1019 — Files and Editor.** Files browses linked project folders and Editor
+holds open documents. They are two faces of one native pane, not two
+windows. Opening a file from Files switches that pane to Editor in place.
+The browse action switches back without closing Editor tabs or losing drafts.
+Opening a local file from chat selects Editor in the right rail without
+replacing the center chat. A refused rail admission does not fall back to
+center. Editor in center is explicit; moving the pane preserves its identity,
+bindings, and drafts. Center participation in Back/Forward is per pane, not
+per file or face. While that pane is elsewhere, an empty right rail offers
+New pane instead of creating a duplicate.
 The expanded left rail also has a primary **Editor** shortcut into the center,
 including when a project replaces the Workspace band. It is pinned to the
 collapsed rail by default and can be unpinned or restored from the expanded

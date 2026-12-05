@@ -45,9 +45,7 @@ import {
   ListItemReplyBlock,
   ListItemReplyScope,
 } from "../quotes/ListItemReply";
-import { requestExplorerFileOpen } from "@/stores/workbench/explorer";
-import { requestPaneActivation } from "@/ui/workbench/routing";
-import { FILES_SURFACE_ID } from "@/ui/features/files/filesSurface";
+import { openChatFileInRail } from "@/ui/workbench/routing/openChatFile";
 import { ReferenceBudget } from "@/ui/features/references/ReferenceBudget";
 import "./rows.css";
 
@@ -392,10 +390,7 @@ function UserMediaGrid({ mediaRefs }: { mediaRefs: ChatImageMediaRef[] }) {
             <button
               aria-label={`Open attachment ${ref.label}`}
               className="lens-chat-user-media-open"
-              onClick={() => {
-                requestPaneActivation(FILES_SURFACE_ID);
-                requestExplorerFileOpen(ref.localPath!);
-              }}
+              onClick={() => openChatFileInRail(ref.localPath!)}
               type="button"
             >
               <ChatImageThumbnail image={ref} />

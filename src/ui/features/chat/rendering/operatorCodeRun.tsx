@@ -6,9 +6,11 @@ import type { LayoutPort } from "@/ports";
 import type { TerminalRunApproval, TerminalRunLanguage, TerminalRunStageResult } from "@/types/electron";
 import { useLayoutPortOptional } from "@/stores/workbench/layout/layoutStore";
 import { toast } from "@/stores/toasts";
-import { openOperatorShellDrawer } from "@/ui/scaffolds/shell/openFloatingShell";
+import { markOperatorSessionShellStarted, openOperatorShellDrawer } from "@/ui/scaffolds/shell/openFloatingShell";
 import { selectOperatorShellSession, selectedOperatorShellSession } from "@/ui/scaffolds/shell/operatorSessionSelection";
+import { localShellTerminalBinding } from "@/ui/terminal/localShell";
 import { LOCAL_ELECTRON_TERMINAL_PROVIDER_ID } from "@/ui/terminal/provider/electronTerminalProvider";
+import { resetTerminalConnectionAfterPrepare } from "@/ui/terminal/terminalSessionRegistry";
 import { LOCAL_SHELL_CWD_PENDING_REASON, useLocalShellCwdFor } from "@/ui/terminal/useLocalShellCwd";
 
 export type OperatorChatRunScope = Readonly<{
@@ -64,10 +66,10 @@ function focusDrawerTerminal(doc: Document, surfaceId: string): boolean {
   return doc.activeElement === input && doc.hasFocus();
 }
 
-/** Reveal first, obtain native approval, then stage only into that same drawer.
+/** Explicitly prepare, reveal, obtain native approval, then stage only in that drawer.
  * This intentionally does not call terminal input or send Enter. */
 export async function stageOperatorCodeRun({
-  layout, command, language, cwd, sessionKey, doc, isCurrent, approve, stage,
+  layout, command, language, cwd, sessionKey, doc, isCurrent, prepare, approve, stage,
 }: {
   layout: LayoutPort;
   command: string;
@@ -76,14 +78,21 @@ export async function stageOperatorCodeRun({
   sessionKey: string;
   doc: Document;
   isCurrent(): boolean;
+  prepare(input: { endpointId: string; cwd?: string }): Promise<{ started: boolean }>;
   approve(input: { command: string; language: TerminalRunLanguage; endpointId: string }): Promise<TerminalRunApproval>;
   stage(approvalId: string): Promise<TerminalRunStageResult>;
 }) {
-  let step: "drawer" | "approve" | "stage" = "drawer";
+  let step: "prepare" | "drawer" | "approve" | "stage" = "prepare";
   try {
     if (!isCurrent() || !layout.getState) return;
-    const drawer = openOperatorShellDrawer(layout, { cwd, sessionKey });
-    if (!drawer) {
+    const { endpoint } = localShellTerminalBinding(undefined, undefined, { sessionKey, operatorDrawer: true });
+    const prepared = await prepare({ endpointId: endpoint.endpointId, ...(cwd ? { cwd } : {}) });
+    if (!isCurrent()) return;
+    resetTerminalConnectionAfterPrepare(endpoint, prepared.started);
+    markOperatorSessionShellStarted(layout, { sessionKey });
+    step = "drawer";
+    const drawer = openOperatorShellDrawer(layout, { sessionKey });
+    if (!drawer || drawer.endpointId !== endpoint.endpointId) {
       toast({ kind: "error", message: "Could not open the Shell drawer. No command was staged." });
       return;
     }
@@ -125,7 +134,9 @@ export async function stageOperatorCodeRun({
           ? STAGE_UNKNOWN
           : step === "approve"
             ? "Could not approve the command. Check that the Shell drawer has an empty prompt. Nothing was staged."
-            : "Could not open the Shell drawer. No command was staged.",
+            : step === "prepare"
+              ? "Could not start this session’s Shell. Check the project folder and try Run again."
+              : "Could not open the Shell drawer. No command was staged.",
       });
     }
   }
@@ -157,7 +168,7 @@ export function OperatorCodeRunButton({
     return () => { currentVisit.current = null; };
   }, [bridge, command, cwd, language, layout?.openSurface, layout?.getState, transcript]);
 
-  if (!bridge?.terminalApproveRun || !bridge.terminalStageRun || !layout?.getState) return null;
+  if (!bridge?.terminalPrepareSessionShell || !bridge.terminalApproveRun || !bridge.terminalStageRun || !layout?.getState) return null;
   const run = async (event: MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();
     const button = event.currentTarget;
@@ -184,6 +195,7 @@ export function OperatorCodeRunButton({
         sessionKey: transcript.sessionKey,
         doc: button.ownerDocument,
         isCurrent: () => sourceIsCurrent() && selectedOperatorShellSession(layout) === selection,
+        prepare: (input) => bridge.terminalPrepareSessionShell!(input),
         approve: (input) => bridge.terminalApproveRun!(input),
         stage: (approvalId) => bridge.terminalStageRun!(approvalId),
       });

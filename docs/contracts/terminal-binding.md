@@ -67,6 +67,9 @@ type TerminalPaneBinding = Readonly<{ endpoint: TerminalEndpointRef }>;
   `surfaceOpenInputFromInstance`, `surfaceToPane`, split/float/dock movement,
   and plugin render props. It must not affect chat routing, context scope,
   picker provenance, or capability.
+- The session-scoped operator Shell drawer is a transient projection of a
+  running window-owned PTY. Its layout view is not persisted or restored;
+  other terminal pane bindings retain the normal C18 persistence rules.
 
 ## 3. Navigation law
 
@@ -187,6 +190,12 @@ Shell, or add a tab. The header Shell action can reveal the selected session's
 existing Shell after the drawer was hidden. Run never spawns a command-only
 terminal or targets the agent's terminal, the Gateway, or a foreground PTY job.
 
+- An explicit Run asks the current trusted workbench document's native host
+  to prepare only that exact local user Shell. Selection, header reveal,
+  renderer recovery and layout restoration can only attach to an existing
+  PTY; the host refuses to create one on attach. No layout record grants
+  creation. A failed first start leaves no remembered cwd: an explicit
+  retry uses the originating session's currently resolved project folder.
 - Show **Run** only for a settled assistant message's explicitly shell-tagged
   code block in the chat surface. Markdown is data; it cannot declare a Run
   action, grant authority, or execute on render, stream, or replay.

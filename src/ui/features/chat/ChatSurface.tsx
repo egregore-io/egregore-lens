@@ -39,12 +39,14 @@ export function ChatSurface({
   } = chat;
   const lensChatContract = useChatPaneContract({ pane, paneId });
   const shellKey = operatorSessionShellKey(lensChatContract.core.identity.operatorSession);
+  const allowStandaloneShell = !shellKey && !pane?.chatBinding;
   const frame = useSurfaceFrameKey();
   const shellCwd = useLocalShellCwd();
   const shellOpen = Boolean(layout && (shellKey
     ? isOperatorShellDrawerOpen(layout, { sessionKey: shellKey })
-    : shellCwd.status === "ready" && isOperatorShellDrawerOpen(layout, { cwd: shellCwd.cwd })));
-  const shellWaiting = shellKey ? !layout || !hasStartedOperatorShell(layout, shellKey) : shellCwd.status === "pending";
+    : allowStandaloneShell && shellCwd.status === "ready" && isOperatorShellDrawerOpen(layout, { cwd: shellCwd.cwd })));
+  const shellWaiting = shellKey ? !layout || !hasStartedOperatorShell(layout, shellKey)
+    : !allowStandaloneShell || shellCwd.status === "pending";
   const chatHeaderDecl = useMemo<SurfaceHeaderDeclaration | null>(() => {
     if (!layout) return null;
     return {
@@ -62,19 +64,20 @@ export function ChatSurface({
                 aria-pressed={shellOpen}
                 title={
                   shellWaiting
-                    ? shellKey ? "Use Run in this chat to start its Shell" : LOCAL_SHELL_CWD_PENDING_REASON
+                    ? shellKey ? "Use Run in this chat to start its Shell"
+                      : allowStandaloneShell ? LOCAL_SHELL_CWD_PENDING_REASON : "Waiting for this session"
                     : shellOpen
                       ? "Focus Shell (your own shell)"
                       : "Open Shell (your own shell)"
                 }
                 data-testid="chat-header-shell-btn"
                 disabled={shellWaiting}
-                aria-busy={(!shellKey && shellCwd.status === "pending") || undefined}
+                aria-busy={(allowStandaloneShell && shellCwd.status === "pending") || undefined}
                 onClick={() => {
                   if (shellKey && frame) {
                     selectOperatorShellSession(layout, frame, shellKey);
                     revealStartedOperatorShellDrawer(layout, { sessionKey: shellKey });
-                  } else if (!shellKey && shellCwd.status === "ready") {
+                  } else if (allowStandaloneShell && shellCwd.status === "ready") {
                     openOperatorShellDrawer(layout, { cwd: shellCwd.cwd });
                   }
                 }}
@@ -86,7 +89,7 @@ export function ChatSurface({
         },
       ],
     };
-  }, [frame, layout, shellOpen, shellCwd, shellKey, shellWaiting]);
+  }, [frame, layout, shellOpen, shellCwd, shellKey, shellWaiting, allowStandaloneShell]);
   useSurfaceHeader(chatHeaderDecl);
   const conciergeWikiMarkdown = useConciergeWikiMarkdown(
     isConciergeSession(activeSessionMeta) ? activeSessionMeta?.project_id : null,

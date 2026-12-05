@@ -9,7 +9,9 @@ import { ChatTurn } from "../rows/ChatTurn";
 import { AssistantMarkdown } from "./xmlRenderers";
 import { OperatorChatTranscript, stageOperatorCodeRun } from "./operatorCodeRun";
 
-const { approve, stage, openSurface, openDrawer, toast, shellCwd } = vi.hoisted(() => ({
+const { prepare, markStarted, approve, stage, openSurface, openDrawer, toast, shellCwd } = vi.hoisted(() => ({
+  prepare: vi.fn(),
+  markStarted: vi.fn(),
   approve: vi.fn(),
   stage: vi.fn(),
   openSurface: vi.fn(),
@@ -27,6 +29,7 @@ vi.mock("@/ui/terminal/useLocalShellCwd", () => ({
   useLocalShellCwdFor: () => shellCwd,
 }));
 vi.mock("@/ui/scaffolds/shell/openFloatingShell", () => ({
+  markOperatorSessionShellStarted: markStarted,
   openOperatorShellDrawer: openDrawer,
 }));
 vi.mock("@/stores/toasts", () => ({ toast }));
@@ -38,7 +41,8 @@ const RUN_SCOPE = { frame: "bound-chat-frame", chatId: "bound-chat", sessionKey:
 
 beforeEach(() => {
   shellCwd.status = "ready";
-  vi.stubGlobal("lensElectron", { terminalApproveRun: approve, terminalStageRun: stage });
+  prepare.mockResolvedValue({ started: true });
+  vi.stubGlobal("lensElectron", { terminalPrepareSessionShell: prepare, terminalApproveRun: approve, terminalStageRun: stage });
 });
 
 afterEach(() => {
@@ -57,6 +61,7 @@ it("shows Run on the settled assistant shell fence, but a synthetic click cannot
   const run = await screen.findByRole("button", { name: "Run" });
   expect(run.getAttribute("title")).toBe("Stage this command in your Shell…");
   fireEvent.click(run);
+  expect(prepare).not.toHaveBeenCalled();
   expect(approve).not.toHaveBeenCalled();
   expect(stage).not.toHaveBeenCalled();
   expect(openDrawer).not.toHaveBeenCalled();
@@ -129,9 +134,9 @@ function drawerFixture() {
   return {
     surfaceId: opened.surfaceId,
     hideDrawer() { current = initial; },
-    run: (isCurrent = () => true) => stageOperatorCodeRun({
-      layout: port, command: "echo exact", language: "bash", cwd: "/repo", sessionKey: SESSION_KEY,
-      doc: document, isCurrent, approve, stage,
+    run: (isCurrent = () => true, cwd = "/repo") => stageOperatorCodeRun({
+      layout: port, command: "echo exact", language: "bash", cwd, sessionKey: SESSION_KEY,
+      doc: document, isCurrent, prepare, approve, stage,
     }),
   };
 }
@@ -156,7 +161,10 @@ it("reveals the drawer before native approval, stages the receipt once, and focu
   );
   screen.getByRole("textbox", { name: "Chat composer" }).focus();
   await fixture.run();
-  expect(openDrawer).toHaveBeenCalledExactlyOnceWith(expect.any(Object), { cwd: "/repo", sessionKey: SESSION_KEY });
+  expect(prepare).toHaveBeenCalledExactlyOnceWith({ endpointId: ENDPOINT, cwd: "/repo" });
+  expect(markStarted).toHaveBeenCalledExactlyOnceWith(expect.any(Object), { sessionKey: SESSION_KEY });
+  expect(openDrawer).toHaveBeenCalledExactlyOnceWith(expect.any(Object), { sessionKey: SESSION_KEY });
+  expect(prepare.mock.invocationCallOrder[0]).toBeLessThan(markStarted.mock.invocationCallOrder[0]!);
   expect(openDrawer.mock.invocationCallOrder[0]).toBeLessThan(approve.mock.invocationCallOrder[0]!);
   expect(approve).toHaveBeenCalledExactlyOnceWith({
     command: "echo exact", language: "bash", endpointId: ENDPOINT,
@@ -184,12 +192,43 @@ it("Cancel leaves the drawer open without staging the command", async () => {
   expect(toast).not.toHaveBeenCalled();
 });
 
+it("a failed first prepare opens and records nothing; a new Run uses the current project folder", async () => {
+  const fixture = drawerFixture();
+  prepare.mockRejectedValueOnce(new Error("Missing project folder"));
+  await fixture.run(() => true, "/gone");
+  expect(markStarted).not.toHaveBeenCalled();
+  expect(openDrawer).not.toHaveBeenCalled();
+  expect(approve).not.toHaveBeenCalled();
+  await fixture.run(() => true, "/new");
+  expect(prepare.mock.calls).toEqual([
+    [{ endpointId: ENDPOINT, cwd: "/gone" }],
+    [{ endpointId: ENDPOINT, cwd: "/new" }],
+  ]);
+  expect(markStarted).toHaveBeenCalledOnce();
+  expect(stage).toHaveBeenCalledOnce();
+});
+
+it("the native prepare reply cannot reveal or approve a retired Run", async () => {
+  const fixture = drawerFixture();
+  let current = true;
+  let settle!: (prepared: { started: boolean }) => void;
+  prepare.mockReturnValueOnce(new Promise((resolve) => { settle = resolve; }));
+  const pending = fixture.run(() => current);
+  current = false;
+  settle({ started: true });
+  await pending;
+  expect(markStarted).not.toHaveBeenCalled();
+  expect(openDrawer).not.toHaveBeenCalled();
+  expect(approve).not.toHaveBeenCalled();
+});
+
 it.each(["drawer", "source"] as const)("does not stage an approval after the %s visit changed", async (which) => {
   const fixture = drawerFixture();
   let current = true;
   let settle!: (approval: TerminalRunApproval) => void;
   approve.mockReturnValueOnce(new Promise((resolve) => { settle = resolve; }));
   const pending = fixture.run(() => current);
+  await Promise.resolve();
   if (which === "drawer") fixture.hideDrawer();
   else current = false;
   settle({ status: "approved", approvalId: "stale-approval" });

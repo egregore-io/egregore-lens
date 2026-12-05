@@ -1,7 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { WorkbenchPane } from "@/ui/workbench/protocol";
 import {
   acquireTerminalSession,
+  subscribeTerminalConnectionVersion,
+  terminalConnectionVersion,
   terminalEndpointSessionKey,
 } from "./terminalSessionRegistry";
 import type { TerminalExit } from "./provider/terminalProviderRegistry";
@@ -14,6 +16,18 @@ import "./terminal.css";
  * loud error rather than a blank pane.
  */
 export function TerminalPane({ pane }: { pane: WorkbenchPane }) {
+  const binding = pane.terminalBinding;
+  const endpointKey = binding
+    ? terminalEndpointSessionKey(binding.endpoint)
+    : "missing-terminal-binding";
+  const subscribe = useCallback((notify: () => void) =>
+    subscribeTerminalConnectionVersion(endpointKey, notify), [endpointKey]);
+  const getVersion = useCallback(() => terminalConnectionVersion(endpointKey), [endpointKey]);
+  const version = useSyncExternalStore(subscribe, getVersion, getVersion);
+  return <TerminalPaneView key={JSON.stringify([endpointKey, version])} pane={pane} />;
+}
+
+function TerminalPaneView({ pane }: { pane: WorkbenchPane }) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [exit, setExit] = useState<TerminalExit | null>(null);

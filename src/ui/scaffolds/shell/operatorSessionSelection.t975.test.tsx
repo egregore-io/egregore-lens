@@ -7,7 +7,7 @@ import { createTestRuntime } from "@/runtime/implementations/testRuntime";
 import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
 import { SurfaceFrameContext } from "@/ui/workbench/frame/surfaceHeader";
-import { openOperatorShellDrawer, hasStartedOperatorShell } from "./openFloatingShell";
+import { markOperatorSessionShellStarted, openOperatorShellDrawer, hasStartedOperatorShell } from "./openFloatingShell";
 import { operatorSessionShellKey, selectedOperatorShellSession, useOperatorShellSelection } from "./operatorSessionSelection";
 
 afterEach(cleanup);
@@ -58,7 +58,10 @@ it("only the selected chat drives the drawer, and switching away and back retire
   });
   const approvalOwner = selectedOperatorShellSession(layout);
   expect(approvalOwner?.sessionKey).toBe(first);
-  act(() => { openOperatorShellDrawer(layout, { sessionKey: first, cwd: "/same-project" }); });
+  act(() => {
+    markOperatorSessionShellStarted(layout, { sessionKey: first });
+    openOperatorShellDrawer(layout, { sessionKey: first });
+  });
   expect(selectedOperatorShellSession(layout)).toBe(approvalOwner);
   expect(layout.state.regions.bottom.mode).toBe("open");
   act(() => layout.focusSurface(b));

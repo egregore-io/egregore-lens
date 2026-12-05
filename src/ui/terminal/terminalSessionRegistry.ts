@@ -296,6 +296,10 @@ class TerminalConnectionSession {
     this.dispose();
   }
 
+  hasEnded(): boolean {
+    return this.exit !== null || this.errorMessage !== null;
+  }
+
   get writable(): boolean {
     return !this.exit && Boolean(this.binding.endpoint.writable);
   }
@@ -1047,7 +1051,44 @@ class TerminalView {
 const sessions = new Map<string, TerminalConnectionSession>();
 const freshSessions = new Set<TerminalConnectionSession>();
 const endpointActiveViews = new Map<string, TerminalView>();
+const connectionVersions = new Map<string, { version: number; listeners: Set<() => void> }>();
 let claimGeneration = 0;
+
+export function subscribeTerminalConnectionVersion(key: string, listener: () => void): () => void {
+  let entry = connectionVersions.get(key);
+  if (!entry) {
+    entry = { version: 0, listeners: new Set() };
+    connectionVersions.set(key, entry);
+  }
+  entry.listeners.add(listener);
+  return () => {
+    entry.listeners.delete(listener);
+    if (entry.listeners.size === 0 && connectionVersions.get(key) === entry) {
+      connectionVersions.delete(key);
+    }
+  };
+}
+
+export function terminalConnectionVersion(key: string): number {
+  return connectionVersions.get(key)?.version ?? 0;
+}
+
+/** Call only after native explicit Run proved the exact session Shell exists.
+ * Retire a failed/exited view (or views of a replaced PTY), not the PTY itself.
+ * Ordinary attachment, navigation and persisted bindings never retry creation. */
+export function resetTerminalConnectionAfterPrepare(endpoint: TerminalEndpointRef, started: boolean): void {
+  const key = terminalEndpointSessionKey(endpoint);
+  const cached = sessions.get(key);
+  if (!started && !cached?.hasEnded()) return;
+  if (cached) {
+    sessions.delete(key);
+    cached.forceDispose();
+  }
+  const entry = connectionVersions.get(key);
+  if (!entry) return;
+  entry.version++;
+  for (const listener of entry.listeners) listener();
+}
 
 export function acquireTerminalSession(
   binding: TerminalPaneBinding,

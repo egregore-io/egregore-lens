@@ -8,7 +8,7 @@ import {
   registerTerminalProvider,
 } from "./provider/terminalProviderRegistry";
 import { TerminalPane } from "./TerminalPane";
-import { clearTerminalSessionsForTest } from "./terminalSessionRegistry";
+import { clearTerminalSessionsForTest, resetTerminalConnectionAfterPrepare } from "./terminalSessionRegistry";
 
 const terminalMockState = vi.hoisted(() => ({
   engines: [] as Array<{
@@ -61,6 +61,41 @@ describe("TerminalPane", () => {
     // An active window, as a browser reports it (jsdom's hasFocus() returns false until an
     // element holds focus); unfocused-window tests override this spy.
     hasFocusSpy = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  });
+
+  it.each(["ended", "never attached"])("reattaches a mounted %s Shell only after explicit native preparation", async (kind) => {
+    let exit!: (value: { exitCode: number | null; signal: number | null }) => void;
+    let live = kind === "ended";
+    const close = vi.fn();
+    const connect = vi.fn(async () => {
+      if (!live) throw new Error("Shell is not running.");
+      return {
+        onExit(fn: typeof exit) { exit = fn; return () => {}; },
+        onOutput(fn: (data: string) => void) { fn("CONNECTED"); return () => {}; },
+        write: vi.fn(), resize: vi.fn(), close,
+      };
+    });
+    registerTerminalProvider(pane.terminalBinding.endpoint.providerId, { connect });
+    const first = render(<TerminalPane pane={pane} />);
+    if (kind === "ended") {
+      await first.findByText("CONNECTED");
+      live = false;
+      act(() => exit({ exitCode: 0, signal: null }));
+      expect(first.getByRole("status").textContent).toBe("Shell exited (0).");
+    } else {
+      await first.findByRole("alert");
+    }
+    first.unmount();
+    const returned = render(<TerminalPane pane={pane} />);
+    await waitFor(() => expect(returned.queryByRole("status") ?? returned.queryByRole("alert")).not.toBeNull());
+    expect(connect).toHaveBeenCalledOnce();
+    live = true; // The trusted native prepare reply is the only replacement signal.
+    act(() => resetTerminalConnectionAfterPrepare(pane.terminalBinding.endpoint, true));
+    await returned.findByText("CONNECTED");
+    expect(connect).toHaveBeenCalledTimes(2);
+    expect(returned.queryByRole("alert")).toBeNull();
+    expect(returned.queryByRole("status")).toBeNull();
+    if (kind === "ended") expect(close).toHaveBeenCalledOnce();
   });
 
   it("review: an eager Electron source cannot lose first-pane bytes behind a joining engine", async () => {

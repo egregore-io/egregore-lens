@@ -207,13 +207,14 @@ export function ChatPanel({
     : null;
   const shellFrame = useOperatorShellSelection(shellSessionKey);
   const { chatId, sourceKey, sourceKeyNow, projectId } = identity;
+  const boundProjectPending = identity.chatBinding?.resolverId === "egregore.session" && projectId === undefined;
   const hasComposer = composer != null;
   const operatorChatVisit = useMemo<OperatorChatRunScope | null>(() =>
-    hasComposer && shellFrame && shellSessionKey &&
+    hasComposer && shellFrame && shellSessionKey && !boundProjectPending &&
     (!sourceKeyNow || (sourceKey && sourceKeyNow() === sourceKey))
       ? { sessionKey: shellSessionKey, frame: shellFrame, projectId, sourceKey, sourceKeyNow, chatId }
       : null,
-  [hasComposer, shellFrame, shellSessionKey, projectId, sourceKey, sourceKeyNow, chatId]);
+  [hasComposer, shellFrame, shellSessionKey, boundProjectPending, projectId, sourceKey, sourceKeyNow, chatId]);
 
   useLayoutEffect(() => {
     let pendingAfterDrag = false;

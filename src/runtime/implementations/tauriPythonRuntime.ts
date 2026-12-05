@@ -13,6 +13,7 @@ import {
 import { nativeListen } from "../transports/nativeEvents";
 import {
   getPathForFile,
+  pickFilePath,
   pickImageFilePath,
   pickFolderPath,
   runNativeWindowCommand,
@@ -284,6 +285,7 @@ export function createTauriPythonRuntime(): LensRuntimeContract {
     },
     windows: {
       pickFolderPath,
+      pickFilePath,
       pickImageFilePath,
       getPathForFile,
       writeImageAttachment,

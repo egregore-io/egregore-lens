@@ -32,6 +32,18 @@ export async function pickImageFilePath(): Promise<string | null | undefined> {
   }
 }
 
+export async function pickFilePath(): Promise<string | null | undefined> {
+  if (typeof window === "undefined" || !window.lensElectron?.pickFilePath) return undefined;
+  try {
+    const picked = await window.lensElectron.pickFilePath();
+    // Do not trim a real filename selected by the user.
+    return typeof picked === "string" && picked.length > 0 ? picked : null;
+  } catch (error) {
+    console.warn("[desktop] native file picker unavailable", error);
+    return undefined;
+  }
+}
+
 export function getPathForFile(file: File): string | null {
   if (typeof window === "undefined") return null;
   try {

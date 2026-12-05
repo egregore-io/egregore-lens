@@ -107,7 +107,7 @@ function createTerminalIpc(options) {
     }
   }
 
-  function requireTrusted(event) {
+  function trustedDocument(event) {
     const sender = event?.sender;
     let witness = null;
     try {
@@ -122,8 +122,13 @@ function createTerminalIpc(options) {
     } catch {
       witness = null;
     }
-    if (!witness) throw new TerminalAccessError("Terminal access is limited to the Lens window.");
-    return { sender, witness };
+    return witness ? { sender, witness } : null;
+  }
+
+  function requireTrusted(event) {
+    const document = trustedDocument(event);
+    if (!document) throw new TerminalAccessError("Terminal access is limited to the Lens window.");
+    return document;
   }
 
   function ownedAttach(event, attachId) {
@@ -230,6 +235,12 @@ function createTerminalIpc(options) {
   return {
     handlers,
     trackWindow,
+    // Asynchronous native dialogs must return only to the workbench document
+    // that invoked them, even if the same window has since reloaded the entry.
+    captureTrustedDocument(event) {
+      const captured = trustedDocument(event);
+      return captured ? () => admittedWitness(captured.sender) === captured.witness : null;
+    },
     install(ipcMain) {
       for (const channel of TERMINAL_CHANNELS) ipcMain.handle(channel, handlers[channel]);
     },

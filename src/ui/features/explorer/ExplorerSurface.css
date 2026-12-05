@@ -63,6 +63,10 @@
   background: var(--lens-bg-primary);
 }
 
+.file-project-tree-pane {
+  overflow: auto;
+}
+
 .file-tree-pane::before {
   content: "";
   position: absolute;
@@ -926,6 +930,24 @@
 
 .file-preview-main > .lens-empty-state {
   min-height: 100%;
+}
+
+.file-empty-workspace {
+  box-sizing: border-box;
+  width: min(100%, 36rem);
+  margin-inline: auto;
+  display: grid;
+  align-content: start;
+  gap: var(--lens-space-4);
+  padding: var(--lens-space-4);
+}
+
+.file-empty-workspace .file-empty-open {
+  min-height: 0;
+  align-content: center;
+  justify-items: start;
+  gap: var(--lens-space-2);
+  text-align: start;
 }
 
 /* The failure reads as one group: what failed, why, and Try again. */

@@ -23,6 +23,7 @@ import {
   type LocalhostTrackerEntry,
 } from "@/runtime";
 import { FileTreePane } from "./FileTreePane";
+import { ProjectFilesTree } from "./ProjectFilesTree";
 import { FileViewer, type FileViewerLeaveGuard } from "./FileViewer";
 import { FileVersionRail } from "./FileVersionRail";
 import { useActiveProjectId, useFileReaderComments } from "./useFileReaderComments";
@@ -87,11 +88,13 @@ export function ExplorerSurface({
     refreshFile: explorer.refreshFile,
   });
   const [treeWidthPx, setTreeWidthPx] = useState(TREE_DEFAULT_WIDTH_PX);
+  const [showProjects, setShowProjects] = useState(false);
   // The comment panel sits in its own right-side seat alongside the left tree (v27 B-179 / B-202).
   const [commentsWidthPx, setCommentsWidthPx] = useState<number | null>(null);
   const [localhostEntries, setLocalhostEntries] = useState<LocalhostTrackerEntry[]>([]);
   const bodyRef = useRef<HTMLDivElement>(null);
-  const leftPaneOpen = explorer.treeOpen || Boolean(versions.panelPath);
+  const projectTreeInSidebar = showProjects && Boolean(explorer.activeFile) && !versions.panelPath;
+  const leftPaneOpen = explorer.treeOpen || Boolean(versions.panelPath) || projectTreeInSidebar;
   const commentsPaneOpen = Boolean(comments.panel);
   const sidePaneOpen = leftPaneOpen || commentsPaneOpen;
   const openTreeFile = (node: FileTreeNode) => {
@@ -127,6 +130,15 @@ export function ExplorerSurface({
       registerArtifactRoot: runtime.artifacts.registerArtifactRoot,
     });
   };
+  const openProjectFile = (path: string) => {
+    const run = () => openPath(path);
+    if (leaveGuardRef.current) {
+      leaveGuardRef.current({ targetLabel: path.split(/[\\/]/).pop() || path, targetPath: path, run });
+    } else {
+      run();
+    }
+  };
+  const projectTree = <ProjectFilesTree onOpenFile={openProjectFile} activePath={explorer.activePath} />;
   const openFileVersions = async (path: string) => {
     if (versions.panelPath === path) {
       versions.closeVersions();
@@ -220,6 +232,13 @@ export function ExplorerSurface({
           error={explorer.fileError}
           newFileTabActive={explorer.newFileTabActive}
           treeOpen={explorer.treeOpen}
+          projectsOpen={projectTreeInSidebar}
+          onToggleProjects={() => {
+            versions.closeVersions();
+            explorer.setTreeOpen(false);
+            setShowProjects(!projectTreeInSidebar);
+          }}
+          emptyProjects={projectTree}
           sidePaneOpen={sidePaneOpen}
           versionHistoryOpen={Boolean(versions.panelPath)}
           syncedPaths={syncedPaths}
@@ -284,6 +303,8 @@ export function ExplorerSurface({
                 onSelect={(item) => void versions.selectVersion(item)}
                 onLoadOlder={() => void versions.loadOlder()}
               />
+            ) : projectTreeInSidebar ? (
+              <aside className="file-tree-pane file-project-tree-pane">{projectTree}</aside>
             ) : explorer.treeOpen ? (
               <FileTreePane
                 tree={explorer.tree}
@@ -336,6 +357,7 @@ export function ExplorerSurface({
           commentCount={comments.commentCount}
           onToggleComments={comments.canTogglePanel ? comments.togglePanel : undefined}
           onToggleTree={() => {
+            setShowProjects(false);
             if (versions.panelPath) {
               versions.closeVersions();
               explorer.setTreeOpen(true);
@@ -347,6 +369,7 @@ export function ExplorerSurface({
           onCloseFile={explorer.closeOpenFile}
           onNewTab={explorer.startNewFileTab}
           onOpenPath={openPath}
+          onChooseFile={runtime.windows?.pickFilePath}
           onOpenDefault={openDefaultPath}
           versionPreview={versions.preview}
           versionCompare={versions.compare}

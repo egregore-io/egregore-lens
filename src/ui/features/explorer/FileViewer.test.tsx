@@ -56,15 +56,50 @@ describe("FileViewer skeleton", () => {
     expect(screen.queryByText("No file")).toBeNull();
   });
 
-  it("Open file focuses the existing path field in an empty pane", () => {
+  it("keeps typed paths available when there is no system chooser", () => {
     const onOpenPath = vi.fn();
     render(<FileViewer {...baseProps} loading={false} onOpenPath={onOpenPath} />);
-    fireEvent.click(screen.getByRole("button", { name: "Open file" }));
+    fireEvent.click(screen.getByRole("button", { name: "Enter file path" }));
     const input = screen.getByRole("textbox", { name: "File path" });
     expect(document.activeElement).toBe(input);
     fireEvent.change(input, { target: { value: "/repo/notes.md" } });
     fireEvent.submit(input.closest("form")!);
     expect(onOpenPath).toHaveBeenCalledWith("/repo/notes.md");
+  });
+
+  it("Open file uses the chooser and sends its selected path to the normal file opener", async () => {
+    const onOpenPath = vi.fn();
+    const onChooseFile = vi.fn(async () => "/repo/my file.md ");
+    render(<FileViewer {...baseProps} onOpenPath={onOpenPath} onChooseFile={onChooseFile} />);
+    fireEvent.click(screen.getByRole("button", { name: "Open file" }));
+    await waitFor(() => expect(onOpenPath).toHaveBeenCalledWith("/repo/my file.md "));
+    expect(onChooseFile).toHaveBeenCalledTimes(1);
+  });
+
+  it("Cancel opens nothing; an unavailable chooser explains the path fallback", async () => {
+    const onOpenPath = vi.fn();
+    const onChooseFile = vi.fn<() => Promise<string | null | undefined>>()
+      .mockResolvedValueOnce(null).mockResolvedValueOnce(undefined);
+    render(<FileViewer {...baseProps} onOpenPath={onOpenPath} onChooseFile={onChooseFile} />);
+    const open = screen.getByRole<HTMLButtonElement>("button", { name: "Open file" });
+    fireEvent.click(open);
+    await waitFor(() => expect(open.disabled).toBe(false));
+    expect(screen.queryByRole("status")).toBeNull();
+    fireEvent.click(open);
+    expect((await screen.findByRole("status")).textContent).toContain("File chooser unavailable");
+    expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "File path" }));
+    expect(onOpenPath).not.toHaveBeenCalled();
+  });
+
+  it("does not open a dialog result after moving on to another file visit", async () => {
+    const onOpenPath = vi.fn();
+    let choose!: (path: string) => void;
+    const onChooseFile = () => new Promise<string>((resolve) => { choose = resolve; });
+    const view = render(<FileViewer {...baseProps} fileVisit={1} onOpenPath={onOpenPath} onChooseFile={onChooseFile} />);
+    fireEvent.click(screen.getByRole("button", { name: "Open file" }));
+    view.rerender(<FileViewer {...baseProps} fileVisit={2} onOpenPath={onOpenPath} onChooseFile={onChooseFile} />);
+    await act(async () => choose("/repo/from-old-visit.md"));
+    expect(onOpenPath).not.toHaveBeenCalled();
   });
 
   it("exposes file tabs as native tab roles", () => {

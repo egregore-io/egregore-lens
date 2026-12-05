@@ -24,6 +24,7 @@ declare global {
       openExternal(url: string): Promise<{ ok: boolean }>;
       windowCommand(command: "minimize" | "maximize" | "close"): Promise<void>;
       pickFolderPath(): Promise<string | null>;
+      pickFilePath?(): Promise<string | null>;
       pickImageFilePath(): Promise<string | null>;
       getUserHomePath(): Promise<string | null>;
       /** Commit this window's localStorage to disk now (it is otherwise written seconds later). */

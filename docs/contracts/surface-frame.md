@@ -192,6 +192,10 @@ moved; its open tabs and drafts follow the pane. Files shortcuts reveal that
 same pane. Center Editor participates in Back/Forward; individual files are
 pane tabs, not workbench history. Opening an empty right rail while that pane
 is elsewhere offers New pane instead of creating another Files pane.
+The expanded left rail also has a primary **Editor** shortcut into the center,
+including when a project replaces the Workspace band. It is pinned to the
+collapsed rail by default and can be unpinned or restored from the expanded
+shortcut's context menu.
 | Nexus channel | # mark, name | member avatars with the same roster and Add/Remove under More when folded | the right-zone members control in main |
 
 A linked channel shows Members only when the Gateway and channel in its binding

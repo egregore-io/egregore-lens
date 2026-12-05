@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import {
   ClipboardList,
+  FilePenLine,
   FolderKanban,
   MessageSquare,
   Network,
@@ -17,10 +18,11 @@ import {
 } from "@/ui/design/primitives";
 import type { RailDomain, RailShellState } from "@/stores/workbench/railShell";
 import type { ProjectRailSurfaceEntry } from "./projectRailSlots";
+import { EDITOR_SURFACE_TITLE } from "@/ui/features/files/filesSurface";
 
 // v27 collapsed 48px icon spine (B-008): rendered ONLY when `shell.mode === "spine"`.
 // Exact canonical order:
-//   Projects · Chat · Nexus · Action Board · New agent session (+) · Plugins
+//   Projects · Chat · [Editor, when pinned] · Nexus · Action Board · New agent session (+) · Plugins
 //   [any extra user-pinned extensions] · grow · divider · Settings · Expand sidebar.
 // Badge-free by default; hover peeks show the domain panel in a flyout.
 
@@ -32,6 +34,7 @@ export function RailSpine({
   projects,
   nexus,
   actionBoard,
+  editor,
   renderPeek,
   onOpenChat,
   onNewChat,
@@ -50,6 +53,7 @@ export function RailSpine({
     | "plugins"
     | "other";
   ready: boolean;
+  editor?: { active: boolean; open(): void };
   projects?: {
     entry?: ProjectRailSurfaceEntry;
     active: boolean;
@@ -123,6 +127,11 @@ export function RailSpine({
       >
         <MessageSquare className="lens-rail-icon" />
       </SpineButton>
+      {editor ? (
+        <SpineButton label={EDITOR_SURFACE_TITLE} active={editor.active} onClick={editor.open}>
+          <FilePenLine className="lens-rail-icon" aria-hidden="true" />
+        </SpineButton>
+      ) : null}
       {nexus ? (
         <SpineButton
           label="Nexus"

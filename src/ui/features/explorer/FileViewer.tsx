@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
-import { BookOpen, Code2, Download, ExternalLink, Eye, FileText, History, Lock, MessageSquare, MessageSquareDashed, PanelLeft, Pencil, Plus, X } from "lucide-react";
+import { BookOpen, Code2, Download, ExternalLink, Eye, FileText, Folders, History, Lock, MessageSquare, MessageSquareDashed, PanelLeft, Pencil, Plus, X } from "lucide-react";
 import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown";
 import { katexMathPlugin } from "@/ui/features/chat/rendering/katexMathPlugin";
 import { EmptyState, LoadingPlaceholder } from "@/ui/design/patterns";
@@ -103,6 +103,9 @@ export function FileViewer({
   treeOpen,
   treePane,
   treeResizeHandle,
+  emptyProjects,
+  projectsOpen = false,
+  onToggleProjects,
   commentsPane,
   commentsResizeHandle,
   commentsOpen = false,
@@ -112,6 +115,7 @@ export function FileViewer({
   onSelectFile,
   onCloseFile,
   onOpenPath,
+  onChooseFile,
   onOpenDefault,
   newFileTabActive = false,
   onNewTab,
@@ -175,6 +179,9 @@ export function FileViewer({
   treeOpen: boolean;
   treePane?: ReactNode;
   treeResizeHandle?: ReactNode;
+  emptyProjects?: ReactNode;
+  projectsOpen?: boolean;
+  onToggleProjects?: () => void;
   commentsPane?: ReactNode;
   commentsResizeHandle?: ReactNode;
   commentsOpen?: boolean;
@@ -184,6 +191,7 @@ export function FileViewer({
   onSelectFile: (path: string) => void;
   onCloseFile: (path: string) => void;
   onOpenPath?: (path: string) => void;
+  onChooseFile?: () => Promise<string | null | undefined>;
   onOpenDefault?: (path: string) => Promise<void> | void;
   newFileTabActive?: boolean;
   onNewTab?: () => void;
@@ -245,6 +253,9 @@ export function FileViewer({
   const [allowedRemoteHtmlByPath, setAllowedRemoteHtmlByPath] = useState<Record<string, boolean>>({});
   const [pendingLeave, setPendingLeave] = useState<PendingLeave | null>(null);
   const [addressResetCount, setAddressResetCount] = useState(0);
+  const [choosingFile, setChoosingFile] = useState(false);
+  const [chooserUnavailable, setChooserUnavailable] = useState(false);
+  const choosingFileRef = useRef(false);
   const [cursorPosition, setCursorPosition] = useState<{ line: number; column: number } | null>(null);
   const editorUndoRef = useRef<{ undo: () => void; canUndo: () => boolean } | null>(null);
   const onUndoReady = useCallback((handle: { undo: () => void; canUndo: () => boolean } | null) => {
@@ -789,6 +800,41 @@ export function FileViewer({
     });
   };
 
+  const focusPath = () =>
+    viewerRef.current?.querySelector<HTMLInputElement>(".file-path-bar input")?.focus();
+  const chooseFile = async () => {
+    if (choosingFileRef.current) return;
+    if (!onChooseFile) {
+      focusPath();
+      return;
+    }
+    const visit = fileVisitRef.current;
+    const owner = fileEditOwnerRef.current;
+    const pathAtOpen = activePathRef.current;
+    const stillHere = () =>
+      mountedRef.current && fileVisitRef.current === visit &&
+      fileEditOwnerRef.current === owner && activePathRef.current === pathAtOpen;
+    choosingFileRef.current = true;
+    setChoosingFile(true);
+    setChooserUnavailable(false);
+    let selected: string | null | undefined;
+    try {
+      selected = await onChooseFile();
+    } catch {
+      selected = undefined;
+    } finally {
+      choosingFileRef.current = false;
+      if (mountedRef.current) setChoosingFile(false);
+    }
+    if (!stillHere() || selected === null) return;
+    if (selected && isAbsolutePath(selected)) {
+      handleOpenPath(selected);
+    } else {
+      setChooserUnavailable(true);
+      focusPath();
+    }
+  };
+
   const handleOpenFileVersions = onOpenFileVersions
     ? (path: string) => {
         // Same-file version preview suspends the edit per C30; another file leaves it.
@@ -1270,20 +1316,23 @@ export function FileViewer({
     );
   } else {
     mainContent = (
-      <EmptyState
-        title="Open a file"
-        body="Enter an absolute path, or use the tree to open a file."
-      >
-        {onOpenPath ? (
-          <Button
-            type="button"
-            size="sm"
-            onClick={() => viewerRef.current?.querySelector<HTMLInputElement>(".file-path-bar input")?.focus()}
-          >
-            Open file
-          </Button>
-        ) : null}
-      </EmptyState>
+      <div className="file-empty-workspace">
+        <EmptyState
+          className="file-empty-open"
+          title="Open a file"
+          body={emptyProjects ? "Choose a local file or browse a project below." : "Choose a file or enter its full path above."}
+        >
+          {onOpenPath ? (
+            <Button type="button" size="sm" disabled={choosingFile} onClick={() => void chooseFile()}>
+              {onChooseFile ? "Open file" : "Enter file path"}
+            </Button>
+          ) : null}
+          {chooserUnavailable ? (
+            <span role="status">File chooser unavailable. Enter the full path above.</span>
+          ) : null}
+        </EmptyState>
+        {emptyProjects}
+      </div>
     );
   }
 
@@ -1392,6 +1441,8 @@ export function FileViewer({
         activePath={activePath}
         pinned={previewPlacement === "pinned"}
         treeOpen={treeOpen}
+        projectsOpen={projectsOpen}
+        onToggleProjects={displayedFile ? onToggleProjects : undefined}
         onToggleTree={onToggleTree}
         onSelectFile={handleSelectFile}
         onCloseFile={handleCloseFile}
@@ -1847,6 +1898,8 @@ function OpenFileTabs({
   activePath,
   pinned = false,
   treeOpen,
+  projectsOpen,
+  onToggleProjects,
   onToggleTree,
   onSelectFile,
   onCloseFile,
@@ -1864,6 +1917,8 @@ function OpenFileTabs({
   activePath: string | null;
   pinned?: boolean;
   treeOpen: boolean;
+  projectsOpen: boolean;
+  onToggleProjects?: () => void;
   onToggleTree: () => void;
   onSelectFile: (path: string) => void;
   onCloseFile: (path: string) => void;
@@ -1981,6 +2036,18 @@ function OpenFileTabs({
         >
           <PanelLeft className="file-preview-mode-glyph" />
         </IconButton>
+        {onToggleProjects ? (
+          <IconButton
+            aria-pressed={projectsOpen}
+            aria-label="Projects"
+            title={projectsOpen ? "Hide linked projects" : "Browse linked projects"}
+            onClick={onToggleProjects}
+            type="button"
+            variant="ghost"
+          >
+            <Folders className="file-preview-mode-glyph" aria-hidden="true" />
+          </IconButton>
+        ) : null}
       </div>
       <TabStrip
         activeId={activePath}

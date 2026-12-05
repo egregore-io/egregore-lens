@@ -307,6 +307,8 @@ export interface LensLogsRuntime {
 
 export interface LensWindowsRuntime {
   pickFolderPath(): Promise<string | null | undefined>;
+  /** Exact local path, null if canceled, undefined if there is no native chooser. */
+  pickFilePath?(): Promise<string | null | undefined>;
   pickImageFilePath(): Promise<string | null | undefined>;
   getPathForFile(file: File): string | null;
   writeImageAttachment(input: LensImageAttachmentWriteInput): Promise<string | null | undefined>;

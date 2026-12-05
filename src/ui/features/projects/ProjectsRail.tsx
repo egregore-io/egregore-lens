@@ -5,13 +5,17 @@ import {
 import type { DashboardPlace } from "@/ui/extensions/projects-dashboard/projectsDashboardSubView";
 import { useNavigationOptional } from "@/stores/workbench/navigation/NavigationProvider";
 import { ProjectsNeedsBadge } from "@/ui/extensions/projects-dashboard/ProjectsNeedsBadge";
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import {
   listFooterRailSections,
   listInlineRailSections,
 } from "./projectRailSlots";
 import {
   Button,
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuTrigger,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -25,6 +29,7 @@ import {
   Check,
   ChevronDown,
   ClipboardList,
+  FilePenLine,
   FolderKanban,
   FolderOpen,
   Globe,
@@ -40,6 +45,8 @@ import {
 } from "lucide-react";
 import { PromptDialog } from "@/ui/design/patterns";
 import { useLayoutPort } from "@/stores/workbench/layout";
+import { requestNarrowRightRailHide } from "@/stores/workbench/layout/narrowRightRail";
+import { EDITOR_SURFACE_TITLE } from "@/ui/features/files/filesSurface";
 import {
   resolveRegionExit,
   type RegionExitPorts,
@@ -81,6 +88,16 @@ type RailExitLayoutPort = Pick<
   LayoutPort,
   "state" | "closeSurface" | "openSurface" | "replaceRegionSurface"
 >;
+
+const EDITOR_RAIL_PIN_KEY = "lens.rail.editor-pinned";
+
+function readEditorRailPin(): boolean {
+  try {
+    return window.localStorage.getItem(EDITOR_RAIL_PIN_KEY) !== "false";
+  } catch {
+    return true;
+  }
+}
 
 /** Returns true when the base rail nav should be visible — i.e. when neither
  *  a rail slot nor a project scope is active. */
@@ -132,10 +149,10 @@ export function resolveRailExitAction(
 
 // v27 merged left rail (Iteration 5, B-007..B-070):
 //   - Expanded: ONE merged column (project switcher + search + collapse header,
-//     5 primary destinations matching the spine, contextual middle bands OR default
+//     primary destinations matching the spine, contextual middle bands OR default
 //     Nexus Agents -> Channels -> folded Agent sessions -> Workspace doors, sticky footer
 //     with generic footer plugin seat + Settings). No second spine bar beside it!
-//   - Collapsed: 48px icon spine with v27's 8 ordered controls + hover peeks.
+//   - Collapsed: 48px icon spine with pinned Editor and v27's other controls.
 
 export function ProjectsRail({
   railContract,
@@ -143,6 +160,7 @@ export function ProjectsRail({
   const rail = useProjectsRailModel();
   const layout = useLayoutPort();
   const navigation = useNavigationOptional();
+  const [editorPinned, setEditorPinned] = useState(readEditorRailPin);
   // T-33: every project's links and sources (a session in several projects).
   const linkIndex = useProjectLinkIndex(rail.projects, rail.sessions);
   const shell = useRailShell();
@@ -184,6 +202,8 @@ export function ProjectsRail({
     rail.activePaneContributionId === "extensions";
   const chatActive =
     activeMainSurface?.kind === "chat" || nexusConversationActive;
+  const editorActive =
+    activeMainSurface?.kind === "files" && activeMainSurface.title === EDITOR_SURFACE_TITLE;
 
   const projectsShortcut = rail.surfaces.find(
     (entry) =>
@@ -282,6 +302,27 @@ export function ProjectsRail({
   const openChat = () => {
     finishNarrowNav();
     rail.focusActiveOrLatestChat();
+  };
+
+  const openEditor = () => {
+    if (!navigation) return;
+    finishNarrowNav();
+    navigation.to({ kind: "files" });
+    const current = layout.getState?.() ?? layout.state;
+    const currentId = current.regions.main.activeSurfaceId;
+    if (currentId && current.surfaces[currentId]?.kind === "files") {
+      requestNarrowRightRailHide();
+    }
+  };
+
+  const toggleEditorPin = () => {
+    const next = !editorPinned;
+    setEditorPinned(next);
+    try {
+      window.localStorage.setItem(EDITOR_RAIL_PIN_KEY, String(next));
+    } catch {
+      // Leave the preference in memory when storage is unavailable.
+    }
   };
 
   const openPluginsCatalog = () => {
@@ -446,7 +487,7 @@ export function ProjectsRail({
   const renderWorkspaceDoors = () => {
     const nerveTargetProjectId =
       activeProject?.id ?? rail.projects[0]?.id ?? null;
-    const filesActive = activeMainSurface?.kind === "files";
+    const filesActive = activeMainSurface?.kind === "files" && !editorActive;
     const browserActive = activeMainSurface?.kind === "browser";
     const jobsActive =
       nexusActive && activeMainSurface?.params?.view === "loops";
@@ -641,6 +682,7 @@ export function ProjectsRail({
           shell={shell}
           pinned={rail.pinnedSurfaces}
           activeDestination={activeSpineDestination}
+          editor={editorPinned ? { active: editorActive, open: openEditor } : undefined}
           ready={rail.ready}
           projects={{
             entry: projectsShortcut,
@@ -802,7 +844,7 @@ export function ProjectsRail({
             </button>
           </div>
 
-          {/* Primary destinations: Projects · Chat · Nexus · Action Board · Plugins */}
+          {/* Editor is a primary door even when project context replaces the Workspace band. */}
           <nav className="lens-rl-nav" aria-label="Primary">
             <ProjectsNeedsBadge
               homePaneId={rail.projectsHomeActive ? activeMainSurfaceId : null}
@@ -855,6 +897,24 @@ export function ProjectsRail({
               />
               <span className="lens-rl-row-txt">Chat</span>
             </button>
+            <ContextMenu>
+              <ContextMenuTrigger asChild>
+                <button
+                  type="button"
+                  className={`lens-rl-row lens-rl-nav-row${editorActive ? " is-active" : ""}`}
+                  aria-current={editorActive ? "page" : undefined}
+                  onClick={openEditor}
+                >
+                  <FilePenLine className="lens-rail-icon-sm" aria-hidden="true" />
+                  <span className="lens-rl-row-txt">{EDITOR_SURFACE_TITLE}</span>
+                </button>
+              </ContextMenuTrigger>
+              <ContextMenuContent>
+                <ContextMenuItem onSelect={toggleEditorPin}>
+                  {editorPinned ? "Unpin from collapsed rail" : "Pin to collapsed rail"}
+                </ContextMenuItem>
+              </ContextMenuContent>
+            </ContextMenu>
             {nexusAvailable ? (
               <button
                 type="button"

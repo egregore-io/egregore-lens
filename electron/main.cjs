@@ -506,6 +506,22 @@ ipcMain.handle("lens:pick-folder-path", async (event) => {
   return result.filePaths[0] || null;
 });
 
+ipcMain.handle("lens:pick-file-path", async (event) => {
+  const stillTrusted = terminalIpc.captureTrustedDocument(event);
+  if (!stillTrusted) throw new Error("Only the Lens workbench can open the file chooser.");
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (!win || win.isDestroyed()) return null;
+  const result = await dialog.showOpenDialog(win, {
+    title: "Open file",
+    properties: ["openFile"],
+  });
+  if (result.canceled || !stillTrusted()) return null;
+  // Selection grants no file access; the renderer must send this same path
+  // through the normal workspace read and (if editing) admission flow.
+  const selected = result.filePaths[0];
+  return typeof selected === "string" && path.isAbsolute(selected) ? selected : null;
+});
+
 ipcMain.handle("lens:pick-image-file-path", async (event) => {
   const win = BrowserWindow.fromWebContents(event.sender);
   const result = await dialog.showOpenDialog(win ?? undefined, {

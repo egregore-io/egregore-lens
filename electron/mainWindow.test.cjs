@@ -1,12 +1,16 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
+const { EventEmitter } = require("node:events");
 const fs = require("node:fs");
 const path = require("node:path");
+const { pathToFileURL } = require("node:url");
 const vm = require("node:vm");
 
 // Execute the actual main entry point with inert Electron/host dependencies.
 // No app, Python process, IPC server, window or Browser guest is started.
-function host(production = false) {
+function host(production = false, showOpenDialog = async () => {
+  throw new Error("must not open a file chooser");
+}) {
   const handlers = new Map();
   const windows = [];
   let readyCallback = null;
@@ -19,18 +23,28 @@ function host(production = false) {
   class BrowserWindow {
     constructor(options = {}) {
       this.icon = options.icon;
-      this.webContents = { on() {} };
+      this.webContents = new EventEmitter();
+      this.webContents.id = windows.length + 1;
+      this.webContents.mainFrame = { url: "about:blank" };
+      this.webContents.isDestroyed = () => this.destroyed;
       this.destroyed = false;
       windows.push(this);
     }
+    static fromWebContents(contents) {
+      return windows.find((win) => win.webContents === contents) ?? null;
+    }
+    commitDocument(url) {
+      this.webContents.mainFrame = { url };
+      this.webContents.emit("did-navigate", {}, url);
+    }
     loadURL(url) {
       this.url = url;
-      return loading;
+      return loading.then(() => this.commitDocument(url));
     }
     loadFile(file, options) {
       this.file = file;
       this.options = options;
-      return loading;
+      return loading.then(() => this.commitDocument(pathToFileURL(file).href));
     }
     isDestroyed() {
       return this.destroyed;
@@ -50,6 +64,7 @@ function host(production = false) {
     },
     BrowserWindow,
     ipcMain: { handle: (id, handler) => handlers.set(id, handler) },
+    dialog: { showOpenDialog },
     session: {},
   };
   const inert = {
@@ -151,4 +166,48 @@ test("Lens windows use the approved Lens icon", async () => {
   );
   assert.ok(fs.existsSync(icon));
   h.resolveLoad();
+});
+
+test("Open file uses the invoking Lens window and returns the exact selected path or null", async () => {
+  const selected = "/workspace/my file.txt ";
+  let result = { canceled: false, filePaths: [selected] };
+  const calls = [];
+  const h = host(false, async (win, options) => {
+    calls.push({ win, title: options.title, properties: [...options.properties] });
+    return result;
+  });
+  h.triggerReady();
+  const win = h.windows[0];
+  const pick = h.handlers.get("lens:pick-file-path");
+  const event = () => ({ sender: win.webContents, senderFrame: win.webContents.mainFrame });
+  await assert.rejects(() => pick(event()), /Only the Lens workbench/);
+  assert.equal(calls.length, 0);
+  h.resolveLoad();
+  await Promise.resolve();
+  assert.equal(await pick(event()), selected);
+  assert.deepEqual(calls[0], { win, title: "Open file", properties: ["openFile"] });
+  result = { canceled: true, filePaths: [selected] };
+  assert.equal(await pick(event()), null);
+  result = { canceled: false, filePaths: ["relative.txt"] };
+  assert.equal(await pick(event()), null);
+});
+
+test("Open file refuses subframes and does not return a path across a document change", async () => {
+  let choose;
+  const h = host(true, () => new Promise((resolve) => { choose = resolve; }));
+  h.triggerReady();
+  h.resolveLoad();
+  await Promise.resolve();
+  const win = h.windows[0];
+  const pick = h.handlers.get("lens:pick-file-path");
+  const contents = win.webContents;
+  const url = contents.mainFrame.url;
+  await assert.rejects(
+    () => pick({ sender: contents, senderFrame: { url } }),
+    /Only the Lens workbench/,
+  );
+  const pending = pick({ sender: contents, senderFrame: contents.mainFrame });
+  win.commitDocument(url);
+  choose({ canceled: false, filePaths: ["/workspace/notes.md"] });
+  assert.equal(await pending, null);
 });

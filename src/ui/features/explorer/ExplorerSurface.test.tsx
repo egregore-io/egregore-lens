@@ -212,7 +212,8 @@ describe("ExplorerSurface file-owned opens", () => {
       fireEvent.click(screen.getByRole("button", { name: "Show tree" }));
       fireEvent.contextMenu(screen.getByRole("button", { name: "notes.md" }));
       fireEvent.click(screen.getByRole("menuitem", { name: "Open in right rail" }));
-      expect(activations).toEqual([
+      // The dispatch carries a private reply slot in addition to its public request.
+      expect(activations).toMatchObject([
         { paneId: FILES_SURFACE_ID, slot: "right", reveal: true },
       ]);
       // No right-rail seat was admitted (no layout handler mounted), so no unaddressed

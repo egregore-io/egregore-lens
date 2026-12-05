@@ -436,6 +436,7 @@ export function FileViewer({
   );
   const mountedRef = useRef(true);
   const viewerRef = useRef<HTMLDivElement | null>(null);
+  const editModeButton = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -983,7 +984,6 @@ export function FileViewer({
   const headerPath = displayedFile?.path ?? null;
   const headerEditing = activeEditing;
   const headerDirty = activeDirty;
-  const headerBusy = activeSavePending || activeOpening || activeValidating;
   const [openFind, setOpenFind] = useState<(() => void) | null>(null);
   const onFindReady = useCallback((find: (() => void) | null) => setOpenFind(() => find), []);
   const onExportPdfAction = useMemo(
@@ -1046,24 +1046,17 @@ export function FileViewer({
             path: headerPath,
             editing: headerEditing,
             dirty: headerDirty,
-            busy: headerBusy,
             findAvailable: openFind !== null,
-            editDisabledReason: editDisabled ? editTitle : null,
             ownerControl: versionPreview ? null : ownerControl,
-            hideModeSwitch: isPdfFile,
+            unifiedEditor: isPdfFile,
             placementOptions,
             onCopyPath: onCopyPathAction,
             onExportPdf: onExportPdfAction,
             onOpenDefault: onFrameOpenDefaultAction,
             onFind: () => openFind?.(),
-            onRead: () => requestReadModeRef.current(),
-            onEdit: () => beginEditingRef.current(),
           })
         : null,
     [
-      editDisabled,
-      editTitle,
-      headerBusy,
       headerDirty,
       headerEditing,
       headerPath,
@@ -1077,7 +1070,7 @@ export function FileViewer({
       versionPreview,
     ],
   );
-  const frameOwnsMode = useSurfaceHeader(frameDecl);
+  const hasFrameHeader = useSurfaceHeader(frameDecl);
 
   let mainContent: ReactNode;
   let status: ReactNode = null;
@@ -1237,6 +1230,7 @@ export function FileViewer({
           <CodeMirrorViewer
             contents={fileEditing.editing ? fileEditing.draft : displayedFile.contents}
             editable={fileEditing.editing}
+            focusFrom={editModeButton}
             savePending={fileEditing.savePending}
             onCursorChange={setCursorPosition}
             onFindReady={onFindReady}
@@ -1374,12 +1368,11 @@ export function FileViewer({
       </div>
     ) : null;
 
-  const showAddressBar = !frameOwnsMode || newFileTabActive || !displayedFile;
+  const showAddressBar = !hasFrameHeader || newFileTabActive || !displayedFile;
 
   return (
     <div
       className="file-viewer file-preview"
-      data-frame-owns-mode={frameOwnsMode && frameDecl ? "true" : undefined}
       data-version-preview={versionPreview ? "true" : "false"}
       data-file-editing={activeEditing ? "true" : "false"}
       ref={viewerRef}
@@ -1400,7 +1393,7 @@ export function FileViewer({
         hasFileVersions={hasFileVersions}
         onPrefetchFileVersions={onPrefetchFileVersions}
         onOpenFileVersions={handleOpenFileVersions}
-        trailingTools={frameOwnsMode ? compactTools : null}
+        trailingTools={hasFrameHeader ? compactTools : null}
       />
       {showAddressBar ? (
         <AddressBar
@@ -1426,7 +1419,7 @@ export function FileViewer({
       {!loading &&
       !error &&
       displayedFile &&
-      (!isPdfFile || Boolean(staticReadOnlyReason) || Boolean(placementControl)) ? (
+      (!isPdfFile || Boolean(staticReadOnlyReason) || (!hasFrameHeader && Boolean(placementControl))) ? (
         <div
           className="file-mode-bar"
           data-file-mode={activeEditing ? "edit" : "read"}
@@ -1434,7 +1427,7 @@ export function FileViewer({
         >
           <div className="file-mode-controls">
             {!isPdfFile ? (
-              <div className="file-mode-switch" role="group" aria-label="File mode">
+              <div className="file-mode-switch" role="group" aria-label="File mode" data-no-drag="">
                 <button
                   type="button"
                   className="file-mode-option"
@@ -1449,12 +1442,14 @@ export function FileViewer({
                 </button>
                 <button
                   type="button"
+                  ref={editModeButton}
                   className="file-mode-option file-preview-edit-toggle"
                   aria-pressed={activeEditing}
                   aria-busy={activeOpening}
                   aria-label="Edit file"
-                  disabled={!activeEditing && editDisabled}
-                  onClick={activeEditing ? undefined : beginEditing}
+                  disabled={!activeEditing && editDisabled && !activeOpening}
+                  aria-disabled={!activeEditing && editDisabled ? true : undefined}
+                  onClick={!activeEditing && !editDisabled ? beginEditing : undefined}
                   title={editTitle}
                 >
                   <Pencil className="file-mode-glyph" aria-hidden="true" />
@@ -1462,7 +1457,7 @@ export function FileViewer({
                 </button>
               </div>
             ) : null}
-            {!frameOwnsMode && reviewAvailable && (
+            {!hasFrameHeader && reviewAvailable && (
               <button type="button" className="file-mode-option file-review-toggle" aria-label="Review file"
                 aria-pressed={reviewing} title="Review file"
                 onClick={() =>
@@ -1474,7 +1469,7 @@ export function FileViewer({
                 <MessageSquareDashed className="file-mode-glyph" aria-hidden="true" />
               </button>
             )}
-            {!frameOwnsMode && hasPreviewMode ? (
+            {!hasFrameHeader && hasPreviewMode ? (
               <div className="file-mode-switch" role="group" aria-label="View format">
                 <button
                   type="button"
@@ -1509,13 +1504,13 @@ export function FileViewer({
                 <span>Read-only · {staticReadOnlyReason}</span>
               </span>
             ) : null}
-            {!frameOwnsMode && !versionPreview && ownerControl ? (
+            {!hasFrameHeader && !versionPreview && ownerControl ? (
               <div className="file-mode-owner">{ownerControl}</div>
             ) : null}
-            {placementControl ? (
+            {!hasFrameHeader && placementControl ? (
               <div className="file-mode-placement">{placementControl}</div>
             ) : null}
-            {!frameOwnsMode && onExportPdfAction ? (
+            {!hasFrameHeader && onExportPdfAction ? (
               <button
                 type="button"
                 className="file-mode-option file-export-pdf-toggle"
@@ -1526,7 +1521,7 @@ export function FileViewer({
                 <span>Export PDF</span>
               </button>
             ) : null}
-            {!frameOwnsMode && onSeatedOpenDefaultAction ? (
+            {!hasFrameHeader && onSeatedOpenDefaultAction ? (
               <button
                 type="button"
                 className="file-mode-option file-open-default-toggle"
@@ -1537,7 +1532,7 @@ export function FileViewer({
                 <span>Open in app</span>
               </button>
             ) : null}
-            {!frameOwnsMode && !versionPreview && file && onOpenFileVersions && hasFileVersions?.(file.path) ? (
+            {!hasFrameHeader && !versionPreview && file && onOpenFileVersions && hasFileVersions?.(file.path) ? (
               <button
                 type="button"
                 className="file-mode-option file-versions-toggle"
@@ -1550,7 +1545,7 @@ export function FileViewer({
                 <span>Versions</span>
               </button>
             ) : null}
-            {!frameOwnsMode && !versionPreview && file && onToggleComments ? (
+            {!hasFrameHeader && !versionPreview && file && onToggleComments ? (
               <button
                 type="button"
                 className="file-mode-option file-comments-toggle"
@@ -1570,7 +1565,7 @@ export function FileViewer({
                 ) : null}
               </button>
             ) : null}
-            {!frameOwnsMode && !versionPreview && file && fileComments?.path === file.path && fileComments.marks.length > 0 ? (
+            {!hasFrameHeader && !versionPreview && file && fileComments?.path === file.path && fileComments.marks.length > 0 ? (
               <IconButton
                 aria-label="Changes to this commented file"
                 className="file-comments-changes-toggle"

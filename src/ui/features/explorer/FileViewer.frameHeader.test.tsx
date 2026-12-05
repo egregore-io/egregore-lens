@@ -1,8 +1,7 @@
 // @vitest-environment jsdom
 // The file viewer in the surface frame (surface header v2, screens 2 and 5):
-// path crumb and file name as identity, the saved state, Find and the
-// Read | Edit switch as the file's own items, drawn by the frame in its row.
-// Outside a frame the viewer keeps its own mode bar.
+// The frame supplies identity and Find; the file pane keeps the labeled
+// Read | Edit switch so it remains usable in the desktop right rail.
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { EditorView } from "@codemirror/view";
@@ -68,30 +67,45 @@ function framed() {
 }
 
 describe("FileViewer in the frame", () => {
-  it("declares crumb, name, Find and Read | Edit to the frame row", async () => {
+  it("declares identity and Find to the frame, with one labeled switch in the pane", async () => {
     framed();
     const row = document.querySelector<HTMLElement>("[data-surface-frame-row]")!;
     await waitFor(() => expect(within(row).getByText("2026-11-25-surface-architecture-review.md")).toBeTruthy());
     expect(within(row).getByText("repo / internal / research")).toBeTruthy();
-    const mode = within(row).getByRole("group", { name: "File mode" });
-    expect(within(mode).getByRole("button", { name: "Read" }).getAttribute("aria-pressed")).toBe("true");
+    expect(within(row).queryByRole("group", { name: "File mode" })).toBeNull();
+    const mode = screen.getByRole("group", { name: "File mode" });
+    expect(within(mode).getByRole("button", { name: "Read mode" }).getAttribute("aria-pressed")).toBe("true");
+    expect(within(mode).getByRole("button", { name: "Edit file" }).textContent).toBe("Edit");
     expect(within(row).getByRole("button", { name: /^Find/ })).toBeTruthy();
   });
 
-  it("Edit from the row opens the file for editing; the saved state shows", async () => {
+  it("Edit opens and focuses the existing text editor; the saved state shows in the frame", async () => {
     framed();
     const row = document.querySelector<HTMLElement>("[data-surface-frame-row]")!;
-    const mode = await within(row).findByRole("group", { name: "File mode" });
-    fireEvent.click(within(mode).getByRole("button", { name: "Edit" }));
+    const edit = screen.getByRole("button", { name: "Edit file" });
+    edit.focus();
+    fireEvent.click(edit);
     await waitFor(() => expect(props.onOpenFileEdit).toHaveBeenCalled());
-    await waitFor(() => expect(within(row).getByRole("button", { name: "Edit" }).getAttribute("aria-pressed")).toBe("true"));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText(`Edit ${file.path}`)));
+    expect(edit.getAttribute("aria-pressed")).toBe("true");
     expect(row.querySelector('[data-frame-item="saved"]')?.textContent).toMatch(/saved/);
+  });
+
+  it("does not steal focus if the user leaves the Edit button before the editor opens", async () => {
+    framed();
+    const edit = screen.getByRole("button", { name: "Edit file" });
+    const read = screen.getByRole("button", { name: "Read mode" });
+    edit.focus();
+    fireEvent.click(edit);
+    read.focus();
+    await screen.findByLabelText(`Edit ${file.path}`);
+    expect(document.activeElement).toBe(read);
   });
 
   it.each([false, true])("Find opens and focuses editor search with Vim enabled=%s", async (vim) => {
     window.localStorage.setItem("lens.experimental.v1", JSON.stringify({ editorVim: vim }));
     const { container } = framed();
-    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Edit file" }));
     await waitFor(() => {
       const editor = container.querySelector<HTMLElement>(".cm-editor");
       expect(editor).toBeTruthy();
@@ -103,14 +117,8 @@ describe("FileViewer in the frame", () => {
     expect(document.activeElement).toBe(search);
   });
 
-  it("drops the viewer's own Read | Edit bar where the frame draws it", async () => {
-    const { container } = framed();
-    await waitFor(() => expect(container.querySelector(".file-viewer")?.getAttribute("data-frame-owns-mode")).toBe("true"));
-  });
-
   it("outside a frame keeps its own mode bar", () => {
-    const { container } = render(<FileViewer {...props} />);
-    expect(container.querySelector(".file-viewer")?.getAttribute("data-frame-owns-mode")).toBeNull();
+    render(<FileViewer {...props} />);
     expect(screen.getByRole("group", { name: "File mode" })).toBeTruthy();
   });
 });

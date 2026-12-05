@@ -480,7 +480,7 @@
   white-space: nowrap;
 }
 
-.file-mode-option:hover:not(:disabled),
+.file-mode-option:hover:not(:disabled):not([aria-disabled="true"]),
 .file-mode-option:focus-visible {
   background: var(--lens-bg-hover);
   color: var(--lens-text-primary);
@@ -497,7 +497,8 @@
   font-weight: 600;
 }
 
-.file-mode-option:disabled {
+.file-mode-option:disabled,
+.file-mode-option[aria-disabled="true"] {
   cursor: not-allowed;
   opacity: 0.45;
 }
@@ -1443,27 +1444,12 @@
   padding: var(--lens-space-4);
 }
 
-/* Surface frame (docs/contracts/surface-frame.md): where the frame row draws
-   the file's Read | Edit and folds Preview placement into ⋯, the viewer's own
-   fallback switches drop out visually. */
-.file-viewer[data-frame-owns-mode="true"] .file-mode-switch[aria-label="File mode"],
-.file-viewer[data-frame-owns-mode="true"] .file-mode-placement {
-  display: none;
-}
-
 .file-frame-saved-dot {
   display: inline-block;
   width: 7px;
   height: 7px;
   border-radius: 999px;
   background: currentColor;
-}
-
-/* With its Read | Edit in the frame row, a mode bar left with nothing to
-   show drops out instead of standing empty. */
-.file-viewer[data-frame-owns-mode="true"]
-  .file-mode-bar:not(:has(.file-mode-switch:not([aria-label="File mode"]), .file-readonly-reason, .file-comments-changes-toggle, .file-comments-toggle, .file-versions-toggle, .file-review-toggle)) {
-  display: none;
 }
 
 .file-comments-count {

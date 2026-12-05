@@ -849,13 +849,9 @@ describe("T-947 cross-project discovery, 3-tier auto-pick, and narrow header fol
       path: PY_PATH,
       editing: false,
       dirty: false,
-      busy: false,
       findAvailable: true,
-      editDisabledReason: null,
       ownerControl: <span data-testid="owner-chip">Owner</span>,
       onFind: () => undefined,
-      onRead: () => undefined,
-      onEdit: () => undefined,
     });
     const { shown, folded } = splitFoldedItems(decl.items ?? [], 1);
     expect(shown.some((item) => item.id === "owner")).toBe(true);

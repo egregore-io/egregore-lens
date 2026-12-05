@@ -13,6 +13,7 @@ import type {
 } from "@/runtime/types/reviews";
 import { LensRuntimeProvider, createTestRuntime } from "@/runtime";
 import { FileViewer } from "../FileViewer";
+import type { StandaloneFileAgent } from "../useFileReaderComments";
 import { sha256Hex } from "./pdfSha256";
 
 const mocks = vi.hoisted(() => ({
@@ -207,6 +208,7 @@ function makeSuggestion(overrides: Partial<ReviewSuggestion> = {}): ReviewSugges
 
 async function createUnifiedHarness(options: {
   initialPages?: number;
+  projectId?: string | null;
   suggestions?: ReviewSuggestion[];
   failNextSave?: boolean;
   failNextRecordSave?: boolean;
@@ -219,6 +221,7 @@ async function createUnifiedHarness(options: {
   }>;
 } = {}) {
   const path = "/repo/brief.pdf";
+  const projectId = options.projectId === undefined ? "proj-1" : options.projectId;
   let diskBytes = await makePdfBytes(options.initialPages ?? 1, "Initial brief");
   const v1Bytes = diskBytes.slice();
   const versionBytes = new Map<number, Uint8Array>([[1, v1Bytes]]);
@@ -269,7 +272,7 @@ async function createUnifiedHarness(options: {
 
   const snapshotReview = (createdId: string | null = null): ReviewFile => ({
     path,
-    project_id: "proj-1",
+    project_id: projectId,
     versions: versions.map((v) => ({ ...v })),
     marks: marks.map((m) => ({ ...m, entries: [...m.entries] })),
     suggestions: suggestions.map((s) => ({ ...s })),
@@ -306,7 +309,7 @@ async function createUnifiedHarness(options: {
           subject_key: path,
           subject: { kind: "file_mark" } as unknown as ReviewMark["thread"]["subject"],
           subject_ref: null,
-          project_id: "proj-1",
+          project_id: projectId,
           title: null,
           state: "open",
           entry_count: 1,
@@ -507,7 +510,7 @@ async function createUnifiedHarness(options: {
     },
   });
 
-  const renderViewer = () =>
+  const renderViewer = (standaloneAgent?: StandaloneFileAgent | null) =>
     render(
       <LensRuntimeProvider runtime={runtime}>
         <FileViewer
@@ -522,6 +525,7 @@ async function createUnifiedHarness(options: {
           }}
           projectRoot="/repo"
           projectId="proj-1"
+          standaloneAgent={standaloneAgent}
           openPaths={[path]}
           activePath={path}
           loading={false}
@@ -656,6 +660,55 @@ describe("T-652 Slice 3 — Unified PDF Editor mounted suite", () => {
     ]);
     // Popover closes after successful send
     expect(screen.queryByRole("dialog", { name: "Ask AI about selection" })).toBeNull();
+  });
+
+  it("keeps the project PDF's linked recipient picker when the shared Editor has no standalone owner", async () => {
+    const h = await createUnifiedHarness();
+    h.renderViewer(null);
+    await waitFor(() => expect(screen.getByText("Pages · 1")).toBeTruthy());
+
+    const chooser = screen.getByRole<HTMLSelectElement>("combobox", { name: "Choose agent" });
+    expect(chooser.value).toBe("link-trisha");
+    fireEvent.change(chooser, { target: { value: "link-peeta" } });
+    const editor = screen.getByRole("textbox", { name: "Ask AI about this PDF" });
+    fireEvent.change(editor, { target: { value: "Review the project brief" } });
+    fireEvent.submit(editor.closest("form")!);
+    await waitFor(() => expect(mocks.sendReviewNote).toHaveBeenCalledTimes(1));
+    expect(mocks.sendReviewNote.mock.calls[0][2]).toEqual(mocks.targets[1]);
+    expect(h.reviewApi.note).toHaveBeenCalledWith(expect.objectContaining({ project_id: "proj-1" }));
+  });
+
+  it("sends a standalone PDF edit to its shared exact owner without adopting the active project", async () => {
+    const h = await createUnifiedHarness({ projectId: null });
+    const target: CommentDeliveryTarget = {
+      linkId: "standalone-agent",
+      label: "box@agent-box",
+      recipient: { projectId: "", kind: "fixture-direct", source: "nexus", targetId: "fixture-peer" },
+      state: "online",
+    };
+    h.renderViewer({
+      path: h.path,
+      delivery: {
+        targets: [mocks.targets[0], target],
+        projectManagerLinkId: null,
+        assigneeLinkId: null,
+        unavailableReason: null,
+        send: vi.fn(),
+      },
+      target,
+      saving: false,
+      selectOwner: vi.fn(),
+    });
+    await waitFor(() => expect(screen.getByText("Pages · 1")).toBeTruthy());
+
+    const chooser = screen.getByRole<HTMLSelectElement>("combobox", { name: "Choose agent" });
+    expect(chooser.value).toBe(target.linkId);
+    const editor = screen.getByRole("textbox", { name: "Ask AI about this PDF" });
+    fireEvent.change(editor, { target: { value: "Move the first paragraph" } });
+    fireEvent.submit(editor.closest("form")!);
+    await waitFor(() => expect(mocks.sendReviewNote).toHaveBeenCalledTimes(1));
+    expect(mocks.sendReviewNote.mock.calls[0][2]).toEqual(target);
+    expect(h.reviewApi.note.mock.calls[0][0]).not.toHaveProperty("project_id");
   });
 
   it("3. renders tracked suggestions, interleaves Accept/Reject with manual edits in the SAME Undo/Redo stack (Cmd+Z / Shift+Cmd+Z), and syncs SQLite", async () => {

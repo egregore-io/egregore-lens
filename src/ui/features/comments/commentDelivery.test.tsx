@@ -19,7 +19,7 @@ import {
   domainActionItemsRuntime,
   domainCommentsRuntime,
 } from "@/runtime/agui/__tests__/fakeActionItemsBackend";
-import type { CommentSubjectInput } from "@/ports/comments/CommentsPort";
+import { fileOwnerRecipient, type CommentSubjectInput } from "@/ports/comments/CommentsPort";
 import { createRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
 import type {
   CommentDelivery,
@@ -102,6 +102,35 @@ afterEach(async () => {
 });
 
 describe("CommentThreads: choosing who a comment goes to", () => {
+  it("sends a standalone file comment to its exact owner without registering a project recipient", async () => {
+    const direct = { providerId: "lens.nexus", gatewayUrl: TRISHA.recipient.source, agentId: "a_box", node: "peer" };
+    const target: CommentDeliveryTarget = {
+      linkId: "owner-box", label: "box@peer", recipient: fileOwnerRecipient(direct), direct, state: "online",
+    };
+    const projectless: CommentSubjectInput = {
+      kind: "file", path: "/standalone/note.md",
+      placement: { startLine: 1, endLine: 1, block: "paragraph", anchor: "Editable text" },
+    };
+    const store = createRuntimeCommentsPort(domainCommentsRuntime());
+    const addRecipient = vi.fn(store.addRecipient);
+    const admitForDelivery = vi.fn(async (entryId: string) => ({
+      entryId, entryAlias: "TH-1#1", replayed: false,
+      recipients: [{ snapshotId: "direct-snapshot", recipient: target.recipient,
+        label: target.label, deliveryState: null, message: "file comment envelope" }],
+    }));
+    const recordReceipt = vi.fn(async () => {});
+    const host = delivery({ targets: [target], fileOwnerOnly: true, askerLinkId: target.linkId });
+    render(<CommentThreads subject={projectless} delivery={host}
+      port={{ ...store, addRecipient, admitForDelivery, recordReceipt }} />);
+    await startThread("Please edit this paragraph", "Send first comment of a new comment thread to box@peer");
+    await waitFor(() => expect(recordReceipt).toHaveBeenCalledWith("direct-snapshot", {
+      state: "accepted_by_bus", providerId: "lens.nexus", messageId: "m_42",
+    }));
+    expect(admitForDelivery).toHaveBeenCalledWith(expect.any(String), [], { fileOwner: direct });
+    expect(addRecipient).not.toHaveBeenCalled();
+    expect(host.send).toHaveBeenCalledWith(target, { key: "lens-comment:direct-snapshot", text: "file comment envelope" });
+  });
+
   it("shows the selected agent's name from its own project link, with its id only on hover", async () => {
     const thread = await openCommentThread({ kind: "task", v: 1, taskId: "a1" });
     await addCommentRecipient(thread.id, {

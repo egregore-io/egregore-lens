@@ -4477,6 +4477,47 @@ describe("project integration comment delivery", () => {
     expect(provider.calls).toEqual([]);
   });
 
+  it("reads file-owner agents only from the current declared Fleet provider and sends to an exact row", async () => {
+    const local = { gatewayUrl: "http://localhost:8080", agentId: "a_ada", node: null, label: "ada", state: "offline" };
+    const peer = { ...local, node: "remote", label: "ada@remote", state: "online" };
+    const duplicate = { ...local, agentId: "a_duplicate" };
+    const send = vi.fn(async (_request: unknown) => ({ status: "accepted", messageId: "m_file", privateField: "dropped" }));
+    const refresh = vi.fn(async () => undefined);
+    const projected = vi.fn(() => [
+      { ...local, privateField: "dropped" }, peer, duplicate, duplicate, { ...peer, node: "INVALID" },
+    ]);
+    const provider = deliveryPlugin(async () => ({}), { commentDelivery: {
+      send: vi.fn(),
+      fileOwners: { getSnapshot: projected, subscribe: () => () => undefined, refresh, send },
+    } });
+
+    expect(register(provider.plugin, null).commentDelivery?.fileOwners).toBeUndefined();
+    __resetPluginActivations();
+    unregisterExtension("lens.testnexus");
+    const fileOwners = register(provider.plugin).commentDelivery!.fileOwners!;
+    expect(fileOwners.getSnapshot()).toEqual([]);
+    await fileOwners.refresh();
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(fileOwners.getSnapshot()).toEqual([local, peer]);
+
+    const request = {
+      gatewayUrl: peer.gatewayUrl, agentId: peer.agentId, node: peer.node,
+      message: INPUT.message, idempotencyKey: INPUT.idempotencyKey,
+    };
+    await expect(fileOwners.send({ ...request, node: "other" })).resolves.toMatchObject({ status: "refused" });
+    await expect(fileOwners.send({ ...request, idempotencyKey: "not valid" })).resolves.toMatchObject({ status: "refused" });
+    await expect(fileOwners.send({ ...request, gatewayUrl: "http://localhost:7070" })).resolves.toMatchObject({ status: "refused" });
+    expect(send).not.toHaveBeenCalled();
+    await expect(fileOwners.send(request)).resolves.toEqual({ status: "accepted", messageId: "m_file" });
+    expect(send).toHaveBeenCalledWith(request);
+    expect(Object.isFrozen(send.mock.calls[0]?.[0])).toBe(true);
+
+    __resetPluginActivations();
+    expect(fileOwners.getSnapshot()).toEqual([]);
+    await expect(fileOwners.send(request)).resolves.toMatchObject({ status: "refused" });
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
   it("says so when the provider binds no delivery, and never fabricates a receipt", async () => {
     const plugin: LensPlugin = {
       activate(ctx) {

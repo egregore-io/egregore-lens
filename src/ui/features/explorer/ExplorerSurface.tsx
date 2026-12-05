@@ -345,7 +345,13 @@ export function ExplorerSurface({
           cwd={explorer.workingDir ?? activeProjectRoot}
           renderReview={(file, kind) => (
             <Suspense fallback={<div role="status" aria-label="Opening file review" />}>
-              <FileReviewHost key={file.path} path={file.path} kind={kind} projectRoot={activeProjectRoot} />
+              <FileReviewHost
+                key={file.path}
+                path={file.path}
+                kind={kind}
+                projectRoot={activeProjectRoot}
+                standaloneAgent={comments.standaloneAgent}
+              />
             </Suspense>
           )}
           openPaths={openPaths}
@@ -385,6 +391,7 @@ export function ExplorerSurface({
           leaveGuardRef={leaveGuardRef}
           fileComments={comments.margin}
           ownerControl={comments.ownerControl}
+          standaloneAgent={comments.standaloneAgent}
           ownershipBar={comments.ownershipBar}
           treeResizeHandle={
             leftPaneOpen ? (

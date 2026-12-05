@@ -307,8 +307,34 @@ export type ProjectCommentDeliveryResult =
   | Readonly<{ status: "refused" | "unknown"; reason: string }>;
 
 /** A provider's operator send to the agents it links (comment deliveries). */
+/** An exact roster agent independent of a project runtime link (C40 file ownership). */
+export type ProjectFileOwnerAgent = Readonly<{
+  gatewayUrl: string;
+  agentId: string;
+  node: string | null;
+  label: string;
+  state: "online" | "offline" | "unavailable" | "unresolved";
+}>;
+
+export type ProjectFileOwnerDeliveryInput = Readonly<
+  Pick<ProjectFileOwnerAgent, "gatewayUrl" | "agentId" | "node"> & {
+    message: string;
+    idempotencyKey: string;
+  }
+>;
+
+/** For standalone file owners only. Refreshes the provider's existing roster. */
+export type ProjectFileOwnerDeliverySource = {
+  /** Re-read after subscription updates; the array need not be referentially stable. */
+  getSnapshot(): readonly ProjectFileOwnerAgent[];
+  subscribe(listener: () => void): () => void;
+  refresh(): Promise<unknown>;
+  send(input: ProjectFileOwnerDeliveryInput): Promise<ProjectCommentDeliveryResult>;
+};
+
 export type ProjectCommentDeliverySource = {
   send(input: ProjectCommentDeliveryInput): Promise<ProjectCommentDeliveryResult>;
+  fileOwners?: ProjectFileOwnerDeliverySource;
 };
 
 export type ProjectIntegrationRenderProps = {

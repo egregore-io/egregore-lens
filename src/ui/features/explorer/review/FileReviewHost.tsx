@@ -18,6 +18,7 @@ import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import {
   fileCommentProjectId,
   useActiveProjectId,
+  type StandaloneFileAgent,
 } from "../useFileReaderComments";
 import { sendReviewNote } from "./sendReviewNote";
 import { ReviewLayer } from "./ReviewLayer";
@@ -28,11 +29,13 @@ import {
   PopoverTrigger,
 } from "@/ui/design/primitives/overlays/Popover";
 import type { ReviewNote } from "./reviewTypes";
+import { Select } from "@/ui/design/primitives";
 
 interface HostProps {
   path: string;
   kind: "pdf" | "image" | "html";
   projectRoot: string | null;
+  standaloneAgent?: StandaloneFileAgent | null;
 }
 
 function noteView(
@@ -113,7 +116,7 @@ export function FileReviewHost(props: HostProps) {
   return <FileReviewVisit key={props.path} {...props} />;
 }
 
-function FileReviewVisit({ path, kind, projectRoot }: HostProps) {
+function FileReviewVisit({ path, kind, projectRoot, standaloneAgent }: HostProps) {
   const api = useLensRuntimeOptional()?.comments.review;
   const port = useRuntimeCommentsPort();
   const [file, setFile] = useState<ReviewFile | null>(null);
@@ -130,12 +133,15 @@ function FileReviewVisit({ path, kind, projectRoot }: HostProps) {
   const reading = useRef(0);
   const canonical = useRef(path);
   const activeProject = useActiveProjectId();
+  const fileOwnerMode = standaloneAgent !== undefined && file?.project_id === null;
+  const fileOwner = fileOwnerMode && standaloneAgent?.path === path ? standaloneAgent : null;
   const project = fileCommentProjectId({
     fileProjectId: file?.project_id ?? null,
-    activeProjectId: activeProject,
+    activeProjectId: standaloneAgent === undefined ? activeProject : null,
     settled: !!file,
   });
-  const delivery = useProjectCommentDelivery({ projectId: project });
+  const projectDelivery = useProjectCommentDelivery({ projectId: project });
+  const delivery = fileOwnerMode ? fileOwner?.delivery ?? null : projectDelivery;
   const [choice, setChoice] = useState<{
     project: string | null;
     linkId: string;
@@ -150,8 +156,9 @@ function FileReviewVisit({ path, kind, projectRoot }: HostProps) {
   const firstRetry = [...retries.values()].find(
     (link) => typeof link === "string",
   );
-  const chosenLink =
-    choice?.project === project
+  const chosenLink = fileOwnerMode
+    ? fileOwner?.target?.linkId ?? ""
+    : choice?.project === project
       ? choice.linkId
       : (firstRetry ?? delivery?.projectManagerLinkId ?? undefined);
   const target = delivery?.targets.find((t) => t.linkId === chosenLink);
@@ -250,6 +257,9 @@ function FileReviewVisit({ path, kind, projectRoot }: HostProps) {
       </div>
     );
   const displayed = bytes?.hash === sourceHash ? bytes : null;
+  const canUseThreadProject = (threadProject: string | null) => fileOwnerMode
+    ? threadProject === null || threadProject === target?.recipient.projectId
+    : threadProject === project;
   const noteViews = file.marks.map((mark) => {
     const frozen = retries.get(mark.thread.id);
     return {
@@ -265,7 +275,7 @@ function FileReviewVisit({ path, kind, projectRoot }: HostProps) {
         shown,
       ),
       sendable:
-        mark.thread.project_id === project &&
+        canUseThreadProject(mark.thread.project_id) &&
         (frozen === undefined || frozen === target?.linkId),
     };
   });
@@ -285,18 +295,22 @@ function FileReviewVisit({ path, kind, projectRoot }: HostProps) {
     if (!mark) throw new Error("This note is no longer available.");
     return mark;
   };
-  const sendUnavailable = !project
-    ? "Choose a project to send notes"
-    : !delivery || !canDeliver(port)
-      ? "Agent delivery is unavailable"
-      : delivery.loading
-        ? "Loading recipients…"
-        : delivery.unavailableReason ||
-          (!delivery.targets.length
-            ? "No linked recipients"
-            : chosenLink === ""
-              ? "Save only"
-              : undefined);
+  let sendUnavailable: string | undefined;
+  if (fileOwnerMode && !target) {
+    if (fileOwner?.saving) sendUnavailable = "Saving file owner…";
+    else if (delivery?.loading) sendUnavailable = "Loading recipients…";
+    else sendUnavailable = delivery?.unavailableReason ||
+      (delivery?.targets.length ? "Choose a file owner to send." : "No agents available for this file.");
+  } else if (!project && !fileOwnerMode) {
+    sendUnavailable = "Choose a project to send notes";
+  } else if (!delivery || !canDeliver(port)) {
+    sendUnavailable = "Agent delivery is unavailable";
+  } else if (delivery.loading) {
+    sendUnavailable = "Loading recipients…";
+  } else {
+    sendUnavailable = delivery.unavailableReason ||
+      (!delivery.targets.length ? "No linked recipients" : chosenLink === "" ? "Save only" : undefined);
+  }
 
   return (
     <div className="review-host">
@@ -339,17 +353,34 @@ function FileReviewVisit({ path, kind, projectRoot }: HostProps) {
                 align="end"
                 aria-label="Choose recipient"
               >
-                <CommentTargetPicker
-                  targets={targetsInPickerOrder(
-                    delivery.targets,
-                    delivery.projectManagerLinkId,
-                  )}
-                  value={chosenLink}
-                  onChange={(linkId) => {
-                    setChoice({ project, linkId });
-                    setPickerOpen(false);
-                  }}
-                />
+                {fileOwnerMode ? (
+                  <Select
+                    aria-label="Choose file owner"
+                    disabled={fileOwner?.saving}
+                    value={chosenLink}
+                    onChange={(event) => {
+                      fileOwner?.selectOwner(event.target.value);
+                      setPickerOpen(false);
+                    }}
+                  >
+                    {!chosenLink ? <option value="" disabled>Choose file owner</option> : null}
+                    {delivery.targets.map((entry) => (
+                      <option key={entry.linkId} value={entry.linkId}>@{entry.label}</option>
+                    ))}
+                  </Select>
+                ) : (
+                  <CommentTargetPicker
+                    targets={targetsInPickerOrder(
+                      delivery.targets,
+                      delivery.projectManagerLinkId,
+                    )}
+                    value={chosenLink}
+                    onChange={(linkId) => {
+                      setChoice({ project, linkId });
+                      setPickerOpen(false);
+                    }}
+                  />
+                )}
               </PopoverContent>
             </Popover>
           ) : undefined
@@ -422,7 +453,7 @@ function FileReviewVisit({ path, kind, projectRoot }: HostProps) {
           }
           setPickerOpen(false);
           for (const id of ids) {
-            if (markFor(id).thread.project_id !== project)
+            if (!canUseThreadProject(markFor(id).thread.project_id))
               throw new Error("This note belongs to a different project.");
           }
           try {

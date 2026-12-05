@@ -110,12 +110,31 @@ export type CommentFileChangesPageView = {
   olderChanges: number | null;
 };
 
+/** One exact agent on a provider's live roster, independent of project membership. */
+export type CommentFileOwnerEndpoint = Readonly<{
+  providerId: string;
+  gatewayUrl: string;
+  agentId: string;
+  node: string | null;
+}>;
+
+/** Snapshot tuple for a file-owner endpoint. The empty project slot means no project. */
+export function fileOwnerRecipient(endpoint: CommentFileOwnerEndpoint): CommentRecipientInput {
+  return {
+    projectId: "",
+    kind: `file-owner:${endpoint.providerId}`,
+    source: endpoint.gatewayUrl,
+    targetId: JSON.stringify([endpoint.agentId, endpoint.node]),
+  };
+}
+
 /** One file's synthetic comment-routing owner: either a linked/named agent or a human (e.g. Earl). */
 export type CommentFileOwnerView = {
   kind: "agent" | "human";
   id: string;
   label: string;
   recipient?: CommentRecipientInput | null;
+  direct?: CommentFileOwnerEndpoint;
 };
 
 /** Tier-1 lookup of the session that most recently wrote or edited a file. */
@@ -554,7 +573,7 @@ export interface CommentsPort {
     entryId: string,
     recipients: readonly { threadRecipientId: string; label: string }[],
     /** For a NEW admission only (a frozen replay ignores it), as on `addRecipient`. */
-    options?: CommentWritePreconditions & { forBatch?: boolean },
+    options?: CommentWritePreconditions & { forBatch?: boolean; fileOwner?: CommentFileOwnerEndpoint },
   ): Promise<CommentAdmissionView>;
   /** Record the provider's answer for one admitted recipient. */
   recordReceipt?(snapshotId: string, receipt: CommentReceiptInputView): Promise<void>;

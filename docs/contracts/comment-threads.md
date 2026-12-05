@@ -803,6 +803,23 @@ a bounded read-only legacy fallback against an adjacent `.mockup-owner` file
 `owner_kind = 'none'` tombstone so legacy `.mockup-owner` values do not
 resurrect on subsequent reads.
 
+### Standalone file owners (T-1034)
+
+The same owner record can name an exact provider roster endpoint (provider,
+Gateway, stable agent ID and peer node or explicit local). This variant is
+only writable for a file confirmed outside registered project roots. It is not
+a runtime link, a project assignment or a thread audience member.
+
+On explicit Send, `comments.entry_admit` can take `file_owner` instead of
+project recipients and preconditions. In the admission transaction Lens requires
+an open, projectless file or file-mark thread at a path still outside every
+project. New admissions verify the current stored owner at that exact path.
+Replays require the same frozen endpoint and cannot redirect an older entry to
+a new owner. The endpoint's receipt uses the same immutable admission and
+dispatch key as project comments, bound to that provider. No project, membership
+or runtime link is created. A thread already owned by a project still uses its
+existing project recipient rules.
+
 Batch delivery of unsent open file comments uses three additive verbs:
 
 - `comments.file_unsent_list`: enumerates every open `local_user` entry on a

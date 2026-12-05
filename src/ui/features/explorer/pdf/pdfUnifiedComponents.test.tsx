@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { createRef } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
 import type { ReviewMark, ReviewSuggestion, ReviewVersion } from "@/runtime/types/reviews";
 import { PdfTrackedSuggestionsOverlay } from "./PdfTrackedSuggestionsOverlay";
@@ -188,6 +188,90 @@ describe("T-652 Slice 2 unified PDF components", () => {
     fireEvent.change(ambientInput, { target: { value: "Summarize risk" } });
     fireEvent.submit(ambientInput.closest("form")!);
     expect(onSend).toHaveBeenCalledWith("Summarize risk", TARGETS[1]);
+  });
+
+  it("lets a non-project PDF assign an owner without choosing the roster's first agent for edit requests", async () => {
+    const onSend = vi.fn();
+    const onSelectLinkId = vi.fn();
+    const bar = (linkId: string, ownerSaving = false) => (
+      <PdfAmbientAiBar
+        fileOwnerMode
+        ownerSaving={ownerSaving}
+        targets={TARGETS}
+        selectedLinkId={linkId}
+        onSelectLinkId={onSelectLinkId}
+        onSend={onSend}
+      />
+    );
+    const { rerender } = render(bar(""));
+    const chooser = screen.getByRole<HTMLSelectElement>("combobox", { name: "Choose agent" });
+    const editor = screen.getByRole<HTMLInputElement>("textbox", { name: "Ask AI about this PDF" });
+    expect(chooser.disabled).toBe(false);
+    expect(chooser.value).toBe("");
+    expect(editor.disabled).toBe(true);
+    fireEvent.change(chooser, { target: { value: "link-peeta" } });
+    expect(onSelectLinkId).toHaveBeenCalledWith("link-peeta");
+
+    rerender(bar("", true));
+    expect(chooser.disabled).toBe(true);
+    expect(editor.disabled).toBe(true);
+
+    rerender(bar("link-peeta"));
+    expect(chooser.value).toBe("link-peeta");
+    expect(editor.disabled).toBe(false);
+    fireEvent.change(editor, { target: { value: "Make the heading clearer" } });
+    await act(async () => fireEvent.submit(editor.closest("form")!));
+    expect(onSend).toHaveBeenCalledWith("Make the heading clearer", TARGETS[1]);
+  });
+
+  it("sends a non-project PDF mark to the file owner, not to a name typed in the note", async () => {
+    const stageRef = createRef<HTMLDivElement>();
+    const scrollRef = createRef<HTMLDivElement>();
+    const onCreateMark = vi.fn();
+    const onSelectLinkId = vi.fn();
+    const anchor = { page: 1, x: 0.2, y: 0.3, width: 0.25, height: 0.08 };
+    const card = (linkId: string) => (
+      <div ref={stageRef}>
+        <div ref={scrollRef}><div data-pdf-page-number="1" /></div>
+        <PdfMarkFloatingCard
+          stageRef={stageRef}
+          scrollRef={scrollRef}
+          positionKey="/tmp/doc.pdf"
+          pageCount={1}
+          displayWidth={680}
+          zoom={1}
+          activeMark={null}
+          draftAnchor={anchor}
+          minimized={false}
+          onMinimize={vi.fn()}
+          onRestore={vi.fn()}
+          onClose={vi.fn()}
+          targets={TARGETS}
+          selectedLinkId={linkId}
+          onSelectLinkId={onSelectLinkId}
+          fileOwnerMode
+          onCreateMark={onCreateMark}
+          onReplyMark={vi.fn()}
+          onResolveMark={vi.fn()}
+          onDeleteMark={vi.fn()}
+        />
+      </div>
+    );
+    const { rerender } = render(card(""));
+    expect(screen.getByRole<HTMLSelectElement>("combobox", { name: "Agent recipient for new note" }).value).toBe("");
+    const editor = screen.getByRole("textbox", { name: "What should change, and how?" });
+    fireEvent.change(editor, { target: { value: "@trisha review this section" } });
+    expect(screen.queryByRole("button", { name: "Save & Send" })).toBeNull();
+
+    rerender(card("link-peeta"));
+    expect(screen.getByRole("button", { name: "Save & Send" })).toBeTruthy();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save & Send" })));
+    expect(onCreateMark).toHaveBeenCalledWith(anchor, "@trisha review this section", TARGETS[1]);
+
+    fireEvent.change(editor, { target: { value: "Local note only" } });
+    fireEvent.click(screen.getByRole("checkbox", { name: "Send to" }));
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save note" })));
+    expect(onCreateMark).toHaveBeenLastCalledWith(anchor, "Local note only", null);
   });
 
   it("renders PdfHistoryDrawer with Unified Undo Stack, merged quick saves, pending AI count, and Restore", () => {

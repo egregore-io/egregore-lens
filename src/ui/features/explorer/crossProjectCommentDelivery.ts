@@ -7,7 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import { useLensRuntimeOptional } from "@/runtime";
 import type { ProjectRuntimeLink } from "@/runtime/types/projects";
-import type { CommentRecipientInput } from "@/ports/comments/CommentsPort";
+import { fileOwnerRecipient, type CommentRecipientInput } from "@/ports/comments/CommentsPort";
 import {
   agentDisplayName,
   type CommentDelivery,
@@ -58,6 +58,10 @@ function sameIdentity(link: ProjectRuntimeLink, recipient: CommentRecipientInput
   );
 }
 
+function sameDirectRecipient(a: CommentRecipientInput, b: CommentRecipientInput): boolean {
+  return a.projectId === b.projectId && a.kind === b.kind && a.source === b.source && a.targetId === b.targetId;
+}
+
 function readRows(provider: Provider, links: readonly ProjectRuntimeLink[]): readonly ProjectFleetLinkRow[] {
   try {
     const rows = provider.integration.fleet?.getSnapshot(links);
@@ -69,8 +73,11 @@ function readRows(provider: Provider, links: readonly ProjectRuntimeLink[]): rea
 
 export function useCrossProjectCommentDelivery({
   enabled,
+  includeRoster = false,
 }: {
   enabled: boolean;
+  /** The file owner record proved that this exact path belongs to no project. */
+  includeRoster?: boolean;
 }): CommentDelivery | null {
   const runtime = useLensRuntimeOptional();
   const revision = useSyncExternalStore(
@@ -149,6 +156,50 @@ export function useCrossProjectCommentDelivery({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [revision],
   );
+
+  const rosterProviders = useMemo(() => {
+    if (!enabled || !includeRoster) return [];
+    const byId = new Map<string, Provider[]>();
+    for (const provider of providers) {
+      if (!provider.integration.commentDelivery?.fileOwners) continue;
+      const id = provider.extension.id;
+      byId.set(id, [...(byId.get(id) ?? []), provider]);
+    }
+    return [...byId.values()].flatMap((group) => group.length === 1 ? group : []);
+  }, [enabled, includeRoster, providers]);
+  const [rosterEpoch, setRosterEpoch] = useState(0);
+  useEffect(() => {
+    let live = true;
+    const changed = () => { if (live) setRosterEpoch((value) => value + 1); };
+    const stops = rosterProviders.map((provider) => {
+      const source = provider.integration.commentDelivery!.fileOwners!;
+      const stop = source.subscribe(changed);
+      void source.refresh().then(changed, changed);
+      return stop;
+    });
+    return () => {
+      live = false;
+      for (const stop of stops) stop();
+    };
+  }, [rosterProviders]);
+  const roster = useMemo(() => {
+    const rows = new Map<string, { provider: Provider; target: CommentDeliveryTarget } | null>();
+    for (const provider of rosterProviders) {
+      const source = provider.integration.commentDelivery!.fileOwners!;
+      for (const row of source.getSnapshot()) {
+        const direct = { providerId: provider.extension.id, gatewayUrl: row.gatewayUrl,
+          agentId: row.agentId, node: row.node };
+        const recipient = fileOwnerRecipient(direct);
+        const linkId = JSON.stringify([recipient.kind, recipient.source, recipient.targetId]);
+        const target = { linkId, recipient, direct, label: row.label, state: row.state };
+        rows.set(linkId, rows.has(linkId) ? null : { provider, target });
+      }
+    }
+    return [...rows.values()].filter((row): row is NonNullable<typeof row> => row !== null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rosterProviders, rosterEpoch]);
+  const currentRoster = useRef(roster);
+  currentRoster.current = roster;
 
   const owned = useMemo<Owned[]>(
     () =>
@@ -252,6 +303,22 @@ export function useCrossProjectCommentDelivery({
       target: CommentDeliveryTarget,
       message: { text: string; key: string },
     ): Promise<CommentDeliveryOutcome> => {
+      if (target.direct) {
+        const direct = target.direct;
+        const match = currentRoster.current.find((row) => row.target.linkId === target.linkId &&
+          sameDirectRecipient(row.target.recipient, fileOwnerRecipient(direct)));
+        const source = match?.provider.integration.commentDelivery?.fileOwners;
+        if (!match || !source) return { status: "refused", reason: "The file owner is no longer on the connected roster." };
+        try {
+          const result = await source.send({ gatewayUrl: direct.gatewayUrl, agentId: direct.agentId, node: direct.node,
+            message: message.text, idempotencyKey: message.key });
+          return result.status === "accepted"
+            ? { status: "accepted", providerId: match.provider.extension.id, messageId: result.messageId }
+            : { status: result.status, reason: result.reason };
+        } catch {
+          return { status: "unknown", reason: LOST_REASON };
+        }
+      }
       const entry = latest.current.find(({ link }) => link.id === target.linkId);
       if (!entry || !sameIdentity(entry.link, target.recipient)) {
         return { status: "refused", reason: UNLINKED_REASON };
@@ -281,10 +348,21 @@ export function useCrossProjectCommentDelivery({
 
   return useMemo<CommentDelivery | null>(() => {
     if (!enabled || !runtime) return null;
-    if (state.settled && targets.length === 0) return null;
+    const directTargets = roster.map((row) => row.target);
+    const directLocals = new Set(directTargets.flatMap(({ direct }) => direct?.node === null
+      ? [JSON.stringify([direct.providerId, direct.gatewayUrl, direct.agentId])] : []));
+    const ownedById = new Map(owned.map((row) => [row.link.id, row]));
+    const distinctChoices = targets.map((target) => {
+      const link = ownedById.get(target.linkId);
+      return link && directLocals.has(JSON.stringify([
+        link.provider.extension.id, target.recipient.source, target.recipient.targetId,
+      ])) ? { ...target, shadowedByRoster: true } : target;
+    });
+    const allTargets = [...directTargets, ...distinctChoices];
+    if (state.settled && allTargets.length === 0 && !includeRoster) return null;
     return {
-      loading: !state.settled,
-      targets,
+      loading: !state.settled && allTargets.length === 0,
+      targets: allTargets,
       storedRecipientLabel(recipient) {
         const link = state.links.find((candidate) => sameIdentity(candidate, recipient));
         return link ? agentDisplayName(link.metadata?.label, link.target_id, link.kind) : null;
@@ -292,12 +370,12 @@ export function useCrossProjectCommentDelivery({
       askerLinkId: null,
       projectManagerLinkId: null,
       assigneeLinkId: null,
-      unavailableReason: targets.length
+      unavailableReason: allTargets.length
         ? null
         : providers.length
-          ? NO_AGENT_REASON
+          ? includeRoster ? "No agents are available on the connected roster." : NO_AGENT_REASON
           : NO_PROVIDER_REASON,
       send,
     };
-  }, [enabled, providers.length, runtime, send, state.links, state.settled, targets]);
+  }, [enabled, includeRoster, owned, providers.length, roster, runtime, send, state.links, state.settled, targets]);
 }

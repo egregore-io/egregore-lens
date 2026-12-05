@@ -4,10 +4,17 @@ from __future__ import annotations
 import json
 import os
 import time
+import uuid
 from typing import TYPE_CHECKING, Any
 
 from lens import appspace
 from lens.domains.comments import threads
+from lens.domains.comments.file_ownership import (
+    _read_stored_owner,
+    file_owner_identity,
+    normalize_file_owner_endpoint,
+)
+from lens.domains.comments.file_threads import project_for_path
 from lens.domains.comments.lens_thread import (
     FILE_LOCATION_FIELDS,
     FILE_SOURCE,
@@ -17,12 +24,15 @@ from lens.domains.comments.lens_thread import (
     lookup_thread,
 )
 from lens.domains.comments.threads import _comment_read, _comment_write, record_comment_receipt
+from lens.domains.comments.subjects import absolute_path
+from lens.domains.projects.action_board_rules import entity_id
 from lens.stores.comment_replies import append_agent_reply
 from lens.schemas import (
     CommentAdmissionArgs,
     CommentDeliveryRecipient,
     CommentEntryAdmitArgs,
     CommentEntryAdmitResult,
+    CommentFileOwnerEndpoint,
     CommentReceipt,
     CommentReceiptArgs,
 )
@@ -47,13 +57,92 @@ def host_admission_authority() -> Any:
     )
 
 
+def _file_owner_admission(
+    conn: Any, entry_id: str, endpoint: CommentFileOwnerEndpoint,
+) -> tuple[CommentAdmissionArgs, tuple[str, str, str, str]]:
+    """Resolve an ordinary file comment's explicit standalone owner.
+
+    The reserved recipient row backs the existing immutable C39 snapshot,
+    not audience membership: no project, no runtime link, and never added to
+    or resolved through the ordinary project recipient picker.
+    """
+    entry_id = entity_id(entry_id, "comment id")
+    row = conn.execute("SELECT thread_id FROM comment_entries WHERE id = ?", (entry_id,)).fetchone()
+    if row is None:
+        raise RuntimeError(f"comment not found: {entry_id}")
+    thread = threads._require_thread(conn, str(row[0]))
+    if thread.project_id is not None or thread.subject_kind not in ("file", "file_mark"):
+        raise RuntimeError("File-owner delivery is only for a standalone file thread.")
+    path = absolute_path(thread.subject.get("path"))
+    if path != thread.subject_key or project_for_path(conn, path) is not None:
+        raise RuntimeError("File-owner delivery is only for a standalone file.")
+    if thread.state != "open":
+        raise RuntimeError(f"comment thread is closed: {thread.id}")
+
+    recipient = file_owner_identity(endpoint)
+    admitted = conn.execute(
+        "SELECT 1 FROM comment_entry_admissions WHERE entry_id = ?", (entry_id,)
+    ).fetchone()
+    if admitted is not None:
+        saved = conn.execute(
+            "SELECT thread_recipient_id, label, project_id, kind, source, target_id"
+            " FROM comment_entry_recipients WHERE entry_id = ? LIMIT 2",
+            (entry_id,),
+        ).fetchall()
+        if (
+            len(saved) != 1 or saved[0][0] is None or saved[0][1] is None
+            or tuple(saved[0][2:]) != recipient
+        ):
+            raise threads.CommentAdmissionRefused(
+                "frozen", "comment already admitted; its recipient snapshot is frozen"
+            )
+        row_id, label = saved[0][:2]
+    else:
+        _, owner = _read_stored_owner(conn, path)
+        if owner is None or owner.direct != endpoint:
+            raise RuntimeError("The assigned file owner changed; choose the owner again before sending.")
+        label = owner.label
+        existing = conn.execute(
+            """
+            SELECT id FROM comment_thread_recipients
+            WHERE thread_id = ? AND project_id = ? AND kind = ? AND source = ? AND target_id = ?
+              AND removed_at IS NULL
+            """,
+            (thread.id, *recipient),
+        ).fetchone()
+        if existing is not None:
+            row_id = existing[0]
+        else:
+            (count,) = conn.execute(
+                "SELECT COUNT(*) FROM comment_thread_recipients WHERE thread_id = ? AND project_id = ''",
+                (thread.id,),
+            ).fetchone()
+            if int(count) >= threads._RECIPIENT_ROWS_MAX:
+                raise RuntimeError("This thread has too many historical file owners; start a new thread.")
+            row_id = uuid.uuid4().hex
+            conn.execute(
+                "INSERT INTO comment_thread_recipients"
+                " (id, thread_id, project_id, kind, source, target_id, added_at, removed_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, NULL)",
+                (row_id, thread.id, *recipient, time.time()),
+            )
+    return CommentAdmissionArgs(
+        entry_id=entry_id,
+        recipients=[{"thread_recipient_id": row_id, "label": label, "agent_id": endpoint.agent_id}],
+    ), recipient
+
+
 async def comment_entry_admit_impl(body: CommentEntryAdmitArgs, app_handle: "AppHandle") -> CommentEntryAdmitResult:
     """wire: comments.entry_admit"""
     args = CommentAdmissionArgs(
         entry_id=body.entry_id.strip(), recipients=[r.model_dump() for r in body.recipients],
     )
+    endpoint = normalize_file_owner_endpoint(body.file_owner) if body.file_owner is not None else None
     authority = host_admission_authority()
     with _comment_write() as conn:
+        standalone = None
+        if endpoint is not None:
+            args, standalone = _file_owner_admission(conn, args.entry_id, endpoint)
         # A NEW admission is decided on a membership: it must still be the
         # thread's, in this transaction. A frozen admission's replay (a Retry)
         # is not refused: its audience was decided when it was admitted.
@@ -84,7 +173,7 @@ async def comment_entry_admit_impl(body: CommentEntryAdmitArgs, app_handle: "App
                     if row is not None:
                         covering.append(tuple(str(value) for value in row))
                 threads.require_links(conn, owner[1], body.expected_links, covering)
-        thread, replayed = threads.freeze_comment_recipients(conn, args, authority)
+        thread, replayed = threads.freeze_comment_recipients(conn, args, authority, file_owner=standalone)
         location = None
         if thread.subject_kind in ("file", "file_mark"):
             # A file comment is named by its thread alone, and says what it points at.

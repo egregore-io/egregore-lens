@@ -12,7 +12,7 @@ import type {
   CommentFileOwnershipView,
   CommentFileOwnerView,
 } from "@/ports/comments/CommentsPort";
-import { formatOwnerDisplay, HUMAN_OWNER_EARL, resolveOwnerTarget } from "./useFileOwnership";
+import { fileOwnerForTarget, formatOwnerDisplay, HUMAN_OWNER_EARL, resolveOwnerTarget } from "./useFileOwnership";
 import { sameRecipient } from "./useCommentThreads";
 
 export type FileOwnerMenuContentProps = {
@@ -36,7 +36,7 @@ function ownerProvenanceHint(
   autoPickReason: string | null,
 ): string {
   if (!ownership) return "Reading file owner…";
-  if (ownerMissing) return "Owner not found in this project";
+  if (ownerMissing) return ownership.projectId ? "Owner not found in this project" : "Owner not found on the connected roster";
   if (ownership.source === "none" && ownership.owner && autoPickReason) {
     return `Auto-picked (${autoPickReason})`;
   }
@@ -52,6 +52,7 @@ function targetIsSelected(
 ): boolean {
   if (!owner || owner.kind !== "agent") return false;
   // Exact persisted recipient: never highlight a namesake with a different identity.
+  if (owner.direct) return Boolean(resolveOwnerTarget(owner, [target]));
   if (owner.recipient) {
     return sameRecipient(owner.recipient, target.recipient);
   }
@@ -78,10 +79,11 @@ export function FileOwnerMenuContent({
       ? resolveOwnerTarget(owner, targets, { allowHandleOnly })
       : null;
   const ownerMissing = owner?.kind === "agent" && resolvedTarget === null;
+  const choices = targets.filter((target) => !target.shadowedByRoster || target === resolvedTarget);
   const display = formatOwnerDisplay(owner);
   const provenanceHint = ownerProvenanceHint(ownership, ownerMissing, display, autoPickReason);
   const labelCounts = new Map<string, number>();
-  for (const target of targets) {
+  for (const target of choices) {
     const clean = (target.label.replace(/^@/, "").trim() || target.recipient.targetId).toLowerCase();
     labelCounts.set(clean, (labelCounts.get(clean) ?? 0) + 1);
   }
@@ -95,10 +97,10 @@ export function FileOwnerMenuContent({
 
       <div className="lens-file-owner-section">Agents</div>
       <div className="lens-file-owner-list" role="menu" aria-label="File owner options">
-        {targets.length === 0 ? (
-          <div className="lens-file-owner-empty">No linked project agents available.</div>
+        {choices.length === 0 ? (
+          <div className="lens-file-owner-empty">{ownership?.projectId ? "No linked project agents available." : "No agents available."}</div>
         ) : (
-          targets.map((target) => {
+          choices.map((target) => {
             const selected = targetIsSelected(owner, target, allowHandleOnly);
             const isPm = pmLinkId === target.linkId;
             const cleanName = target.label.replace(/^@/, "").trim() || target.recipient.targetId;
@@ -113,12 +115,7 @@ export function FileOwnerMenuContent({
                 aria-checked={selected}
                 className="lens-file-owner-option"
                 onClick={() =>
-                  onChoose({
-                    kind: "agent",
-                    id: cleanName,
-                    label: cleanName,
-                    recipient: target.recipient,
-                  })
+                  onChoose(fileOwnerForTarget(target))
                 }
               >
                 <span className="lens-file-owner-dot" data-state="agent" aria-hidden="true" />

@@ -40,7 +40,7 @@ import { canDeliver } from "@/ui/features/comments/useCommentThreads";
 import { useLayoutPortOptional } from "@/stores/workbench/layout";
 import { useSessionStore as useSessionSliceStore } from "@/stores/session/store/sessionStore";
 import { activeProjectIdForRail } from "@/ui/features/projects/rail/projectRailScope";
-import { fileCommentProjectId } from "./useFileReaderComments";
+import { fileCommentProjectId, type StandaloneFileAgent } from "./useFileReaderComments";
 import { sendReviewNote } from "./review/sendReviewNote";
 import type { RectBounds } from "./review/reviewCardPosition";
 import type { ReviewAnchor } from "./review/reviewTypes";
@@ -163,6 +163,8 @@ export interface PdfFileViewerProps {
   file: WorkspaceFileReadResult;
   projectRoot?: string | null;
   projectId?: string | null;
+  /** Shared Editor owner, null while routing is not available for this file. */
+  standaloneAgent?: StandaloneFileAgent | null;
   editable?: boolean;
   editSessionReady?: boolean;
   onEnsureEditReady?: () => Promise<boolean>;
@@ -239,6 +241,7 @@ export function PdfFileViewer({
   file,
   projectRoot: _projectRoot = null,
   projectId: propProjectId = null,
+  standaloneAgent,
   editable = false,
   editSessionReady = false,
   onEnsureEditReady,
@@ -482,23 +485,40 @@ export function PdfFileViewer({
     return { ok: true };
   }, [isCurrentlyDirty]);
 
+  const fileOwner = standaloneAgent?.path === file.path ? standaloneAgent : null;
+  const fileOwnerMode = standaloneAgent !== undefined &&
+    (reviewFile?.project_id === null || (fileOwner !== null && !reviewFile?.project_id));
   const resolvedProjectId = fileCommentProjectId({
     fileProjectId: reviewFile?.project_id ?? null,
-    activeProjectId: propProjectId ?? fallbackActiveProjectId,
+    activeProjectId: standaloneAgent === undefined ? (propProjectId ?? fallbackActiveProjectId) : null,
     settled: reviewSettled,
   });
-  const delivery = useProjectCommentDelivery({ projectId: resolvedProjectId });
+  const projectDelivery = useProjectCommentDelivery({ projectId: resolvedProjectId });
+  const delivery = fileOwnerMode ? fileOwner?.delivery ?? null : projectDelivery;
   const deliveryTargets = delivery?.targets ?? [];
-  const selectedLinkId =
-    (chosenLinkChoice?.project === resolvedProjectId ? chosenLinkChoice.linkId : null) ??
-    delivery?.projectManagerLinkId ??
-    deliveryTargets[0]?.linkId ??
-    "";
+  const selectedLinkId = fileOwnerMode
+    ? fileOwner?.target?.linkId ?? ""
+    : (chosenLinkChoice?.project === resolvedProjectId ? chosenLinkChoice.linkId : null) ??
+      delivery?.projectManagerLinkId ??
+      deliveryTargets[0]?.linkId ??
+      "";
+  const deliveryUnavailableReason = fileOwnerMode
+    ? fileOwner?.saving
+      ? "Saving file owner…"
+      : delivery?.loading
+        ? "Loading agents…"
+        : delivery?.unavailableReason ??
+          (deliveryTargets.length > 0 ? "Choose a file owner to send." : "No agents available for this file.")
+    : delivery?.unavailableReason ?? null;
   const handleSelectLinkId = useCallback(
     (linkId: string) => {
-      setChosenLinkChoice({ project: resolvedProjectId, linkId });
+      if (fileOwnerMode) {
+        fileOwner?.selectOwner(linkId);
+      } else {
+        setChosenLinkChoice({ project: resolvedProjectId, linkId });
+      }
     },
-    [resolvedProjectId],
+    [fileOwner, fileOwnerMode, resolvedProjectId],
   );
 
   const formFieldsByName = useMemo(() => {
@@ -2503,7 +2523,7 @@ export function PdfFileViewer({
           t.label.toLowerCase() === suggestion.author.toLowerCase() ||
           t.recipient.targetId.toLowerCase() === suggestion.author.toLowerCase(),
       );
-      if (match) {
+      if (match && !fileOwnerMode) {
         handleSelectLinkId(match.linkId);
       }
       setActiveSuggestionId(suggestion.id);
@@ -2525,7 +2545,7 @@ export function PdfFileViewer({
       );
       scrollToPage(pageIdx >= 0 ? pageIdx : Math.max(0, suggestion.page - 1));
     },
-    [deliveryTargets, handleSelectLinkId, scrollToPage],
+    [deliveryTargets, fileOwnerMode, handleSelectLinkId, scrollToPage],
   );
 
   const handleAcceptAllSuggestions = useCallback(async () => {
@@ -2691,7 +2711,14 @@ export function PdfFileViewer({
     }): Promise<string> => {
       if (!reviewApi || !commentsPort || !canDeliver(commentsPort) || !delivery) {
         const msg =
-          delivery?.unavailableReason || "Agent delivery is unavailable in this window.";
+          deliveryUnavailableReason || "Agent delivery is unavailable in this window.";
+        setAiSendPhase("error");
+        setAiSendError(msg);
+        throw new Error(msg);
+      }
+
+      if (fileOwnerMode && fileOwner?.target?.linkId !== target.linkId) {
+        const msg = "Choose a file owner before sending.";
         setAiSendPhase("error");
         setAiSendError(msg);
         throw new Error(msg);
@@ -2827,7 +2854,10 @@ export function PdfFileViewer({
     [
       commentsPort,
       delivery,
+      deliveryUnavailableReason,
       file.path,
+      fileOwner?.target?.linkId,
+      fileOwnerMode,
       isCurrentlyDirty,
       performSave,
       publishReviewFile,
@@ -3650,7 +3680,9 @@ export function PdfFileViewer({
             targets={deliveryTargets}
             selectedLinkId={selectedLinkId}
             onSelectLinkId={handleSelectLinkId}
-            deliveryUnavailableReason={delivery?.unavailableReason ?? null}
+            fileOwnerMode={fileOwnerMode}
+            ownerSaving={fileOwnerMode && fileOwner?.saving}
+            deliveryUnavailableReason={deliveryUnavailableReason}
             dirty={isDirty}
             phase={aiSendPhase}
             errorMessage={aiSendError}
@@ -3708,6 +3740,8 @@ export function PdfFileViewer({
             targets={deliveryTargets}
             selectedLinkId={selectedLinkId}
             onSelectLinkId={handleSelectLinkId}
+            fileOwnerMode={fileOwnerMode}
+            ownerSaving={fileOwnerMode && fileOwner?.saving}
             dirty={isDirty}
             sendPhase={aiSendPhase}
             sendError={aiSendError}
@@ -3743,7 +3777,9 @@ export function PdfFileViewer({
         targets={deliveryTargets}
         selectedLinkId={selectedLinkId}
         onSelectLinkId={handleSelectLinkId}
-        deliveryUnavailableReason={delivery?.unavailableReason ?? null}
+        fileOwnerMode={fileOwnerMode}
+        ownerSaving={fileOwnerMode && fileOwner?.saving}
+        deliveryUnavailableReason={deliveryUnavailableReason}
         dirty={isDirty}
         phase={aiSendPhase}
         errorMessage={aiSendError}

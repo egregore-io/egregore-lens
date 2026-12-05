@@ -1284,3 +1284,21 @@ backed by `CommentsPort.getFileOwner` / `setFileOwner` / `listFileUnsent` /
   already `accepted_by_bus`), delivers one Nexus DM with the bounded
   `[A-Za-z0-9._:-]{1,128}` key, and records one atomic batch receipt across all
   members via `recordBatchReceipt`.
+
+
+### Owner selection for standalone Editor files (T-1034)
+
+The Editor uses the same `FileOwnerChip`, `useFileOwnership` controller and
+persisted `file_owners` record for comments and review prompts. Once the file
+is confirmed outside all project roots, the picker offers current local and
+peer agents from the provider's roster, including agents with no project
+link. Peer labels include the node. The file's explicitly assigned owner is
+the default for sending comments and edit requests. There is no implicit
+choice of the first agent or the active project's manager. The owner follows
+the file path when switching tabs or reopening a document.
+
+Sending through a roster owner does not change thread membership. Unassigned
+and human-owned files still accept local notes. An unresolvable stored owner
+stays named but does not route a send to a namesake. Already admitted comments
+keep their original destination. Files in project roots retain their existing
+picker and project-authorized delivery.

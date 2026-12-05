@@ -181,7 +181,8 @@ def require_membership(conn: Any, thread_id: str, expected: Any) -> None:
     if expected is None:
         return
     rows = conn.execute(
-        "SELECT id, removed_at FROM comment_thread_recipients WHERE thread_id = ?", (thread_id,)
+        "SELECT id, removed_at FROM comment_thread_recipients WHERE thread_id = ? AND project_id <> ''",
+        (thread_id,),
     ).fetchall()
     active = sorted(str(row[0]) for row in rows if row[1] is None)
     if active != sorted(set(expected.active)):
@@ -588,7 +589,7 @@ def _insert_recipient(conn: Any, thread_id: str, identity: tuple[str, str, str, 
     (active, total) = conn.execute(
         """
         SELECT COUNT(*) FILTER (WHERE removed_at IS NULL), COUNT(*)
-        FROM comment_thread_recipients WHERE thread_id = ?
+        FROM comment_thread_recipients WHERE thread_id = ? AND project_id <> ''
         """,
         (thread_id,),
     ).fetchone()
@@ -788,7 +789,7 @@ def _recipients_and_repliers_batch(
     for row in conn.execute(
         f"""
         SELECT {_RECIPIENT_COLUMNS} FROM comment_thread_recipients
-        WHERE thread_id IN ({marks})
+        WHERE thread_id IN ({marks}) AND project_id <> ''
         ORDER BY added_at, rowid
         """,
         thread_ids,
@@ -945,7 +946,7 @@ def _comment_recipients_list_sync(
         rows = conn.execute(
             f"""
             SELECT {_RECIPIENT_COLUMNS} FROM comment_thread_recipients
-            WHERE thread_id = ? AND (? OR removed_at IS NULL)
+            WHERE thread_id = ? AND project_id <> '' AND (? OR removed_at IS NULL)
             ORDER BY added_at, rowid
             """,
             (thread_id, 1 if include_removed else 0),
@@ -1254,7 +1255,8 @@ async def comment_recipient_remove_impl(
     with _comment_write() as conn:
         thread = _require_thread(conn, thread_id)
         row = conn.execute(
-            f"SELECT {_RECIPIENT_COLUMNS} FROM comment_thread_recipients WHERE id = ? AND thread_id = ?",
+            f"SELECT {_RECIPIENT_COLUMNS} FROM comment_thread_recipients"
+            " WHERE id = ? AND thread_id = ? AND project_id <> ''",
             (recipient_id, thread_id),
         ).fetchone()
         if row is None:
@@ -1352,6 +1354,7 @@ def _admission_request(
 
 def freeze_comment_recipients(
     conn: Any, body: CommentAdmissionArgs, authority: Any, *, legacy_credentials: list[str] | None = None,
+    file_owner: tuple[str, str, str, str] | None = None,
 ) -> tuple[CommentThread, bool]:
     """Freeze a snapshot in the caller's transaction; identical requests replay it."""
     from lens.domains.comments.authority import check_authority
@@ -1395,6 +1398,16 @@ def freeze_comment_recipients(
     request, default_parts, mention_parts = _admission_request(
         conn, entry, thread, defaults, mention_evidence, authority
     )
+    if file_owner is not None:
+        if (
+            legacy_credentials is not None or thread.project_id is not None
+            or thread.subject_kind not in ("file", "file_mark") or len(default_parts) != 1
+            or tuple(default_parts[0]["identity"]) != file_owner or mention_parts
+        ):
+            raise RuntimeError("Standalone file-owner delivery must send only to the file's owner.")
+        request["file_owner"] = list(file_owner)
+    elif any(part["identity"][0] == "" for part in default_parts):
+        raise RuntimeError("Standalone file-owner delivery is not a project recipient.")
     digest = "sha256:" + hashlib.sha256(canonical_json(request).encode("utf-8")).hexdigest()
     existing = conn.execute(
         "SELECT request_digest FROM comment_entry_admissions WHERE entry_id = ?", (entry_id,)
@@ -1411,7 +1424,10 @@ def freeze_comment_recipients(
         raise CommentAdmissionRefused(
             "historical", "historical recipient snapshot has no recorded admission request"
         )
-    _store_admission(conn, thread, entry_id, digest, authority, default_parts, mention_parts, legacy_credentials)
+    _store_admission(
+        conn, thread, entry_id, digest, authority, default_parts, mention_parts, legacy_credentials,
+        file_owner=file_owner,
+    )
     return thread, False
 
 
@@ -1459,15 +1475,19 @@ def _store_admission(
     default_parts: list[dict[str, Any]],
     mention_parts: list[dict[str, Any]],
     legacy_credentials: list[str] | None,
+    *,
+    file_owner: tuple[str, str, str, str] | None,
 ) -> None:
     """Store the admission and its frozen recipient rows.
 
-    Every recipient resolves to a CURRENT runtime link of the thread's
+    Project recipients resolve to a CURRENT runtime link of the thread's
     captured project, in this same transaction, and the link row id is
     recorded: a default needs a thread with a project and an identity of that
     project; any default or mention that does not resolve exactly refuses the
     whole admission. A replay is decided earlier from the request digest,
-    which does not include the resolved link ids.
+    which does not include the resolved link ids. The explicit standalone
+    file-owner route has already verified the saved owner in this transaction;
+    its snapshot deliberately has no project or runtime link.
     """
     if thread.state != "open":
         raise RuntimeError(f"comment thread is closed: {thread.id}")
@@ -1476,6 +1496,10 @@ def _store_admission(
         recipient_id = part["thread_recipient_id"]
         if not part["_active"]:
             raise RuntimeError(f"recipient {recipient_id} is not an active recipient of this thread")
+        identity = tuple(part["identity"])
+        if file_owner is not None and identity == file_owner:
+            effective[identity] = dict(part, link_id=None)
+            continue
         if thread.project_id is None:
             raise RuntimeError("comment thread has no project, so its recipients cannot be resolved")
         if part["identity"][0] != thread.project_id:
@@ -1483,7 +1507,7 @@ def _store_admission(
         linked = _current_link(conn, part["identity"])
         if linked is None:
             raise RuntimeError(f"recipient {recipient_id} does not match a runtime link of the thread's project")
-        effective.setdefault(tuple(part["identity"]), dict(part, link_id=linked))
+        effective.setdefault(identity, dict(part, link_id=linked))
     for part in mention_parts:
         linked = _current_link(conn, part["identity"])
         if linked is None or thread.project_id is None or part["identity"][0] != thread.project_id:
@@ -1543,6 +1567,8 @@ async def record_comment_receipt(
     as a new immutable row, which becomes the latest. Nothing is ever dropped
     or rewritten.
     """
+    from lens.domains.comments.file_ownership import FILE_OWNER_RECIPIENT_PREFIX
+
     snapshot_id = entity_id(body.entry_recipient_id, "comment recipient id")
     if body.state not in _RECEIPT_STATES:
         raise RuntimeError("invalid receipt state: must be not_sent, accepted_by_bus, failed or unknown")
@@ -1562,10 +1588,12 @@ async def record_comment_receipt(
     created = False
     with _comment_write() as conn:
         snapshot = conn.execute(
-            "SELECT entry_id FROM comment_entry_recipients WHERE id = ?", (snapshot_id,)
+            "SELECT entry_id, project_id, kind FROM comment_entry_recipients WHERE id = ?", (snapshot_id,)
         ).fetchone()
         if snapshot is None:
             raise RuntimeError(f"comment recipient not found: {snapshot_id}")
+        if snapshot[1] == "" and provider_id is not None and snapshot[2] != FILE_OWNER_RECIPIENT_PREFIX + provider_id:
+            raise RuntimeError("Receipt provider does not match the file owner.")
         thread_row = conn.execute(
             "SELECT thread_id FROM comment_entries WHERE id = ?", (str(snapshot[0]),)
         ).fetchone()

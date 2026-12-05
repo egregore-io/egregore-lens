@@ -1487,6 +1487,16 @@ export function useCommentThreads(
       if (known?.sending[entryId] !== undefined) {
         return { ok: false, error: { message: "This comment is already being sent.", detail: null } };
       }
+      const frozenIdentity = request.kind === "retry"
+        ? recipientOfRow(storeRef.current, threadId, entryId, request.threadRecipientId)
+        : null;
+      const directTarget = request.kind === "retry"
+        ? delivery.targets.find((target) => target.direct && frozenIdentity && sameRecipient(target.recipient, frozenIdentity))
+        : request.target.direct ? request.target : undefined;
+      const direct = directTarget?.direct;
+      if (request.kind === "retry" && frozenIdentity?.kind.startsWith("file-owner:") && !direct) {
+        return { ok: false, error: { message: "The comment’s original file owner is no longer available.", detail: null } };
+      }
       const label = request.kind === "retry" ? request.label : request.target.label;
       const displayLabel = request.kind === "retry" ? request.displayLabel : request.target.label;
       // The exact link chosen at the click (link id and identity), carried by
@@ -1530,7 +1540,7 @@ export function useCommentThreads(
       // What a Retry of this send carries until it is admitted: the ORIGINAL
       // click's baseline and the rows this click registered itself (no
       // admission existed to freeze: a Retry is checked against them again).
-      const baseline = authority.membership;
+      const baseline = direct ? null : authority.membership;
       const own: string[] = [...(authority.own ?? [])];
       const preAdmission = (): PreAdmission => (baseline ? { baseline, own: [...own] } : {});
       let retry: CommentDeliveryRequest = { ...request, ...preAdmission() };
@@ -1569,77 +1579,91 @@ export function useCommentThreads(
       // From here, what is announced on the thread until this send settles.
       const watch = baseline ? watchMembership(controller, baseline.threadId) : null;
       try {
-        let threadRecipientId: string;
-        if (request.kind === "target") {
-          // Only the zero-membership default and a new thread's first comment
-          // register here (the panel says so); a registered recipient is
-          // admitted through its row and never added again.
-          // Await 1: the membership read before the first registration.
-          if (baseline && watch && !(await membershipProved(controller, baseline, own, watch))) {
-            if (!live()) { finish(null); return stopped(); }
-            return changed();
-          }
-          if (!live()) { finish(null); return stopped(); }
-          if (!stillLinked()) return linkGone(request.target.label);
-          // Await 2: the registration, which the store refuses when the
-          // thread's rows are not the proved ones or the link is not the chosen one.
-          const settle = startLocalWrite(controller, threadId);
-          let added: CommentRecipientView;
-          try {
-            added = await contained(() => current.addRecipient(threadId, request.target.recipient, expected()));
-          } finally {
-            settle();
-          }
+        let threadRecipientId: string | null = null;
+        let admitted: CommentAdmissionView["recipients"][number] | undefined;
+        if (direct && directTarget) {
+          if (!stillLinked()) return linkGone(displayLabel);
+          const admission = await contained(() => admit.call(current, entryId, [], { fileOwner: direct }));
           controller.localRevision += 1;
-          threadRecipientId = added.id;
-          own.push(added.id);
+          if (!live()) {
+            finish(null);
+            return stopped();
+          }
+          const only = admission.recipients[0];
+          if (admission.recipients.length === 1 && sameRecipient(only.recipient, directTarget.recipient)) admitted = only;
+          threadRecipientId = request.kind === "retry" ? request.threadRecipientId : null;
         } else {
-          threadRecipientId = request.threadRecipientId;
+          if (request.kind === "target") {
+            // Only the zero-membership default and a new thread's first comment
+            // register here (the panel says so); a registered recipient is
+            // admitted through its row and never added again.
+            // Await 1: the membership read before the first registration.
+            if (baseline && watch && !(await membershipProved(controller, baseline, own, watch))) {
+              if (!live()) { finish(null); return stopped(); }
+              return changed();
+            }
+            if (!live()) { finish(null); return stopped(); }
+            if (!stillLinked()) return linkGone(request.target.label);
+            // Await 2: the registration, which the store refuses when the
+            // thread's rows are not the proved ones or the link is not the chosen one.
+            const settle = startLocalWrite(controller, threadId);
+            let added: CommentRecipientView;
+            try {
+              added = await contained(() => current.addRecipient(threadId, request.target.recipient, expected()));
+            } finally {
+              settle();
+            }
+            controller.localRevision += 1;
+            threadRecipientId = added.id;
+            own.push(added.id);
+          } else {
+            threadRecipientId = request.threadRecipientId;
+          }
+          // Until it is admitted, a Retry keeps the chosen link with the row.
+          retry = request.kind === "retry"
+            ? { kind: "retry", threadRecipientId, label, displayLabel, ...preAdmission() }
+            : { kind: "member", threadRecipientId, target: request.target, ...preAdmission() };
+          if (!live()) {
+            finish(null);
+            return stopped();
+          }
+          // A comment's admission is frozen: when it was admitted for several
+          // recipients, a retry asks again with that whole set (the store
+          // replays it) and then sends to this one recipient only.
+          const frozen = frozenAdmission(storeRef.current, threadId, entryId);
+          // Await 3: the membership read right before admission (none once an
+          // admission exists: the frozen audience stands). Exactly the click's
+          // rows plus its own registration: anyone else's change stops it.
+          if (baseline && watch && !frozen.length) {
+            const proved = await membershipProved(controller, baseline, own, watch);
+            if (!live()) { finish(null); return stopped(); }
+            if (!proved) return changed();
+          }
+          // A NEW admission rests on the chosen link being linked now, as chosen.
+          if (!frozen.length && !stillLinked()) return linkGone(displayLabel);
+          const set = frozen.some((row) => row.threadRecipientId === threadRecipientId)
+            ? frozen
+            : [{ threadRecipientId, label }];
+          const identity = request.kind === "retry"
+            ? recipientOfRow(storeRef.current, threadId, entryId, threadRecipientId)
+            : request.target.recipient;
+          // Await 4: the admission (the store refuses a NEW one when the
+          // thread's rows are not the proved ones or a link is not the chosen
+          // one). After it, the audience is frozen.
+          const admission = await contained(() => admit.call(current, entryId, set, frozen.length ? undefined : expected()));
+          controller.localRevision += 1;
+          // An admission that answers in another epoch or for another owner sends nothing.
+          if (!live()) {
+            finish(null);
+            return stopped();
+          }
+          // From here a Retry replays the frozen admission (no baseline).
+          retry = { kind: "retry", threadRecipientId, label, displayLabel };
+          admitted = set.length === 1
+            ? admission.recipients[0]
+            : admission.recipients.find((row) =>
+                identity ? sameRecipient(row.recipient, identity) : row.label === label);
         }
-        // Until it is admitted, a Retry keeps the chosen link with the row.
-        retry = request.kind === "retry"
-          ? { kind: "retry", threadRecipientId, label, displayLabel, ...preAdmission() }
-          : { kind: "member", threadRecipientId, target: request.target, ...preAdmission() };
-        if (!live()) {
-          finish(null);
-          return stopped();
-        }
-        // A comment's admission is frozen: when it was admitted for several
-        // recipients, a retry asks again with that whole set (the store
-        // replays it) and then sends to this one recipient only.
-        const frozen = frozenAdmission(storeRef.current, threadId, entryId);
-        // Await 3: the membership read right before admission (none once an
-        // admission exists: the frozen audience stands). Exactly the click's
-        // rows plus its own registration: anyone else's change stops it.
-        if (baseline && watch && !frozen.length) {
-          const proved = await membershipProved(controller, baseline, own, watch);
-          if (!live()) { finish(null); return stopped(); }
-          if (!proved) return changed();
-        }
-        // A NEW admission rests on the chosen link being linked now, as chosen.
-        if (!frozen.length && !stillLinked()) return linkGone(displayLabel);
-        const set = frozen.some((row) => row.threadRecipientId === threadRecipientId)
-          ? frozen
-          : [{ threadRecipientId, label }];
-        const identity = request.kind === "retry"
-          ? recipientOfRow(storeRef.current, threadId, entryId, threadRecipientId)
-          : request.target.recipient;
-        // Await 4: the admission (the store refuses a NEW one when the
-        // thread's rows are not the proved ones or a link is not the chosen
-        // one). After it, the audience is frozen.
-        const admission = await contained(() => admit.call(current, entryId, set, frozen.length ? undefined : expected()));
-        controller.localRevision += 1;
-        // An admission that answers in another epoch or for another owner sends nothing.
-        if (!live()) {
-          finish(null);
-          return stopped();
-        }
-        // From here a Retry replays the frozen admission (no baseline).
-        retry = { kind: "retry", threadRecipientId, label, displayLabel };
-        const admitted = set.length === 1
-          ? admission.recipients[0]
-          : admission.recipients.find((row) =>
-              identity ? sameRecipient(row.recipient, identity) : row.label === label);
         if (!admitted) {
           const problem: CommentNotice = { message: "Not sent: Lens admitted it for no agent.", detail: null };
           finish({ summary: "Not sent", detail: problem.message, request: retry });
@@ -2038,7 +2062,7 @@ export function useCommentThreads(
         updateThread(controller, threadId, (state) => ({ ...withEntry(state, entry), busy: null }));
         void runRefresh(controller);
         if (send && send.targets.length && live()) {
-          if (!membershipStands(controller, authority.membership)) {
+          if (!(send.targets.length === 1 && send.targets[0].direct) && !membershipStands(controller, authority.membership)) {
             updateThread(controller, threadId, (state) => ({
               ...state,
               deliveryNotices: { ...state.deliveryNotices, [entry.id]: { summary: "Not sent", detail: MEMBERSHIP_CHANGED, request: null } },

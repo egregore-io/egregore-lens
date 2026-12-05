@@ -22,6 +22,21 @@ export async function sendReviewNote(
   entry: { threadId: string; entryId: string },
   frozen: readonly CommentEntryRecipient[],
 ) {
+  if (target.direct) {
+    const admission = await port.admitForDelivery(entry.entryId, [], { fileOwner: target.direct });
+    const result = admission.recipients[0];
+    if (admission.recipients.length !== 1 || !sameRecipient(result.recipient, target.recipient)) {
+      throw new Error("The note’s admitted recipient differs from the file owner.");
+    }
+    if (result.deliveryState === "accepted_by_bus") return;
+    const outcome = await sendThrough(delivery, target, {
+      text: result.message,
+      key: `lens-comment:${result.snapshotId}`,
+    });
+    await port.recordReceipt(result.snapshotId, receiptFor(outcome));
+    if (outcome.status !== "accepted") throw new Error(outcome.reason);
+    return;
+  }
   const links = [{ linkId: target.linkId, recipient: target.recipient }];
   let rowId: string;
   let membership: CommentExpectedMembershipView | undefined;

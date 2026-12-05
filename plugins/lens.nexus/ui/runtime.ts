@@ -8183,6 +8183,7 @@ export class NexusUi {
   async sendAgentDm(input: {
     agentId: string;
     name: string;
+    node?: string;
     message: string;
     idempotencyKey: string;
     gatewayUrl: string;
@@ -8191,6 +8192,7 @@ export class NexusUi {
     return this.ctx.backend.invoke("dm_agent", {
       agentId: input.agentId,
       name: input.name,
+      ...(input.node ? { node: input.node } : {}),
       message: input.message,
       idempotencyKey: input.idempotencyKey,
       expectedGatewayUrl: input.gatewayUrl,

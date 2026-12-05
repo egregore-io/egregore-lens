@@ -495,15 +495,27 @@ class CommentEntryAdmitRecipient(BaseModel):
     label: str
 
 
+class CommentFileOwnerEndpoint(BaseModel):
+    """Exact provider roster identity of a standalone file's agent owner."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    provider_id: str
+    gateway_url: str
+    agent_id: str
+    node: str | None = None
+
+
 class CommentEntryAdmitArgs(BaseModel):
     """``comments.entry_admit``: admit a saved local comment for delivery to
-    1 to 32 explicit thread recipients, under the host's own authority (the
-    caller supplies no authority, evidence or mention fields)."""
+    1 to 32 explicit thread recipients or one standalone file's stored owner.
+    The caller supplies no authority, evidence or mention fields."""
 
     model_config = ConfigDict(extra="forbid")
 
     entry_id: str
-    recipients: list[CommentEntryAdmitRecipient] = Field(min_length=1, max_length=32)
+    recipients: list[CommentEntryAdmitRecipient] = Field(default_factory=list, max_length=32)
+    file_owner: CommentFileOwnerEndpoint | None = Field(default=None, exclude=True)
     #: Optional precondition for a NEW admission (a frozen admission's replay
     #: ignores it): the membership the send was decided on. A precondition,
     #: not part of the admission request: never dumped.
@@ -514,6 +526,15 @@ class CommentEntryAdmitArgs(BaseModel):
     #: When True, admission prepares C39 snapshots for an immediately following
     #: ``comments.batch_prepare`` claim instead of claiming a standalone key.
     for_batch: bool = Field(default=False, exclude=True)
+
+    @model_validator(mode="after")
+    def _one_audience(self) -> CommentEntryAdmitArgs:
+        if self.file_owner is None:
+            if not self.recipients:
+                raise ValueError("comment admission needs at least one recipient")
+        elif self.recipients or self.expected_membership is not None or self.expected_links is not None:
+            raise ValueError("file-owner admission cannot include project recipients or link proofs")
+        return self
 
 
 class CommentDeliveryRecipient(BaseModel):
@@ -627,6 +648,7 @@ class CommentFileOwner(BaseModel):
     id: str
     label: str
     recipient: CommentRecipientIdentity | None = None
+    direct: CommentFileOwnerEndpoint | None = None
 
 
 class CommentFileOwnerGetArgs(BaseModel):

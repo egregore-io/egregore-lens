@@ -9,7 +9,7 @@ import type { WorkspaceFileReadResult, ToolCallChip } from "@/lib/types";
 import type { SessionMeta } from "@/runtime/types/sessions";
 import type { SurfaceInstance } from "@/ui/workbench/protocol";
 import { IconButton } from "@/ui/design/primitives";
-import type { CommentDelivery } from "@/ports/comments/CommentDeliveryPort";
+import type { CommentDelivery, CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
 import { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
 import { useProjectCommentDelivery } from "@/stores/extensions/commentDelivery";
 import { useSessionStore } from "@/stores/session/sessions";
@@ -19,6 +19,7 @@ import {
   AUTO_PICK_OWNER_ENABLED,
   canDeliver,
   detachedListItem,
+  fileOwnerForTarget,
   FileChangeLog,
   FileCommentPanel,
   FileOwnerChip,
@@ -205,6 +206,15 @@ export function fileCommentProjectId({
   return settled ? activeProjectId : null;
 }
 
+/** A persisted owner and its live delivery route for one confirmed non-project file. */
+export type StandaloneFileAgent = {
+  path: string;
+  delivery: CommentDelivery | null;
+  target: CommentDeliveryTarget | null;
+  saving: boolean;
+  selectOwner(linkId: string): void;
+};
+
 export function useFileReaderComments({
   file,
   historical,
@@ -224,6 +234,7 @@ export function useFileReaderComments({
   close: () => void;
   ownerControl: ReactNode;
   ownershipBar: ReactNode;
+  standaloneAgent: StandaloneFileAgent | null;
 } {
   const port = useRuntimeCommentsPort();
   const path = commentablePath(file, historical);
@@ -239,25 +250,32 @@ export function useFileReaderComments({
     sessions,
     toolCalls,
   } = useActiveSurfaceContext();
-  const [ownerProjectState, setOwnerProjectState] = useState<{ path: string | null; projectId: string | null; settled: boolean }>({
-    path: null,
-    projectId: null,
-    settled: false,
-  });
-  const effectiveFileProjectId =
-    comments.projectId ?? (ownerProjectState.path === ownerPath ? ownerProjectState.projectId : null);
-  const effectiveSettled =
-    comments.projectSettled || (path === null && ownerProjectState.path === ownerPath && ownerProjectState.settled);
-  const projectId = fileCommentProjectId({
+  const ownerVisit = useMemo(() => ({ path: ownerPath, port }), [ownerPath, port]);
+  const [ownerProjectState, setOwnerProjectState] = useState<{
+    visit: typeof ownerVisit;
+    projectId: string | null;
+  } | null>(null);
+  const ownerProject = ownerProjectState?.visit === ownerVisit ? ownerProjectState : null;
+  const effectiveFileProjectId = comments.projectSettled
+    ? comments.projectId
+    : ownerProject?.projectId ?? null;
+  const effectiveSettled = comments.projectSettled || ownerProject !== null;
+  const ownershipSupported = Boolean(ownerPath && typeof port?.getFileOwner === "function");
+  // With the current owner port, file membership determines routing. Merely
+  // opening an external file beside a project's chat cannot grant delivery
+  // to that project or select its manager as the file's owner.
+  const standalone = ownershipSupported && effectiveSettled && effectiveFileProjectId === null;
+  const projectId = standalone ? null : fileCommentProjectId({
     fileProjectId: effectiveFileProjectId,
     settled: effectiveSettled,
     activeProjectId,
   });
   const projectDelivery = useProjectCommentDelivery({ projectId });
   const crossProjectEnabled = effectiveSettled && projectId === null;
-  const crossProjectDelivery = useCrossProjectCommentDelivery({ enabled: crossProjectEnabled });
-  // Outside every linked folder with no active project, offer linked agents
-  // across projects so project-less files can still route comments.
+  const crossProjectDelivery = useCrossProjectCommentDelivery({
+    enabled: crossProjectEnabled,
+    includeRoster: standalone,
+  });
   const delivery: CommentDelivery | null = projectId
     ? projectDelivery
     : crossProjectEnabled
@@ -305,14 +323,31 @@ export function useFileReaderComments({
   });
   useEffect(() => {
     if (!ownerPath || !ownership.ownership || ownership.ownership.path !== ownerPath) return;
+    const projectId = ownership.ownership.projectId;
     setOwnerProjectState((current) =>
-      current.path === ownerPath &&
-      current.projectId === ownership.ownership!.projectId &&
-      current.settled
+      current?.visit === ownerVisit && current.projectId === projectId
         ? current
-        : { path: ownerPath, projectId: ownership.ownership!.projectId, settled: true },
+        : { visit: ownerVisit, projectId },
     );
-  }, [ownerPath, ownership.ownership]);
+  }, [ownerPath, ownerVisit, ownership.ownership]);
+  const selectStandaloneOwner = useCallback((linkId: string) => {
+    if (!standalone || ownership.saving) return;
+    const target = delivery?.targets.find((entry) => entry.linkId === linkId);
+    if (target) void ownership.setOwner(fileOwnerForTarget(target));
+  }, [delivery, ownership.saving, ownership.setOwner, standalone]);
+  const standaloneAgent = useMemo<StandaloneFileAgent | null>(() => standalone && ownerPath ? {
+    path: ownerPath,
+    delivery: delivery ? {
+      ...delivery,
+      targets: delivery.targets.filter((target) => !target.shadowedByRoster || target === ownership.ownerTarget),
+    } : null,
+    target: ownership.saving ? null : ownership.ownerTarget,
+    saving: ownership.saving,
+    selectOwner: selectStandaloneOwner,
+  } : null, [
+    standalone, ownerPath, delivery, ownership.ownerTarget,
+    ownership.saving, selectStandaloneOwner,
+  ]);
   const [ownerPickerOpen, setOwnerPickerOpen] = useState(false);
   useEffect(() => {
     setOwnerPickerOpen(false);
@@ -492,7 +527,6 @@ export function useFileReaderComments({
     setFocus(null);
     setOverviewOpenPath(path);
   }, [comments.marks, current, panelOpen, path]);
-  const ownershipSupported = Boolean(ownerPath && port && typeof port.getFileOwner === "function");
   const ownerControl = ownershipSupported ? (
     <FileOwnerChip
       ownership={ownership.ownership}
@@ -545,5 +579,6 @@ export function useFileReaderComments({
     close,
     ownerControl,
     ownershipBar,
+    standaloneAgent,
   };
 }

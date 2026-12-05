@@ -45,6 +45,7 @@ import { useSurfaceHeader, type SurfaceHeaderDeclaration } from "@/ui/workbench/
 import { useCleanFilePreviewRefresh, type RefreshCleanPreview } from "./useCleanFilePreviewRefresh";
 import { fileFrameDeclaration } from "./fileFrameHeader";
 import { PdfFileViewer } from "./PdfFileViewer";
+import type { StandaloneFileAgent } from "./useFileReaderComments";
 import { useBinaryPdfEditing, type PrepareBinaryFileEdit } from "./pdf/useBinaryPdfEditing";
 import { ImageFileViewer } from "./ImageFileViewer";
 import { FileVersionPreviewBar } from "./FileVersionPreviewBar";
@@ -163,6 +164,7 @@ export function FileViewer({
   leaveGuardRef,
   fileComments,
   ownerControl,
+  standaloneAgent,
   ownershipBar,
   renderReview,
 }: {
@@ -249,6 +251,7 @@ export function FileViewer({
   fileComments?: FileReaderComments | null;
   /** Optional one-click File Owner chip in the file header (T-660). */
   ownerControl?: ReactNode;
+  standaloneAgent?: StandaloneFileAgent | null;
   /** Optional Batch Send Bar shown below the file header when drafts are pending (T-660). */
   ownershipBar?: ReactNode;
 }) {
@@ -1288,6 +1291,7 @@ export function FileViewer({
           file={displayedFile}
           projectRoot={projectRoot}
           projectId={projectId}
+          standaloneAgent={versionPreview ? undefined : standaloneAgent}
           editable={Boolean(canEditFile && !versionPreview && !pdfOversize)}
           editSessionReady={pdfEditing.editing}
           onEnsureEditReady={pdfEditing.ensureReady}

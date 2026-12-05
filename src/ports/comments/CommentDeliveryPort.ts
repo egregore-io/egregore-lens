@@ -2,7 +2,7 @@
 // agent"). The HOST builds it from the subject's project runtime links and
 // the provider that links them (C35 `commentDelivery`); core comments code
 // only reads it and never imports a provider, plugin or host module.
-import type { CommentRecipientInput } from "./CommentsPort";
+import type { CommentFileOwnerEndpoint, CommentRecipientInput } from "./CommentsPort";
 
 /** Provider labels and older snapshots can repeat the raw link identity. */
 export function agentDisplayName(value: unknown, targetId?: string, kind?: string): string | null {
@@ -18,6 +18,10 @@ export type CommentDeliveryTarget = {
   label: string;
   /** The exact runtime-link identity, copied verbatim (the C39 recipient). */
   recipient: CommentRecipientInput;
+  /** File-only direct owner routing, never a project runtime link. */
+  direct?: CommentFileOwnerEndpoint;
+  /** Keep an old linked selection resolvable, but do not offer a duplicate owner choice. */
+  shadowedByRoster?: boolean;
   /** Presence as the provider projects it. Shown; never a reason to send or not. */
   state: "online" | "offline" | "unavailable" | "unresolved";
 };
@@ -34,6 +38,8 @@ export type CommentDeliveryOutcome =
 export type CommentDelivery = {
   /** The first project link/manager read is pending; the default recipient is not known yet. */
   loading?: boolean;
+  /** Individual file comments can send only to the explicitly assigned direct owner. */
+  fileOwnerOnly?: boolean;
   /** The subject project's linked agents, in stored order. */
   targets: readonly CommentDeliveryTarget[];
   /** Saved display label of an exact project link, including while its provider is absent. */

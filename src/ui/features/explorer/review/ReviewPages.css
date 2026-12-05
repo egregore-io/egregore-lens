@@ -150,6 +150,15 @@
   width: min(300px, calc(100% - 24px));
   color: var(--lens-text-primary);
 }
+/* Keep persisted pin numbers and boxes, not the interactive editing chrome. */
+[data-review-snapshot-capturing="true"] :is(
+  .review-floating-card-slot,
+  .review-page-text-editor,
+  .review-page-mark.preview,
+  .review-pin-draft
+) {
+  visibility: hidden;
+}
 .review-floating-card-slot[data-minimized="true"] {
   width: auto;
   max-width: calc(100% - 24px);

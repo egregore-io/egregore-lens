@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { useLensRuntimeOptional } from "@/runtime";
 import type {
@@ -21,6 +21,9 @@ import {
   type StandaloneFileAgent,
 } from "../useFileReaderComments";
 import { sendReviewNote } from "./sendReviewNote";
+import { captureReviewSnapshot } from "./captureReviewSnapshot";
+import { reviewSnapshotItems, sendReviewSnapshot } from "./sendReviewSnapshot";
+import { reviewSnapshotViewport, withReviewSnapshotOverlay } from "./reviewSnapshotViewport";
 import {
   readReviewMarkRecipients,
   reviewMarkAudienceProof,
@@ -136,6 +139,8 @@ function FileReviewVisit({ path, kind, projectRoot, standaloneAgent }: HostProps
     error: string;
   } | null>(null);
   const [retryBytes, setRetryBytes] = useState(0);
+  const host = useRef<HTMLDivElement>(null);
+  const [snapshotStatus, setSnapshotStatus] = useState("");
   const generation = useRef(0);
   const reading = useRef(0);
   const canonical = useRef(path);
@@ -259,6 +264,17 @@ function FileReviewVisit({ path, kind, projectRoot, standaloneAgent }: HostProps
     };
   }, [api, path, sourceHash, selected, retryBytes]);
 
+  const committedRendition = useRef<{
+    version?: number;
+    hash?: string;
+    latest?: number;
+    target: CommentDeliveryTarget | undefined | null;
+  } | null>(null);
+  useLayoutEffect(() => {
+    committedRendition.current = { version: shown?.number, hash: shown?.hash, latest, target: sendTarget };
+    return () => { committedRendition.current = null; };
+  }, [shown?.number, shown?.hash, latest, sendTarget]);
+
   if (!api || !port)
     return (
       <p className="review-host-status" role="alert">
@@ -277,6 +293,10 @@ function FileReviewVisit({ path, kind, projectRoot, standaloneAgent }: HostProps
       </div>
     );
   const displayed = bytes?.hash === sourceHash ? bytes : null;
+  const snapshotItems = kind === "html" ? reviewSnapshotItems(file.marks) : null;
+  const snapshotNoteIds = snapshotItems ? new Set(snapshotItems.map(({ mark }) => mark.thread.id)) : null;
+  const historicalSnapshot = kind === "html" && shown.number !== latest;
+  const latestVersionHint = "Switch to the latest HTML review version to send.";
   // Never present a mixed send under one label. Opening an old project
   // mark scopes the rail's Send action to that mark and its own linked route.
   const noteCanSend = (mark: ReviewMark) => {
@@ -302,7 +322,7 @@ function FileReviewVisit({ path, kind, projectRoot, standaloneAgent }: HostProps
         ),
         shown,
       ),
-      sendable: noteCanSend(mark),
+      sendable: noteCanSend(mark) && (snapshotNoteIds?.has(mark.thread.id) ?? true),
     };
   });
   const selectVersion = (number: number) =>
@@ -343,9 +363,10 @@ function FileReviewVisit({ path, kind, projectRoot, standaloneAgent }: HostProps
     sendUnavailable = delivery.unavailableReason ||
       (!delivery.targets.length ? "No linked recipients" : chosenLink === "" ? "Save only" : undefined);
   }
+  if (historicalSnapshot) sendUnavailable = latestVersionHint;
 
   return (
-    <div className="review-host">
+    <div className="review-host" ref={host}>
       {readError && (
         <div className="review-error" role="alert">
           {readError} {retryRead}
@@ -356,6 +377,11 @@ function FileReviewVisit({ path, kind, projectRoot, standaloneAgent }: HostProps
           Saved in Lens · sidecar pending. {file.sidecar_error} {retryRead}
         </div>
       )}
+      {historicalSnapshot ? (
+        <p className="review-host-status" role="status">{latestVersionHint}</p>
+      ) : snapshotStatus ? (
+        <p className="review-host-status" role="status">{snapshotStatus}</p>
+      ) : null}
       <ReviewLayer
         fileName={path.split("/").at(-1) || path}
         kind={kind}
@@ -365,6 +391,7 @@ function FileReviewVisit({ path, kind, projectRoot, standaloneAgent }: HostProps
         onEditingVersion={handleEditingVersion}
         onActiveNoteChange={setActiveNoteId}
         notes={noteViews}
+        sendVisibleSnapshot={kind === "html"}
         recipientLabel={sendTarget?.label}
         deliveryDisabledReason={sendUnavailable}
         recipientPicker={
@@ -481,6 +508,7 @@ function FileReviewVisit({ path, kind, projectRoot, standaloneAgent }: HostProps
           setChosenVersion(null);
         }}
         onSend={async (ids) => {
+          if (historicalSnapshot) throw new Error(latestVersionHint);
           if (!sendDelivery || !canDeliver(port))
             throw new Error("Agent delivery is unavailable");
           if (!sendTarget) {
@@ -488,6 +516,7 @@ function FileReviewVisit({ path, kind, projectRoot, standaloneAgent }: HostProps
             return;
           }
           setPickerOpen(false);
+          if (snapshotItems) setSnapshotStatus("");
           for (const id of ids) {
             if (!noteCanSend(markFor(id))) throw new Error("This note has a different recipient.");
           }
@@ -505,6 +534,81 @@ function FileReviewVisit({ path, kind, projectRoot, standaloneAgent }: HostProps
             proof = reviewMarkAudienceProof(rows, checked.target);
           }
           try {
+            if (snapshotItems) {
+              const root = host.current;
+              const stage = root?.querySelector<HTMLElement>(".review-page-scroll");
+              const page = stage?.querySelector<HTMLImageElement>(".review-sheet-html .review-page-source");
+              const viewport = stage && reviewSnapshotViewport(stage, ".review-sheet-html");
+              if (!root || !stage || !page?.complete || !page.naturalWidth || !viewport) {
+                throw new Error("Show the rendered HTML with its marked comments before sending.");
+              }
+              const chosen = new Set(ids);
+              const pins = Array.from(stage.querySelectorAll<HTMLElement>("[data-review-pin]"));
+              const visible = new Set(pins.filter(viewport.hasVisiblePin).map((pin) => pin.dataset.reviewPin));
+              const items = snapshotItems.filter(({ mark }) =>
+                chosen.has(mark.thread.id) && visible.has(mark.thread.id));
+              const renditionPath = canonical.current;
+              const version = shown.number;
+              const { scrollLeft, scrollTop } = stage;
+              const requireCurrent = () => {
+                const live = committedRendition.current;
+                if (!live || live.version !== version || live.latest !== version ||
+                    live.hash !== shown.hash || canonical.current !== renditionPath ||
+                    !live.target || live.target.linkId !== sendTarget.linkId ||
+                    !sameRecipient(live.target.recipient, sendTarget.recipient) ||
+                    !root.isConnected || !root.contains(stage) || !stage.contains(page)) {
+                  throw new Error("The HTML review or its recipient changed before sending. Try again.");
+                }
+              };
+              const verifyMarkedViewport = () => {
+                requireCurrent();
+                const current = reviewSnapshotViewport(stage, ".review-sheet-html");
+                if (!current || stage.scrollLeft !== scrollLeft || stage.scrollTop !== scrollTop ||
+                    !items.every(({ mark }) => pins.some((pin) =>
+                      pin.isConnected && pin.dataset.reviewPin === mark.thread.id && current.hasVisiblePin(pin)))) {
+                  throw new Error("The visible HTML marks changed before capture. Try again.");
+                }
+                return current;
+              };
+              const result = await sendReviewSnapshot({
+                path: renditionPath, items, port, delivery: sendDelivery, target: sendTarget,
+                prepare: async (attach) => {
+                  const image = attach ? await withReviewSnapshotOverlay(root, async () => {
+                    const { bounds } = verifyMarkedViewport();
+                    const captured = await captureReviewSnapshot(bounds);
+                    const after = verifyMarkedViewport().bounds;
+                    if (after.x !== bounds.x || after.y !== bounds.y ||
+                        after.width !== bounds.width || after.height !== bounds.height) {
+                      throw new Error("The HTML review viewport changed during capture. Try again.");
+                    }
+                    return captured;
+                  }) : null;
+                  requireCurrent();
+                  const current = await api.open(path);
+                  requireCurrent();
+                  const newest = current.versions.at(-1);
+                  if (current.path !== renditionPath || newest?.number !== version || newest.hash !== shown.hash) {
+                    saved(current);
+                    throw new Error(latestVersionHint);
+                  }
+                  return { sha256: image?.sha256 ?? null, version };
+                },
+                prepareEntry: async ({ mark }, sendVersion) => {
+                  requireCurrent();
+                  const entry = await api.sendEntry(path, mark.thread.id, sendVersion);
+                  requireCurrent();
+                  return entry;
+                },
+              });
+              if (root.isConnected) {
+                setSnapshotStatus([
+                  result.attached ? "Sent the marked HTML screenshot."
+                    : "Sent the comments. The image was not delivered because the owner cannot open a file from this machine.",
+                  result.warning,
+                ].filter(Boolean).join(" "));
+              }
+              return;
+            }
             for (const id of ids) {
               const entry = await api.sendEntry(path, id);
               await sendReviewNote(

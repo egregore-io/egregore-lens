@@ -48,6 +48,7 @@ from lens.domains.comments.review_batch import (
     is_loopback_gateway,
     read_review_batch_note,
     review_batch_key,
+    review_document_kind,
     verified_review_snapshot,
 )
 from lens.domains.comments.subjects import absolute_path
@@ -887,7 +888,7 @@ def _check_batch_replay(
             or not snapshots.issubset(saved_ids) or (not body.replay_only and snapshots != saved_ids)
             or review_batch_key(list(saved_ids)) != existing.idempotency_key
         ):
-            raise RuntimeError("These comments already belong to a different PDF review batch. Retry the original send.")
+            raise RuntimeError("These comments already belong to a different document review batch. Retry the original send.")
     elif recipient.project_id == "" and len(existing.members) == 1 and existing.state != "accepted_by_bus":
         _check_file_owner_singleton_message(conn, existing.members[0].entry_recipient_id, existing.message_body)
 
@@ -900,8 +901,8 @@ async def comment_batch_prepare_impl(
 
     path = absolute_path(body.path)
     review = body.review_snapshot
-    if review is not None and (Path(path).suffix.lower() != ".pdf" or os.path.realpath(path) != path):
-        raise ValueError("A review batch requires the exact resolved PDF path.")
+    if review is not None and (review_document_kind(path) is None or os.path.realpath(path) != path):
+        raise ValueError("A review batch requires the exact resolved path of a PDF or HTML document.")
     if not body.members:
         raise ValueError("Batch delivery requires at least one admitted comment recipient.")
     if len(body.members) > _UNSENT_LIMIT_MAX:
@@ -926,7 +927,7 @@ async def comment_batch_prepare_impl(
     message_body = body.message_body if isinstance(body.message_body, str) else ""
     if review is not None:
         if message_body:
-            raise ValueError("PDF review batch messages are built from the saved comments.")
+            raise ValueError("Review batch messages are built from the saved comments.")
     elif not body.replay_only:
         if not message_body.strip():
             raise ValueError("Batch delivery message cannot be empty.")
@@ -979,7 +980,7 @@ async def comment_batch_prepare_impl(
                 raise RuntimeError(f"comment recipient {snap_id} does not belong to this standalone file")
             if review is not None:
                 if snap[7] != "file_mark" or snap[8] != path:
-                    raise RuntimeError("A review batch can only contain admitted notes on this PDF.")
+                    raise RuntimeError("A review batch can only contain admitted notes on this document.")
                 notes.append(read_review_batch_note(conn, path, snap_id, thread_id, entry_id))
 
         # Check for ANY existing durable batch containing any of these snapshots.
@@ -1053,7 +1054,7 @@ async def comment_batch_prepare_impl(
                     "SELECT 1 FROM comment_entry_receipts WHERE entry_recipient_id = ? LIMIT 1", (snap_id,),
                 ).fetchone()
                 if attempted is not None:
-                    raise RuntimeError("A PDF comment already has a delivery attempt. Retry the original send.")
+                    raise RuntimeError("A review comment already has a delivery attempt. Retry the original send.")
                 continue
             if idem_key == f"lens-comment:{snap_id}":
                 continue
@@ -1088,9 +1089,9 @@ async def comment_batch_prepare_impl(
 
         if review is not None:
             if not all(note.open for note in notes):
-                raise RuntimeError("Only open PDF review marks can be sent.")
+                raise RuntimeError("Only open review marks can be sent.")
             if len({note.mark for note in notes}) != len(notes):
-                raise RuntimeError("A PDF review batch needs one comment per marked note.")
+                raise RuntimeError("A review batch needs one comment per marked note.")
             if direct:
                 # A visual singleton has its own key, but still only takes
                 # current admissions whose immutable original bytes are known.
@@ -1099,7 +1100,7 @@ async def comment_batch_prepare_impl(
                 local_agent = endpoint is not None and endpoint.provider_id == "lens.nexus" and endpoint.node is None
             else:
                 if not all(note.current_link for note in notes):
-                    raise RuntimeError("A PDF review comment no longer has its original project link.")
+                    raise RuntimeError("A review comment no longer has its original project link.")
                 local_agent = rec.kind == "nexus-agent" and all(note.nexus_link for note in notes)
             allows_attachment = local_agent and is_loopback_gateway(rec.source)
             if review.sha256 is not None and not allows_attachment:
@@ -1109,7 +1110,7 @@ async def comment_batch_prepare_impl(
             attachment = verified_review_snapshot(review.sha256) if review.sha256 is not None else None
             message_body = build_review_batch_message(path, notes, attachment)
             if len(message_body) > _BATCH_MESSAGE_MAX:
-                raise ValueError(f"PDF review batch exceeds the {_BATCH_MESSAGE_MAX:,}-character send limit.")
+                raise ValueError(f"Review batch exceeds the {_BATCH_MESSAGE_MAX:,}-character send limit.")
         elif direct:
             if len(snapshot_ids) == 1:
                 # A singleton and an individual dispatch share the same key.

@@ -792,8 +792,8 @@ provenance. Thread history includes the version, pending-send entry,
 `--base-version`/`--for-entry` suggestion flags for PDFs, and text-edit
 information used for review.
 
-T-1035 uses the existing durable batch and receipt operations for a marked
-document. When `comments.batch_prepare.review_snapshot` is present, the host
+T-1035 uses the existing durable batch and receipt operations for marked PDF
+and rendered HTML. When `comments.batch_prepare.review_snapshot` is present, the host
 builds a numbered message from the admitted `file_mark` entries and their
 history commands for one file and recipient. The review batch has its own
 deterministic key, including for a singleton, and cannot replace an individual

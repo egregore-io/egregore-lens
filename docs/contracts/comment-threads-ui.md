@@ -1237,7 +1237,8 @@ not close the overlay into an invisible rail. Retry refreshes the alias cache.
 
 ## Files review layer
 
-Image and HTML files keep `FileReviewHost` via the Files `Review file` toggle:
+Image and HTML files keep `FileReviewHost` via the Files `Review file` and
+`Review elements` controls respectively:
 a numbered region or text selection owns a discussion, the page and notes rail
 share selection, filter, resolved state and shown version, and HTML text edits
 can be discarded or saved as a new version. The frozen local HTML rendition and
@@ -1267,6 +1268,12 @@ edits are saved and their exact rendition recorded before dispatch. An off-machi
 recipient receives the comments with an explicit image-not-delivered status.
 Retry uses the already prepared message and image reference without taking a
 new capture or changing owners.
+
+The HTML **Send visible notes** action uses the same one-message contract and
+clips to the rendered HTML document, excluding the editing controls and notes
+rail. Older renditions remain available to inspect but cannot be sent by this
+action. HTML replies return a revised review rendition, not an in-place PDF
+tracked suggestion. Image review retains its existing text sends.
 
 Saving a note writes locally. Send uses the chosen linked agent in the file’s
 project and freezes the admitted audience for retries. A bus receipt shows

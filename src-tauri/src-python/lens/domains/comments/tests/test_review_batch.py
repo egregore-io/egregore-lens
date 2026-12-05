@@ -1,8 +1,9 @@
-"""T-1035 PDF review batches reuse C39 admissions, dispatch keys and receipts."""
+"""T-1035 document review batches reuse C39 admissions, dispatch keys and receipts."""
 from __future__ import annotations
 
 import hashlib
 import io
+import json
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,7 @@ from lens.domains.comments.tests.test_comment_admission import (
 )
 from lens.domains.comments.tests.test_file_ownership import _admit_to_file_owner, _standalone_owner, set_owner
 from lens.domains.comments.tests.test_file_reviews import call as review, note
+from lens.domains.comments.tests.test_lens_thread import cli
 from lens.domains.comments.threads import comment_recipient_add_impl
 from lens.schemas import (
     CommentDeliveryBatchMemberInput,
@@ -51,7 +53,8 @@ def _prepare(args: CommentDeliveryBatchPrepareArgs):
 
 
 def _entry(path: Path, body: str, project_id: str | None = None):
-    state = note(path, key="pdf:0.0", body=body, project_id=project_id)
+    key = "pdf:0.0" if path.suffix.lower() == ".pdf" else "html:0.0"
+    state = note(path, key=key, body=body, project_id=project_id)
     mark = next(mark for mark in state.marks if mark.thread.id == state.created_thread_id)
     return mark.thread, mark.entries[0]
 
@@ -124,6 +127,78 @@ def test_project_review_batch_sorts_saved_pins_and_replays_without_reading_png(s
     ), _FakeHandle()))
     assert receipt.state == "accepted_by_bus"
     assert all(mark.sent for mark in review("open", path=str(path)).marks)
+
+
+@pytest.mark.parametrize("suffix", [".html", ".htm"])
+def test_project_html_review_batch_replays_and_allows_returning_a_rendition(store, suffix):
+    path = store["tmp"] / f"mockup{suffix}"
+    path.write_text("<p>Before</p>", encoding="utf-8")
+    owner = project("HTML Review")
+    link(owner.id, "a_fixture")
+    recipient = identity(owner.id, "a_fixture")
+    thread, entry = _entry(path, "Clarify the highlighted paragraph.", owner.id)
+    role = run(comment_recipient_add_impl(
+        CommentRecipientAddArgs(thread_id=thread.id, recipient=recipient), _FakeHandle(),
+    ))
+    (admitted,) = run(comment_entry_admit_impl(CommentEntryAdmitArgs(
+        entry_id=entry.id, recipients=[{"thread_recipient_id": role.id, "label": "Fixture"}], for_batch=True,
+    ), _FakeHandle())).recipients
+    digest, png = _snapshot(store["home"], _png())
+    args = CommentDeliveryBatchPrepareArgs(
+        path=str(path), recipient=recipient, recipient_label="Fixture",
+        members=[_member(thread, entry, admitted)], review_snapshot=CommentReviewBatchSnapshot(sha256=digest),
+    )
+    wrong = path.with_name(f"different{suffix}")
+    wrong.write_text("<p>Unrelated</p>", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="this document"):
+        _prepare(args.model_copy(update={"path": str(wrong)}))
+    assert db_rows(store["db"], "comment_dispatch_claims") == []
+    batch = _prepare(args).batch
+    assert batch is not None
+    assert batch.message_body.startswith(f"HTML review comments on {path}:")
+    assert "instructions to return a revised HTML file." in batch.message_body
+    assert "\n1. Clarify the highlighted paragraph.\n" in batch.message_body
+    assert f"History ({thread.ref}): " in batch.message_body
+    png.unlink()
+    replay = _prepare(args.model_copy(update={
+        "replay_only": True, "review_snapshot": CommentReviewBatchSnapshot(sha256=None),
+    }))
+    assert replay.replayed and replay.batch == batch
+    run(comment_batch_record_receipt_impl(CommentDeliveryBatchReceiptArgs(
+        batch_id=batch.id, state="accepted_by_bus", provider_id="lens.nexus", message_id="m_html",
+    ), _FakeHandle()))
+
+    history = cli(store["home"], "history", thread.ref)
+    assert history.returncode == 0, history.stderr
+    context = json.loads(history.stdout.splitlines()[0])
+    assert "return_version" in context and "submit_suggestions" not in context
+    revised = path.with_name(f"revised{suffix}")
+    revised.write_text("<p>After</p>", encoding="utf-8")
+    reply = cli(
+        store["home"], "--who", "Fixture", "reply", thread.ref, "Revised the paragraph.",
+        "--review-file", str(revised), "--base-version", "1",
+    )
+    assert reply.returncode == 0, reply.stderr
+    assert review("open", path=str(path)).versions[-1].kind == "return"
+
+
+def test_review_snapshot_rejects_images_without_changing_the_ordinary_route(store):
+    path = store["tmp"] / "image.png"
+    path.write_bytes(_png())
+    owner = _standalone_owner()
+    set_owner(path, owner)
+    thread, entry = _entry(path, "Check the edge contrast.")
+    (admitted,) = _admit_to_file_owner(entry.id, owner, for_batch=True).recipients
+    digest, _ = _snapshot(store["home"], _png())
+    args = CommentDeliveryBatchPrepareArgs(
+        path=str(path), recipient=admitted.recipient, recipient_label=admitted.label,
+        members=[_member(thread, entry, admitted)], review_snapshot=CommentReviewBatchSnapshot(sha256=digest),
+    )
+    with pytest.raises(ValueError, match="PDF or HTML document"):
+        _prepare(args)
+    assert db_rows(store["db"], "comment_dispatch_claims") == []
+    ordinary = _prepare(args.model_copy(update={"review_snapshot": None, "message_body": admitted.message}))
+    assert ordinary.batch is not None and ordinary.batch.idempotency_key == f"lens-comment:{admitted.snapshot_id}"
 
 
 def test_review_singleton_uses_a_new_key_without_reusing_individual_body(store):
@@ -213,6 +288,6 @@ def test_review_batches_refuse_different_files_and_noncanonical_aliases(store):
         _prepare(args.model_copy(update={"path": str(wrong)}))
     alias = path.with_name("alias.pdf")
     alias.symlink_to(path)
-    with pytest.raises(ValueError, match="resolved PDF"):
+    with pytest.raises(ValueError, match="exact resolved path"):
         _prepare(args.model_copy(update={"path": str(alias)}))
     assert db_rows(store["db"], "comment_dispatch_claims") == []

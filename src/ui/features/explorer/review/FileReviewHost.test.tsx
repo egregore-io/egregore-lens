@@ -32,6 +32,8 @@ const fixture = vi.hoisted(() => {
     reopenThread: vi.fn(),
     admitForDelivery: vi.fn(),
     recordReceipt: vi.fn(),
+    prepareDeliveryBatch: vi.fn(),
+    recordBatchReceipt: vi.fn(),
   };
   const target = {
     linkId: "link-a",
@@ -76,7 +78,16 @@ vi.mock("./sendReviewNote", () => ({
   sendReviewNote: (...args: unknown[]) => fixture.send(...args),
 }));
 vi.mock("./ReviewPages", () => ({
-  ReviewPages: (p: ReviewCanvasRenderProps & { dataUrl: string }) => (
+  ReviewPages: (p: ReviewCanvasRenderProps & { dataUrl: string; kind: string }) => p.kind === "html" ? (
+    <div className="review-page-scroll">
+      <div className="review-sheet-html">
+        <img className="review-page-source" alt="Mock-up page" src={p.dataUrl} />
+        <span>{p.dataUrl}</span>
+        {p.notes.map((note) => <button key={note.id} data-review-pin={note.id}>{note.number}</button>)}
+      </div>
+      {p.card}
+    </div>
+  ) : (
     <div>
       <span>{p.dataUrl}</span>
       <button
@@ -153,7 +164,11 @@ beforeEach(() => {
     data_url: "bytes-" + n,
   }));
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
 it("reads immutable bytes and sends the selected region and exact version to the real note command", async () => {
   const updated = { ...doc(), marks: [mark()], created_thread_id: "thread" };
@@ -251,6 +266,91 @@ it("routes sends to the project manager and targets the latest local entry using
     ),
   );
 });
+
+it.each([false, true])("sends only the visible saved HTML notes in one owner message (peer: %s)", async (peer) => {
+  const first = mark();
+  const second = mark();
+  second.number = 2;
+  second.thread = { ...second.thread, id: "offscreen" };
+  second.entries[0] = { ...second.entries[0], thread_id: "offscreen", id: "entry2", body: "Off screen" };
+  const source = "http://127.0.0.1:8765";
+  const target: CommentDeliveryTarget = peer ? {
+    linkId: "peer", label: "Box@peer", state: "online",
+    recipient: { projectId: "", kind: "file-owner:lens.nexus", source, targetId: '["box","peer"]' },
+    direct: { providerId: "lens.nexus", gatewayUrl: source, agentId: "box", node: "peer" },
+  } : {
+    linkId: "link-a", label: "Trisha", state: "online",
+    recipient: { projectId: "p", kind: "nexus-agent", source, targetId: "a" },
+  };
+  if (peer) {
+    first.thread = { ...first.thread, project_id: null };
+    second.thread = { ...second.thread, project_id: null };
+  }
+  const path = "/sample.html";
+  const file = { ...doc(path), project_id: peer ? null : "p", marks: [first, second] };
+  const body = peer ? "1. Align here\nImage not delivered." :
+    "1. Align here\n\nAttachments:\n- Review snapshot: /snapshot.png\n  thumbnail: /snapshot.png";
+  const send = vi.fn(async () => ({ status: "accepted" as const, providerId: "lens.nexus", messageId: "m1" }));
+  const delivery: CommentDelivery = {
+    targets: [target], projectManagerLinkId: target.linkId, assigneeLinkId: null,
+    unavailableReason: null, send,
+  };
+  fixture.projectDeliveryFor.mockReturnValue(delivery);
+  fixture.review.open.mockResolvedValue(file);
+  fixture.review.sendEntry.mockResolvedValue(first.entries[0]);
+  fixture.port.listRecipients.mockResolvedValue([{ ...target.recipient, id: "row-a", label: target.label, removed: false }]);
+  fixture.port.admitForDelivery.mockResolvedValue({ recipients: [{ recipient: target.recipient, snapshotId: "s1" }] });
+  fixture.port.prepareDeliveryBatch.mockResolvedValue({
+    batch: { id: "b1", state: "pending", idempotencyKey: "k1", members: [{}], messageBody: body },
+  });
+  const capture = vi.fn(async () => {
+    expect(document.querySelector(".review-host")?.getAttribute("data-review-snapshot-capturing")).toBe("true");
+    return { sha256: "digest" };
+  });
+  vi.stubGlobal("lensElectron", { captureReviewSnapshot: capture });
+  vi.spyOn(document.documentElement, "clientWidth", "get").mockReturnValue(800);
+  vi.spyOn(document.documentElement, "clientHeight", "get").mockReturnValue(700);
+  const { container } = render(<FileReviewHost path={path} kind="html" projectRoot={null}
+    standaloneAgent={peer ? { path, target, delivery, saving: false, selectOwner: vi.fn() } : undefined} />);
+  const image = await screen.findByRole("img", { name: "Mock-up page" });
+  Object.defineProperties(image, { complete: { value: true }, naturalWidth: { value: 480 } });
+  const setRect = (selector: string, x: number, y: number, width: number, height: number) => {
+    const node = container.querySelector<HTMLElement>(selector)!;
+    vi.spyOn(node, "getBoundingClientRect").mockReturnValue(new DOMRect(x, y, width, height));
+  };
+  setRect(".review-page-scroll", 20, 80, 480, 400);
+  setRect(".review-sheet-html", 30, 100, 470, 800);
+  setRect('[data-review-pin="thread"]', 60, 115, 20, 20);
+  setRect('[data-review-pin="offscreen"]', 60, 650, 20, 20);
+  fireEvent.click(screen.getByRole("button", { name: `Send visible notes to ${target.label}` }));
+  await waitFor(() => expect(send).toHaveBeenCalledExactlyOnceWith(target, { text: body, key: "k1" }));
+  expect(fixture.review.sendEntry.mock.calls).toEqual([[path, "thread", 1]]);
+  expect(fixture.port.appendComment).not.toHaveBeenCalled();
+  expect(fixture.port.prepareDeliveryBatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    path, recipient: target.recipient, reviewSnapshot: { sha256: peer ? null : "digest" },
+    members: [{ entryRecipientId: "s1", threadId: "thread", entryId: "entry" }],
+  }));
+  if (peer) expect(capture).not.toHaveBeenCalled();
+  else expect(capture).toHaveBeenCalledExactlyOnceWith({ x: 30, y: 100, width: 470, height: 380 });
+  expect(await screen.findByText(peer ? /The image was not delivered/ : "Sent the marked HTML screenshot.")).toBeTruthy();
+});
+
+it("keeps an older HTML version visible but refuses the snapshot send", async () => {
+  const file = doc("/sample.html");
+  file.marks = [mark()];
+  file.versions.push({ ...file.versions[0], number: 2, hash: "h2", source_hash: "h2" });
+  fixture.review.open.mockResolvedValue(file);
+  render(<FileReviewHost path={file.path} kind="html" projectRoot={null} />);
+  await screen.findByText("bytes-2");
+  fireEvent.click(screen.getByRole("button", { name: "v1" }));
+  await screen.findByText("bytes-1");
+  expect(screen.getByText("Switch to the latest HTML review version to send.")).toBeTruthy();
+  const send = screen.getByRole<HTMLButtonElement>("button", { name: "Send visible notes to Trisha" });
+  expect(send.disabled).toBe(true);
+  fireEvent.click(send);
+  expect(fixture.review.sendEntry).not.toHaveBeenCalled();
+});
+
 it("sends an external image's stored-project and standalone notes under separate, accurate labels", async () => {
   const historical = mark();
   const standalone = mark();

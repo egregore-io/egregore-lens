@@ -13,6 +13,7 @@ interface RailProps {
   recipientLabel?: string;
   recipientPicker?: ReactNode;
   disabledReason?: string;
+  visibleOnly?: boolean;
   onSend: () => void;
 }
 
@@ -26,6 +27,7 @@ export function ReviewNotesRail({
   recipientLabel,
   recipientPicker,
   disabledReason,
+  visibleOnly,
   onSend,
 }: RailProps) {
   const [status, setStatus] = useState<"All" | "Open" | "Resolved">("All");
@@ -175,12 +177,16 @@ export function ReviewNotesRail({
           disabled={!sendable || !!disabledReason}
           title={
             disabledReason ||
-            (sendable ? "Send open notes for revision" : "Nothing new to send")
+            (sendable
+              ? visibleOnly ? "Send notes with pins visible on the document" : "Send open notes for revision"
+              : "Nothing new to send")
           }
           onClick={onSend}
         >
           <Send size={14} />
-          {recipientLabel
+          {visibleOnly
+            ? recipientLabel ? `Send visible notes to ${recipientLabel}` : "Send visible notes…"
+            : recipientLabel
             ? `Send${sendable ? " " + sendable : ""} to ${recipientLabel}`
             : `Send${sendable ? " " + sendable : ""} ${sendable === 1 ? "note" : "notes"}…`}
         </button>

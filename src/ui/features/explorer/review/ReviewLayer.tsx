@@ -25,7 +25,7 @@ import "./ReviewLayer.css";
 
 let nextDraftToken = 1;
 
-export function ReviewLayer(props: ReviewLayerProps) {
+export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: boolean }) {
   const { fileName, notes, versions, version, onVersionChange } = props;
   const latest = versions.at(-1)?.number ?? version;
   const root = useRef<HTMLDivElement>(null);
@@ -133,13 +133,16 @@ export function ReviewLayer(props: ReviewLayerProps) {
     "The agent";
   const sendable = visible.filter(
     (note) =>
-      !note.resolved && note.state === "unsent" && note.sendable !== false,
+      !note.resolved &&
+      (props.sendVisibleSnapshot
+        ? note.sendable === true
+        : note.state === "unsent" && note.sendable !== false),
   );
   const blockSend =
     props.deliveryDisabledReason ||
     (busy
       ? "Saving…"
-      : edits.length
+      : edits.length || (props.sendVisibleSnapshot && textEditingVersion !== null)
         ? "Save your text edits first"
         : undefined);
 
@@ -190,6 +193,7 @@ export function ReviewLayer(props: ReviewLayerProps) {
   }
 
   function chooseTool(next: "note" | "edit") {
+    if (props.sendVisibleSnapshot && busy) return;
     if (next === "edit" && props.kind === "image") return;
     if (next === "edit") {
       close();
@@ -229,6 +233,7 @@ export function ReviewLayer(props: ReviewLayerProps) {
   }
 
   function changeVersion(number: number) {
+    if (props.sendVisibleSnapshot && busy) return;
     if (number === version) return;
     close();
     setJumpTo(null);
@@ -371,7 +376,7 @@ export function ReviewLayer(props: ReviewLayerProps) {
           <ReviewButton
             label="Zoom out"
             icon={Minus}
-            disabled={zoom <= 0.6}
+            disabled={zoom <= 0.6 || Boolean(props.sendVisibleSnapshot && busy)}
             onClick={() =>
               setZoom(Math.max(0.6, Math.round((zoom - 0.2) * 10) / 10))
             }
@@ -380,7 +385,7 @@ export function ReviewLayer(props: ReviewLayerProps) {
           <ReviewButton
             label="Zoom in"
             icon={Plus}
-            disabled={zoom >= 1.6}
+            disabled={zoom >= 1.6 || Boolean(props.sendVisibleSnapshot && busy)}
             onClick={() =>
               setZoom(Math.min(1.6, Math.round((zoom + 0.2) * 10) / 10))
             }
@@ -398,6 +403,7 @@ export function ReviewLayer(props: ReviewLayerProps) {
                     type="button"
                     key={v.number}
                     aria-pressed={version === v.number}
+                    disabled={Boolean(props.sendVisibleSnapshot && busy)}
                     title={v.number === 1 ? "The original" : "By " + v.author}
                     onClick={() => changeVersion(v.number)}
                   >
@@ -548,6 +554,7 @@ export function ReviewLayer(props: ReviewLayerProps) {
         sendable={sendable.length}
         recipientPicker={props.recipientPicker}
         recipientLabel={props.recipientLabel}
+        visibleOnly={props.sendVisibleSnapshot}
         disabledReason={blockSend}
         onSend={() =>
           void perform(() => props.onSend(sendable.map((n) => n.id)))

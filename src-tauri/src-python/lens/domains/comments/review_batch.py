@@ -1,4 +1,4 @@
-"""Build the immutable wire body for one PDF review batch."""
+"""Build the immutable wire body for one PDF or HTML review batch."""
 from __future__ import annotations
 
 import hashlib
@@ -32,6 +32,16 @@ class ReviewBatchNote:
     nexus_link: bool
 
 
+def review_document_kind(path: str) -> str | None:
+    """Document formats with marked-page snapshot delivery."""
+    suffix = Path(path).suffix.lower()
+    if suffix == ".pdf":
+        return "PDF"
+    if suffix in (".html", ".htm"):
+        return "HTML"
+    return None
+
+
 def review_batch_key(snapshot_ids: list[str]) -> str:
     digest = hashlib.sha256("\n".join(sorted(snapshot_ids)).encode("utf-8")).hexdigest()
     return REVIEW_BATCH_KEY_PREFIX + digest
@@ -59,7 +69,7 @@ def read_review_batch_note(
         (snapshot_id, thread_id, entry_id, path),
     ).fetchone()
     if row is None:
-        raise RuntimeError("A review batch can only contain admitted notes on this PDF.")
+        raise RuntimeError("A review batch can only contain admitted notes on this document.")
     mark, ref, body, state, hidden, link_id, provider, integration = row
     if type(mark) is not int or mark < 1 or type(ref) is not int or ref < 1 or not isinstance(body, str):
         raise RuntimeError("A stored review mark or note is invalid.")
@@ -165,9 +175,13 @@ def verified_review_snapshot(sha256: str) -> Path:
 
 
 def build_review_batch_message(path: str, notes: list[ReviewBatchNote], snapshot: Path | None) -> str:
+    kind = review_document_kind(path)
+    if kind is None:
+        raise ValueError("Only reviewed PDF and HTML documents can be batched.")
+    response = "a suggestion" if kind == "PDF" else "a revised HTML file"
     lines = [
-        f"PDF review comments on {path}:",
-        "Use each note's history command for its location and instructions to return a suggestion.",
+        f"{kind} review comments on {path}:",
+        f"Use each note's history command for its location and instructions to return {response}.",
     ]
     for note in sorted(notes, key=lambda item: (item.mark, item.ref)):
         discussion = f"TH-{note.ref}"

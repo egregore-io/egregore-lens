@@ -398,6 +398,7 @@ export function FileViewer({
     displayedFile && hasPreviewMode && !activeEditing && activeMode === "preview",
   );
   const reviewAvailable = Boolean(renderReview && reviewKind && !versionPreview && !activeEditing && !seatedEditor);
+  const reviewLabel = reviewKind === "html" ? "Review elements" : "Review file";
   const reviewing = Boolean(
     displayedFile && reviewOpenByPath[displayedFile.path] && reviewAvailable,
   );
@@ -1411,9 +1412,9 @@ export function FileViewer({
           <button
             type="button"
             className="file-mode-option file-review-toggle"
-            aria-label="Review file"
+            aria-label={reviewLabel}
             aria-pressed={reviewing}
-            title="Review file"
+            title={reviewLabel}
             onClick={() =>
               setReviewOpenByPath((current) => ({
                 ...current,
@@ -1422,6 +1423,7 @@ export function FileViewer({
             }
           >
             <MessageSquareDashed className="file-mode-glyph" aria-hidden="true" />
+            {reviewKind === "html" ? reviewLabel : null}
           </button>
         ) : null}
         {!versionPreview && file && onOpenFileVersions && hasFileVersions?.(file.path) ? (
@@ -1590,8 +1592,8 @@ export function FileViewer({
               </div>
             ) : null}
             {!hasFrameHeader && reviewAvailable && (
-              <button type="button" className="file-mode-option file-review-toggle" aria-label="Review file"
-                aria-pressed={reviewing} title="Review file"
+              <button type="button" className="file-mode-option file-review-toggle" aria-label={reviewLabel}
+                aria-pressed={reviewing} title={reviewLabel}
                 onClick={() =>
                   setReviewOpenByPath((current) => ({
                     ...current,
@@ -1599,6 +1601,7 @@ export function FileViewer({
                   }))
                 }>
                 <MessageSquareDashed className="file-mode-glyph" aria-hidden="true" />
+                {reviewKind === "html" ? reviewLabel : null}
               </button>
             )}
             {!hasFrameHeader && hasPreviewMode ? (

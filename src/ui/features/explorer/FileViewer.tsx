@@ -2003,6 +2003,11 @@ function OpenFileTabs({
   onOpenFileVersions?: (path: string) => void;
   trailingTools?: ReactNode;
 }) {
+  const stripRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const tab = stripRef.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+    tab?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [activePath, paths.length]);
   const hasContextMenu = Boolean(
     (syncedPaths && onSyncFile && onRemoveFromContext) || onOpenFileVersions,
   );
@@ -2094,7 +2099,7 @@ function OpenFileTabs({
   });
 
   return (
-    <div className="file-preview-tabs lens-tab-strip" aria-label="Open files">
+    <div ref={stripRef} className="file-preview-tabs lens-tab-strip" aria-label="Open files">
       <div className="file-preview-tab-leading">
         {onCreateFile ? (
           <Button size="xs" type="button" variant="ghost" onClick={onCreateFile} disabled={creatingFileDisabled}>

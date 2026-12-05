@@ -1119,11 +1119,13 @@
   align-items: end;
   gap: var(--lens-space-1);
   min-width: 0;
-  overflow: hidden;
+  overflow-x: auto;
+  scrollbar-width: thin;
 }
 
 .file-preview-tab-shell {
   display: inline-flex;
+  flex: 0 0 auto;
   min-width: 0;
   max-width: 164px;
   align-items: center;
@@ -1640,5 +1642,25 @@
 @container file-viewer (max-width: 44rem) {
   .file-toolbar-inline-tools .file-mode-option span:not(.file-comments-count) {
     display: none;
+  }
+}
+
+@container file-viewer (max-width: 28rem) {
+  .file-preview-tabs {
+    display: grid;
+    grid-template: "controls actions" auto
+                   "files files" auto / minmax(0, 1fr) auto;
+  }
+
+  .file-preview-tab-leading {
+    grid-area: controls;
+  }
+
+  .file-preview-tab-list {
+    grid-area: files;
+  }
+
+  .file-preview-tab-actions {
+    grid-area: actions;
   }
 }

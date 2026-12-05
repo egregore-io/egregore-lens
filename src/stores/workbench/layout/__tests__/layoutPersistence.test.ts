@@ -3,10 +3,12 @@ import assert from "node:assert/strict";
 
 import {
   chatPaneBindingSurfaceId,
+  closeRegion,
   createDefaultLayout,
   createIdFactory,
   floatSurface,
   leaves,
+  maximizeSurface,
   normalizeLayoutChatBindings,
   openFloatingSurface,
   openLeftRailPanes,
@@ -31,6 +33,7 @@ import {
 } from "../persistence";
 import { SURFACE_REHYDRATION_SCHEMA } from "../surfaceRehydrationSchema";
 import { markNavDriven } from "@/ui/workbench/contracts/conformanceGate";
+import { localShellOpenInput } from "@/ui/terminal/localShell";
 
 function defaultState(): WorkbenchLayoutState {
   return createDefaultLayout(createIdFactory());
@@ -614,6 +617,36 @@ test("preserves a valid terminalBinding across serialize -> deserialize", () => 
   const surface = Object.values(restored!.surfaces).find((s) => s.terminalBinding);
   assert.deepEqual(surface?.terminalBinding, terminalBinding);
 });
+
+test.each(["open", "parked", "maximized", "floating"] as const)(
+  "cold restore removes the %s session Shell projection without dropping the neighboring Logs pane",
+  (placement) => {
+    const ids = createIdFactory();
+    const logs = openSurface(createDefaultLayout(ids), {
+      kind: "logs", title: "Logs", regionAffinity: "bottom",
+    }, ids);
+    const sessionKey = encodeURIComponent(JSON.stringify(["native", "persisted-session"]));
+    const shell = openSurface(logs.state, localShellOpenInput({ operatorDrawer: true, sessionKey }), ids);
+    let stale = shell.state;
+    if (placement === "parked") stale = closeRegion(stale, "bottom");
+    if (placement === "maximized") stale = maximizeSurface(stale, shell.surfaceId);
+    if (placement === "floating") stale = floatSurface(stale, shell.surfaceId, ids);
+    assert.ok(stale.surfaces[shell.surfaceId]);
+    assert.ok(!serializeLayout(stale).includes("local-session-shell:"));
+
+    // Bypass the new serializer to exercise legacy snapshots that retained the binding.
+    const restored = deserializeLayout(JSON.stringify(stale))!;
+    assert.ok(restored);
+    assert.equal(restored.surfaces[shell.surfaceId], undefined);
+    assert.equal(restored.surfaces[logs.surfaceId]?.kind, "logs");
+    assert.ok(!restored.floating.some((overlay) => overlay.ref.surfaceId === shell.surfaceId));
+    assert.notEqual(restored.activeSurfaceId, shell.surfaceId);
+    assert.notEqual(restored.maximized?.surfaceId, shell.surfaceId);
+    const bottom = restored.regions.bottom;
+    assert.ok([...surfaceIdsInTree(bottom.tree), ...surfaceIdsInTree(bottom.previousTree ?? null)].includes(logs.surfaceId));
+    assert.ok(!surfaceIdsInTree(bottom.previousTree ?? null).includes(shell.surfaceId));
+  },
+);
 
 test("deserializeLayout returns null on a structurally invalid terminalBinding", () => {
   const ids = createIdFactory();

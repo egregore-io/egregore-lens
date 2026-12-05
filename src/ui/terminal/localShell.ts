@@ -9,11 +9,11 @@ import { LOCAL_ELECTRON_TERMINAL_PROVIDER_ID } from "./provider/electronTerminal
  * The user's own shell (T-970): a real PTY from the Electron terminal host, rendered by the
  * same `TerminalPane` as agent terminals. The renderer names only the `user-shell` profile and
  * the folder; Lens main resolves the passwd login shell (`-l -i`, checked against
- * /etc/shells) and its allowlisted env (T-975 L1). `metadata.cwd` is the project folder when
- * one is known, else main starts the shell in the home folder.
+ * /etc/shells) and its allowlisted env (T-975 L1).
  *
  * Standalone shells are keyed by folder. An agent-session drawer shell
  * instead uses the exact session identity, independent of its starting cwd.
+ * Only explicit Run preparation supplies that cwd; the drawer binding is reattach-only.
  */
 export const LOCAL_SHELL_ENDPOINT_PREFIX = "local-shell";
 export const LOCAL_SESSION_SHELL_ENDPOINT_PREFIX = "local-session-shell:";
@@ -26,12 +26,13 @@ export function localShellTerminalBinding(
   title: string = LOCAL_SHELL_TITLE,
   options: LocalShellOptions = {},
 ): TerminalPaneBinding {
-  const folder = cwd?.trim() || null;
+  const sessionKey = options.operatorDrawer ? options.sessionKey : undefined;
+  const folder = sessionKey ? null : cwd?.trim() || null;
   return {
     endpoint: {
       providerId: LOCAL_ELECTRON_TERMINAL_PROVIDER_ID,
-      endpointId: options.operatorDrawer && options.sessionKey
-        ? `${LOCAL_SESSION_SHELL_ENDPOINT_PREFIX}${options.sessionKey}`
+      endpointId: sessionKey
+        ? `${LOCAL_SESSION_SHELL_ENDPOINT_PREFIX}${sessionKey}`
         : folder
           ? `${LOCAL_SHELL_ENDPOINT_PREFIX}:${folder}`
           : LOCAL_SHELL_ENDPOINT_PREFIX,
@@ -51,6 +52,15 @@ export function localShellTerminalBinding(
 /** Does this binding open the user's own local shell (not an agent's or a plugin's terminal)? */
 export function isLocalShellBinding(binding: TerminalPaneBinding | undefined): boolean {
   return binding?.endpoint.providerId === LOCAL_ELECTRON_TERMINAL_PROVIDER_ID;
+}
+
+/** Exact local session Shell projections are never durable layout state. */
+export function localSessionShellKey(binding: TerminalPaneBinding | undefined): string | undefined {
+  const endpointId = binding?.endpoint.endpointId;
+  if (isLocalShellBinding(binding) && endpointId?.startsWith(LOCAL_SESSION_SHELL_ENDPOINT_PREFIX)) {
+    return endpointId.slice(LOCAL_SESSION_SHELL_ENDPOINT_PREFIX.length) || undefined;
+  }
+  return undefined;
 }
 
 export function isLocalShellSurface(surface: SurfaceInstance | undefined): boolean {

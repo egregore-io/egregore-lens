@@ -10,7 +10,7 @@ import {
 } from "@/ui/workbench/protocol";
 import {
   isLocalShellSurface,
-  LOCAL_SESSION_SHELL_ENDPOINT_PREFIX,
+  localSessionShellKey,
   localShellOpenInput,
   localShellTerminalBinding,
 } from "@/ui/terminal/localShell";
@@ -18,7 +18,7 @@ import {
 type ShellDrawerOptions = { cwd?: string | null; sessionKey?: string };
 type OperatorShellDrawer = { surfaceId: string; endpointId: string };
 type SessionDrawer = {
-  started: Map<string, SurfaceOpenInput>;
+  started: Set<string>;
   // An unstarted session hides only the Shell projection, not its PTY.
   // Remember that suspension separately from a user's deliberate hide.
   suspendedMode?: WorkbenchLayoutState["regions"]["bottom"]["mode"];
@@ -32,7 +32,7 @@ function sessionDrawer(layout: LayoutPort): SessionDrawer {
   const owner = layout.getState ?? layout;
   let drawer = drawers.get(owner);
   if (!drawer) {
-    drawer = { started: new Map() };
+    drawer = { started: new Set() };
     drawers.set(owner, drawer);
   }
   return drawer;
@@ -44,13 +44,6 @@ function readLayout(layout: LayoutPort): WorkbenchLayoutState {
 
 function isSameShell(surface: SurfaceInstance | undefined, endpointId: string): boolean {
   return isLocalShellSurface(surface) && surface?.terminalBinding?.endpoint.endpointId === endpointId;
-}
-
-function sessionShellKey(surface: SurfaceInstance | undefined): string | undefined {
-  const endpointId = surface?.terminalBinding?.endpoint.endpointId;
-  if (!isLocalShellSurface(surface) ||
-    !endpointId?.startsWith(LOCAL_SESSION_SHELL_ENDPOINT_PREFIX)) return undefined;
-  return endpointId.slice(LOCAL_SESSION_SHELL_ENDPOINT_PREFIX.length) || undefined;
 }
 
 function isManagedOperatorShell(surface: SurfaceInstance | undefined): boolean {
@@ -75,7 +68,7 @@ export function isOperatorShellDrawerOpen(
   layout: LayoutPort,
   options: ShellDrawerOptions = {},
 ): boolean {
-  if (options.sessionKey === "") return false;
+  if (options.sessionKey !== undefined && !hasStartedOperatorShell(layout, options.sessionKey)) return false;
   const { surfaces, regions } = layout.state;
   const endpointId = localShellTerminalBinding(options.cwd, undefined, {
     operatorDrawer: true, sessionKey: options.sessionKey,
@@ -84,25 +77,29 @@ export function isOperatorShellDrawerOpen(
     surfaceIdsInTree(regions.bottom.tree).some((id) => isSameShell(surfaces[id], endpointId));
 }
 
-/** Explicit first Run (or a standalone Shell open). A session remembers the
- * initial project folder even when its project is later changed. */
+/** Mark a session only once explicit Run preparation confirms a host PTY.
+ * The view does not own liveness; main still refuses a reattach on a miss. */
+export function markOperatorSessionShellStarted(
+  layout: LayoutPort,
+  { sessionKey }: { sessionKey: string },
+): void {
+  if (sessionKey) sessionDrawer(layout).started.add(sessionKey);
+}
+
+/** Open the standalone Shell or reveal a previously prepared session Shell. */
 export function openOperatorShellDrawer(
   layout: LayoutPort,
   options: ShellDrawerOptions = {},
 ): OperatorShellDrawer | null {
-  if (options.sessionKey === "") return null;
+  if (options.sessionKey !== undefined && !hasStartedOperatorShell(layout, options.sessionKey)) return null;
   const drawer = sessionDrawer(layout);
-  const input = (options.sessionKey && drawer.started.get(options.sessionKey)) ||
-    localShellOpenInput({ ...options, operatorDrawer: true });
+  const input = localShellOpenInput({ ...options, operatorDrawer: true });
   const opened = showOperatorShellDrawer(layout, input);
-  if (opened) {
-    if (options.sessionKey) drawer.started.set(options.sessionKey, input);
-    drawer.suspendedMode = undefined;
-  }
+  if (opened) drawer.suspendedMode = undefined;
   return opened;
 }
 
-/** Whether a session has performed its first explicit Shell open in this window. */
+/** Whether native preparation has confirmed a PTY in this layout owner. */
 export function hasStartedOperatorShell(layout: LayoutPort, sessionKey: string): boolean {
   return drawers.get(layout.getState ?? layout)?.started.has(sessionKey) === true;
 }
@@ -112,12 +109,7 @@ export function revealStartedOperatorShellDrawer(
   layout: LayoutPort,
   options: { sessionKey: string },
 ): OperatorShellDrawer | null {
-  const drawer = sessionDrawer(layout);
-  const input = drawer.started.get(options.sessionKey);
-  if (!input) return null;
-  const opened = showOperatorShellDrawer(layout, input);
-  if (opened) drawer.suspendedMode = undefined;
-  return opened;
+  return openOperatorShellDrawer(layout, options);
 }
 
 /** Passively follow the selected chat without moving focus or starting a
@@ -132,15 +124,16 @@ export function syncOperatorShellDrawer(
   if (drawer.suspendedMode !== undefined && bottom.mode !== drawer.suspendedMode) {
     drawer.suspendedMode = undefined;
   }
+  const shellKey = (id: string) => localSessionShellKey(before.surfaces[id]?.terminalBinding);
   const shownId = bottom.mode === "open" ? surfaceIdsInTree(bottom.tree).find((id) =>
-    sessionShellKey(before.surfaces[id]) !== undefined
+    shellKey(id) !== undefined
   ) : undefined;
-  const shownKey = shownId ? sessionShellKey(before.surfaces[shownId]) : undefined;
-  if (shownId && shownKey === sessionKey) return;
+  const hasSession = sessionKey !== undefined && drawer.started.has(sessionKey);
+  if (shownId && hasSession && shellKey(shownId) === sessionKey) return;
   if (!shownId && drawer.suspendedMode === undefined) return;
 
-  const input = sessionKey ? drawer.started.get(sessionKey) : undefined;
-  if (input && (!before.maximized || before.maximized.surfaceId === shownId)) {
+  if (hasSession && (!before.maximized || before.maximized.surfaceId === shownId)) {
+    const input = localShellOpenInput({ sessionKey, operatorDrawer: true });
     if (showOperatorShellDrawer(layout, input, false)) {
       drawer.suspendedMode = undefined;
       return;

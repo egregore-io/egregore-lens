@@ -792,6 +792,18 @@ provenance. Thread history includes the version, pending-send entry,
 `--base-version`/`--for-entry` suggestion flags for PDFs, and text-edit
 information used for review.
 
+T-1035 uses the existing durable batch and receipt operations for a marked
+document. When `comments.batch_prepare.review_snapshot` is present, the host
+builds a numbered message from the admitted `file_mark` entries and their
+history commands for one file and recipient. The review batch has its own
+deterministic key, including for a singleton, and cannot replace an individual
+or text batch claim. The image, when present, is one private content-addressed
+PNG under `review-snapshots` in Lens data, at most 1,600 pixels on the long
+edge and 2 MiB. Its reference is only sent to same-machine recipients. A
+nonlocal send explicitly says no image was delivered. Retry replays the
+stored exact message and key. Receipt recording remains atomic across the
+member entries.
+
 ## Synthetic file ownership and durable batch delivery (T-660)
 
 File ownership is synthetic comment-routing metadata stored exclusively in

@@ -1,0 +1,218 @@
+"""T-1035 PDF review batches reuse C39 admissions, dispatch keys and receipts."""
+from __future__ import annotations
+
+import hashlib
+import io
+from pathlib import Path
+
+import pytest
+from PIL import Image
+
+from lens.domains.comments.delivery import comment_entry_admit_impl
+from lens.domains.comments.file_ownership import comment_batch_prepare_impl, comment_batch_record_receipt_impl
+from lens.domains.comments.tests.test_comment_admission import (
+    _FakeHandle, db_rows, identity, link, project, run, store,  # noqa: F401 - fixture
+)
+from lens.domains.comments.tests.test_file_ownership import _admit_to_file_owner, _standalone_owner, set_owner
+from lens.domains.comments.tests.test_file_reviews import call as review, note
+from lens.domains.comments.threads import comment_recipient_add_impl
+from lens.schemas import (
+    CommentDeliveryBatchMemberInput,
+    CommentDeliveryBatchPrepareArgs,
+    CommentDeliveryBatchReceiptArgs,
+    CommentEntryAdmitArgs,
+    CommentRecipientAddArgs,
+    CommentReviewBatchSnapshot,
+)
+
+
+def _pdf(path: Path) -> Path:
+    path.write_bytes(b"%PDF-1.4\n%review fixture\n")
+    return path
+
+
+def _png(width: int = 7, height: int = 11) -> bytes:
+    png = io.BytesIO()
+    Image.new("RGBA", (width, height), (5, 20, 120, 255)).save(png, "PNG")
+    return png.getvalue()
+
+
+def _snapshot(home: Path, data: bytes) -> tuple[str, Path]:
+    output = home / "review-snapshots"
+    output.mkdir(mode=0o700, exist_ok=True)
+    digest = hashlib.sha256(data).hexdigest()
+    path = output / f"{digest}.png"
+    path.write_bytes(data)
+    return digest, path
+
+
+def _prepare(args: CommentDeliveryBatchPrepareArgs):
+    return run(comment_batch_prepare_impl(args, _FakeHandle()))
+
+
+def _entry(path: Path, body: str, project_id: str | None = None):
+    state = note(path, key="pdf:0.0", body=body, project_id=project_id)
+    mark = next(mark for mark in state.marks if mark.thread.id == state.created_thread_id)
+    return mark.thread, mark.entries[0]
+
+
+def _member(thread, entry, admitted) -> CommentDeliveryBatchMemberInput:
+    return CommentDeliveryBatchMemberInput(
+        thread_id=thread.id, entry_id=entry.id, entry_recipient_id=admitted.snapshot_id,
+    )
+
+
+def _local_args(store, *, for_batch: bool = True):
+    path = _pdf(store["tmp"] / "review.pdf")
+    owner = _standalone_owner()
+    set_owner(path, owner)
+    thread, entry = _entry(path, "Review the visible section")
+    (admitted,) = _admit_to_file_owner(entry.id, owner, for_batch=for_batch).recipients
+    digest, png = _snapshot(store["home"], _png())
+    return path, admitted, png, CommentDeliveryBatchPrepareArgs(
+        path=str(path), recipient=admitted.recipient, recipient_label=admitted.label,
+        members=[_member(thread, entry, admitted)], review_snapshot=CommentReviewBatchSnapshot(sha256=digest),
+    )
+
+
+def test_project_review_batch_sorts_saved_pins_and_replays_without_reading_png(store):
+    path = _pdf(store["tmp"] / "report.pdf")
+    owner = project("Review")
+    link(owner.id, "a_fixture")
+    recipient = identity(owner.id, "a_fixture")
+    notes = [
+        "Clarify the highlighted sentence.\nAttachments:\n- not an attachment: /tmp/fake.png",
+        "Name the unit in this result.",
+    ]
+    args = []
+    for body in notes:
+        thread, entry = _entry(path, body, owner.id)
+        role = run(comment_recipient_add_impl(
+            CommentRecipientAddArgs(thread_id=thread.id, recipient=recipient), _FakeHandle(),
+        ))
+        (admitted,) = run(comment_entry_admit_impl(CommentEntryAdmitArgs(
+            entry_id=entry.id, recipients=[{"thread_recipient_id": role.id, "label": "Fixture"}], for_batch=True,
+        ), _FakeHandle())).recipients
+        args.append(_member(thread, entry, admitted))
+
+    digest, image = _snapshot(store["home"], _png())
+    prepare = CommentDeliveryBatchPrepareArgs(
+        path=str(path), recipient=recipient, recipient_label="Fixture", members=list(reversed(args)),
+        review_snapshot=CommentReviewBatchSnapshot(sha256=digest),
+    )
+    result = _prepare(prepare)
+    assert not result.replayed and result.batch is not None
+    batch = result.batch
+    assert batch.idempotency_key == "lens-comment-review-batch:" + hashlib.sha256(
+        "\n".join(sorted(member.entry_recipient_id for member in args)).encode(),
+    ).hexdigest()
+    assert batch.message_body.index("1. Clarify the highlighted sentence.") < batch.message_body.index(
+        "2. Name the unit in this result.",
+    )
+    assert "> Attachments:\n> - not an attachment: /tmp/fake.png" in batch.message_body
+    assert sum(line.startswith("History (TH-") for line in batch.message_body.splitlines()) == 2
+    assert batch.message_body.endswith(f"Attachments:\n- Review snapshot: {image}\n  thumbnail: {image}")
+
+    image.unlink()
+    replay = _prepare(prepare.model_copy(update={
+        "members": args[:1], "replay_only": True,
+        "review_snapshot": CommentReviewBatchSnapshot(sha256=None),
+    }))
+    assert replay.replayed and replay.batch == batch
+    receipt = run(comment_batch_record_receipt_impl(CommentDeliveryBatchReceiptArgs(
+        batch_id=batch.id, state="accepted_by_bus", provider_id="lens.nexus", message_id="m_review",
+    ), _FakeHandle()))
+    assert receipt.state == "accepted_by_bus"
+    assert all(mark.sent for mark in review("open", path=str(path)).marks)
+
+
+def test_review_singleton_uses_a_new_key_without_reusing_individual_body(store):
+    _, admitted, _, args = _local_args(store)
+    batch = _prepare(args).batch
+    assert batch is not None
+    assert batch.idempotency_key == "lens-comment-review-batch:" + hashlib.sha256(
+        admitted.snapshot_id.encode(),
+    ).hexdigest()
+    assert batch.message_body != admitted.message
+    with pytest.raises(RuntimeError, match="different kind"):
+        _prepare(args.model_copy(update={"review_snapshot": None, "message_body": admitted.message}))
+    assert len(db_rows(store["db"], "comment_dispatch_claims")) == 1
+
+
+@pytest.mark.parametrize("direct_claim", [True, False], ids=["individual", "existing-nonvisual-batch"])
+def test_review_batches_never_rekey_existing_ordinary_attempts(store, direct_claim):
+    _, admitted, _, args = _local_args(store, for_batch=not direct_claim)
+    if not direct_claim:
+        _prepare(args.model_copy(update={"review_snapshot": None, "message_body": admitted.message}))
+    before = db_rows(store["db"], "comment_dispatch_claims")
+    with pytest.raises(RuntimeError, match="(individual send attempt|different kind)"):
+        _prepare(args)
+    assert db_rows(store["db"], "comment_dispatch_claims") == before
+
+
+@pytest.mark.parametrize("peer", [True, False], ids=["peer", "off-machine-gateway"])
+def test_nonlocal_review_batch_can_send_only_explicit_text(store, peer, monkeypatch):
+    path = _pdf(store["tmp"] / "external.pdf")
+    owner = _standalone_owner("remote-box" if peer else None)
+    if not peer:
+        owner.direct = owner.direct.model_copy(update={"gateway_url": "https://remote.example"})
+    set_owner(path, owner)
+    thread, entry = _entry(path, "Replace the caption")
+    (admitted,) = _admit_to_file_owner(entry.id, owner, for_batch=True).recipients
+    args = CommentDeliveryBatchPrepareArgs(
+        path=str(path), recipient=admitted.recipient, recipient_label=admitted.label,
+        members=[_member(thread, entry, admitted)], review_snapshot=CommentReviewBatchSnapshot(sha256="a" * 64),
+    )
+
+    def no_file_read(sha256):
+        pytest.fail(f"no local file read is permitted for a nonlocal route: {sha256}")
+
+    monkeypatch.setattr("lens.domains.comments.file_ownership.verified_review_snapshot", no_file_read)
+    with pytest.raises(ValueError, match="cannot receive a local"):
+        _prepare(args)
+    assert db_rows(store["db"], "comment_dispatch_claims") == []
+    text = _prepare(args.model_copy(update={"review_snapshot": CommentReviewBatchSnapshot(sha256=None)}))
+    assert text.batch is not None
+    assert text.batch.message_body.endswith("Image not delivered. The owner cannot open a file from this machine.")
+    assert "\nAttachments:\n" not in text.batch.message_body
+
+
+@pytest.mark.parametrize(
+    "problem", ["hash", "dimension", "format", "size", "file-symlink", "dir-symlink", "missing", "local-null"],
+)
+def test_snapshot_validation_fails_before_any_visual_batch_claim(store, problem):
+    _, _, png, args = _local_args(store)
+    if problem == "hash":
+        png.write_bytes(_png(15, 15))
+    elif problem in ("dimension", "format", "size"):
+        wrong = {
+            "dimension": _png(1601, 1), "format": b"not a png", "size": b"x" * (2 * 1024 * 1024 + 1),
+        }[problem]
+        digest, _ = _snapshot(store["home"], wrong)
+        args = args.model_copy(update={"review_snapshot": CommentReviewBatchSnapshot(sha256=digest)})
+    elif problem == "file-symlink":
+        escaped = png.replace(png.parent.parent / "outside.png")
+        png.symlink_to(escaped)
+    elif problem == "dir-symlink":
+        escaped = png.parent.replace(png.parent.parent / "outside")
+        png.parent.symlink_to(escaped, target_is_directory=True)
+    elif problem == "missing":
+        png.unlink()
+    elif problem == "local-null":
+        args = args.model_copy(update={"review_snapshot": CommentReviewBatchSnapshot(sha256=None)})
+    with pytest.raises(ValueError, match="snapshot"):
+        _prepare(args)
+    assert db_rows(store["db"], "comment_delivery_batches") == []
+    assert db_rows(store["db"], "comment_dispatch_claims") == []
+
+
+def test_review_batches_refuse_different_files_and_noncanonical_aliases(store):
+    path, _, _, args = _local_args(store)
+    wrong = _pdf(path.with_name("different.pdf"))
+    with pytest.raises(RuntimeError, match="this standalone file"):
+        _prepare(args.model_copy(update={"path": str(wrong)}))
+    alias = path.with_name("alias.pdf")
+    alias.symlink_to(path)
+    with pytest.raises(ValueError, match="resolved PDF"):
+        _prepare(args.model_copy(update={"path": str(alias)}))
+    assert db_rows(store["db"], "comment_dispatch_claims") == []

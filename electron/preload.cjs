@@ -72,6 +72,9 @@ contextBridge.exposeInMainWorld("lensElectron", {
   captureReviewHtml(input) {
     return ipcRenderer.invoke("lens:capture-review-html", input);
   },
+  captureReviewSnapshot(bounds) {
+    return ipcRenderer.invoke("lens:capture-review-snapshot", bounds);
+  },
   exportSlidesPdf(input) {
     return ipcRenderer.invoke("lens:export-slides-pdf", input || {});
   },

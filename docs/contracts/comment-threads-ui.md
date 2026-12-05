@@ -1258,6 +1258,16 @@ replacing live state, refuse when unsaved local edits exist, and preserve
 disk-baseline signature and encryption protections. Legacy overlay versions
 (`edits.length > 0`) cannot be restored as raw PDF bytes.
 
+**Send marked pages** (T-1035) sends one message with the visible, open unsent
+PDF marks in their actual pin order. It uses the selected owner or project's
+linked recipient. Same-machine sends capture only the visible document area in
+the workbench, with the numbered mark boxes and rendered drawings/highlights,
+without the toolbar, thumbnails, comment card or floating edit controls. PDF
+edits are saved and their exact rendition recorded before dispatch. An off-machine
+recipient receives the comments with an explicit image-not-delivered status.
+Retry uses the already prepared message and image reference without taking a
+new capture or changing owners.
+
 Saving a note writes locally. Send uses the chosen linked agent in the file’s
 project and freezes the admitted audience for retries. A bus receipt shows
 the note awaiting a return. A version-bearing reply to that discussion makes

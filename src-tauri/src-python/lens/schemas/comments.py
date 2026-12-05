@@ -727,6 +727,14 @@ class CommentDeliveryBatchMember(BaseModel):
     entry_id: str
 
 
+class CommentReviewBatchSnapshot(BaseModel):
+    """A verified Appspace PNG hash, or explicit text-only review delivery."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    sha256: str | None = Field(pattern=r"^[0-9a-f]{64}$")
+
+
 class CommentDeliveryBatchPrepareArgs(BaseModel):
     """``comments.batch_prepare``: ratify or replay one immutable durable batch delivery attempt."""
 
@@ -738,6 +746,8 @@ class CommentDeliveryBatchPrepareArgs(BaseModel):
     message_body: str = ""
     members: list[CommentDeliveryBatchMemberInput]
     replay_only: bool = False
+    #: If present the host builds the complete message from stored review notes.
+    review_snapshot: CommentReviewBatchSnapshot | None = None
 
 
 class CommentDeliveryBatch(BaseModel):

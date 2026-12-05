@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, session, shell } = require("electron");
+const { app, BrowserWindow, ipcMain, dialog, screen, session, shell } = require("electron");
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
@@ -32,6 +32,7 @@ const {
 } = require("./bridgeShutdown.cjs");
 const { openExternalWebUrl } = require("./openExternal.cjs");
 const { exportSlidesPdf } = require("./exportSlidesPdf.cjs");
+const { createReviewSnapshotHandler } = require("./reviewSnapshot.cjs");
 
 const rootDir = path.resolve(__dirname, "..");
 const devUrl = process.env.VITE_DEV_SERVER_URL || "http://localhost:1421";
@@ -478,6 +479,13 @@ const terminalIpc = createTerminalIpc({
   },
 });
 terminalIpc.install(ipcMain);
+
+ipcMain.handle("lens:capture-review-snapshot", createReviewSnapshotHandler({
+  captureTrustedDocument: terminalIpc.captureTrustedDocument,
+  getWindow: (contents) => BrowserWindow.fromWebContents(contents),
+  getDisplayScale: (bounds) => screen.getDisplayMatching(bounds).scaleFactor,
+  dataHome: resolveLensDataHome,
+}));
 
 ipcMain.handle("lens:browser-resolve-guest", (event, input) => {
   const surfaceId = typeof input?.surfaceId === "string" ? input.surfaceId : "";

@@ -17,6 +17,7 @@ import {
   Plus,
   Redo2,
   Search,
+  Send,
   Signature,
   Sparkles,
   StickyNote,
@@ -42,6 +43,9 @@ import { useSessionStore as useSessionSliceStore } from "@/stores/session/store/
 import { activeProjectIdForRail } from "@/ui/features/projects/rail/projectRailScope";
 import { fileCommentProjectId, type StandaloneFileAgent } from "./useFileReaderComments";
 import { sendReviewNote } from "./review/sendReviewNote";
+import { captureReviewSnapshot } from "./review/captureReviewSnapshot";
+import { reviewSnapshotItems, sendReviewSnapshot } from "./review/sendReviewSnapshot";
+import { reviewSnapshotViewport, withReviewSnapshotOverlay } from "./review/reviewSnapshotViewport";
 import {
   readReviewMarkRecipients,
   reviewMarkAudienceProof,
@@ -3134,6 +3138,106 @@ export function PdfFileViewer({
 
   const topUndoLabel = undoStack.at(-1)?.label;
   const topRedoLabel = redoStack.at(-1)?.label;
+  const [markedPageStatus, setMarkedPageStatus] = useState<{ message: string; error?: boolean } | null>(null);
+  const [sendingMarkedPages, setSendingMarkedPages] = useState(false);
+  const markedSendRef = useRef<object | null>(null);
+  useEffect(() => {
+    markedSendRef.current = null;
+    setMarkedPageStatus(null);
+    setSendingMarkedPages(false);
+    return () => { markedSendRef.current = null; };
+  }, [file.path]);
+
+  const markedPageTarget = deliveryTargets.find((candidate) => candidate.linkId === selectedLinkId);
+  const markedPageItems = reviewSnapshotItems(marks).filter(({ mark }) =>
+    mark.thread.project_id === (markedPageTarget?.recipient.projectId || null));
+
+  const handleSendMarkedPages = async () => {
+    if (markedSendRef.current || !markedPageTarget || !delivery || !commentsPort ||
+        !canDeliver(commentsPort) || !reviewApi || fileOwner?.saving) return;
+    const stage = stageRef.current;
+    const root = containerRef.current;
+    const viewport = stage && reviewSnapshotViewport(stage, "[data-pdf-page-number]");
+    if (!stage || !root || !viewport) {
+      setMarkedPageStatus({ message: "Show the marked PDF page before sending.", error: true });
+      return;
+    }
+    const pins = Array.from(stage.querySelectorAll<HTMLElement>("[data-pdf-mark-pin]"));
+    const visible = new Set(pins.filter(viewport.hasVisiblePin).map((pin) => pin.dataset.pdfMarkPin));
+    const items = markedPageItems.filter(({ mark }) => visible.has(mark.thread.id));
+    if (!items.length) {
+      setMarkedPageStatus({ message: "No unsent comments are visible on the PDF.", error: true });
+      return;
+    }
+    const token = {};
+    const visit = pathSessionRef.current;
+    const revision = editRevisionRef.current;
+    markedSendRef.current = token;
+    const isCurrent = () => markedSendRef.current === token && visit === pathSessionRef.current && root.isConnected;
+    const requireCurrent = () => {
+      if (!isCurrent()) throw new Error("The PDF changed before sending.");
+    };
+    setSendingMarkedPages(true);
+    setMarkedPageStatus(null);
+    reviewMutationInFlightRef.current += 1;
+    try {
+      const result = await sendReviewSnapshot({
+        path: canonicalPathRef.current || file.path, items, port: commentsPort,
+        delivery, target: markedPageTarget,
+        prepare: async (attach) => {
+          const image = attach ? await withReviewSnapshotOverlay(root, async () => {
+            requireCurrent();
+            const current = reviewSnapshotViewport(stage, "[data-pdf-page-number]");
+            if (!current || !items.every(({ mark }) => pins.some((pin) =>
+              pin.isConnected && pin.dataset.pdfMarkPin === mark.thread.id && current.hasVisiblePin(pin)))) {
+              throw new Error("The visible PDF marks changed before capture. Try again.");
+            }
+            return captureReviewSnapshot(current.bounds);
+          }) : null;
+          requireCurrent();
+          if (revision !== editRevisionRef.current) throw new Error("The PDF changed during capture. Try again.");
+          let latest = reviewFileRef.current;
+          let diskSha = diskSha256Ref.current;
+          if (isCurrentlyDirty()) {
+            const save = await performSave({ kind: "auto_before_send", summary: "Saved before sending marked pages" });
+            requireCurrent();
+            if (!save.ok) throw new Error(save.error || "Could not save the marked PDF before sending.");
+            latest = save.reviewFile ?? latest;
+            diskSha = save.savedSha256 ?? diskSha256Ref.current;
+          }
+          if (!diskSha) throw new Error("The PDF is still loading. Try again.");
+          let witness = resolveVerifiedDiskVersion(latest, diskSha);
+          if (!witness.ok) {
+            latest = await reviewApi.open(file.path);
+            requireCurrent();
+            witness = resolveVerifiedDiskVersion(latest, diskSha);
+          }
+          if (!witness.ok) throw new Error(witness.reason);
+          return { sha256: image?.sha256 ?? null, version: witness.version.number };
+        },
+        prepareEntry: async (item, version) => {
+          requireCurrent();
+          return reviewApi.sendEntry(file.path, item.mark.thread.id, version);
+        },
+      });
+      if (!isCurrent()) return;
+      const resultText = result.attached
+        ? "Sent the marked PDF screenshot."
+        : "Sent the comments. Image not delivered because the owner cannot open a file from this machine.";
+      setMarkedPageStatus({ message: [resultText, result.warning].filter(Boolean).join(" ") });
+    } catch (error) {
+      if (isCurrent()) setMarkedPageStatus({
+        message: error instanceof Error ? error.message : "Could not send marked PDF pages.", error: true,
+      });
+    } finally {
+      reviewMutationInFlightRef.current = Math.max(0, reviewMutationInFlightRef.current - 1);
+      if (isCurrent()) {
+        markedSendRef.current = null;
+        setSendingMarkedPages(false);
+        void refreshReview({ force: true });
+      }
+    }
+  };
 
   return (
     <section
@@ -3162,6 +3266,18 @@ export function PdfFileViewer({
           <span className="pdf-nav-count">
             {pageCount > 0 ? `${activePageIdx + 1} / ${pageCount}` : statusMsg}
           </span>
+          {markedPageItems.length > 0 && markedPageTarget ? (
+            <button
+              type="button"
+              className="pdf-tb-btn"
+              disabled={sendingMarkedPages || isBusySaving || Boolean(fileOwner?.saving)}
+              title="Send the visible document and its numbered comments"
+              onClick={() => void handleSendMarkedPages()}
+            >
+              <Send size={14} aria-hidden="true" />
+              {sendingMarkedPages ? "Sending marked pages…" : "Send marked pages"}
+            </button>
+          ) : null}
           {pendingSuggestions.length > 0 ? (
             <div className="pdf-ai-pending-wrap" role="group" aria-label="Pending AI suggestions">
               <button
@@ -3520,6 +3636,11 @@ export function PdfFileViewer({
       ) : null}
 
       {/* Honest Whiteout Framing Sub-bar */}
+      {markedPageStatus ? (
+        <div className="pdf-marked-send-status" role={markedPageStatus.error ? "alert" : "status"}>
+          {markedPageStatus.message}
+        </div>
+      ) : null}
       {editable && tool === "whiteout" ? (
         <div className="pdf-subbar" role="status">
           <div className="pdf-subbar-left">

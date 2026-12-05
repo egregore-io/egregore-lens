@@ -608,6 +608,8 @@ export interface CommentsPort {
     messageBody: string;
     members: readonly CommentDeliveryBatchMemberInputView[];
     replayOnly?: boolean;
+    /** Review marks in one durable message and one generated document image. */
+    reviewSnapshot?: { sha256: string | null };
   }): Promise<CommentDeliveryBatchPrepareResultView>;
   /** File batch delivery: atomically link one delivery outcome to every member of a durable batch. */
   recordBatchReceipt?(

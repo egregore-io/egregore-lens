@@ -2105,3 +2105,23 @@
   top: 12px;
   left: 16px;
 }
+
+.pdf-marked-send-status {
+  padding: var(--lens-space-1) var(--lens-space-3);
+  color: var(--lens-text-secondary);
+  font-size: var(--lens-text-xs);
+}
+
+.pdf-marked-send-status[role="alert"] {
+  color: var(--lens-danger);
+}
+
+.pdf-editor-root[data-review-snapshot-capturing] :is(
+  .review-floating-card-slot,
+  .pdf-ambient-wrap,
+  .pdf-inline-ask,
+  .pdf-sug-layer,
+  .pdf-mark-rect.is-draft
+) {
+  visibility: hidden !important;
+}

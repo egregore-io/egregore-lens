@@ -1416,7 +1416,7 @@ describe("ProjectsDashboardSurface navigation", () => {
 
     const renderProject = () => render(projectSurface());
 
-    it("opens the project at a glance in v27's order: hero, four tiles, Needs you, Metrics, Active work & tracks, Activity", async () => {
+    it("opens the project at a glance with Folders before Metrics and Activity last", async () => {
       storageState.delete("overview:layout:v1");
       mockGetProject.mockResolvedValue({ project, resources: [], runtime_links: [], sessions: [] });
       renderProject();
@@ -1427,7 +1427,7 @@ describe("ProjectsDashboardSurface navigation", () => {
       expect([...tiles.querySelectorAll(".lens-glance-tile-label")].map((label) => label.textContent)).toEqual([
         "Active agents", "Open tickets", "In review", "Context health",
       ]);
-      const order = ["Project counts", "Needs you", "Project metrics", "Active work & tracks", "Activity"].map(
+      const order = ["Project counts", "Needs you", "Folders", "Project metrics", "Active work & tracks", "Activity"].map(
         (name) => (name === "Project counts" ? tiles : screen.getByRole("region", { name })),
       );
       for (let index = 1; index < order.length; index++) {
@@ -1444,6 +1444,48 @@ describe("ProjectsDashboardSurface navigation", () => {
       expect(screen.getByRole("button", { name: "Key" }).getAttribute("aria-pressed")).toBe("true");
       fireEvent.click(hero.getByRole("button", { name: "Action Board" }));
       expect(screen.getByRole("tab", { name: "Action Board" }).getAttribute("aria-selected")).toBe("true");
+    });
+
+    it("links typed and browsed folders to the selected project from the default Overview", async () => {
+      storageState.delete("overview:layout:v1");
+      const makeFolder = (id: string, projectId: string, path: string) => ({
+        id, project_id: projectId, kind: "folder", label: id, path,
+        role: "supporting", trust_level: "ask", metadata: {},
+      });
+      const resources: ReturnType<typeof makeFolder>[] = [];
+      const detail = () => ({
+        project: { ...project, id: "project-2" },
+        resources: [...resources],
+        runtime_links: [],
+        sessions: [],
+      });
+      mockGetProject.mockImplementation(async () => detail());
+      mockLinkFolder.mockImplementation(async (id: string, path: string) => {
+        const resource = makeFolder(path.split("/").at(-1) ?? "", id, path);
+        resources.push(resource);
+        return { status: "linked", resource, detail: detail() };
+      });
+      vi.mocked(pickFolderPath).mockResolvedValueOnce("/home/u/browsed-folder");
+      render(projectSurface("project-2"));
+
+      expect(screen.getByRole("button", { name: "Widget layout" })).toBeTruthy();
+      const folders = within(screen.getByRole("region", { name: "Folders" }));
+      const emptyLink = folders.getByRole("button", { name: "Link folder" });
+      expect(emptyLink.textContent).toBe("Link folder");
+      fireEvent.click(emptyLink);
+      const input = folders.getByRole("textbox", { name: "Folder path" });
+      fireEvent.change(input, { target: { value: "/home/u/typed-folder" } });
+      fireEvent.submit(input.closest("form")!);
+      expect(await folders.findByText("typed-folder")).toBeTruthy();
+
+      fireEvent.click(folders.getByRole("button", { name: "Link folder" }));
+      fireEvent.click(folders.getByRole("button", { name: "Browse…" }));
+      expect(await folders.findByText("browsed-folder")).toBeTruthy();
+      expect(mockLinkFolder.mock.calls).toEqual([
+        ["project-2", "/home/u/typed-folder"],
+        ["project-2", "/home/u/browsed-folder"],
+      ]);
+      expect(mockAddResource).not.toHaveBeenCalled();
     });
 
     it("uses the live local turn in both counts, retires it on refresh and rejects earlier project visits", async () => {
@@ -2219,6 +2261,19 @@ describe("ProjectsDashboardSurface navigation", () => {
       expect(document.querySelector("[data-slot=rail]")).toBeNull();
       expect(screen.queryByRole("separator", { name: "Resize Overview rail" })).toBeNull();
       expect(document.querySelector(".lens-projects-overview-grid")?.getAttribute("data-rail")).toBe("none");
+
+      // Done restores the narrow Agents fallback, not a regular rail.
+      fireEvent.click(screen.getByRole("button", { name: "Done editing" }));
+      const fallback = document.querySelector("[data-slot=rail][data-fallback-only]");
+      expect(fallback?.firstElementChild?.getAttribute("data-narrow-only")).toBe("agents");
+      expect(fallback?.children).toHaveLength(1);
+
+      fireEvent.click(screen.getByRole("button", { name: "Edit widgets" }));
+      fireEvent.click(screen.getByRole("button", { name: "Add Folders widget" }));
+      fireEvent.click(screen.getByRole("button", { name: "Done editing" }));
+      const restoredRail = document.querySelector("[data-slot=rail]");
+      expect(restoredRail?.hasAttribute("data-fallback-only")).toBe(false);
+      expect(screen.getByRole("region", { name: "Folders" }).closest("[data-slot]")).toBe(restoredRail);
     });
 
     it("lists open decisions as Actionables; the Open decisions panel comes back from the tray with the Decisions tab's cards", async () => {

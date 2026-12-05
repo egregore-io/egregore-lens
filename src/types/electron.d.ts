@@ -13,8 +13,10 @@ export type LensInvokeEnvelope<T = unknown> =
 export type TerminalRunLanguage = "bash" | "zsh" | "sh" | "shell";
 
 export type TerminalRunApproval =
-  | { status: "approved"; endpointId: string }
+  | { status: "approved"; approvalId: string }
   | { status: "cancelled" };
+
+export type TerminalRunStageResult = { status: "staged" | "busy" | "unknown" };
 
 declare global {
   interface Window {
@@ -95,7 +97,7 @@ declare global {
        */
       terminalAttach?(
         input: { endpointId: string; cols?: number; rows?: number } & (
-          | { profile: "user-shell"; cwd?: string }
+          | { profile: "user-shell"; cwd?: string; operatorDrawer?: true }
           | { profile: "user-shell-import"; importToken: string }
         ),
       ): Promise<{ attachId: string }>;
@@ -103,14 +105,14 @@ declare global {
       terminalResize?(attachId: string, cols: number, rows: number): Promise<void>;
       terminalDetach?(attachId: string): Promise<void>;
       terminalClose?(endpointId: string): Promise<void>;
-      /** Main-process confirmation for a new operator-owned Run terminal. */
+      /** Native confirmation bound to the operator's existing Shell drawer prompt. */
       terminalApproveRun?(input: {
         command: string;
         language: TerminalRunLanguage;
-        cwd?: string;
+        endpointId: string;
       }): Promise<TerminalRunApproval>;
-      /** Consume the matching Run approval only after the terminal can paint. */
-      terminalStartRun?(attachId: string): Promise<void>;
+      /** Stage the approved command once; the operator presses Enter in Shell. */
+      terminalStageRun?(approvalId: string): Promise<TerminalRunStageResult>;
       browserResolveGuest?(input: {
         surfaceId: string;
         binding: {

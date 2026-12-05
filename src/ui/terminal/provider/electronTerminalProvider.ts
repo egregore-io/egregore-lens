@@ -9,11 +9,6 @@ export const LOCAL_ELECTRON_TERMINAL_PROVIDER_ID = "lens.plugins.local.terminal"
 const TERMINAL_FRAME_EVENT = "terminal:frame";
 const OPERATOR_RUN_ENDPOINT_PREFIX = "local-run:";
 
-export function isOperatorRunEndpoint(endpointId: unknown): endpointId is string {
-  return typeof endpointId === "string" &&
-    /^local-run:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(endpointId);
-}
-
 type TerminalFrame = {
   attachId: string;
   kind: "output" | "exit" | "error";
@@ -45,17 +40,20 @@ export function createElectronTerminalProvider(): TerminalProvider {
         );
       }
 
-      const run = endpoint.endpointId.startsWith(OPERATOR_RUN_ENDPOINT_PREFIX);
-      const startRun = bridge.terminalStartRun;
-      if (run && (!isOperatorRunEndpoint(endpoint.endpointId) || !startRun)) {
-        throw new Error("This Run terminal cannot start.");
+      if (endpoint.endpointId.startsWith(OPERATOR_RUN_ENDPOINT_PREFIX)) {
+        throw new Error("This old Run pane is retired. Open your Shell drawer instead.");
       }
-      // A Run's folder is frozen by main's approval, never read from a binding.
-      const cwd = run ? null : terminalCwd(endpoint.metadata);
+      const metadata = terminalMetadata(endpoint.metadata);
+      const cwd = terminalCwd(metadata);
+      const operatorDrawer =
+        endpoint.providerId === LOCAL_ELECTRON_TERMINAL_PROVIDER_ID &&
+        endpoint.endpointId === (cwd ? `local-shell:${cwd}` : "local-shell") &&
+        metadata?.operatorDrawer === true;
       const { attachId } = await bridge.terminalAttach({
         endpointId: endpoint.endpointId,
         profile: LOCAL_SHELL_PROFILE,
         ...(cwd ? { cwd } : {}),
+        ...(operatorDrawer ? { operatorDrawer: true } : {}),
       });
       const listeners = new Set<(data: string) => void>();
       const exitListeners = new Set<(exit: TerminalExit) => void>();
@@ -68,7 +66,7 @@ export function createElectronTerminalProvider(): TerminalProvider {
         if (frame.kind === "error") {
           throw new Error(frame.message ?? "Terminal PTY host error.");
         }
-        if (run && frame.kind === "exit") {
+        if (operatorDrawer && frame.kind === "exit") {
           exit = {
             exitCode: Number.isSafeInteger(frame.exitCode) ? frame.exitCode! : null,
             signal: Number.isSafeInteger(frame.signal) && frame.signal! > 0 ? frame.signal! : null,
@@ -77,14 +75,8 @@ export function createElectronTerminalProvider(): TerminalProvider {
         }
       });
       let closed = false;
-      let started: Promise<void> | undefined;
       return {
-        ...(run ? {
-          replayStrategy: "live-only" as const,
-          start() {
-            if (closed) return Promise.resolve();
-            return started ??= startRun!(attachId);
-          },
+        ...(operatorDrawer ? {
           onExit(listener: (value: TerminalExit) => void) {
             exitListeners.add(listener);
             if (exit) listener(exit);
@@ -117,8 +109,12 @@ export function createElectronTerminalProvider(): TerminalProvider {
   };
 }
 
-function terminalCwd(metadata: TerminalEndpointRef["metadata"]): string | null {
+function terminalMetadata(metadata: TerminalEndpointRef["metadata"]): Record<string, unknown> | null {
   if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) return null;
-  const cwd = (metadata as Record<string, unknown>).cwd;
+  return metadata as Record<string, unknown>;
+}
+
+function terminalCwd(metadata: Record<string, unknown> | null): string | null {
+  const cwd = metadata?.cwd;
   return typeof cwd === "string" && cwd.trim() ? cwd : null;
 }

@@ -18,7 +18,6 @@ function installElectronBridge() {
   const eventHandlers = new Map<string, Set<(payload: TerminalFrame) => void>>();
   const bridge = {
     terminalAttach: vi.fn(async () => ({ attachId: "attach-1" })),
-    terminalStartRun: vi.fn(async (_attachId: string) => {}),
     terminalInput: vi.fn(async () => undefined),
     terminalResize: vi.fn(async () => undefined),
     terminalDetach: vi.fn(async () => undefined),
@@ -97,53 +96,56 @@ describe("electronTerminalProvider", () => {
     expect(bridge.terminalDetach).toHaveBeenCalledWith("attach-1");
   });
 
-  it("arms a Run only after listeners are installed, without sending the command or folder in the binding", async () => {
-    const { bridge, emit } = installElectronBridge();
-    const endpointId = "local-run:4d2b8691-601a-4dc7-8005-0cb8bb29765e";
-    bridge.terminalStartRun.mockImplementation(async (attachId) => {
-      emit("terminal:frame", { attachId, kind: "output", data: "initial prompt" });
-    });
+  it("attaches the exact marked Shell drawer without a command or a separate start path", async () => {
+    const { bridge } = installElectronBridge();
+    const endpointId = "local-shell:/repo";
     const connection = await createElectronTerminalProvider().connect({
       endpointId, providerId: LOCAL_ELECTRON_TERMINAL_PROVIDER_ID, writable: true,
-      metadata: { cwd: "/must-not-retarget", command: "should not travel" },
+      metadata: { cwd: "/repo", operatorDrawer: true, command: "should not travel" },
     });
     expect(bridge.terminalAttach).toHaveBeenCalledExactlyOnceWith({
-      endpointId, profile: "user-shell",
+      endpointId, profile: "user-shell", cwd: "/repo", operatorDrawer: true,
     });
-    expect(bridge.terminalStartRun).not.toHaveBeenCalled();
-    expect(connection.replayStrategy).toBe("live-only");
-    const chunks: (string | Uint8Array)[] = [];
-    connection.onOutput((chunk) => chunks.push(chunk));
-    await Promise.all([connection.start!(), connection.start!()]);
-    expect(bridge.terminalStartRun).toHaveBeenCalledExactlyOnceWith("attach-1");
-    expect(chunks).toEqual(["initial prompt"]);
+    expect(connection.start).toBeUndefined();
   });
 
-  it("does not start an attachment closed while still awaiting its screen", async () => {
+  it("fails visibly for a restored old Run endpoint, before opening any terminal", async () => {
     const { bridge } = installElectronBridge();
-    const connection = await createElectronTerminalProvider().connect({
+    await expect(createElectronTerminalProvider().connect({
       endpointId: "local-run:4d2b8691-601a-4dc7-8005-0cb8bb29765e",
       providerId: LOCAL_ELECTRON_TERMINAL_PROVIDER_ID,
-    });
-    await connection.close();
-    await connection.start!();
-    expect(bridge.terminalStartRun).not.toHaveBeenCalled();
-    expect(bridge.terminalDetach).toHaveBeenCalledExactlyOnceWith("attach-1");
+    })).rejects.toThrow("This old Run pane is retired. Open your Shell drawer instead.");
+    expect(bridge.terminalAttach).not.toHaveBeenCalled();
   });
 
-  it("keeps a Run's typed exit separate from PTY output and stops forwarding input", async () => {
+  it.each([
+    ["other-endpoint", "/repo", true],
+    ["local-shell:/repo", "/other", true],
+    ["local-shell:/repo", "/repo", "true"],
+  ])("does not grant the Shell marker to a nonmatching binding: %s", async (endpointId, cwd, operatorDrawer) => {
+    const { bridge } = installElectronBridge();
+    const connection = await createElectronTerminalProvider().connect({
+      endpointId,
+      providerId: LOCAL_ELECTRON_TERMINAL_PROVIDER_ID,
+      metadata: { cwd, operatorDrawer },
+    });
+    expect(bridge.terminalAttach).toHaveBeenCalledExactlyOnceWith({ endpointId, profile: "user-shell", cwd });
+    expect(connection.onExit).toBeUndefined();
+  });
+
+  it("keeps the drawer Shell's typed exit separate from PTY output and stops forwarding input", async () => {
     const { bridge, emit } = installElectronBridge();
     const connection = await createElectronTerminalProvider().connect({
-      endpointId: "local-run:4d2b8691-601a-4dc7-8005-0cb8bb29765e",
+      endpointId: "local-shell",
       providerId: LOCAL_ELECTRON_TERMINAL_PROVIDER_ID,
       writable: true,
       resizePty: true,
+      metadata: { operatorDrawer: true },
     });
     const output = vi.fn();
     const exit = vi.fn();
     connection.onOutput(output);
     connection.onExit!(exit);
-    await connection.start!();
     emit("terminal:frame", { attachId: "other", kind: "exit", exitCode: 1 });
     expect(exit).not.toHaveBeenCalled();
     emit("terminal:frame", { attachId: "attach-1", kind: "exit", exitCode: 7, signal: 0 });

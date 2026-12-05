@@ -2,17 +2,20 @@ import { createContext, useLayoutEffect, useRef, useState, type MouseEvent } fro
 import type { Root } from "mdast";
 import type { Plugin } from "unified";
 import { visit } from "unist-util-visit";
-import type { TerminalRunLanguage } from "@/types/electron";
+import type { LayoutPort } from "@/ports";
+import type { TerminalRunApproval, TerminalRunLanguage, TerminalRunStageResult } from "@/types/electron";
 import { useLayoutPortOptional } from "@/stores/workbench/layout/layoutStore";
 import { toast } from "@/stores/toasts";
-import {
-  isOperatorRunEndpoint,
-  LOCAL_ELECTRON_TERMINAL_PROVIDER_ID,
-} from "@/ui/terminal/provider/electronTerminalProvider";
+import { openOperatorShellDrawer } from "@/ui/scaffolds/shell/openFloatingShell";
+import { LOCAL_ELECTRON_TERMINAL_PROVIDER_ID } from "@/ui/terminal/provider/electronTerminalProvider";
 import { LOCAL_SHELL_CWD_PENDING_REASON, useLocalShellCwdFor } from "@/ui/terminal/useLocalShellCwd";
 
 export const OperatorChatTranscript = createContext<string | null>(null);
 export const OperatorShellFence = createContext<{ nonce: string; transcript: string } | null>(null);
+
+const STAGED_MESSAGE = "Command staged in Shell. Press Enter to run.";
+const STAGED_NEEDS_FOCUS = "Command staged in Shell. Focus Shell and press Enter to run.";
+const STAGE_UNKNOWN = "Could not confirm staging. Check Shell before trying again.";
 
 export function isTerminalRunLanguage(value: unknown): value is TerminalRunLanguage {
   return value === "bash" || value === "zsh" || value === "sh" || value === "shell";
@@ -43,6 +46,81 @@ export const remarkOperatorShellFences: Plugin<[string], Root> = function (nonce
   };
 };
 
+function focusDrawerTerminal(doc: Document, surfaceId: string): boolean {
+  const frame = Array.from(doc.querySelectorAll<HTMLElement>('[data-region="bottom-wrap"] [data-surface-id]'))
+    .find((element) => element.dataset.surfaceId === surfaceId);
+  const input = frame?.querySelector<HTMLTextAreaElement>("[data-lens-terminal-input] textarea");
+  if (!input || input.disabled || input.closest("[inert], [hidden]")) return false;
+  input.focus({ preventScroll: true });
+  return doc.activeElement === input && doc.hasFocus();
+}
+
+/** Reveal first, obtain native approval, then stage only into that same drawer.
+ * This intentionally does not call terminal input or send Enter. */
+export async function stageOperatorCodeRun({
+  layout, command, language, cwd, doc, isCurrent, approve, stage,
+}: {
+  layout: LayoutPort;
+  command: string;
+  language: TerminalRunLanguage;
+  cwd: string | null;
+  doc: Document;
+  isCurrent(): boolean;
+  approve(input: { command: string; language: TerminalRunLanguage; endpointId: string }): Promise<TerminalRunApproval>;
+  stage(approvalId: string): Promise<TerminalRunStageResult>;
+}) {
+  let step: "drawer" | "approve" | "stage" = "drawer";
+  try {
+    if (!isCurrent() || !layout.getState) return;
+    const drawer = openOperatorShellDrawer(layout, { cwd });
+    if (!drawer) {
+      toast({ kind: "error", message: "Could not open the Shell drawer. No command was staged." });
+      return;
+    }
+    const sameDrawerIsActive = () => {
+      const state = layout.getState!();
+      const bottom = state.regions.bottom;
+      const endpoint = state.surfaces[drawer.surfaceId]?.terminalBinding?.endpoint;
+      const metadata = endpoint?.metadata;
+      return bottom.mode === "open" && bottom.activeSurfaceId === drawer.surfaceId &&
+        state.activeRegionId === "bottom" && state.activeSurfaceId === drawer.surfaceId &&
+        endpoint?.providerId === LOCAL_ELECTRON_TERMINAL_PROVIDER_ID &&
+        endpoint.endpointId === drawer.endpointId &&
+        metadata !== null && typeof metadata === "object" && !Array.isArray(metadata) &&
+        metadata.operatorDrawer === true;
+    };
+    if (!isCurrent() || !sameDrawerIsActive()) return;
+    step = "approve";
+    const approval = await approve({ command, language, endpointId: drawer.endpointId });
+    // The short-lived native receipt is not usable by a retired chat or drawer visit.
+    if (approval.status !== "approved" || !isCurrent() || !sameDrawerIsActive()) return;
+    step = "stage";
+    const outcome = await stage(approval.approvalId);
+    if (outcome.status === "staged") {
+      const focused = isCurrent() && sameDrawerIsActive() && focusDrawerTerminal(doc, drawer.surfaceId);
+      toast({ kind: "success", message: focused ? STAGED_MESSAGE : STAGED_NEEDS_FOCUS });
+    } else if (isCurrent()) {
+      toast({
+        kind: "error",
+        message: outcome.status === "busy"
+          ? "Shell is busy. No command was staged."
+          : STAGE_UNKNOWN,
+      });
+    }
+  } catch {
+    if (step === "stage" || isCurrent()) {
+      toast({
+        kind: "error",
+        message: step === "stage"
+          ? STAGE_UNKNOWN
+          : step === "approve"
+            ? "Could not approve the command. Check that the Shell drawer has an empty prompt. Nothing was staged."
+            : "Could not open the Shell drawer. No command was staged.",
+      });
+    }
+  }
+}
+
 /** Authority to run is the native confirmation, not the Markdown or the renderer. */
 export function OperatorCodeRunButton({
   command,
@@ -54,7 +132,6 @@ export function OperatorCodeRunButton({
   transcript: string;
 }) {
   const layout = useLayoutPortOptional();
-  const openSurface = layout?.openSurface;
   const cwd = useLocalShellCwdFor(layout);
   const bridge = typeof window === "undefined" ? undefined : window.lensElectron;
   const [pending, setPending] = useState(false);
@@ -68,9 +145,9 @@ export function OperatorCodeRunButton({
   useLayoutEffect(() => {
     currentVisit.current = {};
     return () => { currentVisit.current = null; };
-  }, [bridge, command, cwd, language, openSurface, transcript]);
+  }, [bridge, command, cwd, language, layout?.openSurface, layout?.getState, transcript]);
 
-  if (!bridge?.terminalApproveRun || !bridge.terminalStartRun || !openSurface) return null;
+  if (!bridge?.terminalApproveRun || !bridge.terminalStageRun || !layout?.getState) return null;
   const run = async (event: MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();
     const button = event.currentTarget;
@@ -80,36 +157,16 @@ export function OperatorCodeRunButton({
     busy.current = true;
     setPending(true);
     try {
-      const approval = await bridge.terminalApproveRun!({
+      await stageOperatorCodeRun({
+        layout,
         command,
         language,
-        ...(cwd.cwd ? { cwd: cwd.cwd } : {}),
+        cwd: cwd.cwd,
+        doc: button.ownerDocument,
+        isCurrent: () => currentVisit.current === visit && button.isConnected,
+        approve: (input) => bridge.terminalApproveRun!(input),
+        stage: (approvalId) => bridge.terminalStageRun!(approvalId),
       });
-      // A removed fence or a new pane/project visit cannot present a terminal
-      // from a held approval. The unattached main-process grant simply expires.
-      if (currentVisit.current !== visit || !button.isConnected ||
-          approval.status !== "approved") return;
-      if (!isOperatorRunEndpoint(approval.endpointId)) {
-        throw new Error("Invalid Run endpoint.");
-      }
-      openSurface({
-        kind: "terminal",
-        title: "Run command",
-        regionAffinity: "right",
-        terminalBinding: {
-          endpoint: {
-            providerId: LOCAL_ELECTRON_TERMINAL_PROVIDER_ID,
-            endpointId: approval.endpointId,
-            title: "Run command",
-            writable: true,
-            resizePty: true,
-          },
-        },
-      });
-    } catch {
-      if (currentVisit.current === visit) {
-        toast({ kind: "error", message: "Could not open the Run terminal. Check the command and try again." });
-      }
     } finally {
       busy.current = false;
       if (mounted.current) setPending(false);
@@ -121,7 +178,7 @@ export function OperatorCodeRunButton({
       className="lens-chat-code__copy lens-chat-code__open"
       data-testid="chat-code-run"
       disabled={pending || cwd.status === "pending"}
-      title={cwd.status === "pending" ? LOCAL_SHELL_CWD_PENDING_REASON : "Run in your own terminal…"}
+      title={cwd.status === "pending" ? LOCAL_SHELL_CWD_PENDING_REASON : "Stage this command in your Shell…"}
       type="button"
       onClick={(event) => { void run(event); }}
     >

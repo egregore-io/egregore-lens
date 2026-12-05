@@ -61,7 +61,7 @@ workspace link path for the product UI.
 ## Files browser
 
 The Files browser face lists projects and browses the same linked
-folders as the Overview's Repos widget. It expands projects and directories
+folders as the Overview's Folders panel. It expands projects and directories
 on request through the existing Projects reads and bounded workspace-tree
 read. Internal resources are not shown. Selecting a file changes the same
 pane to Editor using the normal file-open path and unsaved-edit guard.
@@ -75,9 +75,9 @@ project.
   that is not `linked`/`already_linked` with a `repo`/`folder` resource that
   has an id, or that lacks the detail (`invalid project folder link
   result`).
-- Every product entry point links through it: the project Overview's Repos
-  widget ("Link repo": typed path and Browse, the native folder dialog that
-  replaced the old header strip's "+ attach folder") and the rail's "Add
+- Every product entry point links through it: the selected project's Overview
+  Folders panel ("Link folder": typed path and Browse, the native folder
+  dialog that replaced the old header strip's "+ attach folder") and the rail's "Add
   folder to <project>" (`SessionArchivePort.linkProjectFolder`).
   None of them runs git or writes a resource row directly.
 - The project-creation dialog still adds its folders through
@@ -85,21 +85,23 @@ project.
 
 ## Project page
 
-- One place: the Overview's Repos widget (a rail widget, C35 "Overview
-  widgets") renders the `isWorkspaceResource` rows of the project detail,
+- One panel per layout: Folders in the default At a glance view and the
+  rail's Folders widget in Widget layout (C35) render the
+  `isWorkspaceResource` rows of the selected project's detail,
   one `WorkspaceChip` row each (kind by icon, named "Repository" or
   "Folder"; the directory name; a "read-only" mark only when the folder is
   read-only, since "trusted" and "ask" change no behaviour and are not
   shown; copy path and Detach hard right). There is no separate folder
   strip under the header any more. It re-reads the project detail after a
   link or a detach.
-- The widget's heading is "Repos" with the count beside it (named "N
+- The panel's heading is "Folders" with the count beside it (named "N
   linked"); it lists the rows (a list named "Linked repos and folders"),
-  and keeps the empty state on the heading line. Zero and a Link repo icon
-  appear beside the heading, with "No repos or folders linked." on hover.
+  and keeps the empty state on the heading line. At a glance shows the
+  Link folder text label even when empty. The empty Widget layout
+  panel uses the compact icon with the same accessible name.
   A missing project detail shows a dash until a count is available.
-- "Link repo" opens a form: a "Folder path" field (Enter links; Escape or
-  Cancel closes and returns focus to Link repo), Link and Browse… (the
+- "Link folder" opens a form: a "Folder path" field (Enter links; Escape or
+  Cancel closes and returns focus to Link folder), Link and Browse… (the
   native folder dialog, then the same link). The renderer checks only what
   it can: empty, and absolute (starting with `/`); a path equal to a listed
   row (ignoring a trailing slash) highlights and focuses that row with
@@ -336,10 +338,11 @@ mounted by one marked line in `projectWorkspaces.tsx`; styles in
 - `src/ui/extensions/projects-dashboard/projectWorkspaces.test.tsx`: rows,
   empty state, the form (Enter, Escape, Cancel, focus), local refusals,
   duplicates, host refusals, Browse.
-- `ProjectsDashboardSurface.navigation.test.tsx`: the Repos widget lists the
-  rows with its count and there is no folder strip; Link and Browse go
-  through the host link only; the Nerve center row copies its path and
-  prints neither the path nor its sentence.
+- `ProjectsDashboardSurface.navigation.test.tsx`: the Folders widget lists
+  the rows with its count and there is no folder strip. In the default
+  layout, Link and Browse reach the same host link for the selected project.
+  The Nerve center row copies its path and prints neither the path nor its
+  sentence.
 - `copyPathButton.test.tsx`: name, tooltip, the exact path copied, the
   confirmation and its reset, failure without a clipboard and on refusal.
 - `lens/domains/projects/tests/test_repo_branches.py` (sandboxed launcher,

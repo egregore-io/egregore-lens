@@ -428,7 +428,12 @@ export function ProjectOverview(props: ProjectOverviewProps) {
       : projectOverviewSlotWidgets(name).filter((widget) => !isShown(widget.id) && isInProjectsBar(widget.id));
     if (shown.length === 0 && narrowOnly.length === 0) return null;
     return (
-      <div className={`lens-projects-overview-${name}`} data-slot={name} id={name === "rail" ? railId : undefined}>
+      <div
+        className={`lens-projects-overview-${name}`}
+        data-slot={name}
+        data-fallback-only={name === "rail" && shown.length === 0 ? true : undefined}
+        id={name === "rail" ? railId : undefined}
+      >
         {shown.map((widget) => (
           <Fragment key={widget.id}>{widgets[widget.id](removeControl(widget.id))}</Fragment>
         ))}

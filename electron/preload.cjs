@@ -123,6 +123,17 @@ contextBridge.exposeInMainWorld("lensElectron", {
   terminalClose(endpointId) {
     return ipcRenderer.invoke("lens:terminal-close", endpointId);
   },
+  terminalApproveRun(input) {
+    const request = input || {};
+    return ipcRenderer.invoke("lens:terminal-approve-run", {
+      command: request.command,
+      language: request.language,
+      cwd: request.cwd,
+    });
+  },
+  terminalStartRun(attachId) {
+    return ipcRenderer.invoke("lens:terminal-start-run", attachId);
+  },
   browserResolveGuest(input) {
     return ipcRenderer.invoke("lens:browser-resolve-guest", input || {});
   },

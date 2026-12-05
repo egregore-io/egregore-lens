@@ -103,13 +103,14 @@ function fakeWebContents(id, url = LENS_URL) {
   return wc;
 }
 
-function ipcWith(overrides = {}) {
+function ipcWith(overrides = {}, ipcOptions = {}) {
   const factory = fakePtyFactory();
   const windows = new Set();
   const ipc = createTerminalIpc({
     isWorkbench: (contents) => windows.has(contents),
     appEntry: { devUrl: DEV_URL },
     createHost: () => createTerminalPtyHost({ ptyFactory: factory, system: system(overrides) }),
+    ...ipcOptions,
   });
   const call = (channel, event, ...args) => ipc.handlers[channel](event, ...args);
   const windowEvent = (wc) => ({ sender: wc, senderFrame: wc.mainFrame });
@@ -125,6 +126,182 @@ function ipcWith(overrides = {}) {
 
 const outputFrames = (wc) =>
   wc.sent.filter((m) => m.payload.event === "terminal:frame").map((m) => m.payload.payload);
+
+function runIpc(confirmRun) {
+  return ipcWith({
+    readEtcShells: () => [linkedShell, realShell, "/bin/bash"],
+    realpath: (target) => target === "/bin/bash" ? realShell : fs.realpathSync(target),
+    env: { PATH: ".:/bin", NEXUS_SESSION_ID: "hidden", BASH_ENV: "/tmp/not-for-run" },
+  }, { confirmRun });
+}
+
+const approveRun = "lens:terminal-approve-run";
+const attachTerminal = "lens:terminal-attach";
+const startRun = "lens:terminal-start-run";
+const detachTerminal = "lens:terminal-detach";
+const runRequest = { language: "bash", command: "printf '%s\\n' approved" };
+const runAttach = (endpointId, extra = {}) => ({ endpointId, profile: "user-shell", ...extra });
+
+test("Cancel shows the exact native preview and creates no endpoint or PTY", async () => {
+  const { factory, open, call, windowEvent } = runIpc(async (sender, preview, signal) => {
+    assert.equal(sender, wc);
+    assert.deepEqual(preview, { command: runRequest.command, dialect: "bash", cwd: home });
+    assert.equal(signal.aborted, false);
+    return false;
+  });
+  const wc = open(fakeWebContents(1));
+  const event = windowEvent(wc);
+  assert.deepEqual(await call(approveRun, event, runRequest), { status: "cancelled" });
+  assert.throws(() => call(attachTerminal, event, runAttach("local-run:invented")), /fresh operator approval/);
+  assert.equal(factory.spawns.length, 0);
+  assert.deepEqual(outputFrames(wc), []);
+});
+
+test("one exact approved block starts after attach readiness in a separate L1 PTY with no replay", async () => {
+  const { factory, call, open, windowEvent } = runIpc(async () => true);
+  const a = open(fakeWebContents(1));
+  const b = open(fakeWebContents(2));
+  const ae = windowEvent(a);
+  const be = windowEvent(b);
+  call(attachTerminal, ae, { endpointId: "ordinary", profile: "user-shell" });
+  const cwd = path.join(home, "Projects", "acme");
+  const command = "printf 'first\\n'\nprintf 'second\\n'";
+  const { status, endpointId } = await call(approveRun, ae, {
+    language: "bash", command, cwd, env: { BYPASS: "1" }, args: ["--different"],
+  });
+  assert.equal(status, "approved");
+  assert.match(endpointId, /^local-run:/);
+  assert.throws(() => call(attachTerminal, be, runAttach(endpointId)), /fresh operator approval/);
+  assert.throws(() => call(attachTerminal, ae, { endpointId, profile: "user-shell-import" }),
+    /fresh operator approval/);
+  const { attachId } = call(attachTerminal, ae, runAttach(endpointId, {
+    command: "not approved",
+    cwd: "/tmp",
+  }));
+  assert.throws(() => call(attachTerminal, ae, runAttach(endpointId)), /fresh operator approval/);
+  call("lens:terminal-resize", ae, attachId, 95, 30);
+  call("lens:terminal-input", ae, attachId, "too early");
+  assert.throws(() => call(startRun, be, attachId), /another window/);
+  assert.equal(factory.spawns.length, 1);
+  call(startRun, ae, attachId);
+  assert.equal(factory.spawns.length, 2);
+  assert.throws(() => call(startRun, ae, attachId), /no unused operator approval/);
+  const [ordinary, run] = factory.spawns;
+  assert.deepEqual(ordinary.writes, []);
+  assert.deepEqual(run.args, ["--noprofile", "--norc", "-i", "-c", command]);
+  assert.equal(run.options.cwd, cwd);
+  assert.equal(run.options.cols, 95);
+  assert.equal(run.options.rows, 30);
+  assert.equal(run.options.env.NEXUS_SESSION_ID, undefined);
+  assert.equal(run.options.env.BASH_ENV, undefined);
+  assert.equal(run.options.env.BYPASS, undefined);
+  assert.equal(run.options.env.PATH, "/bin");
+  assert.deepEqual(run.writes, []);
+
+  call("lens:terminal-input", ae, attachId, "operator input");
+  assert.deepEqual(run.writes, ["operator input"]);
+  assert.deepEqual(ordinary.writes, []);
+  run.pty.emit("data", "visible");
+  assert.deepEqual(outputFrames(a).map((frame) => [frame.data, frame.replay]), [["visible", undefined]]);
+  assert.deepEqual(outputFrames(b), []);
+  call(detachTerminal, ae, attachId);
+  assert.equal(run.killed, true);
+  assert.equal(ordinary.killed, false);
+  assert.throws(() => call(attachTerminal, ae, runAttach(endpointId)), /fresh operator approval/);
+  assert.equal(factory.spawns.length, 2);
+});
+
+test("foreign, subframe and duplicate approval calls cannot open a second Run dialog", async () => {
+  let finish;
+  let calls = 0;
+  const dialog = new Promise((resolve) => { finish = resolve; });
+  const { factory, call, open, windowEvent } = runIpc(() => {
+    calls += 1;
+    return dialog;
+  });
+  const a = open(fakeWebContents(1));
+  const b = open(fakeWebContents(2), "http://localhost:1421/foreign");
+  await assert.rejects(call(approveRun, windowEvent(b), runRequest), /limited to the Lens window/);
+  await assert.rejects(call(approveRun, { sender: a, senderFrame: { url: LENS_URL } }, runRequest),
+    /limited to the Lens window/);
+  const first = call(approveRun, windowEvent(a), runRequest);
+  await assert.rejects(call(approveRun, windowEvent(a), runRequest), /already pending/);
+  assert.equal(calls, 1);
+  finish(false);
+  assert.deepEqual(await first, { status: "cancelled" });
+  assert.equal(factory.spawns.length, 0);
+});
+
+test("navigation and detach revoke the approved action before any shell can start", async () => {
+  let finish;
+  const { factory, call, open, windowEvent } = runIpc((_sender, _preview, signal) =>
+    new Promise((resolve) => { finish = () => resolve({ signal, accepted: true }); })
+      .then(({ signal, accepted }) => {
+        if (wc.mainFrame.url.endsWith("/foreign")) assert.equal(signal.aborted, true);
+        return accepted;
+      }));
+  const wc = open(fakeWebContents(1));
+  const first = call(approveRun, windowEvent(wc), runRequest);
+  wc.navigate("http://localhost:1421/foreign");
+  finish();
+  assert.deepEqual(await first, { status: "cancelled" });
+  wc.navigate(LENS_URL);
+  const second = call(approveRun, windowEvent(wc), runRequest);
+  finish();
+  const approved = await second;
+  const { attachId } = call(attachTerminal, windowEvent(wc), runAttach(approved.endpointId));
+  call(detachTerminal, windowEvent(wc), attachId);
+  assert.throws(() => call(startRun, windowEvent(wc), attachId), /no unused operator approval/);
+
+  const third = call(approveRun, windowEvent(wc), runRequest);
+  finish();
+  const unused = await third;
+  wc.navigate(LENS_URL);
+  assert.throws(() => call(attachTerminal, windowEvent(wc), runAttach(unused.endpointId)), /fresh operator approval/);
+  assert.equal(factory.spawns.length, 0);
+});
+
+test("unreviewable or unsupported blocks never reach the native confirmation", async () => {
+  const { factory, call, open, windowEvent } = runIpc(() => assert.fail("unexpected confirmation"));
+  const wc = open(fakeWebContents(1));
+  const event = windowEvent(wc);
+  for (const command of ["", "a".repeat(121), "first\u202esecond", "first\u001bsecond", "x\n".repeat(17)]) {
+    await assert.rejects(call(approveRun, event, { ...runRequest, command }), /readable shell block/);
+  }
+  await assert.rejects(call(approveRun, event, { ...runRequest, language: "/tmp/shell" }), /not supported/);
+  await assert.rejects(call(approveRun, event, { ...runRequest, cwd: "relative" }), /absolute path/);
+  assert.equal(factory.spawns.length, 0);
+});
+
+test("an approval can expire both before attachment and while a pane is waiting to start", async (t) => {
+  let now = 100_000;
+  t.mock.method(Date, "now", () => now);
+  const { factory, call, open, windowEvent } = runIpc(async () => true);
+  const a = open(fakeWebContents(1));
+  const b = open(fakeWebContents(2));
+  const ae = windowEvent(a);
+  const be = windowEvent(b);
+  const aRun = await call(approveRun, ae, runRequest);
+  const bRun = await call(approveRun, be, runRequest);
+  const { attachId } = call(attachTerminal, be, runAttach(bRun.endpointId));
+  now += 30_000;
+  assert.throws(() => call(attachTerminal, ae, runAttach(aRun.endpointId)), /fresh operator approval/);
+  assert.throws(() => call(startRun, be, attachId), /no unused operator approval/);
+  assert.equal(factory.spawns.length, 0);
+});
+
+test("replacing the approved canonical directory cannot redirect a Run", async () => {
+  const { factory, call, open, windowEvent } = runIpc(async () => true);
+  const event = windowEvent(open(fakeWebContents(1)));
+  const cwd = path.join(home, "Projects", "acme");
+  const approved = await call(approveRun, event, { ...runRequest, cwd });
+  const { attachId } = call(attachTerminal, event, runAttach(approved.endpointId));
+  fs.renameSync(cwd, cwd + "-moved");
+  fs.symlinkSync(home, cwd);
+  assert.throws(() => call(startRun, event, attachId), /folder or interpreter changed/);
+  assert.throws(() => call(startRun, event, attachId), /no unused operator approval/);
+  assert.equal(factory.spawns.length, 0);
+});
 
 // ---------------------------------------------------------------------------------------
 // Renderer spawn fields are ignored.

@@ -47,6 +47,7 @@ import {
 } from "../quotes/ListItemReply";
 import { openChatFileInRail } from "@/ui/workbench/routing/openChatFile";
 import { ReferenceBudget } from "@/ui/features/references/ReferenceBudget";
+import { OperatorChatTranscript } from "../rendering/operatorCodeRun";
 import "./rows.css";
 
 // User turns render as right-aligned filled bubbles; assistant turns
@@ -126,6 +127,10 @@ function ChatTurnImpl({
     xmlKind: route.xmlKind,
   });
   const rowActions = useContext(ChatRowActionsContext);
+  const operatorTranscript = useContext(OperatorChatTranscript);
+  const operatorCodeRun =
+    role === "assistant" && !isPeerConversationCopy && !auxiliarySurface &&
+    !streaming && terminalStatus !== "error" ? operatorTranscript : null;
   const canReplyOrQuote = rowActions !== INERT_CHAT_ROW_ACTIONS && !streaming;
   const resolveClickedRowId = (event: MouseEvent<HTMLElement>): string | null =>
     event.currentTarget.closest(`[${CHAT_ROW_ATTRIBUTE}]`)?.getAttribute(CHAT_ROW_ATTRIBUTE) ?? null;
@@ -237,6 +242,7 @@ function ChatTurnImpl({
           >
             <AssistantMarkdown
               BlockComponent={ListItemReplyBlock}
+              operatorCodeRun={operatorCodeRun}
               components={{ ...assistantMarkdownComponents, ...LIST_ITEM_REPLY_COMPONENTS }}
               content={renderedContent}
               layoutWidth={layoutWidth}
@@ -245,6 +251,7 @@ function ChatTurnImpl({
           </ListItemReplyScope>
 	        ) : (
 	          <AssistantMarkdown
+              operatorCodeRun={operatorCodeRun}
               components={assistantMarkdownComponents}
               content={renderedContent}
               layoutWidth={layoutWidth}

@@ -21,10 +21,12 @@ import { markdown } from "@codemirror/lang-markdown";
 import { python } from "@codemirror/lang-python";
 import type { Language } from "@codemirror/language";
 import { classHighlighter, highlightTree } from "@lezer/highlight";
+import { isTerminalRunLanguage, OperatorCodeRunButton, OperatorShellFence } from "./operatorCodeRun";
 
 type ChatCodeBlockProps = ComponentProps<"code"> & {
   "data-block"?: string | boolean;
   "data-filename"?: string;
+  "data-lens-shell-fence"?: string;
   node?: unknown;
 };
 
@@ -43,6 +45,7 @@ export function ChatCodeBlock(props: ChatCodeBlockProps) {
     node,
     "data-block": dataBlock,
     "data-filename": explicitFileName,
+    "data-lens-shell-fence": shellFenceNonce,
     ...codeProps
   } = props;
 
@@ -58,6 +61,7 @@ export function ChatCodeBlock(props: ChatCodeBlockProps) {
   const runtime = useLensRuntimeOptional();
   const layout = useLayoutPortOptional();
   const fromChat = useContext(ChatFileOpenContext);
+  const runScope = useContext(OperatorShellFence);
   const languageName = languageNameFromClass(className);
   const fileName = fileNameFromFence(explicitFileName, className, node);
   const [verifiedPath, setVerifiedPath] = useState<string | null>(null);
@@ -132,6 +136,9 @@ export function ChatCodeBlock(props: ChatCodeBlockProps) {
             <span>Open</span>
           </button>
         ) : null}
+        {dataBlock && runScope && shellFenceNonce === runScope.nonce && isTerminalRunLanguage(languageName)
+          ? <OperatorCodeRunButton command={code} language={languageName} transcript={runScope.transcript} />
+          : null}
         <button
           className="lens-chat-code__copy"
           onClick={() => void copyCode()}

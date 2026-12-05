@@ -63,6 +63,7 @@ import {
 } from "./quotes/ListItemReply";
 import { useChatQuotes } from "./quotes/useChatQuotes";
 import type { AssistantMarkdownComponents } from "./rendering/xmlRenderers";
+import { OperatorChatTranscript } from "./rendering/operatorCodeRun";
 import "./chat-shell.css";
 
 export type ChatPanelFooterStatus = {
@@ -198,6 +199,13 @@ export function ChatPanel({
       onTokenModeToggle={footerStatus.onTokenModeToggle}
     />
   ) : null;
+  const identity = contract.core.identity;
+  const transcriptSurface = surfaceId ?? identity.surfaceId;
+  const operatorChatVisit =
+    composer != null && transcriptSurface &&
+    identity.presentation !== "thread" && identity.scope !== "readonly-branch"
+      ? JSON.stringify([transcriptSurface, identity.chatId, identity.sessionId, identity.sourceKey])
+      : null;
 
   useLayoutEffect(() => {
     let pendingAfterDrag = false;
@@ -344,15 +352,17 @@ export function ChatPanel({
             value={composer != null ? chatQuotes.listItemReplies : INERT_LIST_ITEM_REPLIES}
           >
             <ChatFileOpenContext.Provider value>
-              <LensChatHistory
-                assistantMarkdownComponents={assistantMarkdownComponents}
-                assistantMarkdownTransform={assistantMarkdownTransform}
-                bottomOcclusionPx={bottomOcclusionPx}
-                className="lens-chat-shell-history"
-                contract={contract}
-                surfaceId={surfaceId}
-                topOcclusionPx={topOcclusionPx}
-              />
+              <OperatorChatTranscript.Provider value={operatorChatVisit}>
+                <LensChatHistory
+                  assistantMarkdownComponents={assistantMarkdownComponents}
+                  assistantMarkdownTransform={assistantMarkdownTransform}
+                  bottomOcclusionPx={bottomOcclusionPx}
+                  className="lens-chat-shell-history"
+                  contract={contract}
+                  surfaceId={surfaceId}
+                  topOcclusionPx={topOcclusionPx}
+                />
+              </OperatorChatTranscript.Provider>
             </ChatFileOpenContext.Provider>
           </ChatListItemRepliesContext.Provider>
         </ChatQuoteMenu>

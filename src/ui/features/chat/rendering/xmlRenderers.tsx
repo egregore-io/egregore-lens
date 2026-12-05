@@ -520,6 +520,7 @@ export function AssistantMarkdown({
   components,
   content,
   htmlAsText,
+  operatorCodeRun,
   relativeLinksAsText,
   layoutWidth: _layoutWidth,
   mode,
@@ -532,6 +533,7 @@ export function AssistantMarkdown({
   content: string;
   /** Raw HTML in the source is shown as its text (task descriptions). */
   htmlAsText?: boolean;
+  operatorCodeRun?: StreamdownMarkdownProps["operatorCodeRun"];
   relativeLinksAsText?: boolean;
   layoutWidth?: number;
   mode?: "static" | "streaming";
@@ -547,6 +549,7 @@ export function AssistantMarkdown({
         {...(htmlAsText ? { htmlAsText } : {})}
         components={components}
         content={content}
+        operatorCodeRun={operatorCodeRun}
         referencePathsInCode={referencePathsInCode}
         {...(mode === undefined ? {} : { mode })}
         {...(parseIncompleteMarkdown === undefined

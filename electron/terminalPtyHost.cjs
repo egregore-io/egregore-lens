@@ -20,6 +20,12 @@ const MAX_GEOMETRY = 1000;
 
 const USER_SHELL_PROFILE = "user-shell";
 const USER_SHELL_IMPORT_PROFILE = "user-shell-import";
+const OPERATOR_RUN_PREFIX = "local-run:";
+const OPERATOR_RUN_DIALECTS = new Map([
+  ["bash", ["/bin/bash", "/usr/bin/bash"]],
+  ["zsh", ["/bin/zsh", "/usr/bin/zsh"]],
+  ["sh", ["/bin/sh", "/usr/bin/sh"]],
+]);
 
 /** Names copied from Lens main's desktop environment into shell B (T-975 §5, D3). */
 const SHELL_ENV_ALLOWED_NAMES = new Set([
@@ -73,6 +79,7 @@ function createTerminalPtyHost(options = {}) {
   const maxRingBytes = positiveInteger(options.maxRingBytes) ?? DEFAULT_RING_BYTES;
   const system = { ...defaultSystem(), ...(options.system ?? {}) };
   const sessions = new Map();
+  const runPlans = new WeakSet();
 
   /**
    * Attach `ownerId` to `endpointId`, creating the endpoint from `profile` when it does not
@@ -82,6 +89,9 @@ function createTerminalPtyHost(options = {}) {
   function attach(input) {
     const ownerId = normalizeOwnerId(input?.ownerId);
     const endpointId = normalizeEndpointId(input?.endpointId);
+    if (endpointId.startsWith(OPERATOR_RUN_PREFIX)) {
+      throw new TerminalAccessError("A Run terminal requires a fresh operator approval.");
+    }
     // Every attach, warm or cold, must name a supported profile before any handle or replay.
     const profile = assertSupportedProfile(input?.profile);
     let session = sessions.get(endpointId);
@@ -112,6 +122,92 @@ function createTerminalPtyHost(options = {}) {
     return session.attach({ attachId: input.attachId, onFrame: input.onFrame });
   }
 
+  // Not an IPC profile. Only main can hold this exact plan, and the IPC
+  // controller grants one start after native approval and a mounted pane.
+  function prepareOperatorRun(input) {
+    const command = input?.command;
+    if (
+      typeof command !== "string" || !command.trim() ||
+      Buffer.byteLength(command) > 2048 ||
+      command.split("\n").length > 16 ||
+      command.split("\n").some((line) => line.length > 120) ||
+      /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/u.test(command.replace(/[\n\t]/g, ""))
+    ) {
+      throw new TerminalAccessError("Run requires a readable shell block (at most 16 lines and 2 KB).");
+    }
+    if (input.cwd !== undefined && (typeof input.cwd !== "string" || !input.cwd)) {
+      throw new TerminalAccessError("Terminal folder must be an absolute path.");
+    }
+    // Reuse L1's local user, canonical cwd, passwd and environment validation.
+    const shellPlan = resolveUserShellPlan({ cwd: input.cwd }, system);
+    if (/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/u.test(shellPlan.cwd) || shellPlan.cwd.length > 512) {
+      throw new TerminalAccessError("Terminal folder cannot be shown in the Run confirmation.");
+    }
+    const language = input.language;
+    const dialect = language === "shell" ? path.basename(shellPlan.env.SHELL) : language;
+    const candidates = OPERATOR_RUN_DIALECTS.get(dialect);
+    if (!candidates) throw new TerminalAccessError("This shell language is not supported for Run.");
+    let shell;
+    for (const candidate of candidates) {
+      try {
+        shell = resolveLoginShell(candidate, system);
+        break;
+      } catch {
+        // A fixed candidate must pass both /etc/shells and the file checks.
+      }
+    }
+    if (!shell) throw new TerminalAccessError("No approved system interpreter is available for this shell block.");
+    // Keep stdin/stdout attached to the PTY. Pass the exact block as one -c
+    // argument, not as typed input to another program or a busy shell.
+    // Skip user startup files so they cannot change cwd before the block.
+    const flags = dialect === "bash" ? ["--noprofile", "--norc"] : dialect === "zsh" ? ["-f"] : [];
+    const plan = Object.freeze({
+      file: shell.listed,
+      args: Object.freeze([...flags, "-i", "-c", command]),
+      cwd: shellPlan.cwd,
+      env: Object.freeze({ ...shellPlan.env, SHELL: shell.listed }),
+      command,
+      dialect,
+      realShell: shell.real,
+    });
+    runPlans.add(plan);
+    return plan;
+  }
+
+  function startApprovedRun(input, plan) {
+    const ownerId = normalizeOwnerId(input?.ownerId);
+    const endpointId = normalizeEndpointId(input?.endpointId);
+    if (!endpointId.startsWith(OPERATOR_RUN_PREFIX) || !runPlans.delete(plan) || sessions.has(endpointId)) {
+      throw new TerminalAccessError("A Run terminal requires a fresh operator approval.");
+    }
+    if (resolveShellCwd(plan.cwd, plan.env.HOME, system) !== plan.cwd ||
+        resolveLoginShell(plan.file, system).real !== plan.realShell) {
+      throw new TerminalAccessError("The approved terminal folder or interpreter changed.");
+    }
+    ptyFactory ??= loadNodePty();
+    let session;
+    try {
+      session = createSession({
+        endpointId,
+        ownerId,
+        profile: USER_SHELL_PROFILE,
+        spawnPlan: plan,
+        cols: boundedGeometry(input.cols) ?? DEFAULT_COLS,
+        rows: boundedGeometry(input.rows) ?? DEFAULT_ROWS,
+        maxRingBytes: 0,
+        ptyFactory,
+        remove: () => {
+          if (sessions.get(endpointId) === session) sessions.delete(endpointId);
+        },
+      });
+      sessions.set(endpointId, session);
+      return session.attach({ attachId: input.attachId, onFrame: input.onFrame });
+    } catch {
+      session?.close();
+      throw new TerminalAccessError("Could not start the approved Run terminal.");
+    }
+  }
+
   /** Close an endpoint; only its owner may. Unknown endpoints are a no-op. */
   function close(endpointId, ownerId) {
     const owner = normalizeOwnerId(ownerId);
@@ -133,6 +229,8 @@ function createTerminalPtyHost(options = {}) {
 
   return {
     attach,
+    prepareOperatorRun,
+    startApprovedRun,
     close,
     closeOwnedBy,
     sessionCount: () => sessions.size,
@@ -169,11 +267,13 @@ function createSession({ endpointId, ownerId, profile, spawnPlan, cols, rows, ma
   function emitOutput(data) {
     seq += 1;
     const frame = { endpointId, kind: "output", seq, data };
-    ring.push(frame);
-    ringBytes += Buffer.byteLength(data);
-    while (ringBytes > maxRingBytes && ring.length > 0) {
-      const removed = ring.shift();
-      ringBytes -= Buffer.byteLength(removed.data);
+    if (maxRingBytes > 0) {
+      ring.push(frame);
+      ringBytes += Buffer.byteLength(data);
+      while (ringBytes > maxRingBytes && ring.length > 0) {
+        const removed = ring.shift();
+        ringBytes -= Buffer.byteLength(removed.data);
+      }
     }
     emitFrame(frame);
   }
@@ -432,6 +532,7 @@ module.exports = {
   TerminalAccessError,
   USER_SHELL_PROFILE,
   USER_SHELL_IMPORT_PROFILE,
+  OPERATOR_RUN_PREFIX,
   buildUserShellEnv,
   parseEtcShells,
 };

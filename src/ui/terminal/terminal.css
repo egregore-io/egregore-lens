@@ -22,6 +22,17 @@
   display: flex;
 }
 
+.terminal-pane--exited {
+  flex-direction: column;
+}
+
+.terminal-pane-exit {
+  flex: none;
+  padding: var(--lens-space-2) var(--lens-space-3);
+  color: var(--lens-text-muted);
+  font-size: var(--lens-text-xs);
+}
+
 .terminal-pane-host.wterm {
   --term-bg: var(--lens-bg-primary);
   --term-fg: var(--lens-text-primary);

@@ -1,7 +1,12 @@
 const path = require("node:path");
 const { randomUUID } = require("node:crypto");
 const { fileURLToPath } = require("node:url");
-const { createTerminalPtyHost, TerminalAccessError } = require("./terminalPtyHost.cjs");
+const {
+  createTerminalPtyHost,
+  OPERATOR_RUN_PREFIX,
+  TerminalAccessError,
+  USER_SHELL_PROFILE,
+} = require("./terminalPtyHost.cjs");
 
 /**
  * The `lens:terminal-*` IPC (T-975 L1).
@@ -30,7 +35,14 @@ const TERMINAL_CHANNELS = [
   "lens:terminal-resize",
   "lens:terminal-detach",
   "lens:terminal-close",
+  "lens:terminal-approve-run",
+  "lens:terminal-start-run",
 ];
+const RUN_APPROVAL_MS = 30_000;
+
+function isRunEndpoint(endpointId) {
+  return typeof endpointId === "string" && endpointId.trim().startsWith(OPERATOR_RUN_PREFIX);
+}
 
 /**
  * Is `url` the pinned Lens app document? Exactly one entry is pinned:
@@ -79,6 +91,7 @@ function currentDocumentUrl(contents) {
  * @param {(contents: any) => boolean} options.isWorkbench is this webContents a Lens window?
  * @param {{devUrl?: string, packagedEntry?: string}} options.appEntry the pinned app entry.
  * @param {() => ReturnType<typeof createTerminalPtyHost>} [options.createHost]
+ * @param {(sender: any, preview: {command: string, cwd: string, dialect: string}, signal: AbortSignal) => Promise<boolean>} [options.confirmRun]
  */
 function createTerminalIpc(options) {
   const { isWorkbench, appEntry } = options;
@@ -91,6 +104,8 @@ function createTerminalIpc(options) {
   const createHost = options.createHost ?? (() => createTerminalPtyHost());
   let host = null;
   const attaches = new Map();
+  const pendingDialogs = new WeakMap();
+  const approvals = new WeakMap();
   /** webContents -> { generation, admitted }; set only by trackWindow's commit listeners. */
   const witnesses = new WeakMap();
 
@@ -141,12 +156,35 @@ function createTerminalIpc(options) {
     return entry;
   }
 
+  function clearApproval(approval) {
+    if (!approval) return;
+    clearTimeout(approval.timer);
+    approval.plan = null;
+  }
+
+  function releaseAttach(entry) {
+    entry.handle?.detach();
+    if (!entry.run) return;
+    clearApproval(entry.run.approval);
+    // Run has no reattach/replay lifetime. Closing the pane or document
+    // stops this dedicated PTY; ordinary attached shells still survive.
+    host?.close(entry.run.approval.endpointId, entry.sender.id);
+  }
+
   function retireAttaches(sender) {
     for (const [attachId, entry] of [...attaches]) {
       if (entry.sender !== sender) continue;
       attaches.delete(attachId);
-      entry.handle.detach();
+      releaseAttach(entry);
     }
+  }
+
+  function retireRunApproval(sender) {
+    const pending = pendingDialogs.get(sender);
+    pendingDialogs.delete(sender);
+    pending?.abort();
+    clearApproval(approvals.get(sender));
+    approvals.delete(sender);
   }
 
   /**
@@ -160,6 +198,7 @@ function createTerminalIpc(options) {
     const nextDocument = (admitted) => {
       const previous = witnesses.get(contents);
       witnesses.set(contents, { generation: (previous?.generation ?? 0) + 1, admitted });
+      retireRunApproval(contents);
       retireAttaches(contents);
     };
     // did-navigate: a committed main-frame cross-document navigation (reloads included);
@@ -173,23 +212,66 @@ function createTerminalIpc(options) {
       const witness = witnesses.get(contents);
       if (!witness?.admitted || isLensAppDocumentUrl(url, appEntry)) return;
       witnesses.set(contents, { generation: witness.generation + 1, admitted: false });
+      retireRunApproval(contents);
       retireAttaches(contents);
     });
     contents.on("render-process-gone", () => nextDocument(false));
     contents.once("destroyed", () => {
+      retireRunApproval(contents);
       retireAttaches(contents);
       host?.closeOwnedBy(ownerId);
     });
   }
 
   const handlers = {
+    async "lens:terminal-approve-run"(event, input) {
+      const { sender, witness } = requireTrusted(event);
+      if (typeof options.confirmRun !== "function") {
+        throw new TerminalAccessError("Native Run confirmation is unavailable.");
+      }
+      const previous = approvals.get(sender);
+      if (previous && Date.now() >= previous.expiresAt) {
+        clearApproval(previous);
+        approvals.delete(sender);
+      }
+      if (pendingDialogs.has(sender) || approvals.get(sender)?.plan) {
+        throw new TerminalAccessError("A Run approval is already pending in this window.");
+      }
+      host ??= createHost();
+      const plan = host.prepareOperatorRun(input);
+      const controller = new AbortController();
+      pendingDialogs.set(sender, controller);
+      try {
+        const accepted = await options.confirmRun(sender, {
+          command: plan.command,
+          cwd: plan.cwd,
+          dialect: plan.dialect,
+        }, controller.signal);
+        if (
+          accepted !== true ||
+          controller.signal.aborted ||
+          admittedWitness(sender) !== witness ||
+          requireTrusted(event).witness !== witness
+        ) {
+          return { status: "cancelled" };
+        }
+        const endpointId = `${OPERATOR_RUN_PREFIX}${randomUUID()}`;
+        const approval = { endpointId, plan, witness, expiresAt: Date.now() + RUN_APPROVAL_MS };
+        approval.timer = setTimeout(() => clearApproval(approval), RUN_APPROVAL_MS);
+        approval.timer.unref();
+        approvals.set(sender, approval);
+        return { status: "approved", endpointId };
+      } finally {
+        if (pendingDialogs.get(sender) === controller) pendingDialogs.delete(sender);
+      }
+    },
     "lens:terminal-attach"(event, input) {
       const { sender, witness } = requireTrusted(event);
       host ??= createHost();
       const request = input && typeof input === "object" ? input : {};
       const attachId = `pty-${randomUUID()}`;
       const generation = witness.generation;
-      const handle = host.attach({
+      const attachInput = {
         ownerId: sender.id,
         attachId,
         endpointId: request.endpointId,
@@ -210,24 +292,65 @@ function createTerminalIpc(options) {
             // A disposed render frame cannot receive; nothing else to do.
           }
         },
-      });
-      attaches.set(attachId, { handle, sender, generation });
+      };
+      if (isRunEndpoint(request.endpointId)) {
+        const approval = approvals.get(sender);
+        if (
+          request.profile !== USER_SHELL_PROFILE ||
+          !approval?.plan ||
+          approval.endpointId !== request.endpointId ||
+          approval.witness !== witness ||
+          Date.now() >= approval.expiresAt
+        ) {
+          throw new TerminalAccessError("This Run terminal needs a fresh operator approval.");
+        }
+        approvals.delete(sender);
+        // Reserve the unique attachment, but don't spawn before its view and
+        // frame listener are ready. No renderer-owned spawn options are used.
+        attaches.set(attachId, { handle: null, sender, generation, run: { approval, attachInput } });
+      } else {
+        attaches.set(attachId, { handle: host.attach(attachInput), sender, generation });
+      }
       return { attachId };
     },
+    "lens:terminal-start-run"(event, attachId) {
+      const entry = ownedAttach(event, attachId);
+      const approved = entry?.run?.approval;
+      if (!approved?.plan || Date.now() >= approved.expiresAt) {
+        throw new TerminalAccessError("This Run terminal has no unused operator approval.");
+      }
+      const plan = approved.plan;
+      clearApproval(approved);
+      entry.handle = host.startApprovedRun(entry.run.attachInput, plan);
+    },
     "lens:terminal-input"(event, attachId, data) {
-      ownedAttach(event, attachId)?.handle.write(data);
+      ownedAttach(event, attachId)?.handle?.write(data);
     },
     "lens:terminal-resize"(event, attachId, cols, rows) {
-      ownedAttach(event, attachId)?.handle.resize(cols, rows);
+      const entry = ownedAttach(event, attachId);
+      if (entry?.handle) entry.handle.resize(cols, rows);
+      else if (entry?.run) Object.assign(entry.run.attachInput, { cols, rows });
     },
     "lens:terminal-detach"(event, attachId) {
       const entry = ownedAttach(event, attachId);
       if (!entry) return;
       attaches.delete(attachId);
-      entry.handle.detach();
+      releaseAttach(entry);
     },
     "lens:terminal-close"(event, endpointId) {
       const { sender } = requireTrusted(event);
+      if (isRunEndpoint(endpointId)) {
+        const approval = approvals.get(sender);
+        if (approval?.endpointId === endpointId) {
+          clearApproval(approval);
+          approvals.delete(sender);
+        }
+        for (const [id, entry] of attaches) {
+          if (entry.sender !== sender || entry.run?.approval.endpointId !== endpointId) continue;
+          attaches.delete(id);
+          releaseAttach(entry);
+        }
+      }
       host?.close(endpointId, sender.id);
     },
   };

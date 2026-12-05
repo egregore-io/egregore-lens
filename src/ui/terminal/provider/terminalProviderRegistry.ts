@@ -4,6 +4,8 @@ import {
 } from "@/lib/hmrRegistry";
 import type { TerminalEndpointRef } from "@/ui/workbench/protocol/terminalBinding";
 
+export type TerminalExit = Readonly<{ exitCode: number | null; signal: number | null }>;
+
 /**
  * A live terminal connection returned by a provider for one endpoint. The renderer feeds
  * `onOutput` bytes into the engine and forwards user input/resize back through `write`/`resize`.
@@ -11,8 +13,8 @@ import type { TerminalEndpointRef } from "@/ui/workbench/protocol/terminalBindin
  * consumers must treat each `onOutput` call as a fragment, not a full frame.
  */
 export type TerminalConnection = {
-  /** Each connection supplies a current screen; late views must reattach rather than replay a truncated byte ring. */
-  replayStrategy?: "fresh-connection";
+  /** Fresh connections supply a current screen. Live-only streams cannot be cached or restarted. */
+  replayStrategy?: "fresh-connection" | "live-only";
   onOutput(listener: (data: string | Uint8Array) => void): () => void;
   /**
    * The endpoint's AUTHORITATIVE pty size, declared by the owning side (the nexus daemon
@@ -21,6 +23,8 @@ export type TerminalConnection = {
    * grid size when the endpoint grants `resizePty` so the pty can be resized to match.
    */
   onSize?(listener: (size: { cols: number; rows: number }) => void): () => void;
+  /** Optional authoritative end of a one-shot terminal, separate from its output bytes. */
+  onExit?(listener: (exit: TerminalExit) => void): () => void;
   /** Arm a deferred output reader after size/output listeners are installed (C18 §9). */
   start?(): Promise<void>;
   write(data: string): void | Promise<void>;

@@ -4,6 +4,7 @@ import {
   acquireTerminalSession,
   terminalEndpointSessionKey,
 } from "./terminalSessionRegistry";
+import type { TerminalExit } from "./provider/terminalProviderRegistry";
 import "./terminal.css";
 
 /**
@@ -15,6 +16,7 @@ import "./terminal.css";
 export function TerminalPane({ pane }: { pane: WorkbenchPane }) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [exit, setExit] = useState<TerminalExit | null>(null);
   const binding = pane.terminalBinding;
   const endpointKey = binding
     ? terminalEndpointSessionKey(binding.endpoint)
@@ -28,11 +30,14 @@ export function TerminalPane({ pane }: { pane: WorkbenchPane }) {
     if (!hostRef.current) return undefined;
 
     setError(null);
+    setExit(null);
     const session = acquireTerminalSession(binding, hostRef.current);
     const unsubscribeError = session.onError(setError);
+    const unsubscribeExit = session.onExit(setExit);
 
     return () => {
       unsubscribeError();
+      unsubscribeExit();
       session.release();
     };
   }, [endpointKey]);
@@ -46,8 +51,17 @@ export function TerminalPane({ pane }: { pane: WorkbenchPane }) {
   }
 
   return (
-    <div className="terminal-pane" data-testid="terminal-pane">
+    <div className={exit ? "terminal-pane terminal-pane--exited" : "terminal-pane"} data-testid="terminal-pane">
       <div ref={hostRef} className="terminal-pane-host-slot" data-lens-terminal-input />
+      {exit ? (
+        <div className="terminal-pane-exit" role="status">
+          {exit.signal !== null
+            ? `Run stopped (signal ${exit.signal}).`
+            : exit.exitCode === null
+              ? "Run ended."
+              : `Run finished (exit ${exit.exitCode}).`}
+        </div>
+      ) : null}
     </div>
   );
 }

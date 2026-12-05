@@ -10,6 +10,12 @@ export type LensInvokeEnvelope<T = unknown> =
       message: string;
     };
 
+export type TerminalRunLanguage = "bash" | "zsh" | "sh" | "shell";
+
+export type TerminalRunApproval =
+  | { status: "approved"; endpointId: string }
+  | { status: "cancelled" };
+
 declare global {
   interface Window {
     lensElectron?: {
@@ -97,6 +103,14 @@ declare global {
       terminalResize?(attachId: string, cols: number, rows: number): Promise<void>;
       terminalDetach?(attachId: string): Promise<void>;
       terminalClose?(endpointId: string): Promise<void>;
+      /** Main-process confirmation for a new operator-owned Run terminal. */
+      terminalApproveRun?(input: {
+        command: string;
+        language: TerminalRunLanguage;
+        cwd?: string;
+      }): Promise<TerminalRunApproval>;
+      /** Consume the matching Run approval only after the terminal can paint. */
+      terminalStartRun?(attachId: string): Promise<void>;
       browserResolveGuest?(input: {
         surfaceId: string;
         binding: {

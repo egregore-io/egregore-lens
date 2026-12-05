@@ -159,6 +159,70 @@ describe("TerminalPane", () => {
     },
   } satisfies WorkbenchPane;
 
+  it("paints live-only output without replaying it or attempting renderer recovery", async () => {
+    let output!: (bytes: string | Uint8Array) => void;
+    const start = vi.fn(async () => output("RUN OUTPUT"));
+    const connect = vi.fn(async () => ({
+      replayStrategy: "live-only" as const,
+      onOutput(fn: typeof output) { output = fn; return () => {}; },
+      start, write: vi.fn(), resize: vi.fn(), close: vi.fn(),
+    }));
+    registerTerminalProvider(pane.terminalBinding.endpoint.providerId, { connect });
+    const first = render(<TerminalPane pane={pane} />);
+    await waitFor(() => expect(first.container.textContent).toContain("RUN OUTPUT"));
+    const second = render(<TerminalPane pane={{ ...pane, id: "late-view" }} />);
+    await waitFor(() => expect(terminalMockState.engines).toHaveLength(2));
+    expect(second.container.textContent).not.toContain("RUN OUTPUT");
+    await act(async () => {
+      vi.mocked(createWtermGhosttyAdapter).mock.calls[0]![1].onError?.(new Error("test fault"));
+    });
+    await waitFor(() => expect(first.container.textContent).toContain("Terminal screen recovery failed"));
+    expect(terminalMockState.engines).toHaveLength(2);
+    expect(connect).toHaveBeenCalledOnce();
+    expect(start).toHaveBeenCalledOnce();
+  });
+
+  it("closes a live-only attachment resolved after its last pane closed without starting it", async () => {
+    let finishConnect!: () => void;
+    const held = new Promise<void>((resolve) => { finishConnect = resolve; });
+    const start = vi.fn(async () => {});
+    const close = vi.fn();
+    const connect = vi.fn(async () => {
+      await held;
+      return {
+        replayStrategy: "live-only" as const,
+        onOutput: () => () => {},
+        start, write: vi.fn(), resize: vi.fn(), close,
+      };
+    });
+    registerTerminalProvider(pane.terminalBinding.endpoint.providerId, { connect });
+    const mounted = render(<TerminalPane pane={pane} />);
+    await waitFor(() => expect(connect).toHaveBeenCalledOnce());
+    mounted.unmount();
+    await act(async () => finishConnect());
+    expect(close).toHaveBeenCalledOnce();
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it("shows a one-shot terminal's exit status without replacing its output", async () => {
+    let output!: (bytes: string | Uint8Array) => void;
+    let exit!: (value: { exitCode: number | null; signal: number | null }) => void;
+    const connect = vi.fn(async () => ({
+      replayStrategy: "live-only" as const,
+      onOutput(fn: typeof output) { output = fn; return () => {}; },
+      onExit(fn: typeof exit) { exit = fn; return () => {}; },
+      start: async () => {
+        output("retained on screen");
+        exit({ exitCode: 7, signal: null });
+      },
+      write: vi.fn(), resize: vi.fn(), close: vi.fn(),
+    }));
+    registerTerminalProvider(pane.terminalBinding.endpoint.providerId, { connect });
+    const mounted = render(<TerminalPane pane={pane} />);
+    await waitFor(() => expect(mounted.getByRole("status").textContent).toBe("Run finished (exit 7)."));
+    expect(mounted.container.textContent).toContain("retained on screen");
+  });
+
   it("waits for a joining engine before releasing a shared initial screen", async () => {
     const factory = vi.mocked(createWtermGhosttyAdapter);
     const original = factory.getMockImplementation()!;

@@ -20,7 +20,7 @@ import {
   registerNativePanePickerContributions,
   resetNativePanePickerContributionsForTest,
 } from "@/ui/workbench/surfaces/nativePanePickerContributions";
-import { isShellSurfaceOpen, openFloatingShell } from "@/ui/scaffolds/shell/openFloatingShell";
+import { isOperatorShellDrawerOpen, openOperatorShellDrawer } from "@/ui/scaffolds/shell/openFloatingShell";
 import { HeaderBuiltInScaffoldsPill } from "@/ui/workbench/chrome/header/HeaderScaffoldControls";
 import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import { agentTerminalEndpoint } from "../../../plugins/lens.nexus/ui/terminalEndpoint";
@@ -30,7 +30,7 @@ import { clearTerminalSessionsForTest } from "./terminalSessionRegistry";
 
 const mocks = vi.hoisted(() => ({
   convertSurface: vi.fn(),
-  openFloatingSurface: vi.fn((_input: unknown) => "float-1"),
+  openSurface: vi.fn((_input: unknown) => "surface-shell"),
   getProject: vi.fn(),
   layoutState: null as unknown,
   engines: [] as Array<{ host: HTMLElement; onData: (data: string) => void }>,
@@ -45,8 +45,7 @@ vi.mock("@/stores/workbench/layout", async (importOriginal) => {
       return mocks.layoutState;
     },
     convertSurface: mocks.convertSurface,
-    openFloatingSurface: mocks.openFloatingSurface,
-    focusFloatingSurface: vi.fn(),
+    openSurface: mocks.openSurface,
     focusSurface: vi.fn(),
   };
   return { ...actual, useLayoutPort: () => port, useLayoutPortOptional: () => port };
@@ -122,7 +121,7 @@ function asSurface(input: SurfaceOpenInput, id = "surface-shell"): SurfaceInstan
     kind: input.kind,
     title: input.title ?? "Terminal",
     closePolicy: "close-leaf",
-    regionAffinity: "right",
+    regionAffinity: input.regionAffinity ?? "right",
     ...(input.terminalBinding ? { terminalBinding: input.terminalBinding } : {}),
   } as SurfaceInstance;
 }
@@ -189,7 +188,7 @@ function mountSurface(surface: SurfaceInstance) {
   const pane = surfaceToPane(surface, true);
   const contribution = resolvePaneContribution(pane);
   const Render = contribution!.Render;
-  render(<Render paneId={pane.componentId ?? pane.id} slot="right" pane={pane} />);
+  render(<Render paneId={pane.componentId ?? pane.id} slot={pane.slot} pane={pane} />);
   return contribution;
 }
 
@@ -210,7 +209,7 @@ describe("T-970 Shell tab is a live PTY", () => {
     registerNativePanePickerContributions();
     registerTerminalPane();
     mocks.convertSurface.mockReset();
-    mocks.openFloatingSurface.mockClear();
+    mocks.openSurface.mockClear();
     mocks.getProject.mockReset();
     mocks.getProject.mockResolvedValue({ resources: [folder("/home/u/Projects/acme")] });
     mocks.engines.length = 0;
@@ -295,40 +294,42 @@ describe("T-970 Shell tab is a live PTY", () => {
     expect(resolvePaneContribution(shellPane)?.id).toBe("terminal");
   });
 
-  it("the >_ Shell button opens the same live terminal in the project folder, not the scaffold prompt", async () => {
+  it("the >_ Shell button opens the live project terminal in the World drawer, not the scaffold prompt", async () => {
     const { bridge } = installBridge();
-    const openFloatingSurface = vi.fn((_input: SurfaceOpenInput) => "float-1");
+    const openSurface = vi.fn((_input: SurfaceOpenInput) => "surface-shell");
     const layout = {
-      state: {
-        surfaces: {},
-        floating: [],
-        regions: { right: { mode: "closed", tree: null } },
-      },
-      openFloatingSurface,
-      focusFloatingSurface: vi.fn(),
+      state: createDefaultLayout(createIdFactory()),
+      openSurface,
       focusSurface: vi.fn(),
     } as unknown as LayoutPort;
 
-    openFloatingShell(layout, { cwd: "/home/u/Projects/acme" });
-    const input = openFloatingSurface.mock.calls[0]![0];
+    const options = { cwd: "/home/u/Projects/acme" };
+    expect(openOperatorShellDrawer(layout, options)).toEqual({
+      surfaceId: "surface-shell", endpointId: "local-shell:/home/u/Projects/acme",
+    });
+    const input = openSurface.mock.calls[0]![0];
     expect(input.kind).toBe("terminal");
+    expect(input.regionAffinity).toBe("bottom");
+    expect(input.placement).toBe("split");
     expect(input.params?.contributionId).toBeUndefined();
     expect(input.terminalBinding?.endpoint).toMatchObject({
       providerId: "lens.plugins.local.terminal",
       endpointId: "local-shell:/home/u/Projects/acme",
-      metadata: { cwd: "/home/u/Projects/acme" },
+      metadata: { cwd: "/home/u/Projects/acme", operatorDrawer: true },
     });
 
-    const surface = asSurface(input, "float-1");
-    const opened = {
-      ...layout,
-      state: {
-        surfaces: { "float-1": surface },
-        floating: [{ id: "overlay-1", ref: { surfaceId: "float-1" } }],
-        regions: { right: { mode: "closed", tree: null } },
+    const surface = asSurface(input);
+    const opened: LayoutPort = { ...layout, state: {
+      ...layout.state,
+      surfaces: { ...layout.state.surfaces, [surface.id]: surface },
+      regions: {
+        ...layout.state.regions,
+        bottom: { ...layout.state.regions.bottom, mode: "open",
+          tree: { type: "leaf", id: "shell-leaf", surfaceId: surface.id } },
       },
-    } as unknown as LayoutPort;
-    expect(isShellSurfaceOpen(opened)).toBe(true);
+    } };
+    expect(isOperatorShellDrawerOpen(opened, options)).toBe(true);
+    expect(isOperatorShellDrawerOpen(opened, { cwd: "/another-project" })).toBe(false);
 
     expect(mountSurface(surface)).toBe(terminalPaneContribution);
     await waitFor(() =>
@@ -374,17 +375,18 @@ describe("T-970 Shell tab is a live PTY", () => {
     await waitFor(() => expect(mocks.getProject).toHaveBeenCalledWith("p1"));
     expect(button.disabled).toBe(true);
     fireEvent.click(button);
-    expect(mocks.openFloatingSurface).not.toHaveBeenCalled();
+    expect(mocks.openSurface).not.toHaveBeenCalled();
 
     await release(["/home/u/Projects/acme"]);
     await waitFor(() => expect(button.disabled).toBe(false));
     fireEvent.click(button);
-    expect(mocks.openFloatingSurface).toHaveBeenCalledTimes(1);
-    const input = mocks.openFloatingSurface.mock.calls[0]![0] as SurfaceOpenInput;
+    expect(mocks.openSurface).toHaveBeenCalledTimes(1);
+    const input = mocks.openSurface.mock.calls[0]![0] as SurfaceOpenInput;
     expect(input.kind).toBe("terminal");
+    expect(input.regionAffinity).toBe("bottom");
     expect(input.terminalBinding?.endpoint).toMatchObject({
       endpointId: "local-shell:/home/u/Projects/acme",
-      metadata: { cwd: "/home/u/Projects/acme" },
+      metadata: { cwd: "/home/u/Projects/acme", operatorDrawer: true },
     });
   });
 

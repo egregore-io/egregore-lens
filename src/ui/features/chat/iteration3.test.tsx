@@ -211,7 +211,7 @@ describe("Iteration 3 header centered seat and floating Shell (A-020..A-031, B-1
     expect(screen.queryByTestId("centered-pair")).toBeNull();
   });
 
-  // Retired (T-970): openFloatingShell no longer opens the old Shell view (a
+  // Retired (T-970): the Shell opener no longer opens the old Shell view (a
   // static prompt with no PTY). It opens the real local terminal; covered by
   // src/ui/terminal/localShell.t970.test.tsx.
 

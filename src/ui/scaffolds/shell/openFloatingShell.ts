@@ -1,65 +1,106 @@
 import type { LayoutPort } from "@/ports";
-import { surfaceIdsInTree, type SurfaceInstance } from "@/ui/workbench/protocol";
-import { isLocalShellSurface, localShellOpenInput } from "@/ui/terminal/localShell";
+import { isSlotStateAllowed } from "@/stores/workbench/layout";
+import {
+  findSurfaceRegion,
+  regionHoldsExclusiveSurface,
+  surfaceIdsInTree,
+  type SurfaceInstance,
+} from "@/ui/workbench/protocol";
+import {
+  isLocalShellSurface,
+  localShellOpenInput,
+  localShellTerminalBinding,
+} from "@/ui/terminal/localShell";
 
-function isShellSurface(surface: SurfaceInstance | undefined): boolean {
-  if (!surface) return false;
-  return (
-    isLocalShellSurface(surface) ||
-    surface.kind === "shell" ||
-    surface.params?.contributionId === "shell"
-  );
+type ShellDrawerOptions = { cwd?: string | null };
+type OperatorShellDrawer = { surfaceId: string; endpointId: string };
+
+function isSameShell(surface: SurfaceInstance | undefined, endpointId: string): boolean {
+  return isLocalShellSurface(surface) && surface?.terminalBinding?.endpoint.endpointId === endpointId;
 }
 
-/** True when the user's own Shell is open in a floating window or docked in the right rail. */
-export function isShellSurfaceOpen(layout: LayoutPort): boolean {
-  const { surfaces, floating, regions } = layout.state;
-  if (floating.some((overlay) => isShellSurface(surfaces[overlay.ref.surfaceId]))) {
-    return true;
-  }
-  if (regions.right.mode === "open" && regions.right.tree) {
-    return surfaceIdsInTree(regions.right.tree).some((id) => isShellSurface(surfaces[id]));
-  }
-  return false;
+/** The old bottom-region default is a scaffold view, not an operator PTY.
+ * A Coding Mode owner is a real companion and must never be replaced here. */
+function isLegacyDrawerPlaceholder(surface: SurfaceInstance | undefined): boolean {
+  return surface?.kind === "shell" &&
+    surface.regionAffinity === "bottom" &&
+    !surface.companionOf &&
+    surface.closePolicy !== "locked" &&
+    surface.regionClaim !== "exclusive";
 }
 
-/**
- * v23 A-028 / A-029: open (or focus) the user's own local Shell as a modeless
- * floating window by default, distinct from attaching to an agent's terminal.
- */
-export function openFloatingShell(
+/** True only for the requested user Shell when it is actually in the open drawer. */
+export function isOperatorShellDrawerOpen(
   layout: LayoutPort,
-  options: { cwd?: string | null; title?: string } = {},
-): string {
-  const input = localShellOpenInput(options);
-  const endpointId = input.terminalBinding?.endpoint.endpointId;
-  const sameShell = (surface: SurfaceInstance | undefined) =>
-    isLocalShellSurface(surface) &&
-    surface?.terminalBinding?.endpoint.endpointId === endpointId;
-  const { surfaces, floating, regions } = layout.state;
-  const existingFloat = floating.find((overlay) => sameShell(surfaces[overlay.ref.surfaceId]));
-  if (existingFloat) {
-    layout.focusFloatingSurface(existingFloat.id);
-    return existingFloat.ref.surfaceId;
+  options: ShellDrawerOptions = {},
+): boolean {
+  const { surfaces, regions } = layout.state;
+  const endpointId = localShellTerminalBinding(options.cwd).endpoint.endpointId;
+  return regions.bottom.mode === "open" &&
+    surfaceIdsInTree(regions.bottom.tree).some((id) => isSameShell(surfaces[id], endpointId));
+}
+
+/** Reveal the user's real Shell in World's existing bottom drawer. Moves preserve
+ * the surface and exact endpoint; repeat opens never allocate another pane. */
+export function openOperatorShellDrawer(
+  layout: LayoutPort,
+  options: ShellDrawerOptions = {},
+): OperatorShellDrawer | null {
+  if (!isSlotStateAllowed("bottom", true)) return null;
+  const readState = () => layout.getState?.() ?? layout.state;
+  const initial = readState();
+  const bottomTree = initial.regions.bottom.tree ?? initial.regions.bottom.previousTree ?? null;
+  if (regionHoldsExclusiveSurface(initial.surfaces, bottomTree)) return null;
+
+  const input = localShellOpenInput({ ...options, operatorDrawer: true });
+  const endpointId = input.terminalBinding!.endpoint.endpointId;
+  const isExact = (id: string) => isSameShell(initial.surfaces[id], endpointId);
+  const bottomIds = surfaceIdsInTree(bottomTree);
+  const existingBottom = bottomIds.find((id) =>
+    isExact(id) && initial.surfaces[id]?.regionAffinity === "bottom" &&
+    !initial.floating.some((overlay) => overlay.ref.surfaceId === id)
+  );
+  const placeholder = bottomIds.find((id) => isLegacyDrawerPlaceholder(initial.surfaces[id]));
+  const matchingFloat = initial.floating.find((overlay) => isExact(overlay.ref.surfaceId));
+  const right = initial.regions.right;
+  const matchingRight = surfaceIdsInTree(right.tree ?? right.previousTree ?? null).find(isExact);
+  const reusableId = existingBottom ?? matchingFloat?.ref.surfaceId ?? matchingRight;
+
+  // Do not duplicate an endpoint already placed explicitly in the center or
+  // rip the user's terminal out of that view.
+  if (!reusableId && surfaceIdsInTree(initial.regions.main.tree).some(isExact)) return null;
+  if (initial.maximized && initial.maximized.surfaceId !== reusableId) {
+    layout.restoreMaximizedSurface();
   }
 
-  if (regions.right.mode === "open" && regions.right.tree) {
-    const rightId = surfaceIdsInTree(regions.right.tree).find((id) => sameShell(surfaces[id]));
-    if (rightId) {
-      layout.focusSurface(rightId);
-      return rightId;
+  let surfaceId: string;
+  if (reusableId) {
+    if (!existingBottom) {
+      if (matchingFloat) layout.dockFloatingSurface(matchingFloat.id, "bottom");
+      else layout.moveSurface(reusableId, "bottom");
+      if (findSurfaceRegion(readState(), reusableId) !== "bottom") return null;
     }
+    // Exact-ID reopen reveals a parked drawer and updates the marker without
+    // changing the pane or restarting the existing endpoint's connection.
+    surfaceId = layout.openSurface({ ...input, surfaceId: reusableId });
+    if (surfaceId === reusableId && placeholder && placeholder !== reusableId) {
+      layout.closeSurface(placeholder);
+    }
+  } else if (placeholder) {
+    layout.openRegion("bottom");
+    // Upgrade the legacy Shell leaf itself; adjacent Logs or other panes stay.
+    surfaceId = layout.convertSurface(placeholder, input);
+    if (surfaceId) layout.focusSurface(surfaceId);
+  } else {
+    surfaceId = layout.openSurface({ ...input, placement: "split" });
   }
 
-  // v23 B-115: open the floating Shell in the lower part of the pane above the
-  // composer, clear of the pane header and its own trigger; still draggable.
-  const vw = typeof window !== "undefined" && window.innerWidth > 0 ? window.innerWidth : 1280;
-  const vh = typeof window !== "undefined" && window.innerHeight > 0 ? window.innerHeight : 800;
-  const width = Math.min(520, Math.max(320, vw - 140));
-  const height = Math.min(280, Math.max(190, Math.round(vh * 0.34)));
-  const x = Math.max(84, Math.round((vw - width) / 2));
-  const y = Math.max(96, vh - height - 210);
-  // T-970: a real PTY running the user's login shell in the project folder,
-  // rendered by the same TerminalPane as agent terminals.
-  return layout.openFloatingSurface(input, { x, y, width, height });
+  if (!surfaceId) return null;
+  const confirmed = layout.getState?.();
+  if (confirmed && (
+    confirmed.regions.bottom.mode !== "open" ||
+    findSurfaceRegion(confirmed, surfaceId) !== "bottom" ||
+    !isSameShell(confirmed.surfaces[surfaceId], endpointId)
+  )) return null;
+  return { surfaceId, endpointId };
 }

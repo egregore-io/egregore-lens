@@ -21,6 +21,7 @@ export const LOCAL_SHELL_TITLE = "Shell";
 export function localShellTerminalBinding(
   cwd?: string | null,
   title: string = LOCAL_SHELL_TITLE,
+  options: { operatorDrawer?: true } = {},
 ): TerminalPaneBinding {
   const folder = cwd?.trim() || null;
   return {
@@ -32,7 +33,12 @@ export function localShellTerminalBinding(
       title,
       writable: true,
       resizePty: true,
-      ...(folder ? { metadata: { cwd: folder } } : {}),
+      ...(folder || options.operatorDrawer ? {
+        metadata: {
+          ...(folder ? { cwd: folder } : {}),
+          ...(options.operatorDrawer ? { operatorDrawer: true } : {}),
+        },
+      } : {}),
     },
   };
 }
@@ -53,14 +59,14 @@ export function isLocalShellSurface(surface: SurfaceInstance | undefined): boole
 }
 
 export function localShellOpenInput(
-  options: { cwd?: string | null; title?: string } = {},
+  options: { cwd?: string | null; title?: string; operatorDrawer?: true } = {},
 ): SurfaceOpenInput {
   const title = options.title ?? LOCAL_SHELL_TITLE;
   return {
     kind: "terminal",
     title,
-    regionAffinity: "right",
-    terminalBinding: localShellTerminalBinding(options.cwd, title),
+    regionAffinity: options.operatorDrawer ? "bottom" : "right",
+    terminalBinding: localShellTerminalBinding(options.cwd, title, options),
   };
 }
 

@@ -32,7 +32,7 @@ import { Identicon } from "@/ui/design/primitives";
 import { ModalDialog } from "@/ui/design/patterns/frames";
 import { registerModalEscapeDismissal } from "@/ui/workbench/overlays/escapeCoordinator";
 import { useLayoutPortOptional } from "@/stores/workbench/layout";
-import { isShellSurfaceOpen, openFloatingShell } from "@/ui/scaffolds/shell/openFloatingShell";
+import { isOperatorShellDrawerOpen, openOperatorShellDrawer } from "@/ui/scaffolds/shell/openFloatingShell";
 import { LOCAL_SHELL_CWD_PENDING_REASON, useLocalShellCwd } from "@/ui/terminal/useLocalShellCwd";
 import { PresentationMarkView } from "@/ui/workbench/chrome/header/PresentationMark";
 import {
@@ -602,16 +602,17 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
     : false;
 
   const layout = useLayoutPortOptional();
-  const shellOpen = layout ? isShellSurfaceOpen(layout) : false;
   // T-970: the user's own shell starts in the project folder, never the
   // agent's runtime cwd (~/.nexus/agents/<agent>/sessions/<s>).
   // While the folder is being read the button waits (opening now would pin a
   // home shell for good: one shell per folder).
   const shellCwd = useLocalShellCwd();
+  const shellOpen = Boolean(layout && shellCwd.status === "ready" &&
+    isOperatorShellDrawerOpen(layout, { cwd: shellCwd.cwd }));
   const shellWaiting = shellCwd.status === "pending";
   const onOpenShell = useCallback(() => {
     if (!layout || shellCwd.status === "pending") return;
-    openFloatingShell(layout, { cwd: shellCwd.cwd });
+    openOperatorShellDrawer(layout, { cwd: shellCwd.cwd });
   }, [layout, shellCwd]);
 
   const onInterrupt = useCallback(() => {

@@ -24,6 +24,7 @@ export {
   resolveAutoPickTarget,
   resolveOwnerTarget,
   useFileOwnership,
+  fileOwnerForTarget,
   type FileLastWriterHint,
   type FileOwnerAutoPickCandidate,
   type FileOwnershipController,

@@ -206,9 +206,10 @@ function namesOf(targets: readonly CommentDeliveryTarget[]): string {
 export function CommentThreads(props: CommentThreadsProps) {
   const targets = props.delivery?.targets;
   const linked = useMemo<CommentLinkedAgents | null>(() => {
-    const projects = new Set((targets ?? []).map((target) => target.recipient.projectId));
+    const projectTargets = (targets ?? []).filter((target) => !target.direct);
+    const projects = new Set(projectTargets.map((target) => target.recipient.projectId));
     if (projects.size !== 1) return null;
-    return { projectId: [...projects][0]!, agents: (targets ?? []).map((target) => target.recipient) };
+    return { projectId: [...projects][0]!, agents: projectTargets.map((target) => target.recipient) };
   }, [targets]);
   return (
     <CommentMarksProvider value={props.marks ?? false}>
@@ -546,6 +547,14 @@ function CommentThreadsPanel({
     const choice = choices[key];
     const chooseAgain: Decision = { targets: undefined, note: CHOOSE_AGAIN, registers: false };
     if (!deliveryOn) return SAVE_ONLY;
+    if (delivery.fileOwnerOnly) {
+      if (choice?.length === 0) return SAVE_ONLY;
+      if (delivery.loading) return WAITING;
+      const owner = targets[0];
+      return owner?.direct
+        ? { targets: [owner], note: null, registers: false }
+        : SAVE_ONLY;
+    }
     if (!choice) return defaultDecision(delivery, entry);
     if (choice.length === 0) return SAVE_ONLY;
     if (delivery.loading) return WAITING;
@@ -595,7 +604,7 @@ function CommentThreadsPanel({
   // offered again as a chip (it is the recipient control's face: one agent
   // shown once, never twice).
   const suggestionsOf = (entry: CommentThreadState, chosen: ComposerTarget): Suggestion[] => {
-    if (!entry.membershipKnown || entry.recipientsError) return [];
+    if (delivery?.fileOwnerOnly || !entry.membershipKnown || entry.recipientsError) return [];
     const taken = new Set([
       ...membersOf(entry).map((member) => member.target.linkId),
       ...(chosen ?? []).map((target) => target.linkId),
@@ -672,7 +681,7 @@ function CommentThreadsPanel({
   // pending membership keeps the mention in the text and the chip says
   // nobody is notified.
   const mentionsFor = (key: string, decision: Decision, entry: CommentThreadState | null): CommentMentionControl | null => {
-    if (!deliveryOn || !targets.length) return null;
+    if (!deliveryOn || delivery.fileOwnerOnly || !targets.length) return null;
     const projectManager = delivery.projectManagerLinkId ?? null;
     const unknown = Boolean(entry && (!entry.membershipKnown || entry.recipientsError));
     const memberIds = entry && !unknown && entry.recipients.length > 0
@@ -738,11 +747,11 @@ function CommentThreadsPanel({
     // new thread or one with no recipient, any linked agent (it joins).
     // While who the thread goes to is not known, there is no one to pick, and
     // the list says why (never "no one").
-    const unknownMembers = Boolean(entry && (!entry.membershipKnown || entry.recipientsError));
-    const members = !entry ? null
+    const unknownMembers = Boolean(!delivery.fileOwnerOnly && entry && (!entry.membershipKnown || entry.recipientsError));
+    const members = !entry || delivery.fileOwnerOnly ? null
       : unknownMembers ? []
         : entry.recipients.length > 0 ? membersOf(entry).map((member) => member.target) : null;
-    const membersNote = !entry ? null
+    const membersNote = !entry || delivery.fileOwnerOnly ? null
       : entry.recipientsError ? MEMBERS_FAILED
         : !entry.membershipKnown ? MEMBERS_PENDING
           : members && members.length === 0 ? NOT_LINKED_HERE : null;
@@ -774,8 +783,8 @@ function CommentThreadsPanel({
           projectManagerLinkId={delivery?.projectManagerLinkId ?? null}
           value={value}
           onChange={choose}
-          onAdd={entry ? (target) => addToThread(entry, target) : undefined}
-          addBusy={entry ? !entry.membershipKnown : false}
+          onAdd={entry && !delivery.fileOwnerOnly ? (target) => addToThread(entry, target) : undefined}
+          addBusy={entry && !delivery.fileOwnerOnly ? !entry.membershipKnown : false}
         />
       </>
     );
@@ -791,7 +800,7 @@ function CommentThreadsPanel({
             groupLabel={chosen && chosen.length > 1 ? namesOf(chosen) : null}
             onChange={(linkId) => choose(linkId ? [linkId] : [])}
           />
-          <Popover>
+          {!delivery.fileOwnerOnly ? <Popover>
             <PopoverTrigger asChild>
               <Button
                 variant="ghost"
@@ -804,7 +813,7 @@ function CommentThreadsPanel({
               </Button>
             </PopoverTrigger>
             <PopoverContent align="start" aria-label="Thread recipients">{audience}</PopoverContent>
-          </Popover>
+          </Popover> : null}
         </>
       );
     }

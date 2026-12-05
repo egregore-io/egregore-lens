@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useSyncExternalStore, type RefObject } from "react";
 import { Compartment, EditorState, Text, Transaction, type Extension } from "@codemirror/state";
 import { openSearchPanel } from "@codemirror/search";
 import { defaultKeymap, history, historyKeymap, undo, undoDepth } from "@codemirror/commands";
@@ -68,6 +68,7 @@ export default function CodeMirrorViewer({
   onUndoReady,
   onSave,
   onVimWrite,
+  focusFrom,
   path,
   lineComments,
   onLineRangeComment,
@@ -76,6 +77,8 @@ export default function CodeMirrorViewer({
   editable?: boolean;
   savePending?: boolean;
   dirty?: boolean;
+  /** Transfer focus when editing opens, only if the initiating control still has it. */
+  focusFrom?: RefObject<HTMLElement | null>;
   onChange?: (contents: string) => void;
   onClose?: (force?: boolean) => void;
   onCursorChange?: (position: { line: number; column: number }) => void;
@@ -360,10 +363,15 @@ export default function CodeMirrorViewer({
   }, [languageId, lineComments, path]);
 
   useEffect(() => {
-    viewRef.current?.dispatch({
+    const view = viewRef.current;
+    view?.dispatch({
       effects: editableCompartment.reconfigure(bufferAccess(path, editable, savePending)),
     });
-  }, [editable, editableCompartment, path, savePending]);
+    if (view && editable && !savePending) {
+      const trigger = focusFrom?.current;
+      if (trigger && trigger.ownerDocument.activeElement === trigger) view.focus();
+    }
+  }, [editable, editableCompartment, focusFrom, path, savePending]);
 
   return (
     <>

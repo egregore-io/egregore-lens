@@ -2,6 +2,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { randomUUID } = require("node:crypto");
+const { createOperatorDrawerControl } = require("./operatorDrawerControl.cjs");
 
 /**
  * Lens main owns the user's local shells (shell B, T-975 §5/§6).
@@ -20,6 +21,8 @@ const MAX_GEOMETRY = 1000;
 
 const USER_SHELL_PROFILE = "user-shell";
 const USER_SHELL_IMPORT_PROFILE = "user-shell-import";
+const OPERATOR_RUN_PREFIX = "local-run:";
+const DRAWER_RUN_DIALECTS = new Set(["bash", "zsh", "sh", "shell"]);
 
 /** Names copied from Lens main's desktop environment into shell B (T-975 §5, D3). */
 const SHELL_ENV_ALLOWED_NAMES = new Set([
@@ -73,6 +76,8 @@ function createTerminalPtyHost(options = {}) {
   const maxRingBytes = positiveInteger(options.maxRingBytes) ?? DEFAULT_RING_BYTES;
   const system = { ...defaultSystem(), ...(options.system ?? {}) };
   const sessions = new Map();
+  const runPlans = new WeakSet();
+  const createDrawerControl = options.createDrawerControl ?? createOperatorDrawerControl;
 
   /**
    * Attach `ownerId` to `endpointId`, creating the endpoint from `profile` when it does not
@@ -82,6 +87,9 @@ function createTerminalPtyHost(options = {}) {
   function attach(input) {
     const ownerId = normalizeOwnerId(input?.ownerId);
     const endpointId = normalizeEndpointId(input?.endpointId);
+    if (endpointId.startsWith(OPERATOR_RUN_PREFIX)) {
+      throw new TerminalAccessError("This old Run pane is retired. Open your Shell drawer instead.");
+    }
     // Every attach, warm or cold, must name a supported profile before any handle or replay.
     const profile = assertSupportedProfile(input?.profile);
     let session = sessions.get(endpointId);
@@ -93,23 +101,97 @@ function createTerminalPtyHost(options = {}) {
     }
     if (!session) {
       const spawnPlan = resolveProfile(profile, input, system);
-      ptyFactory ??= loadNodePty();
-      session = createSession({
-        endpointId,
-        ownerId,
-        profile,
-        spawnPlan,
-        cols: boundedGeometry(input?.cols) ?? DEFAULT_COLS,
-        rows: boundedGeometry(input?.rows) ?? DEFAULT_ROWS,
-        maxRingBytes,
-        ptyFactory,
-        remove: () => {
-          if (sessions.get(endpointId) === session) sessions.delete(endpointId);
-        },
-      });
+      const drawer =
+        input?.operatorDrawer === true &&
+        isOperatorShellEndpoint(endpointId) &&
+        path.basename(spawnPlan.env.SHELL) === "zsh";
+      const control = drawer ? createDrawerControl(spawnPlan) : null;
+      try {
+        ptyFactory ??= loadNodePty();
+        session = createSession({
+          endpointId,
+          ownerId,
+          profile,
+          spawnPlan: control ? { ...spawnPlan, env: control.env } : spawnPlan,
+          control,
+          cols: boundedGeometry(input?.cols) ?? DEFAULT_COLS,
+          rows: boundedGeometry(input?.rows) ?? DEFAULT_ROWS,
+          maxRingBytes,
+          ptyFactory,
+          remove: () => {
+            if (sessions.get(endpointId) === session) sessions.delete(endpointId);
+          },
+        });
+      } catch (error) {
+        control?.close();
+        throw error;
+      }
       sessions.set(endpointId, session);
     }
     return session.attach({ attachId: input.attachId, onFrame: input.onFrame });
+  }
+
+  function operatorSession(endpointId, ownerId) {
+    const id = normalizeEndpointId(endpointId);
+    if (!isOperatorShellEndpoint(id)) {
+      throw new TerminalAccessError("Run is limited to your local Shell drawer.");
+    }
+    const session = sessions.get(id);
+    if (session && session.ownerId !== ownerId) {
+      throw new TerminalAccessError("Your Shell drawer belongs to another window.");
+    }
+    return session;
+  }
+
+  function operatorDrawerState(endpointId, ownerId) {
+    const session = operatorSession(endpointId, ownerId);
+    return session ? session.control?.state() ?? "unsupported" : "starting";
+  }
+
+  // Not an IPC profile. The plan stays in main and points at the exact
+  // top-level prompt that reported the current directory, not the startup cwd.
+  function prepareOperatorRun(input, ownerId) {
+    const command = input?.command;
+    if (
+      typeof command !== "string" || !command.trim() ||
+      Buffer.byteLength(command) > 2048 ||
+      command.split("\n").length > 16 ||
+      command.split("\n").some((line) => line.length > 120) ||
+      /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/u.test(command.replace(/[\n\t]/g, ""))
+    ) {
+      throw new TerminalAccessError("Run requires a readable shell block (at most 16 lines and 2 KB).");
+    }
+    const language = input.language;
+    if (!DRAWER_RUN_DIALECTS.has(language)) {
+      throw new TerminalAccessError("This shell language is not supported for Run.");
+    }
+    const session = operatorSession(input.endpointId, ownerId);
+    const prompt = session?.control?.ready();
+    if (!prompt) throw new TerminalAccessError("Your Shell needs an empty prompt before Run.");
+    const dialect = language === "shell" ? "zsh" : language;
+    // These are the only child interpreters the zsh widget may choose.
+    if (dialect === "bash") resolveLoginShell("/usr/bin/bash", system);
+    if (dialect === "sh") resolveLoginShell("/bin/sh", system);
+    const plan = Object.freeze({
+      cwd: prompt.cwd,
+      command,
+      dialect,
+      prompt,
+      session,
+      endpointId: input.endpointId,
+      ownerId,
+    });
+    runPlans.add(plan);
+    return plan;
+  }
+
+  function stageApprovedRun(plan) {
+    if (!runPlans.delete(plan) || operatorSession(plan.endpointId, plan.ownerId) !== plan.session) {
+      throw new TerminalAccessError("Your Shell changed. Confirm the command again.");
+    }
+    if (plan.dialect === "bash") resolveLoginShell("/usr/bin/bash", system);
+    if (plan.dialect === "sh") resolveLoginShell("/bin/sh", system);
+    return plan.session.control.stage(plan.prompt, plan.dialect, plan.command);
   }
 
   /** Close an endpoint; only its owner may. Unknown endpoints are a no-op. */
@@ -133,13 +215,16 @@ function createTerminalPtyHost(options = {}) {
 
   return {
     attach,
+    operatorDrawerState,
+    prepareOperatorRun,
+    stageApprovedRun,
     close,
     closeOwnedBy,
     sessionCount: () => sessions.size,
   };
 }
 
-function createSession({ endpointId, ownerId, profile, spawnPlan, cols, rows, maxRingBytes, ptyFactory, remove }) {
+function createSession({ endpointId, ownerId, profile, spawnPlan, control, cols, rows, maxRingBytes, ptyFactory, remove }) {
   const attachers = new Map();
   const ring = [];
   let ringBytes = 0;
@@ -156,6 +241,7 @@ function createSession({ endpointId, ownerId, profile, spawnPlan, cols, rows, ma
     pty.onData((data) => emitOutput(String(data))),
     pty.onExit((event) => {
       closed = true;
+      control?.close();
       emitFrame({
         endpointId,
         kind: "exit",
@@ -169,11 +255,13 @@ function createSession({ endpointId, ownerId, profile, spawnPlan, cols, rows, ma
   function emitOutput(data) {
     seq += 1;
     const frame = { endpointId, kind: "output", seq, data };
-    ring.push(frame);
-    ringBytes += Buffer.byteLength(data);
-    while (ringBytes > maxRingBytes && ring.length > 0) {
-      const removed = ring.shift();
-      ringBytes -= Buffer.byteLength(removed.data);
+    if (maxRingBytes > 0) {
+      ring.push(frame);
+      ringBytes += Buffer.byteLength(data);
+      while (ringBytes > maxRingBytes && ring.length > 0) {
+        const removed = ring.shift();
+        ringBytes -= Buffer.byteLength(removed.data);
+      }
     }
     emitFrame(frame);
   }
@@ -196,6 +284,7 @@ function createSession({ endpointId, ownerId, profile, spawnPlan, cols, rows, ma
       ownerId,
       write(data) {
         if (detached || closed || typeof data !== "string") return;
+        if (data) control?.noteInput();
         pty.write(data);
       },
       resize(nextCols, nextRows) {
@@ -216,13 +305,18 @@ function createSession({ endpointId, ownerId, profile, spawnPlan, cols, rows, ma
   function close() {
     if (closed) return;
     closed = true;
+    control?.close();
     for (const disposable of disposables) disposable?.dispose?.();
     attachers.clear();
     pty.kill();
     remove();
   }
 
-  return { attach, close, ownerId, profile };
+  return { attach, close, ownerId, profile, control };
+}
+
+function isOperatorShellEndpoint(id) {
+  return id === "local-shell" || id.startsWith("local-shell:");
 }
 
 // ---------------------------------------------------------------------------------------
@@ -432,6 +526,7 @@ module.exports = {
   TerminalAccessError,
   USER_SHELL_PROFILE,
   USER_SHELL_IMPORT_PROFILE,
+  OPERATOR_RUN_PREFIX,
   buildUserShellEnv,
   parseEtcShells,
 };

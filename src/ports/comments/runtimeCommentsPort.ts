@@ -40,6 +40,7 @@ import {
   type CommentFileLocationView,
   type CommentFileOwnershipView,
   type CommentFileOwnerView,
+  type CommentFileOwnerEndpoint,
   type CommentFileUnsentItemView,
   type CommentProvenance,
   type CommentReceiptInputView,
@@ -300,6 +301,7 @@ export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringC
           expectedWire(options?.expectedMembership),
           linksWire(options?.expectedLinks),
           options?.forBatch,
+          ...(options?.fileOwner ? [fileOwnerEndpointWire(options.fileOwner)] as const : []),
         );
         return {
           entryId: result.entry_id,
@@ -569,11 +571,17 @@ function fileChangeView(change: CommentFileChange): CommentFileChangeView {
   };
 }
 
+function fileOwnerEndpointWire(endpoint: CommentFileOwnerEndpoint) {
+  return { provider_id: endpoint.providerId, gateway_url: endpoint.gatewayUrl,
+    agent_id: endpoint.agentId, node: endpoint.node };
+}
+
 function fileOwnerWire(owner: CommentFileOwnerView): CommentFileOwner {
   return {
     kind: owner.kind,
     id: owner.id,
     label: owner.label,
+    ...(owner.direct ? { direct: fileOwnerEndpointWire(owner.direct) } : {}),
     recipient: owner.recipient
       ? {
           project_id: owner.recipient.projectId,
@@ -591,6 +599,12 @@ function fileOwnershipView(result: CommentFileOwnerResult): CommentFileOwnership
         kind: result.owner.kind === "human" ? ("human" as const) : ("agent" as const),
         id: result.owner.id,
         label: result.owner.label,
+        ...(result.owner.direct ? { direct: {
+          providerId: result.owner.direct.provider_id,
+          gatewayUrl: result.owner.direct.gateway_url,
+          agentId: result.owner.direct.agent_id,
+          node: result.owner.direct.node ?? null,
+        } } : {}),
         recipient: result.owner.recipient
           ? {
               projectId: result.owner.recipient.project_id,

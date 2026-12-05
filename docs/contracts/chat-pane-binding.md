@@ -80,6 +80,24 @@ const nexusAgentBinding: ChatPaneBinding = {
 
 `target` is durable carrier data. It must be a plain, acyclic object whose property values are JSON-compatible: strings, finite numbers, booleans, null, arrays, and plain objects only. Functions, symbols, class instances, Dates, Maps, Sets, cyclic graphs, `undefined`, and values that would be dropped or changed by JSON serialization are invalid. Core validates this shape generically, before dedupe, hashing, persistence, or native-boundary serialization, and rejects invalid bindings fail-closed.
 
+### Whole-message actions (T-1022)
+
+A writable chat declares its whole-message action with
+`ChatIdentityContract.messageAction`. Omit it for the default Quote
+(regular, agent and direct chats); channel adapters declare Reply
+explicitly. Flat row presentation does not identify a channel. Each row
+offers at most the declared action, independently of Copy and per-item
+answers. Read-only chats do not acquire an action from a row renderer.
+
+Quote attaches the message text to the existing composer tray without
+changing the draft. Channel Reply keeps the exact producer message ID in
+the existing `Replying to …, message …:` Markdown anchor. It does not create
+a separate server-side thread. Both actions are bound to the exact source
+visit when the chat supplies a source witness: retained rows on a
+replacement Gateway cannot contribute, and an outgoing message carrying a
+quote or a reply is fenced to that source. Previously sent quotes and replies
+still render on every surface.
+
 ## 1. Resolver id law
 
 - Built-in Egregore resolvers use `egregore.*`, including `egregore.session` and `egregore.agent`.

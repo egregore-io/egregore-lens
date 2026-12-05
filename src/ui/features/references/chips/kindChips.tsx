@@ -16,6 +16,7 @@ import { resolveJobRole, useJobRoles } from "@/stores/workbench/appChrome/jobRol
 import { openTicketAnywhere } from "@/plugin/ticketOpenDoor";
 import { openTaskTab } from "@/plugin/taskDiscussionSideOpen";
 import { toast } from "@/stores/toasts";
+import { ChatFileOpenContext, openChatFileInRail } from "@/ui/workbench/routing/openChatFile";
 import { ticketStage, ticketStatusLabel } from "./ticketStatus";
 import {
   openReference,
@@ -320,7 +321,7 @@ const EMPTY_CANDIDATES: readonly string[] = [];
 
 /**
  * A local file: its name (and telling folder), a type mark, `:line` when one
- * is named; dashed when nothing is at the path now. Opens in Files.
+ * is named; dashed when nothing is at the path now.
  */
 export function FileChip({
   path,
@@ -348,6 +349,7 @@ export function FileChip({
   onClick?: (event: MouseEvent<HTMLAnchorElement>) => void;
 }) {
   const projectId = useReferenceScope()?.projectId ?? null;
+  const fromChat = useContext(ChatFileOpenContext);
   const runtime = useLensRuntimeOptional();
   const visit = lensRuntimeVisitFor(runtime);
   const activation = useChipActivation();
@@ -414,7 +416,8 @@ export function FileChip({
       activation.engage();
       return;
     }
-    openFileInApp(effectivePath);
+    if (fromChat) openChatFileInRail(effectivePath);
+    else openFileInApp(effectivePath);
   };
   return (
     <>
@@ -436,7 +439,7 @@ export function FileChip({
           source={
             missing || unresolvedCandidates
               ? null
-              : { kind: "file", path: effectivePath, ...(line ? { line } : {}) }
+              : { kind: "file", path: effectivePath, ...(line ? { line } : {}), fromChat }
           }
           beforeGoToSource={() => {
             if (isCandidateResolutionStale()) {
@@ -745,6 +748,7 @@ export function PeekFor({
 }) {
   const context = useOpenContext();
   const ambientScope = useReferenceScope();
+  const fromChat = useContext(ChatFileOpenContext);
   if (ticket) {
     return (
       <ReferencePeek anchor={anchor} target={{ kind: "ticket", alias: ticket }}
@@ -765,8 +769,12 @@ export function PeekFor({
   }
   if (file) {
     const projectId = (scope ?? ambientScope)?.projectId ?? null;
+    const open = () => {
+      if (fromChat) openChatFileInRail(file.path);
+      else openFileInApp(file.path);
+    };
     return (
-      <ReferencePeek key={JSON.stringify([file.path, file.line, projectId])} anchor={anchor} target={{ kind: "file", ...file, projectId }} actions={{ open: () => openFileInApp(file.path) }} label={`${file.path} preview`}>
+      <ReferencePeek key={JSON.stringify([file.path, file.line, projectId])} anchor={anchor} target={{ kind: "file", ...file, projectId }} actions={{ open }} label={`${file.path} preview`}>
         {children}
       </ReferencePeek>
     );

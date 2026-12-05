@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
+import { createDefaultLayout, openSurface } from "@/ui/workbench/protocol";
 import {
   clearPanePickerContributionsForTest,
   registerPanePickerContribution,
@@ -16,13 +17,24 @@ import {
 
 const convertSurface = vi.fn();
 const navigationTo = vi.fn();
+let layoutState = pickerLayout();
+
+function pickerLayout() {
+  let next = 0;
+  const ids = (prefix: string) => `${prefix}-${++next}`;
+  return openSurface(createDefaultLayout(ids), {
+    kind: "picker",
+    surfaceId: "surface-picker",
+    regionAffinity: "right",
+  }, ids).state;
+}
 
 vi.mock("@/stores/workbench/layout", () => ({
-  useLayoutPort: () => ({ convertSurface }),
+  useLayoutPort: () => ({ state: layoutState, convertSurface }),
 }));
 
 vi.mock("@/stores/workbench/navigation/NavigationProvider", () => ({
-  useNavigation: () => ({ to: navigationTo }),
+  useNavigationOptional: () => ({ to: navigationTo }),
 }));
 
 describe("NewPanePicker", () => {
@@ -31,6 +43,7 @@ describe("NewPanePicker", () => {
     resetNativePanePickerContributionsForTest();
     convertSurface.mockReset();
     navigationTo.mockReset();
+    layoutState = pickerLayout();
   });
 
   afterEach(cleanup);
@@ -92,7 +105,7 @@ describe("NewPanePicker", () => {
 
     render(<NewPanePicker {...renderProps()} />);
 
-    expect(screen.getByRole("button", { name: /files/i })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^Files\b/ })).toBeTruthy();
     expect(screen.getByRole("button", { name: /terminal/i })).toBeTruthy();
     expect(screen.getByRole("button", { name: /side chat/i })).toBeTruthy();
     expect(screen.getByRole("button", { name: /notes/i })).toBeTruthy();
@@ -129,7 +142,7 @@ describe("NewPanePicker", () => {
     registerNativePanePickerContributions();
 
     render(<NewPanePicker {...renderProps({ contextScopeBinding })} />);
-    fireEvent.click(screen.getByRole("button", { name: /files/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^Files\b/ }));
 
     expect(convertSurface).toHaveBeenCalledWith(
       "surface-picker",
@@ -138,6 +151,17 @@ describe("NewPanePicker", () => {
         contextScopeBinding,
       }),
     );
+  });
+
+  it("opens the rail Editor as native Files and sends center Editor through navigation", () => {
+    registerNativePanePickerContributions();
+    render(<NewPanePicker {...renderProps()} />);
+    fireEvent.click(screen.getByTestId("newpane-editor"));
+    expect(convertSurface).toHaveBeenCalledWith("surface-picker", expect.objectContaining({
+      kind: "files", title: "Editor", regionAffinity: "right",
+    }));
+    fireEvent.click(screen.getByTestId("newpane-editor-center"));
+    expect(navigationTo).toHaveBeenCalledWith({ kind: "files" });
   });
 });
 

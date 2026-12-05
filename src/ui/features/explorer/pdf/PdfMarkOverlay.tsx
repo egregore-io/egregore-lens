@@ -166,6 +166,8 @@ export interface PdfMarkFloatingCardProps {
   targets: readonly CommentDeliveryTarget[];
   selectedLinkId: string;
   onSelectLinkId: (linkId: string) => void;
+  fileOwnerMode?: boolean;
+  ownerSaving?: boolean;
   dirty?: boolean;
   sendPhase?: PdfAiSendPhase;
   sendError?: string | null;
@@ -198,6 +200,8 @@ function PdfBesideMarkCardBody({
   targets,
   selectedLinkId,
   onSelectLinkId,
+  fileOwnerMode,
+  ownerSaving,
   dirty,
   sendPhase,
   sendError,
@@ -217,6 +221,8 @@ function PdfBesideMarkCardBody({
   targets: readonly CommentDeliveryTarget[];
   selectedLinkId: string;
   onSelectLinkId: (linkId: string) => void;
+  fileOwnerMode: boolean;
+  ownerSaving: boolean;
   dirty: boolean;
   sendPhase: PdfAiSendPhase;
   sendError: string | null;
@@ -228,26 +234,30 @@ function PdfBesideMarkCardBody({
 }) {
   const dragContext = useContext(ReviewCardDragContext);
   const [body, setBody] = useState("");
-  const [sendToAgent, setSendToAgent] = useState(false);
+  const [sendToAgent, setSendToAgent] = useState<boolean | null>(null);
   const bodyScrollRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
 
   const activeTarget = useMemo(
-    () => targets.find((t) => t.linkId === selectedLinkId) ?? targets[0] ?? null,
-    [targets, selectedLinkId],
+    () => targets.find((t) => t.linkId === selectedLinkId) ?? (fileOwnerMode ? null : targets[0] ?? null),
+    [targets, selectedLinkId, fileOwnerMode],
   );
   const mentionedTarget = useMemo(
-    () => matchMentionedTarget(body, targets),
-    [body, targets],
+    () => fileOwnerMode ? null : matchMentionedTarget(body, targets),
+    [body, targets, fileOwnerMode],
   );
-  const effectiveSendTarget = mentionedTarget ?? (sendToAgent ? activeTarget : null);
-  const isBusy = busy || sendPhase === "saving" || sendPhase === "sending";
+  const effectiveSendTarget = mentionedTarget ?? ((sendToAgent ?? fileOwnerMode) ? activeTarget : null);
+  const isBusy = ownerSaving || busy || sendPhase === "saving" || sendPhase === "sending";
   const isResolved = mark?.thread.state === "closed";
   const isReady = Boolean(mark && mark.addressed_version !== null && !isResolved);
 
   useEffect(() => {
     setBody("");
   }, [mark?.thread.id, draftAnchor?.page, draftAnchor?.x, draftAnchor?.y]);
+
+  useEffect(() => {
+    if (fileOwnerMode) setSendToAgent(null);
+  }, [fileOwnerMode, mark?.thread.id, draftAnchor?.page, draftAnchor?.x, draftAnchor?.y]);
 
   useEffect(() => {
     if (!minimized) {
@@ -424,7 +434,7 @@ function PdfBesideMarkCardBody({
                   <input
                     type="checkbox"
                     checked={Boolean(effectiveSendTarget)}
-                    disabled={isBusy || Boolean(mentionedTarget)}
+                    disabled={isBusy || Boolean(mentionedTarget) || (fileOwnerMode && !activeTarget)}
                     onChange={(e) => setSendToAgent(e.target.checked)}
                   />
                   <span>
@@ -441,6 +451,7 @@ function PdfBesideMarkCardBody({
                     value={activeTarget?.linkId ?? ""}
                     onChange={(e) => onSelectLinkId(e.target.value)}
                   >
+                    {fileOwnerMode && !activeTarget ? <option value="" disabled>Choose file owner</option> : null}
                     {targets.map((t) => (
                       <option key={t.linkId} value={t.linkId}>
                         @{t.label}
@@ -536,7 +547,7 @@ function PdfBesideMarkCardBody({
                 <input
                   type="checkbox"
                   checked={Boolean(effectiveSendTarget)}
-                  disabled={isBusy || Boolean(mentionedTarget)}
+                  disabled={isBusy || Boolean(mentionedTarget) || (fileOwnerMode && !activeTarget)}
                   onChange={(e) => setSendToAgent(e.target.checked)}
                 />
                 <span>
@@ -553,6 +564,7 @@ function PdfBesideMarkCardBody({
                   value={activeTarget?.linkId ?? ""}
                   onChange={(e) => onSelectLinkId(e.target.value)}
                 >
+                  {fileOwnerMode && !activeTarget ? <option value="" disabled>Choose file owner</option> : null}
                   {targets.map((t) => (
                     <option key={t.linkId} value={t.linkId}>
                       @{t.label}
@@ -605,6 +617,8 @@ export function PdfMarkFloatingCard({
   targets,
   selectedLinkId,
   onSelectLinkId,
+  fileOwnerMode = false,
+  ownerSaving = false,
   dirty = false,
   sendPhase = "idle",
   sendError = null,
@@ -658,6 +672,8 @@ export function PdfMarkFloatingCard({
           targets={targets}
           selectedLinkId={selectedLinkId}
           onSelectLinkId={onSelectLinkId}
+          fileOwnerMode={fileOwnerMode}
+          ownerSaving={ownerSaving}
           dirty={dirty}
           sendPhase={sendPhase}
           sendError={sendError}

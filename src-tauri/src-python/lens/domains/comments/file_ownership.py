@@ -35,6 +35,7 @@ import time
 import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 from lens import appspace
 from lens.bridge_events import emit_change
@@ -49,6 +50,7 @@ from lens.schemas import (
     CommentDeliveryBatchPrepareResult,
     CommentDeliveryBatchReceiptArgs,
     CommentFileOwner,
+    CommentFileOwnerEndpoint,
     CommentFileOwnerGetArgs,
     CommentFileOwnerResult,
     CommentFileOwnerSetArgs,
@@ -62,6 +64,8 @@ if TYPE_CHECKING:
     from pytauri import AppHandle
 
 _MOCKUP_OWNER_MAX_BYTES = 4096
+FILE_OWNER_RECIPIENT_PREFIX = "file-owner:"
+_ENDPOINT_TOKEN = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 _BATCH_MESSAGE_MAX = 20_000
 _BATCH_KEY_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 _UNSENT_LIMIT_MAX = 200
@@ -126,6 +130,62 @@ def _owner_from_handle(handle: str) -> CommentFileOwner:
     return CommentFileOwner(kind="agent", id=handle, label=handle, recipient=None)
 
 
+def normalize_file_owner_endpoint(endpoint: CommentFileOwnerEndpoint) -> CommentFileOwnerEndpoint:
+    """Validate a roster binding without reading another service or dereferencing its URL."""
+    provider = single_line_text(endpoint.provider_id, "owner provider", max_len=53, required=True)
+    if not _ENDPOINT_TOKEN.fullmatch(provider):
+        raise ValueError("Invalid file owner provider.")
+    gateway = single_line_text(endpoint.gateway_url, "owner Gateway", max_len=512, required=True)
+    try:
+        url = urlsplit(gateway)
+        port = url.port
+    except ValueError as exc:
+        raise ValueError("Invalid file owner Gateway.") from exc
+    if (
+        url.scheme not in ("http", "https") or not url.hostname or url.username is not None
+        or url.password is not None or "?" in gateway or "#" in gateway or "\\" in gateway
+        or any(char.isspace() for char in gateway) or port == 0
+    ):
+        raise ValueError("Invalid file owner Gateway.")
+    agent = single_line_text(endpoint.agent_id, "owner agent id", max_len=256, required=True)
+    node = endpoint.node
+    if node is not None:
+        node = single_line_text(node, "owner node", max_len=64, required=True).lower()
+        if not _ENDPOINT_TOKEN.fullmatch(node):
+            raise ValueError("Invalid file owner node.")
+    result = CommentFileOwnerEndpoint(provider_id=provider, gateway_url=gateway, agent_id=agent, node=node)
+    if len(_owner_target_key(result)) > 256:
+        raise ValueError("File owner target exceeds 256 characters.")
+    return result
+
+
+def _owner_target_key(endpoint: CommentFileOwnerEndpoint) -> str:
+    return json.dumps([endpoint.agent_id, endpoint.node], ensure_ascii=False, separators=(",", ":"))
+
+
+def file_owner_identity(endpoint: CommentFileOwnerEndpoint) -> tuple[str, str, str, str]:
+    """A dedicated snapshot namespace. The empty project id means no project."""
+    return (
+        "", FILE_OWNER_RECIPIENT_PREFIX + endpoint.provider_id, endpoint.gateway_url,
+        _owner_target_key(endpoint),
+    )
+
+
+def _decode_file_owner_endpoint(provider: str, gateway: str, target: str) -> CommentFileOwnerEndpoint:
+    try:
+        raw = json.loads(target)
+        if not isinstance(raw, list) or len(raw) != 2:
+            raise ValueError("invalid file owner target")
+        endpoint = normalize_file_owner_endpoint(CommentFileOwnerEndpoint(
+            provider_id=provider, gateway_url=gateway, agent_id=raw[0], node=raw[1],
+        ))
+        if file_owner_identity(endpoint)[1:] != (FILE_OWNER_RECIPIENT_PREFIX + provider, gateway, target):
+            raise ValueError("file owner endpoint is not canonical")
+        return endpoint
+    except (RuntimeError, ValueError) as exc:
+        raise RuntimeError("Invalid stored file owner endpoint.") from exc
+
+
 def _read_stored_owner(conn: Any, path: str) -> tuple[str, CommentFileOwner | None]:
     """Return ``(state, owner)`` where state is ``'missing'``, ``'cleared'``, or ``'stored'``."""
     row = conn.execute(
@@ -141,6 +201,7 @@ def _read_stored_owner(conn: Any, path: str) -> tuple[str, CommentFileOwner | No
     if str(kind) == "none":
         return "cleared", None
     recipient = None
+    direct = None
     if project_id and rec_kind and rec_source and rec_target:
         recipient = CommentRecipientIdentity(
             project_id=str(project_id),
@@ -148,6 +209,10 @@ def _read_stored_owner(conn: Any, path: str) -> tuple[str, CommentFileOwner | No
             source=str(rec_source),
             target_id=str(rec_target),
         )
+    elif project_id is None and any(value is not None for value in (rec_kind, rec_source, rec_target)):
+        if kind != "agent" or not all(isinstance(value, str) for value in (rec_kind, rec_source, rec_target)):
+            raise RuntimeError("Invalid stored file owner endpoint.")
+        direct = _decode_file_owner_endpoint(rec_kind, rec_source, rec_target)
     return (
         "stored",
         CommentFileOwner(
@@ -155,6 +220,7 @@ def _read_stored_owner(conn: Any, path: str) -> tuple[str, CommentFileOwner | No
             id=str(owner_id),
             label=str(owner_label),
             recipient=recipient,
+            direct=direct,
         ),
     )
 
@@ -167,6 +233,11 @@ def _validate_owner_input(owner: CommentFileOwner) -> CommentFileOwner:
         raise ValueError("File owner id cannot be empty.")
     owner_label = single_line_text(owner.label, "owner label", max_len=120, required=True)
     recipient = owner.recipient if owner.kind == "agent" else None
+    direct = owner.direct
+    if direct is not None:
+        if owner.kind != "agent" or owner.recipient is not None:
+            raise ValueError("A direct file owner must be an agent with no project recipient.")
+        direct = normalize_file_owner_endpoint(direct)
     if recipient is not None:
         recipient = CommentRecipientIdentity(
             project_id=single_line_text(recipient.project_id, "project_id", max_len=128, required=True),
@@ -174,7 +245,7 @@ def _validate_owner_input(owner: CommentFileOwner) -> CommentFileOwner:
             source=single_line_text(recipient.source, "recipient source", max_len=512, required=True),
             target_id=single_line_text(recipient.target_id, "recipient target_id", max_len=256, required=True),
         )
-    return CommentFileOwner(kind=owner.kind, id=owner_id, label=owner_label, recipient=recipient)
+    return CommentFileOwner(kind=owner.kind, id=owner_id, label=owner_label, recipient=recipient, direct=direct)
 
 
 def _nonempty_str(value: Any) -> str | None:
@@ -523,6 +594,8 @@ async def comment_file_owner_set_impl(
 
     with _comment_write() as conn:
         project_id = project_for_path(conn, path)
+        if owner is not None and owner.direct is not None and project_id is not None:
+            raise ValueError("A file in a project must use a project file owner.")
         if owner is None:
             # Store an explicit tombstone so clearing a legacy .mockup-owner file
             # stays unassigned on subsequent reads.
@@ -547,6 +620,7 @@ async def comment_file_owner_set_impl(
             )
         else:
             rec = owner.recipient
+            direct = owner.direct
             conn.execute(
                 """
                 INSERT INTO file_owners (
@@ -570,9 +644,9 @@ async def comment_file_owner_set_impl(
                     owner.id,
                     owner.label,
                     rec.project_id if rec else None,
-                    rec.kind if rec else None,
-                    rec.source if rec else None,
-                    rec.target_id if rec else None,
+                    rec.kind if rec else (direct.provider_id if direct else None),
+                    rec.source if rec else (direct.gateway_url if direct else None),
+                    rec.target_id if rec else (_owner_target_key(direct) if direct else None),
                     now,
                 ),
             )
@@ -786,8 +860,16 @@ async def comment_batch_prepare_impl(
         raise ValueError(f"Batch delivery cannot exceed {_UNSENT_LIMIT_MAX} comments.")
 
     recipient_label = single_line_text(body.recipient_label, "recipient_label", max_len=120, required=True)
+    direct = body.recipient.project_id == ""
+    if direct:
+        kind = body.recipient.kind
+        if not kind.startswith(FILE_OWNER_RECIPIENT_PREFIX):
+            raise ValueError("A batch without a project must use a standalone file owner.")
+        _decode_file_owner_endpoint(
+            kind.removeprefix(FILE_OWNER_RECIPIENT_PREFIX), body.recipient.source, body.recipient.target_id,
+        )
     rec = CommentRecipientIdentity(
-        project_id=single_line_text(body.recipient.project_id, "project_id", max_len=128, required=True),
+        project_id="" if direct else single_line_text(body.recipient.project_id, "project_id", max_len=128, required=True),
         kind=single_line_text(body.recipient.kind, "recipient kind", max_len=64, required=True),
         source=single_line_text(body.recipient.source, "recipient source", max_len=512, required=True),
         target_id=single_line_text(body.recipient.target_id, "recipient target_id", max_len=256, required=True),
@@ -817,13 +899,17 @@ async def comment_batch_prepare_impl(
     now = time.time()
 
     with _comment_write() as conn:
+        if direct and project_for_path(conn, path) is not None:
+            raise RuntimeError("File-owner delivery is only for a standalone file.")
         # Verify every member snapshot exists and matches its (thread, entry, recipient).
         for snap_id, thread_id, entry_id in members:
             snap = conn.execute(
                 """
-                SELECT r.entry_id, e.thread_id, r.project_id, r.kind, r.source, r.target_id
+                SELECT r.entry_id, e.thread_id, r.project_id, r.kind, r.source, r.target_id,
+                       t.project_id, t.subject_kind, t.subject_key
                 FROM comment_entry_recipients r
                 JOIN comment_entries e ON e.id = r.entry_id
+                LEFT JOIN comment_threads t ON t.id = e.thread_id
                 WHERE r.id = ?
                 """,
                 (snap_id,),
@@ -836,6 +922,8 @@ async def comment_batch_prepare_impl(
                 rec.project_id, rec.kind, rec.source, rec.target_id,
             ):
                 raise RuntimeError(f"comment recipient {snap_id} does not match batch recipient")
+            if direct and (snap[6] is not None or snap[7] not in ("file", "file_mark") or snap[8] != path):
+                raise RuntimeError(f"comment recipient {snap_id} does not belong to this standalone file")
 
         # Check for ANY existing durable batch containing any of these snapshots.
         # Once a batch claims a snapshot, its key stays immutable so retries or
@@ -1023,6 +1111,11 @@ async def comment_batch_record_receipt_impl(
             raise RuntimeError(f"comment delivery batch not found: {batch_id}")
         if not batch.members:
             raise RuntimeError(f"comment delivery batch has no members: {batch_id}")
+        if (
+            batch.recipient.project_id == "" and provider_id is not None
+            and batch.recipient.kind != FILE_OWNER_RECIPIENT_PREFIX + provider_id
+        ):
+            raise RuntimeError("Receipt provider does not match the file owner.")
 
         member_ids = [m.entry_recipient_id for m in batch.members]
 

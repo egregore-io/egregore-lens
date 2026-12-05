@@ -196,13 +196,27 @@ function sendButton(scope: ReturnType<typeof within> | typeof screen = screen): 
   return scope.getByRole("button", { name: "Send" }) as HTMLButtonElement;
 }
 
+const browserTimeouts = new Set<number>();
+
 beforeEach(() => {
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  const browser: Window = window;
+  const setTimeout = browser.setTimeout.bind(browser);
+  vi.spyOn(browser, "setTimeout").mockImplementation((...args) => {
+    const id = setTimeout(...args);
+    browserTimeouts.add(id);
+    return id;
+  });
 });
 
 afterEach(() => {
   cleanup();
   plugin.deactivate?.();
+  // TanStack removes its scroll listener on unmount but leaves the trailing
+  // scroll-idle timeout queued. Keep real timers while mounted, then cancel
+  // this fixture's timers before the jsdom window goes away.
+  for (const id of browserTimeouts) window.clearTimeout(id);
+  browserTimeouts.clear();
   vi.unstubAllGlobals();
   // Each test's spy on the store starts empty: a spy left from an earlier
   // test would hand its store to a later test's `refresh.mock.contexts[0]`.
@@ -460,7 +474,7 @@ describe("answering an agent's list item by item", () => {
     expect(sendButton().disabled).toBe(true);
   });
 
-  it("keeps Send off for quote chips or blank rows alone; Enter moves on, Shift+Enter and IME keep typing", async () => {
+  it("keeps Send off for a Reply target or blank rows alone; Enter moves on, Shift+Enter and IME keep typing", async () => {
     const { Surface, invoke } = await harness({
       threads: {
         Nexus: [entry("m_note", "faye", AT - 60_000, "Plain note from faye"), entry("m_7c41d2e9", "triage", AT, LIST)],
@@ -468,9 +482,14 @@ describe("answering an agent's list item by item", () => {
     });
     render(<Surface params={{ mode: "thread", target: "Nexus" }} active updateParams={() => {}} />);
     const composer = (await screen.findByPlaceholderText("Message # Nexus…")) as HTMLTextAreaElement;
-    fireEvent.contextMenu(await screen.findByText("Plain note from faye"), { button: 2, clientX: 20, clientY: 20 });
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Quote message" }));
-    await screen.findByRole("list", { name: "Quotes" });
+    const note = await rowWith("Plain note from faye");
+    fireEvent.contextMenu(within(note).getByText("Plain note from faye"), { button: 2, clientX: 20, clientY: 20 });
+    await screen.findByRole("menuitem", { name: "Copy message" });
+    expect(screen.queryByRole("menuitem", { name: "Quote message" })).toBeNull();
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    expect(within(note).queryByRole("button", { name: "Quote message" })).toBeNull();
+    fireEvent.click(within(note).getByRole("button", { name: "Reply to message" }));
+    await screen.findByTestId("chat-reply-chip");
     expect(sendButton().disabled).toBe(true);
     const [, second, third] = await itemButtons(await rowWith("Three options for the build:"));
     fireEvent.click(second!);
@@ -497,7 +516,7 @@ describe("answering an agent's list item by item", () => {
     await waitFor(() => expect(sent(invoke, "post")).toHaveLength(1));
     expect(sent(invoke, "post")[0]!.message).toBe(
       [
-        "> Quoting faye in #Nexus, 2026-11-24 08:20 UTC, message m_note:",
+        "> Replying to faye, message m_note:",
         "> Plain note from faye",
         "",
         HEADER,
@@ -510,7 +529,7 @@ describe("answering an agent's list item by item", () => {
     await waitFor(() => expect(answers().map((item) => item.getAttribute("aria-label"))).toEqual([
       "Your reply to 3. Revert the references merge",
     ]));
-    expect(screen.queryByRole("list", { name: "Quotes" })).toBeNull();
+    expect(screen.queryByTestId("chat-reply-chip")).toBeNull();
   });
 
   it("keeps every answer after a refusal, retries the same bytes once however often Send is pressed, and never clips", async () => {
@@ -720,6 +739,7 @@ describe("answering an agent's list item by item", () => {
     await waitFor(() => expect(sent(invoke, "dm")).toHaveLength(2));
     expect(sent(invoke, "dm")[1]).toEqual({
       name: "triage",
+      expectedGatewayUrl: "http://gateway",
       message: [
         "> Quoting triage in DM with triage, 2026-11-24 08:21 UTC, message m_dm:",
         "> Three options for the build:",
@@ -1070,7 +1090,7 @@ describe("answering an agent's list item by item", () => {
     expect(within(row).queryAllByRole("button",{name:/^Reply to item/})).toHaveLength(0);
   });
 
-  it("ambient Nexus DM refuses whole-message Reply on retained unproved rows during Gateway switch", async () => {
+  it("ambient Nexus DM drops A's quote and fences a fresh B quote to B after a Gateway switch", async () => {
     let gateway = "http://A";
     const dmsByGateway: Record<string, Entry[]> = {
       "http://A": [entry("m_a1", "triage", AT, "Secret from gateway A")],
@@ -1093,26 +1113,24 @@ describe("answering an agent's list item by item", () => {
     });
     render(<Surface params={{ mode: "dm", target: "triage" }} active updateParams={() => {}} />);
 
-    // Gateway A proved: Reply opens on Gateway A's row.
+    // Gateway A proved: Quote opens on Gateway A's row.
     const rowA = await rowWith("Secret from gateway A");
-    const replyBtnA = await waitFor(() =>
-      within(rowA).getByRole("button", { name: "Reply to message" }),
+    const quoteBtnA = await waitFor(() =>
+      within(rowA).getByRole("button", { name: "Quote message" }),
     );
-    fireEvent.click(replyBtnA);
-    expect(screen.getByTestId("chat-reply-chip")).toBeTruthy();
+    expect(within(rowA).queryByRole("button", { name: "Reply to message" })).toBeNull();
+    fireEvent.click(quoteBtnA);
+    expect(screen.getByRole("list", { name: "Quotes" }).textContent).toContain("Secret from gateway A");
 
-    // Switch to Gateway B while Gateway B's DM history is still in flight (unproved):
-    // Gateway A's retained row stays on screen, pending Reply retires, and clicking
-    // Reply on the retained unproved row must NOT admit it as a native chat.
+    // Switch to Gateway B while its DM history is still held. This projection
+    // hides A's rows on the source change; its pending Quote must retire too.
     const store = refresh.mock.contexts[0] as NexusStore;
     await act(async () => {
       gateway = "http://B";
       await store.refresh();
     });
-    await waitFor(() => expect(screen.queryByTestId("chat-reply-chip")).toBeNull());
-    const retainedRow = await rowWith("Secret from gateway A");
-    fireEvent.click(within(retainedRow).getByRole("button", { name: "Reply to message" }));
-    expect(screen.queryByTestId("chat-reply-chip")).toBeNull();
+    await waitFor(() => expect(screen.queryByRole("list", { name: "Quotes" })).toBeNull());
+    expect(screen.queryByText("Secret from gateway A")).toBeNull();
 
     // Sending plain text while unproved must not carry any quote from Gateway A.
     const composer = screen.getByRole("textbox") as HTMLTextAreaElement;
@@ -1121,20 +1139,20 @@ describe("answering an agent's list item by item", () => {
     await waitFor(() => expect(sent(invoke, "dm")).toHaveLength(1));
     expect(sent(invoke, "dm")[0]).toEqual({ name: "triage", message: "plain on B" });
 
-    // Once Gateway B's DM history resolves, Reply works on Gateway B's proved row.
+    // Once Gateway B's DM history resolves, Quote works on its proved row.
     await act(async () => {
       holdGatewayB.resolve();
     });
     const rowB = await rowWith("Fresh message on gateway B");
-    fireEvent.click(within(rowB).getByRole("button", { name: "Reply to message" }));
-    expect(screen.getByTestId("chat-reply-chip").textContent).toContain("Fresh message on gateway B");
-    fireEvent.change(composer, { target: { value: "reply on B" } });
+    fireEvent.click(within(rowB).getByRole("button", { name: "Quote message" }));
+    expect(screen.getByRole("list", { name: "Quotes" }).textContent).toContain("Fresh message on gateway B");
+    fireEvent.change(composer, { target: { value: "send on B" } });
     fireEvent.click(sendButton());
     await waitFor(() => expect(sent(invoke, "dm")).toHaveLength(2));
     expect(sent(invoke, "dm")[1]).toEqual({
       name: "triage",
       expectedGatewayUrl: "http://B",
-      message: "> Replying to triage, message m_b1:\n> Fresh message on gateway B\n\nreply on B",
+      message: "> Quoting triage in DM with triage, 2026-11-24 08:22 UTC, message m_b1:\n> Fresh message on gateway B\n\nsend on B",
     });
   });
 });

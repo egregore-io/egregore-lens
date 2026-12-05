@@ -147,3 +147,61 @@ describe("Nexus comment delivery", () => {
     expect(odd.result).toMatchObject({ status: "unknown" });
   });
 });
+
+describe("Nexus standalone file owner delivery", () => {
+  const local = { agentId: "a_owner", name: "owner", sessionId: "s_local", agent: "codex", role: null, presence: "offline", currentWork: null };
+  const peer = { ...local, name: "owner@workbench", sessionId: "s_remote", remote: true, node: "workbench", presence: "online" };
+  const noNode = { ...peer, agentId: "a_without_node", node: null };
+  const duplicate = { ...local, agentId: "a_duplicate" };
+  const human = { ...local, agentId: "a_human", kind: "nexus.human", agent: "human" };
+  const request = {
+    agentId: peer.agentId, node: peer.node, gatewayUrl: GATEWAY, message: MESSAGE, idempotencyKey: "lens-comment:file-1",
+  };
+  function standalone(writable: boolean, actionResult: unknown = { status: "accepted", messageId: "m_file" }) {
+    const responses = connected({
+      status: { configured: true, connected: true, gatewayUrl: GATEWAY, recordingMode: "gateway", writeAuthenticated: writable },
+      members: { members: [local, peer, noNode, duplicate, duplicate, human] },
+      dm_agent: actionResult,
+    });
+    const { ctx, invoke } = fakeCtx(responses);
+    const ui = new NexusUi(ctx);
+    return { responses, ui, invoke, fileOwners: createProjectNexusIntegrationBinding(ui).commentDelivery!.fileOwners! };
+  }
+
+  it("projects unrelated-to-project local and node-qualified peer agents and sends to the exact peer", async () => {
+    const { fileOwners, invoke } = standalone(true);
+    expect(fileOwners.getSnapshot()).toEqual([]);
+    await fileOwners.refresh();
+    expect(fileOwners.getSnapshot()).toEqual([
+      { gatewayUrl: GATEWAY, agentId: local.agentId, node: null, label: local.name, state: "offline" },
+      { gatewayUrl: GATEWAY, agentId: peer.agentId, node: peer.node, label: peer.name, state: "online" },
+    ]);
+    await expect(fileOwners.send(request)).resolves.toEqual({ status: "accepted", messageId: "m_file" });
+    const dms = invoke.mock.calls.filter((call) => call[0] === "dm_agent");
+    expect(dms).toEqual([["dm_agent", {
+      agentId: peer.agentId, name: peer.name, node: peer.node, message: MESSAGE,
+      expectedGatewayUrl: GATEWAY, idempotencyKey: request.idempotencyKey,
+    }]]);
+  });
+
+  it("refuses missing write auth, a changed Gateway, or an erased or ambiguous peer identity", async () => {
+    const readOnly = standalone(false);
+    await readOnly.fileOwners.refresh();
+    await expect(readOnly.fileOwners.send(request)).resolves.toMatchObject({ status: "refused" });
+    expect(readOnly.invoke.mock.calls.some(([verb]) => verb === "dm_agent")).toBe(false);
+    const ready = standalone(true);
+    await ready.fileOwners.refresh();
+    for (const changed of [
+      { ...request, gatewayUrl: "http://localhost:9999" },
+      { ...request, node: "other" },
+      { ...request, node: null, agentId: duplicate.agentId },
+    ]) await expect(ready.fileOwners.send(changed)).resolves.toMatchObject({ status: "refused" });
+    expect(ready.invoke.mock.calls.some(([verb]) => verb === "dm_agent")).toBe(false);
+  });
+
+  it("does not fabricate a receipt for an unconfirmed standalone delivery", async () => {
+    const { fileOwners } = standalone(true, { status: "accepted" });
+    await fileOwners.refresh();
+    await expect(fileOwners.send(request)).resolves.toMatchObject({ status: "unknown" });
+  });
+});

@@ -20,8 +20,8 @@ import { useScaffoldPort } from "@/stores/ai/scaffolds";
 import { useSessionStore } from "@/stores/session/sessions";
 import { useLensRuntime, type SessionToolInfo } from "@/runtime";
 import { scaffoldDisplayName } from "@/ui/features/chat/scaffoldNames";
-import { isSlotStateAllowed, useLayoutPort } from "@/stores/workbench/layout";
-import { isShellSurfaceOpen, openFloatingShell } from "@/ui/scaffolds/shell/openFloatingShell";
+import { useLayoutPort } from "@/stores/workbench/layout";
+import { isOperatorShellDrawerOpen, openOperatorShellDrawer } from "@/ui/scaffolds/shell/openFloatingShell";
 import { LOCAL_SHELL_CWD_PENDING_REASON, useLocalShellCwd } from "@/ui/terminal/useLocalShellCwd";
 import { requestNoteOpen } from "@/stores/workbench/notes";
 import { requestPaneActivation } from "@/ui/workbench/routing";
@@ -29,15 +29,14 @@ import type { InternalNotesState, NoteBlock } from "@/lib/types";
 
 export function HeaderBuiltInScaffoldsPill({ hidden = false }: { hidden?: boolean }) {
   const layout = useLayoutPort();
-  const shellOpen = isShellSurfaceOpen(layout);
   const sideOpen = layout.state.regions.right.mode === "open";
   // T-970: wait for the project folder; home only when there is none.
   const shellCwd = useLocalShellCwd();
+  const shellOpen = shellCwd.status === "ready" && isOperatorShellDrawerOpen(layout, { cwd: shellCwd.cwd });
   const shellWaiting = shellCwd.status === "pending";
   const openShell = () => {
     if (shellCwd.status === "pending") return;
-    if (!isSlotStateAllowed("right", true) && !isSlotStateAllowed("bottom", true)) return;
-    openFloatingShell(layout, { cwd: shellCwd.cwd });
+    openOperatorShellDrawer(layout, { cwd: shellCwd.cwd });
   };
 
   if (hidden) return null;

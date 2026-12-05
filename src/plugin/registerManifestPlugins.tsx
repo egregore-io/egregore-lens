@@ -89,6 +89,9 @@ import type {
   ProjectCommentDeliveryInput,
   ProjectCommentDeliveryResult,
   ProjectCommentDeliverySource,
+  ProjectFileOwnerAgent,
+  ProjectFileOwnerDeliveryInput,
+  ProjectFileOwnerDeliverySource,
   ProjectFleetSource,
   ProjectIntegrationContribution,
   ProjectIntegrationOpenInput,
@@ -2501,6 +2504,7 @@ function makeLazyCommentDelivery(
   const declared = new Set(kinds);
   const name = manifest.name || manifest.id;
   return Object.freeze({
+    fileOwners: makeLazyFileOwnerDelivery(manifest, integrationId, entries),
     send: async (input: ProjectCommentDeliveryInput): Promise<ProjectCommentDeliveryResult> => {
       let request: ProjectCommentDeliveryInput;
       try {
@@ -2554,6 +2558,168 @@ function makeLazyCommentDelivery(
       }
     },
   });
+}
+
+const FILE_OWNER_NODE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const FILE_OWNER_CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
+
+function fileOwnerText(value: unknown, max: number): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= max &&
+    value === value.trim() && !FILE_OWNER_CONTROL.test(value);
+}
+
+function readFileOwnerEndpoint(raw: Partial<ProjectFileOwnerAgent>) {
+  const { gatewayUrl, agentId, node } = raw;
+  if (!fileOwnerText(gatewayUrl, 512) || !fileOwnerText(agentId, 256)) return null;
+  if (node !== null && (typeof node !== "string" || !FILE_OWNER_NODE.test(node))) return null;
+  return { gatewayUrl, agentId, node };
+}
+
+function fileOwnerEndpointKey(endpoint: Pick<ProjectFileOwnerAgent, "gatewayUrl" | "agentId" | "node">) {
+  return JSON.stringify([endpoint.gatewayUrl, endpoint.agentId, endpoint.node]);
+}
+
+function readFileOwnerRows(raw: unknown): readonly ProjectFileOwnerAgent[] {
+  if (!Array.isArray(raw)) return [];
+  const unique = new Map<string, ProjectFileOwnerAgent | null>();
+  for (const row of raw) {
+    if (!row || typeof row !== "object") continue;
+    const endpoint = readFileOwnerEndpoint(row);
+    if (!endpoint) continue;
+    const key = fileOwnerEndpointKey(endpoint);
+    const { label, state } = row;
+    if (unique.has(key)) {
+      // Two roster rows at one endpoint cannot establish one exact target.
+      unique.set(key, null);
+    } else {
+      unique.set(key, fileOwnerText(label, 120) &&
+        (state === "online" || state === "offline" || state === "unavailable" || state === "unresolved")
+        ? Object.freeze({ ...endpoint, label, state })
+        : null);
+    }
+  }
+  return Object.freeze(Array.from(unique.values()).filter((row): row is ProjectFileOwnerAgent => row !== null));
+}
+
+/** The file-only roster seat under the same declared Fleet provider as linked comment delivery. */
+function makeLazyFileOwnerDelivery(
+  manifest: PluginManifest,
+  integrationId: string,
+  entries: PluginEntries,
+): ProjectFileOwnerDeliverySource {
+  const name = manifest.name || manifest.id;
+  const failedSources = new WeakSet<ProjectFileOwnerDeliverySource>();
+  function capture() {
+    try {
+      const activation = getActivation(manifest.id);
+      if (activation.status !== "ready") return null;
+      const bindings = activation.binds.projectIntegrations;
+      const binding = bindings.get(integrationId);
+      const source = binding?.commentDelivery?.fileOwners;
+      const live = () => isCurrentActivation(manifest.id, activation) &&
+        bindings.get(integrationId) === binding;
+      return source && typeof source === "object" && live() && !failedSources.has(source)
+        ? { source, live }
+        : null;
+    } catch {
+      return null;
+    }
+  }
+  function read(captured: ReturnType<typeof capture>) {
+    if (!captured?.live()) return [];
+    try {
+      const rows = readFileOwnerRows(captured.source.getSnapshot());
+      return captured.live() ? rows : [];
+    } catch {
+      return [];
+    }
+  }
+  return {
+    getSnapshot: () => read(capture()),
+    refresh: async () => {
+      try {
+        await ensureActivated(manifest, entries);
+        const captured = capture();
+        if (captured?.live()) await captured.source.refresh();
+      } catch {
+        // The roster read and send paths still fail closed.
+      }
+    },
+    subscribe: (listener) => {
+      let current: ProjectFileOwnerDeliverySource | undefined;
+      let cleanup: (() => void) | undefined;
+      function release() {
+        current = undefined;
+        try {
+          cleanup?.();
+        } catch {
+          // A provider's cleanup failure stays inside the provider.
+        }
+        cleanup = undefined;
+      }
+      function bind() {
+        const captured = capture();
+        if (captured?.source === current) return;
+        release();
+        current = captured?.source;
+        if (captured) {
+          try {
+            const stop = captured.source.subscribe(() => {
+              if (current === captured.source && captured.live()) listener();
+            });
+            if (current === captured.source && captured.live()) {
+              cleanup = typeof stop === "function" ? stop : undefined;
+            } else if (typeof stop === "function") stop();
+          } catch {
+            failedSources.add(captured.source);
+          }
+        }
+        listener();
+      }
+      const unsubscribeActivation = subscribePluginActivation(manifest.id, bind);
+      bind();
+      return () => {
+        unsubscribeActivation();
+        release();
+      };
+    },
+    send: async (input: ProjectFileOwnerDeliveryInput) => {
+      let request: ProjectFileOwnerDeliveryInput;
+      try {
+        const endpoint = readFileOwnerEndpoint(input);
+        const { message, idempotencyKey } = input;
+        if (!endpoint) return deliveryOutcome("refused", "The file owner's address is invalid.");
+        if (typeof message !== "string" || !message.trim() || message.length > COMMENT_MESSAGE_MAX) {
+          return deliveryOutcome("refused", "The message is empty or too long.");
+        }
+        if (typeof idempotencyKey !== "string" || !COMMENT_KEY.test(idempotencyKey)) {
+          return deliveryOutcome("refused", "The delivery key is not valid.");
+        }
+        request = Object.freeze({ ...endpoint, message, idempotencyKey });
+      } catch {
+        return deliveryOutcome("refused", "The delivery request could not be read.");
+      }
+      const captured = capture();
+      const endpointKey = fileOwnerEndpointKey(request);
+      if (!captured || !read(captured).some((row) => fileOwnerEndpointKey(row) === endpointKey)) {
+        return deliveryOutcome("refused", `The file owner is no longer available on ${name}.`);
+      }
+      let send: ProjectFileOwnerDeliverySource["send"];
+      try {
+        send = captured.source.send;
+      } catch {
+        return deliveryOutcome("refused", `${name} cannot send file comments.`);
+      }
+      if (typeof send !== "function" || !captured.live()) {
+        return deliveryOutcome("refused", `${name} cannot send file comments.`);
+      }
+      try {
+        return readCommentDeliveryResult(await send.call(captured.source, request), name);
+      } catch {
+        return deliveryOutcome("unknown", `${name} did not confirm the message; it may have been sent.`);
+      }
+    },
+  };
 }
 
 function boundProjectFleet(

@@ -1,6 +1,7 @@
 import {
   Children,
   isValidElement,
+  useContext,
   useEffect,
   useRef,
   useState,
@@ -14,15 +15,18 @@ import { toast } from "@/stores/toasts";
 import { useLayoutPortOptional } from "@/stores/workbench/layout/layoutStore";
 import { fileLoader } from "@/ui/features/references/chips/referenceLoaders";
 import { openFileInApp } from "@/ui/features/references/chips/referenceSource";
+import { ChatFileOpenContext, openChatFileInRail } from "@/ui/workbench/routing/openChatFile";
 import { javascript } from "@codemirror/lang-javascript";
 import { markdown } from "@codemirror/lang-markdown";
 import { python } from "@codemirror/lang-python";
 import type { Language } from "@codemirror/language";
 import { classHighlighter, highlightTree } from "@lezer/highlight";
+import { isTerminalRunLanguage, OperatorCodeRunButton, OperatorShellFence } from "./operatorCodeRun";
 
 type ChatCodeBlockProps = ComponentProps<"code"> & {
   "data-block"?: string | boolean;
   "data-filename"?: string;
+  "data-lens-shell-fence"?: string;
   node?: unknown;
 };
 
@@ -41,6 +45,7 @@ export function ChatCodeBlock(props: ChatCodeBlockProps) {
     node,
     "data-block": dataBlock,
     "data-filename": explicitFileName,
+    "data-lens-shell-fence": shellFenceNonce,
     ...codeProps
   } = props;
 
@@ -55,6 +60,8 @@ export function ChatCodeBlock(props: ChatCodeBlockProps) {
 
   const runtime = useLensRuntimeOptional();
   const layout = useLayoutPortOptional();
+  const fromChat = useContext(ChatFileOpenContext);
+  const runScope = useContext(OperatorShellFence);
   const languageName = languageNameFromClass(className);
   const fileName = fileNameFromFence(explicitFileName, className, node);
   const [verifiedPath, setVerifiedPath] = useState<string | null>(null);
@@ -80,7 +87,8 @@ export function ChatCodeBlock(props: ChatCodeBlockProps) {
   }, [fileName, runtime]);
   const openVerifiedFile = () => {
     if (!verifiedPath) return;
-    openFileInApp(verifiedPath, layout);
+    if (fromChat) openChatFileInRail(verifiedPath);
+    else openFileInApp(verifiedPath, layout);
   };
   const code = childrenToText(children).replace(/\n$/, "");
 
@@ -128,6 +136,9 @@ export function ChatCodeBlock(props: ChatCodeBlockProps) {
             <span>Open</span>
           </button>
         ) : null}
+        {dataBlock && runScope && shellFenceNonce === runScope.nonce && isTerminalRunLanguage(languageName)
+          ? <OperatorCodeRunButton command={code} language={languageName} transcript={runScope.transcript} />
+          : null}
         <button
           className="lens-chat-code__copy"
           onClick={() => void copyCode()}

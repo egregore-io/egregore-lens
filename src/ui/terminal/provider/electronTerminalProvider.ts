@@ -1,17 +1,21 @@
 import type { TerminalEndpointRef } from "@/ui/workbench/protocol";
 import type {
   TerminalConnection,
+  TerminalExit,
   TerminalProvider,
 } from "./terminalProviderRegistry";
 
 export const LOCAL_ELECTRON_TERMINAL_PROVIDER_ID = "lens.plugins.local.terminal";
 const TERMINAL_FRAME_EVENT = "terminal:frame";
+const OPERATOR_RUN_ENDPOINT_PREFIX = "local-run:";
 
 type TerminalFrame = {
   attachId: string;
   kind: "output" | "exit" | "error";
   data?: string;
   message?: string;
+  exitCode?: number | null;
+  signal?: number | null;
 };
 
 /**
@@ -36,41 +40,67 @@ export function createElectronTerminalProvider(): TerminalProvider {
         );
       }
 
-      const cwd = terminalCwd(endpoint.metadata);
+      if (endpoint.endpointId.startsWith(OPERATOR_RUN_ENDPOINT_PREFIX)) {
+        throw new Error("This old Run pane is retired. Open your Shell drawer instead.");
+      }
+      const metadata = terminalMetadata(endpoint.metadata);
+      const cwd = terminalCwd(metadata);
+      const operatorDrawer =
+        endpoint.providerId === LOCAL_ELECTRON_TERMINAL_PROVIDER_ID &&
+        endpoint.endpointId === (cwd ? `local-shell:${cwd}` : "local-shell") &&
+        metadata?.operatorDrawer === true;
       const { attachId } = await bridge.terminalAttach({
         endpointId: endpoint.endpointId,
         profile: LOCAL_SHELL_PROFILE,
         ...(cwd ? { cwd } : {}),
+        ...(operatorDrawer ? { operatorDrawer: true } : {}),
       });
       const listeners = new Set<(data: string) => void>();
+      const exitListeners = new Set<(exit: TerminalExit) => void>();
+      let exit: TerminalExit | null = null;
       const off = bridge.on<TerminalFrame>(TERMINAL_FRAME_EVENT, (frame) => {
-        if (frame.attachId !== attachId) return;
+        if (frame.attachId !== attachId || exit) return;
         if (frame.kind === "output" && typeof frame.data === "string") {
           for (const listener of listeners) listener(frame.data);
         }
         if (frame.kind === "error") {
           throw new Error(frame.message ?? "Terminal PTY host error.");
         }
+        if (operatorDrawer && frame.kind === "exit") {
+          exit = {
+            exitCode: Number.isSafeInteger(frame.exitCode) ? frame.exitCode! : null,
+            signal: Number.isSafeInteger(frame.signal) && frame.signal! > 0 ? frame.signal! : null,
+          };
+          for (const listener of exitListeners) listener(exit);
+        }
       });
       let closed = false;
       return {
+        ...(operatorDrawer ? {
+          onExit(listener: (value: TerminalExit) => void) {
+            exitListeners.add(listener);
+            if (exit) listener(exit);
+            return () => exitListeners.delete(listener);
+          },
+        } : {}),
         onOutput(listener) {
           const wrapped = (data: string) => listener(data);
           listeners.add(wrapped);
           return () => listeners.delete(wrapped);
         },
         write(data) {
-          if (closed || endpoint.writable !== true) return;
+          if (closed || exit || endpoint.writable !== true) return;
           return bridge.terminalInput!(attachId, data);
         },
         resize(cols, rows) {
-          if (closed || endpoint.resizePty !== true) return;
+          if (closed || exit || endpoint.resizePty !== true) return;
           return bridge.terminalResize!(attachId, cols, rows);
         },
         close() {
           if (closed) return;
           closed = true;
           listeners.clear();
+          exitListeners.clear();
           off();
           return bridge.terminalDetach!(attachId);
         },
@@ -79,8 +109,12 @@ export function createElectronTerminalProvider(): TerminalProvider {
   };
 }
 
-function terminalCwd(metadata: TerminalEndpointRef["metadata"]): string | null {
+function terminalMetadata(metadata: TerminalEndpointRef["metadata"]): Record<string, unknown> | null {
   if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) return null;
-  const cwd = (metadata as Record<string, unknown>).cwd;
+  return metadata as Record<string, unknown>;
+}
+
+function terminalCwd(metadata: Record<string, unknown> | null): string | null {
+  const cwd = metadata?.cwd;
   return typeof cwd === "string" && cwd.trim() ? cwd : null;
 }

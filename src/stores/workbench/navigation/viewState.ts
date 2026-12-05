@@ -178,6 +178,10 @@ export function deriveViewState(input: DeriveViewStateInput): ViewState {
     };
   }
 
+  if (surface?.kind === "files") {
+    return { ref: { kind: "files" }, surfaceIds: mainSurfaceIds };
+  }
+
   // 5. null-equivalent
   return { ref: null, surfaceIds: [] };
 }

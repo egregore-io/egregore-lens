@@ -21,6 +21,7 @@ import {
   isPanelDragActive,
   subscribePanelDragActive,
 } from "@/ui/workbench/routing/panelDragSignals";
+import { ChatFileOpenContext } from "@/ui/workbench/routing/openChatFile";
 import { ChatTicketReferenceTarget, TicketReferenceTarget } from "@/ui/features/references/ReferenceScope";
 import { useSurfaceFrameUnderAppHeader } from "@/ui/workbench/frame/surfaceHeader";
 import { PanelSurface } from "@/ui/design/patterns";
@@ -62,6 +63,7 @@ import {
 } from "./quotes/ListItemReply";
 import { useChatQuotes } from "./quotes/useChatQuotes";
 import type { AssistantMarkdownComponents } from "./rendering/xmlRenderers";
+import { OperatorChatTranscript } from "./rendering/operatorCodeRun";
 import "./chat-shell.css";
 
 export type ChatPanelFooterStatus = {
@@ -197,6 +199,13 @@ export function ChatPanel({
       onTokenModeToggle={footerStatus.onTokenModeToggle}
     />
   ) : null;
+  const identity = contract.core.identity;
+  const transcriptSurface = surfaceId ?? identity.surfaceId;
+  const operatorChatVisit =
+    composer != null && transcriptSurface &&
+    identity.presentation !== "thread" && identity.scope !== "readonly-branch"
+      ? JSON.stringify([transcriptSurface, identity.chatId, identity.sessionId, identity.sourceKey])
+      : null;
 
   useLayoutEffect(() => {
     let pendingAfterDrag = false;
@@ -310,7 +319,7 @@ export function ChatPanel({
     <TicketReferenceTarget.Provider value={ticketTarget}>
     <ChatRowRevealContext.Provider value={rowReveal}>
     <ChatQuoteNavigationContext.Provider value={chatQuotes.navigation}>
-    <ChatRowActionsContext.Provider value={composer != null ? chatQuotes.rowActions : INERT_CHAT_ROW_ACTIONS}>
+    <ChatRowActionsContext.Provider value={composer != null && !contract.core.composer.readonly ? chatQuotes.rowActions : INERT_CHAT_ROW_ACTIONS}>
     <ChatComposerOwnerProvider ownerId={composerOwnerId}>
     <ChatAuxQuoteProvider slot={auxQuoteSlot}>
     <ChatContractProvider contract={chatQuotes.quotedContract}>
@@ -335,6 +344,8 @@ export function ChatPanel({
       {transcriptReady ? (
         <ChatQuoteMenu
           enabled={composer != null}
+          allowQuote={chatQuotes.rowActions.messageAction === "quote" && !contract.core.composer.readonly}
+          quoteOwner={chatQuotes.quoteOwner}
           messageText={chatQuotes.messageText}
           onQuote={chatQuotes.addQuote}
           quotable={chatQuotes.quotable}
@@ -342,15 +353,19 @@ export function ChatPanel({
           <ChatListItemRepliesContext.Provider
             value={composer != null ? chatQuotes.listItemReplies : INERT_LIST_ITEM_REPLIES}
           >
-            <LensChatHistory
-              assistantMarkdownComponents={assistantMarkdownComponents}
-              assistantMarkdownTransform={assistantMarkdownTransform}
-              bottomOcclusionPx={bottomOcclusionPx}
-              className="lens-chat-shell-history"
-              contract={contract}
-              surfaceId={surfaceId}
-              topOcclusionPx={topOcclusionPx}
-            />
+            <ChatFileOpenContext.Provider value>
+              <OperatorChatTranscript.Provider value={operatorChatVisit}>
+                <LensChatHistory
+                  assistantMarkdownComponents={assistantMarkdownComponents}
+                  assistantMarkdownTransform={assistantMarkdownTransform}
+                  bottomOcclusionPx={bottomOcclusionPx}
+                  className="lens-chat-shell-history"
+                  contract={contract}
+                  surfaceId={surfaceId}
+                  topOcclusionPx={topOcclusionPx}
+                />
+              </OperatorChatTranscript.Provider>
+            </ChatFileOpenContext.Provider>
           </ChatListItemRepliesContext.Provider>
         </ChatQuoteMenu>
       ) : (

@@ -58,6 +58,16 @@ resource, detail}`; `lens/domains/projects/folders.py`.
 The generic `projects.add_project_resource` is unchanged; it is not a
 workspace link path for the product UI.
 
+## Files browser
+
+The Files browser face lists projects and browses the same linked
+folders as the Overview's Repos widget. It expands projects and directories
+on request through the existing Projects reads and bounded workspace-tree
+read. Internal resources are not shown. Selecting a file changes the same
+pane to Editor using the normal file-open path and unsaved-edit guard.
+Browsing adds no file-write authority and does not switch the workbench's
+project.
+
 ## Runtime and entry points
 
 - Runtime: `projects.linkFolder(projectId, path)` (`linkProjectFolder` in

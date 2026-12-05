@@ -11,12 +11,13 @@ import type {
   CommentDelivery,
   CommentDeliveryTarget,
 } from "@/ports/comments/CommentDeliveryPort";
-import type {
-  CommentFileOwnershipView,
-  CommentFileOwnerView,
-  CommentLastSentView,
-  CommentRecipientInput,
-  CommentsPort,
+import {
+  fileOwnerRecipient,
+  type CommentFileOwnershipView,
+  type CommentFileOwnerView,
+  type CommentLastSentView,
+  type CommentRecipientInput,
+  type CommentsPort,
 } from "@/ports/comments/CommentsPort";
 import {
   partitionUnsentFileComments,
@@ -50,6 +51,10 @@ export function resolveOwnerTarget(
   options?: { allowHandleOnly?: boolean },
 ): CommentDeliveryTarget | null {
   if (!owner || owner.kind !== "agent") return null;
+  if (owner.direct) {
+    const identity = fileOwnerRecipient(owner.direct);
+    return targets.find((target) => target.direct && sameRecipient(target.recipient, identity)) ?? null;
+  }
   if (owner.recipient) {
     return targets.find((target) => sameRecipient(target.recipient, owner.recipient!)) ?? null;
   }
@@ -65,6 +70,12 @@ export function resolveOwnerTarget(
   );
   if (byLabel.length === 1) return byLabel[0];
   return null;
+}
+
+export function fileOwnerForTarget(target: CommentDeliveryTarget): CommentFileOwnerView {
+  const name = target.label.replace(/^@/, "").trim() || target.recipient.targetId;
+  return { kind: "agent", id: name, label: name,
+    ...(target.direct ? { direct: target.direct } : { recipient: target.recipient }) };
 }
 
 export function formatOwnerDisplay(owner: CommentFileOwnerView | null): string {
@@ -497,9 +508,23 @@ export function useFileOwnership({
   // to the PM or assignee.
   const ownerDelivery = useMemo<CommentDelivery | null>(() => {
     if (!delivery) return null;
+    if (ownerTarget?.direct || (!ownerTarget &&
+      (own.ownership?.owner?.direct || delivery.targets.some((target) => target.direct)))) {
+      return {
+        ...delivery,
+        fileOwnerOnly: true,
+        targets: ownerTarget ? [ownerTarget] : [],
+        askerLinkId: ownerTarget?.linkId ?? null,
+        projectManagerLinkId: null,
+        assigneeLinkId: null,
+        unavailableReason: ownerTarget ? null : own.ownership?.owner?.kind === "agent"
+          ? "The assigned file owner is unavailable." : "Assign a file owner to send to an agent.",
+      };
+    }
     if (own.ownership !== null && ownerTarget) {
       return {
         ...delivery,
+        targets: delivery.targets.filter((target) => !target.direct),
         askerLinkId: ownerTarget.linkId,
         projectManagerLinkId: null,
         assigneeLinkId: null,

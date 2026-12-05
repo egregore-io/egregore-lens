@@ -3,7 +3,7 @@ import {
   chatItemAuthorFromMetadata,
 } from "./ChatMessageItem";
 import { memo, useContext, useState, type MouseEvent, type ReactNode } from "react";
-import { Check, Copy, CornerUpLeft, Pencil, Quote, Undo2 } from "lucide-react";
+import { Check, Copy, Pencil, Quote, Undo2 } from "lucide-react";
 import { IconButton, Spinner } from "@/ui/design/primitives";
 import type { ChatKind, ChatRenderKind, ChatXmlKind } from "@/lib/types";
 import {
@@ -45,10 +45,9 @@ import {
   ListItemReplyBlock,
   ListItemReplyScope,
 } from "../quotes/ListItemReply";
-import { requestExplorerFileOpen } from "@/stores/workbench/explorer";
-import { requestPaneActivation } from "@/ui/workbench/routing";
-import { FILES_SURFACE_ID } from "@/ui/features/files/filesSurface";
+import { openChatFileInRail } from "@/ui/workbench/routing/openChatFile";
 import { ReferenceBudget } from "@/ui/features/references/ReferenceBudget";
+import { OperatorChatTranscript } from "../rendering/operatorCodeRun";
 import "./rows.css";
 
 // User turns render as right-aligned filled bubbles; assistant turns
@@ -128,16 +127,14 @@ function ChatTurnImpl({
     xmlKind: route.xmlKind,
   });
   const rowActions = useContext(ChatRowActionsContext);
-  const canReplyOrQuote = rowActions !== INERT_CHAT_ROW_ACTIONS && !streaming;
+  const operatorTranscript = useContext(OperatorChatTranscript);
+  const operatorCodeRun =
+    role === "assistant" && !isPeerConversationCopy && !auxiliarySurface &&
+    !streaming && terminalStatus !== "error" ? operatorTranscript : null;
+  const canQuote = rowActions !== INERT_CHAT_ROW_ACTIONS && rowActions.messageAction === "quote" && !streaming;
   const resolveClickedRowId = (event: MouseEvent<HTMLElement>): string | null =>
     event.currentTarget.closest(`[${CHAT_ROW_ATTRIBUTE}]`)?.getAttribute(CHAT_ROW_ATTRIBUTE) ?? null;
-  const replyAction = canReplyOrQuote
-    ? (event: MouseEvent<HTMLElement>) => {
-        const rowId = resolveClickedRowId(event);
-        if (rowId) rowActions.replyToRow(rowId);
-      }
-    : undefined;
-  const quoteAction = canReplyOrQuote
+  const quoteAction = canQuote
     ? (event: MouseEvent<HTMLElement>) => {
         const rowId = resolveClickedRowId(event);
         if (rowId) rowActions.quoteRow(rowId);
@@ -189,7 +186,6 @@ function ChatTurnImpl({
           peerConversationCopy={isPeerConversationCopy}
           rewindDisabled={rewindDisabled}
           rewindDisabledReason={rewindDisabledReason}
-          onReply={replyAction}
           onQuote={quoteAction}
           onCopy={() => copyTextToClipboard(content)}
           onEdit={editAction}
@@ -211,7 +207,6 @@ function ChatTurnImpl({
           disabledReason={rewindDisabledReason}
           branchDisabled={branchDisabled}
           branchDisabledReason={branchDisabledReason}
-          onReply={replyAction}
           onQuote={quoteAction}
           onCopy={() => copyTextToClipboard(content)}
           onBranch={branchAction}
@@ -239,6 +234,7 @@ function ChatTurnImpl({
           >
             <AssistantMarkdown
               BlockComponent={ListItemReplyBlock}
+              operatorCodeRun={operatorCodeRun}
               components={{ ...assistantMarkdownComponents, ...LIST_ITEM_REPLY_COMPONENTS }}
               content={renderedContent}
               layoutWidth={layoutWidth}
@@ -247,6 +243,7 @@ function ChatTurnImpl({
           </ListItemReplyScope>
 	        ) : (
 	          <AssistantMarkdown
+              operatorCodeRun={operatorCodeRun}
               components={assistantMarkdownComponents}
               content={renderedContent}
               layoutWidth={layoutWidth}
@@ -327,7 +324,6 @@ function UserBubble({
   rewindDisabled,
   rewindDisabledReason,
   peerConversationCopy = false,
-  onReply,
   onQuote,
   onCopy,
   onEdit,
@@ -341,7 +337,6 @@ function UserBubble({
   rewindDisabled: boolean;
   rewindDisabledReason?: string;
   peerConversationCopy?: boolean;
-  onReply?: (event: MouseEvent<HTMLElement>) => void;
   onQuote?: (event: MouseEvent<HTMLElement>) => void;
   onCopy?: () => Promise<void>;
   onEdit?: () => Promise<void>;
@@ -364,7 +359,6 @@ function UserBubble({
           timestamp={timestamp}
           disabled={rewindDisabled}
           disabledReason={rewindDisabledReason}
-          onReply={onReply}
           onQuote={onQuote}
           onCopy={onCopy}
           onEdit={onEdit}
@@ -392,10 +386,7 @@ function UserMediaGrid({ mediaRefs }: { mediaRefs: ChatImageMediaRef[] }) {
             <button
               aria-label={`Open attachment ${ref.label}`}
               className="lens-chat-user-media-open"
-              onClick={() => {
-                requestPaneActivation(FILES_SURFACE_ID);
-                requestExplorerFileOpen(ref.localPath!);
-              }}
+              onClick={() => openChatFileInRail(ref.localPath!)}
               type="button"
             >
               <ChatImageThumbnail image={ref} />
@@ -518,7 +509,6 @@ function TurnActionRow({
   disabledReason,
   branchDisabled,
   branchDisabledReason,
-  onReply,
   onQuote,
   onBranch,
   onCopy,
@@ -531,7 +521,6 @@ function TurnActionRow({
   disabledReason?: string;
   branchDisabled?: boolean;
   branchDisabledReason?: string;
-  onReply?: (event: MouseEvent<HTMLElement>) => void;
   onQuote?: (event: MouseEvent<HTMLElement>) => void;
   onBranch?: () => Promise<void>;
   onCopy?: () => Promise<void>;
@@ -544,7 +533,7 @@ function TurnActionRow({
   const [copied, setCopied] = useState(false);
   const timestampLabel = formatMessageTimestamp(timestamp);
   const branchActionDisabled = branchDisabled ?? disabled;
-  if (!onReply && !onQuote && !onBranch && !onCopy && !onEdit && !onUndo && !timestampLabel) return null;
+  if (!onQuote && !onBranch && !onCopy && !onEdit && !onUndo && !timestampLabel) return null;
 
   const run = async (
     action: "undo" | "branch" | "edit",
@@ -573,16 +562,6 @@ function TurnActionRow({
 
   return (
     <div className="lens-chat-action-row u-row" data-align={align}>
-      {onReply && (
-        <TurnActionButton
-          ariaLabel="Reply to message"
-          disabled={false}
-          title="Reply"
-          onClick={onReply}
-        >
-          <CornerUpLeft className="lens-chat-action-icon" />
-        </TurnActionButton>
-      )}
       {onQuote && (
         <TurnActionButton
           ariaLabel="Quote message"

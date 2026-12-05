@@ -31,6 +31,8 @@ export interface PdfInlineAskPopoverProps {
   targets: readonly CommentDeliveryTarget[];
   selectedLinkId: string;
   onSelectLinkId: (linkId: string) => void;
+  fileOwnerMode?: boolean;
+  ownerSaving?: boolean;
   deliveryUnavailableReason?: string | null;
   dirty?: boolean;
   phase?: PdfAiSendPhase;
@@ -82,6 +84,8 @@ export function PdfInlineAskPopover({
   targets,
   selectedLinkId,
   onSelectLinkId,
+  fileOwnerMode = false,
+  ownerSaving = false,
   deliveryUnavailableReason = null,
   dirty = false,
   phase = "idle",
@@ -111,10 +115,10 @@ export function PdfInlineAskPopover({
   }, [open]);
 
   const activeTarget = useMemo(
-    () => targets.find((t) => t.linkId === selectedLinkId) ?? targets[0] ?? null,
-    [targets, selectedLinkId],
+    () => targets.find((t) => t.linkId === selectedLinkId) ?? (fileOwnerMode ? null : targets[0] ?? null),
+    [targets, selectedLinkId, fileOwnerMode],
   );
-  const busy = phase === "saving" || phase === "sending";
+  const busy = ownerSaving || phase === "saving" || phase === "sending";
   const hasAgent = Boolean(activeTarget);
 
   const placement = useMemo(() => {
@@ -184,19 +188,18 @@ export function PdfInlineAskPopover({
           <select
             className="pdf-agent-select"
             aria-label="Select agent"
-            disabled={busy || !hasAgent}
+            disabled={busy || targets.length === 0}
             value={activeTarget?.linkId ?? ""}
             onChange={(e) => onSelectLinkId(e.target.value)}
           >
-            {hasAgent ? (
-              targets.map((t) => (
-                <option key={t.linkId} value={t.linkId}>
-                  @{t.label}
-                </option>
-              ))
-            ) : (
-              <option value="">No agent configured</option>
-            )}
+            {!hasAgent ? (
+              <option value="" disabled>{targets.length ? "Choose file owner" : "No agent configured"}</option>
+            ) : null}
+            {targets.map((t) => (
+              <option key={t.linkId} value={t.linkId}>
+                @{t.label}
+              </option>
+            ))}
           </select>
           <span className="pdf-inline-ask-snippet" title={snippet}>
             {truncatedSnippet}

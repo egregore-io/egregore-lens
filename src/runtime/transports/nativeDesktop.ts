@@ -1,5 +1,6 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type {
+  LensCreateLocalFileResult,
   LensImageAttachmentWriteInput,
   LensNativeWindowCommand,
 } from "../LensRuntimeContract";
@@ -29,6 +30,29 @@ export async function pickImageFilePath(): Promise<string | null | undefined> {
   } catch (error) {
     console.warn("[desktop] native image picker unavailable", error);
     return undefined;
+  }
+}
+
+export async function pickFilePath(): Promise<string | null | undefined> {
+  if (typeof window === "undefined" || !window.lensElectron?.pickFilePath) return undefined;
+  try {
+    const picked = await window.lensElectron.pickFilePath();
+    // Do not trim a real filename selected by the user.
+    return typeof picked === "string" && picked.length > 0 ? picked : null;
+  } catch (error) {
+    console.warn("[desktop] native file picker unavailable", error);
+    return undefined;
+  }
+}
+
+export async function createLocalFile(startDirectory?: string): Promise<LensCreateLocalFileResult> {
+  if (typeof window === "undefined" || !window.lensElectron?.createLocalFile) {
+    return { status: "unavailable" };
+  }
+  try {
+    return await window.lensElectron.createLocalFile(startDirectory);
+  } catch {
+    return { status: "failed" };
   }
 }
 

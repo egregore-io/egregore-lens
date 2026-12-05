@@ -99,13 +99,6 @@ export type NexusConversationRow = {
   boundAgent?: boolean;
 };
 
-export type NexusReplyTarget = {
-  messageId: string;
-  author: string;
-  mode: ConversationMode;
-  target: string;
-};
-
 export type NexusSurfaceRole = "main" | "side";
 
 export type NexusSessionModelProfile = NonNullable<
@@ -385,12 +378,11 @@ export function buildNexusChatContract(options: {
   placeholderOverride?: string;
   inFlight: boolean;
   identity?: NexusConversationIdentity;
-  replyTarget?: NexusReplyTarget | null;
   prepareSubmit?: (input: ChatInput) => ChatInput;
   commands?: NonNullable<Parameters<ChatPlaneContract["buildConversation"]>[0]["addOns"]>["commands"];
   onCompact?: (text: string, command: CompactCommand) => void;
   onCompactRefused?: (text: string, reason: string) => void;
-  /** `sourceKey`: the text carries answers bound to that source visit. */
+  /** `sourceKey`: the text carries a quote, reply or answer bound to that source visit. */
   onSubmit: (text: string, clientMessageId?: string, sourceKey?: string) => Promise<void>;
   /** Explicit mid-turn injection when supported by the target harness.
    * Availability never makes ordinary session Send choose strict steer. */
@@ -652,6 +644,7 @@ export function buildNexusChatContract(options: {
       ...identity,
       scope: "primary",
       presentation: options.mode === "session" ? "conversation" : "thread",
+      messageAction: options.mode === "thread" ? "reply" : "quote",
     },
     transcript: {
       messages,
@@ -662,12 +655,7 @@ export function buildNexusChatContract(options: {
       readonly: options.readOnly,
       placeholder:
         options.placeholderOverride ??
-        composerPlaceholder(
-          options.mode,
-          options.target,
-          options.replyTarget,
-        options.inFlight,
-        ),
+        composerPlaceholder(options.mode, options.target, options.inFlight),
       inFlight: options.inFlight,
       // Until exact daemon auto admission is supported, Send always uses the
       // existing boundary prompt. Redirect capability is explicit-only.
@@ -1265,13 +1253,7 @@ function fileNameFromPath(path: string): string {
   return normalized.split("/").filter(Boolean).pop() ?? path;
 }
 
-function composerPlaceholder(
-  mode: ConversationMode,
-  target: string,
-  replyTarget: NexusReplyTarget | null | undefined,
-  inFlight = false,
-): string {
-  if (replyTarget) return `Reply to ${replyTarget.author} in thread…`;
+function composerPlaceholder(mode: ConversationMode, target: string, inFlight = false): string {
   if (mode === "session") {
     if (inFlight) return `Queue a follow-up for ${target}…`;
     return `Prompt session — injects a turn into ${target}'s session…`;

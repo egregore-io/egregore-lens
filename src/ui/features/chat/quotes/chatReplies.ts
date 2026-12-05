@@ -36,6 +36,7 @@ export type ParsedChatReply = {
 
 /** Context allowing message rows (ChatTurn, ChannelMessageTurn) to start a Reply or Quote. */
 export type ChatRowActionsContextValue = {
+  messageAction: "quote" | "reply";
   replyToRow(rowId: string, fallback?: Partial<ChatMessageReplyTarget>): void;
   quoteRow(rowId: string): void;
   activeReply: ChatMessageReplyTarget | null;
@@ -43,6 +44,7 @@ export type ChatRowActionsContextValue = {
 };
 
 export const INERT_CHAT_ROW_ACTIONS: ChatRowActionsContextValue = {
+  messageAction: "quote",
   replyToRow() {},
   quoteRow() {},
   activeReply: null,

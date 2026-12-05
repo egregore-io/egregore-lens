@@ -504,6 +504,55 @@ describe("cross-project discovery, 3-tier auto-pick, and narrow header folding",
     return { nelRecipient, ottoRecipient };
   }
 
+  it("gives each projectless PDF its own persisted owner even beside an active project", async () => {
+    const { ottoRecipient } = setupCrossProjectRuntime();
+    const firstFile = { ...pyFile, path: "/tmp/first.pdf", binary: true };
+    const secondFile = { ...firstFile, path: "/tmp/second.pdf" };
+    const projectFile = { ...firstFile, path: "/project/inside.pdf" };
+    const saved = new Map<string, CommentFileOwnerView | null>();
+    const port = portWith(null);
+    const record = async (path: string) => ({
+      path,
+      storageKind: "record" as const,
+      owner: saved.get(path) ?? null,
+      source: saved.has(path) ? ("record" as const) : ("none" as const),
+      projectId: path === projectFile.path ? "p-file" : null,
+    });
+    port.getFileOwner = vi.fn(record);
+    port.setFileOwner = vi.fn(async (path, owner) => {
+      saved.set(path, owner);
+      return record(path);
+    });
+    hoisted.port = port;
+    mainSurface({ kind: "extension", extensionId: "lens.projects", params: { projectId: "p-active" } });
+
+    const view = renderHook(
+      ({ current }) => useFileReaderComments({ file: current, historical: false, refreshFile: async () => undefined }),
+      { initialProps: { current: firstFile } },
+    );
+    expect(view.result.current.standaloneAgent).toBeNull();
+    await waitFor(() => expect(view.result.current.standaloneAgent?.delivery?.targets).toHaveLength(2));
+    expect(view.result.current.standaloneAgent?.target).toBeNull();
+    expect(hoisted.deliveryFor).not.toContain("p-active");
+    await act(async () => view.result.current.standaloneAgent?.selectOwner("link-osprey"));
+    expect(port.setFileOwner).toHaveBeenCalledWith(firstFile.path, {
+      kind: "agent", id: "osprey", label: "osprey", recipient: peerRecipient,
+    });
+    expect(view.result.current.standaloneAgent?.target?.linkId).toBe("link-osprey");
+
+    view.rerender({ current: secondFile });
+    expect(view.result.current.standaloneAgent?.target).not.toBeTruthy();
+    await waitFor(() => expect(view.result.current.standaloneAgent?.path).toBe(secondFile.path));
+    expect(view.result.current.standaloneAgent?.target).toBeNull();
+
+    view.rerender({ current: projectFile });
+    await waitFor(() => expect(hoisted.deliveryFor.at(-1)).toBe("p-file"));
+    expect(view.result.current.standaloneAgent).toBeNull();
+
+    view.rerender({ current: firstFile });
+    await waitFor(() => expect(view.result.current.standaloneAgent?.target?.linkId).toBe("link-osprey"));
+  });
+
   it("discovers cross-project targets for project-less files with auto-pick gated OFF (manual owner pick works cleanly)", async () => {
     const { ottoRecipient, nelRecipient } = setupCrossProjectRuntime();
     let storedOwner: { kind: "agent"; id: string; label: string; recipient: typeof nelRecipient } | null = null;
@@ -849,13 +898,9 @@ describe("cross-project discovery, 3-tier auto-pick, and narrow header folding",
       path: PY_PATH,
       editing: false,
       dirty: false,
-      busy: false,
       findAvailable: true,
-      editDisabledReason: null,
       ownerControl: <span data-testid="owner-chip">Owner</span>,
       onFind: () => undefined,
-      onRead: () => undefined,
-      onEdit: () => undefined,
     });
     const { shown, folded } = splitFoldedItems(decl.items ?? [], 1);
     expect(shown.some((item) => item.id === "owner")).toBe(true);

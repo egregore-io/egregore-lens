@@ -874,6 +874,16 @@ transports the body verbatim. The C39 encoder owns its contents.
   daemon or Gateway change: the route, `agentId` addressing and idempotency
   keys are the Gateway's documented REST write path.
 
+**Standalone Editor files (T-1034).** A Fleet-declared provider may additionally
+bind `commentDelivery.fileOwners`, a live roster and send door scoped to the
+standalone file-owner workflow. The host validates and rechecks the endpoint
+against the current activation before sending. Nexus rechecks the connected,
+write-authorized Gateway and exact stable agent ID plus node (or explicit
+local), then uses the same `nexus.dm_agent` and receipt types as linked sends.
+This door creates no project links and grants no membership or project
+comment authority. The C39 backend owns file scope, admission, and dispatch
+identity.
+
 The recipient runs the command embedded in the C39 envelope to post a reply
 directly to the Lens thread store. Nexus handles the outgoing DM only.
 

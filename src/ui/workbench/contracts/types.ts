@@ -518,6 +518,9 @@ export type ChatIdentityContract = {
   branchId?: string | null;
   /** Surface presentation mode; absent ⇒ `"conversation"`. */
   presentation?: ChatPresentation;
+  /** Whole-message interaction: Quote by default, or Reply for channels.
+   * Independent of presentation: direct chats may use flat rows. */
+  messageAction?: "quote" | "reply";
   /** The source visit the shown transcript was read in (its Gateway, and
    * which visit to it), when the owner can prove one. Answers to list items
    * are bound to it: absent, none are offered. */

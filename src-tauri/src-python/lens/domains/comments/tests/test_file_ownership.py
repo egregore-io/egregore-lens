@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 from pathlib import Path
 
@@ -21,7 +22,10 @@ from lens.domains.comments.threads import (
     comment_recipient_add_impl,
     comment_thread_open_impl,
 )
-from lens.domains.comments.tests.test_comment_admission import GATEWAY, identity, link as add_project_link, project
+from lens.domains.comments.tests.test_comment_admission import (
+    GATEWAY, db_rows, identity, link as add_project_link, project, thread_recipients,
+)
+from lens.domains.comments.tests.test_file_reviews import call as review, note as review_note
 from lens.domains.comments.tests.test_file_threads import link_folder, store, write  # noqa: F401
 from lens.schemas import (
     CommentDeliveryBatchMemberInput,
@@ -30,6 +34,7 @@ from lens.schemas import (
     CommentEntryAdmitArgs,
     CommentEntryAppendArgs,
     CommentFileOwner,
+    CommentFileOwnerEndpoint,
     CommentFileOwnerGetArgs,
     CommentFileOwnerSetArgs,
     CommentFileUnsentListArgs,
@@ -923,3 +928,125 @@ def test_projectless_file_save_owner_set_batch_prepare_admit_and_receipt(store, 
     )
     assert receipt2.state == "accepted_by_bus"
     assert receipt2.message_id == "m_projectless_single_2"
+
+
+def _standalone_owner(node: str | None = None) -> CommentFileOwner:
+    label = f"box@{node}" if node else "box"
+    return CommentFileOwner(
+        kind="agent", id=label, label=label,
+        direct=CommentFileOwnerEndpoint(
+            provider_id="lens.nexus", gateway_url=GATEWAY, agent_id="a_box", node=node,
+        ),
+    )
+
+
+def _admit_to_file_owner(entry_id: str, owner: CommentFileOwner, *, for_batch: bool = False):
+    return _run(comment_entry_admit_impl(CommentEntryAdmitArgs(
+        entry_id=entry_id, file_owner=owner.direct, for_batch=for_batch,
+    ), None))
+
+
+def test_standalone_pdf_review_uses_the_exact_file_owner_and_freezes_delivery(store):
+    doc = store["tmp"] / "resume.pdf"
+    pdf = b"%PDF-1.4\n%v1\n"
+    doc.write_bytes(pdf)
+    mark = review_note(doc, key="pdf:0.0", body="Tighten the introduction").marks[0]
+    thread = mark.thread
+    entry_id = mark.entries[0].id
+    peer = _standalone_owner("studio")
+    local = _standalone_owner()
+
+    assert thread.project_id is None
+    assert get_owner(doc).owner is None
+    assert set_owner(doc, peer).owner == peer
+    assert get_owner(doc).owner == peer
+    assert doc.read_bytes() == pdf
+    assert get_owner(doc.with_name("other.pdf")).owner is None
+    # Same stable id on a different node is not the assigned agent.
+    with pytest.raises(RuntimeError, match="assigned file owner changed"):
+        _admit_to_file_owner(entry_id, local)
+    assert db_rows(store["db"], "comment_entry_recipients") == []
+
+    first = _admit_to_file_owner(entry_id, peer)
+    (recipient,) = first.recipients
+    assert not first.replayed and recipient.delivery_state is None
+    assert recipient.label == "box@studio"
+    assert recipient.recipient == CommentRecipientIdentity(
+        project_id="", kind="file-owner:lens.nexus", source=GATEWAY, target_id='["a_box","studio"]',
+    )
+    payload = json.loads(recipient.message)["payload"]
+    assert payload["type"] == "file_mark" and payload["id"] == thread.ref
+    assert payload["content"] == "Tighten the introduction"
+    assert str(doc) in payload["at"]
+    assert not thread_recipients(thread.id)  # The owner is not a C40 membership row.
+    assert db_rows(store["db"], "project_runtime_links") == []
+
+    receipt = CommentReceiptArgs(
+        entry_recipient_id=recipient.snapshot_id, state="accepted_by_bus",
+        provider_id="lens.nexus", message_id="m_standalone_pdf",
+    )
+    with pytest.raises(RuntimeError, match="provider does not match"):
+        _run(comment_receipt_record_impl(receipt.model_copy(update={"provider_id": "other"}), None))
+    assert _run(comment_receipt_record_impl(receipt, None)).state == "accepted_by_bus"
+    assert review("open", path=str(doc)).marks[0].sent
+
+    # The stored audience is immutable, while another comment follows the new owner.
+    set_owner(doc, local)
+    replay = _admit_to_file_owner(entry_id, peer)
+    assert replay.replayed and replay.recipients[0].snapshot_id == recipient.snapshot_id
+    assert replay.recipients[0].delivery_state == "accepted_by_bus"
+    with pytest.raises(RuntimeError, match="frozen"):
+        _admit_to_file_owner(entry_id, local)
+    next_entry = _run(comment_entry_append_impl(CommentEntryAppendArgs(
+        thread_id=thread.id, kind="ask", body="Update the headline too.",
+    ), None))
+    private_row = db_rows(store["db"], "comment_thread_recipients")[0][0]
+    with pytest.raises(RuntimeError, match="not a project recipient"):
+        _run(comment_entry_admit_impl(CommentEntryAdmitArgs(
+            entry_id=next_entry.id, recipients=[{"thread_recipient_id": private_row, "label": peer.label}],
+        ), None))
+    next_admission = _admit_to_file_owner(next_entry.id, local)
+    assert next_admission.recipients[0].recipient.target_id == '["a_box",null]'
+
+
+def test_standalone_file_owner_refuses_project_assignment_and_stale_delivery(store):
+    doc = store["tmp"] / "brief.html"
+    doc.write_text("<p>Old</p>")
+    mark = review_note(doc).marks[0]
+    owner = _standalone_owner()
+    set_owner(doc, owner)
+    proj = project("Docs")
+    link_folder(proj.id, doc.parent)
+    with pytest.raises(ValueError, match="must use a project file owner"):
+        set_owner(doc, _standalone_owner("studio"))
+    with pytest.raises(RuntimeError, match="only for a standalone file"):
+        _admit_to_file_owner(mark.entries[0].id, owner)
+    assert db_rows(store["db"], "comment_entry_recipients") == []
+
+
+def test_standalone_file_owner_batches_match_file_and_keep_receipts(store):
+    doc = store["tmp"] / "brief.html"
+    doc.write_text("<p>Old</p>")
+    mark = review_note(doc).marks[0]
+    owner = _standalone_owner()
+    set_owner(doc, owner)
+    entry = mark.entries[0]
+    result = _admit_to_file_owner(entry.id, owner, for_batch=True)
+    (recipient,) = result.recipients
+    args = CommentDeliveryBatchPrepareArgs(
+        path=str(doc), recipient=recipient.recipient, recipient_label=recipient.label,
+        message_body=recipient.message, members=[CommentDeliveryBatchMemberInput(
+            thread_id=mark.thread.id, entry_id=entry.id, entry_recipient_id=recipient.snapshot_id,
+        )],
+    )
+    with pytest.raises(RuntimeError, match="does not belong to this standalone file"):
+        _run(comment_batch_prepare_impl(args.model_copy(update={"path": str(doc.with_name("other.html"))}), None))
+    prepared = _run(comment_batch_prepare_impl(args, None))
+    assert prepared.batch is not None and prepared.batch.state == "pending"
+    receipt = CommentDeliveryBatchReceiptArgs(
+        batch_id=prepared.batch.id, state="accepted_by_bus",
+        provider_id="lens.nexus", message_id="m_standalone_batch",
+    )
+    recorded = _run(comment_batch_record_receipt_impl(receipt, None))
+    assert recorded.state == "accepted_by_bus"
+    assert _admit_to_file_owner(entry.id, owner).recipients[0].delivery_state == "accepted_by_bus"

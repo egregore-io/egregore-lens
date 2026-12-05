@@ -41,6 +41,12 @@ contextBridge.exposeInMainWorld("lensElectron", {
   pickFolderPath() {
     return ipcRenderer.invoke("lens:pick-folder-path");
   },
+  pickFilePath() {
+    return ipcRenderer.invoke("lens:pick-file-path");
+  },
+  createLocalFile(startDirectory) {
+    return ipcRenderer.invoke("lens:new-file", startDirectory);
+  },
   pickImageFilePath() {
     return ipcRenderer.invoke("lens:pick-image-file-path");
   },
@@ -100,6 +106,7 @@ contextBridge.exposeInMainWorld("lensElectron", {
       endpointId: request.endpointId,
       profile: request.profile,
       cwd: request.cwd,
+      operatorDrawer: request.operatorDrawer === true,
       importToken: request.importToken,
       cols: request.cols,
       rows: request.rows,
@@ -116,6 +123,17 @@ contextBridge.exposeInMainWorld("lensElectron", {
   },
   terminalClose(endpointId) {
     return ipcRenderer.invoke("lens:terminal-close", endpointId);
+  },
+  terminalApproveRun(input) {
+    const request = input || {};
+    return ipcRenderer.invoke("lens:terminal-approve-run", {
+      command: request.command,
+      language: request.language,
+      endpointId: request.endpointId,
+    });
+  },
+  terminalStageRun(approvalId) {
+    return ipcRenderer.invoke("lens:terminal-stage-run", approvalId);
   },
   browserResolveGuest(input) {
     return ipcRenderer.invoke("lens:browser-resolve-guest", input || {});

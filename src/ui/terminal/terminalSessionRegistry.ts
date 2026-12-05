@@ -3,7 +3,7 @@ import type {
   TerminalFitResult,
 } from "./engine/TerminalEngineAdapter";
 import { createWtermGhosttyAdapter } from "./engine/wtermGhosttyAdapter";
-import type { TerminalConnection } from "./provider/terminalProviderRegistry";
+import type { TerminalConnection, TerminalExit } from "./provider/terminalProviderRegistry";
 import { connectTerminalEndpoint } from "./provider/terminalProviderRegistry";
 import type {
   TerminalEndpointRef,
@@ -212,6 +212,7 @@ export type TerminalSessionHandle = {
   host: HTMLElement;
   release(): void;
   onError(listener: ErrorListener): () => void;
+  onExit(listener: (exit: TerminalExit) => void): () => void;
   error(): string | null;
 };
 
@@ -236,6 +237,9 @@ class TerminalConnectionSession {
   private binding: TerminalPaneBinding;
   private connection: TerminalConnection | null = null;
   private unsubscribeOutput: (() => void) | null = null;
+  private unsubscribeExit: (() => void) | null = null;
+  private exit: TerminalExit | null = null;
+  private readonly exitListeners = new Set<(exit: TerminalExit) => void>();
   private initPromise: Promise<void> | null = null;
   private errorMessage: string | null = null;
   private refCount = 0;
@@ -254,6 +258,7 @@ class TerminalConnectionSession {
   private replayStartSize: GridSize | null = null;
   private replayTruncated = false;
   private replayChars = 0;
+  private liveOnly = false;
   private readonly views = new Set<TerminalView>();
   private readonly mountingViews = new Set<TerminalView>();
   private readonly mountWaiters = new Set<() => void>();
@@ -292,7 +297,13 @@ class TerminalConnectionSession {
   }
 
   get writable(): boolean {
-    return Boolean(this.binding.endpoint.writable);
+    return !this.exit && Boolean(this.binding.endpoint.writable);
+  }
+
+  onExit(listener: (exit: TerminalExit) => void): () => void {
+    this.exitListeners.add(listener);
+    if (this.exit) listener(this.exit);
+    return () => this.exitListeners.delete(listener);
   }
 
   gridSize(): GridSize {
@@ -313,6 +324,7 @@ class TerminalConnectionSession {
   }
 
   recoverySessionFor(view: TerminalView): TerminalConnectionSession | null {
+    if (this.liveOnly) return null;
     if (this.prefersFreshConnection()) {
       const fresh = new TerminalConnectionSession(this.key, this.binding, false, true);
       fresh.cols = this.cols;
@@ -583,16 +595,29 @@ class TerminalConnectionSession {
         return;
       }
       this.connection = connection;
+      this.liveOnly = connection.replayStrategy === "live-only";
       // Subscribe size BEFORE output: the daemon declares the pty size ahead of the screen
       // snapshot, and the snapshot must paint onto a grid of that size.
       this.unsubscribeSize =
         connection.onSize?.((size) => this.adoptPtySize(size.cols, size.rows)) ?? null;
       this.unsubscribeOutput = connection.onOutput((data) => this.broadcast(data));
+      this.unsubscribeExit = connection.onExit?.((exit) => {
+        if (this.exit) return;
+        this.exit = exit;
+        for (const listener of this.exitListeners) listener(exit);
+      }) ?? null;
       if (connection.start) {
         // Only deferred sources can wait for joining engines. Eager providers must already
         // have their listeners installed while those engines finish loading.
         await this.waitForMountedViews();
         if (this.disposed) return;
+        if (this.liveOnly && this.views.size === 0) {
+          // Approval may still be waiting to be consumed. A closed pane
+          // must never become a background launch when attachment resolves.
+          if (sessions.get(this.key) === this) sessions.delete(this.key);
+          this.dispose();
+          return;
+        }
         await connection.start();
       }
       if (this.disposed) return;
@@ -601,6 +626,8 @@ class TerminalConnectionSession {
       if (this.disposed) return;
       this.unsubscribeOutput?.();
       this.unsubscribeOutput = null;
+      this.unsubscribeExit?.();
+      this.unsubscribeExit = null;
       this.unsubscribeSize?.();
       this.unsubscribeSize = null;
       const failed = this.connection;
@@ -613,7 +640,7 @@ class TerminalConnectionSession {
   }
 
   private broadcast(data: OutputChunk): void {
-    this.bufferReplay({ data });
+    if (!this.liveOnly) this.bufferReplay({ data });
     for (const view of this.views) view.write(data);
   }
 
@@ -633,7 +660,7 @@ class TerminalConnectionSession {
     this.unregisterView(view);
     this.refCount = Math.max(0, this.refCount - 1);
     if (this.disposed || this.refCount > 0) return;
-    if (immediately || !this.cacheable) {
+    if (immediately || !this.cacheable || this.liveOnly) {
       if (sessions.get(this.key) === this) sessions.delete(this.key);
       this.dispose();
       return;
@@ -665,6 +692,9 @@ class TerminalConnectionSession {
     this.cancelDisposeTimer();
     this.unsubscribeOutput?.();
     this.unsubscribeOutput = null;
+    this.unsubscribeExit?.();
+    this.unsubscribeExit = null;
+    this.exitListeners.clear();
     this.unsubscribeSize?.();
     this.unsubscribeSize = null;
     for (const view of new Set([...this.views, ...this.mountingViews])) view.dispose();
@@ -745,6 +775,7 @@ class TerminalView {
         listener(this.errorMessage);
         return () => this.errorListeners.delete(listener);
       },
+      onExit: (listener) => this.session.onExit(listener),
       release: () => this.dispose(),
     };
   }

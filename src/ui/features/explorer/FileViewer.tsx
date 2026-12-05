@@ -1,5 +1,5 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
-import { BookOpen, Code2, Download, ExternalLink, Eye, FileText, History, Lock, MessageSquare, MessageSquareDashed, PanelLeft, Pencil, Plus, X } from "lucide-react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from "react";
+import { BookOpen, Code2, Download, ExternalLink, Eye, FilePlus, FileText, Folders, History, Lock, MessageSquare, MessageSquareDashed, PanelLeft, Pencil, Plus, X } from "lucide-react";
 import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown";
 import { katexMathPlugin } from "@/ui/features/chat/rendering/katexMathPlugin";
 import { EmptyState, LoadingPlaceholder } from "@/ui/design/patterns";
@@ -13,7 +13,7 @@ import {
   ContextMenuTrigger,
 } from "@/ui/design/primitives/overlays";
 import type { WorkspaceFileReadResult } from "@/lib/types";
-import { useLensRuntimeOptional } from "@/runtime";
+import { useLensRuntimeOptional, type LensCreateLocalFileResult } from "@/runtime";
 import {
   clearSurfacePreserving,
   isSurfacePreserving,
@@ -45,6 +45,7 @@ import { useSurfaceHeader, type SurfaceHeaderDeclaration } from "@/ui/workbench/
 import { useCleanFilePreviewRefresh, type RefreshCleanPreview } from "./useCleanFilePreviewRefresh";
 import { fileFrameDeclaration } from "./fileFrameHeader";
 import { PdfFileViewer } from "./PdfFileViewer";
+import type { StandaloneFileAgent } from "./useFileReaderComments";
 import { useBinaryPdfEditing, type PrepareBinaryFileEdit } from "./pdf/useBinaryPdfEditing";
 import { ImageFileViewer } from "./ImageFileViewer";
 import { FileVersionPreviewBar } from "./FileVersionPreviewBar";
@@ -103,6 +104,9 @@ export function FileViewer({
   treeOpen,
   treePane,
   treeResizeHandle,
+  visible = true,
+  onBrowseFiles,
+  onBrowsingBlockedChange,
   commentsPane,
   commentsResizeHandle,
   commentsOpen = false,
@@ -112,6 +116,8 @@ export function FileViewer({
   onSelectFile,
   onCloseFile,
   onOpenPath,
+  onChooseFile,
+  onCreateFile,
   onOpenDefault,
   newFileTabActive = false,
   onNewTab,
@@ -158,6 +164,7 @@ export function FileViewer({
   leaveGuardRef,
   fileComments,
   ownerControl,
+  standaloneAgent,
   ownershipBar,
   renderReview,
 }: {
@@ -175,6 +182,10 @@ export function FileViewer({
   treeOpen: boolean;
   treePane?: ReactNode;
   treeResizeHandle?: ReactNode;
+  /** The same pane can show the browser without unmounting its editor draft. */
+  visible?: boolean;
+  onBrowseFiles?: () => void;
+  onBrowsingBlockedChange?: (blocked: boolean) => void;
   commentsPane?: ReactNode;
   commentsResizeHandle?: ReactNode;
   commentsOpen?: boolean;
@@ -184,6 +195,8 @@ export function FileViewer({
   onSelectFile: (path: string) => void;
   onCloseFile: (path: string) => void;
   onOpenPath?: (path: string) => void;
+  onChooseFile?: () => Promise<string | null | undefined>;
+  onCreateFile?: () => Promise<LensCreateLocalFileResult>;
   onOpenDefault?: (path: string) => Promise<void> | void;
   newFileTabActive?: boolean;
   onNewTab?: () => void;
@@ -238,6 +251,7 @@ export function FileViewer({
   fileComments?: FileReaderComments | null;
   /** Optional one-click File Owner chip in the file header (T-660). */
   ownerControl?: ReactNode;
+  standaloneAgent?: StandaloneFileAgent | null;
   /** Optional Batch Send Bar shown below the file header when drafts are pending (T-660). */
   ownershipBar?: ReactNode;
 }) {
@@ -245,6 +259,11 @@ export function FileViewer({
   const [allowedRemoteHtmlByPath, setAllowedRemoteHtmlByPath] = useState<Record<string, boolean>>({});
   const [pendingLeave, setPendingLeave] = useState<PendingLeave | null>(null);
   const [addressResetCount, setAddressResetCount] = useState(0);
+  const [choosingFile, setChoosingFile] = useState(false);
+  const [chooserUnavailable, setChooserUnavailable] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
+  const autoEditCreated = useRef<{ path: string; visit?: number; owner: string | null } | null>(null);
+  const choosingFileRef = useRef(false);
   const [cursorPosition, setCursorPosition] = useState<{ line: number; column: number } | null>(null);
   const editorUndoRef = useRef<{ undo: () => void; canUndo: () => boolean } | null>(null);
   const onUndoReady = useCallback((handle: { undo: () => void; canUndo: () => boolean } | null) => {
@@ -363,6 +382,13 @@ export function FileViewer({
   const activeSavePending = activeEditor.savePending;
   const activeValidating = isBinarySeated && binaryEditing.validating;
   const activeConfirmingSave = activeEditor.confirmingSave;
+  const browsingBlocked = Boolean(
+    activeOpening || activeSavePending || activeValidating || activeConfirmingSave ||
+    pendingLeave || versionRestoreConfirmation || versionRestorePending || choosingFile
+  );
+  useLayoutEffect(() => {
+    onBrowsingBlockedChange?.(browsingBlocked);
+  }, [browsingBlocked, onBrowsingBlockedChange]);
   const activeError = isBinarySeated ? binaryEditing.saveError : isPdfFile ? pdfEditing.error : fileEditing.error;
   const activeOpenError = activeEditor.openError;
   const activeAttemptId = activeEditor.attemptId;
@@ -378,7 +404,7 @@ export function FileViewer({
   useCleanFilePreviewRefresh(
     file,
     onRefreshCleanPreview,
-    !loading && !error && !newFileTabActive && !versionPreview && !reviewing &&
+    visible && !loading && !error && !newFileTabActive && !versionPreview && !reviewing &&
       !fileEditing.hasPendingEdit && !activeEditing && !activeDirty && !activeOpening && !activeSavePending && !activeValidating,
   );
   const reviewDraftStore = useMemo<ReviewFileDraftStore | null>(() => {
@@ -436,6 +462,9 @@ export function FileViewer({
   );
   const mountedRef = useRef(true);
   const viewerRef = useRef<HTMLDivElement | null>(null);
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
+  const editModeButton = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -772,9 +801,15 @@ export function FileViewer({
       }
     : undefined;
 
-  const handleOpenPath = (nextPath: string) => {
-    if (isCurrentPath(nextPath) || activeSavePending) {
+  const handleOpenPath = (nextPath: string, newFile = false) => {
+    const open = () => {
+      autoEditCreated.current = newFile
+        ? { path: nextPath, visit: fileVisitRef.current, owner: fileEditOwnerRef.current }
+        : null;
       onOpenPath?.(nextPath);
+    };
+    if (isCurrentPath(nextPath) || activeSavePending) {
+      open();
       return;
     }
     const label = fileName(nextPath);
@@ -784,8 +819,73 @@ export function FileViewer({
       discardLabel: `Discard & open ${label}`,
       saveLabel: `Save & open ${label}`,
       onCancel: () => setAddressResetCount((count) => count + 1),
-      run: () => onOpenPath?.(nextPath),
+      run: open,
     });
+  };
+
+  const focusPath = () =>
+    viewerRef.current?.querySelector<HTMLInputElement>(".file-path-bar input")?.focus();
+  const chooseFile = async () => {
+    if (choosingFileRef.current) return;
+    if (!onChooseFile) {
+      focusPath();
+      return;
+    }
+    const visit = fileVisitRef.current;
+    const owner = fileEditOwnerRef.current;
+    const pathAtOpen = activePathRef.current;
+    const stillHere = () =>
+      mountedRef.current && visibleRef.current && fileVisitRef.current === visit &&
+      fileEditOwnerRef.current === owner && activePathRef.current === pathAtOpen;
+    choosingFileRef.current = true;
+    setChoosingFile(true);
+    setChooserUnavailable(false);
+    let selected: string | null | undefined;
+    try {
+      selected = await onChooseFile();
+    } catch {
+      selected = undefined;
+    } finally {
+      choosingFileRef.current = false;
+      if (mountedRef.current) setChoosingFile(false);
+    }
+    if (!stillHere() || selected === null) return;
+    if (selected && isAbsolutePath(selected)) {
+      handleOpenPath(selected);
+    } else {
+      setChooserUnavailable(true);
+      focusPath();
+    }
+  };
+
+  const createFile = async () => {
+    if (!onCreateFile || !onOpenPath || choosingFileRef.current) return;
+    const visit = fileVisitRef.current;
+    const owner = fileEditOwnerRef.current;
+    const previousPath = activePathRef.current;
+    choosingFileRef.current = true;
+    setChoosingFile(true);
+    setCreateError(null);
+    let result: LensCreateLocalFileResult;
+    try {
+      result = await onCreateFile();
+    } catch {
+      result = { status: "failed" };
+    } finally {
+      choosingFileRef.current = false;
+      if (mountedRef.current) setChoosingFile(false);
+    }
+    if (!mountedRef.current || !visibleRef.current || fileVisitRef.current !== visit ||
+        fileEditOwnerRef.current !== owner || activePathRef.current !== previousPath) return;
+    if (result.status === "created") {
+      handleOpenPath(result.path, true);
+    } else if (result.status !== "cancelled") {
+      setCreateError(result.status === "exists"
+        ? "That file already exists. Choose a different name."
+        : result.status === "unavailable"
+          ? "The native file chooser is unavailable."
+          : "Could not create the file. Check the folder and try again.");
+    }
   };
 
   const handleOpenFileVersions = onOpenFileVersions
@@ -949,6 +1049,21 @@ export function FileViewer({
 
   beginEditingRef.current = beginEditing;
   requestReadModeRef.current = requestReadMode;
+  useEffect(() => {
+    const pending = autoEditCreated.current;
+    if (!pending) return;
+    if (pending.owner !== (fileEditOwner ?? null) ||
+        (pending.visit !== fileVisit && pending.path !== activePath) || error) {
+      autoEditCreated.current = null;
+      return;
+    }
+    if (loading || activePath !== pending.path || file?.path !== pending.path) return;
+    autoEditCreated.current = null;
+    if (visible && !editDisabled && !isBinarySeated && !isPdfFile && !activeEditing) {
+      beginEditingRef.current();
+    }
+  }, [activeEditing, activePath, editDisabled, error, file?.path, fileEditOwner,
+    fileVisit, isBinarySeated, isPdfFile, loading, visible]);
   const resolvedPlacement =
     resolvedPreviewSide ??
     (previewPlacement === "pinned"
@@ -983,7 +1098,6 @@ export function FileViewer({
   const headerPath = displayedFile?.path ?? null;
   const headerEditing = activeEditing;
   const headerDirty = activeDirty;
-  const headerBusy = activeSavePending || activeOpening || activeValidating;
   const [openFind, setOpenFind] = useState<(() => void) | null>(null);
   const onFindReady = useCallback((find: (() => void) | null) => setOpenFind(() => find), []);
   const onExportPdfAction = useMemo(
@@ -1046,24 +1160,17 @@ export function FileViewer({
             path: headerPath,
             editing: headerEditing,
             dirty: headerDirty,
-            busy: headerBusy,
             findAvailable: openFind !== null,
-            editDisabledReason: editDisabled ? editTitle : null,
             ownerControl: versionPreview ? null : ownerControl,
-            hideModeSwitch: isPdfFile,
+            unifiedEditor: isPdfFile,
             placementOptions,
             onCopyPath: onCopyPathAction,
             onExportPdf: onExportPdfAction,
             onOpenDefault: onFrameOpenDefaultAction,
             onFind: () => openFind?.(),
-            onRead: () => requestReadModeRef.current(),
-            onEdit: () => beginEditingRef.current(),
           })
         : null,
     [
-      editDisabled,
-      editTitle,
-      headerBusy,
       headerDirty,
       headerEditing,
       headerPath,
@@ -1077,7 +1184,7 @@ export function FileViewer({
       versionPreview,
     ],
   );
-  const frameOwnsMode = useSurfaceHeader(frameDecl);
+  const hasFrameHeader = useSurfaceHeader(visible ? frameDecl : null);
 
   let mainContent: ReactNode;
   let status: ReactNode = null;
@@ -1184,6 +1291,7 @@ export function FileViewer({
           file={displayedFile}
           projectRoot={projectRoot}
           projectId={projectId}
+          standaloneAgent={versionPreview ? undefined : standaloneAgent}
           editable={Boolean(canEditFile && !versionPreview && !pdfOversize)}
           editSessionReady={pdfEditing.editing}
           onEnsureEditReady={pdfEditing.ensureReady}
@@ -1237,6 +1345,7 @@ export function FileViewer({
           <CodeMirrorViewer
             contents={fileEditing.editing ? fileEditing.draft : displayedFile.contents}
             editable={fileEditing.editing}
+            focusFrom={editModeButton}
             savePending={fileEditing.savePending}
             onCursorChange={setCursorPosition}
             onFindReady={onFindReady}
@@ -1276,10 +1385,22 @@ export function FileViewer({
     );
   } else {
     mainContent = (
-      <EmptyState
-        title="Open a file"
-        body="Enter an absolute path, or use the tree to open a file."
-      />
+      <div className="file-empty-workspace">
+        <EmptyState
+          className="file-empty-open"
+          title="Open a file"
+          body="Choose a file or enter its full path above."
+        >
+          {onOpenPath ? (
+            <Button type="button" size="sm" disabled={choosingFile} onClick={() => void chooseFile()}>
+              {onChooseFile ? "Open file" : "Enter file path"}
+            </Button>
+          ) : null}
+          {chooserUnavailable ? (
+            <span role="status">File chooser unavailable. Enter the full path above.</span>
+          ) : null}
+        </EmptyState>
+      </div>
     );
   }
 
@@ -1374,12 +1495,11 @@ export function FileViewer({
       </div>
     ) : null;
 
-  const showAddressBar = !frameOwnsMode || newFileTabActive || !displayedFile;
+  const showAddressBar = !hasFrameHeader || newFileTabActive || !displayedFile;
 
   return (
     <div
       className="file-viewer file-preview"
-      data-frame-owns-mode={frameOwnsMode && frameDecl ? "true" : undefined}
       data-version-preview={versionPreview ? "true" : "false"}
       data-file-editing={activeEditing ? "true" : "false"}
       ref={viewerRef}
@@ -1389,9 +1509,13 @@ export function FileViewer({
         activePath={activePath}
         pinned={previewPlacement === "pinned"}
         treeOpen={treeOpen}
+        onBrowseFiles={onBrowseFiles}
+        browsingBlocked={browsingBlocked}
         onToggleTree={onToggleTree}
         onSelectFile={handleSelectFile}
         onCloseFile={handleCloseFile}
+        onCreateFile={onCreateFile && onOpenPath ? () => void createFile() : undefined}
+        creatingFileDisabled={choosingFile || activeSavePending || Boolean(pendingLeave)}
         onNewTab={handleNewTab}
         syncedPaths={syncedPaths}
         readingPaths={readingPaths}
@@ -1400,8 +1524,9 @@ export function FileViewer({
         hasFileVersions={hasFileVersions}
         onPrefetchFileVersions={onPrefetchFileVersions}
         onOpenFileVersions={handleOpenFileVersions}
-        trailingTools={frameOwnsMode ? compactTools : null}
+        trailingTools={hasFrameHeader ? compactTools : null}
       />
+      {createError ? <p className="file-create-error" role="status">{createError}</p> : null}
       {showAddressBar ? (
         <AddressBar
           key={
@@ -1426,7 +1551,7 @@ export function FileViewer({
       {!loading &&
       !error &&
       displayedFile &&
-      (!isPdfFile || Boolean(staticReadOnlyReason) || Boolean(placementControl)) ? (
+      (!isPdfFile || Boolean(staticReadOnlyReason) || (!hasFrameHeader && Boolean(placementControl))) ? (
         <div
           className="file-mode-bar"
           data-file-mode={activeEditing ? "edit" : "read"}
@@ -1434,7 +1559,7 @@ export function FileViewer({
         >
           <div className="file-mode-controls">
             {!isPdfFile ? (
-              <div className="file-mode-switch" role="group" aria-label="File mode">
+              <div className="file-mode-switch" role="group" aria-label="File mode" data-no-drag="">
                 <button
                   type="button"
                   className="file-mode-option"
@@ -1449,12 +1574,14 @@ export function FileViewer({
                 </button>
                 <button
                   type="button"
+                  ref={editModeButton}
                   className="file-mode-option file-preview-edit-toggle"
                   aria-pressed={activeEditing}
                   aria-busy={activeOpening}
                   aria-label="Edit file"
-                  disabled={!activeEditing && editDisabled}
-                  onClick={activeEditing ? undefined : beginEditing}
+                  disabled={!activeEditing && editDisabled && !activeOpening}
+                  aria-disabled={!activeEditing && editDisabled ? true : undefined}
+                  onClick={!activeEditing && !editDisabled ? beginEditing : undefined}
                   title={editTitle}
                 >
                   <Pencil className="file-mode-glyph" aria-hidden="true" />
@@ -1462,7 +1589,7 @@ export function FileViewer({
                 </button>
               </div>
             ) : null}
-            {!frameOwnsMode && reviewAvailable && (
+            {!hasFrameHeader && reviewAvailable && (
               <button type="button" className="file-mode-option file-review-toggle" aria-label="Review file"
                 aria-pressed={reviewing} title="Review file"
                 onClick={() =>
@@ -1474,7 +1601,7 @@ export function FileViewer({
                 <MessageSquareDashed className="file-mode-glyph" aria-hidden="true" />
               </button>
             )}
-            {!frameOwnsMode && hasPreviewMode ? (
+            {!hasFrameHeader && hasPreviewMode ? (
               <div className="file-mode-switch" role="group" aria-label="View format">
                 <button
                   type="button"
@@ -1509,13 +1636,13 @@ export function FileViewer({
                 <span>Read-only · {staticReadOnlyReason}</span>
               </span>
             ) : null}
-            {!frameOwnsMode && !versionPreview && ownerControl ? (
+            {!hasFrameHeader && !versionPreview && ownerControl ? (
               <div className="file-mode-owner">{ownerControl}</div>
             ) : null}
-            {placementControl ? (
+            {!hasFrameHeader && placementControl ? (
               <div className="file-mode-placement">{placementControl}</div>
             ) : null}
-            {!frameOwnsMode && onExportPdfAction ? (
+            {!hasFrameHeader && onExportPdfAction ? (
               <button
                 type="button"
                 className="file-mode-option file-export-pdf-toggle"
@@ -1526,7 +1653,7 @@ export function FileViewer({
                 <span>Export PDF</span>
               </button>
             ) : null}
-            {!frameOwnsMode && onSeatedOpenDefaultAction ? (
+            {!hasFrameHeader && onSeatedOpenDefaultAction ? (
               <button
                 type="button"
                 className="file-mode-option file-open-default-toggle"
@@ -1537,7 +1664,7 @@ export function FileViewer({
                 <span>Open in app</span>
               </button>
             ) : null}
-            {!frameOwnsMode && !versionPreview && file && onOpenFileVersions && hasFileVersions?.(file.path) ? (
+            {!hasFrameHeader && !versionPreview && file && onOpenFileVersions && hasFileVersions?.(file.path) ? (
               <button
                 type="button"
                 className="file-mode-option file-versions-toggle"
@@ -1550,7 +1677,7 @@ export function FileViewer({
                 <span>Versions</span>
               </button>
             ) : null}
-            {!frameOwnsMode && !versionPreview && file && onToggleComments ? (
+            {!hasFrameHeader && !versionPreview && file && onToggleComments ? (
               <button
                 type="button"
                 className="file-mode-option file-comments-toggle"
@@ -1570,7 +1697,7 @@ export function FileViewer({
                 ) : null}
               </button>
             ) : null}
-            {!frameOwnsMode && !versionPreview && file && fileComments?.path === file.path && fileComments.marks.length > 0 ? (
+            {!hasFrameHeader && !versionPreview && file && fileComments?.path === file.path && fileComments.marks.length > 0 ? (
               <IconButton
                 aria-label="Changes to this commented file"
                 className="file-comments-changes-toggle"
@@ -1842,10 +1969,14 @@ function OpenFileTabs({
   activePath,
   pinned = false,
   treeOpen,
+  onBrowseFiles,
+  browsingBlocked,
   onToggleTree,
   onSelectFile,
   onCloseFile,
   onNewTab,
+  onCreateFile,
+  creatingFileDisabled,
   syncedPaths,
   readingPaths,
   onSyncFile,
@@ -1859,10 +1990,14 @@ function OpenFileTabs({
   activePath: string | null;
   pinned?: boolean;
   treeOpen: boolean;
+  onBrowseFiles?: () => void;
+  browsingBlocked: boolean;
   onToggleTree: () => void;
   onSelectFile: (path: string) => void;
   onCloseFile: (path: string) => void;
   onNewTab?: () => void;
+  onCreateFile?: () => void;
+  creatingFileDisabled: boolean;
   syncedPaths?: Set<string>;
   readingPaths?: Set<string>;
   onSyncFile?: (path: string) => Promise<void>;
@@ -1872,6 +2007,11 @@ function OpenFileTabs({
   onOpenFileVersions?: (path: string) => void;
   trailingTools?: ReactNode;
 }) {
+  const stripRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const tab = stripRef.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+    tab?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [activePath, paths.length]);
   const hasContextMenu = Boolean(
     (syncedPaths && onSyncFile && onRemoveFromContext) || onOpenFileVersions,
   );
@@ -1963,19 +2103,40 @@ function OpenFileTabs({
   });
 
   return (
-    <div className="file-preview-tabs lens-tab-strip" aria-label="Open files">
+    <div ref={stripRef} className="file-preview-tabs lens-tab-strip" aria-label="Open files">
       <div className="file-preview-tab-leading">
-        <IconButton
-          aria-pressed={treeOpen}
-          aria-label={treeOpen ? "Hide file tree" : "Show file tree"}
-          className="file-preview-tree-toggle"
-          onClick={onToggleTree}
-          title={treeOpen ? "Hide file tree" : "Show file tree"}
-          type="button"
-          variant="ghost"
-        >
-          <PanelLeft className="file-preview-mode-glyph" />
-        </IconButton>
+        {onCreateFile ? (
+          <Button size="xs" type="button" variant="ghost" onClick={onCreateFile} disabled={creatingFileDisabled}>
+            <FilePlus className="file-preview-mode-glyph" aria-hidden="true" />
+            New file
+          </Button>
+        ) : null}
+        {onBrowseFiles ? (
+          <Button
+            aria-label="Browse Files"
+            disabled={browsingBlocked}
+            title={browsingBlocked ? "Finish the current file action first" : "Browse Files"}
+            onClick={onBrowseFiles}
+            size="xs"
+            type="button"
+            variant="ghost"
+          >
+            <Folders className="file-preview-mode-glyph" aria-hidden="true" />
+            Files
+          </Button>
+        ) : (
+          <IconButton
+            aria-pressed={treeOpen}
+            aria-label={treeOpen ? "Hide file tree" : "Show file tree"}
+            className="file-preview-tree-toggle"
+            onClick={onToggleTree}
+            title={treeOpen ? "Hide file tree" : "Show file tree"}
+            type="button"
+            variant="ghost"
+          >
+            <PanelLeft className="file-preview-mode-glyph" />
+          </IconButton>
+        )}
       </div>
       <TabStrip
         activeId={activePath}

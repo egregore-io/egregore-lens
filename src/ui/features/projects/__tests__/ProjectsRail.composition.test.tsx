@@ -14,6 +14,12 @@ const railModel = vi.hoisted(() => ({ current: null as any }));
 const inlineSections = vi.hoisted(() => ({ current: [] as any[] }));
 const footerSections = vi.hoisted(() => ({ current: [] as any[] }));
 const layoutPort = vi.hoisted(() => ({ current: null as any }));
+const navigate = vi.hoisted(() => vi.fn());
+
+vi.mock("@/stores/workbench/navigation/NavigationProvider", async (original) => ({
+  ...await original<typeof import("@/stores/workbench/navigation/NavigationProvider")>(),
+  useNavigationOptional: () => ({ to: navigate }),
+}));
 
 vi.mock("../rail/useProjectsRailModel", () => ({
   useProjectsRailModel: () => railModel.current,
@@ -37,6 +43,8 @@ beforeEach(() => {
   inlineSections.current = [inlineSection("home")];
   footerSections.current = [footerSection("usage-strip")];
   layoutPort.current = makeLayoutPort();
+  window.localStorage.removeItem("lens.rail.editor-pinned");
+  navigate.mockClear();
   resetRailShellForTests();
 });
 
@@ -64,12 +72,37 @@ describe("ProjectsRail v27 merged rail and 48px spine contract", () => {
     expect(getByRole("region", { name: "Workspace" })).toBeTruthy();
     expect(getByRole("button", { name: "Nerve Center" })).toBeTruthy();
     expect(getByRole("button", { name: "Files" })).toBeTruthy();
+    expect(getByRole("button", { name: "Editor" })).toBeTruthy();
     expect(getByRole("button", { name: "Browser" })).toBeTruthy();
     expect(getByRole("button", { name: "Settings" })).toBeTruthy();
     expect(
       container.querySelector('[data-rail-footer-plugin="lens.cli-manager"]'),
     ).not.toBeNull();
     expect(getByText("Usage strip")).toBeTruthy();
+  });
+
+  it("opens center Editor from primary navigation and the default-pinned spine, even in Projects Center", () => {
+    railModel.current = makeRailModel({ projectsHomeActive: true });
+    const view = render(<ProjectsRail />);
+    expect(view.queryByRole("region", { name: "Workspace" })).toBeNull();
+    fireEvent.click(view.getByRole("button", { name: "Editor" }));
+    fireEvent.click(view.getByRole("button", { name: "Collapse rail" }));
+    fireEvent.click(view.getByRole("button", { name: "Editor" }));
+    expect(navigate.mock.calls).toEqual([[{ kind: "files" }], [{ kind: "files" }]]);
+  });
+
+  it("unpins and repins Editor in the spine without hiding the expanded entry", () => {
+    const view = render(<ProjectsRail />);
+    fireEvent.contextMenu(view.getByRole("button", { name: "Editor" }));
+    fireEvent.click(view.getByRole("menuitem", { name: "Unpin from collapsed rail" }));
+    expect(window.localStorage.getItem("lens.rail.editor-pinned")).toBe("false");
+    fireEvent.click(view.getByRole("button", { name: "Collapse rail" }));
+    expect(view.queryByRole("button", { name: "Editor" })).toBeNull();
+    fireEvent.click(view.getByRole("button", { name: "Expand rail" }));
+    fireEvent.contextMenu(view.getByRole("button", { name: "Editor" }));
+    fireEvent.click(view.getByRole("menuitem", { name: "Pin to collapsed rail" }));
+    fireEvent.click(view.getByRole("button", { name: "Collapse rail" }));
+    expect(view.getByRole("button", { name: "Editor" })).toBeTruthy();
   });
 
   it("leaves the footer plugin seat cleanly empty when no footer plugin is active", () => {

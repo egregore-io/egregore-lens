@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import type { DeliveringCommentsPort } from "@/ports/comments/CommentsPort";
+import { fileOwnerRecipient, type DeliveringCommentsPort } from "@/ports/comments/CommentsPort";
 import type {
   CommentDelivery,
   CommentDeliveryTarget,
@@ -95,5 +95,27 @@ it("reports a failed delivery and keeps its receipt", async () => {
   expect(port.recordReceipt).toHaveBeenCalledWith("snapshot", {
     state: "failed",
     detail: "offline",
+  });
+});
+
+it("sends a standalone PDF note through the exact saved owner, without adding project membership", async () => {
+  const { port, send } = fixture();
+  const direct = { providerId: "lens.nexus", gatewayUrl: "https://gateway.invalid", agentId: "a_peer", node: "peer" };
+  const directTarget: CommentDeliveryTarget = {
+    ...target, direct, label: "box@peer", recipient: fileOwnerRecipient(direct),
+  };
+  port.admitForDelivery.mockResolvedValueOnce({ recipients: [{
+    snapshotId: "owner-snapshot", recipient: directTarget.recipient, label: directTarget.label,
+    message: "review envelope", deliveryState: null,
+  }] });
+  send.mockResolvedValueOnce({ status: "accepted", providerId: "lens.nexus", messageId: "m_peer" });
+  await sendReviewNote(port as unknown as DeliveringCommentsPort,
+    { send } as unknown as CommentDelivery, directTarget, { threadId: "th", entryId: "entry" }, []);
+  expect(port.listRecipients).not.toHaveBeenCalled();
+  expect(port.addRecipient).not.toHaveBeenCalled();
+  expect(port.admitForDelivery).toHaveBeenCalledWith("entry", [], { fileOwner: direct });
+  expect(send).toHaveBeenCalledWith(directTarget, { key: "lens-comment:owner-snapshot", text: "review envelope" });
+  expect(port.recordReceipt).toHaveBeenCalledWith("owner-snapshot", {
+    state: "accepted_by_bus", providerId: "lens.nexus", messageId: "m_peer",
   });
 });

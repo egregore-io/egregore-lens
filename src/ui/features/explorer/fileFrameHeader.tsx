@@ -1,46 +1,37 @@
 // The file viewer's INDIVIDUAL header (docs/contracts/surface-frame.md;
 // surface header v2): path crumb and file name as identity; the saved state
-// while editing, Find, placement, optional seated actions, and the Read | Edit
-// switch as its items.
+// while editing, Find, placement, and optional seated actions. The file pane
+// itself keeps the labeled Read | Edit switch.
 import type { ReactNode } from "react";
-import { Copy, Download, ExternalLink, Eye, FileText, Pencil, Search } from "lucide-react";
+import { Copy, Download, ExternalLink, FileText, Search } from "lucide-react";
 import type { SurfaceHeaderDeclaration, SurfaceHeaderOption } from "@/ui/workbench/frame/surfaceHeader";
 
 export function fileFrameDeclaration({
   path,
   editing,
   dirty,
-  busy,
   findAvailable,
-  editDisabledReason,
   ownerControl,
-  hideModeSwitch = false,
+  unifiedEditor = false,
   placementOptions,
   onCopyPath,
   onFind,
-  onRead,
-  onEdit,
   onExportPdf,
   onOpenDefault,
 }: {
   path: string;
   editing: boolean;
   dirty: boolean;
-  busy: boolean;
   findAvailable: boolean;
-  /** Why Edit cannot open now; null when it can. */
-  editDisabledReason: string | null;
   /** Optional one-click File Owner chip + popover control (T-660). */
   ownerControl?: ReactNode;
-  /** True for unified single-surface editors (e.g. PDF) with no Read/Edit wall. */
-  hideModeSwitch?: boolean;
+  /** Include a dirty indicator for unified editors (e.g. PDF). */
+  unifiedEditor?: boolean;
   /** Preview placement options kept in ⋯ (v23 B-179). */
   placementOptions?: readonly SurfaceHeaderOption[];
   /** Copy the active file's absolute path (kept in ⋯). */
   onCopyPath?: (() => void) | null;
   onFind: () => void;
-  onRead: () => void;
-  onEdit: () => void;
   /** Present when a seated file editor registers an Export PDF handler. */
   onExportPdf?: (() => void) | null;
   /** Open the file in the default external application (kept in ⋯). */
@@ -55,7 +46,7 @@ export function fileFrameDeclaration({
       ...(segments.length ? { crumb: segments.slice(-3).join(" / ") } : {}),
     },
     items: [
-      ...(editing || (hideModeSwitch && dirty)
+      ...(editing || (unifiedEditor && dirty)
         ? [{
             id: "saved",
             label: dirty ? "edited" : "saved",
@@ -120,19 +111,6 @@ export function fileFrameDeclaration({
         disabled: findAvailable ? null : "Find works in the source view",
         onSelect: onFind,
       },
-      ...(!hideModeSwitch
-        ? [{
-            id: "mode",
-            label: "File mode",
-            kind: "tool" as const,
-            options: [
-              { id: "read", label: "Read", icon: <Eye aria-hidden="true" />, selected: !editing,
-                disabled: editing && busy ? "Saving…" : null, onSelect: onRead },
-              { id: "edit", label: "Edit", icon: <Pencil aria-hidden="true" />, selected: editing,
-                disabled: !editing ? editDisabledReason : null, onSelect: onEdit },
-            ],
-          }]
-        : []),
     ],
     link: path,
   };

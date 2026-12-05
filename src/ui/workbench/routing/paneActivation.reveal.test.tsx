@@ -23,6 +23,7 @@ import { TiledLayout } from "@/ui/workbench/layout/TiledLayout";
 import { browserSurfaceState } from "@/ui/features/browser/browserSurfaceState";
 import { browserTabFromSource } from "@/ui/features/explorer/browserTabs";
 import { filesSurfaceState } from "@/ui/features/files/filesSurfaceState";
+import { readWorkspaceFilesMode } from "@/ui/features/files/filesSurface";
 import {
   registerPaneContribution,
   surfaceIdsInTree,
@@ -151,7 +152,7 @@ describe("pane activation reveal", () => {
         },
       );
 
-      it(`cold-opens ${kind} only in the requested ${slot} region`, () => {
+      it(`opens ${kind} in the requested ${slot} region, moving an existing Files pane without replacing it`, () => {
         const harness = mountActivation();
         const otherSlot = slot === "right" ? "bottom" : "right";
         let otherId = "";
@@ -165,7 +166,8 @@ describe("pane activation reveal", () => {
         const targetIds = surfaceIdsInTree(harness.layout.state.regions[slot].tree)
           .filter((id) => harness.layout.state.surfaces[id]?.kind === kind);
         expect(targetIds).toHaveLength(1);
-        expect(targetIds[0]).not.toBe(otherId);
+        if (kind === "files") expect(targetIds).toEqual([otherId]);
+        else expect(targetIds[0]).not.toBe(otherId);
         expect(harness.layout.state.regions[slot].mode).toBe("open");
         expect(harness.layout.state.regions[slot].activeSurfaceId).toBe(targetIds[0]);
         expect(harness.layout.state.surfaces[otherId]?.contextScopeBinding).toEqual(binding);
@@ -173,7 +175,7 @@ describe("pane activation reveal", () => {
       });
     }
 
-    it(`keeps ordinary ${kind} activation's unbound refresh semantics`, () => {
+    it(`ordinary activation preserves Files binding and retains Browser's unbound refresh`, () => {
       const harness = mountActivation();
       let surfaceId = "";
       act(() => {
@@ -182,7 +184,7 @@ describe("pane activation reveal", () => {
 
       act(() => requestPaneActivation(kind));
 
-      expect(harness.layout.state.surfaces[surfaceId]?.contextScopeBinding).toBeUndefined();
+      expect(harness.layout.state.surfaces[surfaceId]?.contextScopeBinding).toEqual(kind === "files" ? binding : undefined);
       expect(harness.layout.state.regions.right.activeSurfaceId).toBe(surfaceId);
     });
   }
@@ -211,7 +213,8 @@ describe("pane activation reveal", () => {
     expect(harness.layout.state.regions.right.mode).toBe("closed");
     expect(harness.layout.state.floating).toHaveLength(1);
     const floatingFilesId = harness.layout.state.floating[0]!.ref.surfaceId;
-    expect(harness.layout.state.surfaces[floatingFilesId]?.kind).toBe("files");
+    expect(floatingFilesId).toBe(surfaceId);
+    expect(harness.engine.stores.surfaceState.getState().records[surfaceId]!.snapshot).toEqual(snapshots.files);
     expect(surfaceIdsInTree(harness.layout.state.regions.right.previousTree ?? null)).not.toContain(surfaceId);
   });
 
@@ -239,6 +242,46 @@ describe("pane activation reveal", () => {
     expect(harness.layout.state.regions.right.mode).toBe("open");
     const ids = surfaceIdsInTree(harness.layout.state.regions.right.tree ?? null);
     expect(ids.some((id) => harness.layout.state.surfaces[id]?.kind === "files")).toBe(true);
+  });
+
+  it("does not create another Files instance when the rail reopens beside the centered Editor", () => {
+    const harness = mountActivation();
+    let filesId = "";
+    act(() => {
+      filesId = harness.layout.openSurface({ kind: "files", regionAffinity: "right", contextScopeBinding: binding });
+      harness.engine.stores.surfaceState.getState().patch(filesId, snapshots.files);
+      harness.layout.moveSurface(filesId, "main");
+      harness.layout.openRegion("right");
+    });
+    const right = harness.layout.state.regions.right;
+    expect(harness.layout.state.surfaces[right.activeSurfaceId!]?.kind).toBe("picker");
+    act(() => requestPaneActivation("files", { reveal: true }));
+    expect(harness.layout.state.regions.main.activeSurfaceId).toBe(filesId);
+    expect(Object.values(harness.layout.state.surfaces).filter((surface) => surface.kind === "files").map((surface) => surface.id)).toEqual([filesId]);
+    expect(harness.engine.stores.surfaceState.getState().records[filesId]!.snapshot).toEqual(snapshots.files);
+  });
+
+  it("moves a centered Files seat to the rail as Editor while keeping the exact center chat and file tabs", () => {
+    const harness = mountActivation();
+    const chatId = harness.layout.state.regions.main.activeSurfaceId!;
+    let filesId = "";
+    act(() => {
+      filesId = harness.layout.openSurface({ kind: "files", regionAffinity: "right", contextScopeBinding: binding });
+      harness.engine.stores.surfaceState.getState().patch(filesId, snapshots.files);
+      harness.layout.moveSurface(filesId, "main");
+      harness.layout.focusSurface(chatId);
+    });
+    expect(readWorkspaceFilesMode(harness.layout.state.surfaces[filesId])).toBe("browse");
+    let opened: string | undefined;
+    act(() => {
+      opened = requestPaneActivation("files", { slot: "right", reveal: true, filesMode: "edit" });
+    });
+    expect(opened).toBe(filesId);
+    expect(harness.layout.state.regions.main.activeSurfaceId).toBe(chatId);
+    expect(harness.layout.state.regions.right.activeSurfaceId).toBe(filesId);
+    expect(readWorkspaceFilesMode(harness.layout.state.surfaces[filesId])).toBe("edit");
+    expect(harness.layout.state.surfaces[filesId]?.contextScopeBinding).toEqual(binding);
+    expect(harness.engine.stores.surfaceState.getState().records[filesId]!.snapshot).toEqual(snapshots.files);
   });
 
   it("review: an ordinary second file click reopens the same narrow rail after Escape", () => {

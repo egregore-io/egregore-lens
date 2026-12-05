@@ -440,53 +440,58 @@ export async function sendFileCommentsBatch({
   const admitted: AdmittedBatchItem[] = [];
 
   for (const { thread, entry } of eligibleItems) {
-    let rowId: string;
-    let label = target.label;
-    let expectedMembership: CommentExpectedMembershipView | undefined;
-
-    if (entry.delivery.length > 0) {
-      const frozen = entry.delivery[0];
-      rowId = frozen.threadRecipientId!;
-      label = frozen.recipientLabel || target.label;
+    let admission;
+    if (target.direct) {
+      admission = await port.admitForDelivery(entry.id, [], { forBatch: true, fileOwner: target.direct });
     } else {
-      // Use full recipient context (active + removed tombstones) matching C40 individual Send.
-      const rows =
-        typeof port.listRecipientContext === "function"
-          ? (await port.listRecipientContext(thread.id)).recipients
-          : await port.listRecipients(thread.id);
-      const active = rows.filter((row) => !row.removed);
-      const removed =
-        typeof port.listRecipientContext === "function"
-          ? rows.filter((row) => row.removed).map((row) => row.id)
-          : null;
-      const existing = active.find((row) => sameRecipient(row, target.recipient));
-      const beforeMembership: CommentExpectedMembershipView = {
-        active: active.map((row) => row.id),
-        removed,
-      };
-      rowId =
-        existing?.id ??
-        (
-          await port.addRecipient(thread.id, target.recipient, {
-            expectedLinks,
-            expectedMembership: beforeMembership,
-          })
-        ).id;
-      expectedMembership = {
-        active: [...new Set([...beforeMembership.active, rowId])],
-        removed,
-      };
-    }
+      let rowId: string;
+      let label = target.label;
+      let expectedMembership: CommentExpectedMembershipView | undefined;
 
-    const admission = await port.admitForDelivery(
-      entry.id,
-      [{ threadRecipientId: rowId, label }],
-      {
-        expectedLinks,
-        ...(expectedMembership ? { expectedMembership } : {}),
-        forBatch: true,
-      },
-    );
+      if (entry.delivery.length > 0) {
+        const frozen = entry.delivery[0];
+        rowId = frozen.threadRecipientId!;
+        label = frozen.recipientLabel || target.label;
+      } else {
+        // Use full recipient context (active + removed tombstones) matching C40 individual Send.
+        const rows =
+          typeof port.listRecipientContext === "function"
+            ? (await port.listRecipientContext(thread.id)).recipients
+            : await port.listRecipients(thread.id);
+        const active = rows.filter((row) => !row.removed);
+        const removed =
+          typeof port.listRecipientContext === "function"
+            ? rows.filter((row) => row.removed).map((row) => row.id)
+            : null;
+        const existing = active.find((row) => sameRecipient(row, target.recipient));
+        const beforeMembership: CommentExpectedMembershipView = {
+          active: active.map((row) => row.id),
+          removed,
+        };
+        rowId =
+          existing?.id ??
+          (
+            await port.addRecipient(thread.id, target.recipient, {
+              expectedLinks,
+              expectedMembership: beforeMembership,
+            })
+          ).id;
+        expectedMembership = {
+          active: [...new Set([...beforeMembership.active, rowId])],
+          removed,
+        };
+      }
+
+      admission = await port.admitForDelivery(
+        entry.id,
+        [{ threadRecipientId: rowId, label }],
+        {
+          expectedLinks,
+          ...(expectedMembership ? { expectedMembership } : {}),
+          forBatch: true,
+        },
+      );
+    }
     const recipient = admission.recipients[0];
     if (
       admission.recipients.length !== 1 ||

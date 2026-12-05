@@ -1115,11 +1115,19 @@ export interface CommentFileChangesListResult {
   before: number | null;
 }
 
+export type CommentFileOwnerEndpoint = {
+  provider_id: string;
+  gateway_url: string;
+  agent_id: string;
+  node: string | null;
+};
+
 export interface CommentFileOwner {
   kind: "agent" | "human";
   id: string;
   label: string;
   recipient?: CommentRecipientIdentity | null;
+  direct?: CommentFileOwnerEndpoint | null;
 }
 
 export interface CommentFileLastWriter {
@@ -2556,6 +2564,7 @@ export async function admitComment(
   expected_membership?: CommentExpectedMembership,
   expected_links?: CommentExpectedLink[],
   for_batch?: boolean,
+  file_owner?: CommentFileOwnerEndpoint,
 ): Promise<CommentEntryAdmitResult> {
   const result = (await invokeBackend<CommentEntryAdmitResult>("comments.entry_admit", {
     entry_id,
@@ -2566,6 +2575,7 @@ export async function admitComment(
     ...(expected_membership ? { expected_membership } : {}),
     ...(expected_links ? { expected_links } : {}),
     ...(for_batch ? { for_batch: true } : {}),
+    ...(file_owner ? { file_owner } : {}),
   })) as Partial<CommentEntryAdmitResult> | null;
   return {
     entry_id: result?.entry_id ?? entry_id,

@@ -45,6 +45,8 @@ import type {
   ProjectAgentWorkdir,
   ProjectCommentDeliveryInput,
   ProjectCommentDeliveryResult,
+  ProjectFileOwnerAgent,
+  ProjectFileOwnerDeliveryInput,
   ProjectFleetCompaction,
   ProjectFleetLinkRow,
   ProjectIntegrationBinding,
@@ -67,8 +69,10 @@ import {
 } from "./components/CompactingStrip";
 import {
   harnessKind,
+  isHumanMember,
   isLivePresence,
   isRemoteMember,
+  isUnreachablePresence,
   remoteNodeOf,
   resolveAgentLiveSubagents,
   runtimeForMember,
@@ -156,6 +160,7 @@ export type ProjectNexusUi = {
   sendAgentDm?(input: {
     agentId: string;
     name: string;
+    node?: string;
     message: string;
     idempotencyKey: string;
     gatewayUrl: string;
@@ -668,6 +673,10 @@ export async function sendProjectNexusComment(
   } catch {
     return { status: "unknown", reason: DM_LOST };
   }
+  return readNexusCommentReceipt(raw);
+}
+
+function readNexusCommentReceipt(raw: unknown): ProjectCommentDeliveryResult {
   const answer = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
   if (answer.status === "accepted") {
     return typeof answer.messageId === "string" && answer.messageId.trim()
@@ -680,6 +689,67 @@ export async function sendProjectNexusComment(
     return { status: "unknown", reason: reason ?? DM_LOST };
   }
   return { status: "unknown", reason: DM_LOST };
+}
+
+/** Only the connected Gateway's current roster can name standalone owners. */
+function nexusFileOwnerAgents(snapshot: NexusSnapshot): readonly ProjectFileOwnerAgent[] {
+  if (!isRosterCurrentForAuthority(snapshot)) return [];
+  const gatewayUrl = snapshot.status?.gatewayUrl;
+  if (!gatewayUrl) return [];
+  const unique = new Map<string, ProjectFileOwnerAgent | null>();
+  for (const member of visibleMembers(snapshot.members)) {
+    const agentId = member.agentId;
+    if (isHumanMember(member) || !agentId?.trim() || agentId !== agentId.trim()) continue;
+    const node = remoteNodeOf(member);
+    if (isRemoteMember(member) && (!node || !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(node))) continue;
+    const key = JSON.stringify([agentId, node]);
+    if (unique.has(key)) {
+      unique.set(key, null);
+      continue;
+    }
+    const name = member.name.trim();
+    const pieces = name.split("@");
+    // A projected name normally has its node suffix. If the projection
+    // carries the node separately, use it explicitly. Never reinterpret a
+    // local name as a peer or choose a suffix other than the proven node.
+    const label = node
+      ? pieces.length === 1 && name ? `${name}@${node}`
+        : pieces.length === 2 && pieces[0] && pieces[1].toLowerCase() === node ? `${pieces[0]}@${node}`
+          : null
+      : pieces.length === 1 && name ? name : null;
+    unique.set(key, label ? {
+      gatewayUrl, agentId, node, label,
+      state: isLivePresence(member.presence) ? "online"
+        : isUnreachablePresence(member.presence) ? "unavailable" : "offline",
+    } : null);
+  }
+  return Array.from(unique.values()).filter((row): row is ProjectFileOwnerAgent => row !== null);
+}
+
+async function sendNexusFileOwnerComment(
+  ui: ProjectNexusUi,
+  input: ProjectFileOwnerDeliveryInput,
+): Promise<ProjectCommentDeliveryResult> {
+  if (!ui.sendAgentDm) return deliveryRefused("This Nexus build cannot send comments");
+  const snapshot = ui.store.getSnapshot();
+  if (snapshot.status?.writeAuthenticated !== true) {
+    return deliveryRefused("Nexus is not connected for sending.");
+  }
+  const row = nexusFileOwnerAgents(snapshot).find((agent) => agent.gatewayUrl === input.gatewayUrl &&
+    agent.agentId === input.agentId && agent.node === input.node);
+  if (!row) return deliveryRefused("The file owner is no longer available on this Gateway.");
+  try {
+    return readNexusCommentReceipt(await ui.sendAgentDm({
+      agentId: row.agentId,
+      name: row.label,
+      ...(row.node ? { node: row.node } : {}),
+      message: input.message,
+      idempotencyKey: input.idempotencyKey,
+      gatewayUrl: row.gatewayUrl,
+    }));
+  } catch {
+    return { status: "unknown", reason: DM_LOST };
+  }
 }
 
 export function createProjectNexusIntegrationBinding(
@@ -721,9 +791,16 @@ export function createProjectNexusIntegrationBinding(
     },
     sessionProvenance: (sessionIds) =>
       nexusSessionProvenance(ui.store.getSnapshot().members, sessionIds),
-    // Lens comments to linked agents, as the operator (C35/C40).
+    // Lens comments as the operator (C35/C40). Standalone file owners read
+    // the same authoritative roster without requiring a project link.
     commentDelivery: {
       send: (input) => sendProjectNexusComment(ui, input),
+      fileOwners: {
+        getSnapshot: () => nexusFileOwnerAgents(ui.store.getSnapshot()),
+        subscribe: (listener) => ui.store.subscribe(listener),
+        refresh: () => ui.store.refresh(),
+        send: (input) => sendNexusFileOwnerComment(ui, input),
+      },
     },
   };
 }

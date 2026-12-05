@@ -10,6 +10,8 @@ type TerminalFrame = {
   attachId: string;
   kind: string;
   data?: string;
+  exitCode?: number;
+  signal?: number;
 };
 
 function installElectronBridge() {
@@ -63,6 +65,7 @@ describe("electronTerminalProvider", () => {
     };
 
     const connection = await provider.connect(endpoint);
+    expect(connection.start).toBeUndefined();
     expect(bridge.terminalAttach).toHaveBeenCalledWith({
       endpointId: "local-shell",
       profile: "user-shell",
@@ -91,6 +94,67 @@ describe("electronTerminalProvider", () => {
     off();
     await connection.close();
     expect(bridge.terminalDetach).toHaveBeenCalledWith("attach-1");
+  });
+
+  it("attaches the exact marked Shell drawer without a command or a separate start path", async () => {
+    const { bridge } = installElectronBridge();
+    const endpointId = "local-shell:/repo";
+    const connection = await createElectronTerminalProvider().connect({
+      endpointId, providerId: LOCAL_ELECTRON_TERMINAL_PROVIDER_ID, writable: true,
+      metadata: { cwd: "/repo", operatorDrawer: true, command: "should not travel" },
+    });
+    expect(bridge.terminalAttach).toHaveBeenCalledExactlyOnceWith({
+      endpointId, profile: "user-shell", cwd: "/repo", operatorDrawer: true,
+    });
+    expect(connection.start).toBeUndefined();
+  });
+
+  it("fails visibly for a restored old Run endpoint, before opening any terminal", async () => {
+    const { bridge } = installElectronBridge();
+    await expect(createElectronTerminalProvider().connect({
+      endpointId: "local-run:4d2b8691-601a-4dc7-8005-0cb8bb29765e",
+      providerId: LOCAL_ELECTRON_TERMINAL_PROVIDER_ID,
+    })).rejects.toThrow("This old Run pane is retired. Open your Shell drawer instead.");
+    expect(bridge.terminalAttach).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["other-endpoint", "/repo", true],
+    ["local-shell:/repo", "/other", true],
+    ["local-shell:/repo", "/repo", "true"],
+  ])("does not grant the Shell marker to a nonmatching binding: %s", async (endpointId, cwd, operatorDrawer) => {
+    const { bridge } = installElectronBridge();
+    const connection = await createElectronTerminalProvider().connect({
+      endpointId,
+      providerId: LOCAL_ELECTRON_TERMINAL_PROVIDER_ID,
+      metadata: { cwd, operatorDrawer },
+    });
+    expect(bridge.terminalAttach).toHaveBeenCalledExactlyOnceWith({ endpointId, profile: "user-shell", cwd });
+    expect(connection.onExit).toBeUndefined();
+  });
+
+  it("keeps the drawer Shell's typed exit separate from PTY output and stops forwarding input", async () => {
+    const { bridge, emit } = installElectronBridge();
+    const connection = await createElectronTerminalProvider().connect({
+      endpointId: "local-shell",
+      providerId: LOCAL_ELECTRON_TERMINAL_PROVIDER_ID,
+      writable: true,
+      resizePty: true,
+      metadata: { operatorDrawer: true },
+    });
+    const output = vi.fn();
+    const exit = vi.fn();
+    connection.onOutput(output);
+    connection.onExit!(exit);
+    emit("terminal:frame", { attachId: "other", kind: "exit", exitCode: 1 });
+    expect(exit).not.toHaveBeenCalled();
+    emit("terminal:frame", { attachId: "attach-1", kind: "exit", exitCode: 7, signal: 0 });
+    expect(exit).toHaveBeenCalledExactlyOnceWith({ exitCode: 7, signal: null });
+    expect(output).not.toHaveBeenCalled();
+    await connection.write("ignored");
+    await connection.resize(80, 24);
+    expect(bridge.terminalInput).not.toHaveBeenCalled();
+    expect(bridge.terminalResize).not.toHaveBeenCalled();
   });
 
   it("fails loudly when the Electron terminal bridge is unavailable", async () => {

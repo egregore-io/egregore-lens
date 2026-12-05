@@ -183,7 +183,22 @@ useSurfaceHeader({
 | --- | --- | --- | --- |
 | Nexus agent lane (`plugins/lens.nexus/ui/laneHeader.tsx`) | avatar, name, details card (harness, headed, state, model, folder, session; no attach) | harness mark, state (working + time, idle, waiting on you, held, offline), interrupt while working, Chat \| Terminal for a headed agent (runtimeCapabilities says attach), disabled with a reason offline | the C36 title chip and right zone in main are replaced by the declaration |
 | Ticket, rail and pop-up (`actionBoardTicketHeader.tsx`) | status ring, number | title (folds first), owner picker, priority, update age, Edit | the ticket's own Pop out; the pop-up's Dock and Link; the body keeps its reading title, status and type chips. Its owner, priority, age and Edit appear only in the frame |
-| File viewer (`FileViewer.tsx`) | path crumb, file name | saved state while editing, Find opens the mounted source editor's search field in either keymap, Read \| Edit | the mode bar's own Read \| Edit inside a frame |
+| File viewer (`FileViewer.tsx`) | path crumb, file name | saved state while editing, Find opens the mounted source editor's search field in either keymap | frame-row Read \| Edit; the labeled switch is always in the file pane, including the right rail |
+
+**T-1019 — Files and Editor.** Files browses linked project folders and Editor
+holds open documents. They are two faces of one native pane, not two
+windows. Opening a file from Files switches that pane to Editor in place.
+The browse action switches back without closing Editor tabs or losing drafts.
+Opening a local file from chat selects Editor in the right rail without
+replacing the center chat. A refused rail admission does not fall back to
+center. Editor in center is explicit; moving the pane preserves its identity,
+bindings, and drafts. Center participation in Back/Forward is per pane, not
+per file or face. While that pane is elsewhere, an empty right rail offers
+New pane instead of creating a duplicate.
+The expanded left rail also has a primary **Editor** shortcut into the center,
+including when a project replaces the Workspace band. It is pinned to the
+collapsed rail by default and can be unpinned or restored from the expanded
+shortcut's context menu.
 | Nexus channel | # mark, name | member avatars with the same roster and Add/Remove under More when folded | the right-zone members control in main |
 
 A linked channel shows Members only when the Gateway and channel in its binding

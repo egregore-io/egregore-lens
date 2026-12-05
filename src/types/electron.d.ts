@@ -10,6 +10,14 @@ export type LensInvokeEnvelope<T = unknown> =
       message: string;
     };
 
+export type TerminalRunLanguage = "bash" | "zsh" | "sh" | "shell";
+
+export type TerminalRunApproval =
+  | { status: "approved"; approvalId: string }
+  | { status: "cancelled" };
+
+export type TerminalRunStageResult = { status: "staged" | "busy" | "unknown" };
+
 declare global {
   interface Window {
     lensElectron?: {
@@ -24,6 +32,8 @@ declare global {
       openExternal(url: string): Promise<{ ok: boolean }>;
       windowCommand(command: "minimize" | "maximize" | "close"): Promise<void>;
       pickFolderPath(): Promise<string | null>;
+      pickFilePath?(): Promise<string | null>;
+      createLocalFile?(startDirectory?: string): Promise<import("@/runtime/LensRuntimeContract").LensCreateLocalFileResult>;
       pickImageFilePath(): Promise<string | null>;
       getUserHomePath(): Promise<string | null>;
       /** Commit this window's localStorage to disk now (it is otherwise written seconds later). */
@@ -87,7 +97,7 @@ declare global {
        */
       terminalAttach?(
         input: { endpointId: string; cols?: number; rows?: number } & (
-          | { profile: "user-shell"; cwd?: string }
+          | { profile: "user-shell"; cwd?: string; operatorDrawer?: true }
           | { profile: "user-shell-import"; importToken: string }
         ),
       ): Promise<{ attachId: string }>;
@@ -95,6 +105,14 @@ declare global {
       terminalResize?(attachId: string, cols: number, rows: number): Promise<void>;
       terminalDetach?(attachId: string): Promise<void>;
       terminalClose?(endpointId: string): Promise<void>;
+      /** Native confirmation bound to the operator's existing Shell drawer prompt. */
+      terminalApproveRun?(input: {
+        command: string;
+        language: TerminalRunLanguage;
+        endpointId: string;
+      }): Promise<TerminalRunApproval>;
+      /** Stage the approved command once; the operator presses Enter in Shell. */
+      terminalStageRun?(approvalId: string): Promise<TerminalRunStageResult>;
       browserResolveGuest?(input: {
         surfaceId: string;
         binding: {

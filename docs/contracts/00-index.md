@@ -18,6 +18,15 @@ brackets cannot reopen it. A newer native open restarts it; ownerless bracket
 behavior and row/input authority are unchanged. A delayed steer refusal settles
 its own operation without clearing newer stamped activity.
 
+T-975's [local Run slice](./terminal-binding.md#run-a-chat-block-in-the-operator-terminal-t-975-local-slice)
+defines native operator confirmation and one-use staging at the exact idle
+prompt of the persistent user Shell in the bottom drawer, independent of
+agent shells and Gateway routing.
+
+T-1022's [whole-message actions](./chat-pane-binding.md#whole-message-actions-t-1022)
+keep Reply for channels and Quote for regular chats. Both remain bound to
+the exact conversation source when its adapter supplies that proof.
+
 **This document is the basis for all of Lens's contracts** (Owner's mandate,
 egregore-lens-contgracts, 2026-07-05). The operator and every lead OPERATE on
 the assumption that main behaves according to the contracts listed here.
@@ -216,8 +225,16 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 - 2026-12-03 — T-946 updates [C28](./pact-viewport-stream.md): same-file catch-up keeps the one-row newest probe (an unchanged recording costs one one-row request) and, once the recording changed, walks back in full pages instead of revision-gap and single-row steps, stopping as soon as the copy's last row is in hand (a small gap costs the probe plus one page); the last page may reach up to one page into the kept copy, and those real rows are de-duplicated (kept copy by row id, held append reply by revision). Contiguity and every wire, SDK, request and deadline bound are unchanged.
 
+- 2026-12-05 — T-1019: [Files](./project-workspace-links.md) browses and [Editor](./editor-plane.md) edits. Opening a file in Files changes the face of the same [pane](./surface-frame.md), without forking tabs or drafts. Chat opens Editor in the right rail; Editor in center is an explicit choice.
+- 2026-12-05 — T-1015: Files keeps its labeled Read | Edit switch in the pane, independent of the [surface frame](./surface-frame.md) placement. It uses the existing [text editor](./editor-plane.md) and confirmed file writer.
 - 2026-12-02 — Redesign Iteration 1 (v23): [Surface frame](./surface-frame.md) rule 4 is now the corner capsule. General controls fold into three dots at the row's top-right corner and open only for the pointer at that corner, keyboard focus on them, or their open menu; hovering the rest of the header no longer opens them. The workbench draws separate plates on a lit stage (Glass or Matte, `data-surface` on the root), and below 1000 px the rails take a narrow form: the left rail holds to its spine with an overlay panel, and the right rail steps aside and returns as an overlay. The saved layout is never changed. The right rail's tab strip is its header: a lone rail pane's row is seated at the end of the strip (items and capsule, no identity), and the pane draws no second row.
 
+- 2026-12-05 — T-1034 extends [C35](./project-runtime-link-port.md#comment-delivery),
+  [C39](./comment-threads.md#standalone-file-owners-t-1034) and
+  [C40](./comment-threads-ui.md#owner-selection-for-standalone-editor-files-t-1034)
+  with the existing per-file owner picker and record on standalone Editor files.
+  Explicit sends use the exact local or peer endpoint, frozen file-only admission
+  and the normal receipt, without making a project link or thread member.
 - 2026-12-02 — T-660 updates [C39](./comment-threads.md#synthetic-file-ownership-and-durable-batch-delivery-t-660) and [C40](./comment-threads-ui.md#synthetic-file-ownership-and-batch-send-t-660): adds synthetic file ownership stored exclusively in Lens SQLite (`file_owners` with explicit `none` tombstone over read-only legacy `.mockup-owner` fallback; never touches files on disk), exact-identity owner resolution failing closed to "Owner not found" with no namesake fallback, full all-unsent entry enumeration (`comments.file_unsent_list`), full-context tombstone membership checks, pre-admission 20,000-character bound validation, and durable immutable batch delivery attempts (`comments.batch_prepare` + atomic `comments.batch_record_receipt` with bounded `^[A-Za-z0-9._:-]{1,128}$` idempotency keys and C39 provider-receipt exclusivity outside the batch).
 
 - 2026-12-02 — T-646 updates [C27](./nexus-agent-context-actions.md) and

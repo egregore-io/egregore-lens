@@ -7,7 +7,7 @@ import { useChatPaneContract } from "@/stores/session/chatPanes/useChatPaneContr
 import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
 import { buildFooterStatusContract } from "@/ui/workbench/contracts";
 import { useSurfaceHeader, type SurfaceHeaderDeclaration } from "@/ui/workbench/frame/surfaceHeader";
-import { isShellSurfaceOpen, openFloatingShell } from "@/ui/scaffolds/shell/openFloatingShell";
+import { isOperatorShellDrawerOpen, openOperatorShellDrawer } from "@/ui/scaffolds/shell/openFloatingShell";
 import { LOCAL_SHELL_CWD_PENDING_REASON, useLocalShellCwd } from "@/ui/terminal/useLocalShellCwd";
 import { ChatPanel } from "./ChatPanel";
 import { useTurnStalled } from "@/stores/session/sessions/runtime/turnStallStore";
@@ -36,8 +36,9 @@ export function ChatSurface({
     chatHydrationStatus,
     overseerStatus,
   } = chat;
-  const shellOpen = layout ? isShellSurfaceOpen(layout) : false;
   const shellCwd = useLocalShellCwd();
+  const shellOpen = Boolean(layout && shellCwd.status === "ready" &&
+    isOperatorShellDrawerOpen(layout, { cwd: shellCwd.cwd }));
   const chatHeaderDecl = useMemo<SurfaceHeaderDeclaration | null>(() => {
     if (!layout) return null;
     return {
@@ -66,7 +67,7 @@ export function ChatSurface({
                 onClick={() => {
                   // T-970: wait for the project folder; home only when there is none.
                   if (shellCwd.status === "pending") return;
-                  openFloatingShell(layout, { cwd: shellCwd.cwd });
+                  openOperatorShellDrawer(layout, { cwd: shellCwd.cwd });
                 }}
               >
                 <SquareTerminal aria-hidden="true" />

@@ -460,6 +460,22 @@ function detachBrowserGuestDestroyListener(key) {
 const terminalIpc = createTerminalIpc({
   isWorkbench: (contents) => workbenchWindows.has(contents),
   appEntry: lensAppEntry,
+  async confirmRun(contents, { command, cwd, dialect }, signal) {
+    const window = BrowserWindow.fromWebContents(contents);
+    if (!window || window.isDestroyed() || !window.isFocused() || signal.aborted) return false;
+    const { response } = await dialog.showMessageBox(window, {
+      type: "warning",
+      title: "Stage command in Shell?",
+      message: "Stage command in your Shell?",
+      detail: `Shell: ${dialect}\nFolder: ${cwd}\n\n${command}\n\nPress Enter in the Shell drawer to run it.`,
+      buttons: ["Cancel", "Stage command"],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+      signal,
+    });
+    return response === 1;
+  },
 });
 terminalIpc.install(ipcMain);
 
@@ -504,6 +520,57 @@ ipcMain.handle("lens:pick-folder-path", async (event) => {
   });
   if (result.canceled || result.filePaths.length === 0) return null;
   return result.filePaths[0] || null;
+});
+
+ipcMain.handle("lens:pick-file-path", async (event) => {
+  const stillTrusted = terminalIpc.captureTrustedDocument(event);
+  if (!stillTrusted) throw new Error("Only the Lens workbench can open the file chooser.");
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (!win || win.isDestroyed()) return null;
+  const result = await dialog.showOpenDialog(win, {
+    title: "Open file",
+    properties: ["openFile"],
+  });
+  if (result.canceled || !stillTrusted()) return null;
+  // Selection grants no file access; the renderer must send this same path
+  // through the normal workspace read and (if editing) admission flow.
+  const selected = result.filePaths[0];
+  return typeof selected === "string" && path.isAbsolute(selected) ? selected : null;
+});
+
+const pendingNewFileDialogs = new WeakSet();
+ipcMain.handle("lens:new-file", async (event, startDirectory) => {
+  const stillTrusted = terminalIpc.captureTrustedDocument(event);
+  if (!stillTrusted) return { status: "unavailable" };
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (!win || win.isDestroyed() || pendingNewFileDialogs.has(win)) return { status: "unavailable" };
+  pendingNewFileDialogs.add(win);
+  try {
+    // This is a starting location only. Only the native dialog can supply the
+    // final path, and no renderer input can turn this into a write/overwrite.
+    const directory = typeof startDirectory === "string" && startDirectory.length < 4096 &&
+      !startDirectory.includes("\0") && path.isAbsolute(startDirectory)
+      ? startDirectory : null;
+    const result = await dialog.showSaveDialog(win, {
+      title: "New file",
+      buttonLabel: "Create file",
+      defaultPath: path.join(directory || os.homedir(), "untitled.txt"),
+    });
+    if (result.canceled || !stillTrusted()) return { status: "cancelled" };
+    const selected = result.filePath;
+    if (typeof selected !== "string" || !path.isAbsolute(selected) || selected.includes("\0")) {
+      return { status: "failed" };
+    }
+    // Exclusive creation refuses a real file, directory or symlink at the
+    // destination, even when it appeared between selection and this call.
+    const file = await fs.promises.open(selected, "wx", 0o666);
+    await file.close();
+    return stillTrusted() ? { status: "created", path: selected } : { status: "cancelled" };
+  } catch (error) {
+    return { status: error?.code === "EEXIST" ? "exists" : "failed" };
+  } finally {
+    pendingNewFileDialogs.delete(win);
+  }
 });
 
 ipcMain.handle("lens:pick-image-file-path", async (event) => {

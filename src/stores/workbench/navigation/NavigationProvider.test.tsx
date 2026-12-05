@@ -278,6 +278,30 @@ describe("useNavigation", () => {
     vi.restoreAllMocks();
   });
 
+  it("restores the same Files pane when navigating Back and Forward to the center editor", () => {
+    const { result } = renderHook(() => ({
+      navigation: useNavigation(),
+      layout: useLayoutPort(),
+    }), { wrapper: FullProviderWrapper });
+    let filesId = "";
+    act(() => {
+      filesId = result.current.layout.openSurface({
+        kind: "files", regionAffinity: "right", placement: "tab",
+      });
+      result.current.layout.closeRegion("right");
+      result.current.navigation.to({ kind: "app-page", page: "agents" });
+    });
+    act(() => result.current.navigation.to({ kind: "files" }));
+    expect(result.current.layout.state.regions.main.activeSurfaceId).toBe(filesId);
+    expect(result.current.navigation.canGoBack).toBe(true);
+    act(() => result.current.navigation.back());
+    expect(result.current.navigation.canGoForward).toBe(true);
+    act(() => result.current.navigation.forward());
+    const state = result.current.layout.state;
+    expect(state.regions.main.activeSurfaceId).toBe(filesId);
+    expect(Object.values(state.surfaces).filter((surface) => surface.kind === "files").map((surface) => surface.id)).toEqual([filesId]);
+  });
+
   describe("throws when used outside the provider", () => {
     // React (in development mode) re-throws errors through jsdom's synthetic
     // event system, which prints them to the test output via console.error AND

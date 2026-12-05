@@ -1,0 +1,80 @@
+.editor-project-files {
+  min-width: 0;
+  padding: var(--lens-space-2) var(--lens-space-3);
+  text-align: start;
+}
+
+.editor-project-files-title {
+  margin: 0 0 var(--lens-space-1);
+  padding: 0 var(--lens-space-1);
+  color: var(--lens-text-muted);
+  font-size: var(--lens-text-xs);
+  font-weight: 600;
+}
+
+.editor-project-files-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.editor-project-files-children {
+  margin-inline-start: var(--lens-space-3);
+  padding-inline-start: var(--lens-space-1);
+  border-inline-start: 1px solid var(--lens-border-subtle);
+}
+
+.editor-project-files-row {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  min-height: var(--lens-space-6);
+  align-items: center;
+  gap: var(--lens-space-1);
+  padding: var(--lens-space-1);
+  border: 0;
+  border-radius: var(--lens-radius-sm);
+  background: transparent;
+  color: var(--lens-text-secondary);
+  font-size: var(--lens-text-xs);
+  text-align: start;
+  cursor: pointer;
+}
+
+.editor-project-files-row:hover,
+.editor-project-files-row[aria-current="true"] {
+  background: var(--lens-bg-hover);
+  color: var(--lens-text-primary);
+}
+
+.editor-project-files-row:focus-visible {
+  outline: 1px solid var(--lens-border-focus);
+  outline-offset: -1px;
+}
+
+.editor-project-files-row svg {
+  width: var(--lens-space-3);
+  height: var(--lens-space-3);
+  flex: none;
+  color: var(--lens-text-muted);
+}
+
+.editor-project-files-row > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.editor-project-files-file {
+  padding-inline-start: var(--lens-space-5);
+}
+
+.editor-project-files-notice {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--lens-space-1);
+  padding: var(--lens-space-1) var(--lens-space-2);
+  color: var(--lens-text-muted);
+  font-size: var(--lens-text-xs);
+}

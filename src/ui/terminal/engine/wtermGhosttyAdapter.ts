@@ -146,6 +146,69 @@ function disposeGhosttyCore(core: GhosttyCore): void {
   }
 }
 
+/** WTerm focuses on click, but Chromium omits click if a grid redraw replaces
+ * the pressed cell before pointerup. Recover just that lost click on the
+ * stable host, without claiming drags, selections or modified link gestures. */
+function bindRedrawnCellClickFocus(host: HTMLElement, focus: () => void): () => void {
+  const doc = host.ownerDocument;
+  const view = doc.defaultView;
+  if (!view) return () => {};
+  const threshold = 4;
+  let press: { id: number; target: Element; x: number; y: number } | null = null;
+  let scheduledFocus: number | null = null;
+  const plainPrimary = (event: PointerEvent) =>
+    event.isTrusted && event.isPrimary && event.button === 0 &&
+    event.pointerType === "mouse" &&
+    !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
+  const moved = (event: PointerEvent, start: { x: number; y: number }) =>
+    Math.max(Math.abs(event.clientX - start.x), Math.abs(event.clientY - start.y)) > threshold;
+  const cancelScheduled = () => {
+    if (scheduledFocus !== null) view.cancelAnimationFrame(scheduledFocus);
+    scheduledFocus = null;
+  };
+  const pointerDown = (event: PointerEvent) => {
+    cancelScheduled();
+    const target = event.target;
+    press = plainPrimary(event) && target instanceof Element && target.closest(".term-grid")
+      ? { id: event.pointerId, target, x: event.clientX, y: event.clientY }
+      : null;
+  };
+  const pointerMove = (event: PointerEvent) => {
+    if (press?.id === event.pointerId && moved(event, press)) press = null;
+  };
+  const cancelPress = (event: PointerEvent) => {
+    if (press?.id === event.pointerId) press = null;
+  };
+  const pointerUp = (event: PointerEvent) => {
+    const start = press;
+    if (!start || start.id !== event.pointerId) return;
+    press = null;
+    if (!plainPrimary(event) || moved(event, start) || start.target.isConnected ||
+        doc.getSelection()?.isCollapsed === false) return;
+    const focusAtRelease = doc.activeElement;
+    scheduledFocus = view.requestAnimationFrame(() => {
+      scheduledFocus = null;
+      if (!host.isConnected || !doc.hasFocus() || doc.activeElement !== focusAtRelease ||
+          host.contains(doc.activeElement) || doc.getSelection()?.isCollapsed === false) return;
+      focus();
+    });
+  };
+  host.addEventListener("pointerdown", pointerDown, true);
+  host.addEventListener("pointermove", pointerMove, true);
+  host.addEventListener("pointerup", pointerUp, true);
+  host.addEventListener("pointercancel", cancelPress, true);
+  host.addEventListener("pointerleave", cancelPress);
+  return () => {
+    press = null;
+    cancelScheduled();
+    host.removeEventListener("pointerdown", pointerDown, true);
+    host.removeEventListener("pointermove", pointerMove, true);
+    host.removeEventListener("pointerup", pointerUp, true);
+    host.removeEventListener("pointercancel", cancelPress, true);
+    host.removeEventListener("pointerleave", cancelPress);
+  };
+}
+
 /**
  * Ghostty VT engine adapter. This is the ONLY module that imports `@wterm/dom`,
  * `@wterm/ghostty`, or their CSS. It loads the real ghostty-vt WASM parser once
@@ -314,6 +377,9 @@ export async function createWtermGhosttyAdapter(
     // resize the VT grid explicitly after pane size settles.
     host.style.height = "";
   }
+  const unbindClickFocus = options.writable
+    ? bindRedrawnCellClickFocus(host, () => { if (!failed) terminal.focus(); })
+    : () => {};
 
   return {
     write(data) {
@@ -337,6 +403,7 @@ export async function createWtermGhosttyAdapter(
     },
     dispose() {
       failed = true;
+      unbindClickFocus();
       settlePaintWaiters();
       terminal.destroy();
       disposeGhosttyCore(core);

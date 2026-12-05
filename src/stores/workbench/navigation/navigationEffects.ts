@@ -33,6 +33,7 @@ export type NavigationEffectDeps = {
     /** The instance navigation realized (opened, moved or focused), when known. */
   }): string | void;
   openAppPage(page: AppPageId): void;
+  openFilesSurface?(ref: Extract<ViewRef, { kind: "files" }>): boolean;
   openTerminalSurface(entry: {
     terminalBinding: TerminalPaneBinding;
     title?: string;
@@ -114,6 +115,10 @@ export function createNavigationEffects(deps: NavigationEffectDeps): NavigationE
             terminalBinding: ref.terminalBinding,
             ...(ref.title ? { title: ref.title } : {}),
           });
+          return;
+        case "files":
+          if (deps.openFilesSurface?.(ref)) deps.closePane();
+          else onError?.();
           return;
         default: {
           const _exhaustive: never = ref;

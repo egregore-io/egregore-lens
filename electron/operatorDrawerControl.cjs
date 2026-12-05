@@ -1,0 +1,162 @@
+const fs = require("node:fs");
+const net = require("node:net");
+const os = require("node:os");
+const path = require("node:path");
+const { randomUUID } = require("node:crypto");
+
+const MAX_PROTOCOL_LINE = 4096;
+const ACK_TIMEOUT_MS = 2000;
+const SHELL_SCRIPT = path.join(__dirname, "operatorDrawer.zsh");
+
+// The capability is a private socket to this PTY's line editor, never a
+// marker printed by a terminal program. The renderer cannot reach the socket.
+function createOperatorDrawerControl(plan) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lens-shell-"));
+  const address = path.join(dir, "control");
+  let socket = null;
+  let disposed = false;
+  let started = false;
+  let prompt = null;
+  let lastPromptId = 0;
+  let dirty = false;
+  let pending = null;
+  const server = net.createServer((connection) => {
+    if (socket || disposed) { connection.destroy(); return; }
+    socket = connection;
+    connection.setEncoding("utf8");
+    let buffer = "";
+    connection.on("data", (data) => {
+      if (socket !== connection) return;
+      buffer += data;
+      let newline;
+      while ((newline = buffer.indexOf("\n")) !== -1) {
+        const frame = buffer.slice(0, newline);
+        buffer = buffer.slice(newline + 1);
+        if (frame.length > MAX_PROTOCOL_LINE || !acceptFrame(frame)) {
+          connection.destroy();
+          return;
+        }
+        if (socket !== connection) return;
+      }
+      if (buffer.length > MAX_PROTOCOL_LINE) connection.destroy();
+    });
+    connection.on("error", () => connection.destroy());
+    connection.once("close", () => {
+      if (socket === connection) {
+        socket = null;
+        prompt = null;
+        finish("unknown");
+      }
+    });
+  });
+
+  function finish(status) {
+    if (!pending) return;
+    const { resolve, timeout } = pending;
+    pending = null;
+    clearTimeout(timeout);
+    resolve(status);
+  }
+
+  function acceptFrame(line) {
+    const [op, id, arg, ...extras] = line.split("\t");
+    if (extras.length || !id || !op) return false;
+    if (op === "READY" && /^[1-9]\d{0,12}$/.test(id) && arg) {
+      const serial = Number(id);
+      if (serial <= lastPromptId) return false;
+      const cwd = Buffer.from(arg, "base64").toString("utf8");
+      if (
+        !path.isAbsolute(cwd) || cwd.length > 512 ||
+        /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/u.test(cwd) ||
+        Buffer.from(cwd).toString("base64") !== arg
+      ) return false;
+      started = true;
+      lastPromptId = serial;
+      prompt = { id, cwd };
+      dirty = false;
+      return true;
+    }
+    if (arg !== undefined) return false;
+    if (op === "BUSY" && /^\d+$/.test(id)) {
+      if (Number(id) !== lastPromptId) return false;
+      prompt = null;
+      const retired = socket;
+      socket = null;
+      finish("busy");
+      retired?.destroy();
+      return true;
+    }
+    if (op === "STAGED" || op === "REJECT") {
+      if (pending?.id === id) finish(op === "STAGED" ? "staged" : "busy");
+      return true;
+    }
+    return false;
+  }
+
+  function ready() {
+    return socket && !socket.destroyed && !dirty && !pending ? prompt : null;
+  }
+
+  function close() {
+    if (disposed) return;
+    disposed = true;
+    socket?.destroy();
+    server.close();
+    finish("unknown");
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  server.once("error", close);
+  try {
+    // Preserve the user's normal startup lifecycle without writing their
+    // dotfiles. Normal user-shell endpoints never get this trampoline.
+    const home = quoteShell(plan.env.HOME);
+    for (const name of [".zshenv", ".zprofile", ".zshrc", ".zlogin", ".zlogout"]) {
+      const operatorRc = `${home}/${name}`;
+      const prelude = name === ".zshenv" ? "typeset +x ZDOTDIR\n" : "";
+      const hook = name === ".zshrc"
+        ? `\nsource ${quoteShell(SHELL_SCRIPT)} ${quoteShell(address)}\n`
+        : "";
+      fs.writeFileSync(path.join(dir, name), `${prelude}[[ ! -r ${operatorRc} ]] || source ${operatorRc}\n${hook}`, { mode: 0o600 });
+    }
+    server.listen(address);
+  } catch (error) {
+    close();
+    throw error;
+  }
+
+  return {
+    env: { ...plan.env, ZDOTDIR: dir },
+    state() { return ready() ? "ready" : (started || disposed ? "busy" : "starting"); },
+    ready,
+    noteInput() {
+      // A renderer input already in flight might not be reflected in
+      // the editor buffer yet. Don't accept an approval from that prompt.
+      if (prompt && !pending) dirty = true;
+    },
+    stage(expected, dialect, command) {
+      if (expected !== ready()) return Promise.resolve("busy");
+      const id = randomUUID();
+      // Invalidate locally before publishing; the editor also checks both
+      // prompt id and empty buffer at its own point of acceptance.
+      prompt = null;
+      return new Promise((resolve) => {
+        const timeout = setTimeout(() => {
+          // Never leave a timed-out request on a readable live channel.
+          close();
+        }, ACK_TIMEOUT_MS);
+        timeout.unref();
+        pending = { id, resolve, timeout };
+        const expires = Math.floor(Date.now() / 1000) + 2;
+        socket.write(`RUN\t${id}\t${expected.id}\t${dialect}\t${Buffer.from(command).toString("base64")}\t${expires}\n`);
+      });
+    },
+    close,
+  };
+}
+
+function quoteShell(value) {
+  return "'" + value.replaceAll("'", "'\\''") + "'";
+}
+
+module.exports = { createOperatorDrawerControl };

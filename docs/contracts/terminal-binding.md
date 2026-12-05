@@ -175,6 +175,38 @@ The Nexus provider uses:
 - `nexus:terminal` native events are owned by the kernel event bridge, not by
   plugin code.
 
+### Run a chat block in the operator terminal (T-975, local slice)
+
+The operator's Shell lives in the workbench's bottom drawer. The header
+Shell action and Run reveal the same user-shell endpoint, even after hiding
+the drawer. Run never spawns a command-only terminal or targets an agent,
+Gateway, or foreground PTY job.
+
+- Show **Run** only for a settled assistant message's explicitly shell-tagged
+  code block in the chat surface. Markdown is data; it cannot declare a Run
+  action, grant authority, or execute on render, stream, or replay.
+- Only the qualified L1 workbench document can request native confirmation.
+  The dialog shows the complete bounded command and the existing Shell's
+  actual directory at the confirmed prompt, with Cancel as the default.
+  Approval is short-lived and binds the command, window, document, drawer
+  endpoint and exact prompt. A closed drawer, changed prompt, unfinished
+  input or foreground job refuses; a request does not wait for a later prompt.
+- The managed Zsh drawer integrates through the top-level line editor via a
+  private socket, not terminal output strings or raw PTY paste. An approved
+  command is staged only at its exact empty prompt. The operator presses
+  Enter to execute in that persistent terminal. Native Zsh keeps its cwd
+  and exports; explicitly Bash/POSIX fences use the validated local
+  interpreter in that same tty. Unsupported shells still work normally but
+  refuse assisted Run. No agent credentials, env or cwd are imported.
+- Input goes straight to the PTY and is not recorded. Prompts are answered in
+  that terminal, not in chat or a password form. Don't copy terminal output
+  back to chat, tools or telemetry. The private prompt socket closes before
+  child execution. A restored binding never restages or reruns a command.
+- Verification: physical Run click, native confirmation, no execution until
+  Enter, two commands in the same PTY, and no-echo interactive input absent
+  from chat and output. Also verify Cancel, stale documents, expired or
+  already-consumed approval, busy and dirty-editor refusals.
+
 ## 6. Local bridges
 
 C18 does not depend on the Nexus gateway terminal endpoint. Provider

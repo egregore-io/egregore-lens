@@ -4,6 +4,7 @@ import type { LayoutPort } from "@/ports/layout/LayoutPort";
 import type { LensRuntimeContract } from "@/runtime";
 import { requestExplorerFileOpen } from "@/stores/workbench/explorer";
 import { requestPaneActivation } from "@/ui/workbench/routing";
+import { openChatFileInRail } from "@/ui/workbench/routing/openChatFile";
 import { surfaceIdsInTree } from "@/ui/workbench/protocol";
 import { FILES_SURFACE_ID } from "@/ui/features/files/filesSurface";
 import { projectsDashboardViewRef } from "@/ui/extensions/projects-dashboard/projectsDashboardNavigation";
@@ -24,7 +25,7 @@ export type SourceTarget =
   | { kind: "ticket"; alias: string }
   | { kind: "decision"; alias: string }
   | { kind: "scoped"; reference: Reference; entry: ScopedReferenceEntry; scope: ReferenceScope | null }
-  | { kind: "file"; path: string; line?: number };
+  | { kind: "file"; path: string; line?: number; fromChat?: boolean };
 
 type Navigator = { to(ref: ReturnType<typeof projectsDashboardViewRef>): void };
 export type SourceContext = Readonly<{
@@ -77,7 +78,7 @@ function findExistingFilesSurfaceId(state: LayoutPort["state"]): string | undefi
 
 /** Files, revealed through canonical pane activation, at that file. */
 export function openFileInApp(path: string, layout?: Pick<LayoutPort, "state"> | null): void {
-  const activatedSurfaceId = requestPaneActivation(FILES_SURFACE_ID, { reveal: true });
+  const activatedSurfaceId = requestPaneActivation(FILES_SURFACE_ID, { reveal: true, filesMode: "edit" });
   const targetSurfaceId =
     activatedSurfaceId ??
     (layout ? findExistingFilesSurfaceId(layout.state) : undefined);
@@ -116,6 +117,7 @@ export async function goToSource(target: SourceTarget, context: SourceContext): 
       : false;
   }
   if (target.kind === "file") {
+    if (target.fromChat) return openChatFileInRail(target.path);
     openFileInApp(target.path, context.layout);
     return true;
   }

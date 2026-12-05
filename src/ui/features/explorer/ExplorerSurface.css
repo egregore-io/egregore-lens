@@ -26,6 +26,50 @@
   overflow: hidden;
 }
 
+.explorer-browser-face {
+  display: grid;
+  min-width: 0;
+  min-height: 0;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.explorer-browser-face[hidden],
+.explorer-body[hidden] {
+  display: none;
+}
+
+.explorer-browser-toolbar {
+  display: flex;
+  align-items: center;
+  min-height: var(--explorer-head-height);
+  padding-inline: var(--lens-space-3);
+  border-block-end: var(--lens-border-width) solid var(--lens-border-subtle);
+}
+
+.explorer-browser-scroll {
+  min-height: 0;
+  overflow: auto;
+  padding-block: var(--lens-space-2);
+}
+
+.explorer-browser-workspace {
+  display: grid;
+  min-width: 0;
+  min-height: 12rem;
+  block-size: min(23rem, 55vh);
+  grid-template-rows: auto minmax(0, 1fr);
+  padding-block-start: var(--lens-space-3);
+  border-block-start: var(--lens-border-width) solid var(--lens-border-subtle);
+}
+
+.explorer-browser-workspace > h2 {
+  margin: 0;
+  padding-inline: var(--lens-space-4);
+  color: var(--lens-text-muted);
+  font-size: var(--lens-text-xs);
+  font-weight: 600;
+}
+
 .explorer-tree-resize-handle,
 .explorer-comments-resize-handle {
   width: 10px;
@@ -480,7 +524,7 @@
   white-space: nowrap;
 }
 
-.file-mode-option:hover:not(:disabled),
+.file-mode-option:hover:not(:disabled):not([aria-disabled="true"]),
 .file-mode-option:focus-visible {
   background: var(--lens-bg-hover);
   color: var(--lens-text-primary);
@@ -497,7 +541,8 @@
   font-weight: 600;
 }
 
-.file-mode-option:disabled {
+.file-mode-option:disabled,
+.file-mode-option[aria-disabled="true"] {
   cursor: not-allowed;
   opacity: 0.45;
 }
@@ -927,6 +972,30 @@
   min-height: 100%;
 }
 
+.file-empty-workspace {
+  box-sizing: border-box;
+  width: min(100%, 36rem);
+  margin-inline: auto;
+  display: grid;
+  align-content: start;
+  gap: var(--lens-space-4);
+  padding: var(--lens-space-4);
+}
+
+.file-empty-workspace .file-empty-open {
+  min-height: 0;
+  align-content: center;
+  justify-items: start;
+  gap: var(--lens-space-2);
+  text-align: start;
+}
+
+.file-create-error {
+  margin: 0;
+  padding: var(--lens-space-2) var(--lens-space-3);
+  color: var(--lens-text-muted);
+}
+
 /* The failure reads as one group: what failed, why, and Try again. */
 .file-preview-main > .lens-empty-state.file-preview-error {
   align-content: center;
@@ -1050,11 +1119,13 @@
   align-items: end;
   gap: var(--lens-space-1);
   min-width: 0;
-  overflow: hidden;
+  overflow-x: auto;
+  scrollbar-width: thin;
 }
 
 .file-preview-tab-shell {
   display: inline-flex;
+  flex: 0 0 auto;
   min-width: 0;
   max-width: 164px;
   align-items: center;
@@ -1443,27 +1514,12 @@
   padding: var(--lens-space-4);
 }
 
-/* Surface frame (docs/contracts/surface-frame.md): where the frame row draws
-   the file's Read | Edit and folds Preview placement into ⋯, the viewer's own
-   fallback switches drop out visually. */
-.file-viewer[data-frame-owns-mode="true"] .file-mode-switch[aria-label="File mode"],
-.file-viewer[data-frame-owns-mode="true"] .file-mode-placement {
-  display: none;
-}
-
 .file-frame-saved-dot {
   display: inline-block;
   width: 7px;
   height: 7px;
   border-radius: 999px;
   background: currentColor;
-}
-
-/* With its Read | Edit in the frame row, a mode bar left with nothing to
-   show drops out instead of standing empty. */
-.file-viewer[data-frame-owns-mode="true"]
-  .file-mode-bar:not(:has(.file-mode-switch:not([aria-label="File mode"]), .file-readonly-reason, .file-comments-changes-toggle, .file-comments-toggle, .file-versions-toggle, .file-review-toggle)) {
-  display: none;
 }
 
 .file-comments-count {
@@ -1586,5 +1642,25 @@
 @container file-viewer (max-width: 44rem) {
   .file-toolbar-inline-tools .file-mode-option span:not(.file-comments-count) {
     display: none;
+  }
+}
+
+@container file-viewer (max-width: 28rem) {
+  .file-preview-tabs {
+    display: grid;
+    grid-template: "controls actions" auto
+                   "files files" auto / minmax(0, 1fr) auto;
+  }
+
+  .file-preview-tab-leading {
+    grid-area: controls;
+  }
+
+  .file-preview-tab-list {
+    grid-area: files;
+  }
+
+  .file-preview-tab-actions {
+    grid-area: actions;
   }
 }

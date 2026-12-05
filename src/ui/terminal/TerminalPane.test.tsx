@@ -219,7 +219,7 @@ describe("TerminalPane", () => {
     }));
     registerTerminalProvider(pane.terminalBinding.endpoint.providerId, { connect });
     const mounted = render(<TerminalPane pane={pane} />);
-    await waitFor(() => expect(mounted.getByRole("status").textContent).toBe("Run finished (exit 7)."));
+    await waitFor(() => expect(mounted.getByRole("status").textContent).toBe("Shell exited (7)."));
     expect(mounted.container.textContent).toContain("retained on screen");
   });
 

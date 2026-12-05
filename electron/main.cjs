@@ -465,10 +465,10 @@ const terminalIpc = createTerminalIpc({
     if (!window || window.isDestroyed() || !window.isFocused() || signal.aborted) return false;
     const { response } = await dialog.showMessageBox(window, {
       type: "warning",
-      title: "Run in your terminal?",
-      message: "Run in your terminal?",
-      detail: `Shell: ${dialect}\nFolder: ${cwd}\n\n${command}`,
-      buttons: ["Cancel", "Run"],
+      title: "Stage command in Shell?",
+      message: "Stage command in your Shell?",
+      detail: `Shell: ${dialect}\nFolder: ${cwd}\n\n${command}\n\nPress Enter in the Shell drawer to run it.`,
+      buttons: ["Cancel", "Stage command"],
       defaultId: 0,
       cancelId: 0,
       noLink: true,

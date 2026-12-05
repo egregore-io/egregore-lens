@@ -19,8 +19,9 @@ behavior and row/input authority are unchanged. A delayed steer refusal settles
 its own operation without clearing newer stamped activity.
 
 T-975's [local Run slice](./terminal-binding.md#run-a-chat-block-in-the-operator-terminal-t-975-local-slice)
-defines a native operator confirmation and one-use launch in a fresh Lens
-terminal, independent of agent shells and Gateway routing.
+defines native operator confirmation and one-use staging at the exact idle
+prompt of the persistent user Shell in the bottom drawer, independent of
+agent shells and Gateway routing.
 
 **This document is the basis for all of Lens's contracts** (Earl's mandate,
 egregore-lens-contgracts, 2026-07-05). The operator and every lead OPERATE on

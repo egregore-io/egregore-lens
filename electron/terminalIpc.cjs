@@ -1,12 +1,8 @@
 const path = require("node:path");
 const { randomUUID } = require("node:crypto");
 const { fileURLToPath } = require("node:url");
-const {
-  createTerminalPtyHost,
-  OPERATOR_RUN_PREFIX,
-  TerminalAccessError,
-  USER_SHELL_PROFILE,
-} = require("./terminalPtyHost.cjs");
+const { createTerminalPtyHost, TerminalAccessError } = require("./terminalPtyHost.cjs");
+const { setTimeout: delay } = require("node:timers/promises");
 
 /**
  * The `lens:terminal-*` IPC (T-975 L1).
@@ -36,13 +32,10 @@ const TERMINAL_CHANNELS = [
   "lens:terminal-detach",
   "lens:terminal-close",
   "lens:terminal-approve-run",
-  "lens:terminal-start-run",
+  "lens:terminal-stage-run",
 ];
 const RUN_APPROVAL_MS = 30_000;
-
-function isRunEndpoint(endpointId) {
-  return typeof endpointId === "string" && endpointId.trim().startsWith(OPERATOR_RUN_PREFIX);
-}
+const SHELL_START_MS = 5000;
 
 /**
  * Is `url` the pinned Lens app document? Exactly one entry is pinned:
@@ -162,21 +155,40 @@ function createTerminalIpc(options) {
     approval.plan = null;
   }
 
-  function releaseAttach(entry) {
-    entry.handle?.detach();
-    if (!entry.run) return;
-    clearApproval(entry.run.approval);
-    // Run has no reattach/replay lifetime. Closing the pane or document
-    // stops this dedicated PTY; ordinary attached shells still survive.
-    host?.close(entry.run.approval.endpointId, entry.sender.id);
-  }
-
   function retireAttaches(sender) {
     for (const [attachId, entry] of [...attaches]) {
       if (entry.sender !== sender) continue;
       attaches.delete(attachId);
-      releaseAttach(entry);
+      entry.handle.detach();
     }
+  }
+
+  function hasDrawerAttach(sender, witness, endpointId) {
+    for (const entry of attaches.values()) {
+      if (entry.sender === sender && entry.generation === witness.generation &&
+          entry.operatorDrawer && entry.endpointId === endpointId) return true;
+    }
+    return false;
+  }
+
+  async function awaitDrawerReady(sender, witness, endpointId, signal) {
+    const end = Date.now() + SHELL_START_MS;
+    do {
+      if (signal.aborted || admittedWitness(sender) !== witness) return false;
+      const state = host.operatorDrawerState(endpointId, sender.id);
+      if (state === "unsupported") {
+        throw new TerminalAccessError("This Shell does not support Run. Use a managed Zsh drawer to stage commands.");
+      }
+      if (state === "busy") throw new TerminalAccessError("Your Shell is busy or has an unfinished command.");
+      if (state === "ready" && hasDrawerAttach(sender, witness, endpointId)) return true;
+      try {
+        await delay(30, undefined, { signal });
+      } catch (error) {
+        if (!signal.aborted) throw error;
+        return false;
+      }
+    } while (Date.now() < end);
+    throw new TerminalAccessError("Your Shell did not reach an empty prompt. Nothing was sent.");
   }
 
   function retireRunApproval(sender) {
@@ -238,10 +250,13 @@ function createTerminalIpc(options) {
         throw new TerminalAccessError("A Run approval is already pending in this window.");
       }
       host ??= createHost();
-      const plan = host.prepareOperatorRun(input);
       const controller = new AbortController();
       pendingDialogs.set(sender, controller);
       try {
+        if (!await awaitDrawerReady(sender, witness, input?.endpointId, controller.signal)) {
+          return { status: "cancelled" };
+        }
+        const plan = host.prepareOperatorRun(input, sender.id);
         const accepted = await options.confirmRun(sender, {
           command: plan.command,
           cwd: plan.cwd,
@@ -255,12 +270,12 @@ function createTerminalIpc(options) {
         ) {
           return { status: "cancelled" };
         }
-        const endpointId = `${OPERATOR_RUN_PREFIX}${randomUUID()}`;
-        const approval = { endpointId, plan, witness, expiresAt: Date.now() + RUN_APPROVAL_MS };
+        const approvalId = randomUUID();
+        const approval = { approvalId, plan, witness, expiresAt: Date.now() + RUN_APPROVAL_MS };
         approval.timer = setTimeout(() => clearApproval(approval), RUN_APPROVAL_MS);
         approval.timer.unref();
         approvals.set(sender, approval);
-        return { status: "approved", endpointId };
+        return { status: "approved", approvalId };
       } finally {
         if (pendingDialogs.get(sender) === controller) pendingDialogs.delete(sender);
       }
@@ -271,12 +286,13 @@ function createTerminalIpc(options) {
       const request = input && typeof input === "object" ? input : {};
       const attachId = `pty-${randomUUID()}`;
       const generation = witness.generation;
-      const attachInput = {
+      const handle = host.attach({
         ownerId: sender.id,
         attachId,
         endpointId: request.endpointId,
         profile: request.profile,
         cwd: request.cwd,
+        operatorDrawer: request.operatorDrawer === true,
         cols: request.cols,
         rows: request.rows,
         onFrame: (frame) => {
@@ -292,65 +308,43 @@ function createTerminalIpc(options) {
             // A disposed render frame cannot receive; nothing else to do.
           }
         },
-      };
-      if (isRunEndpoint(request.endpointId)) {
-        const approval = approvals.get(sender);
-        if (
-          request.profile !== USER_SHELL_PROFILE ||
-          !approval?.plan ||
-          approval.endpointId !== request.endpointId ||
-          approval.witness !== witness ||
-          Date.now() >= approval.expiresAt
-        ) {
-          throw new TerminalAccessError("This Run terminal needs a fresh operator approval.");
-        }
-        approvals.delete(sender);
-        // Reserve the unique attachment, but don't spawn before its view and
-        // frame listener are ready. No renderer-owned spawn options are used.
-        attaches.set(attachId, { handle: null, sender, generation, run: { approval, attachInput } });
-      } else {
-        attaches.set(attachId, { handle: host.attach(attachInput), sender, generation });
-      }
+      });
+      attaches.set(attachId, {
+        handle, sender, generation,
+        endpointId: request.endpointId,
+        operatorDrawer: request.operatorDrawer === true,
+      });
       return { attachId };
     },
-    "lens:terminal-start-run"(event, attachId) {
-      const entry = ownedAttach(event, attachId);
-      const approved = entry?.run?.approval;
-      if (!approved?.plan || Date.now() >= approved.expiresAt) {
-        throw new TerminalAccessError("This Run terminal has no unused operator approval.");
+    async "lens:terminal-stage-run"(event, approvalId) {
+      const { sender, witness } = requireTrusted(event);
+      const approved = approvals.get(sender);
+      if (!approved?.plan || approved.approvalId !== approvalId ||
+          approved.witness !== witness || Date.now() >= approved.expiresAt) {
+        throw new TerminalAccessError("This Run has no unused operator approval.");
       }
       const plan = approved.plan;
+      approvals.delete(sender);
       clearApproval(approved);
-      entry.handle = host.startApprovedRun(entry.run.attachInput, plan);
+      if (!hasDrawerAttach(sender, witness, plan.endpointId)) {
+        throw new TerminalAccessError("Your Shell drawer closed. Nothing was sent.");
+      }
+      return { status: await host.stageApprovedRun(plan) };
     },
     "lens:terminal-input"(event, attachId, data) {
-      ownedAttach(event, attachId)?.handle?.write(data);
+      ownedAttach(event, attachId)?.handle.write(data);
     },
     "lens:terminal-resize"(event, attachId, cols, rows) {
-      const entry = ownedAttach(event, attachId);
-      if (entry?.handle) entry.handle.resize(cols, rows);
-      else if (entry?.run) Object.assign(entry.run.attachInput, { cols, rows });
+      ownedAttach(event, attachId)?.handle.resize(cols, rows);
     },
     "lens:terminal-detach"(event, attachId) {
       const entry = ownedAttach(event, attachId);
       if (!entry) return;
       attaches.delete(attachId);
-      releaseAttach(entry);
+      entry.handle.detach();
     },
     "lens:terminal-close"(event, endpointId) {
       const { sender } = requireTrusted(event);
-      if (isRunEndpoint(endpointId)) {
-        const approval = approvals.get(sender);
-        if (approval?.endpointId === endpointId) {
-          clearApproval(approval);
-          approvals.delete(sender);
-        }
-        for (const [id, entry] of attaches) {
-          if (entry.sender !== sender || entry.run?.approval.endpointId !== endpointId) continue;
-          attaches.delete(id);
-          releaseAttach(entry);
-        }
-      }
       host?.close(endpointId, sender.id);
     },
   };

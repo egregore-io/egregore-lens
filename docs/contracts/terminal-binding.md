@@ -177,42 +177,35 @@ The Nexus provider uses:
 
 ### Run a chat block in the operator terminal (T-975, local slice)
 
-This slice opens a fresh, local user terminal in Lens. It never sends a
-command to an agent, an agent's PTY, a Gateway, or a shared project shell.
-The ordinary local shell profile, project-shell reuse, and existing terminal
-IPC verbs keep their current semantics.
+The operator's Shell lives in the workbench's bottom drawer. The header
+Shell action and Run reveal the same user-shell endpoint, even after hiding
+the drawer. Run never spawns a command-only terminal or targets an agent,
+Gateway, or foreground PTY job.
 
 - Show **Run** only for a settled assistant message's explicitly shell-tagged
   code block in the chat surface. Markdown is data; it cannot declare a Run
   action, grant authority, or execute on render, stream, or replay.
-- The workbench's Run action asks Electron main for an operator confirmation.
-  Only the qualified L1 workbench-document witness can ask. Main shows the
-  complete bounded command and its resolved local folder, with Cancel as the
-  default. Only the native affirmative choice can grant a launch. The command
-  may not change between that confirmation and launch.
-- Use the active local project's resolved folder when one is available;
-  otherwise explicitly show that the command will run from home. A pending
-  folder read is not home, and a bad explicit folder is refused. Main uses
-  the qualified L1 local identity, directory, interpreter and environment
-  checks. An explicit Bash, Zsh or POSIX shell fence selects a fixed verified
-  system interpreter; the generic shell fence uses the supported login
-  dialect. The block runs once with a real tty, without injecting keystrokes
-  into another shell. Neither agent nor session credentials, environment or
-  working directory are imported.
-- Approval is short-lived, single-use and bound to the originating window and
-  committed document. Open the normal terminal pane first; the first matching
-  attachment may consume that approval once. Double activation, cancellation,
-  stale documents, restored bindings, and unapproved endpoint ids do not run
-  a command. Never enqueue into a possibly busy existing shell.
+- Only the qualified L1 workbench document can request native confirmation.
+  The dialog shows the complete bounded command and the existing Shell's
+  actual directory at the confirmed prompt, with Cancel as the default.
+  Approval is short-lived and binds the command, window, document, drawer
+  endpoint and exact prompt. A closed drawer, changed prompt, unfinished
+  input or foreground job refuses; a request does not wait for a later prompt.
+- The managed Zsh drawer integrates through the top-level line editor via a
+  private socket, not terminal output strings or raw PTY paste. An approved
+  command is staged only at its exact empty prompt. The operator presses
+  Enter to execute in that persistent terminal. Native Zsh keeps its cwd
+  and exports; explicitly Bash/POSIX fences use the validated local
+  interpreter in that same tty. Unsupported shells still work normally but
+  refuse assisted Run. No agent credentials, env or cwd are imported.
 - Input goes straight to the PTY and is not recorded. Prompts are answered in
-  that terminal, not in chat or a password form. Don't copy Run output back to
-  chat, tools or telemetry, or persist a replay buffer for a Run terminal.
-  The PTY's typed exit is shown in the pane independently of output. Closing
-  its owner retires it; reopening a binding cannot rerun it.
-- Verification: real isolated Electron click and native approval, exact
-  execution once in the new PTY, interactive no-echo input that is absent
-  from chat and capture, plus cancel, wrong document, double-use and no-run-on-
-  restore controls. Approval UI and the agent-free route are part of the gate.
+  that terminal, not in chat or a password form. Don't copy terminal output
+  back to chat, tools or telemetry. The private prompt socket closes before
+  child execution. A restored binding never restages or reruns a command.
+- Verification: physical Run click, native confirmation, no execution until
+  Enter, two commands in the same PTY, and no-echo interactive input absent
+  from chat and output. Also verify Cancel, stale documents, expired or
+  already-consumed approval, busy and dirty-editor refusals.
 
 ## 6. Local bridges
 

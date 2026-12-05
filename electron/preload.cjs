@@ -106,6 +106,7 @@ contextBridge.exposeInMainWorld("lensElectron", {
       endpointId: request.endpointId,
       profile: request.profile,
       cwd: request.cwd,
+      operatorDrawer: request.operatorDrawer === true,
       importToken: request.importToken,
       cols: request.cols,
       rows: request.rows,
@@ -128,11 +129,11 @@ contextBridge.exposeInMainWorld("lensElectron", {
     return ipcRenderer.invoke("lens:terminal-approve-run", {
       command: request.command,
       language: request.language,
-      cwd: request.cwd,
+      endpointId: request.endpointId,
     });
   },
-  terminalStartRun(attachId) {
-    return ipcRenderer.invoke("lens:terminal-start-run", attachId);
+  terminalStageRun(approvalId) {
+    return ipcRenderer.invoke("lens:terminal-stage-run", approvalId);
   },
   browserResolveGuest(input) {
     return ipcRenderer.invoke("lens:browser-resolve-guest", input || {});

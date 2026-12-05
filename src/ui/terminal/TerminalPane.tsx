@@ -56,10 +56,10 @@ export function TerminalPane({ pane }: { pane: WorkbenchPane }) {
       {exit ? (
         <div className="terminal-pane-exit" role="status">
           {exit.signal !== null
-            ? `Run stopped (signal ${exit.signal}).`
+            ? `Shell stopped (signal ${exit.signal}).`
             : exit.exitCode === null
-              ? "Run ended."
-              : `Run finished (exit ${exit.exitCode}).`}
+              ? "Shell ended."
+              : `Shell exited (${exit.exitCode}).`}
         </div>
       ) : null}
     </div>

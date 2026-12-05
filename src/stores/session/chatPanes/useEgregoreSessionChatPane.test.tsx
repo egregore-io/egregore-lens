@@ -53,6 +53,12 @@ function aguiFrame(events: readonly Record<string, unknown>[]): string {
   return events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join("");
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
 describe("useEgregoreSessionChatPane", () => {
   it("submits to the bound session without relying on global selection", async () => {
     const sendMessage = vi.fn(async () => ({ task_id: "task-1" }));
@@ -100,6 +106,8 @@ describe("useEgregoreSessionChatPane", () => {
       },
     });
     expect(result.current.core.identity.sessionId).toBe("s_side");
+    expect(result.current.core.identity.operatorSession).toEqual({ kind: "native", sessionId: "s_side" });
+    expect(result.current.core.identity.projectId).toBeUndefined();
 
     await act(async () => {
       await result.current.core.composer.submit({
@@ -116,6 +124,99 @@ describe("useEgregoreSessionChatPane", () => {
       undefined,
       [],
     );
+  });
+
+  it("never carries project metadata between bound visits and recognizes a projectless agent session", async () => {
+    type Roster = Awaited<ReturnType<LensRuntimeContract["sessions"]["list"]>>;
+    const first = deferred<Roster>();
+    const second = deferred<Roster>();
+    const reassigned = deferred<Roster>();
+    const list = vi.fn<() => Promise<Roster>>()
+      .mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+      .mockReturnValueOnce(reassigned.promise);
+    type ProjectEvent = (payload: { session_id: string; session_project_set: boolean }) => void;
+    let onProjectEvent!: ProjectEvent;
+    const runtime = createTestRuntime({
+      sessions: { list } as unknown as LensRuntimeContract["sessions"],
+      events: {
+        ...createTestRuntime().events,
+        subscribe: vi.fn(async (name: string, listener: unknown) => {
+          if (name === "projects_changed") onProjectEvent = listener as ProjectEvent;
+          return () => {};
+        }),
+      },
+    });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <LensRuntimeProvider runtime={runtime}>{children}</LensRuntimeProvider>
+    );
+    const { result, rerender } = renderHook(
+      ({ sessionId }) => useEgregoreSessionChatPane({
+        binding: {
+          resolverId: "egregore.session",
+          target: { sessionId, agentId: "per-agent-bound-view" },
+        },
+        paneId: "side",
+        title: "Side",
+      }),
+      { initialProps: { sessionId: "bound-before" }, wrapper },
+    );
+    function row(id: string, project_id: string | null) {
+      return {
+        id, title: id, provider: "egregore", scaffolds: [],
+        created_at: 0, updated_at: 0, is_current: false, is_running: true, project_id,
+      };
+    }
+    await act(async () => { first.resolve({ sessions: [row("bound-before", "old-project")], current_session_id: null }); });
+    expect(result.current.core.identity.projectId).toBe("old-project");
+    expect(result.current.core.lifecycle.inFlight).toBe(false);
+
+    rerender({ sessionId: "bound-after" });
+    expect(result.current.core.identity.operatorSession).toEqual({ kind: "native", sessionId: "bound-after" });
+    expect(result.current.core.identity.projectId).toBeUndefined();
+    await act(async () => {
+      second.resolve({
+        sessions: [row("bound-before", "old-project"), row("bound-after", null)],
+        current_session_id: "bound-before",
+      });
+    });
+    expect(result.current.core.identity.projectId).toBeNull();
+    expect(result.current.core.lifecycle.inFlight).toBe(false);
+
+    act(() => onProjectEvent({ session_id: "bound-before", session_project_set: true }));
+    expect(list).toHaveBeenCalledTimes(2);
+    act(() => onProjectEvent({ session_id: "bound-after", session_project_set: true }));
+    expect(result.current.core.identity.projectId).toBeUndefined();
+    await act(async () => reassigned.resolve({
+      sessions: [row("bound-after", "reassigned-project")], current_session_id: null,
+    }));
+    expect(result.current.core.identity.projectId).toBe("reassigned-project");
+  });
+
+  it("does not publish a retired native transcript into another bound Shell's chat", async () => {
+    const first = deferred<ReturnType<typeof pactMessagePage>>();
+    const getPactStream = vi.fn((id: string) => id === "old-shell"
+      ? first.promise
+      : Promise.resolve(pactMessagePage(id, "main", [2], false)));
+    const runtime = createTestRuntime({
+      sessions: { getPactStream } as unknown as LensRuntimeContract["sessions"],
+    });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <LensRuntimeProvider runtime={runtime}>{children}</LensRuntimeProvider>
+    );
+    const { result, rerender } = renderHook(
+      ({ sessionId }) => useEgregoreSessionChatPane({
+        binding: { resolverId: "egregore.session", target: { sessionId } },
+        paneId: "reused-pane",
+        title: "Side",
+      }),
+      { initialProps: { sessionId: "old-shell" }, wrapper },
+    );
+    await waitFor(() => expect(getPactStream.mock.calls[0]?.[0]).toBe("old-shell"));
+    rerender({ sessionId: "new-shell" });
+    await waitFor(() => expect(result.current.core.transcript.messages.map((row) => row.content)).toEqual(["message 2"]));
+    await act(async () => first.resolve(pactMessagePage("old-shell", "main", [1], false)));
+    expect(result.current.core.identity.operatorSession?.sessionId).toBe("new-shell");
+    expect(result.current.core.transcript.messages.map((row) => row.content)).toEqual(["message 2"]);
   });
 
   it("declares image attachments available for pane-scoped egregore session chat", () => {

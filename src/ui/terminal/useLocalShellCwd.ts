@@ -67,13 +67,14 @@ export function useLocalShellCwd(): LocalShellCwd {
   return useLocalShellCwdFor(useLayoutPortOptional());
 }
 
-/** Same as `useLocalShellCwd`, for a component that already holds the layout port. */
+/** A source-scoped caller can supply its own project or an explicit null for
+ * a projectless session. Only omitted scope follows the active layout. */
 export function useLocalShellCwdFor(
   layout: { state?: LayoutPort["state"] } | null,
   sourceProjectId?: string | null,
 ): LocalShellCwd {
   const activeProjectId = useActiveShellProjectId(layout);
-  const projectId = sourceProjectId || activeProjectId;
+  const projectId = sourceProjectId === undefined ? activeProjectId : sourceProjectId;
   const runtime = useLensRuntimeOptional();
   // Bumped when the backend reports this project changed: the folder is read again, and the
   // shell's cwd is pending until that read settles (never a detached folder).

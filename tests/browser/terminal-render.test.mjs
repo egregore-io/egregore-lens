@@ -67,6 +67,56 @@ await page.waitForFunction(()=>!!window.terminalFixture);
    assert.equal((await snapshot()).overflow,false,glyph);
   }
  });
+ await test('a redrawn glyph can lose click without losing terminal focus on a plain gesture',async()=>{
+  for (const gesture of ['plain','drag','selection','control','cancel']) {
+   await reset();
+   await write('\x1b[31mA prompt with enough text to select.\x1b[0m');
+   const point=await page.evaluate(()=>{
+    document.querySelector('#terminal textarea').blur();
+    const host=document.querySelector('#terminal'), row=host.querySelector('.term-row');
+    window.terminalGesture={target:null,pointerId:null,clicks:0};
+    host.addEventListener('pointerdown',event=>{
+     terminalGesture.target=event.target; terminalGesture.pointerId=event.pointerId;
+    },{capture:true,once:true});
+    host.addEventListener('click',()=>{terminalGesture.clicks+=1;},{once:true});
+    const rect=row.getBoundingClientRect();
+    return {x:rect.left+8,y:rect.top+rect.height/2};
+   });
+   if(gesture==='control') await page.keyboard.down('Control');
+   await page.mouse.move(point.x,point.y);
+   await page.mouse.down();
+   await page.evaluate(()=>window.terminalFixture.fit());
+   await page.waitForFunction(()=>terminalGesture.target && !terminalGesture.target.isConnected);
+   if(gesture==='drag') {
+    await page.mouse.move(point.x+48,point.y);
+    await page.mouse.move(point.x,point.y);
+   }
+   if(gesture==='selection') {
+    assert.match(await page.evaluate(()=>{
+     const selection=document.getSelection(), range=document.createRange();
+     const selected=document.createElement('span');
+     selected.textContent='terminal text selected during the gesture';
+     document.querySelector('#terminal').append(selected);
+     range.selectNodeContents(selected);
+     selection.removeAllRanges();
+     selection.addRange(range);
+     return selection.toString();
+    }), /terminal text selected during the gesture/);
+   }
+   if(gesture==='cancel') {
+    await page.evaluate(()=>document.querySelector('#terminal').dispatchEvent(
+     new PointerEvent('pointercancel',{pointerId:terminalGesture.pointerId}),
+    ));
+   }
+   await page.mouse.up();
+   if(gesture==='control') await page.keyboard.up('Control');
+   await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+   assert.deepEqual(await page.evaluate(()=>({
+    clicks:terminalGesture.clicks,
+    focused:document.activeElement===document.querySelector('#terminal textarea'),
+   })),{clicks:0,focused:gesture==='plain'},gesture);
+  }
+ });
  await test('split UTF-8 batches and repeated screen redraws match parsed visible cells',async()=>{
   await reset();
   const bytes=[...new TextEncoder().encode('Status: ready ✓\r\n'+('tool row\r\n'.repeat(50)))];

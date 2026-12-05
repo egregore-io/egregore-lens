@@ -81,9 +81,58 @@ function createTerminalPtyHost(options = {}) {
   const runPlans = new WeakSet();
   const createDrawerControl = options.createDrawerControl ?? createOperatorDrawerControl;
 
+  function spawnSession(endpointId, ownerId, profile, input, managedDrawer) {
+    const spawnPlan = resolveProfile(profile, input, system);
+    const control = managedDrawer && path.basename(spawnPlan.env.SHELL) === "zsh"
+      ? createDrawerControl(spawnPlan)
+      : null;
+    let session;
+    try {
+      ptyFactory ??= loadNodePty();
+      session = createSession({
+        endpointId,
+        ownerId,
+        profile,
+        spawnPlan: control ? { ...spawnPlan, env: control.env } : spawnPlan,
+        control,
+        cols: boundedGeometry(input?.cols) ?? DEFAULT_COLS,
+        rows: boundedGeometry(input?.rows) ?? DEFAULT_ROWS,
+        maxRingBytes,
+        ptyFactory,
+        remove: () => {
+          if (sessions.get(endpointId) === session) sessions.delete(endpointId);
+        },
+      });
+    } catch (error) {
+      control?.close();
+      throw error;
+    }
+    sessions.set(endpointId, session);
+    return session;
+  }
+
+  /** The explicit Run path is the only way to create a session Shell PTY.
+   * A view attach alone (including a restored drawer) cannot create one. */
+  function prepareSessionShell(input) {
+    const ownerId = normalizeOwnerId(input?.ownerId);
+    const endpointId = normalizeEndpointId(input?.endpointId);
+    if (input.endpointId !== endpointId || !isSessionShellEndpoint(endpointId)) {
+      throw new TerminalAccessError("Run requires an exact session Shell drawer binding.");
+    }
+    const session = sessions.get(endpointId);
+    if (session) {
+      if (session.ownerId !== ownerId) {
+        throw new TerminalAccessError("Terminal endpoint belongs to another window.");
+      }
+      return { started: false };
+    }
+    spawnSession(endpointId, ownerId, USER_SHELL_PROFILE, { cwd: input.cwd }, true);
+    return { started: true };
+  }
+
   /**
-   * Attach `ownerId` to `endpointId`, creating the endpoint from `profile` when it does not
-   * exist. Renderer-supplied spawn fields (command, args, env, allowedCommands, writable,
+   * Attach `ownerId` to `endpointId`. Only ordinary local shells can be created here.
+   * Renderer-supplied spawn fields (command, args, env, allowedCommands, writable,
    * resizePty, ...) are never read.
    */
   function attach(input) {
@@ -111,33 +160,11 @@ function createTerminalPtyHost(options = {}) {
       throw new TerminalAccessError(`Terminal endpoint was opened with another profile: ${endpointId}`);
     }
     if (!session) {
-      const spawnPlan = resolveProfile(profile, input, system);
-      const drawer =
-        input?.operatorDrawer === true &&
-        (sessionShell || isLegacyOperatorShellEndpoint(endpointId)) &&
-        path.basename(spawnPlan.env.SHELL) === "zsh";
-      const control = drawer ? createDrawerControl(spawnPlan) : null;
-      try {
-        ptyFactory ??= loadNodePty();
-        session = createSession({
-          endpointId,
-          ownerId,
-          profile,
-          spawnPlan: control ? { ...spawnPlan, env: control.env } : spawnPlan,
-          control,
-          cols: boundedGeometry(input?.cols) ?? DEFAULT_COLS,
-          rows: boundedGeometry(input?.rows) ?? DEFAULT_ROWS,
-          maxRingBytes,
-          ptyFactory,
-          remove: () => {
-            if (sessions.get(endpointId) === session) sessions.delete(endpointId);
-          },
-        });
-      } catch (error) {
-        control?.close();
-        throw error;
+      if (sessionShell) {
+        throw new TerminalAccessError("This session's Shell is not running. Use Run in its chat to start it.");
       }
-      sessions.set(endpointId, session);
+      session = spawnSession(endpointId, ownerId, profile, input,
+        input?.operatorDrawer === true && isLegacyOperatorShellEndpoint(endpointId));
     }
     return session.attach({ attachId: input.attachId, onFrame: input.onFrame });
   }
@@ -226,6 +253,7 @@ function createTerminalPtyHost(options = {}) {
 
   return {
     attach,
+    prepareSessionShell,
     operatorDrawerState,
     prepareOperatorRun,
     stageApprovedRun,

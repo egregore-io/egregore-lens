@@ -31,6 +31,7 @@ const TERMINAL_CHANNELS = [
   "lens:terminal-resize",
   "lens:terminal-detach",
   "lens:terminal-close",
+  "lens:terminal-prepare-session-shell",
   "lens:terminal-approve-run",
   "lens:terminal-stage-run",
 ];
@@ -236,6 +237,15 @@ function createTerminalIpc(options) {
   }
 
   const handlers = {
+    "lens:terminal-prepare-session-shell"(event, input) {
+      const { sender } = requireTrusted(event);
+      host ??= createHost();
+      return host.prepareSessionShell({
+        ownerId: sender.id,
+        endpointId: input?.endpointId,
+        cwd: input?.cwd,
+      });
+    },
     async "lens:terminal-approve-run"(event, input) {
       const { sender, witness } = requireTrusted(event);
       if (typeof options.confirmRun !== "function") {

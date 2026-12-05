@@ -105,8 +105,8 @@ declare global {
         pid: number | null;
       }>>;
       /**
-       * Attach to (or create) a local shell. Lens main resolves the program, argv and env
-       * from the profile; `user-shell-import` is reserved and refused until import lands.
+       * Attach to a local shell (create on miss for standalone shells only). Lens main
+       * resolves the program, argv and env; `user-shell-import` remains reserved.
        */
       terminalAttach?(
         input: { endpointId: string; cols?: number; rows?: number } & (
@@ -118,6 +118,11 @@ declare global {
       terminalResize?(attachId: string, cols: number, rows: number): Promise<void>;
       terminalDetach?(attachId: string): Promise<void>;
       terminalClose?(endpointId: string): Promise<void>;
+      /** Explicit Run prepares the exact user Shell; never stages or enters command text. */
+      terminalPrepareSessionShell?(input: {
+        endpointId: string;
+        cwd?: string;
+      }): Promise<{ started: boolean }>;
       /** Native confirmation bound to the operator's existing Shell drawer prompt. */
       terminalApproveRun?(input: {
         command: string;

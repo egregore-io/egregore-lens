@@ -173,6 +173,7 @@ function runIpc(confirmRun, { realControl = false } = {}) {
 
 const approveRun = "lens:terminal-approve-run";
 const stageRun = "lens:terminal-stage-run";
+const prepareSessionShell = "lens:terminal-prepare-session-shell";
 const attachTerminal = "lens:terminal-attach";
 const inputTerminal = "lens:terminal-input";
 const detachTerminal = "lens:terminal-detach";
@@ -195,9 +196,11 @@ test("session Shells isolate prompt approvals and PTYs even when launched in the
   const cwd = path.join(home, "Projects", "acme");
   const a = sessionShell("linked", "http://gateway:7331", "", "agent", "A");
   const b = sessionShell("linked", "http://gateway:7331", "", "agent", "B");
+  assert.deepEqual(call(prepareSessionShell, event, { endpointId: a, cwd }), { started: true });
   const first = call(attachTerminal, event, drawerAttach({ endpointId: a, cwd }));
   const abandoned = await call(approveRun, event, { ...runRequest, endpointId: a });
   call(detachTerminal, event, first.attachId);
+  assert.deepEqual(call(prepareSessionShell, event, { endpointId: b, cwd }), { started: true });
   const second = call(attachTerminal, event, drawerAttach({ endpointId: b, cwd }));
   await assert.rejects(call(stageRun, event, abandoned.approvalId), /drawer closed/);
   assert.deepEqual(controls.map((control) => control.stages), [[], []]);
@@ -209,6 +212,7 @@ test("session Shells isolate prompt approvals and PTYs even when launched in the
   call(detachTerminal, event, second.attachId);
 
   // The selected project can change without replacing this user's existing prompt.
+  assert.deepEqual(call(prepareSessionShell, event, { endpointId: a, cwd: home }), { started: false });
   const returned = call(attachTerminal, event, drawerAttach({ endpointId: a, cwd: home }));
   const approvalA = await call(approveRun, event, { ...runRequest, endpointId: a, command: "echo A" });
   assert.deepEqual(await call(stageRun, event, approvalA.approvalId), { status: "staged" });
@@ -220,6 +224,7 @@ test("session Shells isolate prompt approvals and PTYs even when launched in the
 
   const other = windowEvent(open(fakeWebContents(2)));
   assert.throws(() => call(attachTerminal, other, drawerAttach({ endpointId: a, cwd })), /belongs to another window/);
+  assert.throws(() => call(prepareSessionShell, other, { endpointId: a, cwd }), /belongs to another window/);
 });
 
 test("a session Shell key is reserved for exact, explicitly marked drawer attachments", async () => {
@@ -238,16 +243,87 @@ test("a session Shell key is reserved for exact, explicitly marked drawer attach
     sessionShell("linked", "gateway", "", "", "session"),
   ]) {
     assert.throws(() => call(attachTerminal, event, drawerAttach({ endpointId })), /exact session Shell drawer/);
+    assert.throws(() => call(prepareSessionShell, event, { endpointId }), /exact session Shell drawer/);
     await assert.rejects(call(approveRun, event, { ...runRequest, endpointId }), /limited to your local Shell drawer/);
   }
   assert.throws(
     () => call(attachTerminal, event, drawerAttach({ endpointId: valid, operatorDrawer: false })),
     /exact session Shell drawer/,
   );
+  assert.throws(
+    () => call(prepareSessionShell, event, { endpointId: drawerEndpoint }),
+    /exact session Shell drawer/,
+  );
   assert.equal(factory.spawns.length, 0);
+  assert.deepEqual(call(prepareSessionShell, event, { endpointId: valid }), { started: true });
   call(attachTerminal, event, drawerAttach({ endpointId: valid }));
   assert.equal(factory.spawns.length, 1);
   assert.equal(controls.length, 1);
+});
+
+test("a cold restored drawer or failed first Run cannot spawn on attach; explicit Run uses the corrected cwd", () => {
+  const { factory, ipc, open, call, windowEvent } = runIpc(() => assert.fail("unexpected confirmation"));
+  const window = open(fakeWebContents(1));
+  const event = windowEvent(window);
+  const endpointId = sessionShell("native", "restored-A");
+  const missing = path.join(home, "removed-project");
+  const corrected = path.join(home, "Projects", "acme");
+  assert.throws(
+    () => call(attachTerminal, event, drawerAttach({ endpointId, cwd: corrected, create: true })),
+    /Shell is not running/,
+  );
+  assert.throws(
+    () => call(prepareSessionShell, event, { endpointId, cwd: missing }),
+    /Terminal folder does not exist/,
+  );
+  assert.throws(
+    () => call(attachTerminal, event, drawerAttach({ endpointId, cwd: corrected })),
+    /Shell is not running/,
+  );
+  assert.equal(ipc.attachCount(), 0);
+  assert.equal(factory.spawns.length, 0);
+  assert.deepEqual(outputFrames(window), []);
+
+  assert.deepEqual(call(prepareSessionShell, event, {
+    endpointId, cwd: corrected, command: "untrusted", args: ["-c", "untrusted"],
+    env: { NEXUS_TEST_SECRET: "untrusted" }, profile: "user-shell-import",
+  }), { started: true });
+  const [spawn] = factory.spawns;
+  assert.deepEqual(spawn.args, ["-l", "-i"]);
+  assert.equal(spawn.options.cwd, corrected);
+  assert.equal(spawn.options.env.NEXUS_TEST_SECRET, undefined);
+  assert.deepEqual(spawn.writes, []);
+  assert.equal(ipc.attachCount(), 0);
+  call(attachTerminal, event, drawerAttach({ endpointId, cwd: missing }));
+  assert.equal(ipc.attachCount(), 1);
+  assert.equal(factory.spawns.length, 1);
+});
+
+test("a detached Shell that exits is not resurrected when its drawer is shown; explicit Run can restart it", () => {
+  const { factory, ipc, open, call, windowEvent } = runIpc(() => assert.fail("unexpected confirmation"));
+  const window = open(fakeWebContents(1));
+  const event = windowEvent(window);
+  const a = sessionShell("native", "previous-A");
+  const b = sessionShell("native", "selected-B");
+  const originalCwd = path.join(home, "Projects", "acme");
+  assert.deepEqual(call(prepareSessionShell, event, { endpointId: a, cwd: originalCwd }), { started: true });
+  const aView = call(attachTerminal, event, drawerAttach({ endpointId: a }));
+  call(detachTerminal, event, aView.attachId);
+  assert.deepEqual(call(prepareSessionShell, event, { endpointId: b, cwd: originalCwd }), { started: true });
+  const bView = call(attachTerminal, event, drawerAttach({ endpointId: b }));
+  factory.spawns[0].pty.emit("exit", { exitCode: 0 });
+  assert.throws(() => call(attachTerminal, event, drawerAttach({ endpointId: a, cwd: home })), /Shell is not running/);
+  assert.equal(factory.spawns.length, 2);
+  assert.equal(ipc.attachCount(), 1);
+  assert.deepEqual(outputFrames(window), []);
+  call(inputTerminal, event, bView.attachId, "echo still-B\r");
+
+  assert.deepEqual(call(prepareSessionShell, event, { endpointId: a, cwd: home }), { started: true });
+  const returned = call(attachTerminal, event, drawerAttach({ endpointId: a, cwd: originalCwd }));
+  call(inputTerminal, event, returned.attachId, "echo new-A\r");
+  assert.deepEqual(factory.spawns.map((spawn) => spawn.options.cwd), [originalCwd, originalCwd, home]);
+  assert.deepEqual(factory.spawns.map((spawn) => spawn.writes), [[], ["echo still-B\r"], ["echo new-A\r"]]);
+  assert.ok(factory.spawns.every((spawn) => !spawn.killed));
 });
 
 test("Cancel previews the exact bytes and live drawer cwd but never stages or types", async () => {
@@ -627,6 +703,10 @@ test("a subframe or a non-Lens webContents is refused on every handler", () => {
 
   for (const event of [subframe, guestEvent]) {
     assert.throws(
+      () => call(prepareSessionShell, event, { endpointId: sessionShell("native", "session") }),
+      /limited to the Lens window/,
+    );
+    assert.throws(
       () => call("lens:terminal-attach", event, { endpointId: "local-shell", profile: "user-shell" }),
       TerminalAccessError,
     );
@@ -671,6 +751,10 @@ test("the owner can reattach (gets the replay), detach, and close; closing its w
 // Admission is per Lens document, not per window.
 
 function allVerbsRefused(call, event, attachId) {
+  assert.throws(
+    () => call(prepareSessionShell, event, { endpointId: sessionShell("native", "session") }),
+    /limited to the Lens window/,
+  );
   assert.throws(
     () => call("lens:terminal-attach", event, { endpointId: "local-shell", profile: "user-shell" }),
     TerminalAccessError,

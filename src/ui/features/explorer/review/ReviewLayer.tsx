@@ -2,6 +2,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type KeyboardEvent,
@@ -110,6 +111,11 @@ export function ReviewLayer(props: ReviewLayerProps) {
   const inFlight = useRef(false);
   const visible = notes.filter((note) => note.version <= version);
   const active = visible.find((note) => note.id === id);
+  const activeNoteId = active?.id ?? null;
+  const { onActiveNoteChange } = props;
+  useLayoutEffect(() => {
+    onActiveNoteChange?.(activeNoteId);
+  }, [activeNoteId, onActiveNoteChange]);
   const ready = visible.filter(
     (note) =>
       !note.resolved &&

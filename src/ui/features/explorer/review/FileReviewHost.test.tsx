@@ -10,7 +10,8 @@ import {
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ReviewFile, ReviewMark } from "@/runtime/types/reviews";
 import type { ReviewCanvasRenderProps } from "./reviewTypes";
-import type { CommentsChange } from "@/ports/comments/CommentsPort";
+import type { CommentsChange, CommentRecipientView } from "@/ports/comments/CommentsPort";
+import type { CommentDelivery, CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
 import { FileReviewHost } from "./FileReviewHost";
 
 const fixture = vi.hoisted(() => {
@@ -26,6 +27,7 @@ const fixture = vi.hoisted(() => {
   const port = {
     subscribe: vi.fn(),
     appendComment: vi.fn(),
+    listRecipients: vi.fn(async (_id: string): Promise<CommentRecipientView[]> => []),
     closeThread: vi.fn(),
     reopenThread: vi.fn(),
     admitForDelivery: vi.fn(),
@@ -50,6 +52,7 @@ const fixture = vi.hoisted(() => {
     target,
     delivery,
     send: vi.fn(),
+    projectDeliveryFor: vi.fn<(_projectId: string | null) => CommentDelivery | undefined>(),
   };
 });
 vi.mock("@/runtime", () => ({ useLensRuntimeOptional: () => fixture.runtime }));
@@ -57,7 +60,7 @@ vi.mock("@/ports/comments/runtimeCommentsPort", () => ({
   useRuntimeCommentsPort: () => fixture.port,
 }));
 vi.mock("@/stores/extensions/commentDelivery", () => ({
-  useProjectCommentDelivery: () => fixture.delivery,
+  useProjectCommentDelivery: ({ projectId }: { projectId: string | null }) => fixture.projectDeliveryFor(projectId) ?? fixture.delivery,
 }));
 vi.mock("../useFileReaderComments", () => ({
   useActiveProjectId: () => "p",
@@ -248,6 +251,46 @@ it("routes sends to the project manager and targets the latest local entry using
     ),
   );
 });
+it("sends an external image's stored-project and standalone notes under separate, accurate labels", async () => {
+  const historical = mark();
+  const standalone = mark();
+  standalone.number = 2;
+  standalone.thread = { ...standalone.thread, id: "standalone", project_id: null };
+  standalone.entries[0] = { ...standalone.entries[0], thread_id: "standalone", id: "standalone-entry", body: "New owner note" };
+  const owner: CommentDeliveryTarget = {
+    linkId: "owner", label: "Box", state: "online",
+    recipient: { projectId: "", kind: "fixture-direct", source: "test", targetId: "box" },
+  };
+  const row = { ...fixture.target.recipient, id: "exact-old-member", removed: false, label: fixture.target.label };
+  fixture.port.listRecipients.mockResolvedValue([row]);
+  const file = { ...doc("/sample.png"), project_id: null, marks: [historical, standalone] };
+  fixture.review.open.mockResolvedValue(file);
+  fixture.review.sendEntry.mockImplementation(async (_path, id) => file.marks.find((note) => note.thread.id === id)?.entries[0]);
+  const ownerDelivery: CommentDelivery = {
+    targets: [owner], projectManagerLinkId: null, assigneeLinkId: null,
+    unavailableReason: null, send: vi.fn(),
+  };
+  render(<FileReviewHost
+    path={file.path}
+    kind="image"
+    projectRoot={null}
+    standaloneAgent={{ path: file.path, delivery: ownerDelivery, target: owner, saving: false, selectOwner: vi.fn() }}
+  />);
+  await screen.findByText("bytes-1");
+  fireEvent.click(screen.getByRole("button", { name: /Align here/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Send 1 to Trisha" }));
+  await waitFor(() => expect(fixture.send).toHaveBeenCalledTimes(1));
+  expect(fixture.send).toHaveBeenNthCalledWith(1, fixture.port, fixture.delivery, fixture.target,
+    { threadId: "thread", entryId: "entry" }, [],
+    { recipientId: "exact-old-member", membership: { active: ["exact-old-member"], removed: [] } },
+  );
+  fireEvent.click(screen.getByRole("button", { name: /New owner note/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Send 1 to Box" }));
+  await waitFor(() => expect(fixture.send).toHaveBeenCalledTimes(2));
+  expect(fixture.send).toHaveBeenNthCalledWith(2, fixture.port, ownerDelivery, owner,
+    { threadId: "standalone", entryId: "standalone-entry" }, []);
+});
+
 it("shows the sidecar failure for durable notes and retries a failed first review read", async () => {
   const value = {
     ...doc(),

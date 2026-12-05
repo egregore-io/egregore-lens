@@ -26,7 +26,9 @@ from lens.domains.comments.tests.test_comment_admission import (
     GATEWAY, db_rows, identity, link as add_project_link, project, thread_recipients,
 )
 from lens.domains.comments.tests.test_file_reviews import call as review, note as review_note
-from lens.domains.comments.tests.test_file_threads import link_folder, store, write  # noqa: F401
+from lens.domains.comments.tests.test_file_threads import (  # noqa: F401 - fixture
+    file_subject, link_folder, open_file_thread, store, write,
+)
 from lens.schemas import (
     CommentDeliveryBatchMemberInput,
     CommentDeliveryBatchPrepareArgs,
@@ -1022,6 +1024,88 @@ def test_standalone_file_owner_refuses_project_assignment_and_stale_delivery(sto
     with pytest.raises(RuntimeError, match="only for a standalone file"):
         _admit_to_file_owner(mark.entries[0].id, owner)
     assert db_rows(store["db"], "comment_entry_recipients") == []
+
+
+def test_linked_folder_alias_excludes_both_pdf_views_from_standalone_assignment(store):
+    from lens.domains.workspace.files import read_workspace_file
+
+    root = store["tmp"] / "workspace"
+    root.mkdir()
+    alias = store["tmp"] / "linked-alias"
+    alias.symlink_to(root, target_is_directory=True)
+    pdf = root / "brief.pdf"
+    pdf.write_bytes(b"%PDF-1.4\n%v1\n")
+    project_id = project("Docs").id
+    link_folder(project_id, alias)
+    selected = alias / pdf.name
+    displayed = Path(read_workspace_file(str(selected), max_bytes=0).path)
+    assert displayed == pdf
+    owner = _standalone_owner()
+
+    for path in (selected, displayed):
+        assert get_owner(path).project_id == project_id
+        with pytest.raises(ValueError, match="must use a project file owner"):
+            set_owner(path, owner)
+    assert review("open", path=str(selected)).project_id == project_id
+    assert review_note(selected, key="pdf:0.0").marks[0].thread.project_id == project_id
+    assert db_rows(store["db"], "file_owners") == []
+
+    # A real sibling with a name sharing the root prefix is still standalone.
+    loose = root.with_name("workspace_archive") / pdf.name
+    loose.parent.mkdir()
+    loose.write_bytes(pdf.read_bytes())
+    mark = review_note(loose, key="pdf:0.0").marks[0]
+    assert mark.thread.project_id is None and get_owner(loose).project_id is None
+    assert set_owner(loose, owner).owner == owner
+    assert _admit_to_file_owner(mark.entries[0].id, owner).recipients[0].label == owner.label
+
+
+@pytest.mark.parametrize("view_from_alias", [False, True], ids=["resolved-path", "alias-path"])
+def test_folder_alias_added_later_refuses_fresh_replay_and_batch_without_rekeying(store, view_from_alias):
+    root = store["tmp"] / "repo"
+    root.mkdir()
+    alias = store["tmp"] / "linked-repo"
+    alias.symlink_to(root, target_is_directory=True)
+    physical = root / "brief.md"
+    physical.write_text("# Introduction\n", encoding="utf-8")
+    aliased = alias / physical.name
+    selected, alternate = (aliased, physical) if view_from_alias else (physical, aliased)
+    thread = open_file_thread(file_subject(selected, 1, 1, "# Introduction", "heading"))
+    assert thread.project_id is None and thread.subject_key == str(selected)
+    owner = _standalone_owner()
+    assert set_owner(selected, owner).path == str(selected)
+    assert get_owner(alternate).owner is None
+
+    entry, fresh = (
+        _run(comment_entry_append_impl(CommentEntryAppendArgs(
+            thread_id=thread.id, kind="ask", body=text,
+        ), None))
+        for text in ("Review the introduction.", "Now tighten the summary.")
+    )
+    admitted = _admit_to_file_owner(entry.id, owner, for_batch=True)
+    (recipient,) = admitted.recipients
+    batch_args = CommentDeliveryBatchPrepareArgs(
+        path=str(selected), recipient=recipient.recipient, recipient_label=recipient.label,
+        message_body=recipient.message, members=[CommentDeliveryBatchMemberInput(
+            thread_id=thread.id, entry_id=entry.id, entry_recipient_id=recipient.snapshot_id,
+        )],
+    )
+
+    project_id = project("Docs").id
+    link_folder(project_id, alias)
+    stored = get_owner(selected)
+    assert stored.project_id == project_id and stored.path == str(selected) and stored.owner == owner
+    other = get_owner(alternate)
+    assert other.project_id == project_id and other.path == str(alternate) and other.owner is None
+    assert [row[0] for row in db_rows(store["db"], "file_owners")] == [str(selected)]
+    with pytest.raises(RuntimeError, match="only for a standalone file"):
+        _admit_to_file_owner(fresh.id, owner)
+    with pytest.raises(RuntimeError, match="only for a standalone file"):
+        _admit_to_file_owner(entry.id, owner)
+    with pytest.raises(RuntimeError, match="only for a standalone file"):
+        _run(comment_batch_prepare_impl(batch_args, None))
+    assert [row[0] for row in db_rows(store["db"], "comment_entry_recipients")] == [recipient.snapshot_id]
+    assert db_rows(store["db"], "comment_delivery_batches") == []
 
 
 def test_standalone_file_owner_batches_match_file_and_keep_receipts(store):

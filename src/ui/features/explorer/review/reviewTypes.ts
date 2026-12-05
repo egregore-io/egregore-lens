@@ -71,6 +71,7 @@ export interface ReviewLayerProps {
   recipientLabel?: string;
   recipientPicker?: ReactNode;
   onEditingVersion?: (version: number | null) => void;
+  onActiveNoteChange?: (id: string | null) => void;
   deliveryDisabledReason?: string;
   renderCanvas: (props: ReviewCanvasRenderProps) => ReactNode;
   onVersionChange: (version: number) => void;

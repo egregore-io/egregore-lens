@@ -128,6 +128,10 @@ export function fileOwnerRecipient(endpoint: CommentFileOwnerEndpoint): CommentR
   };
 }
 
+export function isFileOwnerRecipient(recipient: CommentRecipientInput | null | undefined): recipient is CommentRecipientInput {
+  return Boolean(recipient && recipient.projectId === "" && recipient.kind.startsWith("file-owner:"));
+}
+
 /** One file's synthetic comment-routing owner: either a linked/named agent or a human (e.g. Earl). */
 export type CommentFileOwnerView = {
   kind: "agent" | "human";

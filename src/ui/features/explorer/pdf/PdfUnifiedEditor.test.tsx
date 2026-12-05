@@ -2,7 +2,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { PDFDocument, StandardFonts } from "@cantoo/pdf-lib";
-import type { CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
+import type { CommentDelivery, CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
+import type { CommentRecipientView } from "@/ports/comments/CommentsPort";
 import type {
   ReviewFile,
   ReviewMark,
@@ -18,12 +19,13 @@ import { sha256Hex } from "./pdfSha256";
 
 const mocks = vi.hoisted(() => ({
   sendReviewNote: vi.fn(),
+  projectDeliveryFor: vi.fn<(_projectId: string | null) => CommentDelivery | null | undefined>(),
   port: {
     subscribe: vi.fn(() => () => {}),
     appendComment: vi.fn(),
     closeThread: vi.fn(),
     reopenThread: vi.fn(),
-    listRecipients: vi.fn(async () => []),
+    listRecipients: vi.fn(async (_threadId: string): Promise<CommentRecipientView[]> => []),
     addRecipient: vi.fn(),
     admitForDelivery: vi.fn(),
     recordReceipt: vi.fn(),
@@ -49,7 +51,7 @@ vi.mock("@/ports/comments/runtimeCommentsPort", () => ({
 }));
 
 vi.mock("@/stores/extensions/commentDelivery", () => ({
-  useProjectCommentDelivery: () => ({
+  useProjectCommentDelivery: ({ projectId }: { projectId: string | null }) => mocks.projectDeliveryFor(projectId) ?? ({
     projectManagerLinkId: "link-trisha",
     targets: mocks.targets,
     loading: false,
@@ -209,6 +211,7 @@ function makeSuggestion(overrides: Partial<ReviewSuggestion> = {}): ReviewSugges
 async function createUnifiedHarness(options: {
   initialPages?: number;
   projectId?: string | null;
+  activeProjectId?: string | null;
   suggestions?: ReviewSuggestion[];
   failNextSave?: boolean;
   failNextRecordSave?: boolean;
@@ -287,7 +290,9 @@ async function createUnifiedHarness(options: {
     content: vi.fn(async (_p: string, ver: number) => ({
       data_url: bytesToDataUrl(versionBytes.get(ver) ?? diskBytes),
     })),
-    note: vi.fn(async (input: { page: number; rect: [number, number, number, number]; quote?: string; body: string }) => {
+    note: vi.fn(async (input: {
+      page: number; rect: [number, number, number, number]; quote?: string; body: string; project_id?: string;
+    }) => {
       callOrder.push("review.note");
       const id = `th-${nextThreadSeq++}`;
       marks.push({
@@ -309,7 +314,7 @@ async function createUnifiedHarness(options: {
           subject_key: path,
           subject: { kind: "file_mark" } as unknown as ReviewMark["thread"]["subject"],
           subject_ref: null,
-          project_id: projectId,
+          project_id: input.project_id ?? projectId,
           title: null,
           state: "open",
           entry_count: 1,
@@ -524,7 +529,7 @@ async function createUnifiedHarness(options: {
             binary: true,
           }}
           projectRoot="/repo"
-          projectId="proj-1"
+          projectId={options.activeProjectId === undefined ? "proj-1" : options.activeProjectId}
           standaloneAgent={standaloneAgent}
           openPaths={[path]}
           activePath={path}
@@ -564,6 +569,8 @@ async function createUnifiedHarness(options: {
 describe("T-652 Slice 3 — Unified PDF Editor mounted suite", () => {
   beforeEach(() => {
     mocks.sendReviewNote.mockReset();
+    mocks.projectDeliveryFor.mockReset();
+    mocks.port.listRecipients.mockReset();
     mocks.port.appendComment.mockReset();
     mocks.port.closeThread.mockReset();
     mocks.port.reopenThread.mockReset();
@@ -709,6 +716,94 @@ describe("T-652 Slice 3 — Unified PDF Editor mounted suite", () => {
     await waitFor(() => expect(mocks.sendReviewNote).toHaveBeenCalledTimes(1));
     expect(mocks.sendReviewNote.mock.calls[0][2]).toEqual(target);
     expect(h.reviewApi.note.mock.calls[0][0]).not.toHaveProperty("project_id");
+  });
+
+  it("keeps a historical project pin's exact audience while new standalone notes use the file owner", async () => {
+    const h = await createUnifiedHarness({ projectId: null, activeProjectId: "different-project" });
+    const owner: CommentDeliveryTarget = {
+      linkId: "standalone-owner",
+      label: "Box@peer",
+      recipient: { projectId: "", kind: "fixture-direct", source: "nexus", targetId: "peer-owner" },
+      direct: { providerId: "lens.nexus", gatewayUrl: "https://nexus.test", agentId: "peer-owner", node: "peer" },
+      state: "online",
+    };
+    const legacy: CommentDeliveryTarget = {
+      linkId: "exact-legacy-link",
+      label: "Original agent",
+      recipient: { projectId: "old-project", kind: "nexus_agent", source: "https://nexus.test", targetId: "original" },
+      state: "online",
+    };
+    const projectManager: CommentDeliveryTarget = {
+      ...legacy, linkId: "legacy-pm", label: "Unrelated manager",
+      recipient: { ...legacy.recipient, targetId: "different-agent" },
+    };
+    const archived = await h.reviewApi.note({
+      page: 1, rect: [0.2, 0.2, 0.3, 0.08], body: "Original project note", project_id: "old-project",
+    });
+    const history = archived.marks[0].entries[0];
+    history.recipients = [{
+      id: "historical-snapshot",
+      thread_recipient_id: "exact-membership",
+      link_id: legacy.linkId,
+      recipient: { project_id: "old-project", kind: legacy.recipient.kind,
+        source: legacy.recipient.source, target_id: legacy.recipient.targetId },
+      agent_id: null, session_id: null, admitted_at: 1, delivery: null,
+    }];
+    const row: CommentRecipientView = { ...legacy.recipient, id: "exact-membership", label: legacy.label, removed: false };
+    mocks.port.listRecipients.mockResolvedValue([row]);
+    const legacyDelivery: CommentDelivery = {
+      targets: [projectManager, legacy],
+      projectManagerLinkId: projectManager.linkId,
+      assigneeLinkId: null,
+      unavailableReason: null,
+      send: vi.fn(),
+    };
+    mocks.projectDeliveryFor.mockImplementation((projectId) => projectId === "old-project" ? legacyDelivery : undefined);
+    const ownerDelivery: CommentDelivery = {
+      targets: [owner], projectManagerLinkId: null, assigneeLinkId: null,
+      unavailableReason: null, send: vi.fn(),
+    };
+    const selectOwner = vi.fn();
+    h.renderViewer({ path: h.path, delivery: ownerDelivery, target: owner, saving: false, selectOwner });
+    fireEvent.click(await screen.findByRole("button", { name: "Comment thread 1" }));
+    const pin = await screen.findByRole("dialog", { name: "Comment thread 1" });
+    await waitFor(() => expect(within(pin).getByRole<HTMLSelectElement>(
+      "combobox", { name: "Agent recipient for comment reply" },
+    ).value).toBe(legacy.linkId));
+    expect(within(pin).getAllByRole("option").map((option) => option.textContent)).toEqual(["@Original agent"]);
+    fireEvent.click(within(pin).getByRole("checkbox", { name: "Send to" }));
+    fireEvent.change(within(pin).getByLabelText("Reply to comment thread"), { target: { value: "@Box reply to the original agent" } });
+    fireEvent.click(within(pin).getByRole("button", { name: "Send reply to agent" }));
+    await waitFor(() => expect(mocks.sendReviewNote).toHaveBeenCalledTimes(1));
+    expect(mocks.port.appendComment).toHaveBeenCalledWith("th-1", "@Box reply to the original agent");
+    expect(mocks.sendReviewNote).toHaveBeenNthCalledWith(1, mocks.port, legacyDelivery, legacy,
+      { threadId: "th-1", entryId: "ent-th-1-2" }, [],
+      { recipientId: "exact-membership", membership: { active: ["exact-membership"], removed: [] } },
+    );
+    expect(mocks.projectDeliveryFor).not.toHaveBeenCalledWith("different-project");
+
+    const editor = screen.getByRole("textbox", { name: "Ask AI about this PDF" });
+    fireEvent.change(editor, { target: { value: "New document edit" } });
+    fireEvent.submit(editor.closest("form")!);
+    await waitFor(() => expect(mocks.sendReviewNote).toHaveBeenCalledTimes(2));
+    expect(mocks.sendReviewNote).toHaveBeenNthCalledWith(2, mocks.port, ownerDelivery, owner,
+      { threadId: "th-2", entryId: "ent-th-2-1" }, []);
+    expect(h.reviewApi.note.mock.calls.at(-1)?.[0]).not.toHaveProperty("project_id");
+    expect(await screen.findByRole("button", { name: "Comment thread 2" })).toBeTruthy();
+    expect(selectOwner).not.toHaveBeenCalled();
+
+    // Simulate membership removal since the pane's last read. The stale
+    // displayed button must not save a dirty file or append a new reply.
+    mocks.port.listRecipients.mockResolvedValue([{ ...row, removed: true }]);
+    fireEvent.click(screen.getByRole("button", { name: "Insert blank page" }));
+    await waitFor(() => expect(screen.getByText("Pages · 2")).toBeTruthy());
+    const oldPin = screen.getByRole("dialog", { name: "Comment thread 1" });
+    fireEvent.change(within(oldPin).getByLabelText("Reply to comment thread"), { target: { value: "Do not save this reply" } });
+    fireEvent.click(within(oldPin).getByRole("button", { name: "Send reply to agent" }));
+    await waitFor(() => expect(within(oldPin).getByText("This note’s linked recipient is unavailable.")).toBeTruthy());
+    expect(mocks.port.appendComment).toHaveBeenCalledTimes(1);
+    expect(h.saveBinaryFileEdit).not.toHaveBeenCalled();
+    expect(mocks.sendReviewNote).toHaveBeenCalledTimes(2);
   });
 
   it("3. renders tracked suggestions, interleaves Accept/Reject with manual edits in the SAME Undo/Redo stack (Cmd+Z / Shift+Cmd+Z), and syncs SQLite", async () => {

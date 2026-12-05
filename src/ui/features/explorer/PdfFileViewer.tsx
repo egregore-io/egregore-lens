@@ -36,12 +36,19 @@ import type { CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort
 import { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
 import { useProjectCommentDelivery } from "@/stores/extensions/commentDelivery";
 import { createUserActionId } from "@/stores/userActions";
-import { canDeliver } from "@/ui/features/comments/useCommentThreads";
+import { canDeliver, sameRecipient } from "@/ui/features/comments/useCommentThreads";
 import { useLayoutPortOptional } from "@/stores/workbench/layout";
 import { useSessionStore as useSessionSliceStore } from "@/stores/session/store/sessionStore";
 import { activeProjectIdForRail } from "@/ui/features/projects/rail/projectRailScope";
 import { fileCommentProjectId, type StandaloneFileAgent } from "./useFileReaderComments";
 import { sendReviewNote } from "./review/sendReviewNote";
+import {
+  readReviewMarkRecipients,
+  reviewMarkAudienceProof,
+  type ReviewMarkAudienceProof,
+  storedReviewMarkRoute,
+  useReviewMarkAudience,
+} from "./review/reviewMarkAudience";
 import type { RectBounds } from "./review/reviewCardPosition";
 import type { ReviewAnchor } from "./review/reviewTypes";
 import {
@@ -494,6 +501,19 @@ export function PdfFileViewer({
     settled: reviewSettled,
   });
   const projectDelivery = useProjectCommentDelivery({ projectId: resolvedProjectId });
+  // A mark can retain an explicit project even when review.open identifies
+  // the containing file as standalone. Resolve that note in its own project.
+  const storedMark = fileOwnerMode && !draftAnchor
+    ? reviewFile?.marks.find((mark) => mark.thread.id === activeMarkId && mark.thread.project_id !== null) ?? null
+    : null;
+  const storedProjectId = storedMark?.thread.project_id ?? null;
+  const storedProjectDelivery = useProjectCommentDelivery({ projectId: storedProjectId });
+  const storedMarkAudience = useReviewMarkAudience(commentsPort, storedMark);
+  const [storedMarkChoice, setStoredMarkChoice] = useState<{ id: string; linkId: string } | null>(null);
+  const storedMarkRoute = storedMark
+    ? storedReviewMarkRoute(storedMark, storedMarkAudience, storedProjectDelivery, "reply",
+      storedMarkChoice?.id === storedMark.thread.id ? storedMarkChoice.linkId : undefined)
+    : null;
   const delivery = fileOwnerMode ? fileOwner?.delivery ?? null : projectDelivery;
   const deliveryTargets = delivery?.targets ?? [];
   const selectedLinkId = fileOwnerMode
@@ -2709,22 +2729,48 @@ export function PdfFileViewer({
       selection?: PdfInlineAskSelection | null;
       markThreadId?: string | null;
     }): Promise<string> => {
-      if (!reviewApi || !commentsPort || !canDeliver(commentsPort) || !delivery) {
-        const msg =
-          deliveryUnavailableReason || "Agent delivery is unavailable in this window.";
-        setAiSendPhase("error");
-        setAiSendError(msg);
-        throw new Error(msg);
-      }
-
-      if (fileOwnerMode && fileOwner?.target?.linkId !== target.linkId) {
-        const msg = "Choose a file owner before sending.";
-        setAiSendPhase("error");
-        setAiSendError(msg);
-        throw new Error(msg);
-      }
-
       let latestReview = reviewFileRef.current;
+      const existing = markThreadId ? latestReview?.marks.find((mark) => mark.thread.id === markThreadId) : undefined;
+      const existingProject = fileOwnerMode ? existing?.thread.project_id ?? null : null;
+      const sendDelivery = existingProject ? storedProjectDelivery : delivery;
+      const refuse = (message: string): never => {
+        setAiSendPhase("error");
+        setAiSendError(message);
+        throw new Error(message);
+      };
+      if (!reviewApi || !commentsPort || !canDeliver(commentsPort) || !sendDelivery) {
+        return refuse((existingProject ? storedMarkRoute?.reason : deliveryUnavailableReason) ||
+          "Agent delivery is unavailable in this window.");
+      }
+      if (markThreadId && !existing) return refuse("This note is no longer available.");
+      if (fileOwnerMode && !existingProject && fileOwner?.target?.linkId !== target.linkId) {
+        return refuse("Choose a file owner before sending.");
+      }
+
+      const verifyStoredAudience = async (review: ReviewFile | null) => {
+        if (filePathRef.current !== file.path) return refuse("The open file changed. Nothing was sent.");
+        if (!existingProject) return;
+        const current = review?.marks.find((mark) => mark.thread.id === markThreadId);
+        if (!current || review?.project_id !== null ||
+          current.thread.project_id !== existingProject || existingProject !== storedProjectId) {
+          return refuse("This note’s linked project changed. Nothing was sent.");
+        }
+        const rows = await readReviewMarkRecipients(commentsPort, current.thread.id)
+          .catch(() => refuse("Could not verify this note’s linked recipients."));
+        if (filePathRef.current !== file.path) return refuse("The open file changed. Nothing was sent.");
+        const checked = storedReviewMarkRoute(current, { rows }, sendDelivery, "reply", target.linkId);
+        if (!checked.target || checked.target.linkId !== target.linkId ||
+          !sameRecipient(checked.target.recipient, target.recipient)) {
+          return refuse(checked.reason || "This note’s linked recipient changed. Nothing was sent.");
+        }
+        return reviewMarkAudienceProof(rows, checked.target);
+      };
+      let storedAudience: ReviewMarkAudienceProof | undefined;
+      if (existingProject) {
+        setAiSendPhase("sending");
+        setAiSendError(null);
+        storedAudience = await verifyStoredAudience(latestReview);
+      }
       let requiredSavedSha: string | null = diskSha256Ref.current;
       let saveHistoryError: string | null = null;
       if (isCurrentlyDirty()) {
@@ -2823,6 +2869,7 @@ export function PdfFileViewer({
             throw new Error("Saved note has no discussion ID.");
           }
         } else {
+          if (existingProject) storedAudience = await verifyStoredAudience(latestReview);
           const existingMark = latestReview?.marks.find((m) => m.thread.id === threadId);
           if (existingMark?.thread.state === "closed") {
             await commentsPort.reopenThread(threadId);
@@ -2833,10 +2880,11 @@ export function PdfFileViewer({
         const entry = await reviewApi.sendEntry(file.path, threadId, latestVersion);
         await sendReviewNote(
           commentsPort,
-          delivery,
+          sendDelivery,
           target,
           { threadId, entryId: entry.id },
           entry.recipients,
+          ...(storedAudience ? [storedAudience] : []),
         );
         await refreshReview({ force: true });
         setAiSendPhase("idle");
@@ -2864,6 +2912,9 @@ export function PdfFileViewer({
       refreshReview,
       resolvedProjectId,
       reviewApi,
+      storedMarkRoute?.reason,
+      storedProjectDelivery,
+      storedProjectId,
     ],
   );
 
@@ -3737,11 +3788,15 @@ export function PdfFileViewer({
               setDraftAnchor(null);
               setCardMinimized(false);
             }}
-            targets={deliveryTargets}
-            selectedLinkId={selectedLinkId}
-            onSelectLinkId={handleSelectLinkId}
-            fileOwnerMode={fileOwnerMode}
-            ownerSaving={fileOwnerMode && fileOwner?.saving}
+            targets={storedMarkRoute ? storedMarkRoute.targets : deliveryTargets}
+            selectedLinkId={storedMarkRoute ? storedMarkRoute.target?.linkId ?? "" : selectedLinkId}
+            onSelectLinkId={storedMark
+              ? (linkId) => setStoredMarkChoice({ id: storedMark.thread.id, linkId })
+              : handleSelectLinkId}
+            fileOwnerMode={fileOwnerMode && !storedMark}
+            storedRecipientMode={Boolean(storedMark)}
+            recipientUnavailableReason={storedMarkRoute?.reason}
+            ownerSaving={fileOwnerMode && !storedMark && fileOwner?.saving}
             dirty={isDirty}
             sendPhase={aiSendPhase}
             sendError={aiSendError}

@@ -1300,5 +1300,9 @@ the file path when switching tabs or reopening a document.
 Sending through a roster owner does not change thread membership. Unassigned
 and human-owned files still accept local notes. An unresolvable stored owner
 stays named but does not route a send to a namesake. Already admitted comments
-keep their original destination. Files in project roots retain their existing
-picker and project-authorized delivery.
+keep their original destination. Individual Retry looks up that frozen exact
+endpoint in the live roster, not the new-send choices, and reuses its original
+message and dispatch key. Existing review pins on external files keep the
+project and exact audience recorded on their threads. The file-level owner
+only routes projectless sends, regardless of the active workspace. Files in
+project roots retain their existing picker and project-authorized delivery.

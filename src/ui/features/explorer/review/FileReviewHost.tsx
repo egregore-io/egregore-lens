@@ -13,7 +13,7 @@ import {
   targetsInPickerOrder,
 } from "@/ui/features/comments/CommentThreadParts";
 import type { CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
-import { canDeliver } from "@/ui/features/comments/useCommentThreads";
+import { canDeliver, sameRecipient } from "@/ui/features/comments/useCommentThreads";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import {
   fileCommentProjectId,
@@ -21,6 +21,13 @@ import {
   type StandaloneFileAgent,
 } from "../useFileReaderComments";
 import { sendReviewNote } from "./sendReviewNote";
+import {
+  readReviewMarkRecipients,
+  reviewMarkAudienceProof,
+  storedReviewMarkRoute,
+  useReviewMarkAudience,
+  type ReviewMarkAudienceProof,
+} from "./reviewMarkAudience";
 import { ReviewLayer } from "./ReviewLayer";
 import { ReviewPages } from "./ReviewPages";
 import {
@@ -147,6 +154,16 @@ function FileReviewVisit({ path, kind, projectRoot, standaloneAgent }: HostProps
     linkId: string;
   } | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [activeNoteId, setActiveNoteId] = useState<string | null>(null);
+  const [storedChoice, setStoredChoice] = useState<{ id: string; linkId: string } | null>(null);
+  const storedMark = fileOwnerMode
+    ? file?.marks.find((mark) => mark.thread.id === activeNoteId && mark.thread.project_id !== null) ?? null
+    : null;
+  const storedProject = storedMark?.thread.project_id ?? null;
+  const storedDelivery = useProjectCommentDelivery({ projectId: storedProject });
+  const storedAudience = useReviewMarkAudience(port, storedMark);
+  const storedRoute = storedMark ? storedReviewMarkRoute(storedMark, storedAudience, storedDelivery, "saved-note",
+    storedChoice?.id === storedMark.thread.id ? storedChoice.linkId : undefined) : null;
   const retries = new Map(
     file?.marks.map((m) => [
       m.thread.id,
@@ -162,6 +179,9 @@ function FileReviewVisit({ path, kind, projectRoot, standaloneAgent }: HostProps
       ? choice.linkId
       : (firstRetry ?? delivery?.projectManagerLinkId ?? undefined);
   const target = delivery?.targets.find((t) => t.linkId === chosenLink);
+  const sendTarget = storedRoute ? storedRoute.target : target;
+  const sendDelivery = storedRoute ? storedDelivery : delivery;
+  const pickerTargets = storedRoute ? storedRoute.targets : delivery?.targets ?? [];
 
   const publish = useCallback((next: ReviewFile) => {
     canonical.current = next.path;
@@ -257,11 +277,19 @@ function FileReviewVisit({ path, kind, projectRoot, standaloneAgent }: HostProps
       </div>
     );
   const displayed = bytes?.hash === sourceHash ? bytes : null;
-  const canUseThreadProject = (threadProject: string | null) => fileOwnerMode
-    ? threadProject === null || threadProject === target?.recipient.projectId
-    : threadProject === project;
-  const noteViews = file.marks.map((mark) => {
+  // Never present a mixed send under one label. Opening an old project
+  // mark scopes the rail's Send action to that mark and its own linked route.
+  const noteCanSend = (mark: ReviewMark) => {
+    if (storedMark) {
+      return mark.thread.id === storedMark.thread.id && sendTarget !== null;
+    }
     const frozen = retries.get(mark.thread.id);
+    const projectMatches = fileOwnerMode
+      ? mark.thread.project_id === null
+      : mark.thread.project_id === project;
+    return projectMatches && (frozen === undefined || frozen === target?.linkId);
+  };
+  const noteViews = file.marks.map((mark) => {
     return {
       ...noteView(
         mark,
@@ -274,9 +302,7 @@ function FileReviewVisit({ path, kind, projectRoot, standaloneAgent }: HostProps
         ),
         shown,
       ),
-      sendable:
-        canUseThreadProject(mark.thread.project_id) &&
-        (frozen === undefined || frozen === target?.linkId),
+      sendable: noteCanSend(mark),
     };
   });
   const selectVersion = (number: number) =>
@@ -296,11 +322,17 @@ function FileReviewVisit({ path, kind, projectRoot, standaloneAgent }: HostProps
     return mark;
   };
   let sendUnavailable: string | undefined;
-  if (fileOwnerMode && !target) {
+  if (storedRoute) {
+    sendUnavailable = canDeliver(port)
+      ? storedRoute.reason
+      : "Agent delivery is unavailable";
+  } else if (fileOwnerMode && !target) {
     if (fileOwner?.saving) sendUnavailable = "Saving file owner…";
     else if (delivery?.loading) sendUnavailable = "Loading recipients…";
-    else sendUnavailable = delivery?.unavailableReason ||
-      (delivery?.targets.length ? "Choose a file owner to send." : "No agents available for this file.");
+    else sendUnavailable = file.marks.some((mark) => mark.thread.project_id !== null)
+      ? "Open a project note to send it to its linked recipient."
+      : delivery?.unavailableReason ||
+        (delivery?.targets.length ? "Choose a file owner to send." : "No agents available for this file.");
   } else if (!project && !fileOwnerMode) {
     sendUnavailable = "Choose a project to send notes";
   } else if (!delivery || !canDeliver(port)) {
@@ -331,11 +363,12 @@ function FileReviewVisit({ path, kind, projectRoot, standaloneAgent }: HostProps
         version={shown.number}
         onVersionChange={selectVersion}
         onEditingVersion={handleEditingVersion}
+        onActiveNoteChange={setActiveNoteId}
         notes={noteViews}
-        recipientLabel={target?.label}
+        recipientLabel={sendTarget?.label}
         deliveryDisabledReason={sendUnavailable}
         recipientPicker={
-          delivery?.targets.length ? (
+          pickerTargets.length ? (
             <Popover open={pickerOpen} onOpenChange={setPickerOpen}>
               <PopoverTrigger asChild>
                 <button
@@ -355,24 +388,27 @@ function FileReviewVisit({ path, kind, projectRoot, standaloneAgent }: HostProps
               >
                 {fileOwnerMode ? (
                   <Select
-                    aria-label="Choose file owner"
-                    disabled={fileOwner?.saving}
-                    value={chosenLink}
+                    aria-label={storedMark ? "Choose linked recipient" : "Choose file owner"}
+                    disabled={!storedMark && fileOwner?.saving}
+                    value={sendTarget?.linkId ?? ""}
                     onChange={(event) => {
-                      fileOwner?.selectOwner(event.target.value);
+                      if (storedMark) setStoredChoice({ id: storedMark.thread.id, linkId: event.target.value });
+                      else fileOwner?.selectOwner(event.target.value);
                       setPickerOpen(false);
                     }}
                   >
-                    {!chosenLink ? <option value="" disabled>Choose file owner</option> : null}
-                    {delivery.targets.map((entry) => (
+                    {!sendTarget ? (
+                      <option value="" disabled>{storedMark ? "Choose linked recipient" : "Choose file owner"}</option>
+                    ) : null}
+                    {pickerTargets.map((entry) => (
                       <option key={entry.linkId} value={entry.linkId}>@{entry.label}</option>
                     ))}
                   </Select>
                 ) : (
                   <CommentTargetPicker
                     targets={targetsInPickerOrder(
-                      delivery.targets,
-                      delivery.projectManagerLinkId,
+                      pickerTargets,
+                      delivery?.projectManagerLinkId ?? null,
                     )}
                     value={chosenLink}
                     onChange={(linkId) => {
@@ -445,26 +481,39 @@ function FileReviewVisit({ path, kind, projectRoot, standaloneAgent }: HostProps
           setChosenVersion(null);
         }}
         onSend={async (ids) => {
-          if (!delivery || !canDeliver(port))
+          if (!sendDelivery || !canDeliver(port))
             throw new Error("Agent delivery is unavailable");
-          if (!target) {
+          if (!sendTarget) {
             setPickerOpen(true);
             return;
           }
           setPickerOpen(false);
           for (const id of ids) {
-            if (!canUseThreadProject(markFor(id).thread.project_id))
-              throw new Error("This note belongs to a different project.");
+            if (!noteCanSend(markFor(id))) throw new Error("This note has a different recipient.");
+          }
+          let proof: ReviewMarkAudienceProof | undefined;
+          if (storedMark) {
+            if (ids.length !== 1 || ids[0] !== storedMark.thread.id) {
+              throw new Error("Send this project note on its own.");
+            }
+            const rows = await readReviewMarkRecipients(port, storedMark.thread.id);
+            const checked = storedReviewMarkRoute(storedMark, { rows }, sendDelivery, "saved-note", sendTarget.linkId);
+            if (!checked.target || checked.target.linkId !== sendTarget.linkId ||
+              !sameRecipient(checked.target.recipient, sendTarget.recipient)) {
+              throw new Error(checked.reason || "This note’s linked recipient changed. Nothing was sent.");
+            }
+            proof = reviewMarkAudienceProof(rows, checked.target);
           }
           try {
             for (const id of ids) {
               const entry = await api.sendEntry(path, id);
               await sendReviewNote(
                 port,
-                delivery,
-                target,
+                sendDelivery,
+                sendTarget,
                 { threadId: id, entryId: entry.id },
                 entry.recipients,
+                ...(proof ? [proof] : []),
               );
             }
           } finally {

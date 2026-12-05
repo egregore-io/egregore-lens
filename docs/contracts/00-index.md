@@ -234,7 +234,9 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
   [C40](./comment-threads-ui.md#owner-selection-for-standalone-editor-files-t-1034)
   with the existing per-file owner picker and record on standalone Editor files.
   Explicit sends use the exact local or peer endpoint, frozen file-only admission
-  and the normal receipt, without making a project link or thread member.
+  and the normal receipt, without making a project link or thread member. Historical
+  project pins retain their stored scope, frozen retries keep the original endpoint
+  and key, and realpath classification recognizes symlinked project roots.
 - 2026-12-02 — T-660 updates [C39](./comment-threads.md#synthetic-file-ownership-and-durable-batch-delivery-t-660) and [C40](./comment-threads-ui.md#synthetic-file-ownership-and-batch-send-t-660): adds synthetic file ownership stored exclusively in Lens SQLite (`file_owners` with explicit `none` tombstone over read-only legacy `.mockup-owner` fallback; never touches files on disk), exact-identity owner resolution failing closed to "Owner not found" with no namesake fallback, full all-unsent entry enumeration (`comments.file_unsent_list`), full-context tombstone membership checks, pre-admission 20,000-character bound validation, and durable immutable batch delivery attempts (`comments.batch_prepare` + atomic `comments.batch_record_receipt` with bounded `^[A-Za-z0-9._:-]{1,128}$` idempotency keys and C39 provider-receipt exclusivity outside the batch).
 
 - 2026-12-02 — T-646 updates [C27](./nexus-agent-context-actions.md) and

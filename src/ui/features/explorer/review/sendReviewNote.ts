@@ -12,6 +12,7 @@ import {
   sameRecipient,
   sendThrough,
 } from "@/ui/features/comments/useCommentThreads";
+import type { ReviewMarkAudienceProof } from "./reviewMarkAudience";
 
 /** A review send applies the visible recipient to each saved note individually.
  * Once admitted, the entry's persisted audience and retry identity are immutable. */
@@ -21,6 +22,7 @@ export async function sendReviewNote(
   target: CommentDeliveryTarget,
   entry: { threadId: string; entryId: string },
   frozen: readonly CommentEntryRecipient[],
+  storedAudience?: ReviewMarkAudienceProof,
 ) {
   if (target.direct) {
     const admission = await port.admitForDelivery(entry.entryId, [], { fileOwner: target.direct });
@@ -47,6 +49,7 @@ export async function sendReviewNote(
     if (
       frozen.length !== 1 ||
       !row.thread_recipient_id ||
+      (storedAudience !== undefined && row.link_id != null && row.link_id !== target.linkId) ||
       !sameRecipient(target.recipient, {
         projectId: identity.project_id,
         targetId: identity.target_id,
@@ -60,15 +63,17 @@ export async function sendReviewNote(
     rowId = row.thread_recipient_id;
     label = row.label || target.label;
   } else {
-    const rows = await port.listRecipients(entry.threadId);
+    // If the captured note already had this recipient, never re-add it on a
+    // later read. Admission must still see the membership verified at click.
+    const rows = storedAudience ? [] : await port.listRecipients(entry.threadId);
     const active = rows.filter((row) => !row.removed);
-    const member = active.find((row) => sameRecipient(row, target.recipient));
-    const expectedMembership = {
+    const existingId = storedAudience?.recipientId ?? active.find((row) => sameRecipient(row, target.recipient))?.id;
+    const expectedMembership = storedAudience?.membership ?? {
       active: active.map((row) => row.id),
       removed: rows.filter((row) => row.removed).map((row) => row.id),
     };
     rowId =
-      member?.id ??
+      existingId ??
       (
         await port.addRecipient(entry.threadId, target.recipient, {
           expectedLinks: links,

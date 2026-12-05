@@ -42,6 +42,11 @@ export type CommentDelivery = {
   fileOwnerOnly?: boolean;
   /** The subject project's linked agents, in stored order. */
   targets: readonly CommentDeliveryTarget[];
+  /**
+   * Re-confirm a frozen standalone snapshot's exact endpoint against the current roster.
+   * It never supplies choices for a fresh send or changes the saved file owner.
+   */
+  resolveFileOwnerRetry?(recipient: CommentRecipientInput): CommentDeliveryTarget | null;
   /** Saved display label of an exact project link, including while its provider is absent. */
   storedRecipientLabel?(recipient: CommentRecipientInput): string | null;
   /**

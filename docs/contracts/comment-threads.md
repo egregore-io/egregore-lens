@@ -795,8 +795,9 @@ information used for review.
 
 File ownership is synthetic comment-routing metadata stored exclusively in
 Lens's own SQLite database (`file_owners`, keyed by normalized absolute file
-path). Setting or clearing an owner never reads, writes, renames, or chmods
-any file on disk (so C30 workspace document mutation boundaries are untouched).
+path). Setting or clearing an owner never reads document contents, writes,
+renames or changes permissions on any file (so C30 workspace document mutation
+boundaries are untouched).
 When no `file_owners` row exists for a path, `comments.file_owner_get` performs
 a bounded read-only legacy fallback against an adjacent `.mockup-owner` file
 (non-symlink, at most 4,096 bytes). Explicitly clearing an owner stores an
@@ -807,8 +808,10 @@ resurrect on subsequent reads.
 
 The same owner record can name an exact provider roster endpoint (provider,
 Gateway, stable agent ID and peer node or explicit local). This variant is
-only writable for a file confirmed outside registered project roots. It is not
-a runtime link, a project assignment or a thread audience member.
+only writable for a file confirmed outside registered project roots. Scope
+compares resolved folder and file locations (including symlink aliases),
+without reading document contents or renaming the normalized owner key. It is
+not a runtime link, a project assignment or a thread audience member.
 
 On explicit Send, `comments.entry_admit` can take `file_owner` instead of
 project recipients and preconditions. In the admission transaction Lens requires

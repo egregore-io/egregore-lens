@@ -39,6 +39,8 @@ import type {
 } from "@/ports/comments/CommentDeliveryPort";
 import {
   CommentsPortError,
+  fileOwnerRecipient,
+  isFileOwnerRecipient,
   type CommentCursor,
   type CommentAdmissionView,
   type CommentDeliveryView,
@@ -150,6 +152,9 @@ export type CommentDeliveryRequest =
   | ({ kind: "member"; threadRecipientId: string; target: CommentDeliveryTarget } & PreAdmission)
   /** A frozen admission's replay for one admitted recipient (no new link is chosen). */
   | ({ kind: "retry"; threadRecipientId: string; label: string; displayLabel: string } & PreAdmission)
+  /** A standalone file's admitted endpoint and key, independent of its current owner. */
+  | ({ kind: "file-owner-retry"; snapshotId: string; recipient: CommentRecipientInput;
+      label: string; displayLabel: string } & PreAdmission)
   /**
    * An explicit choice of several (an admission that did not complete is
    * retried for all of them). `registered` keeps the rows already registered
@@ -1487,21 +1492,35 @@ export function useCommentThreads(
       if (known?.sending[entryId] !== undefined) {
         return { ok: false, error: { message: "This comment is already being sent.", detail: null } };
       }
-      const frozenIdentity = request.kind === "retry"
-        ? recipientOfRow(storeRef.current, threadId, entryId, request.threadRecipientId)
+      const frozenIdentity = request.kind === "file-owner-retry"
+        ? request.recipient
+        : request.kind === "retry"
+          ? recipientOfRow(storeRef.current, threadId, entryId, request.threadRecipientId)
+          : null;
+      const fileRetry = request.kind === "file-owner-retry" || isFileOwnerRecipient(frozenIdentity);
+      const frozenTarget = fileRetry && frozenIdentity
+        ? delivery.resolveFileOwnerRetry?.(frozenIdentity) ?? null
         : null;
-      const directTarget = request.kind === "retry"
-        ? delivery.targets.find((target) => target.direct && frozenIdentity && sameRecipient(target.recipient, frozenIdentity))
-        : request.target.direct ? request.target : undefined;
+      const directTarget = frozenTarget?.direct && frozenIdentity &&
+        sameRecipient(fileOwnerRecipient(frozenTarget.direct), frozenIdentity)
+        ? frozenTarget
+        : (request.kind === "member" || request.kind === "target") && request.target.direct
+          ? request.target : null;
       const direct = directTarget?.direct;
-      if (request.kind === "retry" && frozenIdentity?.kind.startsWith("file-owner:") && !direct) {
-        return { ok: false, error: { message: "The comment’s original file owner is no longer available.", detail: null } };
+      if (fileRetry && !direct) {
+        const message = "The comment’s original file owner is no longer available.";
+        updateThread(controller, threadId, (state) => ({
+          ...state,
+          deliveryNotices: { ...state.deliveryNotices, [entryId]: { summary: "Not sent", detail: message, request } },
+        }));
+        return { ok: false, error: { message, detail: null } };
       }
-      const label = request.kind === "retry" ? request.label : request.target.label;
-      const displayLabel = request.kind === "retry" ? request.displayLabel : request.target.label;
+      const fromSnapshot = request.kind === "retry" || request.kind === "file-owner-retry";
+      const label = fromSnapshot ? request.label : request.target.label;
+      const displayLabel = fromSnapshot ? request.displayLabel : request.target.label;
       // The exact link chosen at the click (link id and identity), carried by
       // every NEW store write of this send; a frozen replay chooses none.
-      const chosen: CommentLinkProof | null = request.kind === "retry"
+      const chosen: CommentLinkProof | null = fromSnapshot
         ? null
         : { linkId: request.target.linkId, recipient: request.target.recipient };
       // A retry of one recipient of a send to several replaces that recipient's own notice.
@@ -1560,7 +1579,7 @@ export function useCommentThreads(
       };
       // The exact chosen link (id and identity) in the host's CURRENT roster;
       // a frozen replay has no new link to check.
-      const stillLinked = (): boolean => request.kind === "retry" || !authority.linked || authority.linked(request.target);
+      const stillLinked = (): boolean => fromSnapshot || !authority.linked || authority.linked(request.target);
       // What the store must still find, inside its write: the click's rows
       // plus the rows it registered itself (removed rows when they were read),
       // and the chosen link, still the project's link for that identity.
@@ -1590,9 +1609,14 @@ export function useCommentThreads(
             return stopped();
           }
           const only = admission.recipients[0];
-          if (admission.recipients.length === 1 && sameRecipient(only.recipient, directTarget.recipient)) admitted = only;
+          if (admission.recipients.length === 1 && sameRecipient(only.recipient, directTarget.recipient) &&
+            (request.kind !== "file-owner-retry" || only.snapshotId === request.snapshotId)) {
+            admitted = only;
+            retry = { kind: "file-owner-retry", snapshotId: only.snapshotId, recipient: only.recipient, label, displayLabel };
+          }
           threadRecipientId = request.kind === "retry" ? request.threadRecipientId : null;
         } else {
+          if (request.kind === "file-owner-retry") return stopped();
           if (request.kind === "target") {
             // Only the zero-membership default and a new thread's first comment
             // register here (the panel says so); a registered recipient is
@@ -1674,7 +1698,7 @@ export function useCommentThreads(
           void runRefresh(controller);
           return { ok: true, state: "already_accepted" };
         }
-        const target = delivery.targets.find((candidate) => sameRecipient(candidate.recipient, admitted.recipient));
+        const target = directTarget ?? delivery.targets.find((candidate) => sameRecipient(candidate.recipient, admitted.recipient));
         let receipt: CommentReceiptInputView;
         if (!target) {
           receipt = { state: "failed", detail: "The agent is no longer linked to this project." };

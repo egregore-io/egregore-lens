@@ -37,13 +37,14 @@ function fixture() {
     providerId: "provider",
     messageId: "msg",
   }));
-  const run = (frozen: Parameters<typeof sendReviewNote>[4] = []) =>
+  const run = (frozen: Parameters<typeof sendReviewNote>[4] = [], storedAudience?: Parameters<typeof sendReviewNote>[5]) =>
     sendReviewNote(
       port as unknown as DeliveringCommentsPort,
       { send } as unknown as CommentDelivery,
       target,
       { threadId: "th", entryId: "entry" },
       frozen,
+      storedAudience,
     );
   return { port, send, run };
 }
@@ -85,6 +86,17 @@ it("refuses to retarget an already admitted note", async () => {
       },
     ] as never),
   ).rejects.toThrow();
+  expect(port.addRecipient).not.toHaveBeenCalled();
+  expect(send).not.toHaveBeenCalled();
+});
+it("never re-registers a historical recipient removed after the note preflight", async () => {
+  const { run, port, send } = fixture();
+  const membership = { active: ["historical-row"], removed: ["older-removed-row"] };
+  port.admitForDelivery.mockRejectedValueOnce(new Error("membership_changed"));
+  await expect(run([], { recipientId: "historical-row", membership })).rejects.toThrow("membership_changed");
+  expect(port.admitForDelivery).toHaveBeenCalledWith("entry", [{ threadRecipientId: "historical-row", label: "A" }], {
+    expectedLinks: [{ linkId: "link", recipient }], expectedMembership: membership,
+  });
   expect(port.addRecipient).not.toHaveBeenCalled();
   expect(send).not.toHaveBeenCalled();
 });

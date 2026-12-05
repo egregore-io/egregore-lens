@@ -19,7 +19,7 @@ import {
   domainActionItemsRuntime,
   domainCommentsRuntime,
 } from "@/runtime/agui/__tests__/fakeActionItemsBackend";
-import { fileOwnerRecipient, type CommentSubjectInput } from "@/ports/comments/CommentsPort";
+import { fileOwnerRecipient, type CommentReceiptInputView, type CommentSubjectInput } from "@/ports/comments/CommentsPort";
 import { createRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
 import type {
   CommentDelivery,
@@ -129,6 +129,94 @@ describe("CommentThreads: choosing who a comment goes to", () => {
     expect(admitForDelivery).toHaveBeenCalledWith(expect.any(String), [], { fileOwner: direct });
     expect(addRecipient).not.toHaveBeenCalled();
     expect(host.send).toHaveBeenCalledWith(target, { key: "lens-comment:direct-snapshot", text: "file comment envelope" });
+  });
+
+  it.each(["unknown receipt", "receipt write failure"])("retries a frozen standalone send after changing owner (%s)", async (phase) => {
+    const owner = (agentId: string, label: string, node: string | null): CommentDeliveryTarget => {
+      const direct = { providerId: "lens.nexus", gatewayUrl: TRISHA.recipient.source, agentId, node };
+      return { linkId: label, label, direct, recipient: fileOwnerRecipient(direct), state: "online" };
+    };
+    const original = owner("a_shared", "box@peer", "peer");
+    const next = owner("a_shared", "box", null);
+    const projectless: CommentSubjectInput = {
+      kind: "file", path: "/standalone/retry.md",
+      placement: { startLine: 1, endLine: 1, block: "paragraph", anchor: "Editable text" },
+    };
+    const store = createRuntimeCommentsPort(domainCommentsRuntime());
+    const snapshots = new Map<string, { target: CommentDeliveryTarget; snapshotId: string; message: string }>();
+    const receipts = new Map<string, CommentReceiptInputView>();
+    const port = {
+      ...store,
+      async listThreads(...args: Parameters<typeof store.listThreads>) {
+        const page = await store.listThreads(...args);
+        return { ...page, threads: page.threads.map((thread) => ({
+          ...thread, entries: thread.entries.map((entry) => {
+            const saved = snapshots.get(entry.id);
+            const receipt = saved && receipts.get(saved.snapshotId);
+            if (!saved || !receipt) return entry;
+            return { ...entry, delivery: [{
+              snapshotId: saved.snapshotId, threadRecipientId: `row-${saved.snapshotId}`,
+              recipient: saved.target.recipient, recipientLabel: saved.target.label,
+              targetId: saved.target.recipient.targetId, state: receipt.state,
+              detail: receipt.state === "accepted_by_bus" ? "" : receipt.detail,
+              messageId: receipt.state === "accepted_by_bus" ? receipt.messageId : null,
+            }] };
+          }),
+        })) };
+      },
+      admitForDelivery: vi.fn<typeof store.admitForDelivery>(async (entryId, recipients, options) => {
+        expect(recipients).toEqual([]);
+        const target = options?.fileOwner?.node === "peer" ? original : next;
+        const prior = snapshots.get(entryId);
+        if (prior && prior.target !== target) throw new Error("The original recipient is frozen");
+        const saved = prior ?? { target, snapshotId: `snap-${entryId}`, message: `file envelope ${entryId}` };
+        snapshots.set(entryId, saved);
+        return { entryId, entryAlias: "", replayed: Boolean(prior), recipients: [{
+          snapshotId: saved.snapshotId, recipient: saved.target.recipient, label: saved.target.label,
+          deliveryState: receipts.get(saved.snapshotId)?.state ?? null, message: saved.message,
+        }] };
+      }),
+      recordReceipt: vi.fn(async (snapshotId: string, receipt: CommentReceiptInputView) => {
+        if (phase === "receipt write failure" && !receipts.size && receipt.state !== "accepted_by_bus") {
+          throw new Error("Receipt write interrupted");
+        }
+        receipts.set(snapshotId, receipt);
+      }),
+    };
+    const resolveFileOwnerRetry = vi.fn((identity: CommentDeliveryTarget["recipient"]) =>
+      identity.targetId === original.recipient.targetId ? original : null);
+    const host = delivery({ fileOwnerOnly: true, targets: [original], askerLinkId: original.linkId, resolveFileOwnerRetry });
+    host.send.mockResolvedValueOnce({ status: "unknown", reason: "Reply lost" });
+    const renderOwner = (target: CommentDeliveryTarget) => <CommentThreads subject={projectless}
+      port={port} delivery={{ ...host, targets: [target], askerLinkId: target.linkId }} />;
+    const { rerender } = render(renderOwner(original));
+    await startThread("First note", "Send first comment of a new comment thread to box@peer");
+    const retry = await screen.findByRole("button", { name: "Send TH-1#1 to box@peer again" });
+    expect(host.send).toHaveBeenCalledTimes(1);
+    expect(resolveFileOwnerRetry).not.toHaveBeenCalled();
+
+    rerender(renderOwner(next));
+    if (phase === "unknown receipt") {
+      resolveFileOwnerRetry.mockReturnValueOnce(null);
+      fireEvent.click(retry);
+      await screen.findByTitle("The comment’s original file owner is no longer available.");
+      expect(host.send).toHaveBeenCalledTimes(1);
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Send TH-1#1 to box@peer again" }));
+    await waitFor(() => expect(host.send).toHaveBeenCalledTimes(2));
+    expect(resolveFileOwnerRetry).toHaveBeenCalledWith(original.recipient);
+    expect(host.send.mock.calls[1]).toEqual(host.send.mock.calls[0]);
+    expect(port.admitForDelivery.mock.calls[1]).toEqual(port.admitForDelivery.mock.calls[0]);
+    await waitFor(() => expect(port.recordReceipt).toHaveBeenLastCalledWith(
+      host.send.mock.calls[0][1].key.replace("lens-comment:", ""),
+      { state: "accepted_by_bus", messageId: "m_42", providerId: "lens.nexus" },
+    ));
+
+    const input = await screen.findByRole("textbox", { name: "Comment on TH-1" });
+    fireEvent.change(input, { target: { value: "New note" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send comment on TH-1 to box" }));
+    await waitFor(() => expect(host.send).toHaveBeenCalledTimes(3));
+    expect(host.send.mock.calls[2][0]).toEqual(next);
   });
 
   it("shows the selected agent's name from its own project link, with its id only on hover", async () => {

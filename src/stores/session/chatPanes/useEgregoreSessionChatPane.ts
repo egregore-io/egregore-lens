@@ -100,6 +100,7 @@ export function useEgregoreSessionChatPane(options: {
         ? {
             sessionId,
             agentId,
+            ...(sessionId ? { operatorSession: { kind: "native", sessionId } as const } : {}),
             mode: "activity_surface",
           }
         : null,

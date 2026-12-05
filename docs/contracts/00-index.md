@@ -20,8 +20,9 @@ its own operation without clearing newer stamped activity.
 
 T-975's [local Run slice](./terminal-binding.md#run-a-chat-block-in-the-operator-terminal-t-975-local-slice)
 defines native operator confirmation and one-use staging at the exact idle
-prompt of the persistent user Shell in the bottom drawer, independent of
-agent shells and Gateway routing.
+prompt of each agent session's persistent user Shell in the bottom drawer.
+The session ID, not the project folder, identifies that Shell; the project
+supplies the initial cwd. The user Shell is independent of agent shells.
 
 T-1022's [whole-message actions](./chat-pane-binding.md#whole-message-actions-t-1022)
 keep Reply for channels and Quote for regular chats. Both remain bound to

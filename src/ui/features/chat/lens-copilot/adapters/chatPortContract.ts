@@ -23,6 +23,7 @@ export function chatPortToContract(
           ? { chatBinding: options.chatBinding }
           : {}),
         sessionId: chat.sessionId,
+        ...(chat.sessionId ? { operatorSession: { kind: "native", sessionId: chat.sessionId } as const } : {}),
         surfaceId: options.surfaceId,
         projectId: chat.activeSessionMeta?.project_id ?? null,
       },

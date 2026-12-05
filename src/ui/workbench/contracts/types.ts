@@ -507,6 +507,13 @@ export type ChatScope =
  */
 export type ChatPresentation = "conversation" | "thread";
 
+/** Exact runtime session identity for an operator-owned local Shell. Not a
+ * terminal endpoint, a layout ID, or authority to execute a command. */
+export type OperatorSessionIdentity = Readonly<
+  { kind: "native"; sessionId: string } |
+  { kind: "linked"; gatewayUrl: string; agentId: string; sessionId: string; node?: string }
+>;
+
 export type ChatIdentityContract = {
   chatId: string;
   scope: ChatScope;
@@ -515,6 +522,7 @@ export type ChatIdentityContract = {
   agentId?: string | null;
   surfaceId?: string;
   projectId?: string | null;
+  operatorSession?: OperatorSessionIdentity;
   branchId?: string | null;
   /** Surface presentation mode; absent ⇒ `"conversation"`. */
   presentation?: ChatPresentation;

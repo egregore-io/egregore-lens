@@ -20,7 +20,7 @@ import {
 import { remarkDiscussionBreaks } from "./remarkDiscussionBreaks";
 import { ChatCodeBlock } from "./ChatCodeBlock";
 import { ChatMarkdownTable } from "./ChatMarkdownTable";
-import { OperatorShellFence, remarkOperatorShellFences } from "./operatorCodeRun";
+import { OperatorShellFence, remarkOperatorShellFences, type OperatorChatRunScope } from "./operatorCodeRun";
 import {
   decodeGeneratedTrailingPunct,
   linkifyBareLocalFilePaths,
@@ -141,7 +141,7 @@ export type StreamdownMarkdownProps = {
   /** `false` for complete documents: no incomplete-markdown repair, so blocks are the source verbatim. */
   parseIncompleteMarkdown?: boolean;
   /** Only ChatTurn's settled assistant body in a bound operator transcript sets this. */
-  operatorCodeRun?: string | null;
+  operatorCodeRun?: OperatorChatRunScope | null;
   /** Wraps each rendered section (the Files reader maps them to source lines). */
   BlockComponent?: ComponentProps<typeof Streamdown>["BlockComponent"];
   /** Kept for callers; a code span that is exactly a path links everywhere now. */

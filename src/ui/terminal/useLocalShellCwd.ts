@@ -70,8 +70,10 @@ export function useLocalShellCwd(): LocalShellCwd {
 /** Same as `useLocalShellCwd`, for a component that already holds the layout port. */
 export function useLocalShellCwdFor(
   layout: { state?: LayoutPort["state"] } | null,
+  sourceProjectId?: string | null,
 ): LocalShellCwd {
-  const projectId = useActiveShellProjectId(layout);
+  const activeProjectId = useActiveShellProjectId(layout);
+  const projectId = sourceProjectId || activeProjectId;
   const runtime = useLensRuntimeOptional();
   // Bumped when the backend reports this project changed: the folder is read again, and the
   // shell's cwd is pending until that read settles (never a detached folder).

@@ -7,11 +7,20 @@ import type { TerminalRunApproval, TerminalRunLanguage, TerminalRunStageResult }
 import { useLayoutPortOptional } from "@/stores/workbench/layout/layoutStore";
 import { toast } from "@/stores/toasts";
 import { openOperatorShellDrawer } from "@/ui/scaffolds/shell/openFloatingShell";
+import { selectOperatorShellSession, selectedOperatorShellSession } from "@/ui/scaffolds/shell/operatorSessionSelection";
 import { LOCAL_ELECTRON_TERMINAL_PROVIDER_ID } from "@/ui/terminal/provider/electronTerminalProvider";
 import { LOCAL_SHELL_CWD_PENDING_REASON, useLocalShellCwdFor } from "@/ui/terminal/useLocalShellCwd";
 
-export const OperatorChatTranscript = createContext<string | null>(null);
-export const OperatorShellFence = createContext<{ nonce: string; transcript: string } | null>(null);
+export type OperatorChatRunScope = Readonly<{
+  sessionKey: string;
+  frame: string;
+  chatId: string;
+  projectId?: string | null;
+  sourceKey?: string;
+  sourceKeyNow?(): string | undefined;
+}>;
+export const OperatorChatTranscript = createContext<OperatorChatRunScope | null>(null);
+export const OperatorShellFence = createContext<{ nonce: string; transcript: OperatorChatRunScope } | null>(null);
 
 const STAGED_MESSAGE = "Command staged in Shell. Press Enter to run.";
 const STAGED_NEEDS_FOCUS = "Command staged in Shell. Focus Shell and press Enter to run.";
@@ -58,12 +67,13 @@ function focusDrawerTerminal(doc: Document, surfaceId: string): boolean {
 /** Reveal first, obtain native approval, then stage only into that same drawer.
  * This intentionally does not call terminal input or send Enter. */
 export async function stageOperatorCodeRun({
-  layout, command, language, cwd, doc, isCurrent, approve, stage,
+  layout, command, language, cwd, sessionKey, doc, isCurrent, approve, stage,
 }: {
   layout: LayoutPort;
   command: string;
   language: TerminalRunLanguage;
   cwd: string | null;
+  sessionKey: string;
   doc: Document;
   isCurrent(): boolean;
   approve(input: { command: string; language: TerminalRunLanguage; endpointId: string }): Promise<TerminalRunApproval>;
@@ -72,7 +82,7 @@ export async function stageOperatorCodeRun({
   let step: "drawer" | "approve" | "stage" = "drawer";
   try {
     if (!isCurrent() || !layout.getState) return;
-    const drawer = openOperatorShellDrawer(layout, { cwd });
+    const drawer = openOperatorShellDrawer(layout, { cwd, sessionKey });
     if (!drawer) {
       toast({ kind: "error", message: "Could not open the Shell drawer. No command was staged." });
       return;
@@ -129,10 +139,10 @@ export function OperatorCodeRunButton({
 }: {
   command: string;
   language: TerminalRunLanguage;
-  transcript: string;
+  transcript: OperatorChatRunScope;
 }) {
   const layout = useLayoutPortOptional();
-  const cwd = useLocalShellCwdFor(layout);
+  const cwd = useLocalShellCwdFor(layout, transcript.projectId);
   const bridge = typeof window === "undefined" ? undefined : window.lensElectron;
   const [pending, setPending] = useState(false);
   const busy = useRef(false);
@@ -154,6 +164,15 @@ export function OperatorCodeRunButton({
     const visit = currentVisit.current;
     if (!event.nativeEvent.isTrusted || !visit || !button.isConnected || busy.current ||
         cwd.status !== "ready") return;
+    const sourceIsCurrent = () => currentVisit.current === visit && button.isConnected &&
+      (!transcript.sourceKeyNow ||
+        (Boolean(transcript.sourceKey) && transcript.sourceKeyNow() === transcript.sourceKey));
+    if (!sourceIsCurrent() || !layout.getState!().surfaces[transcript.frame]) return;
+    layout.focusSurface(transcript.frame);
+    if (layout.getState!().activeSurfaceId !== transcript.frame) return;
+    selectOperatorShellSession(layout, transcript.frame, transcript.sessionKey);
+    const selection = selectedOperatorShellSession(layout);
+    if (!selection || selection.frame !== transcript.frame || selection.sessionKey !== transcript.sessionKey) return;
     busy.current = true;
     setPending(true);
     try {
@@ -162,8 +181,9 @@ export function OperatorCodeRunButton({
         command,
         language,
         cwd: cwd.cwd,
+        sessionKey: transcript.sessionKey,
         doc: button.ownerDocument,
-        isCurrent: () => currentVisit.current === visit && button.isConnected,
+        isCurrent: () => sourceIsCurrent() && selectedOperatorShellSession(layout) === selection,
         approve: (input) => bridge.terminalApproveRun!(input),
         stage: (approvalId) => bridge.terminalStageRun!(approvalId),
       });

@@ -177,10 +177,15 @@ The Nexus provider uses:
 
 ### Run a chat block in the operator terminal (T-975, local slice)
 
-The operator's Shell lives in the workbench's bottom drawer. The header
-Shell action and Run reveal the same user-shell endpoint, even after hiding
-the drawer. Run never spawns a command-only terminal or targets an agent,
-Gateway, or foreground PTY job.
+The operator's Shell lives in the workbench's bottom drawer. An exact agent
+session gets its own user Shell on first Run. The endpoint is keyed by its
+runtime session ID, namespaced by its source (Gateway, node and agent when
+linked), never by the project folder or chat pane. The project folder sets
+the initial cwd only. Switching sessions switches the drawer's Shell view;
+it does not start a Shell for the new session, write to or stop the previous
+Shell, or add a tab. The header Shell action can reveal the selected session's
+existing Shell after the drawer was hidden. Run never spawns a command-only
+terminal or targets the agent's terminal, the Gateway, or a foreground PTY job.
 
 - Show **Run** only for a settled assistant message's explicitly shell-tagged
   code block in the chat surface. Markdown is data; it cannot declare a Run
@@ -189,7 +194,8 @@ Gateway, or foreground PTY job.
   The dialog shows the complete bounded command and the existing Shell's
   actual directory at the confirmed prompt, with Cancel as the default.
   Approval is short-lived and binds the command, window, document, drawer
-  endpoint and exact prompt. A closed drawer, changed prompt, unfinished
+  endpoint and exact prompt. The renderer also fences the originating chat's
+  selection and source before staging. A closed drawer, changed prompt, unfinished
   input or foreground job refuses; a request does not wait for a later prompt.
 - The managed Zsh drawer integrates through the top-level line editor via a
   private socket, not terminal output strings or raw PTY paste. An approved
@@ -203,8 +209,9 @@ Gateway, or foreground PTY job.
   back to chat, tools or telemetry. The private prompt socket closes before
   child execution. A restored binding never restages or reruns a command.
 - Verification: physical Run click, native confirmation, no execution until
-  Enter, two commands in the same PTY, and no-echo interactive input absent
-  from chat and output. Also verify Cancel, stale documents, expired or
+  Enter, two commands in the same session PTY, distinct PTYs for sessions in
+  the same folder, returning to the original Shell, and no-echo interactive
+  input absent from chat and output. Also verify Cancel, stale documents, expired or
   already-consumed approval, busy and dirty-editor refusals.
 
 ## 6. Local bridges

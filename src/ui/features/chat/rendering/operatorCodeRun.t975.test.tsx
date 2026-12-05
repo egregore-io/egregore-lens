@@ -32,6 +32,9 @@ vi.mock("@/ui/scaffolds/shell/openFloatingShell", () => ({
 vi.mock("@/stores/toasts", () => ({ toast }));
 
 const FENCE = "```bash\nprintf 'run-once\\n'\n```";
+const SESSION_KEY = encodeURIComponent(JSON.stringify(["native", "test-session"]));
+const ENDPOINT = `local-session-shell:${SESSION_KEY}`;
+const RUN_SCOPE = { frame: "bound-chat-frame", chatId: "bound-chat", sessionKey: SESSION_KEY };
 
 beforeEach(() => {
   shellCwd.status = "ready";
@@ -47,7 +50,7 @@ afterEach(() => {
 
 it("shows Run on the settled assistant shell fence, but a synthetic click cannot request approval", async () => {
   render(
-    <OperatorChatTranscript.Provider value="bound-chat">
+    <OperatorChatTranscript.Provider value={RUN_SCOPE}>
       <ChatTurn role="assistant" content={FENCE} metadata={{ markdownSettled: true }} />
     </OperatorChatTranscript.Provider>,
   );
@@ -68,7 +71,7 @@ it("does not arm streaming, incomplete, non-shell or raw HTML content", async ()
     "```bash\nnot closed",
   ].join("\n\n");
   render(
-    <OperatorChatTranscript.Provider value="bound-chat">
+    <OperatorChatTranscript.Provider value={RUN_SCOPE}>
       <ChatTurn role="assistant" content={FENCE} streaming />
       <ChatTurn role="assistant" content={other} metadata={{ markdownSettled: true }} />
     </OperatorChatTranscript.Provider>,
@@ -90,7 +93,7 @@ it("plain Markdown and assistant rendering outside the chat transcript do not ex
 it("won't arm Run while the project folder is unsettled", async () => {
   shellCwd.status = "pending";
   render(
-    <OperatorChatTranscript.Provider value="bound-chat">
+    <OperatorChatTranscript.Provider value={RUN_SCOPE}>
       <ChatTurn role="assistant" content={FENCE} metadata={{ markdownSettled: true }} />
     </OperatorChatTranscript.Provider>,
   );
@@ -102,7 +105,7 @@ it("won't arm Run while the project folder is unsettled", async () => {
 it("admits a closed quoted fence in an ordinary settled assistant row", async () => {
   const quoted = FENCE.split("\n").map((line) => `> ${line}`).join("\n");
   render(
-    <OperatorChatTranscript.Provider value="bound-chat">
+    <OperatorChatTranscript.Provider value={RUN_SCOPE}>
       <ChatTurn role="assistant" content={quoted} />
     </OperatorChatTranscript.Provider>,
   );
@@ -112,12 +115,14 @@ it("admits a closed quoted fence in an ordinary settled assistant row", async ()
 function drawerFixture() {
   const ids = createIdFactory();
   const initial = createDefaultLayout(ids);
-  const opened = openSurfaceOp(initial, localShellOpenInput({ cwd: "/repo", operatorDrawer: true }), ids);
+  const opened = openSurfaceOp(initial, localShellOpenInput({
+    cwd: "/repo", operatorDrawer: true, sessionKey: SESSION_KEY,
+  }), ids);
   let current = initial;
   const port = { getState: () => current } as LayoutPort;
   openDrawer.mockImplementation(() => {
     current = opened.state;
-    return { surfaceId: opened.surfaceId, endpointId: "local-shell:/repo" };
+    return { surfaceId: opened.surfaceId, endpointId: ENDPOINT };
   });
   stage.mockResolvedValue({ status: "staged" });
   approve.mockResolvedValue({ status: "approved", approvalId: "approval-for-drawer" });
@@ -125,7 +130,7 @@ function drawerFixture() {
     surfaceId: opened.surfaceId,
     hideDrawer() { current = initial; },
     run: (isCurrent = () => true) => stageOperatorCodeRun({
-      layout: port, command: "echo exact", language: "bash", cwd: "/repo",
+      layout: port, command: "echo exact", language: "bash", cwd: "/repo", sessionKey: SESSION_KEY,
       doc: document, isCurrent, approve, stage,
     }),
   };
@@ -151,10 +156,10 @@ it("reveals the drawer before native approval, stages the receipt once, and focu
   );
   screen.getByRole("textbox", { name: "Chat composer" }).focus();
   await fixture.run();
-  expect(openDrawer).toHaveBeenCalledExactlyOnceWith(expect.any(Object), { cwd: "/repo" });
+  expect(openDrawer).toHaveBeenCalledExactlyOnceWith(expect.any(Object), { cwd: "/repo", sessionKey: SESSION_KEY });
   expect(openDrawer.mock.invocationCallOrder[0]).toBeLessThan(approve.mock.invocationCallOrder[0]!);
   expect(approve).toHaveBeenCalledExactlyOnceWith({
-    command: "echo exact", language: "bash", endpointId: "local-shell:/repo",
+    command: "echo exact", language: "bash", endpointId: ENDPOINT,
   });
   expect(stage).toHaveBeenCalledExactlyOnceWith("approval-for-drawer");
   expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Drawer terminal" }));

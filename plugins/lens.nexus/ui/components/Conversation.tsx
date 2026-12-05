@@ -2634,9 +2634,23 @@ function makeLiveConversation(ui: NexusUi) {
     const contractIdentity = useMemo(
       () =>
         conversationIdentity
-          ? { ...conversationIdentity, sourceKey, sourceKeyNow: liveSourceKey }
+          ? {
+              ...conversationIdentity,
+              sourceKey,
+              sourceKeyNow: liveSourceKey,
+              ...(laneSession && sourceKey ? {
+                operatorSession: {
+                  kind: "linked" as const,
+                  gatewayUrl: laneSession.gatewayUrl ?? currentVisit.gateway ?? "",
+                  agentId: laneSession.agentId,
+                  sessionId: laneSession.sessionId,
+                  ...(laneSession.node ? { node: laneSession.node } : {}),
+                },
+                ...(typeof params.projectId === "string" ? { projectId: params.projectId } : {}),
+              } : {}),
+            }
           : conversationIdentity,
-      [conversationIdentity, liveSourceKey, sourceKey],
+      [conversationIdentity, currentVisit.gateway, laneSession, liveSourceKey, params.projectId, sourceKey],
     );
     const queueSendNowGateway = sessionAuthority?.gatewayUrl ?? currentVisit.gateway;
     const queueSendNowBlocked = mode === "session"

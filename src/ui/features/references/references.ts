@@ -70,6 +70,8 @@ export type ReferenceScope = Readonly<{
   gateway?: string;
   projectId?: string;
   links?: readonly ReferenceScopeLink[];
+  /** Lookup-only seat for peer agent references in a stored project's comment body. */
+  allowPeerAgentLookup?: boolean;
   /**
    * Lookup only (T-968): the agent links a surface that owns no project (a
    * projectless comment thread) may resolve @mentions against, with the
@@ -85,8 +87,8 @@ export type ReferenceScopeLink = Readonly<{ kind: string; source: string | null;
 
 /**
  * Host-defined token grammars a plugin kind may declare (no plugin scanner,
- * no regular expression of its own): `@name` / `#name`, or an id with a fixed
- * prefix and 16 to 64 lowercase hex digits.
+ * no regular expression of its own): `@name` / `@name@node`, `#name`, or an
+ * id with a fixed prefix and 16 to 64 lowercase hex digits.
  */
 export type ReferenceGrammar =
   | Readonly<{ type: "sigil-name"; sigil: "@" | "#" }>
@@ -480,6 +482,14 @@ export function scopedReferencesRevision(): number {
 
 const NAME = "[A-Za-z][A-Za-z0-9_-]{0,63}(?:\\.[A-Za-z0-9_-]{1,63}){0,3}";
 const PREFIX = /^[a-z]{1,8}_$/;
+const NODE = "[a-z0-9][a-z0-9._-]{0,63}";
+// A terminal period in prose is punctuation. Exact references (such as a
+// whole code span) still support the full node slug grammar.
+const PROSE_NODE = "[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9_-])?";
+const SIGIL_PREFIX = "[\\w@#/.&-]";
+const NODE_CONTINUATION = "[\\w@-]|\\.+[\\w@-]";
+const precedingSigilName = new RegExp(SIGIL_PREFIX);
+const continuingNodeName = new RegExp(`^(?:${NODE_CONTINUATION})`);
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -487,15 +497,21 @@ function escapeRegExp(value: string): string {
 
 function grammarPatterns(grammar: ReferenceGrammar): { exact: RegExp; inText: RegExp } {
   if (grammar.type === "sigil-name") {
+    if (grammar.sigil === "@") {
+      return {
+        exact: new RegExp(`^@(${NAME}(?:@${NODE})?)$`),
+        inText: new RegExp(`(?<!${SIGIL_PREFIX})@(${NAME}(?:@${PROSE_NODE}(?!${NODE_CONTINUATION}))?)(?![\\w@-])`, "g"),
+      };
+    }
     // A channel is written `#name` now and `&name` in earlier messages (Earl:
     // "for now we parse all"): the `#` grammar reads both.
     // An HTML entity (`&amp;`, `&lt;`) is never a channel.
-    const sigil = grammar.sigil === "#" ? "(?:#|&(?![A-Za-z0-9]+;))" : escapeRegExp(grammar.sigil);
+    const sigil = "(?:#|&(?![A-Za-z0-9]+;))";
     // Not after a word, a sigil, a slash, a dot or `&` (an address, `@@x`,
     // a URL fragment, `C#`); not followed by `@` (an e-mail's local part).
     return {
       exact: new RegExp(`^${sigil}(${NAME})$`),
-      inText: new RegExp(`(?<![\\w@#/.&-])${sigil}(${NAME})(?![\\w@-])`, "g"),
+      inText: new RegExp(`(?<!${SIGIL_PREFIX})${sigil}(${NAME})(?![\\w@-])`, "g"),
     };
   }
   const prefix = escapeRegExp(grammar.prefix);
@@ -935,6 +951,10 @@ export const REFERENCE_LINK_LIMIT = 500;
 const WORD_REACH = 2048;
 const WORD_EDGE = /[\s()[\]{}<>"'`]/;
 
+function qualifiedAgent(ref: Reference): boolean {
+  return scopedReferenceStyle(ref.kind) === "agent" && ref.value.includes("@");
+}
+
 /** True when the span sits inside a URL, a file path, an e-mail or a file name. */
 function insideWord(text: string, { start, end, ref }: ReferenceSpan): boolean {
   // Link-shaped source the renderer did not resolve here (`[T-1][spec]`, `[T-1](`): left as written.
@@ -954,7 +974,12 @@ function insideWord(text: string, { start, end, ref }: ReferenceSpan): boolean {
   const pathText = ref.kind === "discussion"
     ? text.slice(from, start).replace(PRECEDING_DISCUSSIONS, "") + text.slice(end, to).replace(FOLLOWING_DISCUSSIONS, "")
     : word;
-  if (/[/\\]/.test(pathText) || /\w@/.test(word) || /^www\./i.test(word)) return true;
+  // Only the internal @ of a complete, host-parsed qualified agent is not
+  // an email boundary. Keep inspecting both of the written edges as before.
+  const qualifier = qualifiedAgent(ref) ? start - from + ref.text.lastIndexOf("@") : -1;
+  const addressText = qualifier < 0 ? word : `${word.slice(0, qualifier)} ${word.slice(qualifier + 1)}`;
+  if (/[/\\]/.test(pathText) || /\w@/.test(addressText) || /^www\./i.test(word) ||
+    (qualifier >= 0 && /^mailto:/i.test(word))) return true;
   // A file name or a host (`T-1.md`, `T-1.example.test`), not a sentence's full stop.
   return /^\.\w/.test(text.slice(end, end + 2)) || /\w\.$/.test(text.slice(Math.max(0, start - 2), start));
 }
@@ -1009,6 +1034,7 @@ type MdNode = {
   url?: string;
   title?: string | null;
   children?: MdNode[];
+  position?: { start: { offset?: number }; end: { offset?: number } };
   data?: { hName?: string; hProperties?: Record<string, string> };
 };
 
@@ -1350,10 +1376,72 @@ function pushTextWithBarePaths(
   pushScannedSegment(text.slice(at), textOffset + at, inLabel, budget, out);
 }
 
-function linkChildren(parent: MdNode, budget: LinkBudget, options: ReferenceMarkdownOptions, context: InlineContext): void {
+/**
+ * GFM splits a dotted `@name@node` into text ending in `@` and a literal
+ * email autolink. Recover only the exact adjacent source spelling. The
+ * autolink's sole text child has the same source span as the link itself,
+ * unlike an explicit angle autolink or a Markdown link with a mailto target.
+ */
+function literalEmailLabel(link: MdNode | undefined): MdNode | null {
+  if (link?.type !== "link" || link.title != null || link.children?.length !== 1) return null;
+  const label = link.children[0];
+  return label.type === "text" && label.value && link.url === `mailto:${label.value}` ? label : null;
+}
+
+function gfmQualifiedAgent(
+  leading: MdNode,
+  link: MdNode | undefined,
+  context: InlineContext,
+  source: string | undefined,
+  verifyLiteralBlock: () => boolean,
+): Reference | null {
+  if (!leading.value?.endsWith("@") || !link || context.opaque.has(link)) return null;
+  const label = literalEmailLabel(link);
+  if (!label?.value) return null;
+  const linkStart = link.position?.start.offset;
+  const linkEnd = link.position?.end.offset;
+  const written = `@${label.value}`;
+  if (linkStart === undefined || linkEnd === undefined) {
+    // GFM's fallback autolink pass can make positionless nodes. Require the
+    // containing block to be the exact literal spelling of its inline nodes.
+    if (leading.position || link.position || label.position || !verifyLiteralBlock()) return null;
+  } else if (leading.position?.end.offset !== linkStart ||
+    label.position?.start.offset !== linkStart || label.position?.end.offset !== linkEnd ||
+    linkEnd - linkStart !== label.value.length ||
+    (source !== undefined && (source.slice(linkStart - 1, linkEnd) !== written || source[linkStart - 2] === "\\"))) {
+    return null;
+  }
+
+  const ref = referenceFor(written);
+  if (!ref || !qualifiedAgent(ref)) return null;
+  const where = context.place.get(leading);
+  if (!where) return null;
+  const flat = where.block.text;
+  const start = where.offset + leading.value.length - 1;
+  const end = start + written.length;
+  if (flat.slice(start, end) !== written || precedingSigilName.test(flat[start - 1] ?? "") ||
+    continuingNodeName.test(flat.slice(end, end + WORD_REACH)) || insideWord(flat, { start, end, ref })) return null;
+  return ref;
+}
+
+function linkChildren(parent: MdNode, budget: LinkBudget, options: ReferenceMarkdownOptions, context: InlineContext, source: string | undefined): void {
   const children = parent.children;
   if (!children?.length) return;
   const next: MdNode[] = [];
+  let literalBlock: boolean | undefined;
+  const verifyLiteralBlock = () => {
+    if (literalBlock !== undefined) return literalBlock;
+    const start = parent.position?.start.offset;
+    const end = parent.position?.end.offset;
+    if (source === undefined || start === undefined || end === undefined) return literalBlock = false;
+    const parts: string[] = [];
+    for (const child of children) {
+      const piece = child.type === "text" ? child.value : literalEmailLabel(child)?.value;
+      if (piece === undefined) return literalBlock = false;
+      parts.push(piece);
+    }
+    return literalBlock = source.slice(start, end) === parts.join("");
+  };
   // Link-shaped source the parser did not resolve here (a reference-style
   // link whose definition is in another streamed block: `[label][ref]`,
   // `[label](`): everything inside its label stays as written, whatever the
@@ -1410,15 +1498,28 @@ function linkChildren(parent: MdNode, budget: LinkBudget, options: ReferenceMark
       stripLeading = 0;
       const textValue = sliceAt > 0 ? child.value.slice(sliceAt) : child.value;
       if (textValue) {
+        const peer = textValue.endsWith("@") && children[i + 1]?.type === "link" &&
+          !inLabel(at0 + child.value.length - 1, offset + 1)
+          ? gfmQualifiedAgent(child, children[i + 1], context, source, verifyLiteralBlock)
+          : null;
         pushTextWithBarePaths(
-          textValue,
+          peer ? textValue.slice(0, -1) : textValue,
           at0 + sliceAt,
           inLabel,
           budget,
           next,
-          sliceAt > 0 ? undefined : child,
+          peer || sliceAt > 0 ? undefined : child,
           options.barePaths === true ? { context, node: child, sliceAt } : null,
         );
+        if (peer) {
+          const text = { type: "text", value: peer.text };
+          if (budget.left > 0) {
+            next.push(linkNode(peer, [text]));
+            budget.left -= 1;
+          } else next.push(text);
+          i += 1; // the email autolink has been consumed, not nested
+          offset += 1;
+        }
       }
       continue;
     }
@@ -1444,7 +1545,7 @@ function linkChildren(parent: MdNode, budget: LinkBudget, options: ReferenceMark
       budget.left -= links.length;
       continue;
     }
-    if (!OPAQUE.has(child.type)) linkChildren(child, budget, options, context);
+    if (!OPAQUE.has(child.type)) linkChildren(child, budget, options, context, source);
     next.push(child);
   }
   if (next.length !== children.length || next.some((node, index) => node !== children[index])) {
@@ -1471,12 +1572,14 @@ function unresolvedLabels(children: MdNode[]): Array<[number, number]> {
 /**
  * A remark plugin (runs after GFM, on the parsed tree): references in prose
  * text become links, and so do the references inside an inline code span
- * (still code). Source bytes are never rewritten: URLs, autolinks, existing
- * links, code blocks, images, math and raw HTML are left as parsed.
+ * (still code). Source bytes are never rewritten. A literal email autolink
+ * can be rejoined only when it is part of an explicit qualified mention;
+ * ordinary URLs, links, code blocks, images, math and raw HTML are untouched.
  */
 export function remarkReferences(options: ReferenceMarkdownOptions = {}) {
-  return (tree: MdNode) => {
+  return (tree: MdNode, file?: { value?: unknown }) => {
     const open = settleOpenCode(tree);
-    linkChildren(tree, { left: options.limit ?? REFERENCE_LINK_LIMIT, open }, options, inlineContext(tree));
+    const source = typeof file?.value === "string" ? file.value : undefined;
+    linkChildren(tree, { left: options.limit ?? REFERENCE_LINK_LIMIT, open }, options, inlineContext(tree), source);
   };
 }

@@ -88,6 +88,8 @@ let messageReads = 0;
 let unregister = () => {};
 const AGENT_LINK = "nexus-agent";
 const ALL_AGENTS = ["trisha", "ray", "zed"];
+const openMention = vi.fn(() => true);
+const PEER_ENTRY = { id: "agent-box/a_box", label: "box@agent-box" };
 function registerKinds() {
   const offs = [
     registerScopedReferenceKind({
@@ -101,11 +103,19 @@ function registerKinds() {
           const names = scope.gateway === SOURCE ? ALL_AGENTS
             : links ? links.filter((link) => link.kind === AGENT_LINK && link.source === SOURCE)
               .map((link) => link.targetId.replace(/^a_/, "")) : null;
-          return names ? new Map(names.map((name) => [name, { id: `a_${name}`, label: name }])) : null;
+          if (!names) return null;
+          const targets = new Map(names.map((name) => [name, { id: `a_${name}`, label: name }]));
+          if (scope.allowPeerAgentLookup && scope.projectId === "p1" && links?.some((link) => link.source === SOURCE)) {
+            targets.set("box", PEER_ENTRY);
+            targets.set("box@agent-box", PEER_ENTRY);
+          }
+          return targets;
         },
-        confirm: () => ({ target: "ray" }),
+        confirm: (_token, entry) => entry.id === PEER_ENTRY.id
+          ? { target: "box@agent-box", agentId: "a_box", node: "agent-box" }
+          : { target: entry.label },
       },
-      open: () => true,
+      open: openMention,
     }),
     registerScopedReferenceKind({
       id: "test.agents/channel",
@@ -171,6 +181,7 @@ beforeEach(() => {
   } as unknown as PersistedActionItem);
   scopes = [];
   messageReads = 0;
+  openMention.mockClear();
   registerKinds();
 });
 
@@ -201,25 +212,56 @@ describe("a mention in a comment renders the chat's agent chip", () => {
     expect(chip.closest(".lens-comments-markdown")).not.toBeNull();
   });
 
+  it("shows the node and opens the exact peer chat from either form, without changing the audience", async () => {
+    const thread = await openCommentThread({ kind: "task", v: 1, taskId: "a1" });
+    await appendComment(thread.id, { kind: "note", body: "@box and @box@agent-box can see this reference." });
+    const host = delivery();
+    render(<Bridge><CommentThreads subject={task} delivery={host} presentation="card" /></Bridge>);
+    const chips = await screen.findAllByRole("button", { name: "@box@agent-box" });
+    expect(chips).toHaveLength(2);
+    for (const chip of chips) {
+      expect(chip.querySelector(".lens-refchip-label")?.getAttribute("data-label")).toBe("box@agent-box");
+      fireEvent.click(chip);
+    }
+    expect(openMention.mock.calls).toEqual(Array.from({ length: 2 }, () => [
+      { target: "box@agent-box", agentId: "a_box", node: "agent-box" }, PEER_ENTRY,
+    ]));
+    expect(await recipientTargets(thread.id)).toEqual([]);
+    expect(host.send).not.toHaveBeenCalled();
+    const optIn = scopes.filter((scope) => scope.allowPeerAgentLookup);
+    expect(optIn.length).toBeGreaterThan(0);
+    expect(optIn.every((scope) => scope.projectId === "p1" && scope.gateway === undefined)).toBe(true);
+    expect(messageReads).toBe(0);
+  });
+
   it("in a file thread outside every project: a linked agent resolves; an unlinked agent, a channel and a message id stay text, with no reads", async () => {
     const thread = await openCommentThread({ kind: "file", v: 1, path: PATH, ...PLACE });
-    await appendComment(thread.id, { kind: "note", body: "@ray can you fix this, with @zed in #ops about m_0123456789abcdef" });
+    await appendComment(thread.id, { kind: "note", body: "@ray can you fix this, with @zed in #ops about m_0123456789abcdef and @box@agent-box" });
     render(<Bridge><CommentThreads subject={{ kind: "file", path: PATH, placement: PLACE }} delivery={delivery()} presentation="card" /></Bridge>);
     const chip = await agentChip("ray");
     expect(chip.getAttribute("data-chip")).toBe("agent");
     const body = chip.closest(".lens-comments-markdown")!;
     expect(body.textContent).toContain("with @zed in #ops about m_0123456789abcdef");
+    expect(body.textContent).toContain("@box@agent-box");
     expect(body.querySelectorAll(".lens-refchip")).toHaveLength(1);
     // Never a Gateway scope: only the delivery targets' exact agent links.
-    expect(scopes.length).toBeGreaterThan(0);
+    const expectedLinks = ["a_ray", "a_trisha"];
+    let readProjectLinks = false;
     for (const scope of scopes) {
       expect(scope.gateway).toBeUndefined();
-      // Lookup only: no project authority on the scope itself.
+      expect(scope.allowPeerAgentLookup).toBeUndefined();
+      // Lookup only: no project authority on the scope itself. Before the
+      // project read settles it is safe to see an empty exact-link allowlist.
       expect(scope.projectId).toBeUndefined();
       expect(scope.links).toBeUndefined();
       expect(scope.agentLinks?.projectId).toBe("p1");
-      expect((scope.agentLinks?.links ?? []).map((link) => link.targetId).sort()).toEqual(["a_ray", "a_trisha"]);
+      const ids = (scope.agentLinks?.links ?? []).map((link) => link.targetId).sort();
+      if (ids.length > 0) {
+        expect(ids).toEqual(expectedLinks);
+        readProjectLinks = true;
+      }
     }
+    expect(readProjectLinks).toBe(true);
     expect(messageReads).toBe(0);
   });
 });

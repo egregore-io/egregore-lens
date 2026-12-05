@@ -171,6 +171,22 @@ def file_owner_identity(endpoint: CommentFileOwnerEndpoint) -> tuple[str, str, s
     )
 
 
+def require_file_owner_envelope(conn: Any, snapshot_id: str) -> str:
+    """Read the original wire text, never reconstruct it for a frozen key."""
+    row = conn.execute(
+        "SELECT message_body FROM comment_file_owner_envelopes WHERE entry_recipient_id = ?",
+        (snapshot_id,),
+    ).fetchone()
+    if row is None or not isinstance(row[0], str) or not row[0]:
+        raise RuntimeError("The frozen file-owner delivery message is unavailable. This attempt was not sent.")
+    return row[0]
+
+
+def _check_file_owner_singleton_message(conn: Any, snapshot_id: str, message: str) -> None:
+    if message != require_file_owner_envelope(conn, snapshot_id):
+        raise RuntimeError("The standalone file-owner message differs from its frozen envelope.")
+
+
 def _decode_file_owner_endpoint(provider: str, gateway: str, target: str) -> CommentFileOwnerEndpoint:
     try:
         raw = json.loads(target)
@@ -955,6 +971,8 @@ async def comment_batch_prepare_impl(
             existing_id = batch_ids[0]
             existing = _load_batch(conn, existing_id)
             assert existing is not None
+            if direct and len(existing.members) == 1 and existing.state != "accepted_by_bus":
+                _check_file_owner_singleton_message(conn, existing.members[0].entry_recipient_id, existing.message_body)
             # Self-heal: if the durable batch was already accepted, ensure every member has its receipt.
             if existing.state == "accepted_by_bus" and existing.provider_id and existing.message_id:
                 for member in existing.members:
@@ -1018,7 +1036,19 @@ async def comment_batch_prepare_impl(
         if prior_same_key is not None:
             existing = _load_batch(conn, str(prior_same_key[0]))
             assert existing is not None
+            if direct and len(existing.members) == 1 and existing.state != "accepted_by_bus":
+                _check_file_owner_singleton_message(conn, existing.members[0].entry_recipient_id, existing.message_body)
             return CommentDeliveryBatchPrepareResult(batch=existing, replayed=True)
+
+        if direct:
+            if len(snapshot_ids) == 1:
+                # A singleton and an individual dispatch share the same key.
+                _check_file_owner_singleton_message(conn, snapshot_ids[0], message_body)
+            else:
+                # A legacy admission with no frozen message cannot prove that
+                # its original bytes are known. Do not wrap it in a new key.
+                for snapshot_id in snapshot_ids:
+                    require_file_owner_envelope(conn, snapshot_id)
 
         batch_id = uuid.uuid4().hex
         conn.execute(

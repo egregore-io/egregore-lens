@@ -175,8 +175,9 @@ derived from the subject at creation that never changes afterwards.
   Project: the project the file belongs to, whatever project the reader
   names: an existing project whose own Lens folder (`<data home>/projects/
   <id>/`, its Nerve Center) holds the path; else the project whose linked
-  workspace folder (C44) holds it, deepest first (string rules on the data
-  home as Lens resolved it and the stored paths, no file I/O). Only a file
+  workspace folder (C44) holds it, deepest resolved root first. Lens
+  resolves path metadata to recognize folder aliases without changing the
+  stored file key. Only a file
   in no project takes the `projectId` given (the reader's active project).
   `comments.file_observe` reports the same project (`project_id`: null
   only when the file is in none).
@@ -817,9 +818,13 @@ On explicit Send, `comments.entry_admit` can take `file_owner` instead of
 project recipients and preconditions. In the admission transaction Lens requires
 an open, projectless file or file-mark thread at a path still outside every
 project. New admissions verify the current stored owner at that exact path.
-Replays require the same frozen endpoint and cannot redirect an older entry to
-a new owner. The endpoint's receipt uses the same immutable admission and
-dispatch key as project comments, bound to that provider. No project, membership
+Before returning a new standalone admission, Lens stores the exact encoded
+envelope in the same transaction as its recipient snapshot. Replays require
+the same frozen endpoint and return those saved bytes with the original
+dispatch key, even if the file anchor moved or its owner changed. A standalone
+replay with no known original bytes is refused without minting a new key.
+A singleton file-owner batch using that key must carry the same saved bytes.
+The endpoint's receipt stays bound to that provider and snapshot. No project, membership
 or runtime link is created. A thread already owned by a project still uses its
 existing project recipient rules.
 

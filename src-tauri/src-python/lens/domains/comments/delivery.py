@@ -13,6 +13,7 @@ from lens.domains.comments.file_ownership import (
     _read_stored_owner,
     file_owner_identity,
     normalize_file_owner_endpoint,
+    require_file_owner_envelope,
 )
 from lens.domains.comments.file_threads import project_for_path
 from lens.domains.comments.lens_thread import (
@@ -35,6 +36,7 @@ from lens.schemas import (
     CommentFileOwnerEndpoint,
     CommentReceipt,
     CommentReceiptArgs,
+    CommentThread,
 )
 
 if TYPE_CHECKING:
@@ -132,6 +134,23 @@ def _file_owner_admission(
     ), recipient
 
 
+def _entry_envelope(conn: Any, thread: CommentThread, number: int, content: str) -> str:
+    location = None
+    if thread.subject_kind in ("file", "file_mark"):
+        # A file comment is named by its thread alone, and says what it points at.
+        discussion = thread.ref
+        location = file_location(conn, thread.id)
+    elif thread.subject_ref is None:
+        raise RuntimeError("Action Board comment delivery requires a task or decision reference")
+    else:
+        # A task's T-<n>/TH-<m> or a decision's D-<n>/TH-<m>.
+        discussion = f"{thread.subject_ref}/{thread.ref}"
+    return encode_message(
+        discussion, thread.subject_kind, number - 1, content,
+        home=appspace.LENS_DATA_HOME, location=location,
+    )
+
+
 async def comment_entry_admit_impl(body: CommentEntryAdmitArgs, app_handle: "AppHandle") -> CommentEntryAdmitResult:
     """wire: comments.entry_admit"""
     args = CommentAdmissionArgs(
@@ -174,24 +193,24 @@ async def comment_entry_admit_impl(body: CommentEntryAdmitArgs, app_handle: "App
                         covering.append(tuple(str(value) for value in row))
                 threads.require_links(conn, owner[1], body.expected_links, covering)
         thread, replayed = threads.freeze_comment_recipients(conn, args, authority, file_owner=standalone)
-        location = None
-        if thread.subject_kind in ("file", "file_mark"):
-            # A file comment is named by its thread alone, and says what it points at.
-            discussion = thread.ref
-            location = file_location(conn, thread.id)
-        elif thread.subject_ref is None:
-            raise RuntimeError("Action Board comment delivery requires a task or decision reference")
-        else:
-            # A task's T-<n>/TH-<m> or a decision's D-<n>/TH-<m>.
-            discussion = f"{thread.subject_ref}/{thread.ref}"
         number, content = conn.execute(
             "SELECT number, body FROM comment_entries WHERE id = ?", (args.entry_id,)
         ).fetchone()
-        message = encode_message(
-            discussion, thread.subject_kind, number - 1, content,
-            home=appspace.LENS_DATA_HOME, location=location,
-        )
         snapshots = threads._snapshots(conn, [args.entry_id])[args.entry_id]
+        if standalone is None:
+            message = _entry_envelope(conn, thread, number, content)
+        else:
+            (snapshot,) = snapshots
+            if replayed:
+                message = require_file_owner_envelope(conn, snapshot.id)
+            else:
+                # Capture before returning either an individual dispatch or a
+                # candidate for batching. The anchor can move after this commit.
+                message = _entry_envelope(conn, thread, number, content)
+                conn.execute(
+                    "INSERT INTO comment_file_owner_envelopes (entry_recipient_id, message_body) VALUES (?, ?)",
+                    (snapshot.id, message),
+                )
         # Unified durable dispatch-claim authority (T-660):
         # 1) Never hand out a standalone lens-comment:<snapshotId> dispatch grant
         #    for a comment already claimed by a distinct batch key.

@@ -27,7 +27,7 @@ from lens.domains.comments.tests.test_comment_admission import (
 )
 from lens.domains.comments.tests.test_file_reviews import call as review, note as review_note
 from lens.domains.comments.tests.test_file_threads import (  # noqa: F401 - fixture
-    file_subject, link_folder, open_file_thread, store, write,
+    anchor_of, file_subject, link_folder, observe, open_file_thread, store, write,
 )
 from lens.schemas import (
     CommentDeliveryBatchMemberInput,
@@ -1011,6 +1011,89 @@ def test_standalone_pdf_review_uses_the_exact_file_owner_and_freezes_delivery(st
     assert next_admission.recipients[0].recipient.target_id == '["a_box",null]'
 
 
+def test_standalone_retry_replays_original_bytes_after_markdown_anchor_moves_and_owner_changes(store):
+    doc = store["tmp"] / "moving.md"
+    anchor = "Keep this paragraph together.\nThe details belong here."
+    original = f"# Brief\n\n{anchor}\n\nAnother paragraph.\n"
+    write(doc, original, 1_000_000_000)
+    thread = open_file_thread(file_subject(doc, 3, 4, anchor, "paragraph"))
+    assert thread.project_id is None
+    original_owner = _standalone_owner("agent-box")
+    next_owner = _standalone_owner()  # A local namesake with the same stable agent ID.
+    set_owner(doc, original_owner)
+    initial_entry = _run(comment_entry_append_impl(CommentEntryAppendArgs(
+        thread_id=thread.id, kind="ask", body='Tighten this — keep "details".',
+    ), None))
+    first = _admit_to_file_owner(initial_entry.id, original_owner)
+    (initial,) = first.recipients
+    assert not first.replayed
+    assert json.loads(initial.message)["payload"]["at"] == f"{doc}:3-4"
+    initial_key = f"lens-comment:{initial.snapshot_id}"
+    initial_bytes = initial.message.encode("utf-8")
+    _run(comment_receipt_record_impl(CommentReceiptArgs(
+        entry_recipient_id=initial.snapshot_id, state="unknown", detail="Gateway reply lost",
+    ), None))
+
+    write(doc, "# Added context\nMore context here.\n\n" + original, 2_000_000_000)
+    observe(doc)
+    moved = anchor_of(doc, thread.id)
+    assert (moved.start_line, moved.end_line, moved.state) == (6, 7, "placed")
+    assert set_owner(doc, next_owner).owner == next_owner
+    with pytest.raises(RuntimeError, match="frozen"):
+        _admit_to_file_owner(initial_entry.id, next_owner)
+
+    retried = _admit_to_file_owner(initial_entry.id, original_owner)
+    (retry,) = retried.recipients
+    assert retried.replayed and retry.delivery_state == "unknown"
+    assert retry.recipient == initial.recipient
+    assert retry.recipient.target_id == '["a_box","agent-box"]'
+    assert f"lens-comment:{retry.snapshot_id}" == initial_key
+    assert retry.message.encode("utf-8") == initial_bytes
+    assert json.loads(retry.message)["payload"]["at"] == f"{doc}:3-4"
+    _run(comment_receipt_record_impl(CommentReceiptArgs(
+        entry_recipient_id=retry.snapshot_id, state="accepted_by_bus",
+        provider_id="lens.nexus", message_id="m_recovered_same_request",
+    ), None))
+    accepted = _admit_to_file_owner(initial_entry.id, original_owner).recipients[0]
+    assert accepted.delivery_state == "accepted_by_bus"
+    assert accepted.snapshot_id == initial.snapshot_id and accepted.message.encode("utf-8") == initial_bytes
+
+    fresh_entry = _run(comment_entry_append_impl(CommentEntryAppendArgs(
+        thread_id=thread.id, kind="note", body="New note after the move.",
+    ), None))
+    fresh = _admit_to_file_owner(fresh_entry.id, next_owner).recipients[0]
+    assert fresh.snapshot_id != initial.snapshot_id
+    assert fresh.recipient.target_id == '["a_box",null]'
+    assert json.loads(fresh.message)["payload"]["at"] == f"{doc}:6-7"
+
+
+def test_standalone_replay_never_regenerates_missing_legacy_bytes(store):
+    from lens.domains.comments.threads import _comment_write
+
+    doc = store["tmp"] / "old-preview.md"
+    write(doc, "Draft paragraph.\n", 1_000_000_000)
+    thread = open_file_thread(file_subject(doc, 1, 1, "Draft paragraph.", "paragraph"))
+    owner = _standalone_owner()
+    set_owner(doc, owner)
+    entry = _run(comment_entry_append_impl(CommentEntryAppendArgs(
+        thread_id=thread.id, kind="note", body="Previous preview send",
+    ), None))
+    initial = _admit_to_file_owner(entry.id, owner).recipients[0]
+    # A preview written before the envelope table had a claim, but not its bytes.
+    with _comment_write() as conn:
+        conn.execute(
+            "DELETE FROM comment_file_owner_envelopes WHERE entry_recipient_id = ?",
+            (initial.snapshot_id,),
+        )
+    with pytest.raises(RuntimeError, match="file-owner delivery message is unavailable"):
+        _admit_to_file_owner(entry.id, owner)
+    assert db_rows(store["db"], "comment_file_owner_envelopes") == []
+    assert [row[0] for row in db_rows(store["db"], "comment_entry_recipients")] == [initial.snapshot_id]
+    assert [row[1] for row in db_rows(store["db"], "comment_dispatch_claims")] == [
+        f"lens-comment:{initial.snapshot_id}",
+    ]
+
+
 def test_standalone_file_owner_refuses_project_assignment_and_stale_delivery(store):
     doc = store["tmp"] / "brief.html"
     doc.write_text("<p>Old</p>")
@@ -1125,8 +1208,15 @@ def test_standalone_file_owner_batches_match_file_and_keep_receipts(store):
     )
     with pytest.raises(RuntimeError, match="does not belong to this standalone file"):
         _run(comment_batch_prepare_impl(args.model_copy(update={"path": str(doc.with_name("other.html"))}), None))
+    # The singleton's key is also the individual dispatch key. It cannot
+    # authorize a different message body under that key.
+    with pytest.raises(RuntimeError, match=r"(?i)(frozen|envelope)"):
+        _run(comment_batch_prepare_impl(args.model_copy(update={"message_body": "different bytes"}), None))
+    assert db_rows(store["db"], "comment_delivery_batches") == []
     prepared = _run(comment_batch_prepare_impl(args, None))
     assert prepared.batch is not None and prepared.batch.state == "pending"
+    assert prepared.batch.idempotency_key == f"lens-comment:{recipient.snapshot_id}"
+    assert prepared.batch.message_body.encode("utf-8") == recipient.message.encode("utf-8")
     receipt = CommentDeliveryBatchReceiptArgs(
         batch_id=prepared.batch.id, state="accepted_by_bus",
         provider_id="lens.nexus", message_id="m_standalone_batch",

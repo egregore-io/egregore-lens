@@ -15,6 +15,8 @@ captured; these tables hold what changes after it:
   when (the file's modification time when known), the short diff of the
   affected lines, line counts, and the comments it moved. ``author`` is
   stored only when actually known, never guessed.
+- ``comment_file_owner_envelopes``: exact standalone-owner delivery text
+  frozen with each admitted recipient, independent of later anchor moves.
 
 Not part of the C39 comment-table set (``comment_threads_v2_migration``
 recognises only its own tables). Additive migrations, one transaction, a
@@ -171,6 +173,27 @@ FILE_COMMENT_OBJECTS: tuple[tuple[str, str, str], ...] = (
             created_at REAL NOT NULL,
             updated_at REAL NOT NULL
         )
+        """,
+    ),
+    (
+        "table",
+        "comment_file_owner_envelopes",
+        """
+        CREATE TABLE IF NOT EXISTS comment_file_owner_envelopes (
+            entry_recipient_id TEXT NOT NULL PRIMARY KEY,
+            message_body TEXT NOT NULL CHECK (typeof(message_body) = 'text' AND length(message_body) > 0)
+        )
+        """,
+    ),
+    (
+        "trigger",
+        "trg_comment_file_owner_envelopes_frozen",
+        """
+        CREATE TRIGGER IF NOT EXISTS trg_comment_file_owner_envelopes_frozen
+        BEFORE UPDATE ON comment_file_owner_envelopes
+        BEGIN
+            SELECT RAISE(ABORT, 'a file owner delivery envelope is frozen');
+        END
         """,
     ),
 )

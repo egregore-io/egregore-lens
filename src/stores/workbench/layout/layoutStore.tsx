@@ -540,8 +540,16 @@ export function LayoutStoreProvider({
 
   const closeSurface = useCallback(
     (surfaceId: string) => {
-      const surface = stateRef.current.surfaces[surfaceId];
-      commit((prev) => closeSurfaceOp(prev, surfaceId, layoutIds));
+      const before = stateRef.current;
+      const surface = before.surfaces[surfaceId];
+      if (surface?.kind === "files" && before.regions.main.activeSurfaceId === surfaceId) {
+        const next = commitSync(closeSurfaceOp(before, surfaceId, layoutIds));
+        if (next.regions.main.activeSurfaceId) {
+          dispatchMainSurfaceFocused(before, next, next.regions.main.activeSurfaceId, { allowNewSurface: true });
+        }
+      } else {
+        commit((prev) => closeSurfaceOp(prev, surfaceId, layoutIds));
+      }
       if (surface && typeof window !== "undefined") {
         window.dispatchEvent(
           new CustomEvent(LAYOUT_SURFACE_CLOSED_EVENT, {
@@ -550,7 +558,7 @@ export function LayoutStoreProvider({
         );
       }
     },
-    [commit],
+    [commit, commitSync],
   );
 
   const moveSurface = useCallback(

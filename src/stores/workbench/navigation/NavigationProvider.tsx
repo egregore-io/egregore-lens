@@ -60,6 +60,8 @@ import { surfaceToPane } from "@/ui/workbench/surfaces/surfacePaneBridge";
 import { resolvePaneContribution } from "@/ui/workbench/protocol";
 import { assertNavHeadMatchesView } from "./navHeadInvariant";
 import { markNavDriven } from "@/ui/workbench/contracts/conformanceGate";
+import { EDITOR_SURFACE_TITLE } from "@/ui/features/files/filesSurface";
+import { openWorkspaceFilesPane } from "@/ui/workbench/routing/openWorkspaceFilesPane";
 
 export type { MarketplaceNavigationState };
 
@@ -545,6 +547,15 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
             terminalBinding: entry.terminalBinding,
           });
         },
+        openFilesSurface: (entry) => Boolean(openWorkspaceFilesPane(layoutRef.current, {
+          target: "main",
+          editorTitle: EDITOR_SURFACE_TITLE,
+          input: {
+            kind: "files",
+            navProvenance: markNavDriven("to"),
+            ...(entry.contextScopeBinding ? { contextScopeBinding: entry.contextScopeBinding } : {}),
+          },
+        })),
         closePane: () => {
           panes.closeActivePane();
         },

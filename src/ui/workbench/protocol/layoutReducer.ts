@@ -70,7 +70,7 @@ import {
   singletonReturnConflict,
   surfaceDefinitionKey,
 } from "./surfaceCardinality";
-import { FILES_SCAFFOLD_KEY, FILES_SURFACE_TITLE } from "@/ui/features/files/filesSurface";
+import { FILES_SCAFFOLD_KEY, FILES_SURFACE_TITLE, findWorkspaceFilesPane } from "@/ui/features/files/filesSurface";
 import { BROWSER_SURFACE_TITLE } from "@/ui/features/browser/browserSurface";
 
 // ---------------------------------------------------------------------------
@@ -988,6 +988,7 @@ export function defaultRegionLayout(regionId: RegionId): RegionLayout {
 export function defaultRegionTree(
   regionId: OptionalRegionId,
   ids: IdFactory,
+  rightDefault: "files" | "picker" = "files",
 ): { tree: TileNode; surfaces: SurfaceInstance[]; activeSurfaceId: string } {
   const make = (kind: SurfaceKind): { leaf: TileLeaf; surface: SurfaceInstance } => {
     const surface = materializeSurface({ kind }, regionId, ids, false);
@@ -996,7 +997,7 @@ export function defaultRegionTree(
   if (regionId === "right") {
     // Context is deliberately NOT in the default stack: it opens on demand
     // via the title bar's context-cycle chip.
-    const explorer = make("files");
+    const explorer = make(rightDefault);
     return {
       tree: explorer.leaf,
       surfaces: [explorer.surface],
@@ -3222,7 +3223,10 @@ export function restoreRegion(
   if (regionId === "left") {
     return withRegion(state, regionId, { ...region, mode: "open" });
   }
-  const created = defaultRegionTree(regionId, ids);
+  // Opening the empty rail while Files is centered must not spawn another
+  // editor or pull the user's centered one away. Offer the New pane picker.
+  const files = regionId === "right" ? findWorkspaceFilesPane(state, "right") : null;
+  const created = defaultRegionTree(regionId, ids, files && files.seat !== "right" ? "picker" : "files");
   const reserved = cardinalOccupant(state, regionId, created.surfaces[0]!);
   const overlay = reserved && state.floating.find((candidate) => candidate.ref.surfaceId === reserved.id);
   if (overlay) return dockFloatingSurface(state, overlay.id, regionId, ids);

@@ -18,6 +18,19 @@ function stubDeps(over: Partial<NavigationEffectDeps> = {}): NavigationEffectDep
 }
 
 describe("createNavigationEffects.enterView", () => {
+  it("rolls back a refused Editor seat without closing the current pane", () => {
+    const openFilesSurface = vi.fn(() => false);
+    const deps = stubDeps({ openFilesSurface });
+    const { enterView } = createNavigationEffects(deps);
+    const rollback = vi.fn();
+    enterView({ kind: "files" }, rollback);
+    expect(rollback).toHaveBeenCalledOnce();
+    expect(deps.closePane).not.toHaveBeenCalled();
+    openFilesSurface.mockReturnValueOnce(true);
+    enterView({ kind: "files" }, rollback);
+    expect(deps.closePane).toHaveBeenCalledOnce();
+    expect(rollback).toHaveBeenCalledOnce();
+  });
   it("ACTIVATES a takeover with its params (does NOT deactivate)", () => {
     const deps = stubDeps();
     const effects = createNavigationEffects(deps);

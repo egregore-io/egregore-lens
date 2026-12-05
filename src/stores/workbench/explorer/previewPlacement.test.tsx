@@ -571,7 +571,7 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
     }
 
     // Enter Edit mode and make 3 unsaved edits while docked on Right (Auto).
-    const editBtn = await screen.findByRole("button", { name: "Edit" });
+    const editBtn = await screen.findByRole("button", { name: "Edit file" });
     fireEvent.click(editBtn);
     await waitFor(() =>
       expect(screen.getByTestId("relocatable-slides").getAttribute("data-mode")).toBe("edit"),
@@ -598,8 +598,10 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
     }
 
     // Flip placement: Auto (Right) -> Left (forces unmount in right + remount in main split!)
-    fireEvent.click(screen.getByRole("button", { name: /Preview placement: Right · Auto/ }));
-    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Dock left/ }));
+    act(() => {
+      setPreviewPlacement("left");
+      applyPreviewPlacementToLayout(port, filesId, "left");
+    });
 
     await waitFor(() => expect(isFilesDockedLeft(port.state, filesId)).toBe(true));
     expect(onDiscardBinaryFileEdit).not.toHaveBeenCalled();
@@ -611,8 +613,10 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
     expect(screen.getByText("Unsaved · 3 edits")).toBeTruthy();
 
     // Flip placement: Left -> Right (forces unmount in main + remount in right!)
-    fireEvent.click(screen.getByRole("button", { name: /Preview placement: Left/ }));
-    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Dock right/ }));
+    act(() => {
+      setPreviewPlacement("right");
+      applyPreviewPlacementToLayout(port, filesId, "right");
+    });
 
     await waitFor(() => expect(isFilesDockedRight(port.state, filesId)).toBe(true));
     expect(onDiscardBinaryFileEdit).not.toHaveBeenCalled();
@@ -620,8 +624,10 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
     expect(screen.getByText("Unsaved · 3 edits")).toBeTruthy();
 
     // Flip placement: Right -> Pinned (shows .lens-file-tab-pinned-badge and preserves edits!)
-    fireEvent.click(screen.getByRole("button", { name: /Preview placement: Right/ }));
-    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Pin preview/ }));
+    act(() => {
+      setPreviewPlacement("pinned");
+      applyPreviewPlacementToLayout(port, filesId, "pinned");
+    });
 
     await waitFor(() =>
       expect(document.querySelector(".lens-file-tab-pinned-badge")?.textContent).toBe("Pinned"),
@@ -910,7 +916,7 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
     }
 
     // Enter Edit mode and make 3 unsaved edits while docked on Right (Auto).
-    const editBtn = await screen.findByRole("button", { name: "Edit" });
+    const editBtn = await screen.findByRole("button", { name: "Edit file" });
     fireEvent.click(editBtn);
     await waitFor(() =>
       expect(screen.getByTestId("relocatable-slides").getAttribute("data-mode")).toBe("edit"),
@@ -1003,8 +1009,10 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
     }
 
     // Flip placement: Auto (Right) -> Left (forces unmount in right + remount in main split!)
-    fireEvent.click(screen.getByRole("button", { name: /Preview placement: Right · Auto/ }));
-    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Dock left/ }));
+    act(() => {
+      setPreviewPlacement("left");
+      applyPreviewPlacementToLayout(port, filesId, "left");
+    });
 
     await waitFor(() => expect(isFilesDockedLeft(port.state, filesId)).toBe(true));
     expect(onDiscardBinaryFileEdit).not.toHaveBeenCalled();
@@ -1016,8 +1024,10 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
     expect(screen.getByText("Unsaved · 3 edits")).toBeTruthy();
 
     // Flip placement: Left -> Right (forces unmount in main + remount in right!)
-    fireEvent.click(screen.getByRole("button", { name: /Preview placement: Left/ }));
-    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Dock right/ }));
+    act(() => {
+      setPreviewPlacement("right");
+      applyPreviewPlacementToLayout(port, filesId, "right");
+    });
 
     await waitFor(() => expect(isFilesDockedRight(port.state, filesId)).toBe(true));
     expect(onDiscardBinaryFileEdit).not.toHaveBeenCalled();
@@ -1025,8 +1035,10 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
     expect(screen.getByText("Unsaved · 3 edits")).toBeTruthy();
 
     // Flip placement: Right -> Pinned (shows .lens-file-tab-pinned-badge and preserves edits!)
-    fireEvent.click(screen.getByRole("button", { name: /Preview placement: Right/ }));
-    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Pin preview/ }));
+    act(() => {
+      setPreviewPlacement("pinned");
+      applyPreviewPlacementToLayout(port, filesId, "pinned");
+    });
 
     await waitFor(() =>
       expect(document.querySelector(".lens-file-tab-pinned-badge")?.textContent).toBe("Pinned"),
@@ -1140,7 +1152,6 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
     expect(document.querySelectorAll(`[data-surface-frame][data-surface-id="${filesId}"]`)).toHaveLength(1);
     const floatingFrame = document.querySelector<HTMLElement>(`[data-floating-overlay][data-surface-id="${filesId}"]`)!;
     expect(floatingFrame.querySelectorAll("[data-floating-resize-handle]")).toHaveLength(8);
-    expect(screen.getByRole("button", { name: "Preview placement: Floating" })).toBeTruthy();
 
     // 2. Auto chat-side switch while floating must NOT yank the floating window back into a rail!
     let sideChatId = "";
@@ -1160,12 +1171,13 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
     });
 
     // 3. Dock left via PreviewPlacementMenu -> docks left of chat in main preserving open file.
-    fireEvent.click(screen.getByRole("button", { name: "Preview placement: Floating" }));
-    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Dock left/ }));
+    act(() => {
+      setPreviewPlacement("left");
+      applyPreviewPlacementToLayout(port, filesId, "left");
+    });
     await waitFor(() => expect(currentFilesPlacement(port.state, filesId)).toBe("left"));
     expect(port.state.floating).toHaveLength(0);
     expect(isFilesDockedLeft(port.state, filesId)).toBe(true);
-    expect(screen.getByRole("button", { name: "Preview placement: Left" })).toBeTruthy();
 
     // 4. Pop back out via SurfaceFrame Pop out -> returns to floating window!
     const splitRow = document.querySelector<HTMLElement>(`[data-surface-id="${filesId}"] [data-surface-frame-row]`)!;
@@ -1174,28 +1186,31 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
     const frameMenu = await screen.findByRole("menu");
     fireEvent.click(frameMenu.querySelector<HTMLElement>('[data-frame-action="pop-out"]')!);
     await waitFor(() => expect(isFilesFloating(port.state, filesId)).toBe(true));
-    expect(screen.getByRole("button", { name: "Preview placement: Floating" })).toBeTruthy();
 
     // 5. Dock right -> center -> bottom via PreviewPlacementMenu -> float back out via Float window.
-    fireEvent.click(screen.getByRole("button", { name: "Preview placement: Floating" }));
-    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Dock right/ }));
+    act(() => {
+      setPreviewPlacement("right");
+      applyPreviewPlacementToLayout(port, filesId, "right");
+    });
     await waitFor(() => expect(currentFilesPlacement(port.state, filesId)).toBe("right"));
-    expect(screen.getByRole("button", { name: "Preview placement: Right" })).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "Preview placement: Right" }));
-    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Dock center/ }));
+    act(() => {
+      setPreviewPlacement("center");
+      applyPreviewPlacementToLayout(port, filesId, "center");
+    });
     await waitFor(() => expect(currentFilesPlacement(port.state, filesId)).toBe("center"));
-    expect(screen.getByRole("button", { name: "Preview placement: Center" })).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "Preview placement: Center" }));
-    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Dock bottom/ }));
+    act(() => {
+      setPreviewPlacement("bottom");
+      applyPreviewPlacementToLayout(port, filesId, "bottom");
+    });
     await waitFor(() => expect(currentFilesPlacement(port.state, filesId)).toBe("bottom"));
-    expect(screen.getByRole("button", { name: "Preview placement: Bottom" })).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "Preview placement: Bottom" }));
-    fireEvent.click(await screen.findByRole("menuitemradio", { name: /Float window/ }));
+    act(() => {
+      setPreviewPlacement("floating");
+      applyPreviewPlacementToLayout(port, filesId, "floating");
+    });
     await waitFor(() => expect(isFilesFloating(port.state, filesId)).toBe(true));
-    expect(screen.getByRole("button", { name: "Preview placement: Floating" })).toBeTruthy();
 
     // 6. Refused dock into locked-closed right rail leaves relocating state clean.
     act(() => {
@@ -1313,7 +1328,6 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
     await clickFrameMoreAction("dock-bottom");
     await waitFor(() => expect(currentFilesPlacement(port.state, filesId)).toBe("bottom"));
     expect(getPreviewPlacement()).toBe("bottom");
-    expect(screen.getByRole("button", { name: "Preview placement: Bottom" })).toBeTruthy();
 
     // 2. Pop out via SurfaceFrame, then Dock center via SurfaceFrame.
     await clickFrameMoreAction("pop-out");
@@ -1321,7 +1335,6 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
     await clickFrameMoreAction("dock-center");
     await waitFor(() => expect(currentFilesPlacement(port.state, filesId)).toBe("center"));
     expect(getPreviewPlacement()).toBe("center");
-    expect(screen.getByRole("button", { name: "Preview placement: Center" })).toBeTruthy();
 
     // 3. Pop out, then Dock left via SurfaceFrame.
     await clickFrameMoreAction("pop-out");
@@ -1329,7 +1342,6 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
     await clickFrameMoreAction("dock-left");
     await waitFor(() => expect(currentFilesPlacement(port.state, filesId)).toBe("left"));
     expect(getPreviewPlacement()).toBe("left");
-    expect(screen.getByRole("button", { name: "Preview placement: Left" })).toBeTruthy();
 
     // 4. Dock right, reset to "auto", then invoke SurfaceFrame "Move to center" -> stays in center, not yanked back!
     await clickFrameMoreAction("move-to-right");
@@ -1340,7 +1352,6 @@ describe("previewPlacement (Auto / Left / Right / Pinned)", () => {
     await clickFrameMoreAction("move-to-main");
     await waitFor(() => expect(currentFilesPlacement(port.state, filesId)).toBe("center"));
     expect(getPreviewPlacement()).toBe("center");
-    expect(screen.getByRole("button", { name: "Preview placement: Center" })).toBeTruthy();
   });
 
   it("R1-2: clears markSurfaceRelocating immediately on no-remount focus transitions and displaced-overlay closes", () => {

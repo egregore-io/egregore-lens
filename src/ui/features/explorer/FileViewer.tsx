@@ -1273,7 +1273,17 @@ export function FileViewer({
       <EmptyState
         title="Open a file"
         body="Enter an absolute path, or use the tree to open a file."
-      />
+      >
+        {onOpenPath ? (
+          <Button
+            type="button"
+            size="sm"
+            onClick={() => viewerRef.current?.querySelector<HTMLInputElement>(".file-path-bar input")?.focus()}
+          >
+            Open file
+          </Button>
+        ) : null}
+      </EmptyState>
     );
   }
 

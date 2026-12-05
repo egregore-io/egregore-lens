@@ -1,15 +1,17 @@
-import type { ComponentType, SVGProps } from "react";
+import { useId, type ComponentType, type SVGProps } from "react";
 import {
   FileDiff,
+  FilePenLine,
   Globe,
   MessageSquarePlus,
   NotebookPen,
   ScrollText,
   SquareTerminal,
 } from "lucide-react";
-import type {
-  PaneContributionRenderProps,
-  SurfaceKind,
+import {
+  findSurfaceRegion,
+  type PaneContributionRenderProps,
+  type SurfaceKind,
 } from "@/ui/workbench/protocol";
 import {
   isPanePickerEligible,
@@ -18,6 +20,10 @@ import {
 } from "@/ui/workbench/protocol/panePickerContribution";
 import type { PanePickerSnapshot } from "@/ui/workbench/protocol/panePickerContribution";
 import { useLayoutPort } from "@/stores/workbench/layout";
+import { requestNarrowRightRailHide } from "@/stores/workbench/layout/narrowRightRail";
+import { useNavigationOptional } from "@/stores/workbench/navigation/NavigationProvider";
+import { EDITOR_SURFACE_TITLE, findWorkspaceFilesPane } from "@/ui/features/files/filesSurface";
+import { openWorkspaceFilesPane, workspaceFilesSeatUnavailable } from "@/ui/workbench/routing/openWorkspaceFilesPane";
 import { isLocalShellBinding, withLocalShellCwd } from "@/ui/terminal/localShell";
 import {
   LOCAL_SHELL_CWD_PENDING_REASON,
@@ -39,6 +45,7 @@ const PICKER_TESTIDS: Partial<Record<SurfaceKind, string>> = {
 
 const ICONS: Record<string, ComponentType<SVGProps<SVGSVGElement>>> = {
   FileDiff,
+  FilePenLine,
   Globe,
   MessageSquarePlus,
   NotebookPen,
@@ -48,6 +55,8 @@ const ICONS: Record<string, ComponentType<SVGProps<SVGSVGElement>>> = {
 
 export function NewPanePicker(props: PaneContributionRenderProps) {
   const layout = useLayoutPort();
+  const navigation = useNavigationOptional();
+  const hintPrefix = useId();
   // T-970: the Terminal card's local shell starts in the active project's
   // folder (home only when there is none), stamped at click time. While the
   // folder is still being read the card waits: opening now would pin a home
@@ -76,30 +85,72 @@ export function NewPanePicker(props: PaneContributionRenderProps) {
         {options.map((option) => {
           const Icon = option.Icon ?? ICONS[option.icon ?? ""] ?? MessageSquarePlus;
           const kind = option.open.surfaceId as SurfaceKind;
+          const centerEditor = option.id === "core.editor-center";
+          const railEditor = option.id === "core.editor";
+          const unavailable = centerEditor && !navigation
+            ? "The center is unavailable"
+            : centerEditor || railEditor
+              ? workspaceFilesSeatUnavailable(layout.state, centerEditor ? "main" : "right")
+              : undefined;
           const waitingForFolder =
             shellCwd.status === "pending" &&
             isLocalShellBinding(option.open.terminalBinding);
+          const hint = waitingForFolder ? LOCAL_SHELL_CWD_PENDING_REASON : unavailable ?? option.description;
+          const hintId = `${hintPrefix}-${option.id}`;
           return (
             <button
               key={option.id}
               type="button"
               className="lens-new-pane-card u-stack"
-              data-testid={PICKER_TESTIDS[kind]}
-              disabled={waitingForFolder}
+              data-testid={centerEditor ? "newpane-editor-center" : railEditor ? "newpane-editor" : PICKER_TESTIDS[kind]}
+              disabled={waitingForFolder || Boolean(unavailable)}
+              aria-label={option.title}
+              aria-describedby={hint ? hintId : undefined}
               aria-busy={waitingForFolder || undefined}
-              title={waitingForFolder ? LOCAL_SHELL_CWD_PENDING_REASON : undefined}
+              title={waitingForFolder ? LOCAL_SHELL_CWD_PENDING_REASON : unavailable}
               onClick={() => {
-                if (waitingForFolder) return;
+                if (waitingForFolder || unavailable) return;
                 // props.paneId is the CONTRIBUTION id ("new_pane"); the layout
                 // needs the surface instance id carried on the pane.
-                // Every card converts the picker pane IN PLACE — the picker
-                // lives on the rail, so what it opens stays on the rail.
-                // (Main terminals still exist: plugin terminal.open — e.g. the
-                // nexus Agent Brief — routes through PluginNavBridge/navigation.)
+                const input = panePickerOpenInput(option, snapshot);
+                if (centerEditor) {
+                  navigation?.to({
+                    kind: "files",
+                    ...(input.contextScopeBinding ? { contextScopeBinding: input.contextScopeBinding } : {}),
+                  });
+                  const layoutAfter = layout.getState?.() ?? layout.state;
+                  const editor = findWorkspaceFilesPane(layoutAfter, "main");
+                  if (editor && findSurfaceRegion(layoutAfter, editor.surface.id) === "main") {
+                    layout.closeSurface(sourcePaneId);
+                    if (layout.getState) {
+                      const editorId = editor.surface.id;
+                      const railAfter = layout.getState().regions.right.activeSurfaceId;
+                      // After closing the picker, the narrow overlay may be
+                      // showing another rail tab. Hide that overlay without
+                      // closing the tab, once its post-convert key is mounted.
+                      window.requestAnimationFrame(() => {
+                        const latest = layout.getState!();
+                        if (latest.activeSurfaceId === editorId && latest.regions.right.activeSurfaceId === railAfter) {
+                          requestNarrowRightRailHide();
+                        }
+                      });
+                    }
+                  }
+                  return;
+                }
+                if (railEditor || option.id === "core.files") {
+                  openWorkspaceFilesPane(layout, {
+                    pickerId: sourcePaneId,
+                    input,
+                    ...(railEditor ? { target: "right", editorTitle: EDITOR_SURFACE_TITLE } : {}),
+                  });
+                  return;
+                }
+                // Other entries convert the picker in place in its rail.
                 layout.convertSurface(
                   sourcePaneId,
                   withLocalShellCwd(
-                    panePickerOpenInput(option, snapshot),
+                    input,
                     shellCwd.status === "ready" ? shellCwd.cwd : null,
                   ),
                 );
@@ -107,14 +158,8 @@ export function NewPanePicker(props: PaneContributionRenderProps) {
             >
               <Icon className="lens-new-pane-card-icon" />
               <span className="lens-new-pane-card-label">{option.title}</span>
-              {waitingForFolder ? (
-                <span className="lens-new-pane-card-hint">
-                  {LOCAL_SHELL_CWD_PENDING_REASON}
-                </span>
-              ) : option.description ? (
-                <span className="lens-new-pane-card-hint">
-                  {option.description}
-                </span>
+              {hint ? (
+                <span className="lens-new-pane-card-hint" id={hintId}>{hint}</span>
               ) : null}
             </button>
           );

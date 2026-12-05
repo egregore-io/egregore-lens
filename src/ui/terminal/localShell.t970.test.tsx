@@ -11,6 +11,7 @@ import type {
   SurfaceInstance,
   SurfaceOpenInput,
 } from "@/ui/workbench/protocol";
+import { createDefaultLayout, createIdFactory } from "@/ui/workbench/protocol";
 import { resolvePaneContribution } from "@/ui/workbench/protocol/paneContributions";
 import { clearPanePickerContributionsForTest } from "@/ui/workbench/protocol/panePickerContribution";
 import { surfaceToPane } from "@/ui/workbench/surfaces/surfacePaneBridge";
@@ -138,12 +139,14 @@ const PROJECT_LANE = {
 };
 
 function layoutState(main: Record<string, unknown> | null) {
+  const initial = createDefaultLayout(createIdFactory());
   return {
+    ...initial,
     surfaces: main ? { [main.id as string]: main } : {},
-    floating: [],
     regions: {
-      main: { activeSurfaceId: main?.id ?? null },
-      right: { mode: "open", activeSurfaceId: null, tree: null },
+      ...initial.regions,
+      main: { ...initial.regions.main, activeSurfaceId: main?.id ?? null, tree: null },
+      right: { ...initial.regions.right, mode: "open" },
     },
   };
 }

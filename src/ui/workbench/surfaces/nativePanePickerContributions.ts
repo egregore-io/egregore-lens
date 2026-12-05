@@ -3,7 +3,7 @@ import {
   registerPanePickerContribution,
   unregisterPanePickerContributionsByOwner,
 } from "@/ui/workbench/protocol/panePickerContribution";
-import { FILES_SURFACE_ID, FILES_SURFACE_TITLE } from "@/ui/features/files/filesSurface";
+import { EDITOR_SURFACE_TITLE, FILES_SURFACE_ID, FILES_SURFACE_TITLE } from "@/ui/features/files/filesSurface";
 import { BROWSER_SURFACE_ID, BROWSER_SURFACE_TITLE } from "@/ui/features/browser/browserSurface";
 import { LOCAL_ELECTRON_TERMINAL_PROVIDER_ID } from "@/ui/terminal/provider/electronTerminalProvider";
 
@@ -21,6 +21,36 @@ export function registerNativePanePickerContributions(): void {
       surfaceId: FILES_SURFACE_ID,
       contextScopeBinding: { source: "active" },
       defaultRegion: "right",
+      defaultPlacement: "tab",
+    },
+  });
+
+  registerPanePickerContribution({
+    id: "core.editor",
+    owner: "core",
+    title: EDITOR_SURFACE_TITLE,
+    description: "Edit files in this rail",
+    icon: "FilePenLine",
+    category: "core",
+    open: {
+      surfaceId: FILES_SURFACE_ID,
+      contextScopeBinding: { source: "active" },
+      defaultRegion: "right",
+      defaultPlacement: "tab",
+    },
+  });
+
+  registerPanePickerContribution({
+    id: "core.editor-center",
+    owner: "core",
+    title: "Editor in center",
+    description: "Edit files in the main area",
+    icon: "FilePenLine",
+    category: "core",
+    open: {
+      surfaceId: FILES_SURFACE_ID,
+      contextScopeBinding: { source: "active" },
+      defaultRegion: "main",
       defaultPlacement: "tab",
     },
   });

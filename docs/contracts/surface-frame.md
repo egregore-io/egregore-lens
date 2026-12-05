@@ -184,6 +184,14 @@ useSurfaceHeader({
 | Nexus agent lane (`plugins/lens.nexus/ui/laneHeader.tsx`) | avatar, name, details card (harness, headed, state, model, folder, session; no attach) | harness mark, state (working + time, idle, waiting on you, held, offline), interrupt while working, Chat \| Terminal for a headed agent (runtimeCapabilities says attach), disabled with a reason offline | the C36 title chip and right zone in main are replaced by the declaration |
 | Ticket, rail and pop-up (`actionBoardTicketHeader.tsx`) | status ring, number | title (folds first), owner picker, priority, update age, Edit | the ticket's own Pop out; the pop-up's Dock and Link; the body keeps its reading title, status and type chips. Its owner, priority, age and Edit appear only in the frame |
 | File viewer (`FileViewer.tsx`) | path crumb, file name | saved state while editing, Find opens the mounted source editor's search field in either keymap | frame-row Read \| Edit; the labeled switch is always in the file pane, including the right rail |
+
+**T-1019 — Editor seating.** The rail's New pane picker offers Editor and
+Editor in center. Both select the native Files pane, not a second surface
+definition. An existing pane keeps its identity and bindings when focused or
+moved; its open tabs and drafts follow the pane. Files shortcuts reveal that
+same pane. Center Editor participates in Back/Forward; individual files are
+pane tabs, not workbench history. Opening an empty right rail while that pane
+is elsewhere offers New pane instead of creating another Files pane.
 | Nexus channel | # mark, name | member avatars with the same roster and Add/Remove under More when folded | the right-zone members control in main |
 
 A linked channel shows Members only when the Gateway and channel in its binding

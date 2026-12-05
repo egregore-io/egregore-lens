@@ -56,6 +56,17 @@ describe("FileViewer skeleton", () => {
     expect(screen.queryByText("No file")).toBeNull();
   });
 
+  it("Open file focuses the existing path field in an empty pane", () => {
+    const onOpenPath = vi.fn();
+    render(<FileViewer {...baseProps} loading={false} onOpenPath={onOpenPath} />);
+    fireEvent.click(screen.getByRole("button", { name: "Open file" }));
+    const input = screen.getByRole("textbox", { name: "File path" });
+    expect(document.activeElement).toBe(input);
+    fireEvent.change(input, { target: { value: "/repo/notes.md" } });
+    fireEvent.submit(input.closest("form")!);
+    expect(onOpenPath).toHaveBeenCalledWith("/repo/notes.md");
+  });
+
   it("exposes file tabs as native tab roles", () => {
     render(
       <FileViewer

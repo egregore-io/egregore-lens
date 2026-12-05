@@ -52,6 +52,7 @@ import {
 import { useNavigation } from "@/stores/workbench/navigation/NavigationProvider";
 import { appPageViewRef } from "@/stores/workbench/navigation/appPageViewRef";
 import { markNavDriven } from "@/ui/workbench/contracts/conformanceGate";
+import { openWorkspaceFilesPane } from "@/ui/workbench/routing/openWorkspaceFilesPane";
 import type { WorkbenchPane } from "@/ui/workbench/protocol";
 
 const DELETE_UNDO_WINDOW_MS = 5000;
@@ -608,12 +609,7 @@ export function useProjectsRailModel() {
     openOverlay({ kind: "command-palette" });
   }, []);
   const openFilesSurface = useCallback(() => {
-    layout.openSurface({
-      kind: "files",
-      title: "Files",
-      placement: "tab",
-      regionAffinity: "right",
-    });
+    openWorkspaceFilesPane(layout, { floatIfRightUnavailable: true });
   }, [layout]);
   const openBrowserSurface = useCallback(() => {
     layout.openSurface({

@@ -5,6 +5,7 @@ import {
   type ChatPaneBinding,
 } from "@/ui/workbench/protocol/chatPaneBinding";
 import type { PaneContextBinding } from "@/ui/workbench/protocol/paneContextBinding";
+import type { ContextScopeBinding } from "@/ui/workbench/protocol/contextScopeBinding";
 import type { TerminalPaneBinding } from "@/ui/workbench/protocol/terminalBinding";
 
 // AppPageId MUST stay identical to AppPaneContributionId
@@ -21,6 +22,7 @@ export type MarketplaceSubViewRef =
 
 // Canonical, typed, primitive-only params per kind — equality is structural.
 export type ViewRef =
+  | { kind: "files"; contextScopeBinding?: ContextScopeBinding }
   | { kind: "session"; sessionId: string }
   | { kind: "app-page"; page: AppPageId }
   | { kind: "marketplace"; page: "profiles" | "scaffolds"; subView: MarketplaceSubViewRef }
@@ -117,6 +119,10 @@ function nameOnlyNexusParamsBinding(
 
 export function viewRefKey(ref: ViewRef): string {
   switch (ref.kind) {
+    case "files":
+      // Files and Editor address the same pane; file contents and tabs are
+      // pane state, not locations in the workbench history.
+      return "files";
     case "session":
       return `session:${ref.sessionId}`;
     case "app-page":

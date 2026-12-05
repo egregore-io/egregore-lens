@@ -326,6 +326,89 @@ test("a detached Shell that exits is not resurrected when its drawer is shown; e
   assert.ok(factory.spawns.every((spawn) => !spawn.killed));
 });
 
+for (const retiredBy of ["exit", "close"]) {
+  test(`a stale drawer handle after PTY ${retiredBy} cannot approve or stage against an unattached replacement`, async (t) => {
+    let previews = 0;
+    const { ipc, factory, controls, open, call, windowEvent } = runIpc(async () => (++previews, true));
+    const event = windowEvent(open(fakeWebContents(1)));
+    const endpointId = sessionShell("native", "replaced");
+    const request = { ...runRequest, endpointId };
+    call(prepareSessionShell, event, { endpointId });
+    call(attachTerminal, event, drawerAttach({ endpointId }));
+    const old = await call(approveRun, event, request);
+    assert.equal(old.status, "approved");
+
+    if (retiredBy === "exit") factory.spawns[0].pty.emit("exit", { exitCode: 0 });
+    else call(closeTerminal, event, endpointId);
+    assert.deepEqual(call(prepareSessionShell, event, { endpointId }), { started: true });
+    // The renderer has not detached the old view or attached the replacement.
+    assert.equal(ipc.attachCount(), 1);
+    await assert.rejects(call(stageRun, event, old.approvalId), /drawer closed/);
+    await assert.rejects(call(stageRun, event, old.approvalId), /no unused operator approval/);
+
+    // Skip the rest of the production five-second startup window once the
+    // stale record has failed the first live check.
+    let now = Date.now();
+    const clock = t.mock.method(Date, "now", () => (now += 5_001));
+    try {
+      await assert.rejects(call(approveRun, event, request), /did not reach an empty prompt/);
+    } finally {
+      clock.mock.restore();
+    }
+    assert.equal(previews, 1, "the unattended replacement must not show a confirmation");
+    assert.deepEqual(controls.map(({ stages }) => stages), [[], []]);
+
+    call(attachTerminal, event, drawerAttach({ endpointId }));
+    const fresh = await call(approveRun, event, request);
+    assert.equal(fresh.status, "approved");
+    assert.deepEqual(await call(stageRun, event, fresh.approvalId), { status: "staged" });
+    assert.equal(previews, 2);
+    assert.equal(controls[0].stages.length, 0);
+    assert.equal(controls[1].stages.length, 1);
+    assert.equal(controls[1].stages[0].command, request.command);
+    assert.deepEqual(factory.spawns.map(({ writes }) => writes), [[], []]);
+  });
+}
+
+for (const changedBy of ["detach", "replace"]) {
+  test(`native confirmation is cancelled when the drawer attachment changes by ${changedBy} while it is open`, async () => {
+    let enterDialog;
+    let finishDialog;
+    const entered = new Promise((resolve) => { enterDialog = resolve; });
+    const finished = new Promise((resolve) => { finishDialog = resolve; });
+    let previews = 0;
+    const { controls, open, call, windowEvent } = runIpc(async () => {
+      if (++previews !== 1) return true;
+      enterDialog();
+      return finished;
+    });
+    const event = windowEvent(open(fakeWebContents(1)));
+    const endpointId = sessionShell("native", "dialog");
+    const request = { ...runRequest, endpointId };
+    call(prepareSessionShell, event, { endpointId });
+    const original = call(attachTerminal, event, drawerAttach({ endpointId }));
+    const pending = call(approveRun, event, request);
+    await entered;
+    if (changedBy === "detach") {
+      call(detachTerminal, event, original.attachId);
+    } else {
+      call(closeTerminal, event, endpointId);
+      call(prepareSessionShell, event, { endpointId });
+      call(attachTerminal, event, drawerAttach({ endpointId }));
+    }
+    finishDialog(true);
+    assert.deepEqual(await pending, { status: "cancelled" });
+    await assert.rejects(call(stageRun, event, "invented"), /no unused operator approval/);
+    assert.ok(controls.every(({ stages }) => stages.length === 0));
+
+    if (changedBy === "detach") call(attachTerminal, event, drawerAttach({ endpointId }));
+    const fresh = await call(approveRun, event, request);
+    assert.equal(fresh.status, "approved");
+    assert.deepEqual(await call(stageRun, event, fresh.approvalId), { status: "staged" });
+    assert.equal(controls.at(-1).stages.length, 1);
+  });
+}
+
 test("Cancel previews the exact bytes and live drawer cwd but never stages or types", async () => {
   const { factory, controls, open, call, windowEvent } = runIpc(async (sender, preview, signal) => {
     assert.equal(sender, wc);

@@ -186,6 +186,13 @@ function createTerminalPtyHost(options = {}) {
     return session ? session.control?.state() ?? "unsupported" : "starting";
   }
 
+  /** Endpoint IDs can survive a PTY exit and restart. Only the current
+   * native session can prove that an opaque attachment is still live. */
+  function hasLiveOperatorDrawerAttach(endpointId, ownerId, handle, plan) {
+    const session = operatorSession(endpointId, ownerId);
+    return Boolean(session && (!plan || plan.session === session) && session.hasAttach(handle));
+  }
+
   // Not an IPC profile. The plan stays in main and points at the exact
   // top-level prompt that reported the current directory, not the startup cwd.
   function prepareOperatorRun(input, ownerId) {
@@ -255,6 +262,7 @@ function createTerminalPtyHost(options = {}) {
     attach,
     prepareSessionShell,
     operatorDrawerState,
+    hasLiveOperatorDrawerAttach,
     prepareOperatorRun,
     stageApprovedRun,
     close,
@@ -314,31 +322,35 @@ function createSession({ endpointId, ownerId, profile, spawnPlan, control, cols,
     const attachId = attachInput.attachId || randomUUID();
     const onFrame =
       typeof attachInput.onFrame === "function" ? attachInput.onFrame : () => {};
-    attachers.set(attachId, { onFrame });
-    for (const frame of ring) onFrame({ ...frame, replay: true });
-    let detached = false;
-    return {
+    const isLive = () => !closed && attachers.get(attachId)?.handle === handle;
+    const handle = {
       attachId,
       endpointId,
       ownerId,
       write(data) {
-        if (detached || closed || typeof data !== "string") return;
+        if (!isLive() || typeof data !== "string") return;
         if (data) control?.noteInput();
         pty.write(data);
       },
       resize(nextCols, nextRows) {
-        if (detached || closed) return;
+        if (!isLive()) return;
         const safeCols = boundedGeometry(nextCols);
         const safeRows = boundedGeometry(nextRows);
         if (!safeCols || !safeRows) return;
         pty.resize(safeCols, safeRows);
       },
       detach() {
-        if (detached) return;
-        detached = true;
+        if (attachers.get(attachId)?.handle !== handle) return;
         attachers.delete(attachId);
       },
     };
+    attachers.set(attachId, { onFrame, handle });
+    for (const frame of ring) onFrame({ ...frame, replay: true });
+    return handle;
+  }
+
+  function hasAttach(handle) {
+    return !closed && Boolean(handle && attachers.get(handle.attachId)?.handle === handle);
   }
 
   function close() {
@@ -351,7 +363,7 @@ function createSession({ endpointId, ownerId, profile, spawnPlan, control, cols,
     remove();
   }
 
-  return { attach, close, ownerId, profile, control };
+  return { attach, hasAttach, close, ownerId, profile, control };
 }
 
 function isOperatorShellEndpoint(id) {

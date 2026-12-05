@@ -164,10 +164,11 @@ function createTerminalIpc(options) {
     }
   }
 
-  function hasDrawerAttach(sender, witness, endpointId) {
+  function hasDrawerAttach(sender, witness, endpointId, plan) {
     for (const entry of attaches.values()) {
       if (entry.sender === sender && entry.generation === witness.generation &&
-          entry.operatorDrawer && entry.endpointId === endpointId) return true;
+          entry.operatorDrawer && entry.endpointId === endpointId &&
+          host.hasLiveOperatorDrawerAttach(endpointId, sender.id, entry.handle, plan)) return true;
     }
     return false;
   }
@@ -266,6 +267,9 @@ function createTerminalIpc(options) {
         if (!await awaitDrawerReady(sender, witness, input?.endpointId, controller.signal)) {
           return { status: "cancelled" };
         }
+        // The readiness await yields. Recheck before capturing a preview for
+        // the live PTY, not just the endpoint string.
+        if (!hasDrawerAttach(sender, witness, input.endpointId)) return { status: "cancelled" };
         const plan = host.prepareOperatorRun(input, sender.id);
         const accepted = await options.confirmRun(sender, {
           command: plan.command,
@@ -276,7 +280,8 @@ function createTerminalIpc(options) {
           accepted !== true ||
           controller.signal.aborted ||
           admittedWitness(sender) !== witness ||
-          requireTrusted(event).witness !== witness
+          requireTrusted(event).witness !== witness ||
+          !hasDrawerAttach(sender, witness, plan.endpointId, plan)
         ) {
           return { status: "cancelled" };
         }
@@ -339,6 +344,8 @@ function createTerminalIpc(options) {
       if (!hasDrawerAttach(sender, witness, plan.endpointId)) {
         throw new TerminalAccessError("Your Shell drawer closed. Nothing was sent.");
       }
+      // Main still compares the captured plan to that current native PTY.
+      // There is no await between proving the live attachment and this call.
       return { status: await host.stageApprovedRun(plan) };
     },
     "lens:terminal-input"(event, attachId, data) {

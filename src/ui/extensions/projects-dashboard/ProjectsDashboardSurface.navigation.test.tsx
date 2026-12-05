@@ -2283,7 +2283,7 @@ describe("ProjectsDashboardSurface navigation", () => {
     });
   });
 
-  it("keeps Projects Center header free of redundant controls while preserving its queue and usage", async () => {
+  it("keeps the Projects Center queue and header controls without duplicating rail usage", async () => {
     const Surface = ProjectsDashboardSurface as React.ComponentType<any>;
     render(
       <Surface
@@ -2309,10 +2309,10 @@ describe("ProjectsDashboardSurface navigation", () => {
     expect(screen.getByRole("heading", { name: /Needs you/ })).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Projects" })).toBeTruthy();
     expect(mockUpdateParams).toHaveBeenCalledWith({}, { title: "Projects Center" });
+    // CLI Manager contributes the Usage strip to the rail footer, not this pane.
     expect(screen.queryByRole("region", { name: "Harness usage" })).toBeNull();
-    const usage = screen.getByRole("region", { name: "Usage" });
-    expect(within(usage).getByRole("button", { name: "Open usage quick view" })).toBeTruthy();
-    expect(usage.previousElementSibling?.matches(".lens-projects-home")).toBe(true);
+    expect(screen.queryByRole("region", { name: "Usage" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Open usage quick view" })).toBeNull();
     const header = screen.getByRole("heading", { name: "Projects Center" }).closest("header")!;
     expect(within(header).getByTitle("Active projects")).toBeTruthy();
     expect(within(header).queryByTitle("Projects with agents working")).toBeNull();

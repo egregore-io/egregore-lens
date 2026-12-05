@@ -508,6 +508,7 @@ const AgentMentionChip = forwardRef<HTMLElement, {
   onOpen: () => void;
   onClick?: (event: MouseEvent<HTMLElement>) => void;
   title?: string;
+  accessibleName?: string;
 }>(function AgentMentionChip({
   written,
   label,
@@ -518,6 +519,7 @@ const AgentMentionChip = forwardRef<HTMLElement, {
   onOpen,
   onClick,
   title,
+  accessibleName,
   ...rest
 }, ref) {
   const jobRoles = useJobRoles();
@@ -534,6 +536,8 @@ const AgentMentionChip = forwardRef<HTMLElement, {
       referenceKind={referenceKind}
       hasDraft={hasDraft}
       className="lens-ref-link"
+      aria-label={accessibleName}
+      data-peer-agent={accessibleName ? "true" : undefined}
       title={hoverTitle}
       onClick={(event: MouseEvent<HTMLElement>) => {
         onClick?.(event);
@@ -577,7 +581,8 @@ export function ScopedChip({
   );
   const readDraft = useCallback(() => (style === "agent" ? hasAgentPeekDraft(peekKey) : false), [peekKey, style]);
   const hasDraft = useSyncExternalStore(subscribeDraft, readDraft, readDraft);
-  const name = reference.value;
+  const qualifiedAgent = style === "agent" && entry.label.includes("@") ? entry.label : null;
+  const name = qualifiedAgent ?? reference.value;
   const label = style === "link" ? `${reference.text.slice(0, reference.text.length - reference.value.length)}${name.slice(0, 8)}` : name;
   const menu = (
     <ReferenceMenu source={source} {...(overlay ? { overlay } : {})} link={reference.text} id={style === "link" ? reference.text : reference.value}>
@@ -587,6 +592,7 @@ export function ScopedChip({
           label={label}
           name={name}
           jobRole={entry.jobRole}
+          accessibleName={qualifiedAgent ? `@${qualifiedAgent}` : undefined}
           referenceKind={reference.kind}
           hasDraft={hasDraft}
           onOpen={open}

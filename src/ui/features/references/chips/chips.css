@@ -360,6 +360,15 @@ code .lens-refchip.lens-refchip--channel .lens-refchip-mark {
   display: none;
 }
 
+/* A short peer mention needs its canonical node even in a longer code span. */
+code .lens-refchip--agent[data-peer-agent="true"] .lens-refchip-written {
+  font-size: 0;
+}
+
+code .lens-refchip--agent[data-peer-agent="true"] .lens-refchip-label {
+  display: inline;
+}
+
 code .lens-refchip .lens-refchip-mark {
   display: inline-block;
   width: auto;

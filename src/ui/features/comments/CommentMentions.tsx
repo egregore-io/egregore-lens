@@ -71,7 +71,7 @@ export const MENTION_SEND_TO_ONLY = "A mention adds the agent to Send to for thi
 
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const mentionPattern = (label: string, flags = "") =>
-  new RegExp(`(^|\\s)@${escapeRegExp(label)}(?![\\w-])`, flags);
+  new RegExp(`(^|\\s)@${escapeRegExp(label)}(?![\\w@-])`, flags);
 
 /** The @query the caret is in, if any: "@" at the start or after a space, then no space. */
 export function mentionQueryAt(text: string, caret: number): { start: number; query: string } | null {
@@ -102,7 +102,7 @@ export function mentionedIn(text: string, candidates: readonly MentionCandidate[
 
 /** The draft without "@label" (and the space after it). */
 export function withoutMention(text: string, label: string): string {
-  return text.replace(new RegExp(`(^|\\s)@${escapeRegExp(label)}(?![\\w-]) ?`, "g"), "$1");
+  return text.replace(new RegExp(`(^|\\s)@${escapeRegExp(label)}(?![\\w@-]) ?`, "g"), "$1");
 }
 
 export function mentionMatches(candidates: readonly MentionCandidate[], query: string): MentionCandidate[] {

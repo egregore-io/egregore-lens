@@ -60,7 +60,7 @@ A `contributes.referenceKinds[]` entry declares a kind of reference the plugin
 resolves in text it does not own (chats, documents):
 `{ "id", "title", "grammar", "prefix"?, "surface" }`. It is presentation only.
 
-- `grammar` is a host grammar, never a plugin pattern: `at-name` (`@name`),
+- `grammar` is a host grammar, never a plugin pattern: `at-name` (`@name` or `@name@node`),
   `hash-name` (`#name`) or `prefixed-hex` (`<prefix>` then 16 to 64 lowercase
   hex digits; `prefix` is 1 to 8 lowercase letters and `_`, and only this
   grammar takes one). One id and one grammar per kind; a grammar another

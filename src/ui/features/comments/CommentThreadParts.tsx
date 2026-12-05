@@ -431,17 +431,33 @@ function LinkedAgentsScope({ linked, children }: { linked: CommentLinkedAgents; 
   return <ReferenceScope value={value}><ProjectFleetLanes projectId={null}>{children}</ProjectFleetLanes></ReferenceScope>;
 }
 
+const CommentBodyProjectContext = createContext<string | null>(null);
+
+/** Only authored body references may look up peers of the thread's exact project. */
+function CommentBodyMarkdown({ content }: { content: string }) {
+  const scope = useReferenceScope();
+  const projectId = useContext(CommentBodyProjectContext);
+  const bodyScope = useMemo(() => projectId && scope?.projectId === projectId && !scope.gateway
+    ? { ...scope, allowPeerAgentLookup: true }
+    : scope, [projectId, scope]);
+  const markdown = <AuthoredMarkdown content={content} allowBreakTags />;
+  return bodyScope === scope ? markdown : <ReferenceScope value={bodyScope}>{markdown}</ReferenceScope>;
+}
+
 /** Stored threads keep their original project even when the selected workspace changes. */
 export function CommentThreadScope({ thread, children }: { thread: CommentThreadView; children: ReactNode }) {
   const inherited = useReferenceScope();
   const linked = useContext(CommentLinkedAgentsContext);
+  const bodyScopedChildren = (
+    <CommentBodyProjectContext.Provider value={thread.projectId ?? null}>{children}</CommentBodyProjectContext.Provider>
+  );
   if (!thread.projectId && !inherited && linked?.agents.length) {
-    return <LinkedAgentsScope linked={linked}>{children}</LinkedAgentsScope>;
+    return <LinkedAgentsScope linked={linked}>{bodyScopedChildren}</LinkedAgentsScope>;
   }
   if (!thread.projectId || (inherited?.projectId === thread.projectId && !inherited.gateway)) {
-    return <ProjectFleetLanes projectId={thread.projectId ?? null}>{children}</ProjectFleetLanes>;
+    return <ProjectFleetLanes projectId={thread.projectId ?? null}>{bodyScopedChildren}</ProjectFleetLanes>;
   }
-  return <ProjectReferenceScope projectId={thread.projectId}>{children}</ProjectReferenceScope>;
+  return <ProjectReferenceScope projectId={thread.projectId}>{bodyScopedChildren}</ProjectReferenceScope>;
 }
 
 type AuthorEvidence = Pick<CommentEntryView, "createdAt" | "provenance">;
@@ -610,7 +626,7 @@ export function CommentEntryRow({
         </span>
       </div>
       <div className="lens-comments-body lens-comments-markdown markdown-body">
-        <AuthoredMarkdown content={entry.body} allowBreakTags />
+        <CommentBodyMarkdown content={entry.body} />
       </div>
       {entry.provenance === "local" ? (delivery ?? <CommentDeliveryNote entry={entry} />) : null}
     </li>
@@ -1381,7 +1397,7 @@ export function CommentCardEntry({ entry, delivery }: { entry: CommentEntryView;
           }}
         >
           <div ref={content}>
-            <AuthoredMarkdown content={entry.body} allowBreakTags />
+            <CommentBodyMarkdown content={entry.body} />
           </div>
         </div>
         {long && !all ? (

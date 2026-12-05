@@ -133,6 +133,8 @@ describe("mention text helpers", () => {
     const candidates = [TRISHA, BOB].map((t) => ({ key: t.linkId, label: t.label, seed: t.recipient.targetId, pm: false, projectId: "p1" }));
     expect(mentionedIn("cc @bob and @trishaX", candidates).map((c) => c.label)).toEqual(["bob"]);
     expect(withoutMention("cc @bob please", "bob")).toBe("cc please");
+    expect(mentionedIn("cc @bob@agent-box", candidates)).toEqual([]);
+    expect(withoutMention("cc @bob@agent-box please", "bob")).toBe("cc @bob@agent-box please");
   });
 });
 
@@ -214,6 +216,18 @@ describe("a mention never notifies on its own (ruling 4)", () => {
     expect(screen.queryByRole("group", { name: "Mentions" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Send to bob" })).toBeNull();
   });
+  it("qualifying a picked local mention drops the mention-only local recipient", async () => {
+    await savedThread(TRISHA, BOB);
+    card(delivery());
+    const field = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Comment on TH-1" });
+    type(field, "ping @bo");
+    fireEvent.keyDown(field, { key: "Enter" });
+    expect(screen.getByRole("button", { name: "Send to bob" })).toBeTruthy();
+    type(field, "ping @bob@agent-box");
+    expect(screen.queryByRole("group", { name: "Mentions" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Send to bob" })).toBeNull();
+  });
+
   it("a recipient ticked by hand stays in Send to when its mention is edited out", async () => {
     await savedThread(TRISHA, BOB);
     card(delivery());

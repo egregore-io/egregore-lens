@@ -254,6 +254,9 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
   strict `status.memory` (`process_tree_rss` available / bounded unavailable,
   never fabricated).
 
+- T-1033 — [Agent reference chips](./agent-peek-chat.md) resolve exact peer
+  `@name@node` and unique short names in Lens chat and project comment bodies.
+  Chips show the node and open the exact peer chat without changing comment delivery.
 - 2026-11-30 — T-481 / T-510 / T-613: [Agent & channel peek cards](./agent-peek-chat.md) updates `@agent`/`#channel` chips so click always navigates directly while hover opens the full interactive peek, renders `<HarnessIcon />` instead of a text harness word in the peek header, reuses `queueProjection` / exact submission identity so agent replies and active or native-queued pending sends are never dropped; T-510 renders the `340px` structured task pop-out card on ticket click outside Action Board (with `ticketBrief` dated-heading parsing, latest non-status update summary, and cold-load focus onto `"Go to Action Board"` without stealing focus); T-613 keeps the collapsed `46px` left-rail spine visible with unclipped `<`/`>` navigation controls and disables/refuses left-rail toggles during locked Settings/Coding Mode takeovers ([titlebar-chip.md](./titlebar-chip.md)).
 
 - 2026-11-30 — T-594 updates [L7 I2](./overlay-host.md#3-invariants-testable-statements--each-becomes-a-conformance-test):

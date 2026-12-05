@@ -22,6 +22,8 @@ const MAX_GEOMETRY = 1000;
 const USER_SHELL_PROFILE = "user-shell";
 const USER_SHELL_IMPORT_PROFILE = "user-shell-import";
 const OPERATOR_RUN_PREFIX = "local-run:";
+const SESSION_SHELL_PREFIX = "local-session-shell:";
+const MAX_SESSION_SHELL_ID = 4096;
 const DRAWER_RUN_DIALECTS = new Set(["bash", "zsh", "sh", "shell"]);
 
 /** Names copied from Lens main's desktop environment into shell B (T-975 §5, D3). */
@@ -90,11 +92,20 @@ function createTerminalPtyHost(options = {}) {
     if (endpointId.startsWith(OPERATOR_RUN_PREFIX)) {
       throw new TerminalAccessError("This old Run pane is retired. Open your Shell drawer instead.");
     }
+    const sessionShell = endpointId.startsWith(SESSION_SHELL_PREFIX);
+    if (sessionShell && (
+      input.endpointId !== endpointId || !isSessionShellEndpoint(endpointId) || input.operatorDrawer !== true
+    )) {
+      // Do not let an unmarked or ambiguous attachment claim a session drawer's key.
+      throw new TerminalAccessError("This endpoint requires an exact session Shell drawer binding.");
+    }
     // Every attach, warm or cold, must name a supported profile before any handle or replay.
     const profile = assertSupportedProfile(input?.profile);
     let session = sessions.get(endpointId);
     if (session && session.ownerId !== ownerId) {
-      throw new TerminalAccessError(`Terminal endpoint belongs to another window: ${endpointId}`);
+      throw new TerminalAccessError(sessionShell
+        ? "Terminal endpoint belongs to another window."
+        : `Terminal endpoint belongs to another window: ${endpointId}`);
     }
     if (session && session.profile !== profile) {
       throw new TerminalAccessError(`Terminal endpoint was opened with another profile: ${endpointId}`);
@@ -103,7 +114,7 @@ function createTerminalPtyHost(options = {}) {
       const spawnPlan = resolveProfile(profile, input, system);
       const drawer =
         input?.operatorDrawer === true &&
-        isOperatorShellEndpoint(endpointId) &&
+        (sessionShell || isLegacyOperatorShellEndpoint(endpointId)) &&
         path.basename(spawnPlan.env.SHELL) === "zsh";
       const control = drawer ? createDrawerControl(spawnPlan) : null;
       try {
@@ -133,7 +144,7 @@ function createTerminalPtyHost(options = {}) {
 
   function operatorSession(endpointId, ownerId) {
     const id = normalizeEndpointId(endpointId);
-    if (!isOperatorShellEndpoint(id)) {
+    if (!isOperatorShellEndpoint(id) || (id.startsWith(SESSION_SHELL_PREFIX) && endpointId !== id)) {
       throw new TerminalAccessError("Run is limited to your local Shell drawer.");
     }
     const session = sessions.get(id);
@@ -316,7 +327,27 @@ function createSession({ endpointId, ownerId, profile, spawnPlan, control, cols,
 }
 
 function isOperatorShellEndpoint(id) {
+  return isLegacyOperatorShellEndpoint(id) || isSessionShellEndpoint(id);
+}
+
+function isLegacyOperatorShellEndpoint(id) {
   return id === "local-shell" || id.startsWith("local-shell:");
+}
+
+function isSessionShellEndpoint(id) {
+  if (!id.startsWith(SESSION_SHELL_PREFIX) || id.length > MAX_SESSION_SHELL_ID) return false;
+  const encoded = id.slice(SESSION_SHELL_PREFIX.length);
+  try {
+    const tuple = JSON.parse(decodeURIComponent(encoded));
+    const isId = (value) => typeof value === "string" && value !== "" && value === value.trim() &&
+      !/[\p{Cc}\p{Cs}]/u.test(value);
+    if (!Array.isArray(tuple) || encodeURIComponent(JSON.stringify(tuple)) !== encoded) return false;
+    if (tuple[0] === "native") return tuple.length === 2 && isId(tuple[1]);
+    return tuple[0] === "linked" && tuple.length === 5 &&
+      isId(tuple[1]) && (tuple[2] === "" || isId(tuple[2])) && isId(tuple[3]) && isId(tuple[4]);
+  } catch {
+    return false;
+  }
 }
 
 // ---------------------------------------------------------------------------------------

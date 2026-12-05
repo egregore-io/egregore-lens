@@ -8,6 +8,7 @@ import type {
 export const LOCAL_ELECTRON_TERMINAL_PROVIDER_ID = "lens.plugins.local.terminal";
 const TERMINAL_FRAME_EVENT = "terminal:frame";
 const OPERATOR_RUN_ENDPOINT_PREFIX = "local-run:";
+const SESSION_SHELL_ENDPOINT_PREFIX = "local-session-shell:";
 
 type TerminalFrame = {
   attachId: string;
@@ -45,9 +46,12 @@ export function createElectronTerminalProvider(): TerminalProvider {
       }
       const metadata = terminalMetadata(endpoint.metadata);
       const cwd = terminalCwd(metadata);
+      // Main validates session keys in the reserved namespace. Unlike the legacy
+      // project Shell key, they identify a prompt independently of its startup folder.
       const operatorDrawer =
         endpoint.providerId === LOCAL_ELECTRON_TERMINAL_PROVIDER_ID &&
-        endpoint.endpointId === (cwd ? `local-shell:${cwd}` : "local-shell") &&
+        (endpoint.endpointId === (cwd ? `local-shell:${cwd}` : "local-shell") ||
+          endpoint.endpointId.startsWith(SESSION_SHELL_ENDPOINT_PREFIX)) &&
         metadata?.operatorDrawer === true;
       const { attachId } = await bridge.terminalAttach({
         endpointId: endpoint.endpointId,

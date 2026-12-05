@@ -109,6 +109,25 @@ describe("electronTerminalProvider", () => {
     expect(connection.start).toBeUndefined();
   });
 
+  it("keeps the session key apart from cwd when reattaching a marked operator drawer", async () => {
+    const { bridge } = installElectronBridge();
+    const endpointId = `local-session-shell:${encodeURIComponent(JSON.stringify(["native", "session-a"]))}`;
+    const provider = createElectronTerminalProvider();
+    for (const cwd of ["/first-project", "/different-project"]) {
+      const connection = await provider.connect({
+        endpointId,
+        providerId: LOCAL_ELECTRON_TERMINAL_PROVIDER_ID,
+        metadata: { cwd, operatorDrawer: true },
+      });
+      expect(connection.onExit).toBeTypeOf("function");
+      await connection.close();
+    }
+    expect(bridge.terminalAttach.mock.calls).toEqual([
+      [{ endpointId, profile: "user-shell", cwd: "/first-project", operatorDrawer: true }],
+      [{ endpointId, profile: "user-shell", cwd: "/different-project", operatorDrawer: true }],
+    ]);
+  });
+
   it("fails visibly for a restored old Run endpoint, before opening any terminal", async () => {
     const { bridge } = installElectronBridge();
     await expect(createElectronTerminalProvider().connect({

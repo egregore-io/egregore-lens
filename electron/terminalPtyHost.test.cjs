@@ -182,6 +182,73 @@ const runRequest = { endpointId: drawerEndpoint, language: "bash", command: "pri
 const drawerAttach = (extra = {}) => ({
   endpointId: drawerEndpoint, profile: "user-shell", operatorDrawer: true, ...extra,
 });
+const sessionShell = (...identity) => `local-session-shell:${encodeURIComponent(JSON.stringify(identity))}`;
+
+test("session Shells isolate prompt approvals and PTYs even when launched in the same project", async () => {
+  const previews = [];
+  const { factory, controls, open, call, windowEvent } = runIpc(async (_sender, preview) => {
+    previews.push(preview);
+    return true;
+  });
+  const window = open(fakeWebContents(1));
+  const event = windowEvent(window);
+  const cwd = path.join(home, "Projects", "acme");
+  const a = sessionShell("linked", "http://gateway:7331", "", "agent", "A");
+  const b = sessionShell("linked", "http://gateway:7331", "", "agent", "B");
+  const first = call(attachTerminal, event, drawerAttach({ endpointId: a, cwd }));
+  const abandoned = await call(approveRun, event, { ...runRequest, endpointId: a });
+  call(detachTerminal, event, first.attachId);
+  const second = call(attachTerminal, event, drawerAttach({ endpointId: b, cwd }));
+  await assert.rejects(call(stageRun, event, abandoned.approvalId), /drawer closed/);
+  assert.deepEqual(controls.map((control) => control.stages), [[], []]);
+  assert.deepEqual(factory.spawns.map((spawn) => spawn.options.cwd), [cwd, cwd]);
+
+  const approvalB = await call(approveRun, event, { ...runRequest, endpointId: b, command: "echo B" });
+  assert.deepEqual(await call(stageRun, event, approvalB.approvalId), { status: "staged" });
+  call(inputTerminal, event, second.attachId, "\r");
+  call(detachTerminal, event, second.attachId);
+
+  // The selected project can change without replacing this user's existing prompt.
+  const returned = call(attachTerminal, event, drawerAttach({ endpointId: a, cwd: home }));
+  const approvalA = await call(approveRun, event, { ...runRequest, endpointId: a, command: "echo A" });
+  assert.deepEqual(await call(stageRun, event, approvalA.approvalId), { status: "staged" });
+  call(inputTerminal, event, returned.attachId, "\r");
+  assert.deepEqual(controls.map((control) => control.stages.map((entry) => entry.command)), [["echo A"], ["echo B"]]);
+  assert.deepEqual(factory.spawns.map((spawn) => spawn.writes), [["\r"], ["\r"]]);
+  assert.deepEqual(factory.spawns.map((spawn) => [spawn.options.cwd, spawn.killed]), [[cwd, false], [cwd, false]]);
+  assert.deepEqual(previews.map((preview) => preview.cwd), [cwd, cwd, cwd]);
+
+  const other = windowEvent(open(fakeWebContents(2)));
+  assert.throws(() => call(attachTerminal, other, drawerAttach({ endpointId: a, cwd })), /belongs to another window/);
+});
+
+test("a session Shell key is reserved for exact, explicitly marked drawer attachments", async () => {
+  const { factory, controls, open, call, windowEvent } = runIpc(() => assert.fail("unexpected confirmation"));
+  const event = windowEvent(open(fakeWebContents(1)));
+  const valid = sessionShell("native", "session/A:α");
+  for (const endpointId of [
+    "local-session-shell:%ZZ",
+    "local-session-shell:[\"native\",\"sess-a\"]",
+    ` ${valid}`,
+    valid.replace("%5B", "%5b"),
+    sessionShell("native", ""),
+    sessionShell("native", "a", "b"),
+    sessionShell("native", "a".repeat(4096)),
+    sessionShell("linked", "gateway", null, "agent", "session"),
+    sessionShell("linked", "gateway", "", "", "session"),
+  ]) {
+    assert.throws(() => call(attachTerminal, event, drawerAttach({ endpointId })), /exact session Shell drawer/);
+    await assert.rejects(call(approveRun, event, { ...runRequest, endpointId }), /limited to your local Shell drawer/);
+  }
+  assert.throws(
+    () => call(attachTerminal, event, drawerAttach({ endpointId: valid, operatorDrawer: false })),
+    /exact session Shell drawer/,
+  );
+  assert.equal(factory.spawns.length, 0);
+  call(attachTerminal, event, drawerAttach({ endpointId: valid }));
+  assert.equal(factory.spawns.length, 1);
+  assert.equal(controls.length, 1);
+});
 
 test("Cancel previews the exact bytes and live drawer cwd but never stages or types", async () => {
   const { factory, controls, open, call, windowEvent } = runIpc(async (sender, preview, signal) => {

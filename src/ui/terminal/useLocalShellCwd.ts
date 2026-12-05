@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import { useLensRuntimeOptional } from "@/runtime";
 import type { SessionMeta } from "@/runtime/types/sessions";
@@ -48,6 +48,12 @@ export type LocalShellCwd =
   | Readonly<{ status: "ready"; cwd: string | null }>;
 
 export const LOCAL_SHELL_CWD_PENDING_REASON = "Finding the project folder…";
+export const LOCAL_SHELL_CWD_FAILED_REASON = "Could not read the project folder.";
+
+export type OperatorShellCwd =
+  | Readonly<{ status: "pending" }>
+  | Readonly<{ status: "failed"; retry(): void }>
+  | Readonly<{ status: "ready"; cwd: string | null; isCurrent(): boolean }>;
 
 type ShellCwdVisit = Readonly<{
   projectId: string | null;
@@ -55,8 +61,11 @@ type ShellCwdVisit = Readonly<{
   generation: number;
 }>;
 
-const PENDING: LocalShellCwd = Object.freeze({ status: "pending" });
+const PENDING = Object.freeze({ status: "pending" as const });
 const HOME: LocalShellCwd = Object.freeze({ status: "ready", cwd: null });
+type ShellCwdResult =
+  | { status: "ready"; cwd: string | null }
+  | { status: "failed" };
 
 /**
  * The folder the user's own Shell starts in: the active project's folder, picked by the same
@@ -73,12 +82,36 @@ export function useLocalShellCwdFor(
   layout: { state?: LayoutPort["state"] } | null,
   sourceProjectId?: string | null,
 ): LocalShellCwd {
+  const result = useShellCwdFor(layout, sourceProjectId, false);
+  return useMemo<LocalShellCwd>(() => result.status === "pending" ? PENDING
+    : result.status === "ready" && result.cwd ? { status: "ready", cwd: result.cwd }
+    : HOME, [result]);
+}
+
+/** Run cannot guess home when a source project has an unreadable folder. */
+export function useOperatorShellCwd(
+  layout: { state?: LayoutPort["state"] } | null,
+  sourceProjectId?: string | null,
+): OperatorShellCwd {
+  return useShellCwdFor(layout, sourceProjectId, true);
+}
+
+function useShellCwdFor(
+  layout: { state?: LayoutPort["state"] } | null,
+  sourceProjectId: string | null | undefined,
+  requireProjectProof: boolean,
+): OperatorShellCwd {
   const activeProjectId = useActiveShellProjectId(layout);
   const projectId = sourceProjectId === undefined ? activeProjectId : sourceProjectId;
   const runtime = useLensRuntimeOptional();
   // Bumped when the backend reports this project changed: the folder is read again, and the
   // shell's cwd is pending until that read settles (never a detached folder).
-  const [generation, setGeneration] = useState(0);
+  const generationRef = useRef(0);
+  const [, setGeneration] = useState(0);
+  const refresh = useCallback(() => {
+    setGeneration(++generationRef.current);
+  }, []);
+  const generation = generationRef.current;
   // The visit: one continuous stay on one project, with one runtime, at one refresh token. Any
   // change — switching A→B→A, a new runtime, a refresh — starts a NEW visit, and a folder read
   // settled for an earlier visit is never used (it may name a folder since detached).
@@ -94,8 +127,11 @@ export function useLocalShellCwdFor(
   }
   const visit = visitRef.current!;
   const [resolved, setResolved] = useState<
-    { visit: ShellCwdVisit; cwd: string | null } | null
+    { visit: ShellCwdVisit; result: ShellCwdResult } | null
   >(null);
+  const isCurrent = useCallback(() =>
+    visitRef.current === visit && generationRef.current === visit.generation, [visit]);
+  const retry = useCallback(() => { if (isCurrent()) refresh(); }, [isCurrent, refresh]);
 
   useEffect(() => {
     if (!projectId) return undefined;
@@ -104,39 +140,47 @@ export function useLocalShellCwdFor(
       const id =
         detail && typeof detail === "object" ? (detail as { id?: unknown }).id : undefined;
       if (typeof id === "string" && id !== projectId) return;
-      setGeneration((value) => value + 1);
+      refresh();
     };
     window.addEventListener(LENS_PROJECTS_REFRESH_EVENT, onChanged);
     return () => window.removeEventListener(LENS_PROJECTS_REFRESH_EVENT, onChanged);
-  }, [projectId]);
+  }, [projectId, refresh]);
 
   useEffect(() => {
     const { projectId: visitProjectId, runtime: visitRuntime } = visit;
     if (!visitProjectId || !visitRuntime) return undefined;
     let cancelled = false;
-    const settle = (cwd: string | null) => {
-      if (cancelled) return;
-      setResolved({ visit, cwd });
+    const settle = (result: ShellCwdResult) => {
+      if (cancelled || !isCurrent()) return;
+      setResolved({ visit, result });
     };
     Promise.resolve()
       .then(() => visitRuntime.projects.get(visitProjectId))
-      .then(
-        (detail) => {
-          const resource = defaultCodingRepoResource(detail?.resources ?? []);
-          settle(codingResourcePath(resource) || null);
-        },
-        () => settle(null),
-      );
+      .then((detail) => {
+        if (requireProjectProof && (detail?.project?.id !== visitProjectId ||
+            !Array.isArray(detail?.resources))) {
+          settle({ status: "failed" });
+          return;
+        }
+        const resource = defaultCodingRepoResource(detail?.resources ?? []);
+        const cwd = codingResourcePath(resource);
+        if (requireProjectProof && resource && !cwd) {
+          settle({ status: "failed" });
+          return;
+        }
+        settle({ status: "ready", cwd: cwd || null });
+      })
+      .catch(() => settle({ status: "failed" }));
     return () => {
       cancelled = true;
     };
-  }, [visit]);
+  }, [isCurrent, requireProjectProof, visit]);
 
-  return useMemo<LocalShellCwd>(() => {
-    if (!visit.projectId) return HOME;
-    // No runtime to read the project with: nothing will ever settle, so use home.
-    if (!visit.runtime) return HOME;
+  return useMemo<OperatorShellCwd>(() => {
+    if (!visit.projectId) return { status: "ready", cwd: null, isCurrent };
+    if (!visit.runtime) return { status: "failed", retry };
     if (resolved?.visit !== visit) return PENDING;
-    return resolved.cwd ? { status: "ready", cwd: resolved.cwd } : HOME;
-  }, [resolved, visit]);
+    if (resolved.result.status === "failed") return { status: "failed", retry };
+    return { ...resolved.result, isCurrent };
+  }, [isCurrent, resolved, retry, visit]);
 }

@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SurfaceInstance } from "@/ui/workbench/protocol";
 import { useSessionStore as useSessionSliceStore } from "@/stores/session/store/sessionStore";
 import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
-import { useLocalShellCwd } from "./useLocalShellCwd";
+import { useLocalShellCwd, useOperatorShellCwd } from "./useLocalShellCwd";
 
 const mocks = vi.hoisted(() => {
   const getProject = vi.fn();
@@ -227,5 +227,50 @@ describe("T-970 useLocalShellCwd", () => {
     expect(failed.result.current).toEqual(pending);
     await waitFor(() => expect(failed.result.current).toEqual(ready(null)));
     expect(mocks.getProject).toHaveBeenCalledTimes(2);
+  });
+
+  it("Run cannot arm on a failed or unproved project read, but can retry for the exact folder", async () => {
+    mocks.getProject.mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce({ project: { id: "different-project" }, resources: [] })
+      .mockResolvedValueOnce({
+        project: { id: "p1" }, resources: [resource("repo", "/home/u/Projects/proved")],
+      });
+    const { result } = renderHook(() => useOperatorShellCwd(null, "p1"));
+    expect(result.current).toEqual(pending);
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await waitFor(() => expect(result.current.status).toBe("failed"));
+      if (result.current.status !== "failed") throw new Error("Expected retryable project read failure");
+      act(result.current.retry);
+      expect(result.current).toEqual(pending);
+    }
+    await waitFor(() => expect(result.current).toMatchObject(ready("/home/u/Projects/proved")));
+    expect(mocks.getProject.mock.calls).toEqual([["p1"], ["p1"], ["p1"]]);
+  });
+
+  it("only an explicit projectless scope or a proved project with no folder admits home", async () => {
+    const projectless = renderHook(() => useOperatorShellCwd(null, null));
+    expect(projectless.result.current).toMatchObject(ready(null));
+    expect(mocks.getProject).not.toHaveBeenCalled();
+    mocks.getProject.mockResolvedValueOnce({ project: { id: "p1" }, resources: [] });
+    const empty = renderHook(() => useOperatorShellCwd(null, "p1"));
+    expect(empty.result.current).toEqual(pending);
+    await waitFor(() => expect(empty.result.current).toMatchObject(ready(null)));
+  });
+
+  it("a rendered Run folder proof is retired at the project event, before repaint", async () => {
+    mocks.getProject.mockResolvedValueOnce({
+      project: { id: "p1" }, resources: [resource("old", "/home/u/Projects/old")],
+    });
+    const { result } = renderHook(() => useOperatorShellCwd(null, "p1"));
+    await waitFor(() => expect(result.current).toMatchObject(ready("/home/u/Projects/old")));
+    const old = result.current;
+    if (old.status !== "ready") throw new Error("Expected live folder proof");
+    expect(old.isCurrent()).toBe(true);
+    mocks.getProject.mockReturnValueOnce(new Promise(() => {}));
+    act(() => {
+      window.dispatchEvent(new CustomEvent(LENS_PROJECTS_REFRESH_EVENT, { detail: { id: "p1" } }));
+      expect(old.isCurrent()).toBe(false);
+    });
+    expect(result.current).toEqual(pending);
   });
 });

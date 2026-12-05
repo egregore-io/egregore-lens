@@ -130,9 +130,11 @@ describe("useEgregoreSessionChatPane", () => {
     type Roster = Awaited<ReturnType<LensRuntimeContract["sessions"]["list"]>>;
     const first = deferred<Roster>();
     const second = deferred<Roster>();
+    const preReassignment = deferred<Roster>();
     const reassigned = deferred<Roster>();
     const list = vi.fn<() => Promise<Roster>>()
       .mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+      .mockReturnValueOnce(preReassignment.promise)
       .mockReturnValueOnce(reassigned.promise);
     type ProjectEvent = (payload: { session_id: string; session_project_set: boolean }) => void;
     let onProjectEvent!: ProjectEvent;
@@ -184,12 +186,29 @@ describe("useEgregoreSessionChatPane", () => {
 
     act(() => onProjectEvent({ session_id: "bound-before", session_project_set: true }));
     expect(list).toHaveBeenCalledTimes(2);
-    act(() => onProjectEvent({ session_id: "bound-after", session_project_set: true }));
+    act(() => window.dispatchEvent(new CustomEvent("lens:sessions-refresh", { detail: { id: "bound-after" } })));
+    expect(list).toHaveBeenCalledTimes(3);
+    const oldProof = result.current.core.identity.operatorSession;
+    if (oldProof?.kind !== "native") throw new Error("Expected native project proof");
+    expect(oldProof.projectIsCurrent?.()).toBe(true);
+    act(() => {
+      onProjectEvent({ session_id: "bound-after", session_project_set: true });
+      expect(oldProof.projectIsCurrent?.()).toBe(false);
+    });
+    expect(list).toHaveBeenCalledTimes(4);
+    expect(result.current.core.identity.projectId).toBeUndefined();
+    await act(async () => preReassignment.resolve({
+      sessions: [row("bound-after", "retired-project")], current_session_id: null,
+    }));
     expect(result.current.core.identity.projectId).toBeUndefined();
     await act(async () => reassigned.resolve({
       sessions: [row("bound-after", "reassigned-project")], current_session_id: null,
     }));
     expect(result.current.core.identity.projectId).toBe("reassigned-project");
+    const newProof = result.current.core.identity.operatorSession;
+    if (newProof?.kind !== "native") throw new Error("Expected native project proof");
+    expect(newProof.projectIsCurrent?.()).toBe(true);
+    expect(oldProof.projectIsCurrent?.()).toBe(false);
   });
 
   it("does not publish a retired native transcript into another bound Shell's chat", async () => {

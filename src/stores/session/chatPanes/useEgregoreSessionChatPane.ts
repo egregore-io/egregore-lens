@@ -76,6 +76,13 @@ type SessionProjectPayload = {
   session_project_set?: boolean;
 };
 
+type OperatorProjectWitness = Readonly<{
+  runtime: ReturnType<typeof useLensRuntimeOptional>;
+  visitEpoch: number;
+  projectEpoch: number;
+  projectId: string | null;
+}>;
+
 const LENS_SESSIONS_REFRESH_EVENT = "lens:sessions-refresh";
 
 export function useEgregoreSessionChatPane(options: {
@@ -142,12 +149,15 @@ export function useEgregoreSessionChatPane(options: {
   const [rosterRead, setRosterRead] = useState<{
     runtime: typeof runtime;
     meta: SessionMeta;
+    operatorProject: OperatorProjectWitness;
   } | null>(null);
   // Retargeting the pane must not briefly give a new session its previous
   // tenant's project before the roster effect resets.
-  const exactSessionMeta = rosterRead && rosterRead.runtime === runtime && rosterRead.meta.id === sessionId
-    ? rosterRead.meta
+  const exactRosterRead = rosterRead && rosterRead.runtime === runtime && rosterRead.meta.id === sessionId
+    ? rosterRead
     : null;
+  const exactSessionMeta = exactRosterRead?.meta ?? null;
+  const operatorProject = exactRosterRead?.operatorProject;
   const activeSessionMeta = agentId ? null : exactSessionMeta;
   const [bootError, setBootError] = useState<string | null>(null);
   const activeSessionIdRef = useRef<string | null>(sessionId);
@@ -160,6 +170,8 @@ export function useEgregoreSessionChatPane(options: {
   const liveEpochRef = useRef(0);
   const rosterSeqRef = useRef(0);
   const latestPublishedRosterSeqRef = useRef(0);
+  const projectEpochRef = useRef(0);
+  const operatorProjectRef = useRef<OperatorProjectWitness | null>(null);
   const lastPublishedRunningRosterSeqRef = useRef(0);
   const hasAuthoritativeRunningRef = useRef(false);
   const allControlRequests = useControlRequests();
@@ -169,6 +181,9 @@ export function useEgregoreSessionChatPane(options: {
     activeAgentIdRef.current === agentId &&
     activeRuntimeRef.current === runtime,
   [agentId, runtime, sessionId]);
+  const operatorProjectIsCurrent = useMemo(() => operatorProject
+    ? () => operatorProjectRef.current === operatorProject && ownsVisit(operatorProject.visitEpoch)
+    : undefined, [operatorProject, ownsVisit]);
 
   const refresh = useCallback(async () => {
     if (!sessionId || !runtime) return null;
@@ -226,6 +241,7 @@ export function useEgregoreSessionChatPane(options: {
     latestPublishedRosterSeqRef.current = rosterSeqRef.current;
     lastPublishedRunningRosterSeqRef.current = 0;
     hasAuthoritativeRunningRef.current = false;
+    operatorProjectRef.current = null;
     setRosterRead(null);
     setInFlightState(initialRunningRef.current);
     return () => {
@@ -258,11 +274,13 @@ export function useEgregoreSessionChatPane(options: {
       if (typeof listSessions !== "function") return;
       const requestSeq = ++rosterSeqRef.current;
       const capturedLiveEpoch = liveEpochRef.current;
+      const projectEpoch = projectEpochRef.current;
       void Promise.resolve(listSessions({ fallback: false }))
         .then((result) => {
           if (
             disposed ||
-            !ownsVisit(capturedVisitEpoch)
+            !ownsVisit(capturedVisitEpoch) ||
+            projectEpoch !== projectEpochRef.current
           ) {
             return;
           }
@@ -273,7 +291,20 @@ export function useEgregoreSessionChatPane(options: {
             result?.sessions?.find((session) => session.id === sessionId) ??
             null;
           latestPublishedRosterSeqRef.current = requestSeq;
-          setRosterRead(matched ? { runtime, meta: matched } : null);
+          if (matched) {
+            const projectId = matched.project_id ?? null;
+            const previous = operatorProjectRef.current;
+            const operatorProject = previous && previous.runtime === runtime &&
+              previous.visitEpoch === capturedVisitEpoch && previous.projectEpoch === projectEpoch &&
+              previous.projectId === projectId
+              ? previous
+              : { runtime, visitEpoch: capturedVisitEpoch, projectEpoch, projectId };
+            operatorProjectRef.current = operatorProject;
+            setRosterRead({ runtime, meta: matched, operatorProject });
+          } else {
+            operatorProjectRef.current = null;
+            setRosterRead(null);
+          }
           if (
             !agentId &&
             liveEpochRef.current === capturedLiveEpoch &&
@@ -336,6 +367,10 @@ export function useEgregoreSessionChatPane(options: {
       keepSubscription(subscribe<SessionProjectPayload>("projects_changed", (payload) => {
         if (disposed || !ownsVisit(capturedVisitEpoch) ||
             payload?.session_project_set !== true || payload.session_id !== sessionId) return;
+        // A pre-event request can settle before this repaint or the new read.
+        // Retire its generation and any already rendered Run proof now.
+        projectEpochRef.current += 1;
+        operatorProjectRef.current = null;
         setRosterRead(null);
         syncFromSessionList();
       }));
@@ -543,7 +578,9 @@ export function useEgregoreSessionChatPane(options: {
             agentId,
             surfaceId: options.paneId,
             ...(sessionId ? {
-              operatorSession: { kind: "native", sessionId } as const,
+              operatorSession: operatorProjectIsCurrent
+                ? { kind: "native", sessionId, projectIsCurrent: operatorProjectIsCurrent } as const
+                : { kind: "native", sessionId } as const,
               // Omit while the exact session is unread. A confirmed null
               // explicitly means home, not the unrelated active project.
               ...(exactSessionMeta ? { projectId: exactSessionMeta.project_id ?? null } : {}),
@@ -623,6 +660,7 @@ export function useEgregoreSessionChatPane(options: {
       bootError,
       exactSessionMeta,
       exactSessionControlRequests,
+      operatorProjectIsCurrent,
       inFlight,
       agentId,
       messages,

@@ -57,6 +57,7 @@ function session(id: string, project_id: string): SessionMeta {
 
 function folder(project_id: string, path: string) {
   return {
+    project: { id: project_id },
     resources: [{
       id: path, project_id, kind: "folder", role: "source", trust_level: "trusted",
       label: path, path, uri: `file://${path}`, metadata: {}, created_at: 0, updated_at: 0,

@@ -196,13 +196,27 @@ function sendButton(scope: ReturnType<typeof within> | typeof screen = screen): 
   return scope.getByRole("button", { name: "Send" }) as HTMLButtonElement;
 }
 
+const browserTimeouts = new Set<number>();
+
 beforeEach(() => {
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  const browser: Window = window;
+  const setTimeout = browser.setTimeout.bind(browser);
+  vi.spyOn(browser, "setTimeout").mockImplementation((...args) => {
+    const id = setTimeout(...args);
+    browserTimeouts.add(id);
+    return id;
+  });
 });
 
 afterEach(() => {
   cleanup();
   plugin.deactivate?.();
+  // TanStack removes its scroll listener on unmount but leaves the trailing
+  // scroll-idle timeout queued. Keep real timers while mounted, then cancel
+  // this fixture's timers before the jsdom window goes away.
+  for (const id of browserTimeouts) window.clearTimeout(id);
+  browserTimeouts.clear();
   vi.unstubAllGlobals();
   // Each test's spy on the store starts empty: a spy left from an earlier
   // test would hand its store to a later test's `refresh.mock.contexts[0]`.

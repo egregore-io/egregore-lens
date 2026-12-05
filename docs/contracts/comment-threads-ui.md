@@ -473,8 +473,10 @@ Behaviour (`CommentThreads`, `useCommentThreads.deliver`; each line tested):
      - Project comment bodies may link to a peer agent on that project's
        bound Gateway (T-1033). This is a read-only reference lookup with
        exact chat navigation, not a mention pick or a membership change.
-       Qualifying an existing picked local mention with a peer node drops
-       any mention-only local recipient. Explicit audience picks are unchanged.
+       Editing a picked local mention into a qualified or dotted name
+       drops its mention-only recipient. Detection and removal use the same
+       whole-token boundary, so a final period is punctuation and an
+       extended name is a different token. Explicit audience picks stay unchanged.
      - A thread with no project reads its @mentions against the panel's
        linked agent links only (all of one project, filtered to the delivery
        targets' exact identities): a linked agent is the chat's agent chip

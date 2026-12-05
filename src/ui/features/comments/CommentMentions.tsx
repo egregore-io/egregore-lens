@@ -70,8 +70,11 @@ export const MENTION_PENDING = "Who this comment goes to is still being read";
 export const MENTION_SEND_TO_ONLY = "A mention adds the agent to Send to for this comment, and to the thread when they are not on it.";
 
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-const mentionPattern = (label: string, flags = "") =>
-  new RegExp(`(^|\\s)@${escapeRegExp(label)}(?![\\w@-])`, flags);
+// The dotted name in @bob.ops@agent-box is not a match for @bob.
+// A final period, with no name characters after it, is sentence punctuation.
+const MENTION_END = "(?![\\w@-]|\\.+[\\w@-])";
+const mentionPattern = (label: string, remove = false) =>
+  new RegExp(`(^|\\s)@${escapeRegExp(label)}${MENTION_END}${remove ? " ?" : ""}`, remove ? "g" : "");
 
 /** The @query the caret is in, if any: "@" at the start or after a space, then no space. */
 export function mentionQueryAt(text: string, caret: number): { start: number; query: string } | null {
@@ -102,7 +105,7 @@ export function mentionedIn(text: string, candidates: readonly MentionCandidate[
 
 /** The draft without "@label" (and the space after it). */
 export function withoutMention(text: string, label: string): string {
-  return text.replace(new RegExp(`(^|\\s)@${escapeRegExp(label)}(?![\\w@-]) ?`, "g"), "$1");
+  return text.replace(mentionPattern(label, true), "$1");
 }
 
 export function mentionMatches(candidates: readonly MentionCandidate[], query: string): MentionCandidate[] {

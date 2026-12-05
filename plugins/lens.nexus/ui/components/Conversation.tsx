@@ -59,7 +59,6 @@ import {
   buildNexusChatContract,
   createNexusSessionModelProfile,
   type NexusConversationRow,
-  type NexusReplyTarget,
   type NexusSurfaceRole,
 } from "../chatContract";
 import { EMPTY_SESSION_MODEL_SNAPSHOT } from "../sessionModelState";
@@ -1611,9 +1610,6 @@ function makeLiveConversation(ui: NexusUi) {
       return () =>
         window.removeEventListener("lens:session-inspect", onSessionInspect);
     }, [inspectOwnSurfaceId, mode, surfaceRole, target]);
-    const [replyTarget, setReplyTarget] = useState<NexusReplyTarget | null>(
-      null,
-    );
     const operator = ui.identityName();
     // The source visit is the store's own source epoch: the store advances it
     // in the very commit that publishes another Gateway, connection, write
@@ -2247,7 +2243,6 @@ function makeLiveConversation(ui: NexusUi) {
       setRowsGateway(null);
       setRailRowsGateway(null);
       setLoadError(null);
-      setReplyTarget(null);
     }, [bannerLaneKey, mode, target, ui]);
 
     // The project rail's unread mark (C35 rail rows): while this conversation
@@ -2385,23 +2380,6 @@ function makeLiveConversation(ui: NexusUi) {
     ]);
 
     useEffect(() => {
-      const onReply = (event: Event) => {
-        if (!(event instanceof CustomEvent) || !event.detail) return;
-        const detail = event.detail as Partial<NexusReplyTarget>;
-        if (detail.mode !== mode || detail.target !== target) return;
-        if (
-          typeof detail.messageId !== "string" ||
-          typeof detail.author !== "string"
-        ) {
-          return;
-        }
-        setReplyTarget({
-          messageId: detail.messageId,
-          author: detail.author,
-          mode,
-          target,
-        });
-      };
       const onOpenAuthor = (event: Event) => {
         if (!(event instanceof CustomEvent) || !event.detail) return;
         const name = (event.detail as { name?: unknown }).name;
@@ -2413,13 +2391,11 @@ function makeLiveConversation(ui: NexusUi) {
           }
         }
       };
-      window.addEventListener("lens:nexus-reply", onReply);
       window.addEventListener("lens:nexus-open-author", onOpenAuthor);
       return () => {
-        window.removeEventListener("lens:nexus-reply", onReply);
         window.removeEventListener("lens:nexus-open-author", onOpenAuthor);
       };
-    }, [mode, target, ui]);
+    }, [ui]);
 
     const withheldQueueMessageIds = useMemo(() => {
       const ids = new Set<string>();
@@ -2693,7 +2669,6 @@ function makeLiveConversation(ui: NexusUi) {
           // not ordinary Send delivery. Local prompt acceptance must not
           // fabricate a running native turn.
           inFlight: streamSnapshot.turnActive,
-          replyTarget,
           resolveMessage: (id) => ui.resolvedMessage(id),
           surfaceRole,
           ...(mode === "session"
@@ -3110,7 +3085,6 @@ function makeLiveConversation(ui: NexusUi) {
                           ? { gatewayUrl: answersGateway }
                           : undefined,
               );
-              setReplyTarget(null);
             } catch (error) {
               if (clientMessageId) {
                 ui.markQueueFailed(
@@ -3160,7 +3134,6 @@ function makeLiveConversation(ui: NexusUi) {
         submitCompact,
         controlRequests,
         sessionModelSnapshot,
-        replyTarget,
         load,
         ui,
         draft,

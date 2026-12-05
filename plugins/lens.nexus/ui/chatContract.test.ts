@@ -45,6 +45,17 @@ function baseOptions() {
 }
 
 describe("buildNexusChatContract", () => {
+  it.each([["thread", "reply"], ["dm", "quote"], ["session", "quote"]] as const)(
+    "only the channel opts into whole-message Reply (%s)",
+    (mode, messageAction) => {
+      const contract = buildNexusChatContract({
+        chatPlane, mode, target: "hugo", operatorName: "earl", rows: [],
+        inFlight: false, onSubmit: async () => {},
+      });
+      expect(contract.core.identity.messageAction).toBe(messageAction);
+      expect(contract.core.identity.presentation).toBe(mode === "session" ? "conversation" : "thread");
+    },
+  );
   it.each([
     { mine: true, channel: null, body: "  operator input\n\n> original quote\n" },
     { mine: false, channel: null, body: "# Reply\n\n```sh\nprintf 'hello'\n```" },

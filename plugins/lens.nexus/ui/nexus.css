@@ -3234,15 +3234,7 @@
   border-radius: 8px;
   background: none;
   font: inherit;
-  cursor: pointer;
   color: var(--lens-accent, #2563eb);
-  transition:
-    background 0.12s,
-    border-color 0.12s;
-}
-.nxw-replies:hover {
-  background: var(--lens-surface-raised, #0c0c0c);
-  border-color: rgba(255, 255, 255, 0.1);
 }
 .nxw-replies-avs {
   display: inline-flex;

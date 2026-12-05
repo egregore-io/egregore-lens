@@ -8,6 +8,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ChatRowActionsContext } from "@/ui/features/chat/quotes/chatReplies";
 import { ReferenceScope } from "@/ui/features/references/ReferenceLink";
 import { registerScopedReferenceKind } from "@/ui/features/references/references";
 import { ChannelMessageTurn } from "./channelMessage";
@@ -22,6 +23,8 @@ function messageMetadata(
     replies?: Record<string, unknown> | null;
     surfaceRole?: "main" | "side";
     presence?: string;
+    mode?: "thread" | "dm";
+    producerMessageId?: string | null;
   } = {},
 ): Record<string, unknown> {
   return {
@@ -39,9 +42,10 @@ function messageMetadata(
       sessionChip: "claude · s_hugo",
     },
     nexus: {
-      mode: "thread",
+      mode: options.mode ?? "thread",
       target: "core-leads",
       messageId: "m_1234",
+      producerMessageId: options.producerMessageId === undefined ? "m_1234" : options.producerMessageId,
       replies: options.replies ?? null,
       surfaceRole: options.surfaceRole ?? "main",
     },
@@ -139,48 +143,83 @@ describe("ChannelMessageTurn social layer", () => {
 
   it("renders a plain author label without peek when readOnly is true", () => {
     render(
-      <ChannelMessageTurn
-        content="deploying"
-        role="assistant"
-        metadata={{ ...messageMetadata(), readOnly: true }}
-      />,
+      <ChatRowActionsContext.Provider value={{ messageAction: "reply", replyToRow: vi.fn(), quoteRow: vi.fn(), activeReply: null, clearReply: vi.fn() }}>
+        <ChannelMessageTurn
+          content="deploying"
+          role="assistant"
+          metadata={{ ...messageMetadata(), readOnly: true }}
+        />
+      </ChatRowActionsContext.Provider>,
     );
 
     expect(screen.getByText("hugo")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Open hugo’s lane" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Reply to message" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Quote message" })).toBeNull();
     expect(document.querySelector(".nx-hovercard")).toBeNull();
   });
 
-  it("reveals message actions, toggles a reaction pill, and emits reply intent", () => {
-    const events: unknown[] = [];
-    const onReply = (event: Event) => {
-      if (event instanceof CustomEvent) events.push(event.detail);
-    };
-    window.addEventListener("lens:nexus-reply", onReply);
-    try {
-      render(
-        <ChannelMessageTurn
-          content="deploying"
-          role="assistant"
-          metadata={messageMetadata()}
-        />,
-      );
+  it("keeps reactions but offers no Reply or Quote without a composer", () => {
+    render(<ChannelMessageTurn content="deploying" role="assistant" metadata={messageMetadata()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Add reaction" }));
+    expect(document.querySelector(".nxw-react")?.textContent).toContain("1");
+    expect(screen.queryByRole("button", { name: "Reply to message" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Quote message" })).toBeNull();
+  });
 
-      fireEvent.click(screen.getByRole("button", { name: "Add reaction" }));
-      expect(document.querySelector(".nxw-react")?.textContent).toContain("1");
+  it("channels offer Reply only, using the producer ID instead of the renderer key", () => {
+    const replyToRow = vi.fn();
+    const quoteRow = vi.fn();
+    render(
+      <ChatRowActionsContext.Provider value={{ messageAction: "reply", replyToRow, quoteRow, activeReply: null, clearReply: vi.fn() }}>
+        <div data-chat-row-id="render-key-not-on-wire">
+          <ChannelMessageTurn content="deploying" role="assistant"
+            metadata={messageMetadata({ replies: { count: 2, repliers: ["cara", "liv"], lastAt: Date.now() } })} />
+        </div>
+      </ChatRowActionsContext.Provider>,
+    );
+    expect(screen.queryByRole("button", { name: "Quote message" })).toBeNull();
+    expect(screen.getAllByRole("button", { name: /repl/i })).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Reply to message" }));
+    expect(replyToRow).toHaveBeenCalledExactlyOnceWith("render-key-not-on-wire", {
+      messageId: "m_1234", author: "hugo", authorKind: "agent", excerpt: "deploying",
+    });
+    expect(quoteRow).not.toHaveBeenCalled();
+  });
 
-      fireEvent.click(screen.getByRole("button", { name: "Reply to message" }));
-      expect(events).toEqual([
-        {
-          messageId: "m_1234",
-          author: "hugo",
-          mode: "thread",
-          target: "core-leads",
-        },
-      ]);
-    } finally {
-      window.removeEventListener("lens:nexus-reply", onReply);
+  it.each([false, true])("a DM offers only Quote when settled (streaming: %s)", (streaming) => {
+    const quoteRow = vi.fn();
+    const replyToRow = vi.fn();
+    render(
+      <ChatRowActionsContext.Provider value={{ messageAction: "quote", quoteRow, replyToRow, activeReply: null, clearReply: vi.fn() }}>
+        <div data-chat-row-id="direct-row">
+          <ChannelMessageTurn content="deploying" role="assistant" metadata={messageMetadata({ mode: "dm" })} streaming={streaming} />
+        </div>
+      </ChatRowActionsContext.Provider>,
+    );
+    expect(screen.queryByRole("button", { name: "Reply to message" })).toBeNull();
+    const quote = screen.queryByRole("button", { name: "Quote message" });
+    if (streaming) {
+      expect(quote).toBeNull();
+    } else {
+      expect(quote).toBeTruthy();
+      fireEvent.click(quote!);
+      expect(quoteRow).toHaveBeenCalledExactlyOnceWith("direct-row");
     }
+    expect(replyToRow).not.toHaveBeenCalled();
+  });
+
+  it.each([null, "m_other"])("cannot reply without a matching producer ID (%s)", (producerMessageId) => {
+    render(
+      <ChatRowActionsContext.Provider value={{ messageAction: "reply", replyToRow: vi.fn(), quoteRow: vi.fn(), activeReply: null, clearReply: vi.fn() }}>
+        <div data-chat-row-id="channel-row">
+          <ChannelMessageTurn content="deploying" role="assistant" metadata={messageMetadata({ producerMessageId })} />
+        </div>
+      </ChatRowActionsContext.Provider>,
+    );
+    expect(screen.queryByRole("button", { name: "Reply to message" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Quote message" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Copy message" })).toBeTruthy();
   });
 
   it("copies the raw channel message body from the row action affordance", async () => {
@@ -309,6 +348,7 @@ describe("ChannelMessageTurn social layer", () => {
     );
 
     expect(screen.getByText("2 replies")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /repl/i })).toBeNull();
     expect(
       document.querySelectorAll(".nxw-replies-av .nx-identicon"),
     ).toHaveLength(2);

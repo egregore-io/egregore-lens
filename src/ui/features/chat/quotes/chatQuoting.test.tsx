@@ -107,6 +107,55 @@ function words(rowId: string): HTMLElement {
   return screen.getByTestId(`words-${rowId}`);
 }
 
+it("cannot use an open Quote menu from the old visit when a new source reuses the row ID", async () => {
+  let source = "gateway-a";
+  const submit = vi.fn();
+  const panel = () => (
+    <ChatPanel
+      contract={createChatPlaneContract().buildConversation({
+        identity: { chatId: "dm:fink", scope: "primary", sourceKey: source, sourceKeyNow: () => source },
+        transcript: { rows: ROWS, messages: [] },
+        composer: { submit },
+      })}
+      composer={<ComposerInput />}
+    />
+  );
+  const view = render(panel());
+  select("r1", 0, 9);
+  rightClick(words("r1"));
+  await screen.findByRole("menuitem", { name: "Quote" });
+  source = "gateway-b";
+  view.rerender(panel());
+  expect(screen.queryByRole("menuitem", { name: "Quote" })).toBeNull();
+  expect(screen.getByRole("menuitem", { name: "Copy" })).toBeTruthy();
+  expect(screen.queryByRole("list", { name: "Quotes" })).toBeNull();
+});
+
+it("cannot repick or send a quote from retained rows when the source changes before repaint", async () => {
+  let source = "gateway-a";
+  const submit = vi.fn();
+  const contract = createChatPlaneContract().buildConversation({
+    identity: { chatId: "dm:fink", scope: "primary", sourceKey: source, sourceKeyNow: () => source },
+    transcript: { rows: ROWS, messages: [] },
+    composer: { submit },
+  });
+  render(<ChatPanel contract={contract} composer={<ComposerInput />} />);
+  rightClick(words("r1"));
+  await choose("Quote message");
+  expect(screen.getByRole("list", { name: "Quotes" }).textContent).toContain("queue deadlock");
+
+  source = "gateway-b";
+  // React still has A's transcript. The click checks the live source instead
+  // of trusting the retained DOM. Sending must drop the pending A quote too.
+  rightClick(words("r2"));
+  await choose("Quote message");
+  expect(screen.queryByRole("list", { name: "Quotes" })?.textContent).not.toContain("can you prove it");
+  const input = screen.getByRole("textbox");
+  fireEvent.change(input, { target: { value: "plain text" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(submit).toHaveBeenCalledExactlyOnceWith({ text: "plain text" });
+});
+
 function rightClick(element: Element) {
   fireEvent.contextMenu(element, { button: 2, clientX: 40, clientY: 40 });
 }

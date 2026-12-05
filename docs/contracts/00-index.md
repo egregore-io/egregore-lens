@@ -23,6 +23,10 @@ defines native operator confirmation and one-use staging at the exact idle
 prompt of the persistent user Shell in the bottom drawer, independent of
 agent shells and Gateway routing.
 
+T-1022's [whole-message actions](./chat-pane-binding.md#whole-message-actions-t-1022)
+keep Reply for channels and Quote for regular chats. Both remain bound to
+the exact conversation source when its adapter supplies that proof.
+
 **This document is the basis for all of Lens's contracts** (Earl's mandate,
 egregore-lens-contgracts, 2026-07-05). The operator and every lead OPERATE on
 the assumption that main behaves according to the contracts listed here.

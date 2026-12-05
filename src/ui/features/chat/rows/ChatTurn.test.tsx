@@ -13,6 +13,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChatTurn } from "./ChatTurn";
+import { ChatRowActionsContext } from "../quotes/chatReplies";
 
 const { requestExplorerFileOpen, requestPaneActivation } = vi.hoisted(() => ({
   requestExplorerFileOpen: vi.fn(),
@@ -44,6 +45,23 @@ describe("ChatTurn", () => {
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
+  });
+
+  it.each(["user", "assistant"] as const)("offers only Quote on a settled %s turn", (role) => {
+    const quoteRow = vi.fn();
+    const replyToRow = vi.fn();
+    render(
+      <ChatRowActionsContext.Provider value={{ messageAction: "quote", quoteRow, replyToRow, activeReply: null, clearReply: vi.fn() }}>
+        <div data-chat-row-id="regular-turn">
+          <ChatTurn role={role} content="Current discussion" />
+        </div>
+      </ChatRowActionsContext.Provider>,
+    );
+    expect(screen.queryByRole("button", { name: "Reply to message" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Quote message" }));
+    expect(quoteRow).toHaveBeenCalledExactlyOnceWith("regular-turn");
+    expect(replyToRow).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Copy message" })).toBeTruthy();
   });
 
   it("renders projected user image refs in the message bubble", () => {

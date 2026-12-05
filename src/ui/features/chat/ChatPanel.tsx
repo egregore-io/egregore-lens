@@ -319,7 +319,7 @@ export function ChatPanel({
     <TicketReferenceTarget.Provider value={ticketTarget}>
     <ChatRowRevealContext.Provider value={rowReveal}>
     <ChatQuoteNavigationContext.Provider value={chatQuotes.navigation}>
-    <ChatRowActionsContext.Provider value={composer != null ? chatQuotes.rowActions : INERT_CHAT_ROW_ACTIONS}>
+    <ChatRowActionsContext.Provider value={composer != null && !contract.core.composer.readonly ? chatQuotes.rowActions : INERT_CHAT_ROW_ACTIONS}>
     <ChatComposerOwnerProvider ownerId={composerOwnerId}>
     <ChatAuxQuoteProvider slot={auxQuoteSlot}>
     <ChatContractProvider contract={chatQuotes.quotedContract}>
@@ -344,6 +344,8 @@ export function ChatPanel({
       {transcriptReady ? (
         <ChatQuoteMenu
           enabled={composer != null}
+          allowQuote={chatQuotes.rowActions.messageAction === "quote" && !contract.core.composer.readonly}
+          quoteOwner={chatQuotes.quoteOwner}
           messageText={chatQuotes.messageText}
           onQuote={chatQuotes.addQuote}
           quotable={chatQuotes.quotable}

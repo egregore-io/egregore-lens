@@ -94,6 +94,7 @@ export function ChannelMessageTurn({
             author={details}
             content={content}
             nexus={nexus}
+            streaming={streaming === true}
           />
         }
         className="nxw-row"
@@ -134,12 +135,19 @@ function ChannelMessageSocial({
   author,
   content,
   nexus,
+  streaming,
 }: {
   author: NexusAuthorDetails | null;
   content: string;
   nexus: NexusRowDetails;
+  streaming: boolean;
 }) {
   const rowActions = useContext(ChatRowActionsContext);
+  const producerId = nexus.producerMessageId;
+  const hasActions = rowActions !== INERT_CHAT_ROW_ACTIONS && !streaming;
+  const canReply = hasActions && nexus.mode === "thread" &&
+    rowActions.messageAction === "reply" && Boolean(producerId && nexus.target);
+  const canQuote = hasActions && nexus.mode === "dm" && rowActions.messageAction === "quote";
   const [reacted, setReacted] = useState(false);
   const [copied, setCopied] = useState(false);
   const copyMessage = async () => {
@@ -148,31 +156,30 @@ function ChannelMessageSocial({
     window.setTimeout(() => setCopied(false), 1400);
   };
   const handleReply = (event: MouseEvent<HTMLButtonElement>) => {
+    if (!canReply || !producerId) return;
     const rowId = event.currentTarget
       .closest(`[${CHAT_ROW_ATTRIBUTE}]`)
       ?.getAttribute(CHAT_ROW_ATTRIBUTE);
-    if (rowActions !== INERT_CHAT_ROW_ACTIONS) {
-      rowActions.replyToRow(rowId ?? nexus.messageId, {
-        messageId: nexus.messageId || rowId || null,
-        author: author?.name ?? nexus.author,
-        authorKind: author?.kind === "human" ? "human" : "agent",
-        excerpt: parseQuotedMessage(parseReplyMessage(stripNexusAttachmentBlock(content)).body).body,
-      });
-    }
-    dispatchReply(author, nexus);
+    if (!rowId) return;
+    rowActions.replyToRow(rowId, {
+      messageId: producerId,
+      author: author?.name ?? nexus.author,
+      authorKind: author?.kind === "human" ? "human" : "agent",
+      excerpt: parseQuotedMessage(parseReplyMessage(stripNexusAttachmentBlock(content)).body).body,
+    });
   };
   const handleQuote = (event: MouseEvent<HTMLButtonElement>) => {
     const rowId = event.currentTarget
       .closest(`[${CHAT_ROW_ATTRIBUTE}]`)
       ?.getAttribute(CHAT_ROW_ATTRIBUTE);
-    if (rowId && rowActions !== INERT_CHAT_ROW_ACTIONS) {
+    if (rowId && canQuote) {
       rowActions.quoteRow(rowId);
     }
   };
   return (
     <div className="nxw-content">
-      {nexus.replies ? (
-        <ReplyIndicator replies={nexus.replies} nexus={nexus} />
+      {nexus.mode === "thread" && nexus.replies ? (
+        <ReplyIndicator replies={nexus.replies} />
       ) : null}
       {reacted ? (
         <div className="nxw-reactbar">
@@ -182,7 +189,7 @@ function ChannelMessageSocial({
         </div>
       ) : null}
       <div className="nxw-actions">
-        <button
+        {canReply ? <button
           type="button"
           className="nxw-act"
           data-nx-reply={author?.name ?? ""}
@@ -191,8 +198,8 @@ function ChannelMessageSocial({
           onClick={handleReply}
         >
           <CornerUpLeft className="nxw-act-icon" aria-hidden="true" />
-        </button>
-        {rowActions !== INERT_CHAT_ROW_ACTIONS ? (
+        </button> : null}
+        {canQuote ? (
           <button
             type="button"
             className="nxw-act"
@@ -246,20 +253,11 @@ function ChannelMessageSocial({
 
 function ReplyIndicator({
   replies,
-  nexus,
 }: {
   replies: NexusReplyDetails;
-  nexus: NexusRowDetails;
 }) {
   return (
-    <button
-      type="button"
-      className="nxw-replies"
-      data-nx-reply={nexus.author}
-      onClick={() =>
-        dispatchReply({ name: nexus.author } as NexusAuthorDetails, nexus)
-      }
-    >
+    <div className="nxw-replies">
       <span className="nxw-replies-avs">
         {replies.repliers.map((name) => (
           <span className="nxw-replies-av" key={name}>
@@ -273,7 +271,7 @@ function ReplyIndicator({
       <span className="nxw-replies-last">
         Last reply {relativeTime(replies.lastAt)}
       </span>
-    </button>
+    </div>
   );
 }
 
@@ -290,7 +288,8 @@ type NexusAuthorDetails = ChatItemAuthor & {
 type NexusRowDetails = {
   author: string;
   messageId: string;
-  mode: ConversationMode;
+  producerMessageId: string | null;
+  mode: ConversationMode | null;
   target: string;
   surfaceRole: NexusSurfaceRole;
   replies: NexusReplyDetails | null;
@@ -336,9 +335,12 @@ function nexusRowFromMetadata(
     repliesRaw && typeof repliesRaw === "object"
       ? replyDetails(repliesRaw as Record<string, unknown>)
       : null;
+  const messageId = stringValue(nexus.messageId);
+  const producerMessageId = stringValue(nexus.producerMessageId);
   return {
     author: author?.name ?? "",
-    messageId: stringValue(nexus.messageId) ?? "",
+    messageId: messageId ?? "",
+    producerMessageId: producerMessageId === messageId ? producerMessageId : null,
     mode: conversationModeValue(nexus.mode),
     target: stringValue(nexus.target) ?? "",
     surfaceRole: nexus.surfaceRole === "side" ? "side" : "main",
@@ -356,23 +358,6 @@ function replyDetails(raw: Record<string, unknown>): NexusReplyDetails | null {
   };
 }
 
-function dispatchReply(
-  author: NexusAuthorDetails | null,
-  nexus: NexusRowDetails,
-) {
-  if (!author?.name || !nexus.messageId) return;
-  window.dispatchEvent(
-    new CustomEvent("lens:nexus-reply", {
-      detail: {
-        messageId: nexus.messageId,
-        author: author.name,
-        mode: nexus.mode,
-        target: nexus.target,
-      },
-    }),
-  );
-}
-
 function relativeTime(ms: number | null): string {
   if (!ms) return "no activity yet";
   const diff = Date.now() - ms;
@@ -384,8 +369,8 @@ function relativeTime(ms: number | null): string {
   return `${Math.round(hours / 24)}d ago`;
 }
 
-function conversationModeValue(value: unknown): ConversationMode {
-  return value === "session" || value === "dm" ? value : "thread";
+function conversationModeValue(value: unknown): ConversationMode | null {
+  return value === "thread" || value === "session" || value === "dm" ? value : null;
 }
 
 function stringValue(value: unknown): string | null {

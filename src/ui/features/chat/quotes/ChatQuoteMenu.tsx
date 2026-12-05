@@ -20,7 +20,7 @@ import {
 import { toast } from "@/stores/toasts/toasts";
 import { chatRowIdAt, readMessageSelection, type MessageSelection } from "./messageSelection";
 
-type Capture = { rowId: string; selection: MessageSelection };
+type Capture = { rowId: string; selection: MessageSelection; quoteOwner: string | null };
 
 // Elements that keep the platform's own right-click.
 const NATIVE_TARGETS = [
@@ -43,6 +43,10 @@ export type ChatQuoteMenuProps = {
   children: ReactNode;
   /** False while the chat has no chat bar: the menu stays out of the way. */
   enabled: boolean;
+  /** Channels keep the Copy menu without offering whole-message Quote. */
+  allowQuote?: boolean;
+  /** Quote selections cannot travel to another source visit with the same row ID. */
+  quoteOwner?: string | null;
   /** Whether a transcript row is a message with words to quote. */
   quotable(rowId: string): boolean;
   /** Put words (or, with null, the whole message) into this chat's bar. */
@@ -51,7 +55,7 @@ export type ChatQuoteMenuProps = {
   messageText(rowId: string): string | null;
 };
 
-export function ChatQuoteMenu({ children, enabled, quotable, onQuote, messageText }: ChatQuoteMenuProps) {
+export function ChatQuoteMenu({ children, enabled, allowQuote = true, quoteOwner = null, quotable, onQuote, messageText }: ChatQuoteMenuProps) {
   const scopeRef = useRef<HTMLDivElement>(null);
   const [capture, setCapture] = useState<Capture | null>(null);
   const live = useRef({ enabled, quotable });
@@ -123,7 +127,7 @@ export function ChatQuoteMenu({ children, enabled, quotable, onQuote, messageTex
       setCapture(null);
       return;
     }
-    setCapture({ rowId, selection: readMessageSelection(scope, window.getSelection()) });
+    setCapture({ rowId, selection: readMessageSelection(scope, window.getSelection()), quoteOwner });
   };
 
   const copy = (text: string | null) => async () => {
@@ -137,6 +141,7 @@ export function ChatQuoteMenu({ children, enabled, quotable, onQuote, messageTex
 
   const selection = capture?.selection ?? null;
   const selectedRow = selection?.kind === "one" ? selection.rowId : null;
+  const canQuote = allowQuote && capture?.quoteOwner === quoteOwner;
   return (
     <ContextMenu onOpenChange={(open) => (open ? undefined : setCapture(null))}>
       <ContextMenuTrigger asChild disabled={!enabled} onContextMenu={onContextMenu}>
@@ -153,10 +158,12 @@ export function ChatQuoteMenu({ children, enabled, quotable, onQuote, messageTex
         >
           {selection.kind === "none" ? (
             <>
-              <ContextMenuItem onSelect={() => onQuote(capture.rowId, null)}>
-                <TextQuote aria-hidden size={14} />
-                Quote message
-              </ContextMenuItem>
+              {canQuote ? (
+                <ContextMenuItem onSelect={() => onQuote(capture.rowId, null)}>
+                  <TextQuote aria-hidden size={14} />
+                  Quote message
+                </ContextMenuItem>
+              ) : null}
               <ContextMenuItem onSelect={copy(messageText(capture.rowId))}>
                 <Copy aria-hidden size={14} />
                 Copy message
@@ -164,15 +171,17 @@ export function ChatQuoteMenu({ children, enabled, quotable, onQuote, messageTex
             </>
           ) : (
             <>
-              <ContextMenuItem
-                disabled={!selectedRow || !quotable(selectedRow)}
-                onSelect={() => {
-                  if (selection.kind === "one") onQuote(selection.rowId, selection.text);
-                }}
-              >
-                <TextQuote aria-hidden size={14} />
-                Quote
-              </ContextMenuItem>
+              {canQuote ? (
+                <ContextMenuItem
+                  disabled={!selectedRow || !quotable(selectedRow)}
+                  onSelect={() => {
+                    if (selection.kind === "one") onQuote(selection.rowId, selection.text);
+                  }}
+                >
+                  <TextQuote aria-hidden size={14} />
+                  Quote
+                </ContextMenuItem>
+              ) : null}
               <ContextMenuItem onSelect={copy(selection.text)}>
                 <Copy aria-hidden size={14} />
                 Copy

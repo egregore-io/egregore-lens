@@ -45,20 +45,19 @@ vi.mock("../lens-copilot", () => ({
             <div className="lens-chat-row" data-chat-row-id={row.id} key={row.id}>
               <ChatMessageReplyHeader reply={reply} />
               <p data-testid={`words-${row.id}`}>{body}</p>
-              <button
+              {rowActions.messageAction === "reply" ? <button
                 type="button"
                 aria-label={`Reply to ${row.id}`}
                 onClick={() => rowActions.replyToRow(row.id)}
               >
                 Reply
-              </button>
-              <button
+              </button> : <button
                 type="button"
                 aria-label={`Quote ${row.id}`}
                 onClick={() => rowActions.quoteRow(row.id)}
               >
                 Quote
-              </button>
+              </button>}
             </div>
           );
         })}
@@ -170,7 +169,7 @@ describe("mounted ChatPanel whole-message Reply flow (v23 A-095..A-100, Ruling 5
     const submit = overrides?.submit ?? vi.fn();
     const steer = overrides?.steer ?? vi.fn();
     const contract = createChatPlaneContract().buildConversation({
-      identity: { chatId: "lane-fink", scope: "primary" },
+      identity: { chatId: "channel:ops", scope: "primary", messageAction: "reply" },
       transcript: { rows: overrides?.rows ?? ROWS, messages: [] },
       composer: {
         inFlight: overrides?.inFlight ?? false,
@@ -184,7 +183,7 @@ describe("mounted ChatPanel whole-message Reply flow (v23 A-095..A-100, Ruling 5
     return { ...rendered, submit, steer };
   }
 
-  it("sets a Reply chip above the composer, clears on × or Esc, and keeps Quote separate", () => {
+  it("sets a channel Reply chip, clears on × or Esc, and offers no Quote", () => {
     const submit = vi.fn();
     mountPanel({ submit });
 
@@ -194,15 +193,11 @@ describe("mounted ChatPanel whole-message Reply flow (v23 A-095..A-100, Ruling 5
     expect(chip.textContent).toContain("fink");
     expect(chip.textContent).toContain("The stall is a queue deadlock");
 
-    // Quote attaches separately without overwriting the Reply chip.
-    fireEvent.click(screen.getByRole("button", { name: "Quote r2" }));
-    expect(screen.getByTestId("chat-reply-chip")).toBeTruthy();
-    expect(screen.getAllByRole("listitem")).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "Quote r2" })).toBeNull();
 
-    // × clears the Reply chip while leaving the Quote card intact.
+    // × clears just the Reply target.
     fireEvent.click(screen.getByRole("button", { name: "Cancel reply to fink" }));
     expect(screen.queryByTestId("chat-reply-chip")).toBeNull();
-    expect(screen.getAllByRole("listitem")).toHaveLength(1);
 
     // Esc in the composer clears an active Reply chip.
     fireEvent.click(screen.getByRole("button", { name: "Reply to r2" }));
@@ -254,6 +249,7 @@ describe("mounted ChatPanel whole-message Reply flow (v23 A-095..A-100, Ruling 5
           identity: {
             chatId: "channel:ops",
             scope: "primary",
+            messageAction: "reply",
             sourceKey: source,
             sourceKeyNow: () => source,
           },
@@ -283,8 +279,9 @@ describe("mounted ChatPanel whole-message Reply flow (v23 A-095..A-100, Ruling 5
       <ChatPanel
         contract={createChatPlaneContract().buildConversation({
           identity: {
-            chatId: "dm:trisha",
+            chatId: "channel:ops",
             scope: "primary",
+            messageAction: "reply",
             ...(provedSource ? { sourceKey: provedSource } : {}),
             sourceKeyNow: () => provedSource,
           },

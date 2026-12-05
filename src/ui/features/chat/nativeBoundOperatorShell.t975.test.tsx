@@ -6,6 +6,7 @@ import { LensRuntimeProvider, createTestRuntime, type LensRuntimeContract } from
 import { useSessionStore as useSessionSliceStore } from "@/stores/session/store/sessionStore";
 import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
+import { markOperatorSessionShellStarted } from "@/ui/scaffolds/shell/openFloatingShell";
 import { selectedOperatorShellSession } from "@/ui/scaffolds/shell/operatorSessionSelection";
 import {
   SurfaceFrameContext,
@@ -124,8 +125,12 @@ it("binds a real secondary native Run to its own session and project, not the se
   function Capture() {
     layout = useLayoutPort();
     const surface = layout.state.surfaces[paneId];
+    const mainSurface = layout.state.surfaces[layout.state.regions.main.activeSurfaceId!];
     const declaration = useSurfaceHeaderDeclaration(paneId);
     return surface ? <>
+      <SurfaceFrameContext.Provider value={{ key: mainSurface.id, placement: "main", underAppHeader: true }}>
+        <ChatSurface pane={surfaceToPane(mainSurface, true)} paneId={mainSurface.id} />
+      </SurfaceFrameContext.Provider>
       <SurfaceFrameContext.Provider value={{ key: paneId, placement: "rail", underAppHeader: false }}>
         <ChatSurface pane={surfaceToPane(surface, true)} paneId={paneId} />
       </SurfaceFrameContext.Provider>
@@ -146,7 +151,9 @@ it("binds a real secondary native Run to its own session and project, not the se
     });
   });
   await screen.findByRole("button", { name: "Copy" });
-  expect((screen.getByRole("button", { name: "Open Shell" }) as HTMLButtonElement).disabled).toBe(true);
+  const header = screen.getByRole<HTMLButtonElement>("button", { name: "Open Shell" });
+  expect(header.disabled).toBe(true);
+  fireEvent.click(header);
   expect(layout.state.regions.bottom.mode).not.toBe("open");
 
   await act(async () => admitRoster.resolve({ sessions: [main, bound] }));
@@ -155,11 +162,32 @@ it("binds a real secondary native Run to its own session and project, not the se
   expect(run.disabled).toBe(true);
   await act(async () => findBoundFolder.resolve(folder("bound-project", "/own-native-folder")));
   await waitFor(() => expect(run.disabled).toBe(false));
-  expect(selectedOperatorShellSession(layout)?.sessionKey)
-    .toBe(encodeURIComponent(JSON.stringify(["native", bound.id])));
+  const sessionKey = encodeURIComponent(JSON.stringify(["native", bound.id]));
+  expect(selectedOperatorShellSession(layout)?.sessionKey).toBe(sessionKey);
   // Keep the trusted-click boundary: JSDOM dispatch is not operator input.
   fireEvent.click(run);
   expect(prepare).not.toHaveBeenCalled();
   expect(approve).not.toHaveBeenCalled();
   expect(stage).not.toHaveBeenCalled();
+
+  // Seed a successful native preparation without simulating trusted Run.
+  const mainId = layout.state.regions.main.activeSurfaceId!;
+  act(() => {
+    markOperatorSessionShellStarted(layout, { sessionKey });
+    layout.focusSurface(mainId);
+    layout.focusSurface(paneId);
+  });
+  expect(header.disabled).toBe(false);
+  fireEvent.click(header);
+  const terminalKeys = () => Object.values(layout.state.surfaces)
+    .flatMap((surface) => surface.terminalBinding?.endpoint.endpointId ?? []);
+  expect(terminalKeys()).toEqual([`local-session-shell:${sessionKey}`]);
+  expect(layout.state.regions.bottom.mode).toBe("open");
+
+  act(() => layout.focusSurface(mainId));
+  expect(terminalKeys()).toEqual([]);
+  act(() => layout.focusSurface(paneId));
+  expect(terminalKeys()).toEqual([`local-session-shell:${sessionKey}`]);
+  expect(layout.state.activeSurfaceId).toBe(paneId);
+  expect(prepare).not.toHaveBeenCalled();
 });

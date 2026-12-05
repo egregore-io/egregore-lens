@@ -8,10 +8,25 @@ import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
 import { localShellOpenInput } from "@/ui/terminal/localShell";
 import { leaves, surfaceIdsInTree } from "@/ui/workbench/protocol";
-import { isOperatorShellDrawerOpen, openOperatorShellDrawer } from "./openFloatingShell";
+import {
+  hasStartedOperatorShell,
+  isOperatorShellDrawerOpen,
+  openOperatorShellDrawer,
+  revealStartedOperatorShellDrawer,
+  syncOperatorShellDrawer,
+} from "./openFloatingShell";
 
 const repo = { cwd: "/home/user/project" };
 const endpointId = "local-shell:/home/user/project";
+const sessionA = { ...repo, sessionKey: encodeURIComponent(JSON.stringify(["native", "session-a"])) };
+const sessionB = { ...repo, sessionKey: encodeURIComponent(JSON.stringify(["native", "session-b"])) };
+
+function shownTerminalEndpoints(layout: LayoutPort) {
+  return surfaceIdsInTree(layout.state.regions.bottom.tree).flatMap((id) => {
+    const endpoint = layout.state.surfaces[id]?.terminalBinding?.endpoint;
+    return endpoint ? [endpoint] : [];
+  });
+}
 
 function mountLayout() {
   installLensRuntime(createTestRuntime());
@@ -123,5 +138,110 @@ describe("T-975 World Shell drawer", () => {
     expect(port().state).toBe(before);
     expect(port().state.regions.bottom.activeSurfaceId).toBe(codingShell);
     expect(port().state.surfaces[codingShell].kind).toBe("shell");
+  });
+
+  it("follows two started sessions in the same drawer leaf, independently of their common cwd", () => {
+    const port = mountLayout();
+    let logs = "";
+    act(() => { logs = port().openSurface({ kind: "logs", title: "Logs", regionAffinity: "bottom" }); });
+    let a = "", b = "";
+    act(() => { a = openOperatorShellDrawer(port(), sessionA)!.endpointId; });
+    const leafIds = leaves(port().state.regions.bottom.tree).map((leaf) => leaf.id);
+    act(() => { b = openOperatorShellDrawer(port(), sessionB)!.endpointId; });
+    expect(a).toBe(`local-session-shell:${sessionA.sessionKey}`);
+    expect(b).toBe(`local-session-shell:${sessionB.sessionKey}`);
+    expect(shownTerminalEndpoints(port()).map((value) => value.endpointId)).toEqual([b]);
+
+    const chat = port().state.regions.main.activeSurfaceId!;
+    act(() => {
+      port().focusSurface(chat);
+      syncOperatorShellDrawer(port(), sessionA);
+    });
+    expect(port().state.activeSurfaceId).toBe(chat);
+    expect(shownTerminalEndpoints(port()).map((value) => value.endpointId)).toEqual([a]);
+    expect(leaves(port().state.regions.bottom.tree).map((leaf) => leaf.id)).toEqual(leafIds);
+    expect(port().state.surfaces[logs].kind).toBe("logs");
+    expect(port().state.floating).toEqual([]);
+
+    act(() => syncOperatorShellDrawer(port(), sessionB));
+    expect(port().state.activeSurfaceId).toBe(chat);
+    expect(shownTerminalEndpoints(port()).map((value) => value.endpointId)).toEqual([b]);
+    expect(leaves(port().state.regions.bottom.tree).map((leaf) => leaf.id)).toEqual(leafIds);
+    expect(port().state.surfaces[logs].kind).toBe("logs");
+  });
+
+  it("hides A when an unstarted B is selected, never creates B on reveal, and resumes A", () => {
+    const port = mountLayout();
+    const initial = port().state;
+    act(() => {
+      syncOperatorShellDrawer(port(), sessionB);
+      expect(revealStartedOperatorShellDrawer(port(), sessionB)).toBeNull();
+    });
+    expect(port().state).toBe(initial);
+
+    let a = "";
+    act(() => { a = openOperatorShellDrawer(port(), sessionA)!.endpointId; });
+    const chat = port().state.regions.main.activeSurfaceId!;
+    act(() => {
+      port().focusSurface(chat);
+      syncOperatorShellDrawer(port(), sessionB);
+      expect(revealStartedOperatorShellDrawer(port(), sessionB)).toBeNull();
+    });
+    expect(port().state.regions.bottom.mode).toBe("closed");
+    expect(shownTerminalEndpoints(port())).toEqual([]);
+    expect(hasStartedOperatorShell(port(), sessionA.sessionKey)).toBe(true);
+    expect(hasStartedOperatorShell(port(), sessionB.sessionKey)).toBe(false);
+    act(() => syncOperatorShellDrawer(port(), sessionA));
+    expect(shownTerminalEndpoints(port()).map((value) => value.endpointId)).toEqual([a]);
+    expect(port().state.activeSurfaceId).toBe(chat);
+  });
+
+  it("preserves a manually hidden drawer on selection and reopens the started shell with its first cwd", () => {
+    const port = mountLayout();
+    act(() => {
+      openOperatorShellDrawer(port(), sessionA);
+      openOperatorShellDrawer(port(), sessionB);
+      port().closeRegion("bottom");
+      syncOperatorShellDrawer(port(), sessionA);
+    });
+    expect(port().state.regions.bottom.mode).toBe("closed");
+    expect(shownTerminalEndpoints(port())).toEqual([]);
+    act(() => expect(revealStartedOperatorShellDrawer(port(), sessionA)).not.toBeNull());
+    act(() => openOperatorShellDrawer(port(), { ...sessionA, cwd: "/changed-project" }));
+    expect(isOperatorShellDrawerOpen(port(), { ...sessionA, cwd: "/changed-project" })).toBe(true);
+    expect(shownTerminalEndpoints(port())[0]?.metadata).toEqual({ cwd: repo.cwd, operatorDrawer: true });
+  });
+
+  it("when the Shell is suspended, preserves Logs and respects an explicit drawer hide", () => {
+    const port = mountLayout();
+    let logs = "";
+    act(() => {
+      logs = port().openSurface({ kind: "logs", title: "Logs", regionAffinity: "bottom" });
+      openOperatorShellDrawer(port(), sessionA);
+      syncOperatorShellDrawer(port(), sessionB);
+    });
+    expect(port().state.regions.bottom.mode).toBe("open");
+    expect(surfaceIdsInTree(port().state.regions.bottom.tree)).toEqual([logs]);
+
+    act(() => {
+      port().closeRegion("bottom");
+      syncOperatorShellDrawer(port(), sessionA);
+    });
+    expect(port().state.regions.bottom.mode).toBe("closed");
+    expect(shownTerminalEndpoints(port())).toEqual([]);
+    expect(hasStartedOperatorShell(port(), sessionA.sessionKey)).toBe(true);
+    expect(port().state.surfaces[logs].kind).toBe("logs");
+  });
+
+  it("does not borrow an opened session from another layout owner", () => {
+    const first = mountLayout();
+    const second = mountLayout();
+    act(() => { openOperatorShellDrawer(first(), sessionA); });
+    act(() => {
+      syncOperatorShellDrawer(second(), sessionA);
+      expect(revealStartedOperatorShellDrawer(second(), sessionA)).toBeNull();
+    });
+    expect(shownTerminalEndpoints(first())).toHaveLength(1);
+    expect(shownTerminalEndpoints(second())).toHaveLength(0);
   });
 });

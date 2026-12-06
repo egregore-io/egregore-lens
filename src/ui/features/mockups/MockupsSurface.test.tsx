@@ -335,7 +335,7 @@ describe("MockupsSurface (C47)", () => {
       </SurfaceFrame>,
     );
     await openMockup("/work/topic-mockups/notify-settings.html");
-    fireEvent.click(await screen.findByRole("button", { name: "Approve", exact: true }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Approve$/ }));
     const confirm = screen.getByRole("button", { name: "Approve v2" });
     expect((confirm as HTMLButtonElement).disabled).toBe(false);
     fixture.visit += 1; // The host moved before the already-rendered control was refreshed.
@@ -359,7 +359,7 @@ describe("MockupsSurface (C47)", () => {
       </SurfaceFrame>,
     );
     await openMockup("/work/topic-mockups/notify-settings.html");
-    fireEvent.click(await screen.findByRole("button", { name: "Approve", exact: true }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Approve$/ }));
     const confirm = screen.getByRole("button", { name: "Approve v2" });
     expect((confirm as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText("Ticket updates are unavailable in this window.")).toBeTruthy();

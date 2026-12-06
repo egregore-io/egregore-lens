@@ -314,8 +314,14 @@ export function useCrossProjectCommentDelivery({
         const source = match?.provider.integration.commentDelivery?.fileOwners;
         if (!match || !source) return { status: "refused", reason: "The file owner is no longer on the connected roster." };
         try {
-          const result = await source.send({ gatewayUrl: direct.gatewayUrl, agentId: direct.agentId, node: direct.node,
-            message: message.text, idempotencyKey: message.key });
+          const result = await source.send({
+            gatewayUrl: direct.gatewayUrl,
+            agentId: direct.agentId,
+            node: direct.node,
+            label: target.label,
+            message: message.text,
+            idempotencyKey: message.key,
+          });
           return result.status === "accepted"
             ? { status: "accepted", providerId: match.provider.extension.id, messageId: result.messageId }
             : { status: result.status, reason: result.reason };

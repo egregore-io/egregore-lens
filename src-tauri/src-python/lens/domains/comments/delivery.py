@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 from lens import appspace
 from lens.domains.comments import threads
 from lens.domains.comments.file_ownership import (
+    _owner_target_key,
     _read_stored_owner,
     file_owner_identity,
     normalize_file_owner_endpoint,
@@ -101,8 +102,21 @@ def _file_owner_admission(
         row_id, label = saved[0][:2]
     else:
         _, owner = _read_stored_owner(conn, path)
-        if owner is None or owner.direct != endpoint:
+        healed_local = (
+            owner is not None
+            and owner.direct is not None
+            and owner.direct.node is None
+            and endpoint.node is None
+            and owner.direct.provider_id == endpoint.provider_id
+            and owner.direct.gateway_url == endpoint.gateway_url
+        )
+        if owner is None or (owner.direct != endpoint and not healed_local):
             raise RuntimeError("The assigned file owner changed; choose the owner again before sending.")
+        if healed_local and owner.direct != endpoint:
+            conn.execute(
+                "UPDATE file_owners SET recipient_target_id = ?, updated_at = ? WHERE path = ?",
+                (_owner_target_key(endpoint), time.time(), path),
+            )
         label = owner.label
         existing = conn.execute(
             """

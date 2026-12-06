@@ -84,6 +84,7 @@ async function members(threadId: string): Promise<string[]> {
 beforeEach(() => {
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
   backend.reset();
+  backend.state.clock = Date.UTC(2026, 11, 3, 12, 0, 0);
   backend.install();
   installLensRuntime(createTestRuntime({ actionItems: domainActionItemsRuntime(), comments: domainCommentsRuntime() }));
   backend.table.set("a1", {
@@ -253,6 +254,7 @@ describe("a comment's inline code (hand check 2026-11-25)", () => {
     if (presentation === "discussion") fireEvent.click(await screen.findByText(/Done:/, { selector: "summary *" }));
     const entry = await screen.findByRole("listitem", { name: "Comment TH-1#1" });
     const text = entry.querySelector(".lens-comments-card-text, .lens-comments-body")!;
+    await waitFor(() => expect(text.querySelectorAll("code").length).toBeGreaterThan(0), { timeout: 3000 });
     expect([...text.querySelectorAll("code")].map((code) => code.textContent)).toEqual(["T-1 r4 Research Scout", "f483b093", "vte 0.11.1", "Cargo.lock"]);
     expect(text.textContent).toBe("Done: T-1 r4 Research Scout (f483b093) and vte 0.11.1 in Cargo.lock, see T-1.");
     expect([...text.querySelectorAll("button.lens-ref-link")].map((link) => link.textContent)).toEqual(["T-1", "T-1"]);

@@ -63,6 +63,12 @@ Enforcement: `electron/mockupHostCore.test.cjs` (node:test) and `electron/mockup
 
 - **N1. Element notes** use the review layer's element key, rect and quote (`comments.review.note`).
   There is no second note store.
+- **N1a. Picking.** `lens:mockup-pick {webContentsId, enabled}` arms Lens's picker in an isolated
+  world of a mock-up guest that this window hosts (`electron/mockupPicker.cjs`). The page can't see
+  or call it, and it works with scripts off. It outlines the element under the pointer (the outline
+  sits outside `<body>`, so no key shifts). On click it reports `{key, label, quote, rect}` as
+  `lens:mockup-picked`. The key is the review capture's child-index path (`element:0.3.1`). Reports
+  carry a per-page nonce the page can't read, and malformed ones are dropped (`parsePick`).
 - **N2. Sending** uses T-1035's shared batch contract (`sendReviewSnapshot`, `reviewSnapshotItems`)
   with a delivery target from the T-1034 owner path, or the note's stored project link. There is
   no custom message path and no owner store. Capture references are same-machine only, and an

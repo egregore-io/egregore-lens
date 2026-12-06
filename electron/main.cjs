@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, screen, session, shell } = require("electron");
+const { app, BrowserWindow, ipcMain, dialog, screen, session, shell, webContents } = require("electron");
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
@@ -35,6 +35,7 @@ const { exportSlidesPdf } = require("./exportSlidesPdf.cjs");
 const { createReviewSnapshotHandler } = require("./reviewSnapshot.cjs");
 const { installMockupHost } = require("./mockupHost.cjs");
 const { resolveMockupRoot } = require("./mockupHostCore.cjs");
+const { createMockupPicking } = require("./mockupPicker.cjs");
 
 const rootDir = path.resolve(__dirname, "..");
 const devUrl = process.env.VITE_DEV_SERVER_URL || "http://localhost:1421";
@@ -237,6 +238,7 @@ const browserGuestHost = createBrowserGuestHost({
 // T-332: Lens serves mock-ups itself on a private session; installed once the app is ready.
 let mockups = null;
 const mockupOwners = new Set();
+const mockupPicking = createMockupPicking({ randomNonce: () => require("node:crypto").randomBytes(16).toString("hex") });
 
 function allowedArtifactOrigins() {
   const origins = new Set(["file://"]);
@@ -437,6 +439,20 @@ ipcMain.handle("lens:mockup-open", async (event, input) => {
     });
   }
   return { token, url, partition: mockups.partitionName, scripts: mockups.host.scripts };
+});
+
+// T-332: element picking in a mock-up guest this window hosts. Picks come back as
+// lens:mockup-picked {webContentsId, key, label, quote, rect}.
+ipcMain.handle("lens:mockup-pick", (event, input) => {
+  assertWorkbenchMainFrame(event, "pick in a mock-up");
+  const guest = webContents.fromId(Number(input?.webContentsId));
+  if (!guest || guest.isDestroyed() || guest.hostWebContents !== event.sender || guest.session !== mockups?.partition) {
+    throw new Error("That view is not a mock-up in this window.");
+  }
+  const sender = event.sender;
+  return mockupPicking.set(guest, input?.enabled === true, (pick) => {
+    if (!sender.isDestroyed()) sender.send("lens:mockup-picked", { webContentsId: guest.id, ...pick });
+  });
 });
 
 ipcMain.handle("lens:mockup-close", (event, token) => {

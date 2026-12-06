@@ -81,6 +81,14 @@ contextBridge.exposeInMainWorld("lensElectron", {
   mockupClose(token) {
     return ipcRenderer.invoke("lens:mockup-close", token);
   },
+  mockupPick(input) {
+    return ipcRenderer.invoke("lens:mockup-pick", input || {});
+  },
+  onMockupPicked(callback) {
+    const wrapped = (_event, pick) => callback(pick);
+    ipcRenderer.on("lens:mockup-picked", wrapped);
+    return () => ipcRenderer.removeListener("lens:mockup-picked", wrapped);
+  },
   exportSlidesPdf(input) {
     return ipcRenderer.invoke("lens:export-slides-pdf", input || {});
   },

@@ -4,6 +4,7 @@ const { mkdtemp, writeFile, rm, realpath } = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
 const { installMockupHost, MOCKUP_PARTITION } = require("./mockupHost.cjs");
+const { createMockupPicking } = require("./mockupPicker.cjs");
 
 // Run under a disposable X display: electron electron/mockupHost.test.cjs
 if (!process.versions.electron) {
@@ -66,10 +67,31 @@ if (!process.versions.electron) {
           { code: "fetch('https://example.com/').then(() => 'reached', () => 'blocked')" },
         ]);
         assert.equal(blocked, "blocked", "no network outside the host");
+        // Element picking: an isolated-world script outlines and reports the clicked element by its
+        // review key, with the page's own scripts still off.
+        const picks = [];
+        const picking = createMockupPicking({ randomNonce: () => "n1" });
+        assert.equal(await picking.set(win.webContents, true, (pick) => picks.push(pick)), true);
+        const box = await win.webContents.executeJavaScriptInIsolatedWorld(1003, [
+          { code: "(() => { const r = document.querySelector('h1').getBoundingClientRect(); return {x: r.left + 5, y: r.top + 5}; })()" },
+        ]);
+        for (const type of ["mouseMove", "mouseDown", "mouseUp"])
+          win.webContents.sendInputEvent({ type, x: Math.round(box.x), y: Math.round(box.y), button: "left", clickCount: 1 });
+        for (let i = 0; i < 20 && !picks.length; i += 1) await wait(50);
+        assert.equal(picks.length, 1, "one pick reported");
+        assert.equal(picks[0].key, "element:0", "the h1 is the body's first child");
+        assert.equal(picks[0].label, "h1");
+        assert.equal(picks[0].quote, "Mock-up");
+        const outlines = await win.webContents.executeJavaScriptInIsolatedWorld(1003, [
+          { code: "document.body.querySelectorAll('div').length" },
+        ]);
+        assert.equal(outlines, 0, "the outline stays outside <body>");
+        await picking.set(win.webContents, false, () => {});
+        assert.equal((await read()).title, "start", "still no page script ran");
         win.destroy();
         mockups.host.closeOwner(1);
         assert.equal(mockups.host.size(), 0);
-        console.log("PASS mock-up host: styles load, no scripts, no navigation, no network");
+        console.log("PASS mock-up host: styles load, no scripts, no navigation, no network, element picking");
       } finally {
         await rm(base, { recursive: true, force: true });
       }

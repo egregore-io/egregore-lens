@@ -637,6 +637,9 @@ class ObserveReader:
         self._open_item_cursors: dict[tuple[str, str | None], str] = {}
         self._last_closed_item_cursor: str | None = None
         self._committed_resume_cursor: str | None = None
+        self._unprojectable_hold_cursor: str | None = None
+        self._unprojectable_blocked_keys: set[tuple[str, int]] = set()
+        self._open_side_channel_tools: dict[str, dict[str, Any]] = {}
         seeded_cursor = (
             initial_last_stream_id.strip()
             if isinstance(initial_last_stream_id, str)
@@ -725,6 +728,10 @@ class ObserveReader:
                 (entry.get("tool") or {}).get("status") == "running"
                 for entry in getattr(self, "_open_tools", {}).values()
             )
+            or any(
+                (entry.get("tool") or {}).get("status") == "running"
+                for entry in getattr(self, "_open_side_channel_tools", {}).values()
+            )
         )
 
     def _handshake_resume_cursor_locked(self) -> str | None:
@@ -769,10 +776,19 @@ class ObserveReader:
         self._initial_stream_id_unconfirmed = False
 
     def _note_incoming_cursor_locked(self, cursor: Any) -> str | None:
-        if _recording_cursor_identity(cursor) is None:
+        identity = _recording_cursor_identity(cursor)
+        if identity is None:
             return None
         self._saw_opaque_cursor = True
         self._committed_legacy_stream_id = None
+        self._initial_stream_id_unconfirmed = False
+        blocked = getattr(self, "_unprojectable_blocked_keys", None)
+        if blocked:
+            if any(boot != identity[0] for boot, _ in blocked):
+                blocked.clear()
+                self._unprojectable_hold_cursor = None
+            else:
+                return None
         prev = getattr(self, "_last_cursor", None)
         if prev is not None and prev != cursor:
             self._completed_prev_cursor = prev
@@ -783,7 +799,6 @@ class ObserveReader:
                 self._completed_prev_cursor = None
         self._last_cursor = cursor
         self._pending_item_cursor = cursor
-        self._initial_stream_id_unconfirmed = False
         return cursor
 
     def _retire_stream_id(self) -> None:
@@ -798,6 +813,8 @@ class ObserveReader:
             self._pending_item_cursor = None
             self._completed_prev_cursor = None
             self._last_closed_item_cursor = None
+            self._unprojectable_hold_cursor = None
+            getattr(self, "_unprojectable_blocked_keys", set()).clear()
             getattr(self, "_open_item_cursors", {}).clear()
             self._initial_stream_id_unconfirmed = False
             self._stream_id_cleared = True
@@ -812,6 +829,8 @@ class ObserveReader:
             self._pending_item_cursor = None
             self._completed_prev_cursor = None
             self._last_closed_item_cursor = None
+            self._unprojectable_hold_cursor = None
+            getattr(self, "_unprojectable_blocked_keys", set()).clear()
             getattr(self, "_open_item_cursors", {}).clear()
             self._initial_stream_id_unconfirmed = False
             self._stream_id_cleared = True
@@ -1089,6 +1108,7 @@ class ObserveReader:
             for attr in (
                 "_events",
                 "_open_tools",
+                "_open_side_channel_tools",
                 "_open_messages",
                 "_open_message_chunks",
                 "_open_message_chars",
@@ -1126,10 +1146,12 @@ class ObserveReader:
                 "_terminated_compactions",
                 "_interrupted_compactions",
                 "_recording_admitted_batches",
+                "_unprojectable_blocked_keys",
             ):
                 container = getattr(self, attr, None)
                 if container is not None and hasattr(container, "clear"):
                     container.clear()
+            self._unprojectable_hold_cursor = None
 
     def _tail_locked(self, limit: int = 200) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
@@ -2830,7 +2852,7 @@ class ObserveReader:
             if parsed is not None:
                 self._apply_compaction_parsed(parsed, event, event_key=event_key)
             with self._lock:
-                if not self._has_open_items_locked():
+                if not self._has_open_items_locked() and not getattr(self, "_unprojectable_blocked_keys", None):
                     committed = (
                         valid_cursor
                         if valid_cursor is not None
@@ -3502,13 +3524,13 @@ class ObserveReader:
             self._consume_recording_event(event)
         event_key: str | None = None
         valid_cursor: str | None = None
+        valid_cursor_identity: tuple[str, int] | None = None
         cursor_snapshot: tuple[Any, ...] | None = None
         if isinstance(event, dict):
             stream_id = event.get("streamEventId")
             raw_cursor = event.get("cursor")
-            valid_cursor = (
-                raw_cursor if _recording_cursor_identity(raw_cursor) is not None else None
-            )
+            valid_cursor_identity = _recording_cursor_identity(raw_cursor)
+            valid_cursor = raw_cursor if valid_cursor_identity is not None else None
             event_key = _event_dedupe_key(event)
             if event_key is None and event.get("type") in {"RUN_STARTED", "RUN_FINISHED", "RUN_ERROR"}:
                 identity = _recording_cursor_identity(event.get("cursor"))
@@ -3576,7 +3598,7 @@ class ObserveReader:
             if self._replay_guard(event, event_key):
                 if valid_cursor is not None and event_type == "TEXT_MESSAGE_END":
                     with self._lock:
-                        if not self._has_open_items_locked():
+                        if not self._has_open_items_locked() and not getattr(self, "_unprojectable_blocked_keys", None):
                             self._committed_resume_cursor = valid_cursor
                             self._seed_resume_cursor = None
                             self._pending_item_cursor = None
@@ -3587,8 +3609,10 @@ class ObserveReader:
             self._last_closed_item_cursor = None
         projection_status = self._project_event(event, event_key)
         if projection_status == "unprojectable":
-            if cursor_snapshot is not None:
-                with self._lock:
+            with self._lock:
+                if event_key is not None:
+                    self._seen_event_keys.discard(event_key)
+                if cursor_snapshot is not None:
                     (
                         self._last_cursor,
                         self._pending_item_cursor,
@@ -3601,11 +3625,27 @@ class ObserveReader:
                         self._legacy_stream_tracking,
                         self._saw_opaque_cursor,
                     ) = cursor_snapshot
+                blocked = getattr(self, "_unprojectable_blocked_keys", None)
+                if blocked is None:
+                    blocked = self._unprojectable_blocked_keys = set()
+                if not blocked:
+                    self._unprojectable_hold_cursor = getattr(
+                        self, "_committed_resume_cursor", None
+                    )
+                if valid_cursor_identity is not None:
+                    blocked.add(valid_cursor_identity)
             return
         if isinstance(event, dict):
             projected_type = str(event.get("type", ""))
             with self._lock:
-                if not self._has_open_items_locked():
+                blocked = getattr(self, "_unprojectable_blocked_keys", None)
+                if blocked and valid_cursor_identity is not None and valid_cursor_identity in blocked:
+                    blocked.discard(valid_cursor_identity)
+                    if not blocked:
+                        self._unprojectable_hold_cursor = None
+                        if valid_cursor is not None and getattr(self, "_last_cursor", None) != valid_cursor:
+                            self._note_incoming_cursor_locked(valid_cursor)
+                if not self._has_open_items_locked() and not blocked:
                     committed: str | None = None
                     if projected_type in ("RUN_FINISHED", "RUN_ERROR", "TOOL_CALL_RESULT"):
                         committed = (
@@ -3764,13 +3804,31 @@ class ObserveReader:
                 open_row["tool"]["args"] = "".join(
                     self._open_tool_arg_chunks.get(arg_key, [])
                 )
+            side_open = getattr(self, "_open_side_channel_tools", None)
+            if side_open:
+                for open_row in side_open.values():
+                    tool_id = (open_row.get("tool") or {}).get("id")
+                    arg_key = _tool_arg_key(open_row, tool_id)
+                    if arg_key in self._open_tool_arg_chunks:
+                        open_row["tool"]["args"] = "".join(
+                            self._open_tool_arg_chunks.get(arg_key, [])
+                        )
             settled = list(self._open_tools.values())
+            if side_open:
+                open_occ_ids = {
+                    row.get("occurrenceId")
+                    for row in settled
+                    if isinstance(row, dict)
+                }
+                for occ_id, side_row in side_open.items():
+                    if occ_id not in open_occ_ids:
+                        settled.append(side_row)
             for open_row in settled:
                 if open_row["tool"]["status"] == "running":
                     open_row["tool"]["status"] = "unknown"
             unfinished = getattr(self, "_unfinished_tool_rows", None)
             if unfinished:
-                for row in self._open_tools.values():
+                for row in settled:
                     if row["tool"]["status"] in ("done", "error"):
                         occ_id = row.get("occurrenceId")
                         if isinstance(occ_id, str) and occ_id:
@@ -3780,6 +3838,13 @@ class ObserveReader:
                 [row.get("occurrenceId") or tool_id for tool_id, row in self._open_tools.items()],
                 _SETTLED_ID_LIMIT,
             )
+            if side_open:
+                _bounded_update(
+                    self._settled_tools,
+                    [row.get("occurrenceId") or occ_id for occ_id, row in side_open.items()],
+                    _SETTLED_ID_LIMIT,
+                )
+                side_open.clear()
             for tool_id, row in self._open_tools.items():
                 self._close_tool_occurrence(tool_id, row, event or {})
             self._open_tools.clear()
@@ -4561,6 +4626,9 @@ class ObserveReader:
         disturbing any currently open row in _open_tools[tool_id]."""
         if not any(ev is target_row for ev in self._events):
             self._append_event_locked(target_row)
+        side_open = getattr(self, "_open_side_channel_tools", None)
+        if side_open is None:
+            side_open = self._open_side_channel_tools = {}
         stream_event_id = getattr(self, "_last_stream_id", None)
         if kind == "TOOL_CALL_START":
             _upgrade_tool_name(target_row, event)
@@ -4568,16 +4636,7 @@ class ObserveReader:
                 target_row["sourceSeq"] = stream_event_id
             if _is_newer_stream_seq(stream_event_id, target_row.get("streamEventId")):
                 target_row["streamEventId"] = stream_event_id
-            mutations.append(
-                {
-                    "op": "upsert",
-                    "row": _snapshot_row(target_row),
-                    "sourceEventId": source_event_id,
-                    "sourceSeq": stream_event_id,
-                }
-            )
-            return "projected"
-        if kind == "TOOL_CALL_ARGS":
+        elif kind == "TOOL_CALL_ARGS":
             _upgrade_tool_name(target_row, event)
             delta = event.get("delta")
             if isinstance(delta, str):
@@ -4600,16 +4659,7 @@ class ObserveReader:
                 elif event.get("append") is False:
                     target_row["tool"]["args"] = ""
             target_row["sourceSeq"] = stream_event_id
-            mutations.append(
-                {
-                    "op": "upsert",
-                    "row": _snapshot_row(target_row),
-                    "sourceEventId": source_event_id,
-                    "sourceSeq": stream_event_id,
-                }
-            )
-            return "projected"
-        if kind in ("TOOL_CALL_END", "TOOL_CALL_RESULT"):
+        elif kind in ("TOOL_CALL_END", "TOOL_CALL_RESULT"):
             _upgrade_tool_name(target_row, event)
             target_row["tool"]["status"] = _tool_outcome(event, target_row["tool"]["status"])
             content = event.get("content")
@@ -4619,20 +4669,28 @@ class ObserveReader:
                     TOOL_FIELD_PREVIEW_CHARS,
                 )
             target_row["sourceSeq"] = stream_event_id
-            if target_row["tool"]["status"] in ("done", "error"):
-                if unfinished is not None:
-                    unfinished.pop(expected_occ, None)
-                _bounded_add(self._settled_tools, expected_occ, _SETTLED_ID_LIMIT)
-            mutations.append(
-                {
-                    "op": "upsert",
-                    "row": _snapshot_row(target_row),
-                    "sourceEventId": source_event_id,
-                    "sourceSeq": stream_event_id,
-                }
-            )
-            return "projected"
-        return "rejected"
+        else:
+            return "rejected"
+
+        status = (target_row.get("tool") or {}).get("status")
+        if status == "running":
+            side_open[expected_occ] = target_row
+        elif status in ("done", "error"):
+            side_open.pop(expected_occ, None)
+            if unfinished is not None:
+                unfinished.pop(expected_occ, None)
+            _bounded_add(self._settled_tools, expected_occ, _SETTLED_ID_LIMIT)
+        else:
+            side_open.pop(expected_occ, None)
+        mutations.append(
+            {
+                "op": "upsert",
+                "row": _snapshot_row(target_row),
+                "sourceEventId": source_event_id,
+                "sourceSeq": stream_event_id,
+            }
+        )
+        return "projected"
 
     def _consume_tool(
         self,

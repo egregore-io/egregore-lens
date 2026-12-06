@@ -344,6 +344,8 @@ export type NexusSessionStreamMutation = {
   turnActive?: boolean;
   /** False for activity corrections that did not observe a live turn ending. */
   turnEndObserved?: boolean;
+  /** False for non-live / warm-retained reads that must not advance activityRevision. */
+  liveTurnObserved?: boolean;
   redirectMode?: NexusRedirectMode;
   commands?: readonly NexusQueueCommand[];
   command?: NexusQueueCommand;
@@ -1846,7 +1848,9 @@ export class NexusSessionStreamStore {
         current.observation?.owner
           ? current.turnActive
           : Boolean(mutation.turnActive);
-      if (!current.observation?.owner) {
+      const liveActivityProof =
+        !current.observation?.owner && mutation.liveTurnObserved !== false;
+      if (liveActivityProof) {
         this.queueOrder(mutation.session).activityRevision += 1;
       }
       if (current.turnActive !== turnActive) {
@@ -1865,7 +1869,7 @@ export class NexusSessionStreamStore {
         // A new live turn retires idle proof but keeps its native replay fence.
         nativeTurnEvidence: liveTurnBegan && evidence?.liveIdleRevision
           ? { ...evidence, liveIdleRevision: 0 } : evidence,
-        ...(!current.observation?.owner
+        ...(liveActivityProof
           ? { activityRevision: current.activityRevision + 1 }
           : {}),
       });
@@ -2148,11 +2152,12 @@ export class NexusSessionStreamStore {
         this.bumpArtifactRevision(mutation.session);
       }
       const bumpedActivity =
-        observed ||
-        (!current.observation?.owner &&
-          ordering.activityRevision === 0 &&
-          replaceMembership &&
-          mutation.turnActive !== undefined);
+        mutation.liveTurnObserved !== false &&
+        (observed ||
+          (!current.observation?.owner &&
+            ordering.activityRevision === 0 &&
+            replaceMembership &&
+            mutation.turnActive !== undefined));
       this.commit(mutation.session, {
         ...current,
         runtimeSessionId: replaceMembership

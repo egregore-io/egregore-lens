@@ -9802,4 +9802,195 @@ describe("NexusUi.setAgentJobRole durable agentId targeting (T-646 P1 #2)", () =
       ui.dispose();
     }
   });
+
+  it("R3: drops stale Mount 1 queue_snapshot and observe hydration after same-lane close/remount", async () => {
+    const lane = { agentId: "a_hugo", sessionId: "s_hugo", gatewayUrl: "http://g" };
+    const queueDeferreds: Array<(value: unknown) => void> = [];
+    const observeDeferreds: Array<(value: unknown) => void> = [];
+    const pactDeferreds: Array<(value: unknown) => void> = [];
+    const { ctx } = fakeCtx({
+      ...CONNECTED,
+      status: { ...CONNECTED.status, sourceGeneration: "gen-1" },
+      queue_snapshot: () =>
+        new Promise((resolve) => {
+          queueDeferreds.push(resolve);
+        }),
+      observe_tail: () =>
+        new Promise((resolve) => {
+          observeDeferreds.push(resolve);
+        }),
+      session_transcript: () =>
+        new Promise((resolve) => {
+          pactDeferreds.push(resolve);
+        }),
+      observe_park: { ok: true },
+      observe_stop: { ok: true },
+    });
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh();
+      const laneKey = ui.sessionLaneKey("hugo", lane);
+
+      // 1. Mount 1 opens and starts bootstrap with Mount 1 reads held.
+      const release1 = ui.retainSessionObserver("hugo", "s_hugo", lane);
+      const mount1Bootstrap = ui.bootstrapSession("hugo", "s_hugo", true, lane);
+      await vi.waitFor(() => {
+        expect(queueDeferreds).toHaveLength(1);
+        expect(observeDeferreds).toHaveLength(1);
+        expect(pactDeferreds).toHaveLength(1);
+      });
+
+      // 2. Mount 1 closes and Mount 2 opens synchronously (before microtask runs!) with Mount 2 reads held.
+      release1();
+      const release2 = ui.retainSessionObserver("hugo", "s_hugo", lane);
+      const baseline2 = ui.sessionLaneObservationBaseline(laneKey);
+      expect(baseline2).not.toBeNull();
+
+      const mount2Bootstrap = ui.bootstrapSession("hugo", "s_hugo", true, lane);
+      await vi.waitFor(() => {
+        expect(queueDeferreds).toHaveLength(2);
+        expect(observeDeferreds).toHaveLength(2);
+        expect(pactDeferreds).toHaveLength(2);
+      });
+
+      // 3. Mount 1's held nativeOpen queue_snapshot AND Mount 1's held live observe_tail resolve ->
+      //    both MUST be ignored on Mount 2 (never arm activityRevision past baseline2).
+      queueDeferreds[0]!({
+        sessionId: "s_hugo",
+        sourceGeneration: "gen-1",
+        turnActive: true,
+        observation: {
+          sessionId: "s_hugo",
+          state: "nativeOpen",
+          owner: "boot-1",
+          revision: 9,
+          steerCapability: "interrupt_and_send",
+        },
+        commands: [],
+      });
+      observeDeferreds[0]!({
+        events: [{ id: "stale-m1", role: "agent", when: 100, text: "from mount 1", sourceSeq: "10" }],
+        live: true,
+        turnActive: true,
+        sourceGeneration: "gen-1",
+      });
+      pactDeferreds[0]!({ events: [], total: 0 });
+      await mount1Bootstrap;
+
+      const afterStaleSnap = ui.sessionStream.getSnapshot(laneKey);
+      expect(afterStaleSnap.activityRevision).toBeLessThanOrEqual(baseline2!);
+      expect(afterStaleSnap.observation?.state).not.toBe("nativeOpen");
+      expect(afterStaleSnap.turnActive).toBe(false);
+
+      // 4. Only Mount 2's fresh queue_snapshot + observe_tail advance activityRevision past baseline2.
+      queueDeferreds[1]!({
+        sessionId: "s_hugo",
+        sourceGeneration: "gen-1",
+        turnActive: true,
+        observation: {
+          sessionId: "s_hugo",
+          state: "nativeOpen",
+          owner: "boot-1",
+          revision: 10,
+          steerCapability: "interrupt_and_send",
+        },
+        commands: [],
+      });
+      observeDeferreds[1]!({ events: [], live: true, turnActive: true, sourceGeneration: "gen-1" });
+      pactDeferreds[1]!({ events: [], total: 0 });
+      await mount2Bootstrap;
+
+      const afterFreshSnap = ui.sessionStream.getSnapshot(laneKey);
+      expect(afterFreshSnap.activityRevision).toBeGreaterThan(baseline2!);
+      expect(afterFreshSnap.observation?.state).toBe("nativeOpen");
+      release2();
+    } finally {
+      ui.dispose();
+    }
+  });
+
+  it("R4: fences disconnected observe_tail warm cache (live: false) from bumping activityRevision while preserving transcript rows", async () => {
+    const lane = { agentId: "a_hugo", sessionId: "s_hugo", gatewayUrl: "http://g" };
+    let resolveQueue!: (value: unknown) => void;
+    let nextQueueSnapshot: () => Promise<unknown> = () =>
+      new Promise((resolve) => {
+        resolveQueue = resolve;
+      });
+    let nextObserveTail: () => Promise<unknown> = async () => ({
+      events: [{ id: "warm-1", role: "agent", when: 100, text: "warm cached row", sourceSeq: "10" }],
+      live: false,
+      turnActive: true,
+      queue: {
+        sessionId: "s_hugo",
+        turnActive: true,
+        observation: {
+          sessionId: "s_hugo",
+          state: "nativeOpen",
+          owner: "boot-1",
+          revision: 99,
+          steerCapability: "interrupt_and_send",
+        },
+        commands: [],
+      },
+      sourceGeneration: "gen-1",
+    });
+    const { ctx } = fakeCtx({
+      ...CONNECTED,
+      status: { ...CONNECTED.status, sourceGeneration: "gen-1" },
+      queue_snapshot: () => nextQueueSnapshot(),
+      observe_tail: () => nextObserveTail(),
+      session_transcript: async () => ({ events: [], total: 0 }),
+      observe_park: { ok: true },
+      observe_stop: { ok: true },
+    });
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh();
+      const laneKey = ui.sessionLaneKey("hugo", lane);
+      const release = ui.retainSessionObserver("hugo", "s_hugo", lane);
+      const baseline = ui.sessionLaneObservationBaseline(laneKey);
+      expect(baseline).toBe(0);
+
+      // Kick off bootstrap while native queue_snapshot is held; disconnected observe_tail (live: false, turnActive: true) resolves.
+      const bootstrap = ui.bootstrapSession("hugo", "s_hugo", true, lane);
+      await vi.waitFor(() => {
+        expect(ui.sessionStream.getSnapshot(laneKey).rows.get("warm-1")?.text).toBe("warm cached row");
+      });
+
+      const afterWarmCache = ui.sessionStream.getSnapshot(laneKey);
+      expect(afterWarmCache.activityRevision).toBeLessThanOrEqual(baseline!);
+      expect(afterWarmCache.turnActive).toBe(false);
+      expect(afterWarmCache.observation).toBeUndefined();
+
+      // Re-reading with live: true advances activityRevision past baseline (or current-mount queue_snapshot resolves).
+      nextObserveTail = async () => ({
+        events: [{ id: "warm-1", role: "agent", when: 100, text: "warm cached row", sourceSeq: "10" }],
+        live: true,
+        turnActive: true,
+        sourceGeneration: "gen-1",
+      });
+      await ui.refreshSessionDelta("hugo", lane);
+      const afterLiveTail = ui.sessionStream.getSnapshot(laneKey);
+      expect(afterLiveTail.activityRevision).toBeGreaterThan(baseline!);
+      expect(afterLiveTail.turnActive).toBe(true);
+
+      resolveQueue({
+        sessionId: "s_hugo",
+        sourceGeneration: "gen-1",
+        turnActive: false,
+        observation: {
+          sessionId: "s_hugo",
+          state: "verifiedIdle",
+          owner: "boot-1",
+          revision: 11,
+          steerCapability: "none",
+        },
+        commands: [],
+      });
+      await bootstrap;
+      release();
+    } finally {
+      ui.dispose();
+    }
+  });
 });

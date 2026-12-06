@@ -463,7 +463,7 @@ export class NexusUi {
   private composerCompactListeners = new Set<() => void>();
   private sessionBootstraps = new Map<
     string,
-    { generation: number; promise: Promise<void> }
+    { generation: number; mountEpoch: number | null; promise: Promise<void> }
   >();
   // Cached panes share one viewer, including before the first status reply.
   private keptViewer: string | null = null;
@@ -2003,6 +2003,20 @@ export class NexusUi {
     return this.observedBaselineActivityRevisions.get(laneKey) ?? 0;
   }
 
+  private currentObserverMountEpoch(laneKey: string): number | null {
+    const direct = this.sessionObserverRefs.get(laneKey);
+    if (direct && direct.count > 0) return direct.mountEpoch;
+    for (const ref of this.sessionObserverRefs.values()) {
+      if (
+        ref.count > 0 &&
+        this.sessionLaneKey(ref.target, ref.authority) === laneKey
+      ) {
+        return ref.mountEpoch;
+      }
+    }
+    return null;
+  }
+
   private markClosedLaneTranscriptEvicted(laneKey: string): void {
     this.evictedClosedTranscriptLanes.delete(laneKey);
     this.evictedClosedTranscriptLanes.add(laneKey);
@@ -2202,6 +2216,9 @@ export class NexusUi {
     if (current) {
       const wasObserved = current.count > 0;
       current.count += 1;
+      if (!wasObserved) {
+        current.mountEpoch = ++this.nextObserverMountEpoch;
+      }
       if (!wasLaneObserved) {
         this.observedBaselineActivityRevisions.set(
           openedLaneKey,
@@ -3034,6 +3051,9 @@ export class NexusUi {
         // Fast path: gateway + exact member + sessionId are already verified.
         // Paint local cache immediately and launch history/observe in parallel
         // with queue_snapshot instead of blocking behind store.refresh + queue.
+        const capturedMountEpoch = this.currentObserverMountEpoch(key);
+        const isMountEpochCurrent = () =>
+          this.currentObserverMountEpoch(key) === capturedMountEpoch;
         const observationReadCurrent =
           this.sessionStream.captureActivityRead(key);
         const historyReadCurrent = this.captureHistoryRead(target, authority);
@@ -3052,7 +3072,11 @@ export class NexusUi {
               this.sessionBackendArgs(target, authority),
             ).then(
               (snapshot) => {
-                if (this.disposed || this.sessionLoginPending) {
+                if (
+                  this.disposed ||
+                  this.sessionLoginPending ||
+                  !isMountEpochCurrent()
+                ) {
                   return;
                 }
                 if (isQueueSnapshotSessionNotRetained(snapshot)) {
@@ -3091,6 +3115,7 @@ export class NexusUi {
           if (
             sessionNotRetained ||
             this.isSessionUnretained(target, authority) ||
+            !isMountEpochCurrent() ||
             !historyReadCurrent() ||
             !observer ||
             observer.count <= 0 ||
@@ -3102,7 +3127,11 @@ export class NexusUi {
           this.scheduleGatewayHistoryPoll();
         });
         return Promise.allSettled([hydrated, queueRead]).then(([hydratedResult]) => {
-          if (sessionNotRetained || this.isSessionUnretained(target, authority)) {
+          if (
+            sessionNotRetained ||
+            this.isSessionUnretained(target, authority) ||
+            !isMountEpochCurrent()
+          ) {
             return;
           }
           if (hydratedResult.status === "rejected") {
@@ -3113,6 +3142,7 @@ export class NexusUi {
           }
         });
       }
+      const initialMountEpoch = this.currentObserverMountEpoch(key);
       // Explicit entry/retry must discover an activated backend, not keep
       // rejecting history from a cached capability. Timer refreshes do not
       // take this path and continue reading only bounded session data.
@@ -3121,6 +3151,9 @@ export class NexusUi {
       // Its first paint need not wait for the network roster or queue.
       this.restoreKeptSession(target, authority);
       return verified.then(async () => {
+        if (this.currentObserverMountEpoch(key) !== initialMountEpoch) {
+          return;
+        }
         if (
           this.disposed || this.sessionLoginPending ||
           sourceEpoch !== this.sessionSourceEpoch
@@ -3148,6 +3181,9 @@ export class NexusUi {
             "session projection no longer matches the exact selected agent and runtime session",
           );
         }
+        const capturedMountEpoch = this.currentObserverMountEpoch(key);
+        const isMountEpochCurrent = () =>
+          this.currentObserverMountEpoch(key) === capturedMountEpoch;
         const observationReadCurrent =
           this.sessionStream.captureActivityRead(key);
         const historyReadCurrent = this.captureHistoryRead(target, authority);
@@ -3161,6 +3197,9 @@ export class NexusUi {
               this.sessionBackendArgs(target, authority),
             ).then(
               (snapshot) => {
+                if (!isMountEpochCurrent()) {
+                  return;
+                }
                 if (isQueueSnapshotSessionNotRetained(snapshot)) {
                   sessionNotRetained = true;
                   this.retireUnretainedSession(target, authority, {
@@ -3190,12 +3229,16 @@ export class NexusUi {
                   authority,
                 );
               },
-              () => this.bootstrapSession(target, runtimeSessionId, false, authority),
+              () =>
+                isMountEpochCurrent()
+                  ? this.bootstrapSession(target, runtimeSessionId, false, authority)
+                  : undefined,
             );
         return bootstrapPromise.then(() => {
           if (
             sessionNotRetained ||
             this.isSessionUnretained(target, authority) ||
+            !isMountEpochCurrent() ||
             !historyReadCurrent() ||
             !observer ||
             observer.count <= 0 ||
@@ -3357,6 +3400,9 @@ export class NexusUi {
   ): Promise<void> {
     if (this.isSessionUnretained(target, authority)) return Promise.resolve();
     const key = this.sessionLaneKey(target, authority);
+    const capturedMountEpoch = this.currentObserverMountEpoch(key);
+    const isMountEpochCurrent = () =>
+      this.currentObserverMountEpoch(key) === capturedMountEpoch;
     const historyReadCurrent = this.captureHistoryRead(target, authority);
     const observer = this.sessionObserverRefs.get(key);
     const isRemoteLane = Boolean(normalizeSessionLaneAuthority(authority)?.node);
@@ -3366,10 +3412,17 @@ export class NexusUi {
       !isRemoteLane && this.store.getSnapshot().status?.recordingMode === "gateway";
     const olderRead = this.sessionPageLoads.get(key);
     if (gatewayHistory && olderRead) return olderRead.promise.then(() =>
-      historyReadCurrent() ? this.hydrateLatestSessionPage(target, authority) : undefined);
+      historyReadCurrent() && isMountEpochCurrent()
+        ? this.hydrateLatestSessionPage(target, authority)
+        : undefined);
     const generation = this.sessionPactGenerations.get(key) ?? 0;
     const existing = this.sessionBootstraps.get(key);
-    if (existing?.generation === generation) return existing.promise;
+    if (
+      existing?.generation === generation &&
+      existing.mountEpoch === capturedMountEpoch
+    ) {
+      return existing.promise;
+    }
     if (this.store.replacingPublishedAuthority || this.store.getSnapshot().gatewayOffline) return Promise.resolve();
     if (gatewayHistory) this.restoreKeptSession(target, authority);
     const recordingRequest = ++this.sessionRecordingRequest;
@@ -3465,6 +3518,7 @@ export class NexusUi {
     let pactPaintedEarly = false;
     const isCurrentHydration = () =>
       !this.isSessionUnretained(target, authority) &&
+      isMountEpochCurrent() &&
       historyReadCurrent() &&
       (this.sessionPactGenerations.get(key) ?? 0) === generation &&
       this.sessionLaneKey(target, authority) === key;
@@ -3473,6 +3527,8 @@ export class NexusUi {
     // immediately rather than blocking on the slower of the two reads.
     void observe.then((tail) => {
       if (bothSettled || !isCurrentHydration()) return;
+      const liveTail = tail.live === true;
+      const disconnectedTail = tail.live === false;
       const held = this.sessionStream.getSnapshot(key).rows;
       // At the row cap a cursorless live paint would evict saved rows while
       // the lane still claimed their before cursor; leave that window to the
@@ -3486,22 +3542,29 @@ export class NexusUi {
         this.sessionStream.seed(
           key,
           tail.events,
-          typeof tail.turnActive === "boolean"
+          !disconnectedTail && typeof tail.turnActive === "boolean"
             ? tail.turnActive
             : this.sessionStream.getSnapshot(key).turnActive,
           startRevision,
           undefined,
           false,
           tail.tailOrder,
+          false,
         );
       }
-      if (typeof tail.turnActive === "boolean" && activityReadCurrent()) {
+      if (
+        !disconnectedTail &&
+        typeof tail.turnActive === "boolean" &&
+        activityReadCurrent() &&
+        isMountEpochCurrent()
+      ) {
         this.sessionStream.apply({
           session: target,
           laneKey: key,
           op: "turn_active",
           turnActive: tail.turnActive,
           turnEndObserved: false,
+          liveTurnObserved: liveTail,
         });
       }
     }).catch(() => undefined);
@@ -3645,10 +3708,18 @@ export class NexusUi {
         if (observeResult.status === "fulfilled" && observeResult.value.tailRevision)
           this.observedTailRevisions.set(key, observeResult.value.tailRevision);
         const observationCurrent = activityReadCurrent();
+        const observeLive =
+          observeResult.status === "fulfilled" &&
+          observeResult.value.live === true;
+        const observeDisconnected =
+          observeResult.status === "fulfilled" &&
+          observeResult.value.live === false;
         if (
           observeResult.status === "fulfilled" &&
+          !observeDisconnected &&
           typeof observeResult.value.turnActive === "boolean" &&
-          activityReadCurrent()
+          activityReadCurrent() &&
+          isMountEpochCurrent()
         ) {
           this.sessionStream.apply({
             session: target,
@@ -3656,6 +3727,7 @@ export class NexusUi {
             op: "turn_active",
             turnActive: observeResult.value.turnActive,
             turnEndObserved: false,
+            liveTurnObserved: observeLive,
           });
         }
         let shouldReconcileNativeQueued = false;
@@ -3667,7 +3739,7 @@ export class NexusUi {
         }
         const queue = normalizeQueueSnapshot(
           target,
-          observeResult.status === "fulfilled"
+          observeResult.status === "fulfilled" && !observeDisconnected
             ? observeResult.value.queue
             : null,
         );
@@ -3678,7 +3750,8 @@ export class NexusUi {
               queue.sourceGeneration !== undefined &&
               queue.sourceGeneration === this.sessionSourceGeneration,
             laneKey: key,
-            observationReadCurrent: observationCurrent,
+            observationReadCurrent: observeLive && observationCurrent,
+            liveTurnObserved: observeLive,
           });
           shouldReconcileNativeQueued = true;
         }
@@ -3828,7 +3901,11 @@ export class NexusUi {
           this.retryPendingClosedEviction(key);
         }
       });
-    this.sessionBootstraps.set(key, { generation, promise: pending });
+    this.sessionBootstraps.set(key, {
+      generation,
+      mountEpoch: capturedMountEpoch,
+      promise: pending,
+    });
     return pending;
   }
 
@@ -5208,6 +5285,7 @@ export class NexusUi {
     if (this.isSessionUnretained(target, authority)) return;
     const lane = this.captureQueueLane(target, authority);
     if (lane.args.node) return;
+    const capturedMountEpoch = this.currentObserverMountEpoch(lane.key);
     const observationReadCurrent = this.sessionStream.captureActivityRead(
       lane.key,
     );
@@ -5218,6 +5296,9 @@ export class NexusUi {
       gateway: lane.args.expectedGatewayUrl,
     });
     if (!lane.isCurrent()) return;
+    if (this.currentObserverMountEpoch(lane.key) !== capturedMountEpoch) {
+      return;
+    }
     if (isQueueSnapshotSessionNotRetained(snapshot)) {
       this.retireUnretainedSession(target, authority, {
         gateway: lane.args.expectedGatewayUrl,

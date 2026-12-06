@@ -562,7 +562,7 @@ describe("T-1073 / T-1055: @mentions route without a project link", () => {
       </Bridge>,
     );
 
-    const field = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "New comment" });
+    const field = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Start a comment thread" });
     typeText(field, "this is just a test @ne");
     const listbox = await screen.findByRole("listbox", { name: "Mention an agent" });
     expect(within(listbox).getAllByRole("option")).toHaveLength(1);

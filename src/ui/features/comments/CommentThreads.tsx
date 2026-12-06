@@ -825,6 +825,8 @@ function CommentThreadsPanel({
         : !entry.membershipKnown ? MEMBERS_PENDING
           : members && members.length === 0 ? NOT_LINKED_HERE : null;
     const value = pickerValueFor(key, chosen, entry);
+    const chosenIds = new Set((chosen ?? []).map((target) => target.linkId));
+    const visibleTargets = targets.filter((target) => !target.shadowedByRoster || chosenIds.has(target.linkId));
     // The shared audience controls (ruling 2): who this comment goes to (one
     // or several), and the durable Add and Remove. The compact panel opens
     // them from its recipient control; the full panel from "Thread recipients".
@@ -832,7 +834,7 @@ function CommentThreadsPanel({
       <CommentMembershipChecklist
         projectManagerLinkId={delivery?.projectManagerLinkId ?? null}
         members={members}
-        others={targets.filter((target) => !members.includes(target))}
+        others={visibleTargets.filter((target) => !members.includes(target))}
         value={value ?? (entry.membershipKnown ? [] : undefined)}
         busy={unknownMembers}
         unknown={membersNote}
@@ -848,11 +850,11 @@ function CommentThreadsPanel({
       <>
         {/* A thread with no recipient: adding someone is also its own explicit action, on that agent's row. */}
         <CommentTargetChecklist
-          targets={targets.length ? targets : rosterTargets}
+          targets={visibleTargets.length ? visibleTargets : rosterTargets}
           projectManagerLinkId={delivery?.projectManagerLinkId ?? null}
           value={value}
           onChange={choose}
-          onAdd={entry && !delivery.fileOwnerOnly && targets.length > 0 ? (target) => addToThread(entry, target) : undefined}
+          onAdd={entry && !delivery.fileOwnerOnly && visibleTargets.length > 0 ? (target) => addToThread(entry, target) : undefined}
           addBusy={entry && !delivery.fileOwnerOnly ? !entry.membershipKnown : false}
         />
       </>
@@ -864,7 +866,7 @@ function CommentThreadsPanel({
       return (
         <>
           <CommentTargetPicker
-            targets={members ?? (targets.length ? targets : rosterTargets)}
+            targets={members ?? (visibleTargets.length ? visibleTargets : rosterTargets)}
             value={chosen === undefined ? undefined : chosen[0]?.linkId ?? ""}
             groupLabel={chosen && chosen.length > 1 ? namesOf(chosen) : null}
             onChange={(linkId) => choose(linkId ? [linkId] : [])}

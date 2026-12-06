@@ -24,6 +24,7 @@ const { createArtifactServerRegistry } = require("./artifactServer.cjs");
 const { createBrowserGuestHost } = require("./browserGuestHost.cjs");
 const { installBrowserGuestSecurity } = require("./browserGuestSecurity.cjs");
 const { createTerminalIpc } = require("./terminalIpc.cjs");
+const { installExternalLinkHandler } = require("./externalLinks.cjs");
 const { PendingInvokeRegistry } = require("./pendingInvokes.cjs");
 const { installStorageFlush } = require("./storageFlush.cjs");
 const {
@@ -343,6 +344,9 @@ async function createWindow() {
   win.webContents.on("render-process-gone", (_e, details) => {
     process.stdout.write(`[renderer:gone] ${JSON.stringify(details)}\n`);
   });
+  // Web links that ask for a new window (Streamdown "Open link", _blank) open in the
+  // system browser; the app never spawns a child window for them.
+  installExternalLinkHandler(win, shell, (line) => process.stderr.write(`${line}\n`));
   installBrowserGuestSecurity(win, session, {
     isKnownPartition: (partition) =>
       Boolean(mockups?.isPartition(partition)) || browserGuestHost.isKnownPartition(partition),

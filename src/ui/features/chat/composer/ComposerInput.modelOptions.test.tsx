@@ -698,8 +698,17 @@ describe("composer model options column", () => {
     expect(off.textContent).not.toContain("Extra");
   });
 
-  it("preserves exact harness effort labels without rewriting Extra High to Extra (T-817)", async () => {
+  it("ranks shuffled harness efforts without changing their labels, current value or IDs (T-1051)", async () => {
     const select = vi.fn();
+    const choices = Object.freeze([
+      { id: "provider-z", label: "Provider Z" },
+      { id: "xhigh", label: "Extra High" },
+      { id: "max", label: "Max" },
+      { id: "medium", label: "Medium" },
+      { id: "provider-a", label: "Provider A" },
+      { id: "high", label: "High" },
+      { id: "low", label: "Low" },
+    ]);
     composer({
       modelOptions: {
         modelLabel: "GPT-5.5",
@@ -709,19 +718,24 @@ describe("composer model options column", () => {
           role: "reasoning",
           current: "xhigh",
           select,
-          choices: [
-            { id: "low", label: "Low" },
-            { id: "medium", label: "Medium" },
-            { id: "high", label: "High" },
-            { id: "xhigh", label: "Extra High" },
-          ],
+          choices,
         }],
       },
     });
     openMenu();
     const extraHigh = await screen.findByRole("menuitemradio", { name: "Extra High" });
-    expect(extraHigh.textContent).toBe("Extra High");
+    const radios = screen.getAllByRole("menuitemradio");
+    expect(radios.map((radio) => radio.textContent)).toEqual([
+      "Low", "Medium", "High", "Extra High", "Max", "Provider Z", "Provider A",
+    ]);
     expect(extraHigh.getAttribute("aria-checked")).toBe("true");
+    expect(select).not.toHaveBeenCalled();
+    extraHigh.focus();
+    fireEvent.keyDown(extraHigh, { key: "ArrowLeft" });
+    const high = screen.getByRole("menuitemradio", { name: "High" });
+    expect(document.activeElement).toBe(high);
+    fireEvent.click(high);
+    await waitFor(() => expect(select).toHaveBeenCalledExactlyOnceWith("high"));
   });
 
   it("checks the current choice via activeChoiceId, shows model version, and renders consistent marks including Fable (T-817)", async () => {

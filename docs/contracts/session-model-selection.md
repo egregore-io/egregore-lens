@@ -356,6 +356,11 @@ The open "/" command list follows its input every frame while open, so a
 floating pane moved by position alone carries the list with it.
 A pending native model switch locks the options with that reason.
 
+The visible reasoning row orders known IDs by level (including Low, Medium,
+High, Extra High, Max), irrespective of the harness's array order. Unknown
+levels follow in the order advertised. Sorting changes presentation only,
+never the advertised choices, labels, selected ID, or native offer.
+
 The closed chip names the current reasoning level after the model. Per
 Earl's T-525 decision, neither the closed chip tooltip (`presentation.title`)
 nor the open model picker renders a global-default `/model` warning banner

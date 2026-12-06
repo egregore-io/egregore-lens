@@ -2028,6 +2028,15 @@ function levelLabel(label: string): string {
   return label;
 }
 
+const REASONING_LEVEL_ORDER: readonly string[] = [
+  "auto", "default", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
+];
+
+function reasoningLevelRank(id: string): number {
+  const rank = REASONING_LEVEL_ORDER.indexOf(id);
+  return rank === -1 ? REASONING_LEVEL_ORDER.length : rank;
+}
+
 type OptionOfferIdentity = string | ChatModelOptionControl["select"];
 
 type HeldPickerGesture =
@@ -2290,6 +2299,11 @@ function ModelOptionLevels({
   control: ChatModelOptionControl;
   gestureGuard: HeldOptionGestureGuard;
 }) {
+  // Sort only the rendered copy. The current value, exact offer and submitted
+  // IDs stay unchanged, and unknown levels keep their relative harness order.
+  const choices = [...control.choices].sort((left, right) =>
+    reasoningLevelRank(left.id) - reasoningLevelRank(right.id),
+  );
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
     const items = Array.from(
@@ -2317,7 +2331,7 @@ function ModelOptionLevels({
       className="lens-composer-model-seg"
       data-off={control.disabledReason ? "true" : undefined}
     >
-      {control.choices.map((choice) => (
+      {choices.map((choice) => (
         <DropdownMenuRadioItem
           key={choice.id}
           value={choice.id}

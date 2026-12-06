@@ -242,7 +242,8 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
 
 - 2026-12-06 — T-1051 updates [C33](./session-model-selection.md#native-v1-configuration):
   owned headed waits stay pending across turns. A proven pre-send timeout
-  is not sent, not a provider rejection.
+  is not sent, not a provider rejection. The picker presents known reasoning
+  levels in fixed rank without changing the harness's offer or selected ID.
 - 2026-12-02 — T-646 updates [C27](./nexus-agent-context-actions.md) and
   [C32](./nexus-python-client-boundary.md#agent-job-role-metadata-merge-patch-t-646):
   configurable agent job roles write/clear strictly by durable `agentId` using

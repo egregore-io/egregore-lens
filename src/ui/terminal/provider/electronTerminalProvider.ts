@@ -80,6 +80,9 @@ export function createElectronTerminalProvider(): TerminalProvider {
       });
       let closed = false;
       return {
+        ...(operatorDrawer && endpoint.endpointId.startsWith(SESSION_SHELL_ENDPOINT_PREFIX)
+          ? { operatorShellAttachId: attachId }
+          : {}),
         ...(operatorDrawer ? {
           onExit(listener: (value: TerminalExit) => void) {
             exitListeners.add(listener);

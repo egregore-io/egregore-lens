@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useLayoutPortOptional } from "@/stores/workbench/layout/layoutStore";
 import type { WorkbenchPane } from "@/ui/workbench/protocol";
 import {
   acquireTerminalSession,
@@ -34,11 +35,13 @@ function TerminalPaneView({ pane, sessionId }: { pane: WorkbenchPane; sessionId?
   const [error, setError] = useState<string | null>(null);
   const [exit, setExit] = useState<TerminalExit | null>(null);
   const binding = pane.terminalBinding;
+  const readLayout = useLayoutPortOptional()?.getState;
+  const surfaceId = pane.surfaceId ?? pane.id;
   const endpointKey = binding
     ? terminalEndpointSessionKey(binding.endpoint)
     : "missing-terminal-binding";
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!binding) {
       setError("Terminal pane is missing terminalBinding.");
       return undefined;
@@ -47,7 +50,15 @@ function TerminalPaneView({ pane, sessionId }: { pane: WorkbenchPane; sessionId?
 
     setError(null);
     setExit(null);
-    const session = acquireTerminalSession(binding, hostRef.current);
+    const session = acquireTerminalSession(binding, hostRef.current, sessionId ? {
+      surfaceId,
+      isActive: () => {
+        const state = readLayout?.();
+        const bottom = state?.regions.bottom;
+        return bottom?.mode === "open" && bottom.activeSurfaceId === surfaceId &&
+          state?.activeSurfaceId === surfaceId && (!state.maximized || state.maximized.surfaceId === surfaceId);
+      },
+    } : undefined);
     const unsubscribeError = session.onError(setError);
     const unsubscribeExit = session.onExit(setExit);
 
@@ -56,7 +67,7 @@ function TerminalPaneView({ pane, sessionId }: { pane: WorkbenchPane; sessionId?
       unsubscribeExit();
       session.release();
     };
-  }, [endpointKey]);
+  }, [endpointKey, readLayout, sessionId, surfaceId]);
 
   if (error) {
     return (

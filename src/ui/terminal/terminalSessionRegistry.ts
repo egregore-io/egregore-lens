@@ -5,6 +5,8 @@ import type {
 import { createWtermGhosttyAdapter } from "./engine/wtermGhosttyAdapter";
 import type { TerminalConnection, TerminalExit } from "./provider/terminalProviderRegistry";
 import { connectTerminalEndpoint } from "./provider/terminalProviderRegistry";
+import { LOCAL_ELECTRON_TERMINAL_PROVIDER_ID } from "./provider/electronTerminalProvider";
+import { localSessionShellKey } from "./localShell";
 import type {
   TerminalEndpointRef,
   TerminalPaneBinding,
@@ -216,6 +218,11 @@ export type TerminalSessionHandle = {
   error(): string | null;
 };
 
+type OperatorShellView = Readonly<{
+  surfaceId: string;
+  isActive(): boolean;
+}>;
+
 /**
  * One attach to a terminal endpoint's PTY. A pty has ONE winsize, so viewers follow
  * latest-active viewer ownership:
@@ -273,9 +280,9 @@ class TerminalConnectionSession {
     this.binding = binding;
   }
 
-  acquire(binding: TerminalPaneBinding, container: HTMLElement): TerminalSessionHandle {
+  acquire(binding: TerminalPaneBinding, container: HTMLElement, operatorView?: OperatorShellView): TerminalSessionHandle {
     this.binding = binding;
-    const view = new TerminalView(this, container);
+    const view = new TerminalView(this, container, operatorView);
     this.retainView(view);
     if (this.errorMessage) view.fail(this.errorMessage);
     else void view.mount();
@@ -298,6 +305,13 @@ class TerminalConnectionSession {
 
   hasEnded(): boolean {
     return this.exit !== null || this.errorMessage !== null;
+  }
+
+  operatorShellAttachmentId(surfaceId: string): string | undefined {
+    if (this.disposed || this.hasEnded() || !this.connection?.operatorShellAttachId) return;
+    for (const view of this.views) {
+      if (view.isOperatorViewActive(surfaceId)) return this.connection.operatorShellAttachId;
+    }
   }
 
   get writable(): boolean {
@@ -664,7 +678,9 @@ class TerminalConnectionSession {
     this.unregisterView(view);
     this.refCount = Math.max(0, this.refCount - 1);
     if (this.disposed || this.refCount > 0) return;
-    if (immediately || !this.cacheable || this.liveOnly) {
+    // The native PTY retains its output and stays running; only its last
+    // session drawer's attachment ends. Transport caching must not extend a visit.
+    if (immediately || !this.cacheable || this.liveOnly || localSessionShellKey(this.binding)) {
       if (sessions.get(this.key) === this) sessions.delete(this.key);
       this.dispose();
       return;
@@ -755,6 +771,7 @@ class TerminalView {
   constructor(
     private session: TerminalConnectionSession,
     private readonly container: HTMLElement,
+    private readonly operatorView?: OperatorShellView,
   ) {
     this.host = document.createElement("div");
     this.host.className = "terminal-pane-host wterm";
@@ -786,6 +803,11 @@ class TerminalView {
 
   sharesSessionWith(session: TerminalConnectionSession): boolean {
     return this.session === session;
+  }
+
+  isOperatorViewActive(surfaceId: string): boolean {
+    return !this.disposed && !this.recovering && !this.faultQueued && this.container.isConnected &&
+      this.operatorView?.surfaceId === surfaceId && this.operatorView.isActive();
   }
 
   setViewerState(state: ViewerState): void {
@@ -906,6 +928,7 @@ class TerminalView {
             (this.pendingClaimGeneration ?? this.mountStartGeneration) === claimGeneration;
           this.pendingClaimGeneration = null;
           const doc = this.host.ownerDocument;
+          if (doc.hasFocus() && this.operatorView?.isActive()) engine.focus();
           const focusedElsewhere =
             doc.activeElement instanceof HTMLElement &&
             doc.activeElement !== doc.body &&
@@ -1093,19 +1116,26 @@ export function resetTerminalConnectionAfterPrepare(endpoint: TerminalEndpointRe
 export function acquireTerminalSession(
   binding: TerminalPaneBinding,
   container: HTMLElement,
+  operatorView?: OperatorShellView,
 ): TerminalSessionHandle {
   const key = terminalEndpointSessionKey(binding.endpoint);
   let session = sessions.get(key);
   if (session?.prefersFreshConnection()) {
     const fresh = new TerminalConnectionSession(key, binding, false);
     freshSessions.add(fresh);
-    return fresh.acquire(binding, container);
+    return fresh.acquire(binding, container, operatorView);
   }
   if (!session) {
     session = new TerminalConnectionSession(key, binding);
     sessions.set(key, session);
   }
-  return session.acquire(binding, container);
+  return session.acquire(binding, container, operatorView);
+}
+
+/** A Run may target only the exact active, mounted drawer—not a cached PTY. */
+export function operatorShellAttachmentId(endpointId: string, surfaceId: string): string | undefined {
+  const key = terminalEndpointSessionKey({ providerId: LOCAL_ELECTRON_TERMINAL_PROVIDER_ID, endpointId });
+  return sessions.get(key)?.operatorShellAttachmentId(surfaceId);
 }
 
 export function terminalEndpointSessionKey(endpoint: TerminalEndpointRef): string {

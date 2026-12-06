@@ -15,6 +15,8 @@ export type TerminalExit = Readonly<{ exitCode: number | null; signal: number | 
 export type TerminalConnection = {
   /** Fresh connections supply a current screen. Live-only streams cannot be cached or restarted. */
   replayStrategy?: "fresh-connection" | "live-only";
+  /** Exact native attachment for a session-owned operator Shell only. */
+  operatorShellAttachId?: string;
   onOutput(listener: (data: string | Uint8Array) => void): () => void;
   /**
    * The endpoint's AUTHORITATIVE pty size, declared by the owning side (the nexus daemon

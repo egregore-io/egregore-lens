@@ -323,7 +323,7 @@ describe("lens.cli-manager plugin and rail footer usage strip", () => {
     expect(first?.querySelector<HTMLElement>('[data-window="week"] .usage-allowance-meter > span')?.style.width).toBe("72%");
     expect(first?.querySelector<HTMLElement>('[data-window="five-hours"] .usage-allowance-meter > span')?.style.width).toBe("41%");
     const second = trigger.querySelector<HTMLElement>('[data-account="claude:2"]');
-    expect(second?.getAttribute("aria-label")).toContain("1 week: awaiting an update");
+    expect(second?.getAttribute("aria-label")).not.toContain("1 week");
     expect(second?.querySelector('[data-window="week"]')).toBeNull();
     expect(second?.querySelector('[data-window="five-hours"] .usage-allowance-meter')?.getAttribute("data-reported")).toBe("true");
     expect(trigger.querySelector('[data-account="opencode-go:1"]')?.getAttribute("data-unavailable")).toBe("true");

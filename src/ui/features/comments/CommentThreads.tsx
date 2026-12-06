@@ -1173,6 +1173,17 @@ function CommentThreadsPanel({
                     void threads.deliver(thread.id, comment.id, request, delivery, roster);
                   }
                 },
+                ...(deliveryOn && delivery && typeof port?.resetDelivery === "function"
+                  ? {
+                      retargetTargets: targets,
+                      onResetDelivery: (entryId, options) => {
+                        void threads.resetDelivery(thread.id, entryId, options);
+                      },
+                      onRetargetDelivery: (entryId, nextTarget, options) => {
+                        void threads.retargetDelivery(thread.id, entryId, nextTarget, delivery, roster, options);
+                      },
+                    }
+                  : {}),
                 draftOwnerPicker: canAct ? renderDraftOwnerPicker?.() : undefined,
                 recipientNotices: entry.recipientNotices[comment.id],
               }}
@@ -1286,6 +1297,17 @@ function CommentThreadsPanel({
                     void threads.deliver(thread.id, comment.id, request, delivery, roster);
                   }
                 },
+                ...(deliveryOn && delivery && typeof port?.resetDelivery === "function"
+                  ? {
+                      retargetTargets: targets,
+                      onResetDelivery: (entryId, options) => {
+                        void threads.resetDelivery(thread.id, entryId, options);
+                      },
+                      onRetargetDelivery: (entryId, nextTarget, options) => {
+                        void threads.retargetDelivery(thread.id, entryId, nextTarget, delivery, roster, options);
+                      },
+                    }
+                  : {}),
                 draftOwnerPicker: canAct ? renderDraftOwnerPicker?.() : undefined,
                 recipientNotices: entry.recipientNotices[comment.id],
               }}

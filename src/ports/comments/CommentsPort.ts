@@ -581,6 +581,8 @@ export interface CommentsPort {
   ): Promise<CommentAdmissionView>;
   /** Record the provider's answer for one admitted recipient. */
   recordReceipt?(snapshotId: string, receipt: CommentReceiptInputView): Promise<void>;
+  /** Clear a stuck non-accepted delivery admission so the comment can be retargeted or left as a draft. */
+  resetDelivery?(entryId: string, options?: { allowUnknown?: boolean }): Promise<boolean>;
   /**
    * File reader: compare a commented file on disk with its baseline; a change
    * relocates its comments by anchor text and records one change entry.

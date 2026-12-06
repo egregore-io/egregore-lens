@@ -61,6 +61,8 @@ export type PartitionedFileComments = {
   frozenSameOwner: UnsentFileComment[];
   /** Already-frozen entries targeting another agent or multi-recipient set. */
   mismatchedItems: UnsentFileComment[];
+  /** Subset of `mismatchedItems` confirmed `failed` (never accepted or unknown): safe to clear/retarget. */
+  retargetableMismatched: UnsentFileComment[];
 };
 
 /**
@@ -75,6 +77,7 @@ export function partitionUnsentFileComments(
   const freshItems: UnsentFileComment[] = [];
   const frozenSameOwner: UnsentFileComment[] = [];
   const mismatchedItems: UnsentFileComment[] = [];
+  const retargetableMismatched: UnsentFileComment[] = [];
   for (const item of items) {
     const { entry } = item;
     if (entry.delivery.length === 0) {
@@ -93,9 +96,15 @@ export function partitionUnsentFileComments(
       frozenSameOwner.push(item);
     } else {
       mismatchedItems.push(item);
+      if (
+        entry.delivery.length > 0 &&
+        entry.delivery.every((row) => row.state === "failed")
+      ) {
+        retargetableMismatched.push(item);
+      }
     }
   }
-  return { freshItems, frozenSameOwner, mismatchedItems };
+  return { freshItems, frozenSameOwner, mismatchedItems, retargetableMismatched };
 }
 
 /** Fallback unsent projection from margin marks when `port.listFileUnsent` is unavailable. */

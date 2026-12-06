@@ -34,6 +34,8 @@ from lens.schemas import (
     CommentDeliveryRecipient,
     CommentEntryAdmitArgs,
     CommentEntryAdmitResult,
+    CommentEntryResetDeliveryArgs,
+    CommentEntryResetDeliveryResult,
     CommentFileOwnerEndpoint,
     CommentReceipt,
     CommentReceiptArgs,
@@ -311,6 +313,121 @@ async def comment_entry_admit_impl(body: CommentEntryAdmitArgs, app_handle: "App
 async def comment_receipt_record_impl(body: CommentReceiptArgs, app_handle: "AppHandle") -> CommentReceipt:
     """wire: comments.receipt_record"""
     return await record_comment_receipt(body, app_handle)
+
+
+async def comment_entry_reset_delivery_impl(
+    body: CommentEntryResetDeliveryArgs, app_handle: "AppHandle",
+) -> CommentEntryResetDeliveryResult:
+    """wire: comments.entry_reset_delivery
+
+    Clears a non-accepted delivery admission and its failed/stuck snapshots,
+    receipts, dispatch claims, and batch memberships so the saved comment
+    returns to clean unsent draft state and can be retargeted or cleared.
+    Refuses if any snapshot or batch was already ``accepted_by_bus``; refuses
+    ``unknown`` unless ``allow_unknown`` is explicitly set.
+    """
+    entry_id = entity_id(body.entry_id, "comment id")
+    revoked: list[str] = []
+    cleared = False
+    thread: CommentThread | None = None
+    with _comment_write() as conn:
+        row = conn.execute(
+            "SELECT thread_id FROM comment_entries WHERE id = ?", (entry_id,)
+        ).fetchone()
+        if row is None:
+            raise RuntimeError(f"comment not found: {entry_id}")
+        thread = threads._require_thread(conn, str(row[0]))
+        if thread.state != "open":
+            raise RuntimeError(f"comment thread is closed: {thread.id}")
+        snapshots = threads._snapshots(conn, [entry_id])[entry_id]
+        has_admission = conn.execute(
+            "SELECT 1 FROM comment_entry_admissions WHERE entry_id = ? LIMIT 1", (entry_id,)
+        ).fetchone() is not None
+        if not snapshots and not has_admission:
+            return CommentEntryResetDeliveryResult(entry_id=entry_id, cleared=False)
+        snapshot_ids = [snap.id for snap in snapshots]
+        for snap in snapshots:
+            state = snap.delivery.state if snap.delivery is not None else None
+            if state == "accepted_by_bus":
+                raise RuntimeError(
+                    "This comment was already sent and cannot be cleared or retargeted."
+                )
+            if state == "unknown" and not body.allow_unknown:
+                raise RuntimeError(
+                    "This comment may already have been sent; confirm clearing before retargeting."
+                )
+        tables = {
+            str(r[0])
+            for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
+        }
+        batch_ids: list[str] = []
+        if snapshot_ids and "comment_delivery_batch_members" in tables and "comment_delivery_batches" in tables:
+            marks = ", ".join("?" for _ in snapshot_ids)
+            batches = conn.execute(
+                f"""
+                SELECT DISTINCT b.id, b.state
+                FROM comment_delivery_batches b
+                JOIN comment_delivery_batch_members m ON m.batch_id = b.id
+                WHERE m.entry_recipient_id IN ({marks})
+                """,
+                snapshot_ids,
+            ).fetchall()
+            for batch_id, batch_state in batches:
+                if str(batch_state) == "accepted_by_bus":
+                    raise RuntimeError(
+                        "This comment was already sent in a batch and cannot be cleared or retargeted."
+                    )
+                if str(batch_state) == "unknown" and not body.allow_unknown:
+                    raise RuntimeError(
+                        "This comment belongs to an unconfirmed batch send; confirm clearing before retargeting."
+                    )
+                batch_ids.append(str(batch_id))
+        if snapshot_ids:
+            marks = ", ".join("?" for _ in snapshot_ids)
+            revoked = threads.capabilities().revoke_issued(
+                conn, f"entry_recipient_id IN ({marks})", tuple(snapshot_ids), "cancelled",
+            )
+            if "comment_dispatch_claims" in tables:
+                conn.execute(
+                    f"DELETE FROM comment_dispatch_claims WHERE entry_recipient_id IN ({marks})",
+                    snapshot_ids,
+                )
+            if "comment_file_owner_envelopes" in tables:
+                conn.execute(
+                    f"DELETE FROM comment_file_owner_envelopes WHERE entry_recipient_id IN ({marks})",
+                    snapshot_ids,
+                )
+            if "comment_delivery_batch_members" in tables:
+                conn.execute(
+                    f"DELETE FROM comment_delivery_batch_members WHERE entry_recipient_id IN ({marks})",
+                    snapshot_ids,
+                )
+            for batch_id in batch_ids:
+                remaining = conn.execute(
+                    "SELECT 1 FROM comment_delivery_batch_members WHERE batch_id = ? LIMIT 1",
+                    (batch_id,),
+                ).fetchone()
+                if remaining is None:
+                    conn.execute(
+                        "DELETE FROM comment_delivery_batches WHERE id = ? AND state <> 'accepted_by_bus'",
+                        (batch_id,),
+                    )
+            conn.execute(
+                f"DELETE FROM comment_entry_receipts WHERE entry_recipient_id IN ({marks})",
+                snapshot_ids,
+            )
+        conn.execute("DELETE FROM comment_entry_recipients WHERE entry_id = ?", (entry_id,))
+        conn.execute("DELETE FROM comment_entry_admissions WHERE entry_id = ?", (entry_id,))
+        cleared = True
+    if revoked:
+        threads.capabilities().tidy_credentials(revoked)
+    if cleared and thread is not None:
+        threads.emit_change(
+            app_handle,
+            threads._CHANGE_CHANNEL,
+            threads._event(thread, "delivery_reset", entryId=entry_id),
+        )
+    return CommentEntryResetDeliveryResult(entry_id=entry_id, cleared=cleared)
 
 
 def _invalid_constant(value: str) -> None:

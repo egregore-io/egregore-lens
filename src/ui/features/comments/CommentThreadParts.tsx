@@ -716,6 +716,16 @@ export type CommentDeliveryControls = {
   /** False when the thread is closed or comments are read-only. */
   canAct: boolean;
   onDeliver: (request: CommentDeliveryRequest) => void;
+  /** Live targets available for retargeting a failed/stuck delivery. */
+  retargetTargets?: readonly CommentDeliveryTarget[];
+  /** Clear a stuck non-accepted delivery so the comment returns to clean unsent state. */
+  onResetDelivery?: (entryId: string, options?: { allowUnknown?: boolean }) => void;
+  /** Clear a stuck non-accepted delivery and immediately send to a chosen live target. */
+  onRetargetDelivery?: (
+    entryId: string,
+    target: CommentDeliveryTarget,
+    options?: { allowUnknown?: boolean },
+  ) => void;
   /** Optional inline one-click owner picker rendered on unsent drafts with no recipients. */
   draftOwnerPicker?: ReactNode;
   /**
@@ -862,6 +872,58 @@ export function CommentDeliveryNote({
       </>
     );
   }
+  const retargetAndClearControls = (allowUnknown: boolean) => {
+    if (!controls?.canAct || (!controls.onResetDelivery && !controls.onRetargetDelivery)) return null;
+    const retargetOptions = controls.retargetTargets ?? [];
+    return (
+      <>
+        {controls.onRetargetDelivery && retargetOptions.length > 0 ? (
+          <Popover>
+            <PopoverTrigger asChild>
+              <Button
+                variant="ghost"
+                size="xs"
+                className="lens-comments-delivery-action"
+                aria-label={`Retarget ${entry.alias}`}
+                title={`Send ${entry.alias} to another agent`}
+              >
+                <Send aria-hidden="true" className="lens-comments-mark-icon" />
+                <span>Retarget</span>
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent align="start" aria-label={`Retarget ${entry.alias}`}>
+              <div className="lens-comments-target-list" role="menu">
+                {retargetOptions.map((target) => (
+                  <Button
+                    key={target.linkId}
+                    variant="ghost"
+                    size="xs"
+                    role="menuitem"
+                    onClick={() => controls.onRetargetDelivery?.(entry.id, target, { allowUnknown })}
+                  >
+                    <Identicon seed={target.recipient.targetId} className="lens-comments-avatar" />
+                    <span>Send to {target.label}</span>
+                  </Button>
+                ))}
+              </div>
+            </PopoverContent>
+          </Popover>
+        ) : null}
+        {controls.onResetDelivery ? (
+          <Button
+            variant="ghost"
+            size="xs"
+            className="lens-comments-delivery-action"
+            aria-label={allowUnknown ? `Clear unconfirmed delivery for ${entry.alias}` : `Clear stuck delivery for ${entry.alias}`}
+            title={allowUnknown ? "Clear unconfirmed delivery (may already have been sent)" : "Clear failed delivery and return to unsent draft"}
+            onClick={() => controls.onResetDelivery?.(entry.id, { allowUnknown })}
+          >
+            <span>{allowUnknown ? "Clear unconfirmed" : "Clear"}</span>
+          </Button>
+        ) : null}
+      </>
+    );
+  };
   const records = notice ? entry.delivery.filter((record) => !isIssueRecipient(record)) : entry.delivery;
   return (
     <>
@@ -878,6 +940,11 @@ export function CommentDeliveryNote({
                 ? retryButton({ kind: "retry", threadRecipientId: record.threadRecipientId,
                     label: record.recipientLabel, displayLabel })
                 : null;
+            const entryHasAccepted = entry.delivery.some((row) => row.state === "accepted_by_bus");
+            const recovery =
+              !entryHasAccepted && (record.state === "failed" || record.state === "unknown")
+                ? retargetAndClearControls(record.state === "unknown")
+                : null;
             // This recipient's known outcome when its receipt could not be written (never "No receipt yet").
             const own = record.threadRecipientId !== null && record.state !== "accepted_by_bus"
               ? controls?.recipientNotices?.[record.threadRecipientId] ?? null
@@ -885,12 +952,12 @@ export function CommentDeliveryNote({
             return (
               <li key={record.snapshotId} className="lens-comments-delivery-record">
                 {own ? (
-                  <DeliveryIssue summary={own.summary} detail={own.detail} retry={retryButton(own.request)} />
+                  <DeliveryIssue summary={own.summary} detail={own.detail} retry={<>{retryButton(own.request)}{recovery}</>} />
                 ) : record.state === "failed" || record.state === "unknown" ? (
                   <DeliveryIssue
                     summary={record.state === "failed" ? "Not sent" : deliveryLine(record, displayLabel)}
                     detail={record.detail}
-                    retry={retry}
+                    retry={<>{retry}{recovery}</>}
                   />
                 ) : (
                   record.state === "accepted_by_bus" ? (

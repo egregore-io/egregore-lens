@@ -2596,6 +2596,17 @@ export async function recordCommentReceipt(
   });
 }
 
+/** Clear a stuck non-accepted delivery snapshot so the entry can be retargeted or left as a draft. */
+export async function resetCommentEntryDelivery(
+  entry_id: string,
+  options: { allow_unknown?: boolean } = {},
+): Promise<{ entry_id: string; cleared: boolean }> {
+  return invokeBackend<{ entry_id: string; cleared: boolean }>("comments.entry_reset_delivery", {
+    entry_id,
+    ...(options.allow_unknown ? { allow_unknown: true } : {}),
+  });
+}
+
 /**
  * Compare a commented file on disk with its baseline. A change relocates its
  * comments by anchor text and records one change entry. A file without

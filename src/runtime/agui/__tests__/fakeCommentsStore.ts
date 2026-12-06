@@ -599,6 +599,27 @@ export function createFakeCommentsStore({
           })),
         };
       }
+      case "comments.entry_reset_delivery": {
+        const { thread, entry } = findEntry(command, String(args.entry_id ?? ""));
+        if (thread.state !== "open") fail(command, `comment thread is closed: ${thread.id}`);
+        if (!entry.recipients.length && !admissions.has(entry.id)) {
+          return { entry_id: entry.id, cleared: false };
+        }
+        const allowUnknown = args.allow_unknown === true;
+        for (const snap of entry.recipients) {
+          const state = snap.delivery?.state ?? null;
+          if (state === "accepted_by_bus") {
+            fail(command, "This comment was already sent and cannot be cleared or retargeted.");
+          }
+          if (state === "unknown" && !allowUnknown) {
+            fail(command, "This comment may already have been sent; confirm clearing before retargeting.");
+          }
+        }
+        entry.recipients = [];
+        admissions.delete(entry.id);
+        changed(thread, "delivery_reset", { entryId: entry.id });
+        return { entry_id: entry.id, cleared: true };
+      }
       case "comments.receipt_record": {
         const snapshotId = String(args.entry_recipient_id ?? "");
         const state = String(args.state ?? "");

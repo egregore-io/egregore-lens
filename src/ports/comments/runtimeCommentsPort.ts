@@ -320,6 +320,17 @@ export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringC
             : { state: receipt.state, detail: receipt.detail },
         );
       }),
+    ...(typeof runtime.resetDelivery === "function"
+      ? {
+          resetDelivery: (entryId: string, options?: { allowUnknown?: boolean }) =>
+            call(async () => {
+              const result = await runtime.resetDelivery!(entryId, {
+                ...(options?.allowUnknown ? { allow_unknown: true } : {}),
+              });
+              return Boolean(result?.cleared);
+            }),
+        }
+      : {}),
     observeFile: (path) =>
       call(async () => {
         const result = await runtime.observeFile(path);

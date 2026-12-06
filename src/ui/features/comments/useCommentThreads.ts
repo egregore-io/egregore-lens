@@ -1701,6 +1701,50 @@ export function useCommentThreads(
         const target = directTarget ?? delivery.targets.find((candidate) => sameRecipient(candidate.recipient, admitted.recipient));
         let receipt: CommentReceiptInputView;
         if (!target) {
+          // T-1073: if a failed/pending frozen snapshot targeted a retired agentId
+          // that was relinked under a new id with the same name in the same scope,
+          // automatically clear the dead snapshot and re-send to the live target.
+          const cleanName = admitted.label.replace(/^@/, "").trim().toLowerCase();
+          const healedMatches =
+            admitted.deliveryState !== "unknown" &&
+            typeof current.resetDelivery === "function" &&
+            cleanName &&
+            !cleanName.includes("@")
+              ? delivery.targets.filter(
+                  (candidate) =>
+                    !candidate.direct &&
+                    candidate.state !== "unresolved" &&
+                    candidate.recipient.projectId === admitted.recipient.projectId &&
+                    candidate.recipient.kind === admitted.recipient.kind &&
+                    candidate.recipient.source === admitted.recipient.source &&
+                    candidate.label.replace(/^@/, "").trim().toLowerCase() === cleanName,
+                )
+              : [];
+          if (healedMatches.length === 1) {
+            const healed = healedMatches[0]!;
+            await contained(() => current.resetDelivery!(entryId));
+            controller.localRevision += 1;
+            updateThread(controller, threadId, (state) => ({
+              ...state,
+              sending: without(state.sending, entryId),
+              deliveryNotices: without(state.deliveryNotices, entryId),
+              recipientNotices: without(state.recipientNotices, entryId),
+              entries: state.entries.map((entry) =>
+                entry.id === entryId ? { ...entry, delivery: [] } : entry,
+              ),
+            }));
+            if (!live()) return stopped();
+            const threadState = storeRef.current.threads.find((t) => t.thread.id === threadId);
+            const existingRow = threadState?.recipients.find((row) => sameRecipient(row, healed.recipient));
+            const nextRequest: Exclude<CommentDeliveryRequest, { kind: "several" }> = existingRow
+              ? { kind: "member", threadRecipientId: existingRow.id, target: healed }
+              : { kind: "target", target: healed };
+            return await deliverWith(controller, threadId, entryId, nextRequest, delivery, {
+              ...authority,
+              membership: membershipAt(controller, threadId),
+              own: undefined,
+            });
+          }
           receipt = { state: "failed", detail: "The agent is no longer linked to this project." };
         } else {
           sent = await sendThrough(delivery, target, {
@@ -1776,7 +1820,7 @@ export function useCommentThreads(
         if (watch) controller.memberWatches.delete(watch);
       }
     },
-    [latch, membershipProved, membershipStands, runRefresh, updateThread, watchMembership],
+    [latch, membershipAt, membershipProved, membershipStands, runRefresh, updateThread, watchMembership],
   );
 
   // One saved comment sent to an explicit choice of several targets.
@@ -2056,7 +2100,7 @@ export function useCommentThreads(
       if (unsettled) return { ok: false, error: { message: "Not every recipient has a confirmed send; see each one.", detail: null } };
       return { ok: true, state: "accepted_by_bus" };
     },
-    [latch, membershipProved, membershipStands, runRefresh, updateThread, watchMembership],
+    [latch, membershipAt, membershipProved, membershipStands, runRefresh, updateThread, watchMembership],
   );
 
   // One append, bound to `controller` from its call to its follow-up refresh,
@@ -2320,6 +2364,85 @@ export function useCommentThreads(
     [deliverToSeveral, deliverWith, epochOf, membershipAt, unrefusedOf],
   );
 
+  const resetDelivery = useCallback(
+    async (
+      threadId: string,
+      entryId: string,
+      options?: { allowUnknown?: boolean },
+    ): Promise<boolean> => {
+      const controller = controllerRef.current;
+      if (!controller || controller.disposed || controller.refused) return false;
+      const reset = controller.port.resetDelivery;
+      if (typeof reset !== "function") return false;
+      try {
+        await contained(() => reset.call(controller.port, entryId, options));
+        controller.localRevision += 1;
+        updateThread(controller, threadId, (state) => ({
+          ...state,
+          sending: without(state.sending, entryId),
+          deliveryNotices: without(state.deliveryNotices, entryId),
+          recipientNotices: without(state.recipientNotices, entryId),
+          entries: state.entries.map((entry) =>
+            entry.id === entryId ? { ...entry, delivery: [] } : entry,
+          ),
+        }));
+        void runRefresh(controller);
+        return true;
+      } catch (error) {
+        const problem = failure(error);
+        if (isStoreRefusal(problem)) latch(controller, problem);
+        updateThread(controller, threadId, (state) => ({
+          ...state,
+          deliveryNotices: {
+            ...state.deliveryNotices,
+            [entryId]: {
+              summary: "Could not clear",
+              detail: problem.detail || problem.message,
+              request: null,
+            },
+          },
+        }));
+        return false;
+      }
+    },
+    [latch, runRefresh, updateThread],
+  );
+
+  const retargetDelivery = useCallback(
+    async (
+      threadId: string,
+      entryId: string,
+      target: CommentDeliveryTarget,
+      delivery: CommentDelivery,
+      roster?: Pick<CommentSendIntent, "linked">,
+      options?: { allowUnknown?: boolean },
+    ): Promise<CommentDeliverResult> => {
+      const controller = controllerRef.current;
+      if (!controller || controller.disposed || controller.refused) {
+        return { ok: false, error: { message: "Comments are not available.", detail: null } };
+      }
+      const cleared = await resetDelivery(threadId, entryId, options);
+      if (!cleared) {
+        return { ok: false, error: { message: "Could not clear the previous delivery attempt.", detail: null } };
+      }
+      const threadState = storeRef.current.threads.find((candidate) => candidate.thread.id === threadId);
+      const existingRow = target.direct
+        ? undefined
+        : threadState?.recipients.find((row) => sameRecipient(row, target.recipient));
+      const request: Exclude<CommentDeliveryRequest, { kind: "several" }> = existingRow
+        ? { kind: "member", threadRecipientId: existingRow.id, target }
+        : { kind: "target", target };
+      const authority: Authority = {
+        live: epochOf(controller),
+        unrefused: unrefusedOf(controller),
+        membership: target.direct ? null : membershipAt(controller, threadId),
+        linked: roster?.linked,
+      };
+      return deliverWith(controller, threadId, entryId, request, delivery, authority);
+    },
+    [deliverWith, epochOf, membershipAt, resetDelivery, unrefusedOf],
+  );
+
   const setThreadState = useCallback(
     async (threadId: string, next: "close" | "reopen"): Promise<boolean> => {
       const controller = controllerRef.current;
@@ -2360,6 +2483,8 @@ export function useCommentThreads(
     startThread,
     captureClick,
     deliver,
+    resetDelivery,
+    retargetDelivery,
     closeThread: (threadId: string) => setThreadState(threadId, "close"),
     reopenThread: (threadId: string) => setThreadState(threadId, "reopen"),
     addToThread,

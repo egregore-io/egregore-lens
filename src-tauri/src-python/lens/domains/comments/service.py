@@ -22,6 +22,8 @@ from lens.schemas import (
     CommentEntry,
     CommentEntryAdmitArgs,
     CommentEntryAdmitResult,
+    CommentEntryResetDeliveryArgs,
+    CommentEntryResetDeliveryResult,
     CommentEntryAppendArgs,
     CommentFileChangesListArgs,
     CommentFileChangesListResult,
@@ -153,6 +155,14 @@ class CommentsService(CommandService):
         """wire: comments.receipt_record (the provider's returned evidence)"""
         from lens.domains.comments.delivery import comment_receipt_record_impl
         return await comment_receipt_record_impl(body, app_handle)
+
+    @register_command
+    async def entry_reset_delivery(
+        self, body: CommentEntryResetDeliveryArgs, app_handle: "AppHandle",
+    ) -> CommentEntryResetDeliveryResult:
+        """wire: comments.entry_reset_delivery (clear/unlock a stuck non-accepted delivery)"""
+        from lens.domains.comments.delivery import comment_entry_reset_delivery_impl
+        return await comment_entry_reset_delivery_impl(body, app_handle)
 
     @register_command
     async def file_observe(self, body: CommentFileObserveArgs, app_handle: "AppHandle") -> CommentFileObserveResult:

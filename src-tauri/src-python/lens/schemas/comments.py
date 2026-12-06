@@ -571,6 +571,21 @@ class CommentReceiptArgs(BaseModel):
     detail: str = ""
 
 
+class CommentEntryResetDeliveryArgs(BaseModel):
+    """``comments.entry_reset_delivery``: clear a non-accepted stuck delivery
+    snapshot so the comment can be retargeted or left as an unsent draft."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    entry_id: str
+    allow_unknown: bool = False
+
+
+class CommentEntryResetDeliveryResult(BaseModel):
+    entry_id: str
+    cleared: bool
+
+
 class CommentFileObserveArgs(BaseModel):
     """``comments.file_observe``: compare a commented file on disk with its
     baseline; on a change, relocate its comments and record one change entry."""

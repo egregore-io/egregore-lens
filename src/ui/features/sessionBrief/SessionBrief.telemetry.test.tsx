@@ -22,7 +22,7 @@ it("seats telemetry persistently without replacing Compact or duplicating contex
   await waitFor(() => expect(screen.getByRole<HTMLButtonElement>("button", { name: "Compact" }).disabled).toBe(false));
   fireEvent.click(screen.getByRole("button", { name: "Compact" }));
   expect(await screen.findByRole("button", { name: "Compact sent" })).toBeTruthy();
-  fireEvent.click(screen.getByRole("tab", { name: /Tasks/ }));
+  fireEvent.click(screen.getByRole("tab", { name: /Details/ }));
   expect(screen.getByText("75% remaining · native")).toBeTruthy();
   expect(compact).toHaveBeenCalledTimes(2);
 });

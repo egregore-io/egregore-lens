@@ -50,9 +50,13 @@ function build(overrides: Record<string, unknown> = {}) {
 }
 
 describe("buildEgregoreBriefContract (real meta keys)", () => {
-  it("derives hero model from the provider string", () => {
+  it("derives model from the provider string in the Profile card (omitted from hero)", () => {
     const contract = build();
-    expect(contract.hero.model?.id).toBe("deepseek-v4-flash");
+    expect(contract.hero.model).toBeUndefined();
+    const profile = contract.details.find((card) => card.id === "profile");
+    expect(profile?.rows).toContainEqual(
+      expect.objectContaining({ label: "Model", value: "deepseek-v4-flash" }),
+    );
   });
 
   it("reports context used from last_total_tokens and total from total_tokens", () => {

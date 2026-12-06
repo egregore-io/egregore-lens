@@ -123,8 +123,9 @@ function QuickViewLimit({ reading, usage, now }: { reading: QuickViewWindow; usa
               {readingTone === "alert" ? "Very low" : "Low"}
             </span>
           )}
-          {freshness && <span className="lens-usage-quick-freshness">{freshness}</span>}
+          {freshness && !reading.kind && <span className="lens-usage-quick-freshness">{freshness}</span>}
         </span>
+        {freshness && reading.kind && <span className="lens-usage-quick-freshness">{freshness}</span>}
         {current && reading.window?.resets_at != null && (
           <span className="lens-usage-quick-freshness">
             Resets in {resetTime(reading.window, now)}

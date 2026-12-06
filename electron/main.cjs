@@ -521,22 +521,6 @@ function detachBrowserGuestDestroyListener(key) {
 const terminalIpc = createTerminalIpc({
   isWorkbench: (contents) => workbenchWindows.has(contents),
   appEntry: lensAppEntry,
-  async confirmRun(contents, { command, cwd, dialect }, signal) {
-    const window = BrowserWindow.fromWebContents(contents);
-    if (!window || window.isDestroyed() || !window.isFocused() || signal.aborted) return false;
-    const { response } = await dialog.showMessageBox(window, {
-      type: "warning",
-      title: "Stage command in Shell?",
-      message: "Stage command in your Shell?",
-      detail: `Shell: ${dialect}\nFolder: ${cwd}\n\n${command}\n\nPress Enter in the Shell drawer to run it.`,
-      buttons: ["Cancel", "Stage command"],
-      defaultId: 0,
-      cancelId: 0,
-      noLink: true,
-      signal,
-    });
-    return response === 1;
-  },
 });
 terminalIpc.install(ipcMain);
 

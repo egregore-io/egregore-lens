@@ -127,34 +127,35 @@ function ipcWith(overrides = {}, ipcOptions = {}) {
 const outputFrames = (wc) =>
   wc.sent.filter((m) => m.payload.event === "terminal:frame").map((m) => m.payload.payload);
 
-function runIpc(confirmRun, { realControl = false } = {}) {
+function runIpc({ realControl = false, startReady = true, managed = true, outcome = "submitted" } = {}) {
   const factory = fakePtyFactory();
   const controls = [];
   function createDrawerControl(plan) {
+    if (!managed) return null;
     let prompt = null;
     let dirty = false;
     let closed = false;
     let counter = 0;
-    const stages = [];
+    const submissions = [];
     const control = {
       env: plan.env,
-      stages,
+      submissions,
       reopen(cwd = plan.cwd) {
         dirty = false;
         prompt = { id: String(++counter), cwd };
       },
       ready() { return !closed && !dirty ? prompt : null; },
-      state() { return control.ready() ? "ready" : "busy"; },
+      state() { return control.ready() ? "ready" : counter === 0 ? "starting" : "busy"; },
       noteInput() { dirty = true; },
-      stage(expected, dialect, command) {
+      submit(expected, dialect, command) {
         if (expected !== control.ready()) return Promise.resolve("busy");
-        stages.push({ expected, dialect, command });
+        submissions.push({ expected, dialect, command });
         prompt = null;
-        return Promise.resolve("staged");
+        return Promise.resolve(outcome);
       },
       close() { closed = true; },
     };
-    control.reopen();
+    if (startReady) control.reopen();
     controls.push(control);
     return control;
   }
@@ -162,65 +163,52 @@ function runIpc(confirmRun, { realControl = false } = {}) {
   const createHost = () => createTerminalPtyHost({
     ptyFactory: factory,
     system: system({
-      readEtcShells: () => [linkedShell, realShell, "/usr/bin/bash"],
-      realpath: (target) => target === "/usr/bin/bash" ? realShell : fs.realpathSync(target),
+      readEtcShells: () => [linkedShell, realShell, "/usr/bin/bash", "/bin/sh"],
+      realpath: (target) => ["/usr/bin/bash", "/bin/sh"].includes(target) ? realShell : fs.realpathSync(target),
       env: { PATH: ".:/bin", NEXUS_SESSION_ID: "hidden", BASH_ENV: "/tmp/not-for-run" },
     }),
     createDrawerControl: realControl ? undefined : createDrawerControl,
   });
-  return { ...ipcWith({}, { createHost, confirmRun }), factory, controls };
+  return { ...ipcWith({}, { createHost }), factory, controls };
 }
 
-const approveRun = "lens:terminal-approve-run";
-const stageRun = "lens:terminal-stage-run";
+const runBlock = "lens:terminal-run-block";
 const prepareSessionShell = "lens:terminal-prepare-session-shell";
 const attachTerminal = "lens:terminal-attach";
 const inputTerminal = "lens:terminal-input";
 const detachTerminal = "lens:terminal-detach";
 const closeTerminal = "lens:terminal-close";
-const drawerEndpoint = "local-shell";
-const runRequest = { endpointId: drawerEndpoint, language: "bash", command: "printf '%s\\n' approved" };
+const sessionShell = (...identity) => "local-session-shell:" + encodeURIComponent(JSON.stringify(identity));
+const drawerEndpoint = sessionShell("native", "session-test");
+const runRequest = { endpointId: drawerEndpoint, language: "bash", command: "printf '%s\\n' submitted" };
 const drawerAttach = (extra = {}) => ({
   endpointId: drawerEndpoint, profile: "user-shell", operatorDrawer: true, ...extra,
 });
-const sessionShell = (...identity) => `local-session-shell:${encodeURIComponent(JSON.stringify(identity))}`;
 
-test("session Shells isolate prompt approvals and PTYs even when launched in the same project", async () => {
-  const previews = [];
-  const { factory, controls, open, call, windowEvent } = runIpc(async (_sender, preview) => {
-    previews.push(preview);
-    return true;
-  });
-  const window = open(fakeWebContents(1));
-  const event = windowEvent(window);
+test("same-project A → B → A routes each Run to its own persistent Shell", async () => {
+  const { factory, controls, open, call, windowEvent } = runIpc();
+  const event = windowEvent(open(fakeWebContents(1)));
   const cwd = path.join(home, "Projects", "acme");
   const a = sessionShell("linked", "http://gateway:7331", "", "agent", "A");
   const b = sessionShell("linked", "http://gateway:7331", "", "agent", "B");
   assert.deepEqual(call(prepareSessionShell, event, { endpointId: a, cwd }), { started: true });
   const first = call(attachTerminal, event, drawerAttach({ endpointId: a, cwd }));
-  const abandoned = await call(approveRun, event, { ...runRequest, endpointId: a });
+  assert.deepEqual(await call(runBlock, event, { ...runRequest, endpointId: a, command: "echo A1" }), { status: "submitted" });
   call(detachTerminal, event, first.attachId);
+
   assert.deepEqual(call(prepareSessionShell, event, { endpointId: b, cwd }), { started: true });
   const second = call(attachTerminal, event, drawerAttach({ endpointId: b, cwd }));
-  await assert.rejects(call(stageRun, event, abandoned.approvalId), /drawer closed/);
-  assert.deepEqual(controls.map((control) => control.stages), [[], []]);
-  assert.deepEqual(factory.spawns.map((spawn) => spawn.options.cwd), [cwd, cwd]);
-
-  const approvalB = await call(approveRun, event, { ...runRequest, endpointId: b, command: "echo B" });
-  assert.deepEqual(await call(stageRun, event, approvalB.approvalId), { status: "staged" });
-  call(inputTerminal, event, second.attachId, "\r");
+  assert.deepEqual(await call(runBlock, event, { ...runRequest, endpointId: b, command: "echo B" }), { status: "submitted" });
   call(detachTerminal, event, second.attachId);
 
-  // The selected project can change without replacing this user's existing prompt.
+  // A new default folder does not replace an already-running Shell.
   assert.deepEqual(call(prepareSessionShell, event, { endpointId: a, cwd: home }), { started: false });
-  const returned = call(attachTerminal, event, drawerAttach({ endpointId: a, cwd: home }));
-  const approvalA = await call(approveRun, event, { ...runRequest, endpointId: a, command: "echo A" });
-  assert.deepEqual(await call(stageRun, event, approvalA.approvalId), { status: "staged" });
-  call(inputTerminal, event, returned.attachId, "\r");
-  assert.deepEqual(controls.map((control) => control.stages.map((entry) => entry.command)), [["echo A"], ["echo B"]]);
-  assert.deepEqual(factory.spawns.map((spawn) => spawn.writes), [["\r"], ["\r"]]);
-  assert.deepEqual(factory.spawns.map((spawn) => [spawn.options.cwd, spawn.killed]), [[cwd, false], [cwd, false]]);
-  assert.deepEqual(previews.map((preview) => preview.cwd), [cwd, cwd, cwd]);
+  call(attachTerminal, event, drawerAttach({ endpointId: a }));
+  controls[0].reopen();
+  assert.deepEqual(await call(runBlock, event, { ...runRequest, endpointId: a, command: "echo A2" }), { status: "submitted" });
+  assert.deepEqual(controls.map(({ submissions }) => submissions.map(({ command }) => command)), [["echo A1", "echo A2"], ["echo B"]]);
+  assert.deepEqual(factory.spawns.map(({ writes }) => writes), [[], []]);
+  assert.deepEqual(factory.spawns.map(({ options, killed }) => [options.cwd, killed]), [[cwd, false], [cwd, false]]);
 
   const other = windowEvent(open(fakeWebContents(2)));
   assert.throws(() => call(attachTerminal, other, drawerAttach({ endpointId: a, cwd })), /belongs to another window/);
@@ -228,7 +216,7 @@ test("session Shells isolate prompt approvals and PTYs even when launched in the
 });
 
 test("a session Shell key is reserved for exact, explicitly marked drawer attachments", async () => {
-  const { factory, controls, open, call, windowEvent } = runIpc(() => assert.fail("unexpected confirmation"));
+  const { factory, controls, open, call, windowEvent } = runIpc();
   const event = windowEvent(open(fakeWebContents(1)));
   const valid = sessionShell("native", "session/A:α");
   for (const endpointId of [
@@ -244,25 +232,37 @@ test("a session Shell key is reserved for exact, explicitly marked drawer attach
   ]) {
     assert.throws(() => call(attachTerminal, event, drawerAttach({ endpointId })), /exact session Shell drawer/);
     assert.throws(() => call(prepareSessionShell, event, { endpointId }), /exact session Shell drawer/);
-    await assert.rejects(call(approveRun, event, { ...runRequest, endpointId }), /limited to your local Shell drawer/);
+    await assert.rejects(call(runBlock, event, { ...runRequest, endpointId }), /limited to your local Shell drawer/);
   }
   assert.throws(
     () => call(attachTerminal, event, drawerAttach({ endpointId: valid, operatorDrawer: false })),
     /exact session Shell drawer/,
   );
   assert.throws(
-    () => call(prepareSessionShell, event, { endpointId: drawerEndpoint }),
+    () => call(prepareSessionShell, event, { endpointId: "local-shell" }),
     /exact session Shell drawer/,
   );
   assert.equal(factory.spawns.length, 0);
-  assert.deepEqual(call(prepareSessionShell, event, { endpointId: valid }), { started: true });
+  assert.deepEqual(call(prepareSessionShell, event, { endpointId: valid, cwd: home }), { started: true });
   call(attachTerminal, event, drawerAttach({ endpointId: valid }));
   assert.equal(factory.spawns.length, 1);
   assert.equal(controls.length, 1);
 });
 
+test("explicit preparation of a session Shell requires a definite folder, never the home fallback", () => {
+  const { factory, open, call, windowEvent } = runIpc();
+  const event = windowEvent(open(fakeWebContents(1)));
+  for (const cwd of [undefined, null, ""]) {
+    assert.throws(
+      () => call(prepareSessionShell, event, { endpointId: drawerEndpoint, cwd }),
+      /project or session folder/,
+    );
+  }
+  assert.equal(factory.spawns.length, 0);
+});
+
 test("a cold restored drawer or failed first Run cannot spawn on attach; explicit Run uses the corrected cwd", () => {
-  const { factory, ipc, open, call, windowEvent } = runIpc(() => assert.fail("unexpected confirmation"));
+  const { factory, ipc, open, call, windowEvent } = runIpc();
   const window = open(fakeWebContents(1));
   const event = windowEvent(window);
   const endpointId = sessionShell("native", "restored-A");
@@ -300,7 +300,7 @@ test("a cold restored drawer or failed first Run cannot spawn on attach; explici
 });
 
 test("a detached Shell that exits is not resurrected when its drawer is shown; explicit Run can restart it", () => {
-  const { factory, ipc, open, call, windowEvent } = runIpc(() => assert.fail("unexpected confirmation"));
+  const { factory, ipc, open, call, windowEvent } = runIpc();
   const window = open(fakeWebContents(1));
   const event = windowEvent(window);
   const a = sessionShell("native", "previous-A");
@@ -327,133 +327,93 @@ test("a detached Shell that exits is not resurrected when its drawer is shown; e
 });
 
 for (const retiredBy of ["exit", "close"]) {
-  test(`a stale drawer handle after PTY ${retiredBy} cannot approve or stage against an unattached replacement`, async (t) => {
-    let previews = 0;
-    const { ipc, factory, controls, open, call, windowEvent } = runIpc(async () => (++previews, true));
+  test("a stale drawer handle after PTY " + retiredBy + " does not satisfy Run against its replacement", async (t) => {
+    const { ipc, factory, controls, open, call, windowEvent } = runIpc({ startReady: false });
     const event = windowEvent(open(fakeWebContents(1)));
-    const endpointId = sessionShell("native", "replaced");
-    const request = { ...runRequest, endpointId };
-    call(prepareSessionShell, event, { endpointId });
-    call(attachTerminal, event, drawerAttach({ endpointId }));
-    const old = await call(approveRun, event, request);
-    assert.equal(old.status, "approved");
+    call(prepareSessionShell, event, { endpointId: drawerEndpoint, cwd: home });
+    call(attachTerminal, event, drawerAttach());
+    const oldRun = call(runBlock, event, runRequest);
 
     if (retiredBy === "exit") factory.spawns[0].pty.emit("exit", { exitCode: 0 });
-    else call(closeTerminal, event, endpointId);
-    assert.deepEqual(call(prepareSessionShell, event, { endpointId }), { started: true });
-    // The renderer has not detached the old view or attached the replacement.
-    assert.equal(ipc.attachCount(), 1);
-    await assert.rejects(call(stageRun, event, old.approvalId), /drawer closed/);
-    await assert.rejects(call(stageRun, event, old.approvalId), /no unused operator approval/);
+    else call(closeTerminal, event, drawerEndpoint);
+    assert.deepEqual(call(prepareSessionShell, event, { endpointId: drawerEndpoint, cwd: home }), { started: true });
+    controls[1].reopen();
+    await assert.rejects(oldRun, /Shell changed/);
 
-    // Skip the rest of the production five-second startup window once the
-    // stale record has failed the first live check.
+    // The old IPC handle is present, but the replacement has no view.
+    assert.equal(ipc.attachCount(), 1);
     let now = Date.now();
     const clock = t.mock.method(Date, "now", () => (now += 5_001));
     try {
-      await assert.rejects(call(approveRun, event, request), /did not reach an empty prompt/);
+      await assert.rejects(call(runBlock, event, runRequest), /did not reach an empty prompt/);
     } finally {
       clock.mock.restore();
     }
-    assert.equal(previews, 1, "the unattended replacement must not show a confirmation");
-    assert.deepEqual(controls.map(({ stages }) => stages), [[], []]);
+    assert.deepEqual(controls.map(({ submissions }) => submissions), [[], []]);
 
-    call(attachTerminal, event, drawerAttach({ endpointId }));
-    const fresh = await call(approveRun, event, request);
-    assert.equal(fresh.status, "approved");
-    assert.deepEqual(await call(stageRun, event, fresh.approvalId), { status: "staged" });
-    assert.equal(previews, 2);
-    assert.equal(controls[0].stages.length, 0);
-    assert.equal(controls[1].stages.length, 1);
-    assert.equal(controls[1].stages[0].command, request.command);
+    // Only a fresh Run and a live attachment can address the replacement.
+    call(attachTerminal, event, drawerAttach());
+    assert.deepEqual(await call(runBlock, event, runRequest), { status: "submitted" });
+    assert.deepEqual(controls.map(({ submissions }) => submissions.length), [0, 1]);
     assert.deepEqual(factory.spawns.map(({ writes }) => writes), [[], []]);
   });
 }
 
-for (const changedBy of ["detach", "replace"]) {
-  test(`native confirmation is cancelled when the drawer attachment changes by ${changedBy} while it is open`, async () => {
-    let enterDialog;
-    let finishDialog;
-    const entered = new Promise((resolve) => { enterDialog = resolve; });
-    const finished = new Promise((resolve) => { finishDialog = resolve; });
-    let previews = 0;
-    const { controls, open, call, windowEvent } = runIpc(async () => {
-      if (++previews !== 1) return true;
-      enterDialog();
-      return finished;
-    });
-    const event = windowEvent(open(fakeWebContents(1)));
-    const endpointId = sessionShell("native", "dialog");
-    const request = { ...runRequest, endpointId };
-    call(prepareSessionShell, event, { endpointId });
-    const original = call(attachTerminal, event, drawerAttach({ endpointId }));
-    const pending = call(approveRun, event, request);
-    await entered;
-    if (changedBy === "detach") {
-      call(detachTerminal, event, original.attachId);
-    } else {
-      call(closeTerminal, event, endpointId);
-      call(prepareSessionShell, event, { endpointId });
-      call(attachTerminal, event, drawerAttach({ endpointId }));
-    }
-    finishDialog(true);
-    assert.deepEqual(await pending, { status: "cancelled" });
-    await assert.rejects(call(stageRun, event, "invented"), /no unused operator approval/);
-    assert.ok(controls.every(({ stages }) => stages.length === 0));
-
-    if (changedBy === "detach") call(attachTerminal, event, drawerAttach({ endpointId }));
-    const fresh = await call(approveRun, event, request);
-    assert.equal(fresh.status, "approved");
-    assert.deepEqual(await call(stageRun, event, fresh.approvalId), { status: "staged" });
-    assert.equal(controls.at(-1).stages.length, 1);
-  });
-}
-
-test("Cancel previews the exact bytes and live drawer cwd but never stages or types", async () => {
-  const { factory, controls, open, call, windowEvent } = runIpc(async (sender, preview, signal) => {
-    assert.equal(sender, wc);
-    assert.deepEqual(preview, { command: runRequest.command, dialect: "bash", cwd });
-    assert.equal(signal.aborted, false);
-    return false;
-  });
-  const wc = open(fakeWebContents(1));
-  const event = windowEvent(wc);
+test("a Run waiting for the first prompt cannot move from its attached drawer to another view", async () => {
+  const { controls, open, call, windowEvent } = runIpc({ startReady: false });
+  const event = windowEvent(open(fakeWebContents(1)));
+  call(prepareSessionShell, event, { endpointId: drawerEndpoint, cwd: home });
+  const original = call(attachTerminal, event, drawerAttach());
+  const pending = call(runBlock, event, runRequest);
+  call(detachTerminal, event, original.attachId);
   call(attachTerminal, event, drawerAttach());
-  const cwd = path.join(home, "Projects", "acme");
-  controls[0].reopen(cwd);
-  assert.deepEqual(await call(approveRun, event, { ...runRequest, cwd: "/tmp" }), { status: "cancelled" });
-  await assert.rejects(call(stageRun, event, "invented"), /no unused operator approval/);
-  assert.throws(() => call(attachTerminal, event, drawerAttach({ endpointId: "local-run:old" })), /old Run pane is retired/);
-  assert.equal(factory.spawns.length, 1);
-  assert.deepEqual(factory.spawns[0].writes, []);
-  assert.deepEqual(controls[0].stages, []);
-  assert.deepEqual(outputFrames(wc), []);
+  controls[0].reopen();
+  await assert.rejects(pending, /drawer closed/);
+  assert.deepEqual(controls[0].submissions, []);
+  assert.deepEqual(await call(runBlock, event, runRequest), { status: "submitted" });
 });
 
-test("two one-use approvals stage at fresh prompts on the same PTY without typing", async () => {
-  const { factory, controls, open, call, windowEvent } = runIpc(async () => true);
+test("a cold Run submits once after its own attachment and clean prompt are ready", async () => {
+  const { factory, controls, open, call, windowEvent } = runIpc({ startReady: false });
   const event = windowEvent(open(fakeWebContents(1)));
+  call(prepareSessionShell, event, { endpointId: drawerEndpoint, cwd: home });
+  const waiting = call(runBlock, event, runRequest);
+  assert.deepEqual(await call(runBlock, event, runRequest), { status: "busy" });
+  assert.deepEqual(controls[0].submissions, []);
+  call(attachTerminal, event, drawerAttach());
+  controls[0].reopen();
+  assert.deepEqual(await waiting, { status: "submitted" });
+  assert.deepEqual(await call(runBlock, event, runRequest), { status: "busy" });
+  assert.equal(controls[0].submissions.length, 1);
+  assert.deepEqual(factory.spawns[0].writes, []);
+});
+
+test("an unknown submission result is reported once and never automatically retried", async () => {
+  const { factory, controls, open, call, windowEvent } = runIpc({ outcome: "unknown" });
+  const event = windowEvent(open(fakeWebContents(1)));
+  call(prepareSessionShell, event, { endpointId: drawerEndpoint, cwd: home });
+  call(attachTerminal, event, drawerAttach());
+  assert.deepEqual(await call(runBlock, event, runRequest), { status: "unknown" });
+  assert.equal(controls[0].submissions.length, 1);
+  assert.deepEqual(factory.spawns[0].writes, []);
+});
+
+test("two clicks submit directly at fresh prompts on one PTY without writing input", async () => {
+  const { factory, controls, open, call, windowEvent } = runIpc();
+  const event = windowEvent(open(fakeWebContents(1)));
+  call(prepareSessionShell, event, { endpointId: drawerEndpoint, cwd: home });
   const { attachId } = call(attachTerminal, event, drawerAttach());
   const command = "printf 'first\\n'\nprintf 'second\\n'";
   const firstPrompt = controls[0].ready();
-  const first = await call(approveRun, event, { ...runRequest, command });
-  assert.equal(first.status, "approved");
-  assert.match(first.approvalId, /^[\da-f-]{36}$/);
-  assert.deepEqual(controls[0].stages, []);
-  assert.deepEqual(await call(stageRun, event, first.approvalId), { status: "staged" });
-  await assert.rejects(call(stageRun, event, first.approvalId), /no unused operator approval/);
-  await assert.rejects(call(approveRun, event, runRequest), /busy or has an unfinished command/);
+  assert.deepEqual(await call(runBlock, event, { ...runRequest, command }), { status: "submitted" });
 
   controls[0].reopen(path.join(home, "Projects", "acme"));
   const secondPrompt = controls[0].ready();
-  const second = await call(approveRun, event, { ...runRequest, language: "shell" });
-  assert.notEqual(second.approvalId, first.approvalId);
-  assert.deepEqual(await call(stageRun, event, second.approvalId), { status: "staged" });
-  assert.deepEqual(controls[0].stages, [
+  assert.deepEqual(await call(runBlock, event, { ...runRequest, language: "sh" }), { status: "submitted" });
+  assert.deepEqual(controls[0].submissions, [
     { expected: firstPrompt, dialect: "bash", command },
-    { expected: secondPrompt, dialect: "zsh", command: runRequest.command },
+    { expected: secondPrompt, dialect: "sh", command: runRequest.command },
   ]);
-
   assert.equal(controls.length, 1);
   assert.equal(factory.spawns.length, 1);
   const [spawn] = factory.spawns;
@@ -462,144 +422,105 @@ test("two one-use approvals stage at fresh prompts on the same PTY without typin
   assert.equal(spawn.options.env.BASH_ENV, undefined);
   assert.equal(spawn.options.env.PATH, "/bin");
   assert.deepEqual(spawn.writes, []);
-  call(inputTerminal, event, attachId, "\r");
-  assert.deepEqual(spawn.writes, ["\r"]);
+  call(inputTerminal, event, attachId, "typed locally");
+  assert.deepEqual(spawn.writes, ["typed locally"]);
 });
 
-test("approval and staging require the same trusted document's managed drawer", async () => {
-  let previews = 0;
-  const { factory, controls, open, call, windowEvent } = runIpc(async () => (++previews, true));
+test("direct native Run requires a trusted main frame and its own prepared session drawer", async () => {
+  const { factory, controls, open, call, windowEvent } = runIpc();
   const a = open(fakeWebContents(1));
   const b = open(fakeWebContents(2));
   const foreign = open(fakeWebContents(3), "http://localhost:1421/foreign");
   const ae = windowEvent(a);
   const be = windowEvent(b);
+  await assert.rejects(call(runBlock, ae, runRequest), /Open this session's Shell/);
+  assert.equal(factory.spawns.length, 0, "Run cannot prepare its own drawer");
+  call(prepareSessionShell, ae, { endpointId: drawerEndpoint, cwd: home });
   call(attachTerminal, ae, drawerAttach());
-  call(attachTerminal, be, drawerAttach({ endpointId: "local-shell:unmanaged", operatorDrawer: false }));
-  call(attachTerminal, be, drawerAttach({ endpointId: "other" }));
+  call(attachTerminal, be, drawerAttach({ endpointId: "local-shell:folder" }));
+  assert.throws(() => call(attachTerminal, ae, drawerAttach({ endpointId: "local-run:old" })), /old Run pane is retired/);
 
-  await assert.rejects(call(approveRun, windowEvent(foreign), runRequest), /limited to the Lens window/);
-  await assert.rejects(call(approveRun, { sender: a, senderFrame: { url: LENS_URL } }, runRequest), /limited to the Lens window/);
-  await assert.rejects(call(approveRun, be, runRequest), /belongs to another window/);
-  await assert.rejects(call(approveRun, be, { ...runRequest, endpointId: "other" }), /limited to your local Shell drawer/);
-  // A later drawer request for a warm unmanaged shell does not silently replace it.
-  call(attachTerminal, be, drawerAttach({ endpointId: "local-shell:unmanaged" }));
-  await assert.rejects(call(approveRun, be, { ...runRequest, endpointId: "local-shell:unmanaged" }), /does not support Run/);
-  assert.equal(previews, 0);
+  await assert.rejects(call(runBlock, windowEvent(foreign), runRequest), /limited to the Lens window/);
+  await assert.rejects(call(runBlock, { sender: a, senderFrame: { url: LENS_URL } }, runRequest), /limited to the Lens window/);
+  await assert.rejects(call(runBlock, be, runRequest), /belongs to another window/);
+  await assert.rejects(call(runBlock, be, { ...runRequest, endpointId: "local-shell:folder" }), /limited to your local Shell drawer/);
+  assert.equal(controls.length, 1, "an ordinary folder Shell does not receive a Run controller");
+  assert.equal(TERMINAL_CHANNELS.includes("lens:terminal-approve-run"), false);
+  assert.equal(TERMINAL_CHANNELS.includes("lens:terminal-stage-run"), false);
+  assert.ok(controls.every(({ submissions }) => submissions.length === 0));
 
-  const approved = await call(approveRun, ae, runRequest);
-  await assert.rejects(call(stageRun, be, approved.approvalId), /no unused operator approval/);
-  await assert.rejects(call(stageRun, { sender: a, senderFrame: { url: LENS_URL } }, approved.approvalId), /limited to the Lens window/);
-  await assert.rejects(call(stageRun, ae, "not-the-approval"), /no unused operator approval/);
-  assert.deepEqual(controls[0].stages, []);
-  assert.deepEqual(await call(stageRun, ae, approved.approvalId), { status: "staged" });
-  assert.equal(factory.spawns.length, 3);
-  assert.ok(factory.spawns.every((spawn) => spawn.writes.length === 0));
+  assert.deepEqual(await call(runBlock, ae, runRequest), { status: "submitted" });
+  assert.equal(controls[0].submissions.length, 1);
+  assert.ok(factory.spawns.every(({ writes }) => writes.length === 0));
 });
 
-test("navigation aborts the outstanding dialog, and reload revokes prior approval", async () => {
-  let enterDialog;
-  let finishDialog;
-  const dialogEntered = new Promise((resolve) => { enterDialog = resolve; });
-  const dialogFinished = new Promise((resolve) => { finishDialog = resolve; });
-  let previews = 0;
-  const { factory, controls, open, call, windowEvent } = runIpc((_sender, _preview, signal) => {
-    if (++previews !== 1) return Promise.resolve(true);
-    enterDialog(signal);
-    return dialogFinished;
+for (const [destination, description] of [[LENS_URL, "trusted reload"], ["http://localhost:1421/foreign", "foreign navigation"]]) {
+  test(description + " retires a Run waiting for the drawer's first prompt", async () => {
+    const { factory, controls, open, call, windowEvent } = runIpc({ startReady: false });
+    const a = open(fakeWebContents(1));
+    const original = windowEvent(a);
+    call(prepareSessionShell, original, { endpointId: drawerEndpoint, cwd: home });
+    call(attachTerminal, original, drawerAttach());
+    const waiting = call(runBlock, original, runRequest);
+    a.navigate(destination);
+    if (destination !== LENS_URL) a.navigate(LENS_URL);
+    const current = windowEvent(a);
+    call(attachTerminal, current, drawerAttach());
+    controls[0].reopen();
+    await assert.rejects(waiting, /Lens window changed/);
+    await assert.rejects(call(runBlock, original, runRequest), /limited to the Lens window/);
+    assert.deepEqual(controls[0].submissions, []);
+    assert.deepEqual(await call(runBlock, current, runRequest), { status: "submitted" });
+    assert.equal(factory.spawns.length, 1);
+    assert.deepEqual(factory.spawns[0].writes, []);
   });
-  const a = open(fakeWebContents(1));
-  call(attachTerminal, windowEvent(a), drawerAttach());
-  const waiting = call(approveRun, windowEvent(a), runRequest);
-  const signal = await dialogEntered;
-  await assert.rejects(call(approveRun, windowEvent(a), runRequest), /already pending/);
-  assert.equal(signal.aborted, false);
-  a.navigate("http://localhost:1421/foreign");
-  assert.equal(signal.aborted, true);
-  finishDialog(true);
-  assert.deepEqual(await waiting, { status: "cancelled" });
+}
 
-  a.navigate(LENS_URL);
-  call(attachTerminal, windowEvent(a), drawerAttach());
-  const approved = await call(approveRun, windowEvent(a), runRequest);
-  a.navigate(LENS_URL);
-  call(attachTerminal, windowEvent(a), drawerAttach());
-  await assert.rejects(call(stageRun, windowEvent(a), approved.approvalId), /no unused operator approval/);
-  assert.deepEqual(controls[0].stages, []);
-  assert.equal(factory.spawns.length, 1);
-  assert.deepEqual(factory.spawns[0].writes, []);
-});
-
-test("operator input and moving to a new prompt invalidate approval of the old line", async () => {
-  const { factory, controls, open, call, windowEvent } = runIpc(async () => true);
+test("foreground work or unfinished input is not overwritten or queued for a later prompt", async () => {
+  const { controls, factory, open, call, windowEvent } = runIpc();
   const event = windowEvent(open(fakeWebContents(1)));
+  call(prepareSessionShell, event, { endpointId: drawerEndpoint, cwd: home });
   const { attachId } = call(attachTerminal, event, drawerAttach());
-  const dirty = await call(approveRun, event, runRequest);
-  call(inputTerminal, event, attachId, "typed by Earl");
-  assert.deepEqual(await call(stageRun, event, dirty.approvalId), { status: "busy" });
-  await assert.rejects(call(stageRun, event, dirty.approvalId), /no unused operator approval/);
-  await assert.rejects(call(approveRun, event, runRequest), /busy or has an unfinished command/);
+  call(inputTerminal, event, attachId, "unfinished local input");
+  assert.deepEqual(await call(runBlock, event, runRequest), { status: "busy" });
   controls[0].reopen();
-  const moved = await call(approveRun, event, runRequest);
-  controls[0].reopen(path.join(home, "Projects", "acme"));
-  assert.deepEqual(await call(stageRun, event, moved.approvalId), { status: "busy" });
-  assert.deepEqual(factory.spawns[0].writes, ["typed by Earl"]);
-  assert.deepEqual(controls[0].stages, []);
+  assert.deepEqual(controls[0].submissions, []);
+  assert.deepEqual(factory.spawns[0].writes, ["unfinished local input"]);
 });
 
-test("detach, close and token expiry each fence staging", async (t) => {
-  let now = 100_000;
-  t.mock.method(Date, "now", () => now);
-  const { factory, controls, open, call, windowEvent } = runIpc(async () => true);
+test("a non-managed login Shell still accepts normal input but refuses Run", async () => {
+  const { factory, open, call, windowEvent } = runIpc({ managed: false });
   const event = windowEvent(open(fakeWebContents(1)));
+  call(prepareSessionShell, event, { endpointId: drawerEndpoint, cwd: home });
   const { attachId } = call(attachTerminal, event, drawerAttach());
-  // Another attachment to the same shell cannot stand in for the drawer.
-  call(attachTerminal, event, drawerAttach({ operatorDrawer: false }));
-  const detached = await call(approveRun, event, runRequest);
-  call(detachTerminal, event, attachId);
-  await assert.rejects(call(stageRun, event, detached.approvalId), /drawer closed/);
-  await assert.rejects(call(stageRun, event, detached.approvalId), /no unused operator approval/);
-  call(attachTerminal, event, drawerAttach());
-
-  const closed = await call(approveRun, event, runRequest);
-  call(closeTerminal, event, drawerEndpoint);
-  call(attachTerminal, event, drawerAttach());
-  await assert.rejects(call(stageRun, event, closed.approvalId), /Shell changed/);
-
-  const expired = await call(approveRun, event, runRequest);
-  now += 30_000;
-  await assert.rejects(call(stageRun, event, expired.approvalId), /no unused operator approval/);
-  assert.equal((await call(approveRun, event, runRequest)).status, "approved");
-  assert.equal(factory.spawns.length, 2);
-  assert.equal(factory.spawns[0].killed, true);
-  assert.deepEqual(controls.map((control) => control.stages), [[], []]);
-  assert.deepEqual(factory.spawns.map((spawn) => spawn.writes), [[], []]);
+  await assert.rejects(call(runBlock, event, runRequest), /requires a managed Zsh Shell drawer/);
+  assert.deepEqual(factory.spawns[0].writes, []);
+  call(inputTerminal, event, attachId, "ordinary local input");
+  assert.deepEqual(factory.spawns[0].writes, ["ordinary local input"]);
 });
 
-test("unreviewable or unsupported blocks never reach native confirmation", async () => {
-  const { factory, controls, open, call, windowEvent } = runIpc(() => assert.fail("unexpected confirmation"));
+test("bounded command and dialect validation happens before a block reaches the shell editor", async () => {
+  const { factory, controls, open, call, windowEvent } = runIpc();
   const event = windowEvent(open(fakeWebContents(1)));
+  call(prepareSessionShell, event, { endpointId: drawerEndpoint, cwd: home });
   call(attachTerminal, event, drawerAttach());
   for (const command of ["", "a".repeat(121), "first\u202esecond", "first\u001bsecond", "x\n".repeat(17)]) {
-    await assert.rejects(call(approveRun, event, { ...runRequest, command }), /readable shell block/);
+    await assert.rejects(call(runBlock, event, { ...runRequest, command }), /readable shell block/);
   }
-  await assert.rejects(call(approveRun, event, { ...runRequest, language: "/tmp/shell" }), /not supported/);
-  assert.deepEqual(controls[0].stages, []);
+  await assert.rejects(call(runBlock, event, { ...runRequest, language: "/tmp/shell" }), /not supported/);
+  assert.deepEqual(controls[0].submissions, []);
   assert.deepEqual(factory.spawns[0].writes, []);
 });
 
-test("the production drawer controller stages over the prompt socket only", { timeout: 4000 }, async (t) => {
+test("the production controller submits over the exact prompt socket only", { timeout: 4000 }, async (t) => {
   const { once } = require("node:events");
   const { createConnection } = require("node:net");
   const { createInterface } = require("node:readline");
-  let preview;
-  const { factory, open, call, windowEvent } = runIpc(async (_sender, next) => {
-    preview = next;
-    return true;
-  }, { realControl: true });
+  const { factory, open, call, windowEvent } = runIpc({ realControl: true });
   const wc = open(fakeWebContents(1));
   t.after(() => wc.destroy());
   const event = windowEvent(wc);
+  call(prepareSessionShell, event, { endpointId: drawerEndpoint, cwd: home });
   call(attachTerminal, event, drawerAttach());
   const [spawn] = factory.spawns;
   const address = path.join(spawn.options.env.ZDOTDIR, "control");
@@ -610,10 +531,8 @@ test("the production drawer controller stages over the prompt socket only", { ti
   await once(shell, "connect");
   shell.write("READY\t1\t" + Buffer.from(cwd).toString("base64") + "\n");
 
-  const approved = await call(approveRun, event, runRequest);
-  assert.deepEqual(preview, { command: runRequest.command, dialect: "bash", cwd });
   const incoming = once(lines, "line");
-  const staged = call(stageRun, event, approved.approvalId);
+  const submitted = call(runBlock, event, runRequest);
   const [line] = await incoming;
   const [operation, requestId, promptId, language, encodedCommand] = line.split("\t");
   assert.equal(operation, "RUN");
@@ -621,9 +540,9 @@ test("the production drawer controller stages over the prompt socket only", { ti
   assert.equal(language, "bash");
   assert.equal(Buffer.from(encodedCommand, "base64").toString(), runRequest.command);
   assert.deepEqual(spawn.writes, []);
-  shell.write("STAGED\t" + requestId + "\n");
-  assert.deepEqual(await staged, { status: "staged" });
-  await assert.rejects(call(stageRun, event, approved.approvalId), /no unused operator approval/);
+  shell.write("SUBMITTED\t" + requestId + "\n");
+  assert.deepEqual(await submitted, { status: "submitted" });
+  assert.deepEqual(await call(runBlock, event, runRequest), { status: "busy" });
   assert.equal(factory.spawns.length, 1);
   assert.deepEqual(spawn.writes, []);
 });

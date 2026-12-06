@@ -12,11 +12,7 @@ export type LensInvokeEnvelope<T = unknown> =
 
 export type TerminalRunLanguage = "bash" | "zsh" | "sh" | "shell";
 
-export type TerminalRunApproval =
-  | { status: "approved"; approvalId: string }
-  | { status: "cancelled" };
-
-export type TerminalRunStageResult = { status: "staged" | "busy" | "unknown" };
+export type TerminalRunResult = { status: "submitted" | "busy" | "unknown" };
 
 declare global {
   interface Window {
@@ -118,19 +114,17 @@ declare global {
       terminalResize?(attachId: string, cols: number, rows: number): Promise<void>;
       terminalDetach?(attachId: string): Promise<void>;
       terminalClose?(endpointId: string): Promise<void>;
-      /** Explicit Run prepares the exact user Shell; never stages or enters command text. */
+      /** Explicit Shell or Run prepares the exact user Shell without sending a command. */
       terminalPrepareSessionShell?(input: {
         endpointId: string;
-        cwd?: string;
+        cwd: string;
       }): Promise<{ started: boolean }>;
-      /** Native confirmation bound to the operator's existing Shell drawer prompt. */
-      terminalApproveRun?(input: {
+      /** Run once in the operator's live session Shell drawer; no follow-up input. */
+      terminalRunBlock?(input: {
         command: string;
         language: TerminalRunLanguage;
         endpointId: string;
-      }): Promise<TerminalRunApproval>;
-      /** Stage the approved command once; the operator presses Enter in Shell. */
-      terminalStageRun?(approvalId: string): Promise<TerminalRunStageResult>;
+      }): Promise<TerminalRunResult>;
       browserResolveGuest?(input: {
         surfaceId: string;
         binding: {

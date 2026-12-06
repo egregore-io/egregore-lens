@@ -32,10 +32,8 @@ const TERMINAL_CHANNELS = [
   "lens:terminal-detach",
   "lens:terminal-close",
   "lens:terminal-prepare-session-shell",
-  "lens:terminal-approve-run",
-  "lens:terminal-stage-run",
+  "lens:terminal-run-block",
 ];
-const RUN_APPROVAL_MS = 30_000;
 const SHELL_START_MS = 5000;
 
 /**
@@ -85,7 +83,6 @@ function currentDocumentUrl(contents) {
  * @param {(contents: any) => boolean} options.isWorkbench is this webContents a Lens window?
  * @param {{devUrl?: string, packagedEntry?: string}} options.appEntry the pinned app entry.
  * @param {() => ReturnType<typeof createTerminalPtyHost>} [options.createHost]
- * @param {(sender: any, preview: {command: string, cwd: string, dialect: string}, signal: AbortSignal) => Promise<boolean>} [options.confirmRun]
  */
 function createTerminalIpc(options) {
   const { isWorkbench, appEntry } = options;
@@ -98,8 +95,7 @@ function createTerminalIpc(options) {
   const createHost = options.createHost ?? (() => createTerminalPtyHost());
   let host = null;
   const attaches = new Map();
-  const pendingDialogs = new WeakMap();
-  const approvals = new WeakMap();
+  const pendingRuns = new WeakMap();
   /** webContents -> { generation, admitted }; set only by trackWindow's commit listeners. */
   const witnesses = new WeakMap();
 
@@ -150,12 +146,6 @@ function createTerminalIpc(options) {
     return entry;
   }
 
-  function clearApproval(approval) {
-    if (!approval) return;
-    clearTimeout(approval.timer);
-    approval.plan = null;
-  }
-
   function retireAttaches(sender) {
     for (const [attachId, entry] of [...attaches]) {
       if (entry.sender !== sender) continue;
@@ -164,41 +154,49 @@ function createTerminalIpc(options) {
     }
   }
 
-  function hasDrawerAttach(sender, witness, endpointId, plan) {
+  function findDrawerAttach(sender, witness, endpointId, run) {
     for (const entry of attaches.values()) {
       if (entry.sender === sender && entry.generation === witness.generation &&
           entry.operatorDrawer && entry.endpointId === endpointId &&
-          host.hasLiveOperatorDrawerAttach(endpointId, sender.id, entry.handle, plan)) return true;
+          run.hasAttach(entry.handle)) return entry.handle;
     }
-    return false;
   }
 
-  async function awaitDrawerReady(sender, witness, endpointId, signal) {
+  async function submitDrawerRun(event, sender, witness, endpointId, run, signal) {
     const end = Date.now() + SHELL_START_MS;
+    let attached;
     do {
-      if (signal.aborted || admittedWitness(sender) !== witness) return false;
-      const state = host.operatorDrawerState(endpointId, sender.id);
-      if (state === "unsupported") {
-        throw new TerminalAccessError("This Shell does not support Run. Use a managed Zsh drawer to stage commands.");
+      if (signal.aborted || trustedDocument(event)?.witness !== witness) {
+        throw new TerminalAccessError("Your Lens window changed. Nothing was sent.");
       }
-      if (state === "busy") throw new TerminalAccessError("Your Shell is busy or has an unfinished command.");
-      if (state === "ready" && hasDrawerAttach(sender, witness, endpointId)) return true;
+      const state = run.state();
+      if (state === "replaced") throw new TerminalAccessError("Your Shell changed. Nothing was sent.");
+      if (state === "unsupported") {
+        throw new TerminalAccessError("Run requires a managed Zsh Shell drawer.");
+      }
+      if (state === "busy") return { status: "busy" };
+      attached ??= findDrawerAttach(sender, witness, endpointId, run);
+      if (attached && !run.hasAttach(attached)) {
+        throw new TerminalAccessError("Your Shell drawer closed. Nothing was sent.");
+      }
+      if (state === "ready" && attached) {
+        // No await between the document/attachment proof and the exact prompt submission.
+        return { status: await run.submit(attached) };
+      }
       try {
         await delay(30, undefined, { signal });
       } catch (error) {
         if (!signal.aborted) throw error;
-        return false;
+        throw new TerminalAccessError("Your Lens window changed. Nothing was sent.");
       }
     } while (Date.now() < end);
     throw new TerminalAccessError("Your Shell did not reach an empty prompt. Nothing was sent.");
   }
 
-  function retireRunApproval(sender) {
-    const pending = pendingDialogs.get(sender);
-    pendingDialogs.delete(sender);
+  function retireRun(sender) {
+    const pending = pendingRuns.get(sender);
+    pendingRuns.delete(sender);
     pending?.abort();
-    clearApproval(approvals.get(sender));
-    approvals.delete(sender);
   }
 
   /**
@@ -212,7 +210,7 @@ function createTerminalIpc(options) {
     const nextDocument = (admitted) => {
       const previous = witnesses.get(contents);
       witnesses.set(contents, { generation: (previous?.generation ?? 0) + 1, admitted });
-      retireRunApproval(contents);
+      retireRun(contents);
       retireAttaches(contents);
     };
     // did-navigate: a committed main-frame cross-document navigation (reloads included);
@@ -226,12 +224,12 @@ function createTerminalIpc(options) {
       const witness = witnesses.get(contents);
       if (!witness?.admitted || isLensAppDocumentUrl(url, appEntry)) return;
       witnesses.set(contents, { generation: witness.generation + 1, admitted: false });
-      retireRunApproval(contents);
+      retireRun(contents);
       retireAttaches(contents);
     });
     contents.on("render-process-gone", () => nextDocument(false));
     contents.once("destroyed", () => {
-      retireRunApproval(contents);
+      retireRun(contents);
       retireAttaches(contents);
       host?.closeOwnedBy(ownerId);
     });
@@ -247,52 +245,17 @@ function createTerminalIpc(options) {
         cwd: input?.cwd,
       });
     },
-    async "lens:terminal-approve-run"(event, input) {
+    async "lens:terminal-run-block"(event, input) {
       const { sender, witness } = requireTrusted(event);
-      if (typeof options.confirmRun !== "function") {
-        throw new TerminalAccessError("Native Run confirmation is unavailable.");
-      }
-      const previous = approvals.get(sender);
-      if (previous && Date.now() >= previous.expiresAt) {
-        clearApproval(previous);
-        approvals.delete(sender);
-      }
-      if (pendingDialogs.has(sender) || approvals.get(sender)?.plan) {
-        throw new TerminalAccessError("A Run approval is already pending in this window.");
-      }
+      if (pendingRuns.has(sender)) return { status: "busy" };
       host ??= createHost();
+      const run = host.bindOperatorRun(input, sender.id);
       const controller = new AbortController();
-      pendingDialogs.set(sender, controller);
+      pendingRuns.set(sender, controller);
       try {
-        if (!await awaitDrawerReady(sender, witness, input?.endpointId, controller.signal)) {
-          return { status: "cancelled" };
-        }
-        // The readiness await yields. Recheck before capturing a preview for
-        // the live PTY, not just the endpoint string.
-        if (!hasDrawerAttach(sender, witness, input.endpointId)) return { status: "cancelled" };
-        const plan = host.prepareOperatorRun(input, sender.id);
-        const accepted = await options.confirmRun(sender, {
-          command: plan.command,
-          cwd: plan.cwd,
-          dialect: plan.dialect,
-        }, controller.signal);
-        if (
-          accepted !== true ||
-          controller.signal.aborted ||
-          admittedWitness(sender) !== witness ||
-          requireTrusted(event).witness !== witness ||
-          !hasDrawerAttach(sender, witness, plan.endpointId, plan)
-        ) {
-          return { status: "cancelled" };
-        }
-        const approvalId = randomUUID();
-        const approval = { approvalId, plan, witness, expiresAt: Date.now() + RUN_APPROVAL_MS };
-        approval.timer = setTimeout(() => clearApproval(approval), RUN_APPROVAL_MS);
-        approval.timer.unref();
-        approvals.set(sender, approval);
-        return { status: "approved", approvalId };
+        return await submitDrawerRun(event, sender, witness, input.endpointId, run, controller.signal);
       } finally {
-        if (pendingDialogs.get(sender) === controller) pendingDialogs.delete(sender);
+        if (pendingRuns.get(sender) === controller) pendingRuns.delete(sender);
       }
     },
     "lens:terminal-attach"(event, input) {
@@ -330,25 +293,6 @@ function createTerminalIpc(options) {
         operatorDrawer: request.operatorDrawer === true,
       });
       return { attachId };
-    },
-    async "lens:terminal-stage-run"(event, approvalId) {
-      const { sender, witness } = requireTrusted(event);
-      const approved = approvals.get(sender);
-      if (!approved?.plan || approved.approvalId !== approvalId ||
-          approved.witness !== witness || Date.now() >= approved.expiresAt) {
-        throw new TerminalAccessError("This Run has no unused operator approval.");
-      }
-      const plan = approved.plan;
-      approvals.delete(sender);
-      clearApproval(approved);
-      if (!hasDrawerAttach(sender, witness, plan.endpointId, plan)) {
-        throw new TerminalAccessError(hasDrawerAttach(sender, witness, plan.endpointId)
-          ? "Your Shell changed. Nothing was sent."
-          : "Your Shell drawer closed. Nothing was sent.");
-      }
-      // Main still compares the captured plan to that current native PTY.
-      // There is no await between proving the live attachment and this call.
-      return { status: await host.stageApprovedRun(plan) };
     },
     "lens:terminal-input"(event, attachId, data) {
       ownedAttach(event, attachId)?.handle.write(data);

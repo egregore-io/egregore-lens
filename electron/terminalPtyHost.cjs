@@ -78,7 +78,6 @@ function createTerminalPtyHost(options = {}) {
   const maxRingBytes = positiveInteger(options.maxRingBytes) ?? DEFAULT_RING_BYTES;
   const system = { ...defaultSystem(), ...(options.system ?? {}) };
   const sessions = new Map();
-  const runPlans = new WeakSet();
   const createDrawerControl = options.createDrawerControl ?? createOperatorDrawerControl;
 
   function spawnSession(endpointId, ownerId, profile, input, managedDrawer) {
@@ -111,13 +110,16 @@ function createTerminalPtyHost(options = {}) {
     return session;
   }
 
-  /** The explicit Run path is the only way to create a session Shell PTY.
+  /** Only an explicit Shell or Run action can create a session Shell PTY.
    * A view attach alone (including a restored drawer) cannot create one. */
   function prepareSessionShell(input) {
     const ownerId = normalizeOwnerId(input?.ownerId);
     const endpointId = normalizeEndpointId(input?.endpointId);
     if (input.endpointId !== endpointId || !isSessionShellEndpoint(endpointId)) {
-      throw new TerminalAccessError("Run requires an exact session Shell drawer binding.");
+      throw new TerminalAccessError("Opening Shell requires an exact session Shell drawer binding.");
+    }
+    if (typeof input.cwd !== "string" || !input.cwd) {
+      throw new TerminalAccessError("Opening this session's Shell requires its project or session folder.");
     }
     const session = sessions.get(endpointId);
     if (session) {
@@ -161,17 +163,16 @@ function createTerminalPtyHost(options = {}) {
     }
     if (!session) {
       if (sessionShell) {
-        throw new TerminalAccessError("This session's Shell is not running. Use Run in its chat to start it.");
+        throw new TerminalAccessError("This session's Shell is not running. Open Shell or use Run in its chat to start it.");
       }
-      session = spawnSession(endpointId, ownerId, profile, input,
-        input?.operatorDrawer === true && isLegacyOperatorShellEndpoint(endpointId));
+      session = spawnSession(endpointId, ownerId, profile, input, false);
     }
     return session.attach({ attachId: input.attachId, onFrame: input.onFrame });
   }
 
   function operatorSession(endpointId, ownerId) {
     const id = normalizeEndpointId(endpointId);
-    if (!isOperatorShellEndpoint(id) || (id.startsWith(SESSION_SHELL_PREFIX) && endpointId !== id)) {
+    if (endpointId !== id || !isSessionShellEndpoint(id)) {
       throw new TerminalAccessError("Run is limited to your local Shell drawer.");
     }
     const session = sessions.get(id);
@@ -181,21 +182,9 @@ function createTerminalPtyHost(options = {}) {
     return session;
   }
 
-  function operatorDrawerState(endpointId, ownerId) {
-    const session = operatorSession(endpointId, ownerId);
-    return session ? session.control?.state() ?? "unsupported" : "starting";
-  }
-
-  /** Endpoint IDs can survive a PTY exit and restart. Only the current
-   * native session can prove that an opaque attachment is still live. */
-  function hasLiveOperatorDrawerAttach(endpointId, ownerId, handle, plan) {
-    const session = operatorSession(endpointId, ownerId);
-    return Boolean(session && (!plan || plan.session === session) && session.hasAttach(handle));
-  }
-
-  // Not an IPC profile. The plan stays in main and points at the exact
-  // top-level prompt that reported the current directory, not the startup cwd.
-  function prepareOperatorRun(input, ownerId) {
+  // Capture the exact PTY before waiting for its first attachment or prompt.
+  // A restarted shell may reuse the endpoint ID but never owns this click.
+  function bindOperatorRun(input, ownerId) {
     const command = input?.command;
     if (
       typeof command !== "string" || !command.trim() ||
@@ -210,33 +199,25 @@ function createTerminalPtyHost(options = {}) {
     if (!DRAWER_RUN_DIALECTS.has(language)) {
       throw new TerminalAccessError("This shell language is not supported for Run.");
     }
-    const session = operatorSession(input.endpointId, ownerId);
-    const prompt = session?.control?.ready();
-    if (!prompt) throw new TerminalAccessError("Your Shell needs an empty prompt before Run.");
+    const endpointId = input.endpointId;
+    const session = operatorSession(endpointId, ownerId);
+    if (!session) throw new TerminalAccessError("Open this session's Shell before using Run.");
     const dialect = language === "shell" ? "zsh" : language;
-    // These are the only child interpreters the zsh widget may choose.
-    if (dialect === "bash") resolveLoginShell("/usr/bin/bash", system);
-    if (dialect === "sh") resolveLoginShell("/bin/sh", system);
-    const plan = Object.freeze({
-      cwd: prompt.cwd,
-      command,
-      dialect,
-      prompt,
-      session,
-      endpointId: input.endpointId,
-      ownerId,
-    });
-    runPlans.add(plan);
-    return plan;
-  }
-
-  function stageApprovedRun(plan) {
-    if (!runPlans.delete(plan) || operatorSession(plan.endpointId, plan.ownerId) !== plan.session) {
-      throw new TerminalAccessError("Your Shell changed. Confirm the command again.");
-    }
-    if (plan.dialect === "bash") resolveLoginShell("/usr/bin/bash", system);
-    if (plan.dialect === "sh") resolveLoginShell("/bin/sh", system);
-    return plan.session.control.stage(plan.prompt, plan.dialect, plan.command);
+    const isCurrent = () => sessions.get(endpointId) === session;
+    return {
+      state: () => isCurrent() ? session.control?.state() ?? "unsupported" : "replaced",
+      hasAttach: (handle) => isCurrent() && session.hasAttach(handle),
+      submit(handle) {
+        if (!isCurrent() || !session.hasAttach(handle)) {
+          throw new TerminalAccessError("Your Shell changed. Nothing was sent.");
+        }
+        // These are the only child interpreters the Zsh widget may choose.
+        if (dialect === "bash") resolveLoginShell("/usr/bin/bash", system);
+        if (dialect === "sh") resolveLoginShell("/bin/sh", system);
+        const prompt = session.control?.ready();
+        return prompt ? session.control.submit(prompt, dialect, command) : "busy";
+      },
+    };
   }
 
   /** Close an endpoint; only its owner may. Unknown endpoints are a no-op. */
@@ -261,10 +242,7 @@ function createTerminalPtyHost(options = {}) {
   return {
     attach,
     prepareSessionShell,
-    operatorDrawerState,
-    hasLiveOperatorDrawerAttach,
-    prepareOperatorRun,
-    stageApprovedRun,
+    bindOperatorRun,
     close,
     closeOwnedBy,
     sessionCount: () => sessions.size,
@@ -364,14 +342,6 @@ function createSession({ endpointId, ownerId, profile, spawnPlan, control, cols,
   }
 
   return { attach, hasAttach, close, ownerId, profile, control };
-}
-
-function isOperatorShellEndpoint(id) {
-  return isLegacyOperatorShellEndpoint(id) || isSessionShellEndpoint(id);
-}
-
-function isLegacyOperatorShellEndpoint(id) {
-  return id === "local-shell" || id.startsWith("local-shell:");
 }
 
 function isSessionShellEndpoint(id) {

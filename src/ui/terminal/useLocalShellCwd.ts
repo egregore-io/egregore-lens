@@ -60,13 +60,14 @@ type ShellCwdVisit = Readonly<{
   runtime: ReturnType<typeof useLensRuntimeOptional>;
   generation: number;
   localSessionFolder: string | null;
+  retryLocalSessionFolder?: () => void;
 }>;
 
 const PENDING = Object.freeze({ status: "pending" as const });
 const HOME: LocalShellCwd = Object.freeze({ status: "ready", cwd: null });
 type ShellCwdResult =
   | { status: "ready"; cwd: string | null }
-  | { status: "failed" };
+  | { status: "failed"; needsSessionFolder?: true };
 
 /**
  * The folder the user's own Shell starts in: the active project's folder, picked by the same
@@ -96,8 +97,9 @@ export function useOperatorShellCwd(
   layout: { state?: LayoutPort["state"] } | null,
   sourceProjectId?: string | null,
   localSessionFolder?: string,
+  retryLocalSessionFolder?: () => void,
 ): OperatorShellCwd {
-  return useShellCwdFor(layout, sourceProjectId, true, localSessionFolder);
+  return useShellCwdFor(layout, sourceProjectId, true, localSessionFolder, retryLocalSessionFolder);
 }
 
 function provedLocalFolder(path: unknown): string | null {
@@ -110,6 +112,7 @@ function useShellCwdFor(
   sourceProjectId: string | null | undefined,
   requireProjectProof: boolean,
   localSessionFolder?: string,
+  retryLocalSessionFolder?: () => void,
 ): OperatorShellCwd {
   const activeProjectId = useActiveShellProjectId(layout);
   const projectId = sourceProjectId === undefined && !requireProjectProof ? activeProjectId : sourceProjectId;
@@ -133,9 +136,10 @@ function useShellCwdFor(
     previous.projectId !== projectId ||
     previous.runtime !== runtime ||
     previous.generation !== generation ||
-    previous.localSessionFolder !== sessionFolder
+    previous.localSessionFolder !== sessionFolder ||
+    previous.retryLocalSessionFolder !== retryLocalSessionFolder
   ) {
-    visitRef.current = { projectId, runtime, generation, localSessionFolder: sessionFolder };
+    visitRef.current = { projectId, runtime, generation, localSessionFolder: sessionFolder, retryLocalSessionFolder };
   }
   const visit = visitRef.current!;
   const [resolved, setResolved] = useState<
@@ -144,6 +148,11 @@ function useShellCwdFor(
   const isCurrent = useCallback(() =>
     visitRef.current === visit && generationRef.current === visit.generation, [visit]);
   const retry = useCallback(() => { if (isCurrent()) refresh(); }, [isCurrent, refresh]);
+  const retrySessionFolder = useCallback(() => {
+    if (!isCurrent()) return;
+    if (visit.retryLocalSessionFolder) visit.retryLocalSessionFolder();
+    else refresh();
+  }, [isCurrent, refresh, visit]);
 
   useEffect(() => {
     if (!projectId) return undefined;
@@ -180,7 +189,8 @@ function useShellCwdFor(
           const provedCwd = resource
             ? resource.project_id === visitProjectId ? provedLocalFolder(cwd) : null
             : visit.localSessionFolder;
-          settle(provedCwd ? { status: "ready", cwd: provedCwd } : { status: "failed" });
+          settle(provedCwd ? { status: "ready", cwd: provedCwd }
+            : resource ? { status: "failed" } : { status: "failed", needsSessionFolder: true });
           return;
         }
         settle({ status: "ready", cwd: cwd || null });
@@ -196,11 +206,14 @@ function useShellCwdFor(
       if (!requireProjectProof) return { status: "ready", cwd: null, isCurrent };
       return visit.projectId === null && visit.localSessionFolder
         ? { status: "ready", cwd: visit.localSessionFolder, isCurrent }
-        : { status: "failed", retry };
+        : { status: "failed", retry: visit.projectId === null ? retrySessionFolder : retry };
     }
     if (!visit.runtime) return { status: "failed", retry };
     if (resolved?.visit !== visit) return PENDING;
-    if (resolved.result.status === "failed") return { status: "failed", retry };
+    if (resolved.result.status === "failed") return {
+      status: "failed",
+      retry: resolved.result.needsSessionFolder ? retrySessionFolder : retry,
+    };
     return { ...resolved.result, isCurrent };
-  }, [isCurrent, requireProjectProof, resolved, retry, visit]);
+  }, [isCurrent, requireProjectProof, resolved, retry, retrySessionFolder, visit]);
 }

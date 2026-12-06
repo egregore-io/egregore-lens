@@ -13,6 +13,7 @@ export function chatPortToContract(
     surfaceId?: string;
     chatBinding?: ChatContract["core"]["identity"]["chatBinding"];
     localSessionFolder?: string;
+    retryLocalSessionFolder?(): void;
   },
 ): ChatContract {
   return buildChatContract({
@@ -29,6 +30,7 @@ export function chatPortToContract(
             kind: "native",
             sessionId: chat.sessionId,
             ...(options.localSessionFolder ? { localSessionFolder: options.localSessionFolder } : {}),
+            ...(options.retryLocalSessionFolder ? { retryLocalSessionFolder: options.retryLocalSessionFolder } : {}),
           } as const,
         } : {}),
         surfaceId: options.surfaceId,

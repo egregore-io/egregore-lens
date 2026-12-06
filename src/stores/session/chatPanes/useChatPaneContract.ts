@@ -16,7 +16,7 @@ export function useChatPaneContract(options: {
 }): ChatContract {
   const chat = useChatPort();
   const binding = options.pane?.chatBinding;
-  const localSessionFolder = useNativeSessionShellFolder(
+  const { folder: localSessionFolder, retry: retryLocalSessionFolder } = useNativeSessionShellFolder(
     !binding && chat.activeSessionMeta?.id === chat.sessionId ? chat.sessionId : null,
   );
   const paneId = options.paneId ?? options.pane?.id ?? "chat";
@@ -73,6 +73,7 @@ export function useChatPaneContract(options: {
       scope: "primary",
       surfaceId: paneId,
       localSessionFolder,
+      retryLocalSessionFolder,
     });
-  }, [binding, chat, egregoreSessionContract, localSessionFolder, paneId]);
+  }, [binding, chat, egregoreSessionContract, localSessionFolder, retryLocalSessionFolder, paneId]);
 }

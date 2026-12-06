@@ -517,6 +517,8 @@ export type OperatorSessionIdentity = Readonly<
     /** Origin-owned folder for this exact local session, not a peer path
      * or the currently selected pane's cwd. The native host validates it. */
     localSessionFolder?: string;
+    /** Repeat the local details lookup for this exact native visit. */
+    retryLocalSessionFolder?(): void;
   }
 >;
 

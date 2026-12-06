@@ -159,7 +159,7 @@ export function useEgregoreSessionChatPane(options: {
     ? rosterRead
     : null;
   const exactSessionMeta = exactRosterRead?.meta ?? null;
-  const localSessionFolder = useNativeSessionShellFolder(exactSessionMeta?.id);
+  const { folder: localSessionFolder, retry: retryLocalSessionFolder } = useNativeSessionShellFolder(exactSessionMeta?.id);
   const operatorProject = exactRosterRead?.operatorProject;
   const activeSessionMeta = agentId ? null : exactSessionMeta;
   const [bootError, setBootError] = useState<string | null>(null);
@@ -592,6 +592,7 @@ export function useEgregoreSessionChatPane(options: {
                 sessionId,
                 ...(operatorProjectIsCurrent ? { projectIsCurrent: operatorProjectIsCurrent } : {}),
                 ...(localSessionFolder ? { localSessionFolder } : {}),
+                ...(retryLocalSessionFolder ? { retryLocalSessionFolder } : {}),
               } as const,
               // Omit while the exact session is unread. A confirmed null
               // means use its own folder, not an unrelated active project.
@@ -673,6 +674,7 @@ export function useEgregoreSessionChatPane(options: {
       exactSessionMeta,
       exactSessionControlRequests,
       localSessionFolder,
+      retryLocalSessionFolder,
       operatorProjectIsCurrent,
       inFlight,
       agentId,

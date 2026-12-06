@@ -8,6 +8,7 @@ import {
   type LensRuntimeContract,
 } from "@/runtime";
 import { useEgregoreSessionChatPane } from "./useEgregoreSessionChatPane";
+import { useOperatorShellCwd } from "@/ui/terminal/useLocalShellCwd";
 import { RUNTIME_AGENT_TURN_REFRESH_EVENT } from "@/stores/session/sessions/runtime/turnStatusEvents";
 import { useGlobalAguiBridge } from "@/stores/session/sessions/runtime/useGlobalAguiBridge";
 import {
@@ -93,9 +94,12 @@ describe("useEgregoreSessionChatPane", () => {
       { initialProps: { sessionId: "bound-a" }, wrapper },
     );
     await waitFor(() => expect(getDetails).toHaveBeenCalledWith("bound-a"));
+    const retryRetiredA = result.current.core.identity.operatorSession?.retryLocalSessionFolder;
+    expect(retryRetiredA).toBeTypeOf("function");
     rerender({ sessionId: "bound-b" });
     await waitFor(() => expect(getDetails).toHaveBeenCalledWith("bound-b"));
     await act(async () => {
+      retryRetiredA?.();
       lateA.resolve({ exists: true, session_id: "bound-a", directory: "/lens/sessions/bound-a" });
       wrongB.resolve({ exists: true, session_id: "another", directory: "/lens/sessions/bound-b" });
     });
@@ -110,7 +114,53 @@ describe("useEgregoreSessionChatPane", () => {
       projectId: null,
       operatorSession: { kind: "native", sessionId: "bound-c", localSessionFolder: "/lens/sessions/bound-c" },
     });
+    expect(getDetails.mock.calls).toEqual([["bound-a"], ["bound-b"], ["bound-c"]]);
   });
+
+  it.each([null, "empty-project"])(
+    "retries exact native details after a failed folder lookup (project %s)",
+    async (projectId) => {
+      const id = "bound-retry";
+      const list = vi.fn(async () => ({
+        current_session_id: null,
+        sessions: [{ id, project_id: projectId, title: id, provider: "egregore", scaffolds: [],
+          created_at: 0, updated_at: 0, is_current: false }],
+      }));
+      const getDetails = vi.fn()
+        .mockRejectedValueOnce(new Error("session details unavailable"))
+        .mockResolvedValueOnce({ exists: true, session_id: id, directory: `/lens/sessions/${id}` });
+      const getProject = vi.fn(async (id: string) => ({ project: { id }, resources: [] }));
+      const runtime = createTestRuntime({
+        sessions: { list, getDetails } as unknown as LensRuntimeContract["sessions"],
+        projects: { get: getProject } as unknown as LensRuntimeContract["projects"],
+      });
+      const wrapper = ({ children }: { children: ReactNode }) => (
+        <LensRuntimeProvider runtime={runtime}>{children}</LensRuntimeProvider>
+      );
+      const { result } = renderHook(() => {
+        const { core: { identity } } = useEgregoreSessionChatPane({
+          binding: { resolverId: "egregore.session", target: { sessionId: id } },
+          paneId: "side",
+          title: "Side",
+        });
+        return useOperatorShellCwd(
+          null, identity.projectId, identity.operatorSession?.localSessionFolder,
+          identity.operatorSession?.retryLocalSessionFolder,
+        );
+      }, { wrapper });
+      await waitFor(() => expect(getDetails).toHaveBeenCalledExactlyOnceWith(id));
+      await waitFor(() => expect(result.current.status).toBe("failed"));
+      if (result.current.status !== "failed") throw new Error("Expected a retryable details failure");
+      const retry = result.current.retry;
+      await act(async () => { retry(); });
+      await waitFor(() => expect(result.current).toMatchObject({
+        status: "ready", cwd: `/lens/sessions/${id}`,
+      }));
+      expect(getDetails.mock.calls).toEqual([[id], [id]]);
+      expect(getProject.mock.calls.flat().every((id) => id === projectId)).toBe(true);
+      if (!projectId) expect(getProject).not.toHaveBeenCalled();
+    },
+  );
 
   it("submits to the bound session without relying on global selection", async () => {
     const sendMessage = vi.fn(async () => ({ task_id: "task-1" }));

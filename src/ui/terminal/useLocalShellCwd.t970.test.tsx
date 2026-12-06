@@ -233,6 +233,7 @@ describe("T-970 useLocalShellCwd", () => {
   });
 
   it("Run cannot arm on a failed or unproved project read, but can retry for the exact folder", async () => {
+    const retryDetails = vi.fn();
     mocks.getProject.mockRejectedValueOnce(new Error("offline"))
       .mockResolvedValueOnce({ project: { id: "different-project" }, resources: [] })
       .mockResolvedValueOnce({
@@ -241,7 +242,8 @@ describe("T-970 useLocalShellCwd", () => {
       .mockResolvedValueOnce({
         project: { id: "p1" }, resources: [resource("repo", "/home/u/Projects/proved")],
       });
-    const { result } = renderHook(() => useOperatorShellCwd(null, "p1", "/home/u/.nexus/agents/a_1/sessions/s_1"));
+    const { result } = renderHook(() =>
+      useOperatorShellCwd(null, "p1", "/home/u/.nexus/agents/a_1/sessions/s_1", retryDetails));
     expect(result.current).toEqual(pending);
     for (let attempt = 0; attempt < 3; attempt += 1) {
       await waitFor(() => expect(result.current.status).toBe("failed"));
@@ -251,6 +253,7 @@ describe("T-970 useLocalShellCwd", () => {
     }
     await waitFor(() => expect(result.current).toMatchObject(ready("/home/u/Projects/proved")));
     expect(mocks.getProject.mock.calls).toEqual([["p1"], ["p1"], ["p1"], ["p1"]]);
+    expect(retryDetails).not.toHaveBeenCalled();
   });
 
   it("an explicitly projectless session keeps its own folder, never the active pane's project", () => {

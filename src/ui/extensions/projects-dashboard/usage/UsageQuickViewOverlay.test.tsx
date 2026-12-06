@@ -21,8 +21,8 @@ vi.mock("@/ports/usage/UsagePort", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/ports/usage/UsagePort")>(),
   useUsage: () => usage,
 }));
-vi.mock("@/stores/workbench/navigation/NavigationProvider", async (importOriginal) => ({
-  ...await importOriginal<typeof import("@/stores/workbench/navigation/NavigationProvider")>(),
+vi.mock("@/ui/extensions/host", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/ui/extensions/host")>(),
   useNavigationOptional: () => ({ to: navigate }),
 }));
 vi.mock("./UsageStripEditor", () => ({

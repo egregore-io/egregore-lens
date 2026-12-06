@@ -33,6 +33,8 @@ const {
 const { openExternalWebUrl } = require("./openExternal.cjs");
 const { exportSlidesPdf } = require("./exportSlidesPdf.cjs");
 const { createReviewSnapshotHandler } = require("./reviewSnapshot.cjs");
+const { installMockupHost } = require("./mockupHost.cjs");
+const { resolveMockupRoot } = require("./mockupHostCore.cjs");
 
 const rootDir = path.resolve(__dirname, "..");
 const devUrl = process.env.VITE_DEV_SERVER_URL || "http://localhost:1421";
@@ -232,6 +234,9 @@ const browserGuestHost = createBrowserGuestHost({
   artifactRoots: {},
   electronSession: session,
 });
+// T-332: Lens serves mock-ups itself on a private session; installed once the app is ready.
+let mockups = null;
+const mockupOwners = new Set();
 
 function allowedArtifactOrigins() {
   const origins = new Set(["file://"]);
@@ -337,7 +342,11 @@ async function createWindow() {
     process.stdout.write(`[renderer:gone] ${JSON.stringify(details)}\n`);
   });
   installBrowserGuestSecurity(win, session, {
-    isKnownPartition: (partition) => browserGuestHost.isKnownPartition(partition),
+    isKnownPartition: (partition) =>
+      Boolean(mockups?.isPartition(partition)) || browserGuestHost.isKnownPartition(partition),
+  });
+  win.webContents.on("did-attach-webview", (_event, guest) => {
+    mockups?.guardGuest(guest);
   });
 
   try {
@@ -402,6 +411,37 @@ ipcMain.handle("lens:capture-review-html", async (event, input) => {
   }
   const html = Buffer.from(input.dataUrl.slice(prefix.length), "base64");
   return getReviewRendition(path.join(resolveLensDataHome(), "review-renditions"), { filePath: input.filePath, root, html });
+});
+
+function assertWorkbenchMainFrame(event, what) {
+  if (!workbenchWindows.has(event.sender) || event.senderFrame !== event.sender.mainFrame) {
+    throw new Error(`Only the Lens window can ${what}.`);
+  }
+}
+
+// T-332: register a mock-up with Lens's own host and get the address its <webview> loads. The
+// address never leaves the pane; the person sees the file and its ticket.
+ipcMain.handle("lens:mockup-open", async (event, input) => {
+  assertWorkbenchMainFrame(event, "open a mock-up");
+  if (!mockups) throw new Error("Mock-ups are not ready yet.");
+  const projectRoots = artifactServers.listRoots("project").map((entry) => entry.root);
+  const resolved = await resolveMockupRoot(input?.filePath, projectRoots);
+  if (!resolved) throw new Error("This file can't be shown as a mock-up.");
+  const sender = event.sender;
+  const { token, url } = mockups.host.open({ root: resolved.root, file: resolved.file, html: input?.html, owner: sender.id });
+  if (!mockupOwners.has(sender.id)) {
+    mockupOwners.add(sender.id);
+    sender.once("destroyed", () => {
+      mockupOwners.delete(sender.id);
+      mockups?.host.closeOwner(sender.id);
+    });
+  }
+  return { token, url, partition: mockups.partitionName, scripts: mockups.host.scripts };
+});
+
+ipcMain.handle("lens:mockup-close", (event, token) => {
+  assertWorkbenchMainFrame(event, "close a mock-up");
+  if (typeof token === "string") mockups?.host.close(token, event.sender.id);
 });
 
 ipcMain.handle("lens:read-workspace-image-data-url", async (_event, filePath) => {
@@ -603,6 +643,7 @@ ipcMain.handle("lens:export-slides-pdf", async (event, input) => {
 });
 
 app.whenReady().then(() => {
+  mockups = installMockupHost(session);
   bridge.start();
   void createWindow().catch((error) => console.error("Could not open Lens window", error));
 });

@@ -50,6 +50,11 @@ declare global {
         width: number; height: number; image: string;
         targets: {page: number; x: number; y: number; width: number; height: number; key: string; quote?: string; color?: string; background?: string; fontFamily?:string; fontSize?:number; fontWeight?:string}[];
       }>;
+      /** T-332: Lens serves the mock-up itself; the url is internal to the pane and never shown. */
+      mockupOpen?(input: {filePath: string; html?: string}): Promise<{
+        token: string; url: string; partition: string; scripts: boolean;
+      }>;
+      mockupClose?(token: string): Promise<void>;
       exportSlidesPdf?(input: {
         html: string;
         defaultFileName?: string;

@@ -65,7 +65,7 @@ function _lens_operator_drawer_install() {
       builtin print -r -u "$_lens_operator_drawer_fd" -- "BUSY"$'\t'"${previous}" || true
     fi
     # The socket module marks its fd external. Close it before either the
-    # typed or the staged command runs so children do not inherit the channel.
+    # typed or the submitted command runs so children do not inherit the channel.
     _lens_operator_drawer_close_prompt
   }
 
@@ -98,32 +98,34 @@ function _lens_operator_drawer_install() {
       return 0
     fi
     command_text=${command_text%.}
-    case "$language" in
-      shell|zsh) ;;
-      bash) command_text="/usr/bin/bash --noprofile --norc -c ${(q)command_text}" ;;
-      sh) command_text="/bin/sh -c ${(q)command_text}" ;;
-      *) builtin print -r -u "$fd" -- "REJECT"$'\t'"${run}" || return 0; return 0 ;;
-    esac
-    # Checking just before staging also covers a delayed read on a socket
-    # that closed while ZLE was in a completion or another command.
+    physical="$(_lens_operator_drawer_physical_cwd)" || physical=''
     local now=$EPOCHSECONDS
-    if [[ -n "$BUFFER" || ${PENDING:-0} != 0 ]] ||
+    if [[ "$language" != (bash|sh|shell|zsh) || "$CONTEXT" != start || -n "$BUFFER" || ${PENDING:-0} != 0 ||
+          "$physical" != "${_lens_operator_drawer_cwd}." ||
+          "$run" == "$_lens_operator_drawer_last_run" ]] ||
        (( 10#$deadline < now || 10#$deadline > now + 2 )); then
       builtin print -r -u "$fd" -- "REJECT"$'\t'"${run}" || return 0
       return 0
     fi
-    # This is only an edit inside the line editor, not execution. ZLE
-    # watches this fd while editing, but its fd callback cannot safely
-    # submit a line itself. Wait for the operator's ordinary Return key.
-    BUFFER=$command_text
-    CURSOR=${#BUFFER}
-    if ! builtin print -r -u "$fd" -- "STAGED"$'\t'"${run}"; then
-      BUFFER=''
-      CURSOR=0
-      return 0
-    fi
+    builtin print -r -u "$fd" -- "SUBMITTED"$'\t'"${run}" || return 0
     _lens_operator_drawer_last_run=$run
-    builtin zle .redisplay
+    _lens_operator_drawer_line_finish
+    # ZLE's fd callback cannot end its input wait with accept-line. Suspend
+    # the editor display/tty mode and run from this very shell, with normal
+    # foreground terminal input. Never send the command as tty keystrokes.
+    builtin zle -I
+    builtin print -r -- "$command_text"
+    {
+      case "$language" in
+        shell|zsh) builtin eval -- "$command_text" </dev/tty ;;
+        bash) /usr/bin/bash --noprofile --norc -c "$command_text" </dev/tty ;;
+        sh) /bin/sh -c "$command_text" </dev/tty ;;
+      esac
+    } always {
+      TRY_BLOCK_INTERRUPT=0
+      TRY_BLOCK_ERROR=0
+      _lens_operator_drawer_line_init
+    }
   }
 
   builtin zle -N _lens_operator_drawer_line_init

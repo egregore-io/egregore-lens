@@ -947,6 +947,7 @@ class TerminalView {
         rows,
         autoResize: false,
         writable: this.session.writable,
+        ...(this.operatorView ? { preventInitialFocus: true } : {}),
         ...(streamMode === "safe-redraw" ? { streamMode } : {}),
         onData: (data) => {
           // WTerm sends human keys and protocol replies through the same callback.

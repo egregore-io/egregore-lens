@@ -186,7 +186,7 @@ describe("exact-session ACP model projection", () => {
     expect(profile().presentation?.catalogWarning).toBeUndefined();
     store.settleNativeSwitch(target, request.id, "unknown");
     expect(store.getSnapshot(target).nativeSwitch?.status).toBe("unknown");
-    expect(profile().presentation).toMatchObject({ label: "claude-opus-4-1", readOnly: true });
+    expect(profile().presentation).toMatchObject({ label: "Opus", readOnly: true });
     expect(profile().presentation?.catalogWarning).toBeUndefined();
     expect(profile().activeModel?.provider).toBe("claude-opus-4-1");
   });

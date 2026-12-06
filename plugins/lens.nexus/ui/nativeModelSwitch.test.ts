@@ -106,7 +106,8 @@ describe("native model switch authority and confirmation", () => {
       snapshot: readSnapshot(), readSnapshot, refreshCatalog: async () => readSnapshot(),
       setDesired: () => false, configureNative: async () => {},
     });
-    expect(profile.presentation?.label).toBe("claude-opus-4-1");
+    expect(profile.presentation?.label).toBe("Opus");
+    expect(profile.activeModel?.provider).toBe("claude-opus-4-1");
     expect(profile.presentation?.catalogWarning).toBeUndefined();
     expect(profile.presentation?.readOnly).toBe(false);
     expect(readSnapshot().reportedActive).toBeNull();
@@ -117,7 +118,7 @@ describe("native model switch authority and confirmation", () => {
       snapshot: readSnapshot(), readSnapshot, refreshCatalog: async () => readSnapshot(),
       setDesired: () => false, configureNative: async () => {},
     });
-    expect(offlineProfile.presentation?.label).not.toContain("Not sent");
+    expect(offlineProfile.presentation?.label).toBeUndefined();
     expect(offlineProfile.presentation?.catalogWarning).toBe("The session model catalog request failed.");
     store.replaceCatalog(binding, headed);
     expect(store.beginNativeSwitch(binding, readSnapshot().acpCatalog!.choices[0]!)).not.toBeNull();

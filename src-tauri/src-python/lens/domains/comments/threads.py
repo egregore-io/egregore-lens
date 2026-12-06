@@ -1605,8 +1605,14 @@ async def record_comment_receipt(
         ).fetchone()
         if snapshot is None:
             raise RuntimeError(f"comment recipient not found: {snapshot_id}")
-        if snapshot[1] == "" and provider_id is not None and snapshot[2] != FILE_OWNER_RECIPIENT_PREFIX + provider_id:
-            raise RuntimeError("Receipt provider does not match the file owner.")
+        if (
+            snapshot[1] == ""
+            and provider_id is not None
+            and snapshot[2] not in (FILE_OWNER_RECIPIENT_PREFIX + provider_id, "direct-agent:" + provider_id)
+        ):
+            if str(snapshot[2]).startswith(FILE_OWNER_RECIPIENT_PREFIX):
+                raise RuntimeError("Receipt provider does not match the file owner.")
+            raise RuntimeError("Receipt provider does not match the direct recipient.")
         thread_row = conn.execute(
             "SELECT thread_id FROM comment_entries WHERE id = ?", (str(snapshot[0]),)
         ).fetchone()

@@ -185,7 +185,7 @@ def test_entry_reset_delivery_clears_failed_and_guards_accepted_and_unknown(stor
     row = run(comment_recipient_add_impl(CommentRecipientAddArgs(thread_id=thread.id, recipient=rec), handle))
 
     # 1. Failed entry clears cleanly.
-    e_failed = run(comment_entry_append_impl(CommentEntryAppendArgs(thread_id=thread.id, body="stuck"), handle))
+    e_failed = run(comment_entry_append_impl(CommentEntryAppendArgs(thread_id=thread.id, kind="note", body="stuck"), handle))
     admitted_f = run(
         comment_entry_admit_impl(
             CommentEntryAdmitArgs(
@@ -211,7 +211,7 @@ def test_entry_reset_delivery_clears_failed_and_guards_accepted_and_unknown(stor
     assert next(e for e in listed.entries if e.id == e_failed.id).recipients == []
 
     # 2. Unknown entry refuses without allow_unknown=True, succeeds with allow_unknown=True.
-    e_unknown = run(comment_entry_append_impl(CommentEntryAppendArgs(thread_id=thread.id, body="maybe"), handle))
+    e_unknown = run(comment_entry_append_impl(CommentEntryAppendArgs(thread_id=thread.id, kind="note", body="maybe"), handle))
     admitted_u = run(
         comment_entry_admit_impl(
             CommentEntryAdmitArgs(
@@ -242,7 +242,7 @@ def test_entry_reset_delivery_clears_failed_and_guards_accepted_and_unknown(stor
     assert cleared_u.cleared is True
 
     # 3. Accepted entry ALWAYS refuses reset.
-    e_sent = run(comment_entry_append_impl(CommentEntryAppendArgs(thread_id=thread.id, body="delivered"), handle))
+    e_sent = run(comment_entry_append_impl(CommentEntryAppendArgs(thread_id=thread.id, kind="note", body="delivered"), handle))
     admitted_s = run(
         comment_entry_admit_impl(
             CommentEntryAdmitArgs(
@@ -305,7 +305,7 @@ def test_direct_recipients_admit_on_projectless_task_and_accept_reply(store: dic
     assert thread.project_id is None
     entry = run(
         comment_entry_append_impl(
-            CommentEntryAppendArgs(thread_id=thread.id, body="@trisha why does this need me?"),
+            CommentEntryAppendArgs(thread_id=thread.id, kind="note", body="@trisha why does this need me?"),
             handle,
         )
     )
@@ -435,7 +435,7 @@ def test_first_mention_on_later_comment_carries_reply_command_then_stays_short(
     )
 
     # Comment #1 (seq=0) goes to neon only -> carries reply + history.
-    e1 = run(comment_entry_append_impl(CommentEntryAppendArgs(thread_id=thread.id, body="Initial note"), handle))
+    e1 = run(comment_entry_append_impl(CommentEntryAppendArgs(thread_id=thread.id, kind="note", body="Initial note"), handle))
     adm1 = run(
         comment_entry_admit_impl(
             CommentEntryAdmitArgs(
@@ -474,7 +474,7 @@ def test_first_mention_on_later_comment_carries_reply_command_then_stays_short(
             handle,
         )
     )
-    e2 = run(comment_entry_append_impl(CommentEntryAppendArgs(thread_id=thread.id, body="Looping in @Bob"), handle))
+    e2 = run(comment_entry_append_impl(CommentEntryAppendArgs(thread_id=thread.id, kind="note", body="Looping in @Bob"), handle))
     adm2 = run(
         comment_entry_admit_impl(
             CommentEntryAdmitArgs(
@@ -510,7 +510,7 @@ def test_first_mention_on_later_comment_carries_reply_command_then_stays_short(
             handle,
         )
     )
-    e3 = run(comment_entry_append_impl(CommentEntryAppendArgs(thread_id=thread.id, body="Follow-up"), handle))
+    e3 = run(comment_entry_append_impl(CommentEntryAppendArgs(thread_id=thread.id, kind="note", body="Follow-up"), handle))
     adm3 = run(
         comment_entry_admit_impl(
             CommentEntryAdmitArgs(

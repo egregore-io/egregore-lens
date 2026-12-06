@@ -9,6 +9,7 @@ import {
   buildNexusChatContract,
   createNexusSessionModelProfile,
   summarizeBody,
+  type NexusConversationRow,
 } from "./chatContract";
 import * as nexusChatContract from "./chatContract";
 import { NEXUS_CHANNEL_MESSAGE_KIND } from "./channelMessage";
@@ -45,6 +46,73 @@ function baseOptions() {
 }
 
 describe("buildNexusChatContract", () => {
+  describe("T-1044 Claude Code no-op turn", () => {
+    const row = (key: string, body: string, props: Partial<NexusConversationRow> = {}): NexusConversationRow => ({
+      ...ROWS[0], key, body, markdownSettled: true, ...props,
+    });
+    const prompt = row("prompt", "Operator input", { mine: true });
+    const tool = row("tool-row", "", {
+      tool: { id: "read-id", name: "read", args: "{}", status: "done", result: "retained output" },
+    });
+    const exact = row("reply", " \nNo response requested.\t");
+    const project = (
+      rows: NexusConversationRow[],
+      options: Partial<Pick<Parameters<typeof buildNexusChatContract>[0], "mode" | "claudeSession" | "inFlight">> = {},
+    ) => buildNexusChatContract({
+      chatPlane, mode: "session", target: "hugo", operatorName: "earl", rows,
+      inFlight: false, claudeSession: true, onSubmit: async () => {}, ...options,
+    }).core.transcript;
+
+    it("omits only the exact text, preserving tool identity, result, and retained message bytes", () => {
+      const { messages, rows } = project([prompt, tool, exact]);
+      expect(rows).toMatchObject([
+        { id: "prompt", content: "Operator input" },
+        { kind: "tool_call_group", calls: [{ toolCallId: "read-id", result: "retained output" }] },
+      ]);
+      expect(messages.at(-1)).toMatchObject({ id: "reply", content: exact.body });
+    });
+
+    it("checks the whole turn across text and tool rows, not an individual matching row", () => {
+      const parts = [row("before", "No response"), tool, row("after", " requested.")];
+      expect(project([prompt, ...parts]).rows.map(({ id }) => id)).toEqual(["prompt", "nexus-tools:nexus-tool:read-id"]);
+      expect(project([prompt, row("before", "I finished the work. "), tool, exact]).rows.map(({ id }) => id))
+        .toEqual(["prompt", "before", "nexus-tools:nexus-tool:read-id", "reply"]);
+    });
+
+    it.each([
+      { mode: "dm" },
+      { mode: "thread" },
+      { claudeSession: false },
+      { inFlight: true },
+    ] as const)("does not hide text outside a completed Claude session turn (%j)", (options) => {
+      expect(project([prompt, exact], options).rows).toContainEqual(expect.objectContaining({ content: exact.body }));
+    });
+
+    it("does not hide operator text, an unfinished fragment, or punctuation variants", () => {
+      expect(project([row("operator", exact.body, { mine: true })]).rows)
+        .toContainEqual(expect.objectContaining({ content: exact.body }));
+      expect(project([prompt, { ...exact, markdownSettled: false }]).rows)
+        .toContainEqual(expect.objectContaining({ content: exact.body }));
+      expect(project([prompt, row("variant", "No response requested")]).rows)
+        .toContainEqual(expect.objectContaining({ content: "No response requested" }));
+    });
+
+    it("uses a recorded turn end without touching the following live turn", () => {
+      const recorded = { ...exact, markdownSettled: undefined, recordedTurnEnded: true };
+      const live = row("next", "Other text", { markdownSettled: false });
+      expect(project([recorded, live], { inFlight: true }).rows).toMatchObject([{ id: "next", content: live.body }]);
+      expect(project([{ ...recorded, gapBefore: true }, live]).rows)
+        .toContainEqual(expect.objectContaining({ id: "reply", content: exact.body }));
+    });
+
+    it("does not re-show a prior settled no-op when the next input is already streaming", () => {
+      const nextPrompt = row("next-prompt", "Another request", { mine: true });
+      const nextReply = row("next-reply", "Working on it", { markdownSettled: false });
+      expect(project([prompt, exact, nextPrompt, nextReply], { inFlight: true }).rows.map(({ id }) => id))
+        .toEqual(["prompt", "next-prompt", "next-reply"]);
+    });
+  });
+
   it.each([["thread", "reply"], ["dm", "quote"], ["session", "quote"]] as const)(
     "only the channel opts into whole-message Reply (%s)",
     (mode, messageAction) => {

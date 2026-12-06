@@ -2617,6 +2617,20 @@ function makeLiveConversation(ui: NexusUi) {
       // eslint-disable-next-line react-hooks/exhaustive-deps
       [historyBindable, laneSession, linkedGatewayUrl, mode, ui],
     );
+    // A cached roster or a same-named successor is not a harness witness.
+    const claudeGateway = currentVisit.gateway;
+    const claudeRosterValid = Boolean(laneSession && sourceKey && claudeGateway &&
+      (!laneSession.gatewayUrl || laneSession.gatewayUrl === claudeGateway) &&
+      !snapshot.gatewayOffline && !ui.store.replacingPublishedAuthority &&
+      snapshot.rosterEpoch === snapshot.sourceEpoch && rosterFromCapturedSource(snapshot, claudeGateway) &&
+      laneMember?.agentId === laneSession.agentId && laneMember?.sessionId === laneSession.sessionId &&
+      (!isRemoteSession || laneSession.node || remoteNodeOf(laneMember)) && !sessionUnretained);
+    const exactSessionHarness = runtimeAuthorityValid && runtimeSnapshot?.phase === "ready" &&
+      laneSession && runtimeSnapshot.runtime?.agentId === laneSession.agentId &&
+      runtimeSnapshot.runtime.runtimeId === laneSession.sessionId
+      ? runtimeSnapshot.runtime.harness : snapshot.runtimesAuthoritative ? fleetRuntime?.harness : undefined;
+    const claudeSession = mode === "session" && claudeRosterValid &&
+      normalizeHarnessName(exactSessionHarness ?? laneMember?.agent) === "claude";
     const contractIdentity = useMemo(
       () =>
         conversationIdentity
@@ -2669,6 +2683,7 @@ function makeLiveConversation(ui: NexusUi) {
           // not ordinary Send delivery. Local prompt acceptance must not
           // fabricate a running native turn.
           inFlight: streamSnapshot.turnActive,
+          claudeSession,
           resolveMessage: (id) => ui.resolvedMessage(id),
           surfaceRole,
           ...(mode === "session"
@@ -3111,6 +3126,8 @@ function makeLiveConversation(ui: NexusUi) {
         }),
       [
         mode,
+        claudeSession,
+        streamSnapshot.turnActive,
         contractIdentity,
         target,
         operator,

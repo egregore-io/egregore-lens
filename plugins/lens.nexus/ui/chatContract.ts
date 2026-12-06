@@ -92,6 +92,8 @@ export type NexusConversationRow = {
   tool?: NexusObserveToolCall | null;
   /** Affirmative exact-version settlement for static Markdown parsing only. */
   markdownSettled?: boolean;
+  /** A saved turn-end follows this exact final text item. */
+  recordedTurnEnded?: boolean;
   /** Set by the conversation; the proof list item answers need. In a channel
    * or DM: this row's exact sender is an agent by a roster read bound to the
    * same Gateway, in the same source epoch, as the history it came from. In
@@ -366,6 +368,58 @@ export function toChatMessage(
   };
 }
 
+/** T-1044: hide only the composed text of a completed Claude no-op turn.
+ * Tools and other non-text rows do not change the turn's text or disappear. */
+function claudeNoOpTextRows(
+  rows: readonly NexusConversationRow[],
+  { hasBefore, inFlight, interactive }: {
+    hasBefore: boolean;
+    inFlight: boolean;
+    interactive?: NexusInteractiveProjection;
+  },
+): Set<NexusConversationRow> {
+  const hidden = new Set<NexusConversationRow>();
+  let text: NexusConversationRow[] = [];
+  let completeStart = !hasBefore;
+  let hasInteractiveText = false;
+  const flush = (completed: boolean, recorded = false) => {
+    if (
+      completed && completeStart && !hasInteractiveText &&
+      text.map((row) => row.body).join("").trim() === "No response requested." &&
+      text.every((row) => row.markdownSettled === true ||
+        (recorded && (row.projection !== "live-aggregate" || row.recordedTurnEnded === true)))
+    ) {
+      for (const row of text) hidden.add(row);
+    }
+    text = [];
+    hasInteractiveText = false;
+  };
+  for (const row of rows) {
+    if (row.gapBefore) {
+      flush(false);
+      completeStart = false;
+    }
+    if (isRecordingRow(row) || row.tool) continue;
+    if (row.mine) {
+      const delivery = sessionDelivery(row, "session");
+      if (row.channel || (delivery && !delivery.typed)) continue;
+      // A new visible operator turn bounds the preceding reply; individual
+      // live items still need affirmative settlement.
+      flush(true);
+      completeStart = true;
+    } else if (!row.channel) {
+      if (interactive?.rowRoles.has(row.key)) hasInteractiveText = true;
+      else text.push(row);
+      if (row.recordedTurnEnded) {
+        flush(true, true);
+        completeStart = true;
+      }
+    }
+  }
+  flush(!inFlight);
+  return hidden;
+}
+
 export function buildNexusChatContract(options: {
   chatPlane: ChatPlaneContract;
   mode: ConversationMode;
@@ -378,6 +432,8 @@ export function buildNexusChatContract(options: {
   /** Optional explicit composer placeholder override (e.g. unreachable remote node). */
   placeholderOverride?: string;
   inFlight: boolean;
+  /** Set only by the owner of an exact, current Claude Code session lane. */
+  claudeSession?: boolean;
   identity?: NexusConversationIdentity;
   prepareSubmit?: (input: ChatInput) => ChatInput;
   commands?: NonNullable<Parameters<ChatPlaneContract["buildConversation"]>[0]["addOns"]>["commands"];
@@ -450,6 +506,13 @@ export function buildNexusChatContract(options: {
   // For each source row: whether it was a delivery and how many rows were
   // drawn before it (worked into landings after the loop).
   const marks: Array<{ key: string; delivery: boolean; before: number }> = [];
+  const hiddenText = options.mode === "session" && options.claudeSession
+    ? claudeNoOpTextRows(options.rows, {
+        hasBefore: options.pagination?.hasBefore === true,
+        inFlight: options.inFlight,
+        interactive: options.interactive,
+      })
+    : null;
   for (const sourceRow of options.rows) {
     historyGapPending ||= sourceRow.gapBefore === true;
     if (isRecordingRow(sourceRow)) {
@@ -477,6 +540,11 @@ export function buildNexusChatContract(options: {
           ...(parseHarnessNotice(typed) ? { renderKind: NEXUS_HARNESS_NOTICE_KIND } : {}),
         });
       }
+      continue;
+    }
+    if (hiddenText?.has(sourceRow)) {
+      messages.push(toChatMessage(row, options.mode, options.target, options.surfaceRole));
+      openGroup = null;
       continue;
     }
     beforeVisibleRow(row);

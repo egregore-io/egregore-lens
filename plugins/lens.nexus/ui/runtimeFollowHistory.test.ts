@@ -2207,6 +2207,41 @@ it("T-659: waitingRequestContext returns the full coalesced unkeyed reply", asyn
   ]);
 });
 
+it.each([false, true])("T-1044: saved Claude text needs its recorded turn end (present: %s)", async (ended) => {
+  const text = "No response requested.";
+  const events = [
+    savedHookEvent(1, { kind: "user_input", data: { text: "Check the file" } }, 10),
+    savedHookEvent(2, { kind: "text", data: { text: "No response" } }, 11),
+    savedHookEvent(3, { kind: "tool_call", data: { id: "read-1", tool: "Read", status: "completed", content: "file output" } }, 12),
+    savedHookEvent(4, { kind: "text", data: { text: " requested." } }, 13),
+    ...(ended ? [savedHookEvent(5, { kind: "turn_end", data: {} }, 14)] : []),
+  ];
+  const { ui } = setupCustom({
+    memberAgent: "claude",
+    initialTail: { live: false, turnActive: false, events: [] },
+    initialTranscript: {
+      events,
+      head: { root_id: "file-claude", revision: events.length },
+      cursors: { before: null, after: null },
+      has_before: false,
+      has_after: false,
+    },
+  });
+  await ui.store.refresh();
+  await ui.bootstrapSession("trisha", authority.sessionId, true, authority);
+  const rows = ui.sessionConversationRows("trisha", "Earl", authority);
+  const { messages, rows: visible } = buildNexusChatContract({
+    chatPlane: createChatPlaneContract(), mode: "session", target: "trisha", operatorName: "Earl",
+    inFlight: false, claudeSession: true, onSubmit: async () => undefined, rows,
+  }).core.transcript;
+  expect(messages.slice(1).map((message) => message.content).join("")).toBe(text);
+  expect(visible.filter((row) => row.kind === "message").map((row) => row.content).join(""))
+    .toBe(ended ? "Check the file" : "Check the file" + text);
+  expect(visible.find((row) => row.kind === "tool_call_group")?.calls).toMatchObject([
+    { toolCallId: "read-1", result: "file output" },
+  ]);
+});
+
 it("T-1003: a mid-turn live gap is filled from saved history once live has moved on to the next turn", async () => {
   vi.useFakeTimers();
   const tool = (id: string, name = "Bash") => ({ id, name, status: "completed", args: "{}", result: `${id} ok` });

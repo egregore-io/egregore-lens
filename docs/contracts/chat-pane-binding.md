@@ -176,6 +176,14 @@ only a name: exact briefs do not read that name-bound endpoint or inherit its
 cache until an exact-source artifact API exists. This limitation does not
 hide tool outputs in the transcript or change recorded history.
 
+### Claude Code no-op reply (T-1044)
+
+In an exact Claude Code session, hide the visible assistant text only when a
+completed turn's whole visible reply trims to `No response requested.`.
+Keep tool rows, recorded messages, and token usage unchanged. An unfinished
+or incomplete reply, a longer reply, other harnesses, DMs, and channels are
+not subject to this display rule.
+
 ### Exact agent side chats (opened from a project)
 
 An agent's chat opened from a project (C35 side targets) is a

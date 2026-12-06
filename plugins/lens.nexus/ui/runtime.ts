@@ -288,6 +288,8 @@ type HistoryRow = {
   tool?: NexusObserveToolCall | null;
   /** Affirmative exact-version settlement from sessionStreamStore.settledRowRevisions. */
   markdownSettled?: boolean;
+  /** A saved turn-end follows this exact final text item. */
+  recordedTurnEnded?: boolean;
   /** Saved history this lane has not read lies just before this row. */
   gapBefore?: boolean;
 };
@@ -4008,6 +4010,7 @@ export class NexusUi {
       { row: HistoryRow; legacySource: string | null }
     >();
     let openUnkeyed: { kind: "text" | "thinking"; row: HistoryRow } | null = null;
+    let finalText: HistoryRow | undefined;
     // An unread stretch of history before a record marks the next drawn row
     // (the record itself may draw nothing, such as a turn end).
     let gapPending = false;
@@ -4020,6 +4023,7 @@ export class NexusUi {
       if (!event.evidence) continue;
       const eventKey = observeEventKey(event);
       if (breaks.has(rowIdentity(event))) {
+        finalText = undefined;
         textItems.clear();
         openUnkeyed = null;
         // Unkeyed legacy compaction markers cannot be safely correlated across an unread gap.
@@ -4350,6 +4354,7 @@ export class NexusUi {
             ...(kind === "thinking" ? { channel: "reasoning" as const } : {}),
           };
           textItems.set(itemKey, row);
+          if (kind === "text") finalText = row;
           push(row);
           continue;
         }
@@ -4368,13 +4373,17 @@ export class NexusUi {
           ...(kind === "thinking" ? { channel: "reasoning" as const } : {}),
         };
         openUnkeyed = { kind, row };
+        if (kind === "text") finalText = row;
         push(row);
       } else if (kind === "user_input" && typeof data.text === "string") {
+        finalText = undefined;
         textItems.clear();
         openUnkeyed = null;
         push({ ...base, author: me, authorKind: "human", mine: true, presence: null,
           currentWork: null, body: data.text, tool: null });
       } else if (kind === "turn_end") {
+        if (finalText) finalText.recordedTurnEnded = true;
+        finalText = undefined;
         openUnkeyed = null;
       } else if (kind === "tool_call" && typeof data.id === "string" && data.id) {
         const existing = tools.get(data.id);
@@ -4640,6 +4649,7 @@ export class NexusUi {
           ? {
               ...liveProjected,
               body: savedRow.body,
+              ...(savedRow.recordedTurnEnded ? { recordedTurnEnded: true } : {}),
               // Settlement proof belongs to exact rendered bytes: carry live
               // settlement only when saved bytes are identical, else require
               // affirmative proof on the saved row itself.

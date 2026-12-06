@@ -124,6 +124,91 @@ test("openExternalPath resolves symlink/.. against the filesystem for raw, file:
   assert.ok(!opened.includes(decoy), "decoy file must never be opened");
 });
 
+test("openExternalPath refuses symlink loop, EACCES, dangling symlink, non-directory, and missing prefix before '..' without opening lexical decoys (R4 r3)", async (t) => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "lens-openpath-r4-neg-")));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  const repoDir = path.join(root, "repo");
+  const outsideDir = path.join(root, "outside");
+  fs.mkdirSync(repoDir, { recursive: true });
+  fs.mkdirSync(outsideDir, { recursive: true });
+
+  const decoy = path.join(repoDir, "report.md");
+  const regularFile = path.join(repoDir, "not-a-dir.txt");
+  fs.writeFileSync(decoy, "DECOY", "utf8");
+  fs.writeFileSync(regularFile, "FILE", "utf8");
+  fs.writeFileSync(path.join(outsideDir, "report.md"), "OUTSIDE", "utf8");
+
+  // 1. Self-referential symlink loop -> ELOOP.
+  fs.symlinkSync(path.join(repoDir, "loop"), path.join(repoDir, "loop"));
+  // 2. Dangling symlink -> ENOENT when traversing.
+  fs.symlinkSync(path.join(outsideDir, "missing-subdir"), path.join(repoDir, "dangling"));
+
+  const opened = [];
+  const logs = [];
+  const shell = { openPath: async (target) => { opened.push(target); return ""; } };
+  const log = (line, isError) => logs.push({ line, isError });
+
+  // Symlink loop + '..' (raw absolute, file:// URL, and ~/): must refuse with ELOOP and zero shell.openPath calls.
+  for (const input of [
+    `${repoDir}/loop/../report.md`,
+    `file://${repoDir}/loop/../report.md`,
+    "~/loop/../report.md",
+  ]) {
+    await assert.rejects(
+      openExternalPath(input, shell, { platform: "linux", homedir: () => repoDir, log }),
+      (err) => err && err.code === "ELOOP",
+    );
+  }
+
+  // Deterministic injected EACCES at a prefix followed by '..' (raw absolute and file:// URL): must refuse with zero shell.openPath calls.
+  const restrictedPrefix = path.join(repoDir, "restricted");
+  const eaccesRealpath = (candidate) => {
+    if (candidate === restrictedPrefix) {
+      const err = new Error(`EACCES: permission denied, lstat '${candidate}'`);
+      err.code = "EACCES";
+      throw err;
+    }
+    return fs.realpathSync.native(candidate);
+  };
+  for (const input of [
+    `${repoDir}/restricted/../report.md`,
+    `file://${repoDir}/restricted/../report.md`,
+  ]) {
+    await assert.rejects(
+      openExternalPath(input, shell, { platform: "linux", realpathSync: eaccesRealpath, log }),
+      (err) => err && err.code === "EACCES",
+    );
+  }
+
+  // Dangling symlink + '..' (raw absolute, file:// URL, and ~/): must refuse and never open lexical decoy.
+  for (const input of [
+    `${repoDir}/dangling/../report.md`,
+    `file://${repoDir}/dangling/../report.md`,
+    "~/dangling/../report.md",
+  ]) {
+    await assert.rejects(
+      openExternalPath(input, shell, { platform: "linux", homedir: () => repoDir, log }),
+      /unresolved path prefix/i,
+    );
+  }
+
+  // Regular file + '..' (ENOTDIR) and missing directory + '..': must refuse and never open lexical decoy.
+  await assert.rejects(
+    openExternalPath(`${repoDir}/not-a-dir.txt/../report.md`, shell, { platform: "linux", log }),
+    (err) => err && err.code === "ENOTDIR",
+  );
+  await assert.rejects(
+    openExternalPath(`${repoDir}/nonexistent/../report.md`, shell, { platform: "linux", log }),
+    /unresolved path prefix/i,
+  );
+
+  assert.deepEqual(opened, [], "shell.openPath must never be called on refused paths");
+  assert.equal(fs.readFileSync(decoy, "utf8"), "DECOY");
+  assert.equal(logs.length, 10);
+  assert.ok(logs.every((entry) => entry.isError === true && /\[lens:open-path\] refused \(linux\)/.test(entry.line)));
+});
+
 test("openExternalPath on Linux settles cleanly when shell.openPath stays pending while a foreground app runs, and still logs late errors", async () => {
   const logs = [];
   let resolveOpenPath;

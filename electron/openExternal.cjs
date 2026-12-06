@@ -42,24 +42,31 @@ function rawFileUrlToPath(raw, platform) {
 }
 
 /**
- * Filesystem-aware canonicalization (matching Python `Path.resolve(strict=False)`):
- * walks path segments and resolves existing symlinks BEFORE collapsing `..`,
- * so `/repo/link/../report.md` (where `link -> /outside/subdir`) resolves to
- * `/outside/report.md` rather than lexically collapsing to `/repo/report.md`.
+ * Filesystem-aware canonicalization: walks path segments and resolves existing
+ * symlinks BEFORE collapsing `..`, so `/repo/link/../report.md` (where
+ * `link -> /outside/subdir`) resolves to `/outside/report.md` rather than
+ * lexically collapsing to `/repo/report.md`.
+ *
+ * Fail-closed on resolution errors: non-`ENOENT` errors (e.g. `ELOOP`, `EACCES`,
+ * `ENOTDIR`) are rethrown immediately, and `..` is never allowed to collapse
+ * across an unresolved (`ENOENT`) prefix such as a dangling symlink or missing
+ * directory so an invalid path can never silently open a lexical decoy.
  */
 function resolveFilesystemPath(
   target,
   {
     platform = process.platform,
     cwd = () => process.cwd(),
-    realpathSync = fs.realpathSync,
+    realpathSync = fs.realpathSync.native,
   } = {},
 ) {
   const pathOps = platform === "win32" ? path.win32 : path.posix;
+  const sep = platform === "win32" ? "\\" : "/";
   const normalizedInput = platform === "win32" ? target.replace(/\//g, "\\") : target;
   const parsed = pathOps.parse(normalizedInput);
   let current;
   let remainder;
+  let unresolved = false;
   if (parsed.root) {
     current = parsed.root;
     remainder = normalizedInput.slice(parsed.root.length);
@@ -67,8 +74,13 @@ function resolveFilesystemPath(
     const base = cwd();
     try {
       current = realpathSync(base);
-    } catch {
-      current = pathOps.resolve(base);
+    } catch (error) {
+      if (error && error.code === "ENOENT") {
+        unresolved = true;
+        current = pathOps.resolve(base);
+      } else {
+        throw error;
+      }
     }
     remainder = normalizedInput;
   }
@@ -76,19 +88,29 @@ function resolveFilesystemPath(
   for (const segment of segments) {
     if (!segment || segment === ".") continue;
     if (segment === "..") {
-      try {
-        current = realpathSync(current);
-      } catch {
-        // Non-existent prefix: step up lexically.
+      if (unresolved) {
+        const err = new Error(`Refusing to resolve '..' across unresolved path prefix: ${current}`);
+        err.code = "ENOENT";
+        throw err;
       }
-      current = pathOps.dirname(current);
+      const stepUp = current.endsWith(sep) ? `${current}..` : `${current}${sep}..`;
+      current = pathOps.normalize(realpathSync(stepUp));
       continue;
     }
     const candidate = pathOps.join(current, segment);
+    if (unresolved) {
+      current = candidate;
+      continue;
+    }
     try {
       current = realpathSync(candidate);
-    } catch {
-      current = candidate;
+    } catch (error) {
+      if (error && error.code === "ENOENT") {
+        unresolved = true;
+        current = candidate;
+      } else {
+        throw error;
+      }
     }
   }
   return current;
@@ -147,7 +169,7 @@ async function openExternalPath(
     platform = process.platform,
     homedir = () => os.homedir(),
     cwd = () => process.cwd(),
-    realpathSync = fs.realpathSync,
+    realpathSync = fs.realpathSync.native,
     log = defaultLog,
     linuxSettleMs = 750,
   } = {},
@@ -178,7 +200,14 @@ async function openExternalPath(
     const home = homedir().replace(/[\\/]+$/, "");
     target = raw === "~" ? home : `${home}${raw.slice(1)}`;
   }
-  const resolved = resolveFilesystemPath(target, { platform, cwd, realpathSync });
+  let resolved;
+  try {
+    resolved = resolveFilesystemPath(target, { platform, cwd, realpathSync });
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    log(`[lens:open-path] refused (${platform}) ${target}: ${reason}`, true);
+    throw error;
+  }
   if (!shell || typeof shell.openPath !== "function") {
     const message = "Electron shell.openPath is unavailable.";
     log(`[lens:open-path] failed (${platform}) ${resolved}: ${message}`, true);

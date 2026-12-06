@@ -255,3 +255,293 @@ def test_tool_end_placeholder_and_later_result_keep_one_occurrence():
     row = recorder.batches[0][1][0]
     assert len(reader._events) == 1 and reader._events[0]["occurrenceId"] == row["occurrenceId"]
     assert row["tool"] == {"id": "native-tool", "name": "shell", "status": "done", "args": "{}", "result": "final result"}
+
+
+@pytest.mark.parametrize("cursorless_run_finished", [False, True])
+def test_unfinished_unknown_tool_updates_in_place_on_late_replay_completion(cursorless_run_finished):
+    """T-1071 (exec-1807d5b1): tool settles unknown at RUN_FINISHED, then late
+    replay/completion at a later cursor reuses the row in place with the exact
+    same occurrenceId and upgrades name="tool" -> "shell", status="done"."""
+    reader = _bound_reader(FakeRecorder())
+    mutations = []
+    reader._on_mutation = mutations.append
+
+    initial = [
+        {
+            "type": "TOOL_CALL_START",
+            "toolCallId": "exec-1807d5b1",
+            "toolCallName": "tool",
+            "streamEventId": 10,
+            "cursor": _opaque_cursor("boot-A", 10),
+            "epoch": "boot-A",
+            "timestamp": 123,
+        },
+        {
+            "type": "TOOL_CALL_ARGS",
+            "toolCallId": "exec-1807d5b1",
+            "delta": '{"command":"ls"}',
+            "streamEventId": 11,
+            "cursor": _opaque_cursor("boot-A", 11),
+            "epoch": "boot-A",
+            "timestamp": 123,
+        },
+        (
+            {"type": "RUN_FINISHED", "epoch": "boot-A", "timestamp": 124}
+            if cursorless_run_finished
+            else {
+                "type": "RUN_FINISHED",
+                "streamEventId": 12,
+                "cursor": _opaque_cursor("boot-A", 12),
+                "epoch": "boot-A",
+                "timestamp": 124,
+            }
+        ),
+    ]
+    feed(reader, initial)
+    assert len(reader._events) == 1
+    first_occ = reader._events[0]["occurrenceId"]
+    assert reader._events[0]["tool"]["status"] == "unknown"
+    assert reader._events[0]["tool"]["name"] == "tool"
+    assert reader._events[0]["tool"]["args"] == '{"command":"ls"}'
+
+    # Stale frames <= closed cursor are suppressed without touching the row.
+    feed(
+        reader,
+        [
+            {
+                "type": "TOOL_CALL_START",
+                "toolCallId": "exec-1807d5b1",
+                "toolCallName": "tool",
+                "streamEventId": 100,
+                "cursor": _opaque_cursor("boot-A", 10),
+                "epoch": "boot-A",
+                "timestamp": 125,
+            }
+        ],
+    )
+    assert len(reader._events) == 1
+    assert reader._events[0]["tool"]["status"] == "unknown"
+
+    # Late replay/completion at a later cursor reuses the row in place.
+    late = [
+        {
+            "type": "TOOL_CALL_START",
+            "toolCallId": "exec-1807d5b1",
+            "toolCallName": "tool",
+            "streamEventId": 20,
+            "cursor": _opaque_cursor("boot-A", 20),
+            "epoch": "boot-A",
+            "timestamp": 126,
+        },
+        {
+            "type": "TOOL_CALL_RESULT",
+            "toolCallId": "exec-1807d5b1",
+            "toolCallName": "shell",
+            "status": "done",
+            "content": "egregore-nexus",
+            "streamEventId": 21,
+            "cursor": _opaque_cursor("boot-A", 21),
+            "epoch": "boot-A",
+            "timestamp": 127,
+        },
+    ]
+    feed(reader, late)
+
+    assert len(reader._events) == 1
+    row = reader._events[0]
+    assert row["occurrenceId"] == row["id"] == first_occ
+    assert row["tool"] == {
+        "id": "exec-1807d5b1",
+        "name": "shell",
+        "status": "done",
+        "args": '{"command":"ls"}',
+        "result": "egregore-nexus",
+    }
+    final_upsert = [m for m in mutations if m.get("op") == "upsert"][-1]
+    assert final_upsert["row"]["occurrenceId"] == first_occ
+    assert final_upsert["row"]["tool"]["status"] == "done"
+    assert final_upsert["row"]["tool"]["name"] == "shell"
+
+
+def test_open_running_tool_updates_in_place_on_late_replay_completion():
+    """T-1071 (exec-3d36fef5): still-running tool receives later replay/completion
+    at a newer cursor and updates in place to done with the same occurrenceId."""
+    reader = _bound_reader(FakeRecorder())
+    feed(
+        reader,
+        [
+            {
+                "type": "TOOL_CALL_START",
+                "toolCallId": "exec-3d36fef5",
+                "toolCallName": "tool",
+                "streamEventId": 10,
+                "cursor": _opaque_cursor("boot-A", 10),
+                "epoch": "boot-A",
+                "timestamp": 123,
+            }
+        ],
+    )
+    assert len(reader._events) == 1
+    first_occ = reader._events[0]["occurrenceId"]
+    assert reader._events[0]["tool"]["status"] == "running"
+
+    feed(
+        reader,
+        [
+            {
+                "type": "TOOL_CALL_START",
+                "toolCallId": "exec-3d36fef5",
+                "toolCallName": "tool",
+                "streamEventId": 20,
+                "cursor": _opaque_cursor("boot-A", 20),
+                "epoch": "boot-A",
+                "timestamp": 124,
+            },
+            {
+                "type": "TOOL_CALL_ARGS",
+                "toolCallId": "exec-3d36fef5",
+                "toolCallName": "shell",
+                "delta": '{"command":"pwd"}',
+                "streamEventId": 21,
+                "cursor": _opaque_cursor("boot-A", 21),
+                "epoch": "boot-A",
+                "timestamp": 124,
+            },
+            {
+                "type": "TOOL_CALL_RESULT",
+                "toolCallId": "exec-3d36fef5",
+                "status": "done",
+                "content": "/work",
+                "streamEventId": 22,
+                "cursor": _opaque_cursor("boot-A", 22),
+                "epoch": "boot-A",
+                "timestamp": 125,
+            },
+        ],
+    )
+
+    assert len(reader._events) == 1
+    row = reader._events[0]
+    assert row["occurrenceId"] == row["id"] == first_occ
+    assert row["tool"] == {
+        "id": "exec-3d36fef5",
+        "name": "shell",
+        "status": "done",
+        "args": '{"command":"pwd"}',
+        "result": "/work",
+    }
+
+
+def test_cross_turn_tool_result_with_exact_start_cursor_updates_unknown_tool_in_place():
+    """Cross-turn Gateway proof: TOOL_CALL_RESULT with matching toolCallStartCursor
+    re-opens the settled unknown tool row in place with the same occurrenceId."""
+    reader = _bound_reader(FakeRecorder())
+    mutations = []
+    reader._on_mutation = mutations.append
+
+    feed(
+        reader,
+        [
+            {
+                "type": "TOOL_CALL_START",
+                "toolCallId": "exec-1807d5b1",
+                "toolCallName": "tool",
+                "streamEventId": 1,
+                "cursor": _opaque_cursor("boot-A", 1),
+                "epoch": "boot-A",
+                "timestamp": 123,
+            },
+            {
+                "type": "RUN_FINISHED",
+                "streamEventId": 2,
+                "cursor": _opaque_cursor("boot-A", 2),
+                "epoch": "boot-A",
+                "timestamp": 124,
+            },
+        ],
+    )
+    assert len(reader._events) == 1
+    first_occ = reader._events[0]["occurrenceId"]
+    assert reader._events[0]["tool"]["status"] == "unknown"
+    assert reader._events[0]["tool"]["name"] == "tool"
+
+    feed(
+        reader,
+        [
+            {
+                "type": "TOOL_CALL_RESULT",
+                "toolCallId": "exec-1807d5b1",
+                "toolCallName": "shell",
+                "toolCallStartCursor": _opaque_cursor("boot-A", 1),
+                "status": "completed",
+                "content": "ok",
+                "streamEventId": 5,
+                "cursor": _opaque_cursor("boot-A", 5),
+                "epoch": "boot-A",
+                "timestamp": 125,
+            },
+        ],
+    )
+    assert len(reader._events) == 1
+    row = reader._events[0]
+    assert row["occurrenceId"] == row["id"] == first_occ
+    assert row["tool"] == {
+        "id": "exec-1807d5b1",
+        "name": "shell",
+        "status": "done",
+        "args": "",
+        "result": "ok",
+    }
+    final_upsert = [m for m in mutations if m.get("op") == "upsert"][-1]
+    assert final_upsert["row"]["occurrenceId"] == first_occ
+    assert final_upsert["row"]["tool"]["name"] == "shell"
+    assert final_upsert["row"]["tool"]["status"] == "done"
+
+
+@pytest.mark.parametrize(
+    "bad_start_cursor",
+    [
+        _opaque_cursor("boot-A", 99),
+        _opaque_cursor("boot-B", 1),
+    ],
+)
+def test_cross_turn_tool_result_with_mismatched_start_cursor_does_not_upgrade(bad_start_cursor):
+    """Negative control: mismatched cursor seq or different boot does not re-open."""
+    reader = _bound_reader(FakeRecorder())
+    feed(
+        reader,
+        [
+            {
+                "type": "TOOL_CALL_START",
+                "toolCallId": "exec-1807d5b1",
+                "toolCallName": "tool",
+                "streamEventId": 1,
+                "cursor": _opaque_cursor("boot-A", 1),
+                "epoch": "boot-A",
+                "timestamp": 123,
+            },
+            {
+                "type": "RUN_FINISHED",
+                "streamEventId": 2,
+                "cursor": _opaque_cursor("boot-A", 2),
+                "epoch": "boot-A",
+                "timestamp": 124,
+            },
+            {
+                "type": "TOOL_CALL_RESULT",
+                "toolCallId": "exec-1807d5b1",
+                "toolCallName": "shell",
+                "toolCallStartCursor": bad_start_cursor,
+                "status": "completed",
+                "content": "ok",
+                "streamEventId": 5,
+                "cursor": _opaque_cursor("boot-A", 5),
+                "epoch": "boot-A",
+                "timestamp": 125,
+            },
+        ],
+    )
+    assert len(reader._events) == 1
+    assert reader._events[0]["tool"]["status"] == "unknown"
+    assert reader._events[0]["tool"]["name"] == "tool"
+    assert reader._events[0]["tool"]["result"] == ""

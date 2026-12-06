@@ -3989,4 +3989,87 @@ describe("T-937 fast Stop turnActive settlement", () => {
     } as any);
     expect(store.getSnapshot("otto").turnActive).toBe(false);
   });
+
+  it("T-1071: upgrades an unknown generic tool row in place to shell/done when upsert arrives with the same occurrenceId and newer sourceSeq", () => {
+    const store = new NexusSessionStreamStore();
+    const occurrenceId = "nexus-occurrence:v1:exec-1807d5b1";
+    store.seed(
+      "otto",
+      [
+        {
+          id: occurrenceId,
+          occurrenceId,
+          role: "tool",
+          when: 123,
+          text: "",
+          sourceSeq: "10",
+          settled: true,
+          tool: {
+            id: "exec-1807d5b1",
+            name: "tool",
+            status: "unknown",
+            args: '{"command":"ls"}',
+            result: "",
+          },
+        },
+      ],
+      false,
+    );
+
+    store.apply({
+      session: "otto",
+      op: "upsert",
+      sourceSeq: "20",
+      row: {
+        id: occurrenceId,
+        occurrenceId,
+        role: "tool",
+        when: 123,
+        text: "",
+        sourceSeq: "20",
+        tool: {
+          id: "exec-1807d5b1",
+          name: "tool",
+          status: "running",
+          args: '{"command":"ls"}',
+          result: "",
+        },
+      },
+    });
+    expect(store.getSnapshot("otto").rows.get(occurrenceId)?.tool).toMatchObject({
+      name: "tool",
+      status: "running",
+    });
+
+    store.apply({
+      session: "otto",
+      op: "upsert",
+      sourceSeq: "21",
+      row: {
+        id: occurrenceId,
+        occurrenceId,
+        role: "tool",
+        when: 123,
+        text: "",
+        sourceSeq: "21",
+        tool: {
+          id: "exec-1807d5b1",
+          name: "shell",
+          status: "done",
+          args: '{"command":"ls"}',
+          result: "egregore-nexus",
+        },
+      },
+    });
+
+    const snap = store.getSnapshot("otto");
+    expect(snap.rows.size).toBe(1);
+    expect(snap.rows.get(occurrenceId)?.tool).toEqual({
+      id: "exec-1807d5b1",
+      name: "shell",
+      status: "done",
+      args: '{"command":"ls"}',
+      result: "egregore-nexus",
+    });
+  });
 });

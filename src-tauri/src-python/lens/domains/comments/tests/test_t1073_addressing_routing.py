@@ -19,9 +19,12 @@ def _seed_project_and_task(
     *,
     with_project: bool = True,
 ) -> tuple[str | None, str, str | None]:
-    from lens.domains.projects.action_items import create_action_item_impl
+    import time
+
+    from lens.domains.projects.action_items import action_item_create_impl
     from lens.domains.projects.crud import add_project_runtime_link_impl, create_project_impl
     from lens.schemas import (
+        ActionItem,
         ActionItemCreateArgs,
         AddProjectRuntimeLinkArgs,
         CreateProjectArgs,
@@ -47,11 +50,17 @@ def _seed_project_and_task(
             )
         )
         link_id = detail.runtime_links[0].id
+    now = int(time.time() * 1000)
     item = run(
-        create_action_item_impl(
+        action_item_create_impl(
             ActionItemCreateArgs(
-                title="Addressing test task",
-                egregore_project_id=project_id or "",
+                item=ActionItem(
+                    id="",
+                    title="Addressing test task",
+                    egregoreProjectId=project_id or "",
+                    createdAt=now,
+                    updatedAt=now,
+                ),
             ),
             handle,
         )
@@ -389,22 +398,23 @@ def test_first_mention_on_later_comment_carries_reply_command_then_stays_short(
         comment_recipient_add_impl,
         comment_thread_open_impl,
     )
-    from lens.domains.projects.service import link_project_runtime_impl
+    from lens.domains.projects.crud import add_project_runtime_link_impl
     from lens.schemas import (
+        AddProjectRuntimeLinkArgs,
         CommentEntryAdmitArgs,
         CommentEntryAdmitRecipient,
         CommentEntryAppendArgs,
         CommentReceiptArgs,
-        CommentRecipientInput,
+        CommentRecipientAddArgs,
+        CommentRecipientIdentity,
         CommentThreadOpenArgs,
-        LinkProjectRuntimeArgs,
     )
 
     handle = _FakeHandle()
     project_id, task_id, _ = _seed_project_and_task(store)
     bob_link = run(
-        link_project_runtime_impl(
-            LinkProjectRuntimeArgs(
+        add_project_runtime_link_impl(
+            AddProjectRuntimeLinkArgs(
                 project_id=project_id,
                 kind="nexus-agent",
                 source="http://127.0.0.1:4100",
@@ -423,12 +433,14 @@ def test_first_mention_on_later_comment_carries_reply_command_then_stays_short(
     )
     neon_row = run(
         comment_recipient_add_impl(
-            thread.id,
-            CommentRecipientInput(
-                project_id=project_id,
-                kind="nexus-agent",
-                source="http://127.0.0.1:4100",
-                target_id="a_neon_old",
+            CommentRecipientAddArgs(
+                thread_id=thread.id,
+                recipient=CommentRecipientIdentity(
+                    project_id=project_id,
+                    kind="nexus-agent",
+                    source="http://127.0.0.1:4100",
+                    target_id="a_neon_old",
+                ),
             ),
             handle,
         )
@@ -464,12 +476,14 @@ def test_first_mention_on_later_comment_carries_reply_command_then_stays_short(
     # Comment #2 (seq=1) mentions Bob for the first time alongside neon.
     bob_row = run(
         comment_recipient_add_impl(
-            thread.id,
-            CommentRecipientInput(
-                project_id=project_id,
-                kind="nexus-agent",
-                source="http://127.0.0.1:4100",
-                target_id="a_bob",
+            CommentRecipientAddArgs(
+                thread_id=thread.id,
+                recipient=CommentRecipientIdentity(
+                    project_id=project_id,
+                    kind="nexus-agent",
+                    source="http://127.0.0.1:4100",
+                    target_id="a_bob",
+                ),
             ),
             handle,
         )

@@ -1288,6 +1288,8 @@ class ProjectRuntimeLinkReceipt(BaseModel):
     source: str
     targetId: str
     role: str
+    createdAt: int
+    updatedAt: int
 
 
 class RelinkProjectRuntimeLinkArgs(BaseModel):
@@ -1304,8 +1306,6 @@ class RelinkProjectRuntimeLinkResult(BaseModel):
 
     updated: bool
     link: ProjectRuntimeLink | None = None
-    createdAt: int
-    updatedAt: int
 
 
 # ---------------------------------------------------------------------------

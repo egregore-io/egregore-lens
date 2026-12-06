@@ -21,6 +21,9 @@ import {
   ActionBoardProjectView,
   ActionBoardSurface,
 } from "@/ui/extensions/action-board/ActionBoardSurface";
+import { registerTicketPopupOverlay } from "@/ui/extensions/action-board/ActionBoardTicketPopup";
+import { resetTicketOpenForTest } from "@/ui/extensions/action-board/actionBoardTicketOpen";
+import { OverlayHost } from "@/ui/workbench/overlays/OverlayHost";
 import { installLensRuntime } from "../LensRuntimeProvider";
 import { createTestRuntime } from "../implementations/testRuntime";
 import * as domain from "../implementations/tauriDomains";
@@ -52,7 +55,7 @@ const GLOBAL_SELECTED = "lens:extension:action-board:selected";
 
 function Bridge({ children }: { children?: ReactNode }) {
   useGlobalAguiBridge();
-  return <>{children}</>;
+  return <>{children}<OverlayHost /></>;
 }
 
 function item(id: string, patch: Partial<PersistedActionItem> = {}): PersistedActionItem {
@@ -126,6 +129,8 @@ beforeEach(() => {
   backend.reset();
   window.localStorage.clear();
   resetProjectTabBoardScopesForTest();
+  resetTicketOpenForTest();
+  registerTicketPopupOverlay();
   backend.install();
   navigateTo.mockClear();
   openSurface.mockClear();
@@ -146,6 +151,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   cleanup();
+  resetTicketOpenForTest();
   await flush();
   delete window.lensElectron;
   vi.restoreAllMocks();

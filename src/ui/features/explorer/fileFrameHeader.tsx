@@ -3,7 +3,7 @@
 // while editing, Find, placement, and optional seated actions. The file pane
 // itself keeps the labeled Read | Edit switch.
 import type { ReactNode } from "react";
-import { Copy, Download, ExternalLink, FileText, Search } from "lucide-react";
+import { Copy, Download, ExternalLink, FileText, LayoutTemplate, Search } from "lucide-react";
 import type { SurfaceHeaderDeclaration, SurfaceHeaderOption } from "@/ui/workbench/frame/surfaceHeader";
 
 export function fileFrameDeclaration({
@@ -18,6 +18,7 @@ export function fileFrameDeclaration({
   onFind,
   onExportPdf,
   onOpenDefault,
+  onOpenInMockups,
 }: {
   path: string;
   editing: boolean;
@@ -36,6 +37,8 @@ export function fileFrameDeclaration({
   onExportPdf?: (() => void) | null;
   /** Open the file in the default external application (kept in ⋯). */
   onOpenDefault?: (() => void) | null;
+  /** Present for HTML files: show the file in the Mock-ups pane (C47). */
+  onOpenInMockups?: (() => void) | null;
 }): SurfaceHeaderDeclaration {
   const segments = path.split(/[\\/]/).filter(Boolean);
   const name = segments.pop() ?? path;
@@ -89,6 +92,16 @@ export function fileFrameDeclaration({
             fold: 2,
             icon: <Download aria-hidden="true" />,
             onSelect: onExportPdf,
+          }]
+        : []),
+      ...(onOpenInMockups
+        ? [{
+            id: "open-mockups",
+            label: "Open in Mock-ups",
+            kind: "tool" as const,
+            fold: 2,
+            icon: <LayoutTemplate aria-hidden="true" />,
+            onSelect: onOpenInMockups,
           }]
         : []),
       ...(onOpenDefault

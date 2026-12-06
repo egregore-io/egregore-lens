@@ -51,6 +51,9 @@ Enforcement: `electron/mockupHostCore.test.cjs` (node:test) and `electron/mockup
 - **P2. Not in New pane.** No picker contribution is registered. The pane opens only by opening a
   mock-up: a chat attachment, a ticket's document link, Files ("Open in Mock-ups"), or the
   pane's own name menu.
+- **P2a. Links route here.** `openFileInApp` and `openChatFileInRail` send an `.html` file under a
+  `mockups/` or `<topic>-mockups/` folder (`isMockupPath`) to this pane instead of Files. Files offers
+  "Open in Mock-ups" in its header for any HTML file.
 - **P3. Open by file and ticket.** `requestMockupOpen(path, {ticketId?})` is a one-shot request the
   mounted pane consumes, after `requestPaneActivation`.
 - **P4. Frame.** The pane follows the surface frame (C46). It declares its items through

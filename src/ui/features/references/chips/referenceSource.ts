@@ -19,6 +19,8 @@ import type { DiscussionReference } from "./discussionReference";
 import { openDiscussionReference } from "../openDiscussionReference";
 import { readReferenceData } from "./referenceData";
 import { aliasKey, aliasLoader, type AliasTarget } from "./referenceLoaders";
+import { isMockupPath } from "@/ui/features/mockups/mockupPaths";
+import { openMockupInPane } from "@/ui/workbench/routing/openMockup";
 
 export type SourceTarget =
   | { kind: "discussion"; written: string; expected?: DiscussionReference }
@@ -78,6 +80,11 @@ function findExistingFilesSurfaceId(state: LayoutPort["state"]): string | undefi
 
 /** Files, revealed through canonical pane activation, at that file. */
 export function openFileInApp(path: string, layout?: Pick<LayoutPort, "state"> | null): void {
+  // A mock-up opens in the Mock-ups pane, never as a page in a browser (C47).
+  if (isMockupPath(path)) {
+    openMockupInPane(path);
+    return;
+  }
   const activatedSurfaceId = requestPaneActivation(FILES_SURFACE_ID, { reveal: true, filesMode: "edit" });
   const targetSurfaceId =
     activatedSurfaceId ??

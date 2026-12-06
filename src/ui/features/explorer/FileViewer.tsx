@@ -69,6 +69,7 @@ import {
   type ReviewFileDraftStore,
   type ReviewTextDraft,
 } from "./review/reviewDraftContext";
+import { openMockupInPane } from "@/ui/workbench/routing/openMockup";
 
 const CodeMirrorViewer = lazy(() => import("@/ui/features/editor/CodeMirrorViewer"));
 
@@ -1113,6 +1114,10 @@ export function FileViewer({
     () => (onOpenDefault && displayedFile ? () => void onOpenDefault(displayedFile.path) : null),
     [displayedFile, onOpenDefault],
   );
+  const onOpenInMockupsAction = useMemo(
+    () => (displayedFile && fileType === "html" ? () => void openMockupInPane(displayedFile.path) : null),
+    [displayedFile, fileType],
+  );
   const onCopyPathAction = useMemo(
     () =>
       displayedFile
@@ -1168,6 +1173,7 @@ export function FileViewer({
             onCopyPath: onCopyPathAction,
             onExportPdf: onExportPdfAction,
             onOpenDefault: onFrameOpenDefaultAction,
+            onOpenInMockups: onOpenInMockupsAction,
             onFind: () => openFind?.(),
           })
         : null,
@@ -1179,6 +1185,7 @@ export function FileViewer({
       onCopyPathAction,
       onExportPdfAction,
       onFrameOpenDefaultAction,
+      onOpenInMockupsAction,
       openFind,
       ownerControl,
       placementOptions,

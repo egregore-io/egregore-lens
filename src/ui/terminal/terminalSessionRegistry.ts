@@ -1143,11 +1143,16 @@ export function captureOperatorShellFocus(doc: Document) {
     doc.defaultView?.removeEventListener("blur", cancel);
     if (operatorFocusIntents.get(doc) === intent) operatorFocusIntents.delete(doc);
   };
+  // Opening a drawer may replace its header control. The browser then drops
+  // focus to body without a new gesture; a connected control losing focus
+  // or focus landing on any other target must not get the same exception.
+  const isOriginalOrUnmounted = (element: EventTarget | null) => element === original ||
+    (element === doc.body && original !== null && !original.isConnected);
   const onFocus = (event: FocusEvent) => {
     // Moving away and then returning to the original control does not re-arm this gesture.
-    if (event.target !== original) cancel();
+    if (!isOriginalOrUnmounted(event.target)) cancel();
   };
-  const focusUnchanged = () => !stopped && doc.hasFocus() && doc.activeElement === original;
+  const focusUnchanged = () => !stopped && doc.hasFocus() && isOriginalOrUnmounted(doc.activeElement);
   const intent: OperatorShellFocusIntent = {
     bind(candidate, key, surfaceId) {
       if (target?.key !== key || target.surfaceId !== surfaceId ||

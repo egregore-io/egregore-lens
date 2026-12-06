@@ -186,7 +186,10 @@ describe("TerminalPane", () => {
     expect(operatorShellAttachmentId(a.endpointId, a.surfaceId)).toBeUndefined();
   });
 
-  it.each(["unchanged", "moved before handoff", "moved during mount", "moved and returned", "replaced view"] as const)(
+  it.each([
+    "unchanged", "source unmounted", "source blurred", "moved before handoff",
+    "moved during mount", "moved and returned", "replaced view",
+  ] as const)(
     "hands cold Shell focus to just one exact mounted attachment when the intent is %s",
     async (mode) => {
       const { createElectronTerminalProvider } = await import("./provider/electronTerminalProvider");
@@ -214,7 +217,7 @@ describe("TerminalPane", () => {
         return engine;
       });
 
-      const controls = render(<><button>Shell</button><button>Next control</button></>);
+      const controls = render(<><button key="old">Shell</button><button>Next control</button></>);
       const source = controls.getByRole("button", { name: "Shell" });
       const next = controls.getByRole("button", { name: "Next control" });
       const drawer = mountOperatorDrawer();
@@ -224,6 +227,17 @@ describe("TerminalPane", () => {
       if (mode === "moved before handoff") next.focus();
       // Handoff is delayed by prepare, but the source was captured at the click.
       intent.handoff(target, () => true);
+      if (mode === "source unmounted") {
+        controls.rerender(<><button key="new">Focus Shell</button><button>Next control</button></>);
+        expect(source.isConnected).toBe(false);
+        expect(document.activeElement).toBe(document.body);
+        document.body.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+      }
+      if (mode === "source blurred") {
+        source.blur();
+        expect(source.isConnected).toBe(true);
+        expect(document.activeElement).toBe(document.body);
+      }
       if (mode === "moved during mount" || mode === "moved and returned") next.focus();
       if (mode === "moved and returned") source.focus();
       if (mode === "replaced view") {
@@ -234,8 +248,9 @@ describe("TerminalPane", () => {
       await act(async () => { ready(); });
       await waitFor(() => expect(operatorShellAttachmentId(target.endpointId, target.surfaceId)).toBeDefined());
       const focuses = () => terminalMockState.engines.reduce((sum, engine) => sum + engine.focus.mock.calls.length, 0);
-      expect(focuses()).toBe(mode === "unchanged" ? 1 : 0);
-      if (mode === "unchanged") {
+      const shouldFocus = mode === "unchanged" || mode === "source unmounted";
+      expect(focuses()).toBe(shouldFocus ? 1 : 0);
+      if (shouldFocus) {
         expect(document.activeElement).toBe(screen.getByRole("textbox"));
         act(() => drawer.layout().closeRegion("bottom"));
         target = drawer.open("focus-a"); // No second focus handoff on passive reattach.
@@ -243,7 +258,7 @@ describe("TerminalPane", () => {
         expect(focuses()).toBe(1);
       } else {
         const stayedElsewhere = mode === "moved before handoff" || mode === "moved during mount";
-        expect(document.activeElement).toBe(stayedElsewhere ? next : source);
+        expect(document.activeElement).toBe(stayedElsewhere ? next : mode === "source blurred" ? document.body : source);
       }
     },
   );

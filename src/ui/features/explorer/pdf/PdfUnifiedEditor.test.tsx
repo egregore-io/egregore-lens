@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { PDFDocument, StandardFonts } from "@cantoo/pdf-lib";
@@ -16,7 +18,8 @@ import { LensRuntimeProvider, createTestRuntime } from "@/runtime";
 import { FileViewer } from "../FileViewer";
 import type { StandaloneFileAgent } from "../useFileReaderComments";
 import { sha256Hex } from "./pdfSha256";
-import pdfStyles from "./PdfEditor.css?raw";
+
+const pdfStyles = readFileSync(resolve(__dirname, "./PdfEditor.css"), "utf8");
 
 const mocks = vi.hoisted(() => ({
   sendReviewNote: vi.fn(),

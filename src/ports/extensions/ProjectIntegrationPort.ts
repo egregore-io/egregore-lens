@@ -437,6 +437,7 @@ export type ProjectIntegrationActivation = {
 
 export type ProjectOperatorIdentity = Readonly<{
   name: string;
+  readonly source?: string | null;
 }>;
 
 export type ProjectOperatorSource = {

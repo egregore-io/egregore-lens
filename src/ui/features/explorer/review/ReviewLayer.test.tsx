@@ -9,6 +9,7 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import type { CommentMentionControl } from "@/ui/features/comments/CommentMentions";
 import { ReviewLayer } from "./ReviewLayer";
 import type {
   ReviewAnchor,
@@ -617,4 +618,144 @@ it("renders human badge for user entries and Identicon for agent entries", () =>
   expect(fallbackBadge).toBeTruthy();
   expect(fallbackBadge.querySelector("svg")).toBeTruthy();
   expect(container.querySelectorAll('.review-row [data-avatar="human"]').length).toBe(2);
+});
+
+it("preserves an in-progress reply draft when clicking a filtered-out active pin on the canvas in panelOwnsCard mode", () => {
+  setup({
+    notesLayout: "floating",
+    notesOpen: true,
+    hideFloatingCardWhenNotesOpen: true,
+  });
+
+  fireEvent.click(button("Toggle note a"));
+  const rail = screen.getByRole("complementary", { name: "Notes" });
+  const replyInput = within(rail).getByRole("textbox", { name: "Reply" }) as HTMLInputElement;
+  fireEvent.change(replyInput, { target: { value: "In-progress reply" } });
+
+  // Filter to Resolved -> active note A disappears from the rail
+  fireEvent.click(within(rail).getByRole("button", { name: "Resolved 1" }));
+  expect(within(rail).queryByText("Comment a")).toBeNull();
+  expect(within(rail).queryByRole("textbox", { name: "Reply" })).toBeNull();
+
+  // Clicking A's pin on canvas resets filters and re-displays A's inline thread with the reply draft intact
+  fireEvent.click(button("Toggle note a"));
+  const updatedRail = screen.getByRole("complementary", { name: "Notes" });
+  expect(
+    within(updatedRail).getByRole("button", { name: "All" }).getAttribute("aria-pressed"),
+  ).toBe("true");
+  expect(
+    within(updatedRail).getByRole("button", { name: /Comment a/ }).getAttribute("aria-expanded"),
+  ).toBe("true");
+  expect(
+    (within(updatedRail).getByRole("textbox", { name: "Reply" }) as HTMLInputElement).value,
+  ).toBe("In-progress reply");
+});
+
+it("freezes mention mutations while Save is held", async () => {
+  let finishSave!: (id: string) => void;
+  const onCreateNote = vi.fn(
+    () =>
+      new Promise<string>((resolve) => {
+        finishSave = resolve;
+      }),
+  );
+  const onPick = vi.fn();
+  const onRemove = vi.fn();
+  const mentions: CommentMentionControl = {
+    candidates: [
+      { key: "link-trisha", label: "trisha", seed: "trisha", pm: true, projectId: "p1" },
+    ],
+    reachOf: () => ({ notified: false, reason: "Save only" }),
+    onPick,
+    onRemove,
+  };
+  const { view, props } = setup({ onCreateNote, mentions });
+
+  fireEvent.click(button("Select region"));
+  const draftField = screen.getByRole("textbox", { name: /what should change/i }) as HTMLTextAreaElement;
+  fireEvent.change(draftField, { target: { value: "Please ask @trisha" } });
+  const mentionBtn = screen.getByRole("button", { name: "Mention an agent" }) as HTMLButtonElement;
+  const removeBtn = screen.getByRole("button", { name: "Remove mention of trisha" }) as HTMLButtonElement;
+  expect(mentionBtn.disabled).toBe(false);
+  expect(removeBtn.disabled).toBe(false);
+
+  fireEvent.click(button("Save"));
+  expect(mentionBtn.disabled).toBe(true);
+  expect(removeBtn.disabled).toBe(true);
+  fireEvent.click(mentionBtn);
+  fireEvent.click(removeBtn);
+  expect(draftField.value).toBe("Please ask @trisha");
+  expect(onPick).not.toHaveBeenCalled();
+  expect(onRemove).not.toHaveBeenCalled();
+
+  const savedNote: ReviewNote = {
+    ...note("saved-mention", 3, "Earl"),
+    entries: [{ author: "Earl", body: "Please ask @trisha", time: "now" }],
+  };
+  view.rerender(<ReviewLayer {...props} notes={[a, b, savedNote]} />);
+  finishSave("saved-mention");
+  await waitFor(() => expect(onCreateNote).toHaveBeenCalledWith(anchor, "Please ask @trisha"));
+  expect(screen.getByRole("dialog", { name: "Note 3" })).toBeTruthy();
+});
+
+it("keeps a saved card minimized when Notes is closed and the floating draft is minimized during a held inline Save", async () => {
+  let finishSave!: (id: string) => void;
+  const onCreateNote = vi.fn(
+    () =>
+      new Promise<string>((resolve) => {
+        finishSave = resolve;
+      }),
+  );
+  const { props, view } = setup({
+    notesLayout: "floating",
+    notesOpen: true,
+    hideFloatingCardWhenNotesOpen: true,
+    onCreateNote,
+  });
+
+  // Start inline draft while Notes is open and trigger held Save
+  fireEvent.click(button("Select region"));
+  const rail = screen.getByRole("complementary", { name: "Notes" });
+  fireEvent.change(
+    within(rail).getByRole("textbox", { name: /what should change/i }),
+    { target: { value: "Held inline draft" } },
+  );
+  fireEvent.click(within(rail).getByRole("button", { name: "Save" }));
+
+  // Close Notes -> floating draft card appears on canvas
+  view.rerender(
+    <ReviewLayer
+      {...props}
+      notesLayout="floating"
+      notesOpen={false}
+      hideFloatingCardWhenNotesOpen={true}
+    />,
+  );
+  expect(screen.getByRole("dialog", { name: "Note 3" })).toBeTruthy();
+
+  // Minimize the floating draft while Save is still in flight
+  fireEvent.click(button("Minimize"));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(
+    screen.getByRole("button", { name: "Restore Note 3" }).getAttribute("data-review-minimized-pin"),
+  ).toBe("draft");
+
+  // Resolve Save -> saved card stays minimized and does NOT reopen as a dialog
+  const savedNote = note("n-saved", 3, "Earl");
+  view.rerender(
+    <ReviewLayer
+      {...props}
+      notes={[a, b, savedNote]}
+      notesLayout="floating"
+      notesOpen={false}
+      hideFloatingCardWhenNotesOpen={true}
+    />,
+  );
+  finishSave("n-saved");
+  await waitFor(() =>
+    expect(
+      screen.getByRole("button", { name: "Restore Note 3" }).getAttribute("data-review-minimized-pin"),
+    ).toBe("n-saved"),
+  );
+  expect(screen.queryByRole("dialog")).toBeNull();
 });

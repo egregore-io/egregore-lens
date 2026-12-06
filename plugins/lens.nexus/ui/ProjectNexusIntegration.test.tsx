@@ -1773,6 +1773,118 @@ describe("Nexus project integration: fleet source", () => {
       unsub();
     }
   });
+
+  it("drops operator identity to null during authority switch A->B while B is held, on noteAuthorityChange, and on holdOffline, and never falls back to identityName", async () => {
+    let operatorName = "Alice";
+    let operatorProject: string | null = "proj-a";
+    let gatewayUrl = GATEWAY;
+    let writeAuthenticated = true;
+    let holdMembers = false;
+    const pendingMembers: { release?: () => void } = {};
+    const ctx = {
+      manifest: { id: "lens.nexus", name: "Nexus", version: "0.0.1" },
+      backend: {
+        invoke: vi.fn(async (verb: string) => {
+          if (verb === "status") {
+            return {
+              configured: true,
+              connected: true,
+              gatewayUrl,
+              writeAuthenticated,
+              localOperatorName: operatorName,
+              localOperatorProject: operatorProject,
+            };
+          }
+          if (verb === "threads") return { threads: [] };
+          if (verb === "members") {
+            if (holdMembers) {
+              await new Promise<void>((resolve) => {
+                pendingMembers.release = resolve;
+              });
+            }
+            return { members: [] };
+          }
+          if (verb === "runtimes") return { runtimes: [] };
+          return undefined;
+        }),
+      },
+      fail: vi.fn(),
+    } as unknown as PluginContext;
+    const store = new NexusStore(ctx);
+    await store.refresh();
+    const binding = createProjectNexusIntegrationBinding({
+      ...fakeUi(),
+      store,
+      identityName: () => "PersistedFallback",
+    });
+    const listener = vi.fn();
+    const unsub = binding.operator!.subscribe(listener);
+
+    try {
+      expect(binding.operator!.getSnapshot()).toEqual({ name: "Alice", source: GATEWAY });
+
+      // Switch authority A -> B while B's roster fetch is held:
+      // announceAuthority advances sourceEpoch and clears rosterEpoch while A's status remains in snapshot.
+      operatorName = "Earl";
+      operatorProject = "proj-b";
+      gatewayUrl = OTHER_GATEWAY;
+      holdMembers = true;
+      const switching = store.refresh();
+      await vi.waitFor(() => {
+        expect(store.replacingPublishedAuthority).toBe(true);
+      });
+      expect(store.getSnapshot().status?.localOperatorName).toBe("Alice");
+      expect(binding.operator!.getSnapshot()).toBeNull();
+
+      pendingMembers.release?.();
+      await switching;
+      expect(binding.operator!.getSnapshot()).toEqual({ name: "Earl", source: OTHER_GATEWAY });
+
+      // noteAuthorityChange immediately drops operator to null while next read is pending
+      holdMembers = true;
+      store.noteAuthorityChange();
+      expect(binding.operator!.getSnapshot()).toBeNull();
+      const reauthing = store.refresh();
+      await vi.waitFor(() => {
+        expect(pendingMembers.release).toBeDefined();
+      });
+      expect(binding.operator!.getSnapshot()).toBeNull();
+      pendingMembers.release?.();
+      await reauthing;
+      expect(binding.operator!.getSnapshot()).toEqual({ name: "Earl", source: OTHER_GATEWAY });
+
+      // Missing/empty gatewayUrl cannot prove authority -> returns null
+      holdMembers = false;
+      gatewayUrl = "   ";
+      store.noteAuthorityChange();
+      await store.refresh();
+      expect(binding.operator!.getSnapshot()).toBeNull();
+      gatewayUrl = OTHER_GATEWAY;
+      store.noteAuthorityChange();
+      await store.refresh();
+      expect(binding.operator!.getSnapshot()).toEqual({ name: "Earl", source: OTHER_GATEWAY });
+
+      // holdOffline (gatewayOffline: true) immediately drops operator to null
+      const currentEpoch = store.getSnapshot().sourceEpoch;
+      const held = store.reportGatewayFailure(
+        new Error(`nexus gateway unreachable at ${OTHER_GATEWAY}: connect ECONNREFUSED`),
+        OTHER_GATEWAY,
+        currentEpoch,
+      );
+      expect(held).toBe(true);
+      expect(store.getSnapshot().gatewayOffline).toBe(true);
+      expect(binding.operator!.getSnapshot()).toBeNull();
+
+      // Unauthenticated or missing localOperatorProject never falls back to identityName
+      writeAuthenticated = false;
+      holdMembers = false;
+      store.noteAuthorityChange();
+      await store.refresh();
+      expect(binding.operator!.getSnapshot()).toBeNull();
+    } finally {
+      unsub();
+    }
+  });
 });
 
 describe("Nexus project integration: manifest entry", () => {

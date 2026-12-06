@@ -5,11 +5,35 @@ import { ReviewAvatar } from "./ReviewControls";
 import { extractNoteMentions } from "./reviewMentions";
 import type { ReviewNote } from "./reviewTypes";
 
+export type ReviewStatusFilter = "All" | "Open" | "Resolved";
+
+export function isNoteVisibleInRail(
+  note: ReviewNote,
+  statusFilter: ReviewStatusFilter,
+  authorFilter: string | null,
+  knownAuthors?: readonly string[],
+): boolean {
+  if (statusFilter === "Open" && note.resolved) return false;
+  if (statusFilter === "Resolved" && !note.resolved) return false;
+  if (
+    authorFilter !== null &&
+    (!knownAuthors || knownAuthors.includes(authorFilter)) &&
+    note.entries[0]?.author !== authorFilter
+  ) {
+    return false;
+  }
+  return true;
+}
+
 interface RailProps {
   notes: ReviewNote[];
   activeId: string | null;
   onJump: (id: string) => void;
   onToggleActive?: (id: string) => void;
+  statusFilter?: ReviewStatusFilter;
+  onStatusFilterChange?: (status: ReviewStatusFilter) => void;
+  authorFilter?: string | null;
+  onAuthorFilterChange?: (author: string | null) => void;
   inlineDraft?: ReactNode;
   inlineThread?: ReactNode;
   mentions?: CommentMentionControl | null;
@@ -30,6 +54,10 @@ export function ReviewNotesRail({
   activeId,
   onJump,
   onToggleActive,
+  statusFilter,
+  onStatusFilterChange,
+  authorFilter,
+  onAuthorFilterChange,
   inlineDraft,
   inlineThread,
   mentions,
@@ -44,8 +72,12 @@ export function ReviewNotesRail({
   onClose,
   onSend,
 }: RailProps) {
-  const [status, setStatus] = useState<"All" | "Open" | "Resolved">("All");
-  const [author, setAuthor] = useState<string | null>(null);
+  const [localStatus, setLocalStatus] = useState<ReviewStatusFilter>("All");
+  const [localAuthor, setLocalAuthor] = useState<string | null>(null);
+  const status = statusFilter ?? localStatus;
+  const setStatus = onStatusFilterChange ?? setLocalStatus;
+  const author = authorFilter !== undefined ? authorFilter : localAuthor;
+  const setAuthor = onAuthorFilterChange ?? setLocalAuthor;
   const activeThreadRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
@@ -78,10 +110,8 @@ export function ReviewNotesRail({
     Open: openCount,
     Resolved: notes.length - openCount,
   };
-  const filtered = notes.filter(
-    (n) =>
-      (status === "All" || n.resolved === (status === "Resolved")) &&
-      (!author || !authors.includes(author) || n.entries[0]?.author === author),
+  const filtered = notes.filter((n) =>
+    isNoteVisibleInRail(n, status, author, authors),
   );
   const pageNumbers = [...new Set(filtered.map((n) => n.anchor.page))].sort(
     (a, b) => a - b,

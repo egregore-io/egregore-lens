@@ -114,7 +114,6 @@ export interface ReviewNoteInput {
   key?: string;
   quote?: string;
   body: string;
-  author?: { id: string; label: string };
   project_id?: string;
 }
 

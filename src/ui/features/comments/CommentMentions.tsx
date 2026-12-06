@@ -127,24 +127,27 @@ export function useCommentMentions({
   value,
   onChange,
   fieldRef,
+  disabled = false,
 }: {
   control: CommentMentionControl | null | undefined;
   value: string;
   onChange: (text: string) => void;
   fieldRef: RefObject<MentionFieldElement | null>;
+  disabled?: boolean;
 }) {
+  const isDisabled = Boolean(disabled);
   const [at, setAt] = useState<AtState | null>(null);
   const listId = useId();
   const latest = useRef({ value, at });
   latest.current = { value, at };
   const candidates = control?.candidates ?? [];
   const hits = at ? mentionMatches(candidates, at.query) : [];
-  const open = Boolean(control && at);
+  const open = Boolean(!isDisabled && control && at);
 
-  // A list for a draft that moved on (sent, cleared) closes.
+  // A list for a draft that moved on (sent, cleared) or became disabled closes.
   useEffect(() => {
-    if (at && !value.includes("@")) setAt(null);
-  }, [at, value]);
+    if (isDisabled || (at && !value.includes("@"))) setAt(null);
+  }, [at, isDisabled, value]);
 
   const caretAfter = useCallback((caret: number) => {
     const run = () => {
@@ -158,17 +161,17 @@ export function useCommentMentions({
   }, [fieldRef]);
 
   const sync = useCallback((text: string, caret: number | null) => {
-    if (!control || caret === null) {
+    if (isDisabled || !control || caret === null) {
       setAt(null);
       return;
     }
     const found = mentionQueryAt(text, caret);
     setAt((current) => (found ? { ...found, active: current && current.start === found.start ? current.active : 0 } : null));
-  }, [control]);
+  }, [control, isDisabled]);
 
   const pick = useCallback((candidate: MentionCandidate) => {
     const current = latest.current.at;
-    if (!control || !current) return;
+    if (isDisabled || !control || !current) return;
     const field = fieldRef.current;
     const text = latest.current.value;
     const caret = field?.selectionStart ?? current.start + 1 + current.query.length;
@@ -177,15 +180,16 @@ export function useCommentMentions({
     onChange(next.text);
     control.onPick(candidate.key);
     caretAfter(next.caret);
-  }, [caretAfter, control, fieldRef, onChange]);
+  }, [caretAfter, control, fieldRef, isDisabled, onChange]);
 
   const handleChange = (event: ChangeEvent<MentionFieldElement>) => {
+    if (isDisabled) return;
     sync(event.target.value, event.target.selectionStart);
   };
 
   /** True when the key was the list's (the field must not act on it). */
   const handleKeyDown = (event: KeyboardEvent<MentionFieldElement>): boolean => {
-    if (!open || !at || isImeComposing(event)) return false;
+    if (isDisabled || !open || !at || isImeComposing(event)) return false;
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
@@ -208,7 +212,7 @@ export function useCommentMentions({
   };
 
   const handleKeyUp = (event: KeyboardEvent<MentionFieldElement>) => {
-    if (!control) return;
+    if (isDisabled || !control) return;
     if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) {
       sync(event.currentTarget.value, event.currentTarget.selectionStart);
     }
@@ -216,7 +220,7 @@ export function useCommentMentions({
 
   /** The @ button: write an "@" at the caret and open the list. */
   const openFromButton = () => {
-    if (!control) return;
+    if (isDisabled || !control) return;
     const field = fieldRef.current;
     const text = latest.current.value;
     const caret = field?.selectionStart ?? text.length;
@@ -229,7 +233,7 @@ export function useCommentMentions({
   };
 
   const remove = (candidate: MentionCandidate) => {
-    if (!control) return;
+    if (isDisabled || !control) return;
     onChange(withoutMention(latest.current.value, candidate.label));
     control.onRemove(candidate.key);
   };
@@ -255,6 +259,7 @@ export function useCommentMentions({
       aria-label="Mention an agent"
       title="Mention an agent · type @"
       aria-haspopup="listbox"
+      disabled={isDisabled}
       onMouseDown={(event) => event.preventDefault()}
       onClick={openFromButton}
     >
@@ -328,6 +333,7 @@ export function useCommentMentions({
                 className="lens-comments-mention-remove"
                 aria-label={`Remove mention of ${candidate.label}`}
                 title={`Remove mention of ${candidate.label}`}
+                disabled={isDisabled}
                 onClick={() => remove(candidate)}
               >
                 <X aria-hidden="true" className="lens-comments-mark-icon" />

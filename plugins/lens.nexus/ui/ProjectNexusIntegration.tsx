@@ -103,6 +103,7 @@ import { loopTargetGateway } from "./loopsApi";
 import { LoopsPage } from "./LoopsPage";
 import { Identicon } from "./identicon";
 import { NEXUS_AGENT_LINK_KIND, NEXUS_THREAD_LINK_KIND, gatewaySourceProblem, refusalNotice, type Notice } from "./projectNexusLinkWrite";
+import { normalizeGatewayUrl } from "./runtimeSnapshotState";
 import type { RailConversation, RailUnreadMark, RailUnreadTracker } from "./railUnread";
 
 export { NEXUS_AGENT_LINK_KIND, NEXUS_THREAD_LINK_KIND, gatewaySourceProblem } from "./projectNexusLinkWrite";
@@ -141,6 +142,7 @@ export type ProjectNexusUi = {
     getSnapshot(): NexusSnapshot;
     subscribe(listener: () => void): () => void;
     refresh(): Promise<void>;
+    readonly replacingPublishedAuthority?: boolean;
   };
   conversationRows(
     mode: "thread",
@@ -765,20 +767,17 @@ function normalizeOperatorName(raw: unknown): string | null {
 }
 
 function readProjectNexusOperator(ui: ProjectNexusUi): ProjectOperatorIdentity | null {
-  const status = ui.store.getSnapshot().status;
-  const verified =
-    status?.connected === true &&
-    status.writeAuthenticated === true &&
-    typeof status.localOperatorName === "string" &&
-    typeof status.localOperatorProject === "string" &&
-    status.localOperatorProject.trim().length > 0
-      ? normalizeOperatorName(status.localOperatorName)
-      : null;
-  const fallback = ui.identityName
-    ? normalizeOperatorName(ui.identityName())
-    : normalizeOperatorName(status?.localOperatorName);
-  const name = verified ?? fallback;
-  return name ? Object.freeze({ name }) : null;
+  if (ui.store.replacingPublishedAuthority) return null;
+  const snapshot = ui.store.getSnapshot();
+  if (!isRosterCurrentForAuthority(snapshot)) return null;
+  const status = snapshot.status;
+  if (status?.connected !== true || status.writeAuthenticated !== true) return null;
+  const name = normalizeOperatorName(status.localOperatorName);
+  const project = normalizeOperatorName(status.localOperatorProject);
+  const source =
+    typeof status.gatewayUrl === "string" ? normalizeGatewayUrl(status.gatewayUrl) : "";
+  if (!name || !project || !source) return null;
+  return Object.freeze({ name, source });
 }
 
 export function createProjectNexusIntegrationBinding(
@@ -795,20 +794,17 @@ export function createProjectNexusIntegrationBinding(
           cachedOperator = null;
           return null;
         }
-        if (cachedOperator && cachedOperator.name === next.name) {
+        if (
+          cachedOperator &&
+          cachedOperator.name === next.name &&
+          (cachedOperator.source ?? null) === (next.source ?? null)
+        ) {
           return cachedOperator;
         }
         cachedOperator = next;
         return cachedOperator;
       },
-      subscribe: (listener) => {
-        const unsubStore = ui.store.subscribe(listener);
-        const unsubIdentity = ui.onIdentityChange?.(listener);
-        return () => {
-          unsubStore();
-          unsubIdentity?.();
-        };
-      },
+      subscribe: (listener) => ui.store.subscribe(listener),
     },
     // The plugin's existing roster store is the only source: no second
     // poller and no persisted live state. Refresh is the store's own

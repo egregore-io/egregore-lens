@@ -89,10 +89,12 @@ Enforcement: `electron/mockupHostCore.test.cjs` (node:test) and `electron/mockup
     autocomplete from the project's linked agents (`useProjectCommentDelivery`), live mention chips,
     and the `"To send to an agent, type @"` hint. Saved notes with `@mentions` display mention
     chips and a `"Not sent yet"` badge while `state === "unsent"` (plain notes without `@mentions`
-    stay plain saved notes without `"Not sent yet"` noise). Local human entries display the
-    signed-in operator's name from `useOperatorIdentity()` (falling back to `"You"`, never
-    `"User"`) and a circular human initials/glyph avatar (`data-avatar="human"`), while agent
-    entries keep `<Identicon>`.
+    stay plain saved notes without `"Not sent yet"` noise). Local human entries use
+    presentation-only operator attribution via `useOperatorIdentity({ projectId })` (notes are
+    written without stamping a provider label, and generic local user entries resolve live for
+    display from the exact-current trusted Nexus authority when linked and proved, falling back
+    to `"You"` while unproved, never `"User"`) and a circular human initials/glyph avatar
+    (`data-avatar="human"`), while agent entries keep `<Identicon>`.
 - **N1a. Picking.** `lens:mockup-pick {webContentsId, picking}` arms Lens's script in an isolated
   world of a mock-up guest that this window hosts (`electron/mockupPicker.cjs`). The page can't see
   or call it, and it works whether scripts are on or off. Once armed it reports the page size

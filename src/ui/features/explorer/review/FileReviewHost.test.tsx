@@ -191,6 +191,7 @@ it("reads immutable bytes and sends the selected region and exact version to the
       }),
     ),
   );
+  expect(fixture.review.note.mock.calls[0]?.[0]).not.toHaveProperty("author");
   expect(await screen.findByRole("textbox", { name: "Reply" })).toBeTruthy();
 });
 it("refreshes matching real discussion events and keeps an explicitly selected historical rendition", async () => {

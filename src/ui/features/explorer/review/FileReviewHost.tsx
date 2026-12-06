@@ -190,7 +190,7 @@ function FileReviewVisit({ path, kind, projectRoot, standaloneAgent }: HostProps
     settled: !!file,
   });
   const projectDelivery = useProjectCommentDelivery({ projectId: project });
-  const operator = useOperatorIdentity();
+  const operator = useOperatorIdentity({ projectId: project });
   const delivery = fileOwnerMode ? fileOwner?.delivery ?? null : projectDelivery;
   const [choice, setChoice] = useState<{
     project: string | null;
@@ -583,7 +583,6 @@ function FileReviewVisit({ path, kind, projectRoot, standaloneAgent }: HostProps
             key: anchor.key,
             quote: anchor.quote,
             body,
-            ...(operator ? { author: { id: "user", label: operator.name } } : {}),
             project_id: project ?? undefined,
           });
           saved(next);

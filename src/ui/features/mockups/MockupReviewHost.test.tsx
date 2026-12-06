@@ -23,6 +23,7 @@ const fixture = vi.hoisted(() => {
     port,
     delivery: null as Record<string, unknown> | null,
     operator: null as { name: string } | null,
+    operatorOptions: undefined as { projectId?: string | null } | undefined,
   };
 });
 vi.mock("@/runtime", () => ({ useLensRuntimeOptional: () => fixture.runtime }));
@@ -31,7 +32,10 @@ vi.mock("@/stores/extensions/commentDelivery", () => ({
   useProjectCommentDelivery: () => fixture.delivery,
 }));
 vi.mock("@/stores/extensions/operatorIdentity", () => ({
-  useOperatorIdentity: () => fixture.operator,
+  useOperatorIdentity: (options?: { projectId?: string | null }) => {
+    fixture.operatorOptions = options;
+    return fixture.operator;
+  },
 }));
 vi.mock("@/ui/features/explorer/useFileReaderComments", () => ({
   useActiveProjectId: () => "p-active",
@@ -97,6 +101,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   fixture.delivery = null;
   fixture.operator = null;
+  fixture.operatorOptions = undefined;
   fixture.review.open.mockImplementation(async () => doc());
   fixture.review.content.mockImplementation(async () => ({ data_url: "data:text/html;base64," + base64(HTML) }));
   fixture.readTree.mockResolvedValue({
@@ -940,7 +945,63 @@ it("shows mention chips and Not sent yet on saved @mentioned notes, and omits No
   expect(within(plainPanel).queryByText("Not sent yet")).toBeNull();
 });
 
-it("displays operator name + human avatar for user notes, passes author on create, and keeps Identicon for agents", async () => {
+it("keeps qualified namesake @bob.ops@agent-box as plain text without @bob.ops or Not sent yet promotion across delayed roster load", async () => {
+  const qualifiedMark = makeMark("t-qualified", 1, "open");
+  qualifiedMark.entries[0]!.body = "Ask @bob.ops@agent-box about this";
+  fixture.review.open.mockResolvedValue(doc([qualifiedMark]));
+  // Delayed roster: starts empty/loading
+  fixture.delivery = {
+    loading: true,
+    targets: [],
+    projectManagerLinkId: null,
+    askerLinkId: null,
+    assigneeLinkId: null,
+    unavailableReason: null,
+    storedRecipientLabel: () => null,
+    send: vi.fn(),
+  };
+
+  const { rerender } = render(<MockupReviewHost name="notify-settings" path={PATH} />);
+  await screen.findByTestId("served");
+
+  const rail = screen.getByRole("complementary", { name: "Notes" });
+  const row = within(rail).getByRole("button", { name: /Ask @bob\.ops@agent-box about this/ });
+  expect(within(row).queryByText("@bob.ops")).toBeNull();
+  expect(within(row).queryByText("Not sent yet")).toBeNull();
+
+  // Delayed roster resolves with local agent bob.ops
+  fixture.delivery = {
+    loading: false,
+    targets: [
+      {
+        linkId: "link-bob-ops",
+        label: "bob.ops",
+        recipient: { projectId: "p", kind: "nexus-agent", source: "http://127.0.0.1:4100", targetId: "bob.ops" },
+        state: "online",
+      },
+    ],
+    projectManagerLinkId: "link-bob-ops",
+    askerLinkId: null,
+    assigneeLinkId: null,
+    unavailableReason: null,
+    storedRecipientLabel: () => null,
+    send: vi.fn(),
+  };
+  rerender(<MockupReviewHost name="notify-settings" path={PATH} />);
+
+  const updatedRail = screen.getByRole("complementary", { name: "Notes" });
+  const updatedRow = within(updatedRail).getByRole("button", { name: /Ask @bob\.ops@agent-box about this/ });
+  expect(within(updatedRow).queryByText("@bob.ops")).toBeNull();
+  expect(within(updatedRow).queryByText("Not sent yet")).toBeNull();
+
+  fireEvent.click(updatedRow);
+  const card = within(updatedRail).getByRole("region", { name: "Note 1" });
+  expect(within(card).getByText("Ask @bob.ops@agent-box about this")).toBeTruthy();
+  expect(within(card).queryByText("@bob.ops")).toBeNull();
+  expect(within(card).queryByText("Not sent yet")).toBeNull();
+});
+
+it("displays operator name + human avatar for user notes when proved, falls back to You when unproved, keeps Identicon for agents, and never stamps author on write", async () => {
   fixture.operator = { name: "Earl" };
   const mark: ReviewMark = {
     number: 1,
@@ -984,8 +1045,9 @@ it("displays operator name + human avatar for user notes, passes author on creat
   fixture.review.open.mockResolvedValue(doc([mark]));
   fixture.review.note.mockResolvedValue({ ...doc([mark]), created_thread_id: "t-new" });
 
-  render(<MockupReviewHost name="notify-settings" path={PATH} />);
+  const { rerender } = render(<MockupReviewHost name="notify-settings" path={PATH} />);
   await screen.findByTestId("served");
+  expect(fixture.operatorOptions).toEqual({ projectId: "p" });
 
   const rail = screen.getByRole("complementary", { name: "Notes" });
   const row = within(rail).getByRole("button", { name: /Needs more contrast/ });
@@ -1000,18 +1062,31 @@ it("displays operator name + human avatar for user notes, passes author on creat
   expect(articles[1]!.querySelector('[data-avatar="human"]')).toBeNull();
   expect(articles[1]!.querySelector(".review-avatar svg")).toBeTruthy();
 
-  // Creating a note passes Earl's operator identity
+  // Creating a note does NOT stamp durable author label on write
   fireEvent.click(screen.getByText("Pick element"));
   fireEvent.change(screen.getByRole("textbox", { name: /what should change/i }), {
     target: { value: "Tighter header" },
   });
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
-  await waitFor(() =>
-    expect(fixture.review.note).toHaveBeenCalledWith(
-      expect.objectContaining({
-        body: "Tighter header",
-        author: { id: "user", label: "Earl" },
-      }),
-    ),
-  );
+  await waitFor(() => expect(fixture.review.note).toHaveBeenCalledTimes(1));
+  expect(fixture.review.note.mock.calls[0]?.[0]).toEqual({
+    path: PATH,
+    version: 1,
+    page: 1,
+    rect: [0.1, 0.2, 0.5, 0.05],
+    key: "element:0.3",
+    quote: "Quiet hours",
+    body: "Tighter header",
+    project_id: "p",
+  });
+  expect(fixture.review.note.mock.calls[0]?.[0]).not.toHaveProperty("author");
+
+  // When operator proof drops to null, presentation falls back to "You"
+  fixture.operator = null;
+  rerender(<MockupReviewHost name="notify-settings" path={PATH} />);
+  const updatedRail = screen.getByRole("complementary", { name: "Notes" });
+  fireEvent.click(within(updatedRail).getByRole("button", { name: /Needs more contrast/ }));
+  const unprovedCard = within(updatedRail).getByRole("region", { name: "Note 1" });
+  expect(within(unprovedCard).getByText("You")).toBeTruthy();
+  expect(within(unprovedCard).queryByText("Earl")).toBeNull();
 });

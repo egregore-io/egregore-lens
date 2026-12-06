@@ -290,7 +290,7 @@ function MockupReviewVisit({ path, name, inSurfaceFrame, onHeaderChange, onSelec
     activeProjectId: activeProject,
     settled: !!file,
   });
-  const operator = useOperatorIdentity();
+  const operator = useOperatorIdentity({ projectId: project });
   const delivery = useProjectCommentDelivery({ projectId: project });
   const mentionCandidates = useMemo<MentionCandidate[]>(() => {
     if (!delivery?.targets.length) return [];
@@ -693,7 +693,6 @@ function MockupReviewVisit({ path, name, inSurfaceFrame, onHeaderChange, onSelec
             key: anchor.key,
             quote: anchor.quote,
             body,
-            ...(operator ? { author: { id: "user", label: operator.name } } : {}),
             project_id: project ?? undefined,
           });
           saved(next);

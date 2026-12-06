@@ -95,7 +95,9 @@ export function ReviewNoteCard({
   const mentionsUi = useCommentMentions({
     control: mentions,
     value: body,
+    disabled: busy,
     onChange: (next) => {
+      if (busy) return;
       setBodyValue(next);
       if (note) onReplyDraft(Boolean(next));
     },
@@ -121,7 +123,9 @@ export function ReviewNoteCard({
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!busy && body.trim() && (await onSubmit(body.trim()))) {
+    if (busy) return;
+    const trimmed = body.trim();
+    if (trimmed && (await onSubmit(trimmed))) {
       setBodyValue("");
       if (note) onReplyDraft(false);
     }
@@ -308,6 +312,7 @@ export function ReviewNoteCard({
                   value={body}
                   {...mentionsUi.fieldProps}
                   onChange={(e) => {
+                    if (busy) return;
                     setBodyValue(e.target.value);
                     onReplyDraft(Boolean(e.target.value));
                     mentionsUi.handleChange(e);
@@ -350,6 +355,7 @@ export function ReviewNoteCard({
               value={body}
               {...mentionsUi.fieldProps}
               onChange={(e) => {
+                if (busy) return;
                 setBodyValue(e.target.value);
                 mentionsUi.handleChange(e);
               }}

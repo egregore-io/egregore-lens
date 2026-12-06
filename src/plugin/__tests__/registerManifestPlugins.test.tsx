@@ -5837,3 +5837,68 @@ describe("T-781 backend-only agentTools companion manifests", () => {
     }
   });
 });
+
+describe("project integration operator forwarding", () => {
+  it("sanitizes, normalizes, and bounds operator source while preserving referential stability", async () => {
+    let current: { name: string; source?: string | null } | null = {
+      name: "Earl\u0007 ",
+      source: "  http://gateway-b:4100///  ",
+    };
+    const listeners = new Set<() => void>();
+    const plugin: LensPlugin = {
+      activate(ctx) {
+        GOOD_PLUGIN.activate(ctx);
+        ctx.projectIntegrations.bind("nexus", {
+          Render: () => <div>ready</div>,
+          open: ({ projectId }) => ({ extensionId: "lens.testnexus", surfaceId: "home", params: { projectId } }),
+          operator: {
+            getSnapshot: () => current,
+            subscribe: (listener) => {
+              listeners.add(listener);
+              return () => listeners.delete(listener);
+            },
+          },
+        });
+      },
+    };
+    const manifest = structuredClone(NEXUS_LIKE) as Record<string, unknown>;
+    (manifest.contributes as Record<string, unknown>).projectIntegrations = [
+      {
+        id: "nexus",
+        contract: "lens.project-nexus",
+        version: 1,
+        title: "Project threads",
+        goToLabel: "Go to thread",
+      },
+    ];
+    registerManifestPlugins({
+      manifests: loadManifests(() => [{ folder: "lens.testnexus", raw: manifest }]),
+      entries: entriesWith(plugin),
+    });
+    const contribution = listRegisteredExtensions()
+      .find((extension) => extension.id === "lens.testnexus")!
+      .projectIntegrations.find((integration) => integration.id === "nexus")!;
+    contribution.activation!.activate();
+    await waitFor(() => expect(contribution.activation!.getSnapshot().status).toBe("ready"));
+
+    const first = contribution.operator!.getSnapshot();
+    expect(first).toEqual({ name: "Earl", source: "http://gateway-b:4100" });
+    expect(Object.isFrozen(first)).toBe(true);
+
+    // Unchanged normalized values preserve referential stability
+    current = { name: "Earl", source: "http://gateway-b:4100" };
+    expect(contribution.operator!.getSnapshot()).toBe(first);
+
+    // Changing source updates the snapshot
+    current = { name: "Earl", source: "http://gateway-a:4100/" };
+    const second = contribution.operator!.getSnapshot();
+    expect(second).toEqual({ name: "Earl", source: "http://gateway-a:4100" });
+    expect(second).not.toBe(first);
+
+    // Absent/whitespace source becomes null and long source is bounded to 256 chars
+    current = { name: "Earl", source: "   " };
+    expect(contribution.operator!.getSnapshot()).toEqual({ name: "Earl", source: null });
+    current = { name: "Earl", source: `http://127.0.0.1:4100/${"x".repeat(300)}` };
+    expect(Array.from(contribution.operator!.getSnapshot()!.source!).length).toBe(256);
+  });
+});

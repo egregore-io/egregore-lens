@@ -2387,6 +2387,13 @@ function readProjectActionItemsStatus(
   }
 }
 
+function normalizeOperatorSourceUrl(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const cleaned = raw.replace(DELIVERY_CONTROL, "").trim().replace(/\/+$/, "");
+  if (!cleaned) return null;
+  return Array.from(cleaned).slice(0, 256).join("");
+}
+
 function makeLazyProjectOperator(
   pluginId: string,
   integrationId: string,
@@ -2421,6 +2428,11 @@ function makeLazyProjectOperator(
         return null;
       }
       const rawName: unknown = (raw as { name?: unknown }).name;
+      const rawSource: unknown = (raw as { source?: unknown }).source;
+      if (!isCurrentActivation(pluginId, activation) || bindings.get(integrationId) !== binding) {
+        cached = null;
+        return null;
+      }
       if (typeof rawName !== "string") {
         cached = null;
         return null;
@@ -2431,8 +2443,11 @@ function makeLazyProjectOperator(
         cached = null;
         return null;
       }
-      if (cached && cached.name === bounded) return cached;
-      cached = Object.freeze({ name: bounded });
+      const normalizedSource = normalizeOperatorSourceUrl(rawSource);
+      if (cached && cached.name === bounded && (cached.source ?? null) === normalizedSource) {
+        return cached;
+      }
+      cached = Object.freeze({ name: bounded, source: normalizedSource });
       return cached;
     } catch {
       cached = null;

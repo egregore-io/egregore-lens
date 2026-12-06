@@ -12,6 +12,22 @@ const candidates: MentionCandidate[] = [
   },
 ];
 
+const bobOps: MentionCandidate = {
+  key: "agent-bob-ops",
+  label: "bob.ops",
+  seed: "bob-ops",
+  pm: false,
+  projectId: "proj-1",
+};
+
+const qualifiedBobOps: MentionCandidate = {
+  key: "agent-bob-ops-box",
+  label: "bob.ops@agent-box",
+  seed: "bob-ops-box",
+  pm: false,
+  projectId: "proj-1",
+};
+
 describe("extractNoteMentions", () => {
   it("emits a single chip for a multi-word known candidate without duplicating the first token", () => {
     expect(
@@ -40,13 +56,25 @@ describe("extractNoteMentions", () => {
   it("extracts fallback bare mentions after whitespace or opening punctuation", () => {
     expect(
       extractNoteMentions(
-        [{ body: "@alice and (@bob) plus @Trisha Chen" }],
+        [{ body: "@alice and (@bob) plus (@Trisha Chen)" }],
         candidates,
       ),
     ).toEqual([
       { label: "Trisha Chen", seed: "trisha-chen", projectId: "proj-1" },
       { label: "alice", seed: "alice", projectId: null },
       { label: "bob", seed: "bob", projectId: null },
+    ]);
+  });
+
+  it("does not promote a qualified handle @bob.ops@agent-box to local @bob.ops before or after delayed roster load", () => {
+    const entries = [{ body: "Check @bob.ops@agent-box please" }];
+    // Before delayed roster loads (empty candidates)
+    expect(extractNoteMentions(entries, [])).toEqual([]);
+    // After delayed roster loads with local bob.ops
+    expect(extractNoteMentions(entries, [bobOps])).toEqual([]);
+    // Exact candidate match succeeds
+    expect(extractNoteMentions(entries, [bobOps, qualifiedBobOps])).toEqual([
+      { label: "bob.ops@agent-box", seed: "bob-ops-box", projectId: "proj-1" },
     ]);
   });
 });

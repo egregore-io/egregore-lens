@@ -1,4 +1,4 @@
-import { mentionedIn, type MentionCandidate } from "@/ui/features/comments/CommentMentions";
+import type { MentionCandidate } from "@/ui/features/comments/CommentMentions";
 import type { ReviewEntry } from "./reviewTypes";
 
 export type ExtractedNoteMention = Readonly<{
@@ -7,16 +7,18 @@ export type ExtractedNoteMention = Readonly<{
   projectId: string | null;
 }>;
 
-const FALLBACK_MENTION_RE =
-  /(?:^|[\s(\[{<"'`])@([a-zA-Z0-9][a-zA-Z0-9._-]{0,31})\b/g;
+const MENTION_PREFIX = "(?:^|[\\s(\\[{<\"'`])";
 const MENTION_END = "(?![\\w@-]|\\.+[\\w@-])";
+const FALLBACK_MENTION_RE =
+  /(?:^|[\s(\[{<"'`])@([a-zA-Z0-9][a-zA-Z0-9._-]{0,31})(?![\w@-]|\.+[\w@-])/g;
 const escapeRegExp = (text: string) =>
   text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /**
  * Extract unique `@mentions` across a review note's entries. Matches known
- * `candidates` first (using `mentionedIn`), then falls back to bare `@name`
- * tokens so mentions saved offline or before Fleet loads still render chips.
+ * `candidates` first (longest label first, rejecting qualified handles like
+ * `@bob.ops@agent-box` via `MENTION_END`), masks matched spans, then falls
+ * back to bare `@name` tokens with the same boundary rules.
  */
 export function extractNoteMentions(
   entries: readonly Pick<ReviewEntry, "body">[],
@@ -24,14 +26,30 @@ export function extractNoteMentions(
 ): ExtractedNoteMention[] {
   const result: ExtractedNoteMention[] = [];
   const seen = new Set<string>();
+  const sortedCandidates = [...candidates].sort(
+    (a, b) => b.label.length - a.label.length,
+  );
   const candidateByLower = new Map(
     candidates.map((candidate) => [candidate.label.toLowerCase(), candidate]),
   );
 
   for (const entry of entries) {
     if (!entry.body.includes("@")) continue;
-    const matched = mentionedIn(entry.body, candidates);
-    for (const candidate of matched) {
+    let fallbackBody = entry.body;
+    for (const candidate of sortedCandidates) {
+      const candidateRe = new RegExp(
+        `(${MENTION_PREFIX})@${escapeRegExp(candidate.label)}${MENTION_END}`,
+        "gi",
+      );
+      let matched = false;
+      fallbackBody = fallbackBody.replace(
+        candidateRe,
+        (full, prefix: string) => {
+          matched = true;
+          return prefix + " ".repeat(full.length - prefix.length);
+        },
+      );
+      if (!matched) continue;
       const key = candidate.label.toLowerCase();
       if (seen.has(key)) continue;
       seen.add(key);
@@ -40,15 +58,6 @@ export function extractNoteMentions(
         seed: candidate.seed,
         projectId: candidate.projectId,
       });
-    }
-    let fallbackBody = entry.body;
-    for (const candidate of [...matched].sort(
-      (a, b) => b.label.length - a.label.length,
-    )) {
-      fallbackBody = fallbackBody.replace(
-        new RegExp(`(^|\\s)@${escapeRegExp(candidate.label)}${MENTION_END}`, "gi"),
-        "$1 ",
-      );
     }
     FALLBACK_MENTION_RE.lastIndex = 0;
     let match: RegExpExecArray | null;

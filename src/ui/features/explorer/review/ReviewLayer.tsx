@@ -14,7 +14,11 @@ import {
   type ReviewTextDraft,
 } from "./reviewDraftContext";
 import { ReviewNoteCard } from "./ReviewNoteCard";
-import { ReviewNotesRail } from "./ReviewNotesRail";
+import {
+  isNoteVisibleInRail,
+  ReviewNotesRail,
+  type ReviewStatusFilter,
+} from "./ReviewNotesRail";
 import type {
   ReviewAnchor,
   ReviewCanvasRenderProps,
@@ -43,9 +47,14 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
   const floatingNotes = props.notesLayout === "floating";
   const showNotes = floatingNotes ? Boolean(props.notesOpen) : true;
   const panelOwnsCard = Boolean(props.hideFloatingCardWhenNotesOpen && showNotes);
+  const panelOwnsCardRef = useRef(panelOwnsCard);
+  panelOwnsCardRef.current = panelOwnsCard;
   const [pages, setPages] = useState(1);
-  const [filterReset, setFilterReset] = useState(0);
+  const [statusFilter, setStatusFilter] = useState<ReviewStatusFilter>("All");
+  const [authorFilter, setAuthorFilter] = useState<string | null>(null);
   const [id, setId] = useState<string | null>(null);
+  const activeIdRef = useRef<string | null>(null);
+  activeIdRef.current = id;
   const [minimized, setMinimized] = useState(false);
   const [handoffMinimizedPinFocus, setHandoffMinimizedPinFocus] =
     useState(false);
@@ -159,6 +168,20 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
   const visible = notes.filter((note) => note.version <= version);
+  const visibleAuthors = [
+    ...new Set(visible.map((n) => n.entries[0]?.author).filter(Boolean)),
+  ];
+  const resetRailFiltersIfHidden = (noteId: string) => {
+    if (!panelOwnsCard) return;
+    const target = visible.find((n) => n.id === noteId);
+    if (
+      target &&
+      !isNoteVisibleInRail(target, statusFilter, authorFilter, visibleAuthors)
+    ) {
+      setStatusFilter("All");
+      setAuthorFilter(null);
+    }
+  };
   const active = visible.find((note) => note.id === id);
   const activeNoteId = active?.id ?? null;
   const { onActiveNoteChange } = props;
@@ -195,14 +218,14 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
         ? "Save your text edits first"
         : undefined);
 
-  async function perform(action: () => Promise<unknown>) {
+  async function perform(action: () => Promise<unknown>): Promise<boolean> {
     if (inFlight.current) return false;
     inFlight.current = true;
     setBusy(true);
     setError("");
     try {
-      await action();
-      return true;
+      const result = await action();
+      return result !== false;
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
       return false;
@@ -386,10 +409,16 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
           perform(async () => {
             if (draft) {
               const submittingSerial = draft.serial;
+              const submittingKey = "draft-" + submittingSerial;
               const createdId = await props.onCreateNote(draft.anchor, body);
-              if (activeDraftSerialRef.current !== submittingSerial) return;
-              setComposerText("draft-" + submittingSerial, "");
-              if (!panelOwnsCard && minimizedRef.current) {
+              setComposerText(submittingKey, "");
+              if (activeDraftSerialRef.current !== submittingSerial) {
+                return false;
+              }
+              const livePanelOwnsCard = panelOwnsCardRef.current;
+              const liveMinimized = minimizedRef.current;
+              const nextMinimized = !livePanelOwnsCard && liveMinimized;
+              if (nextMinimized) {
                 const activeEl = document.activeElement as HTMLElement | null;
                 const draftPinHadFocus = Boolean(
                   activeEl &&
@@ -397,16 +426,25 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
                     activeEl.dataset.reviewMinimizedPin === "draft",
                 );
                 setHandoffMinimizedPinFocus(draftPinHadFocus);
-                setReplyVersion(null);
-                setDraft(null);
-                setError("");
-                setId(createdId);
-                return;
+              } else {
+                setHandoffMinimizedPinFocus(false);
               }
-              open(createdId);
-            } else if (active) {
-              await props.onReply(active.id, body);
+              setReplyVersion(null);
+              setDraft(null);
+              setError("");
+              setId(createdId);
+              setMinimized(nextMinimized);
+              return true;
             }
+            if (active) {
+              const submittingNoteId = active.id;
+              await props.onReply(submittingNoteId, body);
+              setComposerText(submittingNoteId, "");
+              if (activeIdRef.current !== submittingNoteId) return false;
+              setReplyVersion(null);
+              return true;
+            }
+            return false;
           })
         }
       />
@@ -414,11 +452,14 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
 
   const notesRail = (
     <ReviewNotesRail
-      key={filterReset}
       notes={visible}
       activeId={active?.id ?? null}
       pages={pages}
       version={version}
+      statusFilter={statusFilter}
+      onStatusFilterChange={setStatusFilter}
+      authorFilter={authorFilter}
+      onAuthorFilterChange={setAuthorFilter}
       onJump={(noteId) => open(noteId, true)}
       onToggleActive={panelOwnsCard ? () => close(false) : undefined}
       inlineDraft={panelOwnsCard && draft ? card : null}
@@ -588,14 +629,14 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
                 className="review-action"
                 type="button"
                 title="Jump to the next change"
-                onClick={() =>
-                  open(
+                onClick={() => {
+                  const nextId =
                     ready[
                       (ready.findIndex((n) => n.id === id) + 1) % ready.length
-                    ].id,
-                    true,
-                  )
-                }
+                    ].id;
+                  resetRailFiltersIfHidden(nextId);
+                  open(nextId, true);
+                }}
               >
                 Next
               </button>
@@ -632,18 +673,37 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
               setMinimized(false);
               setHandoffMinimizedPinFocus(false);
               setDraft({ anchor, version, serial: ++serial.current });
-              setFilterReset((n) => n + 1);
+              setStatusFilter("All");
+              setAuthorFilter(null);
               setError("");
             },
             onOpenNote: (noteId) => {
               if (noteId === id && minimized && !panelOwnsCard) {
                 setHandoffMinimizedPinFocus(false);
                 setMinimized(false);
-              } else if (noteId === id) close(!panelOwnsCard);
-              else {
-                open(noteId);
-                if (panelOwnsCard) setFilterReset((n) => n + 1);
+                return;
               }
+              if (noteId === id) {
+                const target = visible.find((n) => n.id === noteId);
+                if (
+                  panelOwnsCard &&
+                  target &&
+                  !isNoteVisibleInRail(
+                    target,
+                    statusFilter,
+                    authorFilter,
+                    visibleAuthors,
+                  )
+                ) {
+                  setStatusFilter("All");
+                  setAuthorFilter(null);
+                  return;
+                }
+                close(!panelOwnsCard);
+                return;
+              }
+              resetRailFiltersIfHidden(noteId);
+              open(noteId);
             },
             jumpTo,
             onPageCount: setPages,

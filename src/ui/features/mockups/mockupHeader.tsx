@@ -1,4 +1,4 @@
-import { MessageSquare, ShieldCheck, Type } from "lucide-react";
+import { Columns2, MessageSquare, ShieldCheck, Type } from "lucide-react";
 import type { ReviewVersion } from "@/ui/features/explorer/review/reviewTypes";
 import type { SurfaceHeaderDeclaration, SurfaceHeaderItem } from "@/ui/workbench/frame/surfaceHeader";
 
@@ -14,15 +14,26 @@ export function mockupFolder(path: string): string {
   return parts.length > 1 ? parts[parts.length - 2]! : "";
 }
 
+export type MockupHeaderVersionOption = Readonly<{
+  id: string;
+  label: string;
+  selected: boolean;
+  onSelect: () => void;
+}>;
+
 export type MockupHeaderState = Readonly<{
   versions: readonly ReviewVersion[];
   version: number;
+  versionOptions?: readonly MockupHeaderVersionOption[];
   openNotes: number;
   notesOpen: boolean;
   editingText: boolean;
+  canCompare?: boolean;
+  comparing?: boolean;
   zoom: number;
   fitZoom: boolean;
   onVersionChange: (version: number) => void;
+  onToggleCompare?: () => void;
   onToggleEditText: () => void;
   onToggleNotes: () => void;
   onZoomOut: () => void;
@@ -35,11 +46,21 @@ export function MockupInfoCard({
   doc,
   versions,
   version,
+  versionOptions,
 }: {
   doc: MockupDocument;
   versions?: readonly ReviewVersion[];
   version?: number;
+  versionOptions?: readonly MockupHeaderVersionOption[];
 }) {
+  const versionSummary =
+    versionOptions && versionOptions.length > 1
+      ? versionOptions.map((o) => (o.selected ? `${o.label} (current)` : o.label)).join(" · ")
+      : versions && versions.length > 0
+        ? versions
+            .map((v) => (versions.length > 1 && v.number === version ? `v${v.number} (current)` : `v${v.number}`))
+            .join(" · ")
+        : null;
   return (
     <div className="mockups-info">
       <dl>
@@ -47,14 +68,10 @@ export function MockupInfoCard({
         <dd title={doc.path}>{doc.path}</dd>
         <dt>Ticket</dt>
         <dd>{doc.ticketId ?? "None"}</dd>
-        {versions && versions.length > 0 ? (
+        {versionSummary ? (
           <>
             <dt>Versions</dt>
-            <dd>
-              {versions
-                .map((v) => (versions.length > 1 && v.number === version ? `v${v.number} (current)` : `v${v.number}`))
-                .join(" · ")}
-            </dd>
+            <dd>{versionSummary}</dd>
           </>
         ) : null}
       </dl>
@@ -69,7 +86,15 @@ export function MockupInfoCard({
 export function mockupHeaderDeclaration(doc: MockupDocument, state: MockupHeaderState | null): SurfaceHeaderDeclaration {
   const items: SurfaceHeaderItem[] = [];
   if (state) {
-    if (state.versions.length > 1) {
+    if (state.versionOptions && state.versionOptions.length > 1) {
+      items.push({
+        id: "versions",
+        kind: "item",
+        label: "Version",
+        fold: 2,
+        options: state.versionOptions,
+      });
+    } else if (state.versions.length > 1) {
       items.push({
         id: "versions",
         kind: "item",
@@ -91,12 +116,23 @@ export function mockupHeaderDeclaration(doc: MockupDocument, state: MockupHeader
         fold: 2,
       });
     }
+    if (state.canCompare && state.onToggleCompare) {
+      items.push({
+        id: "compare",
+        kind: "tool",
+        label: "Compare",
+        icon: <Columns2 size={14} aria-hidden="true" />,
+        pressed: Boolean(state.comparing),
+        fold: 1,
+        onSelect: state.onToggleCompare,
+      });
+    }
     items.push({
       id: "edit-text",
       kind: "tool",
       label: "Edit text",
       icon: <Type size={14} aria-hidden="true" />,
-      pressed: state.editingText,
+      pressed: state.comparing ? false : state.editingText,
       fold: 2,
       onSelect: state.onToggleEditText,
     });
@@ -106,7 +142,7 @@ export function mockupHeaderDeclaration(doc: MockupDocument, state: MockupHeader
       label: "Notes",
       icon: <MessageSquare size={14} aria-hidden="true" />,
       ...(state.openNotes > 0 ? { state: String(state.openNotes) } : {}),
-      pressed: state.notesOpen,
+      pressed: state.comparing ? false : state.notesOpen,
       onSelect: state.onToggleNotes,
     });
   }
@@ -114,7 +150,14 @@ export function mockupHeaderDeclaration(doc: MockupDocument, state: MockupHeader
     identity: {
       title: mockupName(doc.path),
       crumb: mockupFolder(doc.path),
-      card: <MockupInfoCard doc={doc} versions={state?.versions} version={state?.version} />,
+      card: (
+        <MockupInfoCard
+          doc={doc}
+          version={state?.version}
+          versionOptions={state?.versionOptions}
+          versions={state?.versions}
+        />
+      ),
     },
     ...(items.length > 0 ? { items } : {}),
   };

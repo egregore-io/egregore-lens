@@ -145,6 +145,59 @@ describe("MockupsSurface (C47)", () => {
     expect(headerState.onZoomFit).toHaveBeenCalledTimes(1);
     expect(screen.getByText("Sandboxed")).toBeTruthy();
   });
+
+  it("only renders the bottom-left zoom island when hosted inside SurfaceFrame", async () => {
+    fixture.headerState = sampleHeaderState();
+    render(<MockupsSurface active contract={contract} />);
+    await openMockup("/work/topic-mockups/notify-settings.html");
+    await screen.findByTestId("mockup-review");
+    expect(screen.queryByRole("group", { name: "Zoom" })).toBeNull();
+    expect(screen.getByText("Sandboxed")).toBeTruthy();
+  });
+
+  it("renders Compare in SurfaceFrameRow only when canCompare is true", async () => {
+    fixture.headerState = sampleHeaderState({
+      canCompare: true,
+      comparing: false,
+      onToggleCompare: vi.fn(),
+    });
+    render(
+      <SurfaceFrame
+        frameKey="surface-mockups"
+        placement="main"
+        title="Mock-ups"
+        policy={() => ({ placement: "main", title: "Mock-ups", handlers: {} })}
+      >
+        <MockupsSurface active contract={contract} />
+      </SurfaceFrame>,
+    );
+    await openMockup("/work/topic-mockups/notify-settings.html");
+    await screen.findByTestId("mockup-review");
+
+    const row = document.querySelector<HTMLElement>('[data-surface-frame-row="main"]')!;
+    const compareBtn = within(row).getByRole("button", { name: "Compare" });
+    expect(compareBtn.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(compareBtn);
+    expect(fixture.headerState.onToggleCompare).toHaveBeenCalledTimes(1);
+
+    cleanup();
+    resetSurfaceHeadersForTest();
+    fixture.headerState = sampleHeaderState({ canCompare: false });
+    render(
+      <SurfaceFrame
+        frameKey="surface-mockups"
+        placement="main"
+        title="Mock-ups"
+        policy={() => ({ placement: "main", title: "Mock-ups", handlers: {} })}
+      >
+        <MockupsSurface active contract={contract} />
+      </SurfaceFrame>,
+    );
+    await openMockup("/work/topic-mockups/notify-settings.html");
+    await screen.findByTestId("mockup-review");
+    const nextRow = document.querySelector<HTMLElement>('[data-surface-frame-row="main"]')!;
+    expect(within(nextRow).queryByRole("button", { name: "Compare" })).toBeNull();
+  });
 });
 
 describe("mockupHeaderDeclaration", () => {

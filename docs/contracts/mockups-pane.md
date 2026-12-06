@@ -60,9 +60,10 @@ Enforcement: `electron/mockupHostCore.test.cjs` (node:test) and `electron/mockup
 - **P3. Open by file and ticket.** `requestMockupOpen(path, {ticketId?})` is a one-shot request the
   mounted pane consumes, after `requestPaneActivation`.
 - **P4. Frame.** The pane follows the surface frame (C46). It declares its controls through
-  `useSurfaceHeader` (version, Edit text, Notes with open count, and info card), and never draws
-  expand, split, pop out, dock or close. Only zoom/Fit, `Sandboxed`, and Look/Note float on the
-  canvas; Notes opens as a floating top-right panel stopping above the bottom-right corner.
+  `useSurfaceHeader` (version, Compare when ≥ 2 versions exist, Edit text, Notes with open count,
+  and info card), and never draws expand, split, pop out, dock or close. Only zoom/Fit, `Sandboxed`,
+  and Look/Note float on the canvas; Notes opens as a floating top-right panel stopping above the
+  bottom-right corner.
 
 ## Notes, versions, approval (N)
 
@@ -82,6 +83,16 @@ Enforcement: `electron/mockupHostCore.test.cjs` (node:test) and `electron/mockup
   `lens:mockup-report`. The key is the review capture's child-index path (`element:0.3.1`). Reports
   carry a per-page nonce the page can't read, and malformed ones are dropped (`parseReport`). Note
   picks an element for a note; Edit text opens the element's text run, if the capture has one.
+- **N1b. Versions and Compare.** Version switching supports both stored review versions in
+  `comments.review` (e.g. text-edit revisions `v1`, `v2`, …) and sibling `-vN` / `_vN` HTML files in
+  the same folder discovered via `workspace.readTree` (e.g. `mockups-v1a.html`, `mockups-v1b.html`).
+  Stored review versions take precedence when more than one exists; otherwise sibling files populate
+  the header version switcher. When at least two versions exist (stored or sibling), the header
+  offers `Compare`, which opens `MockupCompareView` side-by-side: both artboards are served under
+  independent Lens tokens (`picking: false` so both remain interactive), resize to their full page
+  height via their own `guestId` size reports, share the pane zoom, show changed text-run counts
+  when comparing stored versions, and exit cleanly via `Compare` or `Escape` (releasing the compare
+  token while retaining the primary token).
 - **N2. Sending** uses T-1035's shared batch contract (`sendReviewSnapshot`, `reviewSnapshotItems`)
   with a delivery target from the T-1034 owner path, or the note's stored project link. There is
   no custom message path and no owner store. Capture references are same-machine only, and an
@@ -95,8 +106,12 @@ per region, not in New pane, not in the default layout), `mockupOpenRequests.tes
 (the shown version served from memory on the partition, a pick saved as a review note with key,
 quote and rect, Send off and saying why, released on close), `MockupCanvas.test.tsx`, and the
 picker's tests (`electron/mockupPicker.test.cjs`, and the Electron run in `mockupHost.test.cjs`).
+Enforcement (N1b): `mockupVersions.test.ts` (stem parsing, numeric/suffix sibling sorting, changed
+text-run count), `MockupCompareView.test.tsx` (dual webviews, independent size reports, shared
+zoom, Escape exit, no rendered addresses), and `MockupReviewHost.test.tsx` / `MockupsSurface.test.tsx`
+(header version switcher and Compare lifecycle).
 
 Stages: H (with `MOCKUP_SCRIPTS = true`), P1–P4 (v23 pane header via `useSurfaceHeader`,
-floating zoom/Fit + `Sandboxed` + Look/Note, and floating top-right Notes panel) and N1 are built
-and tested. Until N2 lands, Send stays off (until T-1035) and the Notes panel says notes are saved
-but not sent. Versions/Compare and Approve/List (N2/N3) are next.
+floating zoom/Fit + `Sandboxed` + Look/Note, and floating top-right Notes panel), N1, and N1b
+(Versions & Compare) are built and tested. Until N2 lands, Send stays off (until T-1035) and the
+Notes panel says notes are saved but not sent. Send and Approve/List (N2/N3) are next.

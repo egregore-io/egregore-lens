@@ -46,6 +46,12 @@ export function MockupsSurface({ contract, active }: Partial<PaneContributionRen
           inSurfaceFrame={hasFrameHeader}
           name={mockupName(doc.path)}
           onHeaderChange={setHeaderState}
+          onSelectPath={(nextPath) => {
+            if (nextPath !== doc.path) {
+              setHeaderState(null);
+              setDoc(doc.ticketId ? { path: nextPath, ticketId: doc.ticketId } : { path: nextPath });
+            }
+          }}
           path={doc.path}
         />
       ) : (
@@ -53,7 +59,7 @@ export function MockupsSurface({ contract, active }: Partial<PaneContributionRen
       )}
       {doc ? (
         <div className="mockups-dock">
-          {headerState ? (
+          {hasFrameHeader && headerState ? (
             <div aria-label="Zoom" className="mockups-island mockups-zoom-island" role="group">
               <button
                 aria-label="Zoom out"

@@ -9,13 +9,14 @@ import { MOCKUP_SEND_PENDING, MockupReviewHost, htmlFromDataUrl } from "./Mockup
 
 const fixture = vi.hoisted(() => {
   const review = { open: vi.fn(), content: vi.fn(), note: vi.fn(), edit: vi.fn(), keep: vi.fn(), remove: vi.fn() };
+  const readTree = vi.fn();
   const port = {
     subscribe: vi.fn(() => () => undefined),
     appendComment: vi.fn(),
     closeThread: vi.fn(),
     reopenThread: vi.fn(),
   };
-  return { review, runtime: { comments: { review } }, port };
+  return { review, readTree, runtime: { comments: { review }, workspace: { readTree } }, port };
 });
 vi.mock("@/runtime", () => ({ useLensRuntimeOptional: () => fixture.runtime }));
 vi.mock("@/ports/comments/runtimeCommentsPort", () => ({ useRuntimeCommentsPort: () => fixture.port }));
@@ -69,6 +70,11 @@ beforeEach(() => {
   vi.clearAllMocks();
   fixture.review.open.mockImplementation(async () => doc());
   fixture.review.content.mockImplementation(async () => ({ data_url: "data:text/html;base64," + base64(HTML) }));
+  fixture.readTree.mockResolvedValue({
+    path: "/work/topic-mockups",
+    root: { name: "topic-mockups", path: "/work/topic-mockups", is_dir: true, children: [] },
+    updated_at: 1,
+  });
   mockupOpen = vi.fn(async () => ({ token: "t1", url: "https://lens-mockups.invalid/t1/notify-settings.html", partition: "lens-mockups", scripts: false }));
   mockupClose = vi.fn(async () => undefined);
   mockupPick = vi.fn(async () => true);
@@ -393,8 +399,8 @@ it("header version change closes an open draft and Edit text from an older versi
   fixture.review.open.mockResolvedValue({
     ...doc(),
     versions: [
-      { number: 1, hash: "h1", source_hash: "s1", author: "File", created_at: 1, texts: { "element:0.3": "v1" } },
-      { number: 2, hash: "h2", source_hash: "s2", author: "Earl", created_at: 2, texts: { "element:0.3": "v2" } },
+      { number: 1, hash: "h1", source_hash: "s1", author: "File", created_at: 1, edits: [], texts: { "element:0.3": "v1" } },
+      { number: 2, hash: "h2", source_hash: "s2", author: "Earl", created_at: 2, edits: [], texts: { "element:0.3": "v2" } },
     ],
   });
   let header: MockupHeaderState | null = null;
@@ -426,4 +432,154 @@ it("header version change closes an open draft and Edit text from an older versi
   await waitFor(() => expect(header!.version).toBe(2));
   expect(header!.editingText).toBe(true);
   expect(mockupPick).toHaveBeenLastCalledWith({ webContentsId: 7, picking: true });
+});
+
+it("opens a second token for stored-version Compare, closes it on Escape and toggle while retaining primary, and closes all on unmount", async () => {
+  let seq = 0;
+  mockupOpen.mockImplementation(async () => {
+    seq += 1;
+    return {
+      token: `t${seq}`,
+      url: `https://lens-mockups.invalid/t${seq}/notify-settings.html`,
+      partition: "lens-mockups",
+      scripts: false,
+    };
+  });
+  fixture.review.open.mockResolvedValue({
+    ...doc(),
+    versions: [
+      { number: 1, hash: "h1", source_hash: "s1", author: "File", created_at: 1, edits: [], texts: { "element:0.3": "Old" } },
+      { number: 2, hash: "h2", source_hash: "s2", author: "Earl", created_at: 2, edits: [], texts: { "element:0.3": "New" } },
+    ],
+  });
+  fixture.review.content.mockImplementation(async (_p, v) => ({
+    data_url: "data:text/html;base64," + base64(`<h1>v${v}</h1>`),
+  }));
+
+  let header: MockupHeaderState | null = null;
+  const { container, unmount } = render(
+    <MockupReviewHost
+      inSurfaceFrame
+      name="notify-settings"
+      onHeaderChange={(next) => {
+        header = next;
+      }}
+      path={PATH}
+    />,
+  );
+  await screen.findByTestId("served");
+  expect(header!.canCompare).toBe(true);
+  expect(header!.comparing).toBe(false);
+
+  act(() => {
+    header!.onToggleEditText();
+    header!.onToggleNotes();
+  });
+  expect(header!.editingText).toBe(true);
+  expect(header!.notesOpen).toBe(true);
+
+  act(() => {
+    header!.onToggleCompare?.();
+  });
+  expect(header!.comparing).toBe(true);
+  expect(header!.editingText).toBe(false);
+  expect(header!.notesOpen).toBe(false);
+
+  await waitFor(() => expect(screen.getAllByTestId("mockups-compare-webview")).toHaveLength(2));
+  expect(screen.getByText("1 change")).toBeTruthy();
+  expect(fixture.review.content).toHaveBeenCalledWith(PATH, 1);
+
+  fireEvent.keyDown(container.querySelector(".mockups-compare-canvas")!, { key: "Escape" });
+  await waitFor(() => expect(header!.comparing).toBe(false));
+  expect(mockupClose).toHaveBeenCalledWith("t2");
+  expect(mockupClose).not.toHaveBeenCalledWith("t1");
+  expect(screen.getByTestId("served")).toBeTruthy();
+
+  act(() => {
+    header!.onToggleCompare?.();
+  });
+  await waitFor(() => expect(screen.getAllByTestId("mockups-compare-webview")).toHaveLength(2));
+
+  act(() => {
+    header!.onToggleCompare?.();
+  });
+  await waitFor(() => expect(header!.comparing).toBe(false));
+  expect(mockupClose).toHaveBeenCalledWith("t3");
+  expect(mockupClose).not.toHaveBeenCalledWith("t1");
+
+  act(() => {
+    header!.onToggleCompare?.();
+  });
+  await waitFor(() => expect(screen.getAllByTestId("mockups-compare-webview")).toHaveLength(2));
+
+  unmount();
+  expect(mockupClose).toHaveBeenCalledWith("t1");
+  expect(mockupClose).toHaveBeenCalledWith("t4");
+});
+
+it("supports sibling-file version switching and Compare from disk", async () => {
+  const pathV1a = "/work/topic-mockups/notify-settings-v1a.html";
+  const pathV1b = "/work/topic-mockups/notify-settings-v1b.html";
+  let seq = 0;
+  mockupOpen.mockImplementation(async () => {
+    seq += 1;
+    return {
+      token: `t${seq}`,
+      url: `https://lens-mockups.invalid/t${seq}/notify-settings.html`,
+      partition: "lens-mockups",
+      scripts: false,
+    };
+  });
+  fixture.review.open.mockResolvedValue({ ...doc(), path: pathV1b });
+  fixture.readTree.mockResolvedValue({
+    path: "/work/topic-mockups",
+    root: {
+      name: "topic-mockups",
+      path: "/work/topic-mockups",
+      is_dir: true,
+      children: [
+        { name: "notify-settings-v1b.html", path: pathV1b, is_dir: false },
+        { name: "notify-settings-v1a.html", path: pathV1a, is_dir: false },
+      ],
+    },
+    updated_at: 1,
+  });
+
+  const onSelectPath = vi.fn();
+  let header: MockupHeaderState | null = null;
+  render(
+    <MockupReviewHost
+      inSurfaceFrame
+      name="notify-settings-v1b"
+      onHeaderChange={(next) => {
+        header = next;
+      }}
+      onSelectPath={onSelectPath}
+      path={pathV1b}
+    />,
+  );
+
+  await screen.findByTestId("served");
+  await waitFor(() => expect(header!.versionOptions).toHaveLength(2));
+  expect(header!.canCompare).toBe(true);
+  expect(header!.versionOptions!.map((o) => ({ label: o.label, selected: o.selected }))).toEqual([
+    { label: "v1a", selected: false },
+    { label: "v1b", selected: true },
+  ]);
+
+  header!.versionOptions![0].onSelect();
+  expect(onSelectPath).toHaveBeenCalledWith(pathV1a);
+
+  act(() => {
+    header!.onToggleCompare?.();
+  });
+  await waitFor(() => expect(screen.getAllByTestId("mockups-compare-webview")).toHaveLength(2));
+  expect(mockupOpen).toHaveBeenCalledWith({ filePath: pathV1a });
+
+  act(() => {
+    header!.onToggleCompare?.();
+  });
+  await waitFor(() => expect(header!.comparing).toBe(false));
+  expect(mockupClose).toHaveBeenCalledWith("t2");
+  expect(mockupClose).not.toHaveBeenCalledWith("t1");
 });

@@ -167,11 +167,27 @@ span.lens-refchip {
   padding-right: 13px;
 }
 
+/* T-1057: one stable colour per peer connection (ReferenceChip peerColour);
+   local agent chips have no data-peer-agent and stay exactly as before. */
+.lens-refchip[data-peer-agent="true"] { --refchip-peer-c: var(--lens-md-link); }
+:is(.lens-refchip, .lens-agent-peek-node)[data-peer-colour="blue"] { --refchip-peer-c: var(--lens-project-blue); }
+:is(.lens-refchip, .lens-agent-peek-node)[data-peer-colour="amber"] { --refchip-peer-c: var(--lens-project-amber); }
+:is(.lens-refchip, .lens-agent-peek-node)[data-peer-colour="pink"] { --refchip-peer-c: var(--lens-project-pink); }
+:is(.lens-refchip, .lens-agent-peek-node)[data-peer-colour="green"] { --refchip-peer-c: var(--lens-project-green); }
+:is(.lens-refchip, .lens-agent-peek-node)[data-peer-colour="purple"] { --refchip-peer-c: var(--lens-project-purple); }
+:is(.lens-refchip, .lens-agent-peek-node)[data-peer-colour="orange"] { --refchip-peer-c: var(--lens-project-orange); }
+:is(.lens-refchip, .lens-agent-peek-node)[data-peer-colour="indigo"] { --refchip-peer-c: var(--lens-project-indigo); }
+:is(.lens-refchip, .lens-agent-peek-node)[data-peer-colour="red"] { --refchip-peer-c: var(--lens-project-red); }
+
+.lens-refchip--agent[data-peer-agent="true"] .lens-refchip-avatar {
+  box-shadow: 0 0 0 1.5px var(--refchip-peer-c);
+}
+
 .lens-refchip--agent[data-peer-agent="true"] {
   --refchip-mark-w: calc(1.05em + 20px);
-  --refchip-fill: color-mix(in srgb, var(--lens-md-link) 12%, transparent);
-  --refchip-ink: color-mix(in srgb, var(--lens-md-link) 72%, var(--lens-text-primary));
-  border-color: color-mix(in srgb, var(--lens-md-link) 28%, transparent);
+  --refchip-fill: color-mix(in srgb, var(--refchip-peer-c) 12%, transparent);
+  --refchip-ink: color-mix(in srgb, var(--refchip-peer-c) 72%, var(--lens-text-primary));
+  border-color: color-mix(in srgb, var(--refchip-peer-c) 28%, transparent);
 }
 
 .lens-refchip--agent[data-peer-agent="true"][data-has-draft="true"] {
@@ -181,8 +197,8 @@ span.lens-refchip {
 .lens-refchip--agent[data-peer-agent="true"]:hover,
 .lens-refchip--agent[data-peer-agent="true"][data-state="open"],
 .lens-peek-anchor[data-state="open"] > .lens-refchip.lens-refchip--agent[data-peer-agent="true"] {
-  --refchip-fill: color-mix(in srgb, var(--lens-md-link) 20%, transparent);
-  border-color: color-mix(in srgb, var(--lens-md-link) 46%, transparent);
+  --refchip-fill: color-mix(in srgb, var(--refchip-peer-c) 20%, transparent);
+  border-color: color-mix(in srgb, var(--refchip-peer-c) 46%, transparent);
   filter: none;
 }
 
@@ -193,7 +209,7 @@ span.lens-refchip {
   height: 100%;
   margin-left: 3px;
   vertical-align: top;
-  color: color-mix(in srgb, var(--lens-md-link) 78%, var(--lens-text-primary));
+  color: color-mix(in srgb, var(--refchip-peer-c) 78%, var(--lens-text-primary));
   opacity: 0.85;
 }
 
@@ -303,16 +319,16 @@ span.lens-refchip {
 }
 
 :root[data-theme="light"] .lens-refchip--agent[data-peer-agent="true"] {
-  --refchip-fill: color-mix(in srgb, var(--lens-md-link) 10%, transparent);
-  --refchip-ink: color-mix(in srgb, var(--lens-md-link) 78%, var(--lens-text-primary));
-  border-color: color-mix(in srgb, var(--lens-md-link) 28%, transparent);
+  --refchip-fill: color-mix(in srgb, var(--refchip-peer-c) 10%, transparent);
+  --refchip-ink: color-mix(in srgb, var(--refchip-peer-c) 78%, var(--lens-text-primary));
+  border-color: color-mix(in srgb, var(--refchip-peer-c) 28%, transparent);
 }
 
 :root[data-theme="light"] .lens-refchip--agent[data-peer-agent="true"]:hover,
 :root[data-theme="light"] .lens-refchip--agent[data-peer-agent="true"][data-state="open"],
 :root[data-theme="light"] .lens-peek-anchor[data-state="open"] > .lens-refchip.lens-refchip--agent[data-peer-agent="true"] {
-  --refchip-fill: color-mix(in srgb, var(--lens-md-link) 17%, transparent);
-  border-color: color-mix(in srgb, var(--lens-md-link) 44%, transparent);
+  --refchip-fill: color-mix(in srgb, var(--refchip-peer-c) 17%, transparent);
+  border-color: color-mix(in srgb, var(--refchip-peer-c) 44%, transparent);
   filter: none;
 }
 
@@ -412,7 +428,7 @@ code .lens-refchip.lens-refchip--channel .lens-refchip-mark {
 
 /* A peer mention inside a code span shows its short name with peer tint and glyph. */
 code .lens-refchip--agent[data-peer-agent="true"] {
-  color: color-mix(in srgb, var(--lens-md-link) 62%, var(--lens-text-primary));
+  color: color-mix(in srgb, var(--refchip-peer-c) 62%, var(--lens-text-primary));
 }
 
 code .lens-refchip--agent[data-peer-agent="true"] .lens-refchip-written {
@@ -735,6 +751,13 @@ code .lens-refchip .lens-refchip-avatar {
   font-family: var(--lens-font-mono);
   font-size: 11.5px;
   line-height: 1.3;
+}
+
+/* T-1057: the node badge in a peer's peek carries its connection colour. */
+.lens-agent-peek-node[data-peer-colour] {
+  border-color: color-mix(in srgb, var(--refchip-peer-c) 40%, transparent);
+  background: color-mix(in srgb, var(--refchip-peer-c) 12%, transparent);
+  color: color-mix(in srgb, var(--refchip-peer-c) 70%, var(--lens-text-primary));
 }
 
 .lens-peek-state {

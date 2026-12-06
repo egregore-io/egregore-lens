@@ -44,7 +44,7 @@ import {
   scopedPeekLoader,
   type FilePeek,
 } from "./referenceLoaders";
-import { AgentMark, ChannelMark, DecisionMark, FileMark, fileMarkType, MessageMark, splitPeerAgentName, TicketMark } from "./ReferenceChip";
+import { AgentMark, ChannelMark, DecisionMark, FileMark, fileMarkType, MessageMark, peerColour, splitPeerAgentName, TicketMark } from "./ReferenceChip";
 import { HarnessIcon } from "./HarnessIcon";
 import { PersonChip } from "./kindChips";
 import { loadDiscussionLatest, type DiscussionLatest, type DiscussionReference } from "./discussionReference";
@@ -1114,7 +1114,7 @@ function PersonPeek({ name, role, state, ...props }: CardProps & { name: string;
             {open ? <button type="button" className="lens-peek-who lens-agent-lane-trigger" title={name} onClick={open}>{displayName}</button>
               : <span className="lens-peek-who" title={name}>{displayName}</span>}
             {peerNode ? (
-              <span className="lens-peek-scope lens-agent-peek-node" title={`Remote node: ${peerNode}`}>
+              <span className="lens-peek-scope lens-agent-peek-node" data-peer-colour={peerColour(peerNode)} title={`Remote node: ${peerNode}`}>
                 @{peerNode}
               </span>
             ) : null}

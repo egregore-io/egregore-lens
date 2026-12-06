@@ -4,10 +4,13 @@
 // re-check or crash the link with a malformed entry; a local address names a
 // real port only.
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import type { ReactNode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown";
 import { resetReferenceDataForTests } from "./chips/referenceData";
+import { PEER_COLOURS, peerColour } from "./chips/ReferenceChip";
 import * as references from "./references";
 import * as links from "./ReferenceLink";
 
@@ -175,6 +178,7 @@ it("makes one scoped chip per qualified Markdown mention, including the GFM dott
     expect(chip.querySelector(".lens-refchip-peer")).not.toBeNull();
     expect(chip.getAttribute("aria-label")).toBe(`@${qualified}`);
     expect(chip.getAttribute("title")).toContain(node);
+    expect(chip.getAttribute("data-peer-colour")).toBe(peerColour(node));
   }
   expect(container.querySelector('a[href="mailto:other@agent-box.local"]')).toBeNull();
   expect(container.querySelector('a[href="mailto:ops@agent-box.local"]')?.textContent).toBe("ops@agent-box.local");
@@ -214,12 +218,14 @@ it("distinguishes a local agent from a remote peer namesake visually, on hover/p
   expect(localChip.querySelector(".lens-refchip-label")?.getAttribute("data-label")).toBe("box");
   expect(localChip.getAttribute("data-peer-agent")).toBeNull();
   expect(localChip.querySelector(".lens-refchip-peer")).toBeNull();
+  expect(localChip.getAttribute("data-peer-colour")).toBeNull();
   expect(localChip.getAttribute("aria-label")).toBeNull();
   expect(localChip.getAttribute("title")).toBeNull();
 
   expect(remoteChip.querySelector(".lens-refchip-label")?.getAttribute("data-label")).toBe("box");
   expect(remoteChip.getAttribute("data-peer-agent")).toBe("true");
   expect(remoteChip.querySelector(".lens-refchip-peer")).not.toBeNull();
+  expect(remoteChip.getAttribute("data-peer-colour")).toBe(peerColour("agent-box"));
   expect(remoteChip.getAttribute("aria-label")).toBe("@box@agent-box");
   expect(remoteChip.getAttribute("title")).toBe("box@agent-box");
 
@@ -228,6 +234,7 @@ it("distinguishes a local agent from a remote peer namesake visually, on hover/p
   const remotePeek = await screen.findByRole("dialog", { name: "@box@agent-box preview" }, { timeout: 3000 });
   await waitFor(() => expect(remotePeek.querySelector(".lens-peek-loading")).toBeNull());
   expect(remotePeek.querySelector(".lens-peek-who")?.textContent).toBe("box");
+  expect(remotePeek.querySelector(".lens-agent-peek-node")?.getAttribute("data-peer-colour")).toBe(peerColour("agent-box"));
   expect(remotePeek.querySelector(".lens-peek-who")?.getAttribute("title")).toBe("box@agent-box");
   const nodeBadge = remotePeek.querySelector(".lens-agent-peek-node");
   expect(nodeBadge?.textContent).toBe("@agent-box");
@@ -278,4 +285,27 @@ it("keeps peer chip short name and peer glyph inside a longer inline code span",
   expect(localInCode.closest("code")).not.toBeNull();
   expect(localInCode.getAttribute("data-peer-agent")).toBeNull();
   expect(localInCode.querySelector(".lens-refchip-peer")).toBeNull();
+});
+
+it("gives each peer connection one stable palette colour (T-1057)", () => {
+  // Same node, any spelling: the same colour, every time.
+  expect(peerColour("agent-box")).toBe(peerColour("agent-box"));
+  expect(peerColour("Agent-Box")).toBe(peerColour("agent-box"));
+  expect(peerColour("agent-box.local")).toBe(peerColour("agent-box"));
+  expect(peerColour("agent-box.")).toBe(peerColour("agent-box"));
+  // Always a palette colour, and different nodes spread across the palette.
+  const nodes = ["pop-os", "agent-box", "studio-mac", "ci-runner", "cloud-1", "cloud-2", "laptop", "b._c"];
+  for (const node of nodes) expect(PEER_COLOURS).toContain(peerColour(node));
+  expect(new Set(nodes.map(peerColour)).size).toBeGreaterThan(3);
+});
+
+it("styles every peer colour over the default peer tint (T-1057)", () => {
+  const css = readFileSync(resolve(__dirname, "./chips/chips.css"), "utf8");
+  const fallback = css.indexOf('.lens-refchip[data-peer-agent="true"] { --refchip-peer-c: var(--lens-md-link); }');
+  expect(fallback).toBeGreaterThan(-1);
+  for (const colour of PEER_COLOURS) {
+    // Same specificity as the fallback and after it, so the connection colour wins.
+    const rule = `:is(.lens-refchip, .lens-agent-peek-node)[data-peer-colour="${colour}"] { --refchip-peer-c: var(--lens-project-${colour}); }`;
+    expect(css.indexOf(rule)).toBeGreaterThan(fallback);
+  }
 });

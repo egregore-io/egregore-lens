@@ -15,8 +15,14 @@ Every `@agent` reference peek renders ONE card (`AgentPeekCard`) at a fixed widt
 
 A linked-node agent (T-1033) can be named with `@name@node` or a short
 `@name` only when the eligible local and peer roster does not make that short
-name ambiguous. The chip uses its canonical name with the node visible and
-click resolves the exact Gateway, agent and node again. Normal email
+name ambiguous. The chip shows only the short name (T-1037), keeps the
+canonical `name@node` as its written text, accessible name and tooltip, and
+the hover peek shows the node. Each peer connection (node) has one stable
+colour from the project palette (T-1057, `peerColour`: a hash of the
+lower-cased node, `.local` ignored): the chip tint, the ring around its
+avatar and the peek's node badge use it, so every agent on one node shares
+it. Local agent chips get no colour and stay as they were. Click resolves
+the exact Gateway, agent and node again. Normal email
 addresses and URLs are not agent references. Project comment bodies can
 look up peers on the project's bound Gateway through the same agent
 reference; the lookup never adds a comment recipient or changes its delivery.

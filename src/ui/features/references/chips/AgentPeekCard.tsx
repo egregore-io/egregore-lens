@@ -45,7 +45,7 @@ import {
   setAgentPeekDraft,
   subscribeAgentPeekDraft,
 } from "./agentPeekDrafts";
-import { AgentMark, splitPeerAgentName } from "./ReferenceChip";
+import { AgentMark, peerColour, splitPeerAgentName } from "./ReferenceChip";
 import { HarnessIcon } from "./HarnessIcon";
 import { PeekMessageBody } from "./PeekMessageBody";
 import { decodePeekMessageText, peekPreviewSnippet } from "./peekMessageContent";
@@ -291,7 +291,7 @@ export function AgentPeekCard({
                 <span className="lens-peek-who" title={name}>{displayName}</span>
               )}
               {peerNode ? (
-                <span className="lens-peek-scope lens-agent-peek-node" title={`Remote node: ${peerNode}`}>
+                <span className="lens-peek-scope lens-agent-peek-node" data-peer-colour={peerColour(peerNode)} title={`Remote node: ${peerNode}`}>
                   @{peerNode}
                 </span>
               ) : null}
@@ -438,7 +438,7 @@ export function AgentPeekCard({
               <span className="lens-peek-who" title={name}>{displayName}</span>
             )}
             {peerNode ? (
-              <span className="lens-peek-scope lens-agent-peek-node" title={`Remote node: ${peerNode}`}>
+              <span className="lens-peek-scope lens-agent-peek-node" data-peer-colour={peerColour(peerNode)} title={`Remote node: ${peerNode}`}>
                 @{peerNode}
               </span>
             ) : null}

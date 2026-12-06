@@ -507,6 +507,7 @@ const AgentMentionChip = forwardRef<HTMLElement, {
   referenceKind: string;
   hasDraft: boolean;
   peer?: boolean;
+  peerNode?: string | null;
   onOpen: () => void;
   onClick?: (event: MouseEvent<HTMLElement>) => void;
   title?: string;
@@ -519,6 +520,7 @@ const AgentMentionChip = forwardRef<HTMLElement, {
   referenceKind,
   hasDraft,
   peer,
+  peerNode,
   onOpen,
   onClick,
   title,
@@ -539,6 +541,7 @@ const AgentMentionChip = forwardRef<HTMLElement, {
       referenceKind={referenceKind}
       hasDraft={hasDraft}
       peer={peer}
+      peerNode={peerNode}
       className="lens-ref-link"
       aria-label={accessibleName}
       title={hoverTitle}
@@ -604,6 +607,7 @@ export function ScopedChip({
           jobRole={entry.jobRole}
           accessibleName={qualifiedAgent ? `@${qualifiedAgent}` : undefined}
           peer={Boolean(peerNode)}
+          peerNode={peerNode}
           referenceKind={reference.kind}
           hasDraft={hasDraft}
           onOpen={open}

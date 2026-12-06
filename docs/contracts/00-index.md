@@ -269,6 +269,9 @@ Supporting gates: CI-ization of the conformance suite — ✅ DONE (liv; `test:c
   strict `status.memory` (`process_tree_rss` available / bounded unavailable,
   never fabricated).
 
+- T-1057 — [Agent reference chips](./agent-peek-chat.md): a peer chip takes
+  its connection's stable palette colour (tint, avatar ring, peek node badge);
+  local agent chips are unchanged.
 - T-1033 — [Agent reference chips](./agent-peek-chat.md) resolve exact peer
   `@name@node` and unique short names in Lens chat and project comment bodies.
   Chips show the node and open the exact peer chat without changing comment delivery.

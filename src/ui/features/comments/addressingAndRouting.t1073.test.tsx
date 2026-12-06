@@ -6,7 +6,7 @@
 // - Safety guard: accepted entries never offer Clear/Retarget
 // - @mentions routing without a project link (both on projectless tasks and
 //   alongside linked project recipients)
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
@@ -469,5 +469,109 @@ describe("T-1073 / T-1055: @mentions route without a project link", () => {
     const sentAgentIds = send.mock.calls.map((call) => call[0].direct?.agentId ?? call[0].recipient.targetId);
     expect(sentAgentIds).toContain("a_bob");
     expect(sentAgentIds).toContain("a_trisha_unlinked");
+  });
+
+  it("T-978: dedupes a stale unavailable identity alongside a live identity of the same name into one @neon chip", async () => {
+    const NEON_STALE: CommentDeliveryTarget = {
+      ...linkedTarget("neon", "a_neon_old", "link-neon-old"),
+      state: "unavailable",
+    };
+    const NEON_LIVE: CommentDeliveryTarget = {
+      ...linkedTarget("neon", "a_neon_live", "link-neon-live"),
+      state: "online",
+    };
+    const thread = await openCommentThread({ kind: "task", v: 1, taskId: "t-proj" });
+    await appendComment(thread.id, { kind: "note", body: "Opening note" });
+    await addCommentRecipient(thread.id, identity(NEON_LIVE));
+
+    const send = vi.fn<CommentDelivery["send"]>(async () => ({
+      status: "accepted",
+      providerId: "lens.nexus",
+      messageId: "m_neon_1",
+    }));
+    const delivery: CommentDelivery = {
+      targets: [NEON_STALE, NEON_LIVE],
+      projectManagerLinkId: null,
+      assigneeLinkId: null,
+      unavailableReason: null,
+      send,
+    };
+
+    render(
+      <Bridge>
+        <CommentThreads
+          subject={{ kind: "task", taskId: "t-proj", alias: "T-1", title: "Project task" }}
+          delivery={delivery}
+          presentation="card"
+        />
+      </Bridge>,
+    );
+
+    const field = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Comment on TH-1" });
+    await screen.findByRole("button", { name: "Send to neon" });
+    typeText(field, "this is just a test @ne");
+    const listbox = await screen.findByRole("listbox", { name: "Mention an agent" });
+    expect(within(listbox).getAllByRole("option")).toHaveLength(1);
+    fireEvent.keyDown(field, { key: "Enter" });
+
+    const mentionsGroup = screen.getByRole("group", { name: "Mentions" });
+    const chips = mentionsGroup.querySelectorAll(".lens-comments-mention-chip");
+    expect(chips).toHaveLength(1);
+    expect(chips[0]!.getAttribute("data-notified")).toBe("true");
+    expect(screen.queryByText(/Not in Send to/i)).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Send to neon" }));
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    expect(send.mock.calls[0]![0].recipient.targetId).toBe("a_neon_live");
+  });
+
+  it("T-978: suppresses shadowed roster copies and duplicate cross-project links for @neon", async () => {
+    const NEON_DIRECT = directTarget("neon", "a_neon_live");
+    const NEON_SHADOWED: CommentDeliveryTarget = {
+      ...linkedTarget("neon", "a_neon_live", "link-neon-p1"),
+      shadowedByRoster: true,
+      state: "online",
+    };
+    const NEON_OTHER_PROJECT: CommentDeliveryTarget = {
+      linkId: "link-neon-p2",
+      label: "neon",
+      state: "online",
+      recipient: { projectId: "p2", kind: "nexus-agent", source: GATEWAY, targetId: "a_neon_live" },
+    };
+
+    const send = vi.fn<CommentDelivery["send"]>(async () => ({
+      status: "accepted",
+      providerId: "lens.nexus",
+      messageId: "m_neon_direct",
+    }));
+    const delivery: CommentDelivery = {
+      targets: [NEON_DIRECT, NEON_SHADOWED, NEON_OTHER_PROJECT],
+      projectManagerLinkId: null,
+      assigneeLinkId: null,
+      unavailableReason: null,
+      send,
+    };
+
+    render(
+      <Bridge>
+        <CommentThreads
+          subject={{ kind: "task", taskId: "t-proj", alias: "T-1", title: "Project task" }}
+          delivery={delivery}
+          presentation="full"
+        />
+      </Bridge>,
+    );
+
+    const field = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "New comment" });
+    typeText(field, "this is just a test @ne");
+    const listbox = await screen.findByRole("listbox", { name: "Mention an agent" });
+    expect(within(listbox).getAllByRole("option")).toHaveLength(1);
+    fireEvent.keyDown(field, { key: "Enter" });
+
+    const mentionsGroup = screen.getByRole("group", { name: "Mentions" });
+    const chips = mentionsGroup.querySelectorAll(".lens-comments-mention-chip");
+    expect(chips).toHaveLength(1);
+    expect(chips[0]!.getAttribute("data-notified")).toBe("true");
+    expect(screen.queryByText(/Not in Send to/i)).toBeNull();
   });
 });

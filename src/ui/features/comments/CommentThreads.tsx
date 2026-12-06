@@ -697,10 +697,14 @@ function CommentThreadsPanel({
       : undefined;
     return { linkId: target.linkId, identity: identityKey(target.recipient), rowId: row?.id ?? null };
   };
-  // @mentions (A-137 to A-140; T-968 from TH-364; T-1073 / T-1055):
+  // @mentions (A-137 to A-140; T-968 from TH-364; T-1073 / T-1055 / T-978):
   // Linked project agents appear first (PM first), followed by unlinked live
   // Gateway agents (`rosterTargets`) so @mentions route even when an agent is
   // not linked to the project or the task has no project.
+  // T-978: dedupe same-name targets (shadowed roster copies, cross-project
+  // duplicates, or stale unavailable records alongside a live identity) so a
+  // mention resolves to the single best live identity and never renders a
+  // second greyed "Not in Send to" chip.
   const mentionsFor = (key: string, decision: Decision, entry: CommentThreadState | null): CommentMentionControl | null => {
     if (!deliveryOn || delivery.fileOwnerOnly || !allTargets.length) return null;
     const projectManager = delivery.projectManagerLinkId ?? null;
@@ -708,31 +712,65 @@ function CommentThreadsPanel({
     const memberIds = entry && !unknown && entry.recipients.length > 0
       ? new Set(membersOf(entry).map((member) => member.target.linkId))
       : null;
+    const chosenIds = new Set((decision.targets ?? []).map((target) => target.linkId));
     const outside = (linkId: string) => memberIds !== null && !memberIds.has(linkId);
-    const linkedCandidates = targetsInPickerOrder(targets, projectManager).map((target) => ({
-      key: target.linkId,
-      label: target.label,
-      seed: target.recipient.targetId,
-      pm: target.linkId === projectManager,
-      projectId: target.recipient.projectId,
-      note: outside(target.linkId) ? "joins this thread" : null,
-    }));
-    const directCandidates = rosterTargets.map((target) => ({
+    const stateScore = (state: CommentDeliveryTarget["state"]): number => {
+      if (state === "online") return 100;
+      if (state === "offline") return 80;
+      if (state === "unresolved") return 10;
+      return 0;
+    };
+    const candidateScore = (target: CommentDeliveryTarget, isDirect: boolean): number => {
+      let score = stateScore(target.state);
+      if (chosenIds.has(target.linkId)) score += 1000;
+      if (memberIds?.has(target.linkId)) score += 200;
+      if (!target.shadowedByRoster) score += 40;
+      if (target.linkId === projectManager) score += 20;
+      if (!isDirect) score += 10;
+      return score;
+    };
+    const ordered: Array<{ target: CommentDeliveryTarget; isDirect: boolean }> = [
+      ...targetsInPickerOrder(targets, projectManager)
+        .filter((target) => !target.shadowedByRoster || chosenIds.has(target.linkId))
+        .map((target) => ({ target, isDirect: Boolean(target.direct) })),
+      ...rosterTargets.map((target) => ({ target, isDirect: true })),
+    ];
+    const bestByName = new Map<string, { index: number; score: number }>();
+    const deduped: Array<{ target: CommentDeliveryTarget; isDirect: boolean }> = [];
+    for (const item of ordered) {
+      const nameKey = item.target.label.replace(/^@/, "").trim().toLowerCase();
+      if (!nameKey) {
+        deduped.push(item);
+        continue;
+      }
+      const score = candidateScore(item.target, item.isDirect);
+      const prev = bestByName.get(nameKey);
+      if (!prev) {
+        bestByName.set(nameKey, { index: deduped.length, score });
+        deduped.push(item);
+      } else if (score > prev.score) {
+        deduped[prev.index] = item;
+        bestByName.set(nameKey, { index: prev.index, score });
+      }
+    }
+    const candidates = deduped.map(({ target, isDirect }) => ({
       key: target.linkId,
       label: target.label,
       seed: target.direct?.agentId ?? target.recipient.targetId,
-      pm: false,
-      projectId: null,
-      note: targets.length ? "direct · not in project" : null,
+      pm: !isDirect && target.linkId === projectManager,
+      projectId: isDirect ? null : target.recipient.projectId,
+      note: isDirect
+        ? (targets.some((candidate) => !candidate.direct) ? "direct · not in project" : null)
+        : (outside(target.linkId) ? "joins this thread" : null),
     }));
     return {
-      candidates: [...linkedCandidates, ...directCandidates],
+      candidates,
       reachOf: (linkId) => {
         const chosen = decision.targets;
         if (chosen === undefined) return { notified: false, reason: MENTION_PENDING };
         if (chosen.length === 0) return { notified: false, reason: MENTION_SAVE_ONLY };
         if (chosen.some((target) => target.linkId === linkId)) return { notified: true, reason: null };
-        const isDirect = rosterTargets.some((target) => target.linkId === linkId);
+        const isDirect = Boolean(allTargets.find((target) => target.linkId === linkId)?.direct);
         return { notified: false, reason: !isDirect && outside(linkId) ? MENTION_NOT_ON_THREAD : MENTION_NOT_IN_SEND_TO };
       },
       onPick: (linkId) => {

@@ -128,7 +128,7 @@ def test_relink_project_runtime_link_heals_link_file_owner_and_open_thread(store
     assert result.link.id == link_id
     assert result.link.target_id == "a_neon_new"
 
-    detail = run(get_project_impl(GetProjectArgs(id=project_id), handle))
+    detail = run(get_project_impl(GetProjectArgs(project_id=project_id), handle))
     assert detail.runtime_links[0].id == link_id
     assert detail.runtime_links[0].target_id == "a_neon_new"
 

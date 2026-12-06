@@ -2462,8 +2462,8 @@ export function useCommentThreads(
           deliveryNotices: {
             ...state.deliveryNotices,
             [entryId]: {
-              summary: "Could not clear",
-              detail: problem.detail || problem.message,
+              summary: "Not sent",
+              detail: problem.message,
               request: null,
             },
           },

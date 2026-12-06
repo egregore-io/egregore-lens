@@ -6,7 +6,7 @@
 // - Safety guard: accepted entries never offer Clear/Retarget
 // - @mentions routing without a project link (both on projectless tasks and
 //   alongside linked project recipients)
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
@@ -27,7 +27,6 @@ import {
 import {
   directAgentRecipient,
   type CommentFileOwnershipView,
-  type CommentSubjectInput,
   type CommentsPort,
 } from "@/ports/comments/CommentsPort";
 import type { CommentDelivery, CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
@@ -79,14 +78,13 @@ function typeText(field: HTMLTextAreaElement, value: string) {
 
 beforeEach(() => {
   backend.reset();
-  backend.seed([
-    { id: "t-proj", title: "Project task", status: "in_progress", egregoreProjectId: "p1", ref: "T-1" } as PersistedActionItem,
-    { id: "t-noproj", title: "Projectless task", status: "in_progress", egregoreProjectId: "", ref: "T-1054" } as PersistedActionItem,
-  ]);
-  (window as unknown as { lensElectron: unknown }).lensElectron = {
-    invoke: backend.invoke,
-    on: backend.on,
-  };
+  backend.install();
+  backend.table.set("t-proj", {
+    id: "t-proj", title: "Project task", status: "in_progress", egregoreProjectId: "p1", ref: "T-1", createdAt: 1, updatedAt: 1, metadata: {},
+  } as unknown as PersistedActionItem);
+  backend.table.set("t-noproj", {
+    id: "t-noproj", title: "Projectless task", status: "in_progress", egregoreProjectId: "", ref: "T-1054", createdAt: 1, updatedAt: 1, metadata: {},
+  } as unknown as PersistedActionItem);
   installLensRuntime(
     createTestRuntime({
       actionItems: domainActionItemsRuntime(),
@@ -96,6 +94,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  backend.comments.reset();
   cleanup();
   delete (window as unknown as { lensElectron?: unknown }).lensElectron;
 });
@@ -113,7 +112,7 @@ describe("T-1073: stuck entry clear, retarget, and live relink retry", () => {
       detail: "Not on this Gateway",
     });
 
-    const send = vi.fn(async () => ({ status: "accepted" as const, providerId: "lens.nexus", messageId: "m_1" }));
+    const send = vi.fn<CommentDelivery["send"]>(async () => ({ status: "accepted", providerId: "lens.nexus", messageId: "m_1" }));
     const delivery: CommentDelivery = {
       targets: [TRISHA],
       projectManagerLinkId: null,
@@ -150,7 +149,7 @@ describe("T-1073: stuck entry clear, retarget, and live relink retry", () => {
       detail: "Not on this Gateway",
     });
 
-    const send = vi.fn(async () => ({ status: "accepted" as const, providerId: "lens.nexus", messageId: "m_retarget" }));
+    const send = vi.fn<CommentDelivery["send"]>(async () => ({ status: "accepted", providerId: "lens.nexus", messageId: "m_retarget" }));
     const delivery: CommentDelivery = {
       targets: [TRISHA],
       projectManagerLinkId: null,
@@ -192,7 +191,7 @@ describe("T-1073: stuck entry clear, retarget, and live relink retry", () => {
       detail: "Not on this Gateway",
     });
 
-    const send = vi.fn(async () => ({ status: "accepted" as const, providerId: "lens.nexus", messageId: "m_healed" }));
+    const send = vi.fn<CommentDelivery["send"]>(async () => ({ status: "accepted", providerId: "lens.nexus", messageId: "m_healed" }));
     const delivery: CommentDelivery = {
       targets: [NEON_NEW],
       projectManagerLinkId: null,
@@ -220,7 +219,7 @@ describe("T-1073: stuck entry clear, retarget, and live relink retry", () => {
   it("FileOwnershipBar offers Retarget & send and Clear for a failed stuck comment targeting a retired agentId", async () => {
     const NEON_OLD = linkedTarget("neon", "a_neon_old", "link-neon-old");
     const NEON_NEW = linkedTarget("neon", "a_neon_new", "link-neon-new");
-    const resetDelivery = vi.fn(async () => true);
+    const resetDelivery = vi.fn<(entryId: string) => Promise<boolean>>(async () => true);
     let cleared = false;
     const makeItem = (): FileCommentMark => ({
       thread: {
@@ -267,7 +266,7 @@ describe("T-1073: stuck entry clear, retarget, and live relink retry", () => {
       source: "record",
       projectId: "p1",
     };
-    const send = vi.fn(async () => ({ status: "accepted" as const, providerId: "lens.nexus", messageId: "m_batch_1" }));
+    const send = vi.fn<CommentDelivery["send"]>(async () => ({ status: "accepted", providerId: "lens.nexus", messageId: "m_batch_1" }));
     const delivery: CommentDelivery = {
       targets: [NEON_NEW],
       projectManagerLinkId: null,
@@ -348,11 +347,12 @@ describe("T-1073: stuck entry clear, retarget, and live relink retry", () => {
       subscribe: () => () => undefined,
     };
 
+    const initialMarks = [makeItem()];
     function BarHarness() {
       const ctrl = useFileOwnership({
         port,
         path: "/repo/prior-art.md",
-        marks: [makeItem()],
+        marks: initialMarks,
         delivery,
       });
       return (
@@ -394,7 +394,7 @@ describe("T-1073: stuck entry clear, retarget, and live relink retry", () => {
 describe("T-1073 / T-1055: @mentions route without a project link", () => {
   it("routes an @mention on a projectless task directly to that live agent", async () => {
     const TRISHA_DIRECT = directTarget("trisha", "a_trisha_live");
-    const send = vi.fn(async () => ({ status: "accepted" as const, providerId: "lens.nexus", messageId: "m_direct_1" }));
+    const send = vi.fn<CommentDelivery["send"]>(async () => ({ status: "accepted", providerId: "lens.nexus", messageId: "m_direct_1" }));
     const delivery: CommentDelivery = {
       targets: [],
       rosterTargets: [TRISHA_DIRECT],
@@ -433,10 +433,11 @@ describe("T-1073 / T-1055: @mentions route without a project link", () => {
     await appendComment(thread.id, { kind: "note", body: "Opening note" });
     await addCommentRecipient(thread.id, identity(BOB_LINKED));
 
-    const send = vi.fn(async () => ({
-      status: "accepted" as const,
+    let sendSeq = 0;
+    const send = vi.fn<CommentDelivery["send"]>(async () => ({
+      status: "accepted",
       providerId: "lens.nexus",
-      messageId: `m_${send.mock.calls.length}`,
+      messageId: `m_${++sendSeq}`,
     }));
     const delivery: CommentDelivery = {
       targets: [BOB_LINKED],
@@ -458,9 +459,10 @@ describe("T-1073 / T-1055: @mentions route without a project link", () => {
     );
 
     const field = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Comment on TH-1" });
+    await screen.findByRole("button", { name: "Send to bob" });
     typeText(field, "looping in @tri");
     fireEvent.keyDown(field, { key: "Enter" });
-    const sendBtn = await screen.findByRole("button", { name: "Send to bob, trisha" });
+    const sendBtn = await screen.findByRole("button", { name: "Send to bob and trisha" });
     fireEvent.click(sendBtn);
 
     await waitFor(() => expect(send).toHaveBeenCalledTimes(2));

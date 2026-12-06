@@ -7,6 +7,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { useLensRuntimeOptional } from "@/runtime";
+import { useNativeSessionShellFolder } from "@/ui/terminal/useNativeSessionShellFolder";
 import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import type { ChatInput, SessionMeta } from "@/ports";
 import type { ChatMessage, ToolCallChip } from "@/lib/types";
@@ -158,6 +159,7 @@ export function useEgregoreSessionChatPane(options: {
     ? rosterRead
     : null;
   const exactSessionMeta = exactRosterRead?.meta ?? null;
+  const localSessionFolder = useNativeSessionShellFolder(exactSessionMeta?.id);
   const operatorProject = exactRosterRead?.operatorProject;
   const activeSessionMeta = agentId ? null : exactSessionMeta;
   const [bootError, setBootError] = useState<string | null>(null);
@@ -585,11 +587,14 @@ export function useEgregoreSessionChatPane(options: {
             agentId,
             surfaceId: options.paneId,
             ...(sessionId ? {
-              operatorSession: operatorProjectIsCurrent
-                ? { kind: "native", sessionId, projectIsCurrent: operatorProjectIsCurrent } as const
-                : { kind: "native", sessionId } as const,
+              operatorSession: {
+                kind: "native",
+                sessionId,
+                ...(operatorProjectIsCurrent ? { projectIsCurrent: operatorProjectIsCurrent } : {}),
+                ...(localSessionFolder ? { localSessionFolder } : {}),
+              } as const,
               // Omit while the exact session is unread. A confirmed null
-              // explicitly means home, not the unrelated active project.
+              // means use its own folder, not an unrelated active project.
               ...(exactSessionMeta ? { projectId: exactSessionMeta.project_id ?? null } : {}),
             } : {}),
             ...(options.binding !== undefined && options.binding !== null
@@ -667,6 +672,7 @@ export function useEgregoreSessionChatPane(options: {
       bootError,
       exactSessionMeta,
       exactSessionControlRequests,
+      localSessionFolder,
       operatorProjectIsCurrent,
       inFlight,
       agentId,

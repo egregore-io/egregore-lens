@@ -69,6 +69,7 @@ import { buildComposerTelemetry } from "../telemetryBrief";
 import { usePermissionControls, type LateAnswerOffer } from "../permissionControls";
 import { usePeerLinkLookup } from "../linksApi";
 import { buildComposerWorkingDirectory } from "../composerWorkingDirectory";
+import { isLocalOperatorSession, localOperatorSessionFolder } from "../operatorSessionFolder";
 import { rosterFromCapturedSource } from "../conversationHeader";
 import { resolveSessionRuntimeMode } from "../sessionRuntimeMode";
 import { ThreadBrief } from "../threadBrief";
@@ -2631,6 +2632,24 @@ function makeLiveConversation(ui: NexusUi) {
       ? runtimeSnapshot.runtime.harness : snapshot.runtimesAuthoritative ? fleetRuntime?.harness : undefined;
     const claudeSession = mode === "session" && claudeRosterValid &&
       normalizeHarnessName(exactSessionHarness ?? laneMember?.agent) === "claude";
+    const operatorGateway = laneSession?.gatewayUrl ?? currentVisit.gateway;
+    const operatorNode = laneSession?.node || remoteNodeOf(laneMember) || undefined;
+    const operatorOwner = laneSession && operatorGateway ? { ...laneSession, gatewayUrl: operatorGateway, node: operatorNode } : null;
+    // A peer can supply an exact session identity for an explicitly linked
+    // local project, but never a local session folder. A peer without a node
+    // cannot be keyed distinctly from a local session.
+    const operatorRosterValid = Boolean(operatorGateway &&
+      !snapshot.gatewayOffline && !ui.store.replacingPublishedAuthority &&
+      snapshot.rosterEpoch === snapshot.sourceEpoch && rosterFromCapturedSource(snapshot, operatorGateway) &&
+      laneMember?.agentId === laneSession?.agentId && laneMember?.sessionId === laneSession?.sessionId &&
+      (!isRemoteSession || operatorNode) && !sessionUnretained);
+    const localOperatorScope = runtimeAuthorityValid && !sessionUnretained &&
+      isLocalOperatorSession(operatorOwner, laneMember);
+    const localSessionFolder = localOperatorScope
+      ? localOperatorSessionFolder(operatorOwner, laneMember, runtimeSnapshot
+        ? runtimeSnapshot.phase === "ready" && !runtimeSnapshot.closed ? runtimeSnapshot.runtime : undefined
+        : snapshot.runtimesAuthoritative ? fleetRuntime : undefined)
+      : undefined;
     const contractIdentity = useMemo(
       () =>
         conversationIdentity
@@ -2638,19 +2657,20 @@ function makeLiveConversation(ui: NexusUi) {
               ...conversationIdentity,
               sourceKey,
               sourceKeyNow: liveSourceKey,
-              ...(laneSession && sourceKey ? {
+              ...(laneSession && sourceKey && operatorGateway && operatorRosterValid ? {
                 operatorSession: {
                   kind: "linked" as const,
-                  gatewayUrl: laneSession.gatewayUrl ?? currentVisit.gateway ?? "",
+                  gatewayUrl: operatorGateway,
                   agentId: laneSession.agentId,
                   sessionId: laneSession.sessionId,
-                  ...(laneSession.node ? { node: laneSession.node } : {}),
+                  ...(operatorNode ? { node: operatorNode } : {}),
+                  ...(localSessionFolder ? { localSessionFolder } : {}),
                 },
-                ...(typeof params.projectId === "string" ? { projectId: params.projectId } : {}),
+                projectId: typeof params.projectId === "string" && params.projectId.trim() ? params.projectId : null,
               } : {}),
             }
           : conversationIdentity,
-      [conversationIdentity, currentVisit.gateway, laneSession, liveSourceKey, params.projectId, sourceKey],
+      [conversationIdentity, laneSession, liveSourceKey, localSessionFolder, operatorGateway, operatorNode, operatorRosterValid, params.projectId, sourceKey],
     );
     const queueSendNowGateway = sessionAuthority?.gatewayUrl ?? currentVisit.gateway;
     const queueSendNowBlocked = mode === "session"

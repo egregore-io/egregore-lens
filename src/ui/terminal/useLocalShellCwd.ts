@@ -48,7 +48,7 @@ export type LocalShellCwd =
   | Readonly<{ status: "ready"; cwd: string | null }>;
 
 export const LOCAL_SHELL_CWD_PENDING_REASON = "Finding the project folder…";
-export const LOCAL_SHELL_CWD_FAILED_REASON = "Could not read the project folder.";
+export const LOCAL_SHELL_CWD_FAILED_REASON = "Could not verify the project or session folder.";
 
 export type OperatorShellCwd =
   | Readonly<{ status: "pending" }>
@@ -56,9 +56,10 @@ export type OperatorShellCwd =
   | Readonly<{ status: "ready"; cwd: string | null; isCurrent(): boolean }>;
 
 type ShellCwdVisit = Readonly<{
-  projectId: string | null;
+  projectId: string | null | undefined;
   runtime: ReturnType<typeof useLensRuntimeOptional>;
   generation: number;
+  localSessionFolder: string | null;
 }>;
 
 const PENDING = Object.freeze({ status: "pending" as const });
@@ -88,21 +89,31 @@ export function useLocalShellCwdFor(
     : HOME, [result]);
 }
 
-/** Run cannot guess home when a source project has an unreadable folder. */
+/** The operator's session Shell can use a proved project folder or the
+ * exact local session folder. Undefined project scope means unproved,
+ * whereas null proves the session is not assigned to a project. */
 export function useOperatorShellCwd(
   layout: { state?: LayoutPort["state"] } | null,
   sourceProjectId?: string | null,
+  localSessionFolder?: string,
 ): OperatorShellCwd {
-  return useShellCwdFor(layout, sourceProjectId, true);
+  return useShellCwdFor(layout, sourceProjectId, true, localSessionFolder);
+}
+
+function provedLocalFolder(path: unknown): string | null {
+  return typeof path === "string" && path.startsWith("/") && !path.startsWith("//") &&
+    !/[\u0000-\u001f\u007f]/.test(path) ? path : null;
 }
 
 function useShellCwdFor(
   layout: { state?: LayoutPort["state"] } | null,
   sourceProjectId: string | null | undefined,
   requireProjectProof: boolean,
+  localSessionFolder?: string,
 ): OperatorShellCwd {
   const activeProjectId = useActiveShellProjectId(layout);
-  const projectId = sourceProjectId === undefined ? activeProjectId : sourceProjectId;
+  const projectId = sourceProjectId === undefined && !requireProjectProof ? activeProjectId : sourceProjectId;
+  const sessionFolder = provedLocalFolder(localSessionFolder);
   const runtime = useLensRuntimeOptional();
   // Bumped when the backend reports this project changed: the folder is read again, and the
   // shell's cwd is pending until that read settles (never a detached folder).
@@ -121,9 +132,10 @@ function useShellCwdFor(
     !previous ||
     previous.projectId !== projectId ||
     previous.runtime !== runtime ||
-    previous.generation !== generation
+    previous.generation !== generation ||
+    previous.localSessionFolder !== sessionFolder
   ) {
-    visitRef.current = { projectId, runtime, generation };
+    visitRef.current = { projectId, runtime, generation, localSessionFolder: sessionFolder };
   }
   const visit = visitRef.current!;
   const [resolved, setResolved] = useState<
@@ -164,8 +176,11 @@ function useShellCwdFor(
         }
         const resource = defaultCodingRepoResource(detail?.resources ?? []);
         const cwd = codingResourcePath(resource);
-        if (requireProjectProof && resource && !cwd) {
-          settle({ status: "failed" });
+        if (requireProjectProof) {
+          const provedCwd = resource
+            ? resource.project_id === visitProjectId ? provedLocalFolder(cwd) : null
+            : visit.localSessionFolder;
+          settle(provedCwd ? { status: "ready", cwd: provedCwd } : { status: "failed" });
           return;
         }
         settle({ status: "ready", cwd: cwd || null });
@@ -177,10 +192,15 @@ function useShellCwdFor(
   }, [isCurrent, requireProjectProof, visit]);
 
   return useMemo<OperatorShellCwd>(() => {
-    if (!visit.projectId) return { status: "ready", cwd: null, isCurrent };
+    if (!visit.projectId) {
+      if (!requireProjectProof) return { status: "ready", cwd: null, isCurrent };
+      return visit.projectId === null && visit.localSessionFolder
+        ? { status: "ready", cwd: visit.localSessionFolder, isCurrent }
+        : { status: "failed", retry };
+    }
     if (!visit.runtime) return { status: "failed", retry };
     if (resolved?.visit !== visit) return PENDING;
     if (resolved.result.status === "failed") return { status: "failed", retry };
     return { ...resolved.result, isCurrent };
-  }, [isCurrent, resolved, retry, visit]);
+  }, [isCurrent, requireProjectProof, resolved, retry, visit]);
 }

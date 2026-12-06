@@ -12,6 +12,7 @@ export function chatPortToContract(
     scope: ChatContract["core"]["identity"]["scope"];
     surfaceId?: string;
     chatBinding?: ChatContract["core"]["identity"]["chatBinding"];
+    localSessionFolder?: string;
   },
 ): ChatContract {
   return buildChatContract({
@@ -23,9 +24,17 @@ export function chatPortToContract(
           ? { chatBinding: options.chatBinding }
           : {}),
         sessionId: chat.sessionId,
-        ...(chat.sessionId ? { operatorSession: { kind: "native", sessionId: chat.sessionId } as const } : {}),
+        ...(chat.sessionId ? {
+          operatorSession: {
+            kind: "native",
+            sessionId: chat.sessionId,
+            ...(options.localSessionFolder ? { localSessionFolder: options.localSessionFolder } : {}),
+          } as const,
+        } : {}),
         surfaceId: options.surfaceId,
-        projectId: chat.activeSessionMeta?.project_id ?? null,
+        ...(chat.sessionId && chat.activeSessionMeta?.id === chat.sessionId
+          ? { projectId: chat.activeSessionMeta.project_id ?? null }
+          : {}),
       },
       transcript: {
         hydrationStatus: chat.chatHydrationStatus,

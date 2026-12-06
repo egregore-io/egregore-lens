@@ -63,6 +63,55 @@ function deferred<T>() {
 }
 
 describe("useEgregoreSessionChatPane", () => {
+  it("puts only the verified directory of this bound visit on the Shell identity", async () => {
+    type Details = Awaited<ReturnType<LensRuntimeContract["sessions"]["getDetails"]>>;
+    const lateA = deferred<Details>();
+    const wrongB = deferred<Details>();
+    const exactC = deferred<Details>();
+    const ids = ["bound-a", "bound-b", "bound-c"];
+    const list = vi.fn(async () => ({
+      current_session_id: null,
+      sessions: ids.map(id => ({
+        id, title: id, provider: "egregore", scaffolds: [], created_at: 0,
+        updated_at: 0, is_current: false, project_id: null,
+      })),
+    }));
+    const getDetails = vi.fn((id?: string | null) =>
+      id === "bound-a" ? lateA.promise : id === "bound-b" ? wrongB.promise : exactC.promise);
+    const runtime = createTestRuntime({
+      sessions: { list, getDetails } as unknown as LensRuntimeContract["sessions"],
+    });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <LensRuntimeProvider runtime={runtime}>{children}</LensRuntimeProvider>
+    );
+    const { result, rerender } = renderHook(
+      ({ sessionId }) => useEgregoreSessionChatPane({
+        binding: { resolverId: "egregore.session", target: { sessionId } },
+        paneId: "side",
+        title: "Side",
+      }),
+      { initialProps: { sessionId: "bound-a" }, wrapper },
+    );
+    await waitFor(() => expect(getDetails).toHaveBeenCalledWith("bound-a"));
+    rerender({ sessionId: "bound-b" });
+    await waitFor(() => expect(getDetails).toHaveBeenCalledWith("bound-b"));
+    await act(async () => {
+      lateA.resolve({ exists: true, session_id: "bound-a", directory: "/lens/sessions/bound-a" });
+      wrongB.resolve({ exists: true, session_id: "another", directory: "/lens/sessions/bound-b" });
+    });
+    expect(result.current.core.identity.operatorSession).toMatchObject({ kind: "native", sessionId: "bound-b" });
+    expect(result.current.core.identity.operatorSession?.localSessionFolder).toBeUndefined();
+    rerender({ sessionId: "bound-c" });
+    await waitFor(() => expect(getDetails).toHaveBeenCalledWith("bound-c"));
+    await act(async () => {
+      exactC.resolve({ exists: true, session_id: "bound-c", directory: "/lens/sessions/bound-c" });
+    });
+    expect(result.current.core.identity).toMatchObject({
+      projectId: null,
+      operatorSession: { kind: "native", sessionId: "bound-c", localSessionFolder: "/lens/sessions/bound-c" },
+    });
+  });
+
   it("submits to the bound session without relying on global selection", async () => {
     const sendMessage = vi.fn(async () => ({ task_id: "task-1" }));
     const runtime = createTestRuntime({

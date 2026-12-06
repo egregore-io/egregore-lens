@@ -13,6 +13,7 @@ import { createTestRuntime } from "@/runtime/implementations/testRuntime";
 import {
   addCommentRecipient,
   appendComment,
+  listCommentEntries,
   openCommentThread,
   type PersistedActionItem,
 } from "@/runtime/implementations/tauriDomains";
@@ -28,6 +29,7 @@ import { CommentThreads } from "./CommentThreads";
 import {
   MENTION_SAVE_ONLY,
   insertMention,
+  isMentioned,
   mentionQueryAt,
   mentionedIn,
   withoutMention,
@@ -133,6 +135,22 @@ describe("mention text helpers", () => {
     const candidates = [COORDINATOR, WORKER].map((t) => ({ key: t.linkId, label: t.label, seed: t.recipient.targetId, pm: false, projectId: "p1" }));
     expect(mentionedIn("cc @bravo and @triageX", candidates).map((c) => c.label)).toEqual(["bravo"]);
     expect(withoutMention("cc @bravo please", "bravo")).toBe("cc please");
+    expect(mentionedIn("cc @bravo@agent-box", candidates)).toEqual([]);
+    expect(withoutMention("cc @bravo@agent-box please", "bravo")).toBe("cc @bravo@agent-box please");
+  });
+
+  it("distinguishes a sentence-ending local mention from the prefix of a qualified dotted name", () => {
+    const candidates = [WORKER, agent("bravo.ops")].map((t) => ({
+      key: t.linkId, label: t.label, seed: t.recipient.targetId, pm: false, projectId: "p1",
+    }));
+    expect(isMentioned("ping @bravo.", "bravo")).toBe(true);
+    expect(mentionedIn("ping @bravo.", candidates).map((candidate) => candidate.label)).toEqual(["bravo"]);
+    expect(withoutMention("ping @bravo.", "bravo")).toBe("ping .");
+    const qualified = "ping @bravo.ops@agent-box";
+    expect(isMentioned(qualified, "bravo")).toBe(false);
+    expect(mentionedIn(qualified, candidates)).toEqual([]);
+    expect(withoutMention(qualified, "bravo")).toBe(qualified);
+    expect(withoutMention(`${qualified} and @bravo.`, "bravo")).toBe(`${qualified} and .`);
   });
 });
 
@@ -214,7 +232,46 @@ describe("a mention never notifies on its own (ruling 4)", () => {
     expect(screen.queryByRole("group", { name: "Mentions" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Send to bravo" })).toBeNull();
   });
-  it("a recipient ticked by hand stays in Send to when its mention is edited out", async () => {
+  it("qualifying a picked local mention drops the mention-only local recipient", async () => {
+    await savedThread(COORDINATOR, WORKER);
+    card(delivery());
+    const field = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Comment on TH-1" });
+    type(field, "ping @bo");
+    fireEvent.keyDown(field, { key: "Enter" });
+    expect(screen.getByRole("button", { name: "Send to bravo" })).toBeTruthy();
+    type(field, "ping @bravo@agent-box");
+    expect(screen.queryByRole("group", { name: "Mentions" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Send to bravo" })).toBeNull();
+  });
+
+  it("sends a qualified dotted mention only to the independently selected recipient and preserves its text", async () => {
+    const thread = await savedThread(COORDINATOR, WORKER);
+    const host = delivery();
+    card(host);
+    const field = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Comment on TH-1" });
+    type(field, "ping @bo");
+    fireEvent.keyDown(field, { key: "Enter" });
+    expect(field.value).toBe("ping @bravo ");
+    expect(screen.getByRole("button", { name: "Send to bravo" })).toBeTruthy();
+
+    const body = "ping @bravo.ops@agent-box";
+    type(field, body);
+    expect(screen.queryByRole("group", { name: "Mentions" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Send to bravo" })).toBeNull();
+    await nextFrame();
+    fireEvent.click(screen.getByRole("button", { name: /^Change recipient/ }));
+    await tick("triage");
+    fireEvent.click(screen.getByRole("button", { name: "Send to triage" }));
+
+    await waitFor(() => expect(host.send).toHaveBeenCalledTimes(1));
+    await flush();
+    expect(host.send.mock.calls.map(([target]) => target.linkId)).toEqual([COORDINATOR.linkId]);
+    const stored = (await listCommentEntries(thread.id)).entries.find((entry) => entry.body === body);
+    expect(stored?.body).toBe(body);
+    expect(stored?.recipients.map((snapshot) => snapshot.recipient)).toEqual([identity(COORDINATOR)]);
+  });
+
+  it("a recipient ticked by hand stays in Send to when its mention is changed to a qualified peer", async () => {
     await savedThread(COORDINATOR, WORKER);
     card(delivery());
     const field = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Comment on TH-1" });
@@ -223,7 +280,8 @@ describe("a mention never notifies on its own (ruling 4)", () => {
     await tick("bravo");
     type(field, "ping @bo");
     fireEvent.keyDown(field, { key: "Enter" });
-    type(field, "No ping needed");
+    type(field, "ping @bravo.ops@agent-box");
+    expect(screen.queryByRole("group", { name: "Mentions" })).toBeNull();
     expect(screen.getByRole("button", { name: "Send to bravo" })).toBeTruthy();
   });
 

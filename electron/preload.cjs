@@ -72,6 +72,23 @@ contextBridge.exposeInMainWorld("lensElectron", {
   captureReviewHtml(input) {
     return ipcRenderer.invoke("lens:capture-review-html", input);
   },
+  captureReviewSnapshot(bounds) {
+    return ipcRenderer.invoke("lens:capture-review-snapshot", bounds);
+  },
+  mockupOpen(input) {
+    return ipcRenderer.invoke("lens:mockup-open", input || {});
+  },
+  mockupClose(token) {
+    return ipcRenderer.invoke("lens:mockup-close", token);
+  },
+  mockupPick(input) {
+    return ipcRenderer.invoke("lens:mockup-pick", input || {});
+  },
+  onMockupReport(callback) {
+    const wrapped = (_event, report) => callback(report);
+    ipcRenderer.on("lens:mockup-report", wrapped);
+    return () => ipcRenderer.removeListener("lens:mockup-report", wrapped);
+  },
   exportSlidesPdf(input) {
     return ipcRenderer.invoke("lens:export-slides-pdf", input || {});
   },
@@ -124,16 +141,29 @@ contextBridge.exposeInMainWorld("lensElectron", {
   terminalClose(endpointId) {
     return ipcRenderer.invoke("lens:terminal-close", endpointId);
   },
-  terminalApproveRun(input) {
+  terminalPrepareSessionShell(input) {
     const request = input || {};
-    return ipcRenderer.invoke("lens:terminal-approve-run", {
+    return ipcRenderer.invoke("lens:terminal-prepare-session-shell", {
+      endpointId: request.endpointId,
+      cwd: request.cwd,
+    });
+  },
+  terminalFinishSessionShell(input) {
+    const request = input || {};
+    return ipcRenderer.invoke("lens:terminal-finish-session-shell", {
+      endpointId: request.endpointId,
+      preparationId: request.preparationId,
+      accept: request.accept,
+    });
+  },
+  terminalRunBlock(input) {
+    const request = input || {};
+    return ipcRenderer.invoke("lens:terminal-run-block", {
       command: request.command,
       language: request.language,
       endpointId: request.endpointId,
+      attachId: request.attachId,
     });
-  },
-  terminalStageRun(approvalId) {
-    return ipcRenderer.invoke("lens:terminal-stage-run", approvalId);
   },
   browserResolveGuest(input) {
     return ipcRenderer.invoke("lens:browser-resolve-guest", input || {});

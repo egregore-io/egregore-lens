@@ -1,8 +1,11 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { PDFDocument, StandardFonts } from "@cantoo/pdf-lib";
-import type { CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
+import type { CommentDelivery, CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
+import { fileOwnerRecipient, type CommentDeliveryBatchView, type CommentRecipientView } from "@/ports/comments/CommentsPort";
 import type {
   ReviewFile,
   ReviewMark,
@@ -16,17 +19,22 @@ import { FileViewer } from "../FileViewer";
 import type { StandaloneFileAgent } from "../useFileReaderComments";
 import { sha256Hex } from "./pdfSha256";
 
+const pdfStyles = readFileSync(resolve(__dirname, "./PdfEditor.css"), "utf8");
+
 const mocks = vi.hoisted(() => ({
   sendReviewNote: vi.fn(),
+  projectDeliveryFor: vi.fn<(_projectId: string | null) => CommentDelivery | null | undefined>(),
   port: {
     subscribe: vi.fn(() => () => {}),
     appendComment: vi.fn(),
     closeThread: vi.fn(),
     reopenThread: vi.fn(),
-    listRecipients: vi.fn(async () => []),
+    listRecipients: vi.fn(async (_threadId: string): Promise<CommentRecipientView[]> => []),
     addRecipient: vi.fn(),
     admitForDelivery: vi.fn(),
     recordReceipt: vi.fn(),
+    prepareDeliveryBatch: vi.fn(),
+    recordBatchReceipt: vi.fn(),
   },
   targets: [
     {
@@ -49,7 +57,7 @@ vi.mock("@/ports/comments/runtimeCommentsPort", () => ({
 }));
 
 vi.mock("@/stores/extensions/commentDelivery", () => ({
-  useProjectCommentDelivery: () => ({
+  useProjectCommentDelivery: ({ projectId }: { projectId: string | null }) => mocks.projectDeliveryFor(projectId) ?? ({
     projectManagerLinkId: "link-triage",
     targets: mocks.targets,
     loading: false,
@@ -209,6 +217,7 @@ function makeSuggestion(overrides: Partial<ReviewSuggestion> = {}): ReviewSugges
 async function createUnifiedHarness(options: {
   initialPages?: number;
   projectId?: string | null;
+  activeProjectId?: string | null;
   suggestions?: ReviewSuggestion[];
   failNextSave?: boolean;
   failNextRecordSave?: boolean;
@@ -287,7 +296,9 @@ async function createUnifiedHarness(options: {
     content: vi.fn(async (_p: string, ver: number) => ({
       data_url: bytesToDataUrl(versionBytes.get(ver) ?? diskBytes),
     })),
-    note: vi.fn(async (input: { page: number; rect: [number, number, number, number]; quote?: string; body: string }) => {
+    note: vi.fn(async (input: {
+      page: number; rect: [number, number, number, number]; quote?: string; body: string; project_id?: string;
+    }) => {
       callOrder.push("review.note");
       const id = `th-${nextThreadSeq++}`;
       marks.push({
@@ -309,7 +320,7 @@ async function createUnifiedHarness(options: {
           subject_key: path,
           subject: { kind: "file_mark" } as unknown as ReviewMark["thread"]["subject"],
           subject_ref: null,
-          project_id: projectId,
+          project_id: input.project_id ?? projectId,
           title: null,
           state: "open",
           entry_count: 1,
@@ -510,8 +521,7 @@ async function createUnifiedHarness(options: {
     },
   });
 
-  const renderViewer = (standaloneAgent?: StandaloneFileAgent | null) =>
-    render(
+  const viewerWithOwner = (standaloneAgent?: StandaloneFileAgent | null) => (
       <LensRuntimeProvider runtime={runtime}>
         <FileViewer
           file={{
@@ -524,7 +534,7 @@ async function createUnifiedHarness(options: {
             binary: true,
           }}
           projectRoot="/repo"
-          projectId="proj-1"
+          projectId={options.activeProjectId === undefined ? "proj-1" : options.activeProjectId}
           standaloneAgent={standaloneAgent}
           openPaths={[path]}
           activePath={path}
@@ -539,8 +549,13 @@ async function createUnifiedHarness(options: {
           fileEditOwner="pane-unified-1"
           renderReview={() => <div data-testid="legacy-review-host" />}
         />
-      </LensRuntimeProvider>,
-    );
+      </LensRuntimeProvider>
+  );
+
+  const renderViewer = (standaloneAgent?: StandaloneFileAgent | null) => {
+    const mounted = render(viewerWithOwner(standaloneAgent));
+    return { ...mounted, rerenderOwner: (state: StandaloneFileAgent | null) => mounted.rerender(viewerWithOwner(state)) };
+  };
 
   return {
     path,
@@ -564,6 +579,8 @@ async function createUnifiedHarness(options: {
 describe("Unified PDF Editor mounted suite", () => {
   beforeEach(() => {
     mocks.sendReviewNote.mockReset();
+    mocks.projectDeliveryFor.mockReset();
+    mocks.port.listRecipients.mockReset();
     mocks.port.appendComment.mockReset();
     mocks.port.closeThread.mockReset();
     mocks.port.reopenThread.mockReset();
@@ -573,6 +590,184 @@ describe("Unified PDF Editor mounted suite", () => {
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
+  });
+
+  describe("marked PDF snapshot delivery", () => {
+    const sha256 = "a".repeat(64);
+    const image = `/lens/review-snapshots/${sha256}.png`;
+    const target = (label: string): CommentDeliveryTarget => {
+      const direct = { providerId: "lens.nexus", gatewayUrl: "http://127.0.0.1:4123", agentId: label.toLowerCase(), node: null };
+      return { linkId: label, label, state: "online", recipient: fileOwnerRecipient(direct), direct };
+    };
+    const original = target("Owner A");
+    const replacement = target("Owner B");
+    const batchFor = (path: string): CommentDeliveryBatchView => ({
+      id: "saved-batch", path, recipient: original.recipient, recipientLabel: original.label,
+      messageBody: `Frozen note body\n\nAttachments:\n- Review snapshot: ${image}\n  thumbnail: ${image}`,
+      idempotencyKey: "lens-comment-review-batch:original", state: "pending", providerId: null,
+      messageId: null, detail: "", members: [{ ordinal: 1, threadId: "th-1", entryId: "ent-th-1-1", entryRecipientId: "snapshot-a" }],
+      createdAt: 1, updatedAt: 1,
+    });
+    const routeFor = (...targets: CommentDeliveryTarget[]): CommentDelivery => ({
+      targets, projectManagerLinkId: null, assigneeLinkId: null, unavailableReason: null,
+      send: vi.fn(async () => ({ status: "accepted" as const, providerId: "lens.nexus", messageId: "message-a" })),
+    });
+    const ownerState = (path: string, delivery: CommentDelivery, target: CommentDeliveryTarget | null): StandaloneFileAgent => ({
+      path, delivery, target, saving: false, selectOwner: vi.fn(),
+    });
+    const awaitingCapture = () => {
+      let finish!: () => void;
+      const promise = new Promise<{ sha256: string }>((resolve) => { finish = () => resolve({ sha256 }); });
+      const capture = vi.fn(() => promise);
+      vi.stubGlobal("lensElectron", { captureReviewSnapshot: capture });
+      return { capture, finish };
+    };
+
+    beforeEach(() => {
+      mocks.port.admitForDelivery.mockReset();
+      mocks.port.prepareDeliveryBatch.mockReset();
+      mocks.port.recordBatchReceipt.mockReset();
+      vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({} as CanvasRenderingContext2D);
+    });
+
+    afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+    async function bindGeometry(container: HTMLElement) {
+      const stage = container.querySelector<HTMLElement>(".pdf-stage")!;
+      const root = container.querySelector<HTMLElement>(".pdf-editor-root")!;
+      await waitFor(() => expect(stage.querySelectorAll("[data-pdf-capture-ready=true]").length).toBeGreaterThan(0));
+      vi.spyOn(document.documentElement, "clientWidth", "get").mockReturnValue(800);
+      vi.spyOn(document.documentElement, "clientHeight", "get").mockReturnValue(700);
+      vi.spyOn(stage, "getBoundingClientRect").mockReturnValue(new DOMRect(10, 50, 540, 500));
+      stage.querySelectorAll<HTMLElement>("[data-pdf-page-id]").forEach((page, index) => {
+        vi.spyOn(page, "getBoundingClientRect").mockImplementation(() => new DOMRect(
+          30 - stage.scrollLeft, 60 + index * 510 - stage.scrollTop, Math.min(500, parseFloat(page.style.width)), 460,
+        ));
+        for (const pin of page.querySelectorAll<HTMLElement>("[data-pdf-mark-pin]")) {
+          vi.spyOn(pin, "getBoundingClientRect").mockImplementation(() => {
+            const { x, y } = page.getBoundingClientRect();
+            return new DOMRect(x + 36, y + 48, 18, 18);
+          });
+        }
+      });
+      return { root, stage };
+    }
+
+    it.each(["scroll and return", "zoom", "open History"])("discards a native screenshot if the user changes %s while capture is pending", async (change) => {
+      const h = await createUnifiedHarness({ projectId: null, initialPages: 2 });
+      await h.reviewApi.note({ page: 1, rect: [0.2, 0.2, 0.3, 0.08], body: "First marked page" });
+      await h.reviewApi.note({ page: 2, rect: [0.2, 0.2, 0.3, 0.08], body: "Another marked page" });
+      const delivery = routeFor(original);
+      const { container } = h.renderViewer(ownerState(h.path, delivery, original));
+      await screen.findByRole("button", { name: "Comment thread 2" });
+      const { root, stage } = await bindGeometry(container);
+      const { capture, finish } = awaitingCapture();
+      fireEvent.click(screen.getByRole("button", { name: "Send marked pages" }));
+      await waitFor(() => expect(capture).toHaveBeenCalledExactlyOnceWith({ x: 30, y: 60, width: 500, height: 460 }));
+      expect(root.hasAttribute("data-review-snapshot-capturing")).toBe(true);
+
+      if (change === "scroll and return") {
+        stage.scrollTop = 510;
+        fireEvent.scroll(stage);
+        stage.scrollTop = 0;
+        fireEvent.scroll(stage);
+      } else if (change === "zoom") {
+        fireEvent.click(within(screen.getByRole("group", { name: "PDF zoom" })).getByRole("button", { name: "125%" }));
+        await waitFor(() => expect(stage.querySelector<HTMLElement>("[data-pdf-page-id]")?.style.width).toBe("840px"));
+      } else {
+        fireEvent.click(screen.getByRole("button", { name: /^History/ }));
+        expect(screen.getByRole("complementary", { name: "History and unified undo" })).toBeTruthy();
+      }
+      await act(async () => finish());
+
+      expect(await screen.findByText("The marked PDF viewport changed during capture. Try again.")).toBeTruthy();
+      expect(root.hasAttribute("data-review-snapshot-capturing")).toBe(false);
+      expect(h.reviewApi.sendEntry).not.toHaveBeenCalled();
+      expect(mocks.port.admitForDelivery).not.toHaveBeenCalled();
+      expect(mocks.port.prepareDeliveryBatch).not.toHaveBeenCalled();
+      expect(delivery.send).not.toHaveBeenCalled();
+    });
+
+    it("masks live deletion controls and an open History drawer but preserves actual markup and pins during native capture", async () => {
+      const h = await createUnifiedHarness({ projectId: null });
+      await h.reviewApi.note({ page: 1, rect: [0.2, 0.2, 0.3, 0.08], body: "Mark the text" });
+      const delivery = routeFor(original);
+      const { container } = h.renderViewer(ownerState(h.path, delivery, original));
+      await screen.findByRole("button", { name: "Comment thread 1" });
+      const { root, stage } = await bindGeometry(container);
+      const overlay = stage.querySelector<HTMLElement>(".pdf-overlay-layer")!;
+      for (const tool of ["Highlight", "Draw"]) {
+        fireEvent.click(screen.getByRole("button", { name: tool }));
+        fireEvent.pointerDown(overlay, { button: 0, clientX: 90, clientY: 110 });
+        fireEvent.pointerMove(overlay, { button: 0, clientX: 300, clientY: 160 });
+        fireEvent.pointerUp(overlay, { button: 0, clientX: 300, clientY: 160 });
+        await waitFor(() => expect(stage.querySelector(tool === "Highlight" ? ".pdf-atlas-highlight" : ".pdf-draw-path:not(.is-live)")).toBeTruthy());
+      }
+      fireEvent.click(screen.getByRole("button", { name: /^History/ }));
+      const cover = root.querySelector(".pdf-history-backdrop")!;
+      const drawer = screen.getByRole("complementary", { name: "History and unified undo" });
+      const remove = screen.getByRole("button", { name: "Remove highlight" });
+      const content = Array.from(stage.querySelectorAll(".pdf-atlas-highlight,.pdf-draw-path:not(.is-live),.pdf-mark-pin"));
+      expect(content).toHaveLength(3);
+      // jsdom doesn't lay out container queries. Apply the production capture
+      // rule itself to the actual mounted controls while native capture waits.
+      const captureRule = pdfStyles.match(/\.pdf-editor-root\[data-review-snapshot-capturing\] :is\([\s\S]*?\)\s*\{[^}]+\}/)?.[0];
+      expect(captureRule).toBeTruthy();
+      const style = document.createElement("style");
+      style.textContent = captureRule!;
+      root.append(style);
+      const chrome = [cover, drawer, remove];
+      expect(chrome.map((element) => getComputedStyle(element).visibility)).toEqual(["visible", "visible", "visible"]);
+      const batch = batchFor(h.path);
+      mocks.port.admitForDelivery.mockResolvedValue({ recipients: [{ snapshotId: "snapshot-a", recipient: original.recipient }] });
+      mocks.port.prepareDeliveryBatch.mockResolvedValue({ batch, replayed: false });
+      mocks.port.recordBatchReceipt.mockResolvedValue(batch);
+      const { capture, finish } = awaitingCapture();
+      fireEvent.click(screen.getByRole("button", { name: "Send marked pages" }));
+      await waitFor(() => expect(capture).toHaveBeenCalledOnce());
+      expect(chrome.map((element) => getComputedStyle(element).visibility)).toEqual(["hidden", "hidden", "hidden"]);
+      expect(content.map((element) => getComputedStyle(element).visibility)).toEqual(["visible", "visible", "visible"]);
+      await act(async () => finish());
+      expect(await screen.findByText("Sent the marked PDF screenshot.")).toBeTruthy();
+      expect(getComputedStyle(drawer).visibility).toBe("visible");
+      expect(delivery.send).toHaveBeenCalledExactlyOnceWith(original, { text: batch.messageBody, key: batch.idempotencyKey });
+    });
+
+    it.each([replacement, null])("retries frozen Owner A without recapture after the current owner becomes $label", async (current) => {
+      const h = await createUnifiedHarness({ projectId: null });
+      const saved = await h.reviewApi.note({ page: 1, rect: [0.2, 0.2, 0.3, 0.08], body: "Frozen note body" });
+      const { kind, source, targetId } = original.recipient;
+      saved.marks[0].entries[0].recipients = [{
+        id: "snapshot-a", link_id: original.linkId, thread_recipient_id: null,
+        recipient: { project_id: "", kind, source, target_id: targetId },
+        agent_id: null, session_id: null, admitted_at: 1, delivery: null,
+      }];
+      await h.reviewApi.note({ page: 1, rect: [0.2, 0.6, 0.3, 0.08], body: "Fresh unsent comment" });
+      const batch = batchFor(h.path);
+      mocks.port.prepareDeliveryBatch.mockResolvedValue({ batch, replayed: true });
+      mocks.port.recordBatchReceipt.mockResolvedValue(batch);
+      const { capture } = awaitingCapture();
+      const resolveFileOwnerRetry = vi.fn(() => original);
+      const home = { ...routeFor(original), resolveFileOwnerRetry };
+      const reassigned = { ...routeFor(...(current ? [current] : [])), resolveFileOwnerRetry };
+      const { rerenderOwner } = h.renderViewer(ownerState(h.path, home, original));
+      await screen.findByRole("button", { name: "Retry saved send to Owner A" });
+      rerenderOwner(ownerState(h.path, reassigned, current));
+      expect(Boolean(screen.queryByRole("button", { name: "Send marked pages" }))).toBe(Boolean(current));
+      fireEvent.click(screen.getByRole("button", { name: "Retry saved send to Owner A" }));
+
+      expect(await screen.findByText("Saved marked PDF send confirmed. New comments were not sent.")).toBeTruthy();
+      expect(resolveFileOwnerRetry).toHaveBeenCalledWith(original.recipient);
+      expect(mocks.port.prepareDeliveryBatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        recipient: original.recipient, replayOnly: true, reviewSnapshot: { sha256: null },
+        members: [{ threadId: "th-1", entryId: "ent-th-1-1", entryRecipientId: "snapshot-a" }],
+      }));
+      expect(reassigned.send).toHaveBeenCalledExactlyOnceWith(original, { text: batch.messageBody, key: batch.idempotencyKey });
+      expect(home.send).not.toHaveBeenCalled();
+      expect(capture).not.toHaveBeenCalled();
+      expect(h.reviewApi.sendEntry).not.toHaveBeenCalled();
+      expect(mocks.port.admitForDelivery).not.toHaveBeenCalled();
+    });
   });
 
   it("1. renders ONE unified surface on open with zero Review file toggle, zero Read/Edit wall, manual tools, History, and ambient AI bar", async () => {
@@ -709,6 +904,94 @@ describe("Unified PDF Editor mounted suite", () => {
     await waitFor(() => expect(mocks.sendReviewNote).toHaveBeenCalledTimes(1));
     expect(mocks.sendReviewNote.mock.calls[0][2]).toEqual(target);
     expect(h.reviewApi.note.mock.calls[0][0]).not.toHaveProperty("project_id");
+  });
+
+  it("keeps a historical project pin's exact audience while new standalone notes use the file owner", async () => {
+    const h = await createUnifiedHarness({ projectId: null, activeProjectId: "different-project" });
+    const owner: CommentDeliveryTarget = {
+      linkId: "standalone-owner",
+      label: "Box@peer",
+      recipient: { projectId: "", kind: "fixture-direct", source: "nexus", targetId: "peer-owner" },
+      direct: { providerId: "lens.nexus", gatewayUrl: "https://nexus.test", agentId: "peer-owner", node: "peer" },
+      state: "online",
+    };
+    const legacy: CommentDeliveryTarget = {
+      linkId: "exact-legacy-link",
+      label: "Original agent",
+      recipient: { projectId: "old-project", kind: "nexus_agent", source: "https://nexus.test", targetId: "original" },
+      state: "online",
+    };
+    const projectManager: CommentDeliveryTarget = {
+      ...legacy, linkId: "legacy-pm", label: "Unrelated manager",
+      recipient: { ...legacy.recipient, targetId: "different-agent" },
+    };
+    const archived = await h.reviewApi.note({
+      page: 1, rect: [0.2, 0.2, 0.3, 0.08], body: "Original project note", project_id: "old-project",
+    });
+    const history = archived.marks[0].entries[0];
+    history.recipients = [{
+      id: "historical-snapshot",
+      thread_recipient_id: "exact-membership",
+      link_id: legacy.linkId,
+      recipient: { project_id: "old-project", kind: legacy.recipient.kind,
+        source: legacy.recipient.source, target_id: legacy.recipient.targetId },
+      agent_id: null, session_id: null, admitted_at: 1, delivery: null,
+    }];
+    const row: CommentRecipientView = { ...legacy.recipient, id: "exact-membership", label: legacy.label, removed: false };
+    mocks.port.listRecipients.mockResolvedValue([row]);
+    const legacyDelivery: CommentDelivery = {
+      targets: [projectManager, legacy],
+      projectManagerLinkId: projectManager.linkId,
+      assigneeLinkId: null,
+      unavailableReason: null,
+      send: vi.fn(),
+    };
+    mocks.projectDeliveryFor.mockImplementation((projectId) => projectId === "old-project" ? legacyDelivery : undefined);
+    const ownerDelivery: CommentDelivery = {
+      targets: [owner], projectManagerLinkId: null, assigneeLinkId: null,
+      unavailableReason: null, send: vi.fn(),
+    };
+    const selectOwner = vi.fn();
+    h.renderViewer({ path: h.path, delivery: ownerDelivery, target: owner, saving: false, selectOwner });
+    fireEvent.click(await screen.findByRole("button", { name: "Comment thread 1" }));
+    const pin = await screen.findByRole("dialog", { name: "Comment thread 1" });
+    await waitFor(() => expect(within(pin).getByRole<HTMLSelectElement>(
+      "combobox", { name: "Agent recipient for comment reply" },
+    ).value).toBe(legacy.linkId));
+    expect(within(pin).getAllByRole("option").map((option) => option.textContent)).toEqual(["@Original agent"]);
+    fireEvent.click(within(pin).getByRole("checkbox", { name: "Send to" }));
+    fireEvent.change(within(pin).getByLabelText("Reply to comment thread"), { target: { value: "@Box reply to the original agent" } });
+    fireEvent.click(within(pin).getByRole("button", { name: "Send reply to agent" }));
+    await waitFor(() => expect(mocks.sendReviewNote).toHaveBeenCalledTimes(1));
+    expect(mocks.port.appendComment).toHaveBeenCalledWith("th-1", "@Box reply to the original agent");
+    expect(mocks.sendReviewNote).toHaveBeenNthCalledWith(1, mocks.port, legacyDelivery, legacy,
+      { threadId: "th-1", entryId: "ent-th-1-2" }, [],
+      { recipientId: "exact-membership", membership: { active: ["exact-membership"], removed: [] } },
+    );
+    expect(mocks.projectDeliveryFor).not.toHaveBeenCalledWith("different-project");
+
+    const editor = screen.getByRole("textbox", { name: "Ask AI about this PDF" });
+    fireEvent.change(editor, { target: { value: "New document edit" } });
+    fireEvent.submit(editor.closest("form")!);
+    await waitFor(() => expect(mocks.sendReviewNote).toHaveBeenCalledTimes(2));
+    expect(mocks.sendReviewNote).toHaveBeenNthCalledWith(2, mocks.port, ownerDelivery, owner,
+      { threadId: "th-2", entryId: "ent-th-2-1" }, []);
+    expect(h.reviewApi.note.mock.calls.at(-1)?.[0]).not.toHaveProperty("project_id");
+    expect(await screen.findByRole("button", { name: "Comment thread 2" })).toBeTruthy();
+    expect(selectOwner).not.toHaveBeenCalled();
+
+    // Simulate membership removal since the pane's last read. The stale
+    // displayed button must not save a dirty file or append a new reply.
+    mocks.port.listRecipients.mockResolvedValue([{ ...row, removed: true }]);
+    fireEvent.click(screen.getByRole("button", { name: "Insert blank page" }));
+    await waitFor(() => expect(screen.getByText("Pages · 2")).toBeTruthy());
+    const oldPin = screen.getByRole("dialog", { name: "Comment thread 1" });
+    fireEvent.change(within(oldPin).getByLabelText("Reply to comment thread"), { target: { value: "Do not save this reply" } });
+    fireEvent.click(within(oldPin).getByRole("button", { name: "Send reply to agent" }));
+    await waitFor(() => expect(within(oldPin).getByText("This note’s linked recipient is unavailable.")).toBeTruthy());
+    expect(mocks.port.appendComment).toHaveBeenCalledTimes(1);
+    expect(h.saveBinaryFileEdit).not.toHaveBeenCalled();
+    expect(mocks.sendReviewNote).toHaveBeenCalledTimes(2);
   });
 
   it("3. renders tracked suggestions, interleaves Accept/Reject with manual edits in the SAME Undo/Redo stack (Cmd+Z / Shift+Cmd+Z), and syncs SQLite", async () => {

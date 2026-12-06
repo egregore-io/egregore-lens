@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import type { CommentMentionControl } from "@/ui/features/comments/CommentMentions";
 
 export interface ReviewAnchor {
   page: number;
@@ -20,6 +21,7 @@ export interface ReviewTextEdit {
 
 export interface ReviewEntry {
   author: string;
+  authorType?: "user" | "agent";
   body: string;
   time: string;
 }
@@ -68,10 +70,23 @@ export interface ReviewLayerProps {
   versions: ReviewVersion[];
   version: number;
   notes: ReviewNote[];
+  tool?: "note" | "edit";
+  onToolChange?: (tool: "note" | "edit") => void;
+  toolInactive?: boolean;
   recipientLabel?: string;
   recipientPicker?: ReactNode;
   onEditingVersion?: (version: number | null) => void;
+  onActiveNoteChange?: (id: string | null) => void;
   deliveryDisabledReason?: string;
+  hideToolbar?: boolean;
+  zoom?: number;
+  onZoomChange?: (zoom: number) => void;
+  notesLayout?: "rail" | "floating";
+  notesOpen?: boolean;
+  onNotesOpenChange?: (open: boolean) => void;
+  hideFloatingCardWhenNotesOpen?: boolean;
+  mentions?: CommentMentionControl | null;
+  mentionHint?: string;
   renderCanvas: (props: ReviewCanvasRenderProps) => ReactNode;
   onVersionChange: (version: number) => void;
   onCreateNote: (anchor: ReviewAnchor, body: string) => Promise<string>;

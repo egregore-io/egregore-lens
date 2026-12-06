@@ -2,40 +2,11 @@ const { createHash, randomUUID } = require("node:crypto");
 const fs = require("node:fs/promises");
 const path = require("node:path");
 const { BaseWindow, WebContentsView, session } = require("electron");
+const { contentTypes, policy, inside } = require("./reviewHtmlPolicy.cjs");
 
 const origin = "https://lens-review.invalid";
 const width = 1200;
 const height = 760;
-const contentTypes = {
-  ".css": "text/css",
-  ".js": "text/javascript",
-  ".mjs": "text/javascript",
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".webp": "image/webp",
-  ".gif": "image/gif",
-  ".svg": "image/svg+xml",
-  ".avif": "image/avif",
-  ".woff": "font/woff",
-  ".woff2": "font/woff2",
-  ".ttf": "font/ttf",
-  ".otf": "font/otf",
-};
-const policy =
-  "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:; connect-src 'none'; frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'";
-
-function inside(root, candidate) {
-  const relative = path.relative(root, candidate);
-  return (
-    relative &&
-    !relative.startsWith(".." + path.sep) &&
-    relative !== ".." &&
-    !path.isAbsolute(relative) &&
-    relative.split(path.sep).every((segment) => !segment.startsWith("."))
-  );
-}
-
 // Runs in an isolated world of the disposable page. Only geometry, strings and a screenshot leave it.
 async function measureReviewDocument() {
   await document.fonts.ready;

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type * as pdfjs from "pdfjs-dist/legacy/build/pdf.mjs";
 import type { ReviewMark, ReviewSuggestion } from "@/runtime/types/reviews";
 import type { ReviewAnchor } from "../review/reviewTypes";
@@ -290,6 +290,10 @@ export function PdfPageSheet({
     shiftKey?: boolean;
   } | null>(null);
   const [liveStroke, setLiveStroke] = useState<PdfPoint[] | null>(null);
+  // A new scale, rotation, or backing document is unready immediately, even
+  // before the render effect starts replacing the previous canvas pixels.
+  const renderStamp = useMemo(() => ({}), [pdfDoc, item.origin, item.sourceIndex, item.rotationDelta, zoomWidthPx, formFieldsByName]);
+  const [renderedStamp, setRenderedStamp] = useState<object | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -299,6 +303,7 @@ export function PdfPageSheet({
       const ratio = portrait ? 792 / 612 : 612 / 792;
       setDims({ width: zoomWidthPx, height: Math.round(zoomWidthPx * ratio) });
       setWidgets([]);
+      setRenderedStamp(renderStamp);
       return;
     }
     if (!canvas || !pdfDoc) return;
@@ -412,6 +417,7 @@ export function PdfPageSheet({
         if (typeof page.cleanup === "function") {
           page.cleanup();
         }
+        if (!cancelled && ctx) setRenderedStamp(renderStamp);
       })
       .catch(() => {
         // Ignore aborted renders during rapid zoom/page switching.
@@ -421,7 +427,7 @@ export function PdfPageSheet({
       cancelled = true;
       renderTask?.cancel();
     };
-  }, [pdfDoc, item.origin, item.sourceIndex, item.rotationDelta, zoomWidthPx, formFieldsByName]);
+  }, [pdfDoc, item.origin, item.sourceIndex, item.rotationDelta, zoomWidthPx, formFieldsByName, renderStamp]);
 
   const normPoint = (event: React.PointerEvent<HTMLDivElement>): PdfPoint => {
     const rect = sheetRef.current?.getBoundingClientRect();
@@ -657,6 +663,7 @@ export function PdfPageSheet({
       data-pdf-page-id={item.id}
       data-pdf-page-number={displayNumber}
       data-pdf-rotation={item.rotationDelta}
+      data-pdf-capture-ready={renderedStamp === renderStamp}
       role="document"
       style={{ width: `${dims.width}px`, height: `${dims.height}px` }}
       onClick={onSelectPage}
@@ -702,7 +709,7 @@ export function PdfPageSheet({
           ))}
           {liveStroke ? (
             <polyline
-              className="pdf-draw-path"
+              className="pdf-draw-path is-live"
               strokeWidth={3}
               points={liveStroke.map((p) => `${(p.x * 1000).toFixed(1)},${(p.y * 1000).toFixed(1)}`).join(" ")}
             />
@@ -735,11 +742,11 @@ export function PdfPageSheet({
         {dragBox ? (
           <div
             className={
-              activeTool === "whiteout"
+              `pdf-live-drag-box ${activeTool === "whiteout"
                 ? "pdf-ann-whiteout"
                 : activeTool === "select" || activeTool === "comment"
                   ? "pdf-select-region"
-                  : `pdf-ann-highlight is-${highlightSwatch}`
+                  : `pdf-ann-highlight is-${highlightSwatch}`}`
             }
             style={{
               left: `${Math.min(dragBox.x1, dragBox.x2) * 100}%`,

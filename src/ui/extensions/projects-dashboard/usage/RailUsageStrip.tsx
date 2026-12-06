@@ -1,81 +1,88 @@
+import { useId } from "react";
 import { Gauge } from "lucide-react";
-import { useUsage } from "@/ports/usage/UsagePort";
+import { useUsage, type UsageProvider } from "@/ports/usage/UsagePort";
 import { Tooltip, TooltipProvider } from "@/ui/design/primitives";
 import { openOverlay } from "@/ui/extensions/host";
 import { registerUsageQuickViewOverlay } from "./UsageQuickViewOverlay";
 import { UsageProviderMark } from "./UsageProviderMark";
-import { buildRailVendorMeters, useUsageClock } from "./usagePresentation";
+import { resetTime, useUsageClock } from "./usagePresentation";
+import { projectedAllowanceLayers, UsageAllowanceTrack } from "./UsageAllowanceBars";
+import {
+  resolvedUsageStripKeys,
+  usageStripAccountKey,
+  usageStripAccountLabel,
+  useUsageStripPreference,
+} from "./usageStripPreferences";
+import { projectUsageStripWindows, type UsageStripWindow } from "./usageStripWindows";
 import "./usage.css";
 
-/** Compact monochrome vendor usage strip contributed by `lens.cli-manager`
- *  into the generic left-rail footer plugin seat (v27 B-068 / B-069).
- *  Shows one wordless 3px allowance bar per vendor (tightest enabled account
- *  governing) with rich hover tooltip; clicking opens the centered Usage
- *  quick-view modal inside OverlayHost. */
+function describeWindow(bar: UsageStripWindow, now: number): string {
+  if (bar.status === "awaiting") return `${bar.label}: awaiting an update`;
+  if (bar.lastKnownPercent !== null) return `${bar.label}: last known ${Math.round(bar.lastKnownPercent)}% left`;
+  if (bar.percent === null) return `${bar.label}: not reported`;
+  const reset = bar.window?.resets_at == null ? "" : `, resets in ${resetTime(bar.window, now)}`;
+  return `${bar.label}: ${Math.round(bar.percent)}% left${reset}`;
+}
+
+/** CLI Manager's v23 left-rail footer. Every selected account keeps its own windows. */
 export function RailUsageStrip() {
   const usage = useUsage();
   const now = useUsageClock();
-  const meters = buildRailVendorMeters(usage, now);
+  const preference = useUsageStripPreference();
+  const descriptionId = useId();
+  const accounts = new Map(usage.accounts.map((account) => [usageStripAccountKey(account), account]));
+  const keys = resolvedUsageStripKeys(preference, usage.accounts);
+  const providerCounts = new Map<string, number>();
+  const meters = keys.map((key) => {
+    const account = accounts.get(key);
+    const [provider, slot] = key.split(":") as [UsageProvider, string];
+    providerCounts.set(provider, (providerCounts.get(provider) ?? 0) + 1);
+    const bars = account ? projectUsageStripWindows(account, now, usage.readFailed) : [];
+    const state = !account ? "Account unavailable"
+      : account.auth_state === "expired" ? "Login expired"
+      : account.auth_state === "no_access" ? "No access on this plan"
+      : !account.enabled ? "Usage monitoring off"
+      : account.auth_state !== "ok" ? (account.stale || usage.readFailed ? "Usage unavailable" : "Awaiting a usage reading")
+      : null;
+    const reported = bars.filter((bar) => bar.window);
+    const detail = state ?? (reported.length ? reported.map((bar) => describeWindow(bar, now)).join(" · ")
+      : account?.stale || usage.readFailed ? "Usage unavailable" : "Awaiting a usage reading");
+    return { key, provider, slot, layers: projectedAllowanceLayers(bars), description: `${usageStripAccountLabel(key)} · ${detail}` };
+  });
 
   const openQuickView = (trigger: HTMLButtonElement) => {
     registerUsageQuickViewOverlay();
-    openOverlay(
-      { kind: "usage-quick-view" },
-      { replace: true, returnFocusTo: trigger },
-    );
+    openOverlay({ kind: "usage-quick-view" }, { replace: true, returnFocusTo: trigger });
   };
-
-  if (meters.length === 0) {
-    return (
-      <button
-        type="button"
-        className="lens-rl-usage is-empty"
-        aria-label="Open usage quick view"
-        onClick={(event) => openQuickView(event.currentTarget)}
-      >
-        <Gauge size={13} aria-hidden="true" />
-        <span className="lens-rl-usage-empty">
-          {usage.loading ? "Checking usage…" : "Usage"}
-        </span>
-      </button>
-    );
-  }
 
   return (
     <TooltipProvider>
-      <button
-        type="button"
-        className="lens-rl-usage"
-        aria-label="Open usage quick view"
-        onClick={(event) => openQuickView(event.currentTarget)}
-      >
-        {meters.map((meter) => {
-          const widthPct =
-            meter.percentLeft === null
-              ? 0
-              : Math.max(0, Math.min(100, Math.round(meter.percentLeft)));
-          return (
-            <Tooltip key={meter.provider} side="top" label={meter.tooltip}>
-              <span
-                className="lens-rl-meter"
-                data-provider={meter.provider}
-                data-tone={meter.tone}
-                aria-label={meter.tooltip}
-              >
-                <span className="lens-rl-meter-mark" aria-hidden="true">
-                  <UsageProviderMark provider={meter.provider} size={12} monochrome />
-                </span>
-                <span className="lens-rl-meter-track" aria-hidden="true">
-                  <span
-                    className="lens-rl-meter-fill"
-                    style={{ width: `${widthPct}%` }}
-                  />
-                </span>
+      <button type="button" className={meters.length ? "lens-rl-usage" : "lens-rl-usage is-empty"}
+        aria-label="Open usage quick view" aria-describedby={descriptionId}
+        onClick={(event) => openQuickView(event.currentTarget)}>
+        {meters.length ? meters.map(({ key, provider, slot, layers, description }) => (
+          <Tooltip key={key} side="top" label={description}>
+            <span className="lens-rl-meter" data-account={key} data-provider={provider}
+              data-unavailable={!layers.length} aria-label={description}>
+              <span className="lens-rl-meter-mark" aria-hidden="true">
+                <UsageProviderMark provider={provider} size={12} monochrome />
+                {(providerCounts.get(provider) ?? 0) > 1 && <small>{slot}</small>}
               </span>
-            </Tooltip>
-          );
-        })}
+              <UsageAllowanceTrack layers={layers} rail />
+            </span>
+          </Tooltip>
+        )) : (
+          <>
+            <Gauge size={13} aria-hidden="true" />
+            <span className="lens-rl-usage-empty">
+              {usage.loading ? "Checking usage…" : preference ? "No accounts on the strip" : "Usage"}
+            </span>
+          </>
+        )}
       </button>
+      <span id={descriptionId} className="lens-rl-usage-description">
+        {meters.length ? meters.map((meter) => meter.description).join(". ") : "Choose accounts in Edit strip."}
+      </span>
     </TooltipProvider>
   );
 }

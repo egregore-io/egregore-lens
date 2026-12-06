@@ -22,6 +22,9 @@ const MAX_GEOMETRY = 1000;
 const USER_SHELL_PROFILE = "user-shell";
 const USER_SHELL_IMPORT_PROFILE = "user-shell-import";
 const OPERATOR_RUN_PREFIX = "local-run:";
+const SESSION_SHELL_PREFIX = "local-session-shell:";
+const MAX_SESSION_SHELL_ID = 4096;
+const SHELL_PREPARATION_TTL_MS = 15_000;
 const DRAWER_RUN_DIALECTS = new Set(["bash", "zsh", "sh", "shell"]);
 
 /** Names copied from Lens main's desktop environment into shell B (T-975 §5, D3). */
@@ -76,12 +79,95 @@ function createTerminalPtyHost(options = {}) {
   const maxRingBytes = positiveInteger(options.maxRingBytes) ?? DEFAULT_RING_BYTES;
   const system = { ...defaultSystem(), ...(options.system ?? {}) };
   const sessions = new Map();
-  const runPlans = new WeakSet();
+  const pendingShells = new Map();
   const createDrawerControl = options.createDrawerControl ?? createOperatorDrawerControl;
 
+  function spawnSession(endpointId, ownerId, profile, input, managedDrawer) {
+    const spawnPlan = resolveProfile(profile, input, system);
+    const control = managedDrawer && path.basename(spawnPlan.env.SHELL) === "zsh"
+      ? createDrawerControl(spawnPlan)
+      : null;
+    let session;
+    try {
+      ptyFactory ??= loadNodePty();
+      session = createSession({
+        endpointId,
+        ownerId,
+        profile,
+        spawnPlan: control ? { ...spawnPlan, env: control.env } : spawnPlan,
+        control,
+        cols: boundedGeometry(input?.cols) ?? DEFAULT_COLS,
+        rows: boundedGeometry(input?.rows) ?? DEFAULT_ROWS,
+        maxRingBytes,
+        ptyFactory,
+        remove: () => {
+          if (sessions.get(endpointId) === session) sessions.delete(endpointId);
+          const pending = pendingShells.get(endpointId);
+          if (pending?.session === session) {
+            clearTimeout(pending.timeout);
+            pendingShells.delete(endpointId);
+          }
+        },
+      });
+    } catch (error) {
+      control?.close();
+      throw error;
+    }
+    sessions.set(endpointId, session);
+    return session;
+  }
+
+  /** An explicit Shell or Run can prepare a cold PTY, but cannot expose
+   * it until the request's live folder and visit accept that exact start. */
+  function prepareSessionShell(input) {
+    const ownerId = normalizeOwnerId(input?.ownerId);
+    const endpointId = normalizeEndpointId(input?.endpointId);
+    if (input.endpointId !== endpointId || !isSessionShellEndpoint(endpointId)) {
+      throw new TerminalAccessError("Opening Shell requires an exact session Shell drawer binding.");
+    }
+    const session = sessions.get(endpointId);
+    if (session) {
+      if (session.ownerId !== ownerId) {
+        throw new TerminalAccessError("Terminal endpoint belongs to another window.");
+      }
+      if (pendingShells.has(endpointId)) return { preparing: true };
+      return { started: false };
+    }
+    // Startup cwd is irrelevant to a live shell. With no current folder
+    // proof, preparation is a warm-only lookup and must never spawn.
+    if (typeof input.cwd !== "string" || !input.cwd) return { needsFolder: true };
+    const prepared = spawnSession(endpointId, ownerId, USER_SHELL_PROFILE, { cwd: input.cwd }, true);
+    const preparationId = randomUUID();
+    const entry = {
+      session: prepared, preparationId,
+      timeout: setTimeout(() => finishSessionShell({ ownerId, endpointId, preparationId, accept: false }), SHELL_PREPARATION_TTL_MS),
+    };
+    entry.timeout.unref();
+    pendingShells.set(endpointId, entry);
+    return { started: true, preparationId };
+  }
+
+  function finishSessionShell({ ownerId, endpointId, preparationId, accept }) {
+    const entry = pendingShells.get(endpointId);
+    if (!entry || entry.preparationId !== preparationId || entry.session.ownerId !== ownerId ||
+        sessions.get(endpointId) !== entry.session || typeof accept !== "boolean") return false;
+    pendingShells.delete(endpointId);
+    clearTimeout(entry.timeout);
+    if (!accept) entry.session.close();
+    return true;
+  }
+
+  function discardPreparedShells(ownerId) {
+    for (const [endpointId, entry] of pendingShells) {
+      if (entry.session.ownerId === ownerId) {
+        finishSessionShell({ ownerId, endpointId, preparationId: entry.preparationId, accept: false });
+      }
+    }
+  }
+
   /**
-   * Attach `ownerId` to `endpointId`, creating the endpoint from `profile` when it does not
-   * exist. Renderer-supplied spawn fields (command, args, env, allowedCommands, writable,
+   * Attach `ownerId` to `endpointId`. Only ordinary local shells can be created here.
+   * Renderer-supplied spawn fields (command, args, env, allowedCommands, writable,
    * resizePty, ...) are never read.
    */
   function attach(input) {
@@ -90,67 +176,51 @@ function createTerminalPtyHost(options = {}) {
     if (endpointId.startsWith(OPERATOR_RUN_PREFIX)) {
       throw new TerminalAccessError("This old Run pane is retired. Open your Shell drawer instead.");
     }
+    const sessionShell = endpointId.startsWith(SESSION_SHELL_PREFIX);
+    if (sessionShell && (
+      input.endpointId !== endpointId || !isSessionShellEndpoint(endpointId) || input.operatorDrawer !== true
+    )) {
+      // Do not let an unmarked or ambiguous attachment claim a session drawer's key.
+      throw new TerminalAccessError("This endpoint requires an exact session Shell drawer binding.");
+    }
     // Every attach, warm or cold, must name a supported profile before any handle or replay.
     const profile = assertSupportedProfile(input?.profile);
     let session = sessions.get(endpointId);
     if (session && session.ownerId !== ownerId) {
-      throw new TerminalAccessError(`Terminal endpoint belongs to another window: ${endpointId}`);
+      throw new TerminalAccessError(sessionShell
+        ? "Terminal endpoint belongs to another window."
+        : `Terminal endpoint belongs to another window: ${endpointId}`);
     }
     if (session && session.profile !== profile) {
       throw new TerminalAccessError(`Terminal endpoint was opened with another profile: ${endpointId}`);
     }
+    if (pendingShells.has(endpointId)) {
+      throw new TerminalAccessError("This session’s Shell has not been accepted.");
+    }
     if (!session) {
-      const spawnPlan = resolveProfile(profile, input, system);
-      const drawer =
-        input?.operatorDrawer === true &&
-        isOperatorShellEndpoint(endpointId) &&
-        path.basename(spawnPlan.env.SHELL) === "zsh";
-      const control = drawer ? createDrawerControl(spawnPlan) : null;
-      try {
-        ptyFactory ??= loadNodePty();
-        session = createSession({
-          endpointId,
-          ownerId,
-          profile,
-          spawnPlan: control ? { ...spawnPlan, env: control.env } : spawnPlan,
-          control,
-          cols: boundedGeometry(input?.cols) ?? DEFAULT_COLS,
-          rows: boundedGeometry(input?.rows) ?? DEFAULT_ROWS,
-          maxRingBytes,
-          ptyFactory,
-          remove: () => {
-            if (sessions.get(endpointId) === session) sessions.delete(endpointId);
-          },
-        });
-      } catch (error) {
-        control?.close();
-        throw error;
+      if (sessionShell) {
+        throw new TerminalAccessError("This session's Shell is not running. Open Shell or use Run in its chat to start it.");
       }
-      sessions.set(endpointId, session);
+      session = spawnSession(endpointId, ownerId, profile, input, false);
     }
     return session.attach({ attachId: input.attachId, onFrame: input.onFrame });
   }
 
   function operatorSession(endpointId, ownerId) {
     const id = normalizeEndpointId(endpointId);
-    if (!isOperatorShellEndpoint(id)) {
+    if (endpointId !== id || !isSessionShellEndpoint(id)) {
       throw new TerminalAccessError("Run is limited to your local Shell drawer.");
     }
     const session = sessions.get(id);
     if (session && session.ownerId !== ownerId) {
       throw new TerminalAccessError("Your Shell drawer belongs to another window.");
     }
+    if (pendingShells.has(id)) throw new TerminalAccessError("This session’s Shell has not been accepted.");
     return session;
   }
 
-  function operatorDrawerState(endpointId, ownerId) {
-    const session = operatorSession(endpointId, ownerId);
-    return session ? session.control?.state() ?? "unsupported" : "starting";
-  }
-
-  // Not an IPC profile. The plan stays in main and points at the exact
-  // top-level prompt that reported the current directory, not the startup cwd.
-  function prepareOperatorRun(input, ownerId) {
+  // A restarted shell may reuse the endpoint ID but never owns an old attachment.
+  function bindOperatorRun(input, ownerId) {
     const command = input?.command;
     if (
       typeof command !== "string" || !command.trim() ||
@@ -165,33 +235,25 @@ function createTerminalPtyHost(options = {}) {
     if (!DRAWER_RUN_DIALECTS.has(language)) {
       throw new TerminalAccessError("This shell language is not supported for Run.");
     }
-    const session = operatorSession(input.endpointId, ownerId);
-    const prompt = session?.control?.ready();
-    if (!prompt) throw new TerminalAccessError("Your Shell needs an empty prompt before Run.");
+    const endpointId = input.endpointId;
+    const session = operatorSession(endpointId, ownerId);
+    if (!session) throw new TerminalAccessError("Open this session's Shell before using Run.");
     const dialect = language === "shell" ? "zsh" : language;
-    // These are the only child interpreters the zsh widget may choose.
-    if (dialect === "bash") resolveLoginShell("/usr/bin/bash", system);
-    if (dialect === "sh") resolveLoginShell("/bin/sh", system);
-    const plan = Object.freeze({
-      cwd: prompt.cwd,
-      command,
-      dialect,
-      prompt,
-      session,
-      endpointId: input.endpointId,
-      ownerId,
-    });
-    runPlans.add(plan);
-    return plan;
-  }
-
-  function stageApprovedRun(plan) {
-    if (!runPlans.delete(plan) || operatorSession(plan.endpointId, plan.ownerId) !== plan.session) {
-      throw new TerminalAccessError("Your Shell changed. Confirm the command again.");
-    }
-    if (plan.dialect === "bash") resolveLoginShell("/usr/bin/bash", system);
-    if (plan.dialect === "sh") resolveLoginShell("/bin/sh", system);
-    return plan.session.control.stage(plan.prompt, plan.dialect, plan.command);
+    const isCurrent = () => sessions.get(endpointId) === session;
+    return {
+      state: () => isCurrent() ? session.control?.state() ?? "unsupported" : "replaced",
+      hasAttach: (handle) => isCurrent() && session.hasAttach(handle),
+      submit(handle) {
+        if (!isCurrent() || !session.hasAttach(handle)) {
+          throw new TerminalAccessError("Your Shell changed. Nothing was sent.");
+        }
+        // These are the only child interpreters the Zsh widget may choose.
+        if (dialect === "bash") resolveLoginShell("/usr/bin/bash", system);
+        if (dialect === "sh") resolveLoginShell("/bin/sh", system);
+        const prompt = session.control?.ready();
+        return prompt ? session.control.submit(prompt, dialect, command) : "busy";
+      },
+    };
   }
 
   /** Close an endpoint; only its owner may. Unknown endpoints are a no-op. */
@@ -215,9 +277,10 @@ function createTerminalPtyHost(options = {}) {
 
   return {
     attach,
-    operatorDrawerState,
-    prepareOperatorRun,
-    stageApprovedRun,
+    prepareSessionShell,
+    finishSessionShell,
+    discardPreparedShells,
+    bindOperatorRun,
     close,
     closeOwnedBy,
     sessionCount: () => sessions.size,
@@ -275,31 +338,35 @@ function createSession({ endpointId, ownerId, profile, spawnPlan, control, cols,
     const attachId = attachInput.attachId || randomUUID();
     const onFrame =
       typeof attachInput.onFrame === "function" ? attachInput.onFrame : () => {};
-    attachers.set(attachId, { onFrame });
-    for (const frame of ring) onFrame({ ...frame, replay: true });
-    let detached = false;
-    return {
+    const isLive = () => !closed && attachers.get(attachId)?.handle === handle;
+    const handle = {
       attachId,
       endpointId,
       ownerId,
       write(data) {
-        if (detached || closed || typeof data !== "string") return;
+        if (!isLive() || typeof data !== "string") return;
         if (data) control?.noteInput();
         pty.write(data);
       },
       resize(nextCols, nextRows) {
-        if (detached || closed) return;
+        if (!isLive()) return;
         const safeCols = boundedGeometry(nextCols);
         const safeRows = boundedGeometry(nextRows);
         if (!safeCols || !safeRows) return;
         pty.resize(safeCols, safeRows);
       },
       detach() {
-        if (detached) return;
-        detached = true;
+        if (attachers.get(attachId)?.handle !== handle) return;
         attachers.delete(attachId);
       },
     };
+    attachers.set(attachId, { onFrame, handle });
+    for (const frame of ring) onFrame({ ...frame, replay: true });
+    return handle;
+  }
+
+  function hasAttach(handle) {
+    return !closed && Boolean(handle && attachers.get(handle.attachId)?.handle === handle);
   }
 
   function close() {
@@ -312,11 +379,23 @@ function createSession({ endpointId, ownerId, profile, spawnPlan, control, cols,
     remove();
   }
 
-  return { attach, close, ownerId, profile, control };
+  return { attach, hasAttach, close, ownerId, profile, control };
 }
 
-function isOperatorShellEndpoint(id) {
-  return id === "local-shell" || id.startsWith("local-shell:");
+function isSessionShellEndpoint(id) {
+  if (!id.startsWith(SESSION_SHELL_PREFIX) || id.length > MAX_SESSION_SHELL_ID) return false;
+  const encoded = id.slice(SESSION_SHELL_PREFIX.length);
+  try {
+    const tuple = JSON.parse(decodeURIComponent(encoded));
+    const isId = (value) => typeof value === "string" && value !== "" && value === value.trim() &&
+      !/[\p{Cc}\p{Cs}]/u.test(value);
+    if (!Array.isArray(tuple) || encodeURIComponent(JSON.stringify(tuple)) !== encoded) return false;
+    if (tuple[0] === "native") return tuple.length === 2 && isId(tuple[1]);
+    return tuple[0] === "linked" && tuple.length === 5 &&
+      isId(tuple[1]) && (tuple[2] === "" || isId(tuple[2])) && isId(tuple[3]) && isId(tuple[4]);
+  } catch {
+    return false;
+  }
 }
 
 // ---------------------------------------------------------------------------------------

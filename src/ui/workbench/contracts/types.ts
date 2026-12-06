@@ -507,6 +507,21 @@ export type ChatScope =
  */
 export type ChatPresentation = "conversation" | "thread";
 
+/** Exact runtime session identity for an operator-owned local Shell. Not a
+ * terminal endpoint, a layout ID, or authority to execute a command. */
+export type OperatorSessionIdentity = Readonly<
+  (
+    { kind: "native"; sessionId: string; projectIsCurrent?(): boolean } |
+    { kind: "linked"; gatewayUrl: string; agentId: string; sessionId: string; node?: string }
+  ) & {
+    /** Origin-owned folder for this exact local session, not a peer path
+     * or the currently selected pane's cwd. The native host validates it. */
+    localSessionFolder?: string;
+    /** Repeat the local details lookup for this exact native visit. */
+    retryLocalSessionFolder?(): void;
+  }
+>;
+
 export type ChatIdentityContract = {
   chatId: string;
   scope: ChatScope;
@@ -515,6 +530,7 @@ export type ChatIdentityContract = {
   agentId?: string | null;
   surfaceId?: string;
   projectId?: string | null;
+  operatorSession?: OperatorSessionIdentity;
   branchId?: string | null;
   /** Surface presentation mode; absent ⇒ `"conversation"`. */
   presentation?: ChatPresentation;
@@ -685,6 +701,9 @@ export type ChatProfileAddOnCapability = {
    * A warning must be safe to show to the user. */
   presentation?: {
     label?: string;
+    /** Override the chip's display only, without claiming active effort or
+     * changing the actual model-option selection. Null suppresses the label. */
+    effortLabel?: string | null;
     title: string;
     readOnly: boolean;
     catalogWarning?: string;

@@ -20,7 +20,7 @@ import {
 import { remarkDiscussionBreaks } from "./remarkDiscussionBreaks";
 import { ChatCodeBlock } from "./ChatCodeBlock";
 import { ChatMarkdownTable } from "./ChatMarkdownTable";
-import { OperatorShellFence, remarkOperatorShellFences } from "./operatorCodeRun";
+import { OperatorShellFence, remarkOperatorShellFences, type OperatorChatRunScope } from "./operatorCodeRun";
 import {
   decodeGeneratedTrailingPunct,
   linkifyBareLocalFilePaths,
@@ -141,7 +141,7 @@ export type StreamdownMarkdownProps = {
   /** `false` for complete documents: no incomplete-markdown repair, so blocks are the source verbatim. */
   parseIncompleteMarkdown?: boolean;
   /** Only ChatTurn's settled assistant body in a bound operator transcript sets this. */
-  operatorCodeRun?: string | null;
+  operatorCodeRun?: OperatorChatRunScope | null;
   /** Wraps each rendered section (the Files reader maps them to source lines). */
   BlockComponent?: ComponentProps<typeof Streamdown>["BlockComponent"];
   /** Kept for callers; a code span that is exactly a path links everywhere now. */
@@ -272,22 +272,28 @@ export default function StreamdownMarkdown({
       a: caller && typeof caller !== "string" ? generatedFirst(caller) : ReferenceAwareLink,
     } as AssistantMarkdownComponents;
   }, [components]);
-  // Streamdown's memo does not compare plugins: a change of registered kinds
-  // (rare: a plugin activating) renders the text afresh.
+  // Streamdown's memo does not compare plugins. Reparse when Run becomes
+  // available or unavailable, but keep the parser nonce when a live scope's
+  // data changes (e.g. its project resolves while the text stays the same).
+  // The button still reads the current scope and retires its prior visit.
   const kindsRevision = useSyncExternalStore(subscribeReferenceKinds, referenceKindsRevision, referenceKindsRevision);
-  const runScope = useMemo(() => operatorCodeRun && typeof globalThis.crypto?.randomUUID === "function"
-    ? { nonce: globalThis.crypto.randomUUID(), transcript: operatorCodeRun }
-    : null, [operatorCodeRun]);
+  const runEnabled = operatorCodeRun != null;
+  const runNonce = useMemo(() => runEnabled && typeof globalThis.crypto?.randomUUID === "function"
+    ? globalThis.crypto.randomUUID()
+    : null, [runEnabled]);
+  const runScope = useMemo(() => runNonce && operatorCodeRun
+    ? { nonce: runNonce, transcript: operatorCodeRun }
+    : null, [runNonce, operatorCodeRun]);
   const remarkPlugins = useMemo<RemarkPlugins>(() => {
     const original = htmlAsText === "allow-br" ? DISCUSSION_PLUGINS : REMARK_PLUGINS;
-    return runScope ? [...original, [remarkOperatorShellFences, runScope.nonce]] : original;
-  }, [htmlAsText, runScope]);
+    return runNonce ? [...original, [remarkOperatorShellFences, runNonce]] : original;
+  }, [htmlAsText, runNonce]);
   // Inside a chat row this opens nothing (the row's budget holds); alone, it is this text's budget.
   return (
     <ReferenceBudget>
       <OperatorShellFence.Provider value={runScope}>
       <Streamdown
-        key={kindsRevision}
+        key={`${kindsRevision}:${runNonce ?? ""}`}
         components={merged}
         controls={false}
         plugins={plugins}

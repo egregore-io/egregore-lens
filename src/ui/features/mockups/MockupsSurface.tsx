@@ -1,0 +1,376 @@
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { LayoutGrid, ShieldCheck } from "lucide-react";
+import { lensRuntimeVisitFor, useLensRuntimeOptional } from "@/runtime";
+import type { PersistedActionItem } from "@/runtime/types/projects";
+import { useSessionStore } from "@/stores/session/store/sessionStore";
+import { useLayoutPortOptional } from "@/stores/workbench/layout";
+import { consumeMockupOpenRequest, useMockupOpenRequest } from "@/stores/workbench/mockups";
+import { activeProjectIdForRail } from "@/ui/features/projects/rail/projectRailScope";
+import { useSurfaceHeader, type SurfaceHeaderDeclaration } from "@/ui/workbench/frame/surfaceHeader";
+import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
+import { MockupApproveControl } from "./MockupApproveControl";
+import { MockupNameMenu } from "./MockupNameMenu";
+import { MockupReviewHost } from "./MockupReviewHost";
+import { MockupsListView } from "./MockupsListView";
+import {
+  buildMockupApprovalUpdate,
+  deriveMockupState,
+  findTicketByIdOrRef,
+  normalizeMockupPath,
+  readMockupApproval,
+  sameMockupFamily,
+} from "./mockupApproval";
+import { useProjectMockups, type MockupCatalogEntry } from "./mockupDiscovery";
+import { readMockupBoardIntegration, useMockupBoardIntegration } from "./mockupBoard";
+import {
+  mockupFolder,
+  mockupHeaderDeclaration,
+  mockupListHeaderDeclaration,
+  mockupName,
+  type MockupDocument,
+  type MockupHeaderState,
+} from "./mockupHeader";
+import "./mockups.css";
+
+// T-332 (C47): the Mock-ups pane. Lens serves the mock-up itself (electron/mockupHost.cjs) and the
+// pane shows it as an artboard on a canvas, reviewed with the file review's layer (MockupReviewHost).
+// The address the webview loads is internal: the pane names a mock-up by its file and ticket only.
+
+export { mockupFolder, mockupName, type MockupDocument };
+
+function useActiveMockupProjectId(): string | null {
+  const layoutPort = useLayoutPortOptional();
+  const currentSessionId = useSessionStore((state) => state.currentSessionId);
+  const mainId = layoutPort?.state.regions.main.activeSurfaceId ?? null;
+  const rightId = layoutPort?.state.regions.right?.activeSurfaceId ?? null;
+  const mainSurface = mainId ? layoutPort?.state.surfaces[mainId] ?? null : null;
+  const rightSurface = rightId ? layoutPort?.state.surfaces[rightId] ?? null : null;
+  const mainSessionId = mainSurface?.kind === "chat" ? mainSurface.sessionId ?? currentSessionId : null;
+  const rightSessionId = rightSurface?.kind === "chat" ? rightSurface.sessionId ?? currentSessionId : null;
+  const mainMeta = useSessionStore((state) => (mainSessionId ? state.sessions[mainSessionId]?.meta ?? null : null));
+  const rightMeta = useSessionStore((state) => (rightSessionId ? state.sessions[rightSessionId]?.meta ?? null : null));
+
+  return useMemo(() => {
+    if (!layoutPort) return null;
+    const sessions = [mainMeta, rightMeta].filter((meta): meta is NonNullable<typeof meta> => Boolean(meta));
+    return (
+      activeProjectIdForRail({ currentSessionId, sessions, surface: mainSurface }) ??
+      activeProjectIdForRail({ currentSessionId, sessions, surface: rightSurface })
+    );
+  }, [layoutPort, currentSessionId, mainSurface, rightSurface, mainMeta, rightMeta]);
+}
+
+const noItemRead = () => null;
+const subscribeNever = () => () => {};
+
+export function MockupsSurface({ contract }: Partial<PaneContributionRenderProps>) {
+  const surfaceId = contract?.identity.surfaceId;
+  const runtime = useLensRuntimeOptional();
+  const visit = lensRuntimeVisitFor(runtime);
+  const board = useMockupBoardIntegration();
+  const review = board?.ticketReview;
+  const witnessPort = review?.authoritativeItems;
+  const readWitness = useSyncExternalStore(
+    witnessPort?.subscribe ?? subscribeNever,
+    witnessPort?.getSnapshot ?? noItemRead,
+    noItemRead,
+  );
+  const ticketSource = visit !== null ? board?.actionItems : undefined;
+  const currentWitness = readWitness && readWitness.visit === visit && ticketSource?.readStatus?.()?.state === "current"
+    ? readWitness : null;
+  const activeProjectId = useActiveMockupProjectId();
+  const projectMockups = useProjectMockups(activeProjectId, visit, currentWitness !== null, ticketSource);
+
+  const [doc, setDoc] = useState<MockupDocument | null>(null);
+  const [view, setView] = useState<"canvas" | "list">("canvas");
+  const [headerState, setHeaderState] = useState<MockupHeaderState | null>(null);
+  const [lookedUp, setLookedUp] = useState<{ ref: string; visit: number; ticket: PersistedActionItem } | null>(null);
+
+  // Chat, tickets and Files open a mock-up here through the request store.
+  const request = useMockupOpenRequest();
+  useEffect(() => {
+    if (!request) return;
+    if (request.targetSurfaceId && request.targetSurfaceId !== surfaceId) return;
+    if (!consumeMockupOpenRequest(request.nonce)) return;
+    if (doc?.path !== request.path) setHeaderState(null);
+    setDoc(request.ticketId ? { path: request.path, ticketId: request.ticketId } : { path: request.path });
+    setView("canvas");
+  });
+
+  const lookupRef = runtime?.projects?.lookupRef;
+  const ticketRef = doc?.ticketId;
+  const sharedTicket = ticketRef ? findTicketByIdOrRef(ticketRef, projectMockups.tickets) : null;
+  const lookedUpTicket = lookedUp && lookedUp.ref === ticketRef && lookedUp.visit === visit ? lookedUp.ticket : null;
+  useEffect(() => {
+    if (!ticketRef || !lookupRef || visit === null || sharedTicket) return;
+    let cancelled = false;
+    void lookupRef(ticketRef)
+      .then((res) => {
+        if (!cancelled && lensRuntimeVisitFor(runtime) === visit && res.kind === "task" && res.task) {
+          setLookedUp({ ref: ticketRef, visit, ticket: res.task });
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [ticketRef, lookupRef, runtime, visit, sharedTicket]);
+
+  const catalogEntryForDoc = useMemo(() => {
+    if (!doc) return null;
+    const normDocPath = normalizeMockupPath(doc.path);
+    return (
+      projectMockups.catalog.find(
+        (entry) =>
+          normalizeMockupPath(entry.path) === normDocPath ||
+          entry.siblingPaths.some((siblingPath) => normalizeMockupPath(siblingPath) === normDocPath) ||
+          sameMockupFamily(entry.path, doc.path),
+      ) ?? null
+    );
+  }, [doc, projectMockups.catalog]);
+
+  const linkedTicket = !doc ? null : ticketRef ? sharedTicket ?? lookedUpTicket : catalogEntryForDoc?.ticket ?? null;
+
+  const currentVersionLabel = headerState?.versionLabel ?? (headerState ? `v${headerState.version}` : "v1");
+  const approval = linkedTicket ? readMockupApproval(linkedTicket.metadata) : null;
+  const reviewState = doc
+    ? deriveMockupState({
+        path: doc.path,
+        versionLabel: currentVersionLabel,
+        sourceHash: headerState?.sourceHash,
+        approval,
+      })
+    : "in-review";
+
+  const canRecord = Boolean(review && currentWitness &&
+    (!linkedTicket || (linkedTicket.egregoreProjectId && currentWitness.items.includes(linkedTicket))));
+  const handleApprove = useCallback(
+    async (ticket: PersistedActionItem) => {
+      if (!doc || !review || visit === null ||
+          readMockupBoardIntegration() !== board || lensRuntimeVisitFor(runtime) !== visit) {
+        throw new Error("The Action Board changed or is unavailable. Open the current mock-up and try again.");
+      }
+      const latestRead = witnessPort?.getSnapshot();
+      if (!latestRead || latestRead.visit !== visit || ticketSource?.readStatus?.()?.state !== "current" ||
+          !latestRead.items.includes(ticket) || !ticketSource.getSnapshot().includes(ticket)) {
+        throw new Error("Wait for the current Action Board ticket before recording approval.");
+      }
+      const { patch, options } = buildMockupApprovalUpdate(ticket, {
+        path: doc.path,
+        name: mockupName(doc.path),
+        versionLabel: currentVersionLabel,
+        sourceHash: headerState?.sourceHash,
+      });
+      const { expectedProjectId, expectedUpdatedAt, updateNote } = options;
+      if (!expectedProjectId || expectedUpdatedAt === undefined || !Number.isFinite(expectedUpdatedAt)) {
+        throw new Error("Approval requires a project ticket with a current revision.");
+      }
+      const updated = await review.save(ticket.id, patch, { expectedProjectId, expectedUpdatedAt, updateNote }, visit);
+      if (readMockupBoardIntegration() !== board || lensRuntimeVisitFor(runtime) !== visit) return;
+      // The saved row arrives via the shared Action Board source. Only attach
+      // the ticket to this pane if it is still showing the approved document.
+      if (!doc.ticketId) {
+        setDoc((prev) => prev === doc ? { ...prev, ticketId: updated.ref ?? updated.id } : prev);
+      }
+    },
+    [doc, board, review, runtime, visit, witnessPort, ticketSource, currentVersionLabel, headerState?.sourceHash],
+  );
+
+  const openCatalogEntry = useCallback(
+    (entry: MockupCatalogEntry) => {
+      if (doc?.path !== entry.path) {
+        setHeaderState(null);
+      }
+      const ticketId = entry.ticket?.ref ?? entry.ticket?.id;
+      setDoc(ticketId ? { path: entry.path, ticketId } : { path: entry.path });
+      setView("canvas");
+    },
+    [doc?.path],
+  );
+
+  const availableTickets = useMemo(
+    () => (projectMockups.selectedProjectId ? projectMockups.projectTickets : projectMockups.tickets)
+      .filter((ticket) => Boolean(ticket.egregoreProjectId) && currentWitness?.items.includes(ticket)),
+    [projectMockups.selectedProjectId, projectMockups.projectTickets, projectMockups.tickets, currentWitness],
+  );
+  const hasBrowsableProject = projectMockups.projects.length > 0 || projectMockups.catalog.length > 0;
+
+  const header = useMemo<SurfaceHeaderDeclaration>(() => {
+    if (view === "list") {
+      return mockupListHeaderDeclaration({
+        projectName: projectMockups.selectedProjectName,
+        hasOpenDoc: Boolean(doc),
+        onToggleList: () => {
+          if (doc) setView("canvas");
+        },
+      });
+    }
+    if (doc) {
+      const ticketLabel = linkedTicket
+        ? `${linkedTicket.ref ?? linkedTicket.id} · ${linkedTicket.title}`
+        : doc.ticketId;
+      const approvalSummary =
+        reviewState === "approved" && approval
+          ? `Approved (${approval.version})`
+          : reviewState === "superseded" && approval
+            ? `Superseded (approved ${approval.version})`
+            : undefined;
+      return mockupHeaderDeclaration(doc, headerState, {
+        listOpen: false,
+        onToggleList: () => setView("list"),
+        switcher: (
+          <MockupNameMenu
+            currentPath={doc.path}
+            entries={projectMockups.catalog}
+            onSelect={openCatalogEntry}
+            onShowAll={() => setView("list")}
+          />
+        ),
+        approval: headerState ? (
+          <MockupApproveControl
+            key={JSON.stringify([visit, doc.path, doc.ticketId])}
+            approval={approval}
+            availableTickets={availableTickets}
+            canRecord={canRecord}
+            linkedTicket={linkedTicket}
+            name={mockupName(doc.path)}
+            onApprove={handleApprove}
+            openNotes={headerState.openNotes}
+            reviewState={reviewState}
+            sourceHash={headerState.sourceHash}
+            ticketIdHint={doc.ticketId}
+            versionLabel={currentVersionLabel}
+          />
+        ) : undefined,
+        ticketLabel,
+        approvalSummary,
+      });
+    }
+    if (hasBrowsableProject) {
+      return {
+        identity: {
+          leading: (
+            <button
+              aria-label="All mock-ups"
+              aria-pressed={false}
+              className="lens-surface-frame-item-button mockups-list-toggle"
+              onClick={() => setView("list")}
+              title="All mock-ups"
+              type="button"
+            >
+              <LayoutGrid aria-hidden="true" size={14} />
+            </button>
+          ),
+          title: "Mock-ups",
+        },
+      };
+    }
+    return { identity: { title: "Mock-ups" } };
+  }, [
+    view,
+    projectMockups.selectedProjectName,
+    projectMockups.catalog,
+    doc,
+    headerState,
+    linkedTicket,
+    reviewState,
+    approval,
+    availableTickets,
+    canRecord,
+    visit,
+    handleApprove,
+    currentVersionLabel,
+    openCatalogEntry,
+    hasBrowsableProject,
+  ]);
+  const hasFrameHeader = useSurfaceHeader(header);
+
+  return (
+    <section aria-label="Mock-ups" className="mockups-surface" data-testid="mockups-surface">
+      {view === "list" ? (
+        <MockupsListView
+          currentPath={doc?.path ?? null}
+          entries={projectMockups.catalog}
+          error={projectMockups.error}
+          loading={projectMockups.loading}
+          onOpenMockup={openCatalogEntry}
+          onSelectProject={projectMockups.setSelectedProjectId}
+          projects={projectMockups.projects}
+          selectedProjectId={projectMockups.selectedProjectId}
+        />
+      ) : doc ? (
+        <MockupReviewHost
+          inSurfaceFrame={hasFrameHeader}
+          name={mockupName(doc.path)}
+          onHeaderChange={setHeaderState}
+          onSelectPath={(nextPath) => {
+            if (nextPath !== doc.path) {
+              setHeaderState(null);
+              setDoc(doc.ticketId ? { path: nextPath, ticketId: doc.ticketId } : { path: nextPath });
+            }
+          }}
+          path={doc.path}
+        />
+      ) : (
+        <div className="mockups-empty">
+          <p>Open a mock-up from a chat, a ticket or Files.</p>
+          {hasBrowsableProject ? (
+            <button className="mockups-empty-browse" onClick={() => setView("list")} type="button">
+              Browse all mock-ups
+            </button>
+          ) : null}
+        </div>
+      )}
+      {doc && view === "canvas" ? (
+        <div className="mockups-dock">
+          {hasFrameHeader && headerState ? (
+            <div aria-label="Zoom" className="mockups-island mockups-zoom-island" role="group">
+              <button
+                aria-label="Zoom out"
+                className="mockups-tool-button mockups-zoom-step"
+                disabled={headerState.zoom <= 0.6}
+                onClick={headerState.onZoomOut}
+                title="Zoom out"
+                type="button"
+              >
+                −
+              </button>
+              <button
+                aria-pressed={!headerState.fitZoom && headerState.zoom === 1}
+                className="mockups-tool-button mockups-zoom-value"
+                onClick={headerState.onZoomReset}
+                title="Reset to 100%"
+                type="button"
+              >
+                {Math.round(headerState.zoom * 100)}%
+              </button>
+              <button
+                aria-label="Zoom in"
+                className="mockups-tool-button mockups-zoom-step"
+                disabled={headerState.zoom >= 1.6}
+                onClick={headerState.onZoomIn}
+                title="Zoom in"
+                type="button"
+              >
+                +
+              </button>
+              <button
+                aria-pressed={headerState.fitZoom}
+                className="mockups-tool-button"
+                onClick={headerState.onZoomFit}
+                title="Fit artboard to pane"
+                type="button"
+              >
+                Fit
+              </button>
+            </div>
+          ) : null}
+          <span className="mockups-island mockups-sandboxed" title="Served by Lens: sandboxed, no network, no access to Lens">
+            <ShieldCheck aria-hidden size={13} />
+            Sandboxed
+          </span>
+        </div>
+      ) : null}
+    </section>
+  );
+}

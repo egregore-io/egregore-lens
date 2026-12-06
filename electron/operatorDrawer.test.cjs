@@ -35,6 +35,7 @@ test("Zsh drawer runs only in a fresh empty top-level editor and keeps one live 
     "unset LENS_OPERATOR_SHELL_SOCKET",
     "PROMPT='lens-op$ '",
     "HISTFILE=/dev/null",
+    "export LENS_DRAWER_NORMAL_TTY=$(stty -g)",
     `source ${shQuote(hook)} ${shQuote(socketPath)}`,
   ].join("\n"));
   const sockets = [];
@@ -67,11 +68,7 @@ test("Zsh drawer runs only in a fresh empty top-level editor and keeps one live 
     assert.equal(Buffer.from(first[2], "base64").toString(), dir);
 
     send("first", first[1], "shell", `export LENS_DRAWER_TEST=persistent; cd ${shQuote(nested)}; printf 'SETTLED-%s\\n' "$$"`);
-    await until(() => lines().includes("STAGED\tfirst"), "the first command did not stage");
-    assert.equal(ready().length, 1, "staging did not execute");
-    assert.ok(!lines().includes("BUSY\t" + first[1]), "staging did not submit the line");
-    assert.doesNotMatch(output, /(?:^|\n)SETTLED-\d+\r?\n/);
-    terminal.stdin.write("\r");
+    await until(() => lines().includes("SUBMITTED\tfirst"), () => `the first command was not submitted: ${JSON.stringify({ output, lines: lines() })}`);
     const second = await until(() => ready()[1], () => `the first run never returned to a prompt: ${JSON.stringify({ output, lines: lines() })}`);
     assert.ok(lines().includes("BUSY\t" + first[1]));
     assert.notEqual(first[1], second[1]);
@@ -80,6 +77,8 @@ test("Zsh drawer runs only in a fresh empty top-level editor and keeps one live 
 
     send("old", first[1], "shell", "printf 'unexpected-old\\n'");
     await until(() => lines().includes("REJECT\told"), "old approval was not refused");
+    send("first", second[1], "shell", "printf 'unexpected-repeated\\n'");
+    await until(() => lines().includes("REJECT\tfirst"), "the submitted id could be replayed at a new prompt");
     send("expired", second[1], "shell", "printf 'unexpected-expired\\n'", 1);
     await until(() => lines().includes("REJECT\texpired"), "expired approval was not refused");
     send("future", second[1], "shell", "printf 'unexpected-future\\n'", Math.floor(Date.now() / 1000) + 60);
@@ -103,19 +102,37 @@ test("Zsh drawer runs only in a fresh empty top-level editor and keeps one live 
       "done",
     ].join("\n");
     send("second", third[1], "bash", bashBlock);
-    await until(() => lines().includes("STAGED\tsecond"), "the Bash block did not stage");
-    terminal.stdin.write("\r");
+    await until(() => lines().includes("SUBMITTED\tsecond"), "the Bash block was not submitted");
     await until(() => lines().includes("BUSY\t" + third[1]) && /\r?\nEnter hidden test input: /.test(output), "the Bash block did not begin a no-echo read");
     await until(() => records[2]?.closed, "the foreground command inherited its prompt connection");
     assert.equal(records.length, 3, "no new prompt connection exists during a foreground read");
     terminal.stdin.write(secret + "\r");
-    await until(() => ready()[3], "the Bash block never returned to the same shell");
+    const fourth = await until(() => ready()[3], "the Bash block never returned to the same shell");
     send("late", third[1], "shell", "printf 'unexpected-late\\n'");
     await until(() => lines().includes("REJECT\tlate"), "the request sent during a foreground read was not refused");
     assert.match(output, new RegExp("(?:^|\\n)BASH-" + pidMatch[1] + ":persistent\\r?\\n"));
     assert.ok(!output.includes(secret));
-    assert.doesNotMatch(output, /unexpected-(?:old|dirty|late|expired|future)/);
+    assert.doesNotMatch(output, /unexpected-(?:old|repeated|dirty|late|expired|future)/);
     assert.doesNotMatch(output, /(?:^|\n)FD-socket\r?\n/, "the control socket must not reach child commands");
+
+    send("third", fourth[1], "sh", [
+      "printf 'TTY-%s\\n' \"$(test -t 0 && test \"$(stty -g)\" = \"$LENS_DRAWER_NORMAL_TTY\" && printf SAME || printf DIFFERENT)\"",
+      "printf '%s\\n' 'Enter ordinary test input:'",
+      "IFS= read -r value",
+      "printf 'SH-ANSWER:%s\\n' \"$value\"",
+    ].join("\n"));
+    await until(() => /\nEnter ordinary test input:\r?\n/.test(output), "the sh block did not prompt");
+    terminal.stdin.write("ordinary-input\r");
+    const fifth = await until(() => ready()[4], () => `the sh block never returned to a fresh prompt: ${JSON.stringify(output)}`);
+    assert.match(output, /\nSH-ANSWER:ordinary-input\r?\n/);
+    assert.match(output, /\nTTY-SAME\r?\n/);
+
+    send("fourth", fifth[1], "sh", "printf 'SLEEPING\\n'; sleep 5");
+    await until(() => /\nSLEEPING\r?\n/.test(output), "the foreground block did not begin");
+    terminal.stdin.write("\x03");
+    const sixth = await until(() => ready()[5], () => `Ctrl+C did not return control to Zsh: ${JSON.stringify(output)}`);
+    send("after-interrupt", sixth[1], "shell", "printf 'RECOVERED-%s\\n' \"$$\"");
+    await until(() => output.includes(`RECOVERED-${pidMatch[1]}\r\n`), "Run could not reuse the same shell after Ctrl+C");
   } finally {
     for (const socket of sockets) socket.destroy();
     if (terminal && terminal.exitCode === null && terminal.signalCode === null) {

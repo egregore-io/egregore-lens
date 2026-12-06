@@ -7,6 +7,8 @@ import {
   useSyncExternalStore,
 } from "react";
 import { useLensRuntimeOptional } from "@/runtime";
+import { useNativeSessionShellFolder } from "@/ui/terminal/useNativeSessionShellFolder";
+import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import type { ChatInput, SessionMeta } from "@/ports";
 import type { ChatMessage, ToolCallChip } from "@/lib/types";
 import {
@@ -71,6 +73,18 @@ type SessionRefreshPayload = {
   deleted?: boolean;
 };
 
+type SessionProjectPayload = {
+  session_id?: string | null;
+  session_project_set?: boolean;
+};
+
+type OperatorProjectWitness = Readonly<{
+  runtime: ReturnType<typeof useLensRuntimeOptional>;
+  visitEpoch: number;
+  projectEpoch: number;
+  projectId: string | null;
+}>;
+
 const LENS_SESSIONS_REFRESH_EVENT = "lens:sessions-refresh";
 
 export function useEgregoreSessionChatPane(options: {
@@ -134,34 +148,60 @@ export function useEgregoreSessionChatPane(options: {
     inFlightRef.current = next;
     setInFlight(next);
   }, []);
-  const [activeSessionMeta, setActiveSessionMeta] = useState<SessionMeta | null>(
-    null,
-  );
+  const [rosterRead, setRosterRead] = useState<{
+    runtime: typeof runtime;
+    meta: SessionMeta;
+    operatorProject: OperatorProjectWitness;
+  } | null>(null);
+  // Retargeting the pane must not briefly give a new session its previous
+  // tenant's project before the roster effect resets.
+  const exactRosterRead = rosterRead && rosterRead.runtime === runtime && rosterRead.meta.id === sessionId
+    ? rosterRead
+    : null;
+  const exactSessionMeta = exactRosterRead?.meta ?? null;
+  const { folder: localSessionFolder, retry: retryLocalSessionFolder } = useNativeSessionShellFolder(exactSessionMeta?.id);
+  const operatorProject = exactRosterRead?.operatorProject;
+  const activeSessionMeta = agentId ? null : exactSessionMeta;
   const [bootError, setBootError] = useState<string | null>(null);
   const activeSessionIdRef = useRef<string | null>(sessionId);
   activeSessionIdRef.current = sessionId;
   const activeAgentIdRef = useRef<string | null>(agentId);
   activeAgentIdRef.current = agentId;
+  const activeRuntimeRef = useRef(runtime);
+  activeRuntimeRef.current = runtime;
   const visitEpochRef = useRef(0);
   const liveEpochRef = useRef(0);
   const rosterSeqRef = useRef(0);
   const latestPublishedRosterSeqRef = useRef(0);
+  const projectEpochRef = useRef(0);
+  const operatorProjectRef = useRef<OperatorProjectWitness | null>(null);
   const lastPublishedRunningRosterSeqRef = useRef(0);
   const hasAuthoritativeRunningRef = useRef(false);
   const allControlRequests = useControlRequests();
+  const ownsVisit = useCallback((epoch: number) =>
+    epoch === visitEpochRef.current &&
+    activeSessionIdRef.current === sessionId &&
+    activeAgentIdRef.current === agentId &&
+    activeRuntimeRef.current === runtime,
+  [agentId, runtime, sessionId]);
+  const operatorProjectIsCurrent = useMemo(() => operatorProject
+    ? () => operatorProjectRef.current === operatorProject && ownsVisit(operatorProject.visitEpoch)
+    : undefined, [operatorProject, ownsVisit]);
 
   const refresh = useCallback(async () => {
     if (!sessionId || !runtime) return null;
+    const epoch = visitEpochRef.current;
     if (hydrateFromPact && viewportStore && viewportIdentity) {
       try {
         const loaded = await viewportStore.refresh(viewportIdentity);
+        if (!ownsVisit(epoch)) return null;
         const hydrated = chatRowsToState(loaded.snapshot.rows);
         setMessages(hydrated.messages);
         setToolCalls(hydrated.toolCalls);
         setBootError(null);
         return null;
       } catch (error) {
-        setBootError(error instanceof Error ? error.message : String(error));
+        if (ownsVisit(epoch)) setBootError(error instanceof Error ? error.message : String(error));
         return null;
       }
     }
@@ -173,27 +213,30 @@ export function useEgregoreSessionChatPane(options: {
     }
     try {
       const next = await loadSessionEventChatMessages(sessionId, runtime);
+      if (!ownsVisit(epoch)) return null;
       setMessages(next);
       setBootError(null);
       return null;
     } catch (error) {
-      setBootError(error instanceof Error ? error.message : String(error));
+      if (ownsVisit(epoch)) setBootError(error instanceof Error ? error.message : String(error));
       return null;
     }
-  }, [agentId, hydrateFromPact, runtime, sessionId, viewportIdentity, viewportStore]);
+  }, [agentId, hydrateFromPact, ownsVisit, runtime, sessionId, viewportIdentity, viewportStore]);
 
   const loadBefore = useCallback(async () => {
     if (!viewportStore || !viewportIdentity) return;
+    const epoch = visitEpochRef.current;
     try {
       const loaded = await viewportStore.loadBefore(viewportIdentity);
+      if (!ownsVisit(epoch)) return;
       const hydrated = chatRowsToState(loaded.snapshot.rows);
       setMessages(hydrated.messages);
       setToolCalls(hydrated.toolCalls);
       setBootError(null);
     } catch (error) {
-      setBootError(error instanceof Error ? error.message : String(error));
+      if (ownsVisit(epoch)) setBootError(error instanceof Error ? error.message : String(error));
     }
-  }, [viewportIdentity, viewportStore]);
+  }, [ownsVisit, viewportIdentity, viewportStore]);
 
   useEffect(() => {
     visitEpochRef.current += 1;
@@ -201,7 +244,8 @@ export function useEgregoreSessionChatPane(options: {
     latestPublishedRosterSeqRef.current = rosterSeqRef.current;
     lastPublishedRunningRosterSeqRef.current = 0;
     hasAuthoritativeRunningRef.current = false;
-    setActiveSessionMeta(null);
+    operatorProjectRef.current = null;
+    setRosterRead(null);
     setInFlightState(initialRunningRef.current);
     return () => {
       visitEpochRef.current += 1;
@@ -223,9 +267,9 @@ export function useEgregoreSessionChatPane(options: {
   }, [readViewport, refresh]);
 
   useEffect(() => {
-    if (!sessionId || agentId || !runtime) return;
+    if (!sessionId || !runtime) return;
     let disposed = false;
-    let unsubscribe: (() => void) | null = null;
+    const subscriptions: (() => void)[] = [];
     const capturedVisitEpoch = visitEpochRef.current;
 
     const syncFromSessionList = () => {
@@ -233,13 +277,13 @@ export function useEgregoreSessionChatPane(options: {
       if (typeof listSessions !== "function") return;
       const requestSeq = ++rosterSeqRef.current;
       const capturedLiveEpoch = liveEpochRef.current;
+      const projectEpoch = projectEpochRef.current;
       void Promise.resolve(listSessions({ fallback: false }))
         .then((result) => {
           if (
             disposed ||
-            visitEpochRef.current !== capturedVisitEpoch ||
-            activeSessionIdRef.current !== sessionId ||
-            activeAgentIdRef.current !== agentId
+            !ownsVisit(capturedVisitEpoch) ||
+            projectEpoch !== projectEpochRef.current
           ) {
             return;
           }
@@ -249,12 +293,25 @@ export function useEgregoreSessionChatPane(options: {
           const matched =
             result?.sessions?.find((session) => session.id === sessionId) ??
             null;
-          if (!matched) return;
           latestPublishedRosterSeqRef.current = requestSeq;
-          setActiveSessionMeta(matched);
+          if (matched) {
+            const projectId = matched.project_id ?? null;
+            const previous = operatorProjectRef.current;
+            const operatorProject = previous && previous.runtime === runtime &&
+              previous.visitEpoch === capturedVisitEpoch && previous.projectEpoch === projectEpoch &&
+              previous.projectId === projectId
+              ? previous
+              : { runtime, visitEpoch: capturedVisitEpoch, projectEpoch, projectId };
+            operatorProjectRef.current = operatorProject;
+            setRosterRead({ runtime, meta: matched, operatorProject });
+          } else {
+            operatorProjectRef.current = null;
+            setRosterRead(null);
+          }
           if (
+            !agentId &&
             liveEpochRef.current === capturedLiveEpoch &&
-            typeof matched.is_running === "boolean"
+            typeof matched?.is_running === "boolean"
           ) {
             hasAuthoritativeRunningRef.current = true;
             setInFlightState(matched.is_running);
@@ -271,16 +328,14 @@ export function useEgregoreSessionChatPane(options: {
     ) => {
       if (
         disposed ||
-        visitEpochRef.current !== capturedVisitEpoch ||
-        activeSessionIdRef.current !== sessionId ||
-        activeAgentIdRef.current !== agentId
+        !ownsVisit(capturedVisitEpoch)
       ) {
         return;
       }
       const eventSessionId =
         typeof payload?.id === "string" && payload.id ? payload.id : null;
       if (eventSessionId && eventSessionId !== sessionId) return;
-      if (eventSessionId === sessionId && typeof payload?.running === "boolean") {
+      if (!agentId && eventSessionId === sessionId && typeof payload?.running === "boolean") {
         liveEpochRef.current += 1;
         hasAuthoritativeRunningRef.current = true;
         setInFlightState(payload.running);
@@ -303,18 +358,30 @@ export function useEgregoreSessionChatPane(options: {
       onWindowSessionsRefresh,
     );
 
+    // The app forwards the global AG-UI change as this window event. There
+    // is no raw projects_changed transport channel to subscribe to.
+    const onWindowProjectsRefresh = (event: Event) => {
+      const payload = (event as CustomEvent<SessionProjectPayload | null | undefined>).detail;
+      if (disposed || !ownsVisit(capturedVisitEpoch) ||
+          payload?.session_project_set !== true || payload.session_id !== sessionId) return;
+      // A pre-event request can settle before this repaint or the new read.
+      // Retire its generation and any already rendered Run proof now.
+      projectEpochRef.current += 1;
+      operatorProjectRef.current = null;
+      setRosterRead(null);
+      syncFromSessionList();
+    };
+    window.addEventListener(LENS_PROJECTS_REFRESH_EVENT, onWindowProjectsRefresh);
+
     const subscribe = runtime.events?.subscribe;
     if (typeof subscribe === "function") {
-      void Promise.resolve(
-        subscribe<SessionRefreshPayload>("sessions_changed", (payload) => {
-          handleSessionRefresh(payload);
-        }),
-      )
-        .then((dispose) => {
+      const keepSubscription = (subscription: Promise<() => void>) => {
+        void subscription.then((dispose) => {
           if (disposed) dispose();
-          else unsubscribe = dispose;
-        })
-        .catch(() => {});
+          else subscriptions.push(dispose);
+        }).catch(() => {});
+      };
+      keepSubscription(subscribe<SessionRefreshPayload>("sessions_changed", handleSessionRefresh));
     }
 
     return () => {
@@ -323,9 +390,10 @@ export function useEgregoreSessionChatPane(options: {
         LENS_SESSIONS_REFRESH_EVENT,
         onWindowSessionsRefresh,
       );
-      unsubscribe?.();
+      window.removeEventListener(LENS_PROJECTS_REFRESH_EVENT, onWindowProjectsRefresh);
+      subscriptions.forEach((unsubscribe) => unsubscribe());
     };
-  }, [agentId, runtime, sessionId, setInFlightState]);
+  }, [agentId, ownsVisit, runtime, sessionId, setInFlightState]);
 
   useEffect(() => {
     if (!sessionId) return;
@@ -518,6 +586,18 @@ export function useEgregoreSessionChatPane(options: {
             sessionId,
             agentId,
             surfaceId: options.paneId,
+            ...(sessionId ? {
+              operatorSession: {
+                kind: "native",
+                sessionId,
+                ...(operatorProjectIsCurrent ? { projectIsCurrent: operatorProjectIsCurrent } : {}),
+                ...(localSessionFolder ? { localSessionFolder } : {}),
+                ...(retryLocalSessionFolder ? { retryLocalSessionFolder } : {}),
+              } as const,
+              // Omit while the exact session is unread. A confirmed null
+              // means use its own folder, not an unrelated active project.
+              ...(exactSessionMeta ? { projectId: exactSessionMeta.project_id ?? null } : {}),
+            } : {}),
             ...(options.binding !== undefined && options.binding !== null
               ? { chatBinding: options.binding }
               : {}),
@@ -591,7 +671,11 @@ export function useEgregoreSessionChatPane(options: {
     [
       activeSessionMeta,
       bootError,
+      exactSessionMeta,
       exactSessionControlRequests,
+      localSessionFolder,
+      retryLocalSessionFolder,
+      operatorProjectIsCurrent,
       inFlight,
       agentId,
       messages,

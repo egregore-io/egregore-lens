@@ -38,6 +38,7 @@ export type SurfaceKind =
   | "chat"
   | "files"
   | "browser"
+  | "mockups"
   | "context"
   | "shell"
   | "terminal"

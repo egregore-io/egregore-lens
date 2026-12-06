@@ -15,6 +15,7 @@ import type { NexusSnapshot } from "./store";
 type ScopeLink = { kind: string; source: string | null; targetId: string; provider: string | null };
 type Scope = {
   gateway?: string; projectId?: string; links?: readonly ScopeLink[];
+  allowPeerAgentLookup?: boolean;
   agentLinks?: { projectId: string; links: readonly ScopeLink[] };
 };
 type Entry = { id: string; label: string };
@@ -62,7 +63,7 @@ function owners(initial = snapshotOf()) {
   };
   const messages = new api.NexusLoadedMessages();
   const set = (next: NexusSnapshot) => { snapshot = next; for (const listener of listeners) listener(); };
-  return { ...api.createNexusReferenceOwners({ store, messages }), messages, set };
+  return { ...nexus.createNexusReferenceOwners({ store, messages: messages as never }), messages, set };
 }
 
 const keys = (map: ReadonlyMap<string, Entry> | null) => (map ? [...map.keys()].sort() : null);
@@ -137,10 +138,89 @@ describe("@agent", () => {
     expect(agent.confirm("triage", entry, lookup)).toMatchObject({ sideChat: { params: { agentId: "a_triage" } } });
   });
 
+  it("indexes the qualified peer and its short alias, but vetoes short names shared across the visible roster", () => {
+    const box = member("box@agent-box", "a_box", { node: "agent-box", remote: true });
+    const teamBox = member("box@team", "a_team_box", { node: "team", remote: true });
+    const transient = member("BOX", "a_local_box", { sessionId: "" });
+    const bad = member("bad@unknown", "a_bad", { remote: true });
+    const scope = { gateway: G };
+    const state = owners(snapshotOf({ members: [box, bad, member("Bravo", "a_bravo")] }));
+    expect(keys(state.agent.index(scope))).toEqual(["Bravo", "box", "box@agent-box"]);
+    expect(state.agent.index(scope)?.get("bravo")).toBeUndefined();
+    const alias = state.agent.index(scope)!.get("box")!;
+    expect(alias).toBe(state.agent.index(scope)!.get("box@agent-box"));
+    expect(alias.label).toBe("box@agent-box");
+    expect(state.agent.confirm("box", alias, scope)).toMatchObject({
+      sideChat: { params: { mode: "dm", target: "box@agent-box", agentId: "a_box", node: "agent-box" } },
+    });
+
+    state.set(snapshotOf({ members: [box, teamBox, bad] }));
+    expect(keys(state.agent.index(scope))).toEqual(["box@agent-box", "box@team"]);
+    expect(state.agent.confirm("box", alias, scope)).toBeNull();
+    expect(state.agent.confirm("box@agent-box", alias, scope)).not.toBeNull();
+
+    state.set(snapshotOf({ members: [box, transient] }));
+    expect(keys(state.agent.index(scope))).toEqual(["box@agent-box"]);
+    expect(state.agent.confirm("box", alias, scope)).toBeNull();
+
+    state.set(snapshotOf({ members: [teamBox] }));
+    expect(state.agent.index(scope)?.get("box")?.label).toBe("box@team");
+    expect(state.agent.confirm("box", alias, scope)).toBeNull();
+  });
+
+  it("fails closed during an authority handoff and refuses a pre-handoff chip after the roster returns", () => {
+    const box = member("box@agent-box", "a_box", { node: "agent-box", remote: true });
+    const scope = { gateway: G };
+    const state = owners(snapshotOf({ members: [box] }));
+    const alias = state.agent.index(scope)!.get("box")!;
+    state.set(snapshotOf({ members: [box], errors: { members: "Roster refresh failed" } }));
+    expect(state.agent.index(scope)).toBeNull();
+    expect(state.agent.confirm("box", alias, scope)).toBeNull();
+    state.set(snapshotOf({ members: [box], gatewayOffline: true }));
+    expect(state.agent.index(scope)).toBeNull();
+    state.set(snapshotOf({ members: [box], sourceEpoch: 4, rosterEpoch: 3 }));
+    expect(state.agent.index(scope)).toBeNull();
+    state.set(snapshotOf({ members: [box], sourceEpoch: 4, rosterEpoch: 4 }));
+    expect(state.agent.index(scope)?.get("box")?.label).toBe("box@agent-box");
+    expect(state.agent.confirm("box", alias, scope)).toBeNull();
+  });
+
+  it("extends a bound project comment scope only to peers on its current owned Gateway", () => {
+    const box = member("box@agent-box", "a_box", { node: "agent-box", remote: true });
+    const localNamesake = member("Box", "a_local_box");
+    const linked = member("triage", "a_triage");
+    const unlinked = member("quartz", "a_quartz");
+    const state = owners(snapshotOf({ members: [box, localNamesake, linked, unlinked] }));
+    const authorized = { kind: "nexus-agent", targetId: linked.agentId!, source: G, provider: "lens.nexus" };
+    const project = { projectId: "p1", links: [authorized] };
+    expect(keys(state.agent.index(project))).toEqual(["triage"]);
+    const commentScope = { ...project, allowPeerAgentLookup: true };
+    expect(keys(state.agent.index(commentScope))).toEqual(["box@agent-box", "triage"]);
+    expect(state.agent.confirm("box@agent-box", state.agent.index(commentScope)!.get("box@agent-box")!, commentScope))
+      .toMatchObject({ sideChat: { params: { mode: "dm", projectId: "p1", node: "agent-box" } } });
+
+    const channelLink = { kind: "nexus-thread", source: G, targetId: "ops", provider: "lens.nexus" };
+    expect(keys(state.agent.index({ ...commentScope, links: [channelLink] }))).toEqual(["box@agent-box"]);
+    expect(keys(state.agent.index({ ...commentScope, links: [{ ...channelLink, source: "http://other" }] }))).toEqual([]);
+    expect(keys(state.agent.index({ ...commentScope, links: [{ ...channelLink, provider: "unrelated" }] }))).toEqual([]);
+    expect(keys(state.agent.index({ ...commentScope, links: [{ ...channelLink, kind: "unrelated" }] }))).toEqual([]);
+    expect(keys(state.agent.index({
+      allowPeerAgentLookup: true,
+      agentLinks: { projectId: "p1", links: [authorized, channelLink] },
+    }))).toEqual(["triage"]);
+
+    state.set(snapshotOf({ members: [box, linked, unlinked] }));
+    expect(keys(state.agent.index(commentScope))).toEqual(["box", "box@agent-box", "triage"]);
+    const alias = state.agent.index(commentScope)!.get("box")!;
+    expect(state.agent.confirm("box", alias, commentScope)).toMatchObject({
+      sideChat: { params: { mode: "dm", target: "box@agent-box", node: "agent-box" } },
+    });
+  });
+
   it("preserves peer node across @agent confirm, attention peek, and openPeekSession even on same-ID collision", async () => {
     const local = member("bravo", "a_shared", { sessionId: "s_shared" });
     const remote = member("bravo@box2", "a_shared", { sessionId: "s_shared", remote: true, node: "box2" });
-    const snapshot = snapshotOf({
+    let snapshot = snapshotOf({
       status: { configured: true, connected: true, gatewayUrl: G, writeAuthenticated: true },
       members: [local, remote],
     });
@@ -163,6 +243,7 @@ describe("@agent", () => {
     } as unknown as NexusAgentPeekRuntime;
 
     const ownersMap = nexus.createNexusReferenceOwners({ store, messages: messages as never, agentPeek });
+    expect(ownersMap.agent.index({ gateway: G })?.get("bravo")).toBeUndefined();
     const remoteEntry = ownersMap.agent.index({ gateway: G })!.get("bravo@box2")!;
     expect(ownersMap.agent.confirm("bravo@box2", remoteEntry, { gateway: G })).toMatchObject({
       sideChat: {
@@ -204,6 +285,30 @@ describe("@agent", () => {
       node: "box2",
     });
     unsub();
+
+    const scope = { gateway: G };
+    snapshot = { ...snapshot, members: [{ ...remote, name: "bravo", remoteName: "bravo" }] };
+    const alias = ownersMap.agent.index(scope)!.get("bravo")!;
+    expect(ownersMap.agent.peek?.("bravo", alias, scope, new AbortController().signal))
+      .toMatchObject({ type: "agent", name: "bravo@box2" });
+    const aliasSession = ownersMap.agent.openPeekSession!("bravo", alias, scope)!;
+    const release = aliasSession.subscribe(() => undefined);
+    const oldControls = aliasSession.getSnapshot()!;
+    await oldControls.send!("via short mention");
+    expect(send).toHaveBeenLastCalledWith("session", "bravo@box2", "via short mention", {
+      sessionAuthority: { gatewayUrl: G, agentId: "a_shared", sessionId: "s_shared", node: "box2" },
+    });
+    oldControls.openMain!();
+    expect(openAgentSession).toHaveBeenCalledTimes(2);
+
+    snapshot = { ...snapshot, members: [local, remote] };
+    expect(ownersMap.agent.peek?.("bravo", alias, scope, new AbortController().signal)).toBeNull();
+    expect(ownersMap.agent.openPeekSession!("bravo", alias, scope)).toBeNull();
+    await expect(oldControls.send!("must not redirect")).rejects.toThrow();
+    expect(send).toHaveBeenCalledTimes(2);
+    oldControls.openMain!();
+    expect(openAgentSession).toHaveBeenCalledTimes(2);
+    release();
   });
 });
 
@@ -443,7 +548,7 @@ describe("@agent jobRole & authRole metadata projection", () => {
       }),
     );
     const entry = state.agent.index({ gateway: G })!.get("nel")!;
-    expect(entry).toEqual({ id: `${G}\na_nel\ns_nel\n`, label: "nel", jobRole: "builder-ui" });
+    expect(entry).toEqual({ id: JSON.stringify([G, 3, "a_nel", "s_nel", null]), label: "nel", jobRole: "builder-ui" });
 
     const peek = await (
       state.agent as Owner & {

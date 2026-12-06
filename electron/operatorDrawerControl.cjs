@@ -86,8 +86,8 @@ function createOperatorDrawerControl(plan) {
       retired?.destroy();
       return true;
     }
-    if (op === "STAGED" || op === "REJECT") {
-      if (pending?.id === id) finish(op === "STAGED" ? "staged" : "busy");
+    if (op === "SUBMITTED" || op === "REJECT") {
+      if (pending?.id === id) finish(op === "SUBMITTED" ? "submitted" : "busy");
       return true;
     }
     return false;
@@ -131,11 +131,11 @@ function createOperatorDrawerControl(plan) {
     ready,
     noteInput() {
       // A renderer input already in flight might not be reflected in
-      // the editor buffer yet. Don't accept an approval from that prompt.
+      // the editor buffer yet. Don't accept Run at that prompt.
       if (prompt && !pending) dirty = true;
     },
-    stage(expected, dialect, command) {
-      if (expected !== ready()) return Promise.resolve("busy");
+    submit(expected, dialect, command) {
+      if (!expected || expected !== ready()) return Promise.resolve("busy");
       const id = randomUUID();
       // Invalidate locally before publishing; the editor also checks both
       // prompt id and empty buffer at its own point of acceptance.

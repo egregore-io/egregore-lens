@@ -31,7 +31,7 @@ import re
 import secrets
 import stat
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Literal
 from urllib.parse import urlsplit
@@ -85,6 +85,30 @@ _STALE_REGISTRATION_STATUSES = frozenset((401, 404, 409, 410))
 _RESULT_STALE_STATUSES = frozenset((401, 409, 410))
 _DISPLACED_STATUS = 403
 _TRUTHY_ENV = frozenset(("1", "true", "yes", "on"))
+
+# Hub lifecycle error codes (nexus-mcp-hub ``HubError::code``, T-885). Carried as ``code`` in the
+# JSON body of a 403/409/410 from the provider control plane. Older Hubs send no ``code``.
+HUB_CODE_REGISTRATION_REPLACED = "registration_replaced"
+HUB_CODE_LEASE_EXPIRED = "lease_expired"
+HUB_CODE_PROVIDER_OFFLINE = "provider_offline"
+# 409 to an ``ifVacant`` registration: a live registration owns the id. Not a lifecycle cause of
+# OUR registration; we never take the id and retry with backoff until it is vacant.
+HUB_CODE_PROVIDER_OWNED = "provider_owned"
+_HUB_LIFECYCLE_STATUSES = frozenset((403, 409, 410))
+# held_publisher_locks entry for the default home's legacy per-Hub lock (see _try_hold_publisher_lock).
+LEGACY_PUBLISHER_LOCK = "<hub>"
+_LEGACY_LOCK_KEY = LEGACY_PUBLISHER_LOCK
+_HUB_LIFECYCLE_CODES = frozenset(
+    (HUB_CODE_REGISTRATION_REPLACED, HUB_CODE_LEASE_EXPIRED, HUB_CODE_PROVIDER_OFFLINE)
+)
+
+# Alternate Lens data home pairing (T-885 option A). An explicitly paired alternate data home
+# publishes every provider as ``<namespace>_<tag>``; the canonical default home keeps bare ids.
+MCP_HUB_PAIRING_FILENAME = "mcp-hub-pairing.json"
+_HOME_TAG_RE = re.compile(r"^[a-z0-9]{1,8}$")
+_HOME_TAG_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789"
+_HOME_TAG_GENERATED_LEN = 8
+_MAX_PAIRING_JSON_BYTES = 4 * 1024
 
 
 def is_mcp_hub_provider_disabled() -> bool:
@@ -162,38 +186,182 @@ def resolve_hub_state_dir(explicit: Path | None = None) -> Path:
     return default_hub_state_dir()
 
 
-def check_mcp_hub_publish_eligibility(state_dir: Path | None = None) -> tuple[bool, str]:
-    """Determine whether this Lens process may implicitly publish to the MCP Hub.
+@dataclass(frozen=True)
+class McpHubPublishIdentity:
+    """Whether and under which provider ids this Lens data home may publish to the MCP Hub.
 
-    Only the canonical default Lens data root publishes implicitly (whether
-    ``NEXUS_HOME`` is default or configured to a shared non-default root).
-    Alternate data roots (``LENS_DATA_HOME``, ``EGREGORE_LENS_DATA_HOME``, or
-    custom ``XDG_DATA_HOME``) must NOT implicitly claim a shared Hub ahead of
-    the intended desktop instance — even when inheriting a non-default
-    ``NEXUS_HOME``. Publishing from an alternate data home requires explicit
-    Hub pairing/opt-in via *state_dir*, ``LENS_MCP_HUB_STATE_DIR``, or
-    ``LENS_MCP_HUB_ALLOW_ALT_DATA_HOME=1``.
+    ``home_tag`` is ``None`` for the canonical default data home (bare provider ids such as
+    ``action_board``). An explicitly paired alternate data home carries its pairing tag and
+    publishes ``<namespace>_<tag>`` only, so it can never take another home's provider.
+    """
+
+    eligible: bool
+    reason: str
+    is_default_home: bool
+    home_tag: str | None = None
+
+
+def mcp_hub_pairing_path(data_home: Path | None = None) -> Path:
+    """Return the pairing record path inside *data_home* (default: the active Lens data home)."""
+    root = data_home if data_home is not None else resolve_lens_data_home()
+    return root / MCP_HUB_PAIRING_FILENAME
+
+
+def read_mcp_hub_pairing(data_home: Path | None = None) -> tuple[str | None, str | None]:
+    """Read the pairing tag from *data_home*.
+
+    Returns ``(tag, None)`` for a valid record, ``(None, None)`` when no record exists, and
+    ``(None, reason)`` for a record that exists but is unusable (symlink, not a regular file,
+    oversized, invalid JSON, or a tag outside ``[a-z0-9]{1,8}``). An unusable record fails closed.
+    """
+    path = mcp_hub_pairing_path(data_home)
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return None, None
+    except OSError as err:
+        return None, f"cannot stat MCP Hub pairing record {path}: {err}"
+    raw = _read_regular_file_no_symlink(path, max_bytes=_MAX_PAIRING_JSON_BYTES)
+    if raw is None:
+        return None, f"MCP Hub pairing record {path} is not a regular file (or is too large)"
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None, f"MCP Hub pairing record {path} is not valid JSON"
+    tag = data.get("tag") if isinstance(data, dict) else None
+    if not isinstance(tag, str) or not _HOME_TAG_RE.fullmatch(tag):
+        return None, f"MCP Hub pairing record {path} has no valid tag ([a-z0-9]{{1,8}})"
+    return tag, None
+
+
+def _generate_home_tag() -> str:
+    return "".join(secrets.choice(_HOME_TAG_ALPHABET) for _ in range(_HOME_TAG_GENERATED_LEN))
+
+
+def ensure_mcp_hub_pairing(data_home: Path | None = None) -> tuple[str | None, str | None]:
+    """Return this data home's pairing tag, creating the record (``{"tag": "<8 chars>"}``) if absent.
+
+    The record is created exclusively (``O_EXCL``, mode 0600) so two processes pairing the same
+    data home at once agree on one tag. Returns ``(tag, None)`` or ``(None, reason)``.
+    """
+    tag, issue = read_mcp_hub_pairing(data_home)
+    if tag is not None or issue is not None:
+        return tag, issue
+    path = mcp_hub_pairing_path(data_home)
+    new_tag = _generate_home_tag()
+    payload = json.dumps(
+        {"tag": new_tag, "createdAtMs": int(time.time() * 1000)},
+        separators=(",", ":"),
+    ).encode("utf-8")
+    # Write the whole record to a private candidate first, then publish it under the final name
+    # with link(2), which never replaces an existing file. The final name therefore only ever
+    # appears with a complete payload; a failed or interrupted write leaves at most a candidate,
+    # never a malformed final record. A racing first start that loses the link reads the winner's
+    # complete record and uses the same tag.
+    candidate = path.parent / f".{MCP_HUB_PAIRING_FILENAME}.{os.getpid()}.{secrets.token_hex(6)}.tmp"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(candidate, flags, 0o600)
+    except OSError as err:
+        return None, f"cannot create MCP Hub pairing record {path}: {err}"
+    try:
+        try:
+            view = memoryview(payload)
+            while view:
+                written = os.write(fd, view)
+                view = view[written:]
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        try:
+            os.link(candidate, path, follow_symlinks=False)
+        except FileExistsError:
+            # Another process paired this data home first: use its (complete) tag.
+            return read_mcp_hub_pairing(data_home)
+    except OSError as err:
+        return None, f"cannot create MCP Hub pairing record {path}: {err}"
+    finally:
+        try:
+            os.unlink(candidate)
+        except OSError:
+            pass
+    logger.info("[mcp-hub-provider] paired alternate Lens data home %s with tag %s", path.parent, new_tag)
+    return new_tag, None
+
+
+def hub_provider_id_for(namespace: str, home_tag: str | None) -> str:
+    """Return the Hub provider id this data home publishes *namespace* under."""
+    return namespace if home_tag is None else f"{namespace}_{home_tag}"
+
+
+def _alt_home_opt_in_reason(state_dir: Path | None) -> str | None:
+    if state_dir is not None:
+        return "explicit_state_dir"
+    if os.environ.get("LENS_MCP_HUB_STATE_DIR", "").strip():
+        return "explicit_hub_state_dir_env"
+    if _is_truthy_env("LENS_MCP_HUB_ALLOW_ALT_DATA_HOME"):
+        return "explicit_allow_alt_data_home"
+    return None
+
+
+def resolve_mcp_hub_publish_identity(
+    state_dir: Path | None = None,
+    *,
+    create_pairing: bool = True,
+) -> McpHubPublishIdentity:
+    """Decide whether this Lens process publishes to the MCP Hub, and under which provider ids.
+
+    - The canonical default Lens data home publishes bare provider ids (``action_board``). It
+      never reads a pairing record and is never suffixed.
+    - An alternate data home (``LENS_DATA_HOME``, ``EGREGORE_LENS_DATA_HOME`` or a custom
+      ``XDG_DATA_HOME``) publishes only when explicitly paired for this run: an explicit
+      *state_dir*, ``LENS_MCP_HUB_STATE_DIR``, or ``LENS_MCP_HUB_ALLOW_ALT_DATA_HOME=1``. An
+      inherited ``NEXUS_HOME`` alone is not pairing. A paired home takes its tag from
+      ``<data home>/mcp-hub-pairing.json`` (created on first pairing when *create_pairing*) and
+      publishes every provider as ``<namespace>_<tag>``, never the bare id, so it can sit beside
+      the desktop on one Hub without displacing it.
     """
     if is_mcp_hub_provider_disabled():
-        return False, "disabled by LENS_DISABLE_MCP_HUB_PROVIDER"
+        return McpHubPublishIdentity(False, "disabled by LENS_DISABLE_MCP_HUB_PROVIDER", False)
 
     active_data_home = resolve_lens_data_home().resolve()
     default_data = default_lens_data_home().resolve()
     if active_data_home == default_data:
-        return True, "default_data_home"
+        return McpHubPublishIdentity(True, "default_data_home", True, None)
 
-    if state_dir is not None:
-        return True, "explicit_state_dir"
-    if os.environ.get("LENS_MCP_HUB_STATE_DIR", "").strip():
-        return True, "explicit_hub_state_dir_env"
-    if _is_truthy_env("LENS_MCP_HUB_ALLOW_ALT_DATA_HOME"):
-        return True, "explicit_allow_alt_data_home"
+    opt_in = _alt_home_opt_in_reason(state_dir)
+    if opt_in is None:
+        resolved_hub = resolve_hub_state_dir(None).resolve()
+        return McpHubPublishIdentity(
+            False,
+            f"alternate Lens data home ({active_data_home}) is not paired with hub ({resolved_hub}); "
+            "set LENS_MCP_HUB_STATE_DIR or LENS_MCP_HUB_ALLOW_ALT_DATA_HOME=1 to pair it "
+            "(it then publishes suffixed provider ids, never the desktop's)",
+            False,
+        )
 
-    resolved_hub = resolve_hub_state_dir(None).resolve()
-    return (
-        False,
-        f"alternate Lens data home ({active_data_home}) does not implicitly publish into hub ({resolved_hub}); set LENS_MCP_HUB_STATE_DIR or LENS_MCP_HUB_ALLOW_ALT_DATA_HOME=1 to opt in",
-    )
+    if create_pairing:
+        tag, issue = ensure_mcp_hub_pairing(active_data_home)
+    else:
+        tag, issue = read_mcp_hub_pairing(active_data_home)
+        if tag is None and issue is None:
+            return McpHubPublishIdentity(
+                True, f"{opt_in} (pairing record will be created)", False, None
+            )
+    if tag is None:
+        return McpHubPublishIdentity(False, issue or "MCP Hub pairing unavailable", False)
+    return McpHubPublishIdentity(True, f"{opt_in} paired_tag={tag}", False, tag)
+
+
+def check_mcp_hub_publish_eligibility(state_dir: Path | None = None) -> tuple[bool, str]:
+    """Return ``(eligible, reason)`` without creating a pairing record.
+
+    See :func:`resolve_mcp_hub_publish_identity` for the rules. Eligible alternate data homes
+    always publish suffixed provider ids.
+    """
+    identity = resolve_mcp_hub_publish_identity(state_dir, create_pairing=False)
+    return identity.eligible, identity.reason
 
 
 def validate_loopback_http_url(raw: str) -> str:
@@ -598,6 +766,32 @@ def _extract_bearer(header_value: str | None) -> str | None:
     return token or None
 
 
+def hub_error_code(resp: httpx.Response) -> str | None:
+    """Return the Hub's machine ``code`` from an error body, if any (T-885 Hubs always send one)."""
+    try:
+        data = resp.json()
+    except ValueError:
+        return None
+    code = data.get("code") if isinstance(data, dict) else None
+    return code if isinstance(code, str) and code else None
+
+
+def hub_lifecycle_code(resp: httpx.Response) -> str | None:
+    """Return the Hub's lifecycle ``code`` for a 403/409/410 response, or ``None``.
+
+    ``None`` means an older Hub (no ``code``) or a code that does not name a registration
+    lifecycle cause; callers then fall back to the status + lease-timing heuristic.
+    """
+    if resp.status_code not in _HUB_LIFECYCLE_STATUSES:
+        return None
+    try:
+        data = resp.json()
+    except ValueError:
+        return None
+    code = data.get("code") if isinstance(data, dict) else None
+    return code if isinstance(code, str) and code in _HUB_LIFECYCLE_CODES else None
+
+
 class _InvocationPermit:
     """Per-invocation idempotent owner of a single execution/result slot."""
 
@@ -627,6 +821,9 @@ class _ProviderRegistration:
     lease_ttl_sec: int
     transport: TransportMode
     callback_token: str | None = None
+    # Lens plugin namespace the Hub ``provider_id`` maps back to (they differ only in a paired
+    # alternate data home, where provider_id == f"{local_provider_id}_{home_tag}").
+    local_provider_id: str = ""
     lease_deadline_mono: float = field(default_factory=time.monotonic)
     hub_lease_expires_at_ms: int | None = None
     heartbeat_task: asyncio.Task[None] | None = None
@@ -653,9 +850,13 @@ class McpHubProviderHost:
         max_retry_sec: float = DEFAULT_MAX_RETRY_SEC,
         max_concurrent_invocations: int = DEFAULT_MAX_CONCURRENT_INVOCATIONS,
         http_client: httpx.AsyncClient | None = None,
+        home_tag: str | None = None,
+        publisher_locks: bool = False,
     ) -> None:
         if transport not in ("pull", "http_callback"):
             raise ValueError(f"unsupported transport: {transport!r}")
+        if home_tag is not None and not _HOME_TAG_RE.fullmatch(home_tag):
+            raise ValueError("home_tag must match [a-z0-9]{1,8}")
         if transport == "http_callback":
             if not callback_url:
                 raise ValueError("callback_url is required for http_callback transport")
@@ -691,6 +892,17 @@ class McpHubProviderHost:
             )
         )
 
+        # None: canonical default data home, bare provider ids. Otherwise every provider is
+        # published as f"{namespace}_{home_tag}" (paired alternate data home, T-885).
+        self._home_tag = home_tag
+        # Per-(Hub, provider id) publisher locks (T-885): held while this host owns a provider id.
+        self._publisher_locks = publisher_locks
+        self._lock_fds: dict[str, int] = {}
+        self._owned_logged: set[str] = set()
+        self._lock_busy_logged: set[str] = set()
+        # Hub provider id -> Lens plugin namespace, refreshed on every reconcile.
+        self._local_namespaces: dict[str, str] = {}
+
         self._registrations: dict[str, _ProviderRegistration] = {}
         self._displaced_hub_fingerprints: dict[str, tuple[str, int | None, str]] = {}
         self._state_lock = asyncio.Lock()
@@ -703,8 +915,89 @@ class McpHubProviderHost:
 
     @property
     def active_registrations(self) -> dict[str, str]:
-        """Map of currently registered ``provider_id -> registration_id``."""
+        """Map of currently registered Hub ``provider_id -> registration_id``."""
         return {pid: reg.registration_id for pid, reg in self._registrations.items()}
+
+    @property
+    def home_tag(self) -> str | None:
+        """Pairing tag suffixed to every provider id, or ``None`` for bare ids (default home)."""
+        return self._home_tag
+
+    @property
+    def held_publisher_locks(self) -> frozenset[str]:
+        """Locks this host holds: suffixed Hub provider ids, or ``LEGACY_PUBLISHER_LOCK`` for the
+        default home's per-Hub lock."""
+        return frozenset(self._lock_fds)
+
+    def hub_provider_id(self, namespace: str) -> str:
+        """Hub provider id this host publishes the Lens plugin *namespace* under."""
+        return hub_provider_id_for(namespace, self._home_tag)
+
+    def _hub_snapshot(self, snapshot: ProviderCatalogSnapshot) -> ProviderCatalogSnapshot | None:
+        """Re-key *snapshot* to its Hub provider id; ``None`` if the suffixed id is invalid."""
+        if self._home_tag is None:
+            return snapshot
+        hub_id = self.hub_provider_id(snapshot.provider_id)
+        if not _PROVIDER_ID_RE.fullmatch(hub_id):
+            logger.warning(
+                "[mcp-hub-provider] plugin namespace %r stays local: Hub provider id %r with home "
+                "tag %r is not [a-z][a-z0-9_]{0,31}",
+                snapshot.provider_id,
+                hub_id,
+                self._home_tag,
+            )
+            return None
+        return replace(
+            snapshot,
+            provider_id=hub_id,
+            display_name=f"{snapshot.display_name} [{self._home_tag}]"[:128],
+        )
+
+    def _local_namespace(self, hub_provider_id: str) -> str:
+        return self._local_namespaces.get(hub_provider_id, hub_provider_id)
+
+    def _lock_key(self, provider_id: str) -> str:
+        """Lock-table key for *provider_id*: one legacy per-Hub lock for all bare ids."""
+        return _LEGACY_LOCK_KEY if self._home_tag is None else provider_id
+
+    def _try_hold_publisher_lock(self, provider_id: str) -> bool:
+        """Hold the publisher lock covering *provider_id* (no-op when disabled).
+
+        The default home (bare ids) holds the legacy per-Hub lock ``hub-<hash>.lock`` for its whole
+        publication lifetime, exactly as pre-T-885 Lens does, so an upgraded desktop and a still
+        running older one interlock instead of replacing each other's ``action_board``. A paired
+        alternate home holds one ``hub-<hash>-<id>.lock`` per suffixed id, so it coexists with the
+        desktop and contends only with a twin of the same tag.
+        """
+        key = self._lock_key(provider_id)
+        if not self._publisher_locks or key in self._lock_fds:
+            return True
+        if self._stopped:
+            return False
+        fd = _acquire_publisher_lock(
+            self._state_dir, provider_id=None if self._home_tag is None else provider_id
+        )
+        if fd is None:
+            if provider_id not in self._lock_busy_logged:
+                self._lock_busy_logged.add(provider_id)
+                logger.info(
+                    "[mcp-hub-provider] another Lens instance publishes %s on hub %s; waiting for its lock",
+                    provider_id,
+                    resolve_hub_state_dir(self._state_dir),
+                )
+            return False
+        self._lock_busy_logged.discard(provider_id)
+        self._lock_fds[key] = fd
+        return True
+
+    def _release_publisher_lock_for(self, provider_id: str) -> None:
+        fd = self._lock_fds.pop(provider_id, None)
+        if fd is not None:
+            _release_lock_fd(fd)
+
+    def _release_all_publisher_locks(self) -> None:
+        for provider_id in list(self._lock_fds):
+            self._release_publisher_lock_for(provider_id)
 
     def start(self) -> None:
         """Start the background hub discovery, registration, and poll supervisor."""
@@ -744,8 +1037,11 @@ class McpHubProviderHost:
             regs = list(self._registrations.values())
             self._registrations.clear()
 
-        for reg in regs:
-            await self._teardown_registration(reg, send_unregister=True)
+        try:
+            for reg in regs:
+                await self._teardown_registration(reg, send_unregister=True)
+        finally:
+            self._release_all_publisher_locks()
 
         if self._owns_client:
             await self._client.aclose()
@@ -797,15 +1093,25 @@ class McpHubProviderHost:
         is offline or any register/update call needs retry.
         """
         catalogs = self._registry.provider_catalogs()
+        # Keyed by Hub provider id: the namespace itself in the default home, or
+        # f"{namespace}_{home_tag}" in a paired alternate home (snapshot re-keyed to match, so the
+        # wire-name check in build_provider_tool_specs keeps a tool local if the suffix makes its
+        # wire name invalid or longer than 64).
         valid_catalogs: dict[str, ProviderCatalogSnapshot] = {}
-        for provider_id, snapshot in catalogs.items():
-            if not _PROVIDER_ID_RE.fullmatch(provider_id):
+        local_namespaces: dict[str, str] = {}
+        for namespace, snapshot in catalogs.items():
+            if not _PROVIDER_ID_RE.fullmatch(namespace):
                 logger.warning(
                     "[mcp-hub-provider] skipping invalid provider id %r",
-                    provider_id,
+                    namespace,
                 )
                 continue
-            valid_catalogs[provider_id] = snapshot
+            hub_snapshot = self._hub_snapshot(snapshot)
+            if hub_snapshot is None:
+                continue
+            valid_catalogs[hub_snapshot.provider_id] = hub_snapshot
+            local_namespaces[hub_snapshot.provider_id] = namespace
+        self._local_namespaces.update(local_namespaces)
 
         discovery = discover_hub(self._state_dir)
 
@@ -817,13 +1123,18 @@ class McpHubProviderHost:
                     to_remove.append(self._registrations.pop(provider_id))
         for reg in to_remove:
             await self._teardown_registration(reg, send_unregister=True)
+        for lock_key in list(self._lock_fds):
+            # The legacy per-Hub lock of the default home is held until stop(), like before T-885.
+            if lock_key != _LEGACY_LOCK_KEY and lock_key not in valid_catalogs:
+                self._release_publisher_lock_for(lock_key)
 
         if not valid_catalogs:
             return True
 
         if discovery is None:
-            # Hub went away (hub.json removed or not ready): drop stale local loops.
-            self._displaced_hub_fingerprints.clear()
+            # Hub went away (hub.json removed or not ready): drop stale local loops. Keep the
+            # displacement witnesses: a missing read is not a new Hub. They are cleared only when
+            # discovery positively shows a different Hub fingerprint (see below).
             stale_regs: list[_ProviderRegistration] = []
             async with self._state_lock:
                 if self._registrations:
@@ -865,6 +1176,9 @@ class McpHubProviderHost:
                 existing = None
 
             if existing is None:
+                if not self._try_hold_publisher_lock(provider_id):
+                    all_ok = False
+                    continue
                 ok = await self._register_provider(discovery, snapshot, tools, digest)
                 if not ok:
                     all_ok = False
@@ -900,6 +1214,11 @@ class McpHubProviderHost:
             "leaseTtlSec": self._lease_ttl_sec,
             "invoke": invoke_spec,
             "tools": tools,
+            # T-885 no-takeover: the Hub admits this registration only if no live registration
+            # owns the id (checked atomically with the swap), so recovering from an expiry can
+            # never replace a successor we have not heard about. An older Hub ignores the field
+            # and replaces as before; only the lease-timing fallback applies there.
+            "ifVacant": True,
         }
         if snapshot.version:
             body["version"] = snapshot.version
@@ -918,6 +1237,15 @@ class McpHubProviderHost:
                 snapshot.provider_id,
                 err,
             )
+            return False
+
+        if resp.status_code == 409 and hub_error_code(resp) == HUB_CODE_PROVIDER_OWNED:
+            if snapshot.provider_id not in self._owned_logged:
+                self._owned_logged.add(snapshot.provider_id)
+                logger.info(
+                    "[mcp-hub-provider] %s is owned by a live registration on the Hub; not taking it, retrying later",
+                    snapshot.provider_id,
+                )
             return False
 
         if resp.status_code != 200:
@@ -941,6 +1269,7 @@ class McpHubProviderHost:
             return False
         if not isinstance(provider_token, str) or not provider_token:
             return False
+        self._owned_logged.discard(snapshot.provider_id)
 
         if self._stopped:
             # Stopped mid-register: clean up on hub side immediately.
@@ -966,6 +1295,7 @@ class McpHubProviderHost:
             lease_ttl_sec=self._lease_ttl_sec,
             transport=self._transport,
             callback_token=callback_token,
+            local_provider_id=self._local_namespace(snapshot.provider_id),
             lease_deadline_mono=reg_sent_mono + self._lease_ttl_sec,
             hub_lease_expires_at_ms=lease_expires_at_ms,
         )
@@ -1033,21 +1363,27 @@ class McpHubProviderHost:
             reg.catalog_digest = digest
             return True
 
-        if self._was_displaced_on_same_hub(reg, resp.status_code):
+        verdict = self._registration_verdict(reg, resp)
+        if verdict == "displaced":
             logger.warning(
-                "[mcp-hub-provider] catalog update %s displaced by another publisher (HTTP %s); retiring without takeover loop",
+                "[mcp-hub-provider] catalog update %s displaced by another publisher (HTTP %s, code %s); retiring without takeover loop",
                 reg.provider_id,
                 resp.status_code,
+                hub_lifecycle_code(resp),
             )
             await self._retire_displaced_registration(reg)
             return True
 
-        if resp.status_code in _STALE_REGISTRATION_STATUSES:
+        if verdict == "stale" or resp.status_code in _STALE_REGISTRATION_STATUSES:
+            # Never register from catalog settlement: this reply may be late, and by now the
+            # heartbeat or poll may have retired this registration as displaced. Invalidate by
+            # exact registration id only; the next reconcile pass re-registers if, and only if,
+            # this host still has no registration and no same-Hub displacement witness.
             await self._invalidate_registration(
                 reg.provider_id,
                 expected_registration_id=reg.registration_id,
             )
-            return await self._register_provider(discovery, snapshot, tools, digest)
+            return False
 
         logger.warning(
             "[mcp-hub-provider] catalog update %s returned HTTP %s: %s",
@@ -1098,20 +1434,23 @@ class McpHubProviderHost:
                         reg.hub_lease_expires_at_ms = parsed_exp
                 continue
 
-            if self._was_displaced_on_same_hub(reg, resp.status_code):
+            verdict = self._registration_verdict(reg, resp)
+            if verdict == "displaced":
                 logger.warning(
-                    "[mcp-hub-provider] heartbeat %s displaced by another publisher (HTTP %s); retiring without takeover loop",
+                    "[mcp-hub-provider] heartbeat %s displaced by another publisher (HTTP %s, code %s); retiring without takeover loop",
                     reg.provider_id,
                     resp.status_code,
+                    hub_lifecycle_code(resp),
                 )
                 await self._retire_displaced_registration(reg)
                 return
 
-            if resp.status_code in _STALE_REGISTRATION_STATUSES:
+            if verdict == "stale" or resp.status_code in _STALE_REGISTRATION_STATUSES:
                 logger.info(
-                    "[mcp-hub-provider] heartbeat %s invalidated (HTTP %s); scheduling re-register",
+                    "[mcp-hub-provider] heartbeat %s invalidated (HTTP %s, code %s); scheduling re-register",
                     reg.provider_id,
                     resp.status_code,
+                    hub_lifecycle_code(resp),
                 )
                 await self._invalidate_registration(
                     reg.provider_id,
@@ -1193,20 +1532,23 @@ class McpHubProviderHost:
                     task.add_done_callback(permit.release)
                     continue
 
-                if self._was_displaced_on_same_hub(reg, resp.status_code):
+                verdict = self._registration_verdict(reg, resp)
+                if verdict == "displaced":
                     logger.warning(
-                        "[mcp-hub-provider] poll %s displaced by another publisher (HTTP %s); retiring without takeover loop",
+                        "[mcp-hub-provider] poll %s displaced by another publisher (HTTP %s, code %s); retiring without takeover loop",
                         reg.provider_id,
                         resp.status_code,
+                        hub_lifecycle_code(resp),
                     )
                     await self._retire_displaced_registration(reg)
                     return
 
-                if resp.status_code in _STALE_REGISTRATION_STATUSES:
+                if verdict == "stale" or resp.status_code in _STALE_REGISTRATION_STATUSES:
                     logger.info(
-                        "[mcp-hub-provider] poll %s invalidated (HTTP %s); scheduling re-register",
+                        "[mcp-hub-provider] poll %s invalidated (HTTP %s, code %s); scheduling re-register",
                         reg.provider_id,
                         resp.status_code,
+                        hub_lifecycle_code(resp),
                     )
                     await self._invalidate_registration(
                         reg.provider_id,
@@ -1237,7 +1579,7 @@ class McpHubProviderHost:
         try:
             outcome = await execute_hub_invocation(
                 self._registry,
-                provider_id=reg.provider_id,
+                provider_id=reg.local_provider_id or reg.provider_id,
                 tool_id=payload.get("toolId"),
                 arguments=payload.get("arguments"),
                 raw_caller=payload.get("caller"),
@@ -1265,9 +1607,10 @@ class McpHubProviderHost:
                 )
                 return
 
-            if self._was_displaced_on_same_hub(reg, resp.status_code):
+            verdict = self._registration_verdict(reg, resp)
+            if verdict == "displaced":
                 await self._retire_displaced_registration(reg)
-            elif resp.status_code in _RESULT_STALE_STATUSES:
+            elif verdict == "stale" or resp.status_code in _RESULT_STALE_STATUSES:
                 # 404 on /result means the individual request timed out on the hub side,
                 # NOT that the provider registration itself is dead.
                 await self._invalidate_registration(
@@ -1304,7 +1647,7 @@ class McpHubProviderHost:
 
         outcome = await execute_hub_invocation(
             self._registry,
-            provider_id=provider_id,
+            provider_id=reg.local_provider_id or provider_id,
             tool_id=payload.get("toolId"),
             arguments=payload.get("arguments"),
             raw_caller=payload.get("caller"),
@@ -1316,8 +1659,38 @@ class McpHubProviderHost:
         outcome["registrationId"] = reg.registration_id
         return 200, outcome
 
+    def _registration_verdict(
+        self,
+        reg: _ProviderRegistration,
+        resp: httpx.Response,
+    ) -> Literal["displaced", "stale"] | None:
+        """Classify a failed control-plane response for *reg*.
+
+        A Hub that names the cause (T-885 ``code``) is authoritative:
+        ``registration_replaced`` -> ``"displaced"`` (retire, never take the id back);
+        ``lease_expired`` / ``provider_offline`` -> ``"stale"`` (clean re-register).
+        Without a lifecycle ``code`` (older Hub), fall back to the send-time lease deadline plus
+        the Hub's ``leaseExpiresAtMs`` heuristic in :meth:`_was_displaced_on_same_hub`; ``None``
+        leaves the caller's status-code handling in charge.
+        """
+        code = hub_lifecycle_code(resp)
+        if code == HUB_CODE_REGISTRATION_REPLACED:
+            return "displaced"
+        if code in (HUB_CODE_LEASE_EXPIRED, HUB_CODE_PROVIDER_OFFLINE):
+            return "stale"
+        if hub_error_code(resp) is not None:
+            # A coded Hub that names no lifecycle cause (e.g. a generic ``forbidden``) has not
+            # proven displacement: leave it to the caller's status handling, never the legacy
+            # timing heuristic, which is only for Hubs that send no ``code`` at all.
+            return None
+        if self._was_displaced_on_same_hub(reg, resp.status_code):
+            return "displaced"
+        return None
+
     def _was_displaced_on_same_hub(self, reg: _ProviderRegistration, status_code: int) -> bool:
         """Return True when *status_code* indicates displacement by another publisher on the same live Hub.
+
+        Fallback for Hubs that send no lifecycle ``code`` (see :meth:`_registration_verdict`).
 
         - HTTP 403 on the same Hub fingerprint means our registration's token was
           superseded by another publisher.
@@ -1352,15 +1725,19 @@ class McpHubProviderHost:
         return True
 
     async def _retire_displaced_registration(self, reg: _ProviderRegistration) -> None:
-        self._displaced_hub_fingerprints[reg.provider_id] = (
-            reg.hub_base_url,
-            reg.hub_pid,
-            reg.discovery_admin_token,
-        )
         removed: _ProviderRegistration | None = None
         async with self._state_lock:
             current = self._registrations.get(reg.provider_id)
-            if current is not None and current.registration_id == reg.registration_id:
+            if current is not None and current.registration_id != reg.registration_id:
+                # A late displacement verdict for an older registration of ours: this host has
+                # since registered again, so the stamp would wrongly suppress the newer one.
+                return
+            self._displaced_hub_fingerprints[reg.provider_id] = (
+                reg.hub_base_url,
+                reg.hub_pid,
+                reg.discovery_admin_token,
+            )
+            if current is not None:
                 removed = self._registrations.pop(reg.provider_id)
         if removed is not None:
             await self._teardown_registration(removed, send_unregister=False)
@@ -1424,16 +1801,21 @@ class McpHubProviderHost:
 
 
 _ACTIVE_HOST: McpHubProviderHost | None = None
-_ACTIVE_LOCK_FD: int | None = None
 
 
-def resolve_publisher_lock_path(state_dir: Path | None = None) -> Path:
-    """Return the canonical per-Hub exclusive publisher lock file path.
+def resolve_publisher_lock_path(state_dir: Path | None = None, *, provider_id: str | None = None) -> Path:
+    """Return the canonical publisher lock path for (*Hub*, *provider_id*).
 
-    Keyed by the resolved Hub state directory rather than ``LENS_DATA_HOME`` so
-    parallel Lens processes with distinct data roots targeting the same Hub
-    (default or non-default ``NEXUS_HOME``) contend on the exact same lock.
+    ``provider_id=None`` is the legacy per-Hub lock ``hub-<hash>.lock`` that the default home holds
+    for all its bare ids (and that pre-T-885 Lens holds), so old and new desktops interlock.
+
+    Keyed by the resolved Hub state directory rather than ``LENS_DATA_HOME`` so parallel Lens
+    processes with distinct data roots targeting the same Hub contend on the same lock for the
+    same provider id, and by the Hub provider id (T-885) so the desktop's ``action_board`` and a
+    paired home's ``action_board_<tag>`` publish side by side without displacing each other.
     """
+    if provider_id is not None and not _PROVIDER_ID_RE.fullmatch(provider_id):
+        raise ValueError(f"invalid Hub provider id {provider_id!r}")
     canonical_hub = resolve_hub_state_dir(state_dir).resolve()
     hub_key = hashlib.sha256(str(canonical_hub).encode("utf-8")).hexdigest()[:24]
     lock_root_env = os.environ.get("LENS_MCP_HUB_LOCK_DIR", "").strip()
@@ -1441,19 +1823,21 @@ def resolve_publisher_lock_path(state_dir: Path | None = None) -> Path:
         lock_root = Path(os.path.expanduser(lock_root_env))
     else:
         lock_root = Path.home() / ".cache" / APPSPACE_NAME / "mcp-hub-locks"
-    return lock_root / f"hub-{hub_key}.lock"
+    if provider_id is None:
+        return lock_root / f"hub-{hub_key}.lock"
+    return lock_root / f"hub-{hub_key}-{provider_id}.lock"
 
 
-def _acquire_publisher_lock(state_dir: Path | None = None) -> int | None:
-    """Acquire a non-blocking exclusive lock per canonical MCP Hub state dir.
+def _acquire_publisher_lock(state_dir: Path | None = None, *, provider_id: str | None = None) -> int | None:
+    """Acquire a non-blocking exclusive lock for (canonical MCP Hub state dir, *provider_id*).
 
-    Prevents parallel Lens processes (even with distinct ``LENS_DATA_HOME`` or
-    ``XDG_DATA_HOME`` roots) sharing the same Hub from publishing simultaneously
-    and displacing each other's registrations.
+    Two Lens processes (even with distinct ``LENS_DATA_HOME`` or ``XDG_DATA_HOME`` roots) that
+    would publish the same provider id to the same Hub cannot both hold it, so neither displaces
+    the other. Returns the locked fd, ``-1`` on platforms without ``flock``, or ``None`` if busy.
     """
     if fcntl is None:  # pragma: no cover - non-POSIX
         return -1
-    lock_path = resolve_publisher_lock_path(state_dir)
+    lock_path = resolve_publisher_lock_path(state_dir, provider_id=provider_id)
     try:
         lock_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
@@ -1469,20 +1853,18 @@ def _acquire_publisher_lock(state_dir: Path | None = None) -> int | None:
         return None
 
 
-def _release_publisher_lock() -> None:
-    global _ACTIVE_LOCK_FD
-    fd = _ACTIVE_LOCK_FD
-    _ACTIVE_LOCK_FD = None
-    if fd is not None and fd >= 0:
-        try:
-            if fcntl is not None:
-                fcntl.flock(fd, fcntl.LOCK_UN)
-        except OSError:
-            pass
-        try:
-            os.close(fd)
-        except OSError:
-            pass
+def _release_lock_fd(fd: int) -> None:
+    if fd < 0:
+        return
+    try:
+        if fcntl is not None:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    except OSError:
+        pass
+    try:
+        os.close(fd)
+    except OSError:
+        pass
 
 
 def get_mcp_hub_provider_host() -> McpHubProviderHost | None:
@@ -1497,41 +1879,45 @@ async def start_mcp_hub_providers(
     state_dir: Path | None = None,
     use_publisher_lock: bool = True,
 ) -> McpHubProviderHost | None:
-    """Start the Lens dynamic MCP hub provider host for enabled plugins."""
-    global _ACTIVE_HOST, _ACTIVE_LOCK_FD
-    eligible, reason = check_mcp_hub_publish_eligibility(state_dir)
-    if not eligible:
-        logger.info("[mcp-hub-provider] skipping publication: %s", reason)
+    """Start the Lens dynamic MCP hub provider host for enabled plugins.
+
+    The default data home publishes bare provider ids; an explicitly paired alternate data home
+    publishes ``<namespace>_<tag>`` (see :func:`resolve_mcp_hub_publish_identity`). With
+    *use_publisher_lock*, the host holds a per-(Hub, provider id) lock for each provider it
+    publishes and waits (retrying) while another Lens process holds it.
+    """
+    global _ACTIVE_HOST
+    identity = resolve_mcp_hub_publish_identity(state_dir, create_pairing=True)
+    if not identity.eligible:
+        logger.info("[mcp-hub-provider] skipping publication: %s", identity.reason)
+        return None
+    if not identity.is_default_home and identity.home_tag is None:
+        # Defensive: an alternate data home never publishes bare provider ids.
+        logger.warning("[mcp-hub-provider] skipping publication: alternate data home has no pairing tag")
         return None
     if _ACTIVE_HOST is not None:
         return _ACTIVE_HOST
-    if use_publisher_lock:
-        lock_fd = _acquire_publisher_lock(state_dir=state_dir)
-        if lock_fd is None:
-            logger.info("[mcp-hub-provider] another Lens instance already owns the hub publisher lock for %s", resolve_hub_state_dir(state_dir))
-            return None
-        _ACTIVE_LOCK_FD = lock_fd
-    try:
-        host = McpHubProviderHost(
-            registry=registry,
-            app_handle=app_handle,
-            state_dir=state_dir,
-        )
-        host.start()
-    except Exception:
-        _release_publisher_lock()
-        raise
+    host = McpHubProviderHost(
+        registry=registry,
+        app_handle=app_handle,
+        state_dir=state_dir,
+        home_tag=None if identity.is_default_home else identity.home_tag,
+        publisher_locks=use_publisher_lock,
+    )
+    host.start()
+    logger.info(
+        "[mcp-hub-provider] publishing from %s (%s)",
+        "default data home" if identity.is_default_home else f"paired data home tag {identity.home_tag}",
+        identity.reason,
+    )
     _ACTIVE_HOST = host
     return host
 
 
 async def stop_mcp_hub_providers() -> None:
-    """Stop the active Lens dynamic MCP hub provider host and unregister."""
+    """Stop the active Lens dynamic MCP hub provider host, unregister, and release its locks."""
     global _ACTIVE_HOST
     host = _ACTIVE_HOST
     _ACTIVE_HOST = None
-    try:
-        if host is not None:
-            await host.stop()
-    finally:
-        _release_publisher_lock()
+    if host is not None:
+        await host.stop()

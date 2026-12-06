@@ -26,7 +26,9 @@ from lens.domains.comments.tests.test_comment_admission import (
     GATEWAY, db_rows, identity, link as add_project_link, project, thread_recipients,
 )
 from lens.domains.comments.tests.test_file_reviews import call as review, note as review_note
-from lens.domains.comments.tests.test_file_threads import link_folder, store, write  # noqa: F401
+from lens.domains.comments.tests.test_file_threads import (  # noqa: F401 - fixture
+    anchor_of, file_subject, link_folder, observe, open_file_thread, store, write,
+)
 from lens.schemas import (
     CommentDeliveryBatchMemberInput,
     CommentDeliveryBatchPrepareArgs,
@@ -1009,6 +1011,89 @@ def test_standalone_pdf_review_uses_the_exact_file_owner_and_freezes_delivery(st
     assert next_admission.recipients[0].recipient.target_id == '["a_box",null]'
 
 
+def test_standalone_retry_replays_original_bytes_after_markdown_anchor_moves_and_owner_changes(store):
+    doc = store["tmp"] / "moving.md"
+    anchor = "Keep this paragraph together.\nThe details belong here."
+    original = f"# Brief\n\n{anchor}\n\nAnother paragraph.\n"
+    write(doc, original, 1_000_000_000)
+    thread = open_file_thread(file_subject(doc, 3, 4, anchor, "paragraph"))
+    assert thread.project_id is None
+    original_owner = _standalone_owner("agent-box")
+    next_owner = _standalone_owner()  # A local namesake with the same stable agent ID.
+    set_owner(doc, original_owner)
+    initial_entry = _run(comment_entry_append_impl(CommentEntryAppendArgs(
+        thread_id=thread.id, kind="ask", body='Tighten this — keep "details".',
+    ), None))
+    first = _admit_to_file_owner(initial_entry.id, original_owner)
+    (initial,) = first.recipients
+    assert not first.replayed
+    assert json.loads(initial.message)["payload"]["at"] == f"{doc}:3-4"
+    initial_key = f"lens-comment:{initial.snapshot_id}"
+    initial_bytes = initial.message.encode("utf-8")
+    _run(comment_receipt_record_impl(CommentReceiptArgs(
+        entry_recipient_id=initial.snapshot_id, state="unknown", detail="Gateway reply lost",
+    ), None))
+
+    write(doc, "# Added context\nMore context here.\n\n" + original, 2_000_000_000)
+    observe(doc)
+    moved = anchor_of(doc, thread.id)
+    assert (moved.start_line, moved.end_line, moved.state) == (6, 7, "placed")
+    assert set_owner(doc, next_owner).owner == next_owner
+    with pytest.raises(RuntimeError, match="frozen"):
+        _admit_to_file_owner(initial_entry.id, next_owner)
+
+    retried = _admit_to_file_owner(initial_entry.id, original_owner)
+    (retry,) = retried.recipients
+    assert retried.replayed and retry.delivery_state == "unknown"
+    assert retry.recipient == initial.recipient
+    assert retry.recipient.target_id == '["a_box","agent-box"]'
+    assert f"lens-comment:{retry.snapshot_id}" == initial_key
+    assert retry.message.encode("utf-8") == initial_bytes
+    assert json.loads(retry.message)["payload"]["at"] == f"{doc}:3-4"
+    _run(comment_receipt_record_impl(CommentReceiptArgs(
+        entry_recipient_id=retry.snapshot_id, state="accepted_by_bus",
+        provider_id="lens.nexus", message_id="m_recovered_same_request",
+    ), None))
+    accepted = _admit_to_file_owner(initial_entry.id, original_owner).recipients[0]
+    assert accepted.delivery_state == "accepted_by_bus"
+    assert accepted.snapshot_id == initial.snapshot_id and accepted.message.encode("utf-8") == initial_bytes
+
+    fresh_entry = _run(comment_entry_append_impl(CommentEntryAppendArgs(
+        thread_id=thread.id, kind="note", body="New note after the move.",
+    ), None))
+    fresh = _admit_to_file_owner(fresh_entry.id, next_owner).recipients[0]
+    assert fresh.snapshot_id != initial.snapshot_id
+    assert fresh.recipient.target_id == '["a_box",null]'
+    assert json.loads(fresh.message)["payload"]["at"] == f"{doc}:6-7"
+
+
+def test_standalone_replay_never_regenerates_missing_legacy_bytes(store):
+    from lens.domains.comments.threads import _comment_write
+
+    doc = store["tmp"] / "old-preview.md"
+    write(doc, "Draft paragraph.\n", 1_000_000_000)
+    thread = open_file_thread(file_subject(doc, 1, 1, "Draft paragraph.", "paragraph"))
+    owner = _standalone_owner()
+    set_owner(doc, owner)
+    entry = _run(comment_entry_append_impl(CommentEntryAppendArgs(
+        thread_id=thread.id, kind="note", body="Previous preview send",
+    ), None))
+    initial = _admit_to_file_owner(entry.id, owner).recipients[0]
+    # A preview written before the envelope table had a claim, but not its bytes.
+    with _comment_write() as conn:
+        conn.execute(
+            "DELETE FROM comment_file_owner_envelopes WHERE entry_recipient_id = ?",
+            (initial.snapshot_id,),
+        )
+    with pytest.raises(RuntimeError, match="file-owner delivery message is unavailable"):
+        _admit_to_file_owner(entry.id, owner)
+    assert db_rows(store["db"], "comment_file_owner_envelopes") == []
+    assert [row[0] for row in db_rows(store["db"], "comment_entry_recipients")] == [initial.snapshot_id]
+    assert [row[1] for row in db_rows(store["db"], "comment_dispatch_claims")] == [
+        f"lens-comment:{initial.snapshot_id}",
+    ]
+
+
 def test_standalone_file_owner_refuses_project_assignment_and_stale_delivery(store):
     doc = store["tmp"] / "brief.html"
     doc.write_text("<p>Old</p>")
@@ -1022,6 +1107,88 @@ def test_standalone_file_owner_refuses_project_assignment_and_stale_delivery(sto
     with pytest.raises(RuntimeError, match="only for a standalone file"):
         _admit_to_file_owner(mark.entries[0].id, owner)
     assert db_rows(store["db"], "comment_entry_recipients") == []
+
+
+def test_linked_folder_alias_excludes_both_pdf_views_from_standalone_assignment(store):
+    from lens.domains.workspace.files import read_workspace_file
+
+    root = store["tmp"] / "workspace"
+    root.mkdir()
+    alias = store["tmp"] / "linked-alias"
+    alias.symlink_to(root, target_is_directory=True)
+    pdf = root / "brief.pdf"
+    pdf.write_bytes(b"%PDF-1.4\n%v1\n")
+    project_id = project("Docs").id
+    link_folder(project_id, alias)
+    selected = alias / pdf.name
+    displayed = Path(read_workspace_file(str(selected), max_bytes=0).path)
+    assert displayed == pdf
+    owner = _standalone_owner()
+
+    for path in (selected, displayed):
+        assert get_owner(path).project_id == project_id
+        with pytest.raises(ValueError, match="must use a project file owner"):
+            set_owner(path, owner)
+    assert review("open", path=str(selected)).project_id == project_id
+    assert review_note(selected, key="pdf:0.0").marks[0].thread.project_id == project_id
+    assert db_rows(store["db"], "file_owners") == []
+
+    # A real sibling with a name sharing the root prefix is still standalone.
+    loose = root.with_name("workspace_archive") / pdf.name
+    loose.parent.mkdir()
+    loose.write_bytes(pdf.read_bytes())
+    mark = review_note(loose, key="pdf:0.0").marks[0]
+    assert mark.thread.project_id is None and get_owner(loose).project_id is None
+    assert set_owner(loose, owner).owner == owner
+    assert _admit_to_file_owner(mark.entries[0].id, owner).recipients[0].label == owner.label
+
+
+@pytest.mark.parametrize("view_from_alias", [False, True], ids=["resolved-path", "alias-path"])
+def test_folder_alias_added_later_refuses_fresh_replay_and_batch_without_rekeying(store, view_from_alias):
+    root = store["tmp"] / "repo"
+    root.mkdir()
+    alias = store["tmp"] / "linked-repo"
+    alias.symlink_to(root, target_is_directory=True)
+    physical = root / "brief.md"
+    physical.write_text("# Introduction\n", encoding="utf-8")
+    aliased = alias / physical.name
+    selected, alternate = (aliased, physical) if view_from_alias else (physical, aliased)
+    thread = open_file_thread(file_subject(selected, 1, 1, "# Introduction", "heading"))
+    assert thread.project_id is None and thread.subject_key == str(selected)
+    owner = _standalone_owner()
+    assert set_owner(selected, owner).path == str(selected)
+    assert get_owner(alternate).owner is None
+
+    entry, fresh = (
+        _run(comment_entry_append_impl(CommentEntryAppendArgs(
+            thread_id=thread.id, kind="ask", body=text,
+        ), None))
+        for text in ("Review the introduction.", "Now tighten the summary.")
+    )
+    admitted = _admit_to_file_owner(entry.id, owner, for_batch=True)
+    (recipient,) = admitted.recipients
+    batch_args = CommentDeliveryBatchPrepareArgs(
+        path=str(selected), recipient=recipient.recipient, recipient_label=recipient.label,
+        message_body=recipient.message, members=[CommentDeliveryBatchMemberInput(
+            thread_id=thread.id, entry_id=entry.id, entry_recipient_id=recipient.snapshot_id,
+        )],
+    )
+
+    project_id = project("Docs").id
+    link_folder(project_id, alias)
+    stored = get_owner(selected)
+    assert stored.project_id == project_id and stored.path == str(selected) and stored.owner == owner
+    other = get_owner(alternate)
+    assert other.project_id == project_id and other.path == str(alternate) and other.owner is None
+    assert [row[0] for row in db_rows(store["db"], "file_owners")] == [str(selected)]
+    with pytest.raises(RuntimeError, match="only for a standalone file"):
+        _admit_to_file_owner(fresh.id, owner)
+    with pytest.raises(RuntimeError, match="only for a standalone file"):
+        _admit_to_file_owner(entry.id, owner)
+    with pytest.raises(RuntimeError, match="only for a standalone file"):
+        _run(comment_batch_prepare_impl(batch_args, None))
+    assert [row[0] for row in db_rows(store["db"], "comment_entry_recipients")] == [recipient.snapshot_id]
+    assert db_rows(store["db"], "comment_delivery_batches") == []
 
 
 def test_standalone_file_owner_batches_match_file_and_keep_receipts(store):
@@ -1041,8 +1208,15 @@ def test_standalone_file_owner_batches_match_file_and_keep_receipts(store):
     )
     with pytest.raises(RuntimeError, match="does not belong to this standalone file"):
         _run(comment_batch_prepare_impl(args.model_copy(update={"path": str(doc.with_name("other.html"))}), None))
+    # The singleton's key is also the individual dispatch key. It cannot
+    # authorize a different message body under that key.
+    with pytest.raises(RuntimeError, match=r"(?i)(frozen|envelope)"):
+        _run(comment_batch_prepare_impl(args.model_copy(update={"message_body": "different bytes"}), None))
+    assert db_rows(store["db"], "comment_delivery_batches") == []
     prepared = _run(comment_batch_prepare_impl(args, None))
     assert prepared.batch is not None and prepared.batch.state == "pending"
+    assert prepared.batch.idempotency_key == f"lens-comment:{recipient.snapshot_id}"
+    assert prepared.batch.message_body.encode("utf-8") == recipient.message.encode("utf-8")
     receipt = CommentDeliveryBatchReceiptArgs(
         batch_id=prepared.batch.id, state="accepted_by_bus",
         provider_id="lens.nexus", message_id="m_standalone_batch",

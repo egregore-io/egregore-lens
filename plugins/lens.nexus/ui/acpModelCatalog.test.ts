@@ -175,16 +175,19 @@ describe("exact-session ACP model projection", () => {
     expect(() => profile.setModel({ provider: "not-offered", reasoningEffort: "auto" })).toThrow(/no longer offered/);
   });
 
-  it("shows pending and uncertain native changes without reporting success", () => {
+  it("shows pending choices but keeps uncertain outcomes internal", () => {
     const store = new NexusSessionModelState();
     const target = { ...r8aFixture.binding, gateway: binding.gateway };
     store.replaceCatalog(target, r8aFixture);
     const request = store.beginNativeSwitch(target, store.getSnapshot(target).acpCatalog!.choices[0]!)!;
     const profile = () => createNexusSessionModelProfile({ snapshot: store.getSnapshot(target), configureNative: vi.fn(),
       refreshCatalog: async () => store.getSnapshot(target), readSnapshot: () => store.getSnapshot(target), setDesired: vi.fn() });
-    expect(profile().presentation).toMatchObject({ label: "Switching to Opus…", readOnly: true });
+    expect(profile().presentation).toMatchObject({ label: "Opus", readOnly: true });
+    expect(profile().presentation?.catalogWarning).toBeUndefined();
     store.settleNativeSwitch(target, request.id, "unknown");
-    expect(profile().presentation).toMatchObject({ label: "Model change unconfirmed", readOnly: true, catalogWarning: expect.stringMatching(/unknown/) });
+    expect(store.getSnapshot(target).nativeSwitch?.status).toBe("unknown");
+    expect(profile().presentation).toMatchObject({ label: "Opus", readOnly: true });
+    expect(profile().presentation?.catalogWarning).toBeUndefined();
     expect(profile().activeModel?.provider).toBe("claude-opus-4-1");
   });
 

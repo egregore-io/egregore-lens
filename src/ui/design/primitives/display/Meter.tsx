@@ -11,6 +11,7 @@ export function Meter({
   warnAt = 0.8,
   className,
   label,
+  as: Element = "div",
 }: {
   value?: number | null;
   max?: number | null;
@@ -19,11 +20,13 @@ export function Meter({
   className?: string;
   /** Accessible name supplied by the feature that owns this measurement. */
   label?: string;
+  /** Use phrasing markup when a meter is inside an interactive row. */
+  as?: "div" | "span";
 }) {
   const reported = value != null && max != null && max > 0;
   const ratio = reported ? Math.min(1, Math.max(0, value / max)) : 0;
   return (
-    <div
+    <Element
       className={cn("lens-meter", className)}
       role="meter"
       aria-label={label}
@@ -34,6 +37,6 @@ export function Meter({
       data-warn={reported && ratio >= warnAt ? "true" : "false"}
     >
       <span style={{ width: `${ratio * 100}%` }} />
-    </div>
+    </Element>
   );
 }

@@ -85,16 +85,26 @@ import {
 import {
   EMPTY_SESSION_MODEL_SNAPSHOT,
   NexusSessionModelState,
+  nativeSwitchSettled,
   parseTerminalCommandReceipt,
   type DesiredSessionModelSelection,
   type FrozenSessionModelPrompt,
   type NexusTerminalCommandReceipt,
+  type NativeModelSwitchRequest,
   type SessionModelBinding,
   type SessionModelSnapshot,
 } from "./sessionModelState";
 
 import type { AcpModelCatalog, NativeChoice, NativeConfigOption } from "./acpModelCatalog";
 import { catalogRuntimeCurrent, type RuntimeSnapshotState } from "./runtimeSnapshotState";
+
+export class NativeModelSwitchOutcomeError extends Error {
+  constructor(readonly status?: NativeModelSwitchRequest["status"], message?: string) {
+    super(message ?? (status === "not-sent" ? "Model change not sent. Reopen the model list to try again."
+      : status === "rejected" ? "The agent rejected this model change. Choose another model."
+        : "Model switch outcome is unknown. Check the agent terminal; it was not retried."));
+  }
+}
 
 const LIFECYCLE_REFRESH_ATTEMPTS = 5;
 const LIFECYCLE_REFRESH_DELAY_MS = 200;
@@ -280,6 +290,8 @@ type HistoryRow = {
   tool?: NexusObserveToolCall | null;
   /** Affirmative exact-version settlement from sessionStreamStore.settledRowRevisions. */
   markdownSettled?: boolean;
+  /** A saved turn-end follows this exact final text item. */
+  recordedTurnEnded?: boolean;
   /** Saved history this lane has not read lies just before this row. */
   gapBefore?: boolean;
 };
@@ -4000,6 +4012,7 @@ export class NexusUi {
       { row: HistoryRow; legacySource: string | null }
     >();
     let openUnkeyed: { kind: "text" | "thinking"; row: HistoryRow } | null = null;
+    let finalText: HistoryRow | undefined;
     // An unread stretch of history before a record marks the next drawn row
     // (the record itself may draw nothing, such as a turn end).
     let gapPending = false;
@@ -4012,6 +4025,7 @@ export class NexusUi {
       if (!event.evidence) continue;
       const eventKey = observeEventKey(event);
       if (breaks.has(rowIdentity(event))) {
+        finalText = undefined;
         textItems.clear();
         openUnkeyed = null;
         // Unkeyed legacy compaction markers cannot be safely correlated across an unread gap.
@@ -4342,6 +4356,7 @@ export class NexusUi {
             ...(kind === "thinking" ? { channel: "reasoning" as const } : {}),
           };
           textItems.set(itemKey, row);
+          if (kind === "text") finalText = row;
           push(row);
           continue;
         }
@@ -4360,13 +4375,17 @@ export class NexusUi {
           ...(kind === "thinking" ? { channel: "reasoning" as const } : {}),
         };
         openUnkeyed = { kind, row };
+        if (kind === "text") finalText = row;
         push(row);
       } else if (kind === "user_input" && typeof data.text === "string") {
+        finalText = undefined;
         textItems.clear();
         openUnkeyed = null;
         push({ ...base, author: me, authorKind: "human", mine: true, presence: null,
           currentWork: null, body: data.text, tool: null });
       } else if (kind === "turn_end") {
+        if (finalText) finalText.recordedTurnEnded = true;
+        finalText = undefined;
         openUnkeyed = null;
       } else if (kind === "tool_call" && typeof data.id === "string" && data.id) {
         const existing = tools.get(data.id);
@@ -4632,6 +4651,7 @@ export class NexusUi {
           ? {
               ...liveProjected,
               body: savedRow.body,
+              ...(savedRow.recordedTurnEnded ? { recordedTurnEnded: true } : {}),
               // Settlement proof belongs to exact rendered bytes: carry live
               // settlement only when saved bytes are identical, else require
               // affirmative proof on the saved row itself.
@@ -7860,8 +7880,9 @@ export class NexusUi {
 
   watchNativeModelConfirmation(target: string, requestId: number, authority?: NexusSessionLaneAuthority): () => void {
     const binding = this.reconcileSessionModelBinding(target, undefined, authority);
-    if (this.disposed || !this.laneSourceCurrent(authority) || !binding
-      || this.sessionModels.getSnapshot(binding).nativeSwitch?.id !== requestId) return () => {};
+    if (this.disposed || !this.laneSourceCurrent(authority) || !binding) return () => {};
+    const request = this.sessionModels.getSnapshot(binding).nativeSwitch;
+    if (request?.id !== requestId || nativeSwitchSettled(request.status)) return () => {};
     const key = sessionModelBindingKey(binding);
     let confirmation = this.nativeModelConfirmations.get(key);
     if (!confirmation || confirmation.requestId !== requestId) {
@@ -7873,13 +7894,12 @@ export class NexusUi {
     const exact = { agentId: binding.agentId, sessionId: binding.sessionId, gatewayUrl: binding.gateway };
     const stop = () => { if (shared.timer !== null) clearInterval(shared.timer); shared.timer = null; };
     shared.refs++;
-    const request = this.sessionModels.getSnapshot(binding).nativeSwitch;
-    if (shared.timer === null && (shared.reads < 20 || request?.wait)) {
+    if (shared.timer === null && (shared.reads < 20 || request.wait)) {
       shared.timer = setInterval(() => {
         const request = this.sessionModels.getSnapshot(binding).nativeSwitch;
         if (this.disposed || !this.laneSourceCurrent(exact)
           || this.reconcileSessionModelBinding(target, undefined, exact) !== binding
-          || request?.id !== requestId || request.status === "rejected") { stop(); return; }
+          || request?.id !== requestId || nativeSwitchSettled(request.status)) { stop(); return; }
         if (shared.inFlight) return;
         // A queue acknowledged by its native owner can outlast a turn. Poll
         // less often during that wait, then give submission its full budget.
@@ -7946,24 +7966,22 @@ export class NexusUi {
         modelId: choice.id, ...(request.offerBindingId ? { nativeBindingId: request.offerBindingId } : {}), ...(choice.configId ? { configId: choice.configId } : {}), ...(effort ? { effort } : {}),
       });
     } catch {
-      if (retiredByViewerChange()) throw new Error(viewerChanged);
+      if (retiredByViewerChange()) throw new NativeModelSwitchOutcomeError("unknown", viewerChanged);
       if (!this.laneSourceCurrent(authority) || this.reconcileSessionModelBinding(target, undefined, authority) !== binding
         || this.sessionModels.getSnapshot(binding).nativeSwitch?.id !== request.id) return;
       // Invocation errors cannot prove that no native mutation occurred.
-      if (this.sessionModels.getSnapshot(binding).nativeSwitch?.status === "rejected") {
-        throw new Error("The agent rejected this model change.");
-      }
       this.sessionModels.settleNativeSwitch(binding, request.id, "unknown");
-      throw new Error("Model switch outcome is unknown. Check the agent terminal; it was not retried.");
+      throw new NativeModelSwitchOutcomeError(this.sessionModels.getSnapshot(binding).nativeSwitch?.status);
     }
-    if (retiredByViewerChange()) throw new Error(viewerChanged);
+    if (retiredByViewerChange()) throw new NativeModelSwitchOutcomeError("unknown", viewerChanged);
     if (!this.laneSourceCurrent(authority) || this.reconcileSessionModelBinding(target, undefined, authority) !== binding
       || this.sessionModels.getSnapshot(binding).nativeSwitch?.id !== request.id) return;
     const result = value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
     const expectedMethod = choice.configId ? "session/set_config_option" : "_nexus/session/queue_model_switch";
-    const status = result?.method === null && result.status === "rejected" && result.errorCode === -32602 ? "rejected"
-      : result?.method === expectedMethod && (result.status === "acknowledged" || result.status === "rejected")
-        ? result.status : "unknown";
+    // A generic RPC error carries no proof of which layer refused the change.
+    // Only the bridge's explicit pre-dispatch disposition proves it was unsent.
+    const status = result?.method === null && result.status === "rejected" && result.errorCode === -32602 ? "not-sent"
+      : result?.method === expectedMethod && result.status === "acknowledged" ? "acknowledged" : "unknown";
     if (status === "acknowledged") this.sessionModels.bindNativeMutationReceipt(binding, request.id, result?.nativeRequest);
     if (result?.catalog) {
       const currentCatalog = this.sessionModels.getSnapshot(binding).acpCatalog;
@@ -7974,10 +7992,8 @@ export class NexusUi {
     }
     if (status === "acknowledged") this.sessionModels.acceptNativeConfiguredReceipt(binding, request.id, result?.configured);
     this.sessionModels.settleNativeSwitch(binding, request.id, status === "acknowledged" ? "pending" : status);
-    if (status === "rejected") throw new Error("The agent rejected this model change. Refresh the model list and choose another model.");
-    if (status === "unknown" && this.sessionModels.getSnapshot(binding).nativeSwitch?.id === request.id) {
-      throw new Error("Model switch outcome is unknown. Check the agent terminal; it was not retried.");
-    }
+    const outcome = this.sessionModels.getSnapshot(binding).nativeSwitch;
+    if (status !== "acknowledged" && outcome?.id === request.id) throw new NativeModelSwitchOutcomeError(outcome.status);
   }
 
   /** One non-model session option (ACP thought level, mode). One RPC, never retried. */
@@ -8012,7 +8028,7 @@ export class NexusUi {
       throw new Error("This option is no longer offered by the exact session. Reopen the menu to see the current choices.");
     }
     // Only a switch begun under this viewer locks the options.
-    if (snapshot.nativeSwitch && snapshot.nativeSwitch.status !== "rejected"
+    if (snapshot.nativeSwitch && !nativeSwitchSettled(snapshot.nativeSwitch.status)
       && this.admit(this.nativeSwitchEpochs.get(snapshot.nativeSwitch.id), sourceEpoch)) {
       throw new Error("Wait for the model change to finish");
     }
@@ -9236,7 +9252,7 @@ export class NexusUi {
     const snapshot = this.store.getSnapshot();
     // Closing a pane cannot cancel an already dispatched native operation.
     // Source/owner invalidation uses the unconditional discard path instead.
-    if (preservePending && pending && pending.status !== "rejected"
+    if (preservePending && pending && !nativeSwitchSettled(pending.status)
       && snapshot.status?.connected && snapshot.status.gatewayUrl === binding.gateway
       && snapshot.members.some(member => member.agentId === binding.agentId && member.sessionId === binding.sessionId)) return;
     this.warmModelCatalogFetches.delete(

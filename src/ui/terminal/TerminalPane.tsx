@@ -1,10 +1,14 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useLayoutPortOptional } from "@/stores/workbench/layout/layoutStore";
 import type { WorkbenchPane } from "@/ui/workbench/protocol";
 import {
   acquireTerminalSession,
+  subscribeTerminalConnectionVersion,
+  terminalConnectionVersion,
   terminalEndpointSessionKey,
 } from "./terminalSessionRegistry";
 import type { TerminalExit } from "./provider/terminalProviderRegistry";
+import { localOperatorShellSessionId } from "./localShell";
 import "./terminal.css";
 
 /**
@@ -14,15 +18,30 @@ import "./terminal.css";
  * loud error rather than a blank pane.
  */
 export function TerminalPane({ pane }: { pane: WorkbenchPane }) {
+  const binding = pane.terminalBinding;
+  const sessionId = localOperatorShellSessionId(binding);
+  const endpointKey = binding
+    ? terminalEndpointSessionKey(binding.endpoint)
+    : "missing-terminal-binding";
+  const subscribe = useCallback((notify: () => void) =>
+    subscribeTerminalConnectionVersion(endpointKey, notify), [endpointKey]);
+  const getVersion = useCallback(() => terminalConnectionVersion(endpointKey), [endpointKey]);
+  const version = useSyncExternalStore(subscribe, getVersion, getVersion);
+  return <TerminalPaneView key={JSON.stringify([endpointKey, version])} pane={pane} sessionId={sessionId} />;
+}
+
+function TerminalPaneView({ pane, sessionId }: { pane: WorkbenchPane; sessionId?: string }) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [exit, setExit] = useState<TerminalExit | null>(null);
   const binding = pane.terminalBinding;
+  const readLayout = useLayoutPortOptional()?.getState;
+  const surfaceId = pane.surfaceId ?? pane.id;
   const endpointKey = binding
     ? terminalEndpointSessionKey(binding.endpoint)
     : "missing-terminal-binding";
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!binding) {
       setError("Terminal pane is missing terminalBinding.");
       return undefined;
@@ -31,7 +50,15 @@ export function TerminalPane({ pane }: { pane: WorkbenchPane }) {
 
     setError(null);
     setExit(null);
-    const session = acquireTerminalSession(binding, hostRef.current);
+    const session = acquireTerminalSession(binding, hostRef.current, sessionId ? {
+      surfaceId,
+      isActive: () => {
+        const state = readLayout?.();
+        const bottom = state?.regions.bottom;
+        return bottom?.mode === "open" && bottom.activeSurfaceId === surfaceId &&
+          state?.activeSurfaceId === surfaceId && (!state.maximized || state.maximized.surfaceId === surfaceId);
+      },
+    } : undefined);
     const unsubscribeError = session.onError(setError);
     const unsubscribeExit = session.onExit(setExit);
 
@@ -40,18 +67,23 @@ export function TerminalPane({ pane }: { pane: WorkbenchPane }) {
       unsubscribeExit();
       session.release();
     };
-  }, [endpointKey]);
+  }, [endpointKey, readLayout, sessionId, surfaceId]);
 
   if (error) {
     return (
-      <div className="terminal-pane terminal-pane-error" role="alert">
+      <div className="terminal-pane terminal-pane-error" role="alert" title={sessionId ? `Session ID: ${sessionId}` : undefined}>
         {error}
       </div>
     );
   }
 
   return (
-    <div className={exit ? "terminal-pane terminal-pane--exited" : "terminal-pane"} data-testid="terminal-pane">
+    <div
+      className={exit ? "terminal-pane terminal-pane--exited" : "terminal-pane"}
+      data-testid="terminal-pane"
+      data-lens-session-id={sessionId}
+      title={sessionId ? `Session ID: ${sessionId}` : undefined}
+    >
       <div ref={hostRef} className="terminal-pane-host-slot" data-lens-terminal-input />
       {exit ? (
         <div className="terminal-pane-exit" role="status">

@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import posixpath
 import re
 import sqlite3
@@ -40,6 +41,16 @@ from urllib.parse import urlsplit
 from lens import appspace
 from lens.bridge_events import emit_change
 from lens.domains.comments.file_threads import project_for_path
+from lens.domains.comments.review_batch import (
+    REVIEW_BATCH_KEY_PREFIX,
+    ReviewBatchNote,
+    build_review_batch_message,
+    is_loopback_gateway,
+    read_review_batch_note,
+    review_batch_key,
+    review_document_kind,
+    verified_review_snapshot,
+)
 from lens.domains.comments.subjects import absolute_path
 from lens.domains.projects.action_board_rules import entity_id, multiline_text, single_line_text
 from lens.session_meta import SessionMetaStore
@@ -169,6 +180,22 @@ def file_owner_identity(endpoint: CommentFileOwnerEndpoint) -> tuple[str, str, s
         "", FILE_OWNER_RECIPIENT_PREFIX + endpoint.provider_id, endpoint.gateway_url,
         _owner_target_key(endpoint),
     )
+
+
+def require_file_owner_envelope(conn: Any, snapshot_id: str) -> str:
+    """Read the original wire text, never reconstruct it for a frozen key."""
+    row = conn.execute(
+        "SELECT message_body FROM comment_file_owner_envelopes WHERE entry_recipient_id = ?",
+        (snapshot_id,),
+    ).fetchone()
+    if row is None or not isinstance(row[0], str) or not row[0]:
+        raise RuntimeError("The frozen file-owner delivery message is unavailable. This attempt was not sent.")
+    return row[0]
+
+
+def _check_file_owner_singleton_message(conn: Any, snapshot_id: str, message: str) -> None:
+    if message != require_file_owner_envelope(conn, snapshot_id):
+        raise RuntimeError("The standalone file-owner message differs from its frozen envelope.")
 
 
 def _decode_file_owner_endpoint(provider: str, gateway: str, target: str) -> CommentFileOwnerEndpoint:
@@ -847,6 +874,25 @@ def _append_snapshot_receipt_in_tx(
     return True
 
 
+def _check_batch_replay(
+    conn: Any, existing: CommentDeliveryBatch, body: CommentDeliveryBatchPrepareArgs,
+    path: str, recipient: CommentRecipientIdentity, snapshots: set[str],
+) -> None:
+    review = existing.idempotency_key.startswith(REVIEW_BATCH_KEY_PREFIX)
+    if review != (body.review_snapshot is not None):
+        raise RuntimeError("These comments already belong to a different kind of delivery batch. Retry the original send.")
+    if review:
+        saved_ids = {member.entry_recipient_id for member in existing.members}
+        if (
+            path != existing.path or recipient != existing.recipient
+            or not snapshots.issubset(saved_ids) or (not body.replay_only and snapshots != saved_ids)
+            or review_batch_key(list(saved_ids)) != existing.idempotency_key
+        ):
+            raise RuntimeError("These comments already belong to a different document review batch. Retry the original send.")
+    elif recipient.project_id == "" and len(existing.members) == 1 and existing.state != "accepted_by_bus":
+        _check_file_owner_singleton_message(conn, existing.members[0].entry_recipient_id, existing.message_body)
+
+
 async def comment_batch_prepare_impl(
     body: CommentDeliveryBatchPrepareArgs, app_handle: "AppHandle",
 ) -> CommentDeliveryBatchPrepareResult:
@@ -854,6 +900,9 @@ async def comment_batch_prepare_impl(
     from lens.domains.comments.threads import _comment_write
 
     path = absolute_path(body.path)
+    review = body.review_snapshot
+    if review is not None and (review_document_kind(path) is None or os.path.realpath(path) != path):
+        raise ValueError("A review batch requires the exact resolved path of a PDF or HTML document.")
     if not body.members:
         raise ValueError("Batch delivery requires at least one admitted comment recipient.")
     if len(body.members) > _UNSENT_LIMIT_MAX:
@@ -861,11 +910,12 @@ async def comment_batch_prepare_impl(
 
     recipient_label = single_line_text(body.recipient_label, "recipient_label", max_len=120, required=True)
     direct = body.recipient.project_id == ""
+    endpoint = None
     if direct:
         kind = body.recipient.kind
         if not kind.startswith(FILE_OWNER_RECIPIENT_PREFIX):
             raise ValueError("A batch without a project must use a standalone file owner.")
-        _decode_file_owner_endpoint(
+        endpoint = _decode_file_owner_endpoint(
             kind.removeprefix(FILE_OWNER_RECIPIENT_PREFIX), body.recipient.source, body.recipient.target_id,
         )
     rec = CommentRecipientIdentity(
@@ -875,7 +925,10 @@ async def comment_batch_prepare_impl(
         target_id=single_line_text(body.recipient.target_id, "recipient target_id", max_len=256, required=True),
     )
     message_body = body.message_body if isinstance(body.message_body, str) else ""
-    if not body.replay_only:
+    if review is not None:
+        if message_body:
+            raise ValueError("Review batch messages are built from the saved comments.")
+    elif not body.replay_only:
         if not message_body.strip():
             raise ValueError("Batch delivery message cannot be empty.")
         if len(message_body) > _BATCH_MESSAGE_MAX:
@@ -902,6 +955,7 @@ async def comment_batch_prepare_impl(
         if direct and project_for_path(conn, path) is not None:
             raise RuntimeError("File-owner delivery is only for a standalone file.")
         # Verify every member snapshot exists and matches its (thread, entry, recipient).
+        notes: list[ReviewBatchNote] = []
         for snap_id, thread_id, entry_id in members:
             snap = conn.execute(
                 """
@@ -924,6 +978,10 @@ async def comment_batch_prepare_impl(
                 raise RuntimeError(f"comment recipient {snap_id} does not match batch recipient")
             if direct and (snap[6] is not None or snap[7] not in ("file", "file_mark") or snap[8] != path):
                 raise RuntimeError(f"comment recipient {snap_id} does not belong to this standalone file")
+            if review is not None:
+                if snap[7] != "file_mark" or snap[8] != path:
+                    raise RuntimeError("A review batch can only contain admitted notes on this document.")
+                notes.append(read_review_batch_note(conn, path, snap_id, thread_id, entry_id))
 
         # Check for ANY existing durable batch containing any of these snapshots.
         # Once a batch claims a snapshot, its key stays immutable so retries or
@@ -955,6 +1013,7 @@ async def comment_batch_prepare_impl(
             existing_id = batch_ids[0]
             existing = _load_batch(conn, existing_id)
             assert existing is not None
+            _check_batch_replay(conn, existing, body, path, rec, seen_snapshots)
             # Self-heal: if the durable batch was already accepted, ensure every member has its receipt.
             if existing.state == "accepted_by_bus" and existing.provider_id and existing.message_id:
                 for member in existing.members:
@@ -973,7 +1032,7 @@ async def comment_batch_prepare_impl(
             return CommentDeliveryBatchPrepareResult(batch=None, replayed=False)
 
         # Compute deterministic bounded C35/Nexus idempotency key.
-        idem_key = compute_batch_idempotency_key(snapshot_ids)
+        idem_key = review_batch_key(snapshot_ids) if review is not None else compute_batch_idempotency_key(snapshot_ids)
         if not _BATCH_KEY_RE.fullmatch(idem_key):
             raise RuntimeError("Computed batch delivery key is not valid.")
 
@@ -990,6 +1049,13 @@ async def comment_batch_prepare_impl(
                     "One or more comments already have a claimed individual send attempt. "
                     "Retry from that thread instead of bundling into a new batch."
                 )
+            if review is not None:
+                attempted = conn.execute(
+                    "SELECT 1 FROM comment_entry_receipts WHERE entry_recipient_id = ? LIMIT 1", (snap_id,),
+                ).fetchone()
+                if attempted is not None:
+                    raise RuntimeError("A review comment already has a delivery attempt. Retry the original send.")
+                continue
             if idem_key == f"lens-comment:{snap_id}":
                 continue
             standalone_unknown = conn.execute(
@@ -1018,7 +1084,42 @@ async def comment_batch_prepare_impl(
         if prior_same_key is not None:
             existing = _load_batch(conn, str(prior_same_key[0]))
             assert existing is not None
+            _check_batch_replay(conn, existing, body, path, rec, seen_snapshots)
             return CommentDeliveryBatchPrepareResult(batch=existing, replayed=True)
+
+        if review is not None:
+            if not all(note.open for note in notes):
+                raise RuntimeError("Only open review marks can be sent.")
+            if len({note.mark for note in notes}) != len(notes):
+                raise RuntimeError("A review batch needs one comment per marked note.")
+            if direct:
+                # A visual singleton has its own key, but still only takes
+                # current admissions whose immutable original bytes are known.
+                for snapshot_id in snapshot_ids:
+                    require_file_owner_envelope(conn, snapshot_id)
+                local_agent = endpoint is not None and endpoint.provider_id == "lens.nexus" and endpoint.node is None
+            else:
+                if not all(note.current_link for note in notes):
+                    raise RuntimeError("A review comment no longer has its original project link.")
+                local_agent = rec.kind == "nexus-agent" and all(note.nexus_link for note in notes)
+            allows_attachment = local_agent and is_loopback_gateway(rec.source)
+            if review.sha256 is not None and not allows_attachment:
+                raise ValueError("This file owner cannot receive a local review snapshot.")
+            if review.sha256 is None and allows_attachment:
+                raise ValueError("This file owner needs a verified local review snapshot.")
+            attachment = verified_review_snapshot(review.sha256) if review.sha256 is not None else None
+            message_body = build_review_batch_message(path, notes, attachment)
+            if len(message_body) > _BATCH_MESSAGE_MAX:
+                raise ValueError(f"Review batch exceeds the {_BATCH_MESSAGE_MAX:,}-character send limit.")
+        elif direct:
+            if len(snapshot_ids) == 1:
+                # A singleton and an individual dispatch share the same key.
+                _check_file_owner_singleton_message(conn, snapshot_ids[0], message_body)
+            else:
+                # A legacy admission with no frozen message cannot prove that
+                # its original bytes are known. Do not wrap it in a new key.
+                for snapshot_id in snapshot_ids:
+                    require_file_owner_envelope(conn, snapshot_id)
 
         batch_id = uuid.uuid4().hex
         conn.execute(

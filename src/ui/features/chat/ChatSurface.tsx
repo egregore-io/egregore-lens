@@ -6,8 +6,9 @@ import { useLayoutPortOptional } from "@/stores/workbench/layout";
 import { useChatPaneContract } from "@/stores/session/chatPanes/useChatPaneContract";
 import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
 import { buildFooterStatusContract } from "@/ui/workbench/contracts";
-import { useSurfaceHeader, type SurfaceHeaderDeclaration } from "@/ui/workbench/frame/surfaceHeader";
+import { useSurfaceFrameKey, useSurfaceHeader, type SurfaceHeaderDeclaration } from "@/ui/workbench/frame/surfaceHeader";
 import { isOperatorShellDrawerOpen, openOperatorShellDrawer } from "@/ui/scaffolds/shell/openFloatingShell";
+import { openChatOperatorShell, operatorSessionShellKey } from "@/ui/scaffolds/shell/operatorSessionSelection";
 import { LOCAL_SHELL_CWD_PENDING_REASON, useLocalShellCwd } from "@/ui/terminal/useLocalShellCwd";
 import { ChatPanel } from "./ChatPanel";
 import { useTurnStalled } from "@/stores/session/sessions/runtime/turnStallStore";
@@ -36,9 +37,16 @@ export function ChatSurface({
     chatHydrationStatus,
     overseerStatus,
   } = chat;
+  const lensChatContract = useChatPaneContract({ pane, paneId });
+  const shellKey = operatorSessionShellKey(lensChatContract.core.identity.operatorSession);
+  const allowStandaloneShell = !shellKey && !pane?.chatBinding;
+  const frame = useSurfaceFrameKey();
   const shellCwd = useLocalShellCwd();
-  const shellOpen = Boolean(layout && shellCwd.status === "ready" &&
-    isOperatorShellDrawerOpen(layout, { cwd: shellCwd.cwd }));
+  const shellOpen = Boolean(layout && (shellKey
+    ? isOperatorShellDrawerOpen(layout, { sessionKey: shellKey })
+    : allowStandaloneShell && shellCwd.status === "ready" && isOperatorShellDrawerOpen(layout, { cwd: shellCwd.cwd })));
+  const shellWaiting = shellKey ? !layout || !frame
+    : !allowStandaloneShell || shellCwd.status === "pending";
   const chatHeaderDecl = useMemo<SurfaceHeaderDeclaration | null>(() => {
     if (!layout) return null;
     return {
@@ -55,19 +63,22 @@ export function ChatSurface({
                 aria-label={shellOpen ? "Focus Shell" : "Open Shell"}
                 aria-pressed={shellOpen}
                 title={
-                  shellCwd.status === "pending"
-                    ? LOCAL_SHELL_CWD_PENDING_REASON
+                  shellWaiting
+                    ? shellKey ? "Waiting for this session"
+                      : allowStandaloneShell ? LOCAL_SHELL_CWD_PENDING_REASON : "Waiting for this session"
                     : shellOpen
                       ? "Focus Shell (your own shell)"
                       : "Open Shell (your own shell)"
                 }
                 data-testid="chat-header-shell-btn"
-                disabled={shellCwd.status === "pending"}
-                aria-busy={shellCwd.status === "pending" || undefined}
-                onClick={() => {
-                  // T-970: wait for the project folder; home only when there is none.
-                  if (shellCwd.status === "pending") return;
-                  openOperatorShellDrawer(layout, { cwd: shellCwd.cwd });
+                disabled={shellWaiting}
+                aria-busy={(allowStandaloneShell && shellCwd.status === "pending") || undefined}
+                onClick={(event) => {
+                  if (shellKey && frame) {
+                    if (event.nativeEvent.isTrusted) openChatOperatorShell(layout, frame, shellKey);
+                  } else if (allowStandaloneShell && shellCwd.status === "ready") {
+                    openOperatorShellDrawer(layout, { cwd: shellCwd.cwd });
+                  }
                 }}
               >
                 <SquareTerminal aria-hidden="true" />
@@ -77,7 +88,7 @@ export function ChatSurface({
         },
       ],
     };
-  }, [layout, shellOpen, shellCwd]);
+  }, [frame, layout, shellOpen, shellCwd, shellKey, shellWaiting, allowStandaloneShell]);
   useSurfaceHeader(chatHeaderDecl);
   const conciergeWikiMarkdown = useConciergeWikiMarkdown(
     isConciergeSession(activeSessionMeta) ? activeSessionMeta?.project_id : null,
@@ -89,7 +100,6 @@ export function ChatSurface({
   const isEmptyDraft = paneSessionId == null;
   const showWatermark = isEmptyDraft;
 
-  const lensChatContract = useChatPaneContract({ pane, paneId });
   const stalled = useTurnStalled(lensChatContract.core.identity.sessionId ?? null);
   const [tokenMode, setTokenMode] = useState<"current" | "total">("current");
   const footerStatusContract = buildFooterStatusContract({

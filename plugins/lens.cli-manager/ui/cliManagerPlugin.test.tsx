@@ -20,6 +20,7 @@ import { OverlayHost } from "@/ui/workbench/overlays/OverlayHost";
 import { __resetOverlaysForTest } from "@/stores/workbench/overlays/overlayStore";
 import { __resetOverlayRegistryForTest } from "@/ui/workbench/overlays/overlayRegistry";
 import { RailUsageStrip } from "@/ui/extensions/projects-dashboard/usage/RailUsageStrip";
+import { USAGE_STRIP_STORAGE_KEY } from "@/ui/extensions/projects-dashboard/usage/usageStripPreferences";
 import { CliManagerRail } from "@/ui/extensions/projects-dashboard/usage/CliManagerRail";
 import { CliManagerPage } from "@/ui/extensions/projects-dashboard/usage/CliProxyPage";
 
@@ -98,6 +99,9 @@ describe("lens.cli-manager plugin and rail footer usage strip", () => {
     vi.useFakeTimers();
     vi.setSystemTime(now * 1000);
     navigate.mockClear();
+    usage.setEnabled.mockClear();
+    usage.readFailed = false;
+    window.localStorage.removeItem(USAGE_STRIP_STORAGE_KEY);
     __resetOverlaysForTest();
     __resetOverlayRegistryForTest();
     usage.accounts = [
@@ -111,6 +115,14 @@ describe("lens.cli-manager plugin and rail footer usage strip", () => {
             percent_left: 72,
             remaining_amount: null,
             resets_at: now + 10000,
+          },
+          {
+            key: "five_hour",
+            label: "5-hour limit",
+            weekly: false,
+            percent_left: 41,
+            remaining_amount: null,
+            resets_at: now + 3600,
           },
         ],
       }),
@@ -291,7 +303,7 @@ describe("lens.cli-manager plugin and rail footer usage strip", () => {
     }
   });
 
-  it("renders compact monochrome vendor bars with tightest-account rollup and opens the centered Usage modal in OverlayHost", () => {
+  it("renders overlapping account windows at the footer and opens Usage in OverlayHost", () => {
     render(
       <>
         <RailUsageStrip />
@@ -301,26 +313,21 @@ describe("lens.cli-manager plugin and rail footer usage strip", () => {
 
     const trigger = screen.getByRole("button", { name: "Open usage quick view" });
     const meters = trigger.querySelectorAll<HTMLElement>(".lens-rl-meter");
-    expect(meters).toHaveLength(3);
+    expect([...meters].map((meter) => meter.dataset.account)).toEqual([
+      "claude:1", "claude:2", "codex:1", "opencode-go:1",
+    ]);
 
-    const claudeMeter = trigger.querySelector<HTMLElement>(
-      '.lens-rl-meter[data-provider="claude"]',
-    );
-    expect(claudeMeter?.dataset.tone).toBe("alert");
-    expect(claudeMeter?.getAttribute("aria-label")).toContain(
-      "tightest of 2 accounts · 11% left",
-    );
-
-    const codexMeter = trigger.querySelector<HTMLElement>(
-      '.lens-rl-meter[data-provider="codex"]',
-    );
-    expect(codexMeter?.dataset.tone).toBe("warn");
-
-    const ocgMeter = trigger.querySelector<HTMLElement>(
-      '.lens-rl-meter[data-provider="opencode-go"]',
-    );
-    expect(ocgMeter?.dataset.tone).toBe("off");
-    expect(trigger.querySelectorAll(".lens-usage-vendor-mark.is-mono")).toHaveLength(3);
+    const first = trigger.querySelector<HTMLElement>('[data-account="claude:1"]');
+    expect(first?.getAttribute("aria-label")).toContain("1 week: 72% left");
+    expect(first?.getAttribute("aria-label")).toContain("5 hours: 41% left");
+    expect(first?.querySelector<HTMLElement>('[data-window="week"] .usage-allowance-meter > span')?.style.width).toBe("72%");
+    expect(first?.querySelector<HTMLElement>('[data-window="five-hours"] .usage-allowance-meter > span')?.style.width).toBe("41%");
+    const second = trigger.querySelector<HTMLElement>('[data-account="claude:2"]');
+    expect(second?.getAttribute("aria-label")).not.toContain("1 week");
+    expect(second?.querySelector('[data-window="week"]')).toBeNull();
+    expect(second?.querySelector('[data-window="five-hours"] .usage-allowance-meter')?.getAttribute("data-reported")).toBe("true");
+    expect(trigger.querySelector('[data-account="opencode-go:1"]')?.getAttribute("data-unavailable")).toBe("true");
+    expect(trigger.querySelectorAll(".lens-usage-vendor-mark.is-mono")).toHaveLength(4);
 
     trigger.focus();
     fireEvent.click(trigger);
@@ -347,6 +354,128 @@ describe("lens.cli-manager plugin and rail footer usage strip", () => {
       params: { section: "usage" },
     });
     expect(screen.queryByRole("dialog", { name: "Usage" })).toBeNull();
+  });
+
+  it("adds, removes and reorders strip accounts, persists the exact selection, and leaves monitoring alone", () => {
+    const { unmount } = render(<><RailUsageStrip /><OverlayHost /></>);
+    const strip = () => screen.getByRole("button", { name: "Open usage quick view" });
+    const order = () => [...strip().querySelectorAll<HTMLElement>(".lens-rl-meter")]
+      .map((meter) => meter.dataset.account);
+    fireEvent.click(strip());
+    const view = within(screen.getByRole("dialog", { name: "Usage" }));
+    const edit = view.getByRole("button", { name: "Edit strip" });
+    expect(edit.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(edit);
+    expect(edit.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(view.getByRole("button", { name: "Remove Claude · Account 1 from strip" }));
+    expect(order()).toEqual(["claude:2", "codex:1", "opencode-go:1"]);
+    fireEvent.click(view.getByRole("button", { name: "Move Codex · Account 1 up" }));
+    fireEvent.click(view.getByRole("button", { name: "Add Claude · Account 1 to strip" }));
+    expect(order()).toEqual(["codex:1", "claude:2", "opencode-go:1", "claude:1"]);
+    expect(JSON.parse(window.localStorage.getItem(USAGE_STRIP_STORAGE_KEY)!)).toEqual(order());
+    expect(usage.setEnabled).not.toHaveBeenCalled();
+    fireEvent.keyDown(document, { key: "Escape" });
+    unmount();
+
+    render(<RailUsageStrip />);
+    expect(order()).toEqual(["codex:1", "claude:2", "opencode-go:1", "claude:1"]);
+  });
+
+  it("keeps an explicitly empty strip empty and distinguishes retained fills", () => {
+    window.localStorage.setItem(USAGE_STRIP_STORAGE_KEY, "[]");
+    const { unmount } = render(<RailUsageStrip />);
+    expect(screen.getByText("No accounts on the strip")).toBeTruthy();
+    unmount();
+
+    usage.accounts[0] = { ...usage.accounts[0], stale: true };
+    window.localStorage.setItem(USAGE_STRIP_STORAGE_KEY, '["claude:1"]');
+    render(<RailUsageStrip />);
+    const meter = screen.getByRole("button", { name: "Open usage quick view" }).querySelector(".lens-rl-meter");
+    expect(meter?.getAttribute("aria-label")).toMatch(/last known/i);
+    expect(meter?.querySelector('.usage-allowance-layer:not([data-last-known])')).toBeNull();
+    expect(meter?.querySelectorAll('.usage-allowance-layer[data-last-known]')).toHaveLength(2);
+  });
+
+  it("keeps missing selected positions and describes a measured zero without hover", () => {
+    usage.accounts[0] = {
+      ...usage.accounts[0],
+      windows: usage.accounts[0].windows.map((window) => window.weekly ? { ...window, percent_left: 0 } : window),
+    };
+    window.localStorage.setItem(USAGE_STRIP_STORAGE_KEY, '["codex:2","claude:1","agy:2"]');
+    render(<RailUsageStrip />);
+    const trigger = screen.getByRole("button", { name: "Open usage quick view" });
+    const meters = [...trigger.querySelectorAll<HTMLElement>(".lens-rl-meter")];
+    expect(meters.map((meter) => meter.dataset.account)).toEqual(["codex:2", "claude:1", "agy:2"]);
+    expect(meters[0].getAttribute("aria-label")).toContain("Account unavailable");
+    expect(meters[2].getAttribute("aria-label")).toContain("Account unavailable");
+    expect(meters[1].querySelector('[data-window="week"][data-zero="true"]')).not.toBeNull();
+    const description = document.getElementById(trigger.getAttribute("aria-describedby")!);
+    expect(description?.textContent).toContain("Codex · Account 2 · Account unavailable");
+    expect(description?.textContent).toContain("1 week: 0% left");
+    expect(description?.textContent).toContain("5 hours: 41% left");
+  });
+
+  it("reports a failed first usage read consistently in the selected rail account and quick view", () => {
+    usage.accounts = [makeAccount("glm", {
+      connected: false, account_version: null, auth_state: "not_seen", observed_at: null, windows: [],
+    })];
+    window.localStorage.setItem(USAGE_STRIP_STORAGE_KEY, '["glm:1"]');
+    const surface = <><RailUsageStrip /><OverlayHost /></>;
+    const { rerender } = render(surface);
+    const trigger = screen.getByRole("button", { name: "Open usage quick view" });
+    const description = () => document.getElementById(trigger.getAttribute("aria-describedby")!)?.textContent;
+    expect(description()).toContain("Awaiting a usage reading");
+
+    usage.readFailed = true;
+    rerender(<><RailUsageStrip /><OverlayHost /></>);
+    expect(description()).toContain("GLM · Account 1 · Usage unavailable");
+    expect(description()).not.toContain("Awaiting a usage reading");
+    expect(trigger.querySelector(".usage-allowance-layer")).toBeNull();
+    fireEvent.click(trigger);
+    const dialog = screen.getByRole("dialog", { name: "Usage" });
+    expect(within(dialog).getByText("Usage unavailable")).toBeTruthy();
+    expect(within(dialog).queryByText("Signed in")).toBeNull();
+  });
+
+  it("returns focus after removing the last account and adding the first without replacing the trigger", () => {
+    window.localStorage.setItem(USAGE_STRIP_STORAGE_KEY, '["claude:1"]');
+    render(<><RailUsageStrip /><OverlayHost /></>);
+    const trigger = screen.getByRole("button", { name: "Open usage quick view" });
+    trigger.focus();
+    fireEvent.click(trigger);
+    let view = within(screen.getByRole("dialog", { name: "Usage" }));
+    fireEvent.click(view.getByRole("button", { name: "Edit strip" }));
+    fireEvent.click(view.getByRole("button", { name: "Remove Claude · Account 1 from strip" }));
+    expect(trigger.classList.contains("is-empty")).toBe(true);
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.getByRole("button", { name: "Open usage quick view" })).toBe(trigger);
+    expect(document.activeElement).toBe(trigger);
+
+    fireEvent.click(trigger);
+    view = within(screen.getByRole("dialog", { name: "Usage" }));
+    fireEvent.click(view.getByRole("button", { name: "Edit strip" }));
+    fireEvent.click(view.getByRole("button", { name: "Add Claude · Account 1 to strip" }));
+    expect(trigger.classList.contains("is-empty")).toBe(false);
+    fireEvent.click(view.getByRole("button", { name: "Close usage" }));
+    expect(screen.getByRole("button", { name: "Open usage quick view" })).toBe(trigger);
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("focuses the moved account's enabled action at each order boundary", () => {
+    window.localStorage.setItem(USAGE_STRIP_STORAGE_KEY, '["claude:1","codex:1"]');
+    render(<><RailUsageStrip /><OverlayHost /></>);
+    fireEvent.click(screen.getByRole("button", { name: "Open usage quick view" }));
+    const view = within(screen.getByRole("dialog", { name: "Usage" }));
+    fireEvent.click(view.getByRole("button", { name: "Edit strip" }));
+    const up = view.getByRole("button", { name: "Move Codex · Account 1 up" });
+    const down = view.getByRole("button", { name: "Move Codex · Account 1 down" });
+    up.focus();
+    fireEvent.click(up);
+    expect(document.activeElement).toBe(down);
+    expect(view.getByRole("status").textContent).toContain("moved to position 1");
+    fireEvent.click(down);
+    expect(document.activeElement).toBe(up);
+    expect(view.getByRole("status").textContent).toContain("moved to position 2");
   });
 
   it("does not refocus the Usage footer after navigating into CLI Manager", async () => {

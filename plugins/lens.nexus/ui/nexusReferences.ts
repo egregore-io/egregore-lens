@@ -4,8 +4,9 @@
 // finds the tokens with its own grammar; this module answers, for ONE
 // surface's scope, which of them name something, and confirms the same
 // identity again on click. It reads only the store's projection of the
-// CONNECTED Gateway (and, in a document, the project's own Nexus links); a
-// token it cannot name exactly is plain text.
+// CONNECTED Gateway (and, in a document, the project's own Nexus links).
+// Project comment bodies can also name peers on their own bound Gateway.
+// A token it cannot name exactly is plain text.
 import type {
   ReferencePeekData,
   ReferenceScope,
@@ -14,10 +15,22 @@ import type {
   ScopedReferenceProvider,
 } from "@/ui/features/references/references";
 import type { ProjectIntegrationRuntimeLink } from "@/ports/extensions/ProjectIntegrationPort";
-import { isHumanMember, remoteNodeOf, visibleMembers, type NexusMember, type NexusStatus } from "./model";
+import {
+  isHumanMember,
+  isRemoteMember,
+  memberShortName,
+  remoteNodeOf,
+  visibleMembers,
+  type NexusMember,
+  type NexusStatus,
+} from "./model";
 import { resolveNexusLink } from "./ProjectNexusIntegration";
 import { exactAgentSideChatTarget } from "./exactAgentSideChat";
-import { createNexusAgentPeekSession, type NexusAgentPeekRuntime } from "./nexusAgentPeek";
+import {
+  createNexusAgentPeekSession,
+  type NexusAgentAuthority,
+  type NexusAgentPeekRuntime,
+} from "./nexusAgentPeek";
 import { createNexusChannelPeekSession, type NexusChannelPeekRuntime } from "./nexusChannelPeek";
 import { NEXUS_AGENT_LINK_KIND, NEXUS_THREAD_LINK_KIND } from "./projectNexusLinkWrite";
 import { membershipThread, type NexusSnapshot } from "./store";
@@ -175,7 +188,18 @@ function asRuntimeLink(link: ReferenceScopeLink, projectId: string): ProjectInte
   };
 }
 
-type Built = Readonly<{ gateway: string; entries: ReadonlyMap<string, ScopedReferenceEntry> }>;
+type AgentHit = Readonly<{
+  authority: NexusAgentAuthority;
+  member: NexusMember;
+  entry: ScopedReferenceEntry;
+  shortName: string;
+}>;
+
+type Built = Readonly<{
+  gateway: string;
+  entries: ReadonlyMap<string, ScopedReferenceEntry>;
+  agentHits?: ReadonlyMap<string, AgentHit>;
+}>;
 
 /** Names that occur once keep their entry; a name two identities share names neither. */
 function uniqueBy<T>(
@@ -202,25 +226,29 @@ function uniqueBy<T>(
   return entries;
 }
 
-function agentsFor(snapshot: NexusSnapshot, scope: ReferenceScope): { gateway: string; members: NexusMember[] } | null {
+const NEXUS_REFERENCE_PROVIDER = "lens.nexus";
+const PEER_NODE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+
+function agentsFor(snapshot: NexusSnapshot, scope: ReferenceScope): {
+  gateway: string;
+  members: NexusMember[];
+  collisionPool: NexusMember[];
+} | null {
   const gateway = readGateway(snapshot);
-  if (!gateway) return null;
+  if (!gateway || snapshot.gatewayOffline || snapshot.errors.members !== undefined) return null;
+  const roster = visibleMembers(snapshot.members).filter((member) => !isHumanMember(member));
   if (scope.gateway !== undefined) {
-    if (scope.gateway !== gateway) return null;
-    return {
-      gateway,
-      members: visibleMembers(snapshot.members).filter(
-        (member) => !isHumanMember(member) && Boolean(member.agentId && member.sessionId?.trim() && member.name.trim()),
-      ),
-    };
+    return scope.gateway === gateway ? { gateway, members: roster, collisionPool: roster } : null;
   }
+
   // A projectless surface's lookup-only agent links (T-968): agents only.
   const lookup = !scope.projectId && scope.agentLinks ? scope.agentLinks : null;
   const projectId = scope.projectId ?? lookup?.projectId;
   const links = scope.projectId ? scope.links : lookup?.links;
   if (!projectId || !links) return null;
   const members: NexusMember[] = [];
-  for (const link of links) {
+  const permittedLinks = links.filter((link) => link.provider === NEXUS_REFERENCE_PROVIDER && link.source === gateway);
+  for (const link of permittedLinks) {
     if (link.kind !== NEXUS_AGENT_LINK_KIND) continue;
     const resolution = resolveNexusLink(asRuntimeLink(link, projectId), snapshot);
     if (
@@ -231,7 +259,79 @@ function agentsFor(snapshot: NexusSnapshot, scope: ReferenceScope): { gateway: s
       members.push(resolution.member);
     }
   }
-  return { gateway, members };
+
+  // A bound project's comment bodies can look up peers, not unlinked local
+  // agents, and earn no authority to read or send comments to a peer.
+  const peersAllowed = scope.allowPeerAgentLookup === true && Boolean(scope.projectId) &&
+    permittedLinks.some((link) => link.kind === NEXUS_AGENT_LINK_KIND || link.kind === NEXUS_THREAD_LINK_KIND);
+  if (peersAllowed) members.push(...roster.filter(isRemoteMember));
+  return { gateway, members, collisionPool: peersAllowed ? roster : members };
+}
+
+function agentHit(member: NexusMember, gateway: string, sourceEpoch: number | undefined): AgentHit | null {
+  const { agentId, sessionId } = member;
+  if (!agentId?.trim() || !sessionId?.trim()) return null;
+  const node = remoteNodeOf(member);
+  const isPeer = isRemoteMember(member);
+  const shortName = isPeer ? memberShortName(member).trim() : member.name;
+  if (!shortName || shortName !== shortName.trim() || shortName.includes("@")) return null;
+  if (isPeer && (!node || !PEER_NODE.test(node))) return null;
+  const name = node ? `${shortName}@${node}` : shortName;
+  if (node && member.name.includes("@") && member.name.toLowerCase() !== name.toLowerCase()) return null;
+  const jobRole = member.jobRole?.trim();
+  return {
+    authority: { gatewayUrl: gateway, agentId, sessionId, ...(node ? { node } : {}) },
+    // The roster must be proved again after a viewer/Gateway authority handoff.
+    entry: { id: JSON.stringify([gateway, sourceEpoch ?? 0, agentId, sessionId, node]),
+      label: name, ...(jobRole ? { jobRole } : {}) },
+    // The live peek uses member.name for opens and sends. Feed it only the
+    // canonical qualified name, even when the roster supplies the node separately.
+    member: member.name === name ? member : { ...member, name },
+    shortName,
+  };
+}
+
+/**
+ * Index exact spelling, but count short-name collisions without regard to
+ * case. Even a namesake with no openable session can make the name ambiguous.
+ */
+function buildAgentReferences(snapshot: NexusSnapshot, scope: ReferenceScope): Built | null {
+  const found = agentsFor(snapshot, scope);
+  if (!found) return null;
+  const { gateway, members, collisionPool } = found;
+  const shortNames = new Map<string, string | null>();
+  const qualifiedNames = new Map<string, string | null>();
+  const hits = new Map<NexusMember, AgentHit | null>();
+  function claim(names: Map<string, string | null>, name: string, id: string | null) {
+    const key = name.toLowerCase();
+    const previous = names.get(key);
+    if (previous === undefined) names.set(key, id);
+    else if (previous !== id) names.set(key, null);
+  }
+  function hitFor(member: NexusMember) {
+    if (!hits.has(member)) hits.set(member, agentHit(member, gateway, snapshot.sourceEpoch));
+    return hits.get(member) ?? null;
+  }
+  for (const member of collisionPool) {
+    const hit = hitFor(member);
+    // A malformed peer row is not openable, but its stated name must not
+    // turn a local or other peer into an apparently unambiguous alternative.
+    const candidate = hit?.shortName ?? memberShortName(member).split("@", 1)[0]?.trim();
+    if (candidate) claim(shortNames, candidate, hit?.entry.id ?? null);
+    if (hit?.authority.node) claim(qualifiedNames, hit.entry.label, hit.entry.id);
+  }
+  const agentHits = new Map<string, AgentHit>();
+  for (const member of members) {
+    const hit = hitFor(member);
+    if (!hit) continue;
+    if (hit.authority.node && qualifiedNames.get(hit.entry.label.toLowerCase()) === hit.entry.id) {
+      agentHits.set(hit.entry.label, hit);
+    }
+    if (shortNames.get(hit.shortName.toLowerCase()) === hit.entry.id) {
+      agentHits.set(hit.shortName, hit);
+    }
+  }
+  return { gateway, agentHits, entries: new Map(Array.from(agentHits, ([token, hit]) => [token, hit.entry])) };
 }
 
 function channelsFor(snapshot: NexusSnapshot, scope: ReferenceScope): { gateway: string; names: string[] } | null {
@@ -255,9 +355,10 @@ function scopeKey(scope: ReferenceScope): string {
   return JSON.stringify([
     scope.gateway ?? null,
     scope.projectId ?? null,
-    (scope.links ?? []).map((link) => [link.kind, link.source, link.targetId]),
+    scope.allowPeerAgentLookup === true,
+    (scope.links ?? []).map((link) => [link.kind, link.source, link.targetId, link.provider]),
     scope.agentLinks
-      ? [scope.agentLinks.projectId, scope.agentLinks.links.map((link) => [link.kind, link.source, link.targetId])]
+      ? [scope.agentLinks.projectId, scope.agentLinks.links.map((link) => [link.kind, link.source, link.targetId, link.provider])]
       : null,
   ]);
 }
@@ -399,8 +500,12 @@ export function createNexusReferenceOwners(deps: {
   };
   // One answer per snapshot and scope: drawing many references costs one build.
   const memo = new WeakMap<object, Map<string, Built | null>>();
-  const cached = (kind: string, scope: ReferenceScope, build: (snapshot: NexusSnapshot) => Built | null): Built | null => {
-    const snapshot = store.getSnapshot();
+  const cached = (
+    kind: string,
+    scope: ReferenceScope,
+    build: (snapshot: NexusSnapshot) => Built | null,
+    snapshot = store.getSnapshot(),
+  ): Built | null => {
     let bySnapshot = memo.get(snapshot);
     if (!bySnapshot) {
       bySnapshot = new Map();
@@ -421,35 +526,19 @@ export function createNexusReferenceOwners(deps: {
     };
   };
 
-  const agents = (scope: ReferenceScope) =>
-    cached("agent", scope, (snapshot) => {
-      const found = agentsFor(snapshot, scope);
-      if (!found) return null;
-      const entries = uniqueBy(
-        found.members,
-        (member) => member.name,
-        (member) => `${found.gateway}\n${member.agentId}\n${member.sessionId}\n${remoteNodeOf(member) ?? ""}`,
-        (member) => member.name,
-        (member) => (member.jobRole?.trim() ? { jobRole: member.jobRole.trim() } : null),
-      );
-      return { gateway: found.gateway, entries };
-    });
+  const agents = (scope: ReferenceScope, snapshot = store.getSnapshot()) =>
+    cached("agent", scope, (current) => buildAgentReferences(current, scope), snapshot);
+  const liveAgent = (scope: ReferenceScope, token: string, entry: ScopedReferenceEntry, snapshot = store.getSnapshot()) => {
+    const hit = agents(scope, snapshot)?.agentHits?.get(token);
+    return hit?.entry.id === entry.id ? hit : null;
+  };
   const agent: ScopedReferenceProvider = {
     index: (scope) => agents(scope)?.entries ?? null,
     confirm(token, entry, scope) {
-      const built = agents(scope);
-      const now = built?.entries.get(token);
-      if (!built || !now || now.id !== entry.id) return null;
-      const [, agentId, sessionId, rawNode] = now.id.split("\n");
-      if (!agentId || !sessionId) return null;
-      const node = rawNode || undefined;
-      return {
-        sideChat: exactAgentSideChatTarget(
-          { gatewayUrl: built.gateway, agentId, sessionId, ...(node ? { node } : {}) },
-          token,
-          scope.projectId,
-        ),
-      };
+      const hit = liveAgent(scope, token, entry);
+      return hit ? {
+        sideChat: exactAgentSideChatTarget(hit.authority, hit.entry.label, scope.projectId),
+      } : null;
     },
     subscribe(listener) {
       const off = subscribeAll(listener);
@@ -458,18 +547,10 @@ export function createNexusReferenceOwners(deps: {
     },
     // The hover peek: the member as the roster has it (harness, presence, current work).
     peek(token, entry, scope): ReferencePeekData | null {
-      const found = agentsFor(store.getSnapshot(), scope);
-      const [, agentId, sessionId, rawNode] = entry.id.split("\n");
-      const expectedNode = rawNode || null;
-      const member = found?.members.find(
-        (candidate) =>
-          candidate.name === token &&
-          candidate.agentId === agentId &&
-          candidate.sessionId === sessionId &&
-          remoteNodeOf(candidate) === expectedNode,
-      );
-      if (!member) return null;
-      const waiting = laneAttentionOf(agentAttentionEndpoint(found?.gateway, member)) === "waiting";
+      const hit = liveAgent(scope, token, entry);
+      if (!hit) return null;
+      const { member, authority } = hit;
+      const waiting = laneAttentionOf(agentAttentionEndpoint(authority.gatewayUrl, member)) === "waiting";
       const authRole =
         member.tier?.trim() ||
         member.kind?.trim() ||
@@ -487,36 +568,13 @@ export function createNexusReferenceOwners(deps: {
     ...(agentPeek
       ? {
           openPeekSession(token, entry, scope) {
-            const [, agentId, sessionId, rawNode] = entry.id.split("\n");
-            const expectedNode = rawNode || null;
-            const findMember = (snapshot: NexusSnapshot) =>
-              agentsFor(snapshot, scope)?.members.find(
-                (candidate) =>
-                  candidate.name === token &&
-                  candidate.agentId === agentId &&
-                  candidate.sessionId === sessionId &&
-                  remoteNodeOf(candidate) === expectedNode,
-              ) ?? null;
-            const found = agentsFor(store.getSnapshot(), scope);
-            const member = found?.members.find(
-              (candidate) =>
-                candidate.name === token &&
-                candidate.agentId === agentId &&
-                candidate.sessionId === sessionId &&
-                remoteNodeOf(candidate) === expectedNode,
-            );
-            if (!found || !member || !agentId || !sessionId) return null;
-            return createNexusAgentPeekSession(
+            const hit = liveAgent(scope, token, entry);
+            return hit ? createNexusAgentPeekSession(
               agentPeek,
-              member.name,
-              {
-                gatewayUrl: found.gateway,
-                agentId,
-                sessionId,
-                ...(expectedNode ? { node: expectedNode } : {}),
-              },
-              findMember,
-            );
+              hit.entry.label,
+              hit.authority,
+              (snapshot) => liveAgent(scope, token, entry, snapshot)?.member ?? null,
+            ) : null;
           },
         }
       : {}),

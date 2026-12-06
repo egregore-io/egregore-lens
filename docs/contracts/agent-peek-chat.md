@@ -13,6 +13,21 @@ Every `@agent` reference peek renders ONE card (`AgentPeekCard`) at a fixed widt
 - Non-agent/channel/ticket peeks (`decision`, `file`, `message`, `question`, `discussion`) and Fleet/board-row clicks keep their existing behavior unchanged.
 - **People and agents named by the app, not written as `@agent`** (T-959, Owner 2026-12-03) open **no hover peek at all**: Action Board owner avatars, Control Center Activity rows and actors, comment authors and recipients, channel message authors, and owner chips inside ticket and decision peeks (`PeekFor person`, `ProjectPersonPeek`, `PersonChip`). They show only the plain name as a tooltip; their clicks (lane button, chip open and menu) are unchanged. The only agent hover peek outside `@agent` chips is the rails' details-only peek (`AgentDetailsPeek`, T-638) on Nexus rail and Projects rail Fleet rows.
 
+A linked-node agent (T-1033) can be named with `@name@node` or a short
+`@name` only when the eligible local and peer roster does not make that short
+name ambiguous. The chip shows only the short name (T-1037), keeps the
+canonical `name@node` as its written text, accessible name and tooltip, and
+the hover peek shows the node. Each peer connection (node) has one stable
+colour from the project palette (T-1057, `peerColour`: a hash of the
+lower-cased node, `.local` ignored): the chip's fill and border, the ring
+around its avatar and the edge of the peek's node badge use it, so every
+agent on one node shares it. The hue is never the text colour: chip and badge
+text keep their normal ink (at least 4.5:1 on Paper and Obsidian). Local agent chips get no colour and stay as they were. Click resolves
+the exact Gateway, agent and node again. Normal email
+addresses and URLs are not agent references. Project comment bodies can
+look up peers on the project's bound Gateway through the same agent
+reference; the lookup never adds a comment recipient or changes its delivery.
+
 ## 1. Card States & Lifecycle
 
 ### Expanded (default on hover after 350 ms or keyboard focus)

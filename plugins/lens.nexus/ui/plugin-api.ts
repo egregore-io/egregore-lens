@@ -323,6 +323,16 @@ export type ProjectCommentDeliverySource = {
   fileOwners?: ProjectFileOwnerDeliverySource;
 };
 
+export type ProjectOperatorIdentity = Readonly<{
+  name: string;
+  readonly source?: string | null;
+}>;
+
+export type ProjectOperatorSource = {
+  getSnapshot(): ProjectOperatorIdentity | null;
+  subscribe(listener: () => void): () => void;
+};
+
 /** What a plugin binds; identity, labels and declared capabilities come from the manifest. */
 export type ProjectIntegrationBinding = {
   Render: ComponentType<ProjectIntegrationRenderProps>;
@@ -331,6 +341,8 @@ export type ProjectIntegrationBinding = {
   fleet?: ProjectFleetSource;
   /** Operator sends of Lens comments to the declared Fleet kinds. */
   commentDelivery?: ProjectCommentDeliverySource;
+  /** Signed-in human operator identity reported by the provider. */
+  readonly operator?: ProjectOperatorSource;
   open(input: ProjectIntegrationOpenInput): ProjectIntegrationOpenTarget;
   sessionProvenance?(sessionIds: readonly string[]): ReadonlySet<string>;
 };

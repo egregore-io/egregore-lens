@@ -50,13 +50,14 @@ import {
 } from "@/ui/design/primitives";
 import { shouldSubmitComposerKey } from "@/ui/design/utils/composerKeys";
 import { Chip } from "@/ui/design/patterns";
-import type {
-  CommentEntryView,
-  CommentProvenance,
-  CommentRecipientInput,
-  CommentRecipientView,
-  CommentSubjectInput,
-  CommentThreadView,
+import {
+  isFileOwnerRecipient,
+  type CommentEntryView,
+  type CommentProvenance,
+  type CommentRecipientInput,
+  type CommentRecipientView,
+  type CommentSubjectInput,
+  type CommentThreadView,
 } from "@/ports/comments/CommentsPort";
 import type { CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
 import { agentDisplayName } from "@/ports/comments/CommentDeliveryPort";
@@ -431,17 +432,33 @@ function LinkedAgentsScope({ linked, children }: { linked: CommentLinkedAgents; 
   return <ReferenceScope value={value}><ProjectFleetLanes projectId={null}>{children}</ProjectFleetLanes></ReferenceScope>;
 }
 
+const CommentBodyProjectContext = createContext<string | null>(null);
+
+/** Only authored body references may look up peers of the thread's exact project. */
+function CommentBodyMarkdown({ content }: { content: string }) {
+  const scope = useReferenceScope();
+  const projectId = useContext(CommentBodyProjectContext);
+  const bodyScope = useMemo(() => projectId && scope?.projectId === projectId && !scope.gateway
+    ? { ...scope, allowPeerAgentLookup: true }
+    : scope, [projectId, scope]);
+  const markdown = <AuthoredMarkdown content={content} allowBreakTags />;
+  return bodyScope === scope ? markdown : <ReferenceScope value={bodyScope}>{markdown}</ReferenceScope>;
+}
+
 /** Stored threads keep their original project even when the selected workspace changes. */
 export function CommentThreadScope({ thread, children }: { thread: CommentThreadView; children: ReactNode }) {
   const inherited = useReferenceScope();
   const linked = useContext(CommentLinkedAgentsContext);
+  const bodyScopedChildren = (
+    <CommentBodyProjectContext.Provider value={thread.projectId ?? null}>{children}</CommentBodyProjectContext.Provider>
+  );
   if (!thread.projectId && !inherited && linked?.agents.length) {
-    return <LinkedAgentsScope linked={linked}>{children}</LinkedAgentsScope>;
+    return <LinkedAgentsScope linked={linked}>{bodyScopedChildren}</LinkedAgentsScope>;
   }
   if (!thread.projectId || (inherited?.projectId === thread.projectId && !inherited.gateway)) {
-    return <ProjectFleetLanes projectId={thread.projectId ?? null}>{children}</ProjectFleetLanes>;
+    return <ProjectFleetLanes projectId={thread.projectId ?? null}>{bodyScopedChildren}</ProjectFleetLanes>;
   }
-  return <ProjectReferenceScope projectId={thread.projectId}>{children}</ProjectReferenceScope>;
+  return <ProjectReferenceScope projectId={thread.projectId}>{bodyScopedChildren}</ProjectReferenceScope>;
 }
 
 type AuthorEvidence = Pick<CommentEntryView, "createdAt" | "provenance">;
@@ -610,7 +627,7 @@ export function CommentEntryRow({
         </span>
       </div>
       <div className="lens-comments-body lens-comments-markdown markdown-body">
-        <AuthoredMarkdown content={entry.body} allowBreakTags />
+        <CommentBodyMarkdown content={entry.body} />
       </div>
       {entry.provenance === "local" ? (delivery ?? <CommentDeliveryNote entry={entry} />) : null}
     </li>
@@ -795,9 +812,12 @@ export function CommentDeliveryNote({
     );
   };
   const issue = controls?.notice;
-  const retryId = issue?.request?.kind === "retry" ? issue.request.threadRecipientId : undefined;
+  const issueRequest = issue?.request;
+  const isIssueRecipient = (row: CommentEntryView["delivery"][number]) =>
+    issueRequest?.kind === "file-owner-retry" ? row.snapshotId === issueRequest.snapshotId
+      : issueRequest?.kind === "retry" && row.threadRecipientId === issueRequest.threadRecipientId;
   // Another view may have recovered the missing receipt since this send failed.
-  const accepted = entry.delivery.some((row) => row.threadRecipientId === retryId && row.state === "accepted_by_bus");
+  const accepted = entry.delivery.some((row) => isIssueRecipient(row) && row.state === "accepted_by_bus");
   const notice = issue && !accepted && (
     <DeliveryIssue summary={issue.summary} detail={issue.detail} retry={retryButton(issue.request)} />
   );
@@ -816,7 +836,7 @@ export function CommentDeliveryNote({
           {controls?.canAct && controls.sendTargets.map(({ target, request }) => {
             // A send that also adds the agent to the thread says so on the
             // action itself (ruling 1, Bravo 2026-11-24): never only on hover.
-            const adds = request.kind === "target";
+            const adds = request.kind === "target" && !target.direct;
             const name = adds ? `Add ${target.label} to thread and send ${entry.alias}` : `Send ${entry.alias} to ${target.label}`;
             return (
               <Button
@@ -842,7 +862,7 @@ export function CommentDeliveryNote({
       </>
     );
   }
-  const records = notice ? entry.delivery.filter((record) => record.threadRecipientId !== retryId) : entry.delivery;
+  const records = notice ? entry.delivery.filter((record) => !isIssueRecipient(record)) : entry.delivery;
   return (
     <>
       {records.length > 0 && (
@@ -850,9 +870,14 @@ export function CommentDeliveryNote({
           {records.map((record) => {
             const displayLabel = agentDisplayName(record.recipientLabel, record.targetId, record.recipient?.kind)
               ?? (record.recipient && controls?.nameForRecipient(record.recipient)) ?? "Agent";
-            const retry = record.threadRecipientId !== null && record.state !== "accepted_by_bus" && record.state !== "not_sent"
-              ? retryButton({ kind: "retry", threadRecipientId: record.threadRecipientId, label: record.recipientLabel, displayLabel })
-              : null;
+            const canRetry = record.state !== "accepted_by_bus" && record.state !== "not_sent";
+            const retry = !canRetry ? null : isFileOwnerRecipient(record.recipient)
+              ? retryButton({ kind: "file-owner-retry", snapshotId: record.snapshotId, recipient: record.recipient,
+                  label: record.recipientLabel, displayLabel })
+              : record.threadRecipientId !== null
+                ? retryButton({ kind: "retry", threadRecipientId: record.threadRecipientId,
+                    label: record.recipientLabel, displayLabel })
+                : null;
             // This recipient's known outcome when its receipt could not be written (never "No receipt yet").
             const own = record.threadRecipientId !== null && record.state !== "accepted_by_bus"
               ? controls?.recipientNotices?.[record.threadRecipientId] ?? null
@@ -1381,7 +1406,7 @@ export function CommentCardEntry({ entry, delivery }: { entry: CommentEntryView;
           }}
         >
           <div ref={content}>
-            <AuthoredMarkdown content={entry.body} allowBreakTags />
+            <CommentBodyMarkdown content={entry.body} />
           </div>
         </div>
         {long && !all ? (

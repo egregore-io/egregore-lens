@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, session, shell } = require("electron");
+const { app, BrowserWindow, ipcMain, dialog, screen, session, shell, webContents } = require("electron");
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
@@ -24,6 +24,7 @@ const { createArtifactServerRegistry } = require("./artifactServer.cjs");
 const { createBrowserGuestHost } = require("./browserGuestHost.cjs");
 const { installBrowserGuestSecurity } = require("./browserGuestSecurity.cjs");
 const { createTerminalIpc } = require("./terminalIpc.cjs");
+const { installExternalLinkHandler } = require("./externalLinks.cjs");
 const { PendingInvokeRegistry } = require("./pendingInvokes.cjs");
 const { installStorageFlush } = require("./storageFlush.cjs");
 const {
@@ -32,6 +33,10 @@ const {
 } = require("./bridgeShutdown.cjs");
 const { openExternalWebUrl } = require("./openExternal.cjs");
 const { exportSlidesPdf } = require("./exportSlidesPdf.cjs");
+const { createReviewSnapshotHandler } = require("./reviewSnapshot.cjs");
+const { installMockupHost } = require("./mockupHost.cjs");
+const { resolveMockupRoot, hardenMockupWebviewPreferences } = require("./mockupHostCore.cjs");
+const { createMockupPicking } = require("./mockupPicker.cjs");
 
 const rootDir = path.resolve(__dirname, "..");
 const devUrl = process.env.VITE_DEV_SERVER_URL || "http://localhost:1421";
@@ -231,6 +236,10 @@ const browserGuestHost = createBrowserGuestHost({
   artifactRoots: {},
   electronSession: session,
 });
+// T-332: Lens serves mock-ups itself on a private session; installed once the app is ready.
+let mockups = null;
+const mockupOwners = new Set();
+const mockupPicking = createMockupPicking({ randomNonce: () => require("node:crypto").randomBytes(16).toString("hex") });
 
 function allowedArtifactOrigins() {
   const origins = new Set(["file://"]);
@@ -335,8 +344,19 @@ async function createWindow() {
   win.webContents.on("render-process-gone", (_e, details) => {
     process.stdout.write(`[renderer:gone] ${JSON.stringify(details)}\n`);
   });
+  // Web links that ask for a new window (Streamdown "Open link", _blank) open in the
+  // system browser; the app never spawns a child window for them.
+  installExternalLinkHandler(win, shell, (line) => process.stderr.write(`${line}\n`));
   installBrowserGuestSecurity(win, session, {
-    isKnownPartition: (partition) => browserGuestHost.isKnownPartition(partition),
+    isKnownPartition: (partition) =>
+      Boolean(mockups?.isPartition(partition)) || browserGuestHost.isKnownPartition(partition),
+  });
+  // T-332: a mock-up's own scripts may run (MOCKUP_SCRIPTS); they get no alert/confirm/prompt.
+  win.webContents.on("will-attach-webview", (_event, webPreferences, params) => {
+    if (mockups?.isPartition(params?.partition)) hardenMockupWebviewPreferences(webPreferences);
+  });
+  win.webContents.on("did-attach-webview", (_event, guest) => {
+    mockups?.guardGuest(guest);
   });
 
   try {
@@ -403,6 +423,51 @@ ipcMain.handle("lens:capture-review-html", async (event, input) => {
   return getReviewRendition(path.join(resolveLensDataHome(), "review-renditions"), { filePath: input.filePath, root, html });
 });
 
+function assertWorkbenchMainFrame(event, what) {
+  if (!workbenchWindows.has(event.sender) || event.senderFrame !== event.sender.mainFrame) {
+    throw new Error(`Only the Lens window can ${what}.`);
+  }
+}
+
+// T-332: register a mock-up with Lens's own host and get the address its <webview> loads. The
+// address never leaves the pane; the person sees the file and its ticket.
+ipcMain.handle("lens:mockup-open", async (event, input) => {
+  assertWorkbenchMainFrame(event, "open a mock-up");
+  if (!mockups) throw new Error("Mock-ups are not ready yet.");
+  const projectRoots = artifactServers.listRoots("project").map((entry) => entry.root);
+  const resolved = await resolveMockupRoot(input?.filePath, projectRoots);
+  if (!resolved) throw new Error("This file can't be shown as a mock-up.");
+  const sender = event.sender;
+  const { token, url } = mockups.host.open({ root: resolved.root, file: resolved.file, html: input?.html, owner: sender.id });
+  if (!mockupOwners.has(sender.id)) {
+    mockupOwners.add(sender.id);
+    sender.once("destroyed", () => {
+      mockupOwners.delete(sender.id);
+      mockups?.host.closeOwner(sender.id);
+    });
+  }
+  return { token, url, partition: mockups.partitionName, scripts: mockups.host.scripts };
+});
+
+// T-332: arm a mock-up guest this window hosts. Reports come back as lens:mockup-report
+// {webContentsId, type: "size", width, height} and, while picking, {..., type: "pick", key, label, quote, rect}.
+ipcMain.handle("lens:mockup-pick", (event, input) => {
+  assertWorkbenchMainFrame(event, "pick in a mock-up");
+  const guest = webContents.fromId(Number(input?.webContentsId));
+  if (!guest || guest.isDestroyed() || guest.hostWebContents !== event.sender || guest.session !== mockups?.partition) {
+    throw new Error("That view is not a mock-up in this window.");
+  }
+  const sender = event.sender;
+  return mockupPicking.set(guest, input?.picking === true, (report) => {
+    if (!sender.isDestroyed()) sender.send("lens:mockup-report", { webContentsId: guest.id, ...report });
+  });
+});
+
+ipcMain.handle("lens:mockup-close", (event, token) => {
+  assertWorkbenchMainFrame(event, "close a mock-up");
+  if (typeof token === "string") mockups?.host.close(token, event.sender.id);
+});
+
 ipcMain.handle("lens:read-workspace-image-data-url", async (_event, filePath) => {
   return readWorkspaceImageDataUrl(filePath, { maxBytes: maxImageDataUrlBytes });
 });
@@ -460,24 +525,15 @@ function detachBrowserGuestDestroyListener(key) {
 const terminalIpc = createTerminalIpc({
   isWorkbench: (contents) => workbenchWindows.has(contents),
   appEntry: lensAppEntry,
-  async confirmRun(contents, { command, cwd, dialect }, signal) {
-    const window = BrowserWindow.fromWebContents(contents);
-    if (!window || window.isDestroyed() || !window.isFocused() || signal.aborted) return false;
-    const { response } = await dialog.showMessageBox(window, {
-      type: "warning",
-      title: "Stage command in Shell?",
-      message: "Stage command in your Shell?",
-      detail: `Shell: ${dialect}\nFolder: ${cwd}\n\n${command}\n\nPress Enter in the Shell drawer to run it.`,
-      buttons: ["Cancel", "Stage command"],
-      defaultId: 0,
-      cancelId: 0,
-      noLink: true,
-      signal,
-    });
-    return response === 1;
-  },
 });
 terminalIpc.install(ipcMain);
+
+ipcMain.handle("lens:capture-review-snapshot", createReviewSnapshotHandler({
+  captureTrustedDocument: terminalIpc.captureTrustedDocument,
+  getWindow: (contents) => BrowserWindow.fromWebContents(contents),
+  getDisplayScale: (bounds) => screen.getDisplayMatching(bounds).scaleFactor,
+  dataHome: resolveLensDataHome,
+}));
 
 ipcMain.handle("lens:browser-resolve-guest", (event, input) => {
   const surfaceId = typeof input?.surfaceId === "string" ? input.surfaceId : "";
@@ -595,6 +651,7 @@ ipcMain.handle("lens:export-slides-pdf", async (event, input) => {
 });
 
 app.whenReady().then(() => {
+  mockups = installMockupHost(session);
   bridge.start();
   void createWindow().catch((error) => console.error("Could not open Lens window", error));
 });

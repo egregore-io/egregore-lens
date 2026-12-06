@@ -9,6 +9,7 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import type { CommentMentionControl } from "@/ui/features/comments/CommentMentions";
 import { ReviewLayer } from "./ReviewLayer";
 import type {
   ReviewAnchor,
@@ -442,4 +443,387 @@ it("preserves minimize and close intent while a new-note Save is pending", async
   await waitFor(() => expect(onCreateNote).toHaveBeenCalledTimes(3));
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(screen.queryByRole("button", { name: /Restore Note/ })).toBeNull();
+});
+
+it("hides the floating canvas card when Notes side panel is open and preserves draft/reply text across toggles", () => {
+  function CanvasWithPins(p: ReviewCanvasRenderProps) {
+    useEffect(() => {
+      p.onPageCount(1);
+    }, [p.onPageCount]);
+    return (
+      <div data-testid="test-canvas">
+        <button onClick={() => p.onAnchor(anchor)}>Select region</button>
+        <button onClick={() => p.onOpenNote("a")}>Open pin a</button>
+        <button onClick={() => p.onOpenNote("b")}>Open pin b</button>
+        <output data-testid="canvas-state">
+          {p.activeNoteId ?? "none"}|{p.draftAnchor ? "draft" : "nodraft"}|{p.card ? "hascard" : "nocard"}
+        </output>
+        <div data-testid="canvas-card-slot">{p.card}</div>
+      </div>
+    );
+  }
+
+  const { props, view } = setup({
+    notesLayout: "floating",
+    notesOpen: true,
+    hideFloatingCardWhenNotesOpen: true,
+    renderCanvas: (p) => <CanvasWithPins {...p} />,
+  });
+
+  // Draft composer renders inside Notes side panel, not over the canvas
+  fireEvent.click(button("Select region"));
+  expect(screen.getByTestId("canvas-state").textContent).toBe("none|draft|nocard");
+  expect(within(screen.getByTestId("canvas-card-slot")).queryByRole("textbox")).toBeNull();
+  const rail = screen.getByRole("complementary", { name: "Notes" });
+  const draftField = within(rail).getByRole("textbox", { name: /what should change/i }) as HTMLTextAreaElement;
+  fireEvent.change(draftField, { target: { value: "Keep draft across toggle" } });
+
+  // Closing Notes moves draft card to the floating canvas with text preserved
+  view.rerender(
+    <ReviewLayer
+      {...props}
+      notesLayout="floating"
+      notesOpen={false}
+      hideFloatingCardWhenNotesOpen={true}
+      renderCanvas={(p) => <CanvasWithPins {...p} />}
+    />,
+  );
+  expect(screen.getByTestId("canvas-state").textContent).toBe("none|draft|hascard");
+  expect(
+    (within(screen.getByTestId("canvas-card-slot")).getByRole("textbox", { name: /what should change/i }) as HTMLTextAreaElement).value,
+  ).toBe("Keep draft across toggle");
+
+  // Reopening Notes moves draft card back into the side panel with text preserved
+  view.rerender(
+    <ReviewLayer
+      {...props}
+      notesLayout="floating"
+      notesOpen={true}
+      hideFloatingCardWhenNotesOpen={true}
+      renderCanvas={(p) => <CanvasWithPins {...p} />}
+    />,
+  );
+  expect(screen.getByTestId("canvas-state").textContent).toBe("none|draft|nocard");
+  expect(
+    (within(screen.getByRole("complementary", { name: "Notes" })).getByRole("textbox", { name: /what should change/i }) as HTMLTextAreaElement).value,
+  ).toBe("Keep draft across toggle");
+
+  // Selecting an existing note expands it inline under its row and preserves reply text across toggle
+  fireEvent.click(button("Open pin a"));
+  const activeRail = screen.getByRole("complementary", { name: "Notes" });
+  const replyInput = within(activeRail).getByRole("textbox", { name: "Reply" }) as HTMLInputElement;
+  fireEvent.change(replyInput, { target: { value: "Keep reply across toggle" } });
+
+  view.rerender(
+    <ReviewLayer
+      {...props}
+      notesLayout="floating"
+      notesOpen={false}
+      hideFloatingCardWhenNotesOpen={true}
+      renderCanvas={(p) => <CanvasWithPins {...p} />}
+    />,
+  );
+  expect(
+    (within(screen.getByTestId("canvas-card-slot")).getByRole("textbox", { name: "Reply" }) as HTMLInputElement).value,
+  ).toBe("Keep reply across toggle");
+
+  view.rerender(
+    <ReviewLayer
+      {...props}
+      notesLayout="floating"
+      notesOpen={true}
+      hideFloatingCardWhenNotesOpen={true}
+      renderCanvas={(p) => <CanvasWithPins {...p} />}
+    />,
+  );
+  expect(
+    (within(screen.getByRole("complementary", { name: "Notes" })).getByRole("textbox", { name: "Reply" }) as HTMLInputElement).value,
+  ).toBe("Keep reply across toggle");
+
+  // Clicking the already-expanded row collapses it; clicking another selects & expands it
+  const rowA = within(screen.getByRole("complementary", { name: "Notes" })).getByRole("button", { name: /Comment a/ });
+  expect(rowA.getAttribute("aria-expanded")).toBe("true");
+  fireEvent.click(rowA);
+  expect(within(screen.getByRole("complementary", { name: "Notes" })).queryByRole("textbox", { name: "Reply" })).toBeNull();
+  fireEvent.click(within(screen.getByRole("complementary", { name: "Notes" })).getByRole("button", { name: /Comment b/ }));
+  expect(within(screen.getByRole("complementary", { name: "Notes" })).getByRole("textbox", { name: "Reply" })).toBeTruthy();
+});
+
+it("resets side-panel filters when clicking an Open pin on the canvas in panelOwnsCard mode", () => {
+  setup({
+    notesLayout: "floating",
+    notesOpen: true,
+    hideFloatingCardWhenNotesOpen: true,
+  });
+
+  const rail = screen.getByRole("complementary", { name: "Notes" });
+  fireEvent.click(within(rail).getByRole("button", { name: "Resolved 1" }));
+  expect(within(rail).queryByText("Comment a")).toBeNull();
+
+  // Clicking Open pin "a" on the canvas resets the filter and shows the active thread in the side panel
+  fireEvent.click(button("Toggle note a"));
+  const updatedRail = screen.getByRole("complementary", { name: "Notes" });
+  expect(
+    within(updatedRail).getByRole("button", { name: "All" }).getAttribute("aria-pressed"),
+  ).toBe("true");
+  expect(
+    within(updatedRail).getByRole("button", { name: "Resolved 1" }).getAttribute("aria-pressed"),
+  ).toBe("false");
+  expect(
+    within(updatedRail).getByRole("button", { name: /Comment a/ }).getAttribute("aria-expanded"),
+  ).toBe("true");
+  expect(within(updatedRail).getByRole("textbox", { name: "Reply" })).toBeTruthy();
+});
+
+it("renders human badge for user entries and Identicon for agent entries", () => {
+  const userNote: ReviewNote = {
+    id: "u1",
+    number: 1,
+    anchor,
+    version: 1,
+    resolved: false,
+    state: "unsent",
+    entries: [
+      { author: "Operator", authorType: "user", body: "Human note", time: "1m" },
+      { author: "Triage", authorType: "agent", body: "Agent reply", time: "now" },
+    ],
+  };
+  const fallbackUserNote: ReviewNote = {
+    id: "u2",
+    number: 2,
+    anchor,
+    version: 1,
+    resolved: false,
+    state: "unsent",
+    entries: [{ author: "You", authorType: "user", body: "Fallback note", time: "2m" }],
+  };
+  const { view: { container } } = setup({ notes: [userNote, fallbackUserNote] });
+
+  fireEvent.click(button(/Human note/));
+  const dialog = screen.getByRole("dialog", { name: "Note 1" });
+  const humanBadge = dialog.querySelector('[data-avatar="human"]')!;
+  expect(humanBadge).toBeTruthy();
+  expect(humanBadge.textContent).toBe("ET");
+  expect(humanBadge.querySelector("svg")).toBeNull();
+
+  // Agent entry keeps Identicon SVG and does not render data-avatar="human"
+  const articles = dialog.querySelectorAll("article.review-entry");
+  expect(articles[1]!.querySelector('[data-avatar="human"]')).toBeNull();
+  expect(articles[1]!.querySelector(".review-avatar svg")).toBeTruthy();
+
+  // Fallback "You" renders human badge with UserRound SVG icon (never Identicon)
+  fireEvent.click(button(/Fallback note/));
+  const dialog2 = screen.getByRole("dialog", { name: "Note 2" });
+  const fallbackBadge = dialog2.querySelector('[data-avatar="human"]')!;
+  expect(fallbackBadge).toBeTruthy();
+  expect(fallbackBadge.querySelector("svg")).toBeTruthy();
+  expect(container.querySelectorAll('.review-row [data-avatar="human"]').length).toBe(2);
+});
+
+it("preserves an in-progress reply draft when clicking a filtered-out active pin on the canvas in panelOwnsCard mode", () => {
+  setup({
+    notesLayout: "floating",
+    notesOpen: true,
+    hideFloatingCardWhenNotesOpen: true,
+  });
+
+  fireEvent.click(button("Toggle note a"));
+  const rail = screen.getByRole("complementary", { name: "Notes" });
+  const replyInput = within(rail).getByRole("textbox", { name: "Reply" }) as HTMLInputElement;
+  fireEvent.change(replyInput, { target: { value: "In-progress reply" } });
+
+  // Filter to Resolved -> active note A disappears from the rail
+  fireEvent.click(within(rail).getByRole("button", { name: "Resolved 1" }));
+  expect(within(rail).queryByText("Comment a")).toBeNull();
+  expect(within(rail).queryByRole("textbox", { name: "Reply" })).toBeNull();
+
+  // Clicking A's pin on canvas resets filters and re-displays A's inline thread with the reply draft intact
+  fireEvent.click(button("Toggle note a"));
+  const updatedRail = screen.getByRole("complementary", { name: "Notes" });
+  expect(
+    within(updatedRail).getByRole("button", { name: "All" }).getAttribute("aria-pressed"),
+  ).toBe("true");
+  expect(
+    within(updatedRail).getByRole("button", { name: /Comment a/ }).getAttribute("aria-expanded"),
+  ).toBe("true");
+  expect(
+    (within(updatedRail).getByRole("textbox", { name: "Reply" }) as HTMLInputElement).value,
+  ).toBe("In-progress reply");
+});
+
+it("freezes mention mutations while Save is held", async () => {
+  let finishSave!: (id: string) => void;
+  const onCreateNote = vi.fn(
+    () =>
+      new Promise<string>((resolve) => {
+        finishSave = resolve;
+      }),
+  );
+  const onPick = vi.fn();
+  const onRemove = vi.fn();
+  const mentions: CommentMentionControl = {
+    candidates: [
+      { key: "link-triage", label: "triage", seed: "triage", pm: true, projectId: "p1" },
+    ],
+    reachOf: () => ({ notified: false, reason: "Save only" }),
+    onPick,
+    onRemove,
+  };
+  const { view, props } = setup({ onCreateNote, mentions });
+
+  fireEvent.click(button("Select region"));
+  const draftField = screen.getByRole("textbox", { name: /what should change/i }) as HTMLTextAreaElement;
+  fireEvent.change(draftField, { target: { value: "Please ask @triage" } });
+  const mentionBtn = screen.getByRole("button", { name: "Mention an agent" }) as HTMLButtonElement;
+  const removeBtn = screen.getByRole("button", { name: "Remove mention of triage" }) as HTMLButtonElement;
+  expect(mentionBtn.disabled).toBe(false);
+  expect(removeBtn.disabled).toBe(false);
+
+  fireEvent.click(button("Save"));
+  expect(mentionBtn.disabled).toBe(true);
+  expect(removeBtn.disabled).toBe(true);
+  fireEvent.click(mentionBtn);
+  fireEvent.click(removeBtn);
+  expect(draftField.value).toBe("Please ask @triage");
+  expect(onPick).not.toHaveBeenCalled();
+  expect(onRemove).not.toHaveBeenCalled();
+
+  const savedNote: ReviewNote = {
+    ...note("saved-mention", 3, "Owner"),
+    entries: [{ author: "Owner", body: "Please ask @triage", time: "now" }],
+  };
+  view.rerender(<ReviewLayer {...props} notes={[a, b, savedNote]} />);
+  finishSave("saved-mention");
+  await waitFor(() => expect(onCreateNote).toHaveBeenCalledWith(anchor, "Please ask @triage"));
+  expect(screen.getByRole("dialog", { name: "Note 3" })).toBeTruthy();
+});
+
+it("keeps a saved card minimized when Notes is closed and the floating draft is minimized during a held inline Save", async () => {
+  let finishSave!: (id: string) => void;
+  const onCreateNote = vi.fn(
+    () =>
+      new Promise<string>((resolve) => {
+        finishSave = resolve;
+      }),
+  );
+  const { props, view } = setup({
+    notesLayout: "floating",
+    notesOpen: true,
+    hideFloatingCardWhenNotesOpen: true,
+    onCreateNote,
+  });
+
+  // Start inline draft while Notes is open and trigger held Save
+  fireEvent.click(button("Select region"));
+  const rail = screen.getByRole("complementary", { name: "Notes" });
+  fireEvent.change(
+    within(rail).getByRole("textbox", { name: /what should change/i }),
+    { target: { value: "Held inline draft" } },
+  );
+  fireEvent.click(within(rail).getByRole("button", { name: "Save" }));
+
+  // Close Notes -> floating draft card appears on canvas
+  view.rerender(
+    <ReviewLayer
+      {...props}
+      notesLayout="floating"
+      notesOpen={false}
+      hideFloatingCardWhenNotesOpen={true}
+    />,
+  );
+  expect(screen.getByRole("dialog", { name: "Note 3" })).toBeTruthy();
+
+  // Minimize the floating draft while Save is still in flight
+  fireEvent.click(button("Minimize"));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(
+    screen.getByRole("button", { name: "Restore Note 3" }).getAttribute("data-review-minimized-pin"),
+  ).toBe("draft");
+
+  // Resolve Save -> saved card stays minimized and does NOT reopen as a dialog
+  const savedNote = note("n-saved", 3, "Owner");
+  view.rerender(
+    <ReviewLayer
+      {...props}
+      notes={[a, b, savedNote]}
+      notesLayout="floating"
+      notesOpen={false}
+      hideFloatingCardWhenNotesOpen={true}
+    />,
+  );
+  finishSave("n-saved");
+  await waitFor(() =>
+    expect(
+      screen.getByRole("button", { name: "Restore Note 3" }).getAttribute("data-review-minimized-pin"),
+    ).toBe("n-saved"),
+  );
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("restores a filtered-out active thread inline with its floating reply intact when Notes reopens", () => {
+  function CanvasSlot(p: ReviewCanvasRenderProps) {
+    useEffect(() => {
+      p.onPageCount(1);
+    }, [p.onPageCount]);
+    return (
+      <div>
+        <button onClick={() => p.onOpenNote("a")}>Open pin a</button>
+        <div data-testid="floating-card-slot">{p.card}</div>
+      </div>
+    );
+  }
+
+  const { props, view } = setup({
+    notesLayout: "floating",
+    notesOpen: true,
+    hideFloatingCardWhenNotesOpen: true,
+    renderCanvas: (p) => <CanvasSlot {...p} />,
+  });
+
+  // 1. Filter Notes to Resolved
+  const rail = screen.getByRole("complementary", { name: "Notes" });
+  fireEvent.click(within(rail).getByRole("button", { name: "Resolved 1" }));
+  expect(within(rail).queryByText("Comment a")).toBeNull();
+
+  // 2. Close Notes -> open unresolved pin A on canvas -> type reply in floating card
+  view.rerender(
+    <ReviewLayer
+      {...props}
+      notesLayout="floating"
+      notesOpen={false}
+      hideFloatingCardWhenNotesOpen={true}
+      renderCanvas={(p) => <CanvasSlot {...p} />}
+    />,
+  );
+  fireEvent.click(button("Open pin a"));
+  const floatingSlot = screen.getByTestId("floating-card-slot");
+  const floatingReply = within(floatingSlot).getByRole("textbox", { name: "Reply" }) as HTMLInputElement;
+  fireEvent.change(floatingReply, { target: { value: "Floating reply" } });
+  expect(floatingReply.value).toBe("Floating reply");
+
+  // 3. Reopen Notes -> filter resets to All, A's inline thread is shown with reply intact, zero floating card
+  view.rerender(
+    <ReviewLayer
+      {...props}
+      notesLayout="floating"
+      notesOpen={true}
+      hideFloatingCardWhenNotesOpen={true}
+      renderCanvas={(p) => <CanvasSlot {...p} />}
+    />,
+  );
+  const reopenedRail = screen.getByRole("complementary", { name: "Notes" });
+  expect(
+    within(reopenedRail).getByRole("button", { name: "All" }).getAttribute("aria-pressed"),
+  ).toBe("true");
+  expect(
+    within(reopenedRail).getByRole("button", { name: "Resolved 1" }).getAttribute("aria-pressed"),
+  ).toBe("false");
+  expect(
+    within(reopenedRail).getByRole("button", { name: /Comment a/ }).getAttribute("aria-expanded"),
+  ).toBe("true");
+  expect(
+    (within(reopenedRail).getByRole("textbox", { name: "Reply" }) as HTMLInputElement).value,
+  ).toBe("Floating reply");
+  expect(within(screen.getByTestId("floating-card-slot")).queryByRole("textbox")).toBeNull();
+  expect(within(screen.getByTestId("floating-card-slot")).queryByRole("dialog")).toBeNull();
 });

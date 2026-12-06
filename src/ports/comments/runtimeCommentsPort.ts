@@ -384,6 +384,7 @@ export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringC
             messageBody: string;
             members: readonly CommentDeliveryBatchMemberInputView[];
             replayOnly?: boolean;
+            reviewSnapshot?: { sha256: string | null };
           }) =>
             call(async () => {
               const result = await runtime.prepareDeliveryBatch!({
@@ -402,6 +403,7 @@ export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringC
                   entry_id: member.entryId,
                 })),
                 ...(args.replayOnly ? { replay_only: true } : {}),
+                ...(args.reviewSnapshot ? { review_snapshot: args.reviewSnapshot } : {}),
               });
               return {
                 batch: result.batch ? deliveryBatchView(result.batch) : null,

@@ -1132,6 +1132,11 @@ Open decisions page through the whole project for this view. Section actions
 carry the identity of their owning project, ticket, discussion or runtime
 link. The board, Fleet provider and runtime remain the data owners.
 
+The selected project's default Overview includes its Folders panel with a
+visible Link folder action even when empty. It uses the same visit-scoped
+folder writers and native picker as Widget layout (C44). The all-projects
+list has no implicit folder destination.
+
 The official board's ticket review writer accepts the window decision metadata,
 schedule and note in the same version-checked update. Undo of an answered
 decision takes the revision returned by the answer. A tab change replaces
@@ -1220,7 +1225,9 @@ and Projects still imports no Action Board or Nexus code.
   left and right arrow keys to resize the rail between 256 and 560px.
   Double-click restores the 416px default. At 56rem of Overview width or
   less the rail follows the full main column, including Trackers and
-  Activity, and the separator disappears. The page reserves its scrollbar
+  Activity, and the separator disappears. A rail containing only the
+  narrow-screen Agents fallback reserves no space and has no resize handle
+  while that fallback is hidden. The page reserves its scrollbar
   gutter so branch expansion preserves both column edges.
   The compact widgets sit side by side where they fit, without horizontal
   scrolling. Agents stack above Channels at every rail width. Each widget
@@ -1471,11 +1478,15 @@ unassigned tickets under No track. This seat exposes no mutation methods.
 The official bundled Action Board contribution can expose `ticketReview`
 to the Projects host. Its `Description` component renders the same Markdown
 as an open ticket. Its `save` operation accepts review changes to status,
-assignment, schedule or install-window metadata, the displayed project’s id and ticket’s
+assignment, schedule, or review metadata (install windows and C47 mock-ups),
+the displayed project’s id and ticket’s
 `updatedAt`, an optional Updates note, and the displayed runtime visit.
 The host checks that the captured contribution still owns the door before
 dispatch. The Action Board store sends the write and applies its result to
-its existing cache. The field is excluded from manifest plugin bindings.
+its existing cache. Its host-only authoritative item witness identifies the
+exact rows from a successful C38 read on the installed runtime visit. Consumers
+such as C47 do not arm a write from a stale, missing, or retired witness.
+The field is excluded from manifest plugin bindings.
 
 ### Agents waiting (T-480)
 

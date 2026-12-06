@@ -7,7 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import { useLensRuntimeOptional } from "@/runtime";
 import type { ProjectRuntimeLink } from "@/runtime/types/projects";
-import { fileOwnerRecipient, type CommentRecipientInput } from "@/ports/comments/CommentsPort";
+import { fileOwnerRecipient, isFileOwnerRecipient, type CommentRecipientInput } from "@/ports/comments/CommentsPort";
 import {
   agentDisplayName,
   type CommentDelivery,
@@ -200,6 +200,10 @@ export function useCrossProjectCommentDelivery({
   }, [rosterProviders, rosterEpoch]);
   const currentRoster = useRef(roster);
   currentRoster.current = roster;
+  const resolveFileOwnerRetry = useCallback((recipient: CommentRecipientInput) => {
+    if (!isFileOwnerRecipient(recipient)) return null;
+    return currentRoster.current.find(({ target }) => sameDirectRecipient(target.recipient, recipient))?.target ?? null;
+  }, []);
 
   const owned = useMemo<Owned[]>(
     () =>
@@ -363,6 +367,7 @@ export function useCrossProjectCommentDelivery({
     return {
       loading: !state.settled && allTargets.length === 0,
       targets: allTargets,
+      ...(includeRoster ? { resolveFileOwnerRetry } : {}),
       storedRecipientLabel(recipient) {
         const link = state.links.find((candidate) => sameIdentity(candidate, recipient));
         return link ? agentDisplayName(link.metadata?.label, link.target_id, link.kind) : null;
@@ -377,5 +382,5 @@ export function useCrossProjectCommentDelivery({
           : NO_PROVIDER_REASON,
       send,
     };
-  }, [enabled, includeRoster, owned, providers.length, roster, runtime, send, state.links, state.settled, targets]);
+  }, [enabled, includeRoster, owned, providers.length, resolveFileOwnerRetry, roster, runtime, send, state.links, state.settled, targets]);
 }

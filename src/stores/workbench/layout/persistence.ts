@@ -1,6 +1,10 @@
 import {
+  closeLeaf,
   createDefaultLeftRailPanes,
+  createIdFactory,
+  ensureMainInvariant,
   healLeftRailPanes,
+  leaves,
   normalizeLayoutChatBindings,
   surfaceIdsInTree,
   type FloatingOverlay,
@@ -29,6 +33,7 @@ import {
 } from "@/ui/workbench/protocol/contextScopeBinding";
 import { isTerminalPaneBinding } from "@/ui/workbench/protocol/terminalBinding";
 import { registeredSurfaceDefinition } from "@/ui/workbench/protocol/surfaceDefinitions";
+import { localSessionShellKey } from "@/ui/terminal/localShell";
 
 // ---------------------------------------------------------------------------
 // Persistence for the surface tiling layout. We persist ONLY structural shape:
@@ -179,8 +184,77 @@ const REGION_IDS: readonly RegionId[] = ["left", "main", "right", "bottom"];
 const DEFAULT_RIGHT_SPLIT_SIZES = [0.6, 0.4] as const;
 
 export function serializeLayout(state: WorkbenchLayoutState): string {
-  // The state type is already structural-only; stringify directly.
-  return JSON.stringify(state);
+  return JSON.stringify(withoutSessionShellProjections(state));
+}
+
+/** An operator's session Shell is a projection of a native window's live PTY,
+ * not a durable pane. Old snapshots must not reopen it or retain its seat. */
+function withoutSessionShellProjections(state: WorkbenchLayoutState): WorkbenchLayoutState {
+  const retired = new Set(
+    Object.entries(state.surfaces)
+      .filter(([, surface]) => surface.kind === "terminal" && localSessionShellKey(surface.terminalBinding))
+      .map(([id]) => id),
+  );
+  if (retired.size === 0) return state;
+
+  const prune = (tree: TileNode | null): TileNode | null => {
+    for (const id of surfaceIdsInTree(tree)) {
+      if (tree && retired.has(id)) tree = closeLeaf(tree, id);
+    }
+    return tree;
+  };
+  const survivingSelection = (tree: TileNode | null, id: string | null): string | null =>
+    id && !retired.has(id) ? id : leaves(tree)[0]?.surfaceId ?? null;
+
+  const regions = { ...state.regions };
+  for (const id of REGION_IDS) {
+    const region = regions[id];
+    const tree = prune(region.tree);
+    const previousTree = region.previousTree ? prune(region.previousTree) : region.previousTree;
+    if (tree === region.tree && previousTree === region.previousTree) continue;
+    regions[id] = {
+      ...region,
+      ...(region.tree && !tree && (id === "bottom" || id === "right") ? { mode: "closed" as const } : {}),
+      tree,
+      ...(previousTree === undefined ? {} : { previousTree }),
+      activeSurfaceId: survivingSelection(tree, region.activeSurfaceId),
+    };
+  }
+
+  let maximized = state.maximized;
+  if (maximized) {
+    if (retired.has(maximized.surfaceId)) {
+      maximized = null;
+    } else {
+      const tree = prune(maximized.restore.tree);
+      if (tree !== maximized.restore.tree) {
+        maximized = {
+          ...maximized,
+          restore: { tree, activeSurfaceId: survivingSelection(tree, maximized.restore.activeSurfaceId) },
+        };
+      }
+    }
+  }
+  const surfaces = Object.fromEntries(Object.entries(state.surfaces).filter(([id]) => !retired.has(id)));
+  const nextId = createIdFactory();
+  const restored = ensureMainInvariant({
+    ...state,
+    regions,
+    surfaces,
+    maximized,
+    floating: state.floating.filter((overlay) => !retired.has(overlay.ref.surfaceId)),
+  }, (prefix) => {
+    let id: string;
+    do { id = nextId(`${prefix}-after-session-shell`); } while (id in state.surfaces);
+    return id;
+  });
+  if (!retired.has(restored.activeSurfaceId)) return restored;
+  const selected = restored.regions[restored.activeRegionId].activeSurfaceId;
+  return {
+    ...restored,
+    activeRegionId: selected ? restored.activeRegionId : "main",
+    activeSurfaceId: selected ?? restored.regions.main.activeSurfaceId ?? leaves(restored.regions.main.tree)[0].surfaceId,
+  };
 }
 
 function isTileNode(value: unknown): value is TileNode {
@@ -296,7 +370,7 @@ export function deserializeLayout(raw: string | null): WorkbenchLayoutState | nu
     }
   }
 
-  return normalizePersistedLayout(candidate as WorkbenchLayoutState);
+  return withoutSessionShellProjections(normalizePersistedLayout(candidate as WorkbenchLayoutState));
 }
 
 function normalizePersistedLayout(

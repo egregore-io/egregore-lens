@@ -117,9 +117,12 @@ export function ProjectReposPanel({
   onDetach,
   onLinkPath,
   control,
+  showEmptyLinkLabel = false,
 }: {
   control?: ReactNode;
   workspaces: readonly WorkspaceResource[] | null;
+  /** Keep the action discoverable even when the default Overview has no folders. */
+  showEmptyLinkLabel?: boolean;
   /** The native folder dialog, then the same link; null when nothing was picked. */
   onBrowse(): Promise<FolderLinkOutcome | null>;
   onDetach(resourceId: string): void;
@@ -216,10 +219,11 @@ export function ProjectReposPanel({
   const empty = workspaces.length === 0;
   const collapsed = empty && !open;
   const emptyMessage = linkedWorkspaces ? "No folders linked." : "Folder data unavailable.";
+  const showLinkLabel = !empty || showEmptyLinkLabel;
   const linkButton = (
     <Button
       ref={linkButtonRef}
-      size={empty ? "icon-xs" : "xs"}
+      size={showLinkLabel ? "xs" : "icon-xs"}
       aria-label="Link folder"
       title="Link a folder: a repo, docs or media"
       variant="ghost"
@@ -230,7 +234,7 @@ export function ProjectReposPanel({
       }}
     >
       <Plus aria-hidden="true" className="lens-projects-button-icon" />
-      {!empty && "Link folder"}
+      {showLinkLabel && "Link folder"}
     </Button>
   );
   return (

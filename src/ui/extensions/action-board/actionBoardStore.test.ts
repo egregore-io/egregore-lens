@@ -21,6 +21,7 @@ vi.mock("@/ui/extensions/host", () => {
     `lens:extension:${namespace}:${key}`;
   return {
     listActionItems: hostMocks.listActionItems,
+    currentActionItemsVisit: () => 1,
     createActionItem: hostMocks.createActionItem,
     updateActionItem: hostMocks.updateActionItem,
     deleteActionItem: hostMocks.deleteActionItem,

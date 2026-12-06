@@ -54,6 +54,7 @@ import type {
   ProjectIntegrationOpenTarget,
   ProjectIntegrationRenderProps,
   ProjectIntegrationRuntimeLink,
+  ProjectOperatorIdentity,
   ProjectRuntimeLinkActions,
 } from "./plugin-api";
 import {
@@ -102,6 +103,7 @@ import { loopTargetGateway } from "./loopsApi";
 import { LoopsPage } from "./LoopsPage";
 import { Identicon } from "./identicon";
 import { NEXUS_AGENT_LINK_KIND, NEXUS_THREAD_LINK_KIND, gatewaySourceProblem, refusalNotice, type Notice } from "./projectNexusLinkWrite";
+import { normalizeGatewayUrl } from "./runtimeSnapshotState";
 import type { RailConversation, RailUnreadMark, RailUnreadTracker } from "./railUnread";
 
 export { NEXUS_AGENT_LINK_KIND, NEXUS_THREAD_LINK_KIND, gatewaySourceProblem } from "./projectNexusLinkWrite";
@@ -140,6 +142,7 @@ export type ProjectNexusUi = {
     getSnapshot(): NexusSnapshot;
     subscribe(listener: () => void): () => void;
     refresh(): Promise<void>;
+    readonly replacingPublishedAuthority?: boolean;
   };
   conversationRows(
     mode: "thread",
@@ -240,6 +243,8 @@ export type ProjectNexusUi = {
     agentId: string,
     sessionId: string,
   ): AgentLifecycleSettledResult | null;
+  identityName?(): string;
+  onIdentityChange?(listener: () => void): () => void;
 };
 
 export type NexusLinkResolution =
@@ -752,12 +757,55 @@ async function sendNexusFileOwnerComment(
   }
 }
 
+function normalizeOperatorName(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const lower = trimmed.toLowerCase();
+  if (lower === "operator" || lower === "user") return null;
+  return trimmed;
+}
+
+function readProjectNexusOperator(ui: ProjectNexusUi): ProjectOperatorIdentity | null {
+  if (ui.store.replacingPublishedAuthority) return null;
+  const snapshot = ui.store.getSnapshot();
+  if (!isRosterCurrentForAuthority(snapshot)) return null;
+  const status = snapshot.status;
+  if (status?.connected !== true || status.writeAuthenticated !== true) return null;
+  const name = normalizeOperatorName(status.localOperatorName);
+  const project = normalizeOperatorName(status.localOperatorProject);
+  const source =
+    typeof status.gatewayUrl === "string" ? normalizeGatewayUrl(status.gatewayUrl) : "";
+  if (!name || !project || !source) return null;
+  return Object.freeze({ name, source });
+}
+
 export function createProjectNexusIntegrationBinding(
   ui: ProjectNexusUi,
 ): ProjectIntegrationBinding {
+  let cachedOperator: ProjectOperatorIdentity | null = null;
   return {
     Render: (props) => <ProjectNexusIntegrationView {...props} ui={ui} />,
     open: (input) => openProjectNexusLink(ui.store.getSnapshot(), input),
+    operator: {
+      getSnapshot: () => {
+        const next = readProjectNexusOperator(ui);
+        if (!next) {
+          cachedOperator = null;
+          return null;
+        }
+        if (
+          cachedOperator &&
+          cachedOperator.name === next.name &&
+          (cachedOperator.source ?? null) === (next.source ?? null)
+        ) {
+          return cachedOperator;
+        }
+        cachedOperator = next;
+        return cachedOperator;
+      },
+      subscribe: (listener) => ui.store.subscribe(listener),
+    },
     // The plugin's existing roster store is the only source: no second
     // poller and no persisted live state. Refresh is the store's own
     // (deduplicated) refresh, on demand.

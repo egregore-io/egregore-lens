@@ -1251,20 +1251,27 @@ async def test_electron_bridge_main_sigterm_unregisters_provider(
 
     main_task = asyncio.create_task(electron_bridge.main())
     try:
+        # T-885: the isolated LENS_DATA_HOME is an alternate data home, and LENS_MCP_HUB_STATE_DIR
+        # pairs it explicitly, so it publishes the suffixed id action_board_<tag>, never the bare
+        # desktop id (before T-885 an opted-in alternate home published bare action_board).
+        pid = ""
         for _ in range(80):
-            if "action_board" in hub.providers:
+            tag, _issue = provider_mod.read_mcp_hub_pairing()
+            pid = provider_mod.hub_provider_id_for("action_board", tag) if tag else ""
+            if pid and pid in hub.providers:
                 break
             await asyncio.sleep(0.02)
-        assert "action_board" in hub.providers
-        reg_id = hub.providers["action_board"]["registrationId"]
+        assert pid.startswith("action_board_") and pid in hub.providers
+        assert "action_board" not in hub.providers
+        reg_id = hub.providers[pid]["registrationId"]
 
         # Deliver real POSIX SIGTERM while stdin is still open and blocked.
         os.kill(os.getpid(), signal.SIGTERM)
         await asyncio.wait_for(main_task, timeout=2.0)
 
-        assert "action_board" not in hub.providers
+        assert pid not in hub.providers
         assert any(
-            u["providerId"] == "action_board" and u["registrationId"] == reg_id
+            u["providerId"] == pid and u["registrationId"] == reg_id
             for u in hub.unregisters
         )
     finally:
@@ -1520,6 +1527,7 @@ async def test_shared_hub_publisher_lock_and_xdg_data_home_isolation(
 
     # Two distinct LENS_DATA_HOME + XDG_DATA_HOME roots inheriting the SAME non-default NEXUS_HOME
     # MUST contend on the exact same canonical Hub publisher lock.
+    # T-885: the default home (bare ids) keeps this legacy per-Hub lock; paired homes add per-id locks.
     shared_nexus = tmp_path / "shared-nexus"
     other_nexus = tmp_path / "other-nexus"
     monkeypatch.setenv("NEXUS_HOME", str(shared_nexus))

@@ -1,6 +1,11 @@
 // @vitest-environment jsdom
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { LayoutPort } from "@/ports";
+import { createTestRuntime } from "@/runtime/implementations/testRuntime";
+import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
+import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
+import { LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
 import type { WorkbenchPane } from "@/ui/workbench/protocol";
 import { createWtermGhosttyAdapter } from "./engine/wtermGhosttyAdapter";
 import {
@@ -8,7 +13,8 @@ import {
   registerTerminalProvider,
 } from "./provider/terminalProviderRegistry";
 import { TerminalPane } from "./TerminalPane";
-import { clearTerminalSessionsForTest } from "./terminalSessionRegistry";
+import { localShellOpenInput, localShellTerminalBinding } from "./localShell";
+import { captureOperatorShellFocus, clearTerminalSessionsForTest, operatorShellAttachmentId, resetTerminalConnectionAfterPrepare } from "./terminalSessionRegistry";
 
 const terminalMockState = vi.hoisted(() => ({
   engines: [] as Array<{
@@ -61,6 +67,236 @@ describe("TerminalPane", () => {
     // An active window, as a browser reports it (jsdom's hasFocus() returns false until an
     // element holds focus); unfocused-window tests override this spy.
     hasFocusSpy = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  });
+
+  it("identifies the drawer Shell by its Nexus session ID rather than its route or folder", () => {
+    const sessionId = "s_exact-nexus";
+    const sessionKey = encodeURIComponent(JSON.stringify(["linked", "http://gateway", "peer", "a_exact", sessionId]));
+    const terminalBinding = localShellTerminalBinding("/ignored", "Shell", { operatorDrawer: true, sessionKey });
+    registerTerminalProvider(terminalBinding.endpoint.providerId, { connect: () => new Promise(() => {}) });
+    render(<TerminalPane pane={{ ...pane, terminalBinding }} />);
+    const terminal = screen.getByTestId("terminal-pane");
+    expect(terminal.getAttribute("title")).toBe(`Session ID: ${sessionId}`);
+    expect(terminal.getAttribute("data-lens-session-id")).toBe(sessionId);
+  });
+
+  function mountOperatorDrawer() {
+    installLensRuntime(createTestRuntime());
+    let layout!: LayoutPort;
+    function Capture() {
+      layout = useLayoutPort();
+      const bottom = layout.state.regions.bottom;
+      const surface = bottom.activeSurfaceId ? layout.state.surfaces[bottom.activeSurfaceId] : undefined;
+      return bottom.mode === "open" && surface?.terminalBinding
+        ? <TerminalPane pane={{ ...pane, id: surface.id, surfaceId: surface.id, terminalBinding: surface.terminalBinding }} />
+        : null;
+    }
+    render(
+      <WorkbenchEngineProvider>
+        <LayoutStoreProvider ephemeral>
+          <Capture />
+        </LayoutStoreProvider>
+      </WorkbenchEngineProvider>,
+    );
+    function open(sessionId: string) {
+      const input = localShellOpenInput({
+        sessionKey: encodeURIComponent(JSON.stringify(["native", sessionId])),
+        operatorDrawer: true,
+      });
+      let surfaceId!: string;
+      act(() => { surfaceId = layout.openSurface(input); });
+      return {
+        endpointId: input.terminalBinding!.endpoint.endpointId,
+        surfaceId,
+      };
+    }
+    return { open, layout: () => layout };
+  }
+
+  it.each(["close", "switch"] as const)(
+    "retires the exact mounted drawer immediately on %s while the first prompt is held",
+    async (action) => {
+      const { createElectronTerminalProvider } = await import("./provider/electronTerminalProvider");
+      const attached = new Set<string>();
+      let handle = 0;
+      const bridge = {
+        terminalAttach: vi.fn(async () => {
+          const id = `attach-${++handle}`;
+          attached.add(id);
+          return { attachId: id };
+        }),
+        terminalInput: vi.fn(),
+        terminalResize: vi.fn(),
+        terminalDetach: vi.fn(async (id: string) => { attached.delete(id); }),
+        on: vi.fn(() => () => {}),
+      };
+      vi.stubGlobal("lensElectron", bridge);
+      registerTerminalProvider("lens.plugins.local.terminal", createElectronTerminalProvider());
+      const drawer = mountOperatorDrawer();
+      const a = drawer.open("session-a");
+      await waitFor(() => expect(operatorShellAttachmentId(a.endpointId, a.surfaceId)).toBe("attach-1"));
+      expect(operatorShellAttachmentId(a.endpointId, "unequal-surface")).toBeUndefined();
+      expect(terminalMockState.engines[0]!.focus).not.toHaveBeenCalled(); // Passive opens never get an intent.
+      const heldId = operatorShellAttachmentId(a.endpointId, a.surfaceId)!;
+      const mainId = drawer.layout().state.regions.main.activeSurfaceId!;
+      act(() => drawer.layout().focusSurface(mainId));
+      expect(operatorShellAttachmentId(a.endpointId, a.surfaceId)).toBeUndefined();
+      expect(attached.has(heldId)).toBe(true); // Visible but passive can still display output.
+      act(() => drawer.layout().focusSurface(a.surfaceId));
+      expect(operatorShellAttachmentId(a.endpointId, a.surfaceId)).toBe(heldId);
+      const submit = vi.fn();
+      let firstPrompt!: () => void;
+      const pending = new Promise<void>((resolve) => { firstPrompt = resolve; }).then(() => {
+        if (operatorShellAttachmentId(a.endpointId, a.surfaceId) === heldId && attached.has(heldId)) submit();
+      });
+      if (action === "close") act(() => drawer.layout().closeRegion("bottom"));
+      else drawer.open("session-b");
+      expect(bridge.terminalDetach).toHaveBeenCalledExactlyOnceWith(heldId);
+      expect(operatorShellAttachmentId(a.endpointId, a.surfaceId)).toBeUndefined();
+      firstPrompt();
+      await pending;
+      expect(submit).not.toHaveBeenCalled();
+
+      // PTY stays alive; going back attaches a new handle, never reviving the retired one.
+      const returned = drawer.open("session-a");
+      await waitFor(() => expect(operatorShellAttachmentId(returned.endpointId, returned.surfaceId))
+        .toBe(action === "close" ? "attach-2" : "attach-3"));
+      expect(attached.has(heldId)).toBe(false);
+    },
+  );
+
+  it("detaches a native reply that arrives after the mounted drawer has closed", async () => {
+    const { createElectronTerminalProvider } = await import("./provider/electronTerminalProvider");
+    let attached!: (result: { attachId: string }) => void;
+    const bridge = {
+      terminalAttach: vi.fn(() => new Promise<{ attachId: string }>((resolve) => { attached = resolve; })),
+      terminalInput: vi.fn(),
+      terminalResize: vi.fn(),
+      terminalDetach: vi.fn(),
+      on: vi.fn(() => () => {}),
+    };
+    vi.stubGlobal("lensElectron", bridge);
+    registerTerminalProvider("lens.plugins.local.terminal", createElectronTerminalProvider());
+    const drawer = mountOperatorDrawer();
+    const a = drawer.open("session-a");
+    await waitFor(() => expect(bridge.terminalAttach).toHaveBeenCalledOnce());
+    act(() => drawer.layout().closeRegion("bottom"));
+    await act(async () => attached({ attachId: "retired" }));
+    expect(bridge.terminalDetach).toHaveBeenCalledExactlyOnceWith("retired");
+    expect(operatorShellAttachmentId(a.endpointId, a.surfaceId)).toBeUndefined();
+  });
+
+  it.each([
+    "unchanged", "source unmounted", "source blurred", "moved before handoff",
+    "moved during mount", "moved and returned", "replaced view",
+  ] as const)(
+    "hands cold Shell focus to just one exact mounted attachment when the intent is %s",
+    async (mode) => {
+      const { createElectronTerminalProvider } = await import("./provider/electronTerminalProvider");
+      let attachId = 0;
+      const bridge = {
+        terminalAttach: vi.fn(async () => ({ attachId: `attach-${++attachId}` })),
+        terminalInput: vi.fn(),
+        terminalResize: vi.fn(),
+        terminalDetach: vi.fn(),
+        on: vi.fn(() => () => {}),
+      };
+      vi.stubGlobal("lensElectron", bridge);
+      registerTerminalProvider("lens.plugins.local.terminal", createElectronTerminalProvider());
+
+      const factory = vi.mocked(createWtermGhosttyAdapter);
+      const createEngine = factory.getMockImplementation()!;
+      let ready!: () => void;
+      const loading = new Promise<void>((resolve) => { ready = resolve; });
+      factory.mockImplementationOnce(async (host, options) => {
+        await loading;
+        const engine = await createEngine(host, options);
+        const input = host.ownerDocument.createElement("textarea");
+        host.append(input);
+        vi.mocked(engine.focus).mockImplementation(() => { input.focus(); });
+        return engine;
+      });
+
+      const controls = render(<><button key="old">Shell</button><button>Next control</button></>);
+      const source = controls.getByRole("button", { name: "Shell" });
+      const next = controls.getByRole("button", { name: "Next control" });
+      const drawer = mountOperatorDrawer();
+      source.focus();
+      const intent = captureOperatorShellFocus(document);
+      let target = drawer.open("focus-a");
+      if (mode === "moved before handoff") next.focus();
+      // Handoff is delayed by prepare, but the source was captured at the click.
+      intent.handoff(target, () => true);
+      if (mode === "source unmounted") {
+        controls.rerender(<><button key="new">Focus Shell</button><button>Next control</button></>);
+        expect(source.isConnected).toBe(false);
+        expect(document.activeElement).toBe(document.body);
+        document.body.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+      }
+      if (mode === "source blurred") {
+        source.blur();
+        expect(source.isConnected).toBe(true);
+        expect(document.activeElement).toBe(document.body);
+      }
+      if (mode === "moved during mount" || mode === "moved and returned") next.focus();
+      if (mode === "moved and returned") source.focus();
+      if (mode === "replaced view") {
+        drawer.open("focus-b"); // Retire A's exact mounting view.
+        target = drawer.open("focus-a"); // Layout-active, but no new click intent.
+      }
+
+      await act(async () => { ready(); });
+      await waitFor(() => expect(operatorShellAttachmentId(target.endpointId, target.surfaceId)).toBeDefined());
+      expect(factory).toHaveBeenCalledWith(expect.any(HTMLElement), expect.objectContaining({ preventInitialFocus: true }));
+      const focuses = () => terminalMockState.engines.reduce((sum, engine) => sum + engine.focus.mock.calls.length, 0);
+      const shouldFocus = mode === "unchanged" || mode === "source unmounted";
+      expect(focuses()).toBe(shouldFocus ? 1 : 0);
+      if (shouldFocus) {
+        expect(document.activeElement).toBe(screen.getByRole("textbox"));
+        act(() => drawer.layout().closeRegion("bottom"));
+        target = drawer.open("focus-a"); // No second focus handoff on passive reattach.
+        await waitFor(() => expect(operatorShellAttachmentId(target.endpointId, target.surfaceId)).toBeDefined());
+        expect(focuses()).toBe(1);
+      } else {
+        const stayedElsewhere = mode === "moved before handoff" || mode === "moved during mount";
+        expect(document.activeElement).toBe(stayedElsewhere ? next : mode === "source blurred" ? document.body : source);
+      }
+    },
+  );
+
+  it.each(["ended", "never attached"])("reattaches a mounted %s Shell only after explicit native preparation", async (kind) => {
+    let exit!: (value: { exitCode: number | null; signal: number | null }) => void;
+    let live = kind === "ended";
+    const close = vi.fn();
+    const connect = vi.fn(async () => {
+      if (!live) throw new Error("Shell is not running.");
+      return {
+        onExit(fn: typeof exit) { exit = fn; return () => {}; },
+        onOutput(fn: (data: string) => void) { fn("CONNECTED"); return () => {}; },
+        write: vi.fn(), resize: vi.fn(), close,
+      };
+    });
+    registerTerminalProvider(pane.terminalBinding.endpoint.providerId, { connect });
+    const first = render(<TerminalPane pane={pane} />);
+    if (kind === "ended") {
+      await first.findByText("CONNECTED");
+      live = false;
+      act(() => exit({ exitCode: 0, signal: null }));
+      expect(first.getByRole("status").textContent).toBe("Shell exited (0).");
+    } else {
+      await first.findByRole("alert");
+    }
+    first.unmount();
+    const returned = render(<TerminalPane pane={pane} />);
+    await waitFor(() => expect(returned.queryByRole("status") ?? returned.queryByRole("alert")).not.toBeNull());
+    expect(connect).toHaveBeenCalledOnce();
+    live = true; // The trusted native prepare reply is the only replacement signal.
+    act(() => resetTerminalConnectionAfterPrepare(pane.terminalBinding.endpoint, true));
+    await returned.findByText("CONNECTED");
+    expect(connect).toHaveBeenCalledTimes(2);
+    expect(returned.queryByRole("alert")).toBeNull();
+    expect(returned.queryByRole("status")).toBeNull();
+    if (kind === "ended") expect(close).toHaveBeenCalledOnce();
   });
 
   it("review: an eager Electron source cannot lose first-pane bytes behind a joining engine", async () => {

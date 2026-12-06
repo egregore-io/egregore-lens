@@ -67,6 +67,9 @@ type TerminalPaneBinding = Readonly<{ endpoint: TerminalEndpointRef }>;
   `surfaceOpenInputFromInstance`, `surfaceToPane`, split/float/dock movement,
   and plugin render props. It must not affect chat routing, context scope,
   picker provenance, or capability.
+- The session-scoped operator Shell drawer is a transient projection of a
+  running window-owned PTY. Its layout view is not persisted or restored;
+  other terminal pane bindings retain the normal C18 persistence rules.
 
 ## 3. Navigation law
 
@@ -177,35 +180,61 @@ The Nexus provider uses:
 
 ### Run a chat block in the operator terminal (T-975, local slice)
 
-The operator's Shell lives in the workbench's bottom drawer. The header
-Shell action and Run reveal the same user-shell endpoint, even after hiding
-the drawer. Run never spawns a command-only terminal or targets an agent,
-Gateway, or foreground PTY job.
+The operator's Shell lives in the workbench's bottom drawer. An exact agent
+session gets its own user Shell on the first explicit Shell or Run click. The endpoint is keyed by its
+runtime session ID, namespaced by its source (Gateway, node and agent when
+linked), never by the project folder or chat pane. The drawer shows that
+session ID on hover. Switching sessions switches the drawer's Shell view;
+it does not start a Shell for the new session, write to or stop the previous
+Shell, or add a tab. A focused Brief for the exact main chat does not
+replace that chat as the drawer's owner; a focused right-rail chat can.
+Run never spawns a command-only
+terminal or targets the agent's terminal, the Gateway, or a foreground PTY job.
 
+- Explicit Shell and Run ask the current trusted workbench document's native host
+  to prepare only that exact local user Shell. Passive selection,
+  renderer recovery and layout restoration can only attach to an existing
+  accepted PTY; the host refuses to create one on attach. No layout record
+  grants creation. A cold preparation cannot attach or become warm until
+  its originating visit accepts the exact preparation with the current
+  startup-folder proof. Discard, document retirement, or expiry closes only
+  that unaccepted PTY. A failed first start leaves no remembered cwd: an explicit
+  retry re-reads the originating session's project or exact local session
+  details. An existing Shell can be revealed without any startup lookup. For creation, use its
+  verified project folder first; only a known projectless session or a
+  project with no linked folder can fall back to the verified local session
+  directory. A failed or retired read never grants home. No remote path is
+  used as a local session directory. Check the drawer seat before native preparation;
+  refuse an already-locked or exclusively owned bottom drawer.
 - Show **Run** only for a settled assistant message's explicitly shell-tagged
   code block in the chat surface. Markdown is data; it cannot declare a Run
   action, grant authority, or execute on render, stream, or replay.
-- Only the qualified L1 workbench document can request native confirmation.
-  The dialog shows the complete bounded command and the existing Shell's
-  actual directory at the confirmed prompt, with Cancel as the default.
-  Approval is short-lived and binds the command, window, document, drawer
-  endpoint and exact prompt. A closed drawer, changed prompt, unfinished
-  input or foreground job refuses; a request does not wait for a later prompt.
+- A trusted click is the only confirmation; there is no dialog or second
+  Enter. The originating chat's selection and source are checked before
+  submission. The qualified L1 workbench document needs a live drawer
+  attachment for the exact, active, mounted drawer. During cold startup
+  native returns without retaining a command; only the current drawer visit
+  can retry, and never on a replacement attachment. Closing or switching
+  drawers cannot submit a waiting command or stop its PTY. A changed prompt,
+  unfinished input or foreground job refuses.
+- Explicit Shell or Run may transfer keyboard focus once to the exact
+  mounted drawer. If the user moves focus first, a late mount must leave
+  that newer focus alone. Passive reattachment never inherits the intent.
 - The managed Zsh drawer integrates through the top-level line editor via a
-  private socket, not terminal output strings or raw PTY paste. An approved
-  command is staged only at its exact empty prompt. The operator presses
-  Enter to execute in that persistent terminal. Native Zsh keeps its cwd
+  private socket, not terminal output strings or raw PTY paste. It submits
+  the command once at its exact empty prompt. Native Zsh keeps its cwd
   and exports; explicitly Bash/POSIX fences use the validated local
   interpreter in that same tty. Unsupported shells still work normally but
   refuse assisted Run. No agent credentials, env or cwd are imported.
 - Input goes straight to the PTY and is not recorded. Prompts are answered in
   that terminal, not in chat or a password form. Don't copy terminal output
   back to chat, tools or telemetry. The private prompt socket closes before
-  child execution. A restored binding never restages or reruns a command.
-- Verification: physical Run click, native confirmation, no execution until
-  Enter, two commands in the same PTY, and no-echo interactive input absent
-  from chat and output. Also verify Cancel, stale documents, expired or
-  already-consumed approval, busy and dirty-editor refusals.
+  child execution. A restored binding never runs a command.
+- Verification: physical Shell click before Run; immediate execution with
+  no dialog or Enter; distinct PTYs for sessions in the same folder; return
+  to the original Shell; no-echo interactive input absent from chat and
+  output. Also verify stale documents, duplicate submission, busy and
+  dirty-editor refusals.
 
 ## 6. Local bridges
 

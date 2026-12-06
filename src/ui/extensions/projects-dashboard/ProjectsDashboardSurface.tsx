@@ -1066,6 +1066,9 @@ export function ProjectsDashboardSurface({
                 discussionThreads={commentsUnavailable ? null : discussions.threads}
                 onOpenSession={openSession} onOpenPlan={slug => openProjectWiki(slug)}
                 onOpenDecision={openProjectDecision} onOpenThread={() => chooseDashboardTab("threads")}
+                onBrowseFolder={browseFolder}
+                onDetachFolder={(resourceId) => void detachFolder(resourceId)}
+                onLinkFolder={linkFolder}
                 onOpenTicket={(id) => {
                   // A ticket opens as a rail tab (story 6); with no opener
                   // registered, the project's Action Board shows it.

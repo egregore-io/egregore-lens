@@ -470,6 +470,13 @@ Behaviour (`CommentThreads`, `useCommentThreads.deliver`; each line tested):
        failed membership. Membership grants only what any recipient has
        (later comments and the reply to a delivered comment), and no
        reference reads.
+     - Project comment bodies may link to a peer agent on that project's
+       bound Gateway (T-1033). This is a read-only reference lookup with
+       exact chat navigation, not a mention pick or a membership change.
+       Editing a picked local mention into a qualified or dotted name
+       drops its mention-only recipient. Detection and removal use the same
+       whole-token boundary, so a final period is punctuation and an
+       extended name is a different token. Explicit audience picks stay unchanged.
      - A thread with no project reads its @mentions against the panel's
        linked agent links only (all of one project, filtered to the delivery
        targets' exact identities): a linked agent is the chat's agent chip
@@ -1230,7 +1237,8 @@ not close the overlay into an invisible rail. Retry refreshes the alias cache.
 
 ## Files review layer
 
-Image and HTML files keep `FileReviewHost` via the Files `Review file` toggle:
+Image and HTML files keep `FileReviewHost` via the Files `Review file` and
+`Review elements` controls respectively:
 a numbered region or text selection owns a discussion, the page and notes rail
 share selection, filter, resolved state and shown version, and HTML text edits
 can be discarded or saved as a new version. The frozen local HTML rendition and
@@ -1250,6 +1258,22 @@ loads (version restore and `pdf_patch`) pre-validate candidate bytes before
 replacing live state, refuse when unsaved local edits exist, and preserve
 disk-baseline signature and encryption protections. Legacy overlay versions
 (`edits.length > 0`) cannot be restored as raw PDF bytes.
+
+**Send marked pages** (T-1035) sends one message with the visible, open unsent
+PDF marks in their actual pin order. It uses the selected owner or project's
+linked recipient. Same-machine sends capture only the visible document area in
+the workbench, with the numbered mark boxes and rendered drawings/highlights,
+without the toolbar, thumbnails, comment card or floating edit controls. PDF
+edits are saved and their exact rendition recorded before dispatch. An off-machine
+recipient receives the comments with an explicit image-not-delivered status.
+Retry uses the already prepared message and image reference without taking a
+new capture or changing owners.
+
+The HTML **Send visible notes** action uses the same one-message contract and
+clips to the rendered HTML document, excluding the editing controls and notes
+rail. Older renditions remain available to inspect but cannot be sent by this
+action. HTML replies return a revised review rendition, not an in-place PDF
+tracked suggestion. Image review retains its existing text sends.
 
 Saving a note writes locally. Send uses the chosen linked agent in the file’s
 project and freezes the admitted audience for retries. A bus receipt shows
@@ -1300,5 +1324,9 @@ the file path when switching tabs or reopening a document.
 Sending through a roster owner does not change thread membership. Unassigned
 and human-owned files still accept local notes. An unresolvable stored owner
 stays named but does not route a send to a namesake. Already admitted comments
-keep their original destination. Files in project roots retain their existing
-picker and project-authorized delivery.
+keep their original destination. Individual Retry looks up that frozen exact
+endpoint in the live roster, not the new-send choices, and reuses its original
+message and dispatch key. Existing review pins on external files keep the
+project and exact audience recorded on their threads. The file-level owner
+only routes projectless sends, regardless of the active workspace. Files in
+project roots retain their existing picker and project-authorized delivery.

@@ -5,12 +5,15 @@ import type {
 import { createWtermGhosttyAdapter } from "./engine/wtermGhosttyAdapter";
 import type { TerminalConnection, TerminalExit } from "./provider/terminalProviderRegistry";
 import { connectTerminalEndpoint } from "./provider/terminalProviderRegistry";
+import { LOCAL_ELECTRON_TERMINAL_PROVIDER_ID } from "./provider/electronTerminalProvider";
+import { localSessionShellKey } from "./localShell";
 import type {
   TerminalEndpointRef,
   TerminalPaneBinding,
 } from "@/ui/workbench/protocol/terminalBinding";
 
 const DEFAULT_DISPOSE_TTL_MS = 5_000;
+const OPERATOR_FOCUS_INTENT_TTL_MS = 5_000;
 const RENDER_RECOVERY_COOLDOWN_MS = 5_000;
 const DEFAULT_COLS = 80;
 const DEFAULT_ROWS = 24;
@@ -216,6 +219,18 @@ export type TerminalSessionHandle = {
   error(): string | null;
 };
 
+type OperatorShellView = Readonly<{
+  surfaceId: string;
+  isActive(): boolean;
+}>;
+
+type OperatorShellFocusIntent = Readonly<{
+  bind(view: TerminalView, key: string, surfaceId: string): boolean;
+  take(view: TerminalView): boolean;
+  release(view: TerminalView): void;
+  cancel(): void;
+}>;
+
 /**
  * One attach to a terminal endpoint's PTY. A pty has ONE winsize, so viewers follow
  * latest-active viewer ownership:
@@ -273,13 +288,25 @@ class TerminalConnectionSession {
     this.binding = binding;
   }
 
-  acquire(binding: TerminalPaneBinding, container: HTMLElement): TerminalSessionHandle {
+  acquire(binding: TerminalPaneBinding, container: HTMLElement, operatorView?: OperatorShellView): TerminalSessionHandle {
     this.binding = binding;
-    const view = new TerminalView(this, container);
+    const view = new TerminalView(this, container, operatorView);
     this.retainView(view);
+    const intent = operatorFocusIntents.get(container.ownerDocument);
+    if (intent) view.offerOperatorFocus(this.key, intent);
     if (this.errorMessage) view.fail(this.errorMessage);
     else void view.mount();
     return view.handle();
+  }
+
+  offerOperatorFocus(intent: OperatorShellFocusIntent): void {
+    for (const view of [...this.views, ...this.mountingViews]) {
+      view.offerOperatorFocus(this.key, intent);
+    }
+  }
+
+  hasLiveOperatorAttachment(): boolean {
+    return !this.disposed && !this.hasEnded() && !!this.connection?.operatorShellAttachId;
   }
 
   private retainView(view: TerminalView): void {
@@ -294,6 +321,17 @@ class TerminalConnectionSession {
 
   forceDispose(): void {
     this.dispose();
+  }
+
+  hasEnded(): boolean {
+    return this.exit !== null || this.errorMessage !== null;
+  }
+
+  operatorShellAttachmentId(surfaceId: string): string | undefined {
+    if (this.disposed || this.hasEnded() || !this.connection?.operatorShellAttachId) return;
+    for (const view of this.views) {
+      if (view.isOperatorViewActive(surfaceId)) return this.connection.operatorShellAttachId;
+    }
   }
 
   get writable(): boolean {
@@ -622,6 +660,7 @@ class TerminalConnectionSession {
       }
       if (this.disposed) return;
       this.flushPendingPtyResize();
+      for (const view of this.views) view.focusOperatorIfReady();
     } catch (error) {
       if (this.disposed) return;
       this.unsubscribeOutput?.();
@@ -660,7 +699,9 @@ class TerminalConnectionSession {
     this.unregisterView(view);
     this.refCount = Math.max(0, this.refCount - 1);
     if (this.disposed || this.refCount > 0) return;
-    if (immediately || !this.cacheable || this.liveOnly) {
+    // The native PTY retains its output and stays running; only its last
+    // session drawer's attachment ends. Transport caching must not extend a visit.
+    if (immediately || !this.cacheable || this.liveOnly || localSessionShellKey(this.binding)) {
       if (sessions.get(this.key) === this) sessions.delete(this.key);
       this.dispose();
       return;
@@ -741,6 +782,7 @@ class TerminalView {
   private resizeDebounce: ReturnType<typeof setTimeout> | null = null;
   private mountStartGeneration = 0;
   private pendingClaimGeneration: number | null = null;
+  private operatorFocusIntent: OperatorShellFocusIntent | null = null;
   private deferredResizeWhileUnfocused = false;
   private readonly inputClassifier = new TerminalInputActivityClassifier();
 
@@ -751,6 +793,7 @@ class TerminalView {
   constructor(
     private session: TerminalConnectionSession,
     private readonly container: HTMLElement,
+    private readonly operatorView?: OperatorShellView,
   ) {
     this.host = document.createElement("div");
     this.host.className = "terminal-pane-host wterm";
@@ -782,6 +825,30 @@ class TerminalView {
 
   sharesSessionWith(session: TerminalConnectionSession): boolean {
     return this.session === session;
+  }
+
+  isOperatorViewActive(surfaceId: string): boolean {
+    return !this.disposed && !this.recovering && !this.faultQueued && this.container.isConnected &&
+      this.operatorView?.surfaceId === surfaceId && this.operatorView.isActive();
+  }
+
+  offerOperatorFocus(key: string, intent: OperatorShellFocusIntent): void {
+    const surfaceId = this.operatorView?.surfaceId;
+    if (!surfaceId || !this.isOperatorViewActive(surfaceId) || !intent.bind(this, key, surfaceId)) return;
+    this.operatorFocusIntent = intent;
+    this.focusOperatorIfReady();
+  }
+
+  focusOperatorIfReady(): void {
+    const intent = this.operatorFocusIntent;
+    if (!intent || !this.engine || !this.session.hasLiveOperatorAttachment()) return;
+    this.operatorFocusIntent = null;
+    const surfaceId = this.operatorView?.surfaceId;
+    if (!surfaceId || !this.isOperatorViewActive(surfaceId)) {
+      intent.release(this);
+      return;
+    }
+    if (intent.take(this)) this.engine.focus();
   }
 
   setViewerState(state: ViewerState): void {
@@ -880,6 +947,7 @@ class TerminalView {
         rows,
         autoResize: false,
         writable: this.session.writable,
+        ...(this.operatorView ? { preventInitialFocus: true } : {}),
         ...(streamMode === "safe-redraw" ? { streamMode } : {}),
         onData: (data) => {
           // WTerm sends human keys and protocol replies through the same callback.
@@ -935,6 +1003,7 @@ class TerminalView {
       this.handleEngineError(error, !this.engine);
       return;
     }
+    this.focusOperatorIfReady();
     // Panes that may drive the pty watch their own geometry (debounced — a drag emits a
     // burst). Viewer panes install no observer: their resize is a viewport scroll only.
     if (!this.resizeObserver && this.session.drivesPty && typeof ResizeObserver !== "undefined") {
@@ -945,6 +1014,8 @@ class TerminalView {
 
   private handleEngineError(error: unknown, fromMountInit = false): void {
     if (this.disposed || this.faultQueued) return;
+    this.operatorFocusIntent?.release(this);
+    this.operatorFocusIntent = null;
     this.faultQueued = true;
     this.mountGeneration += 1;
     if (this.resizeDebounce) clearTimeout(this.resizeDebounce);
@@ -1029,6 +1100,8 @@ class TerminalView {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.operatorFocusIntent?.release(this);
+    this.operatorFocusIntent = null;
     if (this.resizeDebounce) clearTimeout(this.resizeDebounce);
     this.resizeDebounce = null;
     this.resizeObserver?.disconnect();
@@ -1047,24 +1120,143 @@ class TerminalView {
 const sessions = new Map<string, TerminalConnectionSession>();
 const freshSessions = new Set<TerminalConnectionSession>();
 const endpointActiveViews = new Map<string, TerminalView>();
+const connectionVersions = new Map<string, { version: number; listeners: Set<() => void> }>();
+const operatorFocusIntents = new WeakMap<Document, OperatorShellFocusIntent>();
 let claimGeneration = 0;
+
+/**
+ * Capture during the explicit Shell/Run click, before async work. When a drawer opens,
+ * only its first matching view can consume the intent, and only while the original
+ * keyboard focus and action visit are still current. Passive mounts have no intent.
+ */
+export function captureOperatorShellFocus(doc: Document) {
+  operatorFocusIntents.get(doc)?.cancel();
+  const original = doc.activeElement;
+  let stopped = false;
+  let target: { key: string; surfaceId: string; isCurrent(): boolean } | null = null;
+  let view: TerminalView | null = null;
+  const cancel = () => {
+    if (stopped) return;
+    stopped = true;
+    clearTimeout(timeout);
+    doc.removeEventListener("focusin", onFocus, true);
+    doc.removeEventListener("pointerdown", cancel, true);
+    doc.defaultView?.removeEventListener("blur", cancel);
+    if (operatorFocusIntents.get(doc) === intent) operatorFocusIntents.delete(doc);
+  };
+  // Opening a drawer may replace its header control. The browser then drops
+  // focus to body without a new gesture; a connected control losing focus
+  // or focus landing on any other target must not get the same exception.
+  const isOriginalOrUnmounted = (element: EventTarget | null) => element === original ||
+    (element === doc.body && original !== null && !original.isConnected);
+  const onFocus = (event: FocusEvent) => {
+    // Moving away and then returning to the original control does not re-arm this gesture.
+    if (!isOriginalOrUnmounted(event.target)) cancel();
+  };
+  const focusUnchanged = () => !stopped && doc.hasFocus() && isOriginalOrUnmounted(doc.activeElement);
+  const intent: OperatorShellFocusIntent = {
+    bind(candidate, key, surfaceId) {
+      if (target?.key !== key || target.surfaceId !== surfaceId ||
+          candidate.host.ownerDocument !== doc || (view && view !== candidate)) return false;
+      if (!focusUnchanged() || !target.isCurrent()) {
+        cancel();
+        return false;
+      }
+      view = candidate;
+      return true;
+    },
+    take(candidate) {
+      if (view !== candidate) return false;
+      const allowed = focusUnchanged() && target?.isCurrent() === true;
+      cancel();
+      return allowed;
+    },
+    release(candidate) {
+      if (view === candidate) cancel();
+    },
+    cancel,
+  };
+  const timeout = setTimeout(cancel, OPERATOR_FOCUS_INTENT_TTL_MS);
+  operatorFocusIntents.set(doc, intent);
+  doc.addEventListener("focusin", onFocus, true);
+  doc.addEventListener("pointerdown", cancel, true);
+  doc.defaultView?.addEventListener("blur", cancel);
+  return {
+    handoff(drawer: { endpointId: string; surfaceId: string }, isCurrent: () => boolean): void {
+      if (target) return;
+      if (!focusUnchanged() || !isCurrent()) {
+        cancel();
+        return;
+      }
+      const key = terminalEndpointSessionKey({
+        providerId: LOCAL_ELECTRON_TERMINAL_PROVIDER_ID, endpointId: drawer.endpointId,
+      });
+      target = { key, surfaceId: drawer.surfaceId, isCurrent };
+      sessions.get(key)?.offerOperatorFocus(intent);
+    },
+    cancel,
+  };
+}
+
+export function subscribeTerminalConnectionVersion(key: string, listener: () => void): () => void {
+  let entry = connectionVersions.get(key);
+  if (!entry) {
+    entry = { version: 0, listeners: new Set() };
+    connectionVersions.set(key, entry);
+  }
+  entry.listeners.add(listener);
+  return () => {
+    entry.listeners.delete(listener);
+    if (entry.listeners.size === 0 && connectionVersions.get(key) === entry) {
+      connectionVersions.delete(key);
+    }
+  };
+}
+
+export function terminalConnectionVersion(key: string): number {
+  return connectionVersions.get(key)?.version ?? 0;
+}
+
+/** Call only after native explicit Run proved the exact session Shell exists.
+ * Retire a failed/exited view (or views of a replaced PTY), not the PTY itself.
+ * Ordinary attachment, navigation and persisted bindings never retry creation. */
+export function resetTerminalConnectionAfterPrepare(endpoint: TerminalEndpointRef, started: boolean): void {
+  const key = terminalEndpointSessionKey(endpoint);
+  const cached = sessions.get(key);
+  if (!started && !cached?.hasEnded()) return;
+  if (cached) {
+    sessions.delete(key);
+    cached.forceDispose();
+  }
+  const entry = connectionVersions.get(key);
+  if (!entry) return;
+  entry.version++;
+  for (const listener of entry.listeners) listener();
+}
 
 export function acquireTerminalSession(
   binding: TerminalPaneBinding,
   container: HTMLElement,
+  operatorView?: OperatorShellView,
 ): TerminalSessionHandle {
   const key = terminalEndpointSessionKey(binding.endpoint);
   let session = sessions.get(key);
   if (session?.prefersFreshConnection()) {
     const fresh = new TerminalConnectionSession(key, binding, false);
     freshSessions.add(fresh);
-    return fresh.acquire(binding, container);
+    return fresh.acquire(binding, container, operatorView);
   }
   if (!session) {
     session = new TerminalConnectionSession(key, binding);
     sessions.set(key, session);
   }
-  return session.acquire(binding, container);
+  return session.acquire(binding, container, operatorView);
+}
+
+/** A Run may target only the exact active, mounted drawer—not a cached PTY. */
+export function operatorShellAttachmentId(endpointId: string, surfaceId: string): string | undefined {
+  const key = terminalEndpointSessionKey({ providerId: LOCAL_ELECTRON_TERMINAL_PROVIDER_ID, endpointId });
+  return sessions.get(key)?.operatorShellAttachmentId(surfaceId);
 }
 
 export function terminalEndpointSessionKey(endpoint: TerminalEndpointRef): string {

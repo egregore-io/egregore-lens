@@ -12,11 +12,13 @@ export type LensInvokeEnvelope<T = unknown> =
 
 export type TerminalRunLanguage = "bash" | "zsh" | "sh" | "shell";
 
-export type TerminalRunApproval =
-  | { status: "approved"; approvalId: string }
-  | { status: "cancelled" };
-
-export type TerminalRunStageResult = { status: "staged" | "busy" | "unknown" };
+export type TerminalRunResult = { status: "starting" | "submitted" | "busy" | "unknown" };
+export type TerminalShellPreparation =
+  | { started: false }
+  | { started: true; preparationId: string }
+  | { needsFolder: true }
+  | { preparing: true };
+export type TerminalShellPreparationDecision = { endpointId: string; preparationId: string; accept: boolean };
 
 declare global {
   interface Window {
@@ -50,6 +52,19 @@ declare global {
         width: number; height: number; image: string;
         targets: {page: number; x: number; y: number; width: number; height: number; key: string; quote?: string; color?: string; background?: string; fontFamily?:string; fontSize?:number; fontWeight?:string}[];
       }>;
+      /** T-332: Lens serves the mock-up itself; the url is internal to the pane and never shown. */
+      mockupOpen?(input: {filePath: string; html?: string}): Promise<{
+        token: string; url: string; partition: string; scripts: boolean;
+      }>;
+      mockupClose?(token: string): Promise<void>;
+      /** T-332: arm a mock-up webview this window hosts: size reports always, element picks while picking. */
+      mockupPick?(input: {webContentsId: number; picking: boolean}): Promise<boolean>;
+      onMockupReport?(callback: (report:
+        | {webContentsId: number; type: "size"; width: number; height: number}
+        | {
+            webContentsId: number; type: "pick"; key: string; label: string; quote: string;
+            rect: {x: number; y: number; width: number; height: number};
+          }) => void): () => void;
       exportSlidesPdf?(input: {
         html: string;
         defaultFileName?: string;
@@ -92,8 +107,8 @@ declare global {
         pid: number | null;
       }>>;
       /**
-       * Attach to (or create) a local shell. Lens main resolves the program, argv and env
-       * from the profile; `user-shell-import` is reserved and refused until import lands.
+       * Attach to a local shell (create on miss for standalone shells only). Lens main
+       * resolves the program, argv and env; `user-shell-import` remains reserved.
        */
       terminalAttach?(
         input: { endpointId: string; cols?: number; rows?: number } & (
@@ -105,14 +120,19 @@ declare global {
       terminalResize?(attachId: string, cols: number, rows: number): Promise<void>;
       terminalDetach?(attachId: string): Promise<void>;
       terminalClose?(endpointId: string): Promise<void>;
-      /** Native confirmation bound to the operator's existing Shell drawer prompt. */
-      terminalApproveRun?(input: {
+      /** Explicit Shell or Run prepares the exact user Shell without sending a command. */
+      terminalPrepareSessionShell?(input: {
+        endpointId: string;
+        cwd?: string;
+      }): Promise<TerminalShellPreparation>;
+      terminalFinishSessionShell?(input: TerminalShellPreparationDecision): Promise<boolean>;
+      /** Run once in the operator's live session Shell drawer; no follow-up input. */
+      terminalRunBlock?(input: {
         command: string;
         language: TerminalRunLanguage;
         endpointId: string;
-      }): Promise<TerminalRunApproval>;
-      /** Stage the approved command once; the operator presses Enter in Shell. */
-      terminalStageRun?(approvalId: string): Promise<TerminalRunStageResult>;
+        attachId: string;
+      }): Promise<TerminalRunResult>;
       browserResolveGuest?(input: {
         surfaceId: string;
         binding: {

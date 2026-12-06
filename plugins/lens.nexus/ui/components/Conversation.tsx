@@ -61,7 +61,7 @@ import {
   type NexusConversationRow,
   type NexusSurfaceRole,
 } from "../chatContract";
-import { EMPTY_SESSION_MODEL_SNAPSHOT } from "../sessionModelState";
+import { EMPTY_SESSION_MODEL_SNAPSHOT, nativeSwitchSettled } from "../sessionModelState";
 import { AgentBrief } from "../agentBrief";
 import { useRuntimeSnapshot } from "../useRuntimeSnapshot";
 import { normalizeGatewayUrl } from "../runtimeSnapshotState";
@@ -69,6 +69,7 @@ import { buildComposerTelemetry } from "../telemetryBrief";
 import { usePermissionControls, type LateAnswerOffer } from "../permissionControls";
 import { usePeerLinkLookup } from "../linksApi";
 import { buildComposerWorkingDirectory } from "../composerWorkingDirectory";
+import { isLocalOperatorSession, localOperatorSessionFolder } from "../operatorSessionFolder";
 import { rosterFromCapturedSource } from "../conversationHeader";
 import { resolveSessionRuntimeMode } from "../sessionRuntimeMode";
 import { ThreadBrief } from "../threadBrief";
@@ -1910,7 +1911,7 @@ function makeLiveConversation(ui: NexusUi) {
     }, [catalogAgentId, catalogGateway, catalogSessionId, linkedSourceBlocked, modelReportPhase, modelReportRevision, runtimeSessionId, sessionUnretained, target, ui]);
     // A bounded read-only confirmation pass. Reconnect/telemetry also refresh
     // the catalog; no timer ever resubmits a model mutation.
-    const nativeSwitchId = sessionModelSnapshot.nativeSwitch?.status !== "rejected" ? sessionModelSnapshot.nativeSwitch?.id : undefined;
+    const nativeSwitchId = !nativeSwitchSettled(sessionModelSnapshot.nativeSwitch?.status) ? sessionModelSnapshot.nativeSwitch?.id : undefined;
     useEffect(() => {
       if (!nativeSwitchId || linkedSourceBlocked) return;
       return ui.watchNativeModelConfirmation(target, nativeSwitchId, sessionAuthority);
@@ -2617,12 +2618,59 @@ function makeLiveConversation(ui: NexusUi) {
       // eslint-disable-next-line react-hooks/exhaustive-deps
       [historyBindable, laneSession, linkedGatewayUrl, mode, ui],
     );
+    // A cached roster or a same-named successor is not a harness witness.
+    const claudeGateway = currentVisit.gateway;
+    const claudeRosterValid = Boolean(laneSession && sourceKey && claudeGateway &&
+      (!laneSession.gatewayUrl || laneSession.gatewayUrl === claudeGateway) &&
+      !snapshot.gatewayOffline && !ui.store.replacingPublishedAuthority &&
+      snapshot.rosterEpoch === snapshot.sourceEpoch && rosterFromCapturedSource(snapshot, claudeGateway) &&
+      laneMember?.agentId === laneSession.agentId && laneMember?.sessionId === laneSession.sessionId &&
+      (!isRemoteSession || laneSession.node || remoteNodeOf(laneMember)) && !sessionUnretained);
+    const exactSessionHarness = runtimeAuthorityValid && runtimeSnapshot?.phase === "ready" &&
+      laneSession && runtimeSnapshot.runtime?.agentId === laneSession.agentId &&
+      runtimeSnapshot.runtime.runtimeId === laneSession.sessionId
+      ? runtimeSnapshot.runtime.harness : snapshot.runtimesAuthoritative ? fleetRuntime?.harness : undefined;
+    const claudeSession = mode === "session" && claudeRosterValid &&
+      normalizeHarnessName(exactSessionHarness ?? laneMember?.agent) === "claude";
+    const operatorGateway = laneSession?.gatewayUrl ?? currentVisit.gateway;
+    const operatorNode = laneSession?.node || remoteNodeOf(laneMember) || undefined;
+    const operatorOwner = laneSession && operatorGateway ? { ...laneSession, gatewayUrl: operatorGateway, node: operatorNode } : null;
+    // A peer can supply an exact session identity for an explicitly linked
+    // local project, but never a local session folder. A peer without a node
+    // cannot be keyed distinctly from a local session.
+    const operatorRosterValid = Boolean(operatorGateway &&
+      !snapshot.gatewayOffline && !ui.store.replacingPublishedAuthority &&
+      snapshot.rosterEpoch === snapshot.sourceEpoch && rosterFromCapturedSource(snapshot, operatorGateway) &&
+      laneMember?.agentId === laneSession?.agentId && laneMember?.sessionId === laneSession?.sessionId &&
+      (!isRemoteSession || operatorNode) && !sessionUnretained);
+    const localOperatorScope = runtimeAuthorityValid && !sessionUnretained &&
+      isLocalOperatorSession(operatorOwner, laneMember);
+    const localSessionFolder = localOperatorScope
+      ? localOperatorSessionFolder(operatorOwner, laneMember, runtimeSnapshot
+        ? runtimeSnapshot.phase === "ready" && !runtimeSnapshot.closed ? runtimeSnapshot.runtime : undefined
+        : snapshot.runtimesAuthoritative ? fleetRuntime : undefined)
+      : undefined;
     const contractIdentity = useMemo(
       () =>
         conversationIdentity
-          ? { ...conversationIdentity, sourceKey, sourceKeyNow: liveSourceKey }
+          ? {
+              ...conversationIdentity,
+              sourceKey,
+              sourceKeyNow: liveSourceKey,
+              ...(laneSession && sourceKey && operatorGateway && operatorRosterValid ? {
+                operatorSession: {
+                  kind: "linked" as const,
+                  gatewayUrl: operatorGateway,
+                  agentId: laneSession.agentId,
+                  sessionId: laneSession.sessionId,
+                  ...(operatorNode ? { node: operatorNode } : {}),
+                  ...(localSessionFolder ? { localSessionFolder } : {}),
+                },
+                projectId: typeof params.projectId === "string" && params.projectId.trim() ? params.projectId : null,
+              } : {}),
+            }
           : conversationIdentity,
-      [conversationIdentity, liveSourceKey, sourceKey],
+      [conversationIdentity, laneSession, liveSourceKey, localSessionFolder, operatorGateway, operatorNode, operatorRosterValid, params.projectId, sourceKey],
     );
     const queueSendNowGateway = sessionAuthority?.gatewayUrl ?? currentVisit.gateway;
     const queueSendNowBlocked = mode === "session"
@@ -2669,6 +2717,7 @@ function makeLiveConversation(ui: NexusUi) {
           // not ordinary Send delivery. Local prompt acceptance must not
           // fabricate a running native turn.
           inFlight: streamSnapshot.turnActive,
+          claudeSession,
           resolveMessage: (id) => ui.resolvedMessage(id),
           surfaceRole,
           ...(mode === "session"
@@ -3111,6 +3160,8 @@ function makeLiveConversation(ui: NexusUi) {
         }),
       [
         mode,
+        claudeSession,
+        streamSnapshot.turnActive,
         contractIdentity,
         target,
         operator,

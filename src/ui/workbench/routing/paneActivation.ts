@@ -18,6 +18,7 @@ import type {
 } from "@/ui/workbench/protocol";
 import { FILES_SURFACE_ID, type WorkspaceFilesMode } from "@/ui/features/files/filesSurface";
 import { BROWSER_SURFACE_ID } from "@/ui/features/browser/browserSurface";
+import { MOCKUPS_SURFACE_ID } from "@/ui/features/mockups/mockupsSurface";
 import { openWorkspaceFilesPane } from "./openWorkspaceFilesPane";
 
 const ACTIVATE_PANE_EVENT = "lens:activate-pane";
@@ -48,6 +49,7 @@ const CONTRIBUTION_SURFACE_ROUTES: Record<string, SurfaceKind> = {
   context_explorer: "context",
   [FILES_SURFACE_ID]: "files",
   [BROWSER_SURFACE_ID]: "browser",
+  [MOCKUPS_SURFACE_ID]: "mockups",
   internal_notes: "events",
   aux_lane: "auxiliary",
   shell: "shell",

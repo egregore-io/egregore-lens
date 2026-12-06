@@ -32,8 +32,8 @@ import { Identicon } from "@/ui/design/primitives";
 import { ModalDialog } from "@/ui/design/patterns/frames";
 import { registerModalEscapeDismissal } from "@/ui/workbench/overlays/escapeCoordinator";
 import { useLayoutPortOptional } from "@/stores/workbench/layout";
-import { isOperatorShellDrawerOpen, openOperatorShellDrawer } from "@/ui/scaffolds/shell/openFloatingShell";
-import { LOCAL_SHELL_CWD_PENDING_REASON, useLocalShellCwd } from "@/ui/terminal/useLocalShellCwd";
+import { isOperatorShellDrawerOpen } from "@/ui/scaffolds/shell/openFloatingShell";
+import { openChatOperatorShell, operatorSessionShellKey } from "@/ui/scaffolds/shell/operatorSessionSelection";
 import { PresentationMarkView } from "@/ui/workbench/chrome/header/PresentationMark";
 import {
   useSurfaceFrameKey,
@@ -334,15 +334,14 @@ export function buildLaneHeader({
           aria-pressed={shellOpen}
           title={
             shellWaiting
-              ? LOCAL_SHELL_CWD_PENDING_REASON
+              ? "Waiting for this session’s Shell"
               : shellOpen
                 ? "Focus Shell (your own shell)"
                 : "Open Shell (your own shell)"
           }
           data-testid="nexus-lane-shell-btn"
           disabled={shellWaiting}
-          aria-busy={shellWaiting || undefined}
-          onClick={() => onOpenShell?.()}
+          onClick={(event) => { if (event.nativeEvent.isTrusted) onOpenShell?.(); }}
         >
           <SquareTerminal aria-hidden="true" />
         </button>
@@ -602,18 +601,22 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
     : false;
 
   const layout = useLayoutPortOptional();
-  // T-970: the user's own shell starts in the project folder, never the
-  // agent's runtime cwd (~/.nexus/agents/<agent>/sessions/<s>).
-  // While the folder is being read the button waits (opening now would pin a
-  // home shell for good: one shell per folder).
-  const shellCwd = useLocalShellCwd();
-  const shellOpen = Boolean(layout && shellCwd.status === "ready" &&
-    isOperatorShellDrawerOpen(layout, { cwd: shellCwd.cwd }));
-  const shellWaiting = shellCwd.status === "pending";
+  // The lane's daemon terminal and the user's local, session-keyed Shell are
+  // independent. Open through the chat contract, never the daemon terminal.
+  const shellKey = operatorSessionShellKey(authority && {
+    kind: "linked",
+    gatewayUrl: authority.gatewayUrl,
+    agentId: authority.agentId,
+    sessionId: authority.sessionId,
+    node: authority.node,
+  });
+  const shellOpen = Boolean(layout && shellKey && isOperatorShellDrawerOpen(layout, { sessionKey: shellKey }));
+  const frameKey = useSurfaceFrameKey();
+  const shellWaiting = !layout || !shellKey || !frameKey;
   const onOpenShell = useCallback(() => {
-    if (!layout || shellCwd.status === "pending") return;
-    openOperatorShellDrawer(layout, { cwd: shellCwd.cwd });
-  }, [layout, shellCwd]);
+    if (!layout || !shellKey || !frameKey) return;
+    openChatOperatorShell(layout, frameKey, shellKey);
+  }, [frameKey, layout, shellKey]);
 
   const onInterrupt = useCallback(() => {
     if (!authority) return;
@@ -629,7 +632,6 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
       session={member.sessionId || null}
     />
   ) : undefined;
-  const frameKey = useSurfaceFrameKey();
   const remoteNode = remoteNodeOf(member) ?? authority?.node ?? null;
   const peerLookupScopeKey = [
     snapshot.sourceEpoch ?? 0,

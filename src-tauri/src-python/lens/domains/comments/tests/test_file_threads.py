@@ -144,6 +144,33 @@ def test_a_file_thread_belongs_to_the_project_whose_folder_holds_the_file(doc):
     assert listed.id == thread.id and listed.file_anchor == anchor
 
 
+def test_file_project_uses_the_deepest_physical_root_without_counting_symlink_escapes(store):
+    root = store["tmp"] / "workspace"
+    nested = root / "packages"
+    nested.mkdir(parents=True)
+    alias = store["tmp"] / "an-alias-with-a-much-longer-spelling-than-the-inner-project-root"
+    alias.symlink_to(root, target_is_directory=True)
+    parent = project("Parent")
+    child = project("Child")
+    link_folder(parent.id, alias)
+    link_folder(child.id, nested)
+
+    outer = root / "outer.md"
+    inner = nested / "inner.md"
+    loose = store["tmp"] / "loose.md"
+    for path in (outer, inner, loose):
+        path.write_text("Notes\n", encoding="utf-8")
+    escaped = nested / "escaped.md"
+    escaped.symlink_to(loose)
+
+    assert observe(outer).project_id == parent.id
+    assert observe(alias / outer.name).project_id == parent.id
+    assert observe(inner).project_id == child.id
+    assert observe(alias / nested.name / inner.name).project_id == child.id
+    assert observe(escaped).project_id is None
+    assert observe(alias / nested.name / escaped.name).project_id is None
+
+
 def add_recipient(thread_id: str, recipient: dict[str, str]) -> Any:
     from lens.domains.comments.threads import comment_recipient_add_impl
     from lens.schemas import CommentRecipientAddArgs

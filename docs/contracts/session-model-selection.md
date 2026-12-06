@@ -87,9 +87,10 @@ switch choices even when selectors are advertised. Its read-only chip explains
 on hover that model switching is disabled until verified for that agent.
 
 If a catalog fetch fails transiently, the chip stays read-only with a
-warning until another catalog fetch succeeds. Pending native changes show
-“Switching to …”; an uncertain change shows “Model change unconfirmed” with
-a safe warning available on hover and keyboard focus. Neither claims success.
+warning until another catalog fetch succeeds. An in-flight native choice
+shows the selected model and effort without a status label or warning.
+Failed or uncertain native mutations show only independently known model and
+effort, without presenting the attempted choice as active.
 
 ### Installed Gateway v1
 
@@ -222,12 +223,13 @@ native reasoning selector; the shared workspace effort defaults are never
 sent as a second mutation. Neither route sends a prompt, changes a saved
 Lens profile, or manufactures an atomic model-plus-prompt transaction.
 
-Results distinguish RPC `acknowledged`, native `rejected` and `unknown`.
-Only the explicit local pre-dispatch validation refusal can return
-`rejected` with null method and code `-32602`. An invocation, transport or
-malformed response cannot claim that no mutation occurred. Unknown outcomes
-are never retried automatically, and a pending/uncertain request blocks a
-duplicate choice in the same lane.
+The RPC result distinguishes `acknowledged`, `rejected`, and `unknown`, but
+its error status alone does not prove provider refusal. The explicit local
+pre-dispatch refusal (null method and code `-32602`) proves “Model change not
+sent.” Generic JSON-RPC errors (including `-32602` with a method), transport
+errors, and malformed replies remain unconfirmed unless stronger correlated
+evidence is available. Unknown outcomes are never retried automatically, and
+a pending or uncertain request blocks a duplicate choice in the same lane.
 
 The picker binds a headed request only from the mutation's own validated
 JSON-RPC result: `nativeRequest {bindingId, requestId, modelId, effort?}`.
@@ -236,10 +238,22 @@ requested/confirmed facts never establish ownership, even for the same model.
 Native confirmation must match that owned binding/request ID, requested model
 and explicit effort. A native owner change retires the old operation without
 claiming success or replaying it; reused counters on a new owner cannot match.
-Legacy replies without this correlation remain unconfirmed. A shared rejection
-without an owned request ID cannot release the duplicate-write guard. When
-the direct receipt arrives, Lens immediately reconciles matching confirmation
-or rejection already retained in the current catalog; no extra read is required.
+Legacy replies without this correlation remain unconfirmed. When the direct
+receipt arrives, Lens immediately reconciles matching terminal evidence
+already retained in the current catalog; no extra read is required.
+
+The daemon applies an idle switch immediately and queues a busy switch until
+verified idle. Lens sends the choice once and shows the chosen model and
+explicit effort without any lifecycle copy or warning in the picker or Brief.
+In-flight choices stay locked against duplicate dispatch. The chosen values
+are presentation only. Actual reported model and usage remain separate.
+
+A failed or uncertain mutation returns the picker to independently known model
+and effort. Internal outcome and retry fences remain distinct: an owned terminal
+`notSent` fact, or an owned legacy `rejected` fact with `model_command_not_sent`,
+allows an explicit new choice. If a sent step was already observed, an unsent
+later step is unconfirmed and must not be retried. Only correlated refusal from
+a native/provider producer establishes provider rejection.
 
 ACP configured-state confirmation comes only from that setter's own native
 `configOptions` response: a unique model selector whose actual config ID,
@@ -248,14 +262,15 @@ current value and offered choice match the request. It is returned as
 this caller's operation. Neither proof is accepted on rejected/unknown RPC
 results, and a direct receipt from a different captured owner is unknown. Requested/sent facts and RPC
 acknowledgement alone never confirm a switch or downgrade an already observed
-native rejection to pending or unknown, including on a late transport failure. ACP configuration is evidence
+native refusal or proven not-sent outcome, including on a late transport failure. ACP configuration is evidence
 of configured state, not of a response using that model. Model observations
 and configured-prompt apply receipts remain separate types. Late results
 cannot replace a newer runtime or retire another request. While mounted,
-confirmation shares at most twenty read-only catalog checks at one-second
-intervals per exact binding and pending request, across main/side seats and
-unmount/remount. An unmounted request pauses its schedule and retains its
-spent budget and pending operation across an ordinary pane release. Gateway,
+confirmation shares at most twenty one-second catalog checks per exact binding
+and pending request, across main/side seats and unmount/remount. An owned wait
+continues at five-second intervals through long turns, with the ordinary budget
+resuming after the wait. An unmounted request pauses its schedule and retains
+its spent budget and pending operation across an ordinary pane release. Gateway,
 agent/session, runtime and native-owner replacement retain their existing
 invalidation fences. Reconnect and model-report revision changes refresh independently.
 No confirmation read replays the mutation. Mounted exact conversations load the
@@ -343,6 +358,11 @@ it is refused with no IPC, and the current control issues at most one call.
 The open "/" command list follows its input every frame while open, so a
 floating pane moved by position alone carries the list with it.
 A pending native model switch locks the options with that reason.
+
+The visible reasoning row orders known IDs by level (including Low, Medium,
+High, Extra High, Max), irrespective of the harness's array order. Unknown
+levels follow in the order advertised. Sorting changes presentation only,
+never the advertised choices, labels, selected ID, or native offer.
 
 The closed chip names the current reasoning level after the model. Per
 Owner's T-525 decision, neither the closed chip tooltip (`presentation.title`)

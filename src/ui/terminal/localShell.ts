@@ -9,27 +9,33 @@ import { LOCAL_ELECTRON_TERMINAL_PROVIDER_ID } from "./provider/electronTerminal
  * The user's own shell (T-970): a real PTY from the Electron terminal host, rendered by the
  * same `TerminalPane` as agent terminals. The renderer names only the `user-shell` profile and
  * the folder; Lens main resolves the passwd login shell (`-l -i`, checked against
- * /etc/shells) and its allowlisted env (T-975 L1). `metadata.cwd` is the project folder when
- * one is known, else main starts the shell in the home folder.
+ * /etc/shells) and its allowlisted env (T-975 L1).
  *
- * The endpoint is keyed by folder: one live shell per project folder (reopening refocuses it,
- * like a tmux session), and shells of different projects never share a PTY.
+ * Standalone shells are keyed by folder. An agent-session drawer shell
+ * instead uses the exact session identity, independent of its starting cwd.
+ * Only explicit Shell or Run supplies that cwd; the drawer binding is reattach-only.
  */
 export const LOCAL_SHELL_ENDPOINT_PREFIX = "local-shell";
+export const LOCAL_SESSION_SHELL_ENDPOINT_PREFIX = "local-session-shell:";
 export const LOCAL_SHELL_TITLE = "Shell";
+
+type LocalShellOptions = { operatorDrawer?: true; sessionKey?: string };
 
 export function localShellTerminalBinding(
   cwd?: string | null,
   title: string = LOCAL_SHELL_TITLE,
-  options: { operatorDrawer?: true } = {},
+  options: LocalShellOptions = {},
 ): TerminalPaneBinding {
-  const folder = cwd?.trim() || null;
+  const sessionKey = options.operatorDrawer ? options.sessionKey : undefined;
+  const folder = sessionKey ? null : cwd?.trim() || null;
   return {
     endpoint: {
       providerId: LOCAL_ELECTRON_TERMINAL_PROVIDER_ID,
-      endpointId: folder
-        ? `${LOCAL_SHELL_ENDPOINT_PREFIX}:${folder}`
-        : LOCAL_SHELL_ENDPOINT_PREFIX,
+      endpointId: sessionKey
+        ? `${LOCAL_SESSION_SHELL_ENDPOINT_PREFIX}${sessionKey}`
+        : folder
+          ? `${LOCAL_SHELL_ENDPOINT_PREFIX}:${folder}`
+          : LOCAL_SHELL_ENDPOINT_PREFIX,
       title,
       writable: true,
       resizePty: true,
@@ -48,18 +54,42 @@ export function isLocalShellBinding(binding: TerminalPaneBinding | undefined): b
   return binding?.endpoint.providerId === LOCAL_ELECTRON_TERMINAL_PROVIDER_ID;
 }
 
+/** Exact local session Shell projections are never durable layout state. */
+export function localSessionShellKey(binding: TerminalPaneBinding | undefined): string | undefined {
+  const endpointId = binding?.endpoint.endpointId;
+  if (isLocalShellBinding(binding) && endpointId?.startsWith(LOCAL_SESSION_SHELL_ENDPOINT_PREFIX)) {
+    return endpointId.slice(LOCAL_SESSION_SHELL_ENDPOINT_PREFIX.length) || undefined;
+  }
+  return undefined;
+}
+
+/** The drawer displays the runtime ID, never the namespaced endpoint string. */
+export function localOperatorShellSessionId(binding: TerminalPaneBinding | undefined): string | undefined {
+  const key = localSessionShellKey(binding);
+  if (!key) return;
+  try {
+    const tuple: unknown = JSON.parse(decodeURIComponent(key));
+    if (!Array.isArray(tuple) || !tuple.every((part) => typeof part === "string")) return;
+    if (tuple[0] === "native" && tuple.length === 2) return tuple[1] || undefined;
+    if (tuple[0] === "linked" && tuple.length === 5) return tuple[4] || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function isLocalShellSurface(surface: SurfaceInstance | undefined): boolean {
   const endpoint = surface?.terminalBinding?.endpoint;
   if (surface?.kind !== "terminal" || !endpoint) return false;
   return (
     endpoint.providerId === LOCAL_ELECTRON_TERMINAL_PROVIDER_ID &&
     (endpoint.endpointId === LOCAL_SHELL_ENDPOINT_PREFIX ||
-      endpoint.endpointId.startsWith(`${LOCAL_SHELL_ENDPOINT_PREFIX}:`))
+      endpoint.endpointId.startsWith(`${LOCAL_SHELL_ENDPOINT_PREFIX}:`) ||
+      endpoint.endpointId.startsWith(LOCAL_SESSION_SHELL_ENDPOINT_PREFIX))
   );
 }
 
 export function localShellOpenInput(
-  options: { cwd?: string | null; title?: string; operatorDrawer?: true } = {},
+  options: LocalShellOptions & { cwd?: string | null; title?: string } = {},
 ): SurfaceOpenInput {
   const title = options.title ?? LOCAL_SHELL_TITLE;
   return {

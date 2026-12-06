@@ -15,7 +15,7 @@ import {
   type ButtonHTMLAttributes,
   type ReactNode,
 } from "react";
-import { FileCode2, FileImage, FileText, FileX2, Folder, Hash, MessageSquare } from "lucide-react";
+import { FileCode2, FileImage, FileText, FileX2, Folder, Globe, Hash, MessageSquare } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Identicon, StatusRingGlyph } from "@/ui/design/primitives";
 import { ticketStage } from "./ticketStatus";
@@ -51,6 +51,10 @@ type ChipOwn = {
   referenceKind?: string;
   /** Unsent agent-peek chat draft kept in memory for this chip. */
   hasDraft?: boolean;
+  /** Whether this chip represents a remote peer agent (`name@node`). */
+  peer?: boolean;
+  /** The peer's node; picks the connection's stable colour (T-1057). */
+  peerNode?: string | null;
 };
 
 type ElementProps = Omit<AnchorHTMLAttributes<HTMLElement> & ButtonHTMLAttributes<HTMLElement>, "children" | "type">;
@@ -70,7 +74,7 @@ function isLongLabel(label: string): boolean {
 }
 
 export const ReferenceChip = forwardRef<HTMLElement, ReferenceChipProps>(function ReferenceChip(props, ref) {
-  const { kind, written, label, suffix, mark, state, description, referenceKind, hasDraft, className, as = "button", ...rest } = props;
+  const { kind, written, label, suffix, mark, state, description, referenceKind, hasDraft, peer, peerNode, className, as = "button", ...rest } = props;
   const fileParts = kind === "file" ? middleSplit(label) : null;
   const body = (
     <>
@@ -86,6 +90,11 @@ export const ReferenceChip = forwardRef<HTMLElement, ReferenceChipProps>(functio
       ) : (
         <span className="lens-refchip-label" aria-hidden="true" data-label={label} />
       )}
+      {peer ? (
+        <span className="lens-refchip-peer" aria-hidden="true">
+          <Globe className="lens-refchip-peer-icon" strokeWidth={2} />
+        </span>
+      ) : null}
       {hasDraft ? <span className="lens-refchip-draft" aria-hidden="true" title="Unsent draft" /> : null}
     </>
   );
@@ -96,6 +105,8 @@ export const ReferenceChip = forwardRef<HTMLElement, ReferenceChipProps>(functio
     "data-chip": kind,
     "data-chip-state": state ?? "ready",
     "data-long-label": isLongLabel(label) || undefined,
+    ...(peer ? { "data-peer-agent": "true" } : {}),
+    ...(peer && peerNode ? { "data-peer-colour": peerColour(peerNode) } : {}),
     ...(hasDraft ? { "data-has-draft": "true" } : {}),
     ...(referenceKind ? { "data-kind": referenceKind } : {}),
     "aria-roledescription": ROLE[kind],
@@ -153,6 +164,33 @@ export function ChannelMark() {
 /** A person or agent: the identicon the rail and board draw for the same name. */
 export function AgentMark({ name }: { name: string }) {
   return <Identicon seed={name} className="lens-refchip-avatar" />;
+}
+
+/** Splits a qualified peer agent name (`box@agent-box`) into short name and node. */
+export function splitPeerAgentName(name: string): { displayName: string; peerNode: string | null } {
+  const at = name.indexOf("@");
+  if (at <= 0 || at >= name.length - 1) return { displayName: name, peerNode: null };
+  return { displayName: name.slice(0, at), peerNode: name.slice(at + 1) };
+}
+
+/**
+ * T-1057: each peer connection (node) gets one stable colour from the project
+ * palette, so every agent on the same node shares it and it never changes
+ * between sessions or windows. `box@agent-box` and `box@agent-box.local` name
+ * the same node. Local agents get none and keep the neutral chip.
+ */
+export const PEER_COLOURS = ["blue", "amber", "pink", "green", "purple", "orange", "indigo", "red"] as const;
+export type PeerColour = (typeof PEER_COLOURS)[number];
+
+export function peerColour(node: string): PeerColour {
+  const key = node.trim().toLowerCase().replace(/\.+$/, "").replace(/\.local$/, "");
+  // FNV-1a over UTF-16 code units: small, stable and well spread for short names.
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < key.length; i += 1) {
+    hash ^= key.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return PEER_COLOURS[hash % PEER_COLOURS.length]!;
 }
 
 export type FileMarkType = "code" | "text" | "image" | "missing" | "folder";

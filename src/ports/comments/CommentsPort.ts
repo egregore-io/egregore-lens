@@ -128,6 +128,10 @@ export function fileOwnerRecipient(endpoint: CommentFileOwnerEndpoint): CommentR
   };
 }
 
+export function isFileOwnerRecipient(recipient: CommentRecipientInput | null | undefined): recipient is CommentRecipientInput {
+  return Boolean(recipient && recipient.projectId === "" && recipient.kind.startsWith("file-owner:"));
+}
+
 /** One file's synthetic comment-routing owner: either a linked/named agent or a human (e.g. Owner). */
 export type CommentFileOwnerView = {
   kind: "agent" | "human";
@@ -604,6 +608,8 @@ export interface CommentsPort {
     messageBody: string;
     members: readonly CommentDeliveryBatchMemberInputView[];
     replayOnly?: boolean;
+    /** Review marks in one durable message and one generated document image. */
+    reviewSnapshot?: { sha256: string | null };
   }): Promise<CommentDeliveryBatchPrepareResultView>;
   /** File batch delivery: atomically link one delivery outcome to every member of a durable batch. */
   recordBatchReceipt?(

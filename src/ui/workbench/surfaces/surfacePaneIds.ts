@@ -2,11 +2,13 @@ import type { PaneKind, SurfaceKind } from "@/ui/workbench/protocol";
 import { extensionPaneContributionId } from "@/ui/workbench/protocol/paneContributions";
 import { FILES_SURFACE_ID } from "@/ui/features/files/filesSurface";
 import { BROWSER_SURFACE_ID } from "@/ui/features/browser/browserSurface";
+import { MOCKUPS_SURFACE_ID } from "@/ui/features/mockups/mockupsSurface";
 
 export const SURFACE_TO_PANE_KIND: Record<SurfaceKind, PaneKind> = {
   chat: "chat",
   files: "files",
   browser: "browser",
+  mockups: "mockups",
   context: "context",
   shell: "shell",
   terminal: "terminal",
@@ -25,6 +27,7 @@ export const SURFACE_TO_PANE_CONTRIBUTION: Record<SurfaceKind, string> = {
   chat: "chat",
   files: FILES_SURFACE_ID,
   browser: BROWSER_SURFACE_ID,
+  mockups: MOCKUPS_SURFACE_ID,
   context: "context_explorer",
   shell: "shell",
   terminal: "terminal",

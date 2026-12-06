@@ -363,7 +363,15 @@ export async function createWtermGhosttyAdapter(
       updatePaintPending();
     });
   };
-  await guard(() => terminal.init());
+  // WTerm focuses its input during init. An operator drawer hands off focus
+  // only after mount, so don't let that library focus cancel the handoff.
+  const suppressInitialFocus = options.preventInitialFocus && !host.hasAttribute("inert");
+  if (suppressInitialFocus) host.setAttribute("inert", "");
+  try {
+    await guard(() => terminal.init());
+  } finally {
+    if (suppressInitialFocus) host.removeAttribute("inert");
+  }
   initialized = true;
   if (
     previousFocus instanceof HTMLElement && previousFocus !== doc.body &&

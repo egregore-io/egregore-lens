@@ -10,7 +10,8 @@ import {
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ReviewFile, ReviewMark } from "@/runtime/types/reviews";
 import type { ReviewCanvasRenderProps } from "./reviewTypes";
-import type { CommentsChange } from "@/ports/comments/CommentsPort";
+import { fileOwnerRecipient, type CommentsChange, type CommentRecipientView } from "@/ports/comments/CommentsPort";
+import type { CommentDelivery, CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
 import { FileReviewHost } from "./FileReviewHost";
 
 const fixture = vi.hoisted(() => {
@@ -26,12 +27,16 @@ const fixture = vi.hoisted(() => {
   const port = {
     subscribe: vi.fn(),
     appendComment: vi.fn(),
+    listRecipients: vi.fn(async (_id: string): Promise<CommentRecipientView[]> => []),
     closeThread: vi.fn(),
     reopenThread: vi.fn(),
+    addRecipient: vi.fn(),
     admitForDelivery: vi.fn(),
     recordReceipt: vi.fn(),
+    prepareDeliveryBatch: vi.fn(),
+    recordBatchReceipt: vi.fn(),
   };
-  const target = {
+  const target: CommentDeliveryTarget = {
     linkId: "link-a",
     label: "Triage",
     state: "online",
@@ -50,6 +55,7 @@ const fixture = vi.hoisted(() => {
     target,
     delivery,
     send: vi.fn(),
+    projectDeliveryFor: vi.fn<(_projectId: string | null) => CommentDelivery | undefined>(),
   };
 });
 vi.mock("@/runtime", () => ({ useLensRuntimeOptional: () => fixture.runtime }));
@@ -57,7 +63,7 @@ vi.mock("@/ports/comments/runtimeCommentsPort", () => ({
   useRuntimeCommentsPort: () => fixture.port,
 }));
 vi.mock("@/stores/extensions/commentDelivery", () => ({
-  useProjectCommentDelivery: () => fixture.delivery,
+  useProjectCommentDelivery: ({ projectId }: { projectId: string | null }) => fixture.projectDeliveryFor(projectId) ?? fixture.delivery,
 }));
 vi.mock("../useFileReaderComments", () => ({
   useActiveProjectId: () => "p",
@@ -73,7 +79,16 @@ vi.mock("./sendReviewNote", () => ({
   sendReviewNote: (...args: unknown[]) => fixture.send(...args),
 }));
 vi.mock("./ReviewPages", () => ({
-  ReviewPages: (p: ReviewCanvasRenderProps & { dataUrl: string }) => (
+  ReviewPages: (p: ReviewCanvasRenderProps & { dataUrl: string; kind: string }) => p.kind === "html" ? (
+    <div className="review-page-scroll">
+      <div className="review-sheet-html">
+        <img className="review-page-source" alt="Mock-up page" src={p.dataUrl} />
+        <span>{p.dataUrl}</span>
+        {p.notes.map((note) => <button key={note.id} data-review-pin={note.id}>{note.number}</button>)}
+      </div>
+      {p.card}
+    </div>
+  ) : (
     <div>
       <span>{p.dataUrl}</span>
       <button
@@ -150,7 +165,11 @@ beforeEach(() => {
     data_url: "bytes-" + n,
   }));
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
 it("reads immutable bytes and sends the selected region and exact version to the real note command", async () => {
   const updated = { ...doc(), marks: [mark()], created_thread_id: "thread" };
@@ -172,6 +191,7 @@ it("reads immutable bytes and sends the selected region and exact version to the
       }),
     ),
   );
+  expect(fixture.review.note.mock.calls[0]?.[0]).not.toHaveProperty("author");
   expect(await screen.findByRole("textbox", { name: "Reply" })).toBeTruthy();
 });
 it("refreshes matching real discussion events and keeps an explicitly selected historical rendition", async () => {
@@ -248,6 +268,281 @@ it("routes sends to the project manager and targets the latest local entry using
     ),
   );
 });
+
+it.each([false, true])("sends only the visible saved HTML notes in one owner message (peer: %s)", async (peer) => {
+  const first = mark();
+  const second = mark();
+  second.number = 2;
+  second.thread = { ...second.thread, id: "offscreen" };
+  second.entries[0] = { ...second.entries[0], thread_id: "offscreen", id: "entry2", body: "Off screen" };
+  const source = "http://127.0.0.1:8765";
+  const target: CommentDeliveryTarget = peer ? {
+    linkId: "peer", label: "Box@peer", state: "online",
+    recipient: { projectId: "", kind: "file-owner:lens.nexus", source, targetId: '["box","peer"]' },
+    direct: { providerId: "lens.nexus", gatewayUrl: source, agentId: "box", node: "peer" },
+  } : {
+    linkId: "link-a", label: "Triage", state: "online",
+    recipient: { projectId: "p", kind: "nexus-agent", source, targetId: "a" },
+  };
+  if (peer) {
+    first.thread = { ...first.thread, project_id: null };
+    second.thread = { ...second.thread, project_id: null };
+  }
+  const path = "/sample.html";
+  const file = { ...doc(path), project_id: peer ? null : "p", marks: [first, second] };
+  const body = peer ? "1. Align here\nImage not delivered." :
+    "1. Align here\n\nAttachments:\n- Review snapshot: /snapshot.png\n  thumbnail: /snapshot.png";
+  const send = vi.fn(async () => ({ status: "accepted" as const, providerId: "lens.nexus", messageId: "m1" }));
+  const delivery: CommentDelivery = {
+    targets: [target], projectManagerLinkId: target.linkId, assigneeLinkId: null,
+    unavailableReason: null, send,
+  };
+  fixture.projectDeliveryFor.mockReturnValue(delivery);
+  fixture.review.open.mockResolvedValue(file);
+  fixture.review.sendEntry.mockResolvedValue(first.entries[0]);
+  fixture.port.listRecipients.mockResolvedValue([{ ...target.recipient, id: "row-a", label: target.label, removed: false }]);
+  fixture.port.admitForDelivery.mockResolvedValue({ recipients: [{ recipient: target.recipient, snapshotId: "s1" }] });
+  fixture.port.prepareDeliveryBatch.mockResolvedValue({
+    batch: { id: "b1", state: "pending", idempotencyKey: "k1", members: [{}], messageBody: body },
+  });
+  const capture = vi.fn(async () => {
+    expect(document.querySelector(".review-host")?.getAttribute("data-review-snapshot-capturing")).toBe("true");
+    return { sha256: "digest" };
+  });
+  vi.stubGlobal("lensElectron", { captureReviewSnapshot: capture });
+  vi.spyOn(document.documentElement, "clientWidth", "get").mockReturnValue(800);
+  vi.spyOn(document.documentElement, "clientHeight", "get").mockReturnValue(700);
+  const { container } = render(<FileReviewHost path={path} kind="html" projectRoot={null}
+    standaloneAgent={peer ? { path, target, delivery, saving: false, selectOwner: vi.fn() } : undefined} />);
+  const image = await screen.findByRole("img", { name: "Mock-up page" });
+  Object.defineProperties(image, { complete: { value: true }, naturalWidth: { value: 480 } });
+  const setRect = (selector: string, x: number, y: number, width: number, height: number) => {
+    const node = container.querySelector<HTMLElement>(selector)!;
+    vi.spyOn(node, "getBoundingClientRect").mockReturnValue(new DOMRect(x, y, width, height));
+  };
+  setRect(".review-page-scroll", 20, 80, 480, 400);
+  setRect(".review-sheet-html", 30, 100, 470, 800);
+  setRect('[data-review-pin="thread"]', 60, 115, 20, 20);
+  setRect('[data-review-pin="offscreen"]', 60, 650, 20, 20);
+  fireEvent.click(screen.getByRole("button", { name: `Send visible notes to ${target.label}` }));
+  await waitFor(() => expect(send).toHaveBeenCalledExactlyOnceWith(target, { text: body, key: "k1" }));
+  expect(fixture.review.sendEntry.mock.calls).toEqual([[path, "thread", 1]]);
+  expect(fixture.port.appendComment).not.toHaveBeenCalled();
+  expect(fixture.port.prepareDeliveryBatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    path, recipient: target.recipient, reviewSnapshot: { sha256: peer ? null : "digest" },
+    members: [{ entryRecipientId: "s1", threadId: "thread", entryId: "entry" }],
+  }));
+  if (peer) expect(capture).not.toHaveBeenCalled();
+  else expect(capture).toHaveBeenCalledExactlyOnceWith({ x: 30, y: 100, width: 470, height: 380 });
+  expect(await screen.findByText(peer ? /The image was not delivered/ : "Sent the marked HTML screenshot.")).toBeTruthy();
+});
+
+const source = "http://127.0.0.1:8765";
+
+function htmlOwner(agentId: string, label: string): CommentDeliveryTarget {
+  const direct = { providerId: "lens.nexus", gatewayUrl: source, agentId, node: null };
+  return { linkId: agentId, recipient: fileOwnerRecipient(direct), label, state: "online", direct };
+}
+
+function htmlDelivery(targets: readonly CommentDeliveryTarget[]): CommentDelivery {
+  return {
+    targets, projectManagerLinkId: targets[0]?.linkId ?? null, assigneeLinkId: null,
+    unavailableReason: null,
+    send: vi.fn(async () => ({ status: "accepted" as const, providerId: "lens.nexus", messageId: "fixture-accepted" })),
+  };
+}
+
+function namedMark(threadId: string, entryId: string, projectId: string | null, number: number, body: string) {
+  const stored = mark();
+  stored.thread = { ...stored.thread, id: threadId, project_id: projectId };
+  stored.entries[0] = { ...stored.entries[0], id: entryId, thread_id: threadId, body };
+  stored.number = number;
+  return stored;
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((settle) => { resolve = settle; });
+  return { promise, resolve };
+}
+
+async function setHtmlViewport(container: HTMLElement, ...ids: string[]) {
+  const image = await screen.findByRole("img", { name: "Mock-up page" });
+  Object.defineProperties(image, { complete: { value: true }, naturalWidth: { value: 480 } });
+  vi.spyOn(document.documentElement, "clientWidth", "get").mockReturnValue(800);
+  vi.spyOn(document.documentElement, "clientHeight", "get").mockReturnValue(700);
+  const rect = (selector: string, bounds: DOMRect) => {
+    vi.spyOn(container.querySelector<HTMLElement>(selector)!, "getBoundingClientRect").mockReturnValue(bounds);
+  };
+  rect(".review-page-scroll", new DOMRect(20, 80, 480, 400));
+  rect(".review-sheet-html", new DOMRect(30, 100, 470, 800));
+  ids.forEach((id, i) => rect(`[data-review-pin="${id}"]`, new DOMRect(60, 115 + i * 40, 20, 20)));
+}
+
+it.each(["reassigned", "cleared"] as const)("retries the original standalone HTML batch after its owner is %s", async (change) => {
+  const path = "/sample.html";
+  const original = htmlOwner("agent-a", "Owner A");
+  const current = change === "reassigned" ? htmlOwner("agent-b", "Owner B") : null;
+  const frozen = namedMark("old-thread", "old-entry", null, 1, "Already frozen to A");
+  const fresh = namedMark("fresh-thread", "fresh-entry", null, 2, "A newer unsent note");
+  const { recipient } = original;
+  frozen.entries[0].recipients = [{
+    id: "frozen-recipient", thread_recipient_id: null,
+    recipient: { project_id: recipient.projectId, kind: recipient.kind, source: recipient.source, target_id: recipient.targetId },
+    delivery: { state: "unknown" },
+  }] as typeof frozen.entries[number]["recipients"];
+  fixture.review.open.mockResolvedValue({ ...doc(path), project_id: null, marks: [frozen, fresh] });
+  const send = htmlDelivery([]).send;
+  const resolveFileOwnerRetry = vi.fn(() => original);
+  const home = { ...htmlDelivery([original]), send, resolveFileOwnerRetry };
+  const after = { ...htmlDelivery(current ? [current] : []), send, resolveFileOwnerRetry };
+  const openHtml = (target: CommentDeliveryTarget | null, delivery: CommentDelivery) => (
+    <FileReviewHost path={path} kind="html" projectRoot={null}
+      standaloneAgent={{ path, delivery, target, saving: false, selectOwner: vi.fn() }} />
+  );
+  const frozenText = "1. Already frozen to A\n\nAttachments:\n- Review snapshot: /private/one.png\n  thumbnail: /private/one.png";
+  fixture.port.prepareDeliveryBatch.mockResolvedValue({ replayed: true, batch: {
+    id: "frozen-batch", state: "unknown", idempotencyKey: "frozen-key", messageBody: frozenText,
+    members: [{ threadId: "old-thread", entryId: "old-entry", entryRecipientId: "frozen-recipient" }],
+  } });
+  const capture = vi.fn();
+  vi.stubGlobal("lensElectron", { captureReviewSnapshot: capture });
+  const view = render(openHtml(original, home));
+  await screen.findByRole("img", { name: "Mock-up page" });
+  view.rerender(openHtml(current, after));
+  expect(screen.getByRole<HTMLButtonElement>("button", {
+    name: current ? "Send visible notes to Owner B" : "Send visible notes…",
+  }).disabled).toBe(!current);
+  fireEvent.click(screen.getByRole("button", { name: "Retry saved send to Owner A" }));
+  expect(await screen.findByText("Retried the saved HTML screenshot. New notes are still unsent.")).toBeTruthy();
+  expect(resolveFileOwnerRetry).toHaveBeenCalledWith(original.recipient);
+  expect(fixture.port.prepareDeliveryBatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    path, recipient: original.recipient, replayOnly: true,
+    members: [{ threadId: "old-thread", entryId: "old-entry", entryRecipientId: "frozen-recipient" }],
+  }));
+  expect(send).toHaveBeenCalledExactlyOnceWith(original, { text: frozenText, key: "frozen-key" });
+  expect(capture).not.toHaveBeenCalled();
+  expect(fixture.review.sendEntry).not.toHaveBeenCalled();
+  expect(fixture.port.addRecipient).not.toHaveBeenCalled();
+  expect(fixture.port.admitForDelivery).not.toHaveBeenCalled();
+});
+
+it("does not re-register an external HTML mark's stored project recipient removed during capture", async () => {
+  const path = "/external.html";
+  const historical = namedMark("old-project-mark", "project-entry", "p", 1, "A note from the linked project");
+  const linked: CommentDeliveryTarget = {
+    ...fixture.target, label: "Project owner", recipient: { ...fixture.target.recipient, kind: "nexus-agent", source },
+  };
+  const delivery = htmlDelivery([linked]);
+  fixture.projectDeliveryFor.mockImplementation((id) => id === "p" ? delivery : undefined);
+  fixture.review.open.mockResolvedValue({ ...doc(path), project_id: null, marks: [historical] });
+  const member = { ...linked.recipient, id: "original-member", label: linked.label, removed: false };
+  fixture.port.listRecipients.mockResolvedValue([member]);
+  const frame = deferred<{ sha256: string }>();
+  const capture = vi.fn(() => frame.promise);
+  vi.stubGlobal("lensElectron", { captureReviewSnapshot: capture });
+  const { container } = render(<FileReviewHost path={path} kind="html" projectRoot={null}
+    standaloneAgent={{ path, target: null, delivery: htmlDelivery([]), saving: false, selectOwner: vi.fn() }} />);
+  await setHtmlViewport(container, "old-project-mark");
+  fireEvent.click(screen.getByRole("button", { name: /A note from the linked project/ }));
+  const button = await screen.findByRole<HTMLButtonElement>("button", { name: "Send visible notes to Project owner" });
+  expect(button.disabled).toBe(false);
+  fireEvent.click(button);
+  await waitFor(() => expect(capture).toHaveBeenCalledExactlyOnceWith({ x: 30, y: 100, width: 470, height: 380 }));
+  expect(fixture.port.listRecipients).toHaveBeenCalledWith("old-project-mark");
+  // Simulate a different window's removal without giving this renderer an
+  // event. Only its pre-capture evidence and fresh read can protect the send.
+  fixture.port.listRecipients.mockResolvedValue([{ ...member, removed: true }]);
+  await act(async () => frame.resolve({ sha256: "image-is-ready" }));
+  expect(await screen.findByText("This note’s recipient changed before sending. Nothing was sent.")).toBeTruthy();
+  expect(fixture.port.addRecipient).not.toHaveBeenCalled();
+  expect(fixture.port.admitForDelivery).not.toHaveBeenCalled();
+  expect(fixture.port.prepareDeliveryBatch).not.toHaveBeenCalled();
+  expect(delivery.send).not.toHaveBeenCalled();
+});
+
+it("does not dispatch a marked HTML batch when its file visit retires during prepare", async () => {
+  const path = "/sample.html";
+  const marked = namedMark("mark", "entry", null, 1, "Review the original document");
+  const owner = htmlOwner("agent-a", "Owner A");
+  const delivery = htmlDelivery([owner]);
+  const external = (name: string) => <FileReviewHost path={name} kind="html" projectRoot={null}
+    standaloneAgent={{ path: name, target: owner, delivery, saving: false, selectOwner: vi.fn() }} />;
+  fixture.review.open.mockImplementation(async (name) => ({ ...doc(name), project_id: null, marks: name === path ? [marked] : [] }));
+  fixture.review.sendEntry.mockResolvedValue(marked.entries[0]);
+  fixture.port.admitForDelivery.mockResolvedValue({ recipients: [{ snapshotId: "frozen-recipient", recipient: owner.recipient }] });
+  const prepared = deferred<{ batch: object; replayed: boolean }>();
+  fixture.port.prepareDeliveryBatch.mockReturnValue(prepared.promise);
+  vi.stubGlobal("lensElectron", { captureReviewSnapshot: vi.fn(async () => ({ sha256: "digest" })) });
+  const view = render(external(path));
+  await setHtmlViewport(view.container, "mark");
+  fireEvent.click(screen.getByRole("button", { name: "Send visible notes to Owner A" }));
+  await waitFor(() => expect(fixture.port.prepareDeliveryBatch).toHaveBeenCalledTimes(1));
+  view.rerender(external("/other.html"));
+  await screen.findByText("other.html");
+  await act(async () => prepared.resolve({ replayed: false, batch: {
+    id: "batch", state: "pending", idempotencyKey: "key", messageBody: "1. Review the original document", members: [],
+  } }));
+  expect(delivery.send).not.toHaveBeenCalled();
+  expect(fixture.port.recordBatchReceipt).not.toHaveBeenCalled();
+});
+
+it("keeps an older HTML version visible but refuses the snapshot send", async () => {
+  const file = doc("/sample.html");
+  file.marks = [mark()];
+  file.versions.push({ ...file.versions[0], number: 2, hash: "h2", source_hash: "h2" });
+  fixture.review.open.mockResolvedValue(file);
+  render(<FileReviewHost path={file.path} kind="html" projectRoot={null} />);
+  await screen.findByText("bytes-2");
+  fireEvent.click(screen.getByRole("button", { name: "v1" }));
+  await screen.findByText("bytes-1");
+  expect(screen.getByText("Switch to the latest HTML review version to send.")).toBeTruthy();
+  const send = screen.getByRole<HTMLButtonElement>("button", { name: "Send visible notes to Triage" });
+  expect(send.disabled).toBe(true);
+  fireEvent.click(send);
+  expect(fixture.review.sendEntry).not.toHaveBeenCalled();
+});
+
+it("sends an external image's stored-project and standalone notes under separate, accurate labels", async () => {
+  const historical = mark();
+  const standalone = mark();
+  standalone.number = 2;
+  standalone.thread = { ...standalone.thread, id: "standalone", project_id: null };
+  standalone.entries[0] = { ...standalone.entries[0], thread_id: "standalone", id: "standalone-entry", body: "New owner note" };
+  const owner: CommentDeliveryTarget = {
+    linkId: "owner", label: "Box", state: "online",
+    recipient: { projectId: "", kind: "fixture-direct", source: "test", targetId: "box" },
+  };
+  const row = { ...fixture.target.recipient, id: "exact-old-member", removed: false, label: fixture.target.label };
+  fixture.port.listRecipients.mockResolvedValue([row]);
+  const file = { ...doc("/sample.png"), project_id: null, marks: [historical, standalone] };
+  fixture.review.open.mockResolvedValue(file);
+  fixture.review.sendEntry.mockImplementation(async (_path, id) => file.marks.find((note) => note.thread.id === id)?.entries[0]);
+  const ownerDelivery: CommentDelivery = {
+    targets: [owner], projectManagerLinkId: null, assigneeLinkId: null,
+    unavailableReason: null, send: vi.fn(),
+  };
+  render(<FileReviewHost
+    path={file.path}
+    kind="image"
+    projectRoot={null}
+    standaloneAgent={{ path: file.path, delivery: ownerDelivery, target: owner, saving: false, selectOwner: vi.fn() }}
+  />);
+  await screen.findByText("bytes-1");
+  fireEvent.click(screen.getByRole("button", { name: /Align here/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Send 1 to Triage" }));
+  await waitFor(() => expect(fixture.send).toHaveBeenCalledTimes(1));
+  expect(fixture.send).toHaveBeenNthCalledWith(1, fixture.port, fixture.delivery, fixture.target,
+    { threadId: "thread", entryId: "entry" }, [],
+    { recipientId: "exact-old-member", membership: { active: ["exact-old-member"], removed: [] } },
+  );
+  fireEvent.click(screen.getByRole("button", { name: /New owner note/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Send 1 to Box" }));
+  await waitFor(() => expect(fixture.send).toHaveBeenCalledTimes(2));
+  expect(fixture.send).toHaveBeenNthCalledWith(2, fixture.port, ownerDelivery, owner,
+    { threadId: "standalone", entryId: "standalone-entry" }, []);
+});
+
 it("shows the sidecar failure for durable notes and retries a failed first review read", async () => {
   const value = {
     ...doc(),

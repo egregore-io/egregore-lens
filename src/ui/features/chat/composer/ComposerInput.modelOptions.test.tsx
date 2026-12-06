@@ -2,12 +2,19 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createChatPlaneContract } from "@/plugin/chat-plane";
+import { logInteraction } from "@/lib/interactionLog";
+import { toast } from "@/stores/toasts";
 import type { ChatModelOptions, ChatProfileAddOnCapability } from "@/ui/workbench/contracts";
+import headedCatalog from "../../../../../plugins/lens.nexus/tests/fixtures/session-model-catalog-r8a.json";
 import { createNexusSessionModelProfile } from "../../../../../plugins/lens.nexus/ui/chatContract";
 import { NexusSessionModelState } from "../../../../../plugins/lens.nexus/ui/sessionModelState";
+import { NativeModelSwitchOutcomeError } from "../../../../../plugins/lens.nexus/ui/runtime";
+import type { NativeChoice } from "../../../../../plugins/lens.nexus/ui/acpModelCatalog";
 import { ChatContractProvider } from "../chatContractContext";
 import { ComposerInput } from "./ComposerInput";
 
+vi.mock("@/lib/interactionLog", { spy: true });
+vi.mock("@/stores/toasts", { spy: true });
 vi.mock("@/runtime", () => ({ useLensRuntimeOptional: () => null }));
 vi.mock("@/stores/ai/providers", () => ({
   useProviderPort: () => ({ listProviders: vi.fn().mockResolvedValue({ groups: [] }) }),
@@ -698,8 +705,17 @@ describe("composer model options column", () => {
     expect(off.textContent).not.toContain("Extra");
   });
 
-  it("preserves exact harness effort labels without rewriting Extra High to Extra", async () => {
+  it("ranks shuffled harness efforts without changing their labels, current value or IDs", async () => {
     const select = vi.fn();
+    const choices = Object.freeze([
+      { id: "provider-z", label: "Provider Z" },
+      { id: "xhigh", label: "Extra High" },
+      { id: "max", label: "Max" },
+      { id: "medium", label: "Medium" },
+      { id: "provider-a", label: "Provider A" },
+      { id: "high", label: "High" },
+      { id: "low", label: "Low" },
+    ]);
     composer({
       modelOptions: {
         modelLabel: "GPT-5.5",
@@ -709,19 +725,24 @@ describe("composer model options column", () => {
           role: "reasoning",
           current: "xhigh",
           select,
-          choices: [
-            { id: "low", label: "Low" },
-            { id: "medium", label: "Medium" },
-            { id: "high", label: "High" },
-            { id: "xhigh", label: "Extra High" },
-          ],
+          choices,
         }],
       },
     });
     openMenu();
     const extraHigh = await screen.findByRole("menuitemradio", { name: "Extra High" });
-    expect(extraHigh.textContent).toBe("Extra High");
+    const radios = screen.getAllByRole("menuitemradio");
+    expect(radios.map((radio) => radio.textContent)).toEqual([
+      "Low", "Medium", "High", "Extra High", "Max", "Provider Z", "Provider A",
+    ]);
     expect(extraHigh.getAttribute("aria-checked")).toBe("true");
+    expect(select).not.toHaveBeenCalled();
+    extraHigh.focus();
+    fireEvent.keyDown(extraHigh, { key: "ArrowLeft" });
+    const high = screen.getByRole("menuitemradio", { name: "High" });
+    expect(document.activeElement).toBe(high);
+    fireEvent.click(high);
+    await waitFor(() => expect(select).toHaveBeenCalledExactlyOnceWith("high"));
   });
 
   it("checks the current choice via activeChoiceId, shows model version, and renders consistent marks including Fable", async () => {
@@ -761,6 +782,89 @@ describe("composer model options column", () => {
     expect(screen.getByText("Wait for the model change to finish.")).toBeTruthy();
     expect(screen.getByRole("menuitemradio", { name: "High" }).getAttribute("aria-disabled")).toBe("true");
   });
+
+  it.each(["applied-at-idle", "legacy-not-sent"] as const)(
+    "a busy switch is queued silently and applied at idle, or rolls back silently on an older daemon (%s)",
+    async (outcome) => {
+      vi.mocked(logInteraction).mockClear();
+      vi.mocked(toast).mockClear();
+      const store = new NexusSessionModelState();
+      const binding = { ...headedCatalog.binding, gateway: "http://gateway" };
+      const own = { bindingId: "native-owner", requestId: 9, modelId: "opus", effort: "high" };
+      const payload = {
+        ...headedCatalog,
+        modelCatalog: { ...headedCatalog.modelCatalog, options: [
+          { modelId: "sonnet", name: "Sonnet", efforts: ["low", "high"] },
+          { modelId: "opus", name: "Opus", efforts: ["high", "max"] },
+        ] },
+        reportedActive: { ...headedCatalog.reportedActive, modelId: "sonnet", effort: "high" },
+      };
+      expect(store.replaceCatalog(binding, payload)).toBe(true);
+      const readSnapshot = () => store.getSnapshot(binding);
+      // The transport fixture publishes an exact-owner busy receipt, then a
+      // readback when idle. No second click or dispatch should be required.
+      let finishLegacy: (() => void) | undefined;
+      const configureNative = vi.fn(async (choice: NativeChoice, effort?: string) => {
+        const request = store.beginNativeSwitch(binding, choice, effort)!;
+        if (outcome === "legacy-not-sent") {
+          await new Promise<void>(resolve => { finishLegacy = resolve; });
+          store.settleNativeSwitch(binding, request.id, "not-sent");
+          throw new NativeModelSwitchOutcomeError("not-sent");
+        }
+        store.bindNativeMutationReceipt(binding, request.id, own);
+        store.settleNativeSwitch(binding, request.id, "pending");
+        store.replaceCatalog(binding, { ...payload, modelSwitch: { bindingId: own.bindingId,
+          requested: { ...own, observedAt: 1240 }, reason: "waiting_for_turn",
+        } });
+      });
+      const project = () => createNexusSessionModelProfile({
+        snapshot: readSnapshot(), readSnapshot, refreshCatalog: async () => readSnapshot(),
+        setDesired: vi.fn(), configureNative,
+      });
+      const view = composer(project());
+      const startingChip = screen.getByRole("button", { name: /Sonnet/ });
+      fireEvent.pointerDown(startingChip, { button: 0, ctrlKey: false });
+      fireEvent.click(startingChip);
+      fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: /Opus/ }));
+      await waitFor(() => expect(configureNative).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ id: "opus" }), "high",
+      ));
+      view.rerenderProfile(project());
+
+      const expectQuietChip = (model: string) => {
+        const chip = screen.getByText(model, { exact: true }).closest(".lens-composer-chip")!;
+        expect(chip.textContent).not.toMatch(/queued|waiting|pending|not sent|rejected|unconfirmed/i);
+        expect(chip.getAttribute("title")).not.toMatch(/queued|waiting|pending|not sent|rejected|unconfirmed/i);
+        expect(chip.querySelector('[role="img"]')).toBeNull();
+        expect(screen.getByTestId("composer-chip-effort").textContent).toBe("High");
+        expect(screen.queryByTestId("composer-model-note")).toBeNull();
+        expect(toast).not.toHaveBeenCalled();
+      };
+      expectQuietChip("Opus");
+      expect(project().activeModel?.provider).toBe("sonnet");
+      expect(screen.queryByRole("button", { name: /Opus/ })).toBeNull();
+
+      if (outcome === "applied-at-idle") {
+        expect(readSnapshot().nativeSwitch?.status).toBe("pending");
+        const confirmed = { ...own, kind: "configured", source: "claude.statusline", observedAt: 1249 };
+        store.replaceCatalog(binding, { ...payload, reportedActive: confirmed, modelSwitch: {
+          bindingId: own.bindingId, requested: { ...own, observedAt: 1240 }, confirmed,
+        } });
+        view.rerenderProfile(project());
+        expect(readSnapshot().nativeSwitch).toBeUndefined();
+        expect(project().activeModel?.provider).toBe("opus");
+        expectQuietChip("Opus");
+      } else {
+        finishLegacy!();
+        await waitFor(() => expect(logInteraction).toHaveBeenCalledWith("nexus", "model.change:outcome", { status: "not-sent" }));
+        view.rerenderProfile(project());
+        expect(readSnapshot().nativeSwitch?.status).toBe("not-sent");
+        expect(project().activeModel?.provider).toBe("sonnet");
+        expectQuietChip("Sonnet");
+      }
+      expect(configureNative).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("renders no open-menu global-default note banner while preserving catalogWarning error banners", async () => {
     composer({ presentation: { label: "GPT-5.5", title: "Configured GPT-5.5.", readOnly: false } });

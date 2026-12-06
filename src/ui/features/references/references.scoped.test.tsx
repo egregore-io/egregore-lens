@@ -3,9 +3,14 @@
 // cannot keep its grammar after unbinding by throwing, nor defeat the click
 // re-check or crash the link with a malformed entry; a local address names a
 // real port only.
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import type { ReactNode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
+import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown";
+import { resetReferenceDataForTests } from "./chips/referenceData";
+import { PEER_COLOURS, peerColour } from "./chips/ReferenceChip";
 import * as references from "./references";
 import * as links from "./ReferenceLink";
 
@@ -23,6 +28,7 @@ afterEach(() => {
     }
   }
   cleanup();
+  resetReferenceDataForTests();
 });
 
 function bind(index: (scope: Scope) => ReadonlyMap<string, Entry> | null, extra: Partial<references.ScopedReferenceProvider> = {}, id = "test.r1/agent") {
@@ -94,4 +100,256 @@ it("a local address names a real port only", () => {
     expect(references.referenceFor(token)).toBeNull();
   }
   expect(references.scanReferences("try localhost:99999 or 127.0.0.1:65536 now")).toEqual([]);
+});
+
+it("scans qualified @mentions whole without changing other host grammars", () => {
+  bind(coordinator);
+  for (const [id, grammar] of [
+    ["test.r1/channel", { type: "sigil-name", sigil: "#" }],
+    ["test.r1/message", { type: "prefixed-hex", prefix: "m_" }],
+  ] as const) {
+    disposers.push(references.registerScopedReferenceKind({
+      id, grammar, provider: { index: () => null, confirm: () => null }, open: () => false,
+    }));
+  }
+  const message = "m_a0123456789abcde";
+  const input = `(@box@agent-box), @box@agent-box.local. @triage #work &older ${message}`;
+  expect(references.scanReferences(input).map(({ ref, start, end }) => [ref.value, input.slice(start, end)])).toEqual([
+    ["box@agent-box", "@box@agent-box"],
+    ["box@agent-box.local", "@box@agent-box.local"],
+    ["triage", "@triage"], ["work", "#work"], ["older", "&older"], [message.slice(2), message],
+  ]);
+  for (const token of ["@box@9", "@Box@box2.home-1", "@box@a._b", "@box@node.", `@box@${"a".repeat(64)}`]) {
+    const ref = references.referenceFor(token);
+    expect(ref?.value).toBe(token.slice(1));
+    expect(references.referenceFromHref(references.hrefForReference(ref!))).toEqual(ref);
+  }
+  expect(references.bareCodeAgent("box@agent-box.local")?.value).toBe("box@agent-box.local");
+  expect(references.bareCodeAgent("ask box@agent-box.local")?.value).toBeUndefined();
+});
+
+it("does not turn parts of a malformed mention, ordinary address, path or URL into agent chips", () => {
+  bind(coordinator);
+  for (const written of [
+    "@@box@agent-box", "@box@", "@box@.local", "@box@agent-box@extra", "@box@UPPER",
+    `@box@${"a".repeat(65)}`, `@box@${"a".repeat(63)}..local`,
+    "box@agent-box", "box@agent-box.local", "prefix@box@agent-box.local", "mailto:@box@agent-box.local",
+    "relative/@box@agent-box", "/tmp/@box@agent-box.local", "@box@agent-box.local/notes",
+    "https://example.test/@box@agent-box.local", "www.example.test/@box@agent-box",
+    "[@box@agent-box.local][missing]",
+  ]) {
+    expect(references.scanReferences(written).filter(({ ref }) => ref.kind === "test.r1/agent"), written).toEqual([]);
+  }
+});
+
+it("makes one scoped chip per qualified Markdown mention, including the GFM dotted spelling and bare whole code", async () => {
+  const { open } = bind(() => new Map([
+    ["box@agent-box", { id: "a_box@agent-box", label: "box@agent-box" }],
+    ["box@agent-box.local", { id: "a_box@agent-box.local", label: "box@agent-box.local" }],
+    ["box@b._c", { id: "a_box@b._c", label: "box@b._c" }],
+  ]));
+  const { container } = render(<Scoped value={{ gateway: "http://g" }}>
+    <StreamdownMarkdown mode="static" content={[
+      "Ask @box@agent-box, **@box@agent-box.local**. Unknown @other@agent-box.local stays literal.",
+      "The short @box is ambiguous here. The whole code span `box@agent-box.local` is an exact agent.",
+      "Use @box@b._c now.",
+      "Email ops@agent-box.local, or [our agent label](mailto:box@agent-box.local).",
+      "Leave @<box@agent-box.local> and @[box@agent-box.local](mailto:box@agent-box.local) as written.",
+      "Leave [@box@agent-box.local](https://example.test/) and https://example.test/@box@agent-box.local there.",
+      "Do not link \\@box@agent-box.local, &#64;box@agent-box.local, /tmp/@box@agent-box.local or [@box@agent-box.local][missing].",
+    ].join("\n\n")} />
+  </Scoped>);
+
+  const chips = () => [...container.querySelectorAll<HTMLButtonElement>('button[data-kind="test.r1/agent"]')];
+  await waitFor(() => expect(chips()).toHaveLength(4));
+  expect(chips().map((button) => button.textContent)).toEqual([
+    "@box@agent-box", "@box@agent-box.local", "box@agent-box.local", "@box@b._c",
+  ]);
+  const expectedPeerQualifiers = [
+    { qualified: "box@agent-box", node: "agent-box" },
+    { qualified: "box@agent-box.local", node: "agent-box.local" },
+    { qualified: "box@agent-box.local", node: "agent-box.local" },
+    { qualified: "box@b._c", node: "b._c" },
+  ];
+  for (const [index, chip] of chips().entries()) {
+    const { qualified, node } = expectedPeerQualifiers[index]!;
+    expect(chip.querySelector(".lens-refchip-label")?.getAttribute("data-label")).toBe("box");
+    expect(chip.getAttribute("data-peer-agent")).toBe("true");
+    expect(chip.querySelector(".lens-refchip-peer")).not.toBeNull();
+    expect(chip.getAttribute("aria-label")).toBe(`@${qualified}`);
+    expect(chip.getAttribute("title")).toContain(node);
+    expect(chip.getAttribute("data-peer-colour")).toBe(peerColour(node));
+  }
+  expect(container.querySelector('a[href="mailto:other@agent-box.local"]')).toBeNull();
+  expect(container.querySelector('a[href="mailto:ops@agent-box.local"]')?.textContent).toBe("ops@agent-box.local");
+  expect(container.querySelector('a[href="https://example.test/"]')?.textContent).toBe("@box@agent-box.local");
+  expect(container.textContent).toContain("Unknown @other@agent-box.local stays literal.");
+  expect(container.textContent).toContain("The short @box is ambiguous here.");
+  fireEvent.click(chips()[1]);
+  expect(open).toHaveBeenCalledWith({ target: "box@agent-box.local" }, expect.objectContaining({ id: "a_box@agent-box.local" }));
+});
+
+it("distinguishes a local agent from a remote peer namesake visually, on hover/peek, and on click", async () => {
+  const { open } = bind(
+    () => new Map([
+      ["box", { id: "a_box_local", label: "box" }],
+      ["box@agent-box", { id: "a_box@agent-box", label: "box@agent-box" }],
+    ]),
+    {
+      peek: (_token, entry) => ({
+        type: "agent",
+        name: entry.label,
+        harness: null,
+        state: "online",
+        work: null,
+      }),
+    },
+  );
+  const { container } = render(
+    <Scoped value={{ gateway: "http://g" }}>
+      <StreamdownMarkdown mode="static" content="Compare local @box with remote @box@agent-box." />
+    </Scoped>,
+  );
+
+  const buttons = () => [...container.querySelectorAll<HTMLButtonElement>('button[data-kind="test.r1/agent"]')];
+  await waitFor(() => expect(buttons()).toHaveLength(2));
+  const [localChip, remoteChip] = buttons();
+
+  expect(localChip.querySelector(".lens-refchip-label")?.getAttribute("data-label")).toBe("box");
+  expect(localChip.getAttribute("data-peer-agent")).toBeNull();
+  expect(localChip.querySelector(".lens-refchip-peer")).toBeNull();
+  expect(localChip.getAttribute("data-peer-colour")).toBeNull();
+  expect(localChip.getAttribute("aria-label")).toBeNull();
+  expect(localChip.getAttribute("title")).toBeNull();
+
+  expect(remoteChip.querySelector(".lens-refchip-label")?.getAttribute("data-label")).toBe("box");
+  expect(remoteChip.getAttribute("data-peer-agent")).toBe("true");
+  expect(remoteChip.querySelector(".lens-refchip-peer")).not.toBeNull();
+  expect(remoteChip.getAttribute("data-peer-colour")).toBe(peerColour("agent-box"));
+  expect(remoteChip.getAttribute("aria-label")).toBe("@box@agent-box");
+  expect(remoteChip.getAttribute("title")).toBe("box@agent-box");
+
+  fireEvent.pointerEnter(remoteChip, { pointerType: "mouse" });
+  fireEvent.pointerMove(remoteChip, { pointerType: "mouse" });
+  const remotePeek = await screen.findByRole("dialog", { name: "@box@agent-box preview" }, { timeout: 3000 });
+  await waitFor(() => expect(remotePeek.querySelector(".lens-peek-loading")).toBeNull());
+  expect(remotePeek.querySelector(".lens-peek-who")?.textContent).toBe("box");
+  expect(remotePeek.querySelector(".lens-agent-peek-node")?.getAttribute("data-peer-colour")).toBe(peerColour("agent-box"));
+  expect(remotePeek.querySelector(".lens-peek-who")?.getAttribute("title")).toBe("box@agent-box");
+  const nodeBadge = remotePeek.querySelector(".lens-agent-peek-node");
+  expect(nodeBadge?.textContent).toBe("@agent-box");
+  expect(nodeBadge?.getAttribute("title")).toBe("Remote node: agent-box");
+  fireEvent.pointerLeave(remoteChip, { pointerType: "mouse" });
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "@box@agent-box preview" })).toBeNull());
+
+  fireEvent.pointerEnter(localChip, { pointerType: "mouse" });
+  fireEvent.pointerMove(localChip, { pointerType: "mouse" });
+  const localPeek = await screen.findByRole("dialog", { name: "@box preview" }, { timeout: 3000 });
+  await waitFor(() => expect(localPeek.querySelector(".lens-peek-loading")).toBeNull());
+  expect(localPeek.querySelector(".lens-peek-who")?.textContent).toBe("box");
+  expect(localPeek.querySelector(".lens-agent-peek-node")).toBeNull();
+  fireEvent.pointerLeave(localChip, { pointerType: "mouse" });
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "@box preview" })).toBeNull());
+
+  fireEvent.click(localChip);
+  fireEvent.click(remoteChip);
+  expect(open.mock.calls).toEqual([
+    [{ target: "box" }, expect.objectContaining({ id: "a_box_local", label: "box" })],
+    [{ target: "box@agent-box" }, expect.objectContaining({ id: "a_box@agent-box", label: "box@agent-box" })],
+  ]);
+});
+
+it("keeps peer chip short name and peer glyph inside a longer inline code span", async () => {
+  bind(() => new Map([
+    ["box", { id: "a_box_local", label: "box" }],
+    ["box@agent-box", { id: "a_box@agent-box", label: "box@agent-box" }],
+  ]));
+  const { container } = render(
+    <Scoped value={{ gateway: "http://g" }}>
+      <StreamdownMarkdown mode="static" content="Run `ask @box@agent-box now` and `ask @box now`." />
+    </Scoped>,
+  );
+
+  const buttons = () => [...container.querySelectorAll<HTMLButtonElement>('button[data-kind="test.r1/agent"]')];
+  await waitFor(() => expect(buttons()).toHaveLength(2));
+  const [peerInCode, localInCode] = buttons();
+
+  expect(peerInCode.closest("code")).not.toBeNull();
+  expect(peerInCode.textContent).toBe("@box@agent-box");
+  expect(peerInCode.querySelector(".lens-refchip-label")?.getAttribute("data-label")).toBe("box");
+  expect(peerInCode.getAttribute("data-peer-agent")).toBe("true");
+  expect(peerInCode.querySelector(".lens-refchip-peer")).not.toBeNull();
+  expect(peerInCode.getAttribute("aria-label")).toBe("@box@agent-box");
+  expect(peerInCode.getAttribute("title")).toBe("box@agent-box");
+
+  expect(localInCode.closest("code")).not.toBeNull();
+  expect(localInCode.getAttribute("data-peer-agent")).toBeNull();
+  expect(localInCode.querySelector(".lens-refchip-peer")).toBeNull();
+});
+
+it("gives each peer connection one stable palette colour", () => {
+  // Same node, any spelling: the same colour, every time.
+  expect(peerColour("agent-box")).toBe(peerColour("agent-box"));
+  expect(peerColour("Agent-Box")).toBe(peerColour("agent-box"));
+  expect(peerColour("agent-box.local")).toBe(peerColour("agent-box"));
+  expect(peerColour("agent-box.")).toBe(peerColour("agent-box"));
+  // Always a palette colour, and different nodes spread across the palette.
+  const nodes = ["pop-os", "agent-box", "studio-mac", "ci-runner", "cloud-1", "cloud-2", "laptop", "b._c"];
+  for (const node of nodes) expect(PEER_COLOURS).toContain(peerColour(node));
+  expect(new Set(nodes.map(peerColour)).size).toBeGreaterThan(3);
+});
+
+it("styles every peer colour over the default peer tint", () => {
+  const css = readFileSync(resolve(__dirname, "./chips/chips.css"), "utf8");
+  const fallback = css.indexOf('.lens-refchip[data-peer-agent="true"] { --refchip-peer-c: var(--lens-md-link); }');
+  expect(fallback).toBeGreaterThan(-1);
+  for (const colour of PEER_COLOURS) {
+    // Same specificity as the fallback and after it, so the connection colour wins.
+    const rule = `:is(.lens-refchip, .lens-agent-peek-node)[data-peer-colour="${colour}"] { --refchip-peer-c: var(--lens-project-${colour}); }`;
+    expect(css.indexOf(rule)).toBeGreaterThan(fallback);
+  }
+});
+
+it("keeps peer chip and peek node text readable on Paper and Obsidian, bright hues included", () => {
+  const css = readFileSync(resolve(__dirname, "./chips/chips.css"), "utf8");
+  const tokens = readFileSync(resolve(__dirname, "../../design/foundations/tokens.css"), "utf8");
+
+  // Text never takes the peer hue: only fills, borders, the avatar ring and the badge edge do.
+  for (const declaration of css.match(/(?:^|[;{\s])(?:color|--refchip-ink)\s*:[^;]*;/g) ?? []) {
+    expect(declaration).not.toContain("--refchip-peer-c");
+  }
+
+  type Rgb = [number, number, number];
+  const hex = (value: string): Rgb => [1, 3, 5].map((i) => parseInt(value.slice(i, i + 2), 16)) as Rgb;
+  const mix = (a: Rgb, b: Rgb, share: number): Rgb => a.map((c, i) => c * share + b[i]! * (1 - share)) as Rgb;
+  const luminance = (rgb: Rgb) => {
+    const [r, g, b] = rgb.map((c) => { const s = c / 255; return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4; });
+    return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+  };
+  const contrast = (a: Rgb, b: Rgb) => {
+    const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+    return (hi! + 0.05) / (lo! + 0.05);
+  };
+  const token = (block: string, name: string) => {
+    const found = block.match(new RegExp(`--lens-${name}:\\s*(#[0-9a-f]{6})`, "i"));
+    if (!found) throw new Error(`token ${name} is not a plain hex in this block`);
+    return hex(found[1]!);
+  };
+  const light = tokens.slice(tokens.indexOf(':root[data-theme="light"] {'));
+  const themes = [
+    // Obsidian: white ink on the chip's strongest (hover/open) peer fill over the page.
+    { name: "obsidian", bg: token(tokens, "bg-primary"), ink: token(tokens, "text-primary"), badgeInk: token(tokens, "text-secondary"), fill: 0.2 },
+    // Paper: dark ink on its strongest (hover/open) peer fill over the page.
+    // Paper's text-secondary is color-mix(#f6f3ec 8%, #1a1916): its page with 8% weight.
+    { name: "paper", bg: token(light, "bg-primary"), ink: token(light, "text-primary"),
+      badgeInk: mix(token(light, "bg-primary"), token(light, "text-primary"), 0.08), fill: 0.17 },
+  ];
+  for (const theme of themes) {
+    for (const colour of PEER_COLOURS) {
+      const hue = token(tokens, `project-${colour}`);
+      // Chip label at hover/open (the strongest fill) and the peek's node badge (12% fill).
+      expect(contrast(theme.ink, mix(hue, theme.bg, theme.fill)), `${theme.name} ${colour} chip`).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(theme.badgeInk, mix(hue, theme.bg, 0.12)), `${theme.name} ${colour} badge`).toBeGreaterThanOrEqual(4.5);
+    }
+  }
 });

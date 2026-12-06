@@ -2,6 +2,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type KeyboardEvent,
@@ -13,7 +14,11 @@ import {
   type ReviewTextDraft,
 } from "./reviewDraftContext";
 import { ReviewNoteCard } from "./ReviewNoteCard";
-import { ReviewNotesRail } from "./ReviewNotesRail";
+import {
+  isNoteVisibleInRail,
+  ReviewNotesRail,
+  type ReviewStatusFilter,
+} from "./ReviewNotesRail";
 import type {
   ReviewAnchor,
   ReviewCanvasRenderProps,
@@ -24,18 +29,32 @@ import "./ReviewLayer.css";
 
 let nextDraftToken = 1;
 
-export function ReviewLayer(props: ReviewLayerProps) {
+export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: boolean }) {
   const { fileName, notes, versions, version, onVersionChange } = props;
   const latest = versions.at(-1)?.number ?? version;
   const root = useRef<HTMLDivElement>(null);
   const draftStore = useContext(ReviewFileDraftContext);
   const versionRef = useRef(version);
   versionRef.current = version;
-  const [tool, setTool] = useState<"note" | "edit">("note");
-  const [zoom, setZoom] = useState(1);
+  const [localTool, setLocalTool] = useState<"note" | "edit">("note");
+  const tool = props.tool ?? localTool;
+  const [localZoom, setLocalZoom] = useState(1);
+  const zoom = props.zoom ?? localZoom;
+  const updateZoom = (next: number) => {
+    setLocalZoom(next);
+    props.onZoomChange?.(next);
+  };
+  const floatingNotes = props.notesLayout === "floating";
+  const showNotes = floatingNotes ? Boolean(props.notesOpen) : true;
+  const panelOwnsCard = Boolean(props.hideFloatingCardWhenNotesOpen && showNotes);
+  const panelOwnsCardRef = useRef(panelOwnsCard);
+  panelOwnsCardRef.current = panelOwnsCard;
   const [pages, setPages] = useState(1);
-  const [filterReset, setFilterReset] = useState(0);
+  const [statusFilter, setStatusFilter] = useState<ReviewStatusFilter>("All");
+  const [authorFilter, setAuthorFilter] = useState<string | null>(null);
   const [id, setId] = useState<string | null>(null);
+  const activeIdRef = useRef<string | null>(null);
+  activeIdRef.current = id;
   const [minimized, setMinimized] = useState(false);
   const [handoffMinimizedPinFocus, setHandoffMinimizedPinFocus] =
     useState(false);
@@ -46,6 +65,19 @@ export function ReviewLayer(props: ReviewLayerProps) {
     version: number;
     serial: number;
   } | null>(null);
+  const [composerTexts, setComposerTexts] = useState<Record<string, string>>({});
+  const setComposerText = useCallback((cardKey: string, next: string) => {
+    setComposerTexts((prev) => {
+      if (!next) {
+        if (!(cardKey in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[cardKey];
+        return copy;
+      }
+      if (prev[cardKey] === next) return prev;
+      return { ...prev, [cardKey]: next };
+    });
+  }, []);
   const activeDraftSerialRef = useRef<number | null>(null);
   activeDraftSerialRef.current = draft?.serial ?? null;
   const serial = useRef(0);
@@ -106,10 +138,70 @@ export function ReviewLayer(props: ReviewLayerProps) {
     );
   }, []);
   const [error, setError] = useState("");
+  const prevControlledTool = useRef(tool);
+  useEffect(() => {
+    if (prevControlledTool.current !== tool && tool === "edit") {
+      setReplyVersion(null);
+      setDraft(null);
+      setId(null);
+      setComposerTexts({});
+      setMinimized(false);
+      setHandoffMinimizedPinFocus(false);
+      setError("");
+    }
+    prevControlledTool.current = tool;
+  }, [tool]);
+  const prevShownVersion = useRef(version);
+  useEffect(() => {
+    if (prevShownVersion.current !== version) {
+      setReplyVersion(null);
+      setDraft(null);
+      setId(null);
+      setComposerTexts({});
+      setMinimized(false);
+      setHandoffMinimizedPinFocus(false);
+      setError("");
+      setJumpTo(null);
+    }
+    prevShownVersion.current = version;
+  }, [version]);
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
   const visible = notes.filter((note) => note.version <= version);
+  const visibleAuthors = [
+    ...new Set(visible.map((n) => n.entries[0]?.author).filter(Boolean)),
+  ];
+  const resetRailFiltersIfHidden = (noteId: string) => {
+    if (!panelOwnsCard) return;
+    const target = visible.find((n) => n.id === noteId);
+    if (
+      target &&
+      !isNoteVisibleInRail(target, statusFilter, authorFilter, visibleAuthors)
+    ) {
+      setStatusFilter("All");
+      setAuthorFilter(null);
+    }
+  };
   const active = visible.find((note) => note.id === id);
+  const activeNoteId = active?.id ?? null;
+  const { onActiveNoteChange } = props;
+  useLayoutEffect(() => {
+    onActiveNoteChange?.(activeNoteId);
+  }, [activeNoteId, onActiveNoteChange]);
+  const prevPanelOwnsCardRef = useRef(panelOwnsCard);
+  useLayoutEffect(() => {
+    const wasPanelOwnsCard = prevPanelOwnsCardRef.current;
+    prevPanelOwnsCardRef.current = panelOwnsCard;
+    if (
+      !wasPanelOwnsCard &&
+      panelOwnsCard &&
+      active &&
+      !isNoteVisibleInRail(active, statusFilter, authorFilter, visibleAuthors)
+    ) {
+      setStatusFilter("All");
+      setAuthorFilter(null);
+    }
+  }, [panelOwnsCard, active, statusFilter, authorFilter, visibleAuthors]);
   const ready = visible.filter(
     (note) =>
       !note.resolved &&
@@ -127,24 +219,27 @@ export function ReviewLayer(props: ReviewLayerProps) {
     "The agent";
   const sendable = visible.filter(
     (note) =>
-      !note.resolved && note.state === "unsent" && note.sendable !== false,
+      !note.resolved &&
+      (props.sendVisibleSnapshot
+        ? note.sendable === true
+        : note.state === "unsent" && note.sendable !== false),
   );
   const blockSend =
     props.deliveryDisabledReason ||
     (busy
       ? "Saving…"
-      : edits.length
+      : edits.length || (props.sendVisibleSnapshot && textEditingVersion !== null)
         ? "Save your text edits first"
         : undefined);
 
-  async function perform(action: () => Promise<unknown>) {
+  async function perform(action: () => Promise<unknown>): Promise<boolean> {
     if (inFlight.current) return false;
     inFlight.current = true;
     setBusy(true);
     setError("");
     try {
-      await action();
-      return true;
+      const result = await action();
+      return result !== false;
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
       return false;
@@ -158,6 +253,7 @@ export function ReviewLayer(props: ReviewLayerProps) {
     setReplyVersion(null);
     setDraft(null);
     setId(null);
+    setComposerTexts({});
     setMinimized(false);
     setHandoffMinimizedPinFocus(false);
     setError("");
@@ -174,7 +270,10 @@ export function ReviewLayer(props: ReviewLayerProps) {
   }
 
   function open(noteId: string, jump = false) {
-    if (noteId !== id) setReplyVersion(null);
+    if (noteId !== id) {
+      setReplyVersion(null);
+      setComposerTexts({});
+    }
     setDraft(null);
     setError("");
     setId(noteId);
@@ -184,12 +283,14 @@ export function ReviewLayer(props: ReviewLayerProps) {
   }
 
   function chooseTool(next: "note" | "edit") {
+    if (props.sendVisibleSnapshot && busy) return;
     if (next === "edit" && props.kind === "image") return;
     if (next === "edit") {
       close();
       if (version !== latest) onVersionChange(latest);
     }
-    setTool(next);
+    setLocalTool(next);
+    props.onToolChange?.(next);
   }
 
   function shortcut(event: KeyboardEvent<HTMLDivElement>) {
@@ -202,8 +303,12 @@ export function ReviewLayer(props: ReviewLayerProps) {
       return;
     if (event.key === "Escape") {
       if (active || draft) close(true);
-      else if (tool === "edit") setTool("note");
-      else return;
+      else if (tool === "edit") {
+        setLocalTool("note");
+        props.onToolChange?.("note");
+      } else if (floatingNotes && props.notesOpen) {
+        props.onNotesOpenChange?.(false);
+      } else return;
     } else {
       if (
         target.closest(
@@ -223,10 +328,14 @@ export function ReviewLayer(props: ReviewLayerProps) {
   }
 
   function changeVersion(number: number) {
+    if (props.sendVisibleSnapshot && busy) return;
     if (number === version) return;
     close();
     setJumpTo(null);
-    setTool("note");
+    if (tool === "edit") {
+      setLocalTool("note");
+      props.onToolChange?.("note");
+    }
     onVersionChange(number);
   }
 
@@ -249,10 +358,11 @@ export function ReviewLayer(props: ReviewLayerProps) {
     });
   }
 
+  const activeCardKey = draft ? "draft-" + draft.serial : active ? active.id : null;
   const card =
     active || draft ? (
       <ReviewNoteCard
-        key={draft ? "draft-" + draft.serial : active!.id}
+        key={activeCardKey!}
         note={active ?? null}
         number={
           active?.number ?? Math.max(0, ...notes.map((n) => n.number)) + 1
@@ -271,24 +381,35 @@ export function ReviewLayer(props: ReviewLayerProps) {
         }
         onReplyDraft={(dirty) => setReplyVersion(dirty ? version : null)}
         busy={busy}
-        minimized={minimized}
+        inline={panelOwnsCard}
+        minimized={panelOwnsCard ? false : minimized}
+        value={activeCardKey ? (composerTexts[activeCardKey] ?? "") : ""}
+        onValueChange={(next) => {
+          if (activeCardKey) setComposerText(activeCardKey, next);
+        }}
+        mentions={props.mentions}
+        mentionHint={props.mentionHint}
         autoFocusMinimizedPin={handoffMinimizedPinFocus}
         onAutoFocusMinimizedPinHandled={() => setHandoffMinimizedPinFocus(false)}
-        onMinimize={() => {
-          setHandoffMinimizedPinFocus(false);
-          setMinimized(true);
-        }}
+        onMinimize={
+          panelOwnsCard
+            ? undefined
+            : () => {
+                setHandoffMinimizedPinFocus(false);
+                setMinimized(true);
+              }
+        }
         onRestore={() => {
           setHandoffMinimizedPinFocus(false);
           setMinimized(false);
         }}
-        onClose={() => close(true)}
+        onClose={() => close(!panelOwnsCard)}
         onDelete={() => {
-          if (!active) close(true);
+          if (!active) close(!panelOwnsCard);
           else
             void perform(async () => {
               await props.onDelete(active.id);
-              close(true);
+              close(!panelOwnsCard);
             });
         }}
         onResolve={() => {
@@ -302,9 +423,16 @@ export function ReviewLayer(props: ReviewLayerProps) {
           perform(async () => {
             if (draft) {
               const submittingSerial = draft.serial;
+              const submittingKey = "draft-" + submittingSerial;
               const createdId = await props.onCreateNote(draft.anchor, body);
-              if (activeDraftSerialRef.current !== submittingSerial) return;
-              if (minimizedRef.current) {
+              setComposerText(submittingKey, "");
+              if (activeDraftSerialRef.current !== submittingSerial) {
+                return false;
+              }
+              const livePanelOwnsCard = panelOwnsCardRef.current;
+              const liveMinimized = minimizedRef.current;
+              const nextMinimized = !livePanelOwnsCard && liveMinimized;
+              if (nextMinimized) {
                 const activeEl = document.activeElement as HTMLElement | null;
                 const draftPinHadFocus = Boolean(
                   activeEl &&
@@ -312,96 +440,141 @@ export function ReviewLayer(props: ReviewLayerProps) {
                     activeEl.dataset.reviewMinimizedPin === "draft",
                 );
                 setHandoffMinimizedPinFocus(draftPinHadFocus);
-                setReplyVersion(null);
-                setDraft(null);
-                setError("");
-                setId(createdId);
-                return;
+              } else {
+                setHandoffMinimizedPinFocus(false);
               }
-              open(createdId);
-            } else if (active) {
-              await props.onReply(active.id, body);
+              setReplyVersion(null);
+              setDraft(null);
+              setError("");
+              setId(createdId);
+              setMinimized(nextMinimized);
+              return true;
             }
+            if (active) {
+              const submittingNoteId = active.id;
+              await props.onReply(submittingNoteId, body);
+              setComposerText(submittingNoteId, "");
+              if (activeIdRef.current !== submittingNoteId) return false;
+              setReplyVersion(null);
+              return true;
+            }
+            return false;
           })
         }
       />
     ) : null;
 
+  const notesRail = (
+    <ReviewNotesRail
+      notes={visible}
+      activeId={active?.id ?? null}
+      pages={pages}
+      version={version}
+      statusFilter={statusFilter}
+      onStatusFilterChange={setStatusFilter}
+      authorFilter={authorFilter}
+      onAuthorFilterChange={setAuthorFilter}
+      onJump={(noteId) => open(noteId, true)}
+      onToggleActive={panelOwnsCard ? () => close(false) : undefined}
+      inlineDraft={panelOwnsCard && draft ? card : null}
+      inlineThread={panelOwnsCard && active ? card : null}
+      mentions={props.mentions}
+      mentionHint={props.mentionHint}
+      sendable={sendable.length}
+      recipientPicker={props.recipientPicker}
+      recipientLabel={props.recipientLabel}
+      disabledReason={blockSend}
+      visibleOnly={props.sendVisibleSnapshot}
+      onClose={floatingNotes ? () => props.onNotesOpenChange?.(false) : undefined}
+      onSend={() =>
+        void perform(() => props.onSend(sendable.map((n) => n.id)))
+      }
+    />
+  );
+
   return (
-    <div className="review-layer" ref={root} onKeyDown={shortcut}>
+    <div
+      className="review-layer"
+      data-notes-layout={floatingNotes ? "floating" : "rail"}
+      ref={root}
+      onKeyDown={shortcut}
+    >
       <section className="review-viewer" aria-label={"Review " + fileName}>
-        <header className="review-toolbar" aria-label="Review tools">
-          <span className="review-filename" title={fileName}>
-            {fileName}
-          </span>
-          {pages > 1 && (
-            <span className="review-pages-count">{pages} pages</span>
-          )}
-          <span className="review-divider" />
-          <ReviewButton
-            label="Note"
-            title={
-              props.kind === "image"
-                ? "Drag a region (N)"
-                : "Point at text or drag a region (N)"
-            }
-            icon={MessageSquare}
-            aria-pressed={tool === "note"}
-            onClick={() => chooseTool("note")}
-          />
-          <ReviewButton
-            label="Edit text"
-            title={
-              props.kind === "image"
-                ? "No text to edit in an image"
-                : "Edit text on the page (E)"
-            }
-            icon={Type}
-            disabled={props.kind === "image"}
-            aria-pressed={tool === "edit"}
-            onClick={() => chooseTool("edit")}
-          />
-          <span className="review-spacer" />
-          <ReviewButton
-            label="Zoom out"
-            icon={Minus}
-            disabled={zoom <= 0.6}
-            onClick={() =>
-              setZoom(Math.max(0.6, Math.round((zoom - 0.2) * 10) / 10))
-            }
-          />
-          <span className="review-zoom">{Math.round(zoom * 100)}%</span>
-          <ReviewButton
-            label="Zoom in"
-            icon={Plus}
-            disabled={zoom >= 1.6}
-            onClick={() =>
-              setZoom(Math.min(1.6, Math.round((zoom + 0.2) * 10) / 10))
-            }
-          />
-          {versions.length > 1 && (
-            <>
-              <span className="review-divider" />
-              <div
-                className="review-segments"
-                role="group"
-                aria-label="Version"
-              >
-                {versions.map((v) => (
-                  <button
-                    type="button"
-                    key={v.number}
-                    aria-pressed={version === v.number}
-                    title={v.number === 1 ? "The original" : "By " + v.author}
-                    onClick={() => changeVersion(v.number)}
-                  >
-                    v{v.number}
-                  </button>
-                ))}
-              </div>
-            </>
-          )}
-        </header>
+        {!props.hideToolbar && (
+          <header className="review-toolbar" aria-label="Review tools">
+            <span className="review-filename" title={fileName}>
+              {fileName}
+            </span>
+            {pages > 1 && (
+              <span className="review-pages-count">{pages} pages</span>
+            )}
+            <span className="review-divider" />
+            <ReviewButton
+              label="Note"
+              title={
+                props.kind === "image"
+                  ? "Drag a region (N)"
+                  : "Point at text or drag a region (N)"
+              }
+              icon={MessageSquare}
+              aria-pressed={!props.toolInactive && tool === "note"}
+              onClick={() => chooseTool("note")}
+            />
+            <ReviewButton
+              label="Edit text"
+              title={
+                props.kind === "image"
+                  ? "No text to edit in an image"
+                  : "Edit text on the page (E)"
+              }
+              icon={Type}
+              disabled={props.kind === "image"}
+              aria-pressed={!props.toolInactive && tool === "edit"}
+              onClick={() => chooseTool("edit")}
+            />
+            <span className="review-spacer" />
+            <ReviewButton
+              label="Zoom out"
+              icon={Minus}
+              disabled={zoom <= 0.6 || Boolean(props.sendVisibleSnapshot && busy)}
+              onClick={() =>
+                updateZoom(Math.max(0.6, Math.round((zoom - 0.2) * 10) / 10))
+              }
+            />
+            <span className="review-zoom">{Math.round(zoom * 100)}%</span>
+            <ReviewButton
+              label="Zoom in"
+              icon={Plus}
+              disabled={zoom >= 1.6 || Boolean(props.sendVisibleSnapshot && busy)}
+              onClick={() =>
+                updateZoom(Math.min(1.6, Math.round((zoom + 0.2) * 10) / 10))
+              }
+            />
+            {versions.length > 1 && (
+              <>
+                <span className="review-divider" />
+                <div
+                  className="review-segments"
+                  role="group"
+                  aria-label="Version"
+                >
+                  {versions.map((v) => (
+                    <button
+                      type="button"
+                      key={v.number}
+                      aria-pressed={version === v.number}
+                      disabled={Boolean(props.sendVisibleSnapshot && busy)}
+                      title={v.number === 1 ? "The original" : "By " + v.author}
+                      onClick={() => changeVersion(v.number)}
+                    >
+                      v{v.number}
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+          </header>
+        )}
         {error && (
           <div className="review-error" role="alert">
             {error}
@@ -443,7 +616,8 @@ export function ReviewLayer(props: ReviewLayerProps) {
                       edits: [],
                     });
                   }
-                  setTool("note");
+                  setLocalTool("note");
+                  props.onToolChange?.("note");
                 });
               }}
             >
@@ -469,14 +643,14 @@ export function ReviewLayer(props: ReviewLayerProps) {
                 className="review-action"
                 type="button"
                 title="Jump to the next change"
-                onClick={() =>
-                  open(
+                onClick={() => {
+                  const nextId =
                     ready[
                       (ready.findIndex((n) => n.id === id) + 1) % ready.length
-                    ].id,
-                    true,
-                  )
-                }
+                    ].id;
+                  resetRailFiltersIfHidden(nextId);
+                  open(nextId, true);
+                }}
               >
                 Next
               </button>
@@ -509,44 +683,58 @@ export function ReviewLayer(props: ReviewLayerProps) {
             onAnchor: (anchor) => {
               setReplyVersion(null);
               setId(null);
+              setComposerTexts({});
               setMinimized(false);
               setHandoffMinimizedPinFocus(false);
               setDraft({ anchor, version, serial: ++serial.current });
-              setFilterReset(serial.current);
+              setStatusFilter("All");
+              setAuthorFilter(null);
               setError("");
             },
             onOpenNote: (noteId) => {
-              if (noteId === id && minimized) {
+              if (noteId === id && minimized && !panelOwnsCard) {
                 setHandoffMinimizedPinFocus(false);
                 setMinimized(false);
-              } else if (noteId === id) close(true);
-              else open(noteId);
+                return;
+              }
+              if (noteId === id) {
+                const target = visible.find((n) => n.id === noteId);
+                if (
+                  panelOwnsCard &&
+                  target &&
+                  !isNoteVisibleInRail(
+                    target,
+                    statusFilter,
+                    authorFilter,
+                    visibleAuthors,
+                  )
+                ) {
+                  setStatusFilter("All");
+                  setAuthorFilter(null);
+                  return;
+                }
+                close(!panelOwnsCard);
+                return;
+              }
+              resetRailFiltersIfHidden(noteId);
+              open(noteId);
             },
             jumpTo,
             onPageCount: setPages,
             pendingEdits: version === editBase ? edits : [],
             onTextEdit: changeText,
             onTextEditActive: handleTextEditActive,
-            card,
-            cardMinimized: minimized,
+            card: panelOwnsCard ? null : card,
+            cardMinimized: panelOwnsCard ? false : minimized,
           })}
         </div>
       </section>
-      <ReviewNotesRail
-        key={filterReset}
-        notes={visible}
-        activeId={active?.id ?? null}
-        pages={pages}
-        version={version}
-        onJump={(noteId) => open(noteId, true)}
-        sendable={sendable.length}
-        recipientPicker={props.recipientPicker}
-        recipientLabel={props.recipientLabel}
-        disabledReason={blockSend}
-        onSend={() =>
-          void perform(() => props.onSend(sendable.map((n) => n.id)))
-        }
-      />
+      {showNotes &&
+        (floatingNotes ? (
+          <div className="review-floating-notes">{notesRail}</div>
+        ) : (
+          notesRail
+        ))}
     </div>
   );
 }

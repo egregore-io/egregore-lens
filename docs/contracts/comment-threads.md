@@ -175,8 +175,9 @@ derived from the subject at creation that never changes afterwards.
   Project: the project the file belongs to, whatever project the reader
   names: an existing project whose own Lens folder (`<data home>/projects/
   <id>/`, its Nerve Center) holds the path; else the project whose linked
-  workspace folder (C44) holds it, deepest first (string rules on the data
-  home as Lens resolved it and the stored paths, no file I/O). Only a file
+  workspace folder (C44) holds it, deepest resolved root first. Lens
+  resolves path metadata to recognize folder aliases without changing the
+  stored file key. Only a file
   in no project takes the `projectId` given (the reader's active project).
   `comments.file_observe` reports the same project (`project_id`: null
   only when the file is in none).
@@ -791,12 +792,25 @@ provenance. Thread history includes the version, pending-send entry,
 `--base-version`/`--for-entry` suggestion flags for PDFs, and text-edit
 information used for review.
 
+T-1035 uses the existing durable batch and receipt operations for marked PDF
+and rendered HTML. When `comments.batch_prepare.review_snapshot` is present, the host
+builds a numbered message from the admitted `file_mark` entries and their
+history commands for one file and recipient. The review batch has its own
+deterministic key, including for a singleton, and cannot replace an individual
+or text batch claim. The image, when present, is one private content-addressed
+PNG under `review-snapshots` in Lens data, at most 1,600 pixels on the long
+edge and 2 MiB. Its reference is only sent to same-machine recipients. A
+nonlocal send explicitly says no image was delivered. Retry replays the
+stored exact message and key. Receipt recording remains atomic across the
+member entries.
+
 ## Synthetic file ownership and durable batch delivery (T-660)
 
 File ownership is synthetic comment-routing metadata stored exclusively in
 Lens's own SQLite database (`file_owners`, keyed by normalized absolute file
-path). Setting or clearing an owner never reads, writes, renames, or chmods
-any file on disk (so C30 workspace document mutation boundaries are untouched).
+path). Setting or clearing an owner never reads document contents, writes,
+renames or changes permissions on any file (so C30 workspace document mutation
+boundaries are untouched).
 When no `file_owners` row exists for a path, `comments.file_owner_get` performs
 a bounded read-only legacy fallback against an adjacent `.mockup-owner` file
 (non-symlink, at most 4,096 bytes). Explicitly clearing an owner stores an
@@ -807,16 +821,22 @@ resurrect on subsequent reads.
 
 The same owner record can name an exact provider roster endpoint (provider,
 Gateway, stable agent ID and peer node or explicit local). This variant is
-only writable for a file confirmed outside registered project roots. It is not
-a runtime link, a project assignment or a thread audience member.
+only writable for a file confirmed outside registered project roots. Scope
+compares resolved folder and file locations (including symlink aliases),
+without reading document contents or renaming the normalized owner key. It is
+not a runtime link, a project assignment or a thread audience member.
 
 On explicit Send, `comments.entry_admit` can take `file_owner` instead of
 project recipients and preconditions. In the admission transaction Lens requires
 an open, projectless file or file-mark thread at a path still outside every
 project. New admissions verify the current stored owner at that exact path.
-Replays require the same frozen endpoint and cannot redirect an older entry to
-a new owner. The endpoint's receipt uses the same immutable admission and
-dispatch key as project comments, bound to that provider. No project, membership
+Before returning a new standalone admission, Lens stores the exact encoded
+envelope in the same transaction as its recipient snapshot. Replays require
+the same frozen endpoint and return those saved bytes with the original
+dispatch key, even if the file anchor moved or its owner changed. A standalone
+replay with no known original bytes is refused without minting a new key.
+A singleton file-owner batch using that key must carry the same saved bytes.
+The endpoint's receipt stays bound to that provider and snapshot. No project, membership
 or runtime link is created. A thread already owned by a project still uses its
 existing project recipient rules.
 

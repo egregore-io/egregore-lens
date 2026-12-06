@@ -167,6 +167,59 @@ span.lens-refchip {
   padding-right: 13px;
 }
 
+/* T-1057: one stable colour per peer connection (ReferenceChip peerColour);
+   local agent chips have no data-peer-agent and stay exactly as before. The hue
+   is an accent only (fill, border, avatar ring, badge edge); text keeps the
+   chip's normal ink so it stays readable on Paper and Obsidian. */
+.lens-refchip[data-peer-agent="true"] { --refchip-peer-c: var(--lens-md-link); }
+:is(.lens-refchip, .lens-agent-peek-node)[data-peer-colour="blue"] { --refchip-peer-c: var(--lens-project-blue); }
+:is(.lens-refchip, .lens-agent-peek-node)[data-peer-colour="amber"] { --refchip-peer-c: var(--lens-project-amber); }
+:is(.lens-refchip, .lens-agent-peek-node)[data-peer-colour="pink"] { --refchip-peer-c: var(--lens-project-pink); }
+:is(.lens-refchip, .lens-agent-peek-node)[data-peer-colour="green"] { --refchip-peer-c: var(--lens-project-green); }
+:is(.lens-refchip, .lens-agent-peek-node)[data-peer-colour="purple"] { --refchip-peer-c: var(--lens-project-purple); }
+:is(.lens-refchip, .lens-agent-peek-node)[data-peer-colour="orange"] { --refchip-peer-c: var(--lens-project-orange); }
+:is(.lens-refchip, .lens-agent-peek-node)[data-peer-colour="indigo"] { --refchip-peer-c: var(--lens-project-indigo); }
+:is(.lens-refchip, .lens-agent-peek-node)[data-peer-colour="red"] { --refchip-peer-c: var(--lens-project-red); }
+
+.lens-refchip--agent[data-peer-agent="true"] .lens-refchip-avatar {
+  box-shadow: 0 0 0 1.5px var(--refchip-peer-c);
+}
+
+.lens-refchip--agent[data-peer-agent="true"] {
+  --refchip-mark-w: calc(1.05em + 20px);
+  --refchip-fill: color-mix(in srgb, var(--refchip-peer-c) 12%, transparent);
+  border-color: color-mix(in srgb, var(--refchip-peer-c) 28%, transparent);
+}
+
+.lens-refchip--agent[data-peer-agent="true"][data-has-draft="true"] {
+  --refchip-mark-w: calc(1.05em + 29px);
+}
+
+.lens-refchip--agent[data-peer-agent="true"]:hover,
+.lens-refchip--agent[data-peer-agent="true"][data-state="open"],
+.lens-peek-anchor[data-state="open"] > .lens-refchip.lens-refchip--agent[data-peer-agent="true"] {
+  --refchip-fill: color-mix(in srgb, var(--refchip-peer-c) 20%, transparent);
+  border-color: color-mix(in srgb, var(--refchip-peer-c) 46%, transparent);
+  filter: none;
+}
+
+.lens-refchip-peer {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  margin-left: 3px;
+  vertical-align: top;
+  color: inherit;
+  opacity: 0.85;
+}
+
+.lens-refchip-peer svg {
+  width: 11px;
+  height: 11px;
+  flex: none;
+}
+
 .lens-refchip-draft {
   position: absolute;
   top: 50%;
@@ -266,6 +319,19 @@ span.lens-refchip {
   --refchip-fill: color-mix(in srgb, var(--lens-md-code) 11%, transparent);
 }
 
+:root[data-theme="light"] .lens-refchip--agent[data-peer-agent="true"] {
+  --refchip-fill: color-mix(in srgb, var(--refchip-peer-c) 10%, transparent);
+  border-color: color-mix(in srgb, var(--refchip-peer-c) 28%, transparent);
+}
+
+:root[data-theme="light"] .lens-refchip--agent[data-peer-agent="true"]:hover,
+:root[data-theme="light"] .lens-refchip--agent[data-peer-agent="true"][data-state="open"],
+:root[data-theme="light"] .lens-peek-anchor[data-state="open"] > .lens-refchip.lens-refchip--agent[data-peer-agent="true"] {
+  --refchip-fill: color-mix(in srgb, var(--refchip-peer-c) 17%, transparent);
+  border-color: color-mix(in srgb, var(--refchip-peer-c) 44%, transparent);
+  filter: none;
+}
+
 /* ---- states ---- */
 .lens-refchip.is-done {
   opacity: 0.55;
@@ -358,6 +424,31 @@ code .lens-refchip .lens-refchip-label,
 code .lens-refchip .lens-refchip-suffix,
 code .lens-refchip.lens-refchip--channel .lens-refchip-mark {
   display: none;
+}
+
+/* A peer mention inside a code span shows its short name and glyph in the code's own
+   ink; the connection colour stays on the avatar ring (T-1057: readable on Paper). */
+
+code .lens-refchip--agent[data-peer-agent="true"] .lens-refchip-written {
+  font-size: 0;
+}
+
+code .lens-refchip--agent[data-peer-agent="true"] .lens-refchip-label {
+  display: inline;
+}
+
+code .lens-refchip--agent[data-peer-agent="true"] .lens-refchip-peer {
+  display: inline-block;
+  height: auto;
+  margin-left: 2px;
+  vertical-align: -1px;
+  color: inherit;
+}
+
+code .lens-refchip--agent[data-peer-agent="true"] .lens-refchip-peer svg {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
 }
 
 code .lens-refchip .lens-refchip-mark {
@@ -646,6 +737,25 @@ code .lens-refchip .lens-refchip-avatar {
   font-family: var(--lens-font-mono);
   font-size: 12px;
   white-space: nowrap;
+}
+
+.lens-agent-peek-node {
+  flex: none;
+  padding: 1px 6px;
+  border: 1px solid var(--lens-border-subtle);
+  border-radius: var(--lens-radius-sm);
+  background: var(--lens-bg-hover);
+  color: var(--lens-text-secondary);
+  font-family: var(--lens-font-mono);
+  font-size: 11.5px;
+  line-height: 1.3;
+}
+
+/* T-1057: the node badge in a peer's peek carries its connection colour. */
+.lens-agent-peek-node[data-peer-colour] {
+  border-color: color-mix(in srgb, var(--refchip-peer-c) 40%, transparent);
+  background: color-mix(in srgb, var(--refchip-peer-c) 12%, transparent);
+  color: var(--lens-text-secondary);
 }
 
 .lens-peek-state {

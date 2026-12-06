@@ -2700,6 +2700,19 @@
     }
   }
 
+  /* A rail with only the narrow fallback must not take up space or expose
+     a resize handle when that fallback is hidden. */
+  @container projects-dashboard (width > 640px) {
+    .lens-projects-overview-grid:has(> .lens-projects-overview-rail[data-fallback-only]) {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .lens-projects-overview-grid:has(> .lens-projects-overview-rail[data-fallback-only]) > :is(.lens-projects-overview-rail, .lens-projects-overview-handle),
+    .lens-projects-overview-grid:has(> .lens-projects-overview-rail[data-fallback-only]:only-child) {
+      display: none;
+    }
+  }
+
   @media (max-width: 860px) {
     .lens-projects-home-console {
       width: 100%;

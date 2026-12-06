@@ -78,14 +78,23 @@ def project_for_path(conn: Any, path: str) -> str | None:
     """The project a file belongs to, else None.
 
     A document inside a project's own Nerve Center folder belongs to that
-    project. Otherwise the project whose linked folder holds ``path`` (the
-    deepest one): linked workspace folders only (C44 ``repo``/``folder``
-    rows, not Lens's internal ones). String rules on the stored absolute
-    paths; never touches the filesystem.
+    project. Otherwise the deepest linked workspace folder (C44 ``repo``/
+    ``folder`` rows, not Lens's internal ones) containing the physical file
+    wins. C44 stores the selected spelling but identifies folders by
+    realpath, whereas the Editor opens the resolved path. Compare only
+    their resolved locations here, so aliases cannot outrank deeper roots
+    and a symlink escaping a root is not part of its project. This resolves
+    path metadata for classification only, without reading file contents or
+    replacing the caller's normalized key.
     """
     own = nerve_center_project(conn, path)
     if own is not None:
         return own
+    canonical_path = os.path.realpath(path)
+    if canonical_path != path:
+        own = nerve_center_project(conn, canonical_path)
+        if own is not None:
+            return own
     best: tuple[int, str] | None = None
     rows = conn.execute(
         """
@@ -103,8 +112,8 @@ def project_for_path(conn: Any, path: str) -> str | None:
             metadata = {}
         if not root.startswith("/") or (isinstance(metadata, dict) and metadata.get("lens_internal") is True):
             continue
-        root = root.rstrip("/") or "/"
-        inside = root == "/" or path == root or path.startswith(root + "/")
+        root = os.path.realpath(root).rstrip("/") or "/"
+        inside = root == "/" or canonical_path == root or canonical_path.startswith(root + "/")
         if inside and (best is None or len(root) > best[0]):
             best = (len(root), str(project_id))
     return None if best is None else best[1]

@@ -39,6 +39,15 @@ The compact strip retains its original seat below the projects list, 28px rows,
 account/window labels, percentage and reset columns. Only its meter track uses
 the overlapping fills; the full legend does not add lines to a strip row.
 
+The editable v23 rail and its quick view reuse that track. The rail announces
+the windows without a hover requirement, and the quick view uses labelled
+colour swatches. Only the reported 1-week and 5-hour durations get fills.
+Claude's account-wide week is `seven_day`; model-only quotas stay in details.
+Antigravity overlaps periods from the same model pool, never a Gemini window
+with a Claude/GPT window. Known retained values can keep dimmed fills labelled
+last known; a passed reset has no fill and awaits an update. Other measures
+keep their provider labels and units in the quick view.
+
 ## Projects Center usage seat (T-302 correction)
 
 The global Projects Center mounts the original compact Usage strip, not the

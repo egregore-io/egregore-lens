@@ -9,6 +9,8 @@ export type TerminalEngineOptions = {
   cols: number;
   rows: number;
   autoResize?: boolean;
+  /** Leave initial focus to the caller's explicit handoff. */
+  preventInitialFocus?: boolean;
   /** When false, keystrokes are not forwarded (read-only viewer). */
   writable: boolean;
   /**

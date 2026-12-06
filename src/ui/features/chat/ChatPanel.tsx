@@ -12,6 +12,7 @@ import {
   useCallback,
   useContext,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -63,7 +64,8 @@ import {
 } from "./quotes/ListItemReply";
 import { useChatQuotes } from "./quotes/useChatQuotes";
 import type { AssistantMarkdownComponents } from "./rendering/xmlRenderers";
-import { OperatorChatTranscript } from "./rendering/operatorCodeRun";
+import { OperatorChatTranscript, useOperatorChatShellOpener, type OperatorChatRunScope } from "./rendering/operatorCodeRun";
+import { operatorSessionShellKey, useOperatorShellSelection } from "@/ui/scaffolds/shell/operatorSessionSelection";
 import "./chat-shell.css";
 
 export type ChatPanelFooterStatus = {
@@ -200,12 +202,24 @@ export function ChatPanel({
     />
   ) : null;
   const identity = contract.core.identity;
-  const transcriptSurface = surfaceId ?? identity.surfaceId;
-  const operatorChatVisit =
-    composer != null && transcriptSurface &&
-    identity.presentation !== "thread" && identity.scope !== "readonly-branch"
-      ? JSON.stringify([transcriptSurface, identity.chatId, identity.sessionId, identity.sourceKey])
-      : null;
+  const shellSessionKey = identity.presentation !== "thread" && identity.scope !== "readonly-branch"
+    ? operatorSessionShellKey(identity.operatorSession)
+    : null;
+  const shellFrame = useOperatorShellSelection(shellSessionKey);
+  const { chatId, sourceKey, sourceKeyNow, projectId } = identity;
+  const localSessionFolder = identity.operatorSession?.localSessionFolder;
+  const retryLocalSessionFolder = identity.operatorSession?.retryLocalSessionFolder;
+  const projectIsCurrent = identity.operatorSession?.kind === "native"
+    ? identity.operatorSession.projectIsCurrent
+    : undefined;
+  const hasComposer = composer != null;
+  const operatorChatVisit = useMemo<OperatorChatRunScope | null>(() =>
+    hasComposer && shellFrame && shellSessionKey &&
+    (!sourceKeyNow || (sourceKey && sourceKeyNow() === sourceKey))
+      ? { sessionKey: shellSessionKey, frame: shellFrame, projectId, localSessionFolder, retryLocalSessionFolder, projectIsCurrent, sourceKey, sourceKeyNow, chatId }
+      : null,
+  [hasComposer, shellFrame, shellSessionKey, projectId, localSessionFolder, retryLocalSessionFolder, projectIsCurrent, sourceKey, sourceKeyNow, chatId]);
+  useOperatorChatShellOpener(operatorChatVisit);
 
   useLayoutEffect(() => {
     let pendingAfterDrag = false;

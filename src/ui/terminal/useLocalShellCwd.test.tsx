@@ -5,10 +5,10 @@
 // the read failed — a read still in flight is "pending", never home.
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { SurfaceInstance } from "@/ui/workbench/protocol";
+import { createDefaultLayout, createIdFactory, type SurfaceInstance } from "@/ui/workbench/protocol";
 import { useSessionStore as useSessionSliceStore } from "@/stores/session/store/sessionStore";
 import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
-import { useLocalShellCwd } from "./useLocalShellCwd";
+import { useLocalShellCwd, useOperatorShellCwd } from "./useLocalShellCwd";
 
 const mocks = vi.hoisted(() => {
   const getProject = vi.fn();
@@ -24,12 +24,15 @@ vi.mock("@/stores/workbench/layout", () => ({
 vi.mock("@/runtime", () => ({ useLensRuntimeOptional: () => mocks.runtime }));
 
 function layoutWithMain(surface: SurfaceInstance | null) {
+  const baseline = createDefaultLayout(createIdFactory());
   return {
     state: {
+      ...baseline,
       surfaces: surface ? { [surface.id]: surface } : {},
       regions: {
-        main: { activeSurfaceId: surface?.id ?? null },
-        right: { activeSurfaceId: null },
+        ...baseline.regions,
+        main: { ...baseline.regions.main, activeSurfaceId: surface?.id ?? null },
+        right: { ...baseline.regions.right, activeSurfaceId: null },
       },
     },
   };
@@ -227,5 +230,81 @@ describe("useLocalShellCwd", () => {
     expect(failed.result.current).toEqual(pending);
     await waitFor(() => expect(failed.result.current).toEqual(ready(null)));
     expect(mocks.getProject).toHaveBeenCalledTimes(2);
+  });
+
+  it("Run cannot arm on a failed or unproved project read, but can retry for the exact folder", async () => {
+    const retryDetails = vi.fn();
+    mocks.getProject.mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce({ project: { id: "different-project" }, resources: [] })
+      .mockResolvedValueOnce({
+        project: { id: "p1" }, resources: [resource("wrong", "/wrong", { project_id: "p2" })],
+      })
+      .mockResolvedValueOnce({
+        project: { id: "p1" }, resources: [resource("repo", "/home/u/Projects/proved")],
+      });
+    const { result } = renderHook(() =>
+      useOperatorShellCwd(null, "p1", "/home/u/.nexus/agents/a_1/sessions/s_1", retryDetails));
+    expect(result.current).toEqual(pending);
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      await waitFor(() => expect(result.current.status).toBe("failed"));
+      if (result.current.status !== "failed") throw new Error("Expected retryable project read failure");
+      act(result.current.retry);
+      expect(result.current).toEqual(pending);
+    }
+    await waitFor(() => expect(result.current).toMatchObject(ready("/home/u/Projects/proved")));
+    expect(mocks.getProject.mock.calls).toEqual([["p1"], ["p1"], ["p1"], ["p1"]]);
+    expect(retryDetails).not.toHaveBeenCalled();
+  });
+
+  it("an explicitly projectless session keeps its own folder, never the active pane's project", () => {
+    const folder = "/home/u/.nexus/agents/a_1/sessions/s_1";
+    const { result, rerender } = renderHook(
+      ({ cwd }: { cwd?: string }) => useOperatorShellCwd(layoutWithMain(nexusLane), null, cwd),
+      { initialProps: { cwd: folder } },
+    );
+    expect(result.current).toMatchObject(ready(folder));
+    const saved = result.current;
+    rerender({ cwd: "/home/u/.nexus/agents/a_1/sessions/s_2" });
+    expect(result.current).toMatchObject(ready("/home/u/.nexus/agents/a_1/sessions/s_2"));
+    expect(saved.status === "ready" && saved.isCurrent()).toBe(false);
+    expect(mocks.getProject).not.toHaveBeenCalled();
+  });
+
+  it("no verified session folder or unknown project cannot arm an operator Shell", () => {
+    const unproved = renderHook(() => useOperatorShellCwd(layoutWithMain(nexusLane), undefined, "/session"));
+    expect(unproved.result.current.status).toBe("failed");
+    const noFolder = renderHook(() => useOperatorShellCwd(null, null));
+    expect(noFolder.result.current.status).toBe("failed");
+    const relative = renderHook(() => useOperatorShellCwd(null, null, "../not-local"));
+    expect(relative.result.current.status).toBe("failed");
+    expect(mocks.getProject).not.toHaveBeenCalled();
+  });
+
+  it("only a proved project with no linked folder can use the exact-session fallback", async () => {
+    mocks.getProject.mockResolvedValueOnce({ project: { id: "p1" }, resources: [] });
+    const empty = renderHook(() => useOperatorShellCwd(null, "p1", "/session"));
+    expect(empty.result.current).toEqual(pending);
+    await waitFor(() => expect(empty.result.current).toMatchObject(ready("/session")));
+    mocks.getProject.mockResolvedValueOnce({ project: { id: "p1" }, resources: [] });
+    const noFallback = renderHook(() => useOperatorShellCwd(null, "p1"));
+    expect(noFallback.result.current).toEqual(pending);
+    await waitFor(() => expect(noFallback.result.current.status).toBe("failed"));
+  });
+
+  it("a rendered Run folder proof is retired at the project event, before repaint", async () => {
+    mocks.getProject.mockResolvedValueOnce({
+      project: { id: "p1" }, resources: [resource("old", "/home/u/Projects/old")],
+    });
+    const { result } = renderHook(() => useOperatorShellCwd(null, "p1"));
+    await waitFor(() => expect(result.current).toMatchObject(ready("/home/u/Projects/old")));
+    const old = result.current;
+    if (old.status !== "ready") throw new Error("Expected live folder proof");
+    expect(old.isCurrent()).toBe(true);
+    mocks.getProject.mockReturnValueOnce(new Promise(() => {}));
+    act(() => {
+      window.dispatchEvent(new CustomEvent(LENS_PROJECTS_REFRESH_EVENT, { detail: { id: "p1" } }));
+      expect(old.isCurrent()).toBe(false);
+    });
+    expect(result.current).toEqual(pending);
   });
 });

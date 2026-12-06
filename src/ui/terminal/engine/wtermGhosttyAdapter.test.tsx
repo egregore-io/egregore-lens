@@ -104,6 +104,52 @@ describe("wtermGhosttyAdapter", () => {
     host.remove();
   });
 
+  it.each([
+    { kind: "ordinary", preventInitialFocus: undefined, originalInert: null, duringInit: null },
+    { kind: "operator", preventInitialFocus: true, originalInert: null, duringInit: "" },
+    { kind: "already inert", preventInitialFocus: true, originalInert: "existing", duringInit: "existing" },
+  ])("preserves the intended focus boundary for an $kind terminal", async ({
+    preventInitialFocus, originalInert, duringInit,
+  }) => {
+    const origin = document.createElement("button");
+    const host = document.createElement("div");
+    if (originalInert !== null) host.setAttribute("inert", originalInert);
+    document.body.append(origin, host);
+    origin.focus();
+
+    const inputFocusInert: Array<string | null> = [];
+    const focus = HTMLElement.prototype.focus;
+    const spy = vi.spyOn(HTMLElement.prototype, "focus").mockImplementation(function (
+      this: HTMLElement, options?: FocusOptions,
+    ) {
+      if (this instanceof HTMLTextAreaElement && host.contains(this)) {
+        inputFocusInert.push(host.getAttribute("inert"));
+        // jsdom does not implement inert's native focus suppression.
+        if (this.closest("[inert]")) return;
+      }
+      focus.call(this, options);
+    });
+    let adapter: Awaited<ReturnType<typeof createWtermGhosttyAdapter>> | undefined;
+    try {
+      adapter = await createWtermGhosttyAdapter(host, {
+        cols: 80, rows: 24, writable: true, preventInitialFocus, onData: vi.fn(), onTitle: vi.fn(),
+      });
+      expect(inputFocusInert).toEqual([duringInit]);
+      expect(host.getAttribute("inert")).toBe(originalInert);
+      expect(document.activeElement).toBe(origin);
+      if (originalInert === null) {
+        adapter.focus();
+        expect(inputFocusInert).toEqual([duringInit, null]);
+        expect(document.activeElement).toBe(host.querySelector("textarea"));
+      }
+    } finally {
+      adapter?.dispose();
+      spy.mockRestore();
+      host.remove();
+      origin.remove();
+    }
+  });
+
   it("measureFit computes cols and rows without mutating VT dimensions", async () => {
     const host = document.createElement("div");
     host.style.width = "640px";

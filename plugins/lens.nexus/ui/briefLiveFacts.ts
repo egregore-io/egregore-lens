@@ -71,7 +71,6 @@ export interface BriefModelFact {
   modelLabel: string | null;
   sourceLabel: string | null;
   effortLabel: string | null;
-  pendingSwitch: string | null;
   historical: boolean;
 }
 
@@ -81,7 +80,6 @@ const EMPTY_MODEL_FACT: BriefModelFact = {
   modelLabel: null,
   sourceLabel: null,
   effortLabel: null,
-  pendingSwitch: null,
   historical: false,
 };
 
@@ -207,38 +205,6 @@ export function resolveBriefModelFact({
     }
   }
 
-  let pendingSwitch: string | null = null;
-  const nativeSwitch = modelSnapshot?.nativeSwitch;
-  if (
-    currentCatalog &&
-    nativeSwitch &&
-    (!runtime?.runtimeId || nativeSwitch.runtimeId === runtime.runtimeId)
-  ) {
-    const targetLabel =
-      currentCatalog.displayModels.find((entry) => entry.id === nativeSwitch.modelId)?.label ??
-      nativeSwitch.modelId;
-    if (nativeSwitch.status === "sending" || nativeSwitch.status === "pending") {
-      pendingSwitch = `Switching to ${targetLabel}…`;
-    } else if (nativeSwitch.status === "unknown") {
-      pendingSwitch = "Model change unconfirmed";
-    } else if (nativeSwitch.status === "rejected") {
-      pendingSwitch = `Switch rejected: ${targetLabel}`;
-    }
-  } else if (modelSnapshot?.desired && isLivePresence(member.presence)) {
-    const desired = modelSnapshot.desired;
-    const julyCatalog = modelSnapshot.catalog;
-    const matchesRuntime =
-      !julyCatalog || !runtime?.runtimeId || julyCatalog.runtimeId === runtime.runtimeId;
-    if (matchesRuntime) {
-      const desiredLabel =
-        julyCatalog && desired.catalogRevision === julyCatalog.catalogRevision
-          ? (julyCatalog.models?.find((entry) => entry.id === desired.modelId)?.displayName ??
-            desired.modelId)
-          : desired.modelId;
-      pendingSwitch = `Next turn: ${desiredLabel}`;
-    }
-  }
-
   const displayModel = modelLabel
     ? [modelLabel, sourceLabel, effortLabel, historical ? "historical" : null]
         .filter(Boolean)
@@ -251,7 +217,6 @@ export function resolveBriefModelFact({
     modelLabel,
     sourceLabel,
     effortLabel,
-    pendingSwitch,
     historical,
   };
 }
@@ -646,7 +611,6 @@ export function resolveBriefLiveFacts({
   const liveStatusRows: SessionBriefDetailRow[] = [
     { label: "Model", value: model.displayModel ?? "not reported", mono: true },
     ...(model.effortLabel ? [{ label: "Reasoning effort", value: model.effortLabel }] : []),
-    ...(model.pendingSwitch ? [{ label: "Model switch", value: model.pendingSwitch }] : []),
     ...(queueLabel ? [{ label: "Queue", value: queueLabel }] : []),
     ...(waitingRequestsLabel ? [{ label: "Waiting on you", value: waitingRequestsLabel }] : []),
     ...(compactionLabel ? [{ label: "Compaction", value: compactionLabel }] : []),

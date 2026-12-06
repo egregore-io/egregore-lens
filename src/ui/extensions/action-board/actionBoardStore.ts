@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { LENS_ACTION_ITEMS_REFRESH_EVENT } from "@/lib/protocol";
 import type {
   ProjectActionItemsReadStatus,
+  ProjectActionItemsReadWitness,
   ProjectDecisionsOwner,
   ProjectDecisionsSnapshot,
 } from "@/ports";
@@ -302,6 +303,22 @@ let backendChangeSubscribers = 0;
 let itemSubscribers = 0;
 let readFailure: string | null = null;
 const readStatusListeners = new Set<() => void>();
+let itemReadWitness: ProjectActionItemsReadWitness | null = null;
+
+export function readActionBoardItemReadWitness(): ProjectActionItemsReadWitness | null {
+  return readFailure === null && itemReadWitness?.visit === currentActionItemsVisit()
+    ? itemReadWitness : null;
+}
+
+export function subscribeActionBoardItemReadWitness(listener: () => void): () => void {
+  readStatusListeners.add(listener);
+  const unsubscribe = subscribeActionBoardAuthoritativeRead(listener);
+  return () => {
+    readStatusListeners.delete(listener);
+    unsubscribe();
+  };
+}
+
 let authoritativeReadVersion = 0;
 const authoritativeReadListeners = new Set<() => void>();
 
@@ -348,16 +365,18 @@ async function runRefreshLoop(): Promise<void> {
 
 async function readBackendOnce(): Promise<void> {
   const owner = currentBoardOwner();
+  const visit = currentActionItemsVisit();
   const startedAtRevision = localRevision;
   const startedAtCache = cacheTextFingerprint(
     actionBoardStorage.readText(ITEMS_CACHE_KEY),
   );
   const { items: next, failure } = await loadBackendItems();
   // A list read by a runtime that was replaced meanwhile is not applied: read again from the current one.
-  if (currentBoardOwner() !== owner) {
+  if (currentBoardOwner() !== owner || currentActionItemsVisit() !== visit) {
     refreshRequested = true;
     return;
   }
+  if (failure !== null) itemReadWitness = null;
   setReadFailure(failure);
   if (pendingPersists > 0) {
     refreshAfterPersists = true;
@@ -373,8 +392,10 @@ async function readBackendOnce(): Promise<void> {
   }
   const cacheFailure = writeCachedItems(next);
   if (cacheFailure) {
+    itemReadWitness = null;
     setReadFailure(`local cache write failed: ${failureText(cacheFailure)}`);
-  } else if (failure === null) {
+  } else if (failure === null && owner) {
+    itemReadWitness = { visit, items: readCachedItems() };
     noteAuthoritativeRead();
   }
 }

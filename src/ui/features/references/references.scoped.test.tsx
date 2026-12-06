@@ -309,3 +309,47 @@ it("styles every peer colour over the default peer tint (T-1057)", () => {
     expect(css.indexOf(rule)).toBeGreaterThan(fallback);
   }
 });
+
+it("keeps peer chip and peek node text readable on Paper and Obsidian, bright hues included (T-1057)", () => {
+  const css = readFileSync(resolve(__dirname, "./chips/chips.css"), "utf8");
+  const tokens = readFileSync(resolve(__dirname, "../../design/foundations/tokens.css"), "utf8");
+
+  // Text never takes the peer hue: only fills, borders, the avatar ring and the badge edge do.
+  for (const declaration of css.match(/(?:^|[;{\s])(?:color|--refchip-ink)\s*:[^;]*;/g) ?? []) {
+    expect(declaration).not.toContain("--refchip-peer-c");
+  }
+
+  type Rgb = [number, number, number];
+  const hex = (value: string): Rgb => [1, 3, 5].map((i) => parseInt(value.slice(i, i + 2), 16)) as Rgb;
+  const mix = (a: Rgb, b: Rgb, share: number): Rgb => a.map((c, i) => c * share + b[i]! * (1 - share)) as Rgb;
+  const luminance = (rgb: Rgb) => {
+    const [r, g, b] = rgb.map((c) => { const s = c / 255; return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4; });
+    return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+  };
+  const contrast = (a: Rgb, b: Rgb) => {
+    const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+    return (hi! + 0.05) / (lo! + 0.05);
+  };
+  const token = (block: string, name: string) => {
+    const found = block.match(new RegExp(`--lens-${name}:\\s*(#[0-9a-f]{6})`, "i"));
+    if (!found) throw new Error(`token ${name} is not a plain hex in this block`);
+    return hex(found[1]!);
+  };
+  const light = tokens.slice(tokens.indexOf(':root[data-theme="light"] {'));
+  const themes = [
+    // Obsidian: white ink on the chip's strongest (hover/open) peer fill over the page.
+    { name: "obsidian", bg: token(tokens, "bg-primary"), ink: token(tokens, "text-primary"), badgeInk: token(tokens, "text-secondary"), fill: 0.2 },
+    // Paper: dark ink on its strongest (hover/open) peer fill over the page.
+    // Paper's text-secondary is color-mix(#f6f3ec 8%, #1a1916): its page with 8% weight.
+    { name: "paper", bg: token(light, "bg-primary"), ink: token(light, "text-primary"),
+      badgeInk: mix(token(light, "bg-primary"), token(light, "text-primary"), 0.08), fill: 0.17 },
+  ];
+  for (const theme of themes) {
+    for (const colour of PEER_COLOURS) {
+      const hue = token(tokens, `project-${colour}`);
+      // Chip label at hover/open (the strongest fill) and the peek's node badge (12% fill).
+      expect(contrast(theme.ink, mix(hue, theme.bg, theme.fill)), `${theme.name} ${colour} chip`).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(theme.badgeInk, mix(hue, theme.bg, 0.12)), `${theme.name} ${colour} badge`).toBeGreaterThanOrEqual(4.5);
+    }
+  }
+});

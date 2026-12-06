@@ -19,9 +19,10 @@ name ambiguous. The chip shows only the short name (T-1037), keeps the
 canonical `name@node` as its written text, accessible name and tooltip, and
 the hover peek shows the node. Each peer connection (node) has one stable
 colour from the project palette (T-1057, `peerColour`: a hash of the
-lower-cased node, `.local` ignored): the chip tint, the ring around its
-avatar and the peek's node badge use it, so every agent on one node shares
-it. Local agent chips get no colour and stay as they were. Click resolves
+lower-cased node, `.local` ignored): the chip's fill and border, the ring
+around its avatar and the edge of the peek's node badge use it, so every
+agent on one node shares it. The hue is never the text colour: chip and badge
+text keep their normal ink (at least 4.5:1 on Paper and Obsidian). Local agent chips get no colour and stay as they were. Click resolves
 the exact Gateway, agent and node again. Normal email
 addresses and URLs are not agent references. Project comment bodies can
 look up peers on the project's bound Gateway through the same agent

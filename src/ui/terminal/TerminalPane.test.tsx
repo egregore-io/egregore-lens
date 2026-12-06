@@ -247,6 +247,7 @@ describe("TerminalPane", () => {
 
       await act(async () => { ready(); });
       await waitFor(() => expect(operatorShellAttachmentId(target.endpointId, target.surfaceId)).toBeDefined());
+      expect(factory).toHaveBeenCalledWith(expect.any(HTMLElement), expect.objectContaining({ preventInitialFocus: true }));
       const focuses = () => terminalMockState.engines.reduce((sum, engine) => sum + engine.focus.mock.calls.length, 0);
       const shouldFocus = mode === "unchanged" || mode === "source unmounted";
       expect(focuses()).toBe(shouldFocus ? 1 : 0);

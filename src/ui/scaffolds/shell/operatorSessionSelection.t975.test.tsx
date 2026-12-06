@@ -75,3 +75,73 @@ it("only the selected chat drives the drawer, and switching away and back retire
   expect(layout.state.surfaces[shell]?.terminalBinding?.endpoint.endpointId).toBe(`local-session-shell:${first}`);
   expect(layout.state.activeSurfaceId).toBe(a);
 });
+
+it("follows the main chat when its exact Brief receives focus, but does not let an inspector or background chat take ownership", () => {
+  installLensRuntime(createTestRuntime());
+  const owner = (id: string) => ({
+    kind: "linked" as const, gatewayUrl: "http://localhost:1", agentId: `agent-${id}`, sessionId: id,
+  });
+  const a = operatorSessionShellKey(owner("a"))!;
+  const b = operatorSessionShellKey(owner("b"))!;
+  const c = operatorSessionShellKey(owner("c"))!;
+  let layout!: LayoutPort;
+  let mainId: string, chatRight: string;
+  function Chat({ sessionKey }: { sessionKey: string }) {
+    useOperatorShellSelection(sessionKey);
+    return null;
+  }
+  function Capture() {
+    layout = useLayoutPort();
+    const id = layout.state.regions.main.activeSurfaceId!;
+    return <>
+      <SurfaceFrameContext.Provider value={{ key: id, placement: "main", underAppHeader: false }}>
+        <Chat sessionKey={layout.state.surfaces[id]?.params?.sessionId === "b" ? b : a} />
+      </SurfaceFrameContext.Provider>
+      {chatRight && <SurfaceFrameContext.Provider value={{ key: chatRight, placement: "rail", underAppHeader: false }}>
+        <Chat sessionKey={c} />
+      </SurfaceFrameContext.Provider>}
+    </>;
+  }
+  render(<WorkbenchEngineProvider><LayoutStoreProvider ephemeral><Capture /></LayoutStoreProvider></WorkbenchEngineProvider>);
+  const setMain = (id: string) => {
+    mainId = layout.convertSurface(mainId, {
+      kind: "extension", title: id, regionAffinity: "main", presentation: "chat",
+      extensionId: "lens.nexus", extensionSurfaceId: "nexus-conversation", params: owner(id),
+    });
+    layout.focusSurface(mainId);
+  };
+  const openBrief = (id: string, params = owner(id)) => layout.openSurface({
+    kind: "extension", title: `Brief ${id}`, regionAffinity: "right", presentation: "inspector",
+    extensionId: "lens.nexus", extensionSurfaceId: "nexus-agent-brief", params,
+  });
+  const shownEndpoint = () => layout.getState!().surfaces[layout.getState!().regions.bottom.activeSurfaceId ?? ""]
+    ?.terminalBinding?.endpoint.endpointId;
+  act(() => {
+    mainId = layout.state.regions.main.activeSurfaceId!;
+    setMain("a");
+  });
+  const previous = selectedOperatorShellSession(layout);
+  expect(previous?.sessionKey).toBe(a);
+  act(() => {
+    markOperatorSessionShellStarted(layout, { sessionKey: a });
+    markOperatorSessionShellStarted(layout, { sessionKey: b });
+    openOperatorShellDrawer(layout, { sessionKey: a });
+  });
+  expect(shownEndpoint()).toBe(`local-session-shell:${a}`);
+  act(() => {
+    setMain("b");
+    openBrief("b", { ...owner("b"), gatewayUrl: "http://elsewhere:1" });
+  });
+  expect(selectedOperatorShellSession(layout)).toBeUndefined();
+  expect(shownEndpoint()).toBe(`local-session-shell:${a}`);
+  act(() => { openBrief("b"); });
+  expect(layout.state.activeRegionId).toBe("right");
+  expect(selectedOperatorShellSession(layout)?.sessionKey).toBe(b);
+  expect(selectedOperatorShellSession(layout)).not.toBe(previous);
+  expect(shownEndpoint()).toBe(`local-session-shell:${b}`);
+
+  act(() => {
+    chatRight = layout.openSurface({ kind: "logs", title: "Independent right chat test seat", regionAffinity: "right" });
+  });
+  expect(selectedOperatorShellSession(layout)?.sessionKey).toBe(c);
+});

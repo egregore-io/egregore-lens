@@ -4,6 +4,7 @@ import { useLayoutPortOptional } from "@/stores/workbench/layout";
 import { toast } from "@/stores/toasts";
 import type { OperatorSessionIdentity } from "@/ui/workbench/contracts/types";
 import { useSurfaceFrameKey } from "@/ui/workbench/frame/surfaceHeader";
+import type { WorkbenchLayoutState } from "@/ui/workbench/protocol";
 import { syncOperatorShellDrawer } from "./openFloatingShell";
 
 export function operatorSessionShellKey(identity: OperatorSessionIdentity | undefined): string | null {
@@ -18,6 +19,22 @@ type Selection = Readonly<{ frame: string; sessionKey: string | null }>;
 const selected = new WeakMap<NonNullable<LayoutPort["getState"]>, Selection>();
 type ShellOpener = { sessionKey: string; open(): Promise<void> };
 const shellOpeners = new WeakMap<NonNullable<LayoutPort["getState"]>, Map<string, ShellOpener>>();
+
+/** Opening a main agent lane also focuses its paired right-hand inspector.
+ * That exact inspector still represents the main chat, not a second session. */
+function isPairedInspector(state: WorkbenchLayoutState, frame: string, sessionKey: string | null) {
+  if (!sessionKey || state.activeRegionId !== "right" || state.regions.main.activeSurfaceId !== frame) return false;
+  const inspector = state.activeSurfaceId ? state.surfaces[state.activeSurfaceId] : undefined;
+  const source = state.surfaces[frame];
+  const params = inspector?.params;
+  if (inspector?.presentation !== "inspector" || !source?.extensionId || source.extensionId !== inspector.extensionId ||
+      typeof params?.gatewayUrl !== "string" || typeof params.agentId !== "string" ||
+      typeof params.sessionId !== "string") return false;
+  return operatorSessionShellKey({
+    kind: "linked", gatewayUrl: params.gatewayUrl, agentId: params.agentId, sessionId: params.sessionId,
+    ...(typeof params.node === "string" ? { node: params.node } : {}),
+  }) === sessionKey;
+}
 
 /** Header slots use the same exact chat contract and folder proof as Run. */
 export function useOperatorShellOpener(frame: string | null | undefined, opener: ShellOpener | null) {
@@ -42,7 +59,8 @@ export function selectedOperatorShellSession(layout: LayoutPort): Selection | un
   const selection = selected.get(layout.getState);
   const state = layout.getState();
   return selection && state.surfaces[selection.frame] &&
-    (state.activeSurfaceId === selection.frame || state.activeRegionId === "bottom")
+    (state.activeSurfaceId === selection.frame || state.activeRegionId === "bottom" ||
+      isPairedInspector(state, selection.frame, selection.sessionKey))
     ? selection
     : undefined;
 }
@@ -67,6 +85,7 @@ export function useOperatorShellSelection(sessionKey: string | null) {
     const state = layout?.getState?.();
     if (!layout || !frame || !state?.surfaces[frame]) return;
     if (state.activeSurfaceId === frame ||
+        isPairedInspector(state, frame, sessionKey) ||
         (state.activeRegionId === "bottom" && selectedOperatorShellSession(layout)?.frame === frame)) {
       selectOperatorShellSession(layout, frame, sessionKey);
     }

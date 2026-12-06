@@ -186,7 +186,9 @@ runtime session ID, namespaced by its source (Gateway, node and agent when
 linked), never by the project folder or chat pane. The drawer shows that
 session ID on hover. Switching sessions switches the drawer's Shell view;
 it does not start a Shell for the new session, write to or stop the previous
-Shell, or add a tab. Run never spawns a command-only
+Shell, or add a tab. A focused Brief for the exact main chat does not
+replace that chat as the drawer's owner; a focused right-rail chat can.
+Run never spawns a command-only
 terminal or targets the agent's terminal, the Gateway, or a foreground PTY job.
 
 - Explicit Shell and Run ask the current trusted workbench document's native host

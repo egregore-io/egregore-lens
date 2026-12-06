@@ -1038,15 +1038,54 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
       expect(current().layout.state.regions.right.activeSurfaceId).toBe(boardId);
       expect(surfaceIdsInTree(current().layout.state.regions.right.tree)).toContain(boardId);
 
-      // Switching projects via ActionBoardRail keeps the docked right-rail Action Board in the rail
-      // and clears stale track params from the previous project.
-      const rail = screen.getByTestId("action-board-rail");
-      fireEvent.click(within(rail).getByRole("button", { name: "Alpha" }));
+      // In-pane updates inside the docked right-rail Action Board stay in the rail without pulling main away.
+      const rightRegion = document.querySelector('[data-region="right"]') as HTMLElement;
+      expect(rightRegion).toBeTruthy();
+      const allTasksTab = await within(rightRegion).findByRole("tab", { name: "All tasks" });
+      fireEvent.click(allTasksTab);
 
       expect(current().layout.state.regions.main.activeSurfaceId).toBe(dashboardId);
       expect(current().layout.state.regions.right.mode).toBe("open");
       expect(current().layout.state.regions.right.activeSurfaceId).toBe(boardId);
       expect(current().layout.state.surfaces[boardId!]?.regionAffinity).toBe("right");
+      expect(current().layout.state.surfaces[boardId!]?.params).toMatchObject({
+        filter: "all",
+        project: "Beta",
+        projectId: "p-beta",
+        q: "",
+        track: "all",
+        view: "list",
+      });
+
+      // Back restores Action Board to center with its recorded history params and zero rail duplicates.
+      await act(async () => {
+        current().navigation.back();
+      });
+      expect(current().layout.state.regions.main.activeSurfaceId).toBe(boardId);
+      expect(current().layout.state.surfaces[boardId!]?.regionAffinity).toBe("main");
+      expect(current().layout.state.surfaces[boardId!]?.params).toMatchObject({
+        project: "Beta",
+        projectId: "p-beta",
+        track: "overview",
+        view: "list",
+      });
+      expect(surfaceIdsInTree(current().layout.state.regions.right.tree)).not.toContain(boardId);
+
+      // Re-dock in the right rail on Beta (track="overview"), then switch projects via ActionBoardRail
+      // (the sole global Action Board project switcher after C-094 retired ActionBoardProjectsView):
+      // switching to Alpha clears stale track params (params.track === undefined) with zero rail duplicates,
+      // and Back restores Beta with track="overview".
+      await act(async () => {
+        current().layout.moveSurface(boardId!, "right");
+      });
+      expect(current().layout.state.regions.right.activeSurfaceId).toBe(boardId);
+
+      const rail = screen.getByTestId("action-board-rail");
+      fireEvent.click(within(rail).getByRole("button", { name: "Alpha" }));
+
+      expect(current().layout.state.regions.main.activeSurfaceId).toBe(boardId);
+      expect(current().layout.state.surfaces[boardId!]?.regionAffinity).toBe("main");
+      expect(surfaceIdsInTree(current().layout.state.regions.right.tree)).not.toContain(boardId);
       expect(current().layout.state.surfaces[boardId!]?.params).toMatchObject({
         filter: "all",
         project: "Alpha",
@@ -1056,7 +1095,6 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
       });
       expect(current().layout.state.surfaces[boardId!]?.params?.track).toBeUndefined();
 
-      // Back restores Action Board to center with its recorded history params and zero rail duplicates.
       await act(async () => {
         current().navigation.back();
       });

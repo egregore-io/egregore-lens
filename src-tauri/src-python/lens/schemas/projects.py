@@ -1288,6 +1288,22 @@ class ProjectRuntimeLinkReceipt(BaseModel):
     source: str
     targetId: str
     role: str
+
+
+class RelinkProjectRuntimeLinkArgs(BaseModel):
+    """Update a runtime link's target_id in place when a linked agent relaunched."""
+
+    project_id: str
+    link_id: str
+    expected_target_id: str
+    new_target_id: str
+
+
+class RelinkProjectRuntimeLinkResult(BaseModel):
+    """Result of an in-place runtime link target update."""
+
+    updated: bool
+    link: ProjectRuntimeLink | None = None
     createdAt: int
     updatedAt: int
 

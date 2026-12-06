@@ -115,7 +115,7 @@ describe("Nexus comment delivery", () => {
   it.each([
     ["Nexus is not connected", { status: { configured: true, connected: false } }, link()],
     ["Linked on another Gateway", {}, link({ source: "http://127.0.0.1:9999" })],
-    ["Not on this Gateway", {}, link({ target_id: "a_gone" })],
+    ["Not on this Gateway", {}, link({ target_id: "a_gone", metadata: { label: "gone" } })],
     ["Unresolved source — relink required", {}, link({ source: null as unknown as string })],
     ["Only linked agents receive comments", {}, link({ kind: "nexus-thread", target_id: "ops" })],
   ])("refuses before sending: %s", async (reason, overrides, target) => {
@@ -125,6 +125,57 @@ describe("Nexus comment delivery", () => {
     );
     expect(result).toEqual({ status: "refused", reason });
     expect(dms).toEqual([]);
+  });
+
+  it("resolves a stale relaunched agentId to the live local member by name at send time (T-1073)", async () => {
+    const { result, dms } = await deliver(
+      connected({ dm_agent: { status: "accepted", messageId: "m_relaunch", reason: "" } }),
+      link({ target_id: "a_trisha_retired", metadata: { label: "trisha" } }),
+    );
+    expect(result).toEqual({ status: "accepted", messageId: "m_relaunch" });
+    expect(dms).toEqual([
+      [
+        "dm_agent",
+        {
+          agentId: "a_trisha",
+          name: "trisha",
+          message: MESSAGE,
+          idempotencyKey: "lens-comment:snap-1",
+          expectedGatewayUrl: GATEWAY,
+        },
+      ],
+    ]);
+  });
+
+  it("refuses ambiguous same-name local agents and never falls back to a remote peer (T-1073)", async () => {
+    const ambiguous = await deliver(
+      connected({
+        members: {
+          members: [
+            { agentId: "a_n1", name: "neon", sessionId: "s1", agent: "codex", role: null, presence: "online", currentWork: null },
+            { agentId: "a_n2", name: "neon", sessionId: "s2", agent: "codex", role: null, presence: "online", currentWork: null },
+          ],
+        },
+        dm_agent: { status: "accepted", messageId: "m_x", reason: "" },
+      }),
+      link({ target_id: "a_neon_old", metadata: { label: "neon" } }),
+    );
+    expect(ambiguous.result).toEqual({ status: "refused", reason: "More than one agent named neon on this Gateway" });
+    expect(ambiguous.dms).toEqual([]);
+
+    const remoteOnly = await deliver(
+      connected({
+        members: {
+          members: [
+            { agentId: "a_neon_peer", name: "neon", sessionId: "s_p", agent: "codex", role: null, presence: "online", currentWork: null, remote: true, node: "workbench" },
+          ],
+        },
+        dm_agent: { status: "accepted", messageId: "m_x", reason: "" },
+      }),
+      link({ target_id: "a_neon_old", metadata: { label: "neon" } }),
+    );
+    expect(remoteOnly.result).toEqual({ status: "refused", reason: "Not on this Gateway" });
+    expect(remoteOnly.dms).toEqual([]);
   });
 
   it("passes on the backend's refusal and its unknown outcome in its own words", async () => {

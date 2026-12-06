@@ -267,6 +267,54 @@ function isNexusLinkKind(kind: string): boolean {
   return kind === NEXUS_AGENT_LINK_KIND || kind === NEXUS_THREAD_LINK_KIND;
 }
 
+function storedLinkAgentName(link: ProjectIntegrationRuntimeLink): string | null {
+  const raw = link.metadata?.label;
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === link.target_id || trimmed === link.kind || trimmed.includes("@")) {
+    return null;
+  }
+  return trimmed;
+}
+
+/**
+ * Resolve a local `nexus-agent` link against the connected Gateway's live roster:
+ * 1. Exact `agentId` match (strictly local, never remote peers).
+ * 2. If that `agentId` is gone (e.g. agent relaunched under a new id), uniquely
+ *    match by stored agent name among live local non-human members on the SAME
+ *    Gateway. Ambiguous same-name local agents fail closed.
+ */
+function resolveLocalAgentMember(
+  link: ProjectIntegrationRuntimeLink,
+  members: readonly NexusMember[],
+): { member: NexusMember } | { unavailable: string } {
+  // Persisted project links cannot carry a peer node, so keep link binding
+  // strictly local-only (never bind a local link to a remote agent).
+  const localMembers = visibleMembers(members).filter((member) => !isRemoteMember(member));
+  const byId = localMembers.filter((member) => member.agentId === link.target_id);
+  if (byId.length === 1) return { member: byId[0]! };
+  if (byId.length > 1) {
+    return { unavailable: "More than one session; open it from Nexus" };
+  }
+  const name = storedLinkAgentName(link);
+  if (!name) return { unavailable: "Not on this Gateway" };
+  const candidates = localMembers.filter(
+    (member) => !isHumanMember(member) && typeof member.agentId === "string" && member.agentId.trim().length > 0,
+  );
+  const exactName = candidates.filter((member) => member.name.trim() === name);
+  if (exactName.length === 1) return { member: exactName[0]! };
+  if (exactName.length > 1) {
+    return { unavailable: `More than one agent named ${name} on this Gateway` };
+  }
+  const lower = name.toLowerCase();
+  const foldedName = candidates.filter((member) => member.name.trim().toLowerCase() === lower);
+  if (foldedName.length === 1) return { member: foldedName[0]! };
+  if (foldedName.length > 1) {
+    return { unavailable: `More than one agent named ${name} on this Gateway` };
+  }
+  return { unavailable: "Not on this Gateway" };
+}
+
 /** Resolves one link against the store's CURRENT connected Gateway. */
 export function resolveNexusLink(
   link: ProjectIntegrationRuntimeLink,
@@ -285,16 +333,11 @@ export function resolveNexusLink(
     return { state: "unavailable", reason: "Linked on another Gateway" };
   }
   if (link.kind === NEXUS_AGENT_LINK_KIND) {
-    // Persisted project links cannot carry a peer node, so keep link binding
-    // strictly local-only (never bind a local link to a remote agent).
-    const matches = visibleMembers(snapshot.members).filter(
-      (member) => !isRemoteMember(member) && member.agentId === link.target_id,
-    );
-    if (matches.length === 0) return { state: "unavailable", reason: "Not on this Gateway" };
-    if (matches.length > 1) {
-      return { state: "unavailable", reason: "More than one session; open it from Nexus" };
+    const resolved = resolveLocalAgentMember(link, snapshot.members);
+    if ("unavailable" in resolved) {
+      return { state: "unavailable", reason: resolved.unavailable };
     }
-    const member = matches[0]!;
+    const member = resolved.member;
     if (!member.sessionId?.trim() || !member.name.trim()) {
       return { state: "unavailable", reason: "No current session" };
     }
@@ -623,10 +666,10 @@ function deliveryRefused(reason: string): ProjectCommentDeliveryResult {
 }
 
 /**
- * The agent a comment goes to: the link's exact agentId in the roster of
- * the link's own connected Gateway (any presence: the bus holds a DM for an
- * offline agent). Names are labels only and never matched. Returns the
- * member, or the refusal in the Fleet's own words.
+ * The agent a comment goes to: the link's live local agent on the link's own
+ * connected Gateway (any presence: the bus holds a DM for an offline agent).
+ * Matches exact `agentId` first, then falls back to unique live local agent
+ * name on the same Gateway when an agent relaunched under a new id.
  */
 function commentRecipient(
   link: ProjectIntegrationRuntimeLink,
@@ -638,26 +681,27 @@ function commentRecipient(
   const gatewayUrl = status?.connected ? status.gatewayUrl : null;
   if (typeof gatewayUrl !== "string" || gatewayUrl.length === 0) return { refused: "Nexus is not connected" };
   if (link.source !== gatewayUrl) return { refused: "Linked on another Gateway" };
-  const matches = visibleMembers(snapshot.members).filter(
-    (member) => !isRemoteMember(member) && member.agentId === link.target_id,
-  );
-  if (matches.length === 0) return { refused: "Not on this Gateway" };
-  return { member: matches[0]! };
+  const resolved = resolveLocalAgentMember(link, snapshot.members);
+  if ("unavailable" in resolved) return { refused: resolved.unavailable };
+  if (!resolved.member.agentId?.trim()) return { refused: "Not on this Gateway" };
+  return { member: resolved.member };
 }
 
 /**
- * One comment delivery (C35/C40): resolve the link against the store (one
- * refresh when it does not resolve yet), then the operator's DM through the
- * backend. The backend's typed outcome passes through; a throw or an
- * unreadable answer may have sent, so it is `unknown`, never a receipt.
+ * One comment delivery (C35/C40): resolve the link against the store to the
+ * agent's LIVE `agentId` (one refresh when it does not resolve yet, or once
+ * if the backend refuses a stale id right after a relaunch), then send the
+ * operator's DM through the backend.
  */
 export async function sendProjectNexusComment(
   ui: ProjectNexusUi,
   input: ProjectCommentDeliveryInput,
 ): Promise<ProjectCommentDeliveryResult> {
   if (!ui.sendAgentDm) return deliveryRefused("This Nexus build cannot send comments");
+  let refreshed = false;
   let resolved = commentRecipient(input.link, ui.store.getSnapshot());
   if ("refused" in resolved && input.link.kind === NEXUS_AGENT_LINK_KIND && input.link.source) {
+    refreshed = true;
     try {
       await ui.store.refresh();
     } catch {
@@ -666,19 +710,34 @@ export async function sendProjectNexusComment(
     resolved = commentRecipient(input.link, ui.store.getSnapshot());
   }
   if ("refused" in resolved) return deliveryRefused(resolved.refused);
-  let raw: unknown;
-  try {
-    raw = await ui.sendAgentDm({
-      agentId: input.link.target_id,
-      name: resolved.member.name,
-      message: input.message,
-      idempotencyKey: input.idempotencyKey,
-      gatewayUrl: input.link.source!,
-    });
-  } catch {
-    return { status: "unknown", reason: DM_LOST };
+  const dispatch = async (member: NexusMember): Promise<ProjectCommentDeliveryResult> => {
+    let raw: unknown;
+    try {
+      raw = await ui.sendAgentDm!({
+        agentId: member.agentId!,
+        name: member.name,
+        message: input.message,
+        idempotencyKey: input.idempotencyKey,
+        gatewayUrl: input.link.source!,
+      });
+    } catch {
+      return { status: "unknown", reason: DM_LOST };
+    }
+    return readNexusCommentReceipt(raw);
+  };
+  const first = await dispatch(resolved.member);
+  if (first.status === "refused" && !refreshed) {
+    try {
+      await ui.store.refresh();
+    } catch {
+      return first;
+    }
+    const next = commentRecipient(input.link, ui.store.getSnapshot());
+    if (!("refused" in next) && next.member.agentId && next.member.agentId !== resolved.member.agentId) {
+      return dispatch(next.member);
+    }
   }
-  return readNexusCommentReceipt(raw);
+  return first;
 }
 
 function readNexusCommentReceipt(raw: unknown): ProjectCommentDeliveryResult {
@@ -731,30 +790,86 @@ function nexusFileOwnerAgents(snapshot: NexusSnapshot): readonly ProjectFileOwne
   return Array.from(unique.values()).filter((row): row is ProjectFileOwnerAgent => row !== null);
 }
 
+function resolveFileOwnerRosterRow(
+  snapshot: NexusSnapshot,
+  input: ProjectFileOwnerDeliveryInput,
+): ProjectFileOwnerAgent | null {
+  const rows = nexusFileOwnerAgents(snapshot);
+  const exact = rows.find(
+    (agent) =>
+      agent.gatewayUrl === input.gatewayUrl &&
+      agent.agentId === input.agentId &&
+      agent.node === input.node,
+  );
+  if (exact) return exact;
+  if (input.node !== null) return null;
+  const label = input.label?.replace(/^@/, "").trim();
+  if (!label || label.includes("@")) return null;
+  const localSameGateway = rows.filter(
+    (agent) => agent.gatewayUrl === input.gatewayUrl && agent.node === null,
+  );
+  const exactLabel = localSameGateway.filter((agent) => agent.label === label);
+  if (exactLabel.length === 1) return exactLabel[0]!;
+  if (exactLabel.length > 1) return null;
+  const lower = label.toLowerCase();
+  const folded = localSameGateway.filter((agent) => agent.label.toLowerCase() === lower);
+  return folded.length === 1 ? folded[0]! : null;
+}
+
 async function sendNexusFileOwnerComment(
   ui: ProjectNexusUi,
   input: ProjectFileOwnerDeliveryInput,
 ): Promise<ProjectCommentDeliveryResult> {
   if (!ui.sendAgentDm) return deliveryRefused("This Nexus build cannot send comments");
-  const snapshot = ui.store.getSnapshot();
+  let snapshot = ui.store.getSnapshot();
   if (snapshot.status?.writeAuthenticated !== true) {
     return deliveryRefused("Nexus is not connected for sending.");
   }
-  const row = nexusFileOwnerAgents(snapshot).find((agent) => agent.gatewayUrl === input.gatewayUrl &&
-    agent.agentId === input.agentId && agent.node === input.node);
-  if (!row) return deliveryRefused("The file owner is no longer available on this Gateway.");
-  try {
-    return readNexusCommentReceipt(await ui.sendAgentDm({
-      agentId: row.agentId,
-      name: row.label,
-      ...(row.node ? { node: row.node } : {}),
-      message: input.message,
-      idempotencyKey: input.idempotencyKey,
-      gatewayUrl: row.gatewayUrl,
-    }));
-  } catch {
-    return { status: "unknown", reason: DM_LOST };
+  let refreshed = false;
+  let row = resolveFileOwnerRosterRow(snapshot, input);
+  if (!row) {
+    refreshed = true;
+    try {
+      await ui.store.refresh();
+    } catch {
+      // Re-read below decides with whatever snapshot is available.
+    }
+    snapshot = ui.store.getSnapshot();
+    if (snapshot.status?.writeAuthenticated !== true) {
+      return deliveryRefused("Nexus is not connected for sending.");
+    }
+    row = resolveFileOwnerRosterRow(snapshot, input);
   }
+  if (!row) return deliveryRefused("The file owner is no longer available on this Gateway.");
+  const dispatch = async (target: ProjectFileOwnerAgent): Promise<ProjectCommentDeliveryResult> => {
+    try {
+      return readNexusCommentReceipt(await ui.sendAgentDm!({
+        agentId: target.agentId,
+        name: target.label,
+        ...(target.node ? { node: target.node } : {}),
+        message: input.message,
+        idempotencyKey: input.idempotencyKey,
+        gatewayUrl: target.gatewayUrl,
+      }));
+    } catch {
+      return { status: "unknown", reason: DM_LOST };
+    }
+  };
+  const first = await dispatch(row);
+  if (first.status === "refused" && !refreshed) {
+    try {
+      await ui.store.refresh();
+    } catch {
+      return first;
+    }
+    const nextSnapshot = ui.store.getSnapshot();
+    if (nextSnapshot.status?.writeAuthenticated !== true) return first;
+    const next = resolveFileOwnerRosterRow(nextSnapshot, input);
+    if (next && next.agentId !== row.agentId) {
+      return dispatch(next);
+    }
+  }
+  return first;
 }
 
 function normalizeOperatorName(raw: unknown): string | null {

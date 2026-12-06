@@ -173,9 +173,13 @@ export function useProjectCommentDelivery({
     };
   }, [signature]);
 
-  const targets = useMemo<CommentDeliveryTarget[]>(() => {
+  const { targets, staleRelinks } = useMemo<{
+    targets: CommentDeliveryTarget[];
+    staleRelinks: Array<{ projectId: string; linkId: string; oldTargetId: string; newTargetId: string }>;
+  }>(() => {
     const rowsByProvider = new Map<Provider, readonly ProjectFleetLinkRow[]>();
-    return owned.map(({ link, provider }) => {
+    const relinks: Array<{ projectId: string; linkId: string; oldTargetId: string; newTargetId: string }> = [];
+    const nextTargets = owned.map(({ link, provider }) => {
       if (!rowsByProvider.has(provider)) {
         rowsByProvider.set(
           provider,
@@ -190,6 +194,18 @@ export function useProjectCommentDelivery({
         ?? agentDisplayName(link.metadata?.label, link.target_id, link.kind) ?? "Agent";
       const state: CommentDeliveryTarget["state"] =
         row?.state === "online" || row?.state === "offline" || row?.state === "unresolved" ? row.state : "unavailable";
+      if (
+        row?.agentId &&
+        row.agentId !== link.target_id &&
+        (row.state === "online" || row.state === "offline")
+      ) {
+        relinks.push({
+          projectId: link.project_id,
+          linkId: link.id,
+          oldTargetId: link.target_id,
+          newTargetId: row.agentId,
+        });
+      }
       return {
         linkId: link.id,
         label,
@@ -202,9 +218,24 @@ export function useProjectCommentDelivery({
         state,
       };
     });
+    return { targets: nextTargets, staleRelinks: relinks };
     // epoch: provider notifications and settled refreshes re-read names.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [owned, epoch]);
+
+  const attemptedRelinks = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const relink = runtime?.projects?.relinkRuntimeLink;
+    if (typeof relink !== "function" || !staleRelinks.length) return;
+    for (const item of staleRelinks) {
+      const key = `${item.projectId}\u0000${item.linkId}\u0000${item.oldTargetId}\u0000${item.newTargetId}`;
+      if (attemptedRelinks.current.has(key)) continue;
+      attemptedRelinks.current.add(key);
+      void Promise.resolve()
+        .then(() => relink(item.projectId, item.linkId, item.oldTargetId, item.newTargetId))
+        .catch(() => undefined);
+    }
+  }, [runtime, staleRelinks]);
 
   const send = useCallback(
     async (

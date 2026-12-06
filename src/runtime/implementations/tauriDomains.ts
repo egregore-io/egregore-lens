@@ -2989,6 +2989,19 @@ export async function removeScopedProjectRuntimeLink(
   );
 }
 
+/** Heal a runtime link's target_id in place when a linked agent relaunched under a new id. */
+export async function relinkProjectRuntimeLink(
+  project_id: string,
+  link_id: string,
+  expected_target_id: string,
+  new_target_id: string,
+): Promise<{ updated: boolean; link: ProjectRuntimeLink | null }> {
+  return invokeBackend<{ updated: boolean; link: ProjectRuntimeLink | null }>(
+    "projects.relink_project_runtime_link",
+    { project_id, link_id, expected_target_id, new_target_id },
+  );
+}
+
 // Project manager designation (C41). Arguments are rebuilt from the known
 // fields only, so extra properties never reach the backend.
 

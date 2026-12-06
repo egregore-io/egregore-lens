@@ -135,6 +135,7 @@ export interface LensProjectsRuntime {
   removeRuntimeLink: typeof Domain.removeProjectRuntimeLink;
   addScopedRuntimeLink: typeof Domain.addScopedProjectRuntimeLink;
   removeScopedRuntimeLink: typeof Domain.removeScopedProjectRuntimeLink;
+  relinkRuntimeLink?: typeof Domain.relinkProjectRuntimeLink;
   /** Project manager designation (C41): trusted Projects host only. */
   getManager: typeof Domain.getProjectManager;
   initialiseManager: typeof Domain.initialiseProjectManager;

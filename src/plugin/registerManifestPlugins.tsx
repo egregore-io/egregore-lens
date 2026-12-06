@@ -2809,7 +2809,7 @@ function makeLazyFileOwnerDelivery(
       let request: ProjectFileOwnerDeliveryInput;
       try {
         const endpoint = readFileOwnerEndpoint(input);
-        const { message, idempotencyKey } = input;
+        const { message, idempotencyKey, label } = input;
         if (!endpoint) return deliveryOutcome("refused", "The file owner's address is invalid.");
         if (typeof message !== "string" || !message.trim() || message.length > COMMENT_MESSAGE_MAX) {
           return deliveryOutcome("refused", "The message is empty or too long.");
@@ -2817,14 +2817,42 @@ function makeLazyFileOwnerDelivery(
         if (typeof idempotencyKey !== "string" || !COMMENT_KEY.test(idempotencyKey)) {
           return deliveryOutcome("refused", "The delivery key is not valid.");
         }
-        request = Object.freeze({ ...endpoint, message, idempotencyKey });
+        const cleanLabel = fileOwnerText(label, 120) ? label : undefined;
+        request = Object.freeze({
+          ...endpoint,
+          ...(cleanLabel ? { label: cleanLabel } : {}),
+          message,
+          idempotencyKey,
+        });
       } catch {
         return deliveryOutcome("refused", "The delivery request could not be read.");
       }
       const captured = capture();
-      const endpointKey = fileOwnerEndpointKey(request);
-      if (!captured || !read(captured).some((row) => fileOwnerEndpointKey(row) === endpointKey)) {
+      if (!captured) {
         return deliveryOutcome("refused", `The file owner is no longer available on ${name}.`);
+      }
+      const endpointKey = fileOwnerEndpointKey(request);
+      const matchesRoster = (rows: readonly ProjectFileOwnerAgent[]): boolean => {
+        if (rows.some((row) => fileOwnerEndpointKey(row) === endpointKey)) return true;
+        if (request.node !== null || !request.label || request.label.includes("@")) return false;
+        const localSameGateway = rows.filter(
+          (row) => row.gatewayUrl === request.gatewayUrl && row.node === null,
+        );
+        const exactName = localSameGateway.filter((row) => row.label === request.label);
+        if (exactName.length === 1) return true;
+        if (exactName.length > 1) return false;
+        const lower = request.label.toLowerCase();
+        return localSameGateway.filter((row) => row.label.toLowerCase() === lower).length === 1;
+      };
+      if (!matchesRoster(read(captured))) {
+        try {
+          await captured.source.refresh();
+        } catch {
+          // Re-read below decides with whatever snapshot is available.
+        }
+        if (!captured.live() || !matchesRoster(read(captured))) {
+          return deliveryOutcome("refused", `The file owner is no longer available on ${name}.`);
+        }
       }
       let send: ProjectFileOwnerDeliverySource["send"];
       try {

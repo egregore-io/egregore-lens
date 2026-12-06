@@ -915,12 +915,10 @@ describe("T-614 project rail channel deletion with confirmation", () => {
 
       await screen.findByText("Framed original message");
       expect(screen.getByPlaceholderText("Message # sprint-sync…")).toBeTruthy();
-      expect(screen.getByRole("button", { name: "Members (1)" })).toBeTruthy();
-
-      // Open Add members dialog on A before deleting A & recreating B.
-      const membersBtn = screen.getByRole("button", { name: "Members (1)" });
-      fireEvent.pointerDown(membersBtn, { button: 0, ctrlKey: false });
-      fireEvent.click(membersBtn);
+      const moreBtn = screen.getByRole("button", { name: /^More for / });
+      fireEvent.keyDown(moreBtn, { key: "ArrowDown" });
+      const membersSub = await screen.findByRole("menuitem", { name: "Members" });
+      fireEvent.keyDown(membersSub, { key: "ArrowRight" });
       fireEvent.click(await screen.findByRole("menuitem", { name: "Add member" }));
       await screen.findByRole("dialog", { name: "Add members" });
 
@@ -936,6 +934,11 @@ describe("T-614 project rail channel deletion with confirmation", () => {
       // and retire the composer even though replacement B now owns #sprint-sync.
       await waitFor(() => expect(screen.queryByRole("dialog", { name: "Add members" })).toBeNull());
       expect(screen.queryByRole("button", { name: /^Members \(/ })).toBeNull();
+      const retiredMore = screen.queryByRole("button", { name: /^More for / });
+      if (retiredMore) {
+        fireEvent.keyDown(retiredMore, { key: "ArrowDown" });
+        expect(screen.queryByRole("menuitem", { name: "Members" })).toBeNull();
+      }
       expect(screen.queryByPlaceholderText("Message # sprint-sync…")).toBeNull();
 
       // Direct membership write carrying A's stale incarnation refuses at dispatch.

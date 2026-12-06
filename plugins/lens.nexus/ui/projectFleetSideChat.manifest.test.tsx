@@ -977,7 +977,7 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
           kind: "extension-surface",
           extensionId: "lens.action-board",
           extensionSurfaceId: "action-board",
-          params: { filter: "all", project: "", projectId: "", q: "", track: "overview", view: "projects" },
+          params: { filter: "all", project: "Alpha", projectId: "p-alpha", q: "", track: "overview", view: "list" },
         });
       });
       const boardId = current().layout.state.regions.main.activeSurfaceId;
@@ -996,11 +996,11 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
       expect(current().layout.state.regions.right.activeSurfaceId).toBe(boardId);
       expect(surfaceIdsInTree(current().layout.state.regions.right.tree)).toContain(boardId);
 
-      // Switching projects inside the docked right-rail Action Board stays in the rail and clears stale track params.
+      // Switching track inside the docked right-rail Action Board stays in the rail and updates params in place.
       const rightRegion = document.querySelector('[data-region="right"]') as HTMLElement;
       expect(rightRegion).toBeTruthy();
-      const openAlpha = await within(rightRegion).findByRole("button", { name: "Open project Alpha" });
-      fireEvent.click(openAlpha);
+      const allTasksTab = await within(rightRegion).findByRole("tab", { name: /^All tasks/ });
+      fireEvent.click(allTasksTab);
 
       expect(current().layout.state.regions.main.activeSurfaceId).toBe(dashboardId);
       expect(current().layout.state.regions.right.mode).toBe("open");
@@ -1011,9 +1011,9 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
         project: "Alpha",
         projectId: "p-alpha",
         q: "",
+        track: "all",
         view: "list",
       });
-      expect(current().layout.state.surfaces[boardId!]?.params?.track).toBeUndefined();
 
       // Back restores Action Board to center with its recorded history params and zero rail duplicates.
       await act(async () => {
@@ -1023,7 +1023,7 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
       expect(current().layout.state.surfaces[boardId!]?.regionAffinity).toBe("main");
       expect(current().layout.state.surfaces[boardId!]?.params).toMatchObject({
         track: "overview",
-        view: "projects",
+        view: "list",
       });
       expect(surfaceIdsInTree(current().layout.state.regions.right.tree)).not.toContain(boardId);
     } finally {

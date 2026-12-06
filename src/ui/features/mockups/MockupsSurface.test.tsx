@@ -361,7 +361,7 @@ describe("MockupsSurface (C47)", () => {
     const a = {
       id: "uuid-1040", ref: "T-1040", title: "Ticket A",
       egregoreProjectId: "p1", updatedAt: 50, metadata: { fromA: "old" },
-    } as PersistedActionItem;
+    } as unknown as PersistedActionItem;
     const b = { ...a, title: "Ticket B", metadata: { fromB: "current" } };
     const { save, refresh, completeRead, retainStale } = registerReviewBoard(a);
     fixture.runtime = {};

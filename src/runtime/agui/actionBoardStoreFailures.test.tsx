@@ -192,15 +192,14 @@ it("does not witness a held read after reinstalling the same runtime door", asyn
   expect(readActionBoardItemReadWitness()?.visit).toBe(lensRuntimeVisit());
   backend.state.hold = true;
   const oldRead = refreshActionBoardItems();
-  await waitFor(() => expect(backend.held).toHaveLength(1));
+  await waitFor(() => expect(backend.state.held).toHaveLength(1));
 
   installLensRuntime(createTestRuntime());
   installLensRuntime(runtime); // Same door, new visit.
   expect(readActionBoardItemReadWitness()).toBeNull();
   backend.table.set("t2", action("t2", { title: "After reinstall" }));
-  const [heldReply] = backend.held.splice(0, 1);
-  heldReply!();
-  await waitFor(() => expect(backend.held).toHaveLength(1));
+  backend.releaseHeld(1);
+  await waitFor(() => expect(backend.state.held).toHaveLength(1));
   expect(readActionBoardItemReadWitness()).toBeNull();
 
   backend.state.hold = false;

@@ -616,7 +616,6 @@ describe("the same card on every surface", () => {
 describe("the card as designed (task card mock-ups, 2026-11-25)", () => {
   it("draws an empty discussion as one reply row: field, recipient and send on one line, no heading", async () => {
     const region = await openInPanel("Only a title");
-    fireEvent.click(within(region).getByRole("button", { name: "Ask" }));
     const comments = within(region).getByRole("region", { name: "Task comments" });
     // No visible heading: only the spoken one (where focus returns on recovery).
     expect(comments.querySelector(".lens-comments-card-head")).toBeNull();

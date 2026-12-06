@@ -190,7 +190,7 @@ function FileReviewVisit({ path, kind, projectRoot, standaloneAgent }: HostProps
     settled: !!file,
   });
   const projectDelivery = useProjectCommentDelivery({ projectId: project });
-  const operator = useOperatorIdentity({ projectId: project });
+  const operator = useOperatorIdentity({ projectId: file?.project_id ?? null });
   const delivery = fileOwnerMode ? fileOwner?.delivery ?? null : projectDelivery;
   const [choice, setChoice] = useState<{
     project: string | null;

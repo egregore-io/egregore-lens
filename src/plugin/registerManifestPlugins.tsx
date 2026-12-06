@@ -2387,11 +2387,13 @@ function readProjectActionItemsStatus(
   }
 }
 
+const MAX_OPERATOR_SOURCE_CHARS = 256;
+
 function normalizeOperatorSourceUrl(raw: unknown): string | null {
   if (typeof raw !== "string") return null;
   const cleaned = raw.replace(DELIVERY_CONTROL, "").trim().replace(/\/+$/, "");
-  if (!cleaned) return null;
-  return Array.from(cleaned).slice(0, 256).join("");
+  if (!cleaned || cleaned.length > MAX_OPERATOR_SOURCE_CHARS) return null;
+  return cleaned;
 }
 
 function makeLazyProjectOperator(

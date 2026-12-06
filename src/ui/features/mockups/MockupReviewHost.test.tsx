@@ -22,6 +22,7 @@ const fixture = vi.hoisted(() => {
     runtime: { comments: { review }, workspace: { readTree } },
     port,
     delivery: null as Record<string, unknown> | null,
+    activeProjectId: "p-active" as string | null,
     operator: null as { name: string } | null,
     operatorOptions: undefined as { projectId?: string | null } | undefined,
   };
@@ -34,11 +35,11 @@ vi.mock("@/stores/extensions/commentDelivery", () => ({
 vi.mock("@/stores/extensions/operatorIdentity", () => ({
   useOperatorIdentity: (options?: { projectId?: string | null }) => {
     fixture.operatorOptions = options;
-    return fixture.operator;
+    return options?.projectId === null ? null : fixture.operator;
   },
 }));
 vi.mock("@/ui/features/explorer/useFileReaderComments", () => ({
-  useActiveProjectId: () => "p-active",
+  useActiveProjectId: () => fixture.activeProjectId,
   fileCommentProjectId: ({ fileProjectId, activeProjectId }: { fileProjectId: string | null; activeProjectId: string | null }) =>
     fileProjectId ?? activeProjectId,
 }));
@@ -100,6 +101,7 @@ let mockupPick: ReturnType<typeof vi.fn>;
 beforeEach(() => {
   vi.clearAllMocks();
   fixture.delivery = null;
+  fixture.activeProjectId = "p-active";
   fixture.operator = null;
   fixture.operatorOptions = undefined;
   fixture.review.open.mockImplementation(async () => doc());
@@ -1089,4 +1091,52 @@ it("displays operator name + human avatar for user notes when proved, falls back
   const unprovedCard = within(updatedRail).getByRole("region", { name: "Note 1" });
   expect(within(unprovedCard).getByText("You")).toBeTruthy();
   expect(within(unprovedCard).queryByText("Earl")).toBeNull();
+});
+
+it("passes file projectId null (not activeProjectId) to operator attribution for projectless mock-ups so user notes render You", async () => {
+  fixture.activeProjectId = "p";
+  fixture.operator = { name: "Earl" };
+  const projectlessMark: ReviewMark = {
+    number: 1,
+    thread: { id: "t-projectless", state: "open", project_id: null },
+    entries: [
+      {
+        id: "e1",
+        number: 1,
+        thread_id: "t-projectless",
+        kind: "note",
+        source: "local_user",
+        author: { type: "user", id: "user", label: "User" },
+        body: "Projectless note",
+        created_at: 1,
+        recipients: [],
+      },
+    ],
+    version: 1,
+    page: 1,
+    rect: [0.1, 0.2, 0.3, 0.1],
+    key: "element:0.1",
+    quote: "Heading",
+    kept_version: null,
+    addressed_version: null,
+    sent: false,
+    working: false,
+    agent: null,
+  } as unknown as ReviewMark;
+
+  fixture.review.open.mockResolvedValue({
+    ...doc([projectlessMark]),
+    project_id: null,
+  });
+
+  render(<MockupReviewHost name="notify-settings" path={PATH} />);
+  await screen.findByTestId("served");
+  expect(fixture.operatorOptions).toEqual({ projectId: null });
+
+  const rail = screen.getByRole("complementary", { name: "Notes" });
+  const row = within(rail).getByRole("button", { name: /Projectless note/ });
+  fireEvent.click(row);
+  const card = within(rail).getByRole("region", { name: "Note 1" });
+  expect(within(card).getByText("You")).toBeTruthy();
+  expect(within(card).queryByText("Earl")).toBeNull();
 });

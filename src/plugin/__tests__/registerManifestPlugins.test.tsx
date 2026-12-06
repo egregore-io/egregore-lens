@@ -5895,10 +5895,17 @@ describe("project integration operator forwarding", () => {
     expect(second).toEqual({ name: "Earl", source: "http://gateway-a:4100" });
     expect(second).not.toBe(first);
 
-    // Absent/whitespace source becomes null and long source is bounded to 256 chars
+    // Absent/whitespace source becomes null and overlong (>256 char) source is rejected (null), never truncated
     current = { name: "Earl", source: "   " };
     expect(contribution.operator!.getSnapshot()).toEqual({ name: "Earl", source: null });
-    current = { name: "Earl", source: `http://127.0.0.1:4100/${"x".repeat(300)}` };
-    expect(Array.from(contribution.operator!.getSnapshot()!.source!).length).toBe(256);
+    const prefix = "http://127.0.0.1:4100/";
+    const url256 = `${prefix}${"x".repeat(256 - prefix.length)}`;
+    expect(url256.length).toBe(256);
+    current = { name: "Earl", source: url256 };
+    expect(contribution.operator!.getSnapshot()).toEqual({ name: "Earl", source: url256 });
+    const url260 = `${url256}yyyy`;
+    expect(url260.length).toBe(260);
+    current = { name: "Earl", source: url260 };
+    expect(contribution.operator!.getSnapshot()).toEqual({ name: "Earl", source: null });
   });
 });

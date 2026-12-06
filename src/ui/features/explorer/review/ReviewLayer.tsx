@@ -188,6 +188,20 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
   useLayoutEffect(() => {
     onActiveNoteChange?.(activeNoteId);
   }, [activeNoteId, onActiveNoteChange]);
+  const prevPanelOwnsCardRef = useRef(panelOwnsCard);
+  useLayoutEffect(() => {
+    const wasPanelOwnsCard = prevPanelOwnsCardRef.current;
+    prevPanelOwnsCardRef.current = panelOwnsCard;
+    if (
+      !wasPanelOwnsCard &&
+      panelOwnsCard &&
+      active &&
+      !isNoteVisibleInRail(active, statusFilter, authorFilter, visibleAuthors)
+    ) {
+      setStatusFilter("All");
+      setAuthorFilter(null);
+    }
+  }, [panelOwnsCard, active, statusFilter, authorFilter, visibleAuthors]);
   const ready = visible.filter(
     (note) =>
       !note.resolved &&

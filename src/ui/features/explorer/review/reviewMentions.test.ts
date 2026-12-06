@@ -77,4 +77,15 @@ describe("extractNoteMentions", () => {
       { label: "bob.ops@agent-box", seed: "bob-ops-box", projectId: "proj-1" },
     ]);
   });
+
+  it("strips trailing sentence periods in fallback mentions while still rejecting dotted qualified or double-dot tokens", () => {
+    expect(extractNoteMentions([{ body: "Ping @bob." }], [])).toEqual([
+      { label: "bob", seed: "bob", projectId: null },
+    ]);
+    expect(extractNoteMentions([{ body: "Ping @bob.ops." }], [])).toEqual([
+      { label: "bob.ops", seed: "bob.ops", projectId: null },
+    ]);
+    expect(extractNoteMentions([{ body: "Ping @bob.ops@agent-box." }], [])).toEqual([]);
+    expect(extractNoteMentions([{ body: "Ping @bob..ops" }], [])).toEqual([]);
+  });
 });

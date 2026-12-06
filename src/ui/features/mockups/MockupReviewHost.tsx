@@ -290,7 +290,7 @@ function MockupReviewVisit({ path, name, inSurfaceFrame, onHeaderChange, onSelec
     activeProjectId: activeProject,
     settled: !!file,
   });
-  const operator = useOperatorIdentity({ projectId: project });
+  const operator = useOperatorIdentity({ projectId: file?.project_id ?? null });
   const delivery = useProjectCommentDelivery({ projectId: project });
   const mentionCandidates = useMemo<MentionCandidate[]>(() => {
     if (!delivery?.targets.length) return [];

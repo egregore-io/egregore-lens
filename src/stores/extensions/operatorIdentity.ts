@@ -44,7 +44,11 @@ export function useOperatorIdentity(options?: {
   const isUnscoped = options === undefined || options.projectId === undefined;
   const projectId = isUnscoped ? null : (options.projectId ?? null);
   const runtime = useLensRuntimeOptional();
-  const { links, projectId: loadedProjectId } = useProjectLinks(
+  const {
+    links,
+    projectId: loadedProjectId,
+    current: projectLinksCurrent,
+  } = useProjectLinks(
     runtime && !isUnscoped && projectId ? projectId : null,
   );
   const revision = useSyncExternalStore(
@@ -68,7 +72,7 @@ export function useOperatorIdentity(options?: {
         matchedSources: null,
       };
     }
-    if (!projectId || !runtime || loadedProjectId !== projectId) {
+    if (!projectId || !runtime || !projectLinksCurrent || loadedProjectId !== projectId) {
       return { source: null, matchedSources: null };
     }
     const validLinks = links.filter(
@@ -112,7 +116,7 @@ export function useOperatorIdentity(options?: {
       matchedSources: trustedLinkSources,
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [revision, isUnscoped, projectId, runtime, loadedProjectId, links]);
+  }, [revision, isUnscoped, projectId, runtime, projectLinksCurrent, loadedProjectId, links]);
 
   const { source, matchedSources } = resolved;
 

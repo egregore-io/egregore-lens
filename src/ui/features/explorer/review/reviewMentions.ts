@@ -10,7 +10,7 @@ export type ExtractedNoteMention = Readonly<{
 const MENTION_PREFIX = "(?:^|[\\s(\\[{<\"'`])";
 const MENTION_END = "(?![\\w@-]|\\.+[\\w@-])";
 const FALLBACK_MENTION_RE =
-  /(?:^|[\s(\[{<"'`])@([a-zA-Z0-9][a-zA-Z0-9._-]{0,31})(?![\w@-]|\.+[\w@-])/g;
+  /(?:^|[\s(\[{<"'`])@([a-zA-Z0-9](?:[a-zA-Z0-9_-]|\.(?=[a-zA-Z0-9_-])){0,31})(?![\w@-]|\.+[\w@-])/g;
 const escapeRegExp = (text: string) =>
   text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 

@@ -759,3 +759,71 @@ it("keeps a saved card minimized when Notes is closed and the floating draft is 
   );
   expect(screen.queryByRole("dialog")).toBeNull();
 });
+
+it("restores a filtered-out active thread inline with its floating reply intact when Notes reopens", () => {
+  function CanvasSlot(p: ReviewCanvasRenderProps) {
+    useEffect(() => {
+      p.onPageCount(1);
+    }, [p.onPageCount]);
+    return (
+      <div>
+        <button onClick={() => p.onOpenNote("a")}>Open pin a</button>
+        <div data-testid="floating-card-slot">{p.card}</div>
+      </div>
+    );
+  }
+
+  const { props, view } = setup({
+    notesLayout: "floating",
+    notesOpen: true,
+    hideFloatingCardWhenNotesOpen: true,
+    renderCanvas: (p) => <CanvasSlot {...p} />,
+  });
+
+  // 1. Filter Notes to Resolved
+  const rail = screen.getByRole("complementary", { name: "Notes" });
+  fireEvent.click(within(rail).getByRole("button", { name: "Resolved 1" }));
+  expect(within(rail).queryByText("Comment a")).toBeNull();
+
+  // 2. Close Notes -> open unresolved pin A on canvas -> type reply in floating card
+  view.rerender(
+    <ReviewLayer
+      {...props}
+      notesLayout="floating"
+      notesOpen={false}
+      hideFloatingCardWhenNotesOpen={true}
+      renderCanvas={(p) => <CanvasSlot {...p} />}
+    />,
+  );
+  fireEvent.click(button("Open pin a"));
+  const floatingSlot = screen.getByTestId("floating-card-slot");
+  const floatingReply = within(floatingSlot).getByRole("textbox", { name: "Reply" }) as HTMLInputElement;
+  fireEvent.change(floatingReply, { target: { value: "Floating reply" } });
+  expect(floatingReply.value).toBe("Floating reply");
+
+  // 3. Reopen Notes -> filter resets to All, A's inline thread is shown with reply intact, zero floating card
+  view.rerender(
+    <ReviewLayer
+      {...props}
+      notesLayout="floating"
+      notesOpen={true}
+      hideFloatingCardWhenNotesOpen={true}
+      renderCanvas={(p) => <CanvasSlot {...p} />}
+    />,
+  );
+  const reopenedRail = screen.getByRole("complementary", { name: "Notes" });
+  expect(
+    within(reopenedRail).getByRole("button", { name: "All" }).getAttribute("aria-pressed"),
+  ).toBe("true");
+  expect(
+    within(reopenedRail).getByRole("button", { name: "Resolved 1" }).getAttribute("aria-pressed"),
+  ).toBe("false");
+  expect(
+    within(reopenedRail).getByRole("button", { name: /Comment a/ }).getAttribute("aria-expanded"),
+  ).toBe("true");
+  expect(
+    (within(reopenedRail).getByRole("textbox", { name: "Reply" }) as HTMLInputElement).value,
+  ).toBe("Floating reply");
+  expect(within(screen.getByTestId("floating-card-slot")).queryByRole("textbox")).toBeNull();
+  expect(within(screen.getByTestId("floating-card-slot")).queryByRole("dialog")).toBeNull();
+});

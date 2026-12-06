@@ -1,13 +1,30 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import type { ProjectOperatorIdentity, ProjectOperatorSource } from "@/ports";
 import type { ProjectRuntimeLink } from "@/runtime/types/projects";
 
-const { registry, runtimeStub } = vi.hoisted(() => ({
-  registry: { integrations: [] as unknown[], revision: 0, listeners: new Set<() => void>() },
-  runtimeStub: { get: vi.fn(), getManager: vi.fn(), present: false },
-}));
+const { registry, runtimeStub } = vi.hoisted(() => {
+  const makeRuntime = () => ({
+    projects: {
+      get: (id: string) => runtimeStub.get(id),
+      getManager: (id: string) => runtimeStub.getManager(id),
+    },
+  });
+  const runtimeStub = {
+    get: vi.fn(),
+    getManager: vi.fn(),
+    present: false,
+    makeRuntime,
+    instance: null as ReturnType<typeof makeRuntime> | null,
+  };
+  runtimeStub.instance = makeRuntime();
+  return {
+    registry: { integrations: [] as unknown[], revision: 0, listeners: new Set<() => void>() },
+    runtimeStub,
+  };
+});
 
 vi.mock("./extensionHost", () => ({
   listRegisteredProjectIntegrations: () => registry.integrations,
@@ -18,15 +35,9 @@ vi.mock("./extensionHost", () => ({
   },
 }));
 
-vi.mock("@/runtime", () => {
-  const runtime = {
-    projects: {
-      get: (id: string) => runtimeStub.get(id),
-      getManager: (id: string) => runtimeStub.getManager(id),
-    },
-  };
-  return { useLensRuntimeOptional: () => (runtimeStub.present ? runtime : null) };
-});
+vi.mock("@/runtime", () => ({
+  useLensRuntimeOptional: () => (runtimeStub.present ? runtimeStub.instance : null),
+}));
 
 import { useOperatorIdentity } from "./operatorIdentity";
 
@@ -76,6 +87,7 @@ beforeEach(() => {
   registry.integrations = [];
   registry.revision += 1;
   runtimeStub.present = false;
+  runtimeStub.instance = runtimeStub.makeRuntime();
   runtimeStub.get.mockReset();
   runtimeStub.getManager.mockReset().mockResolvedValue(null);
 });
@@ -286,5 +298,109 @@ describe("useOperatorIdentity", () => {
       nexus.set({ name: "Earl", source: null });
     });
     expect(result.current).toBeNull();
+  });
+
+  it("drops operator proof immediately during held refresh/unlink and same-ID runtime replacement", async () => {
+    const nexus = makeOperatorSource({ name: "Earl", source: "http://127.0.0.1:4100" });
+    registry.integrations = [
+      { extension: { id: "lens.nexus" }, integration: { id: "nexus", operator: nexus.source } },
+    ];
+    runtimeStub.present = true;
+    runtimeStub.get.mockResolvedValue({
+      project: { id: "p1" },
+      runtime_links: [makeLink()],
+    });
+
+    const { result, rerender } = renderHook(
+      ({ projectId }: { projectId: string | null }) => useOperatorIdentity({ projectId }),
+      { initialProps: { projectId: "p1" } },
+    );
+    await waitFor(() =>
+      expect(result.current).toEqual({ name: "Earl", source: "http://127.0.0.1:4100" }),
+    );
+
+    // Held refresh (e.g., in-flight unlink): drops to null immediately while pending
+    let resolveRefresh!: (value: { project: { id: string }; runtime_links: ProjectRuntimeLink[] }) => void;
+    runtimeStub.get.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveRefresh = resolve;
+        }),
+    );
+    act(() => {
+      window.dispatchEvent(new CustomEvent(LENS_PROJECTS_REFRESH_EVENT, { detail: { id: "p1" } }));
+    });
+    expect(result.current).toBeNull();
+    await waitFor(() => expect(resolveRefresh).toBeTypeOf("function"));
+    expect(result.current).toBeNull();
+
+    // If unlink completes (no links left), remains null
+    await act(async () => {
+      resolveRefresh({ project: { id: "p1" }, runtime_links: [] });
+    });
+    expect(result.current).toBeNull();
+
+    // Restore settled link on runtime 1
+    runtimeStub.get.mockResolvedValue({
+      project: { id: "p1" },
+      runtime_links: [makeLink()],
+    });
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(LENS_PROJECTS_REFRESH_EVENT, { detail: { id: "p1" } }));
+    });
+    expect(result.current).toEqual({ name: "Earl", source: "http://127.0.0.1:4100" });
+
+    // Same-ID runtime replacement with held fetch: drops to null immediately, then recovers on settle
+    let resolveRuntime2!: (value: { project: { id: string }; runtime_links: ProjectRuntimeLink[] }) => void;
+    runtimeStub.instance = runtimeStub.makeRuntime();
+    runtimeStub.get.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveRuntime2 = resolve;
+        }),
+    );
+    rerender({ projectId: "p1" });
+    expect(result.current).toBeNull();
+    await waitFor(() => expect(resolveRuntime2).toBeTypeOf("function"));
+    expect(result.current).toBeNull();
+
+    await act(async () => {
+      resolveRuntime2({ project: { id: "p1" }, runtime_links: [makeLink()] });
+    });
+    expect(result.current).toEqual({ name: "Earl", source: "http://127.0.0.1:4100" });
+  });
+
+  it("never matches a 260-char operator URL sharing a 256-char prefix with a 256-char linked URL", async () => {
+    const prefix = "http://127.0.0.1:4100/";
+    const url256 = `${prefix}${"a".repeat(256 - prefix.length)}`;
+    const url260 = `${url256}bbbb`;
+    expect(url256.length).toBe(256);
+    expect(url260.length).toBe(260);
+
+    const nexus = makeOperatorSource({ name: "Earl", source: url260 });
+    registry.integrations = [
+      { extension: { id: "lens.nexus" }, integration: { id: "nexus", operator: nexus.source } },
+    ];
+    runtimeStub.present = true;
+    runtimeStub.get.mockResolvedValue({
+      project: { id: "p1" },
+      runtime_links: [makeLink({ source: url256 })],
+    });
+
+    const { result } = renderHook(() => useOperatorIdentity({ projectId: "p1" }));
+    await waitFor(() => expect(runtimeStub.get).toHaveBeenCalledWith("p1"));
+    expect(result.current).toBeNull();
+
+    // Host-rejected overlong URL forwarded as source: null also fails closed
+    act(() => {
+      nexus.set({ name: "Earl", source: null });
+    });
+    expect(result.current).toBeNull();
+
+    // Exact 256-char URL matches
+    act(() => {
+      nexus.set({ name: "Earl", source: url256 });
+    });
+    expect(result.current).toEqual({ name: "Earl", source: url256 });
   });
 });

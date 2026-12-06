@@ -2,8 +2,9 @@
 // the ticket card, the board row menu, and the ticket peek.
 //
 // Invariants:
-// - Status + optional closing note write atomically through `actionItems.update`
-//   with `expectedProjectId` + `expectedUpdatedAt` (stale/moved tickets fail closed).
+// - Status + optional closing note write atomically through the caller's
+//   sanctioned `performUpdate` seam (`updateActionBoardItem`) with
+//   `expectedProjectId` + `expectedUpdatedAt` (stale/moved tickets fail closed).
 // - Owner agent notification runs ONLY after the ticket write succeeds, targets
 //   strictly the ticket's own linked agent on this project (exact `targetId`
 //   first, then unique linked label; never guesses among namesakes and never
@@ -296,10 +297,8 @@ export function useTicketCloseAction({
       options: { expectedProjectId?: string; expectedUpdatedAt?: number; updateNote?: string },
     ): Promise<PersistedActionItem> => {
       const custom = liveRef.current.performUpdate;
-      if (custom) return custom(id, patch, options);
-      const update = liveRef.current.runtime?.actionItems?.update;
-      if (!update) throw new Error("Action items are not available in this window.");
-      return update(id, patch, options);
+      if (!custom) throw new Error("Action items are not available in this window.");
+      return custom(id, patch, options);
     },
     [],
   );
@@ -470,7 +469,7 @@ export function useTicketCloseAction({
   }, []);
 
   const closed = ticket ? isTicketClosed(ticket) : false;
-  const available = Boolean(performUpdate || runtime?.actionItems?.update);
+  const available = Boolean(performUpdate);
 
   return {
     available,

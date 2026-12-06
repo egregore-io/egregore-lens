@@ -554,6 +554,7 @@ export class NexusUi {
   private nextObserverMountEpoch = 0;
   private observedLanesListeners = new Set<() => void>();
   private observedLanesRev = 0;
+  private observedBaselineActivityRevisions = new Map<string, number>();
   private sessionObserverRefs = new Map<
     string,
     {
@@ -1233,6 +1234,7 @@ export class NexusUi {
     this.evictedClosedTranscriptLanes.clear();
     const hadObservedLanes = this.sessionObserverRefs.size > 0;
     this.sessionObserverRefs.clear();
+    this.observedBaselineActivityRevisions.clear();
     if (hadObservedLanes) {
       this.notifyObservedLanes();
     }
@@ -1780,6 +1782,9 @@ export class NexusUi {
       this.sessionObserverRefs.delete(refKey);
       deletedObserverRefs = true;
       const obsLaneKey = this.sessionLaneKey(entry.target, entry.authority);
+      if (!this.isSessionLaneObserved(obsLaneKey)) {
+        this.observedBaselineActivityRevisions.delete(obsLaneKey);
+      }
       if (!nameOwnedByOtherIdentity || obsLaneKey !== entry.target) {
         this.stopFollowingSavedHistory(obsLaneKey);
         this.submissionRecoveryWatches.get(obsLaneKey)?.unsubscribe();
@@ -1991,6 +1996,13 @@ export class NexusUi {
     );
   }
 
+  /** Activity revision baseline captured when this lane transitioned from
+   * unobserved -> observed (0 -> 1). Returns null when not actively observed. */
+  sessionLaneObservationBaseline(laneKey: string): number | null {
+    if (!this.isSessionLaneObserved(laneKey)) return null;
+    return this.observedBaselineActivityRevisions.get(laneKey) ?? 0;
+  }
+
   private markClosedLaneTranscriptEvicted(laneKey: string): void {
     this.evictedClosedTranscriptLanes.delete(laneKey);
     this.evictedClosedTranscriptLanes.add(laneKey);
@@ -2185,10 +2197,17 @@ export class NexusUi {
       clearTimeout(parked.timer);
       this.warmSessionObservers.delete(key);
     }
+    const wasLaneObserved = this.isSessionLaneObserved(openedLaneKey);
     const current = this.sessionObserverRefs.get(key);
     if (current) {
       const wasObserved = current.count > 0;
       current.count += 1;
+      if (!wasLaneObserved) {
+        this.observedBaselineActivityRevisions.set(
+          openedLaneKey,
+          this.sessionStream.getSnapshot(openedLaneKey).activityRevision,
+        );
+      }
       if (!wasObserved) this.notifyObservedLanes();
     } else {
       this.sessionObserverRefs.set(key, {
@@ -2199,6 +2218,12 @@ export class NexusUi {
         count: 1,
         mountEpoch: ++this.nextObserverMountEpoch,
       });
+      if (!wasLaneObserved) {
+        this.observedBaselineActivityRevisions.set(
+          openedLaneKey,
+          this.sessionStream.getSnapshot(openedLaneKey).activityRevision,
+        );
+      }
       this.notifyObservedLanes();
     }
     this.scheduleGatewayHistoryPoll();
@@ -2210,6 +2235,10 @@ export class NexusUi {
       if (!retained) return;
       const wasObserved = retained.count > 0;
       retained.count = Math.max(0, retained.count - 1);
+      const releasedLaneKey = this.sessionLaneKey(
+        retained.target,
+        retained.authority,
+      );
       const releaseGateway = this.store.getSnapshot().status?.gatewayUrl?.trim();
       const gatewayMoved =
         retained.count === 0 &&
@@ -2218,20 +2247,31 @@ export class NexusUi {
         retained.gateway !== releaseGateway;
       if (gatewayMoved) {
         this.sessionObserverRefs.delete(key);
+        if (!this.isSessionLaneObserved(releasedLaneKey)) {
+          this.observedBaselineActivityRevisions.delete(releasedLaneKey);
+        }
         this.notifyObservedLanes();
-        this.warmTranscriptLanes.delete(
-          this.sessionLaneKey(retained.target, retained.authority),
-        );
+        this.warmTranscriptLanes.delete(releasedLaneKey);
         this.stopReleasedSessionObserver(retained);
         return;
       }
       if (wasObserved && retained.count === 0) {
+        if (!this.isSessionLaneObserved(releasedLaneKey)) {
+          this.observedBaselineActivityRevisions.delete(releasedLaneKey);
+        }
         this.notifyObservedLanes();
       }
       queueMicrotask(() => {
         const pending = this.sessionObserverRefs.get(key);
         if (!pending || pending.count > 0) return;
         this.sessionObserverRefs.delete(key);
+        const microtaskLaneKey = this.sessionLaneKey(
+          pending.target,
+          pending.authority,
+        );
+        if (!this.isSessionLaneObserved(microtaskLaneKey)) {
+          this.observedBaselineActivityRevisions.delete(microtaskLaneKey);
+        }
         this.notifyObservedLanes();
         const currentGateway = this.store.getSnapshot().status?.gatewayUrl?.trim();
         const canKeepWarm =
@@ -7073,6 +7113,7 @@ export class NexusUi {
         this.gatewayHistoryTimer = null;
       }
       for (const laneKey of laneKeysToClear) {
+        this.observedBaselineActivityRevisions.delete(laneKey);
         this.sessionBootstraps.delete(laneKey);
         this.sessionPactGenerations.delete(laneKey);
         this.sessionPageLoads.delete(laneKey);

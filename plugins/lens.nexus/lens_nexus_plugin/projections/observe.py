@@ -1141,9 +1141,10 @@ class ObserveReader:
                     self._open_message_chunks[row_id]
                 )
             tool = snapshot.get("tool")
-            tool_id = tool.get("id") if isinstance(tool, dict) else None
-            if isinstance(tool_id, str) and tool_id in self._open_tool_arg_chunks:
-                tool["args"] = "".join(self._open_tool_arg_chunks[tool_id])
+            if isinstance(tool, dict):
+                arg_key = row_id or str(event.get("occurrenceId") or "")
+                if arg_key and arg_key in self._open_tool_arg_chunks:
+                    tool["args"] = "".join(self._open_tool_arg_chunks[arg_key])
             bound = getattr(self, "_live_source_bound", None)
             proof = getattr(self, "_markdown_settled_rows", {}).get(id(event))
             source_seq = snapshot.get("sourceSeq")
@@ -3501,6 +3502,7 @@ class ObserveReader:
             self._consume_recording_event(event)
         event_key: str | None = None
         valid_cursor: str | None = None
+        cursor_snapshot: tuple[Any, ...] | None = None
         if isinstance(event, dict):
             stream_id = event.get("streamEventId")
             raw_cursor = event.get("cursor")
@@ -3519,6 +3521,18 @@ class ObserveReader:
                     if event_key in self._seen_event_keys:
                         self._initial_stream_id_unconfirmed = False
                         return
+                    cursor_snapshot = (
+                        getattr(self, "_last_cursor", None),
+                        getattr(self, "_pending_item_cursor", None),
+                        getattr(self, "_completed_prev_cursor", None),
+                        getattr(self, "_committed_resume_cursor", None),
+                        getattr(self, "_seed_resume_cursor", None),
+                        getattr(self, "_stream_id_cleared", False),
+                        getattr(self, "_last_stream_id", None),
+                        getattr(self, "_committed_legacy_stream_id", None),
+                        getattr(self, "_legacy_stream_tracking", False),
+                        getattr(self, "_saw_opaque_cursor", False),
+                    )
                     _bounded_add(
                         self._seen_event_keys, event_key, _SEEN_EVENT_LIMIT
                     )
@@ -3528,6 +3542,18 @@ class ObserveReader:
                         self._note_incoming_cursor_locked(valid_cursor)
             elif stream_id is not None or valid_cursor is not None:
                 with self._lock:
+                    cursor_snapshot = (
+                        getattr(self, "_last_cursor", None),
+                        getattr(self, "_pending_item_cursor", None),
+                        getattr(self, "_completed_prev_cursor", None),
+                        getattr(self, "_committed_resume_cursor", None),
+                        getattr(self, "_seed_resume_cursor", None),
+                        getattr(self, "_stream_id_cleared", False),
+                        getattr(self, "_last_stream_id", None),
+                        getattr(self, "_committed_legacy_stream_id", None),
+                        getattr(self, "_legacy_stream_tracking", False),
+                        getattr(self, "_saw_opaque_cursor", False),
+                    )
                     if stream_id is not None:
                         self._note_incoming_stream_id_locked(stream_id)
                     if valid_cursor is not None:
@@ -3559,7 +3585,23 @@ class ObserveReader:
                 return
         with self._lock:
             self._last_closed_item_cursor = None
-        self._project_event(event, event_key)
+        projection_status = self._project_event(event, event_key)
+        if projection_status == "unprojectable":
+            if cursor_snapshot is not None:
+                with self._lock:
+                    (
+                        self._last_cursor,
+                        self._pending_item_cursor,
+                        self._completed_prev_cursor,
+                        self._committed_resume_cursor,
+                        self._seed_resume_cursor,
+                        self._stream_id_cleared,
+                        self._last_stream_id,
+                        self._committed_legacy_stream_id,
+                        self._legacy_stream_tracking,
+                        self._saw_opaque_cursor,
+                    ) = cursor_snapshot
+            return
         if isinstance(event, dict):
             projected_type = str(event.get("type", ""))
             with self._lock:
@@ -3661,18 +3703,17 @@ class ObserveReader:
                 high.pop(next(iter(high)))
         return False
 
-    def _project_event(self, event: Any, event_key: str | None) -> None:
+    def _project_event(self, event: Any, event_key: str | None) -> str | None:
         """Project one accepted AG-UI event into rows, turn state and mutations."""
         if isinstance(event, dict) and str(event.get("type", "")).startswith(
             ("TEXT_MESSAGE", "REASONING_MESSAGE")
         ):
             self._consume_text(event, source_event_id=event_key)
-            return
+            return None
         if isinstance(event, dict) and str(event.get("type", "")).startswith(
             "TOOL_CALL"
         ):
-            self._consume_tool(event, source_event_id=event_key)
-            return
+            return self._consume_tool(event, source_event_id=event_key)
         event_type = event.get("type") if isinstance(event, dict) else None
         # Native owner/revision evidence outranks uncorrelated run brackets,
         # including a delayed START arriving after verified idle. Keep row
@@ -3719,8 +3760,9 @@ class ObserveReader:
                     self._open_message_chunks.get(message_id, [])
                 )
             for tool_id, open_row in self._open_tools.items():
+                arg_key = _tool_arg_key(open_row, tool_id)
                 open_row["tool"]["args"] = "".join(
-                    self._open_tool_arg_chunks.get(tool_id, [])
+                    self._open_tool_arg_chunks.get(arg_key, [])
                 )
             settled = list(self._open_tools.values())
             for open_row in settled:
@@ -4497,17 +4539,107 @@ class ObserveReader:
             self._settled_tools.discard(occ_id)
         self._settled_tools.discard(tool_id)
         existing_args = (existing.get("tool") or {}).get("args") or ""
-        self._open_tool_arg_chunks[tool_id] = [existing_args] if existing_args else []
-        self._open_tool_arg_chars[tool_id] = len(existing_args)
+        arg_key = _tool_arg_key(existing, tool_id)
+        self._open_tool_arg_chunks[arg_key] = [existing_args] if existing_args else []
+        self._open_tool_arg_chars[arg_key] = len(existing_args)
         if not any(event is existing for event in self._events):
             self._append_event_locked(existing)
+
+    def _apply_side_channel_tool_locked(
+        self,
+        *,
+        kind: str,
+        tool_id: str,
+        target_row: dict[str, Any],
+        expected_occ: str,
+        event: dict[str, Any],
+        unfinished: dict[str, dict[str, Any]] | None,
+        mutations: list[dict[str, Any]],
+        source_event_id: str | None,
+    ) -> str:
+        """Update a distinct unfinished/cold-materialized tool row in place without
+        disturbing any currently open row in _open_tools[tool_id]."""
+        if not any(ev is target_row for ev in self._events):
+            self._append_event_locked(target_row)
+        stream_event_id = getattr(self, "_last_stream_id", None)
+        if kind == "TOOL_CALL_START":
+            _upgrade_tool_name(target_row, event)
+            if _is_newer_stream_seq(stream_event_id, target_row.get("sourceSeq")):
+                target_row["sourceSeq"] = stream_event_id
+            if _is_newer_stream_seq(stream_event_id, target_row.get("streamEventId")):
+                target_row["streamEventId"] = stream_event_id
+            mutations.append(
+                {
+                    "op": "upsert",
+                    "row": _snapshot_row(target_row),
+                    "sourceEventId": source_event_id,
+                    "sourceSeq": stream_event_id,
+                }
+            )
+            return "projected"
+        if kind == "TOOL_CALL_ARGS":
+            _upgrade_tool_name(target_row, event)
+            delta = event.get("delta")
+            if isinstance(delta, str):
+                prev_args = (target_row.get("tool") or {}).get("args") or ""
+                if event.get("append") is False:
+                    chunks: list[str] = []
+                    cur_chars = 0
+                    prev_args = ""
+                else:
+                    chunks = [prev_args] if prev_args else []
+                    cur_chars = len(prev_args)
+                projected, _total, replaced = _bounded_delta(
+                    chunks,
+                    delta,
+                    cur_chars,
+                    TOOL_FIELD_PREVIEW_CHARS,
+                )
+                if projected:
+                    target_row["tool"]["args"] = projected if replaced else (prev_args + projected)
+                elif event.get("append") is False:
+                    target_row["tool"]["args"] = ""
+            target_row["sourceSeq"] = stream_event_id
+            mutations.append(
+                {
+                    "op": "upsert",
+                    "row": _snapshot_row(target_row),
+                    "sourceEventId": source_event_id,
+                    "sourceSeq": stream_event_id,
+                }
+            )
+            return "projected"
+        if kind in ("TOOL_CALL_END", "TOOL_CALL_RESULT"):
+            _upgrade_tool_name(target_row, event)
+            target_row["tool"]["status"] = _tool_outcome(event, target_row["tool"]["status"])
+            content = event.get("content")
+            if isinstance(content, str):
+                target_row["tool"]["result"] = bounded_text(
+                    (target_row["tool"]["result"] if event.get("append") is True else "") + content,
+                    TOOL_FIELD_PREVIEW_CHARS,
+                )
+            target_row["sourceSeq"] = stream_event_id
+            if target_row["tool"]["status"] in ("done", "error"):
+                if unfinished is not None:
+                    unfinished.pop(expected_occ, None)
+                _bounded_add(self._settled_tools, expected_occ, _SETTLED_ID_LIMIT)
+            mutations.append(
+                {
+                    "op": "upsert",
+                    "row": _snapshot_row(target_row),
+                    "sourceEventId": source_event_id,
+                    "sourceSeq": stream_event_id,
+                }
+            )
+            return "projected"
+        return "rejected"
 
     def _consume_tool(
         self,
         event: dict[str, Any],
         *,
         source_event_id: str | None = None,
-    ) -> None:
+    ) -> str:
         """TOOL_CALL_* → one row per call, appended on START and mutated in
         place as ARGS accumulate and RESULT completes it. Verified live wire
         shape (percy, 2026-07-05): toolCallName carries the literal command
@@ -4515,25 +4647,119 @@ class ObserveReader:
         kind = str(event.get("type", ""))
         tool_id = event.get("toolCallId") or event.get("tool_call_id")
         if not isinstance(tool_id, str) or not tool_id:
-            return
+            return "rejected"
         when = event.get("timestamp") or event.get("when")
         when_ms = int(when) if isinstance(when, (int, float)) else int(
             time.time() * 1000
         )
         mutations: list[dict[str, Any]] = []
         cold_materialized = False
+        outcome = "projected"
         with self._lock:
-            row = self._open_tools.get(tool_id)
             identity = _recording_cursor_identity(event.get("cursor"))
             if identity is not None and event.get("epoch") != identity[0]:
                 identity = None
             source = getattr(self, "_live_source_bound", None)
-            occurrence = row.get("occurrenceId") if row is not None else tool_occurrence_id(source, tool_id, identity)
-            if row is not None and occurrence is not None and (
-                identity is None or getattr(self, "_open_tool_occurrence_sources", {}).get(tool_id) != (source, identity[0])
-            ):
-                return
+            raw_start_cursor = event.get("toolCallStartCursor")
             unfinished = getattr(self, "_unfinished_tool_rows", None)
+            closed = getattr(self, "_closed_tool_sources", {}).get(tool_id)
+            row = self._open_tools.get(tool_id)
+
+            if raw_start_cursor is not None:
+                start_identity = _recording_cursor_identity(raw_start_cursor)
+                if (
+                    source is None
+                    or identity is None
+                    or start_identity is None
+                    or start_identity[0] != identity[0]
+                ):
+                    return "rejected"
+                if kind == "TOOL_CALL_START":
+                    if start_identity[1] > identity[1]:
+                        return "rejected"
+                elif kind in ("TOOL_CALL_ARGS", "TOOL_CALL_END", "TOOL_CALL_RESULT"):
+                    if start_identity[1] >= identity[1]:
+                        return "rejected"
+                else:
+                    return "rejected"
+                expected_occ = tool_occurrence_id(source, tool_id, start_identity)
+                if expected_occ is None:
+                    return "rejected"
+                if row is not None:
+                    if row.get("occurrenceId") == expected_occ:
+                        if getattr(self, "_open_tool_occurrence_sources", {}).get(tool_id) != (source, identity[0]):
+                            return "rejected"
+                    else:
+                        target_row = unfinished.get(expected_occ) if unfinished is not None else None
+                        if not (
+                            target_row is not None
+                            and (target_row.get("tool") or {}).get("id") == tool_id
+                            and (target_row.get("tool") or {}).get("status") in ("running", "unknown")
+                        ):
+                            target_row = None
+                        if (
+                            target_row is None
+                            and expected_occ not in self._settled_tools
+                            and kind in ("TOOL_CALL_ARGS", "TOOL_CALL_END", "TOOL_CALL_RESULT")
+                        ):
+                            seed_cursor = (
+                                getattr(self, "_initial_seed_resume_cursor", None)
+                                or getattr(self, "_seed_resume_cursor", None)
+                            )
+                            seed_id = _recording_cursor_identity(seed_cursor)
+                            if (
+                                seed_id is not None
+                                and seed_id[0] == identity[0]
+                                and start_identity[1] <= seed_id[1] < identity[1]
+                            ):
+                                incoming_name = event.get("toolCallName") or event.get("tool_call_name")
+                                stream_event_id = getattr(self, "_last_stream_id", None)
+                                target_row = {
+                                    "id": expected_occ,
+                                    "messageId": None,
+                                    "streamEventId": stream_event_id,
+                                    "occurrenceId": expected_occ,
+                                    "role": "tool",
+                                    "from": None,
+                                    "when": when_ms,
+                                    "text": "",
+                                    "tool": {
+                                        "id": tool_id,
+                                        "name": incoming_name if isinstance(incoming_name, str) and incoming_name else "tool",
+                                        "status": "running",
+                                        "args": "",
+                                        "result": "",
+                                    },
+                                    "sourceSeq": stream_event_id,
+                                }
+                                if unfinished is None:
+                                    unfinished = self._unfinished_tool_rows = {}
+                                unfinished.pop(expected_occ, None)
+                                unfinished[expected_occ] = target_row
+                                while len(unfinished) > _SETTLED_ID_LIMIT:
+                                    unfinished.pop(next(iter(unfinished)))
+                        if target_row is None:
+                            return "rejected" if expected_occ in self._settled_tools else "unprojectable"
+                        outcome = self._apply_side_channel_tool_locked(
+                            kind=kind,
+                            tool_id=tool_id,
+                            target_row=target_row,
+                            expected_occ=expected_occ,
+                            event=event,
+                            unfinished=unfinished,
+                            mutations=mutations,
+                            source_event_id=source_event_id,
+                        )
+                        row = None
+                        kind = ""
+                occurrence = row.get("occurrenceId") if row is not None else expected_occ
+            else:
+                occurrence = row.get("occurrenceId") if row is not None else tool_occurrence_id(source, tool_id, identity)
+                if row is not None and occurrence is not None and (
+                    identity is None or getattr(self, "_open_tool_occurrence_sources", {}).get(tool_id) != (source, identity[0])
+                ):
+                    return "rejected"
+
             start_reopen_candidate: dict[str, Any] | None = None
             start_reopen_occ: str | None = None
             if (
@@ -4543,7 +4769,6 @@ class ObserveReader:
                 and identity is not None
                 and unfinished is not None
             ):
-                raw_start_cursor = event.get("toolCallStartCursor")
                 start_identity = _recording_cursor_identity(raw_start_cursor)
                 continuation_occ = (
                     tool_occurrence_id(source, tool_id, start_identity)
@@ -4567,8 +4792,7 @@ class ObserveReader:
                 ):
                     start_reopen_candidate = None
                     start_reopen_occ = None
-            closed = getattr(self, "_closed_tool_sources", {}).get(tool_id)
-            if row is None and identity is not None and closed is not None and (
+            if row is None and kind and identity is not None and closed is not None and (
                 closed[:2] == (source, identity[0]) and identity[1] <= closed[2]
             ):
                 allow_stamped_reopen = (
@@ -4577,15 +4801,14 @@ class ObserveReader:
                     and (len(closed) < 4 or closed[3] == start_reopen_occ)
                 )
                 if not allow_stamped_reopen:
-                    return
+                    return "rejected"
             if (
                 row is None
                 and kind in ("TOOL_CALL_ARGS", "TOOL_CALL_END", "TOOL_CALL_RESULT")
                 and source is not None
                 and identity is not None
             ):
-                start_cursor_raw = event.get("toolCallStartCursor")
-                start_identity = _recording_cursor_identity(start_cursor_raw)
+                start_identity = _recording_cursor_identity(raw_start_cursor)
                 if (
                     start_identity is not None
                     and start_identity[0] == identity[0]
@@ -4605,7 +4828,9 @@ class ObserveReader:
                     ):
                         self._reopen_unfinished_tool_locked(tool_id, existing, source, identity)
                         row = existing
-                    elif expected_occ is not None and expected_occ not in self._settled_tools:
+                    elif expected_occ is not None and expected_occ in self._settled_tools:
+                        return "rejected"
+                    elif expected_occ is not None:
                         seed_cursor = (
                             getattr(self, "_initial_seed_resume_cursor", None)
                             or getattr(self, "_seed_resume_cursor", None)
@@ -4653,8 +4878,9 @@ class ObserveReader:
                                 unfinished.pop(next(iter(unfinished)))
                             self._note_open_tool_cursor_locked(tool_id, source, identity)
                             self._open_tools[tool_id] = row
-                            self._open_tool_arg_chunks[tool_id] = []
-                            self._open_tool_arg_chars[tool_id] = 0
+                            arg_key = _tool_arg_key(row, tool_id)
+                            self._open_tool_arg_chunks[arg_key] = []
+                            self._open_tool_arg_chars[arg_key] = 0
                             self._append_event_locked(row)
                             cold_materialized = True
             if kind == "TOOL_CALL_START":
@@ -4698,10 +4924,12 @@ class ObserveReader:
                             }
                         )
                     else:
+                        if raw_start_cursor is not None and _recording_cursor_identity(raw_start_cursor) != identity:
+                            return "rejected"
                         if (occurrence or tool_id) in self._settled_tools:
                             # Placeholder START after RUN_FINISHED already settled this
                             # call — a second row here duplicates the id downstream.
-                            return
+                            return "rejected"
                         name = event.get("toolCallName") or event.get("tool_call_name")
                         stream_event_id = getattr(self, "_last_stream_id", None)
                         row = {
@@ -4741,8 +4969,9 @@ class ObserveReader:
                                     unfinished.pop(next(iter(unfinished)))
                                 self._note_open_tool_cursor_locked(tool_id, source, identity)
                         self._open_tools[tool_id] = row
-                        self._open_tool_arg_chunks[tool_id] = []
-                        self._open_tool_arg_chars[tool_id] = 0
+                        arg_key = _tool_arg_key(row, tool_id)
+                        self._open_tool_arg_chunks[arg_key] = []
+                        self._open_tool_arg_chars[arg_key] = 0
                         self._append_event_locked(row)
                         mutations.append(
                             {
@@ -4752,13 +4981,25 @@ class ObserveReader:
                                 "sourceSeq": stream_event_id,
                             }
                         )
-            elif row is None:
-                return
+            elif kind and row is None:
+                if raw_start_cursor is not None:
+                    return "unprojectable"
+                same_boot_closed = (
+                    closed is not None
+                    and (identity is None or closed[:2] == (source, identity[0]))
+                )
+                settled_on_reader = (
+                    same_boot_closed
+                    or tool_id in self._settled_tools
+                    or f"tool:{tool_id}" in self._settled_tools
+                )
+                return "rejected" if settled_on_reader else "unprojectable"
             elif kind == "TOOL_CALL_ARGS":
                 self._note_open_tool_cursor_locked(tool_id, source, identity)
                 name_upgraded = _upgrade_tool_name(row, event)
                 delta = event.get("delta")
-                chunks = self._open_tool_arg_chunks.setdefault(tool_id, [])
+                arg_key = _tool_arg_key(row, tool_id)
+                chunks = self._open_tool_arg_chunks.setdefault(arg_key, [])
                 snapshot_args = False
                 projected = ""
                 replaced = False
@@ -4766,14 +5007,14 @@ class ObserveReader:
                     snapshot_args = event.get("append") is False
                     if snapshot_args:
                         chunks.clear()
-                        self._open_tool_arg_chars[tool_id] = 0
+                        self._open_tool_arg_chars[arg_key] = 0
                     projected, total, replaced = _bounded_delta(
                         chunks,
                         delta,
-                        self._open_tool_arg_chars.get(tool_id, 0),
+                        self._open_tool_arg_chars.get(arg_key, 0),
                         TOOL_FIELD_PREVIEW_CHARS,
                     )
-                    self._open_tool_arg_chars[tool_id] = total
+                    self._open_tool_arg_chars[arg_key] = total
                     if projected:
                         if replaced:
                             chunks[:] = [projected]
@@ -4816,8 +5057,9 @@ class ObserveReader:
                     row["tool"]["result"] = bounded_text(
                         (row["tool"]["result"] if event.get("append") is True else "") + content, TOOL_FIELD_PREVIEW_CHARS
                     )
+                arg_key = _tool_arg_key(row, tool_id)
                 row["tool"]["args"] = "".join(
-                    self._open_tool_arg_chunks.get(tool_id, [])
+                    self._open_tool_arg_chunks.get(arg_key, [])
                 )
                 row["sourceSeq"] = getattr(self, "_last_stream_id", None)
                 if row["tool"]["status"] in ("done", "error"):
@@ -4838,6 +5080,7 @@ class ObserveReader:
                 )
         for mutation in mutations:
             self._emit_mutation(mutation)
+        return outcome
 
     def _close_tool_occurrence(self, tool_id, row, event) -> None:
         bound = getattr(self, "_open_tool_occurrence_sources", {}).pop(tool_id, None)
@@ -5525,6 +5768,11 @@ def _parse_positive_int_seq(value: Any) -> int | None:
         parsed = int(value)
         return parsed if parsed > 0 else None
     return None
+
+
+def _tool_arg_key(row: dict[str, Any], tool_id: str | None = None) -> str:
+    """Exact row/occurrence key for open tool arg chunks (never bare native tool_id)."""
+    return str(row.get("id") or row.get("occurrenceId") or tool_id or "")
 
 
 def _snapshot_row(row: dict[str, Any]) -> dict[str, Any]:

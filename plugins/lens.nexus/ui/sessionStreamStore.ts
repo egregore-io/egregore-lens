@@ -447,6 +447,8 @@ export type NexusSessionStreamState = {
   settledRowRevisions: ReadonlyMap<string, number>;
   openRowIds: ReadonlySet<string>;
   revision: number;
+  /** Monotonic per-lane counter incremented ONLY by genuine turn-activity / native-observation updates. */
+  activityRevision: number;
 };
 
 const EMPTY: NexusSessionStreamState = {
@@ -475,6 +477,7 @@ const EMPTY: NexusSessionStreamState = {
   settledRowRevisions: new Map(),
   openRowIds: new Set(),
   revision: 0,
+  activityRevision: 0,
 };
 
 /** True only when an explicit `settle` event affirmatively settled this exact
@@ -1120,6 +1123,7 @@ export class NexusSessionStreamStore {
     page?: NexusTranscriptPageMeta,
     replaceSettledRows = false,
     observedOrder?: readonly string[],
+    liveTurnObserved = false,
   ): void {
     const current = this.currentState(session);
     const nextRows = new Map<string, NexusStreamRow>();
@@ -1297,6 +1301,9 @@ export class NexusSessionStreamStore {
       pactRevision: page ? (page.headRevision ?? null) : current.pactRevision,
       turnActive:
         current.revision > startRevision ? current.turnActive : turnActive,
+      ...(liveTurnObserved
+        ? { activityRevision: current.activityRevision + 1 }
+        : {}),
     });
   }
 
@@ -1858,6 +1865,9 @@ export class NexusSessionStreamStore {
         // A new live turn retires idle proof but keeps its native replay fence.
         nativeTurnEvidence: liveTurnBegan && evidence?.liveIdleRevision
           ? { ...evidence, liveIdleRevision: 0 } : evidence,
+        ...(!current.observation?.owner
+          ? { activityRevision: current.activityRevision + 1 }
+          : {}),
       });
       return;
     }
@@ -1889,6 +1899,9 @@ export class NexusSessionStreamStore {
           current.queueSequence,
           mutation.queueSequence ?? 0,
         ),
+        ...(mutation.turnActive !== undefined && !current.observation?.owner
+          ? { activityRevision: current.activityRevision + 1 }
+          : {}),
       });
       return;
     }
@@ -2134,6 +2147,12 @@ export class NexusSessionStreamStore {
       if (turnActive !== current.turnActive) {
         this.bumpArtifactRevision(mutation.session);
       }
+      const bumpedActivity =
+        observed ||
+        (!current.observation?.owner &&
+          ordering.activityRevision === 0 &&
+          replaceMembership &&
+          mutation.turnActive !== undefined);
       this.commit(mutation.session, {
         ...current,
         runtimeSessionId: replaceMembership
@@ -2153,6 +2172,9 @@ export class NexusSessionStreamStore {
         turnActive,
         turnEndRevision: turnActive || lostObservation ? 0 :
           verifiedLiveIdle ? current.revision + 1 : current.turnEndRevision,
+        ...(bumpedActivity
+          ? { activityRevision: current.activityRevision + 1 }
+          : {}),
       });
       for (const command of queueCommands.values()) {
         if (

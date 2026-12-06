@@ -151,8 +151,13 @@ type LaneActivityEvidence = {
 function laneActivityEvidence(
   laneStream: NexusSessionStreamState | null | undefined,
   member: Pick<NexusMember, "sessionId">,
+  observedBaseline: number | null = 0,
 ): LaneActivityEvidence {
-  if (!laneStream || !(laneStream.revision > 0)) {
+  if (observedBaseline === null || !laneStream) {
+    return { turnActive: false, verifiedIdle: false };
+  }
+  const streamActivityRev = laneStream.activityRevision ?? laneStream.revision;
+  if (!(streamActivityRev > observedBaseline)) {
     return { turnActive: false, verifiedIdle: false };
   }
   const laneSessionId = laneStream.runtimeSessionId?.trim() || "";
@@ -565,18 +570,20 @@ export function makeRailSection(ui: NexusUi) {
       const canInvokeLifecycle = Boolean(
         !isRemoteMember(member) && lifecycleAvail.authorized && ui.runAgentLifecycleAction,
       );
-      const laneObserved = Boolean(
-        laneKey &&
-          (typeof ui.isSessionLaneObserved !== "function" ||
-            ui.isSessionLaneObserved(laneKey)),
-      );
+      const obsBaseline = !laneKey
+        ? null
+        : typeof ui.sessionLaneObservationBaseline === "function"
+          ? ui.sessionLaneObservationBaseline(laneKey)
+          : typeof ui.isSessionLaneObserved === "function"
+            ? (ui.isSessionLaneObserved(laneKey) ? 0 : null)
+            : 0;
       const laneActivity =
         !agentActionsDisabled &&
         isLivePresence(member.presence) &&
         !lifecycleAvail.isOperatorStopped &&
         !lifecycleAvail.isStopped &&
-        laneObserved
-          ? laneActivityEvidence(laneStream, member)
+        obsBaseline !== null
+          ? laneActivityEvidence(laneStream, member, obsBaseline)
           : { turnActive: false, verifiedIdle: false };
       const agentUnread =
         !agentActionsDisabled &&

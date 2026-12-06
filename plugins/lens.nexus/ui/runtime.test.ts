@@ -9615,4 +9615,191 @@ describe("NexusUi.setAgentJobRole durable agentId targeting (T-646 P1 #2)", () =
       ui.dispose();
     }
   });
+
+  it("Control (4): gates remount observation baseline on activityRevision until fresh observation settles", async () => {
+    const lane = { agentId: "a_hugo", sessionId: "s_hugo", gatewayUrl: "http://g" };
+    let nextQueueSnapshot: () => Promise<unknown> = async () => ({
+      sessionId: "s_hugo",
+      sourceGeneration: "gen-1",
+      turnActive: true,
+      observation: {
+        sessionId: "s_hugo",
+        state: "nativeOpen",
+        owner: "boot-1",
+        revision: 5,
+        steerCapability: "interrupt_and_send",
+      },
+      commands: [],
+    });
+    let nextObserveTail: () => Promise<unknown> = async () => ({
+      events: [{ id: "live-1", role: "agent", when: 100, text: "working", sourceSeq: "10" }],
+      turnActive: true,
+      sourceGeneration: "gen-1",
+    });
+    let nextPactPage: () => Promise<unknown> = async () => ({ events: [], total: 0 });
+    const { ctx } = fakeCtx({
+      ...CONNECTED,
+      status: { ...CONNECTED.status, sourceGeneration: "gen-1" },
+      queue_snapshot: () => nextQueueSnapshot(),
+      observe_tail: () => nextObserveTail(),
+      session_transcript: () => nextPactPage(),
+      observe_park: { ok: true },
+      observe_stop: { ok: true },
+    });
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh();
+      const laneKey = ui.sessionLaneKey("hugo", lane);
+      expect(ui.sessionLaneObservationBaseline(laneKey)).toBeNull();
+
+      // 1. Initial mount: open working lane (nativeOpen + turnActive).
+      const release1 = ui.retainSessionObserver("hugo", "s_hugo", lane);
+      const baseline1 = ui.sessionLaneObservationBaseline(laneKey);
+      expect(baseline1).toBe(0);
+      await ui.bootstrapSession("hugo", "s_hugo", true, lane);
+      const activeSnap = ui.sessionStream.getSnapshot(laneKey);
+      expect(activeSnap.observation?.state).toBe("nativeOpen");
+      expect(activeSnap.turnActive).toBe(true);
+      expect(activeSnap.activityRevision).toBeGreaterThan(baseline1!);
+
+      // 2. Unobserve + evict transcript cache while retaining nativeOpen/turnActive.
+      release1();
+      await Promise.resolve();
+      expect(ui.isSessionLaneObserved(laneKey)).toBe(false);
+      expect(ui.sessionLaneObservationBaseline(laneKey)).toBeNull();
+      const revBeforeEvict = ui.sessionStream.getSnapshot(laneKey).activityRevision;
+      ui.sessionStream.evictTranscriptCache(laneKey);
+      const evictedSnap = ui.sessionStream.getSnapshot(laneKey);
+      expect(evictedSnap.observation?.state).toBe("nativeOpen");
+      expect(evictedSnap.turnActive).toBe(true);
+      expect(evictedSnap.activityRevision).toBe(revBeforeEvict);
+
+      // 3. Reopen with first new read HELD, even while PACT rows seed and compaction fires.
+      let resolveQueue!: (value: unknown) => void;
+      let resolveObserve!: (value: unknown) => void;
+      let resolvePact!: (value: unknown) => void;
+      nextQueueSnapshot = () => new Promise((resolve) => { resolveQueue = resolve; });
+      nextObserveTail = () => new Promise((resolve) => { resolveObserve = resolve; });
+      nextPactPage = () => new Promise((resolve) => { resolvePact = resolve; });
+
+      const release2 = ui.retainSessionObserver("hugo", "s_hugo", lane);
+      const baseline2 = ui.sessionLaneObservationBaseline(laneKey);
+      expect(baseline2).toBe(revBeforeEvict);
+
+      const reopenBootstrap = ui.bootstrapSession("hugo", "s_hugo", true, lane);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      // PACT early seed & non-activity mutations bump revision, NOT activityRevision!
+      resolvePact({
+        events: [
+          {
+            id: "pact-1",
+            role: "agent",
+            when: 100,
+            text: "saved row",
+            evidence: {
+              binding: { gateway: "http://g", agentId: "a_hugo", sessionId: "s_hugo" },
+              nativeVersion: { fileIdentity: "f1", branchId: "main", generation: 1, revision: 1 },
+              entry: { branch_id: "main", revision: 1, ordinal: 0, record: { schema: "nexus.recording.hook.v1", payload: {} } },
+            },
+          },
+        ],
+        head: { root_id: "f1", revision: 1 },
+        has_before: false,
+        has_after: false,
+        cursors: { before: null, after: null },
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      ui.sessionStream.apply({
+        session: "hugo",
+        laneKey,
+        op: "compaction_state",
+        state: "active",
+        compaction: { operationId: "cmp-1", phase: "started" },
+      });
+
+      const heldSnap = ui.sessionStream.getSnapshot(laneKey);
+      expect(heldSnap.revision).toBeGreaterThan(evictedSnap.revision);
+      expect(heldSnap.activityRevision).toBeLessThanOrEqual(baseline2!);
+      expect(heldSnap.observation?.state).toBe("nativeOpen");
+
+      // 4. Settle fresh observation -> activityRevision advances past baseline2.
+      resolveQueue({
+        sessionId: "s_hugo",
+        sourceGeneration: "gen-1",
+        turnActive: false,
+        observation: {
+          sessionId: "s_hugo",
+          state: "verifiedIdle",
+          owner: "boot-1",
+          revision: 6,
+          steerCapability: "none",
+        },
+        commands: [],
+      });
+      resolveObserve({ events: [], turnActive: false, sourceGeneration: "gen-1" });
+      await reopenBootstrap;
+
+      const settledIdleSnap = ui.sessionStream.getSnapshot(laneKey);
+      expect(settledIdleSnap.activityRevision).toBeGreaterThan(baseline2!);
+      expect(settledIdleSnap.observation?.state).toBe("verifiedIdle");
+      expect(settledIdleSnap.turnActive).toBe(false);
+
+      // 5. Repeat reopen proving fresh nativeOpen also arms activityRevision > baseline.
+      release2();
+      await Promise.resolve();
+      const baseline3Trigger = settledIdleSnap.activityRevision;
+      // Set back to nativeOpen before close to verify stale nativeOpen stays unarmed until confirmed.
+      ui.sessionStream.apply({
+        session: "hugo",
+        laneKey,
+        op: "queue_snapshot",
+        observationReadCurrent: true,
+        observation: {
+          sessionId: "s_hugo",
+          state: "nativeOpen",
+          owner: "boot-1",
+          revision: 7,
+          steerCapability: "interrupt_and_send",
+        },
+        commands: [],
+      });
+      const workingRevBeforeClose = ui.sessionStream.getSnapshot(laneKey).activityRevision;
+      expect(workingRevBeforeClose).toBeGreaterThan(baseline3Trigger);
+
+      nextQueueSnapshot = () => new Promise((resolve) => { resolveQueue = resolve; });
+      nextObserveTail = () => new Promise((resolve) => { resolveObserve = resolve; });
+      nextPactPage = async () => ({ events: [], total: 0 });
+      const release3 = ui.retainSessionObserver("hugo", "s_hugo", lane);
+      const baseline3 = ui.sessionLaneObservationBaseline(laneKey);
+      expect(baseline3).toBe(workingRevBeforeClose);
+      const reopenWorkingBootstrap = ui.bootstrapSession("hugo", "s_hugo", true, lane);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(ui.sessionStream.getSnapshot(laneKey).activityRevision).toBeLessThanOrEqual(baseline3!);
+
+      resolveQueue({
+        sessionId: "s_hugo",
+        sourceGeneration: "gen-1",
+        turnActive: true,
+        observation: {
+          sessionId: "s_hugo",
+          state: "nativeOpen",
+          owner: "boot-1",
+          revision: 7,
+          steerCapability: "interrupt_and_send",
+        },
+        commands: [],
+      });
+      resolveObserve({ events: [], turnActive: true, sourceGeneration: "gen-1" });
+      await reopenWorkingBootstrap;
+      expect(ui.sessionStream.getSnapshot(laneKey).activityRevision).toBeGreaterThan(baseline3!);
+      expect(ui.sessionStream.getSnapshot(laneKey).observation?.state).toBe("nativeOpen");
+      release3();
+    } finally {
+      ui.dispose();
+    }
+  });
 });

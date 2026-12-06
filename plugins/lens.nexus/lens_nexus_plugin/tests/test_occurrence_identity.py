@@ -912,3 +912,407 @@ async def test_backend_observe_tail_seeds_unfinished_tools_from_lane_history(tmp
     assert persisted[1][0]["tool"]["result"] == "ok"
     assert persisted[1][0]["tool"]["args"] == '{"command":"ls"}'
     registry.stop_all()
+
+
+@pytest.mark.parametrize(
+    "bad_start_cursor",
+    [
+        _opaque_cursor("boot-A", 99),
+        _opaque_cursor("boot-B", 10),
+        "malformed-cursor",
+    ],
+    ids=["future-c99", "wrong-boot", "malformed"],
+)
+def test_mismatched_start_cursor_tool_result_is_rejected_without_touching_open_row(
+    bad_start_cursor,
+):
+    """Control (1): A@C10 -> RUN_FINISHED@C11 (unknown) -> fresh B@C20 opens ->
+    RESULT@C21 stamped with mismatched toolCallStartCursor is rejected and leaves
+    B@C20 running with empty result and A@C10 unknown."""
+    from lens_nexus_plugin.projections.occurrence import tool_occurrence_id
+
+    reader = _bound_reader(FakeRecorder())
+    source = ("http://localhost:19999", "agent-exact", "session-exact")
+    occ_a = tool_occurrence_id(source, "exec-0", ("boot-A", 10))
+    occ_b = tool_occurrence_id(source, "exec-0", ("boot-A", 20))
+
+    feed(
+        reader,
+        [
+            {
+                "type": "TOOL_CALL_START",
+                "toolCallId": "exec-0",
+                "toolCallName": "tool",
+                "streamEventId": 10,
+                "cursor": _opaque_cursor("boot-A", 10),
+                "epoch": "boot-A",
+                "timestamp": 100,
+            },
+            {
+                "type": "RUN_FINISHED",
+                "streamEventId": 11,
+                "cursor": _opaque_cursor("boot-A", 11),
+                "epoch": "boot-A",
+                "timestamp": 101,
+            },
+            {
+                "type": "TOOL_CALL_START",
+                "toolCallId": "exec-0",
+                "toolCallName": "shell",
+                "streamEventId": 20,
+                "cursor": _opaque_cursor("boot-A", 20),
+                "epoch": "boot-A",
+                "timestamp": 200,
+            },
+            {
+                "type": "TOOL_CALL_RESULT",
+                "toolCallId": "exec-0",
+                "toolCallName": "shell",
+                "toolCallStartCursor": bad_start_cursor,
+                "status": "completed",
+                "content": "forged-bytes",
+                "streamEventId": 21,
+                "cursor": _opaque_cursor("boot-A", 21),
+                "epoch": "boot-A",
+                "timestamp": 201,
+            },
+        ],
+    )
+
+    assert len(reader._events) == 2
+    row_a, row_b = reader._events[0], reader._events[1]
+    assert row_a["occurrenceId"] == occ_a
+    assert row_a["tool"]["status"] == "unknown"
+    assert row_a["tool"]["result"] == ""
+    assert row_b["occurrenceId"] == occ_b
+    assert row_b["tool"]["status"] == "running"
+    assert row_b["tool"]["result"] == ""
+    assert reader._open_tools["exec-0"] is row_b
+
+
+def test_stamped_start_cursor_tool_result_settles_prior_unknown_without_touching_open_row():
+    """Control (1): A@C10 -> RUN_FINISHED@C11 (unknown) -> fresh B@C20 opens ->
+    RESULT@C21 stamped with toolCallStartCursor=C10 settles ONLY A@C10 and leaves
+    B@C20 open running with empty result."""
+    from lens_nexus_plugin.projections.occurrence import tool_occurrence_id
+
+    reader = _bound_reader(FakeRecorder())
+    mutations = []
+    reader._on_mutation = mutations.append
+    source = ("http://localhost:19999", "agent-exact", "session-exact")
+    occ_a = tool_occurrence_id(source, "exec-0", ("boot-A", 10))
+    occ_b = tool_occurrence_id(source, "exec-0", ("boot-A", 20))
+
+    feed(
+        reader,
+        [
+            {
+                "type": "TOOL_CALL_START",
+                "toolCallId": "exec-0",
+                "toolCallName": "tool",
+                "streamEventId": 10,
+                "cursor": _opaque_cursor("boot-A", 10),
+                "epoch": "boot-A",
+                "timestamp": 100,
+            },
+            {
+                "type": "RUN_FINISHED",
+                "streamEventId": 11,
+                "cursor": _opaque_cursor("boot-A", 11),
+                "epoch": "boot-A",
+                "timestamp": 101,
+            },
+            {
+                "type": "TOOL_CALL_START",
+                "toolCallId": "exec-0",
+                "toolCallName": "shell",
+                "streamEventId": 20,
+                "cursor": _opaque_cursor("boot-A", 20),
+                "epoch": "boot-A",
+                "timestamp": 200,
+            },
+            {
+                "type": "TOOL_CALL_RESULT",
+                "toolCallId": "exec-0",
+                "toolCallName": "shell",
+                "toolCallStartCursor": _opaque_cursor("boot-A", 10),
+                "status": "completed",
+                "content": "A-bytes",
+                "streamEventId": 21,
+                "cursor": _opaque_cursor("boot-A", 21),
+                "epoch": "boot-A",
+                "timestamp": 201,
+            },
+        ],
+    )
+
+    assert len(reader._events) == 2
+    row_a, row_b = reader._events[0], reader._events[1]
+    assert row_a["occurrenceId"] == occ_a
+    assert row_a["tool"]["status"] == "done"
+    assert row_a["tool"]["name"] == "shell"
+    assert row_a["tool"]["result"] == "A-bytes"
+    assert row_b["occurrenceId"] == occ_b
+    assert row_b["tool"]["status"] == "running"
+    assert row_b["tool"]["result"] == ""
+    assert reader._open_tools["exec-0"] is row_b
+    assert occ_a not in reader._unfinished_tool_rows
+    assert mutations[-1]["op"] == "upsert"
+    assert mutations[-1]["row"]["occurrenceId"] == occ_a
+    assert mutations[-1]["row"]["tool"]["result"] == "A-bytes"
+
+    # B@C20 can still finish independently with its own bytes.
+    feed(
+        reader,
+        [
+            {
+                "type": "TOOL_CALL_RESULT",
+                "toolCallId": "exec-0",
+                "toolCallName": "shell",
+                "toolCallStartCursor": _opaque_cursor("boot-A", 20),
+                "status": "completed",
+                "content": "B-bytes",
+                "streamEventId": 22,
+                "cursor": _opaque_cursor("boot-A", 22),
+                "epoch": "boot-A",
+                "timestamp": 202,
+            },
+            {
+                "type": "RUN_FINISHED",
+                "streamEventId": 23,
+                "cursor": _opaque_cursor("boot-A", 23),
+                "epoch": "boot-A",
+                "timestamp": 203,
+            },
+        ],
+    )
+    assert row_a["tool"]["result"] == "A-bytes"
+    assert row_b["tool"]["status"] == "done"
+    assert row_b["tool"]["result"] == "B-bytes"
+
+
+def test_cold_seeded_open_tool_row_allows_stamped_prior_result_without_touching_open_row(
+    monkeypatch,
+):
+    """Control (1) cold-seed path: reader seeded at C11 opens B@C20 -> RESULT@C21
+    stamped with toolCallStartCursor=C10 materializes and settles A@C10 without
+    disturbing B@C20."""
+    from lens_nexus_plugin.projections.occurrence import tool_occurrence_id
+
+    source = ("http://localhost:19999", "agent-exact", "session-exact")
+    occ_a = tool_occurrence_id(source, "exec-0", ("boot-A", 10))
+    occ_b = tool_occurrence_id(source, "exec-0", ("boot-A", 20))
+    reader, _mutations = _cold_seeded_reader(
+        monkeypatch,
+        seed_cursor=_opaque_cursor("boot-A", 11),
+    )
+
+    feed(
+        reader,
+        [
+            {
+                "type": "TOOL_CALL_START",
+                "toolCallId": "exec-0",
+                "toolCallName": "shell",
+                "streamEventId": 20,
+                "cursor": _opaque_cursor("boot-A", 20),
+                "epoch": "boot-A",
+                "timestamp": 200,
+            },
+            {
+                "type": "TOOL_CALL_RESULT",
+                "toolCallId": "exec-0",
+                "toolCallName": "shell",
+                "toolCallStartCursor": _opaque_cursor("boot-A", 10),
+                "status": "completed",
+                "content": "A-bytes",
+                "streamEventId": 21,
+                "cursor": _opaque_cursor("boot-A", 21),
+                "epoch": "boot-A",
+                "timestamp": 201,
+            },
+        ],
+    )
+
+    by_occ = {row["occurrenceId"]: row for row in reader._events}
+    assert by_occ[occ_a]["tool"]["status"] == "done"
+    assert by_occ[occ_a]["tool"]["result"] == "A-bytes"
+    assert by_occ[occ_b]["tool"]["status"] == "running"
+    assert by_occ[occ_b]["tool"]["result"] == ""
+    assert reader._open_tools["exec-0"] is by_occ[occ_b]
+
+
+def test_open_tool_arg_chunks_scoped_by_occurrence_in_tail_and_lane_history(
+    tmp_path,
+):
+    """Control (2): A@C10 (args='{"cmd":"old-A"}') settled unknown -> fresh B@C20
+    receives streaming TOOL_CALL_ARGS ('{"cmd":"new-B"}'). Both reader.tail_with_stream_id()
+    and LaneHistoryStore.keep_live + live_copy preserve A's args intact."""
+    from lens_nexus_plugin import lane_history
+    from lens_nexus_plugin.bridge_models import NexusObserveEvent
+    from lens_nexus_plugin.channel_history import channel_viewer
+    from lens_nexus_plugin.projections.occurrence import tool_occurrence_id
+
+    reader = _bound_reader(FakeRecorder())
+    source = ("http://localhost:19999", "agent-exact", "session-exact")
+    occ_a = tool_occurrence_id(source, "exec-0", ("boot-A", 10))
+    occ_b = tool_occurrence_id(source, "exec-0", ("boot-A", 21))
+
+    feed(
+        reader,
+        [
+            {
+                "type": "TOOL_CALL_START",
+                "toolCallId": "exec-0",
+                "toolCallName": "shell",
+                "streamEventId": 10,
+                "cursor": _opaque_cursor("boot-A", 10),
+                "epoch": "boot-A",
+                "timestamp": 100,
+            },
+            {
+                "type": "TOOL_CALL_ARGS",
+                "toolCallId": "exec-0",
+                "delta": '{"cmd":"old-A"}',
+                "streamEventId": 11,
+                "cursor": _opaque_cursor("boot-A", 11),
+                "epoch": "boot-A",
+                "timestamp": 101,
+            },
+            {
+                "type": "RUN_FINISHED",
+                "streamEventId": 12,
+                "cursor": _opaque_cursor("boot-A", 12),
+                "epoch": "boot-A",
+                "timestamp": 102,
+            },
+            {
+                "type": "TOOL_CALL_START",
+                "toolCallId": "exec-0",
+                "toolCallName": "shell",
+                "streamEventId": 21,
+                "cursor": _opaque_cursor("boot-A", 21),
+                "epoch": "boot-A",
+                "timestamp": 200,
+            },
+            {
+                "type": "TOOL_CALL_ARGS",
+                "toolCallId": "exec-0",
+                "delta": '{"cmd":"new-B"}',
+                "streamEventId": 22,
+                "cursor": _opaque_cursor("boot-A", 22),
+                "epoch": "boot-A",
+                "timestamp": 201,
+            },
+        ],
+    )
+
+    raw_events, snapshot_stream_id, stream_id_cleared = reader.tail_with_stream_id()
+    tail_by_occ = {row["occurrenceId"]: row for row in raw_events}
+    assert tail_by_occ[occ_a]["tool"]["args"] == '{"cmd":"old-A"}'
+    assert tail_by_occ[occ_b]["tool"]["args"] == '{"cmd":"new-B"}'
+
+    url = "http://localhost:19999"
+    viewer = channel_viewer(url, "earl", "default")
+    store = lane_history.LaneHistoryStore(tmp_path, url)
+    events = [NexusObserveEvent.model_validate(e) for e in raw_events]
+    lane_history.keep_live(
+        store,
+        (viewer, "agent-exact", "session-exact"),
+        [event.model_dump(by_alias=True) for event in events],
+        None,
+        lambda: True,
+        last_stream_id=snapshot_stream_id,
+        clear_stream_id=(snapshot_stream_id is None and stream_id_cleared),
+        writer_id="w1",
+        write_epoch=1,
+    )
+    persisted = store.live_copy((viewer, "agent-exact", "session-exact"))
+    assert persisted is not None
+    persisted_by_occ = {row["occurrenceId"]: row for row in persisted[1]}
+    assert persisted_by_occ[occ_a]["tool"]["args"] == '{"cmd":"old-A"}'
+    assert persisted_by_occ[occ_b]["tool"]["args"] == '{"cmd":"new-B"}'
+
+
+@pytest.mark.parametrize(
+    "event_type,extra",
+    [
+        ("TOOL_CALL_RESULT", {"status": "completed", "content": "ok"}),
+        ("TOOL_CALL_ARGS", {"delta": '{"cmd":"x"}'}),
+        ("TOOL_CALL_END", {}),
+    ],
+    ids=["result", "args", "end"],
+)
+def test_cold_seeded_reader_orphan_tool_continuation_holds_resume_cursor(
+    monkeypatch, event_type, extra
+):
+    """Control (3): cold reader seeded at C11 receiving unanchored bare
+    TOOL_CALL_*@C12 drops the row AND holds resume cursor at C11 (not C12)."""
+    c11 = _opaque_cursor("boot-A", 11)
+    c12 = _opaque_cursor("boot-A", 12)
+    reader, mutations = _cold_seeded_reader(monkeypatch, seed_cursor=c11)
+
+    feed(
+        reader,
+        [
+            {
+                "type": event_type,
+                "toolCallId": "exec-orphan",
+                "toolCallName": "shell",
+                "streamEventId": 12,
+                "cursor": c12,
+                "epoch": "boot-A",
+                "timestamp": 125,
+                **extra,
+            }
+        ],
+    )
+
+    assert len(reader._events) == 0
+    assert [m for m in mutations if m.get("op") == "upsert"] == []
+    assert reader._committed_resume_cursor_locked() is None
+    assert reader._handshake_resume_cursor_locked() == c11
+    assert reader.last_stream_id != c12
+
+
+@pytest.mark.parametrize(
+    "bad_start_cursor",
+    [
+        _opaque_cursor("boot-B", 10),
+        _opaque_cursor("boot-A", 15),
+        "malformed-start-cursor",
+    ],
+    ids=["wrong-boot", "start-after-result", "malformed"],
+)
+def test_cold_seeded_reader_foreign_or_invalid_tool_start_cursor_advances_cursor(
+    monkeypatch, bad_start_cursor
+):
+    """Control (3): cold reader seeded at C11 receiving definitively foreign/invalid
+    TOOL_CALL_RESULT@C12 drops the row AND advances resume cursor cleanly to C12."""
+    c11 = _opaque_cursor("boot-A", 11)
+    c12 = _opaque_cursor("boot-A", 12)
+    reader, mutations = _cold_seeded_reader(monkeypatch, seed_cursor=c11)
+
+    feed(
+        reader,
+        [
+            {
+                "type": "TOOL_CALL_RESULT",
+                "toolCallId": "exec-foreign",
+                "toolCallName": "shell",
+                "toolCallStartCursor": bad_start_cursor,
+                "status": "completed",
+                "content": "ok",
+                "streamEventId": 12,
+                "cursor": c12,
+                "epoch": "boot-A",
+                "timestamp": 125,
+            }
+        ],
+    )
+
+    assert len(reader._events) == 0
+    assert [m for m in mutations if m.get("op") == "upsert"] == []
+    assert reader._committed_resume_cursor_locked() == c12
+    assert reader._handshake_resume_cursor_locked() == c12
+    assert reader.last_stream_id == c12

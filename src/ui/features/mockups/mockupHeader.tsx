@@ -31,11 +31,14 @@ export type MockupHeaderState = Readonly<{
   openNotes: number;
   notesOpen: boolean;
   editingText: boolean;
+  canvasMode?: "look" | "note";
   canCompare?: boolean;
   comparing?: boolean;
   zoom: number;
   fitZoom: boolean;
   onVersionChange: (version: number) => void;
+  onSelectLook?: () => void;
+  onSelectNote?: () => void;
   onToggleCompare?: () => void;
   onToggleEditText: () => void;
   onToggleNotes: () => void;
@@ -174,6 +177,27 @@ export function mockupHeaderDeclaration(
         label: "v" + state.version,
         display: "text",
         fold: 2,
+      });
+    }
+    if (state.canvasMode && state.onSelectLook && state.onSelectNote) {
+      items.push({
+        id: "canvas-tool",
+        kind: "tool",
+        label: "Canvas tool",
+        options: [
+          {
+            id: "look",
+            label: "Look",
+            selected: !state.comparing && state.canvasMode === "look",
+            onSelect: state.onSelectLook,
+          },
+          {
+            id: "note",
+            label: "Note",
+            selected: !state.comparing && !state.editingText && state.canvasMode === "note",
+            onSelect: state.onSelectNote,
+          },
+        ],
       });
     }
     if (state.canCompare && state.onToggleCompare) {

@@ -177,14 +177,21 @@ function MockupReviewVisit({ path, name, inSurfaceFrame, onHeaderChange, onSelec
   reviewToolRef.current = reviewTool;
   const comparingRef = useRef(comparing);
   comparingRef.current = comparing;
-  const enterLook = () => {
+  const exitCompare = useCallback(() => {
+    setComparing(false);
+    setCompareLeftId(null);
+    setCompareRightId(null);
+  }, []);
+  const enterLook = useCallback(() => {
+    if (comparingRef.current) exitCompare();
     setCanvasMode("look");
     setReviewTool("note");
-  };
-  const enterNote = () => {
+  }, [exitCompare]);
+  const enterNote = useCallback(() => {
+    if (comparingRef.current) exitCompare();
     setCanvasMode("note");
     setReviewTool("note");
-  };
+  }, [exitCompare]);
   const handleToolChange = (next: "note" | "edit") => {
     setCanvasMode("note");
     setReviewTool(next);
@@ -208,11 +215,6 @@ function MockupReviewVisit({ path, name, inSurfaceFrame, onHeaderChange, onSelec
   const handleZoomChange = useCallback((next: number) => {
     setFitZoom(false);
     setZoom(next);
-  }, []);
-  const exitCompare = useCallback(() => {
-    setComparing(false);
-    setCompareLeftId(null);
-    setCompareRightId(null);
   }, []);
   const onToggleNotes = useCallback(() => {
     if (comparingRef.current) {
@@ -474,11 +476,14 @@ function MockupReviewVisit({ path, name, inSurfaceFrame, onHeaderChange, onSelec
       openNotes,
       notesOpen: comparing ? false : notesOpen,
       editingText: comparing ? false : editingText,
+      canvasMode,
       canCompare,
       comparing,
       zoom,
       fitZoom,
       onVersionChange: selectVersion,
+      onSelectLook: enterLook,
+      onSelectNote: enterNote,
       onToggleCompare,
       onToggleEditText,
       onToggleNotes,
@@ -496,11 +501,14 @@ function MockupReviewVisit({ path, name, inSurfaceFrame, onHeaderChange, onSelec
     openNotes,
     notesOpen,
     editingText,
+    canvasMode,
     canCompare,
     comparing,
     zoom,
     fitZoom,
     selectVersion,
+    enterLook,
+    enterNote,
     onToggleCompare,
     onToggleEditText,
     onToggleNotes,
@@ -605,28 +613,30 @@ function MockupReviewVisit({ path, name, inSurfaceFrame, onHeaderChange, onSelec
               texts={shown.texts}
               picking={canvasMode === "note"}
               overlay={
-                <div aria-label="Canvas tool" className="mockups-island mockups-tools-island" role="group">
-                  <button
-                    aria-pressed={canvasMode === "look"}
-                    className="mockups-tool-button"
-                    onClick={enterLook}
-                    title="Look and interact with the mock-up (V)"
-                    type="button"
-                  >
-                    <MousePointer2 aria-hidden size={14} />
-                    Look
-                  </button>
-                  <button
-                    aria-pressed={canvasMode === "note"}
-                    className="mockups-tool-button"
-                    onClick={enterNote}
-                    title="Pick an element to add a note (N)"
-                    type="button"
-                  >
-                    <MessageSquarePlus aria-hidden size={14} />
-                    Note
-                  </button>
-                </div>
+                inSurfaceFrame ? undefined : (
+                  <div aria-label="Canvas tool" className="mockups-island mockups-tools-island" role="group">
+                    <button
+                      aria-pressed={canvasMode === "look"}
+                      className="mockups-tool-button"
+                      onClick={enterLook}
+                      title="Look and interact with the mock-up (V)"
+                      type="button"
+                    >
+                      <MousePointer2 aria-hidden size={14} />
+                      Look
+                    </button>
+                    <button
+                      aria-pressed={canvasMode === "note"}
+                      className="mockups-tool-button"
+                      onClick={enterNote}
+                      title="Pick an element to add a note (N)"
+                      type="button"
+                    >
+                      <MessageSquarePlus aria-hidden size={14} />
+                      Note
+                    </button>
+                  </div>
+                )
               }
             />
           ) : (

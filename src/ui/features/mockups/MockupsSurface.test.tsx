@@ -394,6 +394,38 @@ describe("mockupHeaderDeclaration", () => {
     expect(decl.items?.[0]).toMatchObject({ id: "version", label: "v1", display: "text", fold: 2 });
     expect(decl.items?.[2]?.state).toBeUndefined();
   });
+
+  it("declares Look/Note in the SurfaceFrame header when canvasMode callbacks are provided", async () => {
+    const onSelectLook = vi.fn();
+    const onSelectNote = vi.fn();
+    fixture.headerState = sampleHeaderState({
+      canvasMode: "note",
+      onSelectLook,
+      onSelectNote,
+    });
+    render(
+      <SurfaceFrame
+        frameKey="surface-mockups"
+        placement="main"
+        title="Mock-ups"
+        policy={() => ({ placement: "main", title: "Mock-ups", handlers: {} })}
+      >
+        <MockupsSurface active contract={contract} />
+      </SurfaceFrame>,
+    );
+    await openMockup("/work/topic-mockups/notify-settings.html");
+    await screen.findByTestId("mockup-review");
+
+    const row = document.querySelector<HTMLElement>('[data-surface-frame-row="main"]')!;
+    const canvasTool = within(row).getByRole("group", { name: "Canvas tool" });
+    const lookBtn = within(canvasTool).getByRole("button", { name: "Look" });
+    const noteBtn = within(canvasTool).getByRole("button", { name: "Note" });
+    expect(lookBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(noteBtn.getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(lookBtn);
+    expect(onSelectLook).toHaveBeenCalledTimes(1);
+    expect(document.querySelector(".mockups-tools-island")).toBeNull();
+  });
 });
 
 describe("mock-up names", () => {

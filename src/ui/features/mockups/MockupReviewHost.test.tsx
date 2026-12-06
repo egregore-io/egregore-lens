@@ -726,3 +726,39 @@ it("does not call mockupOpen when unmounted while content loading is in flight",
   });
   expect(mockupOpen).not.toHaveBeenCalled();
 });
+
+it("moves Look/Note out of the canvas overlay into header state when hosted in SurfaceFrame", async () => {
+  let header: MockupHeaderState | null = null;
+  render(
+    <MockupReviewHost
+      inSurfaceFrame
+      name="notify-settings"
+      onHeaderChange={(next) => {
+        header = next;
+      }}
+      path={PATH}
+    />,
+  );
+
+  await screen.findByTestId("served");
+  expect(screen.queryByRole("group", { name: "Canvas tool" })).toBeNull();
+  expect(header?.canvasMode).toBe("note");
+
+  act(() => {
+    header?.onSelectLook?.();
+  });
+  await waitFor(() => expect(header?.canvasMode).toBe("look"));
+  expect(mockupPick).toHaveBeenLastCalledWith({ webContentsId: 7, picking: false });
+
+  act(() => {
+    header?.onToggleEditText();
+  });
+  await waitFor(() => expect(header?.editingText).toBe(true));
+
+  act(() => {
+    header?.onSelectNote?.();
+  });
+  await waitFor(() => expect(header?.editingText).toBe(false));
+  expect(header?.canvasMode).toBe("note");
+  expect(mockupPick).toHaveBeenLastCalledWith({ webContentsId: 7, picking: true });
+});

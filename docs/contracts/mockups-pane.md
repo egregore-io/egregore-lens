@@ -60,11 +60,12 @@ Enforcement: `electron/mockupHostCore.test.cjs` (node:test) and `electron/mockup
 - **P3. Open by file and ticket.** `requestMockupOpen(path, {ticketId?})` is a one-shot request the
   mounted pane consumes, after `requestPaneActivation`.
 - **P4. Frame.** The pane follows the surface frame (C46). It declares its controls through
-  `useSurfaceHeader` (All mock-ups list toggle, Switch mock-up menu, version, Compare when ≥ 2
-  versions exist, Edit text, Notes with open count, Approve, and info card), and never draws
-  expand, split, pop out, dock or close. Only zoom/Fit, `Sandboxed`, and Look/Note float on the
-  canvas (hidden while the All mock-ups list is open); Notes opens as a floating top-right panel
-  stopping above the bottom-right corner. The All mock-ups list (`MockupsListView`) scans the
+  `useSurfaceHeader` (All mock-ups list toggle, Switch mock-up menu, version, Look/Note canvas
+  tool, Compare when ≥ 2 versions exist, Edit text, Notes with open count, Approve, and info card),
+  and never draws expand, split, pop out, dock or close. Only zoom/Fit and `Sandboxed` float
+  bottom-left on the canvas (hidden while the All mock-ups list is open), keeping the mock-up
+  artboard unobstructed; Notes opens as a floating top-right panel stopping above the bottom-right
+  corner. The All mock-ups list (`MockupsListView`) scans the
   project's workspace resources (skipping internal resources and `node_modules`/`.git`) plus
   ticket-linked HTML mock-ups, groups `-vN`/`_vN` siblings, filters by `All` / `In review` /
   `Approved` / `Superseded`, and switches projects cleanly.
@@ -123,8 +124,8 @@ zoom, Escape exit, no rendered addresses), and `MockupReviewHost.test.tsx` / `Mo
 (N3 / List): `mockupApproval.test.ts`, `mockupDiscovery.test.ts`, `MockupApproveControl.test.tsx`,
 `MockupsListView.test.tsx`, and `MockupsSurface.test.tsx`.
 
-Stages: H (with `MOCKUP_SCRIPTS = true`), P1–P4 (v23 pane header via `useSurfaceHeader`,
-All mock-ups list view, Switch mock-up menu, floating zoom/Fit + `Sandboxed` + Look/Note, and
-floating top-right Notes panel), N1, N1b (Versions & Compare), and N3 (Approve recorded on ticket)
-are built and tested. Until N2 lands, Send stays off (until T-1035) and the Notes panel says notes
-are saved but not sent. Send (N2) is next once T-1035 lands.
+Stages: H (with `MOCKUP_SCRIPTS = true`), P1–P4 (v23 pane header via `useSurfaceHeader` including
+Look/Note, All mock-ups list view, Switch mock-up menu, and Approve; floating bottom-left zoom/Fit +
+`Sandboxed`; and floating top-right Notes panel), N1, N1b (Versions & Compare), and N3 (Approve
+recorded on ticket) are built and tested. Until N2 lands, Send stays off (until T-1035) and the
+Notes panel says notes are saved but not sent. Send (N2) is next once T-1035 lands.

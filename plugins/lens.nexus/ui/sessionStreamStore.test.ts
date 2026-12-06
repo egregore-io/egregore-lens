@@ -3989,4 +3989,245 @@ describe("T-937 fast Stop turnActive settlement", () => {
     } as any);
     expect(store.getSnapshot("otto").turnActive).toBe(false);
   });
+
+  it("T-1082: treats identical repeated queue_snapshot, queue_inspection, and turn_active mutations as structural no-ops", () => {
+    const store = new NexusSessionStreamStore();
+    store.bindRuntimeSession("otto", "s_otto");
+    const cmd = {
+      commandId: "cmd-1",
+      clientMessageId: "client-1",
+      sessionId: "s_otto",
+      text: "hello",
+      state: "queued" as const,
+      createdAt: 100,
+      sequence: 2,
+      revision: 2,
+      correlationOwned: true,
+    };
+    const obs = {
+      sessionId: "s_otto",
+      state: "verifiedIdle" as const,
+      owner: "native-A",
+      revision: 1,
+      steerCapability: "native_steer" as const,
+    };
+
+    store.apply({
+      session: "otto",
+      runtimeSessionId: "s_otto",
+      op: "queue_snapshot",
+      correlationCurrent: true,
+      queueSequence: 2,
+      queueRevision: 2,
+      redirectMode: "native_steer",
+      turnActive: false,
+      commands: [cmd],
+      observation: obs,
+    });
+
+    const listener = vi.fn();
+    const laneListener = vi.fn();
+    const unsubGlobal = store.subscribe(listener);
+    const unsubLane = store.subscribeLane("otto", laneListener);
+    const baseline = store.getSnapshot("otto");
+
+    // Repeated identical queue_snapshot must not allocate a new Map, bump revision, or notify.
+    store.apply({
+      session: "otto",
+      runtimeSessionId: "s_otto",
+      op: "queue_snapshot",
+      correlationCurrent: true,
+      queueSequence: 2,
+      queueRevision: 2,
+      redirectMode: "native_steer",
+      turnActive: false,
+      commands: [{ ...cmd }],
+      observation: { ...obs },
+    });
+    const afterSnapshot = store.getSnapshot("otto");
+    expect(afterSnapshot.revision).toBe(baseline.revision);
+    expect(afterSnapshot.queueCommands).toBe(baseline.queueCommands);
+    expect(listener).not.toHaveBeenCalled();
+    expect(laneListener).not.toHaveBeenCalled();
+
+    // Repeated identical queue_inspection must be a structural no-op.
+    store.apply({
+      session: "otto",
+      runtimeSessionId: "s_otto",
+      op: "queue_inspection",
+      correlationCurrent: true,
+      queueSequence: 2,
+      queueRevision: 2,
+      command: { ...cmd },
+    });
+    const afterInspection = store.getSnapshot("otto");
+    expect(afterInspection.revision).toBe(baseline.revision);
+    expect(afterInspection.queueCommands).toBe(baseline.queueCommands);
+    expect(listener).not.toHaveBeenCalled();
+    expect(laneListener).not.toHaveBeenCalled();
+
+    // Repeated identical turn_active must be a structural no-op (both with observation owner and without).
+    store.apply({
+      session: "otto",
+      op: "turn_active",
+      turnActive: false,
+      turnEndObserved: false,
+    });
+    expect(store.getSnapshot("otto").revision).toBe(baseline.revision);
+    expect(listener).not.toHaveBeenCalled();
+
+    const ownerless = new NexusSessionStreamStore();
+    const ownerlessListener = vi.fn();
+    ownerless.subscribe(ownerlessListener);
+    ownerless.apply({ session: "idle-lane", op: "turn_active", turnActive: true });
+    const busyRev = ownerless.getSnapshot("idle-lane").revision;
+    ownerlessListener.mockClear();
+    ownerless.apply({ session: "idle-lane", op: "turn_active", turnActive: true });
+    expect(ownerless.getSnapshot("idle-lane").revision).toBe(busyRev);
+    expect(ownerlessListener).not.toHaveBeenCalled();
+    ownerless.apply({ session: "idle-lane", op: "turn_active", turnActive: false, turnEndObserved: false });
+    const idleRev = ownerless.getSnapshot("idle-lane").revision;
+    ownerlessListener.mockClear();
+    ownerless.apply({ session: "idle-lane", op: "turn_active", turnActive: false, turnEndObserved: false });
+    expect(ownerless.getSnapshot("idle-lane").revision).toBe(idleRev);
+    expect(ownerlessListener).not.toHaveBeenCalled();
+
+    unsubGlobal();
+    unsubLane();
+
+    // Reordering identical queue entries MUST rebuild the Map in the new order.
+    const cmdB = {
+      commandId: "cmd-2",
+      clientMessageId: "client-2",
+      sessionId: "s_otto",
+      text: "second",
+      state: "queued" as const,
+      createdAt: 101,
+      sequence: 3,
+      revision: 3,
+      correlationOwned: true,
+    };
+    store.apply({
+      session: "otto",
+      runtimeSessionId: "s_otto",
+      op: "queue_snapshot",
+      correlationCurrent: true,
+      queueSequence: 3,
+      queueRevision: 3,
+      commands: [cmd, cmdB],
+    });
+    expect([...store.getSnapshot("otto").queueCommands.keys()]).toEqual(["cmd-1", "cmd-2"]);
+    store.apply({
+      session: "otto",
+      runtimeSessionId: "s_otto",
+      op: "queue_snapshot",
+      correlationCurrent: true,
+      queueSequence: 4,
+      queueRevision: 4,
+      commands: [cmdB, cmd],
+    });
+    expect([...store.getSnapshot("otto").queueCommands.keys()]).toEqual(["cmd-2", "cmd-1"]);
+  });
+
+  it("T-1082: subscribeLane isolates notifications to the committed lane", () => {
+    const store = new NexusSessionStreamStore();
+    const laneAListener = vi.fn();
+    const laneBListener = vi.fn();
+    const unsubA = store.subscribeLane("laneA", laneAListener);
+    const unsubB = store.subscribeLane("laneB", laneBListener);
+
+    store.apply({
+      session: "laneB",
+      op: "upsert",
+      row: { id: "m1", messageId: "m1", role: "agent", when: 1, text: "hi" },
+    });
+    expect(laneBListener).toHaveBeenCalledTimes(1);
+    expect(laneAListener).not.toHaveBeenCalled();
+
+    store.applyBatch([
+      { session: "laneB", op: "append_text", rowId: "m1", delta: "!" },
+    ]);
+    expect(laneBListener).toHaveBeenCalledTimes(2);
+    expect(laneAListener).not.toHaveBeenCalled();
+
+    store.apply({
+      session: "laneA",
+      op: "upsert",
+      row: { id: "m2", messageId: "m2", role: "agent", when: 2, text: "yo" },
+    });
+    expect(laneAListener).toHaveBeenCalledTimes(1);
+    expect(laneBListener).toHaveBeenCalledTimes(2);
+
+    store.discard("laneA");
+    expect(laneAListener).toHaveBeenCalledTimes(2);
+    expect(laneBListener).toHaveBeenCalledTimes(2);
+
+    unsubA();
+    unsubB();
+  });
+
+  it("T-1082: subscribeCompactionState ignores routine text/queue commits and fires only on compaction transitions", () => {
+    const store = new NexusSessionStreamStore();
+    store.bindRuntimeSession("otto", "s_otto");
+    const compactionListener = vi.fn();
+    const unsub = store.subscribeCompactionState(compactionListener);
+    const startRev = store.getCompactionLiveRevision();
+
+    // Routine text delta and queue ticks do not trigger compaction listeners.
+    store.apply({
+      session: "otto",
+      op: "upsert",
+      row: { id: "m1", messageId: "m1", role: "agent", when: 1, text: "chunk" },
+    });
+    store.apply({ session: "otto", op: "turn_active", turnActive: true });
+    store.apply({
+      session: "otto",
+      runtimeSessionId: "s_otto",
+      op: "queue_snapshot",
+      queueSequence: 1,
+      queueRevision: 1,
+      commands: [queueCommand("c1", "queued", 1)],
+    });
+    expect(compactionListener).not.toHaveBeenCalled();
+    expect(store.getCompactionLiveRevision()).toBe(startRev);
+
+    // Compaction start fires listener and bumps revision.
+    store.apply({
+      session: "otto",
+      op: "compaction_state",
+      state: "active",
+      compaction: { operationId: "cmp-1", phase: "started", trigger: "auto" },
+    });
+    expect(compactionListener).toHaveBeenCalledTimes(1);
+    const activeRev = store.getCompactionLiveRevision();
+    expect(activeRev).toBeGreaterThan(startRev);
+
+    // Routine text delta while compacting does not refire compaction listener.
+    store.apply({ session: "otto", op: "append_text", rowId: "m1", delta: " more" });
+    expect(compactionListener).toHaveBeenCalledTimes(1);
+    expect(store.getCompactionLiveRevision()).toBe(activeRev);
+
+    // Adding a waiting queued message while compacting updates waiting count and fires.
+    store.apply({
+      session: "otto",
+      runtimeSessionId: "s_otto",
+      op: "queue_snapshot",
+      queueSequence: 2,
+      queueRevision: 2,
+      commands: [queueCommand("c1", "queued", 1), queueCommand("c2", "queued", 2)],
+    });
+    expect(compactionListener).toHaveBeenCalledTimes(2);
+    expect(store.getCompactionLiveRevision()).toBeGreaterThan(activeRev);
+
+    // Compaction end fires listener again.
+    store.apply({
+      session: "otto",
+      op: "compaction_state",
+      state: "completed",
+      compaction: { operationId: "cmp-1", phase: "ended", trigger: "auto" },
+    });
+    expect(compactionListener).toHaveBeenCalledTimes(3);
+
+    unsub();
+  });
 });

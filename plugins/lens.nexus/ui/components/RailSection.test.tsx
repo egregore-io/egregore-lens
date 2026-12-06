@@ -1,10 +1,14 @@
 // @vitest-environment jsdom
+import { Profiler } from "react";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { NexusSnapshot } from "../store";
 import type { NexusUi } from "../runtime";
 import { makeRailSection } from "./RailSection";
-import { agentAttentionEndpoint, reportLaneAttention } from "../laneAttention";
+import * as laneAttention from "../laneAttention";
+import { NexusSessionStreamStore } from "../sessionStreamStore";
+
+const { agentAttentionEndpoint, reportLaneAttention } = laneAttention;
 
 afterEach(cleanup);
 
@@ -488,5 +492,114 @@ describe("NexusRailSection launch affordance", () => {
     fireEvent.click(channelMore);
     fireEvent.click(screen.getByRole("menuitem", { name: "Open channel" }));
     expect(ui.openConversation).toHaveBeenCalledWith("thread", "egregore-lens");
+  });
+
+  it("T-1082: does not re-render NexusRailSection on routine sessionStream commits and isolates sibling AgentRows", () => {
+    const gatewayUrl = "http://nexus.test";
+    const sessionStream = new NexusSessionStreamStore();
+    sessionStream.bindRuntimeSession("dexter", "s_dexter0001");
+    let currentSnapshot: NexusSnapshot = {
+      ...snapshot,
+      status: { ...snapshot.status!, gatewayUrl },
+      members: [
+        snapshot.members[0]!,
+        {
+          agentId: "agent-ada",
+          name: "ada",
+          sessionId: "s_ada0001",
+          agent: "claude",
+          role: "dev",
+          presence: "online",
+          currentWork: null,
+        },
+      ],
+      runtimes: [
+        {
+          agent: "dexter",
+          agentId: "agent-dexter",
+          runtimeId: "s_dexter0001",
+          harness: "codex",
+          presence: "online",
+          compacting: false,
+        } as unknown as NexusSnapshot["runtimes"][number],
+      ],
+    };
+    const storeListeners = new Set<() => void>();
+    const { ui } = makeUi({
+      sessionStream,
+      sessionLaneKey: (target) => target,
+      store: {
+        getSnapshot: () => currentSnapshot,
+        subscribe: (listener: () => void) => {
+          storeListeners.add(listener);
+          return () => storeListeners.delete(listener);
+        },
+        refresh: vi.fn(),
+      } as unknown as NexusUi["store"],
+    });
+    const attentionSpy = vi.spyOn(laneAttention, "agentAttentionEndpoint");
+    const onRender = vi.fn();
+    const Rail = makeRailSection(ui);
+    render(
+      <Profiler id="rail" onRender={onRender}>
+        <Rail />
+      </Profiler>,
+    );
+    expect(onRender).toHaveBeenCalled();
+    onRender.mockClear();
+    attentionSpy.mockClear();
+
+    // Routine text delta, turn_active, and queue_snapshot must cause 0 rail re-renders.
+    act(() => {
+      sessionStream.apply({
+        session: "dexter",
+        op: "upsert",
+        row: { id: "m1", messageId: "m1", role: "agent", when: 1, text: "hello" },
+      });
+      sessionStream.apply({ session: "dexter", op: "turn_active", turnActive: true });
+      sessionStream.apply({
+        session: "dexter",
+        runtimeSessionId: "s_dexter0001",
+        op: "queue_snapshot",
+        queueSequence: 1,
+        queueRevision: 1,
+        commands: [],
+      });
+    });
+    expect(onRender).not.toHaveBeenCalled();
+
+    // Updating only ada's currentWork re-renders ada's row, while dexter's memoized AgentRow skips re-render
+    // (NexusRailSection calls agentAttentionEndpoint equally for dexter & ada; AgentRow adds +1 only for ada).
+    act(() => {
+      currentSnapshot = {
+        ...currentSnapshot,
+        members: [
+          currentSnapshot.members[0]!,
+          { ...currentSnapshot.members[1]!, currentWork: "working" },
+        ],
+      };
+      for (const listener of storeListeners) listener();
+    });
+    expect(onRender).toHaveBeenCalled();
+    const dexterAttentionCalls = attentionSpy.mock.calls.filter(
+      ([, member]) => member?.agentId === "agent-dexter",
+    ).length;
+    const adaAttentionCalls = attentionSpy.mock.calls.filter(
+      ([, member]) => member?.agentId === "agent-ada",
+    ).length;
+    expect(adaAttentionCalls - dexterAttentionCalls).toBe(1);
+    onRender.mockClear();
+
+    // Compaction transition on dexter DOES re-render the rail.
+    act(() => {
+      sessionStream.apply({
+        session: "dexter",
+        op: "compaction_state",
+        state: "active",
+        compaction: { operationId: "cmp-1", phase: "started", trigger: "auto" },
+      });
+    });
+    expect(onRender).toHaveBeenCalled();
+    attentionSpy.mockRestore();
   });
 });

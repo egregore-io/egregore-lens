@@ -3862,3 +3862,31 @@ def test_observe_preserves_producer_message_id_without_occurrence_overwrite() ->
     assert [row["mid"] for row in rows] == ["acp_msg_stable_1", "acp_prompt_1", "acp_thought_1"]
     assert all(not str(row["messageId"]).startswith("nexus-occurrence:v1:") for row in rows)
     assert all(str(row.get("occurrenceId", "")).startswith("nexus-occurrence:v1:") for row in rows)
+
+
+def test_t1082_suppresses_redundant_queue_snapshot_and_turn_active_emissions() -> None:
+    mutations: list[dict] = []
+    reader = _reader(mutations)
+    reader.expected_session_id = "s_otto"
+
+    # Repeated identical queue.snapshot emits only once.
+    frame = _queue_snapshot_frame(1)
+    _feed(reader, frame)
+    _feed(reader, frame)
+    _feed(reader, frame)
+    snapshots = [m for m in mutations if m.get("op") == "queue_snapshot"]
+    assert len(snapshots) == 1
+
+    # Updated queue.snapshot emits again.
+    _feed(reader, _queue_snapshot_frame(2))
+    snapshots = [m for m in mutations if m.get("op") == "queue_snapshot"]
+    assert len(snapshots) == 2
+    assert snapshots[-1]["queueSequence"] == 2
+
+    # Repeated RUN_STARTED / RUN_FINISHED suppress duplicate turn_active emissions.
+    _feed(reader, {"type": "RUN_STARTED", "streamEventId": "201"})
+    _feed(reader, {"type": "RUN_STARTED", "streamEventId": "202"})
+    _feed(reader, {"type": "RUN_FINISHED", "streamEventId": "203"})
+    _feed(reader, {"type": "RUN_FINISHED", "streamEventId": "204"})
+    turn_events = [m["turnActive"] for m in mutations if m.get("op") == "turn_active"]
+    assert turn_events == [True, False]

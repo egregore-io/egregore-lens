@@ -2369,7 +2369,7 @@ function LinkRow({ link, resolution, unread, label, selected, onSelect, children
   return (
     <li className="nx-project-link-row">
       {resolvedControl}
-      {(menuItem || jobRoleMenuItem || extraMenuItem || onRemove) && (
+      {(menuItem || jobRoleMenuItem || onRemove) && (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <IconButton variant="ghost" size="icon-xs" aria-label={`Actions for ${label}`} title={`Actions for ${label}`}>

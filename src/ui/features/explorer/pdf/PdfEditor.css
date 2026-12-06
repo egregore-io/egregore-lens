@@ -2116,11 +2116,25 @@
   color: var(--lens-danger);
 }
 
+.pdf-marked-retries {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--lens-space-1);
+  padding-inline: var(--lens-space-3);
+}
+
 .pdf-editor-root[data-review-snapshot-capturing] :is(
   .review-floating-card-slot,
   .pdf-ambient-wrap,
   .pdf-inline-ask,
   .pdf-sug-layer,
+  .pdf-history-drawer,
+  .pdf-history-backdrop,
+  .pdf-ann-del,
+  .pdf-search-layer,
+  .pdf-select-region,
+  .pdf-live-drag-box,
+  .pdf-draw-path.is-live,
   .pdf-mark-rect.is-draft
 ) {
   visibility: hidden !important;

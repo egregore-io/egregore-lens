@@ -12,7 +12,7 @@ import {
   CommentTargetPicker,
   targetsInPickerOrder,
 } from "@/ui/features/comments/CommentThreadParts";
-import type { CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
+import type { CommentDelivery, CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
 import { canDeliver, sameRecipient } from "@/ui/features/comments/useCommentThreads";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
 import {
@@ -22,7 +22,14 @@ import {
 } from "../useFileReaderComments";
 import { sendReviewNote } from "./sendReviewNote";
 import { captureReviewSnapshot } from "./captureReviewSnapshot";
-import { reviewSnapshotItems, sendReviewSnapshot } from "./sendReviewSnapshot";
+import {
+  resolveReviewSnapshotRetryTarget,
+  retryReviewSnapshot,
+  reviewSnapshotItems,
+  reviewSnapshotRetryItems,
+  sendReviewSnapshot,
+  type ReviewSnapshotItem,
+} from "./sendReviewSnapshot";
 import { reviewSnapshotViewport, withReviewSnapshotOverlay } from "./reviewSnapshotViewport";
 import {
   readReviewMarkRecipients,
@@ -39,13 +46,38 @@ import {
   PopoverTrigger,
 } from "@/ui/design/primitives/overlays/Popover";
 import type { ReviewNote } from "./reviewTypes";
-import { Select } from "@/ui/design/primitives";
+import { Button, Select } from "@/ui/design/primitives";
 
 interface HostProps {
   path: string;
   kind: "pdf" | "image" | "html";
   projectRoot: string | null;
   standaloneAgent?: StandaloneFileAgent | null;
+}
+
+type SnapshotResult = Awaited<ReturnType<typeof sendReviewSnapshot>>;
+
+function snapshotResultMessage(result: SnapshotResult, hasFreshNotes = false) {
+  return [
+    result.attached
+      ? result.replayed ? "Retried the saved HTML screenshot." : "Sent the marked HTML screenshot."
+      : `${result.replayed ? "Retried the saved notes." : "Sent the comments."} The image was not delivered because the owner cannot open a file from this machine.`,
+    result.freshNotesUnsent || hasFreshNotes ? "New notes are still unsent." : null,
+    result.warning,
+  ].filter(Boolean).join(" ");
+}
+
+function sameTarget(a: CommentDeliveryTarget | null | undefined, b: CommentDeliveryTarget) {
+  return Boolean(a && a.linkId === b.linkId && sameRecipient(a.recipient, b.recipient));
+}
+
+function sameAudience(a: ReviewMarkAudienceProof, b: ReviewMarkAudienceProof) {
+  const sameIds = (left: readonly string[], right: readonly string[]) =>
+    left.length === right.length && left.every((id) => right.includes(id));
+  return a.recipientId === b.recipientId && sameIds(a.membership.active, b.membership.active) &&
+    (a.membership.removed === null || b.membership.removed === null
+      ? a.membership.removed === b.membership.removed
+      : sameIds(a.membership.removed, b.membership.removed));
 }
 
 function noteView(
@@ -140,7 +172,9 @@ function FileReviewVisit({ path, kind, projectRoot, standaloneAgent }: HostProps
   } | null>(null);
   const [retryBytes, setRetryBytes] = useState(0);
   const host = useRef<HTMLDivElement>(null);
-  const [snapshotStatus, setSnapshotStatus] = useState("");
+  const [snapshotStatus, setSnapshotStatus] = useState<{ message: string; error?: boolean } | null>(null);
+  const snapshotOperation = useRef<object | null>(null);
+  const [snapshotBusy, setSnapshotBusy] = useState(false);
   const generation = useRef(0);
   const reading = useRef(0);
   const canonical = useRef(path);
@@ -182,7 +216,7 @@ function FileReviewVisit({ path, kind, projectRoot, standaloneAgent }: HostProps
     ? fileOwner?.target?.linkId ?? ""
     : choice?.project === project
       ? choice.linkId
-      : (firstRetry ?? delivery?.projectManagerLinkId ?? undefined);
+      : ((kind === "html" ? undefined : firstRetry) ?? delivery?.projectManagerLinkId ?? undefined);
   const target = delivery?.targets.find((t) => t.linkId === chosenLink);
   const sendTarget = storedRoute ? storedRoute.target : target;
   const sendDelivery = storedRoute ? storedDelivery : delivery;
@@ -264,16 +298,22 @@ function FileReviewVisit({ path, kind, projectRoot, standaloneAgent }: HostProps
     };
   }, [api, path, sourceHash, selected, retryBytes]);
 
-  const committedRendition = useRef<{
-    version?: number;
-    hash?: string;
-    latest?: number;
-    target: CommentDeliveryTarget | undefined | null;
-  } | null>(null);
+  const storedThreadId = storedMark?.thread.id;
+  const selectedTargetKey = JSON.stringify(sendTarget && [sendTarget.linkId, sendTarget.recipient]);
+  const committedRendition = useRef<object | null>(null);
   useLayoutEffect(() => {
-    committedRendition.current = { version: shown?.number, hash: shown?.hash, latest, target: sendTarget };
+    committedRendition.current = {};
     return () => { committedRendition.current = null; };
-  }, [shown?.number, shown?.hash, latest, sendTarget]);
+  }, [shown?.number, shown?.hash, latest, selectedTargetKey, storedThreadId, api, port, sendDelivery?.send]);
+  const retryDeliveryFor = useCallback((item: ReviewSnapshotItem): CommentDelivery | null => item.mark.thread.id === storedThreadId
+    ? storedDelivery
+    : item.mark.thread.project_id === (fileOwnerMode ? null : project) ? delivery : null,
+  [storedThreadId, storedDelivery, fileOwnerMode, project, delivery]);
+  const liveRetry = useRef<{ port: typeof port; deliveryFor: typeof retryDeliveryFor } | null>(null);
+  useLayoutEffect(() => {
+    liveRetry.current = { port, deliveryFor: retryDeliveryFor };
+    return () => { liveRetry.current = null; };
+  }, [port, retryDeliveryFor]);
 
   if (!api || !port)
     return (
@@ -294,6 +334,49 @@ function FileReviewVisit({ path, kind, projectRoot, standaloneAgent }: HostProps
     );
   const displayed = bytes?.hash === sourceHash ? bytes : null;
   const snapshotItems = kind === "html" ? reviewSnapshotItems(file.marks) : null;
+  const snapshotRetries = kind === "html" ? reviewSnapshotRetryItems(file.marks).flatMap((item) => {
+    const route = retryDeliveryFor(item);
+    const retryTarget = route && resolveReviewSnapshotRetryTarget(route, item);
+    return retryTarget ? [{ item, target: retryTarget }] : [];
+  }) : [];
+  const retrySavedSnapshot = async (item: ReviewSnapshotItem, original: CommentDeliveryTarget) => {
+    const root = host.current;
+    const route = liveRetry.current?.deliveryFor(item);
+    if (!root || !route || !canDeliver(port) || snapshotOperation.current) return;
+    const token = {};
+    const expectedPath = canonical.current;
+    snapshotOperation.current = token;
+    setSnapshotBusy(true);
+    setSnapshotStatus(null);
+    const requireCurrent = () => {
+      const live = liveRetry.current;
+      const currentRoute = live?.deliveryFor(item);
+      if (!root.isConnected || host.current !== root || canonical.current !== expectedPath ||
+          snapshotOperation.current !== token || live?.port !== port || currentRoute?.send !== route.send ||
+          !sameTarget(resolveReviewSnapshotRetryTarget(currentRoute, item), original)) {
+        throw new Error("The saved send or its original recipient is no longer available.");
+      }
+    };
+    try {
+      requireCurrent();
+      const result = await retryReviewSnapshot({ path: expectedPath, items: [item], port, delivery: route, requireCurrent });
+      if (root.isConnected) {
+        setSnapshotStatus({
+          message: snapshotResultMessage(result, snapshotItems?.some(({ entry }) => !entry.recipients.length)),
+        });
+      }
+    } catch (error) {
+      if (root.isConnected) setSnapshotStatus({
+        message: error instanceof Error ? error.message : "Could not retry the saved HTML send.", error: true,
+      });
+    } finally {
+      if (snapshotOperation.current === token) snapshotOperation.current = null;
+      if (root.isConnected) {
+        setSnapshotBusy(false);
+        await refresh();
+      }
+    }
+  };
   const snapshotNoteIds = snapshotItems ? new Set(snapshotItems.map(({ mark }) => mark.thread.id)) : null;
   const historicalSnapshot = kind === "html" && shown.number !== latest;
   const latestVersionHint = "Switch to the latest HTML review version to send.";
@@ -364,6 +447,7 @@ function FileReviewVisit({ path, kind, projectRoot, standaloneAgent }: HostProps
       (!delivery.targets.length ? "No linked recipients" : chosenLink === "" ? "Save only" : undefined);
   }
   if (historicalSnapshot) sendUnavailable = latestVersionHint;
+  else if (snapshotBusy) sendUnavailable = "Sending notes…";
 
   return (
     <div className="review-host" ref={host}>
@@ -379,8 +463,21 @@ function FileReviewVisit({ path, kind, projectRoot, standaloneAgent }: HostProps
       )}
       {historicalSnapshot ? (
         <p className="review-host-status" role="status">{latestVersionHint}</p>
-      ) : snapshotStatus ? (
-        <p className="review-host-status" role="status">{snapshotStatus}</p>
+      ) : null}
+      {snapshotStatus ? (
+        <p className="review-host-status" role={snapshotStatus.error ? "alert" : "status"}>{snapshotStatus.message}</p>
+      ) : null}
+      {snapshotRetries.length > 0 ? (
+        <div className="review-host-status">
+          {snapshotRetries.map(({ item, target: original }) => (
+            <Button key={item.entry.id} type="button" size="xs" variant="outline"
+              disabled={snapshotBusy || !canDeliver(port)}
+              onClick={() => void retrySavedSnapshot(item, original)}>
+              Retry saved send to {original.label}
+              {snapshotRetries.length > 1 ? ` · Note ${item.mark.number}` : null}
+            </Button>
+          ))}
+        </div>
       ) : null}
       <ReviewLayer
         fileName={path.split("/").at(-1) || path}
@@ -516,12 +613,11 @@ function FileReviewVisit({ path, kind, projectRoot, standaloneAgent }: HostProps
             return;
           }
           setPickerOpen(false);
-          if (snapshotItems) setSnapshotStatus("");
           for (const id of ids) {
             if (!noteCanSend(markFor(id))) throw new Error("This note has a different recipient.");
           }
           let proof: ReviewMarkAudienceProof | undefined;
-          if (storedMark) {
+          if (storedMark && !snapshotItems) {
             if (ids.length !== 1 || ids[0] !== storedMark.thread.id) {
               throw new Error("Send this project note on its own.");
             }
@@ -532,6 +628,14 @@ function FileReviewVisit({ path, kind, projectRoot, standaloneAgent }: HostProps
               throw new Error(checked.reason || "This note’s linked recipient changed. Nothing was sent.");
             }
             proof = reviewMarkAudienceProof(rows, checked.target);
+          }
+          const operation = snapshotItems ? {} : null;
+          const incarnation = committedRendition.current;
+          if (operation) {
+            if (snapshotOperation.current) throw new Error("A marked send is already running.");
+            snapshotOperation.current = operation;
+            setSnapshotBusy(true);
+            setSnapshotStatus(null);
           }
           try {
             if (snapshotItems) {
@@ -551,11 +655,8 @@ function FileReviewVisit({ path, kind, projectRoot, standaloneAgent }: HostProps
               const version = shown.number;
               const { scrollLeft, scrollTop } = stage;
               const requireCurrent = () => {
-                const live = committedRendition.current;
-                if (!live || live.version !== version || live.latest !== version ||
-                    live.hash !== shown.hash || canonical.current !== renditionPath ||
-                    !live.target || live.target.linkId !== sendTarget.linkId ||
-                    !sameRecipient(live.target.recipient, sendTarget.recipient) ||
+                if (!incarnation || committedRendition.current !== incarnation ||
+                    snapshotOperation.current !== operation || canonical.current !== renditionPath ||
                     !root.isConnected || !root.contains(stage) || !stage.contains(page)) {
                   throw new Error("The HTML review or its recipient changed before sending. Try again.");
                 }
@@ -570,8 +671,24 @@ function FileReviewVisit({ path, kind, projectRoot, standaloneAgent }: HostProps
                 }
                 return current;
               };
+              const audienceProof = new Map<string, ReviewMarkAudienceProof>();
+              if (!sendTarget.direct) {
+                for (const { mark } of items) {
+                  requireCurrent();
+                  const rows = await readReviewMarkRecipients(port, mark.thread.id);
+                  requireCurrent();
+                  if (storedMark) {
+                    const checked = storedReviewMarkRoute(storedMark, { rows }, sendDelivery, "saved-note", sendTarget.linkId);
+                    if (!sameTarget(checked.target, sendTarget)) {
+                      throw new Error(checked.reason || "This note’s linked recipient changed. Nothing was sent.");
+                    }
+                  }
+                  audienceProof.set(mark.thread.id, reviewMarkAudienceProof(rows, sendTarget));
+                }
+              }
               const result = await sendReviewSnapshot({
                 path: renditionPath, items, port, delivery: sendDelivery, target: sendTarget,
+                requireCurrent, audienceProof,
                 prepare: async (attach) => {
                   const image = attach ? await withReviewSnapshotOverlay(root, async () => {
                     const { bounds } = verifyMarkedViewport();
@@ -591,6 +708,13 @@ function FileReviewVisit({ path, kind, projectRoot, standaloneAgent }: HostProps
                     saved(current);
                     throw new Error(latestVersionHint);
                   }
+                  for (const [threadId, original] of audienceProof) {
+                    const currentAudience = reviewMarkAudienceProof(await readReviewMarkRecipients(port, threadId), sendTarget);
+                    requireCurrent();
+                    if (!sameAudience(original, currentAudience)) {
+                      throw new Error("This note’s recipient changed before sending. Nothing was sent.");
+                    }
+                  }
                   return { sha256: image?.sha256 ?? null, version };
                 },
                 prepareEntry: async ({ mark }, sendVersion) => {
@@ -601,11 +725,7 @@ function FileReviewVisit({ path, kind, projectRoot, standaloneAgent }: HostProps
                 },
               });
               if (root.isConnected) {
-                setSnapshotStatus([
-                  result.attached ? "Sent the marked HTML screenshot."
-                    : "Sent the comments. The image was not delivered because the owner cannot open a file from this machine.",
-                  result.warning,
-                ].filter(Boolean).join(" "));
+                setSnapshotStatus({ message: snapshotResultMessage(result) });
               }
               return;
             }
@@ -621,7 +741,11 @@ function FileReviewVisit({ path, kind, projectRoot, standaloneAgent }: HostProps
               );
             }
           } finally {
-            await refresh();
+            if (operation && snapshotOperation.current === operation) {
+              snapshotOperation.current = null;
+              if (host.current?.isConnected) setSnapshotBusy(false);
+            }
+            if (host.current?.isConnected) await refresh();
           }
         }}
       />

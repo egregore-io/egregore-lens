@@ -106,9 +106,8 @@ describe("native model switch authority and confirmation", () => {
       snapshot: readSnapshot(), readSnapshot, refreshCatalog: async () => readSnapshot(),
       setDesired: () => false, configureNative: async () => {},
     });
-    expect(profile.presentation).toMatchObject({
-      label: "Opus · Not sent", catalogWarning: expect.stringContaining("The change to Opus was not sent"),
-    });
+    expect(profile.presentation?.label).toBe("claude-opus-4-1");
+    expect(profile.presentation?.catalogWarning).toBeUndefined();
     expect(profile.presentation?.readOnly).toBe(false);
     expect(readSnapshot().reportedActive).toBeNull();
     store.settleNativeSwitch(binding, request.id, "unknown");
@@ -118,7 +117,8 @@ describe("native model switch authority and confirmation", () => {
       snapshot: readSnapshot(), readSnapshot, refreshCatalog: async () => readSnapshot(),
       setDesired: () => false, configureNative: async () => {},
     });
-    expect(offlineProfile.presentation?.label).toBe("Opus · Not sent");
+    expect(offlineProfile.presentation?.label).not.toContain("Not sent");
+    expect(offlineProfile.presentation?.catalogWarning).toBe("The session model catalog request failed.");
     store.replaceCatalog(binding, headed);
     expect(store.beginNativeSwitch(binding, readSnapshot().acpCatalog!.choices[0]!)).not.toBeNull();
   });

@@ -71,7 +71,6 @@ export interface BriefModelFact {
   modelLabel: string | null;
   sourceLabel: string | null;
   effortLabel: string | null;
-  switchFailure: string | null;
   historical: boolean;
 }
 
@@ -81,7 +80,6 @@ const EMPTY_MODEL_FACT: BriefModelFact = {
   modelLabel: null,
   sourceLabel: null,
   effortLabel: null,
-  switchFailure: null,
   historical: false,
 };
 
@@ -207,25 +205,6 @@ export function resolveBriefModelFact({
     }
   }
 
-  let switchFailure: string | null = null;
-  const nativeSwitch = modelSnapshot?.nativeSwitch;
-  if (
-    currentCatalog &&
-    nativeSwitch &&
-    (!runtime?.runtimeId || nativeSwitch.runtimeId === runtime.runtimeId)
-  ) {
-    const targetLabel =
-      nativeSwitch.modelLabel ?? currentCatalog.displayModels.find((entry) => entry.id === nativeSwitch.modelId)?.label ??
-      nativeSwitch.modelId;
-    if (nativeSwitch.status === "unknown") {
-      switchFailure = `Switch unconfirmed: ${targetLabel}`;
-    } else if (nativeSwitch.status === "rejected") {
-      switchFailure = `Switch rejected: ${targetLabel}`;
-    } else if (nativeSwitch.status === "not-sent") {
-      switchFailure = `Switch not sent: ${targetLabel}`;
-    }
-  }
-
   const displayModel = modelLabel
     ? [modelLabel, sourceLabel, effortLabel, historical ? "historical" : null]
         .filter(Boolean)
@@ -238,7 +217,6 @@ export function resolveBriefModelFact({
     modelLabel,
     sourceLabel,
     effortLabel,
-    switchFailure,
     historical,
   };
 }
@@ -633,7 +611,6 @@ export function resolveBriefLiveFacts({
   const liveStatusRows: SessionBriefDetailRow[] = [
     { label: "Model", value: model.displayModel ?? "not reported", mono: true },
     ...(model.effortLabel ? [{ label: "Reasoning effort", value: model.effortLabel }] : []),
-    ...(model.switchFailure ? [{ label: "Model switch", value: model.switchFailure }] : []),
     ...(queueLabel ? [{ label: "Queue", value: queueLabel }] : []),
     ...(waitingRequestsLabel ? [{ label: "Waiting on you", value: waitingRequestsLabel }] : []),
     ...(compactionLabel ? [{ label: "Compaction", value: compactionLabel }] : []),

@@ -98,10 +98,12 @@ import {
 import type { AcpModelCatalog, NativeChoice, NativeConfigOption } from "./acpModelCatalog";
 import { catalogRuntimeCurrent, type RuntimeSnapshotState } from "./runtimeSnapshotState";
 
-function nativeModelSwitchError(status?: NativeModelSwitchRequest["status"]): Error {
-  if (status === "not-sent") return new Error("Model change not sent. Reopen the model list to try again.");
-  if (status === "rejected") return new Error("The agent rejected this model change. Choose another model.");
-  return new Error("Model switch outcome is unknown. Check the agent terminal; it was not retried.");
+export class NativeModelSwitchOutcomeError extends Error {
+  constructor(readonly status?: NativeModelSwitchRequest["status"], message?: string) {
+    super(message ?? (status === "not-sent" ? "Model change not sent. Reopen the model list to try again."
+      : status === "rejected" ? "The agent rejected this model change. Choose another model."
+        : "Model switch outcome is unknown. Check the agent terminal; it was not retried."));
+  }
 }
 
 const LIFECYCLE_REFRESH_ATTEMPTS = 5;
@@ -7964,14 +7966,14 @@ export class NexusUi {
         modelId: choice.id, ...(request.offerBindingId ? { nativeBindingId: request.offerBindingId } : {}), ...(choice.configId ? { configId: choice.configId } : {}), ...(effort ? { effort } : {}),
       });
     } catch {
-      if (retiredByViewerChange()) throw new Error(viewerChanged);
+      if (retiredByViewerChange()) throw new NativeModelSwitchOutcomeError("unknown", viewerChanged);
       if (!this.laneSourceCurrent(authority) || this.reconcileSessionModelBinding(target, undefined, authority) !== binding
         || this.sessionModels.getSnapshot(binding).nativeSwitch?.id !== request.id) return;
       // Invocation errors cannot prove that no native mutation occurred.
       this.sessionModels.settleNativeSwitch(binding, request.id, "unknown");
-      throw nativeModelSwitchError(this.sessionModels.getSnapshot(binding).nativeSwitch?.status);
+      throw new NativeModelSwitchOutcomeError(this.sessionModels.getSnapshot(binding).nativeSwitch?.status);
     }
-    if (retiredByViewerChange()) throw new Error(viewerChanged);
+    if (retiredByViewerChange()) throw new NativeModelSwitchOutcomeError("unknown", viewerChanged);
     if (!this.laneSourceCurrent(authority) || this.reconcileSessionModelBinding(target, undefined, authority) !== binding
       || this.sessionModels.getSnapshot(binding).nativeSwitch?.id !== request.id) return;
     const result = value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -7991,7 +7993,7 @@ export class NexusUi {
     if (status === "acknowledged") this.sessionModels.acceptNativeConfiguredReceipt(binding, request.id, result?.configured);
     this.sessionModels.settleNativeSwitch(binding, request.id, status === "acknowledged" ? "pending" : status);
     const outcome = this.sessionModels.getSnapshot(binding).nativeSwitch;
-    if (status !== "acknowledged" && outcome?.id === request.id) throw nativeModelSwitchError(outcome.status);
+    if (status !== "acknowledged" && outcome?.id === request.id) throw new NativeModelSwitchOutcomeError(outcome.status);
   }
 
   /** One non-model session option (ACP thought level, mode). One RPC, never retried. */

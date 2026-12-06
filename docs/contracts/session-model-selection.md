@@ -88,9 +88,9 @@ on hover that model switching is disabled until verified for that agent.
 
 If a catalog fetch fails transiently, the chip stays read-only with a
 warning until another catalog fetch succeeds. An in-flight native choice
-shows the selected model and effort without a status label. An uncertain
-change shows the attempted model as “Unconfirmed,” with a safe warning on
-hover and keyboard focus. Neither claims success.
+shows the selected model and effort without a status label or warning.
+Failed or uncertain native mutations show only independently known model and
+effort, without presenting the attempted choice as active.
 
 ### Installed Gateway v1
 
@@ -242,18 +242,18 @@ Legacy replies without this correlation remain unconfirmed. When the direct
 receipt arrives, Lens immediately reconciles matching terminal evidence
 already retained in the current catalog; no extra read is required.
 
-The picker shows the chosen model and explicit effort without any queued or
-waiting copy. In-flight choices stay locked against duplicate dispatch. The
-chosen values are presentation only. Actual reported model and usage remain
-separate, and Brief shows no in-flight switch status. An owned terminal
-`notSent` fact, or an owned legacy `rejected` fact with
-`model_command_not_sent`, shows “Not sent” beside the attempted model and
-preserves its chosen effort. The operator can reopen the catalog to make an
-explicit new choice. If a sent step was already observed for this request,
-an unsent later step is unconfirmed, not proof that the whole change had no
-effect. Only a correlated refusal proved by a native/provider producer shows
-“Rejected” beside the attempted model. Untyped failures are not blamed on the
-agent.
+The daemon applies an idle switch immediately and queues a busy switch until
+verified idle. Lens sends the choice once and shows the chosen model and
+explicit effort without any lifecycle copy or warning in the picker or Brief.
+In-flight choices stay locked against duplicate dispatch. The chosen values
+are presentation only. Actual reported model and usage remain separate.
+
+A failed or uncertain mutation returns the picker to independently known model
+and effort. Internal outcome and retry fences remain distinct: an owned terminal
+`notSent` fact, or an owned legacy `rejected` fact with `model_command_not_sent`,
+allows an explicit new choice. If a sent step was already observed, an unsent
+later step is unconfirmed and must not be retried. Only correlated refusal from
+a native/provider producer establishes provider rejection.
 
 ACP configured-state confirmation comes only from that setter's own native
 `configOptions` response: a unique model selector whose actual config ID,

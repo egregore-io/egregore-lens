@@ -675,7 +675,7 @@ describe("AgentBrief", () => {
     );
   });
 
-  it("does not expose in-flight model switches in Brief, but reports proven failures", async () => {
+  it("does not expose in-flight or failed model switches in Brief", async () => {
     const { ui, invoke, emit } = await fakeUi({ runtimeStream: true });
     const authority = { agentId: "a_hugo", sessionId: "s_hugo" };
     render(<AgentBrief ui={ui} name="hugo" authority={authority} gatewayUrl="http://nexus" />);
@@ -733,7 +733,8 @@ describe("AgentBrief", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Details" }));
     const profileCard = screen.getByText("Profile").closest(".lens-brief-profile") as HTMLElement;
     expect(within(profileCard).queryByText("Reasoning")).toBeNull();
-    expect(await within(profileCard).findByText("Switch rejected: B")).toBeTruthy();
+    expect(screen.queryByText(/Switch rejected|Model switch/i)).toBeNull();
+    expect(ui.sessionModels.getSnapshot(binding).nativeSwitch?.status).toBe("rejected");
     ui.dispose();
   });
 

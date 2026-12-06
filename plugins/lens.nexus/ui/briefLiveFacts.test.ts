@@ -154,7 +154,6 @@ describe("briefLiveFacts parity with composer", () => {
     expect(briefModel.effortLabel).toBe("Low");
     expect(briefModel.sourceLabel).toBe("response");
     expect(briefModel.displayModel).toBe("A · response · Low");
-    expect(briefModel.switchFailure).toBeNull();
 
     // Pending native switch
     const choice = modelStore.getSnapshot(binding).acpCatalog!.choices[1]!;
@@ -169,7 +168,6 @@ describe("briefLiveFacts parity with composer", () => {
     });
     expect(switchingProfile.presentation?.label).toBe("B");
     expect(switchingProfile.activeModel?.provider).toBe("m/a");
-    expect(switchingFact.switchFailure).toBeNull();
     expect(switchingFact.displayModel).toBe("A · response · Low");
 
     // Rejected native switch
@@ -182,8 +180,10 @@ describe("briefLiveFacts parity with composer", () => {
       modelSnapshot: modelStore.getSnapshot(binding),
       connected: true,
     });
-    expect(rejectedProfile.presentation?.label).toBe("B · Rejected");
-    expect(rejectedFact.switchFailure).toBe("Switch rejected: B");
+    expect(rejectedProfile.presentation?.label).toBe("A");
+    expect(rejectedProfile.presentation?.catalogWarning).toBeUndefined();
+    expect(rejectedFact).toEqual(briefModel);
+    expect(modelStore.getSnapshot(binding).nativeSwitch?.status).toBe("rejected");
 
     const notSent = modelStore.beginNativeSwitch(binding, choice)!;
     modelStore.settleNativeSwitch(binding, notSent.id, "not-sent");
@@ -194,8 +194,10 @@ describe("briefLiveFacts parity with composer", () => {
       modelSnapshot: modelStore.getSnapshot(binding),
       connected: true,
     });
-    expect(profile().presentation?.label).toBe("B · Not sent");
-    expect(notSentFact.switchFailure).toBe("Switch not sent: B");
+    expect(profile().presentation?.label).toBe("A");
+    expect(profile().presentation?.catalogWarning).toBeUndefined();
+    expect(notSentFact).toEqual(briefModel);
+    expect(modelStore.getSnapshot(binding).nativeSwitch?.status).toBe("not-sent");
   });
 
   it("matches composer headed model effort and configured-only fallback", () => {

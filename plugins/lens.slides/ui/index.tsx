@@ -1,6 +1,5 @@
 import "./SlidesEditor.css";
 import type { LensPlugin, PluginContext, SeatedFileEditorProps } from "@lens/plugin";
-import { toast } from "@/stores/toasts";
 import { SlidesEditor } from "./SlidesEditor";
 
 const plugin: LensPlugin = {
@@ -18,7 +17,6 @@ const plugin: LensPlugin = {
         <SlidesEditor
           {...props}
           invoke={ctx.backend.invoke}
-          notify={toast}
           onError={ctx.fail}
         />
       );

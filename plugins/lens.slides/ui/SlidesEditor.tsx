@@ -862,6 +862,7 @@ export function SlidesEditor({
           const baseCount = deckRef.current?.undoDepth ?? 0;
           reportDirty(true, Math.max(1, baseCount + 1));
           notifyRef.current?.({ kind: "error", message: unknownMsg });
+          onErrorRef.current?.("verify_stage", new Error(unknownMsg));
           return;
         }
 
@@ -889,6 +890,7 @@ export function SlidesEditor({
         const baseCount = deckRef.current?.undoDepth ?? 0;
         reportDirty(true, Math.max(1, baseCount + 1));
         notifyRef.current?.({ kind: "error", message: unknownMsg });
+        onErrorRef.current?.("verify_stage", cause);
       } finally {
         if (mountedRef.current) setBusy(false);
       }
@@ -1283,16 +1285,19 @@ export function SlidesEditor({
         });
         if (!sync.ok) {
           notifyRef.current?.({ kind: "error", message: sync.error });
+          onErrorRef.current?.("export_pdf", new Error(sync.error));
           return;
         }
       }
       const latestDeck = deckRef.current ?? currentDeck;
       const completeness = analyzeExportCompleteness(latestDeck.slides);
       if (!completeness.complete) {
+        const message = `Cannot export complete PDF: ${completeness.summary}. Open in PowerPoint or LibreOffice for a complete PDF export.`;
         notifyRef.current?.({
           kind: "error",
-          message: `Cannot export complete PDF: ${completeness.summary}. Open in PowerPoint or LibreOffice for a complete PDF export.`,
+          message,
         });
+        onErrorRef.current?.("export_pdf", new Error(message));
         return;
       }
       const html = buildExportPdfHtml({
@@ -1317,6 +1322,7 @@ export function SlidesEditor({
           kind: "error",
           message: errorText(cause, "Could not export presentation to PDF."),
         });
+        onErrorRef.current?.("export_pdf", cause);
       }
     });
     return () => registerExportPdfHandlerRef.current(null);
@@ -1553,6 +1559,7 @@ export function SlidesEditor({
         kind: "error",
         message: errorText(cause, "Could not open image picker."),
       });
+      onErrorRef.current?.("pick_image", cause);
       return;
     }
     if (!imagePath || savingRef.current || flushingForValidationRef.current) return;

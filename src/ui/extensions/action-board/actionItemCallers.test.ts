@@ -32,6 +32,10 @@ const ALLOWED_FILES = new Set([
 
 /** Writers with no legal seam to the store (see header). Shrink only. */
 const STOPPED_CALLERS: Record<string, readonly string[]> = {
+  // Shared Close/Reopen hook falls back to host actionItems.update outside Action Board (e.g. ticket peeks).
+  "src/stores/extensions/ticketClose.ts": [
+    "actionItems.update",
+  ],
   // The plan-comment sync (by column kind) lives with the plan-comment store, used by the document view.
   "src/ui/extensions/project-wiki/planCommentStore.ts": [
     "createActionItem",

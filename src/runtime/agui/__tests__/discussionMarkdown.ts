@@ -102,7 +102,7 @@ export async function expectDiscussionMarkdown(root: HTMLElement, expectTicketOp
       fireEvent.click(chip);
       await waitFor(() => {
         if (expectTicketOpen) expectTicketOpen(alias);
-        else expect(open).toHaveBeenCalledWith({ kind: "ticket", alias });
+        else expect(open).toHaveBeenCalledWith({ kind: "ticket", alias, from: chip });
       });
     }
   } finally {

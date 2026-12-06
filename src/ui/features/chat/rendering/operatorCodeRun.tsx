@@ -3,13 +3,14 @@ import type { Root } from "mdast";
 import type { Plugin } from "unified";
 import { visit } from "unist-util-visit";
 import type { LayoutPort } from "@/ports";
-import type { TerminalRunLanguage, TerminalRunResult } from "@/types/electron";
+import type { TerminalRunLanguage, TerminalRunResult, TerminalShellPreparation } from "@/types/electron";
 import { useLayoutPortOptional } from "@/stores/workbench/layout/layoutStore";
 import { toast } from "@/stores/toasts";
 import { prepareOperatorSessionShellDrawer } from "@/ui/scaffolds/shell/prepareOperatorSessionShell";
 import { selectOperatorShellSession, selectedOperatorShellSession, useOperatorShellOpener } from "@/ui/scaffolds/shell/operatorSessionSelection";
 import { LOCAL_ELECTRON_TERMINAL_PROVIDER_ID } from "@/ui/terminal/provider/electronTerminalProvider";
-import { LOCAL_SHELL_CWD_FAILED_REASON, LOCAL_SHELL_CWD_PENDING_REASON, useOperatorShellCwd } from "@/ui/terminal/useLocalShellCwd";
+import { operatorShellAttachmentId } from "@/ui/terminal/terminalSessionRegistry";
+import { LOCAL_SHELL_CWD_FAILED_REASON, LOCAL_SHELL_CWD_PENDING_REASON, useOperatorShellCwd, type OperatorShellCwd } from "@/ui/terminal/useLocalShellCwd";
 
 export type OperatorChatRunScope = Readonly<{
   sessionKey: string;
@@ -17,6 +18,7 @@ export type OperatorChatRunScope = Readonly<{
   chatId: string;
   projectId?: string | null;
   localSessionFolder?: string;
+  retryLocalSessionFolder?(): void;
   projectIsCurrent?(): boolean;
   sourceKey?: string;
   sourceKeyNow?(): string | undefined;
@@ -26,6 +28,7 @@ export const OperatorShellFence = createContext<{ nonce: string; transcript: Ope
 
 const SUBMISSION_UNKNOWN = "Could not confirm execution. Check Shell before trying again.";
 const DRAWER_UNAVAILABLE = "Could not open this session’s Shell. Check its folder and the bottom drawer.";
+const SHELL_START_TIMEOUT = 5000;
 
 export function isTerminalRunLanguage(value: unknown): value is TerminalRunLanguage {
   return value === "bash" || value === "zsh" || value === "sh" || value === "shell";
@@ -65,8 +68,18 @@ function focusDrawerTerminal(doc: Document, surfaceId: string) {
 }
 
 function chatSourceIsCurrent(scope: OperatorChatRunScope): boolean {
-  return (!scope.projectIsCurrent || scope.projectIsCurrent()) &&
-    (!scope.sourceKeyNow || (Boolean(scope.sourceKey) && scope.sourceKeyNow() === scope.sourceKey));
+  return !scope.sourceKeyNow || (Boolean(scope.sourceKey) && scope.sourceKeyNow() === scope.sourceKey);
+}
+
+function startupFolder(scope: OperatorChatRunScope, cwd: OperatorShellCwd): string | undefined {
+  if (cwd.status === "ready" && cwd.isCurrent() && (!scope.projectIsCurrent || scope.projectIsCurrent())) {
+    return cwd.cwd ?? undefined;
+  }
+}
+
+function missingStartupFolder(cwd: OperatorShellCwd, retry = false) {
+  if (retry && cwd.status === "failed") cwd.retry();
+  toast({ kind: "error", message: cwd.status === "pending" ? LOCAL_SHELL_CWD_PENDING_REASON : LOCAL_SHELL_CWD_FAILED_REASON });
 }
 
 function selectChatShell(layout: LayoutPort, scope: OperatorChatRunScope) {
@@ -81,9 +94,10 @@ function selectChatShell(layout: LayoutPort, scope: OperatorChatRunScope) {
 /** The Shell header uses exactly the same originating session and folder as Run. */
 export function useOperatorChatShellOpener(scope: OperatorChatRunScope | null) {
   const layout = useLayoutPortOptional();
-  const cwd = useOperatorShellCwd(layout, scope?.projectId, scope?.localSessionFolder);
+  const cwd = useOperatorShellCwd(layout, scope?.projectId, scope?.localSessionFolder, scope?.retryLocalSessionFolder);
   const visit = useRef<object | null>(null);
   const pending = useRef(false);
+  const visitKey = useMemo(() => ({}), [scope?.frame, scope?.sessionKey, scope?.chatId, scope?.sourceKey, layout?.getState]);
   const opener = useMemo(() => {
     if (!scope || !layout) return null;
     return {
@@ -91,23 +105,22 @@ export function useOperatorChatShellOpener(scope: OperatorChatRunScope | null) {
       async open() {
         const bridge = window.lensElectron;
         if (!bridge?.terminalPrepareSessionShell || pending.current || !chatSourceIsCurrent(scope)) return;
-        if (cwd.status !== "ready" || !cwd.cwd) {
-          if (cwd.status === "failed") cwd.retry();
-          toast({ kind: "error", message: cwd.status === "pending" ? LOCAL_SHELL_CWD_PENDING_REASON : LOCAL_SHELL_CWD_FAILED_REASON });
-          return;
-        }
         const selection = selectChatShell(layout, scope);
         if (!selection) return;
         pending.current = true;
-        const startedUnder = visit.current;
-        const isCurrent = () => visit.current === startedUnder && cwd.isCurrent() &&
+        const isCurrent = () => visit.current === visitKey &&
           chatSourceIsCurrent(scope) && selectedOperatorShellSession(layout) === selection;
         try {
+          const folder = startupFolder(scope, cwd);
           const drawer = await prepareOperatorSessionShellDrawer({
-            layout, sessionKey: scope.sessionKey, cwd: cwd.cwd, isCurrent,
+            layout, sessionKey: scope.sessionKey, cwd: folder, isCurrent,
+            startupFolderIsCurrent: () => !!folder && startupFolder(scope, cwd) === folder,
             prepare: (input) => bridge.terminalPrepareSessionShell!(input),
           });
-          if (drawer && isCurrent()) focusDrawerTerminal(document, drawer.surfaceId);
+          if (drawer && isCurrent()) {
+            if ("needsFolder" in drawer) missingStartupFolder(cwd, true);
+            else focusDrawerTerminal(document, drawer.surfaceId);
+          }
         } catch {
           if (isCurrent()) toast({ kind: "error", message: DRAWER_UNAVAILABLE });
         } finally {
@@ -115,33 +128,41 @@ export function useOperatorChatShellOpener(scope: OperatorChatRunScope | null) {
         }
       },
     };
-  }, [scope, cwd, layout?.getState]);
+  }, [scope, cwd, layout?.getState, visitKey]);
   useLayoutEffect(() => {
-    visit.current = opener;
+    visit.current = visitKey;
     return () => { visit.current = null; };
-  }, [opener]);
+  }, [visitKey]);
   useOperatorShellOpener(scope?.frame, opener);
 }
 
 /** One trusted click: prepare, reveal, and submit once into that exact Shell. */
 export async function runOperatorCodeBlock({
-  layout, command, language, cwd, sessionKey, doc, isCurrent, prepare, run,
+  layout, command, language, cwd, sessionKey, doc, isCurrent, startupFolderIsCurrent, prepare, run, onNeedsFolder,
 }: {
   layout: LayoutPort;
   command: string;
   language: TerminalRunLanguage;
-  cwd: string;
+  cwd?: string;
   sessionKey: string;
   doc: Document;
   isCurrent(): boolean;
-  prepare(input: { endpointId: string; cwd: string }): Promise<{ started: boolean }>;
-  run(input: { command: string; language: TerminalRunLanguage; endpointId: string }): Promise<TerminalRunResult>;
+  startupFolderIsCurrent?(): boolean;
+  prepare(input: { endpointId: string; cwd?: string }): Promise<TerminalShellPreparation>;
+  run(input: { command: string; language: TerminalRunLanguage; endpointId: string; attachId: string }): Promise<TerminalRunResult>;
+  onNeedsFolder?(): void;
 }) {
   let submitted = false;
   try {
     if (!isCurrent() || !layout.getState) return;
-    const drawer = await prepareOperatorSessionShellDrawer({ layout, cwd, sessionKey, isCurrent, prepare });
+    const drawer = await prepareOperatorSessionShellDrawer({
+      layout, cwd, sessionKey, isCurrent, startupFolderIsCurrent, prepare,
+    });
     if (!drawer) return;
+    if ("needsFolder" in drawer) {
+      onNeedsFolder?.();
+      return;
+    }
     const sameDrawerIsActive = () => {
       const state = layout.getState!();
       const bottom = state.regions.bottom;
@@ -149,17 +170,37 @@ export async function runOperatorCodeBlock({
       const metadata = endpoint?.metadata;
       return bottom.mode === "open" && bottom.activeSurfaceId === drawer.surfaceId &&
         state.activeRegionId === "bottom" && state.activeSurfaceId === drawer.surfaceId &&
+        (!state.maximized || state.maximized.surfaceId === drawer.surfaceId) &&
         endpoint?.providerId === LOCAL_ELECTRON_TERMINAL_PROVIDER_ID &&
         endpoint.endpointId === drawer.endpointId &&
         metadata !== null && typeof metadata === "object" && !Array.isArray(metadata) &&
         metadata.operatorDrawer === true;
     };
-    if (!isCurrent() || !sameDrawerIsActive()) return;
-    submitted = true;
-    const outcome = await run({ command, language, endpointId: drawer.endpointId });
+    const viewIsCurrent = () => isCurrent() && sameDrawerIsActive();
+    const end = Date.now() + SHELL_START_TIMEOUT;
+    let firstAttachId: string | undefined;
+    let outcome: TerminalRunResult | undefined;
+    while (viewIsCurrent() && Date.now() < end) {
+      const attachId = operatorShellAttachmentId(drawer.endpointId, drawer.surfaceId);
+      if (firstAttachId && firstAttachId !== attachId) return;
+      if (attachId) {
+        firstAttachId = attachId;
+        submitted = true;
+        outcome = await run({ command, language, endpointId: drawer.endpointId, attachId });
+        if (outcome.status !== "starting") break;
+        // Main kept no command. Only this visit may attempt again.
+        submitted = false;
+      }
+      await new Promise<void>((resolve) => setTimeout(resolve, 30));
+    }
+    if (!viewIsCurrent()) return;
+    if (!outcome || outcome.status === "starting") {
+      toast({ kind: "error", message: "Shell did not reach an empty prompt. The command did not run." });
+      return;
+    }
     if (outcome.status === "submitted") {
-      if (isCurrent() && sameDrawerIsActive()) focusDrawerTerminal(doc, drawer.surfaceId);
-    } else if (isCurrent()) {
+      focusDrawerTerminal(doc, drawer.surfaceId);
+    } else {
       toast({
         kind: "error",
         message: outcome.status === "busy"
@@ -188,7 +229,7 @@ export function OperatorCodeRunButton({
   transcript: OperatorChatRunScope;
 }) {
   const layout = useLayoutPortOptional();
-  const cwd = useOperatorShellCwd(layout, transcript.projectId, transcript.localSessionFolder);
+  const cwd = useOperatorShellCwd(layout, transcript.projectId, transcript.localSessionFolder, transcript.retryLocalSessionFolder);
   const bridge = typeof window === "undefined" ? undefined : window.lensElectron;
   const [pending, setPending] = useState(false);
   const busy = useRef(false);
@@ -201,33 +242,38 @@ export function OperatorCodeRunButton({
   useLayoutEffect(() => {
     currentVisit.current = {};
     return () => { currentVisit.current = null; };
-  }, [bridge, command, cwd, language, layout?.openSurface, layout?.getState, transcript]);
+  }, [
+    bridge, command, language, layout?.openSurface, layout?.getState,
+    transcript.frame, transcript.chatId, transcript.sessionKey, transcript.sourceKey,
+  ]);
 
   if (!bridge?.terminalPrepareSessionShell || !bridge.terminalRunBlock || !layout?.getState) return null;
   const run = async (event: MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();
     const button = event.currentTarget;
     const visit = currentVisit.current;
-    if (!event.nativeEvent.isTrusted || !visit || !button.isConnected || busy.current ||
-        cwd.status !== "ready" || !cwd.cwd) return;
+    if (!event.nativeEvent.isTrusted || !visit || !button.isConnected || busy.current) return;
     const sourceIsCurrent = () => currentVisit.current === visit && button.isConnected &&
-      cwd.isCurrent() && chatSourceIsCurrent(transcript);
+      chatSourceIsCurrent(transcript);
     if (!sourceIsCurrent()) return;
     const selection = selectChatShell(layout, transcript);
     if (!selection) return;
     busy.current = true;
     setPending(true);
     try {
+      const folder = startupFolder(transcript, cwd);
       await runOperatorCodeBlock({
         layout,
         command,
         language,
-        cwd: cwd.cwd,
+        cwd: folder,
         sessionKey: transcript.sessionKey,
         doc: button.ownerDocument,
         isCurrent: () => sourceIsCurrent() && selectedOperatorShellSession(layout) === selection,
+        startupFolderIsCurrent: () => !!folder && startupFolder(transcript, cwd) === folder,
         prepare: (input) => bridge.terminalPrepareSessionShell!(input),
         run: (input) => bridge.terminalRunBlock!(input),
+        onNeedsFolder: () => missingStartupFolder(cwd),
       });
     } finally {
       busy.current = false;
@@ -240,10 +286,9 @@ export function OperatorCodeRunButton({
       <button
         className="lens-chat-code__copy lens-chat-code__open"
         data-testid="chat-code-run"
-        disabled={pending || cwd.status !== "ready"}
-        title={cwd.status === "failed" ? LOCAL_SHELL_CWD_FAILED_REASON
-          : cwd.status === "pending" ? LOCAL_SHELL_CWD_PENDING_REASON
-            : "Run this command in your session Shell"}
+        disabled={pending}
+        title={cwd.status !== "ready" ? "Run in your existing Shell; starting one requires a verified folder"
+          : "Run this command in your session Shell"}
         type="button"
         onClick={(event) => { void run(event); }}
       >

@@ -154,6 +154,7 @@ contextBridge.exposeInMainWorld("lensElectron", {
       command: request.command,
       language: request.language,
       endpointId: request.endpointId,
+      attachId: request.attachId,
     });
   },
   browserResolveGuest(input) {

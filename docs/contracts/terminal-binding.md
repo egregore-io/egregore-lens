@@ -194,20 +194,24 @@ terminal or targets the agent's terminal, the Gateway, or a foreground PTY job.
   renderer recovery and layout restoration can only attach to an existing
   PTY; the host refuses to create one on attach. No layout record grants
   creation. A failed first start leaves no remembered cwd: an explicit
-  retry uses the originating session's currently resolved folder. Use its
+  retry re-reads the originating session's project or exact local session
+  details. An existing Shell can be revealed without any startup lookup. For creation, use its
   verified project folder first; only a known projectless session or a
   project with no linked folder can fall back to the verified local session
   directory. A failed or retired read never grants home. No remote path is
-  used as a local session directory. Check the drawer seat before native preparation and
-  refuses an already-locked or exclusively owned bottom drawer.
+  used as a local session directory. Check the drawer seat before native preparation;
+  refuse an already-locked or exclusively owned bottom drawer.
 - Show **Run** only for a settled assistant message's explicitly shell-tagged
   code block in the chat surface. Markdown is data; it cannot declare a Run
   action, grant authority, or execute on render, stream, or replay.
 - A trusted click is the only confirmation; there is no dialog or second
   Enter. The originating chat's selection and source are checked before
   submission. The qualified L1 workbench document needs a live drawer
-  attachment to that same PTY. A closed drawer, changed prompt, unfinished
-  input or foreground job cannot redirect the click to a different shell.
+  attachment for the exact, active, mounted drawer. During cold startup
+  native returns without retaining a command; only the current drawer visit
+  can retry, and never on a replacement attachment. Closing or switching
+  drawers cannot submit a waiting command or stop its PTY. A changed prompt,
+  unfinished input or foreground job refuses.
 - The managed Zsh drawer integrates through the top-level line editor via a
   private socket, not terminal output strings or raw PTY paste. It submits
   the command once at its exact empty prompt. Native Zsh keeps its cwd

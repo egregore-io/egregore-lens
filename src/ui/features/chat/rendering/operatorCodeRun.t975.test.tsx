@@ -9,10 +9,11 @@ import { ChatTurn } from "../rows/ChatTurn";
 import { AssistantMarkdown } from "./xmlRenderers";
 import { OperatorChatTranscript, runOperatorCodeBlock } from "./operatorCodeRun";
 
-const { prepare, markStarted, runBlock, openSurface, openDrawer, toast, shellCwd } = vi.hoisted(() => ({
+const { prepare, markStarted, runBlock, attach, openSurface, openDrawer, toast, shellCwd } = vi.hoisted(() => ({
   prepare: vi.fn(),
   markStarted: vi.fn(),
   runBlock: vi.fn(),
+  attach: vi.fn(),
   openSurface: vi.fn(),
   openDrawer: vi.fn(),
   toast: vi.fn(),
@@ -34,6 +35,10 @@ vi.mock("@/ui/scaffolds/shell/openFloatingShell", async (load) => ({
   openOperatorShellDrawer: openDrawer,
 }));
 vi.mock("@/stores/toasts", () => ({ toast }));
+vi.mock("@/ui/terminal/terminalSessionRegistry", async (load) => ({
+  ...await load<typeof import("@/ui/terminal/terminalSessionRegistry")>(),
+  operatorShellAttachmentId: attach,
+}));
 
 const FENCE = "```bash\nprintf 'run-once\\n'\n```";
 const SESSION_KEY = encodeURIComponent(JSON.stringify(["native", "test-session"]));
@@ -43,6 +48,7 @@ const RUN_SCOPE = { frame: "bound-chat-frame", chatId: "bound-chat", sessionKey:
 beforeEach(() => {
   shellCwd.status = "ready";
   prepare.mockResolvedValue({ started: true });
+  attach.mockReturnValue("exact-drawer-attach");
   vi.stubGlobal("lensElectron", { terminalPrepareSessionShell: prepare, terminalRunBlock: runBlock });
 });
 
@@ -97,7 +103,7 @@ it("plain Markdown and assistant rendering outside the chat transcript do not ex
   expect(screen.queryByRole("button", { name: "Run" })).toBeNull();
 });
 
-it("won't arm Run while the project folder is unsettled", async () => {
+it("offers warm-only Run while the project folder is unsettled", async () => {
   shellCwd.status = "pending";
   render(
     <OperatorChatTranscript.Provider value={RUN_SCOPE}>
@@ -105,18 +111,18 @@ it("won't arm Run while the project folder is unsettled", async () => {
     </OperatorChatTranscript.Provider>,
   );
   const run = await screen.findByRole("button", { name: "Run" }) as HTMLButtonElement;
-  expect(run.disabled).toBe(true);
-  expect(run.title).toBe("Finding the project folder…");
+  expect(run.disabled).toBe(false);
+  expect(run.title).toContain("existing Shell");
 });
 
-it("offers a folder retry after a read failure without arming Run", async () => {
+it("offers a folder retry after a read failure without granting startup", async () => {
   shellCwd.status = "failed";
   render(<OperatorChatTranscript.Provider value={RUN_SCOPE}>
     <ChatTurn role="assistant" content={FENCE} metadata={{ markdownSettled: true }} />
   </OperatorChatTranscript.Provider>);
   const run = await screen.findByRole<HTMLButtonElement>("button", { name: "Run" });
-  expect(run.disabled).toBe(true);
-  expect(run.title).toBe("Could not read the project folder.");
+  expect(run.disabled).toBe(false);
+  expect(run.title).toContain("starting one requires a verified folder");
   fireEvent.click(screen.getByRole("button", { name: "Retry folder lookup" }));
   expect(shellCwd.retry).toHaveBeenCalledOnce();
   expect(prepare).not.toHaveBeenCalled();
@@ -155,9 +161,9 @@ function drawerFixture(seat: "available" | "locked" | "exclusive" | "parked excl
   return {
     surfaceId: opened.surfaceId,
     hideDrawer() { current = initial; },
-    run: (isCurrent = () => true, cwd = "/repo") => runOperatorCodeBlock({
-      layout: port, command: "echo exact", language: "bash", cwd, sessionKey: SESSION_KEY,
-      doc: document, isCurrent, prepare, run: runBlock,
+    run: (isCurrent = () => true, cwd: string | null = "/repo", onNeedsFolder?: () => void) => runOperatorCodeBlock({
+      layout: port, command: "echo exact", language: "bash", cwd: cwd ?? undefined, sessionKey: SESSION_KEY,
+      doc: document, isCurrent, prepare, run: runBlock, onNeedsFolder,
     }),
   };
 }
@@ -200,7 +206,7 @@ it("reveals the exact drawer, submits once without confirmation or Enter, and fo
   expect(prepare.mock.invocationCallOrder[0]).toBeLessThan(markStarted.mock.invocationCallOrder[0]!);
   expect(openDrawer.mock.invocationCallOrder[0]).toBeLessThan(runBlock.mock.invocationCallOrder[0]!);
   expect(runBlock).toHaveBeenCalledExactlyOnceWith({
-    command: "echo exact", language: "bash", endpointId: ENDPOINT,
+    command: "echo exact", language: "bash", endpointId: ENDPOINT, attachId: "exact-drawer-attach",
   });
   expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Drawer terminal" }));
   expect(toast).not.toHaveBeenCalled();
@@ -250,6 +256,54 @@ it("does not submit if the just-opened drawer is no longer the active drawer", a
   fixture.hideDrawer();
   await pending;
   expect(runBlock).not.toHaveBeenCalled();
+});
+
+it.each(["closed", "switched", "replaced"] as const)(
+  "a starting Run cannot follow a %s drawer into an eventual prompt",
+  async (kind) => {
+    const fixture = drawerFixture();
+    let current = true;
+    let finish!: (status: { status: "starting" }) => void;
+    const submitted: string[] = [];
+    runBlock.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; })).mockImplementation(async () => {
+      submitted.push("should never run");
+      return { status: "submitted" };
+    });
+    const pending = fixture.run(() => current);
+    await vi.waitFor(() => expect(runBlock).toHaveBeenCalledOnce());
+    if (kind === "closed") fixture.hideDrawer();
+    if (kind === "switched") current = false;
+    if (kind === "replaced") attach.mockReturnValue("replacement-drawer-attach");
+    finish({ status: "starting" });
+    await pending;
+    expect(submitted).toEqual([]);
+    expect(runBlock).toHaveBeenCalledOnce();
+  },
+);
+
+it("retries starting only on the same still-mounted view", async () => {
+  const fixture = drawerFixture();
+  runBlock.mockResolvedValueOnce({ status: "starting" });
+  await fixture.run();
+  expect(runBlock).toHaveBeenCalledTimes(2);
+  expect(runBlock.mock.calls[1]).toEqual(runBlock.mock.calls[0]);
+});
+
+it("a missing-folder preparation never opens cold, but a running PTY needs no folder proof", async () => {
+  const fixture = drawerFixture();
+  const onNeedsFolder = vi.fn();
+  prepare.mockResolvedValueOnce({ needsFolder: true });
+  await fixture.run(undefined, null, onNeedsFolder);
+  expect(prepare).toHaveBeenCalledExactlyOnceWith({ endpointId: ENDPOINT });
+  expect(onNeedsFolder).toHaveBeenCalledOnce();
+  expect(openDrawer).not.toHaveBeenCalled();
+  expect(runBlock).not.toHaveBeenCalled();
+
+  prepare.mockResolvedValueOnce({ started: false });
+  await fixture.run(undefined, null, onNeedsFolder);
+  expect(prepare.mock.calls[1]).toEqual([{ endpointId: ENDPOINT }]);
+  expect(openDrawer).toHaveBeenCalledOnce();
+  expect(runBlock).toHaveBeenCalledOnce();
 });
 
 it.each([

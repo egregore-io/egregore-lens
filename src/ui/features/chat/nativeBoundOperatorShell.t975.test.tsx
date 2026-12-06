@@ -93,7 +93,14 @@ it("binds secondary native Run to its own current project across a global AG-UI 
     return Promise.resolve(folder(main.project_id!, "/different-main-folder"));
   });
   const runBlock = vi.fn();
-  const prepare = vi.fn().mockResolvedValue({ started: true });
+  let shellRunning = false;
+  let heldWarmPrepare: Promise<{ started: boolean }> | undefined;
+  const prepare = vi.fn(async ({ cwd }: { endpointId: string; cwd?: string }) => {
+    if (shellRunning) return heldWarmPrepare ?? { started: false };
+    if (!cwd) return { needsFolder: true };
+    shellRunning = true;
+    return { started: true };
+  });
   let deliverGlobalFrame!: (payload: string) => void;
   vi.stubGlobal("lensElectron", {
     on: (channel: string, listener: typeof deliverGlobalFrame) => {
@@ -167,22 +174,36 @@ it("binds secondary native Run to its own current project across a global AG-UI 
   await screen.findByRole("button", { name: "Copy" });
   const header = screen.getByRole<HTMLButtonElement>("button", { name: "Open Shell" });
   const sessionKey = encodeURIComponent(JSON.stringify(["native", bound.id]));
+  const endpointId = `local-session-shell:${sessionKey}`;
   fireEvent.click(header);
-  await act(async () => openChatOperatorShell(layout, paneId, sessionKey));
   expect(prepare).not.toHaveBeenCalled();
+  await act(async () => openChatOperatorShell(layout, paneId, sessionKey));
+  expect(prepare).toHaveBeenCalledExactlyOnceWith({ endpointId });
+  expect(shellRunning).toBe(false);
+  prepare.mockClear();
   expect(layout.state.regions.bottom.mode).not.toBe("open");
 
   await act(async () => admitRoster.resolve({ sessions: [main, bound] }));
   const run = await screen.findByRole<HTMLButtonElement>("button", { name: "Run" });
   await waitFor(() => expect(get).toHaveBeenCalledWith("bound-project"));
-  expect(run.disabled).toBe(true);
+  expect(run.title).toContain("starting one requires a verified folder");
   await act(async () => findBoundFolder.resolve(folder("bound-project", "/own-native-folder")));
-  await waitFor(() => expect(run.disabled).toBe(false));
+  await waitFor(() => expect(run.title).toBe("Run this command in your session Shell"));
   expect(selectedOperatorShellSession(layout)?.sessionKey).toBe(sessionKey);
   // Keep the trusted-click boundary: JSDOM dispatch is not operator input.
   fireEvent.click(run);
   expect(prepare).not.toHaveBeenCalled();
   expect(runBlock).not.toHaveBeenCalled();
+  await act(async () => openChatOperatorShell(layout, paneId, sessionKey));
+  expect(prepare).toHaveBeenCalledExactlyOnceWith({ endpointId, cwd: "/own-native-folder" });
+  expect(shellRunning).toBe(true);
+  const mainId = layout.state.regions.main.activeSurfaceId!;
+  // Park the drawer and return to the bound lane before changing the project.
+  act(() => {
+    layout.closeRegion("bottom");
+    layout.focusSurface(paneId);
+  });
+  prepare.mockClear();
 
   // Feed the same out-of-band CUSTOM frames as the backend. Do not directly
   // dispatch the DOM refresh or invoke a fake `projects_changed` subscriber.
@@ -194,29 +215,38 @@ it("binds secondary native Run to its own current project across a global AG-UI 
     session_id: bound.id, project_id: "reassigned-project", session_project_set: true,
   }));
   expect(list).toHaveBeenCalledTimes(3);
-  expect(screen.queryByRole("button", { name: "Run" })).toBeNull();
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Run" }).title).toContain("starting one requires a verified folder");
   await act(async () => oldRoster.resolve({ sessions: [session(bound.id, "retired-project")] }));
-  expect(screen.queryByRole("button", { name: "Run" })).toBeNull();
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Run" }).title).toContain("starting one requires a verified folder");
   expect(get).not.toHaveBeenCalledWith("retired-project");
   await act(async () => reassignedRoster.resolve({ sessions: [session(bound.id, "reassigned-project")] }));
   const reassignedRun = await screen.findByRole<HTMLButtonElement>("button", { name: "Run" });
   await waitFor(() => expect(get).toHaveBeenCalledWith("reassigned-project"));
-  expect(reassignedRun.disabled).toBe(true);
+  expect(reassignedRun.title).toContain("starting one requires a verified folder");
+  // A warm open waits on IPC, not project data. Let project data repaint before
+  // the reply; this is still the same exact session and must reveal its PTY.
+  const warm = deferred<{ started: boolean }>();
+  heldWarmPrepare = warm.promise;
+  act(() => openChatOperatorShell(layout, paneId, sessionKey));
+  expect(prepare).toHaveBeenCalledExactlyOnceWith({ endpointId });
   await act(async () => findReassignedFolder.resolve(folder("reassigned-project", "/new-bound-folder")));
-  await waitFor(() => expect(reassignedRun.disabled).toBe(false));
+  await waitFor(() => expect(reassignedRun.title).toBe("Run this command in your session Shell"));
+  await act(async () => warm.resolve({ started: false }));
+  heldWarmPrepare = undefined;
+  expect(layout.state.regions.bottom.mode).toBe("open");
+  prepare.mockClear();
   expect(prepare).not.toHaveBeenCalled();
 
   // Exercise the actual header callback behind the trusted-click check.
   // A native-bound Shell can start before any Run.
-  const mainId = layout.state.regions.main.activeSurfaceId!;
-  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Open Shell" }).disabled).toBe(false);
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Focus Shell" }).disabled).toBe(false);
   await act(async () => openChatOperatorShell(layout, paneId, sessionKey));
   const terminalKeys = () => Object.values(layout.state.surfaces)
     .flatMap((surface) => surface.terminalBinding?.endpoint.endpointId ?? []);
   expect(terminalKeys()).toEqual([`local-session-shell:${sessionKey}`]);
   expect(layout.state.regions.bottom.mode).toBe("open");
   expect(prepare).toHaveBeenCalledExactlyOnceWith({
-    endpointId: `local-session-shell:${sessionKey}`, cwd: "/new-bound-folder",
+    endpointId, cwd: "/new-bound-folder",
   });
   expect(runBlock).not.toHaveBeenCalled();
 

@@ -12,7 +12,8 @@ export type LensInvokeEnvelope<T = unknown> =
 
 export type TerminalRunLanguage = "bash" | "zsh" | "sh" | "shell";
 
-export type TerminalRunResult = { status: "submitted" | "busy" | "unknown" };
+export type TerminalRunResult = { status: "starting" | "submitted" | "busy" | "unknown" };
+export type TerminalShellPreparation = { started: boolean } | { needsFolder: true };
 
 declare global {
   interface Window {
@@ -117,13 +118,14 @@ declare global {
       /** Explicit Shell or Run prepares the exact user Shell without sending a command. */
       terminalPrepareSessionShell?(input: {
         endpointId: string;
-        cwd: string;
-      }): Promise<{ started: boolean }>;
+        cwd?: string;
+      }): Promise<TerminalShellPreparation>;
       /** Run once in the operator's live session Shell drawer; no follow-up input. */
       terminalRunBlock?(input: {
         command: string;
         language: TerminalRunLanguage;
         endpointId: string;
+        attachId: string;
       }): Promise<TerminalRunResult>;
       browserResolveGuest?(input: {
         surfaceId: string;

@@ -208,17 +208,17 @@ export function ChatPanel({
   const shellFrame = useOperatorShellSelection(shellSessionKey);
   const { chatId, sourceKey, sourceKeyNow, projectId } = identity;
   const localSessionFolder = identity.operatorSession?.localSessionFolder;
+  const retryLocalSessionFolder = identity.operatorSession?.retryLocalSessionFolder;
   const projectIsCurrent = identity.operatorSession?.kind === "native"
     ? identity.operatorSession.projectIsCurrent
     : undefined;
-  const boundProjectPending = identity.chatBinding?.resolverId === "egregore.session" && projectId === undefined;
   const hasComposer = composer != null;
   const operatorChatVisit = useMemo<OperatorChatRunScope | null>(() =>
-    hasComposer && shellFrame && shellSessionKey && !boundProjectPending &&
+    hasComposer && shellFrame && shellSessionKey &&
     (!sourceKeyNow || (sourceKey && sourceKeyNow() === sourceKey))
-      ? { sessionKey: shellSessionKey, frame: shellFrame, projectId, localSessionFolder, projectIsCurrent, sourceKey, sourceKeyNow, chatId }
+      ? { sessionKey: shellSessionKey, frame: shellFrame, projectId, localSessionFolder, retryLocalSessionFolder, projectIsCurrent, sourceKey, sourceKeyNow, chatId }
       : null,
-  [hasComposer, shellFrame, shellSessionKey, boundProjectPending, projectId, localSessionFolder, projectIsCurrent, sourceKey, sourceKeyNow, chatId]);
+  [hasComposer, shellFrame, shellSessionKey, projectId, localSessionFolder, retryLocalSessionFolder, projectIsCurrent, sourceKey, sourceKeyNow, chatId]);
   useOperatorChatShellOpener(operatorChatVisit);
 
   useLayoutEffect(() => {

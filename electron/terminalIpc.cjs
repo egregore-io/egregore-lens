@@ -2,7 +2,6 @@ const path = require("node:path");
 const { randomUUID } = require("node:crypto");
 const { fileURLToPath } = require("node:url");
 const { createTerminalPtyHost, TerminalAccessError } = require("./terminalPtyHost.cjs");
-const { setTimeout: delay } = require("node:timers/promises");
 
 /**
  * The `lens:terminal-*` IPC (T-975 L1).
@@ -34,7 +33,6 @@ const TERMINAL_CHANNELS = [
   "lens:terminal-prepare-session-shell",
   "lens:terminal-run-block",
 ];
-const SHELL_START_MS = 5000;
 
 /**
  * Is `url` the pinned Lens app document? Exactly one entry is pinned:
@@ -95,7 +93,6 @@ function createTerminalIpc(options) {
   const createHost = options.createHost ?? (() => createTerminalPtyHost());
   let host = null;
   const attaches = new Map();
-  const pendingRuns = new WeakMap();
   /** webContents -> { generation, admitted }; set only by trackWindow's commit listeners. */
   const witnesses = new WeakMap();
 
@@ -154,51 +151,6 @@ function createTerminalIpc(options) {
     }
   }
 
-  function findDrawerAttach(sender, witness, endpointId, run) {
-    for (const entry of attaches.values()) {
-      if (entry.sender === sender && entry.generation === witness.generation &&
-          entry.operatorDrawer && entry.endpointId === endpointId &&
-          run.hasAttach(entry.handle)) return entry.handle;
-    }
-  }
-
-  async function submitDrawerRun(event, sender, witness, endpointId, run, signal) {
-    const end = Date.now() + SHELL_START_MS;
-    let attached;
-    do {
-      if (signal.aborted || trustedDocument(event)?.witness !== witness) {
-        throw new TerminalAccessError("Your Lens window changed. Nothing was sent.");
-      }
-      const state = run.state();
-      if (state === "replaced") throw new TerminalAccessError("Your Shell changed. Nothing was sent.");
-      if (state === "unsupported") {
-        throw new TerminalAccessError("Run requires a managed Zsh Shell drawer.");
-      }
-      if (state === "busy") return { status: "busy" };
-      attached ??= findDrawerAttach(sender, witness, endpointId, run);
-      if (attached && !run.hasAttach(attached)) {
-        throw new TerminalAccessError("Your Shell drawer closed. Nothing was sent.");
-      }
-      if (state === "ready" && attached) {
-        // No await between the document/attachment proof and the exact prompt submission.
-        return { status: await run.submit(attached) };
-      }
-      try {
-        await delay(30, undefined, { signal });
-      } catch (error) {
-        if (!signal.aborted) throw error;
-        throw new TerminalAccessError("Your Lens window changed. Nothing was sent.");
-      }
-    } while (Date.now() < end);
-    throw new TerminalAccessError("Your Shell did not reach an empty prompt. Nothing was sent.");
-  }
-
-  function retireRun(sender) {
-    const pending = pendingRuns.get(sender);
-    pendingRuns.delete(sender);
-    pending?.abort();
-  }
-
   /**
    * Track a Lens workbench webContents. Call before its app entry is loaded, so the first
    * commit is witnessed; an untracked window has no witness and is refused.
@@ -210,7 +162,6 @@ function createTerminalIpc(options) {
     const nextDocument = (admitted) => {
       const previous = witnesses.get(contents);
       witnesses.set(contents, { generation: (previous?.generation ?? 0) + 1, admitted });
-      retireRun(contents);
       retireAttaches(contents);
     };
     // did-navigate: a committed main-frame cross-document navigation (reloads included);
@@ -224,12 +175,10 @@ function createTerminalIpc(options) {
       const witness = witnesses.get(contents);
       if (!witness?.admitted || isLensAppDocumentUrl(url, appEntry)) return;
       witnesses.set(contents, { generation: witness.generation + 1, admitted: false });
-      retireRun(contents);
       retireAttaches(contents);
     });
     contents.on("render-process-gone", () => nextDocument(false));
     contents.once("destroyed", () => {
-      retireRun(contents);
       retireAttaches(contents);
       host?.closeOwnedBy(ownerId);
     });
@@ -246,17 +195,21 @@ function createTerminalIpc(options) {
       });
     },
     async "lens:terminal-run-block"(event, input) {
-      const { sender, witness } = requireTrusted(event);
-      if (pendingRuns.has(sender)) return { status: "busy" };
-      host ??= createHost();
-      const run = host.bindOperatorRun(input, sender.id);
-      const controller = new AbortController();
-      pendingRuns.set(sender, controller);
-      try {
-        return await submitDrawerRun(event, sender, witness, input.endpointId, run, controller.signal);
-      } finally {
-        if (pendingRuns.get(sender) === controller) pendingRuns.delete(sender);
+      const attachment = ownedAttach(event, input?.attachId);
+      if (!attachment?.operatorDrawer || attachment.endpointId !== input.endpointId) {
+        throw new TerminalAccessError("Run requires the current Shell drawer attachment. Nothing was sent.");
       }
+      const run = host.bindOperatorRun(input, attachment.sender.id);
+      if (!run.hasAttach(attachment.handle)) {
+        throw new TerminalAccessError("Your Shell changed. Nothing was sent.");
+      }
+      const state = run.state();
+      if (state === "unsupported") throw new TerminalAccessError("Run requires a managed Zsh Shell drawer.");
+      if (state === "replaced") throw new TerminalAccessError("Your Shell changed. Nothing was sent.");
+      // No native waiter: only the still-current renderer visit may retry a
+      // starting PTY. This handler either hands off now or retains no command.
+      if (state !== "ready") return { status: state };
+      return { status: await run.submit(attachment.handle) };
     },
     "lens:terminal-attach"(event, input) {
       const { sender, witness } = requireTrusted(event);

@@ -118,9 +118,6 @@ function createTerminalPtyHost(options = {}) {
     if (input.endpointId !== endpointId || !isSessionShellEndpoint(endpointId)) {
       throw new TerminalAccessError("Opening Shell requires an exact session Shell drawer binding.");
     }
-    if (typeof input.cwd !== "string" || !input.cwd) {
-      throw new TerminalAccessError("Opening this session's Shell requires its project or session folder.");
-    }
     const session = sessions.get(endpointId);
     if (session) {
       if (session.ownerId !== ownerId) {
@@ -128,6 +125,9 @@ function createTerminalPtyHost(options = {}) {
       }
       return { started: false };
     }
+    // Startup cwd is irrelevant to a live shell. With no current folder
+    // proof, preparation is a warm-only lookup and must never spawn.
+    if (typeof input.cwd !== "string" || !input.cwd) return { needsFolder: true };
     spawnSession(endpointId, ownerId, USER_SHELL_PROFILE, { cwd: input.cwd }, true);
     return { started: true };
   }
@@ -182,8 +182,7 @@ function createTerminalPtyHost(options = {}) {
     return session;
   }
 
-  // Capture the exact PTY before waiting for its first attachment or prompt.
-  // A restarted shell may reuse the endpoint ID but never owns this click.
+  // A restarted shell may reuse the endpoint ID but never owns an old attachment.
   function bindOperatorRun(input, ownerId) {
     const command = input?.command;
     if (

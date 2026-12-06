@@ -67,4 +67,10 @@ Enforcement: `electron/mockupHostCore.test.cjs` (node:test) and `electron/mockup
 - **N3. Approve** records on the mock-up's ticket (an action-item update and the approved version
   in ticket metadata). The list derives in review / approved / superseded from that record.
 
-Stages: H is built and tested. P and N are in build.
+Enforcement (P): `src/ui/workbench/surfaces/__tests__/mockupsPane.test.ts` (a native kind with one pane
+per region, not in New pane, not in the default layout), `mockupOpenRequests.test.ts`, and
+`MockupsSurface.test.tsx` (served on its own partition, no address in the pane's text, released on
+close).
+
+Stages: H and P1–P3 are built and tested. The frame header items (P4) wait on Earl's call between
+header items and floating islands. N is in build.

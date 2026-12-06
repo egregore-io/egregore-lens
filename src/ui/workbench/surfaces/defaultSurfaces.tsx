@@ -14,6 +14,7 @@ const NATIVE_SURFACE_KINDS: SurfaceKind[] = [
   "chat",
   "files",
   "browser",
+  "mockups",
   "context",
   "shell",
   "terminal",

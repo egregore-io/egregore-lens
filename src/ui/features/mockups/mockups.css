@@ -1,0 +1,139 @@
+/* T-332 (C47): the Mock-ups pane, a canvas with the mock-up as an artboard. Tokens only. */
+
+.mockups-surface {
+  position: relative;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  background: var(--lens-bg-primary);
+}
+
+.mockups-canvas {
+  position: relative;
+  display: grid;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  padding: var(--lens-space-4) var(--lens-space-4) calc(var(--lens-space-8) * 2);
+  background-color: var(--lens-bg-secondary);
+  background-image: radial-gradient(var(--lens-border-default) 1px, transparent 1px);
+  background-size: 16px 16px;
+}
+
+.mockups-artboard {
+  display: grid;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--lens-border-default);
+  border-radius: var(--lens-radius-lg);
+  box-shadow: var(--lens-shadow-elevated);
+}
+
+.mockups-webview {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  border: 0;
+}
+
+.mockups-empty {
+  align-self: center;
+  justify-self: center;
+  margin: 0;
+  color: var(--lens-text-muted);
+  font-size: var(--lens-text-sm);
+  text-align: center;
+}
+
+/* Canvas controls sit bottom left; the bottom-right corner stays free. */
+.mockups-dock {
+  position: absolute;
+  left: var(--lens-space-3);
+  bottom: var(--lens-space-3);
+  display: flex;
+  align-items: center;
+  gap: var(--lens-space-2);
+}
+
+.mockups-island {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--lens-space-1);
+  height: 32px;
+  padding: 0 var(--lens-space-1);
+  border: 1px solid var(--lens-border-default);
+  border-radius: var(--lens-radius-lg);
+  background: var(--lens-surface-raised);
+  color: var(--lens-text-secondary);
+  font-size: var(--lens-text-xs);
+  box-shadow: var(--lens-shadow-elevated);
+}
+
+.mockups-island button {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: var(--lens-radius-md);
+  background: transparent;
+  color: var(--lens-text-muted);
+  cursor: pointer;
+}
+
+.mockups-island button:hover,
+.mockups-island button[aria-pressed="true"] {
+  background: var(--lens-bg-hover);
+  color: var(--lens-text-primary);
+}
+
+.mockups-zoom {
+  min-width: 40px;
+  font-family: var(--lens-font-code);
+  text-align: center;
+}
+
+.mockups-sandboxed {
+  padding: 0 var(--lens-space-3);
+  color: var(--lens-text-muted);
+}
+
+.mockups-info {
+  display: grid;
+  gap: var(--lens-space-2);
+  min-width: 0;
+  max-width: 320px;
+  font-size: var(--lens-text-xs);
+}
+
+.mockups-info dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--lens-space-1) var(--lens-space-3);
+  margin: 0;
+}
+
+.mockups-info dt {
+  color: var(--lens-text-muted);
+}
+
+.mockups-info dd {
+  margin: 0;
+  overflow: hidden;
+  color: var(--lens-text-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mockups-info-served {
+  display: flex;
+  align-items: center;
+  gap: var(--lens-space-1);
+  margin: 0;
+  padding-top: var(--lens-space-2);
+  border-top: 1px solid var(--lens-border-subtle);
+  color: var(--lens-text-faint);
+}

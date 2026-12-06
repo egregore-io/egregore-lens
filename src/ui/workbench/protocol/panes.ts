@@ -23,6 +23,7 @@ export type PaneKind =
   | "extensions"
   | "files"
   | "browser"
+  | "mockups"
   | "context"
   | "events"
   | "tool-detail"

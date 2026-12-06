@@ -72,6 +72,7 @@ import {
 } from "./surfaceCardinality";
 import { FILES_SCAFFOLD_KEY, FILES_SURFACE_TITLE, findWorkspaceFilesPane } from "@/ui/features/files/filesSurface";
 import { BROWSER_SURFACE_TITLE } from "@/ui/features/browser/browserSurface";
+import { MOCKUPS_SURFACE_TITLE } from "@/ui/features/mockups/mockupsSurface";
 
 // ---------------------------------------------------------------------------
 // Pure, React-free reducer for the surface tiling multiplexer.
@@ -455,6 +456,7 @@ const DEFAULT_TITLES: Record<SurfaceKind, string> = {
   chat: "Chat",
   files: FILES_SURFACE_TITLE,
   browser: BROWSER_SURFACE_TITLE,
+  mockups: MOCKUPS_SURFACE_TITLE,
   context: "Context",
   shell: "Shell",
   terminal: "Terminal",
@@ -473,6 +475,7 @@ export function defaultRegionForKind(kind: SurfaceKind): RegionId {
   switch (kind) {
     case "files":
     case "browser":
+    case "mockups":
     case "context":
     case "auxiliary":
     case "picker":

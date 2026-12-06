@@ -228,6 +228,7 @@ describe("defaultDetachableForKind: round-trip eligibility", () => {
     "auxiliary",
     "settings",
     "picker",
+    "mockups",
   ];
   const INELIGIBLE: SurfaceKind[] = ["token-timeline", "tool-detail", "page", "extension"];
 

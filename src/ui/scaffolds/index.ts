@@ -46,11 +46,13 @@ import { ShellSurface } from "./shell/ShellSurface";
 import { TaskListSurface } from "./task_list/TaskListSurface";
 import { registerTerminalPane } from "@/ui/terminal/register";
 import { registerBrowserPane } from "@/ui/features/browser/register";
+import { registerMockupsPane } from "@/ui/features/mockups/register";
 
 registerNativePanePickerContributions();
 registerNativeSettingsContributions();
 registerTerminalPane();
 registerBrowserPane();
+registerMockupsPane();
 
 // Native panes.
 registerPaneContribution({

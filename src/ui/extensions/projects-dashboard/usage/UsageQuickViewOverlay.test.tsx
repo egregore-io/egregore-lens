@@ -84,7 +84,7 @@ describe("v23 CLI Manager Usage quick view", () => {
     usage.accounts = [account("glm"), account("codex", { slot: 3 }), account("claude"), account("codex", { slot: 1 })];
     openUsage();
     expect(within(screen.getByRole("dialog")).getAllByRole("heading", { level: 3 }).map(heading => heading.textContent))
-      .toEqual(["Claude", "Codex", "GLM"]);
+      .toEqual(["Claude1", "Codex2", "GLM1"]);
     expect(within(rows("Codex")[0]).getByText("Account 1")).toBeTruthy();
     expect(within(rows("Codex")[1]).getByText("Account 3")).toBeTruthy();
   });
@@ -123,7 +123,7 @@ describe("v23 CLI Manager Usage quick view", () => {
     const retained = rows("Codex")[0];
     expect(within(retained).getByText("Last known")).toBeTruthy();
     expect(within(retained).getByText("64% left")).toBeTruthy();
-    expect(retained.querySelector(".lens-usage-quick-current-track")).toBeNull();
+    expect(within(retained).getByRole("meter", { name: /1 week last known/ }).getAttribute("aria-valuenow")).toBe("64");
     const unverified = within(rows("GLM")[0]);
     expect(unverified.getByText("Usage unavailable")).toBeTruthy();
     expect(unverified.queryByRole("button", { name: /sign in/i })).toBeNull();
@@ -167,9 +167,38 @@ describe("v23 CLI Manager Usage quick view", () => {
     const [paired, weeklyOnly] = rows("Codex").map(row => within(row));
     expect(within(paired.getByText("1 week").parentElement!).getByText("0% left")).toBeTruthy();
     expect(within(paired.getByText("5 hours").parentElement!).getByText("58% left")).toBeTruthy();
-    const unreported = within(weeklyOnly.getByText("5 hours").parentElement!);
-    expect(unreported.getByText("Not reported")).toBeTruthy();
-    expect(unreported.queryByText("0% left")).toBeNull();
+    expect(paired.getAllByRole("meter").map(meter => meter.getAttribute("aria-valuenow"))).toEqual(["0", "58"]);
+    expect(rows("Codex")[0].querySelectorAll(".usage-allowance-tracks")).toHaveLength(1);
+    expect(weeklyOnly.queryByText("5 hours")).toBeNull();
+    expect(weeklyOnly.getAllByRole("meter")).toHaveLength(1);
+  });
+
+  it("uses Gemini's shared track without duplicating its weekly quota and shows Claude's weekly-only reading", () => {
+    const [weekly] = account("claude").windows;
+    usage.accounts = [
+      account("claude", { windows: [
+        { ...weekly, label: "7-day", percent_left: 12 },
+        { ...weekly, key: "seven_day_fable", label: "7-day Fable", percent_left: 73 },
+      ] }),
+      account("agy", { stale: true, windows: [
+        { ...weekly, key: "bucket_1", label: "Gemini Weekly", percent_left: 92.8242 },
+        { ...weekly, key: "bucket_2", label: "Gemini 5-hour", percent_left: 73.6282, weekly: false },
+        { ...weekly, key: "bucket_3", label: "Claude and GPT Weekly", percent_left: 0 },
+      ] }),
+    ];
+    openUsage();
+    const claude = within(rows("Claude")[0]);
+    expect(claude.getAllByRole("meter").map(meter => meter.getAttribute("aria-valuenow"))).toEqual(["12"]);
+    expect(claude.getByText("7-day Fable")).toBeTruthy();
+    expect(claude.queryByText("5 hours")).toBeNull();
+    const agy = within(rows("Antigravity")[0]);
+    const layers = agy.getAllByRole("meter");
+    expect(layers.map(meter => meter.getAttribute("aria-valuenow"))).toEqual(["93", "74"]);
+    expect(layers.map(meter => meter.parentElement?.getAttribute("data-window"))).toEqual(["week", "five-hours"]);
+    expect(layers[0].parentElement?.parentElement).toBe(layers[1].parentElement?.parentElement);
+    expect(agy.queryByText("Gemini Weekly")).toBeNull();
+    expect(agy.getByText("Claude and GPT Weekly")).toBeTruthy();
+    expect(agy.queryByText("Very low")).toBeNull();
   });
 
   it("does not treat a 301-second-old undated native 2% reading as current", () => {
@@ -185,7 +214,7 @@ describe("v23 CLI Manager Usage quick view", () => {
     expect(within(retained).getByText("2% left")).toBeTruthy();
     expect(within(retained).getByText("Last known")).toBeTruthy();
     expect(within(retained).queryByText("Very low")).toBeNull();
-    expect(retained.querySelector(".lens-usage-quick-current-track")).toBeNull();
+    expect(within(retained).getByRole("meter", { name: /1 week last known/ }).getAttribute("aria-valuenow")).toBe("2");
   });
 
   it("distinguishes an elapsed window from missing data and a disabled monitor", () => {
@@ -197,7 +226,8 @@ describe("v23 CLI Manager Usage quick view", () => {
     openUsage();
     const [elapsed, disabled] = rows("Codex").map(row => within(row));
     expect(within(elapsed.getByText("1 week").parentElement!).getByText("Awaiting update")).toBeTruthy();
-    expect(within(elapsed.getByText("5 hours").parentElement!).getByText("Not reported")).toBeTruthy();
+    expect(elapsed.queryByText("5 hours")).toBeNull();
+    expect(elapsed.queryByRole("meter")).toBeNull();
     expect(elapsed.queryByText("2% left")).toBeNull();
     expect(disabled.getByText("Monitoring off")).toBeTruthy();
     expect(disabled.queryByText("64% left")).toBeNull();
@@ -225,7 +255,7 @@ describe("v23 CLI Manager Usage quick view", () => {
     expect(daily.getByText("Resets in 1h 0m")).toBeTruthy();
     expect(daily.queryByText("0% left")).toBeNull();
     expect(daily.queryByText("Very low")).toBeNull();
-    expect(row.querySelector(".lens-usage-quick-current-track")).toBeNull();
+    expect(within(row).queryByRole("meter")).toBeNull();
     expect(projectUsageStripWindows(native, now, false).map(({ status, percent }) => ({ status, percent }))).toEqual([
       { status: "unreported", percent: null },
       { status: "unreported", percent: null },

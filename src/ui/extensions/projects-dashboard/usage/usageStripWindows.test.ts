@@ -33,6 +33,59 @@ describe("v23 usage strip window projection", () => {
     }
   });
 
+  it("pairs the observed Antigravity Gemini buckets without borrowing Claude and GPT weekly quota", () => {
+    const geminiWeek = win("bucket_1", "Gemini Weekly", 92.8242, true, now + 7 * 86400);
+    const geminiShort = win("bucket_2", "Gemini 5-hour", 73.6282, false, now + 60);
+    const claudeWeek = win("bucket_3", "Claude and GPT Weekly", 0, true, now + 4 * 86400);
+    const candidates = [geminiWeek, geminiShort, claudeWeek];
+    for (const ordered of [candidates, [...candidates].reverse()]) {
+      expect(projectUsageStripWindows(account("agy", ordered), now, false))
+        .toMatchObject([
+          { window: geminiWeek, status: "current", percent: 92.8242 },
+          { window: geminiShort, status: "current", percent: 73.6282 },
+        ]);
+    }
+    expect(projectUsageStripWindows(account("agy", candidates), now + 60, false))
+      .toMatchObject([
+        { window: geminiWeek, status: "current", percent: 92.8242 },
+        { window: geminiShort, status: "awaiting", percent: null, lastKnownPercent: null },
+      ]);
+  });
+
+  it("recognizes the native Antigravity 5h name and leaves a single reported scope alone", () => {
+    const nativeWeek = win("gemini-weekly", "Gemini weekly", 100, true);
+    const nativeShort = win("gemini-5h", "Gemini 5h", 0);
+    expect(projectUsageStripWindows(account("agy", [nativeWeek, nativeShort]), now, false))
+      .toMatchObject([{ window: nativeWeek, percent: 100 }, { window: nativeShort, percent: 0 }]);
+    const weekOnly = projectUsageStripWindows(account("agy", [nativeWeek], { stale: true }), now, false);
+    expect(weekOnly[0]).toMatchObject({ window: nativeWeek, status: "last-known", lastKnownPercent: 100 });
+    expect(weekOnly[1]).toMatchObject({ window: undefined, status: "unreported" });
+    const unrelated = projectUsageStripWindows(account("agy", [
+      win("bucket_1", "Gemini Weekly", 100, true), win("bucket_2", "Claude and GPT 5-hour", 31),
+    ]), now, false);
+    expect(unrelated.filter(reading => reading.window)).toHaveLength(1);
+  });
+
+  it("retains the observed Claude account-wide 7-day reading without inventing a 5-hour limit", () => {
+    const canonical = win("seven_day", "7-day limit", 12, true, now + 3 * 86400);
+    const fable = win("seven_day_fable", "7-day Fable 5", 73, true, now + 3 * 86400);
+    const weeklyOnly = projectUsageStripWindows(account("claude", [fable, canonical]), now, false);
+    expect(weeklyOnly[0]).toMatchObject({ window: canonical, status: "current", percent: 12 });
+    expect(weeklyOnly[1]).toMatchObject({ window: undefined, status: "unreported" });
+    expect(projectUsageStripWindows(account("claude", [fable]), now, false)[0].window).toBeUndefined();
+    expect(projectUsageStripWindows(account("claude", [{ ...canonical, weekly: false }]), now, false)[0].percent).toBe(12);
+  });
+
+  it("keeps the observed stale Claude pair including a measured zero without current readings", () => {
+    const staleClaude = account("claude", [
+      win("five_hour", "5-hour limit", 0), win("seven_day", "7-day limit", 71, true, now + 3 * 86400),
+    ], { slot: 2, stale: true });
+    expect(projectUsageStripWindows(staleClaude, now, false)).toMatchObject([
+      { status: "last-known", percent: null, lastKnownPercent: 71 },
+      { status: "last-known", percent: null, lastKnownPercent: 0 },
+    ]);
+  });
+
   it("chooses the tighter live duplicate GLM canonical limit, independent of wire order", () => {
     const candidates = [
       win("seven_day", "Weekly", 95, true), win("seven_day", "Weekly", 17, true),

@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { X } from "lucide-react";
+import { Gauge, X } from "lucide-react";
 import { DialogFrame } from "@/ui/design/patterns";
 import { Button } from "@/ui/design/primitives";
 import { useUsage, type UsageAccount, type UsageProvider, type UsageWindow } from "@/ports/usage/UsagePort";
@@ -20,6 +20,7 @@ import {
 } from "./usagePresentation";
 import { UsageProviderMark } from "./UsageProviderMark";
 import { UsageStripEditor } from "./UsageStripEditor";
+import { AllowanceSwatch, projectedAllowanceLayers, UsageAllowanceTrack } from "./UsageAllowanceBars";
 import {
   projectUsageStripWindows,
   usageStripWindowFreshness,
@@ -93,7 +94,6 @@ function additionalWindows(
 function QuickViewLimit({ reading, usage, now }: { reading: QuickViewWindow; usage: UsageData; now: number }) {
   const current = reading.status === "current";
   const readingTone = tone(current ? reading.percent : null, usage);
-  const bar = current && reading.kind ? reading.percent : null;
   const freshness = reading.status === "last-known"
     ? "Last known"
     : reading.status === "awaiting"
@@ -106,7 +106,10 @@ function QuickViewLimit({ reading, usage, now }: { reading: QuickViewWindow; usa
       data-reading={reading.status}
       data-tone={readingTone}
     >
-      <dt className="lens-usage-quick-window">{reading.label}</dt>
+      <dt className="lens-usage-quick-window">
+        {reading.kind && <AllowanceSwatch series={reading.kind} />}
+        {reading.label}
+      </dt>
       <dd className="lens-usage-quick-reading-details">
         <span className="lens-usage-quick-reading-line">
           {reading.percent !== null && (
@@ -122,14 +125,6 @@ function QuickViewLimit({ reading, usage, now }: { reading: QuickViewWindow; usa
           )}
           {freshness && <span className="lens-usage-quick-freshness">{freshness}</span>}
         </span>
-        {bar !== null && (
-          <span className="lens-usage-quick-current-track" aria-hidden="true">
-            <span
-              className="lens-usage-quick-current-fill"
-              style={{ width: `${Math.max(0, Math.min(100, bar))}%` }}
-            />
-          </span>
-        )}
         {current && reading.window?.resets_at != null && (
           <span className="lens-usage-quick-freshness">
             Resets in {resetTime(reading.window, now)}
@@ -141,7 +136,7 @@ function QuickViewLimit({ reading, usage, now }: { reading: QuickViewWindow; usa
 }
 
 function QuickViewReading({ account, usage, now }: { account: UsageAccount; usage: UsageData; now: number }) {
-  const windows = projectUsageStripWindows(account, now, usage.readFailed);
+  const windows = projectUsageStripWindows(account, now, usage.readFailed).filter(reading => reading.window);
   const extra = additionalWindows(account, windows, now, usage.readFailed);
   const unavailable = (account.stale || usage.readFailed) &&
     windows.every(reading => reading.status === "unreported") &&
@@ -154,16 +149,22 @@ function QuickViewReading({ account, usage, now }: { account: UsageAccount; usag
       ) : unavailable && (
         <span className="lens-usage-quick-freshness">Usage unavailable</span>
       )}
-      <dl className="lens-usage-quick-windows" aria-label="Allowance windows">
-        {windows.map(reading => (
-          <QuickViewLimit
-            key={reading.kind}
-            reading={{ ...reading, percent: reading.percent ?? reading.lastKnownPercent, count: null }}
-            usage={usage}
-            now={now}
-          />
-        ))}
-      </dl>
+      {windows.length > 0 && <>
+        <UsageAllowanceTrack layers={projectedAllowanceLayers(windows)} />
+        <dl className="lens-usage-quick-windows lens-usage-quick-legend" aria-label="Allowance windows">
+          {windows.map(reading => (
+            <QuickViewLimit
+              key={reading.kind}
+              reading={{ ...reading, percent: reading.percent ?? reading.lastKnownPercent, count: null }}
+              usage={usage}
+              now={now}
+            />
+          ))}
+        </dl>
+      </>}
+      {account.enabled && !unavailable && !windows.length && !extra.length && (
+        <span className="lens-usage-quick-freshness">Awaiting a usage reading</span>
+      )}
       {extra.length > 0 && (
         <dl className="lens-usage-quick-windows lens-usage-quick-other-windows" aria-label="Other reported limits">
           {extra.map(reading => (
@@ -209,6 +210,7 @@ export function UsageQuickViewModal({
       header={
         <header className="lens-usage-modal-head">
           <span className="lens-usage-modal-title">
+            <Gauge size={15} aria-hidden="true" />
             <h2>Usage</h2>
             <small>% left · 100% is full</small>
           </span>
@@ -261,6 +263,7 @@ export function UsageQuickViewModal({
               <h3 id={groupId}>
                 <UsageProviderMark provider={provider} size={14} monochrome />
                 {providerName}
+                <span className="lens-usage-quick-count" aria-hidden="true">{rows.length}</span>
               </h3>
               <ul className="lens-usage-quick-accounts" aria-label={`${providerName} accounts`}>
                 {rows.map(account => {

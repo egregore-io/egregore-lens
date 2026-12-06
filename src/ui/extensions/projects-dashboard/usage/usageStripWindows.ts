@@ -2,10 +2,11 @@ import type { UsageAccount, UsageWindow } from "@/ports/usage/UsagePort";
 import { isWindowElapsed } from "./usagePresentation";
 
 const windows = [
-  { kind: "week", label: "1 week", canonical: "seven_day" },
-  { kind: "five-hours", label: "5 hours", canonical: "five_hour" },
+  { kind: "week", label: "1 week" },
+  { kind: "five-hours", label: "5 hours" },
 ] as const;
 const UNDATED_MAX_AGE_SECONDS = 300;
+const CONNECTED_AGY_BUCKET = /^bucket_[1-9]\d*$/;
 
 export interface UsageStripWindow {
   kind: typeof windows[number]["kind"];
@@ -16,6 +17,12 @@ export interface UsageStripWindow {
   window: UsageWindow | undefined;
 }
 
+function isWeek(account: UsageAccount, window: UsageWindow): boolean {
+  // Claude's model-scoped 7-day limits are not its account-wide allowance.
+  // Use the provider's canonical key even if a stored weekly flag is absent.
+  return account.provider === "claude" ? window.key === "seven_day" : window.weekly;
+}
+
 function isFiveHours(account: UsageAccount, window: UsageWindow): boolean {
   if (window.weekly) return false;
   if (window.key === "five_hour") return true;
@@ -24,8 +31,11 @@ function isFiveHours(account: UsageAccount, window: UsageWindow): boolean {
   if (account.provider === "codex" && (window.key === "primary" || window.key === "secondary")) {
     return window.label === "5-hour limit";
   }
-  return account.provider === "agy" && /^bucket_[1-9]\d*$/.test(window.key) &&
-    window.label.endsWith(" 5-hour");
+  return account.provider === "agy" && (
+    CONNECTED_AGY_BUCKET.test(window.key)
+      ? window.label.endsWith(" 5-hour")
+      : /(?:^|-)5h$/.test(window.key) && /(?:^| )5h$/i.test(window.label)
+  );
 }
 
 function reportedPercent(window: UsageWindow): number | null {
@@ -33,16 +43,17 @@ function reportedPercent(window: UsageWindow): number | null {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 100 ? value : null;
 }
 
+function timingRank(window: UsageWindow, now: number, observedAt: number | null): number {
+  if (isWindowElapsed(window, now)) return 2;
+  if (window.resets_at === null && !currentUndated(observedAt, now)) return 1;
+  return 0;
+}
+
 function choose(
   candidates: UsageWindow[], canonical: string, now: number, observedAt: number | null,
 ): UsageWindow | undefined {
-  const rank = (window: UsageWindow) => {
-    if (isWindowElapsed(window, now)) return 2;
-    if (window.resets_at === null && !currentUndated(observedAt, now)) return 1;
-    return 0;
-  };
   return candidates.sort((a, b) =>
-    rank(a) - rank(b) ||
+    timingRank(a, now, observedAt) - timingRank(b, now, observedAt) ||
     Number(reportedPercent(a) === null) - Number(reportedPercent(b) === null) ||
     Number(b.key === canonical) - Number(a.key === canonical) ||
     (reportedPercent(a) ?? Infinity) - (reportedPercent(b) ?? Infinity) ||
@@ -50,6 +61,44 @@ function choose(
     (a.resets_at ?? Infinity) - (b.resets_at ?? Infinity) ||
     a.label.localeCompare(b.label),
   )[0];
+}
+
+/** A quota bar cannot overlap two unrelated Antigravity model pools. */
+function selectAntigravityWindows(
+  weekly: UsageWindow[], short: UsageWindow[], now: number, observedAt: number | null,
+): readonly (UsageWindow | undefined)[] {
+  const pools = new Map<string | UsageWindow, [UsageWindow[], UsageWindow[]]>();
+  for (const [index, candidates] of [[0, weekly], [1, short]] as const) {
+    for (const window of candidates) {
+      // The connected reader appends a standardized period to the sanitized
+      // group name. The native reader normalizes its bucket labels similarly.
+      const poolName = /^(.+) (?:weekly|week|7d|5-hour|5h)$/i.exec(window.label)?.[1].toLowerCase();
+      const key = poolName ?? window;
+      const pool: [UsageWindow[], UsageWindow[]] = pools.get(key) ?? [[], []];
+      pool[index].push(window);
+      pools.set(key, pool);
+    }
+  }
+  const live = (selection: readonly (UsageWindow | undefined)[]) => selection.filter(
+    window => window && timingRank(window, now, observedAt) === 0 && reportedPercent(window) !== null,
+  ).length;
+  const recorded = (selection: readonly (UsageWindow | undefined)[]) => selection.filter(
+    window => window && reportedPercent(window) !== null,
+  ).length;
+  const tighter = (selection: readonly (UsageWindow | undefined)[]) => Math.min(...selection.map(
+    window => window && timingRank(window, now, observedAt) < 2 ? reportedPercent(window) ?? Infinity : Infinity,
+  ));
+  return [...pools.values()].map(([weeks, shorts]) => [
+    choose(weeks, "seven_day", now, observedAt), choose(shorts, "five_hour", now, observedAt),
+  ]).sort((a, b) =>
+    live(b) - live(a) ||
+    recorded(b) - recorded(a) ||
+    tighter(a) - tighter(b) ||
+    (a[0]?.key ?? "").localeCompare(b[0]?.key ?? "") ||
+    (a[1]?.key ?? "").localeCompare(b[1]?.key ?? "") ||
+    (a[0]?.label ?? "").localeCompare(b[0]?.label ?? "") ||
+    (a[1]?.label ?? "").localeCompare(b[1]?.label ?? ""),
+  )[0] ?? [];
 }
 
 function currentUndated(observedAt: number | null, now: number): boolean {
@@ -74,11 +123,14 @@ export function usageStripWindowFreshness(
 export function projectUsageStripWindows(
   account: UsageAccount, now: number, readFailed: boolean,
 ): readonly UsageStripWindow[] {
-  return windows.map(({ kind, label, canonical }) => {
-    const candidate = account.auth_state === "ok" && account.enabled
-      ? choose(account.windows.filter((window) =>
-        kind === "week" ? window.weekly : isFiveHours(account, window)), canonical, now, account.observed_at)
-      : undefined;
+  const available = account.auth_state === "ok" && account.enabled ? account.windows : [];
+  const weekly = available.filter((window) => isWeek(account, window));
+  const short = available.filter((window) => isFiveHours(account, window));
+  const selected = account.provider === "agy"
+    ? selectAntigravityWindows(weekly, short, now, account.observed_at)
+    : [choose(weekly, "seven_day", now, account.observed_at), choose(short, "five_hour", now, account.observed_at)];
+  return windows.map(({ kind, label }, index) => {
+    const candidate = selected[index];
     const reported = candidate ? reportedPercent(candidate) : null;
     const empty = { kind, label, window: candidate, percent: null, lastKnownPercent: null };
     if (!candidate) return { ...empty, status: "unreported" };

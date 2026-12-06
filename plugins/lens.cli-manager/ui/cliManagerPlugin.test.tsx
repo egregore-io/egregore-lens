@@ -320,8 +320,8 @@ describe("lens.cli-manager plugin and rail footer usage strip", () => {
     const first = trigger.querySelector<HTMLElement>('[data-account="claude:1"]');
     expect(first?.getAttribute("aria-label")).toContain("1 week: 72% left");
     expect(first?.getAttribute("aria-label")).toContain("5 hours: 41% left");
-    expect(first?.querySelector<HTMLElement>('[data-window="week"] .lens-rl-meter-fill')?.style.width).toBe("72%");
-    expect(first?.querySelector<HTMLElement>('[data-window="five-hours"] .lens-rl-meter-fill')?.style.width).toBe("41%");
+    expect(first?.querySelector<HTMLElement>('[data-window="week"] .usage-allowance-meter > span')?.style.width).toBe("72%");
+    expect(first?.querySelector<HTMLElement>('[data-window="five-hours"] .usage-allowance-meter > span')?.style.width).toBe("41%");
     const second = trigger.querySelector<HTMLElement>('[data-account="claude:2"]');
     expect(second?.querySelector('[data-window="week"]')?.getAttribute("data-reported")).toBe("false");
     expect(second?.querySelector('[data-window="five-hours"]')?.getAttribute("data-tone")).toBe("alert");
@@ -380,7 +380,7 @@ describe("lens.cli-manager plugin and rail footer usage strip", () => {
     expect(order()).toEqual(["codex:1", "claude:2", "opencode-go:1", "claude:1"]);
   });
 
-  it("keeps an explicitly empty strip empty and withholds stale fills", () => {
+  it("keeps an explicitly empty strip empty and distinguishes retained fills", () => {
     window.localStorage.setItem(USAGE_STRIP_STORAGE_KEY, "[]");
     const { unmount } = render(<RailUsageStrip />);
     expect(screen.getByText("No accounts on the strip")).toBeTruthy();
@@ -391,7 +391,8 @@ describe("lens.cli-manager plugin and rail footer usage strip", () => {
     render(<RailUsageStrip />);
     const meter = screen.getByRole("button", { name: "Open usage quick view" }).querySelector(".lens-rl-meter");
     expect(meter?.getAttribute("aria-label")).toMatch(/last known/i);
-    expect(meter?.querySelector(".lens-rl-meter-fill")).toBeNull();
+    expect(meter?.querySelector('.usage-allowance-layer:not([data-last-known])')).toBeNull();
+    expect(meter?.querySelectorAll('.usage-allowance-layer[data-last-known]')).toHaveLength(2);
   });
 
   it("keeps missing selected positions and describes a measured zero without hover", () => {
@@ -406,7 +407,7 @@ describe("lens.cli-manager plugin and rail footer usage strip", () => {
     expect(meters.map((meter) => meter.dataset.account)).toEqual(["codex:2", "claude:1", "agy:2"]);
     expect(meters[0].getAttribute("aria-label")).toContain("Account unavailable");
     expect(meters[2].getAttribute("aria-label")).toContain("Account unavailable");
-    expect(meters[1].querySelector('[data-window="week"] [data-zero="true"]')).not.toBeNull();
+    expect(meters[1].querySelector('[data-window="week"][data-zero="true"]')).not.toBeNull();
     const description = document.getElementById(trigger.getAttribute("aria-describedby")!);
     expect(description?.textContent).toContain("Codex · Account 2 · Account unavailable");
     expect(description?.textContent).toContain("1 week: 0% left");
@@ -428,7 +429,7 @@ describe("lens.cli-manager plugin and rail footer usage strip", () => {
     rerender(<><RailUsageStrip /><OverlayHost /></>);
     expect(description()).toContain("GLM · Account 1 · Usage unavailable");
     expect(description()).not.toContain("Awaiting a usage reading");
-    expect(trigger.querySelector(".lens-rl-meter-fill")).toBeNull();
+    expect(trigger.querySelector(".usage-allowance-layer")).toBeNull();
     fireEvent.click(trigger);
     const dialog = screen.getByRole("dialog", { name: "Usage" });
     expect(within(dialog).getByText("Usage unavailable")).toBeTruthy();

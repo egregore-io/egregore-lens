@@ -141,23 +141,7 @@
   .lens-rl-meter-mark small { font-size: 9px; font-variant-numeric: tabular-nums; }
   .lens-usage-vendor-mark { display: inline-flex; align-items: center; justify-content: center; flex: none; line-height: 1; }
   .lens-usage-vendor-mark.is-mono { filter: grayscale(1) brightness(1.1); }
-  .lens-rl-meter-track {
-    position: relative; flex: 1; height: 8px; border-radius: 2px;
-    background: var(--lens-border-strong); overflow: hidden;
-  }
-  .lens-rl-meter-layer { position: absolute; inset-inline: 0; display: block; }
-  .lens-rl-meter-layer[data-window="week"] { top: 0; height: 8px; color: var(--lens-text-muted); }
-  .lens-rl-meter-layer[data-window="five-hours"] { top: 3px; height: 2px; color: var(--lens-text-primary); }
-  .lens-rl-meter-fill { display: block; height: 100%; border-radius: 2px; background: currentColor; }
-  .lens-rl-meter-fill { min-inline-size: 2px; }
-  .lens-rl-meter-fill[data-zero="true"] { border-radius: 0; }
-  .lens-rl-meter-layer[data-window="week"] .lens-rl-meter-fill { opacity: 0.7; }
-  .lens-rl-meter-layer[data-tone="warn"] { color: var(--lens-warning); }
-  .lens-rl-meter-layer[data-tone="alert"] { color: var(--lens-danger); }
   .lens-rl-meter[data-unavailable="true"] .lens-rl-meter-mark { opacity: 0.6; }
-  .lens-rl-meter[data-unavailable="true"] .lens-rl-meter-track {
-    background: none; border: 1px dashed var(--lens-border-strong);
-  }
 
   /* Compact centered Usage quick-view modal inside OverlayHost (v27 B-070) */
   .lens-usage-modal {

@@ -31,6 +31,7 @@ import { AtSign, Crown, X } from "lucide-react";
 import { Button, Identicon, Popover, PopoverAnchor, PopoverContent } from "@/ui/design/primitives";
 import { isImeComposing } from "@/ui/design/utils/composerKeys";
 import { PeekFor } from "@/ui/features/references/chips/kindChips";
+import "./comment-threads.css";
 
 /** One agent that can be mentioned: one linked project agent. */
 export type MentionCandidate = {
@@ -119,6 +120,8 @@ type AtState = { start: number; query: string; active: number };
  * The mention behaviour of one composer field. Returns the field's handlers
  * (to merge with its own), the @ button, the list and the chips.
  */
+export type MentionFieldElement = HTMLInputElement | HTMLTextAreaElement;
+
 export function useCommentMentions({
   control,
   value,
@@ -128,7 +131,7 @@ export function useCommentMentions({
   control: CommentMentionControl | null | undefined;
   value: string;
   onChange: (text: string) => void;
-  fieldRef: RefObject<HTMLTextAreaElement | null>;
+  fieldRef: RefObject<MentionFieldElement | null>;
 }) {
   const [at, setAt] = useState<AtState | null>(null);
   const listId = useId();
@@ -176,12 +179,12 @@ export function useCommentMentions({
     caretAfter(next.caret);
   }, [caretAfter, control, fieldRef, onChange]);
 
-  const handleChange = (event: ChangeEvent<HTMLTextAreaElement>) => {
+  const handleChange = (event: ChangeEvent<MentionFieldElement>) => {
     sync(event.target.value, event.target.selectionStart);
   };
 
   /** True when the key was the list's (the field must not act on it). */
-  const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): boolean => {
+  const handleKeyDown = (event: KeyboardEvent<MentionFieldElement>): boolean => {
     if (!open || !at || isImeComposing(event)) return false;
     if (event.key === "Escape") {
       event.preventDefault();
@@ -204,7 +207,7 @@ export function useCommentMentions({
     return false;
   };
 
-  const handleKeyUp = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+  const handleKeyUp = (event: KeyboardEvent<MentionFieldElement>) => {
     if (!control) return;
     if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) {
       sync(event.currentTarget.value, event.currentTarget.selectionStart);

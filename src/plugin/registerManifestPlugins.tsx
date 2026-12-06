@@ -98,6 +98,8 @@ import type {
   ProjectIntegrationOpenTarget,
   ProjectIntegrationRenderProps,
   ProjectIntegrationSideOpenAck,
+  ProjectOperatorIdentity,
+  ProjectOperatorSource,
   ProjectRuntimeLinkActions,
   ProjectRuntimeLinkAddInput,
   ProjectRuntimeLinkRemoveInput,
@@ -2296,6 +2298,7 @@ function makeLazyProjectIntegration(
       },
     },
     actionItems: makeLazyProjectActionItems(manifest, integration.id, entries),
+    operator: makeLazyProjectOperator(manifest.id, integration.id),
     ...(fleetDeclaration
       ? {
           fleetDeclaration,
@@ -2382,6 +2385,108 @@ function readProjectActionItemsStatus(
   } catch {
     return undefined;
   }
+}
+
+function makeLazyProjectOperator(
+  pluginId: string,
+  integrationId: string,
+): ProjectOperatorSource {
+  let cached: ProjectOperatorIdentity | null = null;
+  const read = (): ProjectOperatorIdentity | null => {
+    try {
+      const activation = getActivation(pluginId);
+      if (activation.status !== "ready" || !isCurrentActivation(pluginId, activation)) {
+        cached = null;
+        return null;
+      }
+      const bindings = activation.binds.projectIntegrations;
+      const binding = bindings.get(integrationId);
+      const source: unknown = binding?.operator;
+      if (!source || typeof source !== "object") {
+        cached = null;
+        return null;
+      }
+      const getSnapshot: unknown = (source as { getSnapshot?: unknown }).getSnapshot;
+      if (typeof getSnapshot !== "function") {
+        cached = null;
+        return null;
+      }
+      const raw: unknown = Reflect.apply(getSnapshot, source, []);
+      if (!isCurrentActivation(pluginId, activation) || bindings.get(integrationId) !== binding) {
+        cached = null;
+        return null;
+      }
+      if (!raw || typeof raw !== "object") {
+        cached = null;
+        return null;
+      }
+      const rawName: unknown = (raw as { name?: unknown }).name;
+      if (typeof rawName !== "string") {
+        cached = null;
+        return null;
+      }
+      const cleaned = rawName.replace(DELIVERY_CONTROL, " ").replace(/\s+/g, " ").trim();
+      const bounded = Array.from(cleaned).slice(0, 80).join("");
+      if (!bounded) {
+        cached = null;
+        return null;
+      }
+      if (cached && cached.name === bounded) return cached;
+      cached = Object.freeze({ name: bounded });
+      return cached;
+    } catch {
+      cached = null;
+      return null;
+    }
+  };
+  return {
+    getSnapshot: read,
+    subscribe: (listener) => {
+      let currentSource: ProjectOperatorSource | undefined;
+      let unsubscribeSource: (() => void) | undefined;
+      let initialized = false;
+      const release = () => {
+        currentSource = undefined;
+        try {
+          unsubscribeSource?.();
+        } catch {
+          // A provider's cleanup failure stays inside the provider.
+        }
+        unsubscribeSource = undefined;
+      };
+      const bindSource = () => {
+        const activation = getActivation(pluginId);
+        const binding =
+          activation.status === "ready" && isCurrentActivation(pluginId, activation)
+            ? activation.binds.projectIntegrations.get(integrationId)
+            : undefined;
+        const nextSource = binding?.operator;
+        if (nextSource === currentSource) return;
+        release();
+        currentSource = nextSource;
+        if (nextSource && typeof nextSource.subscribe === "function") {
+          try {
+            const stop = nextSource.subscribe(() => {
+              if (currentSource === nextSource && isCurrentActivation(pluginId, activation)) {
+                listener();
+              }
+            });
+            unsubscribeSource = typeof stop === "function" ? stop : undefined;
+          } catch {
+            release();
+          }
+        }
+        if (initialized) listener();
+      };
+      const unsubscribeActivation = subscribePluginActivation(pluginId, bindSource);
+      bindSource();
+      initialized = true;
+      return () => {
+        unsubscribeActivation();
+        release();
+      };
+    },
+  };
 }
 
 function makeLazyProjectActionItems(

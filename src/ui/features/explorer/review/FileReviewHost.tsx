@@ -8,6 +8,7 @@ import type {
 } from "@/runtime/types/reviews";
 import { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
 import { useProjectCommentDelivery } from "@/stores/extensions/commentDelivery";
+import { useOperatorIdentity } from "@/stores/extensions/operatorIdentity";
 import {
   CommentTargetPicker,
   targetsInPickerOrder,
@@ -38,6 +39,7 @@ import {
   useReviewMarkAudience,
   type ReviewMarkAudienceProof,
 } from "./reviewMarkAudience";
+import { reviewEntryAuthor } from "./reviewAuthor";
 import { ReviewLayer } from "./ReviewLayer";
 import { ReviewPages } from "./ReviewPages";
 import {
@@ -84,6 +86,7 @@ function noteView(
   mark: ReviewMark,
   original: StoredVersion | undefined,
   shown: StoredVersion,
+  operatorName?: string | null,
 ): ReviewNote {
   const [x, y, width, height] = mark.rect;
   const changed =
@@ -105,7 +108,7 @@ function noteView(
       quote: mark.quote ?? undefined,
     },
     entries: mark.entries.map((e) => ({
-      author: e.author.label || e.author.id,
+      ...reviewEntryAuthor(e.author, operatorName),
       body: e.body,
       time: formatRelativeTime(e.created_at),
     })),
@@ -187,6 +190,7 @@ function FileReviewVisit({ path, kind, projectRoot, standaloneAgent }: HostProps
     settled: !!file,
   });
   const projectDelivery = useProjectCommentDelivery({ projectId: project });
+  const operator = useOperatorIdentity();
   const delivery = fileOwnerMode ? fileOwner?.delivery ?? null : projectDelivery;
   const [choice, setChoice] = useState<{
     project: string | null;
@@ -404,6 +408,7 @@ function FileReviewVisit({ path, kind, projectRoot, standaloneAgent }: HostProps
               : mark.version),
         ),
         shown,
+        operator?.name,
       ),
       sendable: noteCanSend(mark) && (snapshotNoteIds?.has(mark.thread.id) ?? true),
     };
@@ -578,6 +583,7 @@ function FileReviewVisit({ path, kind, projectRoot, standaloneAgent }: HostProps
             key: anchor.key,
             quote: anchor.quote,
             body,
+            ...(operator ? { author: { id: "user", label: operator.name } } : {}),
             project_id: project ?? undefined,
           });
           saved(next);

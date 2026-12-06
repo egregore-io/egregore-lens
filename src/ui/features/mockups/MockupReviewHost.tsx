@@ -3,8 +3,13 @@ import { MessageSquarePlus, MousePointer2 } from "lucide-react";
 import { useLensRuntimeOptional } from "@/runtime";
 import type { ReviewFile, ReviewMark, ReviewVersion as StoredVersion } from "@/runtime/types/reviews";
 import { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
+import { useOperatorIdentity } from "@/stores/extensions/operatorIdentity";
+import { useProjectCommentDelivery } from "@/stores/extensions/commentDelivery";
 import { formatRelativeTime } from "@/ui/design/utils/relativeTime";
+import type { CommentMentionControl, MentionCandidate } from "@/ui/features/comments/CommentMentions";
+import { targetsInPickerOrder } from "@/ui/features/comments/CommentThreadParts";
 import { fileCommentProjectId, useActiveProjectId } from "@/ui/features/explorer/useFileReaderComments";
+import { reviewEntryAuthor } from "@/ui/features/explorer/review/reviewAuthor";
 import { ReviewLayer } from "@/ui/features/explorer/review/ReviewLayer";
 import type { ReviewNote } from "@/ui/features/explorer/review/reviewTypes";
 import { MockupCanvas } from "./MockupCanvas";
@@ -48,7 +53,12 @@ export function htmlFromDataUrl(dataUrl: string): string {
   return new TextDecoder().decode(bytes);
 }
 
-export function mockupNoteView(mark: ReviewMark, original: StoredVersion | undefined, shown: StoredVersion): ReviewNote {
+export function mockupNoteView(
+  mark: ReviewMark,
+  original: StoredVersion | undefined,
+  shown: StoredVersion,
+  operatorName?: string | null,
+): ReviewNote {
   const [x, y, width, height] = mark.rect;
   const changed =
     original?.source_hash !== shown.source_hash ||
@@ -60,7 +70,7 @@ export function mockupNoteView(mark: ReviewMark, original: StoredVersion | undef
     version: mark.version,
     anchor: { page: mark.page, x, y, width, height, key: mark.key ?? undefined, quote: mark.quote ?? undefined },
     entries: mark.entries.map((e) => ({
-      author: e.author.label || e.author.id,
+      ...reviewEntryAuthor(e.author, operatorName),
       body: e.body,
       time: formatRelativeTime(e.created_at),
     })),
@@ -280,6 +290,31 @@ function MockupReviewVisit({ path, name, inSurfaceFrame, onHeaderChange, onSelec
     activeProjectId: activeProject,
     settled: !!file,
   });
+  const operator = useOperatorIdentity();
+  const delivery = useProjectCommentDelivery({ projectId: project });
+  const mentionCandidates = useMemo<MentionCandidate[]>(() => {
+    if (!delivery?.targets.length) return [];
+    const pmId = delivery.projectManagerLinkId ?? null;
+    return targetsInPickerOrder(delivery.targets, pmId).map((target) => ({
+      key: target.linkId,
+      label: target.label,
+      seed: target.recipient.targetId,
+      pm: target.linkId === pmId,
+      projectId: target.recipient.projectId,
+    }));
+  }, [delivery]);
+  const mentionControl = useMemo<CommentMentionControl | null>(() => {
+    if (!mentionCandidates.length) return null;
+    return {
+      candidates: mentionCandidates,
+      reachOf: () => ({
+        notified: false,
+        reason: "Not sent yet — mockup delivery lands next.",
+      }),
+      onPick: () => undefined,
+      onRemove: () => undefined,
+    };
+  }, [mentionCandidates]);
 
   const publish = useCallback((next: ReviewFile) => {
     canonical.current = next.path;
@@ -559,6 +594,7 @@ function MockupReviewVisit({ path, name, inSurfaceFrame, onHeaderChange, onSelec
           v.number === (mark.kept_version && mark.kept_version <= shown.number ? mark.kept_version : mark.version),
       ),
       shown,
+      operator?.name,
     ),
   );
   const ready = served?.status === "ready" && served.hash === `${shown.number}:${shown.source_hash}` ? served : null;
@@ -602,6 +638,9 @@ function MockupReviewVisit({ path, name, inSurfaceFrame, onHeaderChange, onSelec
         notesLayout={inSurfaceFrame ? "floating" : "rail"}
         notesOpen={notesOpen}
         onNotesOpenChange={setNotesOpen}
+        hideFloatingCardWhenNotesOpen={true}
+        mentions={mentionControl}
+        mentionHint="To send to an agent, type @"
         renderCanvas={(controls) =>
           ready ? (
             <MockupCanvas
@@ -654,6 +693,7 @@ function MockupReviewVisit({ path, name, inSurfaceFrame, onHeaderChange, onSelec
             key: anchor.key,
             quote: anchor.quote,
             body,
+            ...(operator ? { author: { id: "user", label: operator.name } } : {}),
             project_id: project ?? undefined,
           });
           saved(next);

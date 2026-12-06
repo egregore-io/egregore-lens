@@ -16,10 +16,23 @@ const fixture = vi.hoisted(() => {
     closeThread: vi.fn(),
     reopenThread: vi.fn(),
   };
-  return { review, readTree, runtime: { comments: { review }, workspace: { readTree } }, port };
+  return {
+    review,
+    readTree,
+    runtime: { comments: { review }, workspace: { readTree } },
+    port,
+    delivery: null as Record<string, unknown> | null,
+    operator: null as { name: string } | null,
+  };
 });
 vi.mock("@/runtime", () => ({ useLensRuntimeOptional: () => fixture.runtime }));
 vi.mock("@/ports/comments/runtimeCommentsPort", () => ({ useRuntimeCommentsPort: () => fixture.port }));
+vi.mock("@/stores/extensions/commentDelivery", () => ({
+  useProjectCommentDelivery: () => fixture.delivery,
+}));
+vi.mock("@/stores/extensions/operatorIdentity", () => ({
+  useOperatorIdentity: () => fixture.operator,
+}));
 vi.mock("@/ui/features/explorer/useFileReaderComments", () => ({
   useActiveProjectId: () => "p-active",
   fileCommentProjectId: ({ fileProjectId, activeProjectId }: { fileProjectId: string | null; activeProjectId: string | null }) =>
@@ -41,8 +54,22 @@ vi.mock("./MockupCanvas", () => ({
         >
           Pick element
         </button>
+        <div data-testid="mockup-canvas-pins">
+          {p.notes.map((n) => (
+            <button
+              key={n.id}
+              type="button"
+              data-review-pin={n.id}
+              data-selected={n.id === p.activeNoteId ? "true" : "false"}
+              onClick={() => p.onOpenNote(n.id)}
+            >
+              {n.number}
+            </button>
+          ))}
+          {p.draftAnchor && <span data-testid="mockup-draft-pin">draft</span>}
+        </div>
         {p.overlay}
-        {p.card}
+        <div data-testid="mockup-canvas-card">{p.card}</div>
       </div>
     );
   },
@@ -68,6 +95,8 @@ let mockupPick: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
   vi.clearAllMocks();
+  fixture.delivery = null;
+  fixture.operator = null;
   fixture.review.open.mockImplementation(async () => doc());
   fixture.review.content.mockImplementation(async () => ({ data_url: "data:text/html;base64," + base64(HTML) }));
   fixture.readTree.mockResolvedValue({
@@ -197,7 +226,7 @@ it("toggles Look and Note with V and N shortcuts inside the host while ignoring 
   expect(mockupPick).toHaveBeenLastCalledWith({ webContentsId: 7, picking: true });
 });
 
-it("transitions cleanly between Edit text, Look (via button and V), and Edit text again", async () => {
+it("switches cleanly between Edit text, Look (via button and V), and Edit text again", async () => {
   render(<MockupReviewHost name="notify-settings" path={PATH} />);
   await screen.findByTestId("served");
   const tools = screen.getByRole("group", { name: "Canvas tool" });
@@ -345,8 +374,6 @@ it("inSurfaceFrame toggles Edit text and zoom via header callbacks while keeping
     />,
   );
   await screen.findByTestId("served");
-  const tools = screen.getByRole("group", { name: "Canvas tool" });
-  const look = within(tools).getByRole("button", { name: "Look" });
 
   act(() => {
     header!.onToggleEditText();
@@ -354,7 +381,9 @@ it("inSurfaceFrame toggles Edit text and zoom via header callbacks while keeping
   expect(header!.editingText).toBe(true);
   expect(mockupPick).toHaveBeenLastCalledWith({ webContentsId: 7, picking: true });
 
-  fireEvent.click(look);
+  act(() => {
+    header!.onSelectLook?.();
+  });
   expect(header!.editingText).toBe(false);
   expect(mockupPick).toHaveBeenLastCalledWith({ webContentsId: 7, picking: false });
 
@@ -728,6 +757,45 @@ it("does not call mockupOpen when unmounted while content loading is in flight",
 });
 
 it("moves Look/Note out of the canvas overlay into header state when hosted in SurfaceFrame", async () => {
+  const headerRef: { current: MockupHeaderState | null } = { current: null };
+  render(
+    <MockupReviewHost
+      inSurfaceFrame
+      name="notify-settings"
+      onHeaderChange={(next) => {
+        headerRef.current = next;
+      }}
+      path={PATH}
+    />,
+  );
+
+  await screen.findByTestId("served");
+  expect(screen.queryByRole("group", { name: "Canvas tool" })).toBeNull();
+  expect(headerRef.current?.canvasMode).toBe("note");
+
+  act(() => {
+    headerRef.current?.onSelectLook?.();
+  });
+  await waitFor(() => expect(headerRef.current?.canvasMode).toBe("look"));
+  expect(mockupPick).toHaveBeenLastCalledWith({ webContentsId: 7, picking: false });
+
+  act(() => {
+    headerRef.current?.onToggleEditText();
+  });
+  await waitFor(() => expect(headerRef.current?.editingText).toBe(true));
+
+  act(() => {
+    headerRef.current?.onSelectNote?.();
+  });
+  await waitFor(() => expect(headerRef.current?.editingText).toBe(false));
+  expect(headerRef.current?.canvasMode).toBe("note");
+  expect(mockupPick).toHaveBeenLastCalledWith({ webContentsId: 7, picking: true });
+});
+
+it("hides the floating canvas card when floating Notes is open while keeping pins, and shows it when Notes is closed", async () => {
+  fixture.review.open.mockResolvedValue({
+    ...doc([makeMark("t1", 1, "open")]),
+  });
   let header: MockupHeaderState | null = null;
   render(
     <MockupReviewHost
@@ -739,26 +807,211 @@ it("moves Look/Note out of the canvas overlay into header state when hosted in S
       path={PATH}
     />,
   );
-
   await screen.findByTestId("served");
-  expect(screen.queryByRole("group", { name: "Canvas tool" })).toBeNull();
-  expect(header?.canvasMode).toBe("note");
 
+  // Open Notes side panel
   act(() => {
-    header?.onSelectLook?.();
+    header!.onToggleNotes();
   });
-  await waitFor(() => expect(header?.canvasMode).toBe("look"));
-  expect(mockupPick).toHaveBeenLastCalledWith({ webContentsId: 7, picking: false });
+  expect(screen.getByRole("complementary", { name: "Notes" })).toBeTruthy();
 
-  act(() => {
-    header?.onToggleEditText();
-  });
-  await waitFor(() => expect(header?.editingText).toBe(true));
+  // Pick an element -> draft renders inside Notes rail, NOT over canvas, while draft pin stays on canvas
+  fireEvent.click(screen.getByText("Pick element"));
+  expect(screen.getByTestId("mockup-draft-pin")).toBeTruthy();
+  expect(within(screen.getByTestId("mockup-canvas-card")).queryByRole("textbox")).toBeNull();
+  const rail = screen.getByRole("complementary", { name: "Notes" });
+  const railDraft = within(rail).getByRole("textbox", { name: /what should change/i }) as HTMLTextAreaElement;
+  fireEvent.change(railDraft, { target: { value: "Move button" } });
 
+  // Close Notes -> floating card moves onto canvas with draft text preserved
   act(() => {
-    header?.onSelectNote?.();
+    header!.onToggleNotes();
   });
-  await waitFor(() => expect(header?.editingText).toBe(false));
-  expect(header?.canvasMode).toBe("note");
-  expect(mockupPick).toHaveBeenLastCalledWith({ webContentsId: 7, picking: true });
+  expect(screen.queryByRole("complementary", { name: "Notes" })).toBeNull();
+  expect(
+    (within(screen.getByTestId("mockup-canvas-card")).getByRole("textbox", { name: /what should change/i }) as HTMLTextAreaElement).value,
+  ).toBe("Move button");
+
+  // Reopen Notes -> floating card disappears from canvas again, numbered pin remains
+  act(() => {
+    header!.onToggleNotes();
+  });
+  expect(within(screen.getByTestId("mockup-canvas-card")).queryByRole("textbox")).toBeNull();
+  expect(screen.getByTestId("mockup-canvas-pins").querySelector('[data-review-pin="t1"]')).toBeTruthy();
+
+  // Clicking the canvas pin selects & expands the note inline inside Notes rail
+  fireEvent.click(screen.getByTestId("mockup-canvas-pins").querySelector('[data-review-pin="t1"]')!);
+  const reopenedRail = screen.getByRole("complementary", { name: "Notes" });
+  expect(within(reopenedRail).getByRole("textbox", { name: "Reply" })).toBeTruthy();
+  expect(within(screen.getByTestId("mockup-canvas-card")).queryByRole("textbox")).toBeNull();
+});
+
+it("offers @mention autocomplete in draft and reply, inserts @name + chip, keeps card open on Escape, and shows hint", async () => {
+  fixture.delivery = {
+    loading: false,
+    targets: [
+      {
+        linkId: "link-trisha",
+        label: "trisha",
+        recipient: { projectId: "p", kind: "nexus-agent", source: "http://127.0.0.1:4100", targetId: "trisha" },
+        state: "online",
+      },
+      {
+        linkId: "link-bob",
+        label: "bob",
+        recipient: { projectId: "p", kind: "nexus-agent", source: "http://127.0.0.1:4100", targetId: "bob" },
+        state: "online",
+      },
+    ],
+    projectManagerLinkId: "link-trisha",
+    askerLinkId: null,
+    assigneeLinkId: null,
+    unavailableReason: null,
+    storedRecipientLabel: () => null,
+    send: vi.fn(),
+  };
+  fixture.review.open.mockResolvedValue({
+    ...doc([makeMark("t1", 1, "open")]),
+  });
+
+  render(<MockupReviewHost name="notify-settings" path={PATH} />);
+  await screen.findByTestId("served");
+
+  // Draft note @mention flow
+  fireEvent.click(screen.getByText("Pick element"));
+  expect(screen.getByText("To send to an agent, type @")).toBeTruthy();
+  const draftField = screen.getByRole("textbox", { name: /what should change/i }) as HTMLTextAreaElement;
+  draftField.focus();
+  fireEvent.change(draftField, { target: { value: "@tr", selectionStart: 3 } });
+
+  await screen.findByRole("option", { name: /trisha/i });
+  // Escape closes mention popover without closing the note card
+  fireEvent.keyDown(draftField, { key: "Escape" });
+  expect(screen.queryByRole("option", { name: /trisha/i })).toBeNull();
+  expect(screen.getByRole("textbox", { name: /what should change/i })).toBeTruthy();
+
+  // Reopen via @ button and pick trisha
+  fireEvent.click(screen.getByRole("button", { name: "Mention an agent" }));
+  fireEvent.click(await screen.findByRole("option", { name: /trisha/i }));
+  expect(draftField.value).toContain("@trisha ");
+  expect(screen.getByRole("group", { name: "Mentions" }).textContent).toContain("@trisha");
+  expect(screen.getByRole("group", { name: "Mentions" }).textContent).toContain("Not sent yet — mockup delivery lands next.");
+
+  // Reply @mention flow on an existing note
+  const rail = screen.getByRole("complementary", { name: "Notes" });
+  fireEvent.click(within(rail).getByRole("button", { name: /Note 1/ }));
+  const replyField = screen.getByRole("textbox", { name: "Reply" }) as HTMLInputElement;
+  replyField.focus();
+  fireEvent.change(replyField, { target: { value: "Ask @b", selectionStart: 6 } });
+  const bobOption = await screen.findByRole("option", { name: /bob/i });
+  fireEvent.click(bobOption);
+  expect(replyField.value).toContain("@bob ");
+  expect(screen.getByRole("group", { name: "Mentions" }).textContent).toContain("@bob");
+});
+
+it("shows mention chips and Not sent yet on saved @mentioned notes, and omits Not sent yet on plain notes", async () => {
+  const mentionedMark = makeMark("t-mention", 1, "open");
+  mentionedMark.entries[0]!.body = "Please ask @trisha to tighten spacing";
+  const plainMark = makeMark("t-plain", 2, "open");
+  plainMark.entries[0]!.body = "Personal reminder about contrast";
+
+  fixture.review.open.mockResolvedValue(doc([mentionedMark, plainMark]));
+  render(<MockupReviewHost name="notify-settings" path={PATH} />);
+  await screen.findByTestId("served");
+
+  const rail = screen.getByRole("complementary", { name: "Notes" });
+  const mentionRow = within(rail).getByRole("button", { name: /Please ask @trisha/ });
+  const plainRow = within(rail).getByRole("button", { name: /Personal reminder/ });
+
+  expect(within(mentionRow).getByText("@trisha")).toBeTruthy();
+  expect(within(mentionRow).getByText("Not sent yet")).toBeTruthy();
+  expect(within(plainRow).queryByText("Not sent yet")).toBeNull();
+  expect(rail.querySelector(".review-unsent")).toBeNull();
+
+  // Opening the mentioned note shows @trisha chip + Not sent yet in the card too
+  fireEvent.click(mentionRow);
+  const mentionedPanel = within(rail).getByRole("region", { name: "Note 1" });
+  expect(within(mentionedPanel).getByText("@trisha")).toBeTruthy();
+  expect(within(mentionedPanel).getByText("Not sent yet")).toBeTruthy();
+
+  // Opening the plain note has neither @mention chip nor Not sent yet
+  fireEvent.click(plainRow);
+  const plainPanel = within(rail).getByRole("region", { name: "Note 2" });
+  expect(within(plainPanel).queryByText("Not sent yet")).toBeNull();
+});
+
+it("displays operator name + human avatar for user notes, passes author on create, and keeps Identicon for agents", async () => {
+  fixture.operator = { name: "Earl" };
+  const mark: ReviewMark = {
+    number: 1,
+    thread: { id: "t1", state: "open", project_id: "p" },
+    entries: [
+      {
+        id: "e1",
+        number: 1,
+        thread_id: "t1",
+        kind: "note",
+        source: "local_user",
+        author: { type: "user", id: "user", label: "User" },
+        body: "Needs more contrast",
+        created_at: 1,
+        recipients: [],
+      },
+      {
+        id: "e2",
+        number: 2,
+        thread_id: "t1",
+        kind: "note",
+        source: "agent",
+        author: { type: "agent", id: "trisha", label: "Trisha" },
+        body: "Updated in v2",
+        created_at: 2,
+        recipients: [],
+      },
+    ],
+    version: 1,
+    page: 1,
+    rect: [0.1, 0.2, 0.3, 0.1],
+    key: "element:0.1",
+    quote: "Heading",
+    kept_version: null,
+    addressed_version: null,
+    sent: false,
+    working: false,
+    agent: null,
+  } as unknown as ReviewMark;
+
+  fixture.review.open.mockResolvedValue(doc([mark]));
+  fixture.review.note.mockResolvedValue({ ...doc([mark]), created_thread_id: "t-new" });
+
+  render(<MockupReviewHost name="notify-settings" path={PATH} />);
+  await screen.findByTestId("served");
+
+  const rail = screen.getByRole("complementary", { name: "Notes" });
+  const row = within(rail).getByRole("button", { name: /Needs more contrast/ });
+  expect(row.querySelector('[data-avatar="human"]')?.textContent).toBe("E");
+
+  fireEvent.click(row);
+  const threadCard = within(rail).getByRole("region", { name: "Note 1" });
+  expect(within(threadCard).getByText("Earl")).toBeTruthy();
+  expect(within(threadCard).queryByText("User")).toBeNull();
+  const articles = threadCard.querySelectorAll("article.review-entry");
+  expect(articles[0]!.querySelector('[data-avatar="human"]')?.textContent).toBe("E");
+  expect(articles[1]!.querySelector('[data-avatar="human"]')).toBeNull();
+  expect(articles[1]!.querySelector(".review-avatar svg")).toBeTruthy();
+
+  // Creating a note passes Earl's operator identity
+  fireEvent.click(screen.getByText("Pick element"));
+  fireEvent.change(screen.getByRole("textbox", { name: /what should change/i }), {
+    target: { value: "Tighter header" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() =>
+    expect(fixture.review.note).toHaveBeenCalledWith(
+      expect.objectContaining({
+        body: "Tighter header",
+        author: { id: "user", label: "Earl" },
+      }),
+    ),
+  );
 });

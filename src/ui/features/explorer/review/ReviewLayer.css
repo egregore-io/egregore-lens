@@ -642,3 +642,103 @@
   border-radius: var(--lens-radius-full);
   font: 10.5px/15px var(--lens-font-code);
 }
+
+.review-avatar.review-avatar-human {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--lens-radius-full);
+  background: var(--lens-surface-inset);
+  border: 1px solid var(--lens-border-subtle);
+  color: var(--lens-text-primary);
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: -0.02em;
+}
+.review-avatar.review-avatar-human svg {
+  width: 11px;
+  height: 11px;
+}
+
+.review-rail-draft {
+  padding: var(--lens-space-1) 0 var(--lens-space-2);
+}
+.review-rail-item {
+  border-radius: var(--lens-radius-md);
+}
+.review-rail-item[data-expanded="true"] {
+  margin: var(--lens-space-1) 0;
+  border: 1px solid var(--lens-border-subtle);
+  background: var(--lens-bg-primary);
+}
+.review-rail-thread {
+  min-width: 0;
+}
+
+.review-note-card[data-inline="true"] {
+  width: 100%;
+  border: 0;
+  border-top: 1px solid var(--lens-border-subtle);
+  border-radius: 0;
+  box-shadow: none;
+  background: var(--lens-bg-primary);
+}
+.review-rail-draft .review-note-card[data-inline="true"] {
+  border: 1px solid var(--lens-border-default);
+  border-radius: var(--lens-radius-md);
+}
+.review-note-card[data-inline="true"] .review-card-body {
+  max-height: none;
+}
+
+.review-draft-foot {
+  display: flex;
+  align-items: center;
+  gap: var(--lens-space-2);
+  width: 100%;
+}
+.review-mention-hint {
+  color: var(--lens-text-muted);
+  font-size: var(--lens-text-xs);
+  line-height: 1.3;
+}
+.review-reply-form .review-mention-hint {
+  margin-top: var(--lens-space-1);
+  padding-inline: var(--lens-space-1);
+}
+.review-reply-form .lens-comments-mentions,
+.review-draft .lens-comments-mentions {
+  width: 100%;
+  margin-bottom: var(--lens-space-1);
+}
+
+.review-note-mentions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--lens-space-1);
+  margin: var(--lens-space-1) 0;
+}
+.review-mention-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  border: 1px solid var(--lens-border-default);
+  border-radius: var(--lens-radius-pill);
+  background: var(--lens-surface-inset);
+  color: var(--lens-text-secondary);
+  font: 550 11px/16px var(--lens-font-code);
+  white-space: nowrap;
+}
+.review-not-sent-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  border: 1px solid var(--lens-warning);
+  border-radius: var(--lens-radius-full);
+  background: var(--lens-warning-faint);
+  color: var(--lens-warning);
+  font: 550 10.5px/16px var(--lens-font-code);
+  white-space: nowrap;
+}

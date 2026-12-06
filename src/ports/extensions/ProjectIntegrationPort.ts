@@ -435,6 +435,15 @@ export type ProjectIntegrationActivation = {
   retry(): void;
 };
 
+export type ProjectOperatorIdentity = Readonly<{
+  name: string;
+}>;
+
+export type ProjectOperatorSource = {
+  getSnapshot(): ProjectOperatorIdentity | null;
+  subscribe(listener: () => void): () => void;
+};
+
 export type ProjectIntegrationContribution = {
   id: ProjectIntegrationId;
   contract: ProjectIntegrationContractId;
@@ -495,6 +504,8 @@ export type ProjectIntegrationContribution = {
   }>;
   /** Provider's Fleet projection for the declared kinds. */
   fleet?: ProjectFleetSource;
+  /** Signed-in human operator identity reported by the provider. */
+  readonly operator?: ProjectOperatorSource;
   /**
    * Comment delivery to the declared Fleet kinds (C35, C40). On a
    * contribution it is host-adapted: present only with a manifest Fleet

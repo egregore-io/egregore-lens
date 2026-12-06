@@ -54,6 +54,7 @@ import type {
   ProjectIntegrationOpenTarget,
   ProjectIntegrationRenderProps,
   ProjectIntegrationRuntimeLink,
+  ProjectOperatorIdentity,
   ProjectRuntimeLinkActions,
 } from "./plugin-api";
 import {
@@ -240,6 +241,8 @@ export type ProjectNexusUi = {
     agentId: string,
     sessionId: string,
   ): AgentLifecycleSettledResult | null;
+  identityName?(): string;
+  onIdentityChange?(listener: () => void): () => void;
 };
 
 export type NexusLinkResolution =
@@ -752,12 +755,61 @@ async function sendNexusFileOwnerComment(
   }
 }
 
+function normalizeOperatorName(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const lower = trimmed.toLowerCase();
+  if (lower === "operator" || lower === "user") return null;
+  return trimmed;
+}
+
+function readProjectNexusOperator(ui: ProjectNexusUi): ProjectOperatorIdentity | null {
+  const status = ui.store.getSnapshot().status;
+  const verified =
+    status?.connected === true &&
+    status.writeAuthenticated === true &&
+    typeof status.localOperatorName === "string" &&
+    typeof status.localOperatorProject === "string" &&
+    status.localOperatorProject.trim().length > 0
+      ? normalizeOperatorName(status.localOperatorName)
+      : null;
+  const fallback = ui.identityName
+    ? normalizeOperatorName(ui.identityName())
+    : normalizeOperatorName(status?.localOperatorName);
+  const name = verified ?? fallback;
+  return name ? Object.freeze({ name }) : null;
+}
+
 export function createProjectNexusIntegrationBinding(
   ui: ProjectNexusUi,
 ): ProjectIntegrationBinding {
+  let cachedOperator: ProjectOperatorIdentity | null = null;
   return {
     Render: (props) => <ProjectNexusIntegrationView {...props} ui={ui} />,
     open: (input) => openProjectNexusLink(ui.store.getSnapshot(), input),
+    operator: {
+      getSnapshot: () => {
+        const next = readProjectNexusOperator(ui);
+        if (!next) {
+          cachedOperator = null;
+          return null;
+        }
+        if (cachedOperator && cachedOperator.name === next.name) {
+          return cachedOperator;
+        }
+        cachedOperator = next;
+        return cachedOperator;
+      },
+      subscribe: (listener) => {
+        const unsubStore = ui.store.subscribe(listener);
+        const unsubIdentity = ui.onIdentityChange?.(listener);
+        return () => {
+          unsubStore();
+          unsubIdentity?.();
+        };
+      },
+    },
     // The plugin's existing roster store is the only source: no second
     // poller and no persisted live state. Refresh is the store's own
     // (deduplicated) refresh, on demand.

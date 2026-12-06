@@ -443,3 +443,178 @@ it("preserves minimize and close intent while a new-note Save is pending", async
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(screen.queryByRole("button", { name: /Restore Note/ })).toBeNull();
 });
+
+it("hides the floating canvas card when Notes side panel is open and preserves draft/reply text across toggles", () => {
+  function CanvasWithPins(p: ReviewCanvasRenderProps) {
+    useEffect(() => {
+      p.onPageCount(1);
+    }, [p.onPageCount]);
+    return (
+      <div data-testid="test-canvas">
+        <button onClick={() => p.onAnchor(anchor)}>Select region</button>
+        <button onClick={() => p.onOpenNote("a")}>Open pin a</button>
+        <button onClick={() => p.onOpenNote("b")}>Open pin b</button>
+        <output data-testid="canvas-state">
+          {p.activeNoteId ?? "none"}|{p.draftAnchor ? "draft" : "nodraft"}|{p.card ? "hascard" : "nocard"}
+        </output>
+        <div data-testid="canvas-card-slot">{p.card}</div>
+      </div>
+    );
+  }
+
+  const { props, view } = setup({
+    notesLayout: "floating",
+    notesOpen: true,
+    hideFloatingCardWhenNotesOpen: true,
+    renderCanvas: (p) => <CanvasWithPins {...p} />,
+  });
+
+  // Draft composer renders inside Notes side panel, not over the canvas
+  fireEvent.click(button("Select region"));
+  expect(screen.getByTestId("canvas-state").textContent).toBe("none|draft|nocard");
+  expect(within(screen.getByTestId("canvas-card-slot")).queryByRole("textbox")).toBeNull();
+  const rail = screen.getByRole("complementary", { name: "Notes" });
+  const draftField = within(rail).getByRole("textbox", { name: /what should change/i }) as HTMLTextAreaElement;
+  fireEvent.change(draftField, { target: { value: "Keep draft across toggle" } });
+
+  // Closing Notes moves draft card to the floating canvas with text preserved
+  view.rerender(
+    <ReviewLayer
+      {...props}
+      notesLayout="floating"
+      notesOpen={false}
+      hideFloatingCardWhenNotesOpen={true}
+      renderCanvas={(p) => <CanvasWithPins {...p} />}
+    />,
+  );
+  expect(screen.getByTestId("canvas-state").textContent).toBe("none|draft|hascard");
+  expect(
+    (within(screen.getByTestId("canvas-card-slot")).getByRole("textbox", { name: /what should change/i }) as HTMLTextAreaElement).value,
+  ).toBe("Keep draft across toggle");
+
+  // Reopening Notes moves draft card back into the side panel with text preserved
+  view.rerender(
+    <ReviewLayer
+      {...props}
+      notesLayout="floating"
+      notesOpen={true}
+      hideFloatingCardWhenNotesOpen={true}
+      renderCanvas={(p) => <CanvasWithPins {...p} />}
+    />,
+  );
+  expect(screen.getByTestId("canvas-state").textContent).toBe("none|draft|nocard");
+  expect(
+    (within(screen.getByRole("complementary", { name: "Notes" })).getByRole("textbox", { name: /what should change/i }) as HTMLTextAreaElement).value,
+  ).toBe("Keep draft across toggle");
+
+  // Selecting an existing note expands it inline under its row and preserves reply text across toggle
+  fireEvent.click(button("Open pin a"));
+  const activeRail = screen.getByRole("complementary", { name: "Notes" });
+  const replyInput = within(activeRail).getByRole("textbox", { name: "Reply" }) as HTMLInputElement;
+  fireEvent.change(replyInput, { target: { value: "Keep reply across toggle" } });
+
+  view.rerender(
+    <ReviewLayer
+      {...props}
+      notesLayout="floating"
+      notesOpen={false}
+      hideFloatingCardWhenNotesOpen={true}
+      renderCanvas={(p) => <CanvasWithPins {...p} />}
+    />,
+  );
+  expect(
+    (within(screen.getByTestId("canvas-card-slot")).getByRole("textbox", { name: "Reply" }) as HTMLInputElement).value,
+  ).toBe("Keep reply across toggle");
+
+  view.rerender(
+    <ReviewLayer
+      {...props}
+      notesLayout="floating"
+      notesOpen={true}
+      hideFloatingCardWhenNotesOpen={true}
+      renderCanvas={(p) => <CanvasWithPins {...p} />}
+    />,
+  );
+  expect(
+    (within(screen.getByRole("complementary", { name: "Notes" })).getByRole("textbox", { name: "Reply" }) as HTMLInputElement).value,
+  ).toBe("Keep reply across toggle");
+
+  // Clicking the already-expanded row collapses it; clicking another selects & expands it
+  const rowA = within(screen.getByRole("complementary", { name: "Notes" })).getByRole("button", { name: /Comment a/ });
+  expect(rowA.getAttribute("aria-expanded")).toBe("true");
+  fireEvent.click(rowA);
+  expect(within(screen.getByRole("complementary", { name: "Notes" })).queryByRole("textbox", { name: "Reply" })).toBeNull();
+  fireEvent.click(within(screen.getByRole("complementary", { name: "Notes" })).getByRole("button", { name: /Comment b/ }));
+  expect(within(screen.getByRole("complementary", { name: "Notes" })).getByRole("textbox", { name: "Reply" })).toBeTruthy();
+});
+
+it("resets side-panel filters when clicking an Open pin on the canvas in panelOwnsCard mode", () => {
+  setup({
+    notesLayout: "floating",
+    notesOpen: true,
+    hideFloatingCardWhenNotesOpen: true,
+  });
+
+  const rail = screen.getByRole("complementary", { name: "Notes" });
+  fireEvent.click(within(rail).getByRole("button", { name: "Resolved 1" }));
+  expect(within(rail).queryByText("Comment a")).toBeNull();
+
+  // Clicking Open pin "a" on the canvas resets the filter and shows the active thread in the side panel
+  fireEvent.click(button("Toggle note a"));
+  const updatedRail = screen.getByRole("complementary", { name: "Notes" });
+  expect(
+    within(updatedRail).getByRole("button", { name: "All" }).getAttribute("aria-pressed"),
+  ).toBe("true");
+  expect(
+    within(updatedRail).getByRole("button", { name: "Resolved 1" }).getAttribute("aria-pressed"),
+  ).toBe("false");
+  expect(
+    within(updatedRail).getByRole("button", { name: /Comment a/ }).getAttribute("aria-expanded"),
+  ).toBe("true");
+  expect(within(updatedRail).getByRole("textbox", { name: "Reply" })).toBeTruthy();
+});
+
+it("renders human badge for user entries and Identicon for agent entries", () => {
+  const userNote: ReviewNote = {
+    id: "u1",
+    number: 1,
+    anchor,
+    version: 1,
+    resolved: false,
+    state: "unsent",
+    entries: [
+      { author: "Earl Tan", authorType: "user", body: "Human note", time: "1m" },
+      { author: "Trisha", authorType: "agent", body: "Agent reply", time: "now" },
+    ],
+  };
+  const fallbackUserNote: ReviewNote = {
+    id: "u2",
+    number: 2,
+    anchor,
+    version: 1,
+    resolved: false,
+    state: "unsent",
+    entries: [{ author: "You", authorType: "user", body: "Fallback note", time: "2m" }],
+  };
+  const { view: { container } } = setup({ notes: [userNote, fallbackUserNote] });
+
+  fireEvent.click(button(/Human note/));
+  const dialog = screen.getByRole("dialog", { name: "Note 1" });
+  const humanBadge = dialog.querySelector('[data-avatar="human"]')!;
+  expect(humanBadge).toBeTruthy();
+  expect(humanBadge.textContent).toBe("ET");
+  expect(humanBadge.querySelector("svg")).toBeNull();
+
+  // Agent entry keeps Identicon SVG and does not render data-avatar="human"
+  const articles = dialog.querySelectorAll("article.review-entry");
+  expect(articles[1]!.querySelector('[data-avatar="human"]')).toBeNull();
+  expect(articles[1]!.querySelector(".review-avatar svg")).toBeTruthy();
+
+  // Fallback "You" renders human badge with UserRound SVG icon (never Identicon)
+  fireEvent.click(button(/Fallback note/));
+  const dialog2 = screen.getByRole("dialog", { name: "Note 2" });
+  const fallbackBadge = dialog2.querySelector('[data-avatar="human"]')!;
+  expect(fallbackBadge).toBeTruthy();
+  expect(fallbackBadge.querySelector("svg")).toBeTruthy();
+  expect(container.querySelectorAll('.review-row [data-avatar="human"]').length).toBe(2);
+});

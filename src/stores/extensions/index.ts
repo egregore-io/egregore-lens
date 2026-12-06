@@ -51,6 +51,7 @@ export type {
   RestoredMessage,
   TurnCompletePayload,
 } from "./extensionRuntime";
+export { useOperatorIdentity } from "./operatorIdentity";
 export type {
   ExtensionAssistantMessage,
   ExtensionCapabilityRegistry,

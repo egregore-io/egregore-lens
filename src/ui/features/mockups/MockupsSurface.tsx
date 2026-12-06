@@ -59,7 +59,7 @@ function useActiveMockupProjectId(): string | null {
   }, [layoutPort, currentSessionId, mainSurface, rightSurface, mainMeta, rightMeta]);
 }
 
-export function MockupsSurface({ contract, active }: Partial<PaneContributionRenderProps>) {
+export function MockupsSurface({ contract }: Partial<PaneContributionRenderProps>) {
   const surfaceId = contract?.identity.surfaceId;
   const runtime = useLensRuntimeOptional();
   const activeProjectId = useActiveMockupProjectId();
@@ -257,7 +257,7 @@ export function MockupsSurface({ contract, active }: Partial<PaneContributionRen
     openCatalogEntry,
     hasBrowsableProject,
   ]);
-  const hasFrameHeader = useSurfaceHeader(active === false ? null : header);
+  const hasFrameHeader = useSurfaceHeader(header);
 
   return (
     <section aria-label="Mock-ups" className="mockups-surface" data-testid="mockups-surface">

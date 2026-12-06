@@ -59,10 +59,12 @@ Enforcement: `electron/mockupHostCore.test.cjs` (node:test) and `electron/mockup
   "Open in Mock-ups" in its header for any HTML file.
 - **P3. Open by file and ticket.** `requestMockupOpen(path, {ticketId?})` is a one-shot request the
   mounted pane consumes, after `requestPaneActivation`.
-- **P4. Frame.** The pane follows the surface frame (C46). It declares its controls through
-  `useSurfaceHeader` (All mock-ups list toggle, Switch mock-up menu, version, Look/Note canvas
-  tool, Compare when ≥ 2 versions exist, Edit text, Notes with open count, Approve, and info card),
-  and never draws expand, split, pop out, dock or close. Only zoom/Fit and `Sandboxed` float
+- **P4. Frame.** The pane follows the surface frame (C46). It declares its controls unconditionally
+  through `useSurfaceHeader(header)` (regardless of global `active` focus, so switching focus to
+  Chat in `main` keeps the right-rail Mock-ups header intact without reverting to a duplicate canvas
+  toolbar), exposing All mock-ups list toggle, Switch mock-up menu, version, Look/Note canvas tool,
+  Compare when ≥ 2 versions exist, Edit text, Notes with open count, Approve, and info card, and
+  never draws expand, split, pop out, dock or close. Only zoom/Fit and `Sandboxed` float
   bottom-left on the canvas (hidden while the All mock-ups list is open), keeping the mock-up
   artboard unobstructed; Notes opens as a floating top-right panel stopping above the bottom-right
   corner. The All mock-ups list (`MockupsListView`) scans the
@@ -78,6 +80,19 @@ Enforcement: `electron/mockupHostCore.test.cjs` (node:test) and `electron/mockup
   edit saves a new version, as in Files. Only the canvas differs: `MockupCanvas` shows the shown
   version live (served from memory, H4) at its full page height, so the canvas scrolls rather than
   the page, and pins and marks sit over it in page fractions.
+  - **Side-panel-owns-thread:** While the Notes side panel is open (`hideFloatingCardWhenNotesOpen`),
+    the floating `ReviewNoteCard` over the canvas is suppressed while numbered pins remain on the
+    artboard; the active thread or draft composer renders inline inside `ReviewNotesRail` with
+    unsent draft/reply text preserved across panel open/close toggles. When the Notes side panel is
+    closed, `ReviewNoteCard` floats on the canvas as usual.
+  - **Mentions, status & operator identity:** Both draft and reply composers support `@mention`
+    autocomplete from the project's linked agents (`useProjectCommentDelivery`), live mention chips,
+    and the `"To send to an agent, type @"` hint. Saved notes with `@mentions` display mention
+    chips and a `"Not sent yet"` badge while `state === "unsent"` (plain notes without `@mentions`
+    stay plain saved notes without `"Not sent yet"` noise). Local human entries display the
+    signed-in operator's name from `useOperatorIdentity()` (falling back to `"You"`, never
+    `"User"`) and a circular human initials/glyph avatar (`data-avatar="human"`), while agent
+    entries keep `<Identicon>`.
 - **N1a. Picking.** `lens:mockup-pick {webContentsId, picking}` arms Lens's script in an isolated
   world of a mock-up guest that this window hosts (`electron/mockupPicker.cjs`). The page can't see
   or call it, and it works whether scripts are on or off. Once armed it reports the page size

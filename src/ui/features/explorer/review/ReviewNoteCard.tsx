@@ -1,4 +1,4 @@
-import { useContext, useEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import {
   ArrowUp,
   Check,
@@ -11,8 +11,14 @@ import {
   X,
 } from "lucide-react";
 import { isImeComposing, shouldSubmitComposerKey } from "@/ui/design/utils/composerKeys";
+import {
+  useCommentMentions,
+  type CommentMentionControl,
+  type MentionFieldElement,
+} from "@/ui/features/comments/CommentMentions";
 import { ReviewCardDragContext } from "./reviewCardDragContext";
 import { ReviewAvatar, ReviewButton } from "./ReviewControls";
+import { extractNoteMentions } from "./reviewMentions";
 import type { ReviewNote } from "./reviewTypes";
 
 interface CardProps {
@@ -24,6 +30,11 @@ interface CardProps {
   missingPageVersion?: number;
   busy: boolean;
   minimized?: boolean;
+  inline?: boolean;
+  value?: string;
+  onValueChange?: (body: string) => void;
+  mentions?: CommentMentionControl | null;
+  mentionHint?: string;
   autoFocusMinimizedPin?: boolean;
   onAutoFocusMinimizedPinHandled?: () => void;
   onMinimize?: () => void;
@@ -45,6 +56,11 @@ export function ReviewNoteCard({
   missingPageVersion,
   busy,
   minimized = false,
+  inline = false,
+  value,
+  onValueChange,
+  mentions,
+  mentionHint,
   autoFocusMinimizedPin = false,
   onAutoFocusMinimizedPinHandled,
   onMinimize,
@@ -57,13 +73,34 @@ export function ReviewNoteCard({
   onSubmit,
 }: CardProps) {
   const dragContext = useContext(ReviewCardDragContext);
-  const [body, setBody] = useState("");
-  const [field, setField] = useState<
-    HTMLInputElement | HTMLTextAreaElement | null
-  >(null);
+  const [localBody, setLocalBody] = useState("");
+  const body = value ?? localBody;
+  const setBodyValue = useCallback(
+    (next: string) => {
+      if (value === undefined) setLocalBody(next);
+      onValueChange?.(next);
+    },
+    [onValueChange, value],
+  );
+  const [field, setField] = useState<MentionFieldElement | null>(null);
+  const fieldRef = useRef<MentionFieldElement | null>(null);
+  const assignField = useCallback((el: MentionFieldElement | null) => {
+    fieldRef.current = el;
+    setField(el);
+  }, []);
   const history = useRef<HTMLDivElement>(null);
   const restoreButton = useRef<HTMLButtonElement>(null);
   const wasMinimized = useRef(minimized);
+
+  const mentionsUi = useCommentMentions({
+    control: mentions,
+    value: body,
+    onChange: (next) => {
+      setBodyValue(next);
+      if (note) onReplyDraft(Boolean(next));
+    },
+    fieldRef,
+  });
 
   useEffect(() => {
     if (!minimized) field?.focus({ preventScroll: true });
@@ -85,7 +122,7 @@ export function ReviewNoteCard({
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!busy && body.trim() && (await onSubmit(body.trim()))) {
-      setBody("");
+      setBodyValue("");
       if (note) onReplyDraft(false);
     }
   }
@@ -110,26 +147,40 @@ export function ReviewNoteCard({
     );
   }
 
+  const mentionAware = Boolean(mentions || mentionHint);
+  const noteMentions =
+    note && mentionAware
+      ? extractNoteMentions(note.entries, mentions?.candidates ?? [])
+      : [];
+  const showNotSentYet = Boolean(
+    note &&
+      mentionAware &&
+      !note.resolved &&
+      note.state === "unsent" &&
+      noteMentions.length > 0,
+  );
+
   return (
     <section
       className="review-note-card"
-      role="dialog"
+      data-inline={inline ? "true" : undefined}
+      role={inline ? undefined : "dialog"}
       aria-label={"Note " + number}
     >
       <header
         className="review-card-head"
-        data-draggable={dragContext?.draggable ? "true" : undefined}
-        data-dragging={dragContext?.dragging ? "true" : undefined}
-        {...(dragContext?.draggable ? dragContext.handleProps : undefined)}
+        data-draggable={!inline && dragContext?.draggable ? "true" : undefined}
+        data-dragging={!inline && dragContext?.dragging ? "true" : undefined}
+        {...(!inline && dragContext?.draggable ? dragContext.handleProps : undefined)}
       >
-        {dragContext?.draggable && (
+        {!inline && dragContext?.draggable && (
           <GripVertical
             className="review-card-grip"
             size={14}
             aria-hidden="true"
           />
         )}
-        <span className="review-number">{number}</span>
+        {(!inline || !note) && <span className="review-number">{number}</span>}
         <span className="review-card-meta">
           {note
             ? [
@@ -157,7 +208,7 @@ export function ReviewNoteCard({
           onClick={onDelete}
           icon={Trash2}
         />
-        {onMinimize && (
+        {!inline && onMinimize && (
           <ReviewButton
             label="Minimize"
             title="Minimize to pin"
@@ -215,9 +266,29 @@ export function ReviewNoteCard({
                 </button>
               </div>
             )}
+            {noteMentions.length > 0 && (
+              <div className="review-note-mentions" aria-label="Mentioned agents">
+                {noteMentions.map((mention) => (
+                  <span className="review-mention-chip" key={mention.label}>
+                    @{mention.label}
+                  </span>
+                ))}
+                {showNotSentYet && (
+                  <span
+                    className="review-not-sent-badge"
+                    title="Saved here — not sent to an agent yet."
+                  >
+                    Not sent yet
+                  </span>
+                )}
+              </div>
+            )}
             {note.entries.map((entry, index) => (
               <article className="review-entry" key={index}>
-                <ReviewAvatar author={entry.author} />
+                <ReviewAvatar
+                  author={entry.author}
+                  authorType={entry.authorType}
+                />
                 <div>
                   <small>
                     <strong>{entry.author}</strong>
@@ -229,23 +300,30 @@ export function ReviewNoteCard({
             ))}
           </div>
           <form onSubmit={submit} className="review-reply-form">
+            {mentionsUi.chips}
             <label className="review-reply">
-              <input
-                ref={setField}
-                value={body}
-                onChange={(e) => {
-                  setBody(e.target.value);
-                  onReplyDraft(Boolean(e.target.value));
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && isImeComposing(e)) {
-                    e.preventDefault();
-                  }
-                }}
-                aria-label="Reply"
-                placeholder="Reply"
-                readOnly={busy}
-              />
+              {mentionsUi.list(
+                <input
+                  ref={assignField}
+                  value={body}
+                  {...mentionsUi.fieldProps}
+                  onChange={(e) => {
+                    setBodyValue(e.target.value);
+                    onReplyDraft(Boolean(e.target.value));
+                    mentionsUi.handleChange(e);
+                  }}
+                  onKeyDown={(e) => {
+                    if (mentionsUi.handleKeyDown(e)) return;
+                    if (e.key === "Enter" && isImeComposing(e)) {
+                      e.preventDefault();
+                    }
+                  }}
+                  aria-label="Reply"
+                  placeholder="Reply"
+                  readOnly={busy}
+                />,
+              )}
+              {mentionsUi.button}
               <button
                 type="submit"
                 className="review-icon"
@@ -256,31 +334,49 @@ export function ReviewNoteCard({
                 <ArrowUp size={15} />
               </button>
             </label>
+            {mentionHint && !mentionsUi.chips && (
+              <div className="review-mention-hint">{mentionHint}</div>
+            )}
           </form>
         </>
       ) : (
         <form onSubmit={submit} className="review-card-body review-draft">
-          <textarea
-            ref={setField}
-            aria-label="What should change, and how?"
-            placeholder="What should change, and how?"
-            value={body}
-            onChange={(e) => setBody(e.target.value)}
-            readOnly={busy}
-            onKeyDown={(e) => {
-              if (shouldSubmitComposerKey(e, "mod-enter")) {
-                e.preventDefault();
-                e.currentTarget.form?.requestSubmit();
-              }
-            }}
-          />
-          <button
-            className="review-action is-primary"
-            disabled={!body.trim() || busy}
-            type="submit"
-          >
-            Save
-          </button>
+          {mentionsUi.chips}
+          {mentionsUi.list(
+            <textarea
+              ref={assignField}
+              aria-label="What should change, and how?"
+              placeholder="What should change, and how?"
+              value={body}
+              {...mentionsUi.fieldProps}
+              onChange={(e) => {
+                setBodyValue(e.target.value);
+                mentionsUi.handleChange(e);
+              }}
+              readOnly={busy}
+              onKeyDown={(e) => {
+                if (mentionsUi.handleKeyDown(e)) return;
+                if (shouldSubmitComposerKey(e, "mod-enter")) {
+                  e.preventDefault();
+                  e.currentTarget.form?.requestSubmit();
+                }
+              }}
+            />,
+          )}
+          <div className="review-draft-foot">
+            {mentionsUi.button}
+            {mentionHint && (
+              <span className="review-mention-hint">{mentionHint}</span>
+            )}
+            <span className="review-spacer" />
+            <button
+              className="review-action is-primary"
+              disabled={!body.trim() || busy}
+              type="submit"
+            >
+              Save
+            </button>
+          </div>
         </form>
       )}
     </section>

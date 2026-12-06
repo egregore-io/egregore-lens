@@ -42,6 +42,7 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
   };
   const floatingNotes = props.notesLayout === "floating";
   const showNotes = floatingNotes ? Boolean(props.notesOpen) : true;
+  const panelOwnsCard = Boolean(props.hideFloatingCardWhenNotesOpen && showNotes);
   const [pages, setPages] = useState(1);
   const [filterReset, setFilterReset] = useState(0);
   const [id, setId] = useState<string | null>(null);
@@ -55,6 +56,19 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
     version: number;
     serial: number;
   } | null>(null);
+  const [composerTexts, setComposerTexts] = useState<Record<string, string>>({});
+  const setComposerText = useCallback((cardKey: string, next: string) => {
+    setComposerTexts((prev) => {
+      if (!next) {
+        if (!(cardKey in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[cardKey];
+        return copy;
+      }
+      if (prev[cardKey] === next) return prev;
+      return { ...prev, [cardKey]: next };
+    });
+  }, []);
   const activeDraftSerialRef = useRef<number | null>(null);
   activeDraftSerialRef.current = draft?.serial ?? null;
   const serial = useRef(0);
@@ -121,6 +135,7 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
       setReplyVersion(null);
       setDraft(null);
       setId(null);
+      setComposerTexts({});
       setMinimized(false);
       setHandoffMinimizedPinFocus(false);
       setError("");
@@ -133,6 +148,7 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
       setReplyVersion(null);
       setDraft(null);
       setId(null);
+      setComposerTexts({});
       setMinimized(false);
       setHandoffMinimizedPinFocus(false);
       setError("");
@@ -200,6 +216,7 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
     setReplyVersion(null);
     setDraft(null);
     setId(null);
+    setComposerTexts({});
     setMinimized(false);
     setHandoffMinimizedPinFocus(false);
     setError("");
@@ -216,7 +233,10 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
   }
 
   function open(noteId: string, jump = false) {
-    if (noteId !== id) setReplyVersion(null);
+    if (noteId !== id) {
+      setReplyVersion(null);
+      setComposerTexts({});
+    }
     setDraft(null);
     setError("");
     setId(noteId);
@@ -301,10 +321,11 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
     });
   }
 
+  const activeCardKey = draft ? "draft-" + draft.serial : active ? active.id : null;
   const card =
     active || draft ? (
       <ReviewNoteCard
-        key={draft ? "draft-" + draft.serial : active!.id}
+        key={activeCardKey!}
         note={active ?? null}
         number={
           active?.number ?? Math.max(0, ...notes.map((n) => n.number)) + 1
@@ -323,24 +344,35 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
         }
         onReplyDraft={(dirty) => setReplyVersion(dirty ? version : null)}
         busy={busy}
-        minimized={minimized}
+        inline={panelOwnsCard}
+        minimized={panelOwnsCard ? false : minimized}
+        value={activeCardKey ? (composerTexts[activeCardKey] ?? "") : ""}
+        onValueChange={(next) => {
+          if (activeCardKey) setComposerText(activeCardKey, next);
+        }}
+        mentions={props.mentions}
+        mentionHint={props.mentionHint}
         autoFocusMinimizedPin={handoffMinimizedPinFocus}
         onAutoFocusMinimizedPinHandled={() => setHandoffMinimizedPinFocus(false)}
-        onMinimize={() => {
-          setHandoffMinimizedPinFocus(false);
-          setMinimized(true);
-        }}
+        onMinimize={
+          panelOwnsCard
+            ? undefined
+            : () => {
+                setHandoffMinimizedPinFocus(false);
+                setMinimized(true);
+              }
+        }
         onRestore={() => {
           setHandoffMinimizedPinFocus(false);
           setMinimized(false);
         }}
-        onClose={() => close(true)}
+        onClose={() => close(!panelOwnsCard)}
         onDelete={() => {
-          if (!active) close(true);
+          if (!active) close(!panelOwnsCard);
           else
             void perform(async () => {
               await props.onDelete(active.id);
-              close(true);
+              close(!panelOwnsCard);
             });
         }}
         onResolve={() => {
@@ -356,7 +388,8 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
               const submittingSerial = draft.serial;
               const createdId = await props.onCreateNote(draft.anchor, body);
               if (activeDraftSerialRef.current !== submittingSerial) return;
-              if (minimizedRef.current) {
+              setComposerText("draft-" + submittingSerial, "");
+              if (!panelOwnsCard && minimizedRef.current) {
                 const activeEl = document.activeElement as HTMLElement | null;
                 const draftPinHadFocus = Boolean(
                   activeEl &&
@@ -387,6 +420,11 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
       pages={pages}
       version={version}
       onJump={(noteId) => open(noteId, true)}
+      onToggleActive={panelOwnsCard ? () => close(false) : undefined}
+      inlineDraft={panelOwnsCard && draft ? card : null}
+      inlineThread={panelOwnsCard && active ? card : null}
+      mentions={props.mentions}
+      mentionHint={props.mentionHint}
       sendable={sendable.length}
       recipientPicker={props.recipientPicker}
       recipientLabel={props.recipientLabel}
@@ -590,26 +628,30 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
             onAnchor: (anchor) => {
               setReplyVersion(null);
               setId(null);
+              setComposerTexts({});
               setMinimized(false);
               setHandoffMinimizedPinFocus(false);
               setDraft({ anchor, version, serial: ++serial.current });
-              setFilterReset(serial.current);
+              setFilterReset((n) => n + 1);
               setError("");
             },
             onOpenNote: (noteId) => {
-              if (noteId === id && minimized) {
+              if (noteId === id && minimized && !panelOwnsCard) {
                 setHandoffMinimizedPinFocus(false);
                 setMinimized(false);
-              } else if (noteId === id) close(true);
-              else open(noteId);
+              } else if (noteId === id) close(!panelOwnsCard);
+              else {
+                open(noteId);
+                if (panelOwnsCard) setFilterReset((n) => n + 1);
+              }
             },
             jumpTo,
             onPageCount: setPages,
             pendingEdits: version === editBase ? edits : [],
             onTextEdit: changeText,
             onTextEditActive: handleTextEditActive,
-            card,
-            cardMinimized: minimized,
+            card: panelOwnsCard ? null : card,
+            cardMinimized: panelOwnsCard ? false : minimized,
           })}
         </div>
       </section>

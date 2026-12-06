@@ -426,6 +426,32 @@ describe("mockupHeaderDeclaration", () => {
     expect(onSelectLook).toHaveBeenCalledTimes(1);
     expect(document.querySelector(".mockups-tools-island")).toBeNull();
   });
+  it("keeps Mock-ups right-rail header published when unfocused (active=false)", async () => {
+    fixture.headerState = sampleHeaderState({
+      canvasMode: "note",
+      onSelectLook: vi.fn(),
+      onSelectNote: vi.fn(),
+    });
+    render(
+      <SurfaceFrame
+        frameKey="surface-mockups"
+        placement="rail"
+        title="Mock-ups"
+        policy={() => ({ placement: "rail", title: "Mock-ups", handlers: {} })}
+      >
+        <MockupsSurface active={false} contract={contract} />
+      </SurfaceFrame>,
+    );
+    await openMockup("/work/topic-mockups/notify-settings.html");
+    const review = await screen.findByTestId("mockup-review");
+    expect(review.getAttribute("data-in-frame")).toBe("true");
+
+    const row = document.querySelector<HTMLElement>('[data-surface-frame-row="rail"]')!;
+    const canvasTool = within(row).getByRole("group", { name: "Canvas tool" });
+    expect(within(canvasTool).getByRole("button", { name: "Look" })).toBeTruthy();
+    expect(within(canvasTool).getByRole("button", { name: "Note" })).toBeTruthy();
+    expect(document.querySelector(".mockups-tools-island")).toBeNull();
+  });
 });
 
 describe("mock-up names", () => {

@@ -914,11 +914,11 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
 
   it("T-599: moving Action Board to the right rail keeps the rail open and project selection clears prior track params", async () => {
     registerDashboard();
-    const actionBoardExtension: RegisteredExtension = {
+    const actionBoardExtension = {
       id: "lens.action-board",
       name: "Action Board",
       description: "d",
-      status: "installed",
+      status: "installed" as const,
       Icon,
     };
     dashboards.push(
@@ -985,9 +985,10 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
         <>
           <div data-testid="action-board-rail">
             <ActionBoardRail
-              activePane={null}
+              activePane={undefined as never}
+              contribution={{ id: "action-board-rail" } as never}
               contract={railContract as never}
-              extension={actionBoardExtension}
+              extension={actionBoardExtension as never}
             />
           </div>
           <TiledLayout

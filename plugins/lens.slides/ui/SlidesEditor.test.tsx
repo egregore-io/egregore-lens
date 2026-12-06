@@ -2559,7 +2559,7 @@ describe("T-519 Bob hold controls — stage failure retention & export completen
     } as never);
     expect(BoundEditor).toBeTruthy();
 
-    let exportPdf: (() => Promise<void>) | null = null;
+    let exportPdf: (() => void | Promise<void>) | null = null;
     const prevElectron = window.lensElectron;
     delete window.lensElectron;
     const binarySession: BinaryEditSession = {

@@ -25,7 +25,6 @@ import {
   OperatorCodeRunButton,
   OperatorShellFence,
   resolveOperatorRunLanguage,
-  stripBangShellPrefix,
 } from "./operatorCodeRun";
 
 type ChatCodeBlockProps = ComponentProps<"code"> & {
@@ -143,7 +142,7 @@ export function ChatCodeBlock(props: ChatCodeBlockProps) {
           </button>
         ) : null}
         {dataBlock && runScope && shellFenceNonce === runScope.nonce && runLanguage
-          ? <OperatorCodeRunButton command={stripBangShellPrefix(code)} language={runLanguage} transcript={runScope.transcript} />
+          ? <OperatorCodeRunButton command={code} language={runLanguage} transcript={runScope.transcript} />
           : null}
         <button
           className="lens-chat-code__copy"

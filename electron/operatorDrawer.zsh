@@ -117,10 +117,13 @@ function _lens_operator_drawer_install() {
     builtin print -r -- "$command_text"
     local cmd_file=''
     {
+      # Gate private-script fallback on pure-ASCII base64 length (${#encoded} > 65536
+      # ~= 49 KiB UTF-8 bytes) rather than UTF-8 character count, so multibyte blocks
+      # below 65,536 chars never exceed Linux MAX_ARG_STRLEN (128 KiB) on execve -c.
       case "$language" in
         shell|zsh) builtin eval -- "$command_text" </dev/tty ;;
         bash)
-          if (( ${#command_text} > 65536 )); then
+          if (( ${#encoded} > 65536 )); then
             cmd_file="${_lens_operator_drawer_path:h}/run-${run}.sh"
             (builtin umask 077 && builtin print -rn -- "$command_text" >| "$cmd_file") &&
               /usr/bin/bash --noprofile --norc "$cmd_file" </dev/tty
@@ -129,7 +132,7 @@ function _lens_operator_drawer_install() {
           fi
           ;;
         sh)
-          if (( ${#command_text} > 65536 )); then
+          if (( ${#encoded} > 65536 )); then
             cmd_file="${_lens_operator_drawer_path:h}/run-${run}.sh"
             (builtin umask 077 && builtin print -rn -- "$command_text" >| "$cmd_file") &&
               /bin/sh "$cmd_file" </dev/tty

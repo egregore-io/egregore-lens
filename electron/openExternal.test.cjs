@@ -1,4 +1,6 @@
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
 const { openExternalWebUrl, openExternalPath } = require("./openExternal.cjs");
@@ -55,17 +57,71 @@ test("openExternalWebUrl logs and rethrows real shell.openExternal errors", asyn
 });
 
 test("openExternalPath opens local files via shell.openPath across Linux, macOS, and Windows and logs success", async () => {
+  const sampleFor = {
+    linux: { input: "/tmp/2026-12-06-bob-night.md", expected: "/tmp/2026-12-06-bob-night.md" },
+    darwin: { input: "/tmp/2026-12-06-bob-night.md", expected: "/tmp/2026-12-06-bob-night.md" },
+    win32: { input: "C:\\Users\\operator\\2026-12-06-bob-night.md", expected: "C:\\Users\\operator\\2026-12-06-bob-night.md" },
+  };
   for (const platform of ["linux", "darwin", "win32"]) {
     const opened = [];
     const logs = [];
     const shell = { openPath: async (target) => { opened.push(target); return ""; } };
     const log = (line, isError) => logs.push({ line, isError });
+    const sample = sampleFor[platform];
 
-    const res = await openExternalPath("/tmp/2026-12-06-bob-night.md", shell, { platform, log });
-    assert.deepEqual(res, { ok: true, path: path.resolve("/tmp/2026-12-06-bob-night.md") });
-    assert.deepEqual(opened, [path.resolve("/tmp/2026-12-06-bob-night.md")]);
+    const res = await openExternalPath(sample.input, shell, {
+      platform,
+      realpathSync: (p) => p,
+      log,
+    });
+    assert.deepEqual(res, { ok: true, path: sample.expected });
+    assert.deepEqual(opened, [sample.expected]);
     assert.ok(logs.some((entry) => !entry.isError && new RegExp(`\\[lens:open-path\\] opened \\(${platform}\\)`).test(entry.line)));
   }
+});
+
+test("openExternalPath resolves symlink/.. against the filesystem for raw, file:// URL, and ~/ paths without hitting lexical decoys (R4)", async (t) => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "lens-openpath-r4-")));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  const repoDir = path.join(root, "repo");
+  const outsideDir = path.join(root, "outside");
+  const outsideSubdir = path.join(outsideDir, "subdir");
+  fs.mkdirSync(repoDir, { recursive: true });
+  fs.mkdirSync(outsideSubdir, { recursive: true });
+
+  const decoy = path.join(repoDir, "report.md");
+  const intended = path.join(outsideDir, "report.md");
+  const intendedSpaced = path.join(outsideDir, "my report.md");
+  fs.writeFileSync(decoy, "DECOY", "utf8");
+  fs.writeFileSync(intended, "INTENDED", "utf8");
+  fs.writeFileSync(intendedSpaced, "INTENDED SPACED", "utf8");
+  fs.symlinkSync(outsideSubdir, path.join(repoDir, "link"));
+
+  const opened = [];
+  const shell = { openPath: async (target) => { opened.push(target); return ""; } };
+  const log = () => {};
+
+  const rawPath = `${repoDir}/link/../report.md`;
+  const fileUrl = `file://${repoDir}/link/../report.md`;
+  const spacedFileUrl = `file://${repoDir}/link/../my%20report.md`;
+  const tildePath = "~/link/../report.md";
+
+  const r1 = await openExternalPath(rawPath, shell, { platform: "linux", log });
+  const r2 = await openExternalPath(fileUrl, shell, { platform: "linux", log });
+  const r3 = await openExternalPath(spacedFileUrl, shell, { platform: "linux", log });
+  const r4 = await openExternalPath(tildePath, shell, {
+    platform: "linux",
+    homedir: () => repoDir,
+    log,
+  });
+
+  assert.equal(r1.path, intended);
+  assert.equal(r2.path, intended);
+  assert.equal(r3.path, intendedSpaced);
+  assert.equal(r4.path, intended);
+  assert.deepEqual(opened, [intended, intended, intendedSpaced, intended]);
+  assert.ok(!opened.includes(decoy), "decoy file must never be opened");
 });
 
 test("openExternalPath on Linux settles cleanly when shell.openPath stays pending while a foreground app runs, and still logs late errors", async () => {
@@ -103,12 +159,17 @@ test("openExternalPath expands ~/ paths and file:// URLs, refuses web schemes, a
   await openExternalPath("~/notes/readme.md", shell, {
     platform: "linux",
     homedir: () => "/home/operator",
+    realpathSync: (p) => p,
     log,
   });
-  await openExternalPath("file:///tmp/from-url.md", shell, { platform: "linux", log });
+  await openExternalPath("file:///tmp/from-url.md", shell, {
+    platform: "linux",
+    realpathSync: (p) => p,
+    log,
+  });
   assert.deepEqual(opened, [
-    path.resolve("/home/operator/notes/readme.md"),
-    path.resolve("/tmp/from-url.md"),
+    "/home/operator/notes/readme.md",
+    "/tmp/from-url.md",
   ]);
 
   for (const bad of ["", "https://example.com", "http://localhost:3000", "javascript:alert(1)"]) {
@@ -116,7 +177,7 @@ test("openExternalPath expands ~/ paths and file:// URLs, refuses web schemes, a
   }
 
   await assert.rejects(
-    openExternalPath("/tmp/missing.md", shell, { platform: "linux", log }),
+    openExternalPath("/tmp/missing.md", shell, { platform: "linux", realpathSync: (p) => p, log }),
     /No application knows how to open this file/,
   );
   assert.ok(logs.some((entry) => entry.isError && /No application knows how to open this file/.test(entry.line)));

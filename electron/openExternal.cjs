@@ -1,3 +1,4 @@
+const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { fileURLToPath } = require("node:url");
@@ -5,6 +6,92 @@ const { fileURLToPath } = require("node:url");
 function defaultLog(line, isError = false) {
   if (isError) console.error(line);
   else console.log(line);
+}
+
+/**
+ * Decode a `file://` URL to a local filesystem path WITHOUT letting `new URL()`
+ * lexically collapse `..` segments before filesystem symlink resolution (R4).
+ */
+function rawFileUrlToPath(raw, platform) {
+  const match = /^file:\/\/([^/?#]*)(\/[^?#]*)(?:[?#].*)?$/i.exec(raw);
+  if (!match) {
+    return fileURLToPath(new URL(raw));
+  }
+  const host = match[1];
+  const rawPathname = match[2];
+  if (host && host.toLowerCase() !== "localhost") {
+    if (platform === "win32") {
+      return `\\\\${host}${decodeURIComponent(rawPathname).replace(/\//g, "\\")}`;
+    }
+    throw new Error(`Refusing remote file:// host: ${host}`);
+  }
+  const decoded = rawPathname
+    .split("/")
+    .map((segment) => {
+      const text = decodeURIComponent(segment);
+      if (text.includes("/") || (platform === "win32" && text.includes("\\"))) {
+        throw new Error("Refusing encoded path separator inside file:// URL.");
+      }
+      return text;
+    })
+    .join("/");
+  if (platform === "win32" && /^\/[a-zA-Z]:/.test(decoded)) {
+    return decoded.slice(1).replace(/\//g, "\\");
+  }
+  return decoded;
+}
+
+/**
+ * Filesystem-aware canonicalization (matching Python `Path.resolve(strict=False)`):
+ * walks path segments and resolves existing symlinks BEFORE collapsing `..`,
+ * so `/repo/link/../report.md` (where `link -> /outside/subdir`) resolves to
+ * `/outside/report.md` rather than lexically collapsing to `/repo/report.md`.
+ */
+function resolveFilesystemPath(
+  target,
+  {
+    platform = process.platform,
+    cwd = () => process.cwd(),
+    realpathSync = fs.realpathSync,
+  } = {},
+) {
+  const pathOps = platform === "win32" ? path.win32 : path.posix;
+  const normalizedInput = platform === "win32" ? target.replace(/\//g, "\\") : target;
+  const parsed = pathOps.parse(normalizedInput);
+  let current;
+  let remainder;
+  if (parsed.root) {
+    current = parsed.root;
+    remainder = normalizedInput.slice(parsed.root.length);
+  } else {
+    const base = cwd();
+    try {
+      current = realpathSync(base);
+    } catch {
+      current = pathOps.resolve(base);
+    }
+    remainder = normalizedInput;
+  }
+  const segments = remainder.split(platform === "win32" ? /[\\/]+/ : /\/+/);
+  for (const segment of segments) {
+    if (!segment || segment === ".") continue;
+    if (segment === "..") {
+      try {
+        current = realpathSync(current);
+      } catch {
+        // Non-existent prefix: step up lexically.
+      }
+      current = pathOps.dirname(current);
+      continue;
+    }
+    const candidate = pathOps.join(current, segment);
+    try {
+      current = realpathSync(candidate);
+    } catch {
+      current = candidate;
+    }
+  }
+  return current;
 }
 
 /**
@@ -59,6 +146,8 @@ async function openExternalPath(
   {
     platform = process.platform,
     homedir = () => os.homedir(),
+    cwd = () => process.cwd(),
+    realpathSync = fs.realpathSync,
     log = defaultLog,
     linuxSettleMs = 750,
   } = {},
@@ -71,24 +160,25 @@ async function openExternalPath(
   }
   let target = raw;
   if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(raw) && !/^[a-zA-Z]:[\\/]/.test(raw)) {
-    let parsed;
-    try {
-      parsed = new URL(raw);
-    } catch (error) {
-      const message = `Refusing to open invalid path externally: ${raw.slice(0, 120)}`;
-      log(`[lens:open-path] refused (${platform}) ${message}`, true);
-      throw new Error(message, { cause: error });
-    }
-    if (parsed.protocol !== "file:") {
-      const message = `Refusing to open non-file URL via openPath: ${parsed.protocol}`;
+    const schemeMatch = /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(raw);
+    const scheme = schemeMatch ? `${schemeMatch[1].toLowerCase()}:` : "";
+    if (scheme !== "file:") {
+      const message = `Refusing to open non-file URL via openPath: ${scheme}`;
       log(`[lens:open-path] refused (${platform}) ${message}`, true);
       throw new Error(message);
     }
-    target = fileURLToPath(parsed);
+    try {
+      target = rawFileUrlToPath(raw, platform);
+    } catch (error) {
+      const message = `Refusing to open invalid file URL externally: ${raw.slice(0, 120)}`;
+      log(`[lens:open-path] refused (${platform}) ${message}`, true);
+      throw new Error(message, { cause: error });
+    }
   } else if (raw === "~" || raw.startsWith("~/") || raw.startsWith("~\\")) {
-    target = path.join(homedir(), raw.slice(1));
+    const home = homedir().replace(/[\\/]+$/, "");
+    target = raw === "~" ? home : `${home}${raw.slice(1)}`;
   }
-  const resolved = path.resolve(target);
+  const resolved = resolveFilesystemPath(target, { platform, cwd, realpathSync });
   if (!shell || typeof shell.openPath !== "function") {
     const message = "Electron shell.openPath is unavailable.";
     log(`[lens:open-path] failed (${platform}) ${resolved}: ${message}`, true);

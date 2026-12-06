@@ -284,12 +284,22 @@
     background: color-mix(in srgb, var(--lens-text-primary) 6%, transparent);
   }
 
+  .markdown-body .lens-chat-code__run-anchor {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    margin-left: auto;
+  }
+
+  .markdown-body .lens-chat-code__run-anchor + .lens-chat-code__copy {
+    margin-left: 0.35rem;
+  }
+
   .markdown-body .lens-chat-code__run-warning {
     display: inline-flex;
     align-items: center;
     flex-wrap: wrap;
     gap: 0.35rem;
-    margin-left: auto;
     font-size: var(--lens-text-micro);
     color: var(--lens-warning-text, var(--lens-text-primary));
   }

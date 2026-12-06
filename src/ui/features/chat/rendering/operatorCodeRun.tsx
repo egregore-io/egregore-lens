@@ -70,9 +70,9 @@ const LENS_SELF_STOP_PATTERNS: readonly RegExp[] = [
   /\bkill\b[^\n;&|]*(?:\$PPID|\$\{PPID\}|\$\(\s*pgrep[^\n)]*(?:lens|electron)|`\s*pgrep[^`]*(?:lens|electron))/i,
 ];
 
-/** Return a human warning if the command appears to stop, kill, or restart Lens itself. */
+/** Return a human warning if a canonical shell command appears to stop, kill, or restart Lens itself. */
 export function detectLensSelfStopCommand(command: string): string | null {
-  const executable = stripBangShellPrefix(command)
+  const executable = command
     .split(/\r?\n/)
     .filter((line) => {
       const trimmed = line.trim();
@@ -217,7 +217,6 @@ export async function runOperatorCodeBlock({
 }) {
   let phase: "prepare" | "run" = "prepare";
   let handedOff = false;
-  const preparedCommand = stripBangShellPrefix(command);
   try {
     if (!isCurrent() || !layout.getState) return;
     const drawer = await prepareOperatorSessionShellDrawer({
@@ -254,7 +253,7 @@ export async function runOperatorCodeBlock({
       if (attachId) {
         firstAttachId = attachId;
         phase = "run";
-        outcome = await run({ command: preparedCommand, language, endpointId: drawer.endpointId, attachId });
+        outcome = await run({ command, language, endpointId: drawer.endpointId, attachId });
         if (outcome.status !== "starting") break;
       }
       await new Promise<void>((resolve) => setTimeout(resolve, 30));
@@ -304,11 +303,14 @@ export function OperatorCodeRunButton({
   const bridge = typeof window === "undefined" ? undefined : window.lensElectron;
   const [pending, setPending] = useState(false);
   const [confirmingSelfStop, setConfirmingSelfStop] = useState(false);
+  const anchorRef = useRef<HTMLSpanElement | null>(null);
   const busy = useRef(false);
   const mounted = useRef(false);
   const currentVisit = useRef<object | null>(null);
-  const preparedCommand = useMemo(() => stripBangShellPrefix(command), [command]);
-  const selfStopWarning = useMemo(() => detectLensSelfStopCommand(preparedCommand), [preparedCommand]);
+  // Single canonical normalization boundary: strip at most one leading `! ` per line
+  // from the authored fence text, then inspect and dispatch those exact bytes.
+  const canonicalCommand = useMemo(() => stripBangShellPrefix(command), [command]);
+  const selfStopWarning = useMemo(() => detectLensSelfStopCommand(canonicalCommand), [canonicalCommand]);
   useLayoutEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; };
@@ -327,13 +329,22 @@ export function OperatorCodeRunButton({
   const execute = async (event: MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();
     const button = event.currentTarget;
+    const anchor = anchorRef.current;
     const visit = currentVisit.current;
-    if (!event.nativeEvent.isTrusted || !visit || !button.isConnected || busy.current) return;
-    const sourceIsCurrent = () => currentVisit.current === visit && button.isConnected &&
+    if (
+      !event.nativeEvent.isTrusted ||
+      !visit ||
+      !button.isConnected ||
+      !anchor?.isConnected ||
+      busy.current
+    ) return;
+    // Close over the persistent mounted anchor (not the transient Run-anyway button)
+    // so dismissing the confirmation banner does not cancel an approved execution.
+    const sourceIsCurrent = () => currentVisit.current === visit && anchor.isConnected &&
       chatSourceIsCurrent(transcript);
     if (!sourceIsCurrent()) return;
     setConfirmingSelfStop(false);
-    const focus = captureOperatorShellFocus(button.ownerDocument);
+    const focus = captureOperatorShellFocus(anchor.ownerDocument);
     const selection = selectChatShell(layout, transcript);
     if (!selection) { focus.cancel(); return; }
     busy.current = true;
@@ -342,7 +353,7 @@ export function OperatorCodeRunButton({
       const folder = startupFolder(transcript, cwd);
       await runOperatorCodeBlock({
         layout,
-        command: preparedCommand,
+        command: canonicalCommand,
         language,
         cwd: folder,
         sessionKey: transcript.sessionKey,
@@ -361,7 +372,13 @@ export function OperatorCodeRunButton({
   };
   const onRunClick = (event: MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();
-    if (!event.nativeEvent.isTrusted || !currentVisit.current || !event.currentTarget.isConnected || busy.current) return;
+    if (
+      !event.nativeEvent.isTrusted ||
+      !currentVisit.current ||
+      !event.currentTarget.isConnected ||
+      !anchorRef.current?.isConnected ||
+      busy.current
+    ) return;
     if (selfStopWarning && !confirmingSelfStop) {
       setConfirmingSelfStop(true);
       return;
@@ -370,7 +387,7 @@ export function OperatorCodeRunButton({
   };
 
   return (
-    <>
+    <span ref={anchorRef} className="lens-chat-code__run-anchor">
       {confirmingSelfStop && selfStopWarning ? (
         <span
           className="lens-chat-code__run-warning"
@@ -424,6 +441,6 @@ export function OperatorCodeRunButton({
           Retry folder lookup
         </button>
       )}
-    </>
+    </span>
   );
 }

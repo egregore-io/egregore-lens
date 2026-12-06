@@ -622,6 +622,88 @@ test("the production controller streams a ~10 KB multi-line block in chunks over
   assert.deepEqual(await submitted, { status: "submitted" });
 });
 
+test("real managed Zsh executes oversized ASCII (>64 KiB) and multibyte UTF-8 (<65536 chars, >128 KiB) blocks in both bash and sh and cleans private scripts (R3)", {
+  timeout: 20_000,
+  skip: !fs.existsSync("/usr/bin/zsh"),
+}, async (t) => {
+  const { spawn } = require("node:child_process");
+  const { createOperatorDrawerControl } = require("./operatorDrawerControl.cjs");
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "lens-zsh-r3-"));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const outFile = path.join(tmpDir, "out.txt");
+  const control = createOperatorDrawerControl({
+    env: {
+      HOME: os.homedir(),
+      PATH: "/usr/local/bin:/usr/bin:/bin",
+      LANG: "en_US.UTF-8",
+      LC_ALL: "en_US.UTF-8",
+      TERM: "xterm-256color",
+    },
+  });
+  t.after(() => control.close());
+  const zdotdir = control.env.ZDOTDIR;
+
+  const ptyChild = spawn("python3", ["-c", `
+import os, pty, select
+pid, fd = pty.fork()
+if pid == 0:
+    os.execv("/usr/bin/zsh", ["/usr/bin/zsh", "-i"])
+os.set_blocking(fd, False)
+while True:
+    r, _, _ = select.select([fd], [], [], 0.2)
+    if fd in r:
+        try:
+            if not os.read(fd, 65536):
+                break
+        except OSError:
+            break
+    if os.waitpid(pid, os.WNOHANG)[0]:
+        break
+`], { cwd: tmpDir, env: control.env, stdio: "ignore" });
+  t.after(() => { try { ptyChild.kill("SIGKILL"); } catch {} });
+
+  async function waitReady(timeoutMs = 8000) {
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+      const prompt = control.ready();
+      if (prompt) return prompt;
+      await new Promise((r) => setTimeout(r, 30));
+    }
+    throw new Error(`Timed out waiting for zsh READY (state=${control.state()})`);
+  }
+
+  for (const dialect of ["bash", "sh"]) {
+    // (a) Large ASCII block above the private-script byte threshold (> 64 KiB)
+    const pAscii = await waitReady();
+    const asciiComment = "# " + "A".repeat(72_000);
+    const asciiCmd = `${asciiComment}\nprintf 'ascii-%s-ok\\n' ${dialect} > ${outFile}`;
+    assert.ok(Buffer.byteLength(asciiCmd, "utf8") > 70_000);
+    assert.equal(await control.submit(pAscii, dialect, asciiCmd), "submitted");
+    await waitReady();
+    assert.equal(fs.readFileSync(outFile, "utf8").trim(), `ascii-${dialect}-ok`);
+    assert.deepEqual(
+      fs.readdirSync(zdotdir).filter((name) => name.startsWith("run-")),
+      [],
+      `private script must be cleaned up after ${dialect} ASCII run`,
+    );
+
+    // (b) Multibyte UTF-8 block: < 65,536 chars (~45,050 CJK chars) but > 128 KiB UTF-8 bytes (> MAX_ARG_STRLEN)
+    const pUtf8 = await waitReady();
+    const cjkPayload = "漢".repeat(45_000);
+    const utf8Cmd = `: '${cjkPayload}'\nprintf 'utf8-%s-ok\\n' ${dialect} > ${outFile}`;
+    assert.ok(utf8Cmd.length < 65_536, `char length must stay below 65536 (got ${utf8Cmd.length})`);
+    assert.ok(Buffer.byteLength(utf8Cmd, "utf8") > 135_000, `byte length must exceed 128 KiB MAX_ARG_STRLEN`);
+    assert.equal(await control.submit(pUtf8, dialect, utf8Cmd), "submitted");
+    await waitReady();
+    assert.equal(fs.readFileSync(outFile, "utf8").trim(), `utf8-${dialect}-ok`);
+    assert.deepEqual(
+      fs.readdirSync(zdotdir).filter((name) => name.startsWith("run-")),
+      [],
+      `private script must be cleaned up after ${dialect} UTF-8 run`,
+    );
+  }
+});
+
 test("the production controller submits over the exact prompt socket only", { timeout: 4000 }, async (t) => {
   const { once } = require("node:events");
   const { createConnection } = require("node:net");

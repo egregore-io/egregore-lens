@@ -1299,6 +1299,7 @@ class RelinkProjectRuntimeLinkArgs(BaseModel):
     link_id: str
     expected_target_id: str
     new_target_id: str
+    expected_manager_revision: int | None = None
 
 
 class RelinkProjectRuntimeLinkResult(BaseModel):

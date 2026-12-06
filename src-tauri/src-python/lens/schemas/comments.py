@@ -526,6 +526,10 @@ class CommentEntryAdmitArgs(BaseModel):
     recipients: list[CommentEntryAdmitRecipient] = Field(default_factory=list, max_length=32)
     direct_recipients: list[CommentDirectRecipient] = Field(default_factory=list, max_length=32, exclude=True)
     file_owner: CommentFileOwnerEndpoint | None = Field(default=None, exclude=True)
+    #: Expected stored file-owner endpoint & label captured before healing (L3 CAS).
+    #: Required whenever ``file_owner`` differs from the currently stored owner.
+    expected_file_owner: CommentFileOwnerEndpoint | None = Field(default=None, exclude=True)
+    expected_file_owner_label: str | None = Field(default=None, exclude=True)
     #: Optional precondition for a NEW admission (a frozen admission's replay
     #: ignores it): the membership the send was decided on. A precondition,
     #: not part of the admission request: never dumped.
@@ -540,6 +544,8 @@ class CommentEntryAdmitArgs(BaseModel):
     @model_validator(mode="after")
     def _one_audience(self) -> CommentEntryAdmitArgs:
         if self.file_owner is None:
+            if self.expected_file_owner is not None or self.expected_file_owner_label is not None:
+                raise ValueError("expected_file_owner is only valid for file-owner admission")
             total = len(self.recipients) + len(self.direct_recipients)
             if total < 1:
                 raise ValueError("comment admission needs at least one recipient")
@@ -602,6 +608,35 @@ class CommentEntryResetDeliveryArgs(BaseModel):
 class CommentEntryResetDeliveryResult(BaseModel):
     entry_id: str
     cleared: bool
+
+
+class CommentEntryRetargetRecipientArgs(BaseModel):
+    """``comments.entry_retarget_recipient``: atomically replace ONE non-accepted
+    snapshot on an admitted comment while preserving every other recipient's
+    frozen snapshot, receipts, claims, and retry state (L4 / L5)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    entry_id: str
+    snapshot_id: str
+    recipient: CommentEntryAdmitRecipient | None = None
+    direct_recipient: CommentDirectRecipient | None = Field(default=None, exclude=True)
+    expected_membership: CommentExpectedMembership | None = Field(default=None, exclude=True)
+    expected_links: list[CommentExpectedLink] | None = Field(default=None, exclude=True, max_length=32)
+    allow_unknown: bool = False
+
+    @model_validator(mode="after")
+    def _exactly_one_replacement(self) -> CommentEntryRetargetRecipientArgs:
+        if (self.recipient is None) == (self.direct_recipient is None):
+            raise ValueError("retarget requires exactly one linked recipient or one direct_recipient")
+        return self
+
+
+class CommentEntryRetargetRecipientResult(BaseModel):
+    entry_id: str
+    entry_ref: str
+    replaced_snapshot_id: str
+    recipient: CommentDeliveryRecipient
 
 
 class CommentFileObserveArgs(BaseModel):

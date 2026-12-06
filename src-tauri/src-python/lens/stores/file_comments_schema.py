@@ -196,6 +196,24 @@ FILE_COMMENT_OBJECTS: tuple[tuple[str, str, str], ...] = (
         END
         """,
     ),
+    (
+        "table",
+        "comment_superseded_snapshots",
+        """
+        CREATE TABLE IF NOT EXISTS comment_superseded_snapshots (
+            entry_recipient_id TEXT NOT NULL PRIMARY KEY,
+            entry_id TEXT NOT NULL,
+            dispatch_key TEXT NOT NULL,
+            superseded_at REAL NOT NULL
+        )
+        """,
+    ),
+    (
+        "index",
+        "idx_comment_superseded_snapshots_entry",
+        "CREATE INDEX IF NOT EXISTS idx_comment_superseded_snapshots_entry "
+        "ON comment_superseded_snapshots (entry_id)",
+    ),
 )
 
 

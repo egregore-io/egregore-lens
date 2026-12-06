@@ -1,6 +1,7 @@
 """Freeze local comments for ordinary provider delivery and file enveloped replies."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import time
@@ -39,6 +40,8 @@ from lens.schemas import (
     CommentEntryRecipient,
     CommentEntryResetDeliveryArgs,
     CommentEntryResetDeliveryResult,
+    CommentEntryRetargetRecipientArgs,
+    CommentEntryRetargetRecipientResult,
     CommentFileOwnerEndpoint,
     CommentReceipt,
     CommentReceiptArgs,
@@ -66,7 +69,12 @@ def host_admission_authority() -> Any:
 
 
 def _file_owner_admission(
-    conn: Any, entry_id: str, endpoint: CommentFileOwnerEndpoint,
+    conn: Any,
+    entry_id: str,
+    endpoint: CommentFileOwnerEndpoint,
+    *,
+    expected_owner: CommentFileOwnerEndpoint | None = None,
+    expected_label: str | None = None,
 ) -> tuple[CommentAdmissionArgs, tuple[str, str, str, str]]:
     """Resolve an ordinary file comment's explicit standalone owner.
 
@@ -110,6 +118,9 @@ def _file_owner_admission(
         healed_local = (
             owner is not None
             and owner.direct is not None
+            and expected_owner is not None
+            and owner.direct == expected_owner
+            and (expected_label is None or owner.label == expected_label)
             and owner.direct.node is None
             and endpoint.node is None
             and owner.direct.provider_id == endpoint.provider_id
@@ -118,10 +129,16 @@ def _file_owner_admission(
         if owner is None or (owner.direct != endpoint and not healed_local):
             raise RuntimeError("The assigned file owner changed; choose the owner again before sending.")
         if healed_local and owner.direct != endpoint:
-            conn.execute(
-                "UPDATE file_owners SET recipient_target_id = ?, updated_at = ? WHERE path = ?",
-                (_owner_target_key(endpoint), time.time(), path),
+            cur = conn.execute(
+                """
+                UPDATE file_owners
+                SET recipient_target_id = ?, updated_at = ?
+                WHERE path = ? AND recipient_target_id = ? AND owner_label = ?
+                """,
+                (_owner_target_key(endpoint), time.time(), path, _owner_target_key(expected_owner), owner.label),
             )
+            if cur.rowcount != 1:
+                raise RuntimeError("The assigned file owner changed; choose the owner again before sending.")
         label = owner.label
         existing = conn.execute(
             """
@@ -157,9 +174,10 @@ def _recipient_previously_accepted_on_thread(
     conn: Any,
     thread_id: str,
     current_entry_id: str,
+    current_number: int,
     snapshot: CommentEntryRecipient,
 ) -> bool:
-    """True when this recipient already received an accepted comment on this thread (T-979)."""
+    """True when this recipient already received an accepted preceding comment on this thread (T-979 / L6)."""
     recipient = snapshot.recipient
     row = conn.execute(
         """
@@ -169,6 +187,7 @@ def _recipient_previously_accepted_on_thread(
         JOIN comment_entry_receipts r ON r.entry_recipient_id = s.id
         WHERE e.thread_id = ?
           AND e.id <> ?
+          AND e.number < ?
           AND r.state = 'accepted_by_bus'
           AND (
             (s.project_id = ? AND s.kind = ? AND s.source = ? AND s.target_id = ?)
@@ -179,6 +198,7 @@ def _recipient_previously_accepted_on_thread(
         (
             thread_id,
             current_entry_id,
+            current_number,
             recipient.project_id,
             recipient.kind,
             recipient.source,
@@ -291,12 +311,28 @@ async def comment_entry_admit_impl(body: CommentEntryAdmitArgs, app_handle: "App
         entry_id=body.entry_id.strip(), recipients=[r.model_dump() for r in body.recipients],
     )
     endpoint = normalize_file_owner_endpoint(body.file_owner) if body.file_owner is not None else None
+    expected_owner = (
+        normalize_file_owner_endpoint(body.expected_file_owner)
+        if body.expected_file_owner is not None
+        else None
+    )
+    expected_label = (
+        single_line_text(body.expected_file_owner_label, "expected file owner label", max_len=120, required=True)
+        if body.expected_file_owner_label is not None
+        else None
+    )
     authority = host_admission_authority()
     with _comment_write() as conn:
         standalone = None
         direct_identities: set[tuple[str, str, str, str]] = set()
         if endpoint is not None:
-            args, standalone = _file_owner_admission(conn, args.entry_id, endpoint)
+            args, standalone = _file_owner_admission(
+                conn,
+                args.entry_id,
+                endpoint,
+                expected_owner=expected_owner,
+                expected_label=expected_label,
+            )
         elif body.direct_recipients:
             extra_direct, direct_identities = _prepare_direct_recipients(
                 conn, args.entry_id, body.direct_recipients,
@@ -352,13 +388,34 @@ async def comment_entry_admit_impl(body: CommentEntryAdmitArgs, app_handle: "App
         message_by_snapshot: dict[str, str] = {}
         if standalone is None:
             for snapshot in snapshots:
-                first_for_recipient = (
-                    number == 1
-                    or not _recipient_previously_accepted_on_thread(conn, thread.id, args.entry_id, snapshot)
-                )
-                message_by_snapshot[snapshot.id] = _entry_envelope(
-                    conn, thread, number, content, include_reply=first_for_recipient,
-                )
+                persisted = conn.execute(
+                    "SELECT message_body FROM comment_file_owner_envelopes WHERE entry_recipient_id = ?",
+                    (snapshot.id,),
+                ).fetchone()
+                if persisted is not None:
+                    message_by_snapshot[snapshot.id] = str(persisted[0])
+                elif replayed:
+                    # Legacy pre-L6 admission without a persisted envelope falls back strictly
+                    # to immutable entry number (never re-querying mutable receipts).
+                    message_by_snapshot[snapshot.id] = _entry_envelope(
+                        conn, thread, number, content, include_reply=(number == 1),
+                    )
+                else:
+                    first_for_recipient = (
+                        number == 1
+                        or not _recipient_previously_accepted_on_thread(
+                            conn, thread.id, args.entry_id, number, snapshot,
+                        )
+                    )
+                    message = _entry_envelope(
+                        conn, thread, number, content, include_reply=first_for_recipient,
+                    )
+                    conn.execute(
+                        "INSERT OR IGNORE INTO comment_file_owner_envelopes (entry_recipient_id, message_body)"
+                        " VALUES (?, ?)",
+                        (snapshot.id, message),
+                    )
+                    message_by_snapshot[snapshot.id] = message
         else:
             (snapshot,) = snapshots
             if replayed:
@@ -368,7 +425,9 @@ async def comment_entry_admit_impl(body: CommentEntryAdmitArgs, app_handle: "App
                 # candidate for batching. The anchor can move after this commit.
                 first_for_recipient = (
                     number == 1
-                    or not _recipient_previously_accepted_on_thread(conn, thread.id, args.entry_id, snapshot)
+                    or not _recipient_previously_accepted_on_thread(
+                        conn, thread.id, args.entry_id, number, snapshot,
+                    )
                 )
                 message = _entry_envelope(
                     conn, thread, number, content, include_reply=first_for_recipient,
@@ -385,11 +444,20 @@ async def comment_entry_admit_impl(body: CommentEntryAdmitArgs, app_handle: "App
         #    standalone key BEFORE returning so even a lost local receipt still
         #    blocks the file bar from re-keying this snapshot into a new batch.
         snapshot_ids = [snapshot.id for snapshot in snapshots]
-        accepted_ids = {
-            snapshot.id
-            for snapshot in snapshots
-            if snapshot.delivery is not None and snapshot.delivery.state == "accepted_by_bus"
-        }
+        accepted_ids: set[str] = set()
+        if snapshot_ids:
+            marks = ", ".join("?" for _ in snapshot_ids)
+            accepted_ids = {
+                str(r[0])
+                for r in conn.execute(
+                    f"""
+                    SELECT DISTINCT entry_recipient_id
+                    FROM comment_entry_receipts
+                    WHERE entry_recipient_id IN ({marks}) AND state = 'accepted_by_bus'
+                    """,
+                    snapshot_ids,
+                ).fetchall()
+            }
         if snapshot_ids:
             marks = ", ".join("?" for _ in snapshot_ids)
             claims = conn.execute(
@@ -466,16 +534,198 @@ async def comment_receipt_record_impl(body: CommentReceiptArgs, app_handle: "App
     return await record_comment_receipt(body, app_handle)
 
 
+def _snapshot_has_accepted_history(conn: Any, snapshot_id: str) -> bool:
+    return (
+        conn.execute(
+            "SELECT 1 FROM comment_entry_receipts WHERE entry_recipient_id = ? AND state = 'accepted_by_bus' LIMIT 1",
+            (snapshot_id,),
+        ).fetchone()
+        is not None
+    )
+
+
+def _entry_has_accepted_history(conn: Any, entry_id: str) -> bool:
+    return (
+        conn.execute(
+            """
+            SELECT 1 FROM comment_entry_receipts r
+            JOIN comment_entry_recipients s ON s.id = r.entry_recipient_id
+            WHERE s.entry_id = ? AND r.state = 'accepted_by_bus'
+            LIMIT 1
+            """,
+            (entry_id,),
+        ).fetchone()
+        is not None
+    )
+
+
+def _classify_snapshot_reset(
+    conn: Any,
+    snapshot: CommentEntryRecipient,
+    tables: set[str],
+    *,
+    allow_unknown: bool,
+) -> tuple[str, list[str]]:
+    """Validate whether ``snapshot`` may be retired, and return ``(mode, single_entry_batch_ids)``.
+
+    ``mode`` is ``"delete"`` only for definitely-failed snapshots with zero accepted history
+    and no unsettled batch obligation. Unsettled (no-receipt or ``unknown``) snapshots require
+    ``allow_unknown=True`` and return ``"supersede"`` so their snapshot row, receipts, and
+    dispatch claim stay intact for late receipt collection (L2).
+    """
+    if _snapshot_has_accepted_history(conn, snapshot.id):
+        raise RuntimeError(
+            "This comment was already sent and cannot be cleared or retargeted."
+        )
+    single_entry_batch_ids: list[str] = []
+    batch_unresolved = False
+    if "comment_delivery_batch_members" in tables and "comment_delivery_batches" in tables:
+        batches = conn.execute(
+            """
+            SELECT DISTINCT b.id, b.state
+            FROM comment_delivery_batches b
+            JOIN comment_delivery_batch_members m ON m.batch_id = b.id
+            WHERE m.entry_recipient_id = ?
+            """,
+            (snapshot.id,),
+        ).fetchall()
+        for batch_id_raw, batch_state_raw in batches:
+            batch_id = str(batch_id_raw)
+            batch_state = str(batch_state_raw)
+            if batch_state == "accepted_by_bus":
+                raise RuntimeError(
+                    "This comment was already sent in a batch and cannot be cleared or retargeted."
+                )
+            has_accepted_member = conn.execute(
+                """
+                SELECT 1 FROM comment_delivery_batch_members m
+                JOIN comment_entry_receipts r ON r.entry_recipient_id = m.entry_recipient_id
+                WHERE m.batch_id = ? AND r.state = 'accepted_by_bus'
+                LIMIT 1
+                """,
+                (batch_id,),
+            ).fetchone()
+            if has_accepted_member is not None:
+                raise RuntimeError(
+                    "This comment was already sent in a batch and cannot be cleared or retargeted."
+                )
+            (entry_count,) = conn.execute(
+                "SELECT COUNT(DISTINCT entry_id) FROM comment_delivery_batch_members WHERE batch_id = ?",
+                (batch_id,),
+            ).fetchone()
+            if int(entry_count) > 1:
+                raise RuntimeError(
+                    "This comment belongs to a multi-comment file delivery batch; "
+                    "clear or finish the batch together instead of resetting one comment."
+                )
+            if batch_state not in ("failed", "not_sent"):
+                if not allow_unknown:
+                    raise RuntimeError(
+                        "This comment belongs to an unsettled batch send; confirm clearing before retargeting."
+                    )
+                batch_unresolved = True
+            single_entry_batch_ids.append(batch_id)
+    latest_state = snapshot.delivery.state if snapshot.delivery is not None else None
+    if latest_state is None or latest_state == "unknown" or batch_unresolved:
+        if not allow_unknown:
+            if latest_state is None:
+                raise RuntimeError(
+                    "This comment has an unsettled delivery that may still be in flight or already sent; "
+                    "wait for it to finish or confirm clearing before retargeting."
+                )
+            raise RuntimeError(
+                "This comment may already have been sent; confirm clearing before retargeting."
+            )
+        return "supersede", single_entry_batch_ids
+    return "delete", single_entry_batch_ids
+
+
+def _retire_snapshot(
+    conn: Any,
+    entry_id: str,
+    snapshot: CommentEntryRecipient,
+    mode: str,
+    single_entry_batch_ids: list[str],
+    tables: set[str],
+    now: float,
+) -> list[str]:
+    """Retire one validated snapshot, either deleting definite failures or superseding unsettled ones."""
+    revoked = threads.capabilities().revoke_issued(
+        conn, "entry_recipient_id = ?", (snapshot.id,), "cancelled",
+    )
+    if mode == "supersede":
+        if snapshot.delivery is None:
+            (last_num,) = conn.execute(
+                "SELECT MAX(number) FROM comment_entry_receipts WHERE entry_recipient_id = ?",
+                (snapshot.id,),
+            ).fetchone()
+            conn.execute(
+                f"INSERT INTO comment_entry_receipts ({threads._RECEIPT_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    uuid.uuid4().hex,
+                    snapshot.id,
+                    int(last_num or 0) + 1,
+                    "unknown",
+                    None,
+                    None,
+                    "Reset confirmed while delivery was unsettled; late confirmation will still be recorded.",
+                    now,
+                ),
+            )
+        claim_row = (
+            conn.execute(
+                "SELECT dispatch_key FROM comment_dispatch_claims WHERE entry_recipient_id = ?",
+                (snapshot.id,),
+            ).fetchone()
+            if "comment_dispatch_claims" in tables
+            else None
+        )
+        dispatch_key = str(claim_row[0]) if claim_row is not None else f"lens-comment:{snapshot.id}"
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO comment_superseded_snapshots (
+                entry_recipient_id, entry_id, dispatch_key, superseded_at
+            )
+            VALUES (?, ?, ?, ?)
+            """,
+            (snapshot.id, entry_id, dispatch_key, now),
+        )
+        return revoked
+
+    if "comment_dispatch_claims" in tables:
+        conn.execute("DELETE FROM comment_dispatch_claims WHERE entry_recipient_id = ?", (snapshot.id,))
+    if "comment_file_owner_envelopes" in tables:
+        conn.execute("DELETE FROM comment_file_owner_envelopes WHERE entry_recipient_id = ?", (snapshot.id,))
+    if "comment_delivery_batch_members" in tables:
+        conn.execute("DELETE FROM comment_delivery_batch_members WHERE entry_recipient_id = ?", (snapshot.id,))
+    for batch_id in single_entry_batch_ids:
+        remaining = conn.execute(
+            "SELECT 1 FROM comment_delivery_batch_members WHERE batch_id = ? LIMIT 1",
+            (batch_id,),
+        ).fetchone()
+        if remaining is None:
+            conn.execute(
+                "DELETE FROM comment_delivery_batches WHERE id = ? AND state <> 'accepted_by_bus'",
+                (batch_id,),
+            )
+    conn.execute("DELETE FROM comment_entry_receipts WHERE entry_recipient_id = ?", (snapshot.id,))
+    conn.execute("DELETE FROM comment_entry_recipients WHERE id = ?", (snapshot.id,))
+    return revoked
+
+
 async def comment_entry_reset_delivery_impl(
     body: CommentEntryResetDeliveryArgs, app_handle: "AppHandle",
 ) -> CommentEntryResetDeliveryResult:
     """wire: comments.entry_reset_delivery
 
-    Clears a non-accepted delivery admission and its failed/stuck snapshots,
-    receipts, dispatch claims, and batch memberships so the saved comment
-    returns to clean unsent draft state and can be retargeted or cleared.
-    Refuses if any snapshot or batch was already ``accepted_by_bus``; refuses
-    ``unknown`` unless ``allow_unknown`` is explicitly set.
+    Clears a non-accepted delivery admission and its failed/stuck snapshots so
+    the saved comment can be retargeted or left as an unsent draft.
+    Refuses unconditionally if ANY historical receipt (even superseded or
+    followed by a later failed/unknown receipt) or any batch is ``accepted_by_bus``,
+    or if the comment belongs to a multi-entry batch. Refuses unsettled
+    (no-receipt or ``unknown``) snapshots unless ``allow_unknown`` is explicitly
+    set, and even then retains unsettled snapshot/claim rows via
+    ``comment_superseded_snapshots`` so late receipts still record cleanly (L2).
     """
     entry_id = entity_id(body.entry_id, "comment id")
     revoked: list[str] = []
@@ -490,84 +740,27 @@ async def comment_entry_reset_delivery_impl(
         thread = threads._require_thread(conn, str(row[0]))
         if thread.state != "open":
             raise RuntimeError(f"comment thread is closed: {thread.id}")
+        if _entry_has_accepted_history(conn, entry_id):
+            raise RuntimeError(
+                "This comment was already sent and cannot be cleared or retargeted."
+            )
         snapshots = threads._snapshots(conn, [entry_id])[entry_id]
         has_admission = conn.execute(
             "SELECT 1 FROM comment_entry_admissions WHERE entry_id = ? LIMIT 1", (entry_id,)
         ).fetchone() is not None
         if not snapshots and not has_admission:
             return CommentEntryResetDeliveryResult(entry_id=entry_id, cleared=False)
-        snapshot_ids = [snap.id for snap in snapshots]
-        for snap in snapshots:
-            state = snap.delivery.state if snap.delivery is not None else None
-            if state == "accepted_by_bus":
-                raise RuntimeError(
-                    "This comment was already sent and cannot be cleared or retargeted."
-                )
-            if state == "unknown" and not body.allow_unknown:
-                raise RuntimeError(
-                    "This comment may already have been sent; confirm clearing before retargeting."
-                )
         tables = {
             str(r[0])
             for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
         }
-        batch_ids: list[str] = []
-        if snapshot_ids and "comment_delivery_batch_members" in tables and "comment_delivery_batches" in tables:
-            marks = ", ".join("?" for _ in snapshot_ids)
-            batches = conn.execute(
-                f"""
-                SELECT DISTINCT b.id, b.state
-                FROM comment_delivery_batches b
-                JOIN comment_delivery_batch_members m ON m.batch_id = b.id
-                WHERE m.entry_recipient_id IN ({marks})
-                """,
-                snapshot_ids,
-            ).fetchall()
-            for batch_id, batch_state in batches:
-                if str(batch_state) == "accepted_by_bus":
-                    raise RuntimeError(
-                        "This comment was already sent in a batch and cannot be cleared or retargeted."
-                    )
-                if str(batch_state) == "unknown" and not body.allow_unknown:
-                    raise RuntimeError(
-                        "This comment belongs to an unconfirmed batch send; confirm clearing before retargeting."
-                    )
-                batch_ids.append(str(batch_id))
-        if snapshot_ids:
-            marks = ", ".join("?" for _ in snapshot_ids)
-            revoked = threads.capabilities().revoke_issued(
-                conn, f"entry_recipient_id IN ({marks})", tuple(snapshot_ids), "cancelled",
-            )
-            if "comment_dispatch_claims" in tables:
-                conn.execute(
-                    f"DELETE FROM comment_dispatch_claims WHERE entry_recipient_id IN ({marks})",
-                    snapshot_ids,
-                )
-            if "comment_file_owner_envelopes" in tables:
-                conn.execute(
-                    f"DELETE FROM comment_file_owner_envelopes WHERE entry_recipient_id IN ({marks})",
-                    snapshot_ids,
-                )
-            if "comment_delivery_batch_members" in tables:
-                conn.execute(
-                    f"DELETE FROM comment_delivery_batch_members WHERE entry_recipient_id IN ({marks})",
-                    snapshot_ids,
-                )
-            for batch_id in batch_ids:
-                remaining = conn.execute(
-                    "SELECT 1 FROM comment_delivery_batch_members WHERE batch_id = ? LIMIT 1",
-                    (batch_id,),
-                ).fetchone()
-                if remaining is None:
-                    conn.execute(
-                        "DELETE FROM comment_delivery_batches WHERE id = ? AND state <> 'accepted_by_bus'",
-                        (batch_id,),
-                    )
-            conn.execute(
-                f"DELETE FROM comment_entry_receipts WHERE entry_recipient_id IN ({marks})",
-                snapshot_ids,
-            )
-        conn.execute("DELETE FROM comment_entry_recipients WHERE entry_id = ?", (entry_id,))
+        plan = [
+            (snap, *_classify_snapshot_reset(conn, snap, tables, allow_unknown=body.allow_unknown))
+            for snap in snapshots
+        ]
+        now = time.time()
+        for snap, mode, single_batch_ids in plan:
+            revoked.extend(_retire_snapshot(conn, entry_id, snap, mode, single_batch_ids, tables, now))
         conn.execute("DELETE FROM comment_entry_admissions WHERE entry_id = ?", (entry_id,))
         cleared = True
     if revoked:
@@ -579,6 +772,205 @@ async def comment_entry_reset_delivery_impl(
             threads._event(thread, "delivery_reset", entryId=entry_id),
         )
     return CommentEntryResetDeliveryResult(entry_id=entry_id, cleared=cleared)
+
+
+async def comment_entry_retarget_recipient_impl(
+    body: CommentEntryRetargetRecipientArgs, app_handle: "AppHandle",
+) -> CommentEntryRetargetRecipientResult:
+    """wire: comments.entry_retarget_recipient
+
+    Atomically replaces ONE non-accepted snapshot on an admitted comment while
+    preserving every other recipient's frozen snapshot, receipts, claims, and
+    retry controls, enforcing click-time membership/link CAS and L2 guards (L4/L5).
+    """
+    entry_id = entity_id(body.entry_id, "comment id")
+    snapshot_id = entity_id(body.snapshot_id, "comment recipient id")
+    authority = host_admission_authority()
+    revoked: list[str] = []
+    with _comment_write() as conn:
+        entry = conn.execute(
+            "SELECT id, thread_id, kind, metadata_json, source, number, body FROM comment_entries WHERE id = ?",
+            (entry_id,),
+        ).fetchone()
+        if entry is None:
+            raise RuntimeError(f"comment not found: {entry_id}")
+        thread = threads._require_thread(conn, str(entry[1]))
+        if thread.state != "open":
+            raise RuntimeError(f"comment thread is closed: {thread.id}")
+        threads._require_decision(conn, thread)
+        if conn.execute(
+            "SELECT 1 FROM comment_entry_admissions WHERE entry_id = ? LIMIT 1", (entry_id,)
+        ).fetchone() is None:
+            raise RuntimeError("comment has no active admission to retarget")
+        snapshots = threads._snapshots(conn, [entry_id])[entry_id]
+        target_snap = next((s for s in snapshots if s.id == snapshot_id), None)
+        if target_snap is None:
+            raise RuntimeError(f"comment recipient not found: {snapshot_id}")
+        tables = {
+            str(r[0])
+            for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
+        }
+        mode, single_batch_ids = _classify_snapshot_reset(
+            conn, target_snap, tables, allow_unknown=body.allow_unknown,
+        )
+        if body.expected_membership is not None:
+            threads.require_membership(conn, thread.id, body.expected_membership)
+
+        new_direct_identities: set[tuple[str, str, str, str]] = set()
+        if body.recipient is not None:
+            new_row_id = entity_id(body.recipient.thread_recipient_id, "thread recipient id")
+            new_label = single_line_text(body.recipient.label, "recipient label", max_len=120, required=True)
+            row = conn.execute(
+                "SELECT project_id, kind, source, target_id, removed_at FROM comment_thread_recipients"
+                " WHERE id = ? AND thread_id = ?",
+                (new_row_id, thread.id),
+            ).fetchone()
+            if row is None or row[4] is not None:
+                raise RuntimeError(f"recipient {new_row_id} is not an active recipient of this thread")
+            new_identity = tuple(str(v) for v in row[:4])
+            if body.expected_links is not None:
+                threads.require_links(conn, thread.project_id, body.expected_links, [new_identity])
+            if thread.project_id is None or new_identity[0] != thread.project_id:
+                raise RuntimeError(f"recipient {new_row_id} is not in the thread's project")
+            new_link_id = threads._current_link(conn, list(new_identity))
+            if new_link_id is None:
+                raise RuntimeError(f"recipient {new_row_id} does not match a runtime link of the thread's project")
+            new_agent_id = None
+        else:
+            assert body.direct_recipient is not None
+            extra, new_direct_identities = _prepare_direct_recipients(
+                conn, entry_id, [body.direct_recipient],
+            )
+            part = extra[0]
+            new_row_id = part.thread_recipient_id
+            new_label = part.label
+            new_agent_id = part.agent_id
+            new_identity = next(iter(new_direct_identities))
+            new_link_id = None
+
+        surviving = [s for s in snapshots if s.id != snapshot_id]
+        surviving_identities = {
+            (s.recipient.project_id, s.recipient.kind, s.recipient.source, s.recipient.target_id)
+            for s in surviving
+        }
+        if new_identity in surviving_identities:
+            raise RuntimeError("This recipient is already in the comment's delivery audience.")
+
+        # Recompute canonical v2 admission digest over [surviving..., replacement] so future
+        # full-audience replays match the updated frozen set.
+        all_defaults: list[tuple[str, str, str | None, str | None]] = []
+        all_direct_identities: set[tuple[str, str, str, str]] = set(new_direct_identities)
+        for s in surviving:
+            if s.origin == "thread" and s.thread_recipient_id is not None:
+                s_ident = (s.recipient.project_id, s.recipient.kind, s.recipient.source, s.recipient.target_id)
+                if s_ident[0] == "" and s_ident[1].startswith(DIRECT_AGENT_RECIPIENT_PREFIX):
+                    all_direct_identities.add(s_ident)
+                all_defaults.append((s.thread_recipient_id, s.label or s.recipient.target_id, s.agent_id, s.session_id))
+        all_defaults.append((new_row_id, new_label, new_agent_id, None))
+        mention_evidence = {
+            s.mention_ordinal: (s.agent_id, s.session_id)
+            for s in surviving
+            if s.origin == "mention" and s.mention_ordinal is not None
+        }
+        request, _default_parts, _mention_parts = threads._admission_request(
+            conn, entry[:5], thread, all_defaults, mention_evidence, authority,
+        )
+        if all_direct_identities:
+            request["direct_recipients"] = [list(item) for item in sorted(all_direct_identities)]
+        new_digest = "sha256:" + hashlib.sha256(threads.canonical_json(request).encode("utf-8")).hexdigest()
+
+        now = time.time()
+        revoked = _retire_snapshot(conn, entry_id, target_snap, mode, single_batch_ids, tables, now)
+
+        new_snapshot_id = uuid.uuid4().hex
+        conn.execute(
+            f"""
+            INSERT INTO comment_entry_recipients ({threads._SNAPSHOT_COLUMNS}, origin, mention_ordinal, link_id,
+                label, admission_version)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 2)
+            """,
+            (
+                new_snapshot_id, entry_id, new_row_id, *new_identity, new_agent_id,
+                None, now, "thread", None, new_link_id, new_label,
+            ),
+        )
+        existing_adm = conn.execute(
+            """
+            SELECT admission_version, store_identity_id, authority_kind,
+                   authority_account_uid, authority_ref, admitted_at_ms
+            FROM comment_entry_admissions
+            WHERE entry_id = ?
+            """,
+            (entry_id,),
+        ).fetchone()
+        if existing_adm is None:
+            raise RuntimeError("comment has no active admission to retarget")
+        conn.execute("DELETE FROM comment_entry_admissions WHERE entry_id = ?", (entry_id,))
+        conn.execute(
+            """
+            INSERT INTO comment_entry_admissions (
+                entry_id, admission_version, thread_id, store_identity_id,
+                authority_kind, authority_account_uid, authority_ref,
+                request_digest, recipient_count, admitted_at_ms
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                entry_id,
+                int(existing_adm[0]),
+                thread.id,
+                existing_adm[1],
+                existing_adm[2],
+                existing_adm[3],
+                existing_adm[4],
+                new_digest,
+                len(surviving) + 1,
+                int(existing_adm[5]),
+            ),
+        )
+        number, content = int(entry[5]), str(entry[6])
+        updated_snapshots = threads._snapshots(conn, [entry_id])[entry_id]
+        new_snap = next(s for s in updated_snapshots if s.id == new_snapshot_id)
+        first_for_recipient = (
+            number == 1
+            or not _recipient_previously_accepted_on_thread(conn, thread.id, entry_id, number, new_snap)
+        )
+        message = _entry_envelope(conn, thread, number, content, include_reply=first_for_recipient)
+        conn.execute(
+            "INSERT OR IGNORE INTO comment_file_owner_envelopes (entry_recipient_id, message_body) VALUES (?, ?)",
+            (new_snapshot_id, message),
+        )
+        conn.execute(
+            """
+            INSERT INTO comment_dispatch_claims (
+                entry_recipient_id, dispatch_key, batch_id, created_at, updated_at
+            )
+            VALUES (?, ?, NULL, ?, ?)
+            ON CONFLICT(entry_recipient_id) DO NOTHING
+            """,
+            (new_snapshot_id, f"lens-comment:{new_snapshot_id}", now, now),
+        )
+        delivery_recipient = CommentDeliveryRecipient(
+            snapshot_id=new_snap.id,
+            recipient=new_snap.recipient,
+            label=new_snap.label or new_label,
+            delivery_state=None,
+            message=message,
+        )
+        entry_ref = f"{thread.ref}#{number}"
+    if revoked:
+        threads.capabilities().tidy_credentials(revoked)
+    threads.emit_change(
+        app_handle,
+        threads._CHANGE_CHANNEL,
+        threads._event(thread, "delivery_retargeted", entryId=entry_id, recipientId=new_snapshot_id),
+    )
+    return CommentEntryRetargetRecipientResult(
+        entry_id=entry_id,
+        entry_ref=entry_ref,
+        replaced_snapshot_id=snapshot_id,
+        recipient=delivery_recipient,
+    )
 
 
 def _invalid_constant(value: str) -> None:

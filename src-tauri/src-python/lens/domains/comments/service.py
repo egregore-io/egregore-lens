@@ -24,6 +24,8 @@ from lens.schemas import (
     CommentEntryAdmitResult,
     CommentEntryResetDeliveryArgs,
     CommentEntryResetDeliveryResult,
+    CommentEntryRetargetRecipientArgs,
+    CommentEntryRetargetRecipientResult,
     CommentEntryAppendArgs,
     CommentFileChangesListArgs,
     CommentFileChangesListResult,
@@ -163,6 +165,14 @@ class CommentsService(CommandService):
         """wire: comments.entry_reset_delivery (clear/unlock a stuck non-accepted delivery)"""
         from lens.domains.comments.delivery import comment_entry_reset_delivery_impl
         return await comment_entry_reset_delivery_impl(body, app_handle)
+
+    @register_command
+    async def entry_retarget_recipient(
+        self, body: CommentEntryRetargetRecipientArgs, app_handle: "AppHandle",
+    ) -> CommentEntryRetargetRecipientResult:
+        """wire: comments.entry_retarget_recipient (atomically replace one non-accepted snapshot)"""
+        from lens.domains.comments.delivery import comment_entry_retarget_recipient_impl
+        return await comment_entry_retarget_recipient_impl(body, app_handle)
 
     @register_command
     async def file_observe(self, body: CommentFileObserveArgs, app_handle: "AppHandle") -> CommentFileObserveResult:

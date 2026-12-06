@@ -328,21 +328,50 @@ def _receipt_from_row(row: Any) -> CommentReceipt:
 _SQL_IN_CHUNK = 400
 
 
+def _has_superseded_table(conn: Any) -> bool:
+    return (
+        conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'comment_superseded_snapshots' LIMIT 1"
+        ).fetchone()
+        is not None
+    )
+
+
 def _snapshots(conn: Any, entry_ids: list[str]) -> dict[str, list[CommentEntryRecipient]]:
-    """Each comment's frozen recipient snapshot with its latest receipt."""
+    """Each comment's active frozen recipient snapshots with their latest receipt.
+
+    Snapshots explicitly superseded while unsettled stay in ``comment_entry_recipients``
+    so late receipts still record cleanly; they are hidden from the active set UNLESS
+    they later receive an ``accepted_by_bus`` receipt, in which case they surface again.
+    """
     if not entry_ids:
         return {}
+    has_sup = _has_superseded_table(conn)
     rows: list[Any] = []
     for start in range(0, len(entry_ids), _SQL_IN_CHUNK):
         chunk = entry_ids[start : start + _SQL_IN_CHUNK]
         marks = ", ".join("?" for _ in chunk)
-        rows.extend(
-            conn.execute(
-                f"SELECT {_SNAPSHOT_READ_COLUMNS} FROM comment_entry_recipients"
-                f" WHERE entry_id IN ({marks}) ORDER BY admitted_at, rowid",
-                chunk,
-            ).fetchall()
-        )
+        if has_sup:
+            rows.extend(
+                conn.execute(
+                    f"SELECT {_SNAPSHOT_READ_COLUMNS} FROM comment_entry_recipients s"
+                    f" WHERE s.entry_id IN ({marks})"
+                    " AND ("
+                    "   NOT EXISTS (SELECT 1 FROM comment_superseded_snapshots sup WHERE sup.entry_recipient_id = s.id)"
+                    "   OR EXISTS (SELECT 1 FROM comment_entry_receipts r WHERE r.entry_recipient_id = s.id AND r.state = 'accepted_by_bus')"
+                    " )"
+                    " ORDER BY s.admitted_at, s.rowid",
+                    chunk,
+                ).fetchall()
+            )
+        else:
+            rows.extend(
+                conn.execute(
+                    f"SELECT {_SNAPSHOT_READ_COLUMNS} FROM comment_entry_recipients"
+                    f" WHERE entry_id IN ({marks}) ORDER BY admitted_at, rowid",
+                    chunk,
+                ).fetchall()
+            )
     snapshot_ids = [str(row[0]) for row in rows]
     latest: dict[str, CommentReceipt] = {}
     if snapshot_ids:
@@ -1428,8 +1457,34 @@ def freeze_comment_recipients(
             )
         return thread, True
     if conn.execute(
-        "SELECT 1 FROM comment_entry_recipients WHERE entry_id = ? LIMIT 1", (entry_id,)
+        """
+        SELECT 1 FROM comment_entry_receipts r
+        JOIN comment_entry_recipients s ON s.id = r.entry_recipient_id
+        WHERE s.entry_id = ? AND r.state = 'accepted_by_bus'
+        LIMIT 1
+        """,
+        (entry_id,),
     ).fetchone() is not None:
+        raise CommentAdmissionRefused(
+            "frozen", "comment already has an accepted delivery and cannot be re-admitted"
+        )
+    if _has_superseded_table(conn):
+        has_active_historical = conn.execute(
+            """
+            SELECT 1 FROM comment_entry_recipients s
+            WHERE s.entry_id = ?
+              AND NOT EXISTS (
+                SELECT 1 FROM comment_superseded_snapshots sup WHERE sup.entry_recipient_id = s.id
+              )
+            LIMIT 1
+            """,
+            (entry_id,),
+        ).fetchone() is not None
+    else:
+        has_active_historical = conn.execute(
+            "SELECT 1 FROM comment_entry_recipients WHERE entry_id = ? LIMIT 1", (entry_id,)
+        ).fetchone() is not None
+    if has_active_historical:
         raise CommentAdmissionRefused(
             "historical", "historical recipient snapshot has no recorded admission request"
         )
@@ -1698,6 +1753,8 @@ def delete_subject_threads(conn: Any, kind: str, key: str, label: str, *, delete
     # target can never accept a reply and is never recreated.
     conn.execute(f"DELETE FROM comment_file_owner_envelopes WHERE entry_recipient_id IN ({snapshots})", (kind, key))
     conn.execute(f"DELETE FROM comment_dispatch_claims WHERE entry_recipient_id IN ({snapshots})", (kind, key))
+    if _has_superseded_table(conn):
+        conn.execute(f"DELETE FROM comment_superseded_snapshots WHERE entry_id IN ({entries})", (kind, key))
     conn.execute(f"DELETE FROM comment_delivery_batch_members WHERE entry_recipient_id IN ({snapshots})", (kind, key))
     conn.execute(
         "DELETE FROM comment_delivery_batches "

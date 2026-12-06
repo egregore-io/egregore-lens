@@ -538,3 +538,686 @@ def test_first_mention_on_later_comment_carries_reply_command_then_stays_short(
     assert p3_bob["seq"] == 2
     assert "reply" not in p3_bob
     assert "history" in p3_bob
+
+
+def test_l2_reset_guards_unreceipted_accepted_history_and_multi_entry_batch(store: dict[str, Any]) -> None:  # noqa: F811
+    from lens.domains.comments.delivery import (
+        comment_entry_admit_impl,
+        comment_entry_reset_delivery_impl,
+        comment_receipt_record_impl,
+    )
+    from lens.domains.comments.file_ownership import (
+        comment_batch_prepare_impl,
+        comment_batch_record_receipt_impl,
+        comment_file_owner_set_impl,
+        file_owner_identity,
+    )
+    from lens.domains.comments.threads import (
+        comment_entries_list_impl,
+        comment_entry_append_impl,
+        comment_recipient_add_impl,
+        comment_thread_open_impl,
+    )
+    from lens.schemas import (
+        CommentDeliveryBatchMemberInput,
+        CommentDeliveryBatchPrepareArgs,
+        CommentDeliveryBatchReceiptArgs,
+        CommentEntriesListArgs,
+        CommentEntryAdmitArgs,
+        CommentEntryAdmitRecipient,
+        CommentEntryAppendArgs,
+        CommentEntryResetDeliveryArgs,
+        CommentFileOwner,
+        CommentFileOwnerEndpoint,
+        CommentFileOwnerSetArgs,
+        CommentReceiptArgs,
+        CommentRecipientAddArgs,
+        CommentRecipientIdentity,
+        CommentThreadOpenArgs,
+    )
+
+    handle = _FakeHandle()
+    project_id, task_id, _ = _seed_project_and_task(store, with_project=True)
+    assert project_id
+    rec = CommentRecipientIdentity(
+        project_id=project_id,
+        kind="nexus-agent",
+        source="http://127.0.0.1:4100",
+        target_id="a_neon_old",
+    )
+    thread = run(
+        comment_thread_open_impl(
+            CommentThreadOpenArgs(subject={"kind": "task", "v": 1, "taskId": task_id}),
+            handle,
+        )
+    )
+    row = run(comment_recipient_add_impl(CommentRecipientAddArgs(thread_id=thread.id, recipient=rec), handle))
+
+    # 1. Held/in-flight admission (NO receipt yet) refuses reset without allow_unknown=True.
+    #    With allow_unknown=True, snapshot + claim are retained via comment_superseded_snapshots
+    #    so a late accepted_by_bus receipt STILL records cleanly, surfaces, and blocks re-admission/reset.
+    e_held = run(comment_entry_append_impl(CommentEntryAppendArgs(thread_id=thread.id, kind="note", body="held send"), handle))
+    adm_held = run(
+        comment_entry_admit_impl(
+            CommentEntryAdmitArgs(
+                entry_id=e_held.id,
+                recipients=[CommentEntryAdmitRecipient(thread_recipient_id=row.id, label="neon")],
+            ),
+            handle,
+        )
+    )
+    held_snap = adm_held.recipients[0].snapshot_id
+    with pytest.raises(RuntimeError, match="unsettled delivery"):
+        run(comment_entry_reset_delivery_impl(CommentEntryResetDeliveryArgs(entry_id=e_held.id), handle))
+
+    cleared_held = run(
+        comment_entry_reset_delivery_impl(
+            CommentEntryResetDeliveryArgs(entry_id=e_held.id, allow_unknown=True),
+            handle,
+        )
+    )
+    assert cleared_held.cleared is True
+    # Late provider confirmation for the superseded snapshot still records cleanly!
+    late_receipt = run(
+        comment_receipt_record_impl(
+            CommentReceiptArgs(
+                entry_recipient_id=held_snap,
+                state="accepted_by_bus",
+                provider_id="lens.nexus",
+                message_id="m_late_held",
+            ),
+            handle,
+        )
+    )
+    assert late_receipt.state == "accepted_by_bus"
+    # Accepted superseded snapshot surfaces in entries list and blocks further reset or re-admission.
+    listed = run(comment_entries_list_impl(CommentEntriesListArgs(thread_id=thread.id), handle))
+    e_held_view = next(e for e in listed.entries if e.id == e_held.id)
+    assert any(r.id == held_snap and r.delivery and r.delivery.state == "accepted_by_bus" for r in e_held_view.recipients)
+    with pytest.raises(RuntimeError, match="already sent"):
+        run(comment_entry_reset_delivery_impl(CommentEntryResetDeliveryArgs(entry_id=e_held.id, allow_unknown=True), handle))
+    with pytest.raises(RuntimeError, match="already has an accepted delivery"):
+        run(
+            comment_entry_admit_impl(
+                CommentEntryAdmitArgs(
+                    entry_id=e_held.id,
+                    recipients=[CommentEntryAdmitRecipient(thread_recipient_id=row.id, label="neon")],
+                ),
+                handle,
+            )
+        )
+
+    # 2. Accepted receipt followed by later failed/unknown receipt MUST still refuse reset unconditionally.
+    e_acc_then_fail = run(comment_entry_append_impl(CommentEntryAppendArgs(thread_id=thread.id, kind="note", body="accepted then failed"), handle))
+    adm_af = run(
+        comment_entry_admit_impl(
+            CommentEntryAdmitArgs(
+                entry_id=e_acc_then_fail.id,
+                recipients=[CommentEntryAdmitRecipient(thread_recipient_id=row.id, label="neon")],
+            ),
+            handle,
+        )
+    )
+    af_snap = adm_af.recipients[0].snapshot_id
+    run(
+        comment_receipt_record_impl(
+            CommentReceiptArgs(
+                entry_recipient_id=af_snap,
+                state="accepted_by_bus",
+                provider_id="lens.nexus",
+                message_id="m_acc_first",
+            ),
+            handle,
+        )
+    )
+    run(
+        comment_receipt_record_impl(
+            CommentReceiptArgs(
+                entry_recipient_id=af_snap,
+                state="failed",
+                detail="stale retry failed after acceptance",
+            ),
+            handle,
+        )
+    )
+    with pytest.raises(RuntimeError, match="already sent"):
+        run(
+            comment_entry_reset_delivery_impl(
+                CommentEntryResetDeliveryArgs(entry_id=e_acc_then_fail.id, allow_unknown=True),
+                handle,
+            )
+        )
+
+    # 3. Pending multi-entry batch refuses single-member reset; accepted batch refuses reset.
+    doc = store["tmp"] / "standalone-batch.md"
+    doc.write_text("Line 1\nLine 2\n")
+    owner = CommentFileOwnerEndpoint(
+        provider_id="lens.nexus",
+        gateway_url="http://127.0.0.1:4100",
+        agent_id="a_file_neon",
+        node=None,
+    )
+    run(comment_file_owner_set_impl(CommentFileOwnerSetArgs(path=str(doc), owner=CommentFileOwner(kind="agent", id="neon", label="neon", direct=owner)), handle))
+    from lens.domains.comments.tests.test_file_ownership import file_subject
+
+    f_thread = run(
+        comment_thread_open_impl(
+            CommentThreadOpenArgs(subject=file_subject(doc, 1, 1, "Line 1", "paragraph")),
+            handle,
+        )
+    )
+    fe1 = run(comment_entry_append_impl(CommentEntryAppendArgs(thread_id=f_thread.id, kind="note", body="note 1"), handle))
+    fe2 = run(comment_entry_append_impl(CommentEntryAppendArgs(thread_id=f_thread.id, kind="note", body="note 2"), handle))
+    a1 = run(comment_entry_admit_impl(CommentEntryAdmitArgs(entry_id=fe1.id, file_owner=owner, for_batch=True), handle))
+    a2 = run(comment_entry_admit_impl(CommentEntryAdmitArgs(entry_id=fe2.id, file_owner=owner, for_batch=True), handle))
+    owner_ident = file_owner_identity(owner)
+    batch_recipient = CommentRecipientIdentity(
+        project_id=owner_ident[0],
+        kind=owner_ident[1],
+        source=owner_ident[2],
+        target_id=owner_ident[3],
+    )
+    batch = run(
+        comment_batch_prepare_impl(
+            CommentDeliveryBatchPrepareArgs(
+                path=str(doc),
+                recipient=batch_recipient,
+                recipient_label="neon",
+                message_body="batched comments 1+2",
+                members=[
+                    CommentDeliveryBatchMemberInput(
+                        entry_recipient_id=a1.recipients[0].snapshot_id,
+                        thread_id=f_thread.id,
+                        entry_id=fe1.id,
+                    ),
+                    CommentDeliveryBatchMemberInput(
+                        entry_recipient_id=a2.recipients[0].snapshot_id,
+                        thread_id=f_thread.id,
+                        entry_id=fe2.id,
+                    ),
+                ],
+            ),
+            handle,
+        )
+    )
+    assert batch.batch.id
+    with pytest.raises(RuntimeError, match="multi-comment file delivery batch"):
+        run(comment_entry_reset_delivery_impl(CommentEntryResetDeliveryArgs(entry_id=fe1.id, allow_unknown=True), handle))
+    # Accepted batch also refuses reset unconditionally.
+    run(
+        comment_batch_record_receipt_impl(
+            CommentDeliveryBatchReceiptArgs(
+                batch_id=batch.batch.id,
+                state="accepted_by_bus",
+                provider_id="lens.nexus",
+                message_id="m_batch_ok",
+            ),
+            handle,
+        )
+    )
+    with pytest.raises(RuntimeError, match="already sent"):
+        run(comment_entry_reset_delivery_impl(CommentEntryResetDeliveryArgs(entry_id=fe1.id, allow_unknown=True), handle))
+
+
+def test_l3_file_owner_healing_enforces_expected_current_owner_cas(store: dict[str, Any]) -> None:  # noqa: F811
+    from lens.domains.comments.delivery import comment_entry_admit_impl
+    from lens.domains.comments.file_ownership import comment_file_owner_get_impl, comment_file_owner_set_impl
+    from lens.domains.comments.threads import comment_entry_append_impl, comment_thread_open_impl
+    from lens.schemas import (
+        CommentEntryAdmitArgs,
+        CommentEntryAppendArgs,
+        CommentFileOwner,
+        CommentFileOwnerEndpoint,
+        CommentFileOwnerGetArgs,
+        CommentFileOwnerSetArgs,
+        CommentThreadOpenArgs,
+    )
+
+    handle = _FakeHandle()
+    doc = store["tmp"] / "cas-owner.md"
+    doc.write_text("Hello\n")
+    neon_old = CommentFileOwnerEndpoint(
+        provider_id="lens.nexus",
+        gateway_url="http://127.0.0.1:4100",
+        agent_id="a_neon_old",
+        node=None,
+    )
+    neon_new = CommentFileOwnerEndpoint(
+        provider_id="lens.nexus",
+        gateway_url="http://127.0.0.1:4100",
+        agent_id="a_neon_new",
+        node=None,
+    )
+    bob = CommentFileOwnerEndpoint(
+        provider_id="lens.nexus",
+        gateway_url="http://127.0.0.1:4100",
+        agent_id="a_bob",
+        node=None,
+    )
+    run(comment_file_owner_set_impl(CommentFileOwnerSetArgs(path=str(doc), owner=CommentFileOwner(kind="agent", id="neon", label="neon", direct=neon_old)), handle))
+    from lens.domains.comments.tests.test_file_ownership import file_subject
+
+    thread = run(
+        comment_thread_open_impl(
+            CommentThreadOpenArgs(subject=file_subject(doc, 1, 1, "Hello", "paragraph")),
+            handle,
+        )
+    )
+    e1 = run(comment_entry_append_impl(CommentEntryAppendArgs(thread_id=thread.id, kind="note", body="for neon"), handle))
+
+    # Missing expected_file_owner refuses silent overwrite even on same Gateway.
+    with pytest.raises(RuntimeError, match="assigned file owner changed"):
+        run(comment_entry_admit_impl(CommentEntryAdmitArgs(entry_id=e1.id, file_owner=neon_new), handle))
+
+    # Reassign owner to Bob before held admission runs -> CAS refuses and leaves Bob untouched!
+    run(comment_file_owner_set_impl(CommentFileOwnerSetArgs(path=str(doc), owner=CommentFileOwner(kind="agent", id="Bob", label="Bob", direct=bob)), handle))
+    with pytest.raises(RuntimeError, match="assigned file owner changed"):
+        run(
+            comment_entry_admit_impl(
+                CommentEntryAdmitArgs(
+                    entry_id=e1.id,
+                    file_owner=neon_new,
+                    expected_file_owner=neon_old,
+                    expected_file_owner_label="neon",
+                ),
+                handle,
+            )
+        )
+    stored_after_refusal = run(comment_file_owner_get_impl(CommentFileOwnerGetArgs(path=str(doc)), handle))
+    assert stored_after_refusal.owner is not None
+    assert stored_after_refusal.owner.direct == bob
+    assert stored_after_refusal.owner.label == "Bob"
+
+    # Unchanged owner relaunch positive: restore neon_old and heal with matching CAS -> succeeds.
+    run(comment_file_owner_set_impl(CommentFileOwnerSetArgs(path=str(doc), owner=CommentFileOwner(kind="agent", id="neon", label="neon", direct=neon_old)), handle))
+    healed = run(
+        comment_entry_admit_impl(
+            CommentEntryAdmitArgs(
+                entry_id=e1.id,
+                file_owner=neon_new,
+                expected_file_owner=neon_old,
+                expected_file_owner_label="neon",
+            ),
+            handle,
+        )
+    )
+    assert len(healed.recipients) == 1
+    stored_healed = run(comment_file_owner_get_impl(CommentFileOwnerGetArgs(path=str(doc)), handle))
+    assert stored_healed.owner is not None
+    assert stored_healed.owner.direct == neon_new
+    assert stored_healed.owner.label == "neon"
+
+
+def test_l4_l5_single_recipient_retarget_preserves_other_recipients_and_enforces_cas(store: dict[str, Any]) -> None:  # noqa: F811
+    from lens.domains.comments.delivery import (
+        comment_entry_admit_impl,
+        comment_entry_retarget_recipient_impl,
+        comment_receipt_record_impl,
+    )
+    from lens.domains.comments.threads import (
+        comment_entries_list_impl,
+        comment_entry_append_impl,
+        comment_recipient_add_impl,
+        comment_recipients_list_impl,
+        comment_thread_open_impl,
+    )
+    from lens.domains.projects.crud import add_project_runtime_link_impl, relink_project_runtime_link_impl
+    from lens.schemas import (
+        AddProjectRuntimeLinkArgs,
+        CommentEntriesListArgs,
+        CommentEntryAdmitArgs,
+        CommentEntryAdmitRecipient,
+        CommentEntryAppendArgs,
+        CommentEntryRetargetRecipientArgs,
+        CommentExpectedMembership,
+        CommentReceiptArgs,
+        CommentRecipientAddArgs,
+        CommentRecipientIdentity,
+        CommentRecipientsListArgs,
+        CommentThreadOpenArgs,
+        RelinkProjectRuntimeLinkArgs,
+    )
+
+    handle = _FakeHandle()
+    project_id, task_id, neon_link_id = _seed_project_and_task(store, with_project=True)
+    assert project_id and neon_link_id
+    run(
+        add_project_runtime_link_impl(
+            AddProjectRuntimeLinkArgs(
+                project_id=project_id,
+                kind="nexus-agent",
+                source="http://127.0.0.1:4100",
+                target_id="a_bob",
+                role="peer",
+                metadata={"label": "Bob"},
+            ),
+            handle,
+        )
+    )
+    thread = run(
+        comment_thread_open_impl(
+            CommentThreadOpenArgs(subject={"kind": "task", "v": 1, "taskId": task_id}),
+            handle,
+        )
+    )
+    neon_row = run(
+        comment_recipient_add_impl(
+            CommentRecipientAddArgs(
+                thread_id=thread.id,
+                recipient=CommentRecipientIdentity(
+                    project_id=project_id,
+                    kind="nexus-agent",
+                    source="http://127.0.0.1:4100",
+                    target_id="a_neon_old",
+                ),
+            ),
+            handle,
+        )
+    )
+    bob_row = run(
+        comment_recipient_add_impl(
+            CommentRecipientAddArgs(
+                thread_id=thread.id,
+                recipient=CommentRecipientIdentity(
+                    project_id=project_id,
+                    kind="nexus-agent",
+                    source="http://127.0.0.1:4100",
+                    target_id="a_bob",
+                ),
+            ),
+            handle,
+        )
+    )
+    entry = run(comment_entry_append_impl(CommentEntryAppendArgs(thread_id=thread.id, kind="note", body="A+B failed"), handle))
+    adm = run(
+        comment_entry_admit_impl(
+            CommentEntryAdmitArgs(
+                entry_id=entry.id,
+                recipients=[
+                    CommentEntryAdmitRecipient(thread_recipient_id=neon_row.id, label="neon"),
+                    CommentEntryAdmitRecipient(thread_recipient_id=bob_row.id, label="Bob"),
+                ],
+            ),
+            handle,
+        )
+    )
+    neon_snap = next(r for r in adm.recipients if r.label == "neon")
+    bob_snap = next(r for r in adm.recipients if r.label == "Bob")
+    for snap in (neon_snap, bob_snap):
+        run(
+            comment_receipt_record_impl(
+                CommentReceiptArgs(entry_recipient_id=snap.snapshot_id, state="failed", detail="offline"),
+                handle,
+            )
+        )
+
+    # Relink ONLY neon to a_neon_new; Bob remains failed.
+    run(
+        relink_project_runtime_link_impl(
+            RelinkProjectRuntimeLinkArgs(
+                project_id=project_id,
+                link_id=neon_link_id,
+                expected_target_id="a_neon_old",
+                new_target_id="a_neon_new",
+            ),
+            handle,
+        )
+    )
+    active_rows = run(comment_recipients_list_impl(CommentRecipientsListArgs(thread_id=thread.id), handle)).recipients
+    new_neon_row = next(r for r in active_rows if r.recipient.target_id == "a_neon_new")
+
+    # Stale expected_membership CAS refuses before mutating.
+    with pytest.raises(RuntimeError):
+        run(
+            comment_entry_retarget_recipient_impl(
+                CommentEntryRetargetRecipientArgs(
+                    entry_id=entry.id,
+                    snapshot_id=neon_snap.snapshot_id,
+                    recipient=CommentEntryAdmitRecipient(thread_recipient_id=new_neon_row.id, label="neon"),
+                    expected_membership=CommentExpectedMembership(active=[neon_row.id, bob_row.id]),
+                ),
+                handle,
+            )
+        )
+
+    # Matching CAS retargets ONLY neon while preserving Bob's exact snapshot + failed receipt.
+    retargeted = run(
+        comment_entry_retarget_recipient_impl(
+            CommentEntryRetargetRecipientArgs(
+                entry_id=entry.id,
+                snapshot_id=neon_snap.snapshot_id,
+                recipient=CommentEntryAdmitRecipient(thread_recipient_id=new_neon_row.id, label="neon"),
+                expected_membership=CommentExpectedMembership(active=[new_neon_row.id, bob_row.id]),
+            ),
+            handle,
+        )
+    )
+    assert retargeted.recipient.recipient.target_id == "a_neon_new"
+    assert retargeted.recipient.snapshot_id != neon_snap.snapshot_id
+    listed = run(comment_entries_list_impl(CommentEntriesListArgs(thread_id=thread.id), handle))
+    snaps_after = next(e for e in listed.entries if e.id == entry.id).recipients
+    bob_after = next(s for s in snaps_after if s.id == bob_snap.snapshot_id)
+    assert bob_after.delivery is not None and bob_after.delivery.state == "failed"
+
+    # Full-audience replay matches the updated admission digest cleanly.
+    replayed = run(
+        comment_entry_admit_impl(
+            CommentEntryAdmitArgs(
+                entry_id=entry.id,
+                recipients=[
+                    CommentEntryAdmitRecipient(thread_recipient_id=new_neon_row.id, label="neon"),
+                    CommentEntryAdmitRecipient(thread_recipient_id=bob_row.id, label="Bob"),
+                ],
+            ),
+            handle,
+        )
+    )
+    assert replayed.replayed is True
+    assert {r.snapshot_id for r in replayed.recipients} == {retargeted.recipient.snapshot_id, bob_snap.snapshot_id}
+
+
+def test_l6_non_standalone_replay_freezes_t979_envelope_bytes(store: dict[str, Any]) -> None:  # noqa: F811
+    import json
+
+    from lens.domains.comments.delivery import comment_entry_admit_impl, comment_receipt_record_impl
+    from lens.domains.comments.threads import (
+        comment_entry_append_impl,
+        comment_recipient_add_impl,
+        comment_thread_open_impl,
+    )
+    from lens.schemas import (
+        CommentEntryAdmitArgs,
+        CommentEntryAdmitRecipient,
+        CommentEntryAppendArgs,
+        CommentReceiptArgs,
+        CommentRecipientAddArgs,
+        CommentRecipientIdentity,
+        CommentThreadOpenArgs,
+    )
+
+    handle = _FakeHandle()
+    project_id, task_id, _ = _seed_project_and_task(store, with_project=True)
+    assert project_id
+    thread = run(
+        comment_thread_open_impl(
+            CommentThreadOpenArgs(subject={"kind": "task", "v": 1, "taskId": task_id}),
+            handle,
+        )
+    )
+    neon_row = run(
+        comment_recipient_add_impl(
+            CommentRecipientAddArgs(
+                thread_id=thread.id,
+                recipient=CommentRecipientIdentity(
+                    project_id=project_id,
+                    kind="nexus-agent",
+                    source="http://127.0.0.1:4100",
+                    target_id="a_neon_old",
+                ),
+            ),
+            handle,
+        )
+    )
+    e1 = run(comment_entry_append_impl(CommentEntryAppendArgs(thread_id=thread.id, kind="note", body="Entry 1"), handle))
+    e2 = run(comment_entry_append_impl(CommentEntryAppendArgs(thread_id=thread.id, kind="note", body="Entry 2"), handle))
+    # Admit entry #2 while entry #1 has NO accepted receipt yet -> includes reply command.
+    adm2_initial = run(
+        comment_entry_admit_impl(
+            CommentEntryAdmitArgs(
+                entry_id=e2.id,
+                recipients=[CommentEntryAdmitRecipient(thread_recipient_id=neon_row.id, label="neon")],
+            ),
+            handle,
+        )
+    )
+    assert "reply" in json.loads(adm2_initial.recipients[0].message)["payload"]
+
+    # Now entry #1 becomes accepted BEFORE entry #2 is replayed.
+    adm1 = run(
+        comment_entry_admit_impl(
+            CommentEntryAdmitArgs(
+                entry_id=e1.id,
+                recipients=[CommentEntryAdmitRecipient(thread_recipient_id=neon_row.id, label="neon")],
+            ),
+            handle,
+        )
+    )
+    run(
+        comment_receipt_record_impl(
+            CommentReceiptArgs(
+                entry_recipient_id=adm1.recipients[0].snapshot_id,
+                state="accepted_by_bus",
+                provider_id="lens.nexus",
+                message_id="m_e1_acc",
+            ),
+            handle,
+        )
+    )
+
+    # Replaying entry #2 MUST return the exact frozen snapshot_id and byte-identical message!
+    adm2_replay = run(
+        comment_entry_admit_impl(
+            CommentEntryAdmitArgs(
+                entry_id=e2.id,
+                recipients=[CommentEntryAdmitRecipient(thread_recipient_id=neon_row.id, label="neon")],
+            ),
+            handle,
+        )
+    )
+    assert adm2_replay.replayed is True
+    assert adm2_replay.recipients[0].snapshot_id == adm2_initial.recipients[0].snapshot_id
+    assert adm2_replay.recipients[0].message == adm2_initial.recipients[0].message
+
+
+def test_l7_relink_updates_designated_project_manager_and_refuses_stale_revision(store: dict[str, Any]) -> None:  # noqa: F811
+    from lens.domains.projects.crud import add_project_runtime_link_impl, relink_project_runtime_link_impl
+    from lens.domains.projects.project_manager import project_manager_get_impl, project_manager_set_impl
+    from lens.schemas import (
+        AddProjectRuntimeLinkArgs,
+        ProjectManagerCandidate,
+        ProjectManagerEvidence,
+        ProjectManagerExpected,
+        ProjectManagerGetArgs,
+        ProjectManagerSelectArgs,
+        RelinkProjectRuntimeLinkArgs,
+    )
+
+    handle = _FakeHandle()
+    project_id, _, neon_link_id = _seed_project_and_task(store, with_project=True)
+    assert project_id and neon_link_id
+    bob_detail = run(
+        add_project_runtime_link_impl(
+            AddProjectRuntimeLinkArgs(
+                project_id=project_id,
+                kind="nexus-agent",
+                source="http://127.0.0.1:4100",
+                target_id="a_bob_old",
+                role="peer",
+                metadata={"label": "Bob"},
+            ),
+            handle,
+        )
+    )
+    bob_link_id = next(link.id for link in bob_detail.runtime_links if link.target_id == "a_bob_old")
+    pm_before = run(project_manager_get_impl(ProjectManagerGetArgs(project_id=project_id), handle))
+    set_res = run(
+        project_manager_set_impl(
+            ProjectManagerSelectArgs(
+                project_id=project_id,
+                expected=ProjectManagerExpected(
+                    designation_revision=pm_before.revision,
+                    link_set=pm_before.link_set,
+                    eligible_kinds=["nexus-agent"],
+                ),
+                candidate=ProjectManagerCandidate(
+                    link_row_id=neon_link_id,
+                    kind="nexus-agent",
+                    source="http://127.0.0.1:4100",
+                    target_id="a_neon_old",
+                    evidence=ProjectManagerEvidence(
+                        observed_at=1_700_000_000_000,
+                        source="http://127.0.0.1:4100",
+                    ),
+                ),
+            ),
+            handle,
+        )
+    )
+    assert set_res.state.status == "set"
+    pm_rev = set_res.state.revision
+
+    # Stale expected_manager_revision refuses relink and leaves both link and manager unchanged.
+    stale = run(
+        relink_project_runtime_link_impl(
+            RelinkProjectRuntimeLinkArgs(
+                project_id=project_id,
+                link_id=neon_link_id,
+                expected_target_id="a_neon_old",
+                new_target_id="a_neon_new",
+                expected_manager_revision=pm_rev - 1,
+            ),
+            handle,
+        )
+    )
+    assert stale.updated is False
+
+    # Relinking the designated manager updates project_manager.link_target_id + revision atomically.
+    relinked = run(
+        relink_project_runtime_link_impl(
+            RelinkProjectRuntimeLinkArgs(
+                project_id=project_id,
+                link_id=neon_link_id,
+                expected_target_id="a_neon_old",
+                new_target_id="a_neon_new",
+                expected_manager_revision=pm_rev,
+            ),
+            handle,
+        )
+    )
+    assert relinked.updated is True
+    pm_after = run(project_manager_get_impl(ProjectManagerGetArgs(project_id=project_id), handle))
+    assert pm_after.status == "set"
+    assert pm_after.link is not None
+    assert pm_after.link.link_row_id == neon_link_id
+    assert pm_after.link.target_id == "a_neon_new"
+    assert pm_after.revision == pm_rev + 1
+
+    # Relinking a non-manager link (Bob) never overwrites or promotes over the designated manager.
+    bob_relinked = run(
+        relink_project_runtime_link_impl(
+            RelinkProjectRuntimeLinkArgs(
+                project_id=project_id,
+                link_id=bob_link_id,
+                expected_target_id="a_bob_old",
+                new_target_id="a_bob_new",
+            ),
+            handle,
+        )
+    )
+    assert bob_relinked.updated is True
+    pm_final = run(project_manager_get_impl(ProjectManagerGetArgs(project_id=project_id), handle))
+    assert pm_final.status == "set"
+    assert pm_final.link is not None
+    assert pm_final.link.link_row_id == neon_link_id
+    assert pm_final.link.target_id == "a_neon_new"
+    assert pm_final.revision == pm_rev + 1

@@ -55,7 +55,7 @@ function mockupPicker(nonce, picking) {
   };
   const target = (event) => {
     const el = event.target;
-    return el instanceof Element && document.body.contains(el) && el !== document.body ? el : null;
+    return el instanceof Element && Boolean(document.body) && document.body.contains(el) && el !== document.body ? el : null;
   };
   // The outline lives under <html>, outside <body>, so it never shifts a review key.
   const outline = document.createElement("div");
@@ -82,11 +82,18 @@ function mockupPicker(nonce, picking) {
     });
     tag.textContent = labelOf(el);
   };
+  const clamp01 = (n) => Math.min(1, Math.max(0, n));
   const onClick = (event) => {
+    if (
+      event.target instanceof Node &&
+      document.body &&
+      (event.target === document.body || document.body.contains(event.target))
+    ) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
     const el = target(event);
     if (!el) return;
-    event.preventDefault();
-    event.stopImmediatePropagation();
     const key = keyOf(el);
     if (!key) return;
     const r = el.getBoundingClientRect();
@@ -98,12 +105,23 @@ function mockupPicker(nonce, picking) {
       label: labelOf(el),
       quote: (el.innerText || el.textContent || "").trim().replace(/\s+/g, " ").slice(0, 280),
       rect: {
-        x: Math.max(0, (r.left + scrollX) / w),
-        y: Math.max(0, (r.top + scrollY) / h),
-        width: Math.min(1, r.width / w),
-        height: Math.min(1, r.height / h),
+        x: clamp01((r.left + scrollX) / w),
+        y: clamp01((r.top + scrollY) / h),
+        width: clamp01(r.width / w),
+        height: clamp01(r.height / h),
       },
     });
+  };
+  const SUPPRESSED_EVENTS = ["pointerdown", "mousedown", "pointerup", "mouseup", "auxclick", "dblclick", "contextmenu"];
+  const onSuppress = (event) => {
+    if (
+      event.target instanceof Node &&
+      document.body &&
+      (event.target === document.body || document.body.contains(event.target))
+    ) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
   };
   const onLeave = () => {
     outline.style.display = "none";
@@ -111,12 +129,14 @@ function mockupPicker(nonce, picking) {
   // Window capture runs before any listener the page's own scripts put on the document or its elements.
   window.addEventListener("mousemove", onMove, true);
   window.addEventListener("click", onClick, true);
+  for (const type of SUPPRESSED_EVENTS) window.addEventListener(type, onSuppress, true);
   document.addEventListener("mouseleave", onLeave, true);
   state.cleanup = () => {
     resized.disconnect();
     if (frame) cancelAnimationFrame(frame);
     window.removeEventListener("mousemove", onMove, true);
     window.removeEventListener("click", onClick, true);
+    for (const type of SUPPRESSED_EVENTS) window.removeEventListener(type, onSuppress, true);
     document.removeEventListener("mouseleave", onLeave, true);
     outline.remove();
   };

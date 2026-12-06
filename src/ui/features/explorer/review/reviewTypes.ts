@@ -68,6 +68,9 @@ export interface ReviewLayerProps {
   versions: ReviewVersion[];
   version: number;
   notes: ReviewNote[];
+  tool?: "note" | "edit";
+  onToolChange?: (tool: "note" | "edit") => void;
+  toolInactive?: boolean;
   recipientLabel?: string;
   recipientPicker?: ReactNode;
   onEditingVersion?: (version: number | null) => void;

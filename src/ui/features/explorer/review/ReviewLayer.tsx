@@ -32,7 +32,8 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
   const draftStore = useContext(ReviewFileDraftContext);
   const versionRef = useRef(version);
   versionRef.current = version;
-  const [tool, setTool] = useState<"note" | "edit">("note");
+  const [localTool, setLocalTool] = useState<"note" | "edit">("note");
+  const tool = props.tool ?? localTool;
   const [zoom, setZoom] = useState(1);
   const [pages, setPages] = useState(1);
   const [filterReset, setFilterReset] = useState(0);
@@ -199,7 +200,8 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
       close();
       if (version !== latest) onVersionChange(latest);
     }
-    setTool(next);
+    setLocalTool(next);
+    props.onToolChange?.(next);
   }
 
   function shortcut(event: KeyboardEvent<HTMLDivElement>) {
@@ -212,8 +214,10 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
       return;
     if (event.key === "Escape") {
       if (active || draft) close(true);
-      else if (tool === "edit") setTool("note");
-      else return;
+      else if (tool === "edit") {
+        setLocalTool("note");
+        props.onToolChange?.("note");
+      } else return;
     } else {
       if (
         target.closest(
@@ -237,7 +241,10 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
     if (number === version) return;
     close();
     setJumpTo(null);
-    setTool("note");
+    if (tool === "edit") {
+      setLocalTool("note");
+      props.onToolChange?.("note");
+    }
     onVersionChange(number);
   }
 
@@ -357,7 +364,7 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
                 : "Point at text or drag a region (N)"
             }
             icon={MessageSquare}
-            aria-pressed={tool === "note"}
+            aria-pressed={!props.toolInactive && tool === "note"}
             onClick={() => chooseTool("note")}
           />
           <ReviewButton
@@ -369,7 +376,7 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
             }
             icon={Type}
             disabled={props.kind === "image"}
-            aria-pressed={tool === "edit"}
+            aria-pressed={!props.toolInactive && tool === "edit"}
             onClick={() => chooseTool("edit")}
           />
           <span className="review-spacer" />
@@ -455,7 +462,8 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
                       edits: [],
                     });
                   }
-                  setTool("note");
+                  setLocalTool("note");
+                  props.onToolChange?.("note");
                 });
               }}
             >

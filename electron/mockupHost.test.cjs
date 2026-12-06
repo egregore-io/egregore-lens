@@ -39,10 +39,12 @@ if (!process.versions.electron) {
         // The page's own scripts: one tries the network and navigation, one swallows clicks.
         await writeFile(
           path.join(base, "page.html"),
-          '<title>start</title><link rel="stylesheet" href="./style.css"><h1>Mock-up</h1>' +
+          '<title>start</title><link rel="stylesheet" href="./style.css"><h1>Mock-up</h1><input id="field">' +
             '<script>alert("blocked"); document.title = "inline ran";' +
             "fetch('https://example.com/').then(() => { document.documentElement.dataset.net = 'reached'; }, () => { document.documentElement.dataset.net = 'blocked'; });" +
             "setTimeout(() => { location.href = 'https://example.com/'; }, 50);" +
+            "document.addEventListener('pointerdown', () => { document.documentElement.dataset.pointerdown = 'fired'; }, true);" +
+            "document.addEventListener('mousedown', () => { document.documentElement.dataset.mousedown = 'fired'; }, true);" +
             "document.addEventListener('click', (e) => { e.stopImmediatePropagation(); document.title = 'page click'; }, true);" +
             '</script><script src="./app.js"></script>',
         );
@@ -57,7 +59,7 @@ if (!process.versions.electron) {
         const read = () =>
           win.webContents.executeJavaScriptInIsolatedWorld(1003, [
             {
-              code: "({title: document.title, margin: getComputedStyle(document.querySelector('h1')).marginLeft, href: location.href, net: document.documentElement.dataset.net})",
+              code: "({title: document.title, margin: getComputedStyle(document.querySelector('h1')).marginLeft, href: location.href, net: document.documentElement.dataset.net, pointerdown: document.documentElement.dataset.pointerdown, mousedown: document.documentElement.dataset.mousedown, focused: document.activeElement?.id || ''})",
             },
           ]);
         await wait(300);
@@ -99,14 +101,34 @@ if (!process.versions.electron) {
           { code: "document.body.querySelectorAll('div').length" },
         ]);
         assert.equal(outlines, 0, "the outline stays outside <body>");
+        const whilePicking = await read();
+        assert.equal(whilePicking.title, "external ran", "while picking, the page's own click handler never fired");
+        assert.equal(whilePicking.pointerdown, undefined, "while picking, pointerdown never reached the page");
+        assert.equal(whilePicking.mousedown, undefined, "while picking, mousedown never reached the page");
+        assert.equal(whilePicking.focused, "", "while picking, clicking did not move focus");
+        const fieldBox = await win.webContents.executeJavaScriptInIsolatedWorld(1003, [
+          { code: "(() => { const r = document.querySelector('#field').getBoundingClientRect(); return {x: r.left + 5, y: r.top + 5}; })()" },
+        ]);
+        for (const type of ["mouseMove", "mouseDown", "mouseUp"])
+          win.webContents.sendInputEvent({ type, x: Math.round(fieldBox.x), y: Math.round(fieldBox.y), button: "left", clickCount: 1 });
+        for (let i = 0; i < 20 && picks.length < 2; i += 1) await wait(50);
+        assert.equal(picks.length, 2, "second pick reported for #field");
+        assert.equal(picks[1].key, "element:1", "the input is the body's second child");
+        const afterFieldPick = await read();
+        assert.equal(afterFieldPick.title, "external ran", "while picking #field, click never reached the page");
+        assert.equal(afterFieldPick.pointerdown, undefined, "while picking #field, pointerdown never reached the page");
+        assert.equal(afterFieldPick.mousedown, undefined, "while picking #field, mousedown never reached the page");
+        assert.equal(afterFieldPick.focused, "", "while picking, clicking #field did not focus it");
         const before = picks.length;
-        assert.equal((await read()).title, "external ran", "while picking, the page's own click handler never fired");
         await picking.set(win.webContents, false, onReport);
         for (const type of ["mouseDown", "mouseUp"])
           win.webContents.sendInputEvent({ type, x: Math.round(box.x), y: Math.round(box.y), button: "left", clickCount: 1 });
         await wait(300);
         assert.equal(picks.length, before, "no picks once picking is off");
-        assert.equal((await read()).title, "page click", "with picking off, the page gets its own clicks");
+        const afterPickingOff = await read();
+        assert.equal(afterPickingOff.title, "page click", "with picking off, the page gets its own clicks");
+        assert.equal(afterPickingOff.pointerdown, "fired", "with picking off, pointerdown reaches the page");
+        assert.equal(afterPickingOff.mousedown, "fired", "with picking off, mousedown reaches the page");
         win.destroy();
         mockups.host.closeOwner(1);
         assert.equal(mockups.host.size(), 0);

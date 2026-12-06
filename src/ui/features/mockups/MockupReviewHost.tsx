@@ -109,14 +109,26 @@ function MockupReviewVisit({ path, name }: MockupReviewHostProps) {
   const [chosenVersion, setChosenVersion] = useState<number | null>(null);
   const [editingVersion, setEditingVersion] = useState<number | null>(null);
   const [canvasMode, setCanvasMode] = useState<"look" | "note">("note");
-  const requirePicking = useCallback(() => setCanvasMode("note"), []);
+  const [reviewTool, setReviewTool] = useState<"note" | "edit">("note");
+  const enterLook = () => {
+    setCanvasMode("look");
+    setReviewTool("note");
+  };
+  const enterNote = () => {
+    setCanvasMode("note");
+    setReviewTool("note");
+  };
+  const handleToolChange = (next: "note" | "edit") => {
+    setCanvasMode("note");
+    setReviewTool(next);
+  };
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.nativeEvent.isComposing || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
     const target = event.target;
     if (
-      target instanceof HTMLElement &&
-      (target.isContentEditable ||
-        target.closest("input, textarea, select, [contenteditable=true], [contenteditable=plaintext-only]"))
+      target instanceof Element &&
+      ((target instanceof HTMLElement && target.isContentEditable) ||
+        Boolean(target.closest("input, textarea, select, [contenteditable=true], [contenteditable=plaintext-only]")))
     ) {
       return;
     }
@@ -124,9 +136,9 @@ function MockupReviewVisit({ path, name }: MockupReviewHostProps) {
     if (key === "v") {
       event.preventDefault();
       event.stopPropagation();
-      setCanvasMode("look");
-    } else if (key === "n" || key === "e") {
-      setCanvasMode("note");
+      enterLook();
+    } else if (key === "n") {
+      enterNote();
     }
   };
   const generation = useRef(0);
@@ -249,6 +261,9 @@ function MockupReviewVisit({ path, name }: MockupReviewHostProps) {
         }
         onEditingVersion={handleEditingVersion}
         notes={notes}
+        tool={reviewTool}
+        onToolChange={handleToolChange}
+        toolInactive={canvasMode === "look"}
         deliveryDisabledReason={MOCKUP_SEND_PENDING}
         renderCanvas={(controls) =>
           ready ? (
@@ -260,13 +275,12 @@ function MockupReviewVisit({ path, name }: MockupReviewHostProps) {
               partition={ready.partition}
               texts={shown.texts}
               picking={canvasMode === "note"}
-              onRequirePicking={requirePicking}
               overlay={
                 <div aria-label="Canvas tool" className="mockups-island mockups-tools-island" role="group">
                   <button
                     aria-pressed={canvasMode === "look"}
                     className="mockups-tool-button"
-                    onClick={() => setCanvasMode("look")}
+                    onClick={enterLook}
                     title="Look and interact with the mock-up (V)"
                     type="button"
                   >
@@ -276,7 +290,7 @@ function MockupReviewVisit({ path, name }: MockupReviewHostProps) {
                   <button
                     aria-pressed={canvasMode === "note"}
                     className="mockups-tool-button"
-                    onClick={() => setCanvasMode("note")}
+                    onClick={enterNote}
                     title="Pick an element to add a note (N)"
                     type="button"
                   >

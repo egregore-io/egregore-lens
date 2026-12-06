@@ -19,8 +19,6 @@ export type MockupCanvasProps = ReviewCanvasRenderProps & {
   texts: Record<string, string>;
   /** Whether clicking picks an element (`true`, default) or passes through to the page (`false`). */
   picking?: boolean;
-  /** Called when switching to Edit text while Look mode is active. */
-  onRequirePicking?: () => void;
   /** Optional floating controls rendered inside `.mockups-stage`. */
   overlay?: ReactNode;
 };
@@ -135,13 +133,16 @@ export function MockupCanvas(props: MockupCanvasProps) {
     void bridge.mockupPick({ webContentsId: guestId, picking }).catch(() => undefined);
   }, [guestId, picking]);
 
-  const prevTool = useRef(props.tool);
+  const textEditActive = Boolean(editing && picking && props.tool === "edit");
   useEffect(() => {
-    if (prevTool.current !== props.tool && props.tool === "edit") {
-      props.onRequirePicking?.();
-    }
-    prevTool.current = props.tool;
-  }, [props.tool, props.onRequirePicking]);
+    latest.current.onTextEditActive?.(textEditActive);
+  }, [textEditActive]);
+  useEffect(
+    () => () => {
+      latest.current.onTextEditActive?.(false);
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!picking) setEditing(null);

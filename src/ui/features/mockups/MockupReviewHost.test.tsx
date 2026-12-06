@@ -189,3 +189,55 @@ it("toggles Look and Note with V and N shortcuts inside the host while ignoring 
   expect(note.getAttribute("aria-pressed")).toBe("true");
   expect(mockupPick).toHaveBeenLastCalledWith({ webContentsId: 7, picking: true });
 });
+
+it("transitions cleanly between Edit text, Look (via button and V), and Edit text again", async () => {
+  render(<MockupReviewHost name="notify-settings" path={PATH} />);
+  await screen.findByTestId("served");
+  const tools = screen.getByRole("group", { name: "Canvas tool" });
+  const look = within(tools).getByRole("button", { name: "Look" });
+  const editText = screen.getByRole("button", { name: "Edit text" });
+
+  fireEvent.click(editText);
+  expect(editText.getAttribute("aria-pressed")).toBe("true");
+  expect(look.getAttribute("aria-pressed")).toBe("false");
+  expect(mockupPick).toHaveBeenLastCalledWith({ webContentsId: 7, picking: true });
+
+  fireEvent.click(look);
+  expect(editText.getAttribute("aria-pressed")).toBe("false");
+  expect(look.getAttribute("aria-pressed")).toBe("true");
+  expect(mockupPick).toHaveBeenLastCalledWith({ webContentsId: 7, picking: false });
+
+  fireEvent.click(editText);
+  expect(editText.getAttribute("aria-pressed")).toBe("true");
+  expect(look.getAttribute("aria-pressed")).toBe("false");
+  expect(mockupPick).toHaveBeenLastCalledWith({ webContentsId: 7, picking: true });
+
+  fireEvent.keyDown(tools, { key: "v" });
+  expect(editText.getAttribute("aria-pressed")).toBe("false");
+  expect(look.getAttribute("aria-pressed")).toBe("true");
+  expect(mockupPick).toHaveBeenLastCalledWith({ webContentsId: 7, picking: false });
+
+  fireEvent.click(editText);
+  expect(editText.getAttribute("aria-pressed")).toBe("true");
+  expect(look.getAttribute("aria-pressed")).toBe("false");
+  expect(mockupPick).toHaveBeenLastCalledWith({ webContentsId: 7, picking: true });
+});
+
+it("ignores V shortcut from an SVG descendant inside a contentEditable element", async () => {
+  const { container } = render(<MockupReviewHost name="notify-settings" path={PATH} />);
+  await screen.findByTestId("served");
+  const tools = screen.getByRole("group", { name: "Canvas tool" });
+  const look = within(tools).getByRole("button", { name: "Look" });
+  const note = within(tools).getByRole("button", { name: "Note" });
+
+  const editable = document.createElement("div");
+  editable.setAttribute("contenteditable", "true");
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  editable.appendChild(svg);
+  container.querySelector(".mockups-review")!.appendChild(editable);
+
+  fireEvent.keyDown(svg, { key: "v" });
+  expect(look.getAttribute("aria-pressed")).toBe("false");
+  expect(note.getAttribute("aria-pressed")).toBe("true");
+  expect(mockupPick).toHaveBeenLastCalledWith({ webContentsId: 7, picking: true });
+});

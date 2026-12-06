@@ -179,6 +179,27 @@ describe("MockupCanvas (C47 N1)", () => {
     pick();
     expect(p.onAnchor).toHaveBeenCalledTimes(1);
   });
+
+  it("reports onTextEditActive when TextRunEditor opens, when picking turns off, and when the editor closes", () => {
+    const onTextEditActive = vi.fn();
+    const p = props({ tool: "edit", picking: true, onTextEditActive });
+    const { rerender } = render(<MockupCanvas {...p} />);
+    guestReady();
+    expect(onTextEditActive).toHaveBeenLastCalledWith(false);
+
+    pick();
+    expect(onTextEditActive).toHaveBeenLastCalledWith(true);
+
+    rerender(<MockupCanvas {...p} picking={false} />);
+    expect(onTextEditActive).toHaveBeenLastCalledWith(false);
+
+    rerender(<MockupCanvas {...p} picking={true} />);
+    pick();
+    expect(onTextEditActive).toHaveBeenLastCalledWith(true);
+
+    fireEvent.keyDown(screen.getByDisplayValue("Quiet hours"), { key: "Escape" });
+    expect(onTextEditActive).toHaveBeenLastCalledWith(false);
+  });
 });
 
 it("lays the mock-up out between phone and desktop widths", () => {

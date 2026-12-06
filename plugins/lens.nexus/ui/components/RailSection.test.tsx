@@ -489,4 +489,128 @@ describe("NexusRailSection launch affordance", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "Open channel" }));
     expect(ui.openConversation).toHaveBeenCalledWith("thread", "egregore-lens");
   });
+
+  it("T-1071: shows Working (not Idle) with busy presence tone when laneStream.turnActive is true or presence is busy, and preserves offline/stopped/unreachable precedence", () => {
+    const gatewayUrl = "http://nexus.test";
+    const listeners = new Set<() => void>();
+    let turnActive = true;
+    const sessionStream = {
+      subscribe: (listener: () => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      getSnapshot: () => ({
+        turnActive,
+        compaction: { active: null, lastCompleted: null },
+        rows: new Map(),
+      }),
+      isQueueCommandDismissed: () => false,
+    };
+    let currentSnapshot: NexusSnapshot = {
+      ...snapshot,
+      status: { ...snapshot.status!, gatewayUrl },
+      members: [
+        {
+          agentId: "agent-dexter",
+          name: "dexter",
+          sessionId: "s_dexter0001",
+          agent: "codex",
+          role: "review",
+          presence: "online",
+          currentWork: null,
+        },
+        {
+          agentId: "agent-von",
+          name: "von",
+          sessionId: "s_von0001",
+          agent: "codex",
+          role: "review",
+          presence: "busy",
+          currentWork: null,
+        },
+        {
+          agentId: "agent-remote",
+          name: "bob@box2",
+          sessionId: "s_bob0001",
+          agent: "codex",
+          role: "review",
+          presence: "unreachable",
+          currentWork: null,
+          remote: true,
+          node: "box2",
+        },
+        {
+          agentId: "agent-stopped",
+          name: "ada",
+          sessionId: "s_ada0001",
+          agent: "codex",
+          role: "review",
+          presence: "online",
+          currentWork: null,
+        },
+      ],
+      runtimes: [
+        {
+          agentId: "agent-stopped",
+          runtimeId: "s_ada0001",
+          active: false,
+          presence: "offline",
+          harness: "codex",
+          transport: "pty",
+          supervisionReport: { reason: "operator_stop" },
+        },
+      ],
+    };
+    const storeListeners = new Set<() => void>();
+    const { ui } = makeUi({
+      sessionLaneKey: (name: string) => `lane:${name}`,
+      sessionStream: sessionStream as unknown as NexusUi["sessionStream"],
+      store: {
+        getSnapshot: () => currentSnapshot,
+        subscribe: (listener: () => void) => {
+          storeListeners.add(listener);
+          return () => storeListeners.delete(listener);
+        },
+        refresh: vi.fn(),
+      } as unknown as NexusUi["store"],
+    });
+    const Rail = makeRailSection(ui);
+    render(<Rail />);
+
+    const dexterRow = screen.getByRole("button", { name: /dexter/i });
+    expect(dexterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Working");
+    expect(dexterRow.querySelector('.nx-av-mark[data-presence="busy"]')).toBeTruthy();
+
+    const vonRow = screen.getByRole("button", { name: /von/i });
+    expect(vonRow.querySelector(".nx-sess-sub")?.textContent).toBe("Working");
+    expect(vonRow.querySelector('.nx-av-mark[data-presence="busy"]')).toBeTruthy();
+
+    // Stopped precedence remains intact even when presence is online and turnActive is true.
+    expect(screen.getByTestId("nexus-rail-lifecycle-agent-stopped").textContent).toBe("Stopped");
+
+    // Unreachable precedence remains intact on remote node group.
+    fireEvent.click(screen.getByRole("button", { name: "Remote · box2" }));
+    expect(screen.getByTestId("nexus-rail-unreachable-bob@box2").textContent).toBe("Unreachable");
+
+    // Flipping turnActive to false returns online member dexter to Idle/on while presence="busy" stays Working.
+    act(() => {
+      turnActive = false;
+      for (const listener of listeners) listener();
+    });
+    expect(dexterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
+    expect(dexterRow.querySelector('.nx-av-mark[data-presence="on"]')).toBeTruthy();
+    expect(vonRow.querySelector(".nx-sess-sub")?.textContent).toBe("Working");
+
+    // Gateway offline precedence shows readOnly fallback (Idle, no presence dot).
+    act(() => {
+      currentSnapshot = {
+        ...currentSnapshot,
+        gatewayOffline: true,
+        status: { configured: true, connected: false },
+      };
+      for (const listener of storeListeners) listener();
+    });
+    expect(dexterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
+    expect(dexterRow.querySelector(".nx-av-mark")).toBeNull();
+  });
 });

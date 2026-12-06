@@ -426,7 +426,7 @@ export function makeRailSection(ui: NexusUi) {
         runtime,
       });
       const laneKey =
-        compactionLive &&
+        !offline &&
         ui.sessionStream &&
         typeof ui.sessionLaneKey === "function"
           ? ui.sessionLaneKey(
@@ -532,6 +532,11 @@ export function makeRailSection(ui: NexusUi) {
           peekScope={peekScope}
           readOnly={agentActionsDisabled}
           unreadMark={agentUnread}
+          turnActive={Boolean(
+            !agentActionsDisabled &&
+            isLivePresence(member.presence) &&
+            laneStream?.turnActive,
+          )}
           compaction={activeCompaction}
           waitingCount={waitingCount}
           subagents={subagents}
@@ -1283,6 +1288,7 @@ function AgentRow({
   ctx = null,
   readOnly,
   unreadMark = null,
+  turnActive = false,
   peekScope = null,
   compaction = null,
   waitingCount = 0,
@@ -1315,6 +1321,7 @@ function AgentRow({
   ctx?: NexusUi["ctx"] | null;
   readOnly: boolean;
   unreadMark?: RailUnreadMark | null;
+  turnActive?: boolean;
   /** The connected Gateway, used for attention lookup. */
   peekScope?: ReferenceScopeValue | null;
   compaction?: NexusCompactionEpisode | null;
@@ -1348,12 +1355,15 @@ function AgentRow({
   const remoteNode = remoteNodeOf(member);
   const remoteAgent = isRemoteMember(member);
   const unreachable = isUnreachablePresence(member.presence);
-  const presenceTone =
-    member.presence === "busy"
-      ? "busy"
-      : isLivePresence(member.presence)
-        ? "on"
-        : "off";
+  const working =
+    !readOnly &&
+    isLivePresence(member.presence) &&
+    (Boolean(turnActive) || member.presence === "busy");
+  const presenceTone = working
+    ? "busy"
+    : isLivePresence(member.presence)
+      ? "on"
+      : "off";
   if (isRenamingMember(renaming, member)) {
     return (
       <div className="nx-sess-row">
@@ -1501,7 +1511,9 @@ function AgentRow({
                   {!readOnly && member.currentWork?.trim()
                     ? agentActivityLine(member)
                     : isLivePresence(member.presence)
-                      ? "Idle"
+                      ? working
+                        ? "Working"
+                        : "Idle"
                       : "Offline"}
                 </span>
               )}

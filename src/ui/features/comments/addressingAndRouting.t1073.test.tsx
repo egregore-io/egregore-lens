@@ -536,7 +536,7 @@ describe("T-1073 / T-1055: @mentions route without a project link", () => {
       linkId: "link-neon-p2",
       label: "neon",
       state: "online",
-      recipient: { projectId: "p2", kind: "nexus-agent", source: GATEWAY, targetId: "a_neon_live" },
+      recipient: { projectId: "p2", kind: "nexus-agent", source: SOURCE, targetId: "a_neon_live" },
     };
 
     const send = vi.fn<CommentDelivery["send"]>(async () => ({

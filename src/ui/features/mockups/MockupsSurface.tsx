@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { LayoutGrid, ShieldCheck } from "lucide-react";
 import { useLensRuntimeOptional } from "@/runtime";
 import type { PersistedActionItem } from "@/runtime/types/projects";
-import { useSessionSliceStore } from "@/stores/session/store/sessionStore";
+import { useSessionStore } from "@/stores/session/store/sessionStore";
 import { useLayoutPortOptional } from "@/stores/workbench/layout";
 import { consumeMockupOpenRequest, useMockupOpenRequest } from "@/stores/workbench/mockups";
 import { activeProjectIdForRail } from "@/ui/features/projects/rail/projectRailScope";
@@ -39,15 +39,15 @@ export { mockupFolder, mockupName, type MockupDocument };
 
 function useActiveMockupProjectId(): string | null {
   const layoutPort = useLayoutPortOptional();
-  const currentSessionId = useSessionSliceStore((state) => state.currentSessionId);
+  const currentSessionId = useSessionStore((state) => state.currentSessionId);
   const mainId = layoutPort?.state.regions.main.activeSurfaceId ?? null;
   const rightId = layoutPort?.state.regions.right?.activeSurfaceId ?? null;
   const mainSurface = mainId ? layoutPort?.state.surfaces[mainId] ?? null : null;
   const rightSurface = rightId ? layoutPort?.state.surfaces[rightId] ?? null : null;
   const mainSessionId = mainSurface?.kind === "chat" ? mainSurface.sessionId ?? currentSessionId : null;
   const rightSessionId = rightSurface?.kind === "chat" ? rightSurface.sessionId ?? currentSessionId : null;
-  const mainMeta = useSessionSliceStore((state) => (mainSessionId ? state.sessions[mainSessionId]?.meta ?? null : null));
-  const rightMeta = useSessionSliceStore((state) => (rightSessionId ? state.sessions[rightSessionId]?.meta ?? null : null));
+  const mainMeta = useSessionStore((state) => (mainSessionId ? state.sessions[mainSessionId]?.meta ?? null : null));
+  const rightMeta = useSessionStore((state) => (rightSessionId ? state.sessions[rightSessionId]?.meta ?? null : null));
 
   return useMemo(() => {
     if (!layoutPort) return null;

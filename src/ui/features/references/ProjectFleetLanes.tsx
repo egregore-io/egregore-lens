@@ -19,15 +19,12 @@ const FleetContext = createContext<ProjectLanes | null>(null);
 /** Board rows and comment threads within one project surface share its Fleet subscription. */
 export function ProjectFleetLanes({ projectId, children }: { projectId: string | null; children: ReactNode }) {
   const inherited = useContext(FleetContext);
-  if (!projectId) return <FleetContext.Provider value={null}>{children}</FleetContext.Provider>;
-  if (inherited?.projectId === projectId) return <>{children}</>;
-  return <ReadProjectFleet projectId={projectId}>{children}</ReadProjectFleet>;
-}
-
-function ReadProjectFleet({ projectId, children }: { projectId: string; children: ReactNode }) {
-  const links = useReferenceProjectLinks(projectId);
-  const { members, open } = useProjectFleetSeats({ projectId, links }, registry);
-  const value = useMemo<ProjectLanes>(() => {
+  const ownedProjectId = projectId && inherited?.projectId !== projectId ? projectId : null;
+  const links = useReferenceProjectLinks(ownedProjectId);
+  const { members, open } = useProjectFleetSeats({ projectId: ownedProjectId, links }, registry);
+  const ownedValue = useMemo<ProjectLanes | null>(() => {
+    if (!ownedProjectId) return null;
+    const activeProjectId = ownedProjectId;
     const linksById = new Map(links.map((link) => [link.id, link]));
     const candidates = members.flatMap((member) => {
       const link = linksById.get(member.linkId);
@@ -66,7 +63,7 @@ function ReadProjectFleet({ projectId, children }: { projectId: string; children
         name: member.label,
         // Only the stamped owner may provide rich data, and only for this
         // exact link. Trusted unstamped links stay entirely on the Fleet path.
-        preview: link.provider_id ? { provider: link.provider_id, scope: { projectId, links: [{
+        preview: link.provider_id ? { provider: link.provider_id, scope: { projectId: activeProjectId, links: [{
           kind: link.kind, source: link.source, targetId: link.target_id, provider: link.provider_id,
         }] } } : null,
         open() {
@@ -75,8 +72,9 @@ function ReadProjectFleet({ projectId, children }: { projectId: string; children
         },
       };
     }
-    return { projectId, resolve };
-  }, [projectId, links, members, open]);
+    return { projectId: activeProjectId, resolve };
+  }, [ownedProjectId, links, members, open]);
+  const value = !projectId ? null : inherited?.projectId === projectId ? inherited : ownedValue;
   return <FleetContext.Provider value={value}>{children}</FleetContext.Provider>;
 }
 

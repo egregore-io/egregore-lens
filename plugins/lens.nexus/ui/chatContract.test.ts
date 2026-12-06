@@ -1029,4 +1029,96 @@ describe("buildNexusChatContract (session-lane suite)", () => {
       }
     }
   });
+
+  describe("T-1071 tool chip naming without stdout guessing", () => {
+    const projectTool = (
+      tool: NonNullable<NexusConversationRow["tool"]>,
+      resolveMessage?: Parameters<typeof buildNexusChatContract>[0]["resolveMessage"],
+    ) => {
+      const contract = buildNexusChatContract({
+        chatPlane: chatPlane2,
+        mode: "session",
+        target: "hugo",
+        operatorName: "me",
+        inFlight: false,
+        onSubmit: async () => {},
+        resolveMessage,
+        rows: [{ ...ROWS[0], key: `row-${tool.id}`, body: "", tool }],
+      });
+      const group = contract.core.transcript.rows[0];
+      expect(group?.kind).toBe("tool_call_group");
+      if (group?.kind !== "tool_call_group") throw new Error("expected tool_call_group");
+      return group.calls[0]!;
+    };
+
+    it("labels exec-* anonymous tools as shell even when stdout mentions egregore-nexus", () => {
+      const chip = projectTool({
+        id: "exec-1807d5b1",
+        name: "tool",
+        status: "done",
+        args: "",
+        result: "egregore-nexus",
+      });
+      expect(chip.name).toBe("shell");
+    });
+
+    it("labels exec-995f4ad9 with command args as shell even when stdout does not match shell patterns", () => {
+      const chip = projectTool({
+        id: "exec-995f4ad9",
+        name: "tool",
+        status: "done",
+        args: '{"command":"ssh ..."}',
+        result: "Using private SSH key...",
+      });
+      expect(chip.name).toBe("shell");
+    });
+
+    it("keeps truly anonymous non-shell tools as tool instead of guessing mcp or nexus from stdout", () => {
+      for (const result of ["nexus status output", ""]) {
+        const chip = projectTool({
+          id: "call-1",
+          name: "tool",
+          status: "done",
+          args: "",
+          result,
+        });
+        expect(chip.name).toBe("tool");
+      }
+    });
+
+    it("preserves real nexus-bus/dm tool names and resolves nexusMessage metadata", () => {
+      const resolveMessage = vi.fn(() => ({
+        id: "m_0123456789abcdef0123",
+        from: "bob",
+        scope: "dm",
+        thread: null,
+        body: "check PR",
+        createdAt: 2000,
+      }));
+      const chip = projectTool(
+        {
+          id: "call-nexus-1",
+          name: "nexus-bus/dm",
+          status: "done",
+          args: '{"to":"hugo"}',
+          result: "sent m_0123456789abcdef0123 (fanout 1)",
+        },
+        resolveMessage,
+      );
+      expect(chip.name).toBe("nexus-bus/dm");
+      expect(resolveMessage).toHaveBeenCalledWith("m_0123456789abcdef0123");
+      expect(chip.params).toMatchObject({
+        to: "hugo",
+        nexusMessage: {
+          id: "m_0123456789abcdef0123",
+          from: "bob",
+          scope: "dm",
+          thread: null,
+          body: "check PR",
+          createdAt: 2000,
+          fanout: 1,
+        },
+      });
+    });
+  });
 });

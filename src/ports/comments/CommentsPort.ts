@@ -132,6 +132,30 @@ export function isFileOwnerRecipient(recipient: CommentRecipientInput | null | u
   return Boolean(recipient && recipient.projectId === "" && recipient.kind.startsWith("file-owner:"));
 }
 
+/** Snapshot tuple for a direct unlinked roster recipient (T-1073 / T-1055). */
+export function directAgentRecipient(endpoint: CommentFileOwnerEndpoint): CommentRecipientInput {
+  return {
+    projectId: "",
+    kind: `direct-agent:${endpoint.providerId}`,
+    source: endpoint.gatewayUrl,
+    targetId: JSON.stringify([endpoint.agentId, endpoint.node]),
+  };
+}
+
+export function isDirectAgentRecipient(recipient: CommentRecipientInput | null | undefined): recipient is CommentRecipientInput {
+  return Boolean(recipient && recipient.projectId === "" && recipient.kind.startsWith("direct-agent:"));
+}
+
+export function isDirectRecipient(recipient: CommentRecipientInput | null | undefined): recipient is CommentRecipientInput {
+  return isFileOwnerRecipient(recipient) || isDirectAgentRecipient(recipient);
+}
+
+/** Explicit live-roster agent routed directly without a project link. */
+export type CommentDirectRecipientInput = Readonly<{
+  endpoint: CommentFileOwnerEndpoint;
+  label: string;
+}>;
+
 /** One file's synthetic comment-routing owner: either a linked/named agent or a human (e.g. Earl). */
 export type CommentFileOwnerView = {
   kind: "agent" | "human";
@@ -577,7 +601,11 @@ export interface CommentsPort {
     entryId: string,
     recipients: readonly { threadRecipientId: string; label: string }[],
     /** For a NEW admission only (a frozen replay ignores it), as on `addRecipient`. */
-    options?: CommentWritePreconditions & { forBatch?: boolean; fileOwner?: CommentFileOwnerEndpoint },
+    options?: CommentWritePreconditions & {
+      forBatch?: boolean;
+      fileOwner?: CommentFileOwnerEndpoint;
+      directRecipients?: readonly CommentDirectRecipientInput[];
+    },
   ): Promise<CommentAdmissionView>;
   /** Record the provider's answer for one admitted recipient. */
   recordReceipt?(snapshotId: string, receipt: CommentReceiptInputView): Promise<void>;

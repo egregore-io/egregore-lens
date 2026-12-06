@@ -27,11 +27,13 @@ from lens.domains.comments.lens_thread import (
 )
 from lens.domains.comments.threads import _comment_read, _comment_write, record_comment_receipt
 from lens.domains.comments.subjects import absolute_path
-from lens.domains.projects.action_board_rules import entity_id
+from lens.domains.projects.action_board_rules import entity_id, single_line_text
 from lens.stores.comment_replies import append_agent_reply
 from lens.schemas import (
     CommentAdmissionArgs,
+    CommentAdmissionRecipient,
     CommentDeliveryRecipient,
+    CommentDirectRecipient,
     CommentEntryAdmitArgs,
     CommentEntryAdmitResult,
     CommentEntryResetDeliveryArgs,
@@ -167,6 +169,75 @@ def _entry_envelope(conn: Any, thread: CommentThread, number: int, content: str)
     )
 
 
+DIRECT_AGENT_RECIPIENT_PREFIX = "direct-agent:"
+
+
+def direct_agent_identity(endpoint: CommentFileOwnerEndpoint) -> tuple[str, str, str, str]:
+    normalized = normalize_file_owner_endpoint(endpoint)
+    return (
+        "",
+        f"{DIRECT_AGENT_RECIPIENT_PREFIX}{normalized.provider_id}",
+        normalized.gateway_url,
+        _owner_target_key(normalized),
+    )
+
+
+def _prepare_direct_recipients(
+    conn: Any,
+    entry_id: str,
+    direct_recipients: list[CommentDirectRecipient],
+) -> tuple[list[CommentAdmissionRecipient], set[tuple[str, str, str, str]]]:
+    """Ensure reserved non-membership rows exist for explicit direct-roster recipients (T-1073 / T-1055)."""
+    entry_id = entity_id(entry_id, "comment id")
+    row = conn.execute("SELECT thread_id FROM comment_entries WHERE id = ?", (entry_id,)).fetchone()
+    if row is None:
+        raise RuntimeError(f"comment not found: {entry_id}")
+    thread = threads._require_thread(conn, str(row[0]))
+    if thread.state != "open":
+        raise RuntimeError(f"comment thread is closed: {thread.id}")
+    extra: list[CommentAdmissionRecipient] = []
+    identities: set[tuple[str, str, str, str]] = set()
+    for item in direct_recipients:
+        endpoint = normalize_file_owner_endpoint(item.endpoint)
+        label = single_line_text(item.label, "recipient label", max_len=120, required=True)
+        identity = direct_agent_identity(endpoint)
+        if identity in identities:
+            continue
+        identities.add(identity)
+        existing = conn.execute(
+            """
+            SELECT id FROM comment_thread_recipients
+            WHERE thread_id = ? AND project_id = ? AND kind = ? AND source = ? AND target_id = ?
+              AND removed_at IS NULL
+            """,
+            (thread.id, *identity),
+        ).fetchone()
+        if existing is not None:
+            row_id = str(existing[0])
+        else:
+            (count,) = conn.execute(
+                "SELECT COUNT(*) FROM comment_thread_recipients WHERE thread_id = ? AND project_id = ''",
+                (thread.id,),
+            ).fetchone()
+            if int(count) >= threads._RECIPIENT_ROWS_MAX:
+                raise RuntimeError("This thread has too many historical direct recipients; start a new thread.")
+            row_id = uuid.uuid4().hex
+            conn.execute(
+                "INSERT INTO comment_thread_recipients"
+                " (id, thread_id, project_id, kind, source, target_id, added_at, removed_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, NULL)",
+                (row_id, thread.id, *identity, time.time()),
+            )
+        extra.append(
+            CommentAdmissionRecipient(
+                thread_recipient_id=row_id,
+                label=label,
+                agent_id=endpoint.agent_id,
+            )
+        )
+    return extra, identities
+
+
 async def comment_entry_admit_impl(body: CommentEntryAdmitArgs, app_handle: "AppHandle") -> CommentEntryAdmitResult:
     """wire: comments.entry_admit"""
     args = CommentAdmissionArgs(
@@ -176,8 +247,17 @@ async def comment_entry_admit_impl(body: CommentEntryAdmitArgs, app_handle: "App
     authority = host_admission_authority()
     with _comment_write() as conn:
         standalone = None
+        direct_identities: set[tuple[str, str, str, str]] = set()
         if endpoint is not None:
             args, standalone = _file_owner_admission(conn, args.entry_id, endpoint)
+        elif body.direct_recipients:
+            extra_direct, direct_identities = _prepare_direct_recipients(
+                conn, args.entry_id, body.direct_recipients,
+            )
+            args = CommentAdmissionArgs(
+                entry_id=args.entry_id,
+                recipients=[*args.recipients, *extra_direct],
+            )
         # A NEW admission is decided on a membership: it must still be the
         # thread's, in this transaction. A frozen admission's replay (a Retry)
         # is not refused: its audience was decided when it was admitted.
@@ -206,9 +286,18 @@ async def comment_entry_admit_impl(body: CommentEntryAdmitArgs, app_handle: "App
                         (part.thread_recipient_id, str(owner[0])),
                     ).fetchone()
                     if row is not None:
-                        covering.append(tuple(str(value) for value in row))
-                threads.require_links(conn, owner[1], body.expected_links, covering)
-        thread, replayed = threads.freeze_comment_recipients(conn, args, authority, file_owner=standalone)
+                        ident = tuple(str(value) for value in row)
+                        if ident not in direct_identities:
+                            covering.append(ident)
+                if covering or body.expected_links:
+                    threads.require_links(conn, owner[1], body.expected_links, covering)
+        thread, replayed = threads.freeze_comment_recipients(
+            conn,
+            args,
+            authority,
+            file_owner=standalone,
+            direct_identities=direct_identities or None,
+        )
         number, content = conn.execute(
             "SELECT number, body FROM comment_entries WHERE id = ?", (args.entry_id,)
         ).fetchone()
@@ -503,6 +592,27 @@ async def file_thread_reply(
             """,
             (thread_id, kind, source, sender_id, provider_id, integration_id, provider_id),
         ).fetchone()
+        if target is None:
+            # Also match an accepted direct-roster send (unlinked @mention or standalone owner).
+            target = conn.execute(
+                """
+                SELECT s.label FROM comment_entries e
+                JOIN comment_entry_recipients s ON s.entry_id = e.id
+                WHERE e.thread_id = ? AND s.project_id = '' AND s.source = ? AND s.agent_id = ?
+                    AND (s.kind = ? OR s.kind = ?)
+                    AND EXISTS (SELECT 1 FROM comment_entry_receipts r WHERE r.entry_recipient_id = s.id
+                                AND r.provider_id = ? AND r.state = 'accepted_by_bus')
+                ORDER BY e.number DESC LIMIT 1
+                """,
+                (
+                    thread_id,
+                    source,
+                    sender_id,
+                    f"{DIRECT_AGENT_RECIPIENT_PREFIX}{provider_id}",
+                    f"file-owner:{provider_id}",
+                    provider_id,
+                ),
+            ).fetchone()
         if target is None:
             return False
         thread = threads._require_thread(conn, thread_id)

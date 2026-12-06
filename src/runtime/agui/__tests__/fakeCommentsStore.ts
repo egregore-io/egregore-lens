@@ -523,17 +523,22 @@ export function createFakeCommentsStore({
           thread_recipient_id: string;
           label: string;
         }>;
-        if (recipients.length < 1 || recipients.length > 32) fail(command, "admission takes 1 to 32 recipients");
+        const directRecipients = (Array.isArray(args.direct_recipients) ? args.direct_recipients : []) as Array<{
+          endpoint: { provider_id: string; gateway_url: string; agent_id: string; node: string | null };
+          label: string;
+        }>;
+        const totalRecipients = recipients.length + directRecipients.length;
+        if (totalRecipients < 1 || totalRecipients > 32) fail(command, "admission takes 1 to 32 recipients");
         const { thread, entry } = findEntry(command, String(args.entry_id ?? ""));
         if (entry.source !== "local_user" || (entry.kind !== "note" && entry.kind !== "ask")) {
           fail(command, "only local note and ask comments are delivered");
         }
         requireDecision(command, thread);
-        const digest = JSON.stringify(recipients);
+        const digest = JSON.stringify({ recipients, directRecipients });
         const existing = admissions.get(entry.id);
         // A NEW admission only: a frozen replay is never refused.
-        if (!existing) requireMembership(command, thread, args.expected_membership);
-        if (!existing) {
+        if (!existing && recipients.length > 0) requireMembership(command, thread, args.expected_membership);
+        if (!existing && recipients.length > 0) {
           const written = recipients.flatMap((item) => {
             const row = thread.recipients.find((candidate) => candidate.id === item.thread_recipient_id);
             return row ? [row.recipient] : [];
@@ -565,6 +570,28 @@ export function createFakeCommentsStore({
               label: item.label,
               recipient: clone(active.recipient),
               agent_id: null,
+              session_id: null,
+              admitted_at: now(),
+              delivery: null,
+            });
+          }
+          for (const direct of directRecipients) {
+            counters.snapshot += 1;
+            const snapshotId = `snap-${counters.snapshot}`;
+            entry.recipients.push({
+              id: snapshotId,
+              origin: "thread",
+              thread_recipient_id: null,
+              mention_ordinal: null,
+              link_id: null,
+              label: direct.label,
+              recipient: {
+                project_id: "",
+                kind: `direct-agent:${direct.endpoint.provider_id}`,
+                source: direct.endpoint.gateway_url,
+                target_id: JSON.stringify([direct.endpoint.agent_id, direct.endpoint.node ?? null]),
+              },
+              agent_id: direct.endpoint.agent_id,
               session_id: null,
               admitted_at: now(),
               delivery: null,

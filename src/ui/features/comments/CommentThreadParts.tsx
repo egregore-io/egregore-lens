@@ -51,6 +51,7 @@ import {
 import { shouldSubmitComposerKey } from "@/ui/design/utils/composerKeys";
 import { Chip } from "@/ui/design/patterns";
 import {
+  isDirectAgentRecipient,
   isFileOwnerRecipient,
   type CommentEntryView,
   type CommentProvenance,
@@ -824,7 +825,8 @@ export function CommentDeliveryNote({
   const issue = controls?.notice;
   const issueRequest = issue?.request;
   const isIssueRecipient = (row: CommentEntryView["delivery"][number]) =>
-    issueRequest?.kind === "file-owner-retry" ? row.snapshotId === issueRequest.snapshotId
+    issueRequest?.kind === "file-owner-retry" || issueRequest?.kind === "direct-retry"
+      ? row.snapshotId === issueRequest.snapshotId
       : issueRequest?.kind === "retry" && row.threadRecipientId === issueRequest.threadRecipientId;
   // Another view may have recovered the missing receipt since this send failed.
   const accepted = entry.delivery.some((row) => isIssueRecipient(row) && row.state === "accepted_by_bus");
@@ -936,10 +938,13 @@ export function CommentDeliveryNote({
             const retry = !canRetry ? null : isFileOwnerRecipient(record.recipient)
               ? retryButton({ kind: "file-owner-retry", snapshotId: record.snapshotId, recipient: record.recipient,
                   label: record.recipientLabel, displayLabel })
-              : record.threadRecipientId !== null
-                ? retryButton({ kind: "retry", threadRecipientId: record.threadRecipientId,
+              : isDirectAgentRecipient(record.recipient)
+                ? retryButton({ kind: "direct-retry", snapshotId: record.snapshotId, recipient: record.recipient,
                     label: record.recipientLabel, displayLabel })
-                : null;
+                : record.threadRecipientId !== null
+                  ? retryButton({ kind: "retry", threadRecipientId: record.threadRecipientId,
+                      label: record.recipientLabel, displayLabel })
+                  : null;
             const entryHasAccepted = entry.delivery.some((row) => row.state === "accepted_by_bus");
             const recovery =
               !entryHasAccepted && (record.state === "failed" || record.state === "unknown")

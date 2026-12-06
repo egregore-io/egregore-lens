@@ -506,15 +506,25 @@ class CommentFileOwnerEndpoint(BaseModel):
     node: str | None = None
 
 
+class CommentDirectRecipient(BaseModel):
+    """Explicit live-roster agent routed directly without requiring a project link (T-1073 / T-1055)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    endpoint: CommentFileOwnerEndpoint
+    label: str
+
+
 class CommentEntryAdmitArgs(BaseModel):
     """``comments.entry_admit``: admit a saved local comment for delivery to
-    1 to 32 explicit thread recipients or one standalone file's stored owner.
+    1 to 32 explicit thread/direct recipients or one standalone file's stored owner.
     The caller supplies no authority, evidence or mention fields."""
 
     model_config = ConfigDict(extra="forbid")
 
     entry_id: str
     recipients: list[CommentEntryAdmitRecipient] = Field(default_factory=list, max_length=32)
+    direct_recipients: list[CommentDirectRecipient] = Field(default_factory=list, max_length=32, exclude=True)
     file_owner: CommentFileOwnerEndpoint | None = Field(default=None, exclude=True)
     #: Optional precondition for a NEW admission (a frozen admission's replay
     #: ignores it): the membership the send was decided on. A precondition,
@@ -530,9 +540,17 @@ class CommentEntryAdmitArgs(BaseModel):
     @model_validator(mode="after")
     def _one_audience(self) -> CommentEntryAdmitArgs:
         if self.file_owner is None:
-            if not self.recipients:
+            total = len(self.recipients) + len(self.direct_recipients)
+            if total < 1:
                 raise ValueError("comment admission needs at least one recipient")
-        elif self.recipients or self.expected_membership is not None or self.expected_links is not None:
+            if total > 32:
+                raise ValueError("comment admission takes at most 32 recipients")
+        elif (
+            self.recipients
+            or self.direct_recipients
+            or self.expected_membership is not None
+            or self.expected_links is not None
+        ):
             raise ValueError("file-owner admission cannot include project recipients or link proofs")
         return self
 

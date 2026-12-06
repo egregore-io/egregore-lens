@@ -1355,6 +1355,7 @@ def _admission_request(
 def freeze_comment_recipients(
     conn: Any, body: CommentAdmissionArgs, authority: Any, *, legacy_credentials: list[str] | None = None,
     file_owner: tuple[str, str, str, str] | None = None,
+    direct_identities: set[tuple[str, str, str, str]] | None = None,
 ) -> tuple[CommentThread, bool]:
     """Freeze a snapshot in the caller's transaction; identical requests replay it."""
     from lens.domains.comments.authority import check_authority
@@ -1398,6 +1399,7 @@ def freeze_comment_recipients(
     request, default_parts, mention_parts = _admission_request(
         conn, entry, thread, defaults, mention_evidence, authority
     )
+    allowed_direct = direct_identities or set()
     if file_owner is not None:
         if (
             legacy_credentials is not None or thread.project_id is not None
@@ -1406,8 +1408,15 @@ def freeze_comment_recipients(
         ):
             raise RuntimeError("Standalone file-owner delivery must send only to the file's owner.")
         request["file_owner"] = list(file_owner)
-    elif any(part["identity"][0] == "" for part in default_parts):
-        raise RuntimeError("Standalone file-owner delivery is not a project recipient.")
+    else:
+        for part in default_parts:
+            identity = tuple(part["identity"])
+            if identity[0] == "" and identity not in allowed_direct:
+                raise RuntimeError("Standalone file-owner delivery is not a project recipient.")
+        if allowed_direct:
+            if legacy_credentials is not None:
+                raise RuntimeError("Direct roster delivery is not supported on legacy capability admission.")
+            request["direct_recipients"] = [list(item) for item in sorted(allowed_direct)]
     digest = "sha256:" + hashlib.sha256(canonical_json(request).encode("utf-8")).hexdigest()
     existing = conn.execute(
         "SELECT request_digest FROM comment_entry_admissions WHERE entry_id = ?", (entry_id,)
@@ -1427,6 +1436,7 @@ def freeze_comment_recipients(
     _store_admission(
         conn, thread, entry_id, digest, authority, default_parts, mention_parts, legacy_credentials,
         file_owner=file_owner,
+        direct_identities=allowed_direct,
     )
     return thread, False
 
@@ -1477,6 +1487,7 @@ def _store_admission(
     legacy_credentials: list[str] | None,
     *,
     file_owner: tuple[str, str, str, str] | None,
+    direct_identities: set[tuple[str, str, str, str]] | None = None,
 ) -> None:
     """Store the admission and its frozen recipient rows.
 
@@ -1497,7 +1508,9 @@ def _store_admission(
         if not part["_active"]:
             raise RuntimeError(f"recipient {recipient_id} is not an active recipient of this thread")
         identity = tuple(part["identity"])
-        if file_owner is not None and identity == file_owner:
+        if (file_owner is not None and identity == file_owner) or (
+            direct_identities is not None and identity in direct_identities
+        ):
             effective[identity] = dict(part, link_id=None)
             continue
         if thread.project_id is None:

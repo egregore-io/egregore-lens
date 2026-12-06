@@ -292,6 +292,12 @@ export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringC
     // no authority, evidence or mention field (the backend builds those).
     admitForDelivery: (entryId, recipients, options) =>
       call(async () => {
+        const directWire = options?.directRecipients?.length
+          ? options.directRecipients.map((item) => ({
+              endpoint: fileOwnerEndpointWire(item.endpoint),
+              label: item.label,
+            }))
+          : undefined;
         const result = await runtime.admit(
           entryId,
           recipients.map((recipient) => ({
@@ -301,7 +307,8 @@ export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringC
           expectedWire(options?.expectedMembership),
           linksWire(options?.expectedLinks),
           options?.forBatch,
-          ...(options?.fileOwner ? [fileOwnerEndpointWire(options.fileOwner)] as const : []),
+          options?.fileOwner ? fileOwnerEndpointWire(options.fileOwner) : undefined,
+          directWire,
         );
         return {
           entryId: result.entry_id,

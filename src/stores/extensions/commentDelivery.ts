@@ -8,7 +8,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useLensRuntimeOptional } from "@/runtime";
 import type { ProjectRuntimeLink } from "@/runtime/types/projects";
-import type { CommentRecipientInput } from "@/ports/comments/CommentsPort";
+import {
+  directAgentRecipient,
+  isDirectAgentRecipient,
+  type CommentRecipientInput,
+} from "@/ports/comments/CommentsPort";
 import { agentDisplayName } from "@/ports/comments/CommentDeliveryPort";
 import type {
   CommentDelivery,
@@ -65,6 +69,40 @@ function sameIdentity(link: ProjectRuntimeLink, recipient: CommentRecipientInput
     link.source === recipient.source &&
     link.target_id === recipient.targetId
   );
+}
+
+function sameDirectRecipient(a: CommentRecipientInput, b: CommentRecipientInput): boolean {
+  return a.projectId === b.projectId && a.kind === b.kind && a.source === b.source && a.targetId === b.targetId;
+}
+
+function matchExactTargetId(
+  candidates: readonly CommentDeliveryTarget[],
+  rawId: string | null | undefined,
+): CommentDeliveryTarget | null {
+  if (typeof rawId !== "string" || !rawId) return null;
+  const exact = candidates.filter(
+    (target) => target.recipient.targetId === rawId || target.direct?.agentId === rawId,
+  );
+  return exact.length === 1 ? exact[0]! : null;
+}
+
+function matchProjectlessAssignee(
+  candidates: readonly CommentDeliveryTarget[],
+  rawId: string | null | undefined,
+): CommentDeliveryTarget | null {
+  const exact = matchExactTargetId(candidates, rawId);
+  if (exact) return exact;
+  if (typeof rawId !== "string" || !rawId || rawId !== rawId.trim() || rawId.includes("@")) {
+    return null;
+  }
+  const needle = rawId.replace(/^@/, "").toLowerCase();
+  if (!needle) return null;
+  const byName = candidates.filter(
+    (target) =>
+      !target.direct?.node &&
+      target.label.replace(/^@/, "").trim().toLowerCase() === needle,
+  );
+  return byName.length === 1 ? byName[0]! : null;
 }
 
 function readRows(provider: Provider, links: readonly ProjectRuntimeLink[]): readonly ProjectFleetLinkRow[] {
@@ -237,11 +275,186 @@ export function useProjectCommentDelivery({
     }
   }, [runtime, staleRelinks]);
 
+  // Live connected-Gateway roster targets (for unlinked @mentions and projectless
+  // tasks, T-1073 / T-1055). Uses each provider's existing `fileOwners` roster seat.
+  const rosterProviders = useMemo(() => {
+    const byId = new Map<string, Provider[]>();
+    for (const provider of providers) {
+      if (!provider.integration.commentDelivery?.fileOwners) continue;
+      const id = provider.extension.id;
+      byId.set(id, [...(byId.get(id) ?? []), provider]);
+    }
+    return [...byId.values()].flatMap((group) => (group.length === 1 ? group : []));
+  }, [providers]);
+  const [rosterEpoch, setRosterEpoch] = useState(0);
+  useEffect(() => {
+    if (!rosterProviders.length) return;
+    let live = true;
+    const changed = () => {
+      if (live) setRosterEpoch((value) => value + 1);
+    };
+    const stops = rosterProviders.map((provider) => {
+      const source = provider.integration.commentDelivery!.fileOwners!;
+      try {
+        const stop = source.subscribe(changed);
+        void Promise.resolve()
+          .then(() => source.refresh())
+          .then(changed, changed);
+        return typeof stop === "function" ? stop : () => undefined;
+      } catch {
+        return () => undefined;
+      }
+    });
+    return () => {
+      live = false;
+      for (const stop of stops) {
+        try {
+          stop();
+        } catch {
+          // Ignore provider cleanup errors.
+        }
+      }
+    };
+  }, [rosterProviders]);
+
+  const rosterEntries = useMemo(() => {
+    const rows = new Map<string, { provider: Provider; target: CommentDeliveryTarget } | null>();
+    for (const provider of rosterProviders) {
+      const source = provider.integration.commentDelivery!.fileOwners!;
+      let snapshot: ReturnType<typeof source.getSnapshot>;
+      try {
+        snapshot = source.getSnapshot();
+      } catch {
+        continue;
+      }
+      for (const row of snapshot) {
+        const direct = {
+          providerId: provider.extension.id,
+          gatewayUrl: row.gatewayUrl,
+          agentId: row.agentId,
+          node: row.node,
+        };
+        const recipient = directAgentRecipient(direct);
+        const linkId = JSON.stringify([recipient.kind, recipient.source, recipient.targetId]);
+        const target: CommentDeliveryTarget = {
+          linkId,
+          recipient,
+          direct,
+          unlinked: true,
+          label: row.label,
+          state: row.state,
+        };
+        rows.set(linkId, rows.has(linkId) ? null : { provider, target });
+      }
+    }
+    return [...rows.values()].filter((row): row is NonNullable<typeof row> => row !== null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rosterProviders, rosterEpoch]);
+
+  const currentRoster = useRef(rosterEntries);
+  currentRoster.current = rosterEntries;
+
+  const rosterTargets = useMemo<CommentDeliveryTarget[]>(() => {
+    if (!rosterEntries.length) return [];
+    // Exclude agents already represented by a project runtime link (by exact id or same local name+gateway).
+    const linkedIds = new Set(
+      owned.map(({ link, provider }) =>
+        JSON.stringify([provider.extension.id, link.source ?? "", link.target_id]),
+      ),
+    );
+    const linkedLocalNames = new Set(
+      targets.flatMap((target) => {
+        const clean = target.label.replace(/^@/, "").trim().toLowerCase();
+        return clean && !clean.includes("@")
+          ? [JSON.stringify([target.recipient.source, clean])]
+          : [];
+      }),
+    );
+    return rosterEntries
+      .map((entry) => entry.target)
+      .filter((target) => {
+        const direct = target.direct!;
+        if (linkedIds.has(JSON.stringify([direct.providerId, direct.gatewayUrl, direct.agentId]))) {
+          return false;
+        }
+        if (direct.node === null) {
+          const clean = target.label.replace(/^@/, "").trim().toLowerCase();
+          if (clean && linkedLocalNames.has(JSON.stringify([direct.gatewayUrl, clean]))) {
+            return false;
+          }
+        }
+        return true;
+      });
+  }, [owned, rosterEntries, targets]);
+
+  const resolveDirectRetry = useCallback(
+    (recipient: CommentRecipientInput, label?: string): CommentDeliveryTarget | null => {
+      if (!isDirectAgentRecipient(recipient)) return null;
+      const exact = currentRoster.current.find(({ target }) => sameDirectRecipient(target.recipient, recipient));
+      if (exact) return exact.target;
+      const cleanLabel = label?.replace(/^@/, "").trim().toLowerCase();
+      if (!cleanLabel || cleanLabel.includes("@")) return null;
+      const sameScope = currentRoster.current.filter(
+        ({ target }) =>
+          target.direct &&
+          target.direct.node === null &&
+          target.recipient.kind === recipient.kind &&
+          target.recipient.source === recipient.source &&
+          target.label.replace(/^@/, "").trim().toLowerCase() === cleanLabel,
+      );
+      return sameScope.length === 1 ? sameScope[0]!.target : null;
+    },
+    [],
+  );
+
   const send = useCallback(
     async (
       target: CommentDeliveryTarget,
       message: { text: string; key: string },
     ): Promise<CommentDeliveryOutcome> => {
+      if (target.direct) {
+        const direct = target.direct;
+        const match =
+          currentRoster.current.find(
+            (row) =>
+              row.target.linkId === target.linkId &&
+              sameDirectRecipient(row.target.recipient, directAgentRecipient(direct)),
+          ) ??
+          (direct.node === null && target.label && !target.label.includes("@")
+            ? (() => {
+                const lower = target.label.replace(/^@/, "").trim().toLowerCase();
+                const byName = currentRoster.current.filter(
+                  (row) =>
+                    row.target.direct &&
+                    row.target.direct.providerId === direct.providerId &&
+                    row.target.direct.gatewayUrl === direct.gatewayUrl &&
+                    row.target.direct.node === null &&
+                    row.target.label.replace(/^@/, "").trim().toLowerCase() === lower,
+                );
+                return byName.length === 1 ? byName[0] : undefined;
+              })()
+            : undefined);
+        const source = match?.provider.integration.commentDelivery?.fileOwners;
+        if (!match || !source) {
+          return { status: "refused", reason: "This agent is no longer available on the connected Gateway." };
+        }
+        try {
+          const liveDirect = match.target.direct!;
+          const result = await source.send({
+            gatewayUrl: liveDirect.gatewayUrl,
+            agentId: liveDirect.agentId,
+            node: liveDirect.node,
+            label: match.target.label,
+            message: message.text,
+            idempotencyKey: message.key,
+          });
+          return result.status === "accepted"
+            ? { status: "accepted", providerId: match.provider.extension.id, messageId: result.messageId }
+            : { status: result.status, reason: result.reason };
+        } catch {
+          return { status: "unknown", reason: LOST_REASON };
+        }
+      }
       // The CURRENT link with this id and exactly this identity.
       const entry = latest.current.find(({ link }) => link.id === target.linkId);
       if (!entry || !sameIdentity(entry.link, target.recipient)) return { status: "refused", reason: UNLINKED_REASON };
@@ -262,8 +475,12 @@ export function useProjectCommentDelivery({
 
   return useMemo<CommentDelivery | null>(() => {
     if (!runtime) return null;
-    const asker = askerId ? targets.filter((target) => target.recipient.targetId === askerId) : [];
-    const assignee = targets.filter((target) => target.recipient.targetId === assigneeId);
+    const asker =
+      matchExactTargetId(targets, askerId) ??
+      (!projectId ? matchExactTargetId(rosterTargets, askerId) : null);
+    const assignee =
+      matchExactTargetId(targets, assigneeId) ??
+      (!projectId ? matchProjectlessAssignee(rosterTargets, assigneeId) : null);
     const managerTarget = manager && targets.find((target) =>
       target.linkId === manager.link_row_id &&
       target.recipient.kind === manager.kind &&
@@ -273,21 +490,24 @@ export function useProjectCommentDelivery({
     return {
       loading,
       targets,
+      ...(rosterTargets.length ? { rosterTargets, resolveDirectRetry } : {}),
       storedRecipientLabel(recipient) {
         const link = links.find((candidate) => sameIdentity(candidate, recipient));
         return link ? agentDisplayName(link.metadata?.label, link.target_id, link.kind) : null;
       },
-      askerLinkId: asker.length === 1 ? asker[0].linkId : null,
+      askerLinkId: asker?.linkId ?? null,
       projectManagerLinkId: managerTarget?.linkId ?? null,
-      assigneeLinkId: assignee.length === 1 ? assignee[0].linkId : null,
+      assigneeLinkId: assignee?.linkId ?? null,
       unavailableReason: !projectId
-        ? NO_PROJECT_REASON
-        : targets.length
+        ? rosterTargets.length > 0
+          ? null
+          : NO_PROJECT_REASON
+        : targets.length || rosterTargets.length
           ? null
           : providers.length
             ? NO_AGENT_REASON
             : NO_PROVIDER_REASON,
       send,
     };
-  }, [askerId, assigneeId, links, loading, manager, projectId, providers.length, runtime, send, targets]);
+  }, [askerId, assigneeId, links, loading, manager, projectId, providers.length, resolveDirectRetry, rosterTargets, runtime, send, targets]);
 }

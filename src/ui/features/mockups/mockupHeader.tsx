@@ -1,4 +1,5 @@
-import { Columns2, MessageSquare, ShieldCheck, Type } from "lucide-react";
+import type { ReactNode } from "react";
+import { Columns2, LayoutGrid, MessageSquare, ShieldCheck, Type } from "lucide-react";
 import type { ReviewVersion } from "@/ui/features/explorer/review/reviewTypes";
 import type { SurfaceHeaderDeclaration, SurfaceHeaderItem } from "@/ui/workbench/frame/surfaceHeader";
 
@@ -24,6 +25,8 @@ export type MockupHeaderVersionOption = Readonly<{
 export type MockupHeaderState = Readonly<{
   versions: readonly ReviewVersion[];
   version: number;
+  versionLabel?: string;
+  sourceHash?: string;
   versionOptions?: readonly MockupHeaderVersionOption[];
   openNotes: number;
   notesOpen: boolean;
@@ -42,16 +45,29 @@ export type MockupHeaderState = Readonly<{
   onZoomFit: () => void;
 }>;
 
+export type MockupHeaderOptions = Readonly<{
+  listOpen?: boolean;
+  onToggleList?: () => void;
+  switcher?: ReactNode;
+  approval?: ReactNode;
+  ticketLabel?: string;
+  approvalSummary?: string;
+}>;
+
 export function MockupInfoCard({
   doc,
   versions,
   version,
   versionOptions,
+  ticketLabel,
+  approvalSummary,
 }: {
   doc: MockupDocument;
   versions?: readonly ReviewVersion[];
   version?: number;
   versionOptions?: readonly MockupHeaderVersionOption[];
+  ticketLabel?: string;
+  approvalSummary?: string;
 }) {
   const versionSummary =
     versionOptions && versionOptions.length > 1
@@ -67,7 +83,13 @@ export function MockupInfoCard({
         <dt>File</dt>
         <dd title={doc.path}>{doc.path}</dd>
         <dt>Ticket</dt>
-        <dd>{doc.ticketId ?? "None"}</dd>
+        <dd>{ticketLabel ?? doc.ticketId ?? "None"}</dd>
+        {approvalSummary ? (
+          <>
+            <dt>Status</dt>
+            <dd>{approvalSummary}</dd>
+          </>
+        ) : null}
         {versionSummary ? (
           <>
             <dt>Versions</dt>
@@ -83,8 +105,46 @@ export function MockupInfoCard({
   );
 }
 
-export function mockupHeaderDeclaration(doc: MockupDocument, state: MockupHeaderState | null): SurfaceHeaderDeclaration {
+export function mockupListHeaderDeclaration(options: {
+  projectName?: string;
+  hasOpenDoc: boolean;
+  onToggleList: () => void;
+}): SurfaceHeaderDeclaration {
+  return {
+    identity: {
+      leading: (
+        <button
+          aria-label={options.hasOpenDoc ? "Back to mock-up" : "All mock-ups"}
+          aria-pressed
+          className="lens-surface-frame-item-button mockups-list-toggle"
+          disabled={!options.hasOpenDoc}
+          onClick={options.onToggleList}
+          title={options.hasOpenDoc ? "Back to mock-up" : "All mock-ups"}
+          type="button"
+        >
+          <LayoutGrid aria-hidden="true" size={14} />
+        </button>
+      ),
+      title: "Mock-ups",
+      ...(options.projectName ? { crumb: options.projectName } : {}),
+    },
+  };
+}
+
+export function mockupHeaderDeclaration(
+  doc: MockupDocument,
+  state: MockupHeaderState | null,
+  options?: MockupHeaderOptions,
+): SurfaceHeaderDeclaration {
   const items: SurfaceHeaderItem[] = [];
+  if (options?.switcher !== undefined) {
+    items.push({
+      id: "switch-mockup",
+      kind: "item",
+      label: "Switch mock-up",
+      content: options.switcher,
+    });
+  }
   if (state) {
     if (state.versionOptions && state.versionOptions.length > 1) {
       items.push({
@@ -146,13 +206,39 @@ export function mockupHeaderDeclaration(doc: MockupDocument, state: MockupHeader
       onSelect: state.onToggleNotes,
     });
   }
+  if (options?.approval !== undefined) {
+    items.push({
+      id: "approve",
+      kind: "tool",
+      label: "Approve",
+      content: options.approval,
+    });
+  }
   return {
     identity: {
+      ...(options?.onToggleList
+        ? {
+            leading: (
+              <button
+                aria-label="All mock-ups"
+                aria-pressed={Boolean(options.listOpen)}
+                className="lens-surface-frame-item-button mockups-list-toggle"
+                onClick={options.onToggleList}
+                title="All mock-ups"
+                type="button"
+              >
+                <LayoutGrid aria-hidden="true" size={14} />
+              </button>
+            ),
+          }
+        : {}),
       title: mockupName(doc.path),
       crumb: mockupFolder(doc.path),
       card: (
         <MockupInfoCard
+          approvalSummary={options?.approvalSummary}
           doc={doc}
+          ticketLabel={options?.ticketLabel}
           version={state?.version}
           versionOptions={state?.versionOptions}
           versions={state?.versions}

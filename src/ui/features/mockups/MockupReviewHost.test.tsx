@@ -583,3 +583,146 @@ it("supports sibling-file version switching and Compare from disk", async () => 
   expect(mockupClose).toHaveBeenCalledWith("t2");
   expect(mockupClose).not.toHaveBeenCalledWith("t1");
 });
+
+it("keeps left and right Compare pane selectors independent across 3+ stored versions", async () => {
+  let seq = 0;
+  mockupOpen.mockImplementation(async () => {
+    seq += 1;
+    return {
+      token: `t${seq}`,
+      url: `https://lens-mockups.invalid/t${seq}/notify-settings.html`,
+      partition: "lens-mockups",
+      scripts: false,
+    };
+  });
+  fixture.review.open.mockResolvedValue({
+    ...doc(),
+    versions: [
+      { number: 1, hash: "h1", source_hash: "s1", author: "File", created_at: 1, edits: [], texts: { k: "a" } },
+      { number: 2, hash: "h2", source_hash: "s2", author: "Earl", created_at: 2, edits: [], texts: { k: "b" } },
+      { number: 3, hash: "h3", source_hash: "s3", author: "Box", created_at: 3, edits: [], texts: { k: "c" } },
+    ],
+  });
+  fixture.review.content.mockImplementation(async (_p, v) => ({
+    data_url: "data:text/html;base64," + base64(`<h1>v${v}</h1>`),
+  }));
+
+  let header: MockupHeaderState | null = null;
+  render(
+    <MockupReviewHost
+      inSurfaceFrame
+      name="notify-settings"
+      onHeaderChange={(next) => {
+        header = next;
+      }}
+      path={PATH}
+    />,
+  );
+
+  await screen.findByTestId("served");
+  expect(header!.versionLabel).toBe("v3");
+  expect(header!.sourceHash).toBe("s3");
+
+  act(() => {
+    header!.onVersionChange(1);
+  });
+  await waitFor(() => expect(header!.version).toBe(1));
+
+  act(() => {
+    header!.onToggleCompare?.();
+  });
+  await waitFor(() => expect(screen.getAllByTestId("mockups-compare-webview")).toHaveLength(2));
+
+  const leftSelect = screen.getByLabelText("Compare left version") as HTMLSelectElement;
+  const rightSelect = screen.getByLabelText("Compare right version") as HTMLSelectElement;
+  expect(leftSelect.value).toBe("1");
+  expect(rightSelect.value).toBe("3");
+
+  fireEvent.change(leftSelect, { target: { value: "2" } });
+  await waitFor(() => expect(fixture.review.content).toHaveBeenCalledWith(PATH, 2));
+  expect((screen.getByLabelText("Compare left version") as HTMLSelectElement).value).toBe("2");
+  expect((screen.getByLabelText("Compare right version") as HTMLSelectElement).value).toBe("3");
+  expect(header!.comparing).toBe(true);
+});
+
+it("keeps sibling Compare pane selectors independent across 3+ siblings without calling onSelectPath", async () => {
+  const pathV1 = "/work/topic-mockups/notify-settings-v1.html";
+  const pathV2 = "/work/topic-mockups/notify-settings-v2.html";
+  const pathV3 = "/work/topic-mockups/notify-settings-v3.html";
+  let seq = 0;
+  mockupOpen.mockImplementation(async () => {
+    seq += 1;
+    return {
+      token: `t${seq}`,
+      url: `https://lens-mockups.invalid/t${seq}/notify-settings.html`,
+      partition: "lens-mockups",
+      scripts: false,
+    };
+  });
+  fixture.review.open.mockResolvedValue({ ...doc(), path: pathV3 });
+  fixture.readTree.mockResolvedValue({
+    path: "/work/topic-mockups",
+    root: {
+      name: "topic-mockups",
+      path: "/work/topic-mockups",
+      is_dir: true,
+      children: [
+        { name: "notify-settings-v1.html", path: pathV1, is_dir: false },
+        { name: "notify-settings-v2.html", path: pathV2, is_dir: false },
+        { name: "notify-settings-v3.html", path: pathV3, is_dir: false },
+      ],
+    },
+    updated_at: 1,
+  });
+
+  const onSelectPath = vi.fn();
+  let header: MockupHeaderState | null = null;
+  render(
+    <MockupReviewHost
+      inSurfaceFrame
+      name="notify-settings-v3"
+      onHeaderChange={(next) => {
+        header = next;
+      }}
+      onSelectPath={onSelectPath}
+      path={pathV3}
+    />,
+  );
+
+  await screen.findByTestId("served");
+  await waitFor(() => expect(header!.versionOptions).toHaveLength(3));
+  expect(header!.versionLabel).toBe("v3");
+
+  act(() => {
+    header!.onToggleCompare?.();
+  });
+  await waitFor(() => expect(screen.getAllByTestId("mockups-compare-webview")).toHaveLength(2));
+  expect((screen.getByLabelText("Compare left version") as HTMLSelectElement).value).toBe(pathV2);
+  expect((screen.getByLabelText("Compare right version") as HTMLSelectElement).value).toBe(pathV3);
+
+  fireEvent.change(screen.getByLabelText("Compare right version"), { target: { value: pathV1 } });
+  await waitFor(() => expect(mockupOpen).toHaveBeenCalledWith({ filePath: pathV1 }));
+  expect(onSelectPath).not.toHaveBeenCalled();
+  expect(header!.comparing).toBe(true);
+  expect((screen.getByLabelText("Compare left version") as HTMLSelectElement).value).toBe(pathV2);
+  expect((screen.getByLabelText("Compare right version") as HTMLSelectElement).value).toBe(pathV1);
+});
+
+it("does not call mockupOpen when unmounted while content loading is in flight", async () => {
+  let resolveContent!: (value: { data_url: string }) => void;
+  fixture.review.content.mockImplementation(
+    () =>
+      new Promise<{ data_url: string }>((resolve) => {
+        resolveContent = resolve;
+      }),
+  );
+
+  const { unmount } = render(<MockupReviewHost name="notify-settings" path={PATH} />);
+  await waitFor(() => expect(fixture.review.content).toHaveBeenCalledTimes(1));
+
+  unmount();
+  await act(async () => {
+    resolveContent({ data_url: "data:text/html;base64," + base64(HTML) });
+  });
+  expect(mockupOpen).not.toHaveBeenCalled();
+});

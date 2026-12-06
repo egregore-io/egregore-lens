@@ -1,0 +1,148 @@
+import { useMemo, useState } from "react";
+import type { ProjectMeta } from "@/runtime/types/projects";
+import type { MockupReviewState } from "./mockupApproval";
+import type { MockupCatalogEntry } from "./mockupDiscovery";
+
+export type MockupsListViewProps = Readonly<{
+  projects: readonly ProjectMeta[];
+  selectedProjectId: string | null;
+  onSelectProject: (projectId: string) => void;
+  entries: readonly MockupCatalogEntry[];
+  loading: boolean;
+  error: string;
+  currentPath?: string | null;
+  onOpenMockup: (entry: MockupCatalogEntry) => void;
+}>;
+
+type StatusFilter = "all" | MockupReviewState;
+
+const FILTER_TABS: readonly { id: StatusFilter; label: string }[] = [
+  { id: "all", label: "All" },
+  { id: "in-review", label: "In review" },
+  { id: "approved", label: "Approved" },
+  { id: "superseded", label: "Superseded" },
+];
+
+function stateLabel(state: MockupReviewState): string {
+  if (state === "approved") return "Approved";
+  if (state === "superseded") return "Superseded";
+  return "In review";
+}
+
+export function MockupsListView({
+  projects,
+  selectedProjectId,
+  onSelectProject,
+  entries,
+  loading,
+  error,
+  currentPath,
+  onOpenMockup,
+}: MockupsListViewProps) {
+  const [filter, setFilter] = useState<StatusFilter>("all");
+
+  const counts = useMemo(() => {
+    let inReview = 0;
+    let approved = 0;
+    let superseded = 0;
+    for (const entry of entries) {
+      if (entry.state === "in-review") inReview += 1;
+      else if (entry.state === "approved") approved += 1;
+      else superseded += 1;
+    }
+    return {
+      all: entries.length,
+      "in-review": inReview,
+      approved,
+      superseded,
+    } satisfies Record<StatusFilter, number>;
+  }, [entries]);
+
+  const filtered = useMemo(
+    () => (filter === "all" ? entries : entries.filter((entry) => entry.state === filter)),
+    [entries, filter],
+  );
+
+  return (
+    <div className="mockups-list-view">
+      <div className="mockups-list-toolbar">
+        <div aria-label="Mock-up status" className="mockups-list-tabs" role="tablist">
+          {FILTER_TABS.map((tab) => (
+            <button
+              key={tab.id}
+              aria-selected={filter === tab.id}
+              className="mockups-list-tab"
+              onClick={() => setFilter(tab.id)}
+              role="tab"
+              type="button"
+            >
+              <span>{tab.label}</span>
+              <span className="mockups-list-tab-count">{counts[tab.id]}</span>
+            </button>
+          ))}
+        </div>
+        {projects.length > 1 ? (
+          <select
+            aria-label="Project"
+            className="mockups-list-project-select"
+            onChange={(event) => onSelectProject(event.target.value)}
+            value={selectedProjectId ?? ""}
+          >
+            {projects.map((project) => (
+              <option key={project.id} value={project.id}>
+                {project.name}
+              </option>
+            ))}
+          </select>
+        ) : projects.length === 1 ? (
+          <span className="mockups-list-project-name">{projects[0]!.name}</span>
+        ) : null}
+      </div>
+
+      {error ? (
+        <p className="mockups-list-error" role="alert">
+          {error}
+        </p>
+      ) : null}
+
+      {loading && entries.length === 0 ? (
+        <p className="mockups-empty" role="status">
+          Loading mock-ups…
+        </p>
+      ) : filtered.length === 0 ? (
+        <p className="mockups-empty">
+          {entries.length === 0
+            ? "No mock-ups in this project yet. Open a mock-up from a chat, a ticket or Files."
+            : `No ${stateLabel(filter as MockupReviewState).toLowerCase()} mock-ups in this project.`}
+        </p>
+      ) : (
+        <div className="mockups-list-grid">
+          {filtered.map((entry) => (
+            <button
+              key={entry.id}
+              className="mockups-list-card"
+              data-current={entry.path === currentPath ? "true" : undefined}
+              onClick={() => onOpenMockup(entry)}
+              type="button"
+            >
+              <div className="mockups-list-card-head">
+                <span className="mockups-list-card-name">{entry.name}</span>
+                <span className="mockups-state-badge" data-state={entry.state}>
+                  {stateLabel(entry.state)}
+                </span>
+              </div>
+              <div className="mockups-list-card-meta">
+                <span className="mockups-list-card-version">{entry.versionLabel}</span>
+                {entry.versionCount > 1 ? <span>{`· ${entry.versionCount} versions`}</span> : null}
+                {entry.ticket?.ref ? <span className="mockups-list-card-ticket">{entry.ticket.ref}</span> : null}
+              </div>
+              <span className="mockups-list-card-path" title={entry.relativePath}>
+                {entry.relativePath}
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

@@ -97,9 +97,13 @@ function useServedVersion(
     setServed({ status: "loading" });
     loadRef
       .current()
-      .then((html) => bridge.mockupOpen!(html === undefined ? { filePath: path } : { filePath: path, html }))
+      .then((html) => {
+        if (!live) return undefined;
+        return bridge.mockupOpen!(html === undefined ? { filePath: path } : { filePath: path, html });
+      })
       .then(
         (result) => {
+          if (!result) return;
           if (live) {
             token = result.token;
             setServed({ status: "ready", hash, url: result.url, partition: result.partition });
@@ -115,6 +119,19 @@ function useServedVersion(
     };
   }, [path, hash]);
   return served;
+}
+
+type CompareTarget =
+  | { kind: "stored"; path: string; version: number; hash: string }
+  | { kind: "sibling"; path: string; hash: string };
+
+async function loadCompareTarget(
+  target: CompareTarget | null,
+  api: NonNullable<ReturnType<typeof useLensRuntimeOptional>>["comments"]["review"] | undefined,
+): Promise<string | undefined> {
+  if (!target || target.kind === "sibling") return undefined;
+  if (!api) throw new Error("File review is unavailable in this window.");
+  return htmlFromDataUrl((await api.content(target.path, target.version)).data_url);
 }
 
 function servedToPaneFields(
@@ -192,17 +209,22 @@ function MockupReviewVisit({ path, name, inSurfaceFrame, onHeaderChange, onSelec
     setFitZoom(false);
     setZoom(next);
   }, []);
+  const exitCompare = useCallback(() => {
+    setComparing(false);
+    setCompareLeftId(null);
+    setCompareRightId(null);
+  }, []);
   const onToggleNotes = useCallback(() => {
     if (comparingRef.current) {
-      setComparing(false);
+      exitCompare();
       setNotesOpen(true);
       return;
     }
     setNotesOpen((open) => !open);
-  }, []);
+  }, [exitCompare]);
   const onToggleEditText = useCallback(() => {
     if (comparingRef.current) {
-      setComparing(false);
+      exitCompare();
       setChosenVersion(null);
       setCanvasMode("note");
       setReviewTool("edit");
@@ -216,17 +238,17 @@ function MockupReviewVisit({ path, name, inSurfaceFrame, onHeaderChange, onSelec
       setCanvasMode("note");
       setReviewTool("edit");
     }
-  }, []);
+  }, [exitCompare]);
   const onToggleCompare = useCallback(() => {
     if (comparingRef.current) {
-      setComparing(false);
+      exitCompare();
       return;
     }
     setCanvasMode("note");
     setReviewTool("note");
     setNotesOpen(false);
     setComparing(true);
-  }, []);
+  }, [exitCompare]);
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (comparingRef.current) return;
     if (event.nativeEvent.isComposing || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
@@ -340,29 +362,23 @@ function MockupReviewVisit({ path, name, inSurfaceFrame, onHeaderChange, onSelec
       const shownIdx = versions.findIndex((v) => v.number === shown.number);
       const isEarliest = shownIdx <= 0;
       const options = versions.map((v) => ({ id: String(v.number), label: `v${v.number}` }));
-      if (isEarliest) {
-        const leftVer = versions[0]!;
-        const defaultRight = versions[versions.length - 1]!;
-        const rightVer = (compareRightId ? versions.find((v) => String(v.number) === compareRightId) : undefined) ?? defaultRight;
-        return {
-          mode: "stored" as const,
-          primaryOnLeft: true,
-          otherTarget: { kind: "stored" as const, path, version: rightVer.number, hash: `${rightVer.number}:${rightVer.source_hash}` },
-          leftMeta: { label: `v${leftVer.number}`, caption: leftVer.author, selectedId: String(leftVer.number), onSelectId: (id: string) => selectVersion(Number(id)) },
-          rightMeta: { label: `v${rightVer.number}`, caption: rightVer.author, selectedId: String(rightVer.number), onSelectId: (id: string) => setCompareRightId(id) },
-          options,
-          changedCount: countChangedTextRuns(leftVer.texts, rightVer.texts),
-        };
-      }
-      const defaultLeft = versions[shownIdx - 1]!;
+      const defaultLeft = isEarliest ? versions[0]! : versions[shownIdx - 1]!;
+      const defaultRight = isEarliest ? versions[versions.length - 1]! : shown;
       const leftVer = (compareLeftId ? versions.find((v) => String(v.number) === compareLeftId) : undefined) ?? defaultLeft;
-      const rightVer = shown;
+      const rightVer = (compareRightId ? versions.find((v) => String(v.number) === compareRightId) : undefined) ?? defaultRight;
+      const leftTarget: CompareTarget | null =
+        leftVer.number === shown.number
+          ? null
+          : { kind: "stored", path, version: leftVer.number, hash: `${leftVer.number}:${leftVer.source_hash}` };
+      const rightTarget: CompareTarget | null =
+        rightVer.number === shown.number
+          ? null
+          : { kind: "stored", path, version: rightVer.number, hash: `${rightVer.number}:${rightVer.source_hash}` };
       return {
-        mode: "stored" as const,
-        primaryOnLeft: false,
-        otherTarget: { kind: "stored" as const, path, version: leftVer.number, hash: `${leftVer.number}:${leftVer.source_hash}` },
+        leftTarget,
+        rightTarget,
         leftMeta: { label: `v${leftVer.number}`, caption: leftVer.author, selectedId: String(leftVer.number), onSelectId: (id: string) => setCompareLeftId(id) },
-        rightMeta: { label: `v${rightVer.number}`, caption: rightVer.author, selectedId: String(rightVer.number), onSelectId: (id: string) => selectVersion(Number(id)) },
+        rightMeta: { label: `v${rightVer.number}`, caption: rightVer.author, selectedId: String(rightVer.number), onSelectId: (id: string) => setCompareRightId(id) },
         options,
         changedCount: countChangedTextRuns(leftVer.texts, rightVer.texts),
       };
@@ -371,49 +387,44 @@ function MockupReviewVisit({ path, name, inSurfaceFrame, onHeaderChange, onSelec
       const currentIdx = Math.max(0, siblings.findIndex((s) => s.isCurrent));
       const isEarliest = currentIdx === 0;
       const options = siblings.map((s) => ({ id: s.path, label: s.tag }));
-      if (isEarliest) {
-        const leftSibling = siblings[0]!;
-        const defaultRight = siblings[siblings.length - 1]!;
-        const rightSibling = (compareRightId ? siblings.find((s) => s.path === compareRightId) : undefined) ?? defaultRight;
-        return {
-          mode: "sibling" as const,
-          primaryOnLeft: true,
-          otherTarget: { kind: "sibling" as const, path: rightSibling.path, hash: `sibling:${rightSibling.path}` },
-          leftMeta: { label: leftSibling.tag, caption: leftSibling.label, selectedId: leftSibling.path, onSelectId: (id: string) => onSelectPathRef.current?.(id) },
-          rightMeta: { label: rightSibling.tag, caption: rightSibling.label, selectedId: rightSibling.path, onSelectId: (id: string) => setCompareRightId(id) },
-          options,
-          changedCount: 0,
-        };
-      }
-      const defaultLeft = siblings[currentIdx - 1]!;
+      const defaultLeft = isEarliest ? siblings[0]! : siblings[currentIdx - 1]!;
+      const defaultRight = isEarliest ? siblings[siblings.length - 1]! : siblings[currentIdx]!;
       const leftSibling = (compareLeftId ? siblings.find((s) => s.path === compareLeftId) : undefined) ?? defaultLeft;
-      const rightSibling = siblings[currentIdx]!;
+      const rightSibling = (compareRightId ? siblings.find((s) => s.path === compareRightId) : undefined) ?? defaultRight;
+      const leftTarget: CompareTarget | null =
+        leftSibling.path === path ? null : { kind: "sibling", path: leftSibling.path, hash: `sibling:${leftSibling.path}` };
+      const rightTarget: CompareTarget | null =
+        rightSibling.path === path ? null : { kind: "sibling", path: rightSibling.path, hash: `sibling:${rightSibling.path}` };
       return {
-        mode: "sibling" as const,
-        primaryOnLeft: false,
-        otherTarget: { kind: "sibling" as const, path: leftSibling.path, hash: `sibling:${leftSibling.path}` },
+        leftTarget,
+        rightTarget,
         leftMeta: { label: leftSibling.tag, caption: leftSibling.label, selectedId: leftSibling.path, onSelectId: (id: string) => setCompareLeftId(id) },
-        rightMeta: { label: rightSibling.tag, caption: rightSibling.label, selectedId: rightSibling.path, onSelectId: (id: string) => onSelectPathRef.current?.(id) },
+        rightMeta: { label: rightSibling.tag, caption: rightSibling.label, selectedId: rightSibling.path, onSelectId: (id: string) => setCompareRightId(id) },
         options,
         changedCount: 0,
       };
     }
     return null;
-  }, [hasStoredVersions, hasSiblingVersions, file, shown, siblings, path, compareLeftId, compareRightId, selectVersion]);
+  }, [hasStoredVersions, hasSiblingVersions, file, shown, siblings, path, compareLeftId, compareRightId]);
 
-  const compareOtherTarget = comparePair?.otherTarget ?? null;
-  const compareOtherServed = useServedVersion(
-    compareOtherTarget?.path ?? path,
-    comparing && compareOtherTarget ? compareOtherTarget.hash : undefined,
-    async () => {
-      if (!compareOtherTarget || compareOtherTarget.kind === "sibling") return undefined;
-      if (!api) throw new Error("File review is unavailable in this window.");
-      return htmlFromDataUrl((await api.content(compareOtherTarget.path, compareOtherTarget.version)).data_url);
-    },
+  const compareLeftTarget = comparePair?.leftTarget ?? null;
+  const compareRightTarget = comparePair?.rightTarget ?? null;
+  const compareLeftServed = useServedVersion(
+    compareLeftTarget?.path ?? path,
+    comparing && compareLeftTarget ? compareLeftTarget.hash : undefined,
+    () => loadCompareTarget(compareLeftTarget, api),
+  );
+  const compareRightServed = useServedVersion(
+    compareRightTarget?.path ?? path,
+    comparing && compareRightTarget ? compareRightTarget.hash : undefined,
+    () => loadCompareTarget(compareRightTarget, api),
   );
 
   const headerVersions = api && port && file ? file.versions : null;
   const headerVersion = headerVersions && shown ? shown.number : null;
+  const currentSibling = hasSiblingVersions ? siblings.find((s) => s.isCurrent) : undefined;
+  const versionLabel = headerVersion !== null ? (currentSibling?.tag ?? `v${headerVersion}`) : undefined;
+  const sourceHash = shown?.source_hash;
   const versionOptions = useMemo<readonly MockupHeaderVersionOption[] | undefined>(() => {
     if (!hasSiblingVersions) return undefined;
     return siblings.map((sibling) => ({
@@ -428,9 +439,12 @@ function MockupReviewVisit({ path, name, inSurfaceFrame, onHeaderChange, onSelec
   const comparePanes = useMemo(() => {
     if (!comparing || !comparePair) return null;
     const primaryFields = servedToPaneFields(served, primaryHash ?? "");
-    const otherFields = servedToPaneFields(compareOtherServed, comparePair.otherTarget.hash);
-    const leftFields = comparePair.primaryOnLeft ? primaryFields : otherFields;
-    const rightFields = comparePair.primaryOnLeft ? otherFields : primaryFields;
+    const leftFields = comparePair.leftTarget
+      ? servedToPaneFields(compareLeftServed, comparePair.leftTarget.hash)
+      : primaryFields;
+    const rightFields = comparePair.rightTarget
+      ? servedToPaneFields(compareRightServed, comparePair.rightTarget.hash)
+      : primaryFields;
     const left: ComparePane = {
       ...leftFields,
       ...comparePair.leftMeta,
@@ -442,7 +456,7 @@ function MockupReviewVisit({ path, name, inSurfaceFrame, onHeaderChange, onSelec
       options: comparePair.options,
     };
     return { left, right, changedCount: comparePair.changedCount };
-  }, [comparing, comparePair, served, primaryHash, compareOtherServed]);
+  }, [comparing, comparePair, served, primaryHash, compareLeftServed, compareRightServed]);
 
   useEffect(() => {
     const notify = onHeaderChangeRef.current;
@@ -454,6 +468,8 @@ function MockupReviewVisit({ path, name, inSurfaceFrame, onHeaderChange, onSelec
     notify({
       versions: headerVersions,
       version: headerVersion,
+      ...(versionLabel ? { versionLabel } : {}),
+      ...(sourceHash ? { sourceHash } : {}),
       ...(versionOptions ? { versionOptions } : {}),
       openNotes,
       notesOpen: comparing ? false : notesOpen,
@@ -474,6 +490,8 @@ function MockupReviewVisit({ path, name, inSurfaceFrame, onHeaderChange, onSelec
   }, [
     headerVersions,
     headerVersion,
+    versionLabel,
+    sourceHash,
     versionOptions,
     openNotes,
     notesOpen,
@@ -553,7 +571,7 @@ function MockupReviewVisit({ path, name, inSurfaceFrame, onHeaderChange, onSelec
         <MockupCompareView
           changedCount={comparePanes.changedCount}
           left={comparePanes.left}
-          onExit={() => setComparing(false)}
+          onExit={exitCompare}
           right={comparePanes.right}
           zoom={zoom}
         />

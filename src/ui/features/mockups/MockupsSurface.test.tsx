@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { useEffect } from "react";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { PersistedActionItem } from "@/runtime/types/projects";
 import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
 import { SurfaceFrame } from "@/ui/workbench/frame/SurfaceFrame";
 import { resetSurfaceHeadersForTest } from "@/ui/workbench/frame/surfaceHeader";
@@ -11,6 +12,11 @@ import { MockupsSurface, mockupFolder, mockupName } from "./MockupsSurface";
 
 const fixture = vi.hoisted(() => ({
   headerState: null as MockupHeaderState | null,
+  runtime: null as Record<string, unknown> | null,
+}));
+
+vi.mock("@/runtime", () => ({
+  useLensRuntimeOptional: () => fixture.runtime,
 }));
 
 vi.mock("./MockupReviewHost", () => ({
@@ -45,6 +51,7 @@ afterEach(() => {
   cleanup();
   resetSurfaceHeadersForTest();
   fixture.headerState = null;
+  fixture.runtime = null;
 });
 
 async function openMockup(path: string, targetSurfaceId = "surface-mockups") {
@@ -197,6 +204,165 @@ describe("MockupsSurface (C47)", () => {
     await screen.findByTestId("mockup-review");
     const nextRow = document.querySelector<HTMLElement>('[data-surface-frame-row="main"]')!;
     expect(within(nextRow).queryByRole("button", { name: "Compare" })).toBeNull();
+  });
+
+  it("integrates Approve popover in SurfaceFrame, records ticket metadata, and flips trigger to Approved", async () => {
+    const ticket = {
+      id: "uuid-1040",
+      ref: "T-1040",
+      title: "Mockups approval",
+      egregoreProjectId: "p1",
+      updatedAt: 50,
+      metadata: { existing: "keep" },
+    } as unknown as PersistedActionItem;
+
+    const update = vi.fn(async (_id: string, patch: Partial<PersistedActionItem>) => ({
+      ...ticket,
+      metadata: { ...ticket.metadata, ...(patch.metadata ?? {}) },
+      updatedAt: 51,
+    }));
+
+    fixture.runtime = {
+      projects: {
+        list: vi.fn(async () => ({ projects: [{ id: "p1", name: "Lens", created_at: 1, updated_at: 1, session_count: 0 }] })),
+        get: vi.fn(async () => ({ project: { id: "p1", name: "Lens" }, resources: [] })),
+      },
+      actionItems: {
+        list: vi.fn(async () => ({ items: [ticket] })),
+        update,
+      },
+      workspace: {
+        readTree: vi.fn(),
+      },
+    };
+    fixture.headerState = sampleHeaderState({ versionLabel: "v2", sourceHash: "hash-2", openNotes: 1 });
+
+    render(
+      <SurfaceFrame
+        frameKey="surface-mockups"
+        placement="main"
+        title="Mock-ups"
+        policy={() => ({ placement: "main", title: "Mock-ups", handlers: {} })}
+      >
+        <MockupsSurface active contract={contract} />
+      </SurfaceFrame>,
+    );
+
+    await openMockup("/work/topic-mockups/notify-settings.html");
+    await screen.findByTestId("mockup-review");
+
+    const row = document.querySelector<HTMLElement>('[data-surface-frame-row="main"]')!;
+    const approveBtn = await within(row).findByRole("button", { name: "Approve" });
+    fireEvent.click(approveBtn);
+
+    expect(screen.getByText("Approve v2 of notify-settings?")).toBeTruthy();
+    expect(screen.getByRole("note").textContent).toContain("1 open note");
+    fireEvent.click(screen.getByRole("button", { name: "Approve v2" }));
+
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+    expect(update).toHaveBeenCalledWith(
+      "uuid-1040",
+      {
+        metadata: expect.objectContaining({
+          existing: "keep",
+          mockup_approved_path: "/work/topic-mockups/notify-settings.html",
+          mockup_approved_version: "v2",
+          mockup_approved_hash: "hash-2",
+        }),
+      },
+      expect.objectContaining({
+        expectedProjectId: "p1",
+        expectedUpdatedAt: 50,
+        updateNote: expect.stringMatching(/^Approved notify-settings v2 · \d{4}-\d{2}-\d{2}$/),
+      }),
+    );
+
+    await within(row).findByRole("button", { name: "Approved" });
+  });
+
+  it("toggles All mock-ups list view, opens a card, and switches via Switch mock-up menu without exposing addresses", async () => {
+    const ticket = {
+      id: "uuid-1040",
+      ref: "T-1040",
+      title: "Notify settings",
+      egregoreProjectId: "p1",
+      updatedAt: 50,
+      metadata: { mockup_path: "/work/repo/topic-mockups/notify-settings.html" },
+    } as unknown as PersistedActionItem;
+
+    fixture.runtime = {
+      projects: {
+        list: vi.fn(async () => ({ projects: [{ id: "p1", name: "Lens", created_at: 1, updated_at: 1, session_count: 0 }] })),
+        get: vi.fn(async () => ({
+          project: { id: "p1", name: "Lens" },
+          resources: [{ id: "r1", project_id: "p1", kind: "repo", role: "primary", path: "/work/repo", metadata: {} }],
+        })),
+      },
+      actionItems: {
+        list: vi.fn(async () => ({ items: [ticket] })),
+        update: vi.fn(),
+      },
+      workspace: {
+        readTree: vi.fn(async () => ({
+          path: "/work/repo",
+          updated_at: 1,
+          root: {
+            name: "repo",
+            path: "/work/repo",
+            is_dir: true,
+            children: [
+              {
+                name: "topic-mockups",
+                path: "/work/repo/topic-mockups",
+                is_dir: true,
+                children: [
+                  { name: "notify-settings.html", path: "/work/repo/topic-mockups/notify-settings.html", is_dir: false },
+                  { name: "billing.html", path: "/work/repo/topic-mockups/billing.html", is_dir: false },
+                ],
+              },
+            ],
+          },
+        })),
+      },
+    };
+    fixture.headerState = sampleHeaderState();
+
+    const { container } = render(
+      <SurfaceFrame
+        frameKey="surface-mockups"
+        placement="main"
+        title="Mock-ups"
+        policy={() => ({ placement: "main", title: "Mock-ups", handlers: {} })}
+      >
+        <MockupsSurface active contract={contract} />
+      </SurfaceFrame>,
+    );
+
+    const browse = await screen.findByRole("button", { name: "Browse all mock-ups" });
+    fireEvent.click(browse);
+
+    expect(await screen.findByRole("button", { name: /billing/i })).toBeTruthy();
+    expect(screen.queryByText("Sandboxed")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /billing/i }));
+    expect((await screen.findByTestId("mockup-review")).textContent).toBe(
+      "billing /work/repo/topic-mockups/billing.html",
+    );
+    expect(screen.getByText("Sandboxed")).toBeTruthy();
+
+    const row = document.querySelector<HTMLElement>('[data-surface-frame-row="main"]')!;
+    fireEvent.click(within(row).getByRole("button", { name: "Switch mock-up" }));
+
+    const filterInput = screen.getByLabelText("Filter mock-ups");
+    fireEvent.change(filterInput, { target: { value: "T-1040" } });
+    const list = screen.getByRole("list");
+    expect(within(list).queryByRole("button", { name: /billing/i })).toBeNull();
+    fireEvent.click(within(list).getByRole("button", { name: /notify-settings/i }));
+
+    expect((await screen.findByTestId("mockup-review")).textContent).toBe(
+      "notify-settings /work/repo/topic-mockups/notify-settings.html",
+    );
+    expect(container.textContent ?? "").not.toMatch(/https?:|lens-mockups\.invalid|localhost|127\.0\.0\.1/);
   });
 });
 

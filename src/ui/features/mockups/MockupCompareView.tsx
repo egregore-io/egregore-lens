@@ -71,7 +71,7 @@ function ComparePaneColumn({
 
   useEffect(() => {
     const element = webviewRef.current;
-    if (!element || pane.status !== "ready" || !pane.url) return;
+    if (!element || pane.status !== "ready" || !pane.url || !pane.partition) return;
     const ready = () => {
       try {
         element.setZoomFactor?.(zoomRef.current);
@@ -82,7 +82,7 @@ function ComparePaneColumn({
     };
     element.addEventListener("dom-ready", ready);
     return () => element.removeEventListener("dom-ready", ready);
-  }, [pane.status, pane.url]);
+  }, [pane.status, pane.url, pane.partition]);
 
   useEffect(() => {
     try {
@@ -138,18 +138,20 @@ function ComparePaneColumn({
         ) : null}
       </div>
       {pane.status === "ready" && pane.url && pane.partition ? (
-        <div className="mockups-artboard" style={{ width, height }}>
-          <webview
-            allowpopups={false}
-            aria-label={pane.label}
-            className="mockups-webview"
-            data-testid="mockups-compare-webview"
-            partition={pane.partition}
-            ref={(element: WebviewElement | null) => {
-              webviewRef.current = element;
-            }}
-            src={pane.url}
-          />
+        <div className="mockups-compare-stage">
+          <div className="mockups-artboard" style={{ width, height }}>
+            <webview
+              allowpopups={false}
+              aria-label={pane.label}
+              className="mockups-webview"
+              data-testid="mockups-compare-webview"
+              partition={pane.partition}
+              ref={(element: WebviewElement | null) => {
+                webviewRef.current = element;
+              }}
+              src={pane.url}
+            />
+          </div>
         </div>
       ) : (
         <p className="mockups-empty" role={pane.status === "error" ? "alert" : "status"}>

@@ -1,0 +1,393 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import type { FileTreeNode } from "@/lib/types";
+import { useLensRuntimeOptional } from "@/runtime";
+import type { PersistedActionItem, ProjectMeta, ProjectResource } from "@/runtime/types/projects";
+import {
+  deriveMockupState,
+  normalizeMockupPath,
+  readMockupApproval,
+  sameMockupFamily,
+  type MockupApprovalRecord,
+  type MockupReviewState,
+} from "./mockupApproval";
+import { mockupFolder, mockupName } from "./mockupHeader";
+import { isMockupPath } from "./mockupPaths";
+import { parseMockupVersionStem, type ParsedMockupVersion } from "./mockupVersions";
+
+export type MockupCatalogEntry = Readonly<{
+  id: string;
+  name: string;
+  path: string;
+  folder: string;
+  relativePath: string;
+  versionLabel: string;
+  versionCount: number;
+  siblingPaths: readonly string[];
+  ticket: PersistedActionItem | null;
+  approval: MockupApprovalRecord | null;
+  state: MockupReviewState;
+}>;
+
+const SKIP_DIRS = new Set([
+  "node_modules",
+  ".git",
+  "dist",
+  "build",
+  "target",
+  ".next",
+  "coverage",
+  "__pycache__",
+  ".venv",
+]);
+
+const STATE_ORDER: Record<MockupReviewState, number> = {
+  "in-review": 0,
+  approved: 1,
+  superseded: 2,
+};
+
+function basenameOf(filePath: string): string {
+  return filePath.split(/[\\/]/).pop() ?? filePath;
+}
+
+function parentDirOf(normalizedPath: string): string {
+  const index = normalizedPath.lastIndexOf("/");
+  if (index < 0) return "";
+  return index === 0 ? "/" : normalizedPath.slice(0, index);
+}
+
+function isHtmlPath(filePath: string): boolean {
+  return /\.html?$/i.test(filePath);
+}
+
+function ticketMockupPaths(ticket: PersistedActionItem): string[] {
+  const paths: string[] = [];
+  const approved = ticket.metadata?.mockup_approved_path;
+  const linked = ticket.metadata?.mockup_path;
+  if (typeof approved === "string" && approved.trim().length > 0 && isHtmlPath(approved.trim())) {
+    paths.push(approved.trim());
+  }
+  if (typeof linked === "string" && linked.trim().length > 0 && isHtmlPath(linked.trim())) {
+    paths.push(linked.trim());
+  }
+  return paths;
+}
+
+function computeRelativePath(filePath: string, rootPaths: readonly string[] | undefined): string {
+  const normFile = normalizeMockupPath(filePath);
+  if (rootPaths && rootPaths.length > 0) {
+    const sortedRoots = [...rootPaths]
+      .map(normalizeMockupPath)
+      .filter((root) => root.length > 0)
+      .sort((a, b) => b.length - a.length);
+    for (const root of sortedRoots) {
+      const prefix = root === "/" ? "/" : `${root}/`;
+      if (normFile.startsWith(prefix)) {
+        return normFile.slice(prefix.length);
+      }
+    }
+  }
+  const folder = mockupFolder(filePath);
+  const base = basenameOf(normFile);
+  return folder ? `${folder}/${base}` : base;
+}
+
+export function isProjectWorkspaceResource(resource: ProjectResource): boolean {
+  return (
+    (resource.kind === "repo" || resource.kind === "folder") &&
+    resource.role !== "internal" &&
+    resource.role !== "session_internal" &&
+    resource.metadata?.lens_internal !== true &&
+    typeof resource.path === "string" &&
+    resource.path.trim().length > 0
+  );
+}
+
+export function collectMockupFilesFromTree(root: FileTreeNode): string[] {
+  const results: string[] = [];
+  const seen = new Set<string>();
+
+  const walk = (node: FileTreeNode, ancestorInMockupFolder: boolean) => {
+    if (!node.is_dir) {
+      if (isHtmlPath(node.name) && (ancestorInMockupFolder || isMockupPath(node.path))) {
+        const norm = normalizeMockupPath(node.path);
+        if (!seen.has(norm)) {
+          seen.add(norm);
+          results.push(node.path);
+        }
+      }
+      return;
+    }
+    if (SKIP_DIRS.has(node.name)) return;
+    const children = node.children ?? [];
+    const hasOwnerMarker = children.some((child) => !child.is_dir && child.name === ".mockup-owner");
+    const isMockupDir = node.name === "mockups" || /.-mockups$/.test(node.name) || hasOwnerMarker;
+    const nextInMockupFolder = ancestorInMockupFolder || isMockupDir;
+    for (const child of children) {
+      walk(child, nextInMockupFolder);
+    }
+  };
+
+  walk(root, false);
+  return results;
+}
+
+export function buildProjectMockupCatalog(params: {
+  files: readonly string[];
+  tickets: readonly PersistedActionItem[];
+  rootPaths?: readonly string[];
+}): readonly MockupCatalogEntry[] {
+  const uniquePaths = new Map<string, string>();
+  const addPath = (rawPath: string) => {
+    const trimmed = rawPath.trim();
+    if (!trimmed || !isHtmlPath(trimmed)) return;
+    const norm = normalizeMockupPath(trimmed);
+    if (!uniquePaths.has(norm)) {
+      uniquePaths.set(norm, trimmed);
+    }
+  };
+
+  for (const file of params.files) addPath(file);
+  for (const ticket of params.tickets) {
+    for (const ticketPath of ticketMockupPaths(ticket)) {
+      addPath(ticketPath);
+    }
+  }
+
+  type Candidate = {
+    rawPath: string;
+    normPath: string;
+    baseName: string;
+    parsed: ParsedMockupVersion | null;
+  };
+
+  const groups = new Map<string, Candidate[]>();
+  for (const [normPath, rawPath] of uniquePaths.entries()) {
+    const baseName = basenameOf(normPath);
+    const parent = parentDirOf(normPath);
+    const parsed = parseMockupVersionStem(baseName);
+    const groupKey = parsed ? `${parent}::${parsed.stem}` : `single::${normPath}`;
+    const list = groups.get(groupKey) ?? [];
+    list.push({ rawPath, normPath, baseName, parsed });
+    groups.set(groupKey, list);
+  }
+
+  const entries: MockupCatalogEntry[] = [];
+
+  for (const group of groups.values()) {
+    const isSiblingGroup = group.length > 1 && group[0]!.parsed !== null;
+    if (isSiblingGroup) {
+      group.sort(
+        (a, b) =>
+          a.parsed!.order - b.parsed!.order ||
+          a.parsed!.suffix.localeCompare(b.parsed!.suffix) ||
+          a.baseName.localeCompare(b.baseName),
+      );
+    }
+    const primary = group[group.length - 1]!;
+    const name = isSiblingGroup ? primary.parsed!.stem : mockupName(primary.rawPath);
+    const siblingPaths = group.map((item) => item.rawPath);
+    const normSiblings = new Set(group.map((item) => item.normPath));
+
+    const matchingTickets = params.tickets.filter((ticket) =>
+      ticketMockupPaths(ticket).some(
+        (ticketPath) =>
+          normSiblings.has(normalizeMockupPath(ticketPath)) || sameMockupFamily(ticketPath, primary.rawPath),
+      ),
+    );
+    const ticket =
+      matchingTickets.find((candidate) => readMockupApproval(candidate.metadata) !== null) ??
+      matchingTickets[0] ??
+      null;
+    const approval = ticket ? readMockupApproval(ticket.metadata) : null;
+    const versionLabel = isSiblingGroup
+      ? primary.parsed!.tag
+      : approval && normalizeMockupPath(approval.path) === primary.normPath
+        ? approval.version
+        : "v1";
+    const state = deriveMockupState({
+      path: primary.rawPath,
+      versionLabel,
+      approval,
+    });
+
+    entries.push({
+      id: primary.normPath,
+      name,
+      path: primary.rawPath,
+      folder: mockupFolder(primary.rawPath),
+      relativePath: computeRelativePath(primary.rawPath, params.rootPaths),
+      versionLabel,
+      versionCount: group.length,
+      siblingPaths,
+      ticket,
+      approval,
+      state,
+    });
+  }
+
+  entries.sort((a, b) => STATE_ORDER[a.state] - STATE_ORDER[b.state] || a.name.localeCompare(b.name));
+  return entries;
+}
+
+export function filterMockupCatalog(
+  entries: readonly MockupCatalogEntry[],
+  query: string,
+): readonly MockupCatalogEntry[] {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return entries;
+  return entries.filter((entry) => {
+    if (entry.name.toLowerCase().includes(needle)) return true;
+    if (entry.relativePath.toLowerCase().includes(needle)) return true;
+    if (entry.folder.toLowerCase().includes(needle)) return true;
+    if (entry.ticket?.ref && entry.ticket.ref.toLowerCase().includes(needle)) return true;
+    if (entry.ticket?.title && entry.ticket.title.toLowerCase().includes(needle)) return true;
+    return false;
+  });
+}
+
+export function useProjectMockups(activeProjectId: string | null) {
+  const runtime = useLensRuntimeOptional();
+  const listProjects = runtime?.projects?.list;
+  const getProject = runtime?.projects?.get;
+  const listActionItems = runtime?.actionItems?.list;
+  const readTree = runtime?.workspace?.readTree;
+
+  const [projects, setProjects] = useState<readonly ProjectMeta[]>([]);
+  const [manualProjectId, setManualProjectId] = useState<string | null>(null);
+  const [tickets, setTickets] = useState<readonly PersistedActionItem[]>([]);
+  const [files, setFiles] = useState<readonly string[]>([]);
+  const [rootPaths, setRootPaths] = useState<readonly string[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [reloadNonce, setReloadNonce] = useState(0);
+
+  const selectedProjectId = manualProjectId ?? activeProjectId ?? projects[0]?.id ?? null;
+
+  const refresh = useCallback(() => {
+    setReloadNonce((n) => n + 1);
+  }, []);
+
+  const updateTicketLocal = useCallback((updated: PersistedActionItem) => {
+    setTickets((prev) => {
+      const idx = prev.findIndex((item) => item.id === updated.id);
+      if (idx < 0) return [updated, ...prev];
+      const next = [...prev];
+      next[idx] = updated;
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!listProjects && !listActionItems) {
+      setProjects([]);
+      setTickets([]);
+      return;
+    }
+    let cancelled = false;
+    void Promise.allSettled([listProjects ? listProjects() : null, listActionItems ? listActionItems() : null]).then(
+      ([projectsResult, itemsResult]) => {
+        if (cancelled) return;
+        if (projectsResult.status === "fulfilled" && projectsResult.value) {
+          setProjects(projectsResult.value.projects);
+        }
+        if (itemsResult.status === "fulfilled" && itemsResult.value) {
+          setTickets(itemsResult.value.items);
+        }
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [listProjects, listActionItems, reloadNonce]);
+
+  useEffect(() => {
+    if (!selectedProjectId || !getProject) {
+      setFiles([]);
+      setRootPaths([]);
+      setLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setLoading(true);
+    setError("");
+    void getProject(selectedProjectId)
+      .then(async (detail) => {
+        if (cancelled) return;
+        const roots: string[] = [];
+        const seenRoots = new Set<string>();
+        for (const resource of detail.resources) {
+          if (!isProjectWorkspaceResource(resource) || !resource.path) continue;
+          const norm = normalizeMockupPath(resource.path);
+          if (!seenRoots.has(norm)) {
+            seenRoots.add(norm);
+            roots.push(resource.path);
+          }
+        }
+        setRootPaths(roots);
+        if (!readTree || roots.length === 0) {
+          setFiles([]);
+          setLoading(false);
+          return;
+        }
+        const treeResults = await Promise.allSettled(roots.map((root) => readTree(root, { maxDepth: 4 })));
+        if (cancelled) return;
+        const collected: string[] = [];
+        let firstError = "";
+        let fulfilledCount = 0;
+        for (const result of treeResults) {
+          if (result.status === "fulfilled" && result.value.root) {
+            fulfilledCount += 1;
+            collected.push(...collectMockupFilesFromTree(result.value.root));
+          } else if (result.status === "rejected" && !firstError) {
+            firstError = result.reason instanceof Error ? result.reason.message : String(result.reason);
+          }
+        }
+        setFiles(collected);
+        if (fulfilledCount === 0 && firstError) {
+          setError(firstError);
+        }
+        setLoading(false);
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setFiles([]);
+        setRootPaths([]);
+        setError(err instanceof Error ? err.message : String(err));
+        setLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedProjectId, getProject, readTree, reloadNonce]);
+
+  const projectTickets = useMemo(
+    () => (selectedProjectId ? tickets.filter((item) => item.egregoreProjectId === selectedProjectId) : tickets),
+    [tickets, selectedProjectId],
+  );
+
+  const catalog = useMemo(
+    () => buildProjectMockupCatalog({ files, tickets: projectTickets, rootPaths }),
+    [files, projectTickets, rootPaths],
+  );
+
+  const selectedProjectName = useMemo(
+    () => projects.find((project) => project.id === selectedProjectId)?.name,
+    [projects, selectedProjectId],
+  );
+
+  return {
+    projects,
+    selectedProjectId,
+    setSelectedProjectId: setManualProjectId,
+    selectedProjectName,
+    tickets,
+    projectTickets,
+    catalog,
+    loading,
+    error,
+    refresh,
+    updateTicketLocal,
+  };
+}

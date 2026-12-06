@@ -60,10 +60,14 @@ Enforcement: `electron/mockupHostCore.test.cjs` (node:test) and `electron/mockup
 - **P3. Open by file and ticket.** `requestMockupOpen(path, {ticketId?})` is a one-shot request the
   mounted pane consumes, after `requestPaneActivation`.
 - **P4. Frame.** The pane follows the surface frame (C46). It declares its controls through
-  `useSurfaceHeader` (version, Compare when ≥ 2 versions exist, Edit text, Notes with open count,
-  and info card), and never draws expand, split, pop out, dock or close. Only zoom/Fit, `Sandboxed`,
-  and Look/Note float on the canvas; Notes opens as a floating top-right panel stopping above the
-  bottom-right corner.
+  `useSurfaceHeader` (All mock-ups list toggle, Switch mock-up menu, version, Compare when ≥ 2
+  versions exist, Edit text, Notes with open count, Approve, and info card), and never draws
+  expand, split, pop out, dock or close. Only zoom/Fit, `Sandboxed`, and Look/Note float on the
+  canvas (hidden while the All mock-ups list is open); Notes opens as a floating top-right panel
+  stopping above the bottom-right corner. The All mock-ups list (`MockupsListView`) scans the
+  project's workspace resources (skipping internal resources and `node_modules`/`.git`) plus
+  ticket-linked HTML mock-ups, groups `-vN`/`_vN` siblings, filters by `All` / `In review` /
+  `Approved` / `Superseded`, and switches projects cleanly.
 
 ## Notes, versions, approval (N)
 
@@ -91,27 +95,36 @@ Enforcement: `electron/mockupHostCore.test.cjs` (node:test) and `electron/mockup
   offers `Compare`, which opens `MockupCompareView` side-by-side: both artboards are served under
   independent Lens tokens (`picking: false` so both remain interactive), resize to their full page
   height via their own `guestId` size reports, share the pane zoom, show changed text-run counts
-  when comparing stored versions, and exit cleanly via `Compare` or `Escape` (releasing the compare
-  token while retaining the primary token).
+  when comparing stored versions, allows independent left/right pane selection when 3+ versions
+  exist, contains zoomed artboard overflow within each pane, and exits cleanly via `Compare` or
+  `Escape` (releasing compare tokens while retaining the primary token).
 - **N2. Sending** uses T-1035's shared batch contract (`sendReviewSnapshot`, `reviewSnapshotItems`)
   with a delivery target from the T-1034 owner path, or the note's stored project link. There is
   no custom message path and no owner store. Capture references are same-machine only, and an
   off-machine send says that no image was delivered.
-- **N3. Approve** records on the mock-up's ticket (an action-item update and the approved version
-  in ticket metadata). The list derives in review / approved / superseded from that record.
+- **N3. Approve** records on the mock-up's ticket via `actionItems.update` (writing flat primitive
+  `mockup_approved_path`, `mockup_approved_version`, `mockup_approved_hash`, and
+  `mockup_approved_at` metadata keys plus an `updateNote`, guarded by `expectedProjectId` and
+  `expectedUpdatedAt`). When open notes exist, Approve warns with the open-note count and still
+  allows approval (keeping open notes saved). Both the header button and the All mock-ups list
+  derive `in-review` / `approved` / `superseded` from that ticket record.
 
 Enforcement (P): `src/ui/workbench/surfaces/__tests__/mockupsPane.test.ts` (a native kind with one pane
 per region, not in New pane, not in the default layout), `mockupOpenRequests.test.ts`, and
-`MockupsSurface.test.tsx` (no address in the pane's text). Enforcement (N1): `MockupReviewHost.test.tsx`
+`MockupsSurface.test.tsx` (no address in the pane's text, header controls, All mock-ups list toggle,
+and Switch mock-up menu). Enforcement (N1): `MockupReviewHost.test.tsx`
 (the shown version served from memory on the partition, a pick saved as a review note with key,
 quote and rect, Send off and saying why, released on close), `MockupCanvas.test.tsx`, and the
 picker's tests (`electron/mockupPicker.test.cjs`, and the Electron run in `mockupHost.test.cjs`).
 Enforcement (N1b): `mockupVersions.test.ts` (stem parsing, numeric/suffix sibling sorting, changed
 text-run count), `MockupCompareView.test.tsx` (dual webviews, independent size reports, shared
 zoom, Escape exit, no rendered addresses), and `MockupReviewHost.test.tsx` / `MockupsSurface.test.tsx`
-(header version switcher and Compare lifecycle).
+(header version switcher, Compare lifecycle, and 3+ version independent pane selection). Enforcement
+(N3 / List): `mockupApproval.test.ts`, `mockupDiscovery.test.ts`, `MockupApproveControl.test.tsx`,
+`MockupsListView.test.tsx`, and `MockupsSurface.test.tsx`.
 
 Stages: H (with `MOCKUP_SCRIPTS = true`), P1–P4 (v23 pane header via `useSurfaceHeader`,
-floating zoom/Fit + `Sandboxed` + Look/Note, and floating top-right Notes panel), N1, and N1b
-(Versions & Compare) are built and tested. Until N2 lands, Send stays off (until T-1035) and the
-Notes panel says notes are saved but not sent. Send and Approve/List (N2/N3) are next.
+All mock-ups list view, Switch mock-up menu, floating zoom/Fit + `Sandboxed` + Look/Note, and
+floating top-right Notes panel), N1, N1b (Versions & Compare), and N3 (Approve recorded on ticket)
+are built and tested. Until N2 lands, Send stays off (until T-1035) and the Notes panel says notes
+are saved but not sent. Send (N2) is next once T-1035 lands.

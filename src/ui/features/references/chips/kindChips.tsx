@@ -50,6 +50,7 @@ import {
   fileMarkType,
   MessageMark,
   ReferenceChip,
+  splitPeerAgentName,
   TicketMark,
   type ChipState,
 } from "./ReferenceChip";
@@ -505,6 +506,7 @@ const AgentMentionChip = forwardRef<HTMLElement, {
   jobRole?: string | null;
   referenceKind: string;
   hasDraft: boolean;
+  peer?: boolean;
   onOpen: () => void;
   onClick?: (event: MouseEvent<HTMLElement>) => void;
   title?: string;
@@ -516,6 +518,7 @@ const AgentMentionChip = forwardRef<HTMLElement, {
   jobRole,
   referenceKind,
   hasDraft,
+  peer,
   onOpen,
   onClick,
   title,
@@ -524,7 +527,7 @@ const AgentMentionChip = forwardRef<HTMLElement, {
 }, ref) {
   const jobRoles = useJobRoles();
   const resolvedRole = resolveJobRole(jobRoles, jobRole);
-  const hoverTitle = resolvedRole ? `${name} · ${resolvedRole.label}` : title;
+  const hoverTitle = resolvedRole ? `${name} · ${resolvedRole.label}` : (title ?? (peer ? name : undefined));
   return (
     <ReferenceChip
       ref={ref}
@@ -535,9 +538,9 @@ const AgentMentionChip = forwardRef<HTMLElement, {
       mark={<AgentMark name={name} />}
       referenceKind={referenceKind}
       hasDraft={hasDraft}
+      peer={peer}
       className="lens-ref-link"
       aria-label={accessibleName}
-      data-peer-agent={accessibleName ? "true" : undefined}
       title={hoverTitle}
       onClick={(event: MouseEvent<HTMLElement>) => {
         onClick?.(event);
@@ -582,8 +585,15 @@ export function ScopedChip({
   const readDraft = useCallback(() => (style === "agent" ? hasAgentPeekDraft(peekKey) : false), [peekKey, style]);
   const hasDraft = useSyncExternalStore(subscribeDraft, readDraft, readDraft);
   const qualifiedAgent = style === "agent" && entry.label.includes("@") ? entry.label : null;
+  const peerParts = qualifiedAgent ? splitPeerAgentName(qualifiedAgent) : null;
+  const peerShortName = peerParts?.peerNode ? peerParts.displayName : null;
+  const peerNode = peerParts?.peerNode ?? null;
   const name = qualifiedAgent ?? reference.value;
-  const label = style === "link" ? `${reference.text.slice(0, reference.text.length - reference.value.length)}${name.slice(0, 8)}` : name;
+  const label = style === "link"
+    ? `${reference.text.slice(0, reference.text.length - reference.value.length)}${name.slice(0, 8)}`
+    : style === "agent"
+      ? (peerShortName ?? name)
+      : name;
   const menu = (
     <ReferenceMenu source={source} {...(overlay ? { overlay } : {})} link={reference.text} id={style === "link" ? reference.text : reference.value}>
       {style === "agent" ? (
@@ -593,6 +603,7 @@ export function ScopedChip({
           name={name}
           jobRole={entry.jobRole}
           accessibleName={qualifiedAgent ? `@${qualifiedAgent}` : undefined}
+          peer={Boolean(peerNode)}
           referenceKind={reference.kind}
           hasDraft={hasDraft}
           onOpen={open}
@@ -620,7 +631,7 @@ export function ScopedChip({
         open,
         conversation: overlay ? () => void goToSource(source, context) : undefined,
       }}
-      label={style === "channel" ? `#${name} preview` : `${reference.text} preview`}
+      label={style === "channel" ? `#${name} preview` : qualifiedAgent ? `@${qualifiedAgent} preview` : `${reference.text} preview`}
       anchor="text"
     >
       {menu}

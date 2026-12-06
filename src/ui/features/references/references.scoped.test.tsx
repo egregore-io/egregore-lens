@@ -7,6 +7,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import type { ReactNode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import StreamdownMarkdown from "@/ui/features/chat/rendering/StreamdownMarkdown";
+import { resetReferenceDataForTests } from "./chips/referenceData";
 import * as references from "./references";
 import * as links from "./ReferenceLink";
 
@@ -24,6 +25,7 @@ afterEach(() => {
     }
   }
   cleanup();
+  resetReferenceDataForTests();
 });
 
 function bind(index: (scope: Scope) => ReadonlyMap<string, Entry> | null, extra: Partial<references.ScopedReferenceProvider> = {}, id = "test.r1/agent") {
@@ -160,6 +162,20 @@ it("makes one scoped chip per qualified Markdown mention, including the GFM dott
   expect(chips().map((button) => button.textContent)).toEqual([
     "@box@agent-box", "@box@agent-box.local", "box@agent-box.local", "@box@b._c",
   ]);
+  const expectedPeerQualifiers = [
+    { qualified: "box@agent-box", node: "agent-box" },
+    { qualified: "box@agent-box.local", node: "agent-box.local" },
+    { qualified: "box@agent-box.local", node: "agent-box.local" },
+    { qualified: "box@b._c", node: "b._c" },
+  ];
+  for (const [index, chip] of chips().entries()) {
+    const { qualified, node } = expectedPeerQualifiers[index]!;
+    expect(chip.querySelector(".lens-refchip-label")?.getAttribute("data-label")).toBe("box");
+    expect(chip.getAttribute("data-peer-agent")).toBe("true");
+    expect(chip.querySelector(".lens-refchip-peer")).not.toBeNull();
+    expect(chip.getAttribute("aria-label")).toBe(`@${qualified}`);
+    expect(chip.getAttribute("title")).toContain(node);
+  }
   expect(container.querySelector('a[href="mailto:other@agent-box.local"]')).toBeNull();
   expect(container.querySelector('a[href="mailto:ops@agent-box.local"]')?.textContent).toBe("ops@agent-box.local");
   expect(container.querySelector('a[href="https://example.test/"]')?.textContent).toBe("@box@agent-box.local");
@@ -167,4 +183,99 @@ it("makes one scoped chip per qualified Markdown mention, including the GFM dott
   expect(container.textContent).toContain("The short @box is ambiguous here.");
   fireEvent.click(chips()[1]);
   expect(open).toHaveBeenCalledWith({ target: "box@agent-box.local" }, expect.objectContaining({ id: "a_box@agent-box.local" }));
+});
+
+it("distinguishes a local agent from a remote peer namesake visually, on hover/peek, and on click", async () => {
+  const { open } = bind(
+    () => new Map([
+      ["box", { id: "a_box_local", label: "box" }],
+      ["box@agent-box", { id: "a_box@agent-box", label: "box@agent-box" }],
+    ]),
+    {
+      peek: (_token, entry) => ({
+        type: "agent",
+        name: entry.label,
+        harness: null,
+        state: "online",
+        work: null,
+      }),
+    },
+  );
+  const { container } = render(
+    <Scoped value={{ gateway: "http://g" }}>
+      <StreamdownMarkdown mode="static" content="Compare local @box with remote @box@agent-box." />
+    </Scoped>,
+  );
+
+  const buttons = () => [...container.querySelectorAll<HTMLButtonElement>('button[data-kind="test.r1/agent"]')];
+  await waitFor(() => expect(buttons()).toHaveLength(2));
+  const [localChip, remoteChip] = buttons();
+
+  expect(localChip.querySelector(".lens-refchip-label")?.getAttribute("data-label")).toBe("box");
+  expect(localChip.getAttribute("data-peer-agent")).toBeNull();
+  expect(localChip.querySelector(".lens-refchip-peer")).toBeNull();
+  expect(localChip.getAttribute("aria-label")).toBeNull();
+  expect(localChip.getAttribute("title")).toBeNull();
+
+  expect(remoteChip.querySelector(".lens-refchip-label")?.getAttribute("data-label")).toBe("box");
+  expect(remoteChip.getAttribute("data-peer-agent")).toBe("true");
+  expect(remoteChip.querySelector(".lens-refchip-peer")).not.toBeNull();
+  expect(remoteChip.getAttribute("aria-label")).toBe("@box@agent-box");
+  expect(remoteChip.getAttribute("title")).toBe("box@agent-box");
+
+  fireEvent.pointerEnter(remoteChip, { pointerType: "mouse" });
+  fireEvent.pointerMove(remoteChip, { pointerType: "mouse" });
+  const remotePeek = await screen.findByRole("dialog", { name: "@box@agent-box preview" }, { timeout: 3000 });
+  await waitFor(() => expect(remotePeek.querySelector(".lens-peek-loading")).toBeNull());
+  expect(remotePeek.querySelector(".lens-peek-who")?.textContent).toBe("box");
+  expect(remotePeek.querySelector(".lens-peek-who")?.getAttribute("title")).toBe("box@agent-box");
+  const nodeBadge = remotePeek.querySelector(".lens-agent-peek-node");
+  expect(nodeBadge?.textContent).toBe("@agent-box");
+  expect(nodeBadge?.getAttribute("title")).toBe("Remote node: agent-box");
+  fireEvent.pointerLeave(remoteChip, { pointerType: "mouse" });
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "@box@agent-box preview" })).toBeNull());
+
+  fireEvent.pointerEnter(localChip, { pointerType: "mouse" });
+  fireEvent.pointerMove(localChip, { pointerType: "mouse" });
+  const localPeek = await screen.findByRole("dialog", { name: "@box preview" }, { timeout: 3000 });
+  await waitFor(() => expect(localPeek.querySelector(".lens-peek-loading")).toBeNull());
+  expect(localPeek.querySelector(".lens-peek-who")?.textContent).toBe("box");
+  expect(localPeek.querySelector(".lens-agent-peek-node")).toBeNull();
+  fireEvent.pointerLeave(localChip, { pointerType: "mouse" });
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "@box preview" })).toBeNull());
+
+  fireEvent.click(localChip);
+  fireEvent.click(remoteChip);
+  expect(open.mock.calls).toEqual([
+    [{ target: "box" }, expect.objectContaining({ id: "a_box_local", label: "box" })],
+    [{ target: "box@agent-box" }, expect.objectContaining({ id: "a_box@agent-box", label: "box@agent-box" })],
+  ]);
+});
+
+it("keeps peer chip short name and peer glyph inside a longer inline code span", async () => {
+  bind(() => new Map([
+    ["box", { id: "a_box_local", label: "box" }],
+    ["box@agent-box", { id: "a_box@agent-box", label: "box@agent-box" }],
+  ]));
+  const { container } = render(
+    <Scoped value={{ gateway: "http://g" }}>
+      <StreamdownMarkdown mode="static" content="Run `ask @box@agent-box now` and `ask @box now`." />
+    </Scoped>,
+  );
+
+  const buttons = () => [...container.querySelectorAll<HTMLButtonElement>('button[data-kind="test.r1/agent"]')];
+  await waitFor(() => expect(buttons()).toHaveLength(2));
+  const [peerInCode, localInCode] = buttons();
+
+  expect(peerInCode.closest("code")).not.toBeNull();
+  expect(peerInCode.textContent).toBe("@box@agent-box");
+  expect(peerInCode.querySelector(".lens-refchip-label")?.getAttribute("data-label")).toBe("box");
+  expect(peerInCode.getAttribute("data-peer-agent")).toBe("true");
+  expect(peerInCode.querySelector(".lens-refchip-peer")).not.toBeNull();
+  expect(peerInCode.getAttribute("aria-label")).toBe("@box@agent-box");
+  expect(peerInCode.getAttribute("title")).toBe("box@agent-box");
+
+  expect(localInCode.closest("code")).not.toBeNull();
+  expect(localInCode.getAttribute("data-peer-agent")).toBeNull();
+  expect(localInCode.querySelector(".lens-refchip-peer")).toBeNull();
 });

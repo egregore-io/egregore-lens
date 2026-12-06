@@ -106,7 +106,7 @@ function registerKinds() {
           if (!names) return null;
           const targets = new Map(names.map((name) => [name, { id: `a_${name}`, label: name }]));
           if (scope.allowPeerAgentLookup && scope.projectId === "p1" && links?.some((link) => link.source === SOURCE)) {
-            targets.set("box", PEER_ENTRY);
+            if (!targets.has("box")) targets.set("box", PEER_ENTRY);
             targets.set("box@agent-box", PEER_ENTRY);
           }
           return targets;
@@ -220,7 +220,10 @@ describe("a mention in a comment renders the chat's agent chip", () => {
     const chips = await screen.findAllByRole("button", { name: "@box@agent-box" });
     expect(chips).toHaveLength(2);
     for (const chip of chips) {
-      expect(chip.querySelector(".lens-refchip-label")?.getAttribute("data-label")).toBe("box@agent-box");
+      expect(chip.querySelector(".lens-refchip-label")?.getAttribute("data-label")).toBe("box");
+      expect(chip.getAttribute("data-peer-agent")).toBe("true");
+      expect(chip.querySelector(".lens-refchip-peer")).not.toBeNull();
+      expect(chip.getAttribute("title")).toContain("agent-box");
       fireEvent.click(chip);
     }
     expect(openMention.mock.calls).toEqual(Array.from({ length: 2 }, () => [
@@ -232,6 +235,59 @@ describe("a mention in a comment renders the chat's agent chip", () => {
     expect(optIn.length).toBeGreaterThan(0);
     expect(optIn.every((scope) => scope.projectId === "p1" && scope.gateway === undefined)).toBe(true);
     expect(messageReads).toBe(0);
+  });
+
+  it("renders a local namesake without peer distinction alongside a qualified peer mention", async () => {
+    installLensRuntime(createTestRuntime({
+      actionItems: domainActionItemsRuntime(),
+      comments: domainCommentsRuntime(),
+      projects: {
+        get: async (id: string) => ({
+          project: { id, name: "Project one" },
+          runtime_links: id === "p1"
+            ? [
+                ...P1_LINKS,
+                {
+                  id: "link-box",
+                  project_id: "p1",
+                  kind: AGENT_LINK,
+                  source: SOURCE,
+                  target_id: "a_box",
+                  role: "",
+                  created_at: 1,
+                  updated_at: 1,
+                  metadata: {},
+                  provider_id: "lens.agents",
+                  integration_id: null,
+                },
+              ]
+            : [],
+        }),
+      },
+      workspace: { readFile },
+    } as never));
+    const thread = await openCommentThread({ kind: "task", v: 1, taskId: "a1" });
+    await appendComment(thread.id, { kind: "note", body: "local @box vs peer @box@agent-box." });
+    render(<Bridge><CommentThreads subject={task} delivery={delivery()} presentation="card" /></Bridge>);
+
+    const peerChip = await screen.findByRole("button", { name: "@box@agent-box" });
+    const localChip = await screen.findByRole("button", { name: "@box" });
+    expect(localChip.querySelector(".lens-refchip-label")?.getAttribute("data-label")).toBe("box");
+    expect(localChip.getAttribute("data-peer-agent")).toBeNull();
+    expect(localChip.querySelector(".lens-refchip-peer")).toBeNull();
+    expect(localChip.getAttribute("title")).toBeNull();
+
+    expect(peerChip.querySelector(".lens-refchip-label")?.getAttribute("data-label")).toBe("box");
+    expect(peerChip.getAttribute("data-peer-agent")).toBe("true");
+    expect(peerChip.querySelector(".lens-refchip-peer")).not.toBeNull();
+    expect(peerChip.getAttribute("title")).toContain("agent-box");
+
+    fireEvent.click(localChip);
+    fireEvent.click(peerChip);
+    expect(openMention.mock.calls).toEqual([
+      [{ target: "box" }, { id: "a_box", label: "box" }],
+      [{ target: "box@agent-box", agentId: "a_box", node: "agent-box" }, PEER_ENTRY],
+    ]);
   });
 
   it("in a file thread outside every project: a linked agent resolves; an unlinked agent, a channel and a message id stay text, with no reads", async () => {

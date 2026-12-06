@@ -44,7 +44,7 @@ import {
   scopedPeekLoader,
   type FilePeek,
 } from "./referenceLoaders";
-import { AgentMark, ChannelMark, DecisionMark, FileMark, fileMarkType, MessageMark, TicketMark } from "./ReferenceChip";
+import { AgentMark, ChannelMark, DecisionMark, FileMark, fileMarkType, MessageMark, splitPeerAgentName, TicketMark } from "./ReferenceChip";
 import { HarnessIcon } from "./HarnessIcon";
 import { PersonChip } from "./kindChips";
 import { loadDiscussionLatest, type DiscussionLatest, type DiscussionReference } from "./discussionReference";
@@ -1102,6 +1102,7 @@ function PersonPeek({ name, role, state, ...props }: CardProps & { name: string;
   const open = props.actions.open;
   const avatar = <Identicon seed={name} />;
   const waiting = state?.toLowerCase() === "waiting on you";
+  const { displayName, peerNode } = splitPeerAgentName(name);
   return (
     <PeekShell head={
       <div className="lens-peek-row">
@@ -1110,8 +1111,13 @@ function PersonPeek({ name, role, state, ...props }: CardProps & { name: string;
           : <span className="lens-peek-lead" data-lead="avatar" data-waiting={waiting || undefined}>{avatar}</span>}
         <div className="lens-peek-main">
           <div className="lens-peek-l1">
-            {open ? <button type="button" className="lens-peek-who lens-agent-lane-trigger" onClick={open}>{name}</button>
-              : <span className="lens-peek-who">{name}</span>}
+            {open ? <button type="button" className="lens-peek-who lens-agent-lane-trigger" title={name} onClick={open}>{displayName}</button>
+              : <span className="lens-peek-who" title={name}>{displayName}</span>}
+            {peerNode ? (
+              <span className="lens-peek-scope lens-agent-peek-node" title={`Remote node: ${peerNode}`}>
+                @{peerNode}
+              </span>
+            ) : null}
             {waiting && <AgentPresence state={state} />}
           </div>
           {role ? <div className="lens-peek-snip">{role}</div> : null}

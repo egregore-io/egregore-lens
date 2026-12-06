@@ -45,7 +45,7 @@ import {
   setAgentPeekDraft,
   subscribeAgentPeekDraft,
 } from "./agentPeekDrafts";
-import { AgentMark } from "./ReferenceChip";
+import { AgentMark, splitPeerAgentName } from "./ReferenceChip";
 import { HarnessIcon } from "./HarnessIcon";
 import { PeekMessageBody } from "./PeekMessageBody";
 import { decodePeekMessageText, peekPreviewSnippet } from "./peekMessageContent";
@@ -179,7 +179,7 @@ export function AgentPeekCard({
   const data = liveSnapshot ?? fallbackSnapshot;
   const jobRoles = useJobRoles();
   const resolvedJobRole = resolveJobRole(jobRoles, data?.jobRole);
-  const fallbackName = target.reference.value;
+  const fallbackName = target.entry.label || target.reference.value;
 
   const subscribeDraft = useCallback(
     (listener: () => void) => subscribeAgentPeekDraft(peekKey, listener),
@@ -243,6 +243,7 @@ export function AgentPeekCard({
   }
 
   const name = data?.name ?? fallbackName;
+  const { displayName, peerNode } = splitPeerAgentName(name);
   const onOpenMain = data?.openMain ?? actions.openMain;
   const onOpenRail = data?.openRail ?? actions.open;
   const headerPrimaryAction = onOpenMain ?? onOpenRail;
@@ -283,12 +284,17 @@ export function AgentPeekCard({
           <div className="lens-peek-main">
             <div className="lens-peek-l1">
               {headerPrimaryAction ? (
-                <button type="button" className="lens-peek-who lens-agent-lane-trigger" onClick={triggerPrimaryHeader}>
-                  {name}
+                <button type="button" className="lens-peek-who lens-agent-lane-trigger" title={name} onClick={triggerPrimaryHeader}>
+                  {displayName}
                 </button>
               ) : (
-                <span className="lens-peek-who">{name}</span>
+                <span className="lens-peek-who" title={name}>{displayName}</span>
               )}
+              {peerNode ? (
+                <span className="lens-peek-scope lens-agent-peek-node" title={`Remote node: ${peerNode}`}>
+                  @{peerNode}
+                </span>
+              ) : null}
             </div>
           </div>
           <div className="lens-agent-peek-ctl">
@@ -423,13 +429,19 @@ export function AgentPeekCard({
               <button
                 type="button"
                 className="lens-peek-who lens-agent-lane-trigger"
+                title={name}
                 onClick={triggerPrimaryHeader}
               >
-                {name}
+                {displayName}
               </button>
             ) : (
-              <span className="lens-peek-who">{name}</span>
+              <span className="lens-peek-who" title={name}>{displayName}</span>
             )}
+            {peerNode ? (
+              <span className="lens-peek-scope lens-agent-peek-node" title={`Remote node: ${peerNode}`}>
+                @{peerNode}
+              </span>
+            ) : null}
             <HarnessIcon harness={data.harness} />
             {visualState ? <StateBadge state={visualState} /> : null}
           </div>

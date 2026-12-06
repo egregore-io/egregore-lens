@@ -15,7 +15,7 @@ import {
   type ButtonHTMLAttributes,
   type ReactNode,
 } from "react";
-import { FileCode2, FileImage, FileText, FileX2, Folder, Hash, MessageSquare } from "lucide-react";
+import { FileCode2, FileImage, FileText, FileX2, Folder, Globe, Hash, MessageSquare } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Identicon, StatusRingGlyph } from "@/ui/design/primitives";
 import { ticketStage } from "./ticketStatus";
@@ -51,6 +51,8 @@ type ChipOwn = {
   referenceKind?: string;
   /** Unsent agent-peek chat draft kept in memory for this chip. */
   hasDraft?: boolean;
+  /** Whether this chip represents a remote peer agent (`name@node`). */
+  peer?: boolean;
 };
 
 type ElementProps = Omit<AnchorHTMLAttributes<HTMLElement> & ButtonHTMLAttributes<HTMLElement>, "children" | "type">;
@@ -70,7 +72,7 @@ function isLongLabel(label: string): boolean {
 }
 
 export const ReferenceChip = forwardRef<HTMLElement, ReferenceChipProps>(function ReferenceChip(props, ref) {
-  const { kind, written, label, suffix, mark, state, description, referenceKind, hasDraft, className, as = "button", ...rest } = props;
+  const { kind, written, label, suffix, mark, state, description, referenceKind, hasDraft, peer, className, as = "button", ...rest } = props;
   const fileParts = kind === "file" ? middleSplit(label) : null;
   const body = (
     <>
@@ -86,6 +88,11 @@ export const ReferenceChip = forwardRef<HTMLElement, ReferenceChipProps>(functio
       ) : (
         <span className="lens-refchip-label" aria-hidden="true" data-label={label} />
       )}
+      {peer ? (
+        <span className="lens-refchip-peer" aria-hidden="true">
+          <Globe className="lens-refchip-peer-icon" strokeWidth={2} />
+        </span>
+      ) : null}
       {hasDraft ? <span className="lens-refchip-draft" aria-hidden="true" title="Unsent draft" /> : null}
     </>
   );
@@ -96,6 +103,7 @@ export const ReferenceChip = forwardRef<HTMLElement, ReferenceChipProps>(functio
     "data-chip": kind,
     "data-chip-state": state ?? "ready",
     "data-long-label": isLongLabel(label) || undefined,
+    ...(peer ? { "data-peer-agent": "true" } : {}),
     ...(hasDraft ? { "data-has-draft": "true" } : {}),
     ...(referenceKind ? { "data-kind": referenceKind } : {}),
     "aria-roledescription": ROLE[kind],
@@ -153,6 +161,13 @@ export function ChannelMark() {
 /** A person or agent: the identicon the rail and board draw for the same name. */
 export function AgentMark({ name }: { name: string }) {
   return <Identicon seed={name} className="lens-refchip-avatar" />;
+}
+
+/** Splits a qualified peer agent name (`box@agent-box`) into short name and node. */
+export function splitPeerAgentName(name: string): { displayName: string; peerNode: string | null } {
+  const at = name.indexOf("@");
+  if (at <= 0 || at >= name.length - 1) return { displayName: name, peerNode: null };
+  return { displayName: name.slice(0, at), peerNode: name.slice(at + 1) };
 }
 
 export type FileMarkType = "code" | "text" | "image" | "missing" | "folder";

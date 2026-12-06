@@ -76,6 +76,12 @@ export interface ReviewLayerProps {
   onEditingVersion?: (version: number | null) => void;
   onActiveNoteChange?: (id: string | null) => void;
   deliveryDisabledReason?: string;
+  hideToolbar?: boolean;
+  zoom?: number;
+  onZoomChange?: (zoom: number) => void;
+  notesLayout?: "rail" | "floating";
+  notesOpen?: boolean;
+  onNotesOpenChange?: (open: boolean) => void;
   renderCanvas: (props: ReviewCanvasRenderProps) => ReactNode;
   onVersionChange: (version: number) => void;
   onCreateNote: (anchor: ReviewAnchor, body: string) => Promise<string>;

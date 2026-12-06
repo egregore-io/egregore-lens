@@ -74,14 +74,31 @@
   text-align: center;
 }
 
-/* The sandbox badge sits bottom left; the bottom-right corner stays free. */
+/* The zoom and sandbox islands sit bottom left; the bottom-right corner stays free. */
 .mockups-dock {
   position: absolute;
   left: var(--lens-space-3);
   bottom: var(--lens-space-3);
+  z-index: 2;
   display: flex;
   align-items: center;
   gap: var(--lens-space-2);
+}
+
+.mockups-zoom-island {
+  gap: 0;
+}
+
+.mockups-zoom-step {
+  padding: 0 var(--lens-space-2);
+  font-family: var(--lens-font-code);
+}
+
+.mockups-zoom-value {
+  min-width: 46px;
+  justify-content: center;
+  font-family: var(--lens-font-code);
+  font-variant-numeric: tabular-nums;
 }
 
 .mockups-island {
@@ -125,9 +142,14 @@
   cursor: pointer;
 }
 
-.mockups-tool-button:hover {
+.mockups-tool-button:hover:not(:disabled) {
   background: var(--lens-bg-hover);
   color: var(--lens-text-secondary);
+}
+
+.mockups-tool-button:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 
 .mockups-tool-button:focus-visible {

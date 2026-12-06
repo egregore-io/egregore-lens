@@ -12,6 +12,10 @@
   font-size: 13px;
   line-height: 1.45;
 }
+.review-layer[data-notes-layout="floating"] {
+  position: relative;
+  grid-template-columns: minmax(0, 1fr);
+}
 
 .review-viewer,
 .review-rail {
@@ -570,30 +574,30 @@
   max-width: 100%;
 }
 @container file-review (max-width: 620px) {
-  .review-layer {
+  .review-layer:not([data-notes-layout="floating"]) {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr) minmax(135px, 30%);
   }
-  .review-rail {
+  .review-layer:not([data-notes-layout="floating"]) .review-rail {
     border-left: none;
     border-top: 1px solid var(--lens-border-subtle);
     display: grid;
     grid-template-columns: auto minmax(0, 1fr);
     grid-template-rows: 35px minmax(30px, 1fr) 35px;
   }
-  .review-rail-head {
+  .review-layer:not([data-notes-layout="floating"]) .review-rail-head {
     min-height: 0;
     padding: 0 10px;
     border: none;
   }
-  .review-filters {
+  .review-layer:not([data-notes-layout="floating"]) .review-filters {
     padding: 4px 10px 4px 4px;
   }
-  .review-list,
-  .review-rail footer {
+  .review-layer:not([data-notes-layout="floating"]) .review-list,
+  .review-layer:not([data-notes-layout="floating"]) .review-rail footer {
     grid-column: 1 / -1;
   }
-  .review-rail footer {
+  .review-layer:not([data-notes-layout="floating"]) .review-rail footer {
     padding: 3px 8px;
   }
   .review-filename {
@@ -602,6 +606,30 @@
   .review-pages-count {
     display: none;
   }
+}
+
+.review-floating-notes {
+  position: absolute;
+  top: var(--lens-space-3);
+  right: var(--lens-space-3);
+  width: min(304px, calc(100% - 2 * var(--lens-space-3)));
+  max-height: calc(100% - 140px);
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--lens-border-default);
+  border-radius: var(--lens-radius-lg);
+  background: var(--lens-bg-secondary);
+  box-shadow: var(--lens-shadow-popover);
+  overflow: hidden;
+}
+.review-floating-notes .review-rail {
+  border-left: 0;
+  max-height: 100%;
+  min-height: 0;
+}
+.review-rail-close {
+  margin-left: auto;
 }
 
 .review-state-tag {

@@ -1,24 +1,79 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { useEffect } from "react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
+import { SurfaceFrame } from "@/ui/workbench/frame/SurfaceFrame";
+import { resetSurfaceHeadersForTest } from "@/ui/workbench/frame/surfaceHeader";
 import { requestMockupOpen } from "@/stores/workbench/mockups";
+import { mockupHeaderDeclaration, type MockupHeaderState } from "./mockupHeader";
 import { MockupsSurface, mockupFolder, mockupName } from "./MockupsSurface";
 
+const fixture = vi.hoisted(() => ({
+  headerState: null as MockupHeaderState | null,
+}));
+
 vi.mock("./MockupReviewHost", () => ({
-  MockupReviewHost: ({ path, name }: { path: string; name: string }) => (
-    <div data-testid="mockup-review">{`${name} ${path}`}</div>
-  ),
+  MockupReviewHost: ({
+    path,
+    name,
+    inSurfaceFrame,
+    onHeaderChange,
+  }: {
+    path: string;
+    name: string;
+    inSurfaceFrame?: boolean;
+    onHeaderChange?: (state: MockupHeaderState | null) => void;
+  }) => {
+    useEffect(() => {
+      if (fixture.headerState) onHeaderChange?.(fixture.headerState);
+      return () => {
+        onHeaderChange?.(null);
+      };
+    }, [onHeaderChange]);
+    return (
+      <div data-in-frame={inSurfaceFrame ? "true" : "false"} data-testid="mockup-review">
+        {`${name} ${path}`}
+      </div>
+    );
+  },
 }));
 
 const contract = { identity: { surfaceId: "surface-mockups" } } as unknown as PaneContributionRenderProps["contract"];
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  resetSurfaceHeadersForTest();
+  fixture.headerState = null;
+});
 
 async function openMockup(path: string, targetSurfaceId = "surface-mockups") {
   await act(async () => {
     requestMockupOpen(path, { ticketId: "T-1040", targetSurfaceId });
   });
+}
+
+function sampleHeaderState(overrides: Partial<MockupHeaderState> = {}): MockupHeaderState {
+  return {
+    versions: [
+      { number: 1, author: "File" },
+      { number: 2, author: "Earl" },
+    ],
+    version: 2,
+    openNotes: 2,
+    notesOpen: false,
+    editingText: false,
+    zoom: 1,
+    fitZoom: true,
+    onVersionChange: vi.fn(),
+    onToggleEditText: vi.fn(),
+    onToggleNotes: vi.fn(),
+    onZoomOut: vi.fn(),
+    onZoomIn: vi.fn(),
+    onZoomReset: vi.fn(),
+    onZoomFit: vi.fn(),
+    ...overrides,
+  };
 }
 
 describe("MockupsSurface (C47)", () => {
@@ -44,6 +99,81 @@ describe("MockupsSurface (C47)", () => {
     await openMockup("/work/mockups/a.html", "surface-other");
     expect(screen.queryByTestId("mockup-review")).toBeNull();
     expect(screen.getByText("Open a mock-up from a chat, a ticket or Files.")).toBeTruthy();
+  });
+
+  it("declares controls in the SurfaceFrame header and renders bottom-left zoom + Sandboxed", async () => {
+    const headerState = sampleHeaderState();
+    fixture.headerState = headerState;
+    render(
+      <SurfaceFrame
+        frameKey="surface-mockups"
+        placement="main"
+        title="Mock-ups"
+        policy={() => ({ placement: "main", title: "Mock-ups", handlers: {} })}
+      >
+        <MockupsSurface active contract={contract} />
+      </SurfaceFrame>,
+    );
+    await openMockup("/work/topic-mockups/notify-settings.html");
+    const review = await screen.findByTestId("mockup-review");
+    expect(review.getAttribute("data-in-frame")).toBe("true");
+
+    const row = document.querySelector<HTMLElement>('[data-surface-frame-row="main"]')!;
+    expect(within(row).getByText("topic-mockups")).toBeTruthy();
+    expect(within(row).getByText("notify-settings")).toBeTruthy();
+    expect(within(row).getByRole("group", { name: "Version" })).toBeTruthy();
+    expect(within(row).getByRole("button", { name: "v1" })).toBeTruthy();
+    expect(within(row).getByRole("button", { name: "v2" }).getAttribute("aria-pressed")).toBe("true");
+    expect(within(row).getByRole("button", { name: "Edit text" })).toBeTruthy();
+    expect(within(row).getByRole("button", { name: "Notes, 2" })).toBeTruthy();
+
+    const zoom = screen.getByRole("group", { name: "Zoom" });
+    const out = within(zoom).getByRole("button", { name: "Zoom out" });
+    const reset = within(zoom).getByRole("button", { name: "100%" });
+    const into = within(zoom).getByRole("button", { name: "Zoom in" });
+    const fit = within(zoom).getByRole("button", { name: "Fit" });
+    expect(fit.getAttribute("aria-pressed")).toBe("true");
+    expect(reset.getAttribute("aria-pressed")).toBe("false");
+
+    fireEvent.click(into);
+    fireEvent.click(out);
+    fireEvent.click(reset);
+    fireEvent.click(fit);
+    expect(headerState.onZoomIn).toHaveBeenCalledTimes(1);
+    expect(headerState.onZoomOut).toHaveBeenCalledTimes(1);
+    expect(headerState.onZoomReset).toHaveBeenCalledTimes(1);
+    expect(headerState.onZoomFit).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("Sandboxed")).toBeTruthy();
+  });
+});
+
+describe("mockupHeaderDeclaration", () => {
+  it("declares versions, edit-text, notes with open count, and a host-free info card", () => {
+    const state = sampleHeaderState();
+    const decl = mockupHeaderDeclaration({ path: "/a/topic-mockups/notify-settings.html", ticketId: "T-1040" }, state);
+    expect(decl.identity?.title).toBe("notify-settings");
+    expect(decl.identity?.crumb).toBe("topic-mockups");
+    expect(decl.items?.map((item) => item.id)).toEqual(["versions", "edit-text", "notes"]);
+    const notes = decl.items?.find((item) => item.id === "notes");
+    expect(notes?.state).toBe("2");
+    expect(notes?.fold).toBeUndefined();
+
+    const { container } = render(<>{decl.identity?.card}</>);
+    expect(container.textContent).toContain("/a/topic-mockups/notify-settings.html");
+    expect(container.textContent).toContain("T-1040");
+    expect(container.textContent).toContain("v1 · v2 (current)");
+    expect(container.textContent).toContain("Served by Lens · sandboxed, no network");
+    expect(container.textContent ?? "").not.toMatch(/https?:|lens-mockups\.invalid|localhost|127\.0\.0\.1/);
+  });
+
+  it("uses a single plain version label when only v1 exists and omits state when openNotes is 0", () => {
+    const decl = mockupHeaderDeclaration(
+      { path: "/a/topic-mockups/notify-settings.html" },
+      sampleHeaderState({ versions: [{ number: 1, author: "Earl" }], version: 1, openNotes: 0 }),
+    );
+    expect(decl.items?.map((item) => item.id)).toEqual(["version", "edit-text", "notes"]);
+    expect(decl.items?.[0]).toMatchObject({ id: "version", label: "v1", display: "text", fold: 2 });
+    expect(decl.items?.[2]?.state).toBeUndefined();
   });
 });
 

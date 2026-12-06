@@ -8,6 +8,7 @@ import { fileCommentProjectId, useActiveProjectId } from "@/ui/features/explorer
 import { ReviewLayer } from "@/ui/features/explorer/review/ReviewLayer";
 import type { ReviewNote } from "@/ui/features/explorer/review/reviewTypes";
 import { MockupCanvas } from "./MockupCanvas";
+import type { MockupHeaderState } from "./mockupHeader";
 
 // T-332 (C47 N1): review a mock-up with the file review's own store and layer. Notes, replies,
 // resolve, keep, delete and text edits go through comments.review exactly as Files does; only the
@@ -16,7 +17,16 @@ import { MockupCanvas } from "./MockupCanvas";
 
 export const MOCKUP_SEND_PENDING = "Sending isn't available here yet. Notes are saved.";
 
-export type MockupReviewHostProps = Readonly<{ path: string; name: string }>;
+const MIN_ZOOM = 0.6;
+const MAX_ZOOM = 1.6;
+const ZOOM_STEP = 0.2;
+
+export type MockupReviewHostProps = Readonly<{
+  path: string;
+  name: string;
+  inSurfaceFrame?: boolean;
+  onHeaderChange?: (state: MockupHeaderState | null) => void;
+}>;
 
 type Served =
   | { status: "loading" }
@@ -101,7 +111,7 @@ export function MockupReviewHost(props: MockupReviewHostProps) {
   return <MockupReviewVisit key={props.path} {...props} />;
 }
 
-function MockupReviewVisit({ path, name }: MockupReviewHostProps) {
+function MockupReviewVisit({ path, name, inSurfaceFrame, onHeaderChange }: MockupReviewHostProps) {
   const api = useLensRuntimeOptional()?.comments.review;
   const port = useRuntimeCommentsPort();
   const [file, setFile] = useState<ReviewFile | null>(null);
@@ -110,6 +120,15 @@ function MockupReviewVisit({ path, name }: MockupReviewHostProps) {
   const [editingVersion, setEditingVersion] = useState<number | null>(null);
   const [canvasMode, setCanvasMode] = useState<"look" | "note">("note");
   const [reviewTool, setReviewTool] = useState<"note" | "edit">("note");
+  const [notesOpen, setNotesOpen] = useState(false);
+  const [zoom, setZoom] = useState(1);
+  const [fitZoom, setFitZoom] = useState(true);
+  const onHeaderChangeRef = useRef(onHeaderChange);
+  onHeaderChangeRef.current = onHeaderChange;
+  const canvasModeRef = useRef(canvasMode);
+  canvasModeRef.current = canvasMode;
+  const reviewToolRef = useRef(reviewTool);
+  reviewToolRef.current = reviewTool;
   const enterLook = () => {
     setCanvasMode("look");
     setReviewTool("note");
@@ -122,6 +141,39 @@ function MockupReviewVisit({ path, name }: MockupReviewHostProps) {
     setCanvasMode("note");
     setReviewTool(next);
   };
+  const onZoomOut = useCallback(() => {
+    setFitZoom(false);
+    setZoom((z) => Math.max(MIN_ZOOM, Math.round((z - ZOOM_STEP) * 10) / 10));
+  }, []);
+  const onZoomIn = useCallback(() => {
+    setFitZoom(false);
+    setZoom((z) => Math.min(MAX_ZOOM, Math.round((z + ZOOM_STEP) * 10) / 10));
+  }, []);
+  const onZoomReset = useCallback(() => {
+    setFitZoom(false);
+    setZoom(1);
+  }, []);
+  const onZoomFit = useCallback(() => {
+    setFitZoom(true);
+    setZoom(1);
+  }, []);
+  const handleZoomChange = useCallback((next: number) => {
+    setFitZoom(false);
+    setZoom(next);
+  }, []);
+  const onToggleNotes = useCallback(() => {
+    setNotesOpen((open) => !open);
+  }, []);
+  const onToggleEditText = useCallback(() => {
+    if (reviewToolRef.current === "edit" && canvasModeRef.current === "note") {
+      setCanvasMode("note");
+      setReviewTool("note");
+    } else {
+      setChosenVersion(null);
+      setCanvasMode("note");
+      setReviewTool("edit");
+    }
+  }, []);
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.nativeEvent.isComposing || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
     const target = event.target;
@@ -187,6 +239,10 @@ function MockupReviewVisit({ path, name }: MockupReviewHostProps) {
   }, [port, refresh]);
 
   const latest = file?.versions.at(-1)?.number;
+  const latestRef = useRef<number | undefined>(latest);
+  latestRef.current = latest;
+  const editingVersionRef = useRef<number | null>(editingVersion);
+  editingVersionRef.current = editingVersion;
   const handleEditingVersion = useCallback(
     (next: number | null) => {
       setEditingVersion(next);
@@ -194,12 +250,72 @@ function MockupReviewVisit({ path, name }: MockupReviewHostProps) {
     },
     [latest],
   );
+  const selectVersion = useCallback((number: number) => {
+    setReviewTool((current) => (current === "edit" ? "note" : current));
+    const currentLatest = latestRef.current;
+    const currentEditing = editingVersionRef.current;
+    setChosenVersion(
+      number === currentLatest && (currentEditing === null || currentEditing === number) ? null : number,
+    );
+  }, []);
   const selected = chosenVersion ?? editingVersion ?? latest;
   const shown = file?.versions.find((v) => v.number === selected);
   const served = useServedVersion(path, shown ? `${shown.number}:${shown.source_hash}` : undefined, async () => {
     if (!api || selected === undefined) throw new Error("File review is unavailable in this window.");
     return htmlFromDataUrl((await api.content(path, selected)).data_url);
   });
+
+  const headerVersions = api && port && file ? file.versions : null;
+  const headerVersion = headerVersions && shown ? shown.number : null;
+  const openNotes = file ? file.marks.filter((m) => m.thread.state !== "closed").length : 0;
+  const editingText = reviewTool === "edit" && canvasMode === "note";
+
+  useEffect(() => {
+    const notify = onHeaderChangeRef.current;
+    if (!notify) return;
+    if (!headerVersions || headerVersion === null) {
+      notify(null);
+      return;
+    }
+    notify({
+      versions: headerVersions,
+      version: headerVersion,
+      openNotes,
+      notesOpen,
+      editingText,
+      zoom,
+      fitZoom,
+      onVersionChange: selectVersion,
+      onToggleEditText,
+      onToggleNotes,
+      onZoomOut,
+      onZoomIn,
+      onZoomReset,
+      onZoomFit,
+    });
+  }, [
+    headerVersions,
+    headerVersion,
+    openNotes,
+    notesOpen,
+    editingText,
+    zoom,
+    fitZoom,
+    selectVersion,
+    onToggleEditText,
+    onToggleNotes,
+    onZoomOut,
+    onZoomIn,
+    onZoomReset,
+    onZoomFit,
+  ]);
+
+  useEffect(
+    () => () => {
+      onHeaderChangeRef.current?.(null);
+    },
+    [],
+  );
 
   if (!api || !port)
     return (
@@ -256,15 +372,19 @@ function MockupReviewVisit({ path, name }: MockupReviewHostProps) {
         kind="html"
         versions={file.versions}
         version={shown.number}
-        onVersionChange={(number) =>
-          setChosenVersion(number === latest && (editingVersion === null || editingVersion === number) ? null : number)
-        }
+        onVersionChange={selectVersion}
         onEditingVersion={handleEditingVersion}
         notes={notes}
         tool={reviewTool}
         onToolChange={handleToolChange}
         toolInactive={canvasMode === "look"}
         deliveryDisabledReason={MOCKUP_SEND_PENDING}
+        hideToolbar={Boolean(inSurfaceFrame)}
+        zoom={zoom}
+        onZoomChange={handleZoomChange}
+        notesLayout={inSurfaceFrame ? "floating" : "rail"}
+        notesOpen={notesOpen}
+        onNotesOpenChange={setNotesOpen}
         renderCanvas={(controls) =>
           ready ? (
             <MockupCanvas

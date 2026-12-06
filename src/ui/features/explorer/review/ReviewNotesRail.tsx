@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { Check, MessageSquareReply, Send } from "lucide-react";
+import { Check, MessageSquareReply, Send, X } from "lucide-react";
 import { ReviewAvatar } from "./ReviewControls";
 import type { ReviewNote } from "./reviewTypes";
 
@@ -14,6 +14,7 @@ interface RailProps {
   recipientPicker?: ReactNode;
   disabledReason?: string;
   visibleOnly?: boolean;
+  onClose?: () => void;
   onSend: () => void;
 }
 
@@ -28,6 +29,7 @@ export function ReviewNotesRail({
   recipientPicker,
   disabledReason,
   visibleOnly,
+  onClose,
   onSend,
 }: RailProps) {
   const [status, setStatus] = useState<"All" | "Open" | "Resolved">("All");
@@ -53,6 +55,17 @@ export function ReviewNotesRail({
     <aside className="review-rail" aria-label="Notes">
       <header className="review-rail-head">
         Notes <span className="review-count">{notes.length}</span>
+        {onClose && (
+          <button
+            type="button"
+            className="review-icon review-rail-close"
+            aria-label="Close notes"
+            title="Close notes"
+            onClick={onClose}
+          >
+            <X size={14} aria-hidden="true" />
+          </button>
+        )}
       </header>
       <div className="review-filters">
         <div className="review-segments" role="group" aria-label="Status">

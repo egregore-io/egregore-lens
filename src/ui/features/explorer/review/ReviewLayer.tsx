@@ -34,7 +34,14 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
   versionRef.current = version;
   const [localTool, setLocalTool] = useState<"note" | "edit">("note");
   const tool = props.tool ?? localTool;
-  const [zoom, setZoom] = useState(1);
+  const [localZoom, setLocalZoom] = useState(1);
+  const zoom = props.zoom ?? localZoom;
+  const updateZoom = (next: number) => {
+    setLocalZoom(next);
+    props.onZoomChange?.(next);
+  };
+  const floatingNotes = props.notesLayout === "floating";
+  const showNotes = floatingNotes ? Boolean(props.notesOpen) : true;
   const [pages, setPages] = useState(1);
   const [filterReset, setFilterReset] = useState(0);
   const [id, setId] = useState<string | null>(null);
@@ -108,6 +115,31 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
     );
   }, []);
   const [error, setError] = useState("");
+  const prevControlledTool = useRef(tool);
+  useEffect(() => {
+    if (prevControlledTool.current !== tool && tool === "edit") {
+      setReplyVersion(null);
+      setDraft(null);
+      setId(null);
+      setMinimized(false);
+      setHandoffMinimizedPinFocus(false);
+      setError("");
+    }
+    prevControlledTool.current = tool;
+  }, [tool]);
+  const prevShownVersion = useRef(version);
+  useEffect(() => {
+    if (prevShownVersion.current !== version) {
+      setReplyVersion(null);
+      setDraft(null);
+      setId(null);
+      setMinimized(false);
+      setHandoffMinimizedPinFocus(false);
+      setError("");
+      setJumpTo(null);
+    }
+    prevShownVersion.current = version;
+  }, [version]);
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
   const visible = notes.filter((note) => note.version <= version);
@@ -217,6 +249,8 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
       else if (tool === "edit") {
         setLocalTool("note");
         props.onToolChange?.("note");
+      } else if (floatingNotes && props.notesOpen) {
+        props.onNotesOpenChange?.(false);
       } else return;
     } else {
       if (
@@ -345,82 +379,109 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
       />
     ) : null;
 
+  const notesRail = (
+    <ReviewNotesRail
+      key={filterReset}
+      notes={visible}
+      activeId={active?.id ?? null}
+      pages={pages}
+      version={version}
+      onJump={(noteId) => open(noteId, true)}
+      sendable={sendable.length}
+      recipientPicker={props.recipientPicker}
+      recipientLabel={props.recipientLabel}
+      disabledReason={blockSend}
+      visibleOnly={props.sendVisibleSnapshot}
+      onClose={floatingNotes ? () => props.onNotesOpenChange?.(false) : undefined}
+      onSend={() =>
+        void perform(() => props.onSend(sendable.map((n) => n.id)))
+      }
+    />
+  );
+
   return (
-    <div className="review-layer" ref={root} onKeyDown={shortcut}>
+    <div
+      className="review-layer"
+      data-notes-layout={floatingNotes ? "floating" : "rail"}
+      ref={root}
+      onKeyDown={shortcut}
+    >
       <section className="review-viewer" aria-label={"Review " + fileName}>
-        <header className="review-toolbar" aria-label="Review tools">
-          <span className="review-filename" title={fileName}>
-            {fileName}
-          </span>
-          {pages > 1 && (
-            <span className="review-pages-count">{pages} pages</span>
-          )}
-          <span className="review-divider" />
-          <ReviewButton
-            label="Note"
-            title={
-              props.kind === "image"
-                ? "Drag a region (N)"
-                : "Point at text or drag a region (N)"
-            }
-            icon={MessageSquare}
-            aria-pressed={!props.toolInactive && tool === "note"}
-            onClick={() => chooseTool("note")}
-          />
-          <ReviewButton
-            label="Edit text"
-            title={
-              props.kind === "image"
-                ? "No text to edit in an image"
-                : "Edit text on the page (E)"
-            }
-            icon={Type}
-            disabled={props.kind === "image"}
-            aria-pressed={!props.toolInactive && tool === "edit"}
-            onClick={() => chooseTool("edit")}
-          />
-          <span className="review-spacer" />
-          <ReviewButton
-            label="Zoom out"
-            icon={Minus}
-            disabled={zoom <= 0.6 || Boolean(props.sendVisibleSnapshot && busy)}
-            onClick={() =>
-              setZoom(Math.max(0.6, Math.round((zoom - 0.2) * 10) / 10))
-            }
-          />
-          <span className="review-zoom">{Math.round(zoom * 100)}%</span>
-          <ReviewButton
-            label="Zoom in"
-            icon={Plus}
-            disabled={zoom >= 1.6 || Boolean(props.sendVisibleSnapshot && busy)}
-            onClick={() =>
-              setZoom(Math.min(1.6, Math.round((zoom + 0.2) * 10) / 10))
-            }
-          />
-          {versions.length > 1 && (
-            <>
-              <span className="review-divider" />
-              <div
-                className="review-segments"
-                role="group"
-                aria-label="Version"
-              >
-                {versions.map((v) => (
-                  <button
-                    type="button"
-                    key={v.number}
-                    aria-pressed={version === v.number}
-                    disabled={Boolean(props.sendVisibleSnapshot && busy)}
-                    title={v.number === 1 ? "The original" : "By " + v.author}
-                    onClick={() => changeVersion(v.number)}
-                  >
-                    v{v.number}
-                  </button>
-                ))}
-              </div>
-            </>
-          )}
-        </header>
+        {!props.hideToolbar && (
+          <header className="review-toolbar" aria-label="Review tools">
+            <span className="review-filename" title={fileName}>
+              {fileName}
+            </span>
+            {pages > 1 && (
+              <span className="review-pages-count">{pages} pages</span>
+            )}
+            <span className="review-divider" />
+            <ReviewButton
+              label="Note"
+              title={
+                props.kind === "image"
+                  ? "Drag a region (N)"
+                  : "Point at text or drag a region (N)"
+              }
+              icon={MessageSquare}
+              aria-pressed={!props.toolInactive && tool === "note"}
+              onClick={() => chooseTool("note")}
+            />
+            <ReviewButton
+              label="Edit text"
+              title={
+                props.kind === "image"
+                  ? "No text to edit in an image"
+                  : "Edit text on the page (E)"
+              }
+              icon={Type}
+              disabled={props.kind === "image"}
+              aria-pressed={!props.toolInactive && tool === "edit"}
+              onClick={() => chooseTool("edit")}
+            />
+            <span className="review-spacer" />
+            <ReviewButton
+              label="Zoom out"
+              icon={Minus}
+              disabled={zoom <= 0.6 || Boolean(props.sendVisibleSnapshot && busy)}
+              onClick={() =>
+                updateZoom(Math.max(0.6, Math.round((zoom - 0.2) * 10) / 10))
+              }
+            />
+            <span className="review-zoom">{Math.round(zoom * 100)}%</span>
+            <ReviewButton
+              label="Zoom in"
+              icon={Plus}
+              disabled={zoom >= 1.6 || Boolean(props.sendVisibleSnapshot && busy)}
+              onClick={() =>
+                updateZoom(Math.min(1.6, Math.round((zoom + 0.2) * 10) / 10))
+              }
+            />
+            {versions.length > 1 && (
+              <>
+                <span className="review-divider" />
+                <div
+                  className="review-segments"
+                  role="group"
+                  aria-label="Version"
+                >
+                  {versions.map((v) => (
+                    <button
+                      type="button"
+                      key={v.number}
+                      aria-pressed={version === v.number}
+                      disabled={Boolean(props.sendVisibleSnapshot && busy)}
+                      title={v.number === 1 ? "The original" : "By " + v.author}
+                      onClick={() => changeVersion(v.number)}
+                    >
+                      v{v.number}
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+          </header>
+        )}
         {error && (
           <div className="review-error" role="alert">
             {error}
@@ -552,22 +613,12 @@ export function ReviewLayer(props: ReviewLayerProps & { sendVisibleSnapshot?: bo
           })}
         </div>
       </section>
-      <ReviewNotesRail
-        key={filterReset}
-        notes={visible}
-        activeId={active?.id ?? null}
-        pages={pages}
-        version={version}
-        onJump={(noteId) => open(noteId, true)}
-        sendable={sendable.length}
-        recipientPicker={props.recipientPicker}
-        recipientLabel={props.recipientLabel}
-        visibleOnly={props.sendVisibleSnapshot}
-        disabledReason={blockSend}
-        onSend={() =>
-          void perform(() => props.onSend(sendable.map((n) => n.id)))
-        }
-      />
+      {showNotes &&
+        (floatingNotes ? (
+          <div className="review-floating-notes">{notesRail}</div>
+        ) : (
+          notesRail
+        ))}
     </div>
   );
 }

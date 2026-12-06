@@ -59,8 +59,10 @@ Enforcement: `electron/mockupHostCore.test.cjs` (node:test) and `electron/mockup
   "Open in Mock-ups" in its header for any HTML file.
 - **P3. Open by file and ticket.** `requestMockupOpen(path, {ticketId?})` is a one-shot request the
   mounted pane consumes, after `requestPaneActivation`.
-- **P4. Frame.** The pane follows the surface frame (C46). It declares its items through
-  `useSurfaceHeader`, and never draws expand, split, pop out, dock or close.
+- **P4. Frame.** The pane follows the surface frame (C46). It declares its controls through
+  `useSurfaceHeader` (version, Edit text, Notes with open count, and info card), and never draws
+  expand, split, pop out, dock or close. Only zoom/Fit, `Sandboxed`, and Look/Note float on the
+  canvas; Notes opens as a floating top-right panel stopping above the bottom-right corner.
 
 ## Notes, versions, approval (N)
 
@@ -94,7 +96,7 @@ per region, not in New pane, not in the default layout), `mockupOpenRequests.tes
 quote and rect, Send off and saying why, released on close), `MockupCanvas.test.tsx`, and the
 picker's tests (`electron/mockupPicker.test.cjs`, and the Electron run in `mockupHost.test.cjs`).
 
-Stages: H (with `MOCKUP_SCRIPTS = true`), P1–P3 and N1 (with the Look/Note toggle) are built and
-tested. Until N2 lands, Send stays off (until T-1035) and the rail says notes are saved but not
-sent. Per Earl's rulings, controls move to the pane header (P4) in the next slice, leaving only
-zoom, `Sandboxed`, and Look/Note floating on the canvas. N2 and N3 are next.
+Stages: H (with `MOCKUP_SCRIPTS = true`), P1–P4 (v23 pane header via `useSurfaceHeader`,
+floating zoom/Fit + `Sandboxed` + Look/Note, and floating top-right Notes panel) and N1 are built
+and tested. Until N2 lands, Send stays off (until T-1035) and the Notes panel says notes are saved
+but not sent. Versions/Compare and Approve/List (N2/N3) are next.

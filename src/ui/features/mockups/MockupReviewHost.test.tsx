@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { useEffect } from "react";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ReviewFile, ReviewMark } from "@/runtime/types/reviews";
 import type { MockupCanvasProps } from "./MockupCanvas";
+import type { MockupHeaderState } from "./mockupHeader";
 import { MOCKUP_SEND_PENDING, MockupReviewHost, htmlFromDataUrl } from "./MockupReviewHost";
 
 const fixture = vi.hoisted(() => {
@@ -239,5 +240,190 @@ it("ignores V shortcut from an SVG descendant inside a contentEditable element",
   fireEvent.keyDown(svg, { key: "v" });
   expect(look.getAttribute("aria-pressed")).toBe("false");
   expect(note.getAttribute("aria-pressed")).toBe("true");
+  expect(mockupPick).toHaveBeenLastCalledWith({ webContentsId: 7, picking: true });
+});
+
+function makeMark(id: string, number: number, state: "open" | "closed"): ReviewMark {
+  return {
+    number,
+    thread: { id, state, project_id: "p" },
+    entries: [
+      {
+        id: `entry-${id}`,
+        number: 1,
+        thread_id: id,
+        kind: "note",
+        source: "local_user",
+        author: { type: "user", id: "op", label: "Earl" },
+        body: `Note ${number}`,
+        created_at: 1,
+        recipients: [],
+      },
+    ],
+    version: 1,
+    page: 1,
+    rect: [0.1, 0.2, 0.3, 0.1],
+    key: "element:0.1",
+    quote: "Heading",
+    kept_version: null,
+    addressed_version: null,
+    sent: false,
+    working: false,
+    agent: null,
+  } as unknown as ReviewMark;
+}
+
+it("inSurfaceFrame hides toolbar and rail at rest, publishes header state, and toggles floating Notes (close button + Escape)", async () => {
+  fixture.review.open.mockResolvedValue({
+    ...doc([makeMark("t-open", 1, "open"), makeMark("t-closed", 2, "closed")]),
+    versions: [
+      { number: 1, hash: "h1", source_hash: "h1", author: "File", created_at: 1, edits: [], texts: {} },
+      { number: 2, hash: "h2", source_hash: "h2", author: "Earl", created_at: 2, edits: [], texts: {} },
+    ],
+  });
+  let header: MockupHeaderState | null = null;
+  const onHeaderChange = vi.fn((next: MockupHeaderState | null) => {
+    header = next;
+  });
+
+  const { container } = render(
+    <MockupReviewHost inSurfaceFrame name="notify-settings" onHeaderChange={onHeaderChange} path={PATH} />,
+  );
+  await screen.findByTestId("served");
+
+  expect(container.querySelector(".review-toolbar")).toBeNull();
+  expect(screen.queryByRole("complementary", { name: "Notes" })).toBeNull();
+  expect(header).not.toBeNull();
+  expect(header!.versions.map((v) => v.number)).toEqual([1, 2]);
+  expect(header!.version).toBe(2);
+  expect(header!.openNotes).toBe(1);
+  expect(header!.notesOpen).toBe(false);
+  expect(header!.editingText).toBe(false);
+  expect(header!.zoom).toBe(1);
+  expect(header!.fitZoom).toBe(true);
+
+  act(() => {
+    header!.onToggleNotes();
+  });
+  expect(header!.notesOpen).toBe(true);
+  const floating = container.querySelector(".review-floating-notes");
+  expect(floating).not.toBeNull();
+  const rail = within(floating as HTMLElement).getByRole("complementary", { name: "Notes" });
+  const send = within(rail).getByRole("button", { name: /^Send/ }) as HTMLButtonElement;
+  expect(send.disabled).toBe(true);
+  expect(send.getAttribute("title")).toBe(MOCKUP_SEND_PENDING);
+
+  fireEvent.click(within(rail).getByRole("button", { name: "Close notes" }));
+  expect(header!.notesOpen).toBe(false);
+  expect(container.querySelector(".review-floating-notes")).toBeNull();
+
+  act(() => {
+    header!.onToggleNotes();
+  });
+  expect(container.querySelector(".review-floating-notes")).not.toBeNull();
+  fireEvent.keyDown(container.querySelector(".review-layer")!, { key: "Escape" });
+  expect(header!.notesOpen).toBe(false);
+  expect(container.querySelector(".review-floating-notes")).toBeNull();
+});
+
+it("inSurfaceFrame toggles Edit text and zoom via header callbacks while keeping picking synced", async () => {
+  let header: MockupHeaderState | null = null;
+  render(
+    <MockupReviewHost
+      inSurfaceFrame
+      name="notify-settings"
+      onHeaderChange={(next) => {
+        header = next;
+      }}
+      path={PATH}
+    />,
+  );
+  await screen.findByTestId("served");
+  const tools = screen.getByRole("group", { name: "Canvas tool" });
+  const look = within(tools).getByRole("button", { name: "Look" });
+
+  act(() => {
+    header!.onToggleEditText();
+  });
+  expect(header!.editingText).toBe(true);
+  expect(mockupPick).toHaveBeenLastCalledWith({ webContentsId: 7, picking: true });
+
+  fireEvent.click(look);
+  expect(header!.editingText).toBe(false);
+  expect(mockupPick).toHaveBeenLastCalledWith({ webContentsId: 7, picking: false });
+
+  act(() => {
+    header!.onToggleEditText();
+  });
+  expect(header!.editingText).toBe(true);
+  expect(mockupPick).toHaveBeenLastCalledWith({ webContentsId: 7, picking: true });
+
+  act(() => {
+    header!.onToggleEditText();
+  });
+  expect(header!.editingText).toBe(false);
+  expect(mockupPick).toHaveBeenLastCalledWith({ webContentsId: 7, picking: true });
+
+  act(() => {
+    header!.onZoomIn();
+  });
+  expect(header!.zoom).toBe(1.2);
+  expect(header!.fitZoom).toBe(false);
+
+  act(() => {
+    header!.onZoomReset();
+  });
+  expect(header!.zoom).toBe(1);
+  expect(header!.fitZoom).toBe(false);
+
+  act(() => {
+    header!.onZoomOut();
+  });
+  expect(header!.zoom).toBe(0.8);
+  expect(header!.fitZoom).toBe(false);
+
+  act(() => {
+    header!.onZoomFit();
+  });
+  expect(header!.zoom).toBe(1);
+  expect(header!.fitZoom).toBe(true);
+});
+
+it("header version change closes an open draft and Edit text from an older version jumps to latest", async () => {
+  fixture.review.open.mockResolvedValue({
+    ...doc(),
+    versions: [
+      { number: 1, hash: "h1", source_hash: "s1", author: "File", created_at: 1, texts: { "element:0.3": "v1" } },
+      { number: 2, hash: "h2", source_hash: "s2", author: "Earl", created_at: 2, texts: { "element:0.3": "v2" } },
+    ],
+  });
+  let header: MockupHeaderState | null = null;
+  render(
+    <MockupReviewHost
+      inSurfaceFrame
+      name="notify-settings"
+      onHeaderChange={(next) => {
+        header = next;
+      }}
+      path={PATH}
+    />,
+  );
+  await screen.findByTestId("served");
+  expect(header!.version).toBe(2);
+
+  fireEvent.click(screen.getByText("Pick element"));
+  expect(screen.getByRole("textbox", { name: /what should change/i })).toBeTruthy();
+
+  act(() => {
+    header!.onVersionChange(1);
+  });
+  await waitFor(() => expect(header!.version).toBe(1));
+  expect(screen.queryByRole("textbox", { name: /what should change/i })).toBeNull();
+
+  act(() => {
+    header!.onToggleEditText();
+  });
+  await waitFor(() => expect(header!.version).toBe(2));
+  expect(header!.editingText).toBe(true);
   expect(mockupPick).toHaveBeenLastCalledWith({ webContentsId: 7, picking: true });
 });

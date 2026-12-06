@@ -261,19 +261,41 @@ export function useProjectCommentDelivery({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [owned, epoch]);
 
-  const attemptedRelinks = useRef<Set<string>>(new Set());
+  const relinkAttempts = useRef<Map<string, { inFlight: boolean; attempts: number; settled: boolean }>>(new Map());
   useEffect(() => {
     const relink = runtime?.projects?.relinkRuntimeLink;
     if (typeof relink !== "function" || !staleRelinks.length) return;
+    const MAX_RELINK_ATTEMPTS = 3;
     for (const item of staleRelinks) {
       const key = `${item.projectId}\u0000${item.linkId}\u0000${item.oldTargetId}\u0000${item.newTargetId}`;
-      if (attemptedRelinks.current.has(key)) continue;
-      attemptedRelinks.current.add(key);
+      const prior = relinkAttempts.current.get(key);
+      if (prior && (prior.inFlight || prior.settled || prior.attempts >= MAX_RELINK_ATTEMPTS)) {
+        continue;
+      }
+      const nextState = { inFlight: true, attempts: (prior?.attempts ?? 0) + 1, settled: false };
+      relinkAttempts.current.set(key, nextState);
       void Promise.resolve()
         .then(() => relink(item.projectId, item.linkId, item.oldTargetId, item.newTargetId))
-        .catch(() => undefined);
+        .then(
+          () => {
+            // Backend answered cleanly (updated or clean no-op): settle so it does not replay.
+            relinkAttempts.current.set(key, {
+              inFlight: false,
+              attempts: nextState.attempts,
+              settled: true,
+            });
+          },
+          () => {
+            // Definite failure: release inFlight so a later refresh can retry within the bound.
+            relinkAttempts.current.set(key, {
+              inFlight: false,
+              attempts: nextState.attempts,
+              settled: false,
+            });
+          },
+        );
     }
-  }, [runtime, staleRelinks]);
+  }, [runtime, staleRelinks, epoch]);
 
   // Live connected-Gateway roster targets (for unlinked @mentions and projectless
   // tasks, T-1073 / T-1055). Uses each provider's existing `fileOwners` roster seat.
@@ -388,21 +410,12 @@ export function useProjectCommentDelivery({
   }, [owned, rosterEntries, targets]);
 
   const resolveDirectRetry = useCallback(
-    (recipient: CommentRecipientInput, label?: string): CommentDeliveryTarget | null => {
+    (recipient: CommentRecipientInput): CommentDeliveryTarget | null => {
       if (!isDirectAgentRecipient(recipient)) return null;
+      // L1: a frozen direct retry must re-confirm ONLY the exact admitted endpoint;
+      // never substitute a different same-name agentId under the old snapshot/key.
       const exact = currentRoster.current.find(({ target }) => sameDirectRecipient(target.recipient, recipient));
-      if (exact) return exact.target;
-      const cleanLabel = label?.replace(/^@/, "").trim().toLowerCase();
-      if (!cleanLabel || cleanLabel.includes("@")) return null;
-      const sameScope = currentRoster.current.filter(
-        ({ target }) =>
-          target.direct &&
-          target.direct.node === null &&
-          target.recipient.kind === recipient.kind &&
-          target.recipient.source === recipient.source &&
-          target.label.replace(/^@/, "").trim().toLowerCase() === cleanLabel,
-      );
-      return sameScope.length === 1 ? sameScope[0]!.target : null;
+      return exact ? exact.target : null;
     },
     [],
   );
@@ -414,37 +427,28 @@ export function useProjectCommentDelivery({
     ): Promise<CommentDeliveryOutcome> => {
       if (target.direct) {
         const direct = target.direct;
-        const match =
-          currentRoster.current.find(
-            (row) =>
-              row.target.linkId === target.linkId &&
-              sameDirectRecipient(row.target.recipient, directAgentRecipient(direct)),
-          ) ??
-          (direct.node === null && target.label && !target.label.includes("@")
-            ? (() => {
-                const lower = target.label.replace(/^@/, "").trim().toLowerCase();
-                const byName = currentRoster.current.filter(
-                  (row) =>
-                    row.target.direct &&
-                    row.target.direct.providerId === direct.providerId &&
-                    row.target.direct.gatewayUrl === direct.gatewayUrl &&
-                    row.target.direct.node === null &&
-                    row.target.label.replace(/^@/, "").trim().toLowerCase() === lower,
-                );
-                return byName.length === 1 ? byName[0] : undefined;
-              })()
-            : undefined);
+        // L1: preserve the exact admitted endpoint at final send; never redirect to a
+        // different same-name roster entry with the old frozen snapshot/idempotency key.
+        const match = currentRoster.current.find(
+          (row) =>
+            row.target.linkId === target.linkId &&
+            row.target.direct !== undefined &&
+            row.target.direct.providerId === direct.providerId &&
+            row.target.direct.gatewayUrl === direct.gatewayUrl &&
+            row.target.direct.agentId === direct.agentId &&
+            row.target.direct.node === direct.node &&
+            sameDirectRecipient(row.target.recipient, directAgentRecipient(direct)),
+        );
         const source = match?.provider.integration.commentDelivery?.fileOwners;
         if (!match || !source) {
           return { status: "refused", reason: "This agent is no longer available on the connected Gateway." };
         }
         try {
-          const liveDirect = match.target.direct!;
           const result = await source.send({
-            gatewayUrl: liveDirect.gatewayUrl,
-            agentId: liveDirect.agentId,
-            node: liveDirect.node,
-            label: match.target.label,
+            gatewayUrl: direct.gatewayUrl,
+            agentId: direct.agentId,
+            node: direct.node,
+            label: target.label,
             message: message.text,
             idempotencyKey: message.key,
           });

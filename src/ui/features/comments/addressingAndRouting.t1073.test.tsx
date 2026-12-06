@@ -6,7 +6,7 @@
 // - Safety guard: accepted entries never offer Clear/Retarget
 // - @mentions routing without a project link (both on projectless tasks and
 //   alongside linked project recipients)
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installLensRuntime } from "@/runtime/LensRuntimeProvider";
@@ -33,6 +33,7 @@ import type { CommentDelivery, CommentDeliveryTarget } from "@/ports/comments/Co
 import { useGlobalAguiBridge } from "@/stores/session/sessions/runtime/useGlobalAguiBridge";
 import { CommentThreads } from "./CommentThreads";
 import { FileOwnershipBar } from "./FileOwnershipBar";
+import { useCommentThreads } from "./useCommentThreads";
 import { useFileOwnership } from "./useFileOwnership";
 import type { FileCommentMark } from "./useFileComments";
 
@@ -573,5 +574,352 @@ describe("T-1073 / T-1055: @mentions route without a project link", () => {
     expect(chips).toHaveLength(1);
     expect(chips[0]!.getAttribute("data-notified")).toBe("true");
     expect(screen.queryByText(/Not in Send to/i)).toBeNull();
+  });
+});
+
+describe("T-1073 r2: L4 complete-audience retry & partial retarget, L5 click-time authority, L8 direct receipt loss", () => {
+  it("L4: retrying a direct recipient of a mixed or multi-direct audience replays the complete frozen set without digest refusal", async () => {
+    const NEON = linkedTarget("neon", "a_neon", "link-neon");
+    const TRISHA_DIRECT = directTarget("trisha", "a_trisha_live");
+    const NEL_DIRECT = directTarget("nel", "a_nel_live");
+
+    // 1. Mixed [linked neon, direct trisha]: neon accepted, trisha failed.
+    const thread = await openCommentThread({ kind: "task", v: 1, taskId: "t-proj" });
+    const neonRow = await addCommentRecipient(thread.id, identity(NEON));
+    const entry = await appendComment(thread.id, { kind: "note", body: "Mixed audience @trisha" });
+    const admitted = await admitComment(
+      entry.id,
+      [{ thread_recipient_id: neonRow.id, label: "neon" }],
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      [{ endpoint: { provider_id: "lens.nexus", gateway_url: SOURCE, agent_id: "a_trisha_live", node: null }, label: "trisha" }],
+    );
+    const neonSnap = admitted.recipients.find((r) => r.label === "neon")!;
+    const trishaSnap = admitted.recipients.find((r) => r.label === "trisha")!;
+    await recordCommentReceipt(neonSnap.snapshot_id, { state: "accepted_by_bus", provider_id: "lens.nexus", message_id: "m_neon_ok" });
+    await recordCommentReceipt(trishaSnap.snapshot_id, { state: "failed", detail: "temporarily unreachable" });
+
+    const send = vi.fn<CommentDelivery["send"]>(async () => ({
+      status: "accepted",
+      providerId: "lens.nexus",
+      messageId: "m_trisha_retry_ok",
+    }));
+    const delivery: CommentDelivery = {
+      targets: [NEON],
+      rosterTargets: [TRISHA_DIRECT, NEL_DIRECT],
+      projectManagerLinkId: null,
+      assigneeLinkId: null,
+      unavailableReason: null,
+      send,
+    };
+
+    render(
+      <Bridge>
+        <CommentThreads
+          subject={{ kind: "task", taskId: "t-proj", alias: "T-1", title: "Project task" }}
+          delivery={delivery}
+          presentation="card"
+        />
+      </Bridge>,
+    );
+
+    // Click Retry on direct trisha — must replay complete frozen audience [neon, trisha] and send ONLY to trisha.
+    fireEvent.click(await screen.findByRole("button", { name: /Send TH-1#1 to trisha again/i }));
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    expect(send.mock.calls[0]![0].direct?.agentId).toBe("a_trisha_live");
+    expect(send.mock.calls[0]![1].key).toBe(`lens-comment:${trishaSnap.snapshot_id}`);
+    await screen.findByText(/Sent to trisha/i);
+    cleanup();
+
+    // 2. Multiple-direct [trisha, nel]: both failed -> retrying trisha replays BOTH direct recipients.
+    const entry2 = await appendComment(thread.id, { kind: "note", body: "@trisha @nel check this" });
+    const admitted2 = await admitComment(
+      entry2.id,
+      [],
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      [
+        { endpoint: { provider_id: "lens.nexus", gateway_url: SOURCE, agent_id: "a_trisha_live", node: null }, label: "trisha" },
+        { endpoint: { provider_id: "lens.nexus", gateway_url: SOURCE, agent_id: "a_nel_live", node: null }, label: "nel" },
+      ],
+    );
+    const trishaSnap2 = admitted2.recipients.find((r) => r.label === "trisha")!;
+    const nelSnap2 = admitted2.recipients.find((r) => r.label === "nel")!;
+    await recordCommentReceipt(trishaSnap2.snapshot_id, { state: "failed", detail: "retry me" });
+    await recordCommentReceipt(nelSnap2.snapshot_id, { state: "failed", detail: "also failed" });
+
+    send.mockClear();
+    render(
+      <Bridge>
+        <CommentThreads
+          subject={{ kind: "task", taskId: "t-proj", alias: "T-1", title: "Project task" }}
+          delivery={delivery}
+          presentation="card"
+        />
+      </Bridge>,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: /Send TH-1#2 to trisha again/i }));
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    expect(send.mock.calls[0]![0].direct?.agentId).toBe("a_trisha_live");
+    expect(send.mock.calls[0]![1].key).toBe(`lens-comment:${trishaSnap2.snapshot_id}`);
+    // Nel's failed delivery record & Retry button remain intact!
+    expect(screen.getByRole("button", { name: /Send TH-1#2 to nel again/i })).toBeTruthy();
+  });
+
+  it("L4: auto-healing one failed linked recipient (A) preserves another failed recipient (B) and its Retry button", async () => {
+    const NEON_OLD = linkedTarget("neon", "a_neon_old", "link-neon-old");
+    const NEON_NEW = linkedTarget("neon", "a_neon_new", "link-neon-new");
+    const BOB = linkedTarget("Bob", "a_bob", "link-bob");
+
+    const thread = await openCommentThread({ kind: "task", v: 1, taskId: "t-proj" });
+    const neonRow = await addCommentRecipient(thread.id, identity(NEON_OLD));
+    const bobRow = await addCommentRecipient(thread.id, identity(BOB));
+    const entry = await appendComment(thread.id, { kind: "note", body: "Both A and B failed" });
+    const admitted = await admitComment(entry.id, [
+      { thread_recipient_id: neonRow.id, label: "neon" },
+      { thread_recipient_id: bobRow.id, label: "Bob" },
+    ]);
+    const neonSnap = admitted.recipients.find((r) => r.label === "neon")!;
+    const bobSnap = admitted.recipients.find((r) => r.label === "Bob")!;
+    await recordCommentReceipt(neonSnap.snapshot_id, { state: "failed", detail: "Not on this Gateway" });
+    await recordCommentReceipt(bobSnap.snapshot_id, { state: "failed", detail: "Bob offline" });
+
+    const send = vi.fn<CommentDelivery["send"]>(async () => ({
+      status: "accepted",
+      providerId: "lens.nexus",
+      messageId: "m_neon_retargeted",
+    }));
+    const delivery: CommentDelivery = {
+      targets: [NEON_NEW, BOB],
+      projectManagerLinkId: null,
+      assigneeLinkId: null,
+      unavailableReason: null,
+      send,
+    };
+
+    render(
+      <Bridge>
+        <CommentThreads
+          subject={{ kind: "task", taskId: "t-proj", alias: "T-1", title: "Project task" }}
+          delivery={delivery}
+          presentation="card"
+        />
+      </Bridge>,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: /Send TH-1#1 to neon again/i }));
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    expect(send.mock.calls[0]![0].recipient.targetId).toBe("a_neon_new");
+    await screen.findByText(/Sent to neon/i);
+    // Bob's failed delivery record and Retry button MUST still exist (not wiped by neon's heal!).
+    expect(screen.getByRole("button", { name: /Send TH-1#1 to Bob again/i })).toBeTruthy();
+  });
+
+  it("L5: retargetDelivery retains click-time authority across an awaited reset and stops on membership change", async () => {
+    const NEON_OLD = linkedTarget("neon", "a_neon_old", "link-neon-old");
+    const TRISHA = linkedTarget("trisha", "a_trisha", "link-trisha");
+    const BOB = linkedTarget("Bob", "a_bob", "link-bob");
+
+    let releaseReset: (() => void) | null = null;
+    const resetHeld = new Promise<boolean>((resolve) => {
+      releaseReset = () => resolve(true);
+    });
+    const send = vi.fn<CommentDelivery["send"]>(async () => ({
+      status: "accepted",
+      providerId: "lens.nexus",
+      messageId: "m_should_not_send",
+    }));
+    const subscribers = new Set<(change: { threadId: string | null; subjectKind: string | null; subjectKey: string | null; change: string | null; recipientId?: string | null }) => void>();
+    const port: CommentsPort = {
+      subjectKey: () => "t-proj",
+      listThreads: async () => ({
+        threads: [{
+          thread: {
+            id: "th-1",
+            alias: "TH-1",
+            subjectAlias: "T-1",
+            projectId: "p1",
+            title: null,
+            state: "open",
+            entryCount: 1,
+            createdAt: 1,
+            closedAt: null,
+          },
+          entries: [{
+            id: "e-1",
+            alias: "TH-1#1",
+            number: 1,
+            threadId: "th-1",
+            author: { kind: "user", label: "Earl" },
+            provenance: "local",
+            body: "held retarget",
+            createdAt: 1,
+            delivery: [{
+              snapshotId: "snap-1",
+              threadRecipientId: "tr-old",
+              recipientLabel: "neon",
+              targetId: "a_neon_old",
+              recipient: NEON_OLD.recipient,
+              state: "failed",
+              detail: "Not on this Gateway",
+              messageId: null,
+            }],
+          }],
+          olderEntries: null,
+        }],
+        olderThreads: null,
+      }),
+      listEntries: async () => ({
+        threadId: "th-1",
+        entries: [{
+          id: "e-1",
+          alias: "TH-1#1",
+          number: 1,
+          threadId: "th-1",
+          author: { kind: "user", label: "Earl" },
+          provenance: "local",
+          body: "held retarget",
+          createdAt: 1,
+          delivery: [{
+            snapshotId: "snap-1",
+            threadRecipientId: "tr-old",
+            recipientLabel: "neon",
+            targetId: "a_neon_old",
+            recipient: NEON_OLD.recipient,
+            state: "failed",
+            detail: "Not on this Gateway",
+            messageId: null,
+          }],
+        }],
+        olderEntries: null,
+      }),
+      openThread: async () => { throw new Error("unused"); },
+      appendComment: async () => { throw new Error("unused"); },
+      closeThread: async () => { throw new Error("unused"); },
+      reopenThread: async () => { throw new Error("unused"); },
+      listRecipients: async () => [{ id: "tr-old", ...NEON_OLD.recipient, label: "neon", removed: false }],
+      listRecipientContext: async () => ({
+        recipients: [{ id: "tr-old", ...NEON_OLD.recipient, label: "neon", removed: false }],
+        repliers: [],
+      }),
+      addRecipient: async (_t, r) => ({ id: "tr-trisha", ...r, label: "trisha", removed: false }),
+      removeRecipient: async () => { throw new Error("unused"); },
+      admitForDelivery: vi.fn(async () => { throw new Error("must not admit after membership change"); }),
+      recordReceipt: async () => undefined,
+      resetDelivery: () => resetHeld,
+      subscribe: (listener) => {
+        subscribers.add(listener);
+        return () => { subscribers.delete(listener); };
+      },
+    };
+    const delivery: CommentDelivery = {
+      targets: [TRISHA, BOB],
+      projectManagerLinkId: null,
+      assigneeLinkId: null,
+      unavailableReason: null,
+      send,
+    };
+
+    const { result } = renderHook(() =>
+      useCommentThreads(port, { kind: "task", taskId: "t-proj", alias: "T-1", title: "Task" }),
+    );
+    await waitFor(() => expect(result.current.state.threads[0]?.membershipKnown).toBe(true));
+
+    let retargetPromise!: Promise<{ ok: boolean; error?: { message: string } }>;
+    act(() => {
+      retargetPromise = result.current.retargetDelivery("th-1", "e-1", TRISHA, delivery);
+    });
+
+    // While resetDelivery is held, an external membership change occurs on th-1.
+    act(() => {
+      for (const listener of subscribers) {
+        listener({ threadId: "th-1", subjectKind: "task", subjectKey: "t-proj", change: "recipient_added", recipientId: "tr-bob" });
+      }
+      releaseReset?.();
+    });
+
+    const outcome = await retargetPromise;
+    expect(outcome.ok).toBe(false);
+    expect(outcome.error?.message).toMatch(/changed/i);
+    expect(send).not.toHaveBeenCalled();
+    expect(port.admitForDelivery).not.toHaveBeenCalled();
+  });
+
+  it("L8: direct recipient in multi-send preserves Receipt unavailable, messageId, and original key when recordReceipt fails", async () => {
+    const NEON = linkedTarget("neon", "a_neon", "link-neon");
+    const TRISHA_DIRECT = directTarget("trisha", "a_trisha_live");
+    const send = vi.fn<CommentDelivery["send"]>(async (target) => ({
+      status: "accepted",
+      providerId: "lens.nexus",
+      messageId: target.direct ? "m_direct_accepted_lost_receipt" : "m_neon_ok",
+    }));
+    const delivery: CommentDelivery = {
+      targets: [NEON],
+      rosterTargets: [TRISHA_DIRECT],
+      projectManagerLinkId: NEON.linkId,
+      assigneeLinkId: null,
+      unavailableReason: null,
+      send,
+    };
+
+    // Fail comments.receipt_record ONCE for the direct trisha snapshot.
+    const prevInvoke = window.lensElectron!.invoke;
+    let trishaSnapId = "";
+    let failDirectReceipt = true;
+    window.lensElectron!.invoke = (async <T,>(command: string, args?: Record<string, unknown>): Promise<T> => {
+      if (command === "comments.entry_admit") {
+        const res = await prevInvoke<{ recipients: Array<{ snapshot_id: string; label: string }> }>(command, args);
+        trishaSnapId = res.recipients.find((r) => r.label === "trisha")?.snapshot_id ?? "";
+        return res as unknown as T;
+      }
+      if (
+        failDirectReceipt &&
+        command === "comments.receipt_record" &&
+        (args as { entry_recipient_id?: string } | undefined)?.entry_recipient_id === trishaSnapId
+      ) {
+        failDirectReceipt = false;
+        throw new Error("sqlite busy writing receipt");
+      }
+      return prevInvoke<T>(command, args);
+    }) as typeof prevInvoke;
+
+    try {
+      render(
+        <Bridge>
+          <CommentThreads
+            subject={{ kind: "task", taskId: "t-proj", alias: "T-1", title: "Project task" }}
+            delivery={delivery}
+            presentation="full"
+          />
+        </Bridge>,
+      );
+
+      const field = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Start a comment thread" });
+      typeText(field, "check @tri");
+      fireEvent.keyDown(field, { key: "Enter" });
+      fireEvent.click(await screen.findByRole("button", { name: /Send to neon and trisha/i }));
+
+      await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+      const firstDirectKey = send.mock.calls.find(([target]) => target.direct)?.[1].key;
+      expect(firstDirectKey).toBeTruthy();
+
+      // Direct recipient trisha MUST surface "Receipt unavailable" + its exact provider messageId (NOT dropped!).
+      await screen.findByText(/Receipt unavailable/i);
+      fireEvent.click(screen.getByRole("button", { name: /Details/i }));
+      await screen.findByText(/m_direct_accepted_lost_receipt/i);
+
+      // Retrying direct recipient trisha replays with the original idempotency key.
+      fireEvent.click(screen.getByRole("button", { name: /Send .* to trisha again/i }));
+      await waitFor(() => expect(send).toHaveBeenCalledTimes(3));
+      const retryDirectKey = send.mock.calls[2]?.[1].key;
+      expect(retryDirectKey).toBe(firstDirectKey);
+    } finally {
+      window.lensElectron!.invoke = prevInvoke;
+    }
   });
 });

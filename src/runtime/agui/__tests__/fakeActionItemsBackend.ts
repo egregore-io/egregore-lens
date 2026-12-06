@@ -208,6 +208,7 @@ export function domainCommentsRuntime(): LensCommentsRuntime {
     admit: domain.admitComment,
     recordReceipt: domain.recordCommentReceipt,
     resetDelivery: domain.resetCommentEntryDelivery,
+    retargetRecipient: domain.retargetCommentEntryRecipient,
     observeFile: domain.observeCommentFile,
     listFileChanges: domain.listCommentFileChanges,
     getFileOwner: domain.getCommentFileOwner,

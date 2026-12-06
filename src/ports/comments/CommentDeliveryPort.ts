@@ -42,6 +42,11 @@ export type CommentDelivery = {
   loading?: boolean;
   /** Individual file comments can send only to the explicitly assigned direct owner. */
   fileOwnerOnly?: boolean;
+  /**
+   * Expected stored standalone file owner captured before relaunch-healing (L3 CAS).
+   * Passed to `admitForDelivery` so backend refuses healing if the stored owner changed.
+   */
+  expectedFileOwner?: { endpoint: CommentFileOwnerEndpoint; label: string } | null;
   /** The subject project's linked agents, in stored order. */
   targets: readonly CommentDeliveryTarget[];
   /**

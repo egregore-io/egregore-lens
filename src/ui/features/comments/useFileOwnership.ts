@@ -549,9 +549,20 @@ export function useFileOwnership({
     if (!delivery) return null;
     if (ownerTarget?.direct || (!ownerTarget &&
       (own.ownership?.owner?.direct || delivery.targets.some((target) => target.direct)))) {
+      const storedDirect = own.ownership?.owner?.direct ?? null;
+      const healedDirect =
+        storedDirect &&
+        ownerTarget?.direct &&
+        (storedDirect.agentId !== ownerTarget.direct.agentId ||
+          storedDirect.gatewayUrl !== ownerTarget.direct.gatewayUrl ||
+          storedDirect.providerId !== ownerTarget.direct.providerId ||
+          storedDirect.node !== ownerTarget.direct.node)
+          ? { endpoint: storedDirect, label: own.ownership!.owner!.label }
+          : null;
       return {
         ...delivery,
         fileOwnerOnly: true,
+        ...(healedDirect ? { expectedFileOwner: healedDirect } : {}),
         targets: ownerTarget ? [ownerTarget] : [],
         askerLinkId: ownerTarget?.linkId ?? null,
         projectManagerLinkId: null,
@@ -652,7 +663,7 @@ export function useFileOwnership({
         path: shown,
         items: pending,
         port: sender,
-        delivery,
+        delivery: ownerDelivery ?? delivery,
         target: ownerTarget,
       });
       publish(visit, (current) => ({
@@ -691,7 +702,7 @@ export function useFileOwnership({
     } finally {
       batchSendingRef.current = false;
     }
-  }, [delivery, marks, onCommentsUpdated, own.batchSending, owner, ownerTarget, publish, readUnsent, visit]);
+  }, [delivery, marks, onCommentsUpdated, own.batchSending, owner, ownerDelivery, ownerTarget, publish, readUnsent, visit]);
 
   const clearStuckBatch = useCallback(async (): Promise<boolean> => {
     const { port: sender, path: shown } = visit;

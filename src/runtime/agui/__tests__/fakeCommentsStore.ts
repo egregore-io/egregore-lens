@@ -638,7 +638,7 @@ export function createFakeCommentsStore({
           if (state === "accepted_by_bus") {
             fail(command, "This comment was already sent and cannot be cleared or retargeted.");
           }
-          if (state === "unknown" && !allowUnknown) {
+          if ((state === null || state === "unknown") && !allowUnknown) {
             fail(command, "This comment may already have been sent; confirm clearing before retargeting.");
           }
         }
@@ -646,6 +646,100 @@ export function createFakeCommentsStore({
         admissions.delete(entry.id);
         changed(thread, "delivery_reset", { entryId: entry.id });
         return { entry_id: entry.id, cleared: true };
+      }
+      case "comments.entry_retarget_recipient": {
+        const { thread, entry } = findEntry(command, String(args.entry_id ?? ""));
+        if (thread.state !== "open") fail(command, `comment thread is closed: ${thread.id}`);
+        if (!admissions.has(entry.id)) fail(command, "comment has no active admission to retarget");
+        const snapshotId = String(args.snapshot_id ?? "");
+        const idx = entry.recipients.findIndex((s) => s.id === snapshotId);
+        if (idx === -1) fail(command, `comment recipient not found: ${snapshotId}`);
+        const oldSnap = entry.recipients[idx]!;
+        const allowUnknown = args.allow_unknown === true;
+        const oldState = oldSnap.delivery?.state ?? null;
+        if (oldState === "accepted_by_bus") {
+          fail(command, "This comment was already sent and cannot be cleared or retargeted.");
+        }
+        if ((oldState === null || oldState === "unknown") && !allowUnknown) {
+          fail(command, "This comment may already have been sent; confirm clearing before retargeting.");
+        }
+        if (args.expected_membership !== undefined) {
+          requireMembership(command, thread, args.expected_membership);
+        }
+        const replacement = args.recipient as { thread_recipient_id: string; label: string } | undefined;
+        if (!replacement) fail(command, "retarget requires recipient");
+        const activeRow = thread.recipients.find(
+          (row) => row.id === replacement.thread_recipient_id && row.removed_at === null,
+        );
+        if (!activeRow) fail(command, `recipient ${replacement.thread_recipient_id} is not active`);
+        if (args.expected_links !== undefined) {
+          requireLinks(command, args.expected_links, [activeRow.recipient]);
+        }
+        counters.snapshot += 1;
+        const newSnapshotId = `snap-${counters.snapshot}`;
+        const newSnap = {
+          id: newSnapshotId,
+          origin: "thread" as const,
+          thread_recipient_id: activeRow.id,
+          mention_ordinal: null,
+          link_id: links.current?.get(identityKey(activeRow.recipient)) ?? `link-${activeRow.recipient.target_id}`,
+          label: replacement.label,
+          recipient: clone(activeRow.recipient),
+          agent_id: null,
+          session_id: null,
+          admitted_at: now(),
+          delivery: null,
+        };
+        entry.recipients.splice(idx, 1, newSnap);
+        // Recompute digest over updated active recipients so subsequent replays match.
+        const allLinked = entry.recipients
+          .filter((s) => s.thread_recipient_id !== null)
+          .map((s) => ({
+            identity: [s.recipient.project_id, s.recipient.kind, s.recipient.source, s.recipient.target_id],
+            thread_recipient_id: s.thread_recipient_id,
+            label: s.label,
+          }));
+        const allDirect = entry.recipients
+          .filter((s) => s.thread_recipient_id === null && s.recipient.kind.startsWith("direct-agent:"))
+          .map((s) => ({
+            identity: [s.recipient.project_id, s.recipient.kind, s.recipient.source, s.recipient.target_id],
+            label: s.label,
+          }));
+        admissions.set(
+          entry.id,
+          JSON.stringify({
+            entry_id: entry.id,
+            recipients: [...allLinked, ...allDirect].sort((a, b) =>
+              JSON.stringify(a.identity).localeCompare(JSON.stringify(b.identity)),
+            ),
+          }),
+        );
+        changed(thread, "delivery_retargeted", { entryId: entry.id, recipientId: newSnapshotId });
+        const discussionId = `${thread.subject_ref}/${thread.ref}`;
+        const threadCommand = "python3 -I /test/lens_thread.py --home /test/data";
+        return {
+          entry_id: entry.id,
+          entry_ref: entry.ref,
+          replaced_snapshot_id: snapshotId,
+          recipient: {
+            snapshot_id: newSnap.id,
+            recipient: clone(newSnap.recipient),
+            label: newSnap.label,
+            delivery_state: null,
+            message: JSON.stringify({
+              type: "message-thread",
+              source: "action-board",
+              payload: {
+                id: discussionId,
+                type: thread.subject_kind,
+                seq: entry.number - 1,
+                content: entry.body,
+                reply: `${threadCommand} reply ${discussionId} "<your reply>"`,
+                history: `${threadCommand} history ${discussionId}`,
+              },
+            }),
+          },
+        };
       }
       case "comments.receipt_record": {
         const snapshotId = String(args.entry_recipient_id ?? "");

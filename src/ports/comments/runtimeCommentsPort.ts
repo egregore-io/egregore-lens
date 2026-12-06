@@ -30,9 +30,11 @@ import {
   type CommentAdmittedRecipientView,
   type CommentAuthorKind,
   type CommentDeliveryView,
+  type CommentDirectRecipientInput,
   type CommentEntryView,
   type CommentExpectedMembershipView,
   type CommentLinkProof,
+  type CommentWritePreconditions,
   type CommentDeliveryBatchMemberInputView,
   type CommentDeliveryBatchView,
   type CommentFileBlockKind,
@@ -309,6 +311,8 @@ export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringC
           options?.forBatch,
           options?.fileOwner ? fileOwnerEndpointWire(options.fileOwner) : undefined,
           directWire,
+          options?.expectedFileOwner ? fileOwnerEndpointWire(options.expectedFileOwner) : undefined,
+          options?.expectedFileOwnerLabel,
         );
         return {
           entryId: result.entry_id,
@@ -335,6 +339,48 @@ export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringC
                 ...(options?.allowUnknown ? { allow_unknown: true } : {}),
               });
               return Boolean(result?.cleared);
+            }),
+        }
+      : {}),
+    ...(typeof runtime.retargetRecipient === "function"
+      ? {
+          retargetRecipient: (
+            entryId: string,
+            snapshotId: string,
+            options: CommentWritePreconditions & {
+              recipient?: { threadRecipientId: string; label: string };
+              directRecipient?: CommentDirectRecipientInput;
+              allowUnknown?: boolean;
+            },
+          ) =>
+            call(async () => {
+              const result = await runtime.retargetRecipient!(entryId, snapshotId, {
+                ...(options.recipient
+                  ? {
+                      recipient: {
+                        thread_recipient_id: options.recipient.threadRecipientId,
+                        label: options.recipient.label,
+                      },
+                    }
+                  : {}),
+                ...(options.directRecipient
+                  ? {
+                      direct_recipient: {
+                        endpoint: fileOwnerEndpointWire(options.directRecipient.endpoint),
+                        label: options.directRecipient.label,
+                      },
+                    }
+                  : {}),
+                expected_membership: expectedWire(options.expectedMembership),
+                expected_links: linksWire(options.expectedLinks),
+                ...(options.allowUnknown ? { allow_unknown: true } : {}),
+              });
+              return {
+                entryId: result.entry_id,
+                entryAlias: result.entry_ref,
+                replacedSnapshotId: result.replaced_snapshot_id,
+                recipient: admittedView(result.recipient),
+              };
             }),
         }
       : {}),

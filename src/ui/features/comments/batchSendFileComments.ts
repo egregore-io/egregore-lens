@@ -451,7 +451,17 @@ export async function sendFileCommentsBatch({
   for (const { thread, entry } of eligibleItems) {
     let admission;
     if (target.direct) {
-      admission = await port.admitForDelivery(entry.id, [], { forBatch: true, fileOwner: target.direct });
+      const expectedCas = delivery.expectedFileOwner;
+      admission = await port.admitForDelivery(entry.id, [], {
+        forBatch: true,
+        fileOwner: target.direct,
+        ...(expectedCas
+          ? {
+              expectedFileOwner: expectedCas.endpoint,
+              expectedFileOwnerLabel: expectedCas.label,
+            }
+          : {}),
+      });
     } else {
       let rowId: string;
       let label = target.label;

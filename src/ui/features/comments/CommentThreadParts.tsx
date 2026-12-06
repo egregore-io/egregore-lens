@@ -951,8 +951,13 @@ export function CommentDeliveryNote({
                 ? retargetAndClearControls(record.state === "unknown")
                 : null;
             // This recipient's known outcome when its receipt could not be written (never "No receipt yet").
-            const own = record.threadRecipientId !== null && record.state !== "accepted_by_bus"
-              ? controls?.recipientNotices?.[record.threadRecipientId] ?? null
+            // L8: direct recipients have no threadRecipientId, so fall back to snapshotId key.
+            const own = record.state !== "accepted_by_bus"
+              ? (record.threadRecipientId !== null
+                  ? controls?.recipientNotices?.[record.threadRecipientId]
+                  : undefined) ??
+                controls?.recipientNotices?.[record.snapshotId] ??
+                null
               : null;
             return (
               <li key={record.snapshotId} className="lens-comments-delivery-record">

@@ -2566,6 +2566,8 @@ export async function admitComment(
   for_batch?: boolean,
   file_owner?: CommentFileOwnerEndpoint,
   direct_recipients?: Array<{ endpoint: CommentFileOwnerEndpoint; label: string }>,
+  expected_file_owner?: CommentFileOwnerEndpoint,
+  expected_file_owner_label?: string,
 ): Promise<CommentEntryAdmitResult> {
   const result = (await invokeBackend<CommentEntryAdmitResult>("comments.entry_admit", {
     entry_id,
@@ -2577,6 +2579,8 @@ export async function admitComment(
     ...(expected_links ? { expected_links } : {}),
     ...(for_batch ? { for_batch: true } : {}),
     ...(file_owner ? { file_owner } : {}),
+    ...(expected_file_owner ? { expected_file_owner } : {}),
+    ...(expected_file_owner_label ? { expected_file_owner_label } : {}),
     ...(direct_recipients && direct_recipients.length ? { direct_recipients } : {}),
   })) as Partial<CommentEntryAdmitResult> | null;
   return {
@@ -2605,6 +2609,41 @@ export async function resetCommentEntryDelivery(
 ): Promise<{ entry_id: string; cleared: boolean }> {
   return invokeBackend<{ entry_id: string; cleared: boolean }>("comments.entry_reset_delivery", {
     entry_id,
+    ...(options.allow_unknown ? { allow_unknown: true } : {}),
+  });
+}
+
+/** Atomically replace ONE non-accepted snapshot on an admitted comment while preserving all other recipients (L4/L5). */
+export async function retargetCommentEntryRecipient(
+  entry_id: string,
+  snapshot_id: string,
+  options: {
+    recipient?: CommentAdmitRecipient;
+    direct_recipient?: { endpoint: CommentFileOwnerEndpoint; label: string };
+    expected_membership?: CommentExpectedMembership;
+    expected_links?: CommentExpectedLink[];
+    allow_unknown?: boolean;
+  },
+): Promise<{
+  entry_id: string;
+  entry_ref: string;
+  replaced_snapshot_id: string;
+  recipient: CommentEntryAdmitResult["recipients"][number];
+}> {
+  return invokeBackend("comments.entry_retarget_recipient", {
+    entry_id,
+    snapshot_id,
+    ...(options.recipient
+      ? {
+          recipient: {
+            thread_recipient_id: options.recipient.thread_recipient_id,
+            label: options.recipient.label,
+          },
+        }
+      : {}),
+    ...(options.direct_recipient ? { direct_recipient: options.direct_recipient } : {}),
+    ...(options.expected_membership ? { expected_membership: options.expected_membership } : {}),
+    ...(options.expected_links ? { expected_links: options.expected_links } : {}),
     ...(options.allow_unknown ? { allow_unknown: true } : {}),
   });
 }
@@ -3008,10 +3047,19 @@ export async function relinkProjectRuntimeLink(
   link_id: string,
   expected_target_id: string,
   new_target_id: string,
+  expected_manager_revision?: number,
 ): Promise<{ updated: boolean; link: ProjectRuntimeLink | null }> {
   return invokeBackend<{ updated: boolean; link: ProjectRuntimeLink | null }>(
     "projects.relink_project_runtime_link",
-    { project_id, link_id, expected_target_id, new_target_id },
+    {
+      project_id,
+      link_id,
+      expected_target_id,
+      new_target_id,
+      ...(typeof expected_manager_revision === "number"
+        ? { expected_manager_revision }
+        : {}),
+    },
   );
 }
 

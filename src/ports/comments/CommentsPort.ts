@@ -604,6 +604,8 @@ export interface CommentsPort {
     options?: CommentWritePreconditions & {
       forBatch?: boolean;
       fileOwner?: CommentFileOwnerEndpoint;
+      expectedFileOwner?: CommentFileOwnerEndpoint;
+      expectedFileOwnerLabel?: string;
       directRecipients?: readonly CommentDirectRecipientInput[];
     },
   ): Promise<CommentAdmissionView>;
@@ -611,6 +613,21 @@ export interface CommentsPort {
   recordReceipt?(snapshotId: string, receipt: CommentReceiptInputView): Promise<void>;
   /** Clear a stuck non-accepted delivery admission so the comment can be retargeted or left as a draft. */
   resetDelivery?(entryId: string, options?: { allowUnknown?: boolean }): Promise<boolean>;
+  /** Atomically replace ONE non-accepted snapshot on an admitted comment while preserving all other recipients (L4/L5). */
+  retargetRecipient?(
+    entryId: string,
+    snapshotId: string,
+    options: CommentWritePreconditions & {
+      recipient?: { threadRecipientId: string; label: string };
+      directRecipient?: CommentDirectRecipientInput;
+      allowUnknown?: boolean;
+    },
+  ): Promise<{
+    entryId: string;
+    entryAlias: string;
+    replacedSnapshotId: string;
+    recipient: CommentAdmissionView["recipients"][number];
+  }>;
   /**
    * File reader: compare a commented file on disk with its baseline; a change
    * relocates its comments by anchor text and records one change entry.

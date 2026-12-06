@@ -5,7 +5,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { PluginContext, ProjectIntegrationRuntimeLink } from "./plugin-api";
 import { NexusUi } from "./runtime";
-import { createProjectNexusIntegrationBinding } from "./ProjectNexusIntegration";
+import { createProjectNexusIntegrationBinding, sendProjectNexusComment } from "./ProjectNexusIntegration";
 
 const GATEWAY = "http://127.0.0.1:4100";
 
@@ -127,27 +127,52 @@ describe("Nexus comment delivery", () => {
     expect(dms).toEqual([]);
   });
 
-  it("resolves a stale relaunched agentId to the live local member by name at send time (T-1073)", async () => {
+  it("L1: refuses a stale relaunched agentId instead of silently redirecting to a same-name live agent at send time", async () => {
     const { result, dms } = await deliver(
       connected({ dm_agent: { status: "accepted", messageId: "m_relaunch", reason: "" } }),
       link({ target_id: "a_trisha_retired", metadata: { label: "trisha" } }),
     );
-    expect(result).toEqual({ status: "accepted", messageId: "m_relaunch" });
-    expect(dms).toEqual([
-      [
-        "dm_agent",
-        {
-          agentId: "a_trisha",
-          name: "trisha",
-          message: MESSAGE,
-          idempotencyKey: "lens-comment:snap-1",
-          expectedGatewayUrl: GATEWAY,
-        },
-      ],
-    ]);
+    expect(result).toEqual({ status: "refused", reason: "Not on this Gateway" });
+    expect(dms).toEqual([]);
   });
 
-  it("refuses ambiguous same-name local agents and never falls back to a remote peer (T-1073)", async () => {
+  it("L1: never retries a refused send under a different same-name agentId after refresh", async () => {
+    let calls = 0;
+    const responses = connected({
+      members: {
+        members: [
+          { agentId: "a_trisha_old", name: "trisha", sessionId: "s_old", agent: "codex", role: null, presence: "online", currentWork: null },
+        ],
+      },
+      dm_agent: { status: "refused", messageId: null, reason: "agent not found" },
+    });
+    const { ctx, invoke } = fakeCtx(responses);
+    const ui = new NexusUi(ctx);
+    await ui.store.refresh();
+    // Simulate roster replacement with a different same-name agentId after admission.
+    responses.members = {
+      members: [
+        { agentId: "a_trisha_new", name: "trisha", sessionId: "s_new", agent: "codex", role: null, presence: "online", currentWork: null },
+      ],
+    };
+    const origInvoke = ui.sendAgentDm!.bind(ui);
+    ui.sendAgentDm = async (args) => {
+      calls += 1;
+      return origInvoke(args);
+    };
+    const result = await sendProjectNexusComment(ui, {
+      link: link({ target_id: "a_trisha_old", metadata: { label: "trisha" } }),
+      message: MESSAGE,
+      idempotencyKey: "lens-comment:snap-old",
+    });
+    expect(result).toEqual({ status: "refused", reason: "agent not found" });
+    expect(calls).toBe(1);
+    const dmCalls = invoke.mock.calls.filter(([verb]) => verb === "dm_agent");
+    expect(dmCalls).toHaveLength(1);
+    expect((dmCalls[0]![1] as Record<string, unknown>).agentId).toBe("a_trisha_old");
+  });
+
+  it("L1: refuses ambiguous same-name local agents and remote peers when exact admitted agentId is absent", async () => {
     const ambiguous = await deliver(
       connected({
         members: {
@@ -160,7 +185,7 @@ describe("Nexus comment delivery", () => {
       }),
       link({ target_id: "a_neon_old", metadata: { label: "neon" } }),
     );
-    expect(ambiguous.result).toEqual({ status: "refused", reason: "More than one agent named neon on this Gateway" });
+    expect(ambiguous.result).toEqual({ status: "refused", reason: "Not on this Gateway" });
     expect(ambiguous.dms).toEqual([]);
 
     const remoteOnly = await deliver(
@@ -248,6 +273,22 @@ describe("Nexus standalone file owner delivery", () => {
       { ...request, node: null, agentId: duplicate.agentId },
     ]) await expect(ready.fileOwners.send(changed)).resolves.toMatchObject({ status: "refused" });
     expect(ready.invoke.mock.calls.some(([verb]) => verb === "dm_agent")).toBe(false);
+  });
+
+  it("L1: standalone file owner send refuses when admitted agentId is replaced by a same-name agent", async () => {
+    const { fileOwners, invoke } = standalone(true);
+    await fileOwners.refresh();
+    await expect(
+      fileOwners.send({
+        gatewayUrl: GATEWAY,
+        agentId: "a_owner_retired",
+        node: null,
+        label: "owner",
+        message: MESSAGE,
+        idempotencyKey: "lens-comment:file-retired",
+      }),
+    ).resolves.toMatchObject({ status: "refused" });
+    expect(invoke.mock.calls.some(([verb]) => verb === "dm_agent")).toBe(false);
   });
 
   it("does not fabricate a receipt for an unconfirmed standalone delivery", async () => {

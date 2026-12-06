@@ -2832,18 +2832,10 @@ function makeLazyFileOwnerDelivery(
         return deliveryOutcome("refused", `The file owner is no longer available on ${name}.`);
       }
       const endpointKey = fileOwnerEndpointKey(request);
-      const matchesRoster = (rows: readonly ProjectFileOwnerAgent[]): boolean => {
-        if (rows.some((row) => fileOwnerEndpointKey(row) === endpointKey)) return true;
-        if (request.node !== null || !request.label || request.label.includes("@")) return false;
-        const localSameGateway = rows.filter(
-          (row) => row.gatewayUrl === request.gatewayUrl && row.node === null,
-        );
-        const exactName = localSameGateway.filter((row) => row.label === request.label);
-        if (exactName.length === 1) return true;
-        if (exactName.length > 1) return false;
-        const lower = request.label.toLowerCase();
-        return localSameGateway.filter((row) => row.label.toLowerCase() === lower).length === 1;
-      };
+      // L1: the shared file-owner door requires the exact admitted endpoint; never accept
+      // a missing endpoint by label alone.
+      const matchesRoster = (rows: readonly ProjectFileOwnerAgent[]): boolean =>
+        rows.some((row) => fileOwnerEndpointKey(row) === endpointKey);
       if (!matchesRoster(read(captured))) {
         try {
           await captured.source.refresh();

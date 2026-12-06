@@ -212,6 +212,7 @@ export interface LensCommentsRuntime {
   recordReceipt: typeof Domain.recordCommentReceipt;
   /** Clear a stuck non-accepted delivery snapshot so the comment can be retargeted or cleared. */
   resetDelivery?: typeof Domain.resetCommentEntryDelivery;
+  retargetRecipient?: typeof Domain.retargetCommentEntryRecipient;
   /** File reader: compare a commented file with its baseline (relocate, log the change). */
   observeFile: typeof Domain.observeCommentFile;
   /** File reader: a commented file's change entries, newest first. */

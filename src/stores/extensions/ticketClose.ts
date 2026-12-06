@@ -211,7 +211,7 @@ export function useTicketCloseAction({
   ticket: TicketCloseSubject | null;
   /** Optional pre-resolved project delivery (avoids duplicating project fetches when caller already has it). */
   delivery?: CommentDelivery | null;
-  /** Custom persistence adapter (e.g. ActionBoard's intent-fenced store writer). Defaults to `runtime.actionItems.update`. */
+  /** Sanctioned persistence adapter (e.g. ActionBoard's intent-fenced store writer). Fails closed when omitted. */
   performUpdate?: TicketUpdateFn;
   /** Invoked synchronously after the backend commits the status change. */
   onCommitted?: (saved: PersistedActionItem) => void;

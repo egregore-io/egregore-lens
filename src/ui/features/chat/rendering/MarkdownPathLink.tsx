@@ -13,6 +13,8 @@ import {
   HoverCardTrigger,
 } from "@/ui/design/primitives";
 import { cn } from "@/lib/utils";
+import { useLensRuntimeOptional } from "@/runtime";
+import { toast } from "@/stores/toasts";
 import { requestBrowserUrlOpen } from "@/stores/workbench/browser";
 import { useLayoutPortOptional } from "@/stores/workbench/layout/layoutStore";
 import { surfaceIdsInTree } from "@/ui/workbench/protocol";
@@ -57,6 +59,7 @@ export function MarkdownPathLink({
 }: MarkdownAnchorProps) {
   void node;
   const layout = useLayoutPortOptional();
+  const runtime = useLensRuntimeOptional();
   const [copiedLink, setCopiedLink] = useState(false);
   const trailingPunct = sanitizeTrailingPathPunctuation(rawTrailingPunct);
   const safeRawTrailing = sanitizeTrailingPathPunctuation(rawTrailing);
@@ -120,7 +123,19 @@ export function MarkdownPathLink({
       }).catch(() => {});
     };
     const openExternal = () => {
-      void window.lensElectron?.openExternal?.(webUrl);
+      const opener = runtime?.workspace?.openDefaultApplication
+        ? runtime.workspace.openDefaultApplication(webUrl)
+        : window.lensElectron?.openExternal?.(webUrl);
+      if (!opener) {
+        toast({ kind: "error", message: "Could not open the link in your system browser." });
+        return;
+      }
+      void Promise.resolve(opener).catch((error) => {
+        const message = error instanceof Error && error.message.trim()
+          ? error.message.trim()
+          : "Could not open the link in your system browser.";
+        toast({ kind: "error", message });
+      });
     };
     const host = hostnameOf(webUrl);
     const local = isLocalHost(host);
@@ -170,7 +185,7 @@ export function MarkdownPathLink({
             <div className="lens-path-link-hovercard-actions">
               <Button
                 className="lens-path-link-hovercard-action"
-                onClick={openInBrowserDefault}
+                onClick={openExternal}
                 size="xs"
                 variant="secondary"
               >

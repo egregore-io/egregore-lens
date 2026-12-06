@@ -35,6 +35,9 @@ contextBridge.exposeInMainWorld("lensElectron", {
   openExternal(url) {
     return ipcRenderer.invoke("lens:open-external", url);
   },
+  openPath(filePath) {
+    return ipcRenderer.invoke("lens:open-path", filePath);
+  },
   windowCommand(command) {
     return ipcRenderer.invoke("lens:window-command", command);
   },

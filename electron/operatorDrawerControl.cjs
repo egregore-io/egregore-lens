@@ -6,7 +6,24 @@ const { randomUUID } = require("node:crypto");
 
 const MAX_PROTOCOL_LINE = 4096;
 const ACK_TIMEOUT_MS = 2000;
+const WRITE_CHUNK_BYTES = 4096;
 const SHELL_SCRIPT = path.join(__dirname, "operatorDrawer.zsh");
+
+function writeChunked(stream, payload) {
+  let offset = 0;
+  function pump() {
+    while (offset < payload.length) {
+      if (stream.destroyed) return;
+      const chunk = payload.subarray(offset, offset + WRITE_CHUNK_BYTES);
+      offset += chunk.length;
+      if (!stream.write(chunk)) {
+        stream.once("drain", pump);
+        return;
+      }
+    }
+  }
+  pump();
+}
 
 // The capability is a private socket to this PTY's line editor, never a
 // marker printed by a terminal program. The renderer cannot reach the socket.
@@ -140,15 +157,19 @@ function createOperatorDrawerControl(plan) {
       // Invalidate locally before publishing; the editor also checks both
       // prompt id and empty buffer at its own point of acceptance.
       prompt = null;
+      const encoded = Buffer.from(command).toString("base64");
+      const ackWindowSec = encoded.length > 8192 ? 5 : 2;
+      const ackTimeoutMs = Math.max(ACK_TIMEOUT_MS, ackWindowSec * 1000);
       return new Promise((resolve) => {
         const timeout = setTimeout(() => {
           // Never leave a timed-out request on a readable live channel.
           close();
-        }, ACK_TIMEOUT_MS);
+        }, ackTimeoutMs);
         timeout.unref();
         pending = { id, resolve, timeout };
-        const expires = Math.floor(Date.now() / 1000) + 2;
-        socket.write(`RUN\t${id}\t${expected.id}\t${dialect}\t${Buffer.from(command).toString("base64")}\t${expires}\n`);
+        const expires = Math.floor(Date.now() / 1000) + ackWindowSec;
+        const payload = Buffer.from(`RUN\t${id}\t${expected.id}\t${dialect}\t${encoded}\t${expires}\n`, "utf8");
+        writeChunked(socket, payload);
       });
     },
     close,

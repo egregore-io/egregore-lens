@@ -86,7 +86,7 @@ function _lens_operator_drawer_install() {
           "$physical" != "${_lens_operator_drawer_cwd}." ||
           "$run" == "$_lens_operator_drawer_last_run" ||
           "$deadline" != <-> || "${#deadline}" -gt 12 || -n "$extra" ||
-          -z "$encoded" || "${#encoded}" -gt 2732 || "$encoded" == *[^A-Za-z0-9+/=]* ]]; then
+          -z "$encoded" || "$encoded" == *[^A-Za-z0-9+/=]* ]]; then
       builtin print -r -u "$fd" -- "REJECT"$'\t'"${run}" || return 0
       return 0
     fi
@@ -103,7 +103,7 @@ function _lens_operator_drawer_install() {
     if [[ "$language" != (bash|sh|shell|zsh) || "$CONTEXT" != start || -n "$BUFFER" || ${PENDING:-0} != 0 ||
           "$physical" != "${_lens_operator_drawer_cwd}." ||
           "$run" == "$_lens_operator_drawer_last_run" ]] ||
-       (( 10#$deadline < now || 10#$deadline > now + 2 )); then
+       (( 10#$deadline < now || 10#$deadline > now + 5 )); then
       builtin print -r -u "$fd" -- "REJECT"$'\t'"${run}" || return 0
       return 0
     fi
@@ -115,13 +115,31 @@ function _lens_operator_drawer_install() {
     # foreground terminal input. Never send the command as tty keystrokes.
     builtin zle -I
     builtin print -r -- "$command_text"
+    local cmd_file=''
     {
       case "$language" in
         shell|zsh) builtin eval -- "$command_text" </dev/tty ;;
-        bash) /usr/bin/bash --noprofile --norc -c "$command_text" </dev/tty ;;
-        sh) /bin/sh -c "$command_text" </dev/tty ;;
+        bash)
+          if (( ${#command_text} > 65536 )); then
+            cmd_file="${_lens_operator_drawer_path:h}/run-${run}.sh"
+            (builtin umask 077 && builtin print -rn -- "$command_text" >| "$cmd_file") &&
+              /usr/bin/bash --noprofile --norc "$cmd_file" </dev/tty
+          else
+            /usr/bin/bash --noprofile --norc -c "$command_text" </dev/tty
+          fi
+          ;;
+        sh)
+          if (( ${#command_text} > 65536 )); then
+            cmd_file="${_lens_operator_drawer_path:h}/run-${run}.sh"
+            (builtin umask 077 && builtin print -rn -- "$command_text" >| "$cmd_file") &&
+              /bin/sh "$cmd_file" </dev/tty
+          else
+            /bin/sh -c "$command_text" </dev/tty
+          fi
+          ;;
       esac
     } always {
+      [[ -n "$cmd_file" ]] && /bin/rm -f -- "$cmd_file" 2>/dev/null || true
       TRY_BLOCK_INTERRUPT=0
       TRY_BLOCK_ERROR=0
       _lens_operator_drawer_line_init

@@ -560,17 +560,66 @@ test("a non-managed login Shell still accepts normal input but refuses Run", asy
   assert.deepEqual(factory.spawns[0].writes, ["ordinary local input"]);
 });
 
-test("bounded command and dialect validation happens before a block reaches the shell editor", async () => {
+test("command and dialect validation refuses empty, control-char, and unsupported dialects, while allowing arbitrarily long and multi-line blocks", async () => {
   const { factory, controls, open, call, windowEvent } = runIpc();
   const event = windowEvent(open(fakeWebContents(1)));
   call(prepareSessionShell, event, { endpointId: drawerEndpoint, cwd: home });
   const attached = call(attachTerminal, event, drawerAttach());
-  for (const command of ["", "a".repeat(121), "first\u202esecond", "first\u001bsecond", "x\n".repeat(17)]) {
-    await assert.rejects(call(runBlock, event, { ...runRequest, ...attached, command }), /readable shell block/);
+  for (const command of ["", "   \n\t  ", "first\u202esecond", "first\u001bsecond"]) {
+    await assert.rejects(call(runBlock, event, { ...runRequest, ...attached, command }), /shell block/);
   }
   await assert.rejects(call(runBlock, event, { ...runRequest, ...attached, language: "/tmp/shell" }), /not supported/);
   assert.deepEqual(controls[0].submissions, []);
   assert.deepEqual(factory.spawns[0].writes, []);
+
+  // T-1079: 277-char single line and ~10 KB (> 16 lines) blocks MUST succeed without size/line caps.
+  const longOneLine = "echo " + "x".repeat(272);
+  assert.equal(longOneLine.length, 277);
+  assert.deepEqual(await call(runBlock, event, { ...runRequest, ...attached, command: longOneLine }), { status: "submitted" });
+  controls[0].reopen();
+  const largeMultiLine = Array.from({ length: 80 }, (_, idx) => `echo "line-${idx}-` + "y".repeat(120) + `"`).join("\n");
+  assert.ok(Buffer.byteLength(largeMultiLine) > 10_000);
+  assert.deepEqual(await call(runBlock, event, { ...runRequest, ...attached, command: largeMultiLine }), { status: "submitted" });
+  assert.deepEqual(controls[0].submissions.map((item) => item.command), [longOneLine, largeMultiLine]);
+});
+
+test("the production controller streams a ~10 KB multi-line block in chunks over the prompt socket without truncation", { timeout: 4000 }, async (t) => {
+  const { once } = require("node:events");
+  const { createConnection } = require("node:net");
+  const { createInterface } = require("node:readline");
+  const { factory, open, call, windowEvent } = runIpc({ realControl: true });
+  const wc = open(fakeWebContents(1));
+  t.after(() => wc.destroy());
+  const event = windowEvent(wc);
+  call(prepareSessionShell, event, { endpointId: drawerEndpoint, cwd: home });
+  const largeCommand = Array.from({ length: 85 }, (_, i) => `printf 'row-%03d %s\\n' ${i} '${"z".repeat(110)}'`).join("\n");
+  assert.ok(Buffer.byteLength(largeCommand) > 10_240);
+  const request = { ...runRequest, ...call(attachTerminal, event, drawerAttach()), command: largeCommand };
+  const [spawn] = factory.spawns;
+  const address = path.join(spawn.options.env.ZDOTDIR, "control");
+  const cwd = path.join(home, "Projects", "acme");
+  const shell = createConnection(address);
+  t.after(() => shell.destroy());
+  const lines = createInterface({ input: shell });
+  await once(shell, "connect");
+  shell.write("READY\t1\t" + Buffer.from(cwd).toString("base64") + "\n");
+  async function whenReady() {
+    do {
+      const result = await call(runBlock, event, request);
+      if (result.status !== "starting") return result;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    } while (true);
+  }
+  const incoming = once(lines, "line");
+  const submitted = whenReady();
+  const [line] = await incoming;
+  const [operation, requestId, promptId, language, encodedCommand] = line.split("\t");
+  assert.equal(operation, "RUN");
+  assert.equal(promptId, "1");
+  assert.equal(language, "bash");
+  assert.equal(Buffer.from(encodedCommand, "base64").toString("utf8"), largeCommand);
+  shell.write("SUBMITTED\t" + requestId + "\n");
+  assert.deepEqual(await submitted, { status: "submitted" });
 });
 
 test("the production controller submits over the exact prompt socket only", { timeout: 4000 }, async (t) => {

@@ -31,7 +31,7 @@ const {
   stopChildGracefully,
   installGracefulBridgeQuit,
 } = require("./bridgeShutdown.cjs");
-const { openExternalWebUrl } = require("./openExternal.cjs");
+const { openExternalWebUrl, openExternalPath } = require("./openExternal.cjs");
 const { exportSlidesPdf } = require("./exportSlidesPdf.cjs");
 const { createReviewSnapshotHandler } = require("./reviewSnapshot.cjs");
 const { installMockupHost } = require("./mockupHost.cjs");
@@ -566,6 +566,10 @@ ipcMain.handle("lens:write-image-attachment", async (_event, input) => {
 ipcMain.handle("lens:open-external", async (_event, url) => {
   await openExternalWebUrl(url, shell);
   return { ok: true };
+});
+
+ipcMain.handle("lens:open-path", async (_event, filePath) => {
+  return openExternalPath(filePath, shell);
 });
 
 ipcMain.handle("lens:pick-folder-path", async (event) => {

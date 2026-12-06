@@ -221,15 +221,16 @@ function createTerminalPtyHost(options = {}) {
 
   // A restarted shell may reuse the endpoint ID but never owns an old attachment.
   function bindOperatorRun(input, ownerId) {
-    const command = input?.command;
-    if (
-      typeof command !== "string" || !command.trim() ||
-      Buffer.byteLength(command) > 2048 ||
-      command.split("\n").length > 16 ||
-      command.split("\n").some((line) => line.length > 120) ||
-      /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/u.test(command.replace(/[\n\t]/g, ""))
-    ) {
-      throw new TerminalAccessError("Run requires a readable shell block (at most 16 lines and 2 KB).");
+    const rawCommand = input?.command;
+    if (typeof rawCommand !== "string") {
+      throw new TerminalAccessError("Run requires a readable shell block.");
+    }
+    const command = rawCommand.replace(/\r\n/g, "\n");
+    if (!command.trim()) {
+      throw new TerminalAccessError("Run requires a non-empty shell block.");
+    }
+    if (/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/u.test(command.replace(/[\n\t]/g, ""))) {
+      throw new TerminalAccessError("Run requires a readable shell block without control characters.");
     }
     const language = input.language;
     if (!DRAWER_RUN_DIALECTS.has(language)) {

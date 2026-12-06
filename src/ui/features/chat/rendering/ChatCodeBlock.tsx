@@ -21,7 +21,12 @@ import { markdown } from "@codemirror/lang-markdown";
 import { python } from "@codemirror/lang-python";
 import type { Language } from "@codemirror/language";
 import { classHighlighter, highlightTree } from "@lezer/highlight";
-import { isTerminalRunLanguage, OperatorCodeRunButton, OperatorShellFence } from "./operatorCodeRun";
+import {
+  OperatorCodeRunButton,
+  OperatorShellFence,
+  resolveOperatorRunLanguage,
+  stripBangShellPrefix,
+} from "./operatorCodeRun";
 
 type ChatCodeBlockProps = ComponentProps<"code"> & {
   "data-block"?: string | boolean;
@@ -113,6 +118,7 @@ export function ChatCodeBlock(props: ChatCodeBlockProps) {
 
   const lines = highlightCodeLines(code, languageName);
   const gutterDigits = String(lines.length).length;
+  const runLanguage = resolveOperatorRunLanguage(languageName, code);
 
   return (
     <div className="lens-chat-code" data-language={languageName || undefined}>
@@ -122,7 +128,7 @@ export function ChatCodeBlock(props: ChatCodeBlockProps) {
           data-has-filename={fileName ? "true" : undefined}
           title={fileName ?? undefined}
         >
-          {fileName || languageName || "code"}
+          {fileName || languageName || (runLanguage === "shell" ? "shell" : "code")}
         </span>
         {verifiedPath ? (
           <button
@@ -136,8 +142,8 @@ export function ChatCodeBlock(props: ChatCodeBlockProps) {
             <span>Open</span>
           </button>
         ) : null}
-        {dataBlock && runScope && shellFenceNonce === runScope.nonce && isTerminalRunLanguage(languageName)
-          ? <OperatorCodeRunButton command={code} language={languageName} transcript={runScope.transcript} />
+        {dataBlock && runScope && shellFenceNonce === runScope.nonce && runLanguage
+          ? <OperatorCodeRunButton command={stripBangShellPrefix(code)} language={runLanguage} transcript={runScope.transcript} />
           : null}
         <button
           className="lens-chat-code__copy"

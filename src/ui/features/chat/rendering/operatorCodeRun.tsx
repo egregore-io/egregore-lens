@@ -34,6 +34,68 @@ export function isTerminalRunLanguage(value: unknown): value is TerminalRunLangu
   return value === "bash" || value === "zsh" || value === "sh" || value === "shell";
 }
 
+/** True when an untagged code block uses Claude Code's `! ` shell prefix on every non-empty line. */
+export function isBangPrefixedShellBlock(code: string): boolean {
+  const nonEmpty = code.split(/\r?\n/).filter((line) => line.trim().length > 0);
+  if (nonEmpty.length === 0) return false;
+  return (
+    nonEmpty.every((line) => line.startsWith("! ")) &&
+    nonEmpty.some((line) => line.slice(2).trim().length > 0)
+  );
+}
+
+/** Strip a leading `! ` (Claude Code shell prefix) per line before execution. */
+export function stripBangShellPrefix(code: string): string {
+  return code
+    .split(/\r?\n/)
+    .map((line) => (line.startsWith("! ") ? line.slice(2) : line))
+    .join("\n");
+}
+
+/** Resolve the Run shell dialect for a fenced block (tagged shell dialect, or untagged all-`! ` block). */
+export function resolveOperatorRunLanguage(lang: unknown, code: string): TerminalRunLanguage | null {
+  const normalized = typeof lang === "string" ? lang.trim().toLowerCase() : "";
+  if (isTerminalRunLanguage(normalized)) {
+    return stripBangShellPrefix(code).trim().length > 0 ? normalized : null;
+  }
+  if (!normalized && isBangPrefixedShellBlock(code)) {
+    return "shell";
+  }
+  return null;
+}
+
+const LENS_SELF_STOP_PATTERNS: readonly RegExp[] = [
+  /\bsystemctl\b[^\n;&|]*\b(?:stop|restart|kill|reload-or-restart|try-restart|try-reload-or-restart)\b[^\n;&|]*(?:\blens[-a-z0-9_.*@]*|\begregore-lens[-a-z0-9_.*@]*)/i,
+  /\b(?:pkill|killall)\b[^\n;&|]*(?:\begregore-lens\b|\blens-projects-run\b|\blens\.electron_bridge\b|\blens\b|\belectron\b)/i,
+  /\bkill\b[^\n;&|]*(?:\$PPID|\$\{PPID\}|\$\(\s*pgrep[^\n)]*(?:lens|electron)|`\s*pgrep[^`]*(?:lens|electron))/i,
+];
+
+/** Return a human warning if the command appears to stop, kill, or restart Lens itself. */
+export function detectLensSelfStopCommand(command: string): string | null {
+  const executable = stripBangShellPrefix(command)
+    .split(/\r?\n/)
+    .filter((line) => {
+      const trimmed = line.trim();
+      return trimmed.length > 0 && !trimmed.startsWith("#");
+    })
+    .join("\n");
+  if (!executable) return null;
+  if (LENS_SELF_STOP_PATTERNS.some((pattern) => pattern.test(executable))) {
+    return "Warning: this command would stop or restart Lens itself and interrupt your session.";
+  }
+  return null;
+}
+
+/** Extract the real host refusal reason from an Electron IPC rejection. */
+export function formatTerminalRunError(error: unknown): string {
+  const raw = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+  const cleaned = raw
+    .replace(/^Error invoking remote method ['"][^'"]+['"]:\s*/i, "")
+    .replace(/^(?:TerminalAccessError|Error):\s*/, "")
+    .trim();
+  return cleaned || SUBMISSION_UNKNOWN;
+}
+
 /**
  * Only a parsed, closed Markdown fence gets the renderer's private mark. Raw HTML
  * cannot manufacture it with a class or a data-block attribute. This affects only
@@ -43,7 +105,7 @@ export const remarkOperatorShellFences: Plugin<[string], Root> = function (nonce
   return (tree, file) => {
     const source = String(file.value);
     visit(tree, "code", (node) => {
-      if (!isTerminalRunLanguage(node.lang) || !node.value.trim()) return;
+      if (!resolveOperatorRunLanguage(node.lang, node.value)) return;
       const start = node.position?.start.offset;
       const end = node.position?.end.offset;
       if (start === undefined || end === undefined) return;
@@ -153,8 +215,9 @@ export async function runOperatorCodeBlock({
   run(input: { command: string; language: TerminalRunLanguage; endpointId: string; attachId: string }): Promise<TerminalRunResult>;
   onNeedsFolder?(): void;
 }) {
-  let submitted = false;
+  let phase: "prepare" | "run" = "prepare";
   let handedOff = false;
+  const preparedCommand = stripBangShellPrefix(command);
   try {
     if (!isCurrent() || !layout.getState) return;
     const drawer = await prepareOperatorSessionShellDrawer({
@@ -190,11 +253,9 @@ export async function runOperatorCodeBlock({
       if (firstAttachId && firstAttachId !== attachId) return;
       if (attachId) {
         firstAttachId = attachId;
-        submitted = true;
-        outcome = await run({ command, language, endpointId: drawer.endpointId, attachId });
+        phase = "run";
+        outcome = await run({ command: preparedCommand, language, endpointId: drawer.endpointId, attachId });
         if (outcome.status !== "starting") break;
-        // Main kept no command. Only this visit may attempt again.
-        submitted = false;
       }
       await new Promise<void>((resolve) => setTimeout(resolve, 30));
     }
@@ -211,11 +272,16 @@ export async function runOperatorCodeBlock({
           : SUBMISSION_UNKNOWN,
       });
     }
-  } catch {
-    if (submitted || isCurrent()) {
+  } catch (error) {
+    if (phase === "run") {
       toast({
         kind: "error",
-        message: submitted ? SUBMISSION_UNKNOWN : DRAWER_UNAVAILABLE,
+        message: formatTerminalRunError(error),
+      });
+    } else if (isCurrent()) {
+      toast({
+        kind: "error",
+        message: DRAWER_UNAVAILABLE,
       });
     }
   } finally {
@@ -237,15 +303,19 @@ export function OperatorCodeRunButton({
   const cwd = useOperatorShellCwd(layout, transcript.projectId, transcript.localSessionFolder, transcript.retryLocalSessionFolder);
   const bridge = typeof window === "undefined" ? undefined : window.lensElectron;
   const [pending, setPending] = useState(false);
+  const [confirmingSelfStop, setConfirmingSelfStop] = useState(false);
   const busy = useRef(false);
   const mounted = useRef(false);
   const currentVisit = useRef<object | null>(null);
+  const preparedCommand = useMemo(() => stripBangShellPrefix(command), [command]);
+  const selfStopWarning = useMemo(() => detectLensSelfStopCommand(preparedCommand), [preparedCommand]);
   useLayoutEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
   useLayoutEffect(() => {
     currentVisit.current = {};
+    setConfirmingSelfStop(false);
     return () => { currentVisit.current = null; };
   }, [
     bridge, command, language, layout?.openSurface, layout?.getState,
@@ -254,7 +324,7 @@ export function OperatorCodeRunButton({
 
   if (!bridge?.terminalPrepareSessionShell || !bridge.terminalFinishSessionShell ||
     !bridge.terminalRunBlock || !layout?.getState) return null;
-  const run = async (event: MouseEvent<HTMLButtonElement>) => {
+  const execute = async (event: MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();
     const button = event.currentTarget;
     const visit = currentVisit.current;
@@ -262,6 +332,7 @@ export function OperatorCodeRunButton({
     const sourceIsCurrent = () => currentVisit.current === visit && button.isConnected &&
       chatSourceIsCurrent(transcript);
     if (!sourceIsCurrent()) return;
+    setConfirmingSelfStop(false);
     const focus = captureOperatorShellFocus(button.ownerDocument);
     const selection = selectChatShell(layout, transcript);
     if (!selection) { focus.cancel(); return; }
@@ -271,7 +342,7 @@ export function OperatorCodeRunButton({
       const folder = startupFolder(transcript, cwd);
       await runOperatorCodeBlock({
         layout,
-        command,
+        command: preparedCommand,
         language,
         cwd: folder,
         sessionKey: transcript.sessionKey,
@@ -288,20 +359,61 @@ export function OperatorCodeRunButton({
       if (mounted.current) setPending(false);
     }
   };
+  const onRunClick = (event: MouseEvent<HTMLButtonElement>) => {
+    event.stopPropagation();
+    if (!event.nativeEvent.isTrusted || !currentVisit.current || !event.currentTarget.isConnected || busy.current) return;
+    if (selfStopWarning && !confirmingSelfStop) {
+      setConfirmingSelfStop(true);
+      return;
+    }
+    void execute(event);
+  };
 
   return (
     <>
-      <button
-        className="lens-chat-code__copy lens-chat-code__open"
-        data-testid="chat-code-run"
-        disabled={pending}
-        title={cwd.status !== "ready" ? "Run in your existing Shell; starting one requires a verified folder"
-          : "Run this command in your session Shell"}
-        type="button"
-        onClick={(event) => { void run(event); }}
-      >
-        Run
-      </button>
+      {confirmingSelfStop && selfStopWarning ? (
+        <span
+          className="lens-chat-code__run-warning"
+          data-testid="chat-code-run-warning"
+          role="alertdialog"
+          aria-label="Confirm stopping Lens"
+        >
+          <span>{selfStopWarning}</span>
+          <button
+            className="lens-chat-code__copy lens-chat-code__open"
+            data-testid="chat-code-run-confirm"
+            disabled={pending}
+            type="button"
+            onClick={(event) => { void execute(event); }}
+          >
+            Run anyway
+          </button>
+          <button
+            className="lens-chat-code__copy"
+            data-testid="chat-code-run-cancel"
+            disabled={pending}
+            type="button"
+            onClick={(event) => {
+              event.stopPropagation();
+              setConfirmingSelfStop(false);
+            }}
+          >
+            Cancel
+          </button>
+        </span>
+      ) : (
+        <button
+          className="lens-chat-code__copy lens-chat-code__open"
+          data-testid="chat-code-run"
+          disabled={pending}
+          title={cwd.status !== "ready" ? "Run in your existing Shell; starting one requires a verified folder"
+            : selfStopWarning ?? "Run this command in your session Shell"}
+          type="button"
+          onClick={onRunClick}
+        >
+          Run
+        </button>
+      )}
       {cwd.status === "failed" && (
         <button
           className="lens-chat-code__copy lens-chat-code__open"

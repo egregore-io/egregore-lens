@@ -7,7 +7,12 @@ import { localShellOpenInput } from "@/ui/terminal/localShell";
 import { closeRegion, createDefaultLayout, createIdFactory, openSurface as openSurfaceOp } from "@/ui/workbench/protocol";
 import { ChatTurn } from "../rows/ChatTurn";
 import { AssistantMarkdown } from "./xmlRenderers";
-import { OperatorChatTranscript, runOperatorCodeBlock } from "./operatorCodeRun";
+import {
+  detectLensSelfStopCommand,
+  OperatorChatTranscript,
+  runOperatorCodeBlock,
+  stripBangShellPrefix,
+} from "./operatorCodeRun";
 import type { TerminalShellPreparation } from "@/types/electron";
 
 const { prepare, finishPreparation, markStarted, runBlock, attach, openSurface, openDrawer, toast, shellCwd } = vi.hoisted(() => ({
@@ -316,4 +321,100 @@ it.each([
   await fixture.run();
   expect(runBlock).toHaveBeenCalledOnce();
   expect(toast).toHaveBeenCalledExactlyOnceWith({ kind: "error", message });
+});
+
+it("T-1079: surfaces the real Electron IPC refusal message instead of Delivery unknown", async () => {
+  const fixture = drawerFixture();
+  runBlock.mockRejectedValueOnce(
+    new Error("Error invoking remote method 'lens:terminal-run-block': TerminalAccessError: Run requires a managed Zsh Shell drawer."),
+  );
+  await fixture.run();
+  expect(runBlock).toHaveBeenCalledOnce();
+  expect(toast).toHaveBeenCalledExactlyOnceWith({
+    kind: "error",
+    message: "Run requires a managed Zsh Shell drawer.",
+  });
+});
+
+it("T-1079: strips leading '! ' per line before running and accepts 277-char and ~10 KB (>16 line) blocks", async () => {
+  const longLine = "echo " + "a".repeat(272);
+  expect(longLine.length).toBe(277);
+  expect(stripBangShellPrefix(`! ${longLine}\n\n! echo second`)).toBe(`${longLine}\n\necho second`);
+
+  const ids = createIdFactory();
+  const initial = createDefaultLayout(ids);
+  const opened = openSurfaceOp(initial, localShellOpenInput({
+    cwd: "/repo", operatorDrawer: true, sessionKey: SESSION_KEY,
+  }), ids);
+  let current = initial;
+  const port = { getState: () => current } as LayoutPort;
+  openDrawer.mockImplementation(() => {
+    current = opened.state;
+    return { surfaceId: opened.surfaceId, endpointId: ENDPOINT };
+  });
+  runBlock.mockResolvedValue({ status: "submitted" });
+  const focus = { handoff: vi.fn(), cancel: vi.fn() };
+
+  // 1) 277-char one-line command with leading '! '
+  await runOperatorCodeBlock({
+    layout: port,
+    command: `! ${longLine}`,
+    language: "sh",
+    cwd: "/repo",
+    sessionKey: SESSION_KEY,
+    focus,
+    isCurrent: () => true,
+    prepare,
+    finish: finishPreparation,
+    run: runBlock,
+  });
+  expect(runBlock).toHaveBeenCalledWith({
+    command: longLine,
+    language: "sh",
+    endpointId: ENDPOINT,
+    attachId: "exact-drawer-attach",
+  });
+
+  // 2) ~10 KB multi-line (> 16 lines) block
+  const largeBlock = Array.from({ length: 80 }, (_, idx) => `! echo "row-${idx}-${"k".repeat(120)}"`).join("\n");
+  const expectedLarge = stripBangShellPrefix(largeBlock);
+  expect(expectedLarge.length).toBeGreaterThan(10_000);
+  await runOperatorCodeBlock({
+    layout: port,
+    command: largeBlock,
+    language: "bash",
+    cwd: "/repo",
+    sessionKey: SESSION_KEY,
+    focus,
+    isCurrent: () => true,
+    prepare,
+    finish: finishPreparation,
+    run: runBlock,
+  });
+  expect(runBlock).toHaveBeenLastCalledWith({
+    command: expectedLarge,
+    language: "bash",
+    endpointId: ENDPOINT,
+    attachId: "exact-drawer-attach",
+  });
+});
+
+it("T-1079: gives Run to an untagged fence whose non-empty lines all start with '! ', but not mixed untagged fences", async () => {
+  const bangFence = "```\n! git status\n\n! ls -la\n```";
+  const mixedFence = "```\n! git status\necho no-bang\n```";
+  render(
+    <OperatorChatTranscript.Provider value={RUN_SCOPE}>
+      <ChatTurn role="assistant" content={`${bangFence}\n\n${mixedFence}`} metadata={{ markdownSettled: true }} />
+    </OperatorChatTranscript.Provider>,
+  );
+  const runButtons = await screen.findAllByRole("button", { name: "Run" });
+  expect(runButtons).toHaveLength(1);
+});
+
+it("T-1079: detects Lens self-stop commands and warns before running", () => {
+  expect(detectLensSelfStopCommand("systemctl --user restart lens-projects-run.service")).toBeTruthy();
+  expect(detectLensSelfStopCommand("! systemctl --user stop lens-projects-run")).toBeTruthy();
+  expect(detectLensSelfStopCommand("pkill -f electron")).toBeTruthy();
+  expect(detectLensSelfStopCommand("# systemctl --user stop lens-projects-run\necho safe")).toBeNull();
+  expect(detectLensSelfStopCommand("git status")).toBeNull();
 });

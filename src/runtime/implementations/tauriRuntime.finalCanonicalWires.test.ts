@@ -124,7 +124,7 @@ describe("final runtime canonical wire names", () => {
     ]);
   });
 
-  it("requests the OS default application through the canonical workspace opener", async () => {
+  it("requests the OS default application through the canonical workspace opener when Electron openPath is absent", async () => {
     await openDefaultApplication("/repo/report.pdf", "/repo");
 
     expect(vi.mocked(invokeBackend)).toHaveBeenCalledWith(
@@ -136,6 +136,25 @@ describe("final runtime canonical wire names", () => {
         use_default_application: true,
       },
     );
+  });
+
+  it("routes local files to Electron openPath and http(s) URLs to Electron openExternal", async () => {
+    const openPath = vi.fn(async (filePath: string) => ({ ok: true, path: filePath }));
+    const openExternal = vi.fn(async () => ({ ok: true }));
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    (globalThis as { window?: unknown }).window = { lensElectron: { openPath, openExternal } };
+    try {
+      const fileResult = await openDefaultApplication("notes/handoff.md", "/repo");
+      expect(openPath).toHaveBeenCalledWith("/repo/notes/handoff.md");
+      expect(fileResult).toMatchObject({ ok: true, target: "/repo/notes/handoff.md" });
+
+      const webResult = await openDefaultApplication("https://example.com/docs");
+      expect(openExternal).toHaveBeenCalledWith("https://example.com/docs");
+      expect(webResult).toMatchObject({ ok: true, target: "https://example.com/docs" });
+      expect(vi.mocked(invokeBackend)).not.toHaveBeenCalled();
+    } finally {
+      (globalThis as { window?: unknown }).window = prevWindow;
+    }
   });
 
   it("uses canonical display_shape wire names", async () => {

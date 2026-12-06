@@ -1164,10 +1164,63 @@ export async function openExternalEditor(
   });
 }
 
+function parseHttpWebUrl(value: string): string | null {
+  const trimmed = value.trim();
+  if (!/^https?:\/\//i.test(trimmed)) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return parsed.href;
+    }
+  } catch {
+    // Not a valid HTTP(S) URL.
+  }
+  return null;
+}
+
+function joinRelativeTarget(targetPath: string, cwd?: string | null): string {
+  const trimmed = targetPath.trim();
+  if (
+    !cwd ||
+    !cwd.trim() ||
+    trimmed.startsWith("/") ||
+    trimmed.startsWith("\\") ||
+    trimmed.startsWith("~") ||
+    /^[a-zA-Z]:[\\/]/.test(trimmed) ||
+    /^file:/i.test(trimmed)
+  ) {
+    return trimmed;
+  }
+  const base = cwd.trim().replace(/[\\/]+$/, "");
+  const sep = base.includes("\\") && !base.includes("/") ? "\\" : "/";
+  return `${base}${sep}${trimmed}`;
+}
+
 export async function openDefaultApplication(
   path: string,
   cwd?: string | null,
 ): Promise<OpenExternalEditorResult> {
+  const webUrl = parseHttpWebUrl(path);
+  if (webUrl) {
+    if (typeof window !== "undefined" && typeof window.lensElectron?.openExternal === "function") {
+      await window.lensElectron.openExternal(webUrl);
+      return {
+        ok: true,
+        target: webUrl,
+        command: ["shell.openExternal", webUrl],
+      };
+    }
+    throw new Error("External browser opener is unavailable.");
+  }
+  if (typeof window !== "undefined" && typeof window.lensElectron?.openPath === "function") {
+    const target = joinRelativeTarget(path, cwd);
+    const result = await window.lensElectron.openPath(target);
+    return {
+      ok: result.ok,
+      target: result.path,
+      command: ["shell.openPath", result.path],
+    };
+  }
   return invokeBackend<OpenExternalEditorResult>("workspace.open_external_editor", {
     path,
     cwd: cwd ?? null,

@@ -1,12 +1,14 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { installLensRuntime, LensRuntimeProvider } from "@/runtime";
 import { MarkdownPathLink } from "./MarkdownPathLink";
 
-const { requestPaneActivationMock, requestBrowserUrlOpenMock } = vi.hoisted(
+const { requestPaneActivationMock, requestBrowserUrlOpenMock, toastMock } = vi.hoisted(
   () => ({
     requestPaneActivationMock: vi.fn(),
     requestBrowserUrlOpenMock: vi.fn(),
+    toastMock: vi.fn(),
   }),
 );
 
@@ -18,16 +20,25 @@ vi.mock("@/stores/workbench/browser", () => ({
   requestBrowserUrlOpen: requestBrowserUrlOpenMock,
 }));
 
+vi.mock("@/stores/toasts", () => ({
+  toast: toastMock,
+}));
+
 vi.mock("@/runtime/implementations/tauriCommands", () => ({
   openExternalEditor: vi.fn(),
 }));
 
-describe("MarkdownPathLink web links (Earl: in-app by default, files-style affordance)", () => {
+describe("MarkdownPathLink web links (T-1013/T-1079: popover Open in Browser uses system default browser)", () => {
   beforeEach(() => {
     requestPaneActivationMock.mockReset();
     requestBrowserUrlOpenMock.mockReset();
+    toastMock.mockReset();
   });
-  afterEach(cleanup);
+  afterEach(() => {
+    cleanup();
+    installLensRuntime(null as unknown as Parameters<typeof installLensRuntime>[0]);
+    vi.unstubAllGlobals();
+  });
 
   it("default click opens the URL in the in-app browser, not the OS browser", () => {
     render(
@@ -51,14 +62,52 @@ describe("MarkdownPathLink web links (Earl: in-app by default, files-style affor
     expect(container.querySelector("a")).toBeTruthy();
   });
 
-  it("the hover action reveals Browser and requests the target without navigating the current page", async () => {
+  it("popover Open in Browser routes through runtime openDefaultApplication (system browser), not the in-app Browser pane", async () => {
+    const openDefaultApplication = vi.fn(async () => ({
+      ok: true,
+      target: "https://example.com/docs",
+      command: ["shell.openExternal", "https://example.com/docs"],
+    }));
+    const runtime = { workspace: { openDefaultApplication } } as unknown as Parameters<typeof LensRuntimeProvider>[0]["runtime"];
+    render(
+      <LensRuntimeProvider runtime={runtime}>
+        <MarkdownPathLink href="https://example.com/docs">docs</MarkdownPathLink>
+      </LensRuntimeProvider>,
+    );
+    fireEvent.pointerEnter(screen.getByRole("link"), { pointerType: "mouse" });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Open in Browser" })).toBeTruthy());
+
+    fireEvent.click(screen.getByRole("button", { name: "Open in Browser" }));
+
+    expect(openDefaultApplication).toHaveBeenCalledExactlyOnceWith("https://example.com/docs");
+    expect(requestPaneActivationMock).not.toHaveBeenCalled();
+    expect(requestBrowserUrlOpenMock).not.toHaveBeenCalled();
+  });
+
+  it("popover Open in Browser falls back to window.lensElectron.openExternal when rendered without a runtime provider and surfaces errors", async () => {
+    const openExternal = vi.fn(async () => {
+      throw new Error("no default browser");
+    });
+    vi.stubGlobal("lensElectron", { openExternal });
     render(<MarkdownPathLink href="https://example.com/docs">docs</MarkdownPathLink>);
     fireEvent.pointerEnter(screen.getByRole("link"), { pointerType: "mouse" });
     await waitFor(() => expect(screen.getByRole("button", { name: "Open in Browser" })).toBeTruthy());
 
     fireEvent.click(screen.getByRole("button", { name: "Open in Browser" }));
 
-    expect(requestPaneActivationMock).toHaveBeenCalledWith("browser", { reveal: true });
+    expect(openExternal).toHaveBeenCalledExactlyOnceWith("https://example.com/docs");
+    await waitFor(() => expect(toastMock).toHaveBeenCalledWith({ kind: "error", message: "no default browser" }));
+    expect(requestPaneActivationMock).not.toHaveBeenCalled();
+  });
+
+  it("popover Open in rail still activates the in-app Browser in the right rail", async () => {
+    render(<MarkdownPathLink href="https://example.com/docs">docs</MarkdownPathLink>);
+    fireEvent.pointerEnter(screen.getByRole("link"), { pointerType: "mouse" });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Open in rail" })).toBeTruthy());
+
+    fireEvent.click(screen.getByRole("button", { name: "Open in rail" }));
+
+    expect(requestPaneActivationMock).toHaveBeenCalledWith("browser", { reveal: true, slot: "right" });
     expect(requestBrowserUrlOpenMock).toHaveBeenCalledExactlyOnceWith("https://example.com/docs");
   });
 });

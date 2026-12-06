@@ -3072,13 +3072,10 @@ export class NexusUi {
               this.sessionBackendArgs(target, authority),
             ).then(
               (snapshot) => {
-                if (
-                  this.disposed ||
-                  this.sessionLoginPending ||
-                  !isMountEpochCurrent()
-                ) {
+                if (this.disposed || this.sessionLoginPending) {
                   return;
                 }
+                const mountEpochCurrent = isMountEpochCurrent();
                 if (isQueueSnapshotSessionNotRetained(snapshot)) {
                   sessionNotRetained = true;
                   this.retireUnretainedSession(target, authority, {
@@ -3098,9 +3095,10 @@ export class NexusUi {
                       queue.sourceGeneration !== undefined &&
                       queue.sourceGeneration === this.sessionSourceGeneration,
                     laneKey: key,
-                    observationReadCurrent: observationReadCurrent(),
+                    observationReadCurrent: mountEpochCurrent && observationReadCurrent(),
+                    liveTurnObserved: mountEpochCurrent,
                   });
-                  if (hydrateDone) queueAppliedAfterHydrate = true;
+                  if (hydrateDone && mountEpochCurrent) queueAppliedAfterHydrate = true;
                 }
               },
               () => undefined,
@@ -3197,9 +3195,7 @@ export class NexusUi {
               this.sessionBackendArgs(target, authority),
             ).then(
               (snapshot) => {
-                if (!isMountEpochCurrent()) {
-                  return;
-                }
+                const mountEpochCurrent = isMountEpochCurrent();
                 if (isQueueSnapshotSessionNotRetained(snapshot)) {
                   sessionNotRetained = true;
                   this.retireUnretainedSession(target, authority, {
@@ -3219,8 +3215,12 @@ export class NexusUi {
                       queue.sourceGeneration !== undefined &&
                       queue.sourceGeneration === this.sessionSourceGeneration,
                     laneKey: key,
-                    observationReadCurrent: observationReadCurrent(),
+                    observationReadCurrent: mountEpochCurrent && observationReadCurrent(),
+                    liveTurnObserved: mountEpochCurrent,
                   });
+                }
+                if (!mountEpochCurrent) {
+                  return;
                 }
                 return this.bootstrapSession(
                   target,
@@ -3442,6 +3442,7 @@ export class NexusUi {
           turnActive?: boolean;
           queue?: unknown;
           live?: boolean;
+          activityLive?: boolean;
           tailRevision?: string;
           tailUnchanged?: boolean;
           tailDelta?: boolean;
@@ -3516,6 +3517,8 @@ export class NexusUi {
     };
     let bothSettled = false;
     let pactPaintedEarly = false;
+    let earlyTurnActiveApplied = false;
+    let postEarlyActivityReadCurrent: (() => boolean) | null = null;
     const isCurrentHydration = () =>
       !this.isSessionUnretained(target, authority) &&
       isMountEpochCurrent() &&
@@ -3527,8 +3530,7 @@ export class NexusUi {
     // immediately rather than blocking on the slower of the two reads.
     void observe.then((tail) => {
       if (bothSettled || !isCurrentHydration()) return;
-      const liveTail = tail.live === true;
-      const disconnectedTail = tail.live === false;
+      const observeActivityLive = tail.activityLive === true;
       const held = this.sessionStream.getSnapshot(key).rows;
       // At the row cap a cursorless live paint would evict saved rows while
       // the lane still claimed their before cursor; leave that window to the
@@ -3542,7 +3544,7 @@ export class NexusUi {
         this.sessionStream.seed(
           key,
           tail.events,
-          !disconnectedTail && typeof tail.turnActive === "boolean"
+          observeActivityLive && typeof tail.turnActive === "boolean"
             ? tail.turnActive
             : this.sessionStream.getSnapshot(key).turnActive,
           startRevision,
@@ -3553,7 +3555,7 @@ export class NexusUi {
         );
       }
       if (
-        !disconnectedTail &&
+        observeActivityLive &&
         typeof tail.turnActive === "boolean" &&
         activityReadCurrent() &&
         isMountEpochCurrent()
@@ -3564,8 +3566,10 @@ export class NexusUi {
           op: "turn_active",
           turnActive: tail.turnActive,
           turnEndObserved: false,
-          liveTurnObserved: liveTail,
+          liveTurnObserved: true,
         });
+        earlyTurnActiveApplied = true;
+        postEarlyActivityReadCurrent = this.sessionStream.captureActivityRead(key);
       }
     }).catch(() => undefined);
     void pact.then((page) => {
@@ -3707,18 +3711,18 @@ export class NexusUi {
         // were none to install); a throw above leaves it unacknowledged.
         if (observeResult.status === "fulfilled" && observeResult.value.tailRevision)
           this.observedTailRevisions.set(key, observeResult.value.tailRevision);
-        const observationCurrent = activityReadCurrent();
-        const observeLive =
+        const observationCurrent = earlyTurnActiveApplied
+          ? (postEarlyActivityReadCurrent?.() ?? false)
+          : activityReadCurrent();
+        const observeActivityLive =
           observeResult.status === "fulfilled" &&
-          observeResult.value.live === true;
-        const observeDisconnected =
-          observeResult.status === "fulfilled" &&
-          observeResult.value.live === false;
+          observeResult.value.activityLive === true;
         if (
           observeResult.status === "fulfilled" &&
-          !observeDisconnected &&
+          observeActivityLive &&
+          !earlyTurnActiveApplied &&
           typeof observeResult.value.turnActive === "boolean" &&
-          activityReadCurrent() &&
+          observationCurrent &&
           isMountEpochCurrent()
         ) {
           this.sessionStream.apply({
@@ -3727,7 +3731,7 @@ export class NexusUi {
             op: "turn_active",
             turnActive: observeResult.value.turnActive,
             turnEndObserved: false,
-            liveTurnObserved: observeLive,
+            liveTurnObserved: true,
           });
         }
         let shouldReconcileNativeQueued = false;
@@ -3739,7 +3743,7 @@ export class NexusUi {
         }
         const queue = normalizeQueueSnapshot(
           target,
-          observeResult.status === "fulfilled" && !observeDisconnected
+          observeResult.status === "fulfilled" && observeActivityLive
             ? observeResult.value.queue
             : null,
         );
@@ -3750,8 +3754,8 @@ export class NexusUi {
               queue.sourceGeneration !== undefined &&
               queue.sourceGeneration === this.sessionSourceGeneration,
             laneKey: key,
-            observationReadCurrent: observeLive && observationCurrent,
-            liveTurnObserved: observeLive,
+            observationReadCurrent: observeActivityLive && observationCurrent,
+            liveTurnObserved: observeActivityLive,
           });
           shouldReconcileNativeQueued = true;
         }
@@ -5296,9 +5300,8 @@ export class NexusUi {
       gateway: lane.args.expectedGatewayUrl,
     });
     if (!lane.isCurrent()) return;
-    if (this.currentObserverMountEpoch(lane.key) !== capturedMountEpoch) {
-      return;
-    }
+    const mountEpochCurrent =
+      this.currentObserverMountEpoch(lane.key) === capturedMountEpoch;
     if (isQueueSnapshotSessionNotRetained(snapshot)) {
       this.retireUnretainedSession(target, authority, {
         gateway: lane.args.expectedGatewayUrl,
@@ -5334,7 +5337,7 @@ export class NexusUi {
         runtimeSessionId,
         authority,
       );
-      if (runtimeChanged) {
+      if (runtimeChanged && mountEpochCurrent) {
         void this.bootstrapSession(
           target,
           runtimeSessionId,
@@ -5352,7 +5355,8 @@ export class NexusUi {
           mutation.sourceGeneration !== undefined &&
           mutation.sourceGeneration === this.sessionSourceGeneration,
         laneKey: lane.key,
-        observationReadCurrent: observationReadCurrent(),
+        observationReadCurrent: mountEpochCurrent && observationReadCurrent(),
+        liveTurnObserved: mountEpochCurrent,
       });
       if (!runtimeChanged) {
         void this.reconcileNativeQueued(target, authority);

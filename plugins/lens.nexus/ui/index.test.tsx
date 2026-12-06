@@ -1532,6 +1532,7 @@ describe("conversation", () => {
         observe_tail: {
           events: [],
           live: true,
+          activityLive: true,
           turnActive: false,
           queue: {
             target: "hugo",
@@ -4122,6 +4123,7 @@ describe("conversation", () => {
         observe_tail: {
           events: [],
           live: true,
+          activityLive: true,
           queue: {
             target: "hugo",
             sessionId: "s_475",
@@ -4303,6 +4305,7 @@ describe("conversation", () => {
           sourceGeneration: "fixture-source",
           events: [],
           live: true,
+          activityLive: true,
           turnActive: false,
           queue: {
             target: "hugo",
@@ -4439,6 +4442,7 @@ describe("conversation", () => {
         observe_tail: {
           events: [],
           live: true,
+          activityLive: true,
           turnActive: false,
           queue: {
             target: "hugo",
@@ -4649,6 +4653,7 @@ describe("conversation", () => {
         observe_tail: {
           events: [],
           live: true,
+          activityLive: true,
           turnActive: false,
           queue: {
             target: "hugo",

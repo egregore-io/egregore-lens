@@ -1746,7 +1746,7 @@ describe("NexusUi session runtime contract", () => {
       const bootstrap = ui.bootstrapSession("hugo");
       await vi.advanceTimersByTimeAsync(0);
       expect(invoke).toHaveBeenCalledWith("submission_recovery", expect.objectContaining({ queueEntries: [] }));
-      observe.resolve({ events: [], sourceGeneration: "source", queue: {
+      observe.resolve({ events: [], live: true, activityLive: true, sourceGeneration: "source", queue: {
         ...snapshot, commands: [{ ...durable, seq: durable.sequence }], seq: 2, revision: 2,
       } });
       await bootstrap;
@@ -3392,6 +3392,8 @@ describe("NexusUi session runtime contract", () => {
           session_transcript: () => history,
           observe_tail: {
             events: [],
+            live: true,
+            activityLive: true,
             turnActive: observed,
             queue: {
               seq: 3,
@@ -3442,7 +3444,7 @@ describe("NexusUi session runtime contract", () => {
         const { ctx } = fakeCtx({
           ...CONNECTED,
           session_transcript: () => history,
-          observe_tail: { events: [], turnActive: true },
+          observe_tail: { events: [], live: true, activityLive: true, turnActive: true },
         });
         const ui = new NexusUi(ctx);
         await ui.store.refresh();
@@ -3467,7 +3469,7 @@ describe("NexusUi session runtime contract", () => {
         const responses: Record<string, unknown> = {
           ...CONNECTED,
           session_transcript: () => history,
-          observe_tail: { events: [], turnActive: true },
+          observe_tail: { events: [], live: true, activityLive: true, turnActive: true },
         };
         const { ctx } = fakeCtx(responses);
         const ui = new NexusUi(ctx);
@@ -3528,7 +3530,7 @@ describe("NexusUi session runtime contract", () => {
         const { ctx, emit } = fakeCtx({
           ...CONNECTED,
           session_transcript: () => history,
-          observe_tail: { events: [], turnActive: true },
+          observe_tail: { events: [], live: true, activityLive: true, turnActive: true },
         });
         const ui = new NexusUi(ctx);
         await ui.store.refresh();
@@ -4575,6 +4577,7 @@ describe("NexusUi session runtime contract", () => {
           },
         ],
         live: true,
+        activityLive: true,
         turnActive: true,
         queue: {
           target: "hugo",
@@ -4847,6 +4850,7 @@ describe("NexusUi session runtime contract", () => {
           },
         ],
         live: true,
+        activityLive: true,
         turnActive: true,
       },
     });
@@ -4985,6 +4989,8 @@ describe("NexusUi session runtime contract", () => {
       responses.session_transcript = new Error("durable history unavailable");
       responses.observe_tail = {
         events: [{ id: "live", role: "agent", when: 2, text: "live reply" }],
+        live: true,
+        activityLive: true,
         turnActive: true,
       };
 
@@ -7638,6 +7644,7 @@ describe("NexusUi session runtime contract", () => {
       observe_tail: (args: unknown) => ({
         events: [],
         live: true,
+        activityLive: true,
         queue: {
           target: "hugo",
           sessionId: (args as { sessionId?: string }).sessionId,
@@ -9633,6 +9640,8 @@ describe("NexusUi.setAgentJobRole durable agentId targeting (T-646 P1 #2)", () =
     });
     let nextObserveTail: () => Promise<unknown> = async () => ({
       events: [{ id: "live-1", role: "agent", when: 100, text: "working", sourceSeq: "10" }],
+      live: true,
+      activityLive: true,
       turnActive: true,
       sourceGeneration: "gen-1",
     });
@@ -9739,7 +9748,7 @@ describe("NexusUi.setAgentJobRole durable agentId targeting (T-646 P1 #2)", () =
         },
         commands: [],
       });
-      resolveObserve({ events: [], turnActive: false, sourceGeneration: "gen-1" });
+      resolveObserve({ events: [], live: true, activityLive: true, turnActive: false, sourceGeneration: "gen-1" });
       await reopenBootstrap;
 
       const settledIdleSnap = ui.sessionStream.getSnapshot(laneKey);
@@ -9793,7 +9802,7 @@ describe("NexusUi.setAgentJobRole durable agentId targeting (T-646 P1 #2)", () =
         },
         commands: [],
       });
-      resolveObserve({ events: [], turnActive: true, sourceGeneration: "gen-1" });
+      resolveObserve({ events: [], live: true, activityLive: true, turnActive: true, sourceGeneration: "gen-1" });
       await reopenWorkingBootstrap;
       expect(ui.sessionStream.getSnapshot(laneKey).activityRevision).toBeGreaterThan(baseline3!);
       expect(ui.sessionStream.getSnapshot(laneKey).observation?.state).toBe("nativeOpen");
@@ -9896,7 +9905,7 @@ describe("NexusUi.setAgentJobRole durable agentId targeting (T-646 P1 #2)", () =
         },
         commands: [],
       });
-      observeDeferreds[1]!({ events: [], live: true, turnActive: true, sourceGeneration: "gen-1" });
+      observeDeferreds[1]!({ events: [], live: true, activityLive: true, turnActive: true, sourceGeneration: "gen-1" });
       pactDeferreds[1]!({ events: [], total: 0 });
       await mount2Bootstrap;
 
@@ -9962,10 +9971,11 @@ describe("NexusUi.setAgentJobRole durable agentId targeting (T-646 P1 #2)", () =
       expect(afterWarmCache.turnActive).toBe(false);
       expect(afterWarmCache.observation).toBeUndefined();
 
-      // Re-reading with live: true advances activityRevision past baseline (or current-mount queue_snapshot resolves).
+      // Re-reading with live: true and activityLive: true advances activityRevision past baseline.
       nextObserveTail = async () => ({
         events: [{ id: "warm-1", role: "agent", when: 100, text: "warm cached row", sourceSeq: "10" }],
         live: true,
+        activityLive: true,
         turnActive: true,
         sourceGeneration: "gen-1",
       });
@@ -9989,6 +9999,222 @@ describe("NexusUi.setAgentJobRole durable agentId targeting (T-646 P1 #2)", () =
       });
       await bootstrap;
       release();
+    } finally {
+      ui.dispose();
+    }
+  });
+
+  it("R4: gates reconnected observe_tail (live: true, activityLive: false) with held native queue_snapshot until fresh activityLive: true arrives", async () => {
+    const lane = { agentId: "a_hugo", sessionId: "s_hugo", gatewayUrl: "http://g" };
+    let resolveQueue!: (value: unknown) => void;
+    let nextQueueSnapshot: () => Promise<unknown> = () =>
+      new Promise((resolve) => {
+        resolveQueue = resolve;
+      });
+    let nextObserveTail: () => Promise<unknown> = async () => ({
+      events: [{ id: "cached-row", role: "agent", when: 100, text: "cached transcript row", sourceSeq: "10" }],
+      live: true,
+      activityLive: false,
+      turnActive: true,
+      queue: {
+        sessionId: "s_hugo",
+        turnActive: true,
+        observation: {
+          sessionId: "s_hugo",
+          state: "nativeOpen",
+          owner: "boot-1",
+          revision: 99,
+          steerCapability: "interrupt_and_send",
+        },
+        commands: [],
+      },
+      sourceGeneration: "gen-1",
+    });
+    const { ctx } = fakeCtx({
+      ...CONNECTED,
+      status: { ...CONNECTED.status, sourceGeneration: "gen-1" },
+      queue_snapshot: () => nextQueueSnapshot(),
+      observe_tail: () => nextObserveTail(),
+      session_transcript: async () => ({ events: [], total: 0 }),
+      observe_park: { ok: true },
+      observe_stop: { ok: true },
+    });
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh();
+      const laneKey = ui.sessionLaneKey("hugo", lane);
+      const release = ui.retainSessionObserver("hugo", "s_hugo", lane);
+      const baseline = ui.sessionLaneObservationBaseline(laneKey);
+      expect(baseline).toBe(0);
+
+      // Socket reconnected (live: true) while binding/hydration witness is still held (activityLive: false)
+      // and independent native queue_snapshot read is held on Mount 2.
+      const bootstrap = ui.bootstrapSession("hugo", "s_hugo", true, lane);
+      await vi.waitFor(() => {
+        expect(ui.sessionStream.getSnapshot(laneKey).rows.get("cached-row")?.text).toBe("cached transcript row");
+      });
+
+      const whileHeld = ui.sessionStream.getSnapshot(laneKey);
+      expect(whileHeld.activityRevision).toBeLessThanOrEqual(baseline!);
+      expect(whileHeld.turnActive).toBe(false);
+      expect(whileHeld.observation).toBeUndefined();
+
+      // Fresh bound observation arrives (activityLive: true) -> rearms cleanly.
+      nextObserveTail = async () => ({
+        events: [{ id: "cached-row", role: "agent", when: 100, text: "cached transcript row", sourceSeq: "10" }],
+        live: true,
+        activityLive: true,
+        turnActive: true,
+        queue: {
+          sessionId: "s_hugo",
+          turnActive: true,
+          observation: {
+            sessionId: "s_hugo",
+            state: "nativeOpen",
+            owner: "boot-1",
+            revision: 100,
+            steerCapability: "interrupt_and_send",
+          },
+          commands: [],
+        },
+        sourceGeneration: "gen-1",
+      });
+      await ui.refreshSessionDelta("hugo", lane);
+      const afterWitness = ui.sessionStream.getSnapshot(laneKey);
+      expect(afterWitness.activityRevision).toBeGreaterThan(baseline!);
+      expect(afterWitness.turnActive).toBe(true);
+      expect(afterWitness.observation?.state).toBe("nativeOpen");
+
+      resolveQueue({
+        sessionId: "s_hugo",
+        sourceGeneration: "gen-1",
+        turnActive: true,
+        observation: {
+          sessionId: "s_hugo",
+          state: "nativeOpen",
+          owner: "boot-1",
+          revision: 100,
+          steerCapability: "interrupt_and_send",
+        },
+        commands: [],
+      });
+      await bootstrap;
+      release();
+    } finally {
+      ui.dispose();
+    }
+  });
+
+  it("Control (1): preserves reorder-confirmation minimumSequence validation and 410 retirement across remount without letting stale Mount 1 activity arm Mount 2", async () => {
+    const lane = { agentId: "a_hugo", sessionId: "s_hugo", gatewayUrl: "http://g" };
+    const queueDeferreds: Array<(value: unknown) => void> = [];
+    const { ctx } = fakeCtx({
+      ...CONNECTED,
+      status: { ...CONNECTED.status, sourceGeneration: "gen-1" },
+      queue_mutate: async () => ({
+        sessionId: "s_hugo",
+        state: "queued",
+        steerCapability: "interrupt_and_send",
+        revision: 50,
+        seq: 50,
+      }),
+      queue_snapshot: () =>
+        new Promise((resolve) => {
+          queueDeferreds.push(resolve);
+        }),
+      observe_tail: async () => ({ events: [], live: true, activityLive: false, sourceGeneration: "gen-1" }),
+      session_transcript: async () => ({ events: [], total: 0 }),
+      observe_park: { ok: true },
+      observe_stop: { ok: true },
+    });
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh();
+      const laneKey = ui.sessionLaneKey("hugo", lane);
+
+      // 1. Mount 1 triggers reorder (expects minimumSequence = 50), and remounts to Mount 2 while queue_snapshot is in flight.
+      const release1 = ui.retainSessionObserver("hugo", "s_hugo", lane);
+      const reorderPromise = ui.mutateQueue("hugo", "reorder", { commandIds: ["c2", "c1"] }, lane);
+      await vi.waitFor(() => expect(queueDeferreds).toHaveLength(1));
+
+      release1();
+      const release2 = ui.retainSessionObserver("hugo", "s_hugo", lane);
+      const baseline2 = ui.sessionLaneObservationBaseline(laneKey);
+      expect(baseline2).not.toBeNull();
+
+      // A stale snapshot (< minimumSequence 50) after remount must NOT silently resolve as success!
+      queueDeferreds[0]!({
+        sessionId: "s_hugo",
+        sourceGeneration: "gen-1",
+        turnActive: true,
+        seq: 49,
+        revision: 49,
+        observation: {
+          sessionId: "s_hugo",
+          state: "nativeOpen",
+          owner: "boot-1",
+          revision: 99,
+          steerCapability: "interrupt_and_send",
+        },
+        commands: [],
+      });
+      await expect(reorderPromise).rejects.toThrow(/Reorder accepted, but queue projection refresh failed: queue snapshot is older than the accepted reorder receipt/);
+      expect(ui.sessionStream.getSnapshot(laneKey).activityRevision).toBeLessThanOrEqual(baseline2!);
+      expect(ui.sessionStream.getSnapshot(laneKey).turnActive).toBe(false);
+
+      // 2. Now Mount 2 triggers a reorder; remounts to Mount 3 while queue_snapshot is in flight;
+      //    snapshot satisfies minimumSequence=50 AND carries stale nativeOpen + turnActive=true.
+      //    It must apply the accepted queue commands/seq while NOT arming Mount 3's activityRevision or turnActive!
+      const reorder2Promise = ui.mutateQueue("hugo", "reorder", { commandIds: ["c2", "c1"] }, lane);
+      await vi.waitFor(() => expect(queueDeferreds).toHaveLength(2));
+
+      release2();
+      const release3 = ui.retainSessionObserver("hugo", "s_hugo", lane);
+      const baseline3 = ui.sessionLaneObservationBaseline(laneKey);
+      expect(baseline3).not.toBeNull();
+
+      queueDeferreds[1]!({
+        sessionId: "s_hugo",
+        sourceGeneration: "gen-1",
+        turnActive: true,
+        seq: 50,
+        revision: 50,
+        observation: {
+          sessionId: "s_hugo",
+          state: "nativeOpen",
+          owner: "boot-1",
+          revision: 100,
+          steerCapability: "interrupt_and_send",
+        },
+        commands: [
+          { commandId: "c2", sessionId: "s_hugo", text: "second", state: "queued", seq: 50, revision: 50, createdAt: 1 },
+          { commandId: "c1", sessionId: "s_hugo", text: "first", state: "queued", seq: 50, revision: 50, createdAt: 2 },
+        ],
+      });
+      await expect(reorder2Promise).resolves.toBeUndefined();
+
+      const afterAcceptedReorder = ui.sessionStream.getSnapshot(laneKey);
+      expect(afterAcceptedReorder.queueSequence).toBe(50);
+      expect([...afterAcceptedReorder.queueCommands.keys()]).toEqual(["c2", "c1"]);
+      expect(afterAcceptedReorder.activityRevision).toBeLessThanOrEqual(baseline3!);
+      expect(afterAcceptedReorder.turnActive).toBe(false);
+      expect(afterAcceptedReorder.observation).toBeUndefined();
+
+      // 3. A 410 sessionNotRetained queue_snapshot across remount still retires the unretained session!
+      const refresh410Promise = ui.refreshQueueProjection("hugo", lane);
+      await vi.waitFor(() => expect(queueDeferreds).toHaveLength(3));
+      release3();
+      const release4 = ui.retainSessionObserver("hugo", "s_hugo", lane);
+      queueDeferreds[2]!({
+        sessionId: "s_hugo",
+        sourceGeneration: "gen-1",
+        sessionNotRetained: true,
+        retiredReason: "session_not_retained",
+        commands: [],
+      });
+      await refresh410Promise;
+      expect(ui.isSessionUnretained("hugo", lane)).toBe(true);
+      release4();
     } finally {
       ui.dispose();
     }

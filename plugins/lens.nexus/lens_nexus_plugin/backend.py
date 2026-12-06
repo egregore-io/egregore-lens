@@ -6002,6 +6002,7 @@ class NexusBackend:
         return NexusObserveTailResult(
                 events=events, **meta, **live_proof,
                 live=reader.live,
+                activityLive=bool(getattr(reader, "activity_live", False)),
                 turnActive=reader.turn_active,
                 queue=reader.queue_snapshot(),
                 sourceGeneration=client.sessions.source_generation,

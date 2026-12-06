@@ -69,6 +69,8 @@ class _ResumeCursorRejectedError(RuntimeError):
 _REPLAY_WINDOW = 64
 _SETTLED_ID_LIMIT = 1024
 _SEMANTIC_REPLAY_LIMIT = 1024
+_UNPROJECTABLE_BLOCKED_LIMIT = 256
+_OPEN_SIDE_CHANNEL_LIMIT = 256
 _PENDING_INPUT_LIMIT = 128
 _PENDING_RECORD_TURN_LIMIT = 16
 _RECORDING_RETRY_S = 0.05
@@ -609,6 +611,7 @@ class ObserveReader:
         # ws.mjs hydration ~580-603 vs refresh 620-638 / poll 650-718),
         # and the multiplexed session socket must stay up.
         self._queue_hydrated = False
+        self._activity_witnessed_on_socket = False
         self._provenance_count = 0
         self._queue_authority_ok = True
         # True when the current degradation came from a typed queue.err
@@ -638,7 +641,10 @@ class ObserveReader:
         self._last_closed_item_cursor: str | None = None
         self._committed_resume_cursor: str | None = None
         self._unprojectable_hold_cursor: str | None = None
-        self._unprojectable_blocked_keys: set[tuple[str, int]] = set()
+        self._unprojectable_boot: str | None = None
+        self._unprojectable_blocked: set[Any] = set()
+        self._unprojectable_overflowed: bool = False
+        self._unprojectable_deferred_frontier: tuple[str, int, str] | None = None
         self._open_side_channel_tools: dict[str, dict[str, Any]] = {}
         seeded_cursor = (
             initial_last_stream_id.strip()
@@ -775,6 +781,97 @@ class ObserveReader:
         self._last_stream_id = str(stream_id)
         self._initial_stream_id_unconfirmed = False
 
+    def _is_unprojectable_fenced_locked(self) -> bool:
+        return bool(getattr(self, "_unprojectable_blocked", None)) or bool(
+            getattr(self, "_unprojectable_overflowed", False)
+        )
+
+    def _clear_unprojectable_fence_locked(self) -> None:
+        self._unprojectable_hold_cursor = None
+        self._unprojectable_boot = None
+        blocked = getattr(self, "_unprojectable_blocked", None)
+        if blocked is not None:
+            blocked.clear()
+        self._unprojectable_overflowed = False
+        self._unprojectable_deferred_frontier = None
+
+    def _record_unprojectable_deferred_frontier_locked(
+        self,
+        identity: tuple[str, int] | None,
+        cursor: str | None,
+    ) -> None:
+        if identity is None or not cursor:
+            return
+        unprojectable_boot = getattr(self, "_unprojectable_boot", None)
+        if unprojectable_boot is not None and identity[0] != unprojectable_boot:
+            return
+        current = getattr(self, "_unprojectable_deferred_frontier", None)
+        if current is None or current[0] != identity[0] or identity[1] >= current[1]:
+            self._unprojectable_deferred_frontier = (identity[0], identity[1], cursor)
+
+    def _max_frontier_cursor_locked(
+        self,
+        identity: tuple[str, int] | None,
+        cursor: str,
+    ) -> str:
+        frontier = getattr(self, "_unprojectable_deferred_frontier", None)
+        if (
+            frontier is not None
+            and identity is not None
+            and frontier[0] == identity[0]
+            and frontier[1] > identity[1]
+        ):
+            return frontier[2]
+        return cursor
+
+    def _commit_resume_cursor_locked(
+        self,
+        committed: str,
+        *,
+        clear_pending: bool = False,
+    ) -> None:
+        self._committed_resume_cursor = committed
+        last_id = _recording_cursor_identity(getattr(self, "_last_cursor", None))
+        committed_id = _recording_cursor_identity(committed)
+        if (
+            last_id is None
+            or committed_id is None
+            or last_id[0] != committed_id[0]
+            or committed_id[1] > last_id[1]
+        ):
+            self._last_cursor = committed
+        self._seed_resume_cursor = None
+        self._stream_id_cleared = False
+        self._unprojectable_deferred_frontier = None
+        if clear_pending:
+            self._pending_item_cursor = None
+            self._completed_prev_cursor = None
+        else:
+            if committed == getattr(self, "_completed_prev_cursor", None):
+                self._completed_prev_cursor = None
+            if committed == getattr(self, "_pending_item_cursor", None):
+                self._pending_item_cursor = None
+
+    def _mark_socket_activity_witnessed_locked(self) -> None:
+        if getattr(self, "live", False) and self._has_verified_captured_binding():
+            self._activity_witnessed_on_socket = True
+
+    @property
+    def activity_live(self) -> bool:
+        lock = getattr(self, "_lock", None)
+        if lock is None:
+            return bool(
+                getattr(self, "live", False)
+                and self._has_verified_captured_binding()
+                and getattr(self, "_activity_witnessed_on_socket", False)
+            )
+        with lock:
+            return bool(
+                getattr(self, "live", False)
+                and self._has_verified_captured_binding()
+                and getattr(self, "_activity_witnessed_on_socket", False)
+            )
+
     def _note_incoming_cursor_locked(self, cursor: Any) -> str | None:
         identity = _recording_cursor_identity(cursor)
         if identity is None:
@@ -782,11 +879,10 @@ class ObserveReader:
         self._saw_opaque_cursor = True
         self._committed_legacy_stream_id = None
         self._initial_stream_id_unconfirmed = False
-        blocked = getattr(self, "_unprojectable_blocked_keys", None)
-        if blocked:
-            if any(boot != identity[0] for boot, _ in blocked):
-                blocked.clear()
-                self._unprojectable_hold_cursor = None
+        if self._is_unprojectable_fenced_locked():
+            unprojectable_boot = getattr(self, "_unprojectable_boot", None)
+            if unprojectable_boot is not None and unprojectable_boot != identity[0]:
+                self._clear_unprojectable_fence_locked()
             else:
                 return None
         prev = getattr(self, "_last_cursor", None)
@@ -813,8 +909,7 @@ class ObserveReader:
             self._pending_item_cursor = None
             self._completed_prev_cursor = None
             self._last_closed_item_cursor = None
-            self._unprojectable_hold_cursor = None
-            getattr(self, "_unprojectable_blocked_keys", set()).clear()
+            self._clear_unprojectable_fence_locked()
             getattr(self, "_open_item_cursors", {}).clear()
             self._initial_stream_id_unconfirmed = False
             self._stream_id_cleared = True
@@ -829,8 +924,7 @@ class ObserveReader:
             self._pending_item_cursor = None
             self._completed_prev_cursor = None
             self._last_closed_item_cursor = None
-            self._unprojectable_hold_cursor = None
-            getattr(self, "_unprojectable_blocked_keys", set()).clear()
+            self._clear_unprojectable_fence_locked()
             getattr(self, "_open_item_cursors", {}).clear()
             self._initial_stream_id_unconfirmed = False
             self._stream_id_cleared = True
@@ -1146,12 +1240,12 @@ class ObserveReader:
                 "_terminated_compactions",
                 "_interrupted_compactions",
                 "_recording_admitted_batches",
-                "_unprojectable_blocked_keys",
             ):
                 container = getattr(self, attr, None)
                 if container is not None and hasattr(container, "clear"):
                     container.clear()
-            self._unprojectable_hold_cursor = None
+            self._clear_unprojectable_fence_locked()
+            self._activity_witnessed_on_socket = False
 
     def _tail_locked(self, limit: int = 200) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
@@ -1752,18 +1846,22 @@ class ObserveReader:
         """True when this socket has positively validated session.bound against
         the captured (agentId, sessionId, node) binding (or has no captured
         binding to enforce)."""
-        if not (self.expected_agent_id and self.expected_session_id):
+        expected_agent_id = getattr(self, "expected_agent_id", None)
+        expected_session_id = getattr(self, "expected_session_id", None)
+        if not (expected_agent_id and expected_session_id):
             return True
         expected = _occurrence_source_tuple(
             self._base_url,
-            self.expected_agent_id,
-            self.expected_session_id,
+            expected_agent_id,
+            expected_session_id,
             getattr(self, "expected_node", None),
         )
         return getattr(self, "_live_source_bound", None) == expected
 
     async def _run_ws_once(self) -> None:
-        self._live_source_bound = None
+        with self._lock:
+            self._live_source_bound = None
+            self._activity_witnessed_on_socket = False
         self._ws_binding_ready = asyncio.Event()
         self._ws_input_loop = asyncio.get_running_loop()
         self._ws_input_wake = asyncio.Event()
@@ -1780,10 +1878,12 @@ class ObserveReader:
                     heartbeat=_HEARTBEAT_S,
                     protocols=self._protocols,
                 ) as ws:
-                    self.live = True
-                    # Fresh socket -> fresh subscribe: hydration must be
-                    # re-proven before queue.err becomes recoverable.
-                    self._queue_hydrated = False
+                    with self._lock:
+                        self.live = True
+                        # Fresh socket -> fresh subscribe: hydration must be
+                        # re-proven before queue.err becomes recoverable.
+                        self._queue_hydrated = False
+                        self._activity_witnessed_on_socket = False
                     # The typed flag is per-socket (Bob's review,
                     # m_efc2d45610c54895933f64b544bf03be): a stale typed=true
                     # from a dropped socket must not suppress snapshot-restore
@@ -1812,7 +1912,10 @@ class ObserveReader:
                             if error is not None:
                                 raise error
                     finally:
-                        self.live = False
+                        with self._lock:
+                            self.live = False
+                            self._live_source_bound = None
+                            self._activity_witnessed_on_socket = False
                         self._clear_live_compaction("disconnect")
                         for task in tasks:
                             task.cancel()
@@ -2818,11 +2921,13 @@ class ObserveReader:
             and event.get("name") in ("nexus.compaction", "nexus.activity")
         ):
             value = event.get("value")
+            if self._compaction_has_foreign_binding(event, value):
+                return
             if event.get("name") == "nexus.activity" and not (
                 isinstance(value, dict) and value.get("status") == "compaction"
             ):
-                return
-            if self._compaction_has_foreign_binding(event, value):
+                with self._lock:
+                    self._mark_socket_activity_witnessed_locked()
                 return
             stream_id = event.get("streamEventId")
             raw_cursor = event.get("cursor")
@@ -2852,18 +2957,29 @@ class ObserveReader:
             if parsed is not None:
                 self._apply_compaction_parsed(parsed, event, event_key=event_key)
             with self._lock:
-                if not self._has_open_items_locked() and not getattr(self, "_unprojectable_blocked_keys", None):
+                if parsed is not None:
+                    self._mark_socket_activity_witnessed_locked()
+                if not self._has_open_items_locked():
                     committed = (
                         valid_cursor
                         if valid_cursor is not None
                         else getattr(self, "_pending_item_cursor", None)
                     )
-                    if committed is not None:
-                        self._committed_resume_cursor = committed
-                        self._seed_resume_cursor = None
-                        self._stream_id_cleared = False
-                        self._completed_prev_cursor = None
-                    self._pending_item_cursor = None
+                    committed_id = _recording_cursor_identity(committed)
+                    if self._is_unprojectable_fenced_locked():
+                        self._record_unprojectable_deferred_frontier_locked(
+                            committed_id, committed
+                        )
+                    else:
+                        if committed is not None:
+                            recovered = self._max_frontier_cursor_locked(
+                                committed_id, committed
+                            )
+                            self._commit_resume_cursor_locked(
+                                recovered,
+                                clear_pending=(recovered != committed),
+                            )
+                        self._pending_item_cursor = None
                 self._initial_stream_id_unconfirmed = False
             return
         if isinstance(event, dict) and not getattr(self, "_separate_recording", False):
@@ -2905,12 +3021,13 @@ class ObserveReader:
                     raise RuntimeError(
                         "session.bound does not match the captured session binding"
                     )
-                self._live_source_bound = (
-                    _occurrence_source_tuple(
-                        self._base_url, agent_id, session_id, expected_node
+                with self._lock:
+                    self._live_source_bound = (
+                        _occurrence_source_tuple(
+                            self._base_url, agent_id, session_id, expected_node
+                        )
+                        if self.expected_agent_id and self.expected_session_id else None
                     )
-                    if self.expected_agent_id and self.expected_session_id else None
-                )
                 ready = getattr(self, "_ws_binding_ready", None)
                 if isinstance(ready, asyncio.Event) and self._has_verified_captured_binding():
                     ready.set()
@@ -3005,6 +3122,8 @@ class ObserveReader:
                 # Explicit recovery frame: all recoverable degraded phases
                 # converged gateway-side. Restore queue authority without
                 # requiring a fresh queue.snapshot.
+                with self._lock:
+                    self._mark_socket_activity_witnessed_locked()
                 if not self._queue_authority_ok:
                     self._queue_authority_ok = True
                     self._queue_err_typed = False
@@ -3064,6 +3183,7 @@ class ObserveReader:
                             **({"observation": accepted or previous}
                                if accepted or previous else {}),
                         }
+                    self._mark_socket_activity_witnessed_locked()
                     if accepted is not None and accepted.get("owner"):
                         if accepted["state"] == "verifiedIdle":
                             self.turn_active = False
@@ -3143,6 +3263,7 @@ class ObserveReader:
                         "steerCapability", "none"
                     )
                     queue_revision = self._queue_snapshot["revision"]
+                    self._mark_socket_activity_witnessed_locked()
                 self._emit_mutation(
                     {
                         "op": "queue_transition",
@@ -3542,6 +3663,32 @@ class ObserveReader:
                 with self._lock:
                     if event_key in self._seen_event_keys:
                         self._initial_stream_id_unconfirmed = False
+                        if (
+                            not self._is_unprojectable_fenced_locked()
+                            and not self._has_open_items_locked()
+                            and valid_cursor_identity is not None
+                        ):
+                            frontier = getattr(
+                                self, "_unprojectable_deferred_frontier", None
+                            )
+                            if (
+                                frontier is not None
+                                and frontier[0] == valid_cursor_identity[0]
+                                and valid_cursor_identity[1] <= frontier[1]
+                            ):
+                                current_id = _recording_cursor_identity(
+                                    getattr(self, "_committed_resume_cursor", None)
+                                )
+                                if (
+                                    current_id is None
+                                    or current_id[0] != frontier[0]
+                                    or frontier[1] > current_id[1]
+                                ):
+                                    self._commit_resume_cursor_locked(
+                                        frontier[2], clear_pending=True
+                                    )
+                                else:
+                                    self._unprojectable_deferred_frontier = None
                         return
                     cursor_snapshot = (
                         getattr(self, "_last_cursor", None),
@@ -3598,12 +3745,18 @@ class ObserveReader:
             if self._replay_guard(event, event_key):
                 if valid_cursor is not None and event_type == "TEXT_MESSAGE_END":
                     with self._lock:
-                        if not self._has_open_items_locked() and not getattr(self, "_unprojectable_blocked_keys", None):
-                            self._committed_resume_cursor = valid_cursor
-                            self._seed_resume_cursor = None
-                            self._pending_item_cursor = None
-                            self._completed_prev_cursor = None
-                            self._stream_id_cleared = False
+                        if not self._has_open_items_locked():
+                            if self._is_unprojectable_fenced_locked():
+                                self._record_unprojectable_deferred_frontier_locked(
+                                    valid_cursor_identity, valid_cursor
+                                )
+                            else:
+                                recovered = self._max_frontier_cursor_locked(
+                                    valid_cursor_identity, valid_cursor
+                                )
+                                self._commit_resume_cursor_locked(
+                                    recovered, clear_pending=True
+                                )
                 return
         with self._lock:
             self._last_closed_item_cursor = None
@@ -3625,27 +3778,69 @@ class ObserveReader:
                         self._legacy_stream_tracking,
                         self._saw_opaque_cursor,
                     ) = cursor_snapshot
-                blocked = getattr(self, "_unprojectable_blocked_keys", None)
-                if blocked is None:
-                    blocked = self._unprojectable_blocked_keys = set()
-                if not blocked:
-                    self._unprojectable_hold_cursor = getattr(
-                        self, "_committed_resume_cursor", None
-                    )
                 if valid_cursor_identity is not None:
-                    blocked.add(valid_cursor_identity)
+                    if (
+                        self._is_unprojectable_fenced_locked()
+                        and getattr(self, "_unprojectable_boot", None) is not None
+                        and self._unprojectable_boot != valid_cursor_identity[0]
+                    ):
+                        self._clear_unprojectable_fence_locked()
+                    if not self._is_unprojectable_fenced_locked():
+                        self._unprojectable_hold_cursor = getattr(
+                            self, "_committed_resume_cursor", None
+                        )
+                        self._unprojectable_boot = valid_cursor_identity[0]
+                    elif getattr(self, "_unprojectable_boot", None) is None:
+                        self._unprojectable_boot = valid_cursor_identity[0]
+                    blocked = getattr(self, "_unprojectable_blocked", None)
+                    if blocked is None:
+                        blocked = self._unprojectable_blocked = set()
+                    block_key = _unprojectable_block_key(
+                        event, valid_cursor_identity, event_key
+                    )
+                    if block_key not in blocked:
+                        if len(blocked) >= _UNPROJECTABLE_BLOCKED_LIMIT:
+                            self._unprojectable_overflowed = True
+                        else:
+                            blocked.add(block_key)
             return
         if isinstance(event, dict):
             projected_type = str(event.get("type", ""))
             with self._lock:
-                blocked = getattr(self, "_unprojectable_blocked_keys", None)
-                if blocked and valid_cursor_identity is not None and valid_cursor_identity in blocked:
-                    blocked.discard(valid_cursor_identity)
-                    if not blocked:
-                        self._unprojectable_hold_cursor = None
-                        if valid_cursor is not None and getattr(self, "_last_cursor", None) != valid_cursor:
-                            self._note_incoming_cursor_locked(valid_cursor)
-                if not self._has_open_items_locked() and not blocked:
+                if (
+                    projection_status == "projected"
+                    or projected_type in ("RUN_STARTED", "RUN_FINISHED", "RUN_ERROR")
+                ):
+                    self._mark_socket_activity_witnessed_locked()
+                was_fenced = self._is_unprojectable_fenced_locked()
+                just_cleared_fence = False
+                if (
+                    was_fenced
+                    and projection_status != "unprojectable"
+                    and valid_cursor_identity is not None
+                    and getattr(self, "_unprojectable_boot", None) == valid_cursor_identity[0]
+                ):
+                    blocked = getattr(self, "_unprojectable_blocked", None)
+                    if blocked:
+                        block_key = _unprojectable_block_key(
+                            event, valid_cursor_identity, event_key
+                        )
+                        if block_key in blocked:
+                            blocked.discard(block_key)
+                            if not self._is_unprojectable_fenced_locked():
+                                just_cleared_fence = True
+                                self._unprojectable_hold_cursor = None
+                                self._unprojectable_boot = None
+                                if valid_cursor is not None and getattr(self, "_last_cursor", None) != valid_cursor:
+                                    self._note_incoming_cursor_locked(valid_cursor)
+                fenced = self._is_unprojectable_fenced_locked()
+                if (
+                    fenced
+                    and projected_type in ("RUN_FINISHED", "RUN_ERROR")
+                    and event_key is not None
+                ):
+                    self._seen_event_keys.discard(event_key)
+                if not self._has_open_items_locked():
                     committed: str | None = None
                     if projected_type in ("RUN_FINISHED", "RUN_ERROR", "TOOL_CALL_RESULT"):
                         committed = (
@@ -3682,25 +3877,52 @@ class ObserveReader:
                         )
                     ):
                         committed = valid_cursor
-                    if committed is not None:
-                        self._committed_resume_cursor = committed
-                        self._seed_resume_cursor = None
-                        self._stream_id_cleared = False
-                        if committed == getattr(self, "_completed_prev_cursor", None):
-                            self._completed_prev_cursor = None
-                        if committed == getattr(self, "_pending_item_cursor", None):
-                            self._pending_item_cursor = None
-                        elif projected_type in ("RUN_FINISHED", "RUN_ERROR"):
-                            self._pending_item_cursor = None
-                            self._completed_prev_cursor = None
-                    elif not getattr(self, "_saw_opaque_cursor", False):
-                        if projected_type in ("RUN_FINISHED", "RUN_ERROR", "TOOL_CALL_RESULT") or (
-                            projected_type in ("TEXT_MESSAGE_END", "REASONING_MESSAGE_END")
-                            and event.get("streamEventId") is None
+                    if fenced:
+                        if committed is not None and projection_status != "rejected":
+                            committed_id = _recording_cursor_identity(committed)
+                            if committed_id is not None:
+                                self._record_unprojectable_deferred_frontier_locked(
+                                    committed_id, committed
+                                )
+                    else:
+                        if committed is not None:
+                            committed_id = _recording_cursor_identity(committed)
+                            recovered = self._max_frontier_cursor_locked(
+                                committed_id, committed
+                            )
+                            self._commit_resume_cursor_locked(
+                                recovered,
+                                clear_pending=(
+                                    projected_type in ("RUN_FINISHED", "RUN_ERROR")
+                                    or recovered != committed
+                                ),
+                            )
+                        elif (
+                            (just_cleared_fence or (not projected_type.startswith("RUN_STARTED") and projection_status != "rejected"))
+                            and valid_cursor_identity is not None
                         ):
-                            legacy_id = getattr(self, "_last_stream_id", None)
-                            if legacy_id is not None:
-                                self._committed_legacy_stream_id = legacy_id
+                            frontier = getattr(
+                                self, "_unprojectable_deferred_frontier", None
+                            )
+                            if (
+                                frontier is not None
+                                and frontier[0] == valid_cursor_identity[0]
+                                and frontier[1] >= valid_cursor_identity[1]
+                            ):
+                                self._commit_resume_cursor_locked(
+                                    frontier[2], clear_pending=True
+                                )
+                        if (
+                            committed is None
+                            and not getattr(self, "_saw_opaque_cursor", False)
+                        ):
+                            if projected_type in ("RUN_FINISHED", "RUN_ERROR", "TOOL_CALL_RESULT") or (
+                                projected_type in ("TEXT_MESSAGE_END", "REASONING_MESSAGE_END")
+                                and event.get("streamEventId") is None
+                            ):
+                                legacy_id = getattr(self, "_last_stream_id", None)
+                                if legacy_id is not None:
+                                    self._committed_legacy_stream_id = legacy_id
 
     def _replay_guard(self, event: dict[str, Any], event_key: str | None) -> bool:
         """True when ``event`` belongs to a re-emitted old user input: drop it.
@@ -3748,8 +3970,7 @@ class ObserveReader:
         if isinstance(event, dict) and str(event.get("type", "")).startswith(
             ("TEXT_MESSAGE", "REASONING_MESSAGE")
         ):
-            self._consume_text(event, source_event_id=event_key)
-            return None
+            return self._consume_text(event, source_event_id=event_key)
         if isinstance(event, dict) and str(event.get("type", "")).startswith(
             "TOOL_CALL"
         ):
@@ -3772,7 +3993,7 @@ class ObserveReader:
         if event_type in ("RUN_FINISHED", "RUN_ERROR"):
             self._settle_terminal_rows(failed=event_type == "RUN_ERROR", event=event)
             if event_type == "RUN_FINISHED":
-                return
+                return "projected"
         normalized = _normalize(event)
         if normalized is not None:
             with self._lock:
@@ -3785,6 +4006,10 @@ class ObserveReader:
                     "sourceSeq": getattr(self, "_last_stream_id", None),
                 }
             )
+            return "projected"
+        if event_type in ("RUN_STARTED", "RUN_ERROR"):
+            return "projected"
+        return None
 
     def _settle_terminal_rows(self, *, failed: bool, event=None) -> None:
         """Finalize the live overlay at a terminal turn boundary.
@@ -3805,8 +4030,11 @@ class ObserveReader:
                     self._open_tool_arg_chunks.get(arg_key, [])
                 )
             side_open = getattr(self, "_open_side_channel_tools", None)
+            live_event_ids = {id(ev) for ev in self._events}
             if side_open:
                 for open_row in side_open.values():
+                    if id(open_row) not in live_event_ids:
+                        continue
                     tool_id = (open_row.get("tool") or {}).get("id")
                     arg_key = _tool_arg_key(open_row, tool_id)
                     if arg_key in self._open_tool_arg_chunks:
@@ -3814,6 +4042,7 @@ class ObserveReader:
                             self._open_tool_arg_chunks.get(arg_key, [])
                         )
             settled = list(self._open_tools.values())
+            live_side_rows: list[tuple[str, dict[str, Any]]] = []
             if side_open:
                 open_occ_ids = {
                     row.get("occurrenceId")
@@ -3821,6 +4050,9 @@ class ObserveReader:
                     if isinstance(row, dict)
                 }
                 for occ_id, side_row in side_open.items():
+                    if id(side_row) not in live_event_ids:
+                        continue
+                    live_side_rows.append((occ_id, side_row))
                     if occ_id not in open_occ_ids:
                         settled.append(side_row)
             for open_row in settled:
@@ -3841,7 +4073,7 @@ class ObserveReader:
             if side_open:
                 _bounded_update(
                     self._settled_tools,
-                    [row.get("occurrenceId") or occ_id for occ_id, row in side_open.items()],
+                    [row.get("occurrenceId") or occ_id for occ_id, row in live_side_rows],
                     _SETTLED_ID_LIMIT,
                 )
                 side_open.clear()
@@ -3890,6 +4122,14 @@ class ObserveReader:
                     ]
                     for key in stale_keys:
                         unfinished.pop(key, None)
+                side_open = getattr(self, "_open_side_channel_tools", None)
+                if side_open:
+                    stale_side = [
+                        key for key, candidate in side_open.items()
+                        if candidate is evicted
+                    ]
+                    for key in stale_side:
+                        side_open.pop(key, None)
         self._events.append(row)
 
     def _consume_line(self, line: str) -> None:
@@ -4189,12 +4429,12 @@ class ObserveReader:
         event: dict[str, Any],
         *,
         source_event_id: str | None = None,
-    ) -> None:
+    ) -> str | None:
         raw_kind = str(event.get("type", ""))
         if raw_kind.startswith("REASONING_MESSAGE"):
             native_id = event.get("messageId") or event.get("message_id")
             if not isinstance(native_id, str) or not native_id:
-                return
+                return "rejected"
             status = event.get("status")
             if status is None and isinstance(event.get("data"), dict):
                 status = event["data"].get("status")
@@ -4208,11 +4448,11 @@ class ObserveReader:
                         suppressed.discard(native_id)
                     else:
                         _bounded_add(suppressed, native_id, _SETTLED_ID_LIMIT)
-                    return
+                    return None
                 if native_id in suppressed:
                     if raw_kind == "REASONING_MESSAGE_END":
                         suppressed.discard(native_id)
-                    return
+                    return None
                 active_compaction = getattr(self, "_active_compaction", None)
                 deferred = getattr(self, "_deferred_reasoning", None)
                 if deferred is None:
@@ -4225,7 +4465,7 @@ class ObserveReader:
                             if len(deferred) >= 64:
                                 deferred.pop(next(iter(deferred)), None)
                             deferred[bracket_key] = [(event, source_event_id)]
-                            return
+                            return None
                     elif raw_kind == "REASONING_MESSAGE_CONTENT":
                         delta = event.get("delta") or event.get("text") or ""
                         if bracket_key in deferred:
@@ -4233,27 +4473,30 @@ class ObserveReader:
                             if isinstance(delta, str) and delta.strip():
                                 buffered = deferred.pop(bracket_key)
                             else:
-                                return
+                                return None
                         elif not (isinstance(delta, str) and delta.strip()) and bracket_key not in open_ids:
-                            return
+                            return None
                     elif raw_kind == "REASONING_MESSAGE_END":
                         if bracket_key in deferred:
                             deferred.pop(bracket_key, None)
-                            return
+                            return None
                         if bracket_key not in open_ids:
-                            return
+                            return None
             if buffered:
+                last_outcome: str | None = None
                 for buf_event, buf_event_id in buffered:
-                    self._consume_text_inner(buf_event, source_event_id=buf_event_id)
-                return
-        self._consume_text_inner(event, source_event_id=source_event_id)
+                    last_outcome = self._consume_text_inner(
+                        buf_event, source_event_id=buf_event_id
+                    )
+                return last_outcome
+        return self._consume_text_inner(event, source_event_id=source_event_id)
 
     def _consume_text_inner(
         self,
         event: dict[str, Any],
         *,
         source_event_id: str | None = None,
-    ) -> None:
+    ) -> str | None:
         """TEXT_MESSAGE_* → one row per messageId, grown in place as #72
         token deltas stream in. START opens (or CONTENT implicitly opens for
         history replays that skip START); END settles."""
@@ -4263,7 +4506,7 @@ class ObserveReader:
         kind = kind.replace("REASONING_MESSAGE", "TEXT_MESSAGE")
         native_id = event.get("messageId") or event.get("message_id")
         if not isinstance(native_id, str) or not native_id:
-            return
+            return "rejected"
         bracket_key = (native_id, channel)
         when = event.get("timestamp") or event.get("when")
         when_ms = int(when) if isinstance(when, (int, float)) else int(
@@ -4288,7 +4531,7 @@ class ObserveReader:
                 if identity is not None and closed is not None and (
                     identity[0] == closed[0] and identity[1] <= closed[1]
                 ):
-                    return
+                    return "rejected"
                 occurrence = text_occurrence_id(
                     getattr(self, "_live_source_bound", None), native_id, identity,
                     channel=channel, origin_channel="user" if role == "operator" else channel,
@@ -4302,9 +4545,9 @@ class ObserveReader:
                     getattr(self, "_open_occurrence_sources", {}).get(bracket_key) !=
                     (getattr(self, "_live_source_bound", None), identity[0])
                 ):
-                    return  # A partial row never adopts a different or unproven boot/source.
+                    return "rejected"  # A partial row never adopts a different or unproven boot/source.
             if message_id in self._settled_messages:
-                return  # at-least-once redelivery of an already-settled message
+                return "duplicate"  # at-least-once redelivery of an already-settled message
             row = self._open_messages.get(message_id)
             if kind == "TEXT_MESSAGE_END":
                 settled = self._open_messages.pop(message_id, None)
@@ -4545,6 +4788,7 @@ class ObserveReader:
                             )
         for mutation in mutations:
             self._emit_mutation(mutation)
+        return "projected"
 
     def _close_text_occurrence(self, row, event) -> None:
         native_id = next((native for native, key in getattr(self, "_open_text_ids", {}).items()
@@ -4674,6 +4918,12 @@ class ObserveReader:
 
         status = (target_row.get("tool") or {}).get("status")
         if status == "running":
+            if expected_occ not in side_open:
+                while len(side_open) >= _OPEN_SIDE_CHANNEL_LIMIT:
+                    oldest_occ, _ = next(iter(side_open.items()))
+                    side_open.pop(oldest_occ, None)
+                    if unfinished is not None:
+                        unfinished.pop(oldest_occ, None)
             side_open[expected_occ] = target_row
         elif status in ("done", "error"):
             side_open.pop(expected_occ, None)
@@ -5782,6 +6032,52 @@ def _bounded_delta(
     existing = "".join(chunks)
     prefix = (existing[:keep] + delta[: max(0, keep - len(existing))])[:keep]
     return prefix + marker, limit, True
+
+
+def _unprojectable_block_key(
+    event: dict[str, Any],
+    valid_cursor_identity: tuple[str, int],
+    event_key: str | None,
+) -> tuple[Any, ...]:
+    event_type = str(event.get("type", ""))
+    tool_call_id = event.get("toolCallId") or event.get("tool_call_id")
+    raw_start_cursor = event.get("toolCallStartCursor")
+    start_cursor_identity = (
+        _recording_cursor_identity(raw_start_cursor)
+        if raw_start_cursor is not None
+        else None
+    )
+    occurrence_part: tuple[Any, ...] = (
+        event_type,
+        tool_call_id if isinstance(tool_call_id, str) else None,
+        start_cursor_identity,
+    )
+    if event_key is not None:
+        return (valid_cursor_identity, event_key, occurrence_part)
+    message_id = event.get("messageId") or event.get("message_id")
+    digest = hashlib.sha1()
+    try:
+        chunks = json.JSONEncoder(
+            sort_keys=True, separators=(",", ":"), default=str
+        ).iterencode(
+            {
+                "type": event_type,
+                "toolCallId": tool_call_id,
+                "toolCallStartCursor": raw_start_cursor,
+                "messageId": message_id,
+                "delta": event.get("delta"),
+                "content": event.get("content"),
+                "text": event.get("text"),
+                "status": event.get("status"),
+                "role": event.get("role"),
+            }
+        )
+        for chunk in chunks:
+            digest.update(chunk.encode("utf-8"))
+        frame_digest = digest.hexdigest()
+    except (TypeError, ValueError):
+        frame_digest = repr((event_type, tool_call_id, raw_start_cursor, message_id))
+    return (valid_cursor_identity, None, occurrence_part, frame_digest)
 
 
 def _event_dedupe_key(event: dict[str, Any]) -> str | None:

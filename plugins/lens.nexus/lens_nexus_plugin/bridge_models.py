@@ -1340,6 +1340,7 @@ class NexusObserveTailResult(_Camel):
     source_generation: StrictStr | None = Field(default=None, alias="sourceGeneration", exclude_if=lambda value: value is None)
     events: list[NexusObserveEvent]
     live: bool
+    activity_live: bool = Field(default=False, alias="activityLive")
     #: Agent mid-turn (RUN_STARTED..RUN_FINISHED) — drives Queue/Steer fork.
     turn_active: bool = Field(default=False, alias="turnActive")
     queue: dict[str, Any] | None = None

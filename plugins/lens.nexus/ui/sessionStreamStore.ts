@@ -1921,6 +1921,7 @@ export class NexusSessionStreamStore {
       if (
         incoming &&
         mutation.observationReadCurrent !== false &&
+        mutation.liveTurnObserved !== false &&
         !(observation?.owner && !incoming.owner)
       ) {
         const sameOwner = observation?.owner === incoming.owner;
@@ -2123,7 +2124,7 @@ export class NexusSessionStreamStore {
           ? true
           : observed && observation?.state === "verifiedIdle"
             ? false
-            : ordering.activityRevision > 0 || !replaceMembership
+            : mutation.liveTurnObserved === false || ordering.activityRevision > 0 || !replaceMembership
               ? current.turnActive
               : (mutation.turnActive ?? current.turnActive);
       const fromStream = mutation.observationReadCurrent === undefined;

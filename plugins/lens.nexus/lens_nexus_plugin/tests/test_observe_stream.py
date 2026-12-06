@@ -3862,3 +3862,259 @@ def test_observe_preserves_producer_message_id_without_occurrence_overwrite() ->
     assert [row["mid"] for row in rows] == ["acp_msg_stable_1", "acp_prompt_1", "acp_thought_1"]
     assert all(not str(row["messageId"]).startswith("nexus-occurrence:v1:") for row in rows)
     assert all(str(row.get("occurrenceId", "")).startswith("nexus-occurrence:v1:") for row in rows)
+
+
+def test_r4_real_reader_reconnect_gates_activity_live_until_bound_witness(monkeypatch, tmp_path) -> None:
+    """Bob's R4 real-reader reconnect control:
+    1. Socket 1 connects, binds (session.bound), hydrates (queue.snapshot + text) -> live=True, activity_live=True.
+    2. Socket 1 disconnects -> live=False, activity_live=False, cached turn_active/queue/events retained.
+    3. Socket 2 reconnects (ws_connect sets live=True) with session.bound HELD -> activity_live=False, observe_tail keeps events with activityLive=False.
+    4. Socket 2 receives exact session.bound with snapshot/activity HELD (plus pong/command.ack/independent reconcile_queue_snapshot) -> activity_live=False!
+    5. Socket 2 receives fresh bound queue.snapshot -> activity_live=True and observe_tail rearms activityLive=True."""
+    from types import SimpleNamespace
+    from lens_nexus_plugin.backend import NexusBackend
+    from lens_nexus_plugin.bridge_models import NexusObserveArgs
+
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+
+    class _PacedSocket:
+        def __init__(self) -> None:
+            self.incoming: asyncio.Queue[dict | None] = asyncio.Queue()
+            self.connected = asyncio.Event()
+
+        async def send_json(self, _payload) -> None:
+            return None
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            item = await self.incoming.get()
+            if item is None:
+                raise StopAsyncIteration
+            return SimpleNamespace(
+                type=observe.aiohttp.WSMsgType.TEXT,
+                data=json.dumps(item),
+            )
+
+    sockets: list[_PacedSocket] = []
+    socket_created: asyncio.Event | None = None
+
+    class _Connect:
+        def __init__(self, socket: _PacedSocket) -> None:
+            self._socket = socket
+
+        async def __aenter__(self):
+            self._socket.connected.set()
+            return self._socket
+
+        async def __aexit__(self, _exc_type, _exc, _tb):
+            return False
+
+    class _Session:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, _exc_type, _exc, _tb):
+            return False
+
+        def ws_connect(self, _url, **_kwargs):
+            sock = _PacedSocket()
+            sockets.append(sock)
+            if socket_created is not None:
+                socket_created.set()
+            return _Connect(sock)
+
+    monkeypatch.setattr(observe.aiohttp, "ClientSession", _Session)
+
+    host = SimpleNamespace(
+        storage_dir=tmp_path,
+        storage=SimpleNamespace(get=lambda k, d=None: "tok" if k == "bearer" else ("http://localhost:19999" if k == "bearerGatewayUrl" else d)),
+    )
+    backend = NexusBackend(host)
+    registry = observe.ObserveRegistry()
+    backend._observers = registry
+    monkeypatch.setattr(backend, "_resolve_gateway", lambda *_a, **_kw: ("http://localhost:19999", "test"))
+    monkeypatch.setattr(backend, "_ensure_fleet_reader", lambda *_a: None)
+    monkeypatch.setattr(backend, "_bind_session_stream_emitter", lambda *_a: None)
+    monkeypatch.setattr(backend, "_scoped_pair", lambda _u: (None, None))
+    monkeypatch.setattr(backend, "_scoped_bearer", lambda _u: "tok")
+
+    async def _noop_check(*_a, **_kw):
+        return None
+
+    monkeypatch.setattr(backend, "_check_captured_source", _noop_check)
+
+    async def portable():
+        return SimpleNamespace(
+            configured_gateway="http://localhost:19999",
+            sessions=SimpleNamespace(source_generation=registry.source_generation),
+        )
+
+    monkeypatch.setattr(backend, "_nexus", portable)
+
+    async def tail():
+        return await backend.observe_tail(
+            NexusObserveArgs(name="otto", agentId="a_otto", sessionId="s_otto"),
+            SimpleNamespace(emit=lambda *_a: None),
+        )
+
+    async def scenario():
+        nonlocal socket_created
+        socket_created = asyncio.Event()
+        reader = await backend._session_reader("otto", "s_otto", "a_otto")
+
+        # 1. Socket 1 connects, binds, and hydrates.
+        socket_created.clear()
+        ws1_task = asyncio.create_task(reader._run_ws_once())
+        await socket_created.wait()
+        await sockets[0].connected.wait()
+        await sockets[0].incoming.put({"t": "session.bound", "agentId": "a_otto", "sessionId": "s_otto"})
+        await sockets[0].incoming.put(
+            {
+                "t": "queue.snapshot",
+                "target": "otto",
+                "sessionId": "s_otto",
+                "turnActive": True,
+                "steerCapability": "interrupt_and_send",
+                "seq": 1,
+                "revision": 1,
+                "observation": {
+                    "sessionId": "s_otto",
+                    "state": "nativeOpen",
+                    "owner": "boot-1",
+                    "revision": 5,
+                    "steerCapability": "interrupt_and_send",
+                },
+                "commands": [],
+            }
+        )
+        await sockets[0].incoming.put(
+            {"type": "TEXT_MESSAGE_START", "messageId": "m1", "role": "assistant", "streamEventId": "1"}
+        )
+        await sockets[0].incoming.put(
+            {"type": "TEXT_MESSAGE_CONTENT", "messageId": "m1", "delta": "cached transcript", "streamEventId": "2"}
+        )
+        await sockets[0].incoming.put(
+            {"type": "TEXT_MESSAGE_END", "messageId": "m1", "streamEventId": "3"}
+        )
+        # Wait for receiver to process all queued frames.
+        while not sockets[0].incoming.empty():
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.02)
+
+        assert reader.live is True
+        assert reader.activity_live is True
+        t1 = await tail()
+        assert t1.live is True
+        assert t1.activity_live is True
+        assert t1.model_dump(by_alias=True)["activityLive"] is True
+        assert t1.turn_active is True
+        assert [row.text for row in t1.events] == ["cached transcript"]
+
+        # 2. Socket 1 disconnects (EOF -> StopAsyncIteration -> _run_ws_once exits).
+        await sockets[0].incoming.put(None)
+        with pytest.raises(RuntimeError, match="observe websocket ended"):
+            await ws1_task
+
+        assert reader.live is False
+        assert reader.activity_live is False
+        assert reader.turn_active is True
+        t_disc = await tail()
+        assert t_disc.live is False
+        assert t_disc.activity_live is False
+        assert t_disc.turn_active is True
+        assert [row.text for row in t_disc.events] == ["cached transcript"]
+
+        # 3. Socket 2 reconnects (ws_connect sets live=True), session.bound HELD.
+        socket_created.clear()
+        ws2_task = asyncio.create_task(reader._run_ws_once())
+        await socket_created.wait()
+        await sockets[1].connected.wait()
+        await sockets[1].incoming.put({"t": "pong"})
+        await sockets[1].incoming.put({"t": "command.ack"})
+        while not sockets[1].incoming.empty():
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.02)
+
+        assert reader.live is True
+        assert reader.activity_live is False
+        t_unbound = await tail()
+        assert t_unbound.live is True
+        assert t_unbound.activity_live is False
+        assert t_unbound.model_dump(by_alias=True)["activityLive"] is False
+        assert t_unbound.turn_active is True
+        assert [row.text for row in t_unbound.events] == ["cached transcript"]
+
+        # 4. Socket 2 receives exact session.bound while snapshot/activity is STILL HELD,
+        #    and independent HTTP reconcile_queue_snapshot runs.
+        await sockets[1].incoming.put({"t": "session.bound", "agentId": "a_otto", "sessionId": "s_otto"})
+        await sockets[1].incoming.put({"t": "pong"})
+        await sockets[1].incoming.put(
+            {"type": "TOOL_CALL_RESULT", "toolCallId": "orphan-1", "status": "completed", "content": "ignored"}
+        )
+        while not sockets[1].incoming.empty():
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.02)
+        reader.reconcile_queue_snapshot(
+            {
+                "t": "queue.snapshot",
+                "target": "otto",
+                "sessionId": "s_otto",
+                "turnActive": True,
+                "steerCapability": "interrupt_and_send",
+                "seq": 2,
+                "revision": 2,
+                "commands": [],
+            }
+        )
+
+        assert reader.live is True
+        assert reader.activity_live is False
+        t_bound_unhydrated = await tail()
+        assert t_bound_unhydrated.live is True
+        assert t_bound_unhydrated.activity_live is False
+        assert [row.text for row in t_bound_unhydrated.events] == ["cached transcript"]
+
+        # 5. Fresh bound queue.snapshot arrives -> activity_live rearms!
+        await sockets[1].incoming.put(
+            {
+                "t": "queue.snapshot",
+                "target": "otto",
+                "sessionId": "s_otto",
+                "turnActive": True,
+                "steerCapability": "interrupt_and_send",
+                "seq": 2,
+                "revision": 2,
+                "observation": {
+                    "sessionId": "s_otto",
+                    "state": "nativeOpen",
+                    "owner": "boot-1",
+                    "revision": 6,
+                    "steerCapability": "interrupt_and_send",
+                },
+                "commands": [],
+            }
+        )
+        while not sockets[1].incoming.empty():
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.02)
+
+        assert reader.live is True
+        assert reader.activity_live is True
+        t_rearmed = await tail()
+        assert t_rearmed.live is True
+        assert t_rearmed.activity_live is True
+        assert t_rearmed.model_dump(by_alias=True)["activityLive"] is True
+
+        reader._stop.set()
+        await sockets[1].incoming.put(None)
+        await ws2_task
+
+    try:
+        asyncio.run(asyncio.wait_for(scenario(), timeout=5))
+    finally:
+        registry.stop_all()

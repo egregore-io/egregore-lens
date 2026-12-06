@@ -389,8 +389,68 @@ describe("lens.cli-manager plugin and rail footer usage strip", () => {
     window.localStorage.setItem(USAGE_STRIP_STORAGE_KEY, '["claude:1"]');
     render(<RailUsageStrip />);
     const meter = screen.getByRole("button", { name: "Open usage quick view" }).querySelector(".lens-rl-meter");
-    expect(meter?.getAttribute("aria-label")).toContain("Last known");
+    expect(meter?.getAttribute("aria-label")).toMatch(/last known/i);
     expect(meter?.querySelector(".lens-rl-meter-fill")).toBeNull();
+  });
+
+  it("keeps missing selected positions and describes a measured zero without hover", () => {
+    usage.accounts[0] = {
+      ...usage.accounts[0],
+      windows: usage.accounts[0].windows.map((window) => window.weekly ? { ...window, percent_left: 0 } : window),
+    };
+    window.localStorage.setItem(USAGE_STRIP_STORAGE_KEY, '["codex:2","claude:1","agy:2"]');
+    render(<RailUsageStrip />);
+    const trigger = screen.getByRole("button", { name: "Open usage quick view" });
+    const meters = [...trigger.querySelectorAll<HTMLElement>(".lens-rl-meter")];
+    expect(meters.map((meter) => meter.dataset.account)).toEqual(["codex:2", "claude:1", "agy:2"]);
+    expect(meters[0].getAttribute("aria-label")).toContain("Account unavailable");
+    expect(meters[2].getAttribute("aria-label")).toContain("Account unavailable");
+    expect(meters[1].querySelector('[data-window="week"] [data-zero="true"]')).not.toBeNull();
+    const description = document.getElementById(trigger.getAttribute("aria-describedby")!);
+    expect(description?.textContent).toContain("Codex · Account 2 · Account unavailable");
+    expect(description?.textContent).toContain("1 week: 0% left");
+    expect(description?.textContent).toContain("5 hours: 41% left");
+  });
+
+  it("returns focus after removing the last account and adding the first without replacing the trigger", () => {
+    window.localStorage.setItem(USAGE_STRIP_STORAGE_KEY, '["claude:1"]');
+    render(<><RailUsageStrip /><OverlayHost /></>);
+    const trigger = screen.getByRole("button", { name: "Open usage quick view" });
+    trigger.focus();
+    fireEvent.click(trigger);
+    let view = within(screen.getByRole("dialog", { name: "Usage" }));
+    fireEvent.click(view.getByRole("button", { name: "Edit strip" }));
+    fireEvent.click(view.getByRole("button", { name: "Remove Claude · Account 1 from strip" }));
+    expect(trigger.classList.contains("is-empty")).toBe(true);
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.getByRole("button", { name: "Open usage quick view" })).toBe(trigger);
+    expect(document.activeElement).toBe(trigger);
+
+    fireEvent.click(trigger);
+    view = within(screen.getByRole("dialog", { name: "Usage" }));
+    fireEvent.click(view.getByRole("button", { name: "Edit strip" }));
+    fireEvent.click(view.getByRole("button", { name: "Add Claude · Account 1 to strip" }));
+    expect(trigger.classList.contains("is-empty")).toBe(false);
+    fireEvent.click(view.getByRole("button", { name: "Close usage" }));
+    expect(screen.getByRole("button", { name: "Open usage quick view" })).toBe(trigger);
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("focuses the moved account's enabled action at each order boundary", () => {
+    window.localStorage.setItem(USAGE_STRIP_STORAGE_KEY, '["claude:1","codex:1"]');
+    render(<><RailUsageStrip /><OverlayHost /></>);
+    fireEvent.click(screen.getByRole("button", { name: "Open usage quick view" }));
+    const view = within(screen.getByRole("dialog", { name: "Usage" }));
+    fireEvent.click(view.getByRole("button", { name: "Edit strip" }));
+    const up = view.getByRole("button", { name: "Move Codex · Account 1 up" });
+    const down = view.getByRole("button", { name: "Move Codex · Account 1 down" });
+    up.focus();
+    fireEvent.click(up);
+    expect(document.activeElement).toBe(down);
+    expect(view.getByRole("status").textContent).toContain("moved to position 1");
+    fireEvent.click(down);
+    expect(document.activeElement).toBe(up);
+    expect(view.getByRole("status").textContent).toContain("moved to position 2");
   });
 
   it("does not refocus the Usage footer after navigating into CLI Manager", async () => {

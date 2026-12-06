@@ -146,6 +146,62 @@ describe("v23 CLI Manager Usage quick view", () => {
     expect(within(zero).getByText("0% left")).toBeTruthy();
   });
 
+  it("exposes both named allowance readings in the dialog without hovering the rail", () => {
+    const [weekly] = account("codex").windows;
+    const short = {
+      ...weekly,
+      key: "secondary",
+      label: "5-hour limit",
+      weekly: false,
+      resets_at: now + 500,
+      percent_left: 58,
+    };
+    usage.accounts = [
+      account("codex", { windows: [{ ...weekly, percent_left: 0 }, short] }),
+      account("codex", { slot: 2, windows: [{ ...weekly, percent_left: 0 }] }),
+    ];
+    openUsage();
+    const dialog = within(screen.getByRole("dialog", { name: "Usage" }));
+    expect(document.activeElement).toBe(dialog.getByRole("button", { name: "Edit strip" }));
+    const [paired, weeklyOnly] = rows("Codex").map(row => within(row));
+    expect(within(paired.getByText("1 week").parentElement!).getByText("0% left")).toBeTruthy();
+    expect(within(paired.getByText("5 hours").parentElement!).getByText("58% left")).toBeTruthy();
+    const unreported = within(weeklyOnly.getByText("5 hours").parentElement!);
+    expect(unreported.getByText("Not reported")).toBeTruthy();
+    expect(unreported.queryByText("0% left")).toBeNull();
+  });
+
+  it("does not treat a 301-second-old undated native 2% reading as current", () => {
+    const [weekly] = account("codex").windows;
+    usage.accounts = [
+      account("codex", {
+        observed_at: now - 301,
+        windows: [{ ...weekly, resets_at: null, percent_left: 2 }],
+      }),
+    ];
+    openUsage();
+    const retained = rows("Codex")[0];
+    expect(within(retained).getByText("2% left")).toBeTruthy();
+    expect(within(retained).getByText("Last known")).toBeTruthy();
+    expect(within(retained).queryByText("Very low")).toBeNull();
+    expect(retained.querySelector(".lens-usage-quick-current-track")).toBeNull();
+  });
+
+  it("distinguishes an elapsed window from missing data and a disabled monitor", () => {
+    const [weekly] = account("codex").windows;
+    usage.accounts = [
+      account("codex", { windows: [{ ...weekly, resets_at: now - 1, percent_left: 2 }] }),
+      account("codex", { slot: 2, enabled: false }),
+    ];
+    openUsage();
+    const [elapsed, disabled] = rows("Codex").map(row => within(row));
+    expect(within(elapsed.getByText("1 week").parentElement!).getByText("Awaiting update")).toBeTruthy();
+    expect(within(elapsed.getByText("5 hours").parentElement!).getByText("Not reported")).toBeTruthy();
+    expect(elapsed.queryByText("2% left")).toBeNull();
+    expect(disabled.getByText("Monitoring off")).toBeTruthy();
+    expect(disabled.queryByText("64% left")).toBeNull();
+  });
+
   it("opens and closes the strip editor without dismissing the quick view", () => {
     const close = openUsage();
     const edit = screen.getByRole("button", { name: "Edit strip" });

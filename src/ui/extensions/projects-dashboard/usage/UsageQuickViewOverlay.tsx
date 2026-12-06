@@ -10,22 +10,17 @@ import {
   type OverlayRenderProps,
 } from "@/ui/extensions/host";
 import {
-  allowanceBarWindows,
-  amount,
   authLabels,
   cliManagerView,
-  currentPercent,
-  isWindowElapsed,
-  primaryStripWindow,
   profiles,
   resetTime,
-  sortedWindows,
   tone,
   useUsageClock,
   type UsageData,
 } from "./usagePresentation";
 import { UsageProviderMark } from "./UsageProviderMark";
 import { UsageStripEditor } from "./UsageStripEditor";
+import { projectUsageStripWindows } from "./usageStripWindows";
 import "./usage.css";
 import "./UsageQuickViewOverlay.css";
 
@@ -55,58 +50,66 @@ function accountGroups(accounts: readonly UsageAccount[]) {
 }
 
 function QuickViewReading({ account, usage, now }: { account: UsageAccount; usage: UsageData; now: number }) {
-  const { selected } = allowanceBarWindows(sortedWindows(account));
-  const limit = primaryStripWindow(selected, now);
-  const stale = account.stale || usage.readFailed || !account.enabled;
-  const elapsed = limit ? isWindowElapsed(limit, now) : false;
-  const value = limit && (limit.percent_left !== null || limit.remaining_amount !== null) &&
-    (stale ? account.observed_at !== null : !elapsed)
-    ? amount(limit)
-    : null;
-  const percent = !stale && limit ? currentPercent(limit, now) : null;
-  const readingTone = tone(percent, usage);
-
-  const freshness = !account.enabled
-    ? "Monitoring off"
-    : stale
-      ? value === null ? "Usage unavailable" : "Last known"
-      : elapsed
-        ? "Awaiting update"
-        : value === null ? "No usage reading yet" : null;
+  const windows = projectUsageStripWindows(account, now, usage.readFailed);
+  const unavailable = (account.stale || usage.readFailed) &&
+    windows.every(reading => reading.status === "unreported");
 
   return (
-    <div
-      className="lens-usage-quick-reading"
-      data-reading={stale ? "stale" : value === null ? "unavailable" : "current"}
-      data-tone={readingTone}
-    >
-      <span className="lens-usage-quick-reading-line">
-        {value !== null && (
-          <strong className="lens-usage-quick-amount">
-            {value}{limit?.percent_left != null ? " left" : ""}
-          </strong>
-        )}
-        {readingTone !== "neutral" && (
-          <span className="lens-usage-quick-warning">
-            {readingTone === "alert" ? "Very low" : "Low"}
-          </span>
-        )}
-        {freshness && <span className="lens-usage-quick-freshness">{freshness}</span>}
-      </span>
-      {percent !== null && (
-        <span className="lens-usage-quick-current-track" aria-hidden="true">
-          <span
-            className="lens-usage-quick-current-fill"
-            style={{ width: `${Math.max(0, Math.min(100, percent))}%` }}
-          />
-        </span>
+    <div className="lens-usage-quick-allowances">
+      {!account.enabled ? (
+        <span className="lens-usage-quick-freshness">Monitoring off</span>
+      ) : unavailable && (
+        <span className="lens-usage-quick-freshness">Usage unavailable</span>
       )}
-      {limit && (
-        <span className="lens-usage-quick-window">
-          {limit.label}
-          {!stale && !elapsed && limit.resets_at !== null ? ` · Resets in ${resetTime(limit, now)}` : ""}
-        </span>
-      )}
+      <dl className="lens-usage-quick-windows" aria-label="Allowance windows">
+        {windows.map(reading => {
+          const percent = reading.percent;
+          const value = percent ?? reading.lastKnownPercent;
+          const readingTone = tone(percent, usage);
+          const freshness = reading.status === "last-known"
+            ? "Last known"
+            : reading.status === "awaiting"
+              ? "Awaiting update"
+              : reading.status === "unreported" ? "Not reported" : null;
+          return (
+            <div
+              key={reading.kind}
+              className="lens-usage-quick-reading"
+              data-window={reading.kind}
+              data-reading={reading.status}
+              data-tone={readingTone}
+            >
+              <dt className="lens-usage-quick-window">{reading.label}</dt>
+              <dd className="lens-usage-quick-reading-details">
+                <span className="lens-usage-quick-reading-line">
+                  {value !== null && (
+                    <strong className="lens-usage-quick-amount">{Math.round(value)}% left</strong>
+                  )}
+                  {readingTone !== "neutral" && (
+                    <span className="lens-usage-quick-warning">
+                      {readingTone === "alert" ? "Very low" : "Low"}
+                    </span>
+                  )}
+                  {freshness && <span className="lens-usage-quick-freshness">{freshness}</span>}
+                </span>
+                {percent !== null && (
+                  <span className="lens-usage-quick-current-track" aria-hidden="true">
+                    <span
+                      className="lens-usage-quick-current-fill"
+                      style={{ width: `${Math.max(0, Math.min(100, percent))}%` }}
+                    />
+                  </span>
+                )}
+                {reading.status === "current" && reading.window?.resets_at != null && (
+                  <span className="lens-usage-quick-freshness">
+                    Resets in {resetTime(reading.window, now)}
+                  </span>
+                )}
+              </dd>
+            </div>
+          );
+        })}
+      </dl>
     </div>
   );
 }

@@ -129,6 +129,10 @@
   .lens-rl-usage:hover, .lens-rl-usage:focus-visible { background: var(--lens-bg-hover); }
   .lens-rl-usage.is-empty { display: flex; justify-content: flex-start; color: var(--lens-text-muted); }
   .lens-rl-usage-empty { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .lens-rl-usage-description {
+    position: absolute; width: 1px; height: 1px; overflow: hidden;
+    clip-path: inset(50%); white-space: nowrap;
+  }
   .lens-rl-meter { display: flex; align-items: center; gap: 4px; min-width: 0; }
   .lens-rl-meter-mark {
     display: inline-flex; flex: none; align-items: center; gap: 2px; height: 14px;
@@ -145,7 +149,8 @@
   .lens-rl-meter-layer[data-window="week"] { top: 0; height: 8px; color: var(--lens-text-muted); }
   .lens-rl-meter-layer[data-window="five-hours"] { top: 3px; height: 2px; color: var(--lens-text-primary); }
   .lens-rl-meter-fill { display: block; height: 100%; border-radius: 2px; background: currentColor; }
-  .lens-rl-meter-fill[data-positive="true"] { min-inline-size: 2px; }
+  .lens-rl-meter-fill { min-inline-size: 2px; }
+  .lens-rl-meter-fill[data-zero="true"] { border-radius: 0; }
   .lens-rl-meter-layer[data-window="week"] .lens-rl-meter-fill { opacity: 0.7; }
   .lens-rl-meter-layer[data-tone="warn"] { color: var(--lens-warning); }
   .lens-rl-meter-layer[data-tone="alert"] { color: var(--lens-danger); }

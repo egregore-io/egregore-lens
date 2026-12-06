@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { LayoutGrid, ShieldCheck } from "lucide-react";
-import { useLensRuntimeOptional } from "@/runtime";
+import { lensRuntimeVisitFor, useLensRuntimeOptional } from "@/runtime";
 import type { PersistedActionItem } from "@/runtime/types/projects";
 import { useSessionStore } from "@/stores/session/store/sessionStore";
 import { useLayoutPortOptional } from "@/stores/workbench/layout";
@@ -21,6 +21,7 @@ import {
   sameMockupFamily,
 } from "./mockupApproval";
 import { useProjectMockups, type MockupCatalogEntry } from "./mockupDiscovery";
+import { readMockupBoardIntegration, useMockupBoardIntegration } from "./mockupBoard";
 import {
   mockupFolder,
   mockupHeaderDeclaration,
@@ -62,13 +63,15 @@ function useActiveMockupProjectId(): string | null {
 export function MockupsSurface({ contract }: Partial<PaneContributionRenderProps>) {
   const surfaceId = contract?.identity.surfaceId;
   const runtime = useLensRuntimeOptional();
+  const visit = lensRuntimeVisitFor(runtime);
+  const board = useMockupBoardIntegration();
   const activeProjectId = useActiveMockupProjectId();
-  const projectMockups = useProjectMockups(activeProjectId);
+  const projectMockups = useProjectMockups(activeProjectId, visit !== null ? board?.actionItems : undefined);
 
   const [doc, setDoc] = useState<MockupDocument | null>(null);
   const [view, setView] = useState<"canvas" | "list">("canvas");
   const [headerState, setHeaderState] = useState<MockupHeaderState | null>(null);
-  const [lookedUpTickets, setLookedUpTickets] = useState<Record<string, PersistedActionItem>>({});
+  const [lookedUp, setLookedUp] = useState<{ ref: string; visit: number; ticket: PersistedActionItem } | null>(null);
 
   // Chat, tickets and Files open a mock-up here through the request store.
   const request = useMockupOpenRequest();
@@ -82,22 +85,23 @@ export function MockupsSurface({ contract }: Partial<PaneContributionRenderProps
   });
 
   const lookupRef = runtime?.projects?.lookupRef;
+  const ticketRef = doc?.ticketId;
+  const sharedTicket = ticketRef ? findTicketByIdOrRef(ticketRef, projectMockups.tickets) : null;
+  const lookedUpTicket = lookedUp && lookedUp.ref === ticketRef && lookedUp.visit === visit ? lookedUp.ticket : null;
   useEffect(() => {
-    const ref = doc?.ticketId;
-    if (!ref || !lookupRef) return;
-    if (findTicketByIdOrRef(ref, projectMockups.tickets) || lookedUpTickets[ref]) return;
+    if (!ticketRef || !lookupRef || visit === null || sharedTicket) return;
     let cancelled = false;
-    void lookupRef(ref)
+    void lookupRef(ticketRef)
       .then((res) => {
-        if (!cancelled && res.kind === "task" && res.task) {
-          setLookedUpTickets((prev) => ({ ...prev, [ref]: res.task! }));
+        if (!cancelled && lensRuntimeVisitFor(runtime) === visit && res.kind === "task" && res.task) {
+          setLookedUp({ ref: ticketRef, visit, ticket: res.task });
         }
       })
       .catch(() => undefined);
     return () => {
       cancelled = true;
     };
-  }, [doc?.ticketId, lookupRef, projectMockups.tickets, lookedUpTickets]);
+  }, [ticketRef, lookupRef, runtime, visit, sharedTicket]);
 
   const catalogEntryForDoc = useMemo(() => {
     if (!doc) return null;
@@ -112,13 +116,7 @@ export function MockupsSurface({ contract }: Partial<PaneContributionRenderProps
     );
   }, [doc, projectMockups.catalog]);
 
-  const linkedTicket = useMemo(() => {
-    if (!doc) return null;
-    if (doc.ticketId) {
-      return findTicketByIdOrRef(doc.ticketId, projectMockups.tickets) ?? lookedUpTickets[doc.ticketId] ?? null;
-    }
-    return catalogEntryForDoc?.ticket ?? null;
-  }, [doc, projectMockups.tickets, lookedUpTickets, catalogEntryForDoc]);
+  const linkedTicket = !doc ? null : ticketRef ? sharedTicket ?? lookedUpTicket : catalogEntryForDoc?.ticket ?? null;
 
   const currentVersionLabel = headerState?.versionLabel ?? (headerState ? `v${headerState.version}` : "v1");
   const approval = linkedTicket ? readMockupApproval(linkedTicket.metadata) : null;
@@ -131,12 +129,13 @@ export function MockupsSurface({ contract }: Partial<PaneContributionRenderProps
       })
     : "in-review";
 
-  const updateActionItem = runtime?.actionItems?.update;
-  const { updateTicketLocal } = projectMockups;
+  const review = board?.ticketReview;
+  const canRecord = Boolean(review && visit !== null && (!linkedTicket || linkedTicket.egregoreProjectId));
   const handleApprove = useCallback(
     async (ticket: PersistedActionItem) => {
-      if (!doc || !updateActionItem) {
-        throw new Error("Ticket updates are unavailable in this window.");
+      if (!doc || !review || visit === null ||
+          readMockupBoardIntegration() !== board || lensRuntimeVisitFor(runtime) !== visit) {
+        throw new Error("The Action Board changed or is unavailable. Open the current mock-up and try again.");
       }
       const { patch, options } = buildMockupApprovalUpdate(ticket, {
         path: doc.path,
@@ -144,16 +143,19 @@ export function MockupsSurface({ contract }: Partial<PaneContributionRenderProps
         versionLabel: currentVersionLabel,
         sourceHash: headerState?.sourceHash,
       });
-      const updated = await updateActionItem(ticket.id, patch, options);
-      updateTicketLocal(updated);
-      if (doc.ticketId) {
-        setLookedUpTickets((prev) => (prev[doc.ticketId!] ? { ...prev, [doc.ticketId!]: updated } : prev));
-      } else {
-        const refOrId = updated.ref ?? updated.id;
-        setDoc((prev) => (prev && prev.path === doc.path ? { ...prev, ticketId: refOrId } : prev));
+      const { expectedProjectId, expectedUpdatedAt, updateNote } = options;
+      if (!expectedProjectId || expectedUpdatedAt === undefined || !Number.isFinite(expectedUpdatedAt)) {
+        throw new Error("Approval requires a project ticket with a current revision.");
+      }
+      const updated = await review.save(ticket.id, patch, { expectedProjectId, expectedUpdatedAt, updateNote }, visit);
+      if (readMockupBoardIntegration() !== board || lensRuntimeVisitFor(runtime) !== visit) return;
+      // The saved row arrives via the shared Action Board source. Only attach
+      // the ticket to this pane if it is still showing the approved document.
+      if (!doc.ticketId) {
+        setDoc((prev) => prev === doc ? { ...prev, ticketId: updated.ref ?? updated.id } : prev);
       }
     },
-    [doc, updateActionItem, currentVersionLabel, headerState?.sourceHash, updateTicketLocal],
+    [doc, board, review, runtime, visit, currentVersionLabel, headerState?.sourceHash],
   );
 
   const openCatalogEntry = useCallback(
@@ -168,7 +170,11 @@ export function MockupsSurface({ contract }: Partial<PaneContributionRenderProps
     [doc?.path],
   );
 
-  const availableTickets = projectMockups.selectedProjectId ? projectMockups.projectTickets : projectMockups.tickets;
+  const availableTickets = useMemo(
+    () => (projectMockups.selectedProjectId ? projectMockups.projectTickets : projectMockups.tickets)
+      .filter((ticket) => Boolean(ticket.egregoreProjectId)),
+    [projectMockups.selectedProjectId, projectMockups.projectTickets, projectMockups.tickets],
+  );
   const hasBrowsableProject = projectMockups.projects.length > 0 || projectMockups.catalog.length > 0;
 
   const header = useMemo<SurfaceHeaderDeclaration>(() => {
@@ -204,9 +210,10 @@ export function MockupsSurface({ contract }: Partial<PaneContributionRenderProps
         ),
         approval: headerState ? (
           <MockupApproveControl
+            key={JSON.stringify([visit, doc.path, doc.ticketId])}
             approval={approval}
             availableTickets={availableTickets}
-            canRecord={Boolean(updateActionItem)}
+            canRecord={canRecord}
             linkedTicket={linkedTicket}
             name={mockupName(doc.path)}
             onApprove={handleApprove}
@@ -251,7 +258,8 @@ export function MockupsSurface({ contract }: Partial<PaneContributionRenderProps
     reviewState,
     approval,
     availableTickets,
-    updateActionItem,
+    canRecord,
+    visit,
     handleApprove,
     currentVersionLabel,
     openCatalogEntry,

@@ -69,7 +69,8 @@ Enforcement: `electron/mockupHostCore.test.cjs` (node:test) and `electron/mockup
   artboard unobstructed; Notes opens as a floating top-right panel stopping above the bottom-right
   corner. The All mock-ups list (`MockupsListView`) scans the
   project's workspace resources (skipping internal resources and `node_modules`/`.git`) plus
-  ticket-linked HTML mock-ups, groups `-vN`/`_vN` siblings, filters by `All` / `In review` /
+  ticket-linked HTML mock-ups from the bundled Action Board’s shared C38
+  integration snapshot, groups `-vN`/`_vN` siblings, filters by `All` / `In review` /
   `Approved` / `Superseded`, and switches projects cleanly.
 
 ## Notes, versions, approval (N)
@@ -120,10 +121,13 @@ Enforcement: `electron/mockupHostCore.test.cjs` (node:test) and `electron/mockup
   with a delivery target from the T-1034 owner path, or the note's stored project link. There is
   no custom message path and no owner store. Capture references are same-machine only, and an
   off-machine send says that no image was delivered.
-- **N3. Approve** records on the mock-up's ticket via `actionItems.update` (writing flat primitive
+- **N3. Approve** records on the mock-up's project ticket via the bundled Action Board’s
+  host-only `ticketReview.save` (writing flat primitive
   `mockup_approved_path`, `mockup_approved_version`, `mockup_approved_hash`, and
   `mockup_approved_at` metadata keys plus an `updateNote`, guarded by `expectedProjectId` and
-  `expectedUpdatedAt`). When open notes exist, Approve warns with the open-note count and still
+  `expectedUpdatedAt`). The approval is bound to the displayed runtime visit and
+  official integration. The shared C38 source supplies the saved item to both
+  views. When open notes exist, Approve warns with the open-note count and still
   allows approval (keeping open notes saved). Both the header button and the All mock-ups list
   derive `in-review` / `approved` / `superseded` from that ticket record.
 

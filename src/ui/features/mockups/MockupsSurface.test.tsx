@@ -2,7 +2,9 @@
 import { useEffect } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ProjectIntegrationContribution, RegisteredExtension } from "@/ports";
 import type { PersistedActionItem } from "@/runtime/types/projects";
+import { registerBundledExtension } from "@/ui/extensions/host";
 import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
 import { SurfaceFrame } from "@/ui/workbench/frame/SurfaceFrame";
 import { resetSurfaceHeadersForTest } from "@/ui/workbench/frame/surfaceHeader";
@@ -13,10 +15,13 @@ import { MockupsSurface, mockupFolder, mockupName } from "./MockupsSurface";
 const fixture = vi.hoisted(() => ({
   headerState: null as MockupHeaderState | null,
   runtime: null as Record<string, unknown> | null,
+  visit: 7,
 }));
 
-vi.mock("@/runtime", () => ({
+vi.mock("@/runtime", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/runtime")>(),
   useLensRuntimeOptional: () => fixture.runtime,
+  lensRuntimeVisitFor: (runtime: unknown) => runtime && runtime === fixture.runtime ? fixture.visit : null,
 }));
 
 vi.mock("./MockupReviewHost", () => ({
@@ -47,12 +52,47 @@ vi.mock("./MockupReviewHost", () => ({
 
 const contract = { identity: { surfaceId: "surface-mockups" } } as unknown as PaneContributionRenderProps["contract"];
 
-afterEach(() => {
+const registered: RegisteredExtension[] = [];
+
+afterEach(async () => {
   cleanup();
   resetSurfaceHeadersForTest();
   fixture.headerState = null;
   fixture.runtime = null;
+  fixture.visit = 7;
+  while (registered.length) await registered.pop()?.dispose();
 });
+
+function registerReviewBoard(ticket: PersistedActionItem, id = "lens.action-board") {
+  let items = [ticket];
+  const listeners = new Set<() => void>();
+  const publish = (next: PersistedActionItem[]) => {
+    items = next;
+    for (const listener of listeners) listener();
+  };
+  const refresh = vi.fn(async () => items);
+  const save = vi.fn<NonNullable<ProjectIntegrationContribution["ticketReview"]>["save"]>(async (_id, patch) => {
+    const updated = { ...ticket, ...patch, updatedAt: ticket.updatedAt + 1 };
+    publish([updated]);
+    return updated;
+  });
+  registered.push(registerBundledExtension({
+    id, name: "Action Board", description: "Mockup integration fixture", status: "installed", Icon: () => null,
+  }, (host) => host.projectIntegrations.register({
+    id: "action-board", contract: "lens.project-action-board", version: 1, title: "Action Board",
+    goToLabel: "Go to Action Board", Render: () => null,
+    open: () => ({ extensionId: id, surfaceId: "action-board", params: {} }),
+    actionItems: {
+      getSnapshot: () => items, refresh,
+      subscribe: (listener) => {
+        listeners.add(listener);
+        return () => { listeners.delete(listener); };
+      },
+    },
+    ticketReview: { Description: () => null, save },
+  })));
+  return { refresh, save, publish };
+}
 
 async function openMockup(path: string, targetSurfaceId = "surface-mockups") {
   await act(async () => {
@@ -216,11 +256,9 @@ describe("MockupsSurface (C47)", () => {
       metadata: { existing: "keep" },
     } as unknown as PersistedActionItem;
 
-    const update = vi.fn(async (_id: string, patch: Partial<PersistedActionItem>) => ({
-      ...ticket,
-      metadata: { ...ticket.metadata, ...(patch.metadata ?? {}) },
-      updatedAt: 51,
-    }));
+    const { save, refresh } = registerReviewBoard(ticket);
+    const rawList = vi.fn();
+    const rawUpdate = vi.fn();
 
     fixture.runtime = {
       projects: {
@@ -228,8 +266,8 @@ describe("MockupsSurface (C47)", () => {
         get: vi.fn(async () => ({ project: { id: "p1", name: "Lens" }, resources: [] })),
       },
       actionItems: {
-        list: vi.fn(async () => ({ items: [ticket] })),
-        update,
+        list: rawList,
+        update: rawUpdate,
       },
       workspace: {
         readTree: vi.fn(),
@@ -259,8 +297,8 @@ describe("MockupsSurface (C47)", () => {
     expect(screen.getByRole("note").textContent).toContain("1 open note");
     fireEvent.click(screen.getByRole("button", { name: "Approve v2" }));
 
-    await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
-    expect(update).toHaveBeenCalledWith(
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    expect(save).toHaveBeenCalledWith(
       "uuid-1040",
       {
         metadata: expect.objectContaining({
@@ -275,9 +313,60 @@ describe("MockupsSurface (C47)", () => {
         expectedUpdatedAt: 50,
         updateNote: expect.stringMatching(/^Approved notify-settings v2 · \d{4}-\d{2}-\d{2}$/),
       }),
+      7,
     );
+    expect(refresh).toHaveBeenCalled();
+    expect(rawList).not.toHaveBeenCalled();
+    expect(rawUpdate).not.toHaveBeenCalled();
 
     await within(row).findByRole("button", { name: "Approved" });
+  });
+
+  it("refuses a held approval click after the runtime visit changes", async () => {
+    const { save } = registerReviewBoard({
+      id: "uuid-1040", ref: "T-1040", title: "Mockups approval", egregoreProjectId: "p1", updatedAt: 50,
+    } as PersistedActionItem);
+    fixture.runtime = {};
+    fixture.headerState = sampleHeaderState({ versionLabel: "v2", sourceHash: "hash-2" });
+    render(
+      <SurfaceFrame frameKey="surface-mockups" placement="main" title="Mock-ups"
+        policy={() => ({ placement: "main", title: "Mock-ups", handlers: {} })}>
+        <MockupsSurface active contract={contract} />
+      </SurfaceFrame>,
+    );
+    await openMockup("/work/topic-mockups/notify-settings.html");
+    fireEvent.click(await screen.findByRole("button", { name: "Approve", exact: true }));
+    const confirm = screen.getByRole("button", { name: "Approve v2" });
+    expect((confirm as HTMLButtonElement).disabled).toBe(false);
+    fixture.visit += 1; // The host moved before the already-rendered control was refreshed.
+    fireEvent.click(confirm);
+    expect((await screen.findByRole("alert")).textContent).toContain("The Action Board changed");
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it("never falls back to raw ticket calls or a lookalike integration", async () => {
+    const { save, refresh } = registerReviewBoard({
+      id: "uuid-1040", ref: "T-1040", title: "Imposter", egregoreProjectId: "p1", updatedAt: 50,
+    } as PersistedActionItem, "lens.mockup-imposter");
+    const rawList = vi.fn();
+    const rawUpdate = vi.fn();
+    fixture.runtime = { actionItems: { list: rawList, update: rawUpdate } };
+    fixture.headerState = sampleHeaderState({ versionLabel: "v2", sourceHash: "hash-2" });
+    render(
+      <SurfaceFrame frameKey="surface-mockups" placement="main" title="Mock-ups"
+        policy={() => ({ placement: "main", title: "Mock-ups", handlers: {} })}>
+        <MockupsSurface active contract={contract} />
+      </SurfaceFrame>,
+    );
+    await openMockup("/work/topic-mockups/notify-settings.html");
+    fireEvent.click(await screen.findByRole("button", { name: "Approve", exact: true }));
+    const confirm = screen.getByRole("button", { name: "Approve v2" });
+    expect((confirm as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText("Ticket updates are unavailable in this window.")).toBeTruthy();
+    expect(save).not.toHaveBeenCalled();
+    expect(refresh).not.toHaveBeenCalled();
+    expect(rawList).not.toHaveBeenCalled();
+    expect(rawUpdate).not.toHaveBeenCalled();
   });
 
   it("toggles All mock-ups list view, opens a card, and switches via Switch mock-up menu without exposing addresses", async () => {
@@ -290,6 +379,7 @@ describe("MockupsSurface (C47)", () => {
       metadata: { mockup_path: "/work/repo/topic-mockups/notify-settings.html" },
     } as unknown as PersistedActionItem;
 
+    const { publish } = registerReviewBoard(ticket);
     fixture.runtime = {
       projects: {
         list: vi.fn(async () => ({ projects: [{ id: "p1", name: "Lens", created_at: 1, updated_at: 1, session_count: 0 }] })),
@@ -297,10 +387,6 @@ describe("MockupsSurface (C47)", () => {
           project: { id: "p1", name: "Lens" },
           resources: [{ id: "r1", project_id: "p1", kind: "repo", role: "primary", path: "/work/repo", metadata: {} }],
         })),
-      },
-      actionItems: {
-        list: vi.fn(async () => ({ items: [ticket] })),
-        update: vi.fn(),
       },
       workspace: {
         readTree: vi.fn(async () => ({
@@ -342,6 +428,7 @@ describe("MockupsSurface (C47)", () => {
     fireEvent.click(browse);
 
     expect(await screen.findByRole("button", { name: /billing/i })).toBeTruthy();
+    act(() => publish([{ ...ticket, ref: "T-1042" }]));
     expect(screen.queryByText("Sandboxed")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: /billing/i }));
@@ -354,7 +441,7 @@ describe("MockupsSurface (C47)", () => {
     fireEvent.click(within(row).getByRole("button", { name: "Switch mock-up" }));
 
     const filterInput = screen.getByLabelText("Filter mock-ups");
-    fireEvent.change(filterInput, { target: { value: "T-1040" } });
+    fireEvent.change(filterInput, { target: { value: "T-1042" } });
     const list = screen.getByRole("list");
     expect(within(list).queryByRole("button", { name: /billing/i })).toBeNull();
     fireEvent.click(within(list).getByRole("button", { name: /notify-settings/i }));

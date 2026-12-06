@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type { FileTreeNode } from "@/lib/types";
+import type { ProjectActionItemsSource } from "@/ports/extensions/ProjectIntegrationPort";
 import { useLensRuntimeOptional } from "@/runtime";
 import type { PersistedActionItem, ProjectMeta, ProjectResource } from "@/runtime/types/projects";
 import {
@@ -246,16 +247,23 @@ export function filterMockupCatalog(
   });
 }
 
-export function useProjectMockups(activeProjectId: string | null) {
+const EMPTY_TICKETS: readonly PersistedActionItem[] = Object.freeze([]);
+const readEmptyTickets = () => EMPTY_TICKETS;
+const subscribeNever = () => () => {};
+
+export function useProjectMockups(activeProjectId: string | null, ticketSource?: ProjectActionItemsSource) {
   const runtime = useLensRuntimeOptional();
   const listProjects = runtime?.projects?.list;
   const getProject = runtime?.projects?.get;
-  const listActionItems = runtime?.actionItems?.list;
   const readTree = runtime?.workspace?.readTree;
 
   const [projects, setProjects] = useState<readonly ProjectMeta[]>([]);
   const [manualProjectId, setManualProjectId] = useState<string | null>(null);
-  const [tickets, setTickets] = useState<readonly PersistedActionItem[]>([]);
+  const tickets = useSyncExternalStore(
+    ticketSource?.subscribe ?? subscribeNever,
+    ticketSource?.getSnapshot ?? readEmptyTickets,
+    readEmptyTickets,
+  );
   const [files, setFiles] = useState<readonly string[]>([]);
   const [rootPaths, setRootPaths] = useState<readonly string[]>([]);
   const [loading, setLoading] = useState(false);
@@ -268,38 +276,23 @@ export function useProjectMockups(activeProjectId: string | null) {
     setReloadNonce((n) => n + 1);
   }, []);
 
-  const updateTicketLocal = useCallback((updated: PersistedActionItem) => {
-    setTickets((prev) => {
-      const idx = prev.findIndex((item) => item.id === updated.id);
-      if (idx < 0) return [updated, ...prev];
-      const next = [...prev];
-      next[idx] = updated;
-      return next;
-    });
-  }, []);
+  useEffect(() => {
+    if (ticketSource) void ticketSource.refresh().catch(() => undefined);
+  }, [ticketSource, reloadNonce]);
 
   useEffect(() => {
-    if (!listProjects && !listActionItems) {
+    if (!listProjects) {
       setProjects([]);
-      setTickets([]);
       return;
     }
     let cancelled = false;
-    void Promise.allSettled([listProjects ? listProjects() : null, listActionItems ? listActionItems() : null]).then(
-      ([projectsResult, itemsResult]) => {
-        if (cancelled) return;
-        if (projectsResult.status === "fulfilled" && projectsResult.value) {
-          setProjects(projectsResult.value.projects);
-        }
-        if (itemsResult.status === "fulfilled" && itemsResult.value) {
-          setTickets(itemsResult.value.items);
-        }
-      },
-    );
+    void listProjects().then(({ projects: next }) => {
+      if (!cancelled) setProjects(next);
+    }).catch(() => undefined);
     return () => {
       cancelled = true;
     };
-  }, [listProjects, listActionItems, reloadNonce]);
+  }, [listProjects, reloadNonce]);
 
   useEffect(() => {
     if (!selectedProjectId || !getProject) {
@@ -388,6 +381,5 @@ export function useProjectMockups(activeProjectId: string | null) {
     loading,
     error,
     refresh,
-    updateTicketLocal,
   };
 }

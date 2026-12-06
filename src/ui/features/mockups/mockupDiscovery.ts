@@ -251,7 +251,12 @@ const EMPTY_TICKETS: readonly PersistedActionItem[] = Object.freeze([]);
 const readEmptyTickets = () => EMPTY_TICKETS;
 const subscribeNever = () => () => {};
 
-export function useProjectMockups(activeProjectId: string | null, ticketSource?: ProjectActionItemsSource) {
+export function useProjectMockups(
+  activeProjectId: string | null,
+  visit: number | null,
+  showTickets: boolean,
+  ticketSource?: ProjectActionItemsSource,
+) {
   const runtime = useLensRuntimeOptional();
   const listProjects = runtime?.projects?.list;
   const getProject = runtime?.projects?.get;
@@ -259,11 +264,12 @@ export function useProjectMockups(activeProjectId: string | null, ticketSource?:
 
   const [projects, setProjects] = useState<readonly ProjectMeta[]>([]);
   const [manualProjectId, setManualProjectId] = useState<string | null>(null);
-  const tickets = useSyncExternalStore(
+  const cachedTickets = useSyncExternalStore(
     ticketSource?.subscribe ?? subscribeNever,
     ticketSource?.getSnapshot ?? readEmptyTickets,
     readEmptyTickets,
   );
+  const tickets = showTickets ? cachedTickets : EMPTY_TICKETS;
   const [files, setFiles] = useState<readonly string[]>([]);
   const [rootPaths, setRootPaths] = useState<readonly string[]>([]);
   const [loading, setLoading] = useState(false);
@@ -278,7 +284,7 @@ export function useProjectMockups(activeProjectId: string | null, ticketSource?:
 
   useEffect(() => {
     if (ticketSource) void ticketSource.refresh().catch(() => undefined);
-  }, [ticketSource, reloadNonce]);
+  }, [ticketSource, visit, reloadNonce]);
 
   useEffect(() => {
     if (!listProjects) {

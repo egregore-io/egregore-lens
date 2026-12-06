@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProjectIntegrationContribution, RegisteredExtension } from "@/ports";
 import type { PersistedActionItem } from "@/runtime/types/projects";
+import type { ProjectActionItemsReadStatus, ProjectActionItemsReadWitness } from "@/ports/extensions/ProjectIntegrationPort";
 import { registerBundledExtension } from "@/ui/extensions/host";
 import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
 import { SurfaceFrame } from "@/ui/workbench/frame/SurfaceFrame";
@@ -66,13 +67,20 @@ afterEach(async () => {
 function registerReviewBoard(ticket: PersistedActionItem, id = "lens.action-board") {
   let items = [ticket];
   const listeners = new Set<() => void>();
+  let readStatus: ProjectActionItemsReadStatus = { state: "current" };
+  let witness: ProjectActionItemsReadWitness = { visit: fixture.visit, items };
+  const subscribe = (listener: () => void) => {
+    listeners.add(listener);
+    return () => { listeners.delete(listener); };
+  };
   const publish = (next: PersistedActionItem[]) => {
     items = next;
     for (const listener of listeners) listener();
   };
   const refresh = vi.fn(async () => items);
   const save = vi.fn<NonNullable<ProjectIntegrationContribution["ticketReview"]>["save"]>(async (_id, patch) => {
-    const updated = { ...ticket, ...patch, updatedAt: ticket.updatedAt + 1 };
+    const current = items.find((item) => item.id === _id)!;
+    const updated = { ...current, ...patch, updatedAt: current.updatedAt + 1 };
     publish([updated]);
     return updated;
   });
@@ -83,15 +91,20 @@ function registerReviewBoard(ticket: PersistedActionItem, id = "lens.action-boar
     goToLabel: "Go to Action Board", Render: () => null,
     open: () => ({ extensionId: id, surfaceId: "action-board", params: {} }),
     actionItems: {
-      getSnapshot: () => items, refresh,
-      subscribe: (listener) => {
-        listeners.add(listener);
-        return () => { listeners.delete(listener); };
-      },
+      getSnapshot: () => items, refresh, subscribe, readStatus: () => readStatus,
     },
-    ticketReview: { Description: () => null, save },
+    ticketReview: { Description: () => null, save, authoritativeItems: { getSnapshot: () => witness, subscribe } },
   })));
-  return { refresh, save, publish };
+  function completeRead(visit: number, next: PersistedActionItem[]) {
+    readStatus = { state: "current" };
+    witness = { visit, items: next };
+    publish(next);
+  }
+  function retainStale() {
+    readStatus = { state: "stale", error: "Board unavailable" };
+    for (const listener of listeners) listener();
+  }
+  return { refresh, save, publish, completeRead, retainStale };
 }
 
 async function openMockup(path: string, targetSurfaceId = "surface-mockups") {
@@ -342,6 +355,62 @@ describe("MockupsSurface (C47)", () => {
     fireEvent.click(confirm);
     expect((await screen.findByRole("alert")).textContent).toContain("The Action Board changed");
     expect(save).not.toHaveBeenCalled();
+  });
+
+  it("only enables approval for the proven ticket after a same-provider runtime change", async () => {
+    const a = {
+      id: "uuid-1040", ref: "T-1040", title: "Ticket A",
+      egregoreProjectId: "p1", updatedAt: 50, metadata: { fromA: "old" },
+    } as PersistedActionItem;
+    const b = { ...a, title: "Ticket B", metadata: { fromB: "current" } };
+    const { save, refresh, completeRead, retainStale } = registerReviewBoard(a);
+    fixture.runtime = {};
+    fixture.headerState = sampleHeaderState({ versionLabel: "v2", sourceHash: "hash-2" });
+    const frame = () => (
+      <SurfaceFrame frameKey="surface-mockups" placement="main" title="Mock-ups"
+        policy={() => ({ placement: "main", title: "Mock-ups", handlers: {} })}>
+        <MockupsSurface active contract={contract} />
+      </SurfaceFrame>
+    );
+    const view = render(frame());
+    await openMockup("/work/topic-mockups/notify-settings.html");
+    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
+    const openApproval = async () => fireEvent.click(await screen.findByRole("button", { name: /^Approve$/ }));
+    const confirm = () => screen.getByRole("button", { name: "Approve v2" }) as HTMLButtonElement;
+    await openApproval();
+    expect(confirm().disabled).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    let finishB!: (items: PersistedActionItem[]) => void;
+    refresh.mockImplementationOnce(() => new Promise(resolve => { finishB = resolve; }));
+    fixture.visit = 8;
+    // Retain the contribution, source, exact ticket tuple, and old cached rows.
+    view.rerender(frame());
+    await waitFor(() => expect(refresh).toHaveBeenCalledTimes(2));
+    await openApproval();
+    expect(screen.queryByText(/Ticket A/)).toBeNull();
+    expect(confirm().disabled).toBe(true);
+    fireEvent.click(confirm());
+    expect(save).not.toHaveBeenCalled();
+
+    await act(async () => {
+      retainStale();
+      finishB([a]); // Refresh resolves with retained rows, without an authoritative read.
+    });
+    expect(confirm().disabled).toBe(true);
+    expect(save).not.toHaveBeenCalled();
+
+    act(() => completeRead(8, [b]));
+    await waitFor(() => expect(confirm().disabled).toBe(false));
+    expect(screen.getAllByText(/Ticket B/).length).toBeGreaterThan(0);
+    fireEvent.click(confirm());
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    const [id, patch, options, visit] = save.mock.calls[0]!;
+    expect(id).toBe(a.id);
+    expect(options).toMatchObject({ expectedProjectId: "p1", expectedUpdatedAt: 50 });
+    expect(visit).toBe(8);
+    expect(patch.metadata).toMatchObject({ fromB: "current", mockup_approved_hash: "hash-2" });
+    expect(patch.metadata).not.toHaveProperty("fromA");
   });
 
   it("never falls back to raw ticket calls or a lookalike integration", async () => {

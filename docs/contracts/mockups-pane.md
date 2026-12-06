@@ -126,7 +126,9 @@ Enforcement: `electron/mockupHostCore.test.cjs` (node:test) and `electron/mockup
   `mockup_approved_path`, `mockup_approved_version`, `mockup_approved_hash`, and
   `mockup_approved_at` metadata keys plus an `updateNote`, guarded by `expectedProjectId` and
   `expectedUpdatedAt`). The approval is bound to the displayed runtime visit and
-  official integration. The shared C38 source supplies the saved item to both
+  official integration. Cached or stale rows do not arm Approve: the ticket
+  must match a successful current-visit C38 read and the current shared row.
+  The shared C38 source supplies the saved item to both
   views. When open notes exist, Approve warns with the open-note count and still
   allows approval (keeping open notes saved). Both the header button and the All mock-ups list
   derive `in-review` / `approved` / `superseded` from that ticket record.

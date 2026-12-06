@@ -14,13 +14,14 @@ import { useGlobalAguiBridge } from "@/stores/session/sessions/runtime/useGlobal
 import { EMPTY_DRAFT } from "@/ui/extensions/action-board/actionBoardModel";
 import {
   readActionBoardItems,
+  readActionBoardItemReadWitness,
   refreshActionBoardItems,
   subscribeActionBoardItems,
   updateActionBoardItem,
   usePersistentActionItems,
 } from "@/ui/extensions/action-board/actionBoardStore";
 import { updateActionItem } from "@/ui/extensions/host";
-import { installLensRuntime } from "../LensRuntimeProvider";
+import { getLensRuntime, installLensRuntime, lensRuntimeVisit } from "../LensRuntimeProvider";
 import { createTestRuntime } from "../implementations/testRuntime";
 import type { PersistedActionItem } from "../implementations/tauriDomains";
 import {
@@ -177,10 +178,38 @@ describe("Action Board store cache-write failures", () => {
     await expect(refreshActionBoardItems()).resolves.toEqual(expect.any(Array));
     write.mockRestore();
     expect(readActionBoardItems()[0]?.title).toBe("Before");
+    expect(readActionBoardItemReadWitness()).toBeNull();
 
     await refreshActionBoardItems();
     expect(readActionBoardItems()[0]?.title).toBe("Newer");
+    expect(readActionBoardItemReadWitness()?.items[0]).toBe(readActionBoardItems()[0]);
   });
+});
+
+it("does not witness a held read after reinstalling the same runtime door", async () => {
+  const runtime = getLensRuntime();
+  await refreshActionBoardItems();
+  expect(readActionBoardItemReadWitness()?.visit).toBe(lensRuntimeVisit());
+  backend.state.hold = true;
+  const oldRead = refreshActionBoardItems();
+  await waitFor(() => expect(backend.held).toHaveLength(1));
+
+  installLensRuntime(createTestRuntime());
+  installLensRuntime(runtime); // Same door, new visit.
+  expect(readActionBoardItemReadWitness()).toBeNull();
+  backend.table.set("t2", action("t2", { title: "After reinstall" }));
+  const [heldReply] = backend.held.splice(0, 1);
+  heldReply!();
+  await waitFor(() => expect(backend.held).toHaveLength(1));
+  expect(readActionBoardItemReadWitness()).toBeNull();
+
+  backend.state.hold = false;
+  backend.releaseHeld();
+  await oldRead;
+  const witness = readActionBoardItemReadWitness();
+  expect(witness?.visit).toBe(lensRuntimeVisit());
+  expect(witness?.items[0]?.title).toBe("After reinstall");
+  expect(witness?.items[0]).toBe(readActionBoardItems()[0]);
 });
 
 describe("store writer: out-of-order results for one item", () => {

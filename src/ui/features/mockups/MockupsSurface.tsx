@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { LayoutGrid, ShieldCheck } from "lucide-react";
 import { lensRuntimeVisitFor, useLensRuntimeOptional } from "@/runtime";
 import type { PersistedActionItem } from "@/runtime/types/projects";
@@ -60,13 +60,26 @@ function useActiveMockupProjectId(): string | null {
   }, [layoutPort, currentSessionId, mainSurface, rightSurface, mainMeta, rightMeta]);
 }
 
+const noItemRead = () => null;
+const subscribeNever = () => () => {};
+
 export function MockupsSurface({ contract }: Partial<PaneContributionRenderProps>) {
   const surfaceId = contract?.identity.surfaceId;
   const runtime = useLensRuntimeOptional();
   const visit = lensRuntimeVisitFor(runtime);
   const board = useMockupBoardIntegration();
+  const review = board?.ticketReview;
+  const witnessPort = review?.authoritativeItems;
+  const readWitness = useSyncExternalStore(
+    witnessPort?.subscribe ?? subscribeNever,
+    witnessPort?.getSnapshot ?? noItemRead,
+    noItemRead,
+  );
+  const ticketSource = visit !== null ? board?.actionItems : undefined;
+  const currentWitness = readWitness && readWitness.visit === visit && ticketSource?.readStatus?.()?.state === "current"
+    ? readWitness : null;
   const activeProjectId = useActiveMockupProjectId();
-  const projectMockups = useProjectMockups(activeProjectId, visit !== null ? board?.actionItems : undefined);
+  const projectMockups = useProjectMockups(activeProjectId, visit, currentWitness !== null, ticketSource);
 
   const [doc, setDoc] = useState<MockupDocument | null>(null);
   const [view, setView] = useState<"canvas" | "list">("canvas");
@@ -129,13 +142,18 @@ export function MockupsSurface({ contract }: Partial<PaneContributionRenderProps
       })
     : "in-review";
 
-  const review = board?.ticketReview;
-  const canRecord = Boolean(review && visit !== null && (!linkedTicket || linkedTicket.egregoreProjectId));
+  const canRecord = Boolean(review && currentWitness &&
+    (!linkedTicket || (linkedTicket.egregoreProjectId && currentWitness.items.includes(linkedTicket))));
   const handleApprove = useCallback(
     async (ticket: PersistedActionItem) => {
       if (!doc || !review || visit === null ||
           readMockupBoardIntegration() !== board || lensRuntimeVisitFor(runtime) !== visit) {
         throw new Error("The Action Board changed or is unavailable. Open the current mock-up and try again.");
+      }
+      const latestRead = witnessPort?.getSnapshot();
+      if (!latestRead || latestRead.visit !== visit || ticketSource?.readStatus?.()?.state !== "current" ||
+          !latestRead.items.includes(ticket) || !ticketSource.getSnapshot().includes(ticket)) {
+        throw new Error("Wait for the current Action Board ticket before recording approval.");
       }
       const { patch, options } = buildMockupApprovalUpdate(ticket, {
         path: doc.path,
@@ -155,7 +173,7 @@ export function MockupsSurface({ contract }: Partial<PaneContributionRenderProps
         setDoc((prev) => prev === doc ? { ...prev, ticketId: updated.ref ?? updated.id } : prev);
       }
     },
-    [doc, board, review, runtime, visit, currentVersionLabel, headerState?.sourceHash],
+    [doc, board, review, runtime, visit, witnessPort, ticketSource, currentVersionLabel, headerState?.sourceHash],
   );
 
   const openCatalogEntry = useCallback(
@@ -172,8 +190,8 @@ export function MockupsSurface({ contract }: Partial<PaneContributionRenderProps
 
   const availableTickets = useMemo(
     () => (projectMockups.selectedProjectId ? projectMockups.projectTickets : projectMockups.tickets)
-      .filter((ticket) => Boolean(ticket.egregoreProjectId)),
-    [projectMockups.selectedProjectId, projectMockups.projectTickets, projectMockups.tickets],
+      .filter((ticket) => Boolean(ticket.egregoreProjectId) && currentWitness?.items.includes(ticket)),
+    [projectMockups.selectedProjectId, projectMockups.projectTickets, projectMockups.tickets, currentWitness],
   );
   const hasBrowsableProject = projectMockups.projects.length > 0 || projectMockups.catalog.length > 0;
 

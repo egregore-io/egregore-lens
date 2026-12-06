@@ -29,11 +29,13 @@ import {
   gestureVisit,
   useActionBoardTracks,
   readActionBoardItems,
+  readActionBoardItemReadWitness,
   readActionBoardReadStatus,
   readDashboardDecisions,
   refreshActionBoardItems,
   refreshDashboardDecisions,
   subscribeActionBoardItems,
+  subscribeActionBoardItemReadWitness,
   subscribeDashboardDecisions,
   updateActionBoardItem,
 } from "./actionBoardStore";
@@ -76,6 +78,7 @@ export function createActionBoardProjectIntegration(): ProjectIntegrationContrib
     },
     ticketReview: {
       Description: TaskDescription,
+      authoritativeItems: { getSnapshot: readActionBoardItemReadWitness, subscribe: subscribeActionBoardItemReadWitness },
       save: (id, patch, options, visit) => updateActionBoardItem(id, patch, gestureVisit({visit}), options),
     },
     // Host-only (C35): open decisions for the Projects dashboard, read

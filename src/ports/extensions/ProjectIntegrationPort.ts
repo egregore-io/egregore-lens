@@ -28,6 +28,12 @@ export type ProjectActionItemsReadStatus =
   | { state: "current" }
   | { state: "stale"; error: string };
 
+/** Host-only evidence of the exact rows read on one installed runtime visit. */
+export type ProjectActionItemsReadWitness = Readonly<{
+  visit: number;
+  items: readonly PersistedActionItem[];
+}>;
+
 export type ProjectActionItemsSource = {
   getSnapshot(): readonly PersistedActionItem[];
   subscribe(listener: () => void): () => void;
@@ -466,6 +472,11 @@ export type ProjectIntegrationContribution = {
   /** Bundled host-only review of an already displayed project ticket. */
   ticketReview?: {
     Description: ComponentType<{ text: string }>;
+    /** For consumers that must not turn display-only cached rows into write targets. */
+    authoritativeItems?: {
+      getSnapshot(): ProjectActionItemsReadWitness | null;
+      subscribe(listener: () => void): () => void;
+    };
     save(
       id: string, patch: Partial<Pick<PersistedActionItem, "status" | "assignee" | "scheduledStart" | "scheduledEnd" | "metadata">>,
       options: { expectedProjectId: string; expectedUpdatedAt: number; updateNote?: string },

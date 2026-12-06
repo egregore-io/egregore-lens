@@ -1483,7 +1483,10 @@ the displayed project’s id and ticket’s
 `updatedAt`, an optional Updates note, and the displayed runtime visit.
 The host checks that the captured contribution still owns the door before
 dispatch. The Action Board store sends the write and applies its result to
-its existing cache. The field is excluded from manifest plugin bindings.
+its existing cache. Its host-only authoritative item witness identifies the
+exact rows from a successful C38 read on the installed runtime visit. Consumers
+such as C47 do not arm a write from a stale, missing, or retired witness.
+The field is excluded from manifest plugin bindings.
 
 ### Agents waiting (T-480)
 

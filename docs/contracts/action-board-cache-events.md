@@ -108,6 +108,10 @@ keeps the user's typing, and which callers still go around the store.
   at a time. Requests made while it runs, from events or explicit callers,
   fold into one trailing read that starts after it. A burst therefore costs at
   most two reads, and reads resolve in the order they started.
+- The host-only ticket review witness identifies rows actually read and
+  cached on the installed runtime visit. It advances only on successful reads,
+  is unavailable for stale reads or retired visits, and never follows local
+  cache notifications as if they were backend evidence.
 - The returned promise resolves with the store's current items once the reads
   it waited on are done, never with a result that was not applied.
 - A failed read falls back to the legacy pre-SQLite items, else the current
@@ -121,7 +125,8 @@ keeps the user's typing, and which callers still go around the store.
 
 ## Stale-read fences
 
-A read result is written to the cache only if no newer state exists:
+A read result is written to the cache only if its runtime visit is still
+current (including A → B → A reinstalls) and no newer state exists:
 
 1. No local write was made since the read started (board edits through the
    store hook, the store writer). Otherwise the result is dropped and the

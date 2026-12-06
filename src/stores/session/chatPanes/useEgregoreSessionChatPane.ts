@@ -7,6 +7,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { useLensRuntimeOptional } from "@/runtime";
+import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import type { ChatInput, SessionMeta } from "@/ports";
 import type { ChatMessage, ToolCallChip } from "@/lib/types";
 import {
@@ -355,6 +356,21 @@ export function useEgregoreSessionChatPane(options: {
       onWindowSessionsRefresh,
     );
 
+    // The app forwards the global AG-UI change as this window event. There
+    // is no raw projects_changed transport channel to subscribe to.
+    const onWindowProjectsRefresh = (event: Event) => {
+      const payload = (event as CustomEvent<SessionProjectPayload | null | undefined>).detail;
+      if (disposed || !ownsVisit(capturedVisitEpoch) ||
+          payload?.session_project_set !== true || payload.session_id !== sessionId) return;
+      // A pre-event request can settle before this repaint or the new read.
+      // Retire its generation and any already rendered Run proof now.
+      projectEpochRef.current += 1;
+      operatorProjectRef.current = null;
+      setRosterRead(null);
+      syncFromSessionList();
+    };
+    window.addEventListener(LENS_PROJECTS_REFRESH_EVENT, onWindowProjectsRefresh);
+
     const subscribe = runtime.events?.subscribe;
     if (typeof subscribe === "function") {
       const keepSubscription = (subscription: Promise<() => void>) => {
@@ -364,16 +380,6 @@ export function useEgregoreSessionChatPane(options: {
         }).catch(() => {});
       };
       keepSubscription(subscribe<SessionRefreshPayload>("sessions_changed", handleSessionRefresh));
-      keepSubscription(subscribe<SessionProjectPayload>("projects_changed", (payload) => {
-        if (disposed || !ownsVisit(capturedVisitEpoch) ||
-            payload?.session_project_set !== true || payload.session_id !== sessionId) return;
-        // A pre-event request can settle before this repaint or the new read.
-        // Retire its generation and any already rendered Run proof now.
-        projectEpochRef.current += 1;
-        operatorProjectRef.current = null;
-        setRosterRead(null);
-        syncFromSessionList();
-      }));
     }
 
     return () => {
@@ -382,6 +388,7 @@ export function useEgregoreSessionChatPane(options: {
         LENS_SESSIONS_REFRESH_EVENT,
         onWindowSessionsRefresh,
       );
+      window.removeEventListener(LENS_PROJECTS_REFRESH_EVENT, onWindowProjectsRefresh);
       subscriptions.forEach((unsubscribe) => unsubscribe());
     };
   }, [agentId, ownsVisit, runtime, sessionId, setInFlightState]);

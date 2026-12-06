@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, expect, it, vi } from "vitest";
 import type { LayoutPort, SessionMeta } from "@/ports";
 import { LensRuntimeProvider, createTestRuntime, type LensRuntimeContract } from "@/runtime";
+import { useGlobalAguiBridge } from "@/stores/session/sessions/runtime/useGlobalAguiBridge";
 import { useSessionStore as useSessionSliceStore } from "@/stores/session/store/sessionStore";
 import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
@@ -71,7 +72,7 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-it("binds a real secondary native Run to its own session and project, not the selected main project", async () => {
+it("binds secondary native Run to its own current project across a global AG-UI reassignment", async () => {
   const main = session("native-main", "main-project");
   const bound = session("native-bound", "bound-project");
   useSessionSliceStore.setState({
@@ -79,15 +80,28 @@ it("binds a real secondary native Run to its own session and project, not the se
     sessions: { [main.id]: { id: main.id, meta: main } } as never,
   });
   const admitRoster = deferred<{ sessions: SessionMeta[] }>();
+  const oldRoster = deferred<{ sessions: SessionMeta[] }>();
+  const reassignedRoster = deferred<{ sessions: SessionMeta[] }>();
+  const list = vi.fn()
+    .mockReturnValueOnce(admitRoster.promise)
+    .mockReturnValueOnce(oldRoster.promise)
+    .mockReturnValueOnce(reassignedRoster.promise);
   const findBoundFolder = deferred<ReturnType<typeof folder>>();
-  const get = vi.fn((projectId: string) => projectId === bound.project_id
-    ? findBoundFolder.promise
-    : Promise.resolve(folder(main.project_id!, "/different-main-folder")));
+  const findReassignedFolder = deferred<ReturnType<typeof folder>>();
+  const get = vi.fn((projectId: string) => {
+    if (projectId === bound.project_id) return findBoundFolder.promise;
+    if (projectId === "reassigned-project") return findReassignedFolder.promise;
+    return Promise.resolve(folder(main.project_id!, "/different-main-folder"));
+  });
   const approve = vi.fn();
   const stage = vi.fn();
   const prepare = vi.fn();
+  let deliverGlobalFrame!: (payload: string) => void;
   vi.stubGlobal("lensElectron", {
-    on: () => () => {},
+    on: (channel: string, listener: typeof deliverGlobalFrame) => {
+      if (channel === "agui") deliverGlobalFrame = listener;
+      return () => {};
+    },
     terminalApproveRun: approve, terminalStageRun: stage, terminalPrepareSessionShell: prepare,
   });
   if (!globalThis.ResizeObserver) vi.stubGlobal("ResizeObserver", class {
@@ -98,7 +112,7 @@ it("binds a real secondary native Run to its own session and project, not the se
   const runtime = createTestRuntime({
     projects: { get } as unknown as LensRuntimeContract["projects"],
     sessions: {
-      list: () => admitRoster.promise,
+      list,
       getPactStream: async () => ({
         schema: "pact.stream.v1",
         session_id: bound.id,
@@ -124,6 +138,7 @@ it("binds a real secondary native Run to its own session and project, not the se
   let layout!: LayoutPort;
   let paneId = "";
   function Capture() {
+    useGlobalAguiBridge();
     layout = useLayoutPort();
     const surface = layout.state.surfaces[paneId];
     const mainSurface = layout.state.surfaces[layout.state.regions.main.activeSurfaceId!];
@@ -170,6 +185,28 @@ it("binds a real secondary native Run to its own session and project, not the se
   expect(prepare).not.toHaveBeenCalled();
   expect(approve).not.toHaveBeenCalled();
   expect(stage).not.toHaveBeenCalled();
+
+  // Feed the same out-of-band CUSTOM frames as the backend. Do not directly
+  // dispatch the DOM refresh or invoke a fake `projects_changed` subscriber.
+  const emitChange = (name: string, value: Record<string, unknown>) =>
+    deliverGlobalFrame(`data: ${JSON.stringify({ type: "CUSTOM", name, value })}\n\n`);
+  act(() => emitChange("sessions_changed", { id: bound.id }));
+  expect(list).toHaveBeenCalledTimes(2);
+  act(() => emitChange("projects_changed", {
+    session_id: bound.id, project_id: "reassigned-project", session_project_set: true,
+  }));
+  expect(list).toHaveBeenCalledTimes(3);
+  expect(screen.queryByRole("button", { name: "Run" })).toBeNull();
+  await act(async () => oldRoster.resolve({ sessions: [session(bound.id, "retired-project")] }));
+  expect(screen.queryByRole("button", { name: "Run" })).toBeNull();
+  expect(get).not.toHaveBeenCalledWith("retired-project");
+  await act(async () => reassignedRoster.resolve({ sessions: [session(bound.id, "reassigned-project")] }));
+  const reassignedRun = await screen.findByRole<HTMLButtonElement>("button", { name: "Run" });
+  await waitFor(() => expect(get).toHaveBeenCalledWith("reassigned-project"));
+  expect(reassignedRun.disabled).toBe(true);
+  await act(async () => findReassignedFolder.resolve(folder("reassigned-project", "/new-bound-folder")));
+  await waitFor(() => expect(reassignedRun.disabled).toBe(false));
+  expect(prepare).not.toHaveBeenCalled();
 
   // Seed a successful native preparation without simulating trusted Run.
   const mainId = layout.state.regions.main.activeSurfaceId!;

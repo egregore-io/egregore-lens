@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   LensRuntimeProvider,
   createTestRuntime,
@@ -9,6 +9,7 @@ import {
 } from "@/runtime";
 import { useEgregoreSessionChatPane } from "./useEgregoreSessionChatPane";
 import { RUNTIME_AGENT_TURN_REFRESH_EVENT } from "@/stores/session/sessions/runtime/turnStatusEvents";
+import { useGlobalAguiBridge } from "@/stores/session/sessions/runtime/useGlobalAguiBridge";
 import {
   ingestControlRequest,
   ingestControlResolved,
@@ -38,7 +39,8 @@ vi.mock("@/stores/session/sessions/runtime/stream", async (importOriginal) => {
   };
 });
 
-vi.mock("@/runtime/agui/channels", () => ({
+vi.mock("@/runtime/agui/channels", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/runtime/agui/channels")>(),
   listenSessionAguiChannel,
 }));
 
@@ -48,6 +50,7 @@ beforeEach(() => {
   loadSessionEventChatMessages.mockClear();
   loadSessionEventChatMessages.mockResolvedValue([]);
 });
+afterEach(() => vi.unstubAllGlobals());
 
 function aguiFrame(events: readonly Record<string, unknown>[]): string {
   return events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join("");
@@ -136,21 +139,22 @@ describe("useEgregoreSessionChatPane", () => {
       .mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
       .mockReturnValueOnce(preReassignment.promise)
       .mockReturnValueOnce(reassigned.promise);
-    type ProjectEvent = (payload: { session_id: string; session_project_set: boolean }) => void;
-    let onProjectEvent!: ProjectEvent;
-    const runtime = createTestRuntime({
-      sessions: { list } as unknown as LensRuntimeContract["sessions"],
-      events: {
-        ...createTestRuntime().events,
-        subscribe: vi.fn(async (name: string, listener: unknown) => {
-          if (name === "projects_changed") onProjectEvent = listener as ProjectEvent;
-          return () => {};
-        }),
+    let deliverGlobalFrame!: (payload: string) => void;
+    vi.stubGlobal("lensElectron", {
+      on: (channel: string, listener: typeof deliverGlobalFrame) => {
+        if (channel === "agui") deliverGlobalFrame = listener;
+        return () => {};
       },
     });
-    const wrapper = ({ children }: { children: ReactNode }) => (
-      <LensRuntimeProvider runtime={runtime}>{children}</LensRuntimeProvider>
-    );
+    const emitChange = (name: string, value: Record<string, unknown>) =>
+      deliverGlobalFrame(aguiFrame([{ type: "CUSTOM", name, value }]));
+    const runtime = createTestRuntime({
+      sessions: { list } as unknown as LensRuntimeContract["sessions"],
+    });
+    const wrapper = ({ children }: { children: ReactNode }) => {
+      useGlobalAguiBridge();
+      return <LensRuntimeProvider runtime={runtime}>{children}</LensRuntimeProvider>;
+    };
     const { result, rerender } = renderHook(
       ({ sessionId }) => useEgregoreSessionChatPane({
         binding: {
@@ -184,15 +188,18 @@ describe("useEgregoreSessionChatPane", () => {
     expect(result.current.core.identity.projectId).toBeNull();
     expect(result.current.core.lifecycle.inFlight).toBe(false);
 
-    act(() => onProjectEvent({ session_id: "bound-before", session_project_set: true }));
+    act(() => {
+      emitChange("projects_changed", { session_id: "bound-before", project_id: "elsewhere", session_project_set: true });
+      emitChange("projects_changed", { session_id: "bound-after", project_id: "unrelated-operation" });
+    });
     expect(list).toHaveBeenCalledTimes(2);
-    act(() => window.dispatchEvent(new CustomEvent("lens:sessions-refresh", { detail: { id: "bound-after" } })));
+    act(() => emitChange("sessions_changed", { id: "bound-after" }));
     expect(list).toHaveBeenCalledTimes(3);
     const oldProof = result.current.core.identity.operatorSession;
     if (oldProof?.kind !== "native") throw new Error("Expected native project proof");
     expect(oldProof.projectIsCurrent?.()).toBe(true);
     act(() => {
-      onProjectEvent({ session_id: "bound-after", session_project_set: true });
+      emitChange("projects_changed", { session_id: "bound-after", project_id: "reassigned-project", session_project_set: true });
       expect(oldProof.projectIsCurrent?.()).toBe(false);
     });
     expect(list).toHaveBeenCalledTimes(4);

@@ -36,7 +36,7 @@ const fixture = vi.hoisted(() => {
     prepareDeliveryBatch: vi.fn(),
     recordBatchReceipt: vi.fn(),
   };
-  const target = {
+  const target: CommentDeliveryTarget = {
     linkId: "link-a",
     label: "Trisha",
     state: "online",

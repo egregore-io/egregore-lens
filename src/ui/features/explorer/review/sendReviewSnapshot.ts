@@ -156,7 +156,7 @@ export async function sendReviewSnapshot(attempt: DeliveryAttempt & {
   /** An existing stored note must keep the caller's pre-capture audience. */
   audienceProof?: ReadonlyMap<string, ReviewMarkAudienceProof>;
 }): Promise<BatchResult> {
-  const { path, items, port, delivery, target, prepare, prepareEntry, audienceProof, requireCurrent } = attempt;
+  const { path, items, port, target, prepare, prepareEntry, audienceProof, requireCurrent } = attempt;
   const prepareBatch = port.prepareDeliveryBatch;
   if (!prepareBatch || !port.recordBatchReceipt) throw new Error("Marked-page delivery is unavailable.");
   if (!items.length) throw new Error("No unsent comments are visible on the document.");

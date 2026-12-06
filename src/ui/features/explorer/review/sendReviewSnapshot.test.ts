@@ -150,11 +150,22 @@ describe("send marked document review", () => {
     const addRecipient = vi.fn();
     const listRecipients = vi.fn();
     let liveActive = ["recipient-a"];
-    const admitForDelivery = vi.fn(async (_id, _recipients, checks) => {
-      if (JSON.stringify(checks.expectedMembership.active) !== JSON.stringify(liveActive)) {
+    const admitForDelivery = vi.fn<DeliveringCommentsPort["admitForDelivery"]>(async (entryId, _recipients, checks) => {
+      if (JSON.stringify(checks?.expectedMembership?.active) !== JSON.stringify(liveActive)) {
         throw new Error("thread recipient membership changed");
       }
-      return { recipients: [{ snapshotId: "snap1", recipient: linked.recipient }] };
+      return {
+        entryId,
+        entryAlias: "TH-1#1",
+        replayed: false,
+        recipients: [{
+          snapshotId: "snap1",
+          recipient: linked.recipient,
+          label: linked.label,
+          deliveryState: null,
+          message: "",
+        }],
+      };
     });
     const prepare = vi.fn(async () => {
       liveActive = [];

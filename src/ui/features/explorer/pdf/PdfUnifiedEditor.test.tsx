@@ -607,7 +607,7 @@ describe("T-652 Slice 3 — Unified PDF Editor mounted suite", () => {
     });
     const routeFor = (...targets: CommentDeliveryTarget[]): CommentDelivery => ({
       targets, projectManagerLinkId: null, assigneeLinkId: null, unavailableReason: null,
-      send: vi.fn(async () => ({ status: "accepted", providerId: "lens.nexus", messageId: "message-a" })),
+      send: vi.fn(async () => ({ status: "accepted" as const, providerId: "lens.nexus", messageId: "message-a" })),
     });
     const ownerState = (path: string, delivery: CommentDelivery, target: CommentDeliveryTarget | null): StandaloneFileAgent => ({
       path, delivery, target, saving: false, selectOwner: vi.fn(),

@@ -685,6 +685,9 @@ export type ChatProfileAddOnCapability = {
    * A warning must be safe to show to the user. */
   presentation?: {
     label?: string;
+    /** Override the chip's display only, without claiming active effort or
+     * changing the actual model-option selection. Null suppresses the label. */
+    effortLabel?: string | null;
     title: string;
     readOnly: boolean;
     catalogWarning?: string;

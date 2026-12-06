@@ -647,8 +647,8 @@ function buildAgentBriefContract({
       ...(member?.role ? { role: member.role } : {}),
       // v23 A-163 / A-166 (One home per fact): current model/effort and
       // project/folder live in the composer, not duplicated in the Brief hero.
-      ...(liveFacts.model.pendingSwitch
-        ? { meta: [{ label: "Switch", value: liveFacts.model.pendingSwitch }] }
+      ...(liveFacts.model.switchFailure
+        ? { meta: [{ label: "Switch", value: liveFacts.model.switchFailure }] }
         : {}),
       provenance: {
         id: harness,
@@ -738,8 +738,8 @@ function buildAgentBriefContract({
         id: "profile",
         title: "Profile",
         rows: [
-          ...(liveFacts.model.pendingSwitch
-            ? [{ label: "Model switch", value: liveFacts.model.pendingSwitch }]
+          ...(liveFacts.model.switchFailure
+            ? [{ label: "Model switch", value: liveFacts.model.switchFailure }]
             : []),
           { label: "Role", value: member?.role ?? "unassigned" },
           {

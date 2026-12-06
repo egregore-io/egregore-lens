@@ -1490,10 +1490,12 @@ function ModelChip({
   const presentation = profile.available ? profile.presentation : undefined;
   const modelOptions = profile.available ? profile.modelOptions : undefined;
   const reasoningControl = modelOptions?.controls.find((control) => control.role === "reasoning");
-  // T3-style: the chip names the current effort after the model.
-  const effortWord = reasoningControl?.current
-    ? reasoningControl.choices.find((choice) => choice.id === reasoningControl.current)?.label
-    : undefined;
+  // The model chip may show the picked effort before a native result; the
+  // option control still describes the actual model's effective selection.
+  const effortWord = presentation?.effortLabel !== undefined ? presentation.effortLabel
+    : reasoningControl?.current
+      ? reasoningControl.choices.find((choice) => choice.id === reasoningControl.current)?.label
+      : undefined;
   const listModelGroups =
     profile.available && typeof profile.listModelGroups === "function"
       ? profile.listModelGroups

@@ -786,7 +786,11 @@ export function createNexusSessionModelProfile(options: {
   const julyCatalog = options.snapshot.catalog;
   const julyCatalogCurrent = Boolean(julyCatalog && catalogRuntimeCurrent(julyCatalog.runtimeId, options.runtimeSnapshot));
   const nativeRequest = options.snapshot.nativeSwitch;
+  const nativeInFlight = nativeRequest?.status === "sending" || nativeRequest?.status === "pending";
   const nativeBusy = nativeRequest && !nativeSwitchSettled(nativeRequest.status);
+  const nativeChoiceLabel = nativeRequest &&
+    (nativeRequest.modelLabel ?? catalog?.displayModels.find(value => value.id === nativeRequest.modelId)?.label ?? nativeRequest.modelId);
+  const chosenEffortLabel = nativeRequest?.effort ? formatEffortLabel(nativeRequest.effort) : null;
   const nativeSelectable = Boolean(options.configureNative && catalogCurrent && catalog?.choices.length);
   const julySelectable = Boolean(julyCatalogCurrent && julyCatalog?.availability === "selectable");
   const readOnly = Boolean(nativeBusy) || (!julySelectable && !nativeSelectable);
@@ -794,14 +798,16 @@ export function createNexusSessionModelProfile(options: {
   const catalogError = options.snapshot.catalogError;
   // Only the local validation diagnostic has known safe contents. Transport
   // errors can include URLs, credentials or whole response bodies.
-  const catalogWarning = catalogError === undefined
-    ? nativeRequest?.status === "unknown" ? "Model switch outcome is unknown. Check the agent terminal; it was not retried."
-      : nativeRequest?.status === "rejected" ? "The agent rejected this model change. Choose another model."
-        : nativeRequest?.status === "not-sent" ? "Model change not sent. Reopen the model list to try again."
-          : undefined
+  const switchWarning = nativeRequest?.status === "unknown"
+    ? `The outcome of the change to ${nativeChoiceLabel} is unknown. Check the agent terminal. It was not retried.`
+    : nativeRequest?.status === "rejected" ? `The agent rejected the change to ${nativeChoiceLabel}. Choose another model.`
+      : nativeRequest?.status === "not-sent" ? `The change to ${nativeChoiceLabel} was not sent. Reopen the model list to try again.`
+        : undefined;
+  const catalogWarning = switchWarning ?? (catalogError === undefined || nativeInFlight
+    ? undefined
     : catalogError === INVALID_SESSION_MODEL_CATALOG
       ? "The session returned an invalid model catalog."
-      : "The session model catalog request failed.";
+      : "The session model catalog request failed.");
   const binding = options.runtimeSnapshot?.report.binding;
   const boundCatalog = julyCatalog && binding?.runtimeId === julyCatalog.runtimeId
     && binding.agentId === julyCatalog.agentId && catalogRuntimeCurrent(julyCatalog.runtimeId, options.runtimeSnapshot)
@@ -839,27 +845,16 @@ export function createNexusSessionModelProfile(options: {
     : !effort && catalog?.backend === "headed" && catalog.reported?.effort
       && catalog.reported.modelId === activeId ? catalog.reported.effort : undefined;
   if (headedEffort) currentTitle += ` Effort is ${formatEffortLabel(headedEffort)}.`;
-  if (nativeRequest) {
-    const choiceLabel = catalog?.displayModels.find(value => value.id === nativeRequest.modelId)?.label ?? nativeRequest.modelId;
-    currentTitle += nativeRequest.status === "unknown" ? " Model switch outcome is unknown; check the agent terminal."
-      : nativeRequest.status === "rejected" ? ` The agent rejected the change to ${choiceLabel}.`
-      : nativeRequest.status === "not-sent" ? ` The change to ${choiceLabel} was not sent. Reopen the model list to try again.`
-      : nativeRequest.wait === "waiting_for_turn" ? ` Switches to ${choiceLabel} after this turn.`
-      : nativeRequest.wait === "waiting_for_composer" ? ` Switches to ${choiceLabel} when the composer is ready.`
-      : nativeRequest.wait === "waiting_for_native_proof" ? ` Waiting for agent status before switching to ${choiceLabel}.`
-      : ` Waiting for the agent to confirm ${choiceLabel}.`;
-  }
-  const nativeChoiceLabel = nativeRequest && (catalog?.displayModels.find(value => value.id === nativeRequest.modelId)?.label ?? nativeRequest.modelId);
-  const nativeStatusLabel = nativeRequest?.status === "unknown" ? "Model change unconfirmed"
-    : nativeRequest?.status === "rejected" ? "Model change rejected"
-    : nativeRequest?.status === "not-sent" ? "Model change not sent"
-    : nativeRequest?.wait === "waiting_for_turn" ? "Switches after this turn"
-    : nativeRequest?.wait === "waiting_for_composer" ? "Waiting for terminal"
-    : nativeRequest?.wait === "waiting_for_native_proof" ? "Waiting for agent status"
-    : nativeRequest ? `Switching to ${nativeChoiceLabel}…` : undefined;
-  const selectedTitle = desiredLabel ? `Selected ${desiredLabel} for the next turn. ` : "";
+  const nativeStatusLabel = nativeRequest?.status === "unknown" ? `${nativeChoiceLabel} · Unconfirmed`
+    : nativeRequest?.status === "rejected" ? `${nativeChoiceLabel} · Rejected`
+      : nativeRequest?.status === "not-sent" ? `${nativeChoiceLabel} · Not sent`
+        : nativeChoiceLabel;
+  const selectedNative = [nativeChoiceLabel, chosenEffortLabel].filter(Boolean).join(" · ");
+  const selectedTitle = selectedNative ? `Selected ${selectedNative}. `
+    : desiredLabel ? `Selected ${desiredLabel} for the next turn. ` : "";
   let actionTitle: string;
   if (catalogWarning) actionTitle = catalogWarning;
+  else if (nativeInFlight) actionTitle = "";
   else if (!catalog && !julyCatalog) actionTitle = "Awaiting the session model catalog.";
   else if (readOnly) actionTitle = unhealthyReason ?? catalog?.readOnlyReason ?? "Model selection is read-only in Lens.";
   else actionTitle = currentLabel || desired ? "Click to switch model." : "Click to pick one.";
@@ -875,11 +870,12 @@ export function createNexusSessionModelProfile(options: {
   return {
     presentation: {
       label: nativeStatusLabel ?? desiredLabel ?? currentLabel ?? undefined,
-      title: `${selectedTitle}${currentTitle} ${actionTitle}`,
+      ...(nativeRequest && !nativeRequest.configId ? { effortLabel: chosenEffortLabel } : {}),
+      title: `${selectedTitle}${currentTitle}${actionTitle ? ` ${actionTitle}` : ""}`,
       readOnly,
       ...(catalogWarning && { catalogWarning }),
       ...(readOnly && {
-        readOnlyReason: nativeBusy ? "Wait for the model change to finish."
+        readOnlyReason: nativeBusy ? "Model selection is read-only in Lens."
           : unhealthyReason ?? catalog?.readOnlyReason ?? "Model selection is read-only in Lens.",
       }),
     },
@@ -888,7 +884,7 @@ export function createNexusSessionModelProfile(options: {
         catalog,
         modelId: configured?.id ?? activeId ?? null,
         observedEffort: headedMatch?.effort ?? undefined,
-        busyReason: nativeBusy ? "Wait for the model change to finish." : undefined,
+        busyReason: nativeBusy ? "Model options are read-only in Lens." : undefined,
         isRuntimeCurrent: () => catalogRuntimeCurrent(catalog.runtimeId, readRuntimeSnapshot()),
         configureNative: options.configureNative,
         configureOption: options.configureOption,

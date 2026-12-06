@@ -102,6 +102,8 @@ export type NexusTerminalCommandReceipt = Readonly<{
 
 export type NativeModelSwitchRequest = Readonly<{
   id: number; runtimeId: string; revision: number; modelId: string; configId?: string; effort?: string;
+  /** Display-only label from the accepted offer, retained across rereads. */
+  modelLabel?: string;
   wait?: import("./acpModelCatalog").NativeSwitchWait;
   nativeSendObserved?: true;
   nativeRequestId?: number; nativeBindingId?: string; offerBindingId?: string; afterNativeRequestId: number;
@@ -273,12 +275,14 @@ export class NexusSessionModelState {
   beginNativeSwitch(binding: SessionModelBinding, choice: NativeChoice, effort?: string): NativeModelSwitchRequest | null {
     const snapshot = this.getSnapshot(binding);
     const catalog = snapshot.acpCatalog;
+    const offered = choice.offerKey && catalog?.choices.find(value => value.id === choice.id && value.offerKey === choice.offerKey);
     if (!catalog || (snapshot.nativeSwitch && !nativeSwitchSettled(snapshot.nativeSwitch.status))
-      || !choice.offerKey || !catalog.choices.some(value => value.id === choice.id && value.offerKey === choice.offerKey)
+      || !offered
       || (effort !== undefined && !choice.efforts?.includes(effort))) return null;
     const request: NativeModelSwitchRequest = {
       id: ++this.nativeSwitchSequence, runtimeId: catalog.runtimeId, revision: catalog.revision,
-      modelId: choice.id, ...(catalog.nativeBindingId ? { offerBindingId: catalog.nativeBindingId } : {}), ...(choice.configId ? { configId: choice.configId } : {}), ...(effort ? { effort } : {}),
+      modelId: choice.id, modelLabel: offered.label,
+      ...(catalog.nativeBindingId ? { offerBindingId: catalog.nativeBindingId } : {}), ...(choice.configId ? { configId: choice.configId } : {}), ...(effort ? { effort } : {}),
       afterNativeRequestId: Math.max(0, ...switchObservations(catalog).map(fact => fact.requestId ?? 0)),
       observedAfter: Math.max(-Infinity, ...switchObservations(catalog).map(fact => fact.observedAt)),
       status: "sending",

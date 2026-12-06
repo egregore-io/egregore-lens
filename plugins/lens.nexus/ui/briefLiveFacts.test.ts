@@ -96,7 +96,7 @@ function makePermission(overrides: Partial<LaneHookRequest> = {}): LaneHookReque
 }
 
 describe("briefLiveFacts parity with composer", () => {
-  it("matches composer reported model, reasoning effort, pending switch, and rejected switch", () => {
+  it("keeps Brief on reported model and effort and only shows switch failures", () => {
     const binding = {
       gateway: "http://nexus",
       agentId: MEMBER.agentId!,
@@ -154,7 +154,7 @@ describe("briefLiveFacts parity with composer", () => {
     expect(briefModel.effortLabel).toBe("Low");
     expect(briefModel.sourceLabel).toBe("response");
     expect(briefModel.displayModel).toBe("A · response · Low");
-    expect(briefModel.pendingSwitch).toBeNull();
+    expect(briefModel.switchFailure).toBeNull();
 
     // Pending native switch
     const choice = modelStore.getSnapshot(binding).acpCatalog!.choices[1]!;
@@ -167,8 +167,10 @@ describe("briefLiveFacts parity with composer", () => {
       modelSnapshot: modelStore.getSnapshot(binding),
       connected: true,
     });
-    expect(switchingProfile.presentation?.label).toBe("Switching to B…");
-    expect(switchingFact.pendingSwitch).toBe("Switching to B…");
+    expect(switchingProfile.presentation?.label).toBe("B");
+    expect(switchingProfile.activeModel?.provider).toBe("m/a");
+    expect(switchingFact.switchFailure).toBeNull();
+    expect(switchingFact.displayModel).toBe("A · response · Low");
 
     // Rejected native switch
     modelStore.settleNativeSwitch(binding, req.id, "rejected");
@@ -180,8 +182,8 @@ describe("briefLiveFacts parity with composer", () => {
       modelSnapshot: modelStore.getSnapshot(binding),
       connected: true,
     });
-    expect(rejectedProfile.presentation?.label).toBe("Model change rejected");
-    expect(rejectedFact.pendingSwitch).toBe("Switch rejected: B");
+    expect(rejectedProfile.presentation?.label).toBe("B · Rejected");
+    expect(rejectedFact.switchFailure).toBe("Switch rejected: B");
 
     const notSent = modelStore.beginNativeSwitch(binding, choice)!;
     modelStore.settleNativeSwitch(binding, notSent.id, "not-sent");
@@ -192,8 +194,8 @@ describe("briefLiveFacts parity with composer", () => {
       modelSnapshot: modelStore.getSnapshot(binding),
       connected: true,
     });
-    expect(profile().presentation?.label).toBe("Model change not sent");
-    expect(notSentFact.pendingSwitch).toBe("Model change not sent");
+    expect(profile().presentation?.label).toBe("B · Not sent");
+    expect(notSentFact.switchFailure).toBe("Switch not sent: B");
   });
 
   it("matches composer headed model effort and configured-only fallback", () => {

@@ -87,9 +87,10 @@ switch choices even when selectors are advertised. Its read-only chip explains
 on hover that model switching is disabled until verified for that agent.
 
 If a catalog fetch fails transiently, the chip stays read-only with a
-warning until another catalog fetch succeeds. Pending native changes show
-“Switching to …”; an uncertain change shows “Model change unconfirmed” with
-a safe warning available on hover and keyboard focus. Neither claims success.
+warning until another catalog fetch succeeds. An in-flight native choice
+shows the selected model and effort without a status label. An uncertain
+change shows the attempted model as “Unconfirmed,” with a safe warning on
+hover and keyboard focus. Neither claims success.
 
 ### Installed Gateway v1
 
@@ -241,16 +242,18 @@ Legacy replies without this correlation remain unconfirmed. When the direct
 receipt arrives, Lens immediately reconciles matching terminal evidence
 already retained in the current catalog; no extra read is required.
 
-An owned queued request marked `waiting_for_turn` shows “Switches after this
-turn.” `waiting_for_native_proof` and the legacy `waiting_for_idle` say
-“Waiting for agent status,” and `waiting_for_composer` says “Waiting for
-terminal.” The active model remains separately visible. An owned terminal
+The picker shows the chosen model and explicit effort without any queued or
+waiting copy. In-flight choices stay locked against duplicate dispatch. The
+chosen values are presentation only. Actual reported model and usage remain
+separate, and Brief shows no in-flight switch status. An owned terminal
 `notSent` fact, or an owned legacy `rejected` fact with
-`model_command_not_sent`, is “Model change not sent” and allows the operator
-to reopen the catalog. If a sent step was already observed for this request,
+`model_command_not_sent`, shows “Not sent” beside the attempted model and
+preserves its chosen effort. The operator can reopen the catalog to make an
+explicit new choice. If a sent step was already observed for this request,
 an unsent later step is unconfirmed, not proof that the whole change had no
 effect. Only a correlated refusal proved by a native/provider producer shows
-“Model change rejected.” Untyped failures are not blamed on the agent.
+“Rejected” beside the attempted model. Untyped failures are not blamed on the
+agent.
 
 ACP configured-state confirmation comes only from that setter's own native
 `configOptions` response: a unique model selector whose actual config ID,

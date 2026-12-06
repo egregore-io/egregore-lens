@@ -71,7 +71,7 @@ export interface BriefModelFact {
   modelLabel: string | null;
   sourceLabel: string | null;
   effortLabel: string | null;
-  pendingSwitch: string | null;
+  switchFailure: string | null;
   historical: boolean;
 }
 
@@ -81,7 +81,7 @@ const EMPTY_MODEL_FACT: BriefModelFact = {
   modelLabel: null,
   sourceLabel: null,
   effortLabel: null,
-  pendingSwitch: null,
+  switchFailure: null,
   historical: false,
 };
 
@@ -207,7 +207,7 @@ export function resolveBriefModelFact({
     }
   }
 
-  let pendingSwitch: string | null = null;
+  let switchFailure: string | null = null;
   const nativeSwitch = modelSnapshot?.nativeSwitch;
   if (
     currentCatalog &&
@@ -215,32 +215,14 @@ export function resolveBriefModelFact({
     (!runtime?.runtimeId || nativeSwitch.runtimeId === runtime.runtimeId)
   ) {
     const targetLabel =
-      currentCatalog.displayModels.find((entry) => entry.id === nativeSwitch.modelId)?.label ??
+      nativeSwitch.modelLabel ?? currentCatalog.displayModels.find((entry) => entry.id === nativeSwitch.modelId)?.label ??
       nativeSwitch.modelId;
-    if (nativeSwitch.status === "sending" || nativeSwitch.status === "pending") {
-      pendingSwitch = nativeSwitch.wait === "waiting_for_turn" ? "Switches after this turn"
-        : nativeSwitch.wait === "waiting_for_composer" ? "Waiting for terminal"
-        : nativeSwitch.wait === "waiting_for_native_proof" ? "Waiting for agent status"
-        : `Switching to ${targetLabel}…`;
-    } else if (nativeSwitch.status === "unknown") {
-      pendingSwitch = "Model change unconfirmed";
+    if (nativeSwitch.status === "unknown") {
+      switchFailure = `Switch unconfirmed: ${targetLabel}`;
     } else if (nativeSwitch.status === "rejected") {
-      pendingSwitch = `Switch rejected: ${targetLabel}`;
+      switchFailure = `Switch rejected: ${targetLabel}`;
     } else if (nativeSwitch.status === "not-sent") {
-      pendingSwitch = "Model change not sent";
-    }
-  } else if (modelSnapshot?.desired && isLivePresence(member.presence)) {
-    const desired = modelSnapshot.desired;
-    const julyCatalog = modelSnapshot.catalog;
-    const matchesRuntime =
-      !julyCatalog || !runtime?.runtimeId || julyCatalog.runtimeId === runtime.runtimeId;
-    if (matchesRuntime) {
-      const desiredLabel =
-        julyCatalog && desired.catalogRevision === julyCatalog.catalogRevision
-          ? (julyCatalog.models?.find((entry) => entry.id === desired.modelId)?.displayName ??
-            desired.modelId)
-          : desired.modelId;
-      pendingSwitch = `Next turn: ${desiredLabel}`;
+      switchFailure = `Switch not sent: ${targetLabel}`;
     }
   }
 
@@ -256,7 +238,7 @@ export function resolveBriefModelFact({
     modelLabel,
     sourceLabel,
     effortLabel,
-    pendingSwitch,
+    switchFailure,
     historical,
   };
 }
@@ -651,7 +633,7 @@ export function resolveBriefLiveFacts({
   const liveStatusRows: SessionBriefDetailRow[] = [
     { label: "Model", value: model.displayModel ?? "not reported", mono: true },
     ...(model.effortLabel ? [{ label: "Reasoning effort", value: model.effortLabel }] : []),
-    ...(model.pendingSwitch ? [{ label: "Model switch", value: model.pendingSwitch }] : []),
+    ...(model.switchFailure ? [{ label: "Model switch", value: model.switchFailure }] : []),
     ...(queueLabel ? [{ label: "Queue", value: queueLabel }] : []),
     ...(waitingRequestsLabel ? [{ label: "Waiting on you", value: waitingRequestsLabel }] : []),
     ...(compactionLabel ? [{ label: "Compaction", value: compactionLabel }] : []),

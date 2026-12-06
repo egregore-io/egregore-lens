@@ -675,7 +675,7 @@ describe("AgentBrief", () => {
     );
   });
 
-  it("projects live sessionModelSnapshot effort and switch status into hero, Session, and Details", async () => {
+  it("does not expose in-flight model switches in Brief, but reports proven failures", async () => {
     const { ui, invoke, emit } = await fakeUi({ runtimeStream: true });
     const authority = { agentId: "a_hugo", sessionId: "s_hugo" };
     render(<AgentBrief ui={ui} name="hugo" authority={authority} gatewayUrl="http://nexus" />);
@@ -708,7 +708,7 @@ describe("AgentBrief", () => {
       ui.sessionModels.replaceCatalog(binding, acpPayload);
     });
 
-    // v23 A-163: model & reasoning live in the composer, while live switch status still projects to hero, Session, and Details.
+    // v23 A-163: model and effort live in the composer, not the Brief hero.
     expect(screen.queryByText("A · response · Low")).toBeNull();
 
     const choice = ui.sessionModels.getSnapshot(binding).acpCatalog!.choices[1]!;
@@ -716,12 +716,15 @@ describe("AgentBrief", () => {
     act(() => {
       reqId = ui.sessionModels.beginNativeSwitch(binding, choice)!.id;
     });
-    expect(await screen.findByText("Switching to B…")).toBeTruthy();
+    expect(screen.queryByText(/Switching to B|Model switch|Switches after|Waiting for agent status/i)).toBeNull();
+    fireEvent.click(screen.getByRole("tab", { name: "Session" }));
+    expect(screen.queryByText("Model switch")).toBeNull();
+    fireEvent.click(screen.getByRole("tab", { name: "Details" }));
+    expect(screen.queryByText("Model switch")).toBeNull();
 
     act(() => {
       ui.sessionModels.settleNativeSwitch(binding, reqId, "rejected");
     });
-    expect(await screen.findByText("Switch rejected: B")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("tab", { name: "Session" }));
     expect(screen.getByText("Live status")).toBeTruthy();
@@ -730,7 +733,7 @@ describe("AgentBrief", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Details" }));
     const profileCard = screen.getByText("Profile").closest(".lens-brief-profile") as HTMLElement;
     expect(within(profileCard).queryByText("Reasoning")).toBeNull();
-    expect(within(profileCard).getByText("Switch rejected: B")).toBeTruthy();
+    expect(await within(profileCard).findByText("Switch rejected: B")).toBeTruthy();
     ui.dispose();
   });
 

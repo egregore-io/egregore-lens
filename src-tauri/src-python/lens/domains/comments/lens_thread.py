@@ -83,21 +83,23 @@ def commands(discussion_id: str, home: Path) -> dict[str, str]:
 
 def encode_message(discussion_id: str, subject_type: str, seq: int, content: str,
                    *, speaker: str | None = None, home: Path | None = None,
-                   location: dict[str, object] | None = None) -> str:
+                   location: dict[str, object] | None = None,
+                   include_reply: bool = False) -> str:
     """A message carries the least it can: the entry and a one-line pointer.
 
     Everything else (the anchor, quote and block of a file comment, the earlier
     entries, the reply command) comes from ``history`` on demand. With ``home``
     every message names that one history command, so an agent without the Lens
-    skill can always find its way; the first message also names the reply
-    command, so it can answer straight away.
+    skill can always find its way; the first message (or the first message a
+    newly mentioned recipient sees on this thread, ``include_reply=True``) also
+    names the reply command, so it can answer straight away.
     """
     payload: dict[str, object] = {"id": discussion_id, "type": subject_type, "seq": seq, "content": content}
     if location:
         payload["at"] = pointer(location)
     if home is not None:
         lines = commands(discussion_id, home)
-        if seq == 0:
+        if seq == 0 or include_reply:
             payload["reply"] = lines["reply"]
         payload["history"] = lines["history"]
     message = {

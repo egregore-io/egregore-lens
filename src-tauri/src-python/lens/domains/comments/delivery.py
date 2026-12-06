@@ -36,6 +36,7 @@ from lens.schemas import (
     CommentDirectRecipient,
     CommentEntryAdmitArgs,
     CommentEntryAdmitResult,
+    CommentEntryRecipient,
     CommentEntryResetDeliveryArgs,
     CommentEntryResetDeliveryResult,
     CommentFileOwnerEndpoint,
@@ -152,7 +153,52 @@ def _file_owner_admission(
     ), recipient
 
 
-def _entry_envelope(conn: Any, thread: CommentThread, number: int, content: str) -> str:
+def _recipient_previously_accepted_on_thread(
+    conn: Any,
+    thread_id: str,
+    current_entry_id: str,
+    snapshot: CommentEntryRecipient,
+) -> bool:
+    """True when this recipient already received an accepted comment on this thread (T-979)."""
+    recipient = snapshot.recipient
+    row = conn.execute(
+        """
+        SELECT 1
+        FROM comment_entries e
+        JOIN comment_entry_recipients s ON s.entry_id = e.id
+        JOIN comment_entry_receipts r ON r.entry_recipient_id = s.id
+        WHERE e.thread_id = ?
+          AND e.id <> ?
+          AND r.state = 'accepted_by_bus'
+          AND (
+            (s.project_id = ? AND s.kind = ? AND s.source = ? AND s.target_id = ?)
+            OR (? IS NOT NULL AND s.source = ? AND s.agent_id = ?)
+          )
+        LIMIT 1
+        """,
+        (
+            thread_id,
+            current_entry_id,
+            recipient.project_id,
+            recipient.kind,
+            recipient.source,
+            recipient.target_id,
+            snapshot.agent_id,
+            recipient.source,
+            snapshot.agent_id,
+        ),
+    ).fetchone()
+    return row is not None
+
+
+def _entry_envelope(
+    conn: Any,
+    thread: CommentThread,
+    number: int,
+    content: str,
+    *,
+    include_reply: bool = False,
+) -> str:
     location = None
     if thread.subject_kind in ("file", "file_mark"):
         # A file comment is named by its thread alone, and says what it points at.
@@ -166,6 +212,7 @@ def _entry_envelope(conn: Any, thread: CommentThread, number: int, content: str)
     return encode_message(
         discussion, thread.subject_kind, number - 1, content,
         home=appspace.LENS_DATA_HOME, location=location,
+        include_reply=include_reply,
     )
 
 
@@ -302,20 +349,35 @@ async def comment_entry_admit_impl(body: CommentEntryAdmitArgs, app_handle: "App
             "SELECT number, body FROM comment_entries WHERE id = ?", (args.entry_id,)
         ).fetchone()
         snapshots = threads._snapshots(conn, [args.entry_id])[args.entry_id]
+        message_by_snapshot: dict[str, str] = {}
         if standalone is None:
-            message = _entry_envelope(conn, thread, number, content)
+            for snapshot in snapshots:
+                first_for_recipient = (
+                    number == 1
+                    or not _recipient_previously_accepted_on_thread(conn, thread.id, args.entry_id, snapshot)
+                )
+                message_by_snapshot[snapshot.id] = _entry_envelope(
+                    conn, thread, number, content, include_reply=first_for_recipient,
+                )
         else:
             (snapshot,) = snapshots
             if replayed:
-                message = require_file_owner_envelope(conn, snapshot.id)
+                message_by_snapshot[snapshot.id] = require_file_owner_envelope(conn, snapshot.id)
             else:
                 # Capture before returning either an individual dispatch or a
                 # candidate for batching. The anchor can move after this commit.
-                message = _entry_envelope(conn, thread, number, content)
+                first_for_recipient = (
+                    number == 1
+                    or not _recipient_previously_accepted_on_thread(conn, thread.id, args.entry_id, snapshot)
+                )
+                message = _entry_envelope(
+                    conn, thread, number, content, include_reply=first_for_recipient,
+                )
                 conn.execute(
                     "INSERT INTO comment_file_owner_envelopes (entry_recipient_id, message_body) VALUES (?, ?)",
                     (snapshot.id, message),
                 )
+                message_by_snapshot[snapshot.id] = message
         # Unified durable dispatch-claim authority (T-660):
         # 1) Never hand out a standalone lens-comment:<snapshotId> dispatch grant
         #    for a comment already claimed by a distinct batch key.
@@ -387,7 +449,7 @@ async def comment_entry_admit_impl(body: CommentEntryAdmitArgs, app_handle: "App
                 recipient=snapshot.recipient,
                 label=snapshot.label,
                 delivery_state=snapshot.delivery.state if snapshot.delivery else None,
-                message=message,
+                message=message_by_snapshot[snapshot.id],
             )
             for snapshot in snapshots
         ]

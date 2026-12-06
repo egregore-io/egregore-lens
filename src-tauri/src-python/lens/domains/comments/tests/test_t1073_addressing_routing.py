@@ -369,3 +369,158 @@ def test_direct_recipients_admit_on_projectless_task_and_accept_reply(store: dic
     entries = run(comment_entries_list_impl(CommentEntriesListArgs(thread_id=thread.id), handle)).entries
     assert len(entries) == 2
     assert entries[-1].body == "Needs your sign-off on scope"
+
+
+def test_first_mention_on_later_comment_carries_reply_command_then_stays_short(
+    store: dict[str, Any],  # noqa: F811
+) -> None:
+    """T-979: when an agent is first mentioned on comment #2 (seq=1), its delivery
+    carries the thread's reply + history commands; already-notified recipients and
+    subsequent comments to that agent stay short (omit reply).
+    """
+    import json
+
+    from lens.domains.comments.delivery import (
+        comment_entry_admit_impl,
+        comment_receipt_record_impl,
+    )
+    from lens.domains.comments.threads import (
+        comment_entry_append_impl,
+        comment_recipient_add_impl,
+        comment_thread_open_impl,
+    )
+    from lens.domains.projects.service import link_project_runtime_impl
+    from lens.schemas import (
+        CommentEntryAdmitArgs,
+        CommentEntryAdmitRecipient,
+        CommentEntryAppendArgs,
+        CommentReceiptArgs,
+        CommentRecipientInput,
+        CommentThreadOpenArgs,
+        LinkProjectRuntimeArgs,
+    )
+
+    handle = _FakeHandle()
+    project_id, task_id, _ = _seed_project_and_task(store)
+    bob_link = run(
+        link_project_runtime_impl(
+            LinkProjectRuntimeArgs(
+                project_id=project_id,
+                kind="nexus-agent",
+                source="http://127.0.0.1:4100",
+                target_id="a_bob",
+                metadata={"label": "Bob"},
+            ),
+            handle,
+        )
+    )
+    assert bob_link is not None
+    thread = run(
+        comment_thread_open_impl(
+            CommentThreadOpenArgs(subject={"kind": "task", "v": 1, "taskId": task_id}),
+            handle,
+        )
+    )
+    neon_row = run(
+        comment_recipient_add_impl(
+            thread.id,
+            CommentRecipientInput(
+                project_id=project_id,
+                kind="nexus-agent",
+                source="http://127.0.0.1:4100",
+                target_id="a_neon_old",
+            ),
+            handle,
+        )
+    )
+
+    # Comment #1 (seq=0) goes to neon only -> carries reply + history.
+    e1 = run(comment_entry_append_impl(CommentEntryAppendArgs(thread_id=thread.id, body="Initial note"), handle))
+    adm1 = run(
+        comment_entry_admit_impl(
+            CommentEntryAdmitArgs(
+                entry_id=e1.id,
+                recipients=[CommentEntryAdmitRecipient(thread_recipient_id=neon_row.id, label="neon")],
+            ),
+            handle,
+        )
+    )
+    p1_neon = json.loads(adm1.recipients[0].message)["payload"]
+    assert p1_neon["seq"] == 0
+    assert "reply" in p1_neon and "reply " in p1_neon["reply"]
+    assert "history" in p1_neon
+    run(
+        comment_receipt_record_impl(
+            CommentReceiptArgs(
+                entry_recipient_id=adm1.recipients[0].snapshot_id,
+                state="accepted_by_bus",
+                provider_id="lens.nexus",
+                message_id="m_1",
+            ),
+            handle,
+        )
+    )
+
+    # Comment #2 (seq=1) mentions Bob for the first time alongside neon.
+    bob_row = run(
+        comment_recipient_add_impl(
+            thread.id,
+            CommentRecipientInput(
+                project_id=project_id,
+                kind="nexus-agent",
+                source="http://127.0.0.1:4100",
+                target_id="a_bob",
+            ),
+            handle,
+        )
+    )
+    e2 = run(comment_entry_append_impl(CommentEntryAppendArgs(thread_id=thread.id, body="Looping in @Bob"), handle))
+    adm2 = run(
+        comment_entry_admit_impl(
+            CommentEntryAdmitArgs(
+                entry_id=e2.id,
+                recipients=[
+                    CommentEntryAdmitRecipient(thread_recipient_id=neon_row.id, label="neon"),
+                    CommentEntryAdmitRecipient(thread_recipient_id=bob_row.id, label="Bob"),
+                ],
+            ),
+            handle,
+        )
+    )
+    by_label = {r.label: json.loads(r.message)["payload"] for r in adm2.recipients}
+    # Neon already received comment #1 -> short envelope (no reply command).
+    assert by_label["neon"]["seq"] == 1
+    assert "reply" not in by_label["neon"]
+    assert "history" in by_label["neon"]
+    # Bob is first mentioned on comment #2 -> receives reply + history + id.
+    assert by_label["Bob"]["seq"] == 1
+    assert "reply" in by_label["Bob"] and f"reply {thread.subject_ref}/{thread.ref}" in by_label["Bob"]["reply"]
+    assert "history" in by_label["Bob"]
+
+    # Record accepted receipt for Bob on comment #2; comment #3 to Bob stays short.
+    bob_snap2 = next(r for r in adm2.recipients if r.label == "Bob")
+    run(
+        comment_receipt_record_impl(
+            CommentReceiptArgs(
+                entry_recipient_id=bob_snap2.snapshot_id,
+                state="accepted_by_bus",
+                provider_id="lens.nexus",
+                message_id="m_2_bob",
+            ),
+            handle,
+        )
+    )
+    e3 = run(comment_entry_append_impl(CommentEntryAppendArgs(thread_id=thread.id, body="Follow-up"), handle))
+    adm3 = run(
+        comment_entry_admit_impl(
+            CommentEntryAdmitArgs(
+                entry_id=e3.id,
+                recipients=[CommentEntryAdmitRecipient(thread_recipient_id=bob_row.id, label="Bob")],
+            ),
+            handle,
+        )
+    )
+    p3_bob = json.loads(adm3.recipients[0].message)["payload"]
+    assert p3_bob["seq"] == 2
+    assert "reply" not in p3_bob
+    assert "history" in p3_bob

@@ -1,0 +1,160 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ReviewNote } from "@/ui/features/explorer/review/reviewTypes";
+import { MockupCanvas, mockupLayoutWidth, type MockupCanvasProps } from "./MockupCanvas";
+
+type Report = Parameters<Parameters<NonNullable<NonNullable<Window["lensElectron"]>["onMockupReport"]>>[0]>[0];
+let listener: ((report: Report) => void) | null;
+let mockupPick: ReturnType<typeof vi.fn>;
+
+beforeEach(() => {
+  listener = null;
+  mockupPick = vi.fn(async () => true);
+  window.lensElectron = {
+    mockupPick,
+    onMockupReport: (callback: (report: Report) => void) => {
+      listener = callback;
+      return () => {
+        listener = null;
+      };
+    },
+  } as unknown as NonNullable<Window["lensElectron"]>;
+});
+
+afterEach(() => {
+  cleanup();
+  delete (window as { lensElectron?: unknown }).lensElectron;
+});
+
+const note: ReviewNote = {
+  id: "n1",
+  number: 1,
+  version: 1,
+  anchor: { page: 1, x: 0.1, y: 0.5, width: 0.2, height: 0.1, key: "element:0" },
+  entries: [],
+  resolved: false,
+  state: "unsent",
+};
+
+function props(over: Partial<MockupCanvasProps> = {}): MockupCanvasProps {
+  return {
+    tool: "note",
+    zoom: 1,
+    version: 1,
+    canEditText: true,
+    notes: [],
+    activeNoteId: null,
+    draftAnchor: null,
+    onAnchor: vi.fn(),
+    onOpenNote: vi.fn(),
+    jumpTo: null,
+    onPageCount: vi.fn(),
+    pendingEdits: [],
+    onTextEdit: vi.fn(),
+    card: null,
+    path: "/work/mockups/a.html",
+    name: "a",
+    url: "https://lens-mockups.invalid/t/a.html",
+    partition: "lens-mockups",
+    texts: { "element:0": "Quiet hours" },
+    ...over,
+  };
+}
+
+/** The guest is ready: Lens arms the picker for that webview. */
+function guestReady(id = 7) {
+  const view = screen.getByTestId("mockups-webview") as HTMLElement & Record<string, unknown>;
+  view.getWebContentsId = () => id;
+  view.setZoomFactor = vi.fn();
+  act(() => {
+    view.dispatchEvent(new Event("dom-ready"));
+  });
+  return view;
+}
+
+const pick = (over: Partial<Report> = {}) =>
+  act(() =>
+    listener?.({
+      webContentsId: 7,
+      type: "pick",
+      key: "element:0",
+      label: "h1",
+      quote: "Quiet hours",
+      rect: { x: 0.1, y: 0.2, width: 0.3, height: 0.05 },
+      ...over,
+    } as Report),
+  );
+
+describe("MockupCanvas (C47 N1)", () => {
+  it("arms picking on its own webview once the guest is ready", () => {
+    render(<MockupCanvas {...props()} />);
+    guestReady();
+    expect(mockupPick).toHaveBeenCalledWith({ webContentsId: 7, picking: true });
+  });
+
+  it("anchors a note on the picked element", () => {
+    const p = props();
+    render(<MockupCanvas {...p} />);
+    guestReady();
+    pick();
+    expect(p.onAnchor).toHaveBeenCalledWith({
+      page: 1,
+      x: 0.1,
+      y: 0.2,
+      width: 0.3,
+      height: 0.05,
+      key: "element:0",
+      quote: "Quiet hours",
+    });
+  });
+
+  it("ignores reports from another mock-up", () => {
+    const p = props();
+    render(<MockupCanvas {...p} />);
+    guestReady();
+    pick({ webContentsId: 8 } as Partial<Report>);
+    expect(p.onAnchor).not.toHaveBeenCalled();
+  });
+
+  it("shows the whole page: the artboard takes the reported height", () => {
+    render(<MockupCanvas {...props({ zoom: 1.5 })} />);
+    guestReady();
+    act(() => listener?.({ webContentsId: 7, type: "size", width: 752, height: 2000 }));
+    const board = screen.getByTestId("mockups-webview").parentElement!;
+    expect(board.style.height).toBe("3000px");
+    expect(board.getAttribute("data-review-page")).toBe("1");
+    expect((board.querySelector(".mockups-marks") as HTMLElement).style.width).toBe("1128px");
+  });
+
+  it("opens the text run under the pointer with Edit text, not a note", () => {
+    const p = props({ tool: "edit" });
+    render(<MockupCanvas {...p} />);
+    guestReady();
+    pick();
+    expect(p.onAnchor).not.toHaveBeenCalled();
+    expect(screen.getByDisplayValue("Quiet hours")).toBeTruthy();
+  });
+
+  it("does not edit an element that is not a text run", () => {
+    const p = props({ tool: "edit" });
+    render(<MockupCanvas {...p} />);
+    guestReady();
+    pick({ key: "element:4" } as Partial<Report>);
+    expect(screen.queryByDisplayValue("Quiet hours")).toBeNull();
+    expect(p.onAnchor).not.toHaveBeenCalled();
+  });
+
+  it("puts a numbered pin on each note and opens it on click", () => {
+    const p = props({ notes: [note] });
+    render(<MockupCanvas {...p} />);
+    fireEvent.click(screen.getByRole("button", { name: "Note 1" }));
+    expect(p.onOpenNote).toHaveBeenCalledWith("n1");
+  });
+});
+
+it("lays the mock-up out between phone and desktop widths", () => {
+  expect(mockupLayoutWidth(200)).toBe(320);
+  expect(mockupLayoutWidth(800)).toBe(752);
+  expect(mockupLayoutWidth(4000)).toBe(1280);
+});

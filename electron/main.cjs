@@ -441,8 +441,8 @@ ipcMain.handle("lens:mockup-open", async (event, input) => {
   return { token, url, partition: mockups.partitionName, scripts: mockups.host.scripts };
 });
 
-// T-332: element picking in a mock-up guest this window hosts. Picks come back as
-// lens:mockup-picked {webContentsId, key, label, quote, rect}.
+// T-332: arm a mock-up guest this window hosts. Reports come back as lens:mockup-report
+// {webContentsId, type: "size", width, height} and, while picking, {..., type: "pick", key, label, quote, rect}.
 ipcMain.handle("lens:mockup-pick", (event, input) => {
   assertWorkbenchMainFrame(event, "pick in a mock-up");
   const guest = webContents.fromId(Number(input?.webContentsId));
@@ -450,8 +450,8 @@ ipcMain.handle("lens:mockup-pick", (event, input) => {
     throw new Error("That view is not a mock-up in this window.");
   }
   const sender = event.sender;
-  return mockupPicking.set(guest, input?.enabled === true, (pick) => {
-    if (!sender.isDestroyed()) sender.send("lens:mockup-picked", { webContentsId: guest.id, ...pick });
+  return mockupPicking.set(guest, input?.picking === true, (report) => {
+    if (!sender.isDestroyed()) sender.send("lens:mockup-report", { webContentsId: guest.id, ...report });
   });
 });
 

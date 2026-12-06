@@ -1,17 +1,43 @@
-// T-332 (C47 N1): element picking in a mock-up. Lens's script runs in an isolated world of the guest,
-// so it works with the mock-up's own scripts off and the page cannot see or call it. It outlines the
-// element under the pointer and, on click, reports the element's review key (the same child-index
-// path the HTML review capture uses), a label, a short quote and its rect as page fractions.
-// Reports leave through the console with a per-page nonce the page cannot read.
+// T-332 (C47 N1a): element picking in a mock-up. Lens's script runs in an isolated world of the guest,
+// so it works with the mock-up's own scripts off and the page cannot see or call it. While armed it
+// reports the document's size, so the pane can show the whole page and place pins over it. While
+// picking it outlines the element under the pointer and, on click, reports the element's review key
+// (the same child-index path the HTML review capture uses), a label, a short quote and its rect as
+// page fractions. Reports leave through the console with a per-page nonce the page cannot read.
 
 const PICKER_WORLD = 1003;
 
 // Runs in the guest's isolated world. Keep it self-contained.
-function mockupPicker(nonce, enabled) {
+function mockupPicker(nonce, picking) {
   const state = (globalThis.__lensMockupPicker ||= {});
   if (state.cleanup) state.cleanup();
   state.cleanup = null;
-  if (!enabled) return true;
+  const report = (value) => console.debug(nonce + JSON.stringify(value));
+  const pageHeight = () =>
+    Math.max(1, document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0);
+  let lastSize = "";
+  let frame = 0;
+  const sendSize = () => {
+    frame = 0;
+    const size = { type: "size", width: Math.max(1, document.documentElement.clientWidth), height: pageHeight() };
+    const text = size.width + "x" + size.height;
+    if (text === lastSize) return;
+    lastSize = text;
+    report(size);
+  };
+  const resized = new ResizeObserver(() => {
+    if (!frame) frame = requestAnimationFrame(sendSize);
+  });
+  resized.observe(document.documentElement);
+  if (document.body) resized.observe(document.body);
+  sendSize();
+  if (!picking) {
+    state.cleanup = () => {
+      resized.disconnect();
+      if (frame) cancelAnimationFrame(frame);
+    };
+    return true;
+  }
   const keyOf = (node) => {
     const parts = [];
     for (let n = node; n && n !== document.body; n = n.parentNode) {
@@ -65,8 +91,9 @@ function mockupPicker(nonce, enabled) {
     if (!key) return;
     const r = el.getBoundingClientRect();
     const w = Math.max(1, document.documentElement.clientWidth);
-    const h = Math.max(1, document.documentElement.scrollHeight, document.body.scrollHeight);
-    const report = {
+    const h = pageHeight();
+    report({
+      type: "pick",
       key,
       label: labelOf(el),
       quote: (el.innerText || el.textContent || "").trim().replace(/\s+/g, " ").slice(0, 280),
@@ -76,8 +103,7 @@ function mockupPicker(nonce, enabled) {
         width: Math.min(1, r.width / w),
         height: Math.min(1, r.height / h),
       },
-    };
-    console.debug(nonce + JSON.stringify(report));
+    });
   };
   const onLeave = () => {
     outline.style.display = "none";
@@ -86,6 +112,8 @@ function mockupPicker(nonce, enabled) {
   document.addEventListener("click", onClick, true);
   document.addEventListener("mouseleave", onLeave, true);
   state.cleanup = () => {
+    resized.disconnect();
+    if (frame) cancelAnimationFrame(frame);
     document.removeEventListener("mousemove", onMove, true);
     document.removeEventListener("click", onClick, true);
     document.removeEventListener("mouseleave", onLeave, true);
@@ -94,14 +122,22 @@ function mockupPicker(nonce, enabled) {
   return true;
 }
 
-// Only well-formed reports reach the renderer.
-function parsePick(text) {
+// Only well-formed reports reach the renderer: {type: "size", width, height} in CSS pixels, or
+// {type: "pick", key, label, quote, rect}.
+function parseReport(text) {
   let value;
   try {
     value = JSON.parse(text);
   } catch {
     return null;
   }
+  if (value && value.type === "size") {
+    const pixels = (n) => Number.isInteger(n) && n >= 1 && n <= 1_000_000;
+    return pixels(value.width) && pixels(value.height)
+      ? { type: "size", width: value.width, height: value.height }
+      : null;
+  }
+  if (!value || value.type !== "pick") return null;
   const fraction = (n) => typeof n === "number" && Number.isFinite(n) && n >= 0 && n <= 1;
   if (
     !value ||
@@ -116,7 +152,7 @@ function parsePick(text) {
   )
     return null;
   const { x, y, width, height } = value.rect;
-  return { key: value.key, label: value.label, quote: value.quote, rect: { x, y, width, height } };
+  return { type: "pick", key: value.key, label: value.label, quote: value.quote, rect: { x, y, width, height } };
 }
 
 function consoleText(levelOrDetails, maybeMessage) {
@@ -124,43 +160,41 @@ function consoleText(levelOrDetails, maybeMessage) {
   return (levelOrDetails && typeof levelOrDetails.message === "string" && levelOrDetails.message) || "";
 }
 
-// Per guest: turn picking on or off, re-arming after each load while on.
+// Per guest: arm the size reports and turn picking on or off, re-arming after each load.
 function createMockupPicking({ randomNonce }) {
   const guests = new Map();
 
   function arm(guest, entry) {
     return guest
       .executeJavaScriptInIsolatedWorld(PICKER_WORLD, [
-        { code: `(${mockupPicker.toString()})(${JSON.stringify(entry.nonce)}, ${entry.enabled})` },
+        { code: `(${mockupPicker.toString()})(${JSON.stringify(entry.nonce)}, ${entry.picking})` },
       ])
       .catch(() => false);
   }
 
-  function set(guest, enabled, onPick) {
+  function set(guest, picking, onReport) {
     let entry = guests.get(guest.id);
     if (!entry) {
-      entry = { nonce: "lens-pick:" + randomNonce() + ":", enabled: false, onPick };
+      entry = { nonce: "lens-pick:" + randomNonce() + ":", picking: false, onReport };
       // One parameter: Electron 37 puts the message on the event; older builds pass it after.
       const onConsole = function (event) {
         const text = typeof event?.message === "string" ? event.message : consoleText(arguments[1], arguments[2]);
-        if (!entry.enabled || !text.startsWith(entry.nonce)) return;
-        const pick = parsePick(text.slice(entry.nonce.length));
-        if (pick) entry.onPick(pick);
+        if (!text.startsWith(entry.nonce)) return;
+        const report = parseReport(text.slice(entry.nonce.length));
+        if (report && (report.type === "size" || entry.picking)) entry.onReport(report);
       };
-      const onLoad = () => {
-        if (entry.enabled) void arm(guest, entry);
-      };
+      const onLoad = () => void arm(guest, entry);
       guest.on("console-message", onConsole);
       guest.on("did-finish-load", onLoad);
       guest.once("destroyed", () => guests.delete(guest.id));
       guests.set(guest.id, entry);
     }
-    entry.enabled = enabled;
-    entry.onPick = onPick;
+    entry.picking = picking;
+    entry.onReport = onReport;
     return arm(guest, entry);
   }
 
   return { set, size: () => guests.size };
 }
 
-module.exports = { PICKER_WORLD, mockupPicker, parsePick, createMockupPicking };
+module.exports = { PICKER_WORLD, mockupPicker, parseReport, createMockupPicking };

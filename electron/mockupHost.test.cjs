@@ -70,8 +70,13 @@ if (!process.versions.electron) {
         // Element picking: an isolated-world script outlines and reports the clicked element by its
         // review key, with the page's own scripts still off.
         const picks = [];
+        const sizes = [];
         const picking = createMockupPicking({ randomNonce: () => "n1" });
-        assert.equal(await picking.set(win.webContents, true, (pick) => picks.push(pick)), true);
+        const onReport = (report) => (report.type === "pick" ? picks : sizes).push(report);
+        assert.equal(await picking.set(win.webContents, false, onReport), true);
+        for (let i = 0; i < 20 && !sizes.length; i += 1) await wait(50);
+        assert.ok(sizes.length >= 1 && sizes[0].width > 0 && sizes[0].height > 0, "the page reports its size");
+        assert.equal(await picking.set(win.webContents, true, onReport), true);
         const box = await win.webContents.executeJavaScriptInIsolatedWorld(1003, [
           { code: "(() => { const r = document.querySelector('h1').getBoundingClientRect(); return {x: r.left + 5, y: r.top + 5}; })()" },
         ]);
@@ -86,12 +91,17 @@ if (!process.versions.electron) {
           { code: "document.body.querySelectorAll('div').length" },
         ]);
         assert.equal(outlines, 0, "the outline stays outside <body>");
-        await picking.set(win.webContents, false, () => {});
+        const before = picks.length;
+        await picking.set(win.webContents, false, onReport);
+        for (const type of ["mouseDown", "mouseUp"])
+          win.webContents.sendInputEvent({ type, x: Math.round(box.x), y: Math.round(box.y), button: "left", clickCount: 1 });
+        await wait(300);
+        assert.equal(picks.length, before, "no picks once picking is off");
         assert.equal((await read()).title, "start", "still no page script ran");
         win.destroy();
         mockups.host.closeOwner(1);
         assert.equal(mockups.host.size(), 0);
-        console.log("PASS mock-up host: styles load, no scripts, no navigation, no network, element picking");
+        console.log("PASS mock-up host: styles load, no scripts, no navigation, no network, size reports, element picking");
       } finally {
         await rm(base, { recursive: true, force: true });
       }

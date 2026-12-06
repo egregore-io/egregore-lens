@@ -55,12 +55,14 @@ declare global {
         token: string; url: string; partition: string; scripts: boolean;
       }>;
       mockupClose?(token: string): Promise<void>;
-      /** T-332: outline and pick elements in a mock-up webview this window hosts. */
-      mockupPick?(input: {webContentsId: number; enabled: boolean}): Promise<boolean>;
-      onMockupPicked?(callback: (pick: {
-        webContentsId: number; key: string; label: string; quote: string;
-        rect: {x: number; y: number; width: number; height: number};
-      }) => void): () => void;
+      /** T-332: arm a mock-up webview this window hosts: size reports always, element picks while picking. */
+      mockupPick?(input: {webContentsId: number; picking: boolean}): Promise<boolean>;
+      onMockupReport?(callback: (report:
+        | {webContentsId: number; type: "size"; width: number; height: number}
+        | {
+            webContentsId: number; type: "pick"; key: string; label: string; quote: string;
+            rect: {x: number; y: number; width: number; height: number};
+          }) => void): () => void;
       exportSlidesPdf?(input: {
         html: string;
         defaultFileName?: string;

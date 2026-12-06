@@ -10,45 +10,71 @@
   background: var(--lens-bg-primary);
 }
 
-.mockups-canvas {
+.mockups-review {
+  min-height: 0;
+}
+
+.mockups-stage {
   position: relative;
-  display: grid;
+  height: 100%;
   min-width: 0;
   min-height: 0;
-  overflow: hidden;
-  padding: var(--lens-space-4) var(--lens-space-4) calc(var(--lens-space-8) * 2);
+}
+
+/* The canvas scrolls; the mock-up is shown at its full page height, so the page never scrolls. */
+.mockups-canvas {
+  position: relative;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--lens-space-6) var(--lens-space-6) calc(var(--lens-space-8) * 2);
   background-color: var(--lens-bg-secondary);
   background-image: radial-gradient(var(--lens-border-default) 1px, transparent 1px);
   background-size: 16px 16px;
 }
 
 .mockups-artboard {
-  display: grid;
-  min-width: 0;
-  min-height: 0;
-  overflow: hidden;
-  border: 1px solid var(--lens-border-default);
+  position: relative;
+  margin: 0 auto;
+  overflow: visible;
   border-radius: var(--lens-radius-lg);
+  outline: 1px solid var(--lens-border-default);
   box-shadow: var(--lens-shadow-elevated);
+  background: var(--lens-bg-primary);
 }
 
 .mockups-webview {
+  display: flex;
   width: 100%;
   height: 100%;
-  min-height: 0;
   border: 0;
+  border-radius: inherit;
+  overflow: hidden;
+}
+
+/* Pins and marks lie over the page; only the pins take clicks, so the picker sees the rest. */
+.mockups-marks {
+  position: absolute;
+  inset: 0 auto 0 0;
+  pointer-events: none;
+}
+
+.mockups-marks .review-page-pin:not(.review-pin-draft) {
+  pointer-events: auto;
 }
 
 .mockups-empty {
   align-self: center;
   justify-self: center;
-  margin: 0;
+  margin: auto;
+  padding: var(--lens-space-6);
   color: var(--lens-text-muted);
   font-size: var(--lens-text-sm);
   text-align: center;
 }
 
-/* Canvas controls sit bottom left; the bottom-right corner stays free. */
+/* The sandbox badge sits bottom left; the bottom-right corner stays free. */
 .mockups-dock {
   position: absolute;
   left: var(--lens-space-3);
@@ -70,30 +96,6 @@
   color: var(--lens-text-secondary);
   font-size: var(--lens-text-xs);
   box-shadow: var(--lens-shadow-elevated);
-}
-
-.mockups-island button {
-  display: inline-grid;
-  place-items: center;
-  width: 26px;
-  height: 26px;
-  border: 0;
-  border-radius: var(--lens-radius-md);
-  background: transparent;
-  color: var(--lens-text-muted);
-  cursor: pointer;
-}
-
-.mockups-island button:hover,
-.mockups-island button[aria-pressed="true"] {
-  background: var(--lens-bg-hover);
-  color: var(--lens-text-primary);
-}
-
-.mockups-zoom {
-  min-width: 40px;
-  font-family: var(--lens-font-code);
-  text-align: center;
 }
 
 .mockups-sandboxed {

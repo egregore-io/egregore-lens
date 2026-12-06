@@ -61,14 +61,21 @@ Enforcement: `electron/mockupHostCore.test.cjs` (node:test) and `electron/mockup
 
 ## Notes, versions, approval (N)
 
-- **N1. Element notes** use the review layer's element key, rect and quote (`comments.review.note`).
-  There is no second note store.
-- **N1a. Picking.** `lens:mockup-pick {webContentsId, enabled}` arms Lens's picker in an isolated
+- **N1. Element notes** use the file review's store and layer: `comments.review` (open, content,
+  note, keep, remove, edit) and `ReviewLayer`, hosted by `MockupReviewHost` as `FileReviewHost` hosts
+  Files. There is no second note store. A note carries the element key, rect and quote; a text
+  edit saves a new version, as in Files. Only the canvas differs: `MockupCanvas` shows the shown
+  version live (served from memory, H4) at its full page height, so the canvas scrolls rather than
+  the page, and pins and marks sit over it in page fractions.
+- **N1a. Picking.** `lens:mockup-pick {webContentsId, picking}` arms Lens's script in an isolated
   world of a mock-up guest that this window hosts (`electron/mockupPicker.cjs`). The page can't see
-  or call it, and it works with scripts off. It outlines the element under the pointer (the outline
-  sits outside `<body>`, so no key shifts). On click it reports `{key, label, quote, rect}` as
-  `lens:mockup-picked`. The key is the review capture's child-index path (`element:0.3.1`). Reports
-  carry a per-page nonce the page can't read, and malformed ones are dropped (`parsePick`).
+  or call it, and it works with scripts off. Once armed it reports the page size
+  (`{type: "size", width, height}`). While picking it outlines the element under the pointer (the
+  outline sits outside `<body>`, so no key shifts) and on click reports
+  `{type: "pick", key, label, quote, rect}`. Both arrive as `lens:mockup-report`. The key is the
+  review capture's child-index path (`element:0.3.1`). Reports carry a per-page nonce the page
+  can't read, and malformed ones are dropped (`parseReport`). Note picks an element for a note;
+  Edit text opens the element's text run, if the capture has one.
 - **N2. Sending** uses T-1035's shared batch contract (`sendReviewSnapshot`, `reviewSnapshotItems`)
   with a delivery target from the T-1034 owner path, or the note's stored project link. There is
   no custom message path and no owner store. Capture references are same-machine only, and an
@@ -78,8 +85,12 @@ Enforcement: `electron/mockupHostCore.test.cjs` (node:test) and `electron/mockup
 
 Enforcement (P): `src/ui/workbench/surfaces/__tests__/mockupsPane.test.ts` (a native kind with one pane
 per region, not in New pane, not in the default layout), `mockupOpenRequests.test.ts`, and
-`MockupsSurface.test.tsx` (served on its own partition, no address in the pane's text, released on
-close).
+`MockupsSurface.test.tsx` (no address in the pane's text). Enforcement (N1): `MockupReviewHost.test.tsx`
+(the shown version served from memory on the partition, a pick saved as a review note with key,
+quote and rect, Send off and saying why, released on close), `MockupCanvas.test.tsx`, and the
+picker's tests (`electron/mockupPicker.test.cjs`, and the Electron run in `mockupHost.test.cjs`).
 
-Stages: H and P1–P3 are built and tested. The frame header items (P4) wait on Earl's call between
-header items and floating islands. N is in build.
+Stages: H, P1–P3 and N1 are built and tested. Until N2 lands, Send is off and the rail says notes
+are saved but not sent. The frame header items (P4) wait on Earl's call between header items and
+floating islands; until then the review layer's own toolbar carries Note, Edit text, zoom and
+versions. N2 and N3 are next.

@@ -218,11 +218,16 @@ export function resolveBriefModelFact({
       currentCatalog.displayModels.find((entry) => entry.id === nativeSwitch.modelId)?.label ??
       nativeSwitch.modelId;
     if (nativeSwitch.status === "sending" || nativeSwitch.status === "pending") {
-      pendingSwitch = `Switching to ${targetLabel}…`;
+      pendingSwitch = nativeSwitch.wait === "waiting_for_turn" ? "Switches after this turn"
+        : nativeSwitch.wait === "waiting_for_composer" ? "Waiting for terminal"
+        : nativeSwitch.wait === "waiting_for_native_proof" ? "Waiting for agent status"
+        : `Switching to ${targetLabel}…`;
     } else if (nativeSwitch.status === "unknown") {
       pendingSwitch = "Model change unconfirmed";
     } else if (nativeSwitch.status === "rejected") {
       pendingSwitch = `Switch rejected: ${targetLabel}`;
+    } else if (nativeSwitch.status === "not-sent") {
+      pendingSwitch = "Model change not sent";
     }
   } else if (modelSnapshot?.desired && isLivePresence(member.presence)) {
     const desired = modelSnapshot.desired;

@@ -18,9 +18,13 @@ export type NativeModelObservation = {
   effort?: string;
   choiceId?: string;
 };
-export type NativeSwitchFact = { modelId: string; observedAt: number; requestedModelId?: string; effort?: string; requestId?: number; bindingId?: string };
-export type NativeSwitchWait = "waiting_for_turn" | "waiting_for_composer";
-export type NativeSwitchFacts = { wait?: NativeSwitchWait; requested?: NativeSwitchFact; sent?: NativeSwitchFact; confirmed?: NativeSwitchFact; rejected?: NativeSwitchFact; unconfirmed?: NativeSwitchFact };
+export type NativeSwitchFact = {
+  modelId: string; observedAt: number; requestedModelId?: string; effort?: string; requestId?: number; bindingId?: string;
+  /** Wire producer evidence; a generic rejected slot is not a provider refusal. */
+  failure?: "not-sent" | "native-refusal";
+};
+export type NativeSwitchWait = "waiting_for_turn" | "waiting_for_native_proof" | "waiting_for_composer";
+export type NativeSwitchFacts = { wait?: NativeSwitchWait; requested?: NativeSwitchFact; sent?: NativeSwitchFact; confirmed?: NativeSwitchFact; rejected?: NativeSwitchFact; notSent?: NativeSwitchFact; unconfirmed?: NativeSwitchFact };
 
 /** A session select option beside the model, such as an ACP thought level or mode. */
 export type NativeConfigOption = {
@@ -102,11 +106,17 @@ function validReportedActive(value: unknown): boolean {
 function switchFacts(value: unknown): NativeSwitchFacts {
   const state = object(value);
   const facts: NativeSwitchFacts = {};
-  for (const slot of ["requested", "sent", "confirmed", "rejected", "unconfirmed"] as const) {
+  for (const slot of ["requested", "sent", "confirmed", "rejected", "notSent", "unconfirmed"] as const) {
     const fact = object(state?.[slot]);
     if (fact && text(fact.modelId) && Number.isSafeInteger(fact.observedAt)
       && (slot !== "confirmed" || text(fact.source))) {
+      const notSent = (slot === "notSent" || slot === "rejected") && fact.reason === "model_command_not_sent";
+      const nativeRefusal = slot === "rejected" && (
+        (fact.source === "codex.appserver.turn/start" && fact.reason === "turn_start_rejected") ||
+        (fact.source === "codex.appserver.turn_error" && fact.reason === "model_not_found")
+      );
       facts[slot] = { modelId: fact.modelId, observedAt: Number(fact.observedAt),
+        ...(notSent ? { failure: "not-sent" as const } : nativeRefusal ? { failure: "native-refusal" as const } : {}),
         ...(text(fact.requestedModelId) ? { requestedModelId: fact.requestedModelId } : {}),
         ...(typeof fact.effort === "string" ? { effort: fact.effort } : {}),
         ...(text(fact.bindingId) && fact.bindingId.length <= 256 ? { bindingId: fact.bindingId } : {}),
@@ -115,6 +125,9 @@ function switchFacts(value: unknown): NativeSwitchFacts {
   }
   if (state?.reason === "waiting_for_turn" || state?.reason === "waiting_for_composer") {
     facts.wait = state.reason;
+  } else if (state?.reason === "waiting_for_native_proof" || state?.reason === "waiting_for_idle") {
+    // Older headed daemons use this generic label even when idle is unknown.
+    facts.wait = "waiting_for_native_proof";
   }
   return facts;
 }

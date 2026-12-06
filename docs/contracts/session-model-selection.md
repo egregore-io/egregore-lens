@@ -222,12 +222,13 @@ native reasoning selector; the shared workspace effort defaults are never
 sent as a second mutation. Neither route sends a prompt, changes a saved
 Lens profile, or manufactures an atomic model-plus-prompt transaction.
 
-Results distinguish RPC `acknowledged`, native `rejected` and `unknown`.
-Only the explicit local pre-dispatch validation refusal can return
-`rejected` with null method and code `-32602`. An invocation, transport or
-malformed response cannot claim that no mutation occurred. Unknown outcomes
-are never retried automatically, and a pending/uncertain request blocks a
-duplicate choice in the same lane.
+The RPC result distinguishes `acknowledged`, `rejected`, and `unknown`, but
+its error status alone does not prove provider refusal. The explicit local
+pre-dispatch refusal (null method and code `-32602`) proves “Model change not
+sent.” Generic JSON-RPC errors (including `-32602` with a method), transport
+errors, and malformed replies remain unconfirmed unless stronger correlated
+evidence is available. Unknown outcomes are never retried automatically, and
+a pending or uncertain request blocks a duplicate choice in the same lane.
 
 The picker binds a headed request only from the mutation's own validated
 JSON-RPC result: `nativeRequest {bindingId, requestId, modelId, effort?}`.
@@ -236,10 +237,20 @@ requested/confirmed facts never establish ownership, even for the same model.
 Native confirmation must match that owned binding/request ID, requested model
 and explicit effort. A native owner change retires the old operation without
 claiming success or replaying it; reused counters on a new owner cannot match.
-Legacy replies without this correlation remain unconfirmed. A shared rejection
-without an owned request ID cannot release the duplicate-write guard. When
-the direct receipt arrives, Lens immediately reconciles matching confirmation
-or rejection already retained in the current catalog; no extra read is required.
+Legacy replies without this correlation remain unconfirmed. When the direct
+receipt arrives, Lens immediately reconciles matching terminal evidence
+already retained in the current catalog; no extra read is required.
+
+An owned queued request marked `waiting_for_turn` shows “Switches after this
+turn.” `waiting_for_native_proof` and the legacy `waiting_for_idle` say
+“Waiting for agent status,” and `waiting_for_composer` says “Waiting for
+terminal.” The active model remains separately visible. An owned terminal
+`notSent` fact, or an owned legacy `rejected` fact with
+`model_command_not_sent`, is “Model change not sent” and allows the operator
+to reopen the catalog. If a sent step was already observed for this request,
+an unsent later step is unconfirmed, not proof that the whole change had no
+effect. Only a correlated refusal proved by a native/provider producer shows
+“Model change rejected.” Untyped failures are not blamed on the agent.
 
 ACP configured-state confirmation comes only from that setter's own native
 `configOptions` response: a unique model selector whose actual config ID,
@@ -248,14 +259,15 @@ current value and offered choice match the request. It is returned as
 this caller's operation. Neither proof is accepted on rejected/unknown RPC
 results, and a direct receipt from a different captured owner is unknown. Requested/sent facts and RPC
 acknowledgement alone never confirm a switch or downgrade an already observed
-native rejection to pending or unknown, including on a late transport failure. ACP configuration is evidence
+native refusal or proven not-sent outcome, including on a late transport failure. ACP configuration is evidence
 of configured state, not of a response using that model. Model observations
 and configured-prompt apply receipts remain separate types. Late results
 cannot replace a newer runtime or retire another request. While mounted,
-confirmation shares at most twenty read-only catalog checks at one-second
-intervals per exact binding and pending request, across main/side seats and
-unmount/remount. An unmounted request pauses its schedule and retains its
-spent budget and pending operation across an ordinary pane release. Gateway,
+confirmation shares at most twenty one-second catalog checks per exact binding
+and pending request, across main/side seats and unmount/remount. An owned wait
+continues at five-second intervals through long turns, with the ordinary budget
+resuming after the wait. An unmounted request pauses its schedule and retains
+its spent budget and pending operation across an ordinary pane release. Gateway,
 agent/session, runtime and native-owner replacement retain their existing
 invalidation fences. Reconnect and model-report revision changes refresh independently.
 No confirmation read replays the mutation. Mounted exact conversations load the

@@ -103,9 +103,15 @@ export type NexusTerminalCommandReceipt = Readonly<{
 export type NativeModelSwitchRequest = Readonly<{
   id: number; runtimeId: string; revision: number; modelId: string; configId?: string; effort?: string;
   wait?: import("./acpModelCatalog").NativeSwitchWait;
+  nativeSendObserved?: true;
   nativeRequestId?: number; nativeBindingId?: string; offerBindingId?: string; afterNativeRequestId: number;
-  observedAfter: number; status: "sending" | "pending" | "unknown" | "rejected";
+  observedAfter: number; status: "sending" | "pending" | "unknown" | "not-sent" | "rejected";
 }>;
+
+/** Only a proven terminal outcome allows another explicit choice. */
+export function nativeSwitchSettled(status?: NativeModelSwitchRequest["status"]): boolean {
+  return status === "not-sent" || status === "rejected";
+}
 
 export type SessionModelSnapshot = Readonly<{
   nativeSwitch?: NativeModelSwitchRequest;
@@ -267,7 +273,7 @@ export class NexusSessionModelState {
   beginNativeSwitch(binding: SessionModelBinding, choice: NativeChoice, effort?: string): NativeModelSwitchRequest | null {
     const snapshot = this.getSnapshot(binding);
     const catalog = snapshot.acpCatalog;
-    if (!catalog || (snapshot.nativeSwitch && snapshot.nativeSwitch.status !== "rejected")
+    if (!catalog || (snapshot.nativeSwitch && !nativeSwitchSettled(snapshot.nativeSwitch.status))
       || !choice.offerKey || !catalog.choices.some(value => value.id === choice.id && value.offerKey === choice.offerKey)
       || (effort !== undefined && !choice.efforts?.includes(effort))) return null;
     const request: NativeModelSwitchRequest = {
@@ -285,7 +291,7 @@ export class NexusSessionModelState {
     const snapshot = this.getSnapshot(binding);
     const request = snapshot.nativeSwitch;
     const proof = record(value);
-    if (!request || request.id !== id || request.status === "rejected" || request.configId
+    if (!request || request.id !== id || nativeSwitchSettled(request.status) || request.configId
       || !proof || !Number.isSafeInteger(proof.requestId) || Number(proof.requestId) < 1
       || typeof proof.bindingId !== "string" || !proof.bindingId.trim() || proof.bindingId.length > 256
       || (request.offerBindingId !== undefined && proof.bindingId !== request.offerBindingId)
@@ -302,16 +308,16 @@ export class NexusSessionModelState {
     const snapshot = this.getSnapshot(binding);
     const request = snapshot.nativeSwitch;
     const proof = record(value);
-    if (!request || request.id !== id || request.status === "rejected" || !request.configId
+    if (!request || request.id !== id || nativeSwitchSettled(request.status) || !request.configId
       || !proof || proof.configId !== request.configId || proof.value !== request.modelId) return;
     const { nativeSwitch: _retired, ...current } = snapshot;
     this.commit(binding, current);
   }
 
-  settleNativeSwitch(binding: SessionModelBinding, id: number, status: "pending" | "unknown" | "rejected"): void {
+  settleNativeSwitch(binding: SessionModelBinding, id: number, status: "pending" | "unknown" | "not-sent" | "rejected"): void {
     const snapshot = this.getSnapshot(binding);
     if (snapshot.nativeSwitch?.id !== id) return;
-    if (snapshot.nativeSwitch.status === "rejected" && status !== "rejected") return;
+    if (nativeSwitchSettled(snapshot.nativeSwitch.status)) return;
     if (status === "pending" && snapshot.nativeSwitch.status !== "sending" && snapshot.nativeSwitch.status !== "pending") return;
     this.commit(binding, { ...snapshot, nativeSwitch: { ...snapshot.nativeSwitch, status } });
   }
@@ -1209,8 +1215,8 @@ function reconcileNativeSwitch(request: NativeModelSwitchRequest | undefined, ca
   if (!request || request.runtimeId !== catalog.runtimeId) return {};
   const expectedOwner = request.offerBindingId ?? request.nativeBindingId;
   if (expectedOwner && catalog.nativeBindingId && expectedOwner !== catalog.nativeBindingId) return {};
-  const pending: NativeModelSwitchRequest = { ...request, wait: undefined };
-  if (pending.status === "rejected") return { nativeSwitch: pending };
+  let pending: NativeModelSwitchRequest = { ...request, wait: undefined };
+  if (nativeSwitchSettled(pending.status)) return { nativeSwitch: pending };
   const matches = (fact: import("./acpModelCatalog").NativeSwitchFact) =>
     (fact.requestedModelId ?? fact.modelId) === pending.modelId
     && (pending.effort === undefined || fact.effort === pending.effort);
@@ -1222,9 +1228,19 @@ function reconcileNativeSwitch(request: NativeModelSwitchRequest | undefined, ca
     && fact.requestId === pending.nativeRequestId && fact.bindingId === pending.nativeBindingId;
   const confirmed = catalog.switchFacts.confirmed;
   if (confirmed && matches(confirmed) && owned(confirmed)) return {};
+  const sent = catalog.switchFacts.sent;
+  if (sent && matches(sent) && owned(sent)) pending = { ...pending, nativeSendObserved: true };
+  const notSent = [catalog.switchFacts.notSent, catalog.switchFacts.rejected].some(
+    fact => fact?.failure === "not-sent" && matches(fact) && fresh(fact) && owned(fact),
+  );
+  if (notSent) {
+    // A model-plus-effort request can have sent its model before the effort
+    // couldn't stage. In that case we cannot claim the whole request was unsent.
+    return { nativeSwitch: { ...pending, status: pending.nativeSendObserved ? "unknown" : "not-sent" } };
+  }
   const rejected = catalog.switchFacts.rejected;
   if (rejected && matches(rejected) && fresh(rejected) && owned(rejected)) {
-    return { nativeSwitch: { ...pending, status: "rejected" } };
+    return { nativeSwitch: { ...pending, status: rejected.failure === "native-refusal" ? "rejected" : "unknown" } };
   }
   const unconfirmed = catalog.switchFacts.unconfirmed;
   if (unconfirmed && matches(unconfirmed) && fresh(unconfirmed) && owned(unconfirmed)) {
@@ -1233,8 +1249,9 @@ function reconcileNativeSwitch(request: NativeModelSwitchRequest | undefined, ca
   // Shared ACP configured state is display evidence. Only the setter's own
   // native configOptions response can settle this caller's operation.
   const requested = catalog.switchFacts.requested;
-  if (requested && matches(requested) && owned(requested) && catalog.switchFacts.wait) {
-    return { nativeSwitch: { ...pending, wait: catalog.switchFacts.wait } };
+  const wait = catalog.switchFacts.wait;
+  if (requested && matches(requested) && owned(requested) && wait) {
+    return { nativeSwitch: { ...pending, wait } };
   }
   return { nativeSwitch: pending };
 }

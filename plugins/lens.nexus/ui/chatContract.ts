@@ -24,6 +24,7 @@ import { deriveNexusConversationIdentity } from "./runtime";
 export { deriveNexusConversationIdentity };
 import {
   INVALID_SESSION_MODEL_CATALOG,
+  nativeSwitchSettled,
   type DesiredSessionModelSelection,
   type SessionModelCatalog,
   type SessionModelSnapshot,
@@ -785,7 +786,7 @@ export function createNexusSessionModelProfile(options: {
   const julyCatalog = options.snapshot.catalog;
   const julyCatalogCurrent = Boolean(julyCatalog && catalogRuntimeCurrent(julyCatalog.runtimeId, options.runtimeSnapshot));
   const nativeRequest = options.snapshot.nativeSwitch;
-  const nativeBusy = nativeRequest && nativeRequest.status !== "rejected";
+  const nativeBusy = nativeRequest && !nativeSwitchSettled(nativeRequest.status);
   const nativeSelectable = Boolean(options.configureNative && catalogCurrent && catalog?.choices.length);
   const julySelectable = Boolean(julyCatalogCurrent && julyCatalog?.availability === "selectable");
   const readOnly = Boolean(nativeBusy) || (!julySelectable && !nativeSelectable);
@@ -796,7 +797,8 @@ export function createNexusSessionModelProfile(options: {
   const catalogWarning = catalogError === undefined
     ? nativeRequest?.status === "unknown" ? "Model switch outcome is unknown. Check the agent terminal; it was not retried."
       : nativeRequest?.status === "rejected" ? "The agent rejected this model change. Choose another model."
-        : undefined
+        : nativeRequest?.status === "not-sent" ? "Model change not sent. Reopen the model list to try again."
+          : undefined
     : catalogError === INVALID_SESSION_MODEL_CATALOG
       ? "The session returned an invalid model catalog."
       : "The session model catalog request failed.";
@@ -841,15 +843,19 @@ export function createNexusSessionModelProfile(options: {
     const choiceLabel = catalog?.displayModels.find(value => value.id === nativeRequest.modelId)?.label ?? nativeRequest.modelId;
     currentTitle += nativeRequest.status === "unknown" ? " Model switch outcome is unknown; check the agent terminal."
       : nativeRequest.status === "rejected" ? ` The agent rejected the change to ${choiceLabel}.`
+      : nativeRequest.status === "not-sent" ? ` The change to ${choiceLabel} was not sent. Reopen the model list to try again.`
       : nativeRequest.wait === "waiting_for_turn" ? ` Switches to ${choiceLabel} after this turn.`
       : nativeRequest.wait === "waiting_for_composer" ? ` Switches to ${choiceLabel} when the composer is ready.`
+      : nativeRequest.wait === "waiting_for_native_proof" ? ` Waiting for agent status before switching to ${choiceLabel}.`
       : ` Waiting for the agent to confirm ${choiceLabel}.`;
   }
   const nativeChoiceLabel = nativeRequest && (catalog?.displayModels.find(value => value.id === nativeRequest.modelId)?.label ?? nativeRequest.modelId);
   const nativeStatusLabel = nativeRequest?.status === "unknown" ? "Model change unconfirmed"
     : nativeRequest?.status === "rejected" ? "Model change rejected"
+    : nativeRequest?.status === "not-sent" ? "Model change not sent"
     : nativeRequest?.wait === "waiting_for_turn" ? "Switches after this turn"
-    : nativeRequest?.wait === "waiting_for_composer" ? "Switch queued"
+    : nativeRequest?.wait === "waiting_for_composer" ? "Waiting for terminal"
+    : nativeRequest?.wait === "waiting_for_native_proof" ? "Waiting for agent status"
     : nativeRequest ? `Switching to ${nativeChoiceLabel}…` : undefined;
   const selectedTitle = desiredLabel ? `Selected ${desiredLabel} for the next turn. ` : "";
   let actionTitle: string;

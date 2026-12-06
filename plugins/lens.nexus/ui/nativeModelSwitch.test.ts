@@ -79,11 +79,70 @@ describe("native model switch authority and confirmation", () => {
     expect(store.beginNativeSwitch(binding, store.getSnapshot(binding).acpCatalog!.choices[0]!)).toBeNull();
     const receipt = {bindingId:"owner-a",requestId:7,modelId:"opus"};
     store.replaceCatalog(binding, { ...headed, modelSwitch: { bindingId:"owner-a",
-      rejected: { ...receipt, observedAt:100 } } });
+      rejected: { ...receipt, observedAt:100, source:"codex.appserver.turn_error", reason:"model_not_found" } } });
     // The rejection was already read, but only the direct receipt owns it.
     store.bindNativeMutationReceipt(binding,request.id,receipt);
     expect(store.getSnapshot(binding).nativeSwitch?.status).toBe("rejected");
     expect(store.beginNativeSwitch(binding, store.getSnapshot(binding).acpCatalog!.choices[0]!)).not.toBeNull();
+  });
+
+  it.each(["notSent", "rejected"] as const)("distinguishes an owned local not-sent fact in %s from provider rejection", (slot) => {
+    const store = state();
+    const readSnapshot = () => store.getSnapshot(binding);
+    const request = store.beginNativeSwitch(binding, readSnapshot().acpCatalog!.choices[0]!)!;
+    const receipt = { bindingId: "owner-a", requestId: 7, modelId: "opus" };
+    const fact = { ...receipt, observedAt: 42, reason: "model_command_not_sent", stageGuard: "composer_not_writable" };
+    store.settleNativeSwitch(binding, request.id, "pending");
+    store.replaceCatalog(binding, { ...headed, modelSwitch: { bindingId: "owner-a", [slot]: fact } });
+    expect(readSnapshot().nativeSwitch?.status).toBe("pending");
+    store.bindNativeMutationReceipt(binding, request.id, receipt);
+    expect(readSnapshot().nativeSwitch?.status).toBe("not-sent");
+    const profile = createNexusSessionModelProfile({
+      snapshot: readSnapshot(), readSnapshot, refreshCatalog: async () => readSnapshot(),
+      setDesired: () => false, configureNative: async () => {},
+    });
+    expect(profile.presentation).toMatchObject({
+      label: "Model change not sent", catalogWarning: expect.stringContaining("Reopen"),
+    });
+    expect(profile.presentation?.readOnly).toBe(false);
+    expect(readSnapshot().reportedActive).toBeNull();
+    store.settleNativeSwitch(binding, request.id, "unknown");
+    expect(readSnapshot().nativeSwitch?.status).toBe("not-sent");
+    expect(store.beginNativeSwitch(binding, readSnapshot().acpCatalog!.choices[0]!)).not.toBeNull();
+  });
+
+  it("does not release the guard when another client didn't send or the response is untyped", () => {
+    const store = state();
+    const request = store.beginNativeSwitch(binding, store.getSnapshot(binding).acpCatalog!.choices[0]!)!;
+    const receipt = { bindingId: "owner-a", requestId: 7, modelId: "opus" };
+    store.bindNativeMutationReceipt(binding, request.id, receipt);
+    store.settleNativeSwitch(binding, request.id, "pending");
+    store.replaceCatalog(binding, { ...headed, modelSwitch: { bindingId: "owner-a", notSent: {
+      ...receipt, requestId: 8, observedAt: 99, reason: "model_command_not_sent",
+    } } });
+    expect(store.getSnapshot(binding).nativeSwitch?.status).toBe("pending");
+    store.replaceCatalog(binding, { ...headed, modelSwitch: { bindingId: "owner-a", rejected: {
+      ...receipt, observedAt: 100, source: "nexus.queue_model_switch", reason: "native_model_outcome_unknown",
+    } } });
+    expect(store.getSnapshot(binding).nativeSwitch?.status).toBe("unknown");
+    expect(store.beginNativeSwitch(binding, store.getSnapshot(binding).acpCatalog!.choices[0]!)).toBeNull();
+  });
+
+  it("keeps uncertainty when an earlier step sent before a later step did not", () => {
+    const payload = { ...headed, modelCatalog: { source: "native",
+      options: [{ modelId: "opus", name: "Opus", efforts: ["max"] }] } };
+    const store = state(payload);
+    const request = store.beginNativeSwitch(binding, store.getSnapshot(binding).acpCatalog!.choices[0]!, "max")!;
+    const receipt = { bindingId: "owner-a", requestId: 7, modelId: "opus", effort: "max" };
+    store.bindNativeMutationReceipt(binding, request.id, receipt);
+    store.settleNativeSwitch(binding, request.id, "pending");
+    store.replaceCatalog(binding, { ...payload, modelSwitch: { bindingId: "owner-a", sent: {
+      ...receipt, observedAt: 99,
+    } } });
+    store.replaceCatalog(binding, { ...payload, modelSwitch: { bindingId: "owner-a", notSent: {
+      ...receipt, observedAt: 100, reason: "model_command_not_sent",
+    } } });
+    expect(store.getSnapshot(binding).nativeSwitch?.status).toBe("unknown");
   });
 
   it("shows a terminal switch outcome only for the caller’s own request", () => {
@@ -116,6 +175,15 @@ describe("native model switch authority and confirmation", () => {
       ...headed, modelSwitch: { bindingId: "owner-a", requested: { ...own, requestId: 8 }, reason: "waiting_for_turn" },
     });
     expect(profile().presentation?.label).not.toBe("Switches after this turn");
+    for (const [reason, label] of [
+      ["waiting_for_idle", "Waiting for agent status"],
+      ["waiting_for_native_proof", "Waiting for agent status"],
+      ["waiting_for_composer", "Waiting for terminal"],
+    ]) {
+      store.replaceCatalog(binding, { ...headed, modelSwitch: { bindingId: "owner-a", requested: own, reason } });
+      expect(profile().presentation?.label).toBe(label);
+      expect(profile().presentation?.readOnly).toBe(true);
+    }
     store.replaceCatalog(binding, {
       ...headed, modelSwitch: { bindingId: "owner-a", requested: own, reason: "waiting_for_turn" },
     });

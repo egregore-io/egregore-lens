@@ -182,6 +182,18 @@ describe("briefLiveFacts parity with composer", () => {
     });
     expect(rejectedProfile.presentation?.label).toBe("Model change rejected");
     expect(rejectedFact.pendingSwitch).toBe("Switch rejected: B");
+
+    const notSent = modelStore.beginNativeSwitch(binding, choice)!;
+    modelStore.settleNativeSwitch(binding, notSent.id, "not-sent");
+    const notSentFact = resolveBriefModelFact({
+      member: MEMBER,
+      runtime: runtimeSnapshot.runtime,
+      runtimePhase: runtimeSnapshot.phase,
+      modelSnapshot: modelStore.getSnapshot(binding),
+      connected: true,
+    });
+    expect(profile().presentation?.label).toBe("Model change not sent");
+    expect(notSentFact.pendingSwitch).toBe("Model change not sent");
   });
 
   it("matches composer headed model effort and configured-only fallback", () => {

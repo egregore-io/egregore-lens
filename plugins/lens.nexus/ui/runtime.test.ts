@@ -8935,10 +8935,14 @@ describe("exact native model configuration", () => {
     } finally { ui.dispose(); vi.useRealTimers(); }
   });
 
-  it("polls a verified queued switch past the old budget without resending", async () => {
+  it.each([
+    ["waiting_for_turn", "waiting_for_turn"],
+    ["waiting_for_native_proof", "waiting_for_native_proof"],
+    ["waiting_for_idle", "waiting_for_native_proof"],
+  ])("polls an owned queued switch (%s) past the old budget without resending", async (reason, wait) => {
     const requested = { bindingId: "native-owner", requestId: 1, modelId: "opaque-native", observedAt: 100 };
     const busyCatalog = {
-      ...catalog, modelSwitch: { bindingId: "native-owner", requested, reason: "waiting_for_turn" },
+      ...catalog, modelSwitch: { bindingId: "native-owner", requested, reason },
     };
     const responses: Record<string, unknown> = {
       ...CONNECTED, models: busyCatalog,
@@ -8951,11 +8955,11 @@ describe("exact native model configuration", () => {
       await ui.refreshSessionModelCatalog("hugo", lane);
       const snapshot = () => ui.sessionModelSnapshot("hugo", lane);
       await ui.configureSessionModel("hugo", snapshot().acpCatalog!.choices[0]!, undefined, lane);
-      expect(snapshot().nativeSwitch?.wait).toBe("waiting_for_turn");
+      expect(snapshot().nativeSwitch?.wait).toBe(wait);
       vi.useFakeTimers();
       const release = ui.watchNativeModelConfirmation("hugo", snapshot().nativeSwitch!.id, lane);
       await vi.advanceTimersByTimeAsync(125_000);
-      expect(snapshot().nativeSwitch?.wait).toBe("waiting_for_turn");
+      expect(snapshot().nativeSwitch?.wait).toBe(wait);
       expect(invoke.mock.calls.filter(([verb]) => verb === "models")).toHaveLength(26);
       const confirmed = { ...requested, source: "antigravity.native.model_footer", observedAt: 101 };
       responses.models = {
@@ -8968,11 +8972,11 @@ describe("exact native model configuration", () => {
     } finally { ui.dispose(); vi.useRealTimers(); }
   });
 
-  it.each(["acknowledged", "unknown", "local-refusal"])("sends one exact-bound native RPC and distinguishes %s", async status => {
+  it.each(["acknowledged", "unknown", "local-refusal", "untyped-refusal"])("sends one exact-bound native RPC and distinguishes %s", async status => {
     const { ctx, invoke } = fakeCtx({ ...CONNECTED, models: catalog,
-      configure_model: { status: status === "local-refusal" ? "rejected" : status,
+      configure_model: { status: status.endsWith("refusal") ? "rejected" : status,
         method: status === "local-refusal" ? null : "_nexus/session/queue_model_switch",
-        errorCode: status === "local-refusal" ? -32602 : null, catalog: null } });
+        errorCode: status.endsWith("refusal") ? -32602 : null, catalog: null } });
     const ui = new NexusUi(ctx);
     try {
       await ui.store.refresh();
@@ -8980,13 +8984,13 @@ describe("exact native model configuration", () => {
       const choice = ui.sessionModelSnapshot("hugo", lane).acpCatalog!.choices[0]!;
       const change = ui.configureSessionModel("hugo", choice, undefined, lane);
       if (status === "acknowledged") await change;
-      else await expect(change).rejects.toThrow(status === "unknown" ? /unknown/ : /rejected/);
+      else await expect(change).rejects.toThrow(status === "local-refusal" ? /not sent/ : /unknown/);
       expect(invoke.mock.calls.filter(([verb]) => verb === "configure_model")).toEqual([["configure_model", {
         name: "hugo", agentId: "a_hugo", sessionId: "s_hugo", expectedGatewayUrl: "http://g",
         runtimeId: "runtime-native", revision: 7, modelId: "opaque-native",
       }]]);
       expect(ui.sessionModelSnapshot("hugo", lane).nativeSwitch?.status)
-        .toBe(status === "acknowledged" ? "pending" : status === "local-refusal" ? "rejected" : "unknown");
+        .toBe(status === "acknowledged" ? "pending" : status === "local-refusal" ? "not-sent" : "unknown");
       expect(ui.sessionModelSnapshot("hugo", lane).reportedActive).toBeNull();
       expect(invoke.mock.calls.filter(([verb]) => verb === "prompt")).toEqual([]);
       if (status !== "local-refusal") {
@@ -9015,7 +9019,9 @@ describe("exact native model configuration", () => {
   });
   it("review: a queue acknowledgement cannot downgrade native rejection in the same reply", async () => {
     const receipt = {bindingId:"owner-a",requestId:7,modelId:"opaque-native"};
-    const rejectedCatalog = {...catalog, modelSwitch:{bindingId:"owner-a",rejected:{...receipt,observedAt:99}}};
+    const rejectedCatalog = {...catalog, modelSwitch:{bindingId:"owner-a",rejected:{
+      ...receipt,observedAt:99,source:"codex.appserver.turn/start",reason:"turn_start_rejected",
+    }}};
     const { ctx } = fakeCtx({ ...CONNECTED, models: catalog,
       configure_model: {status:"acknowledged",method:"_nexus/session/queue_model_switch",nativeRequest:receipt,catalog:rejectedCatalog}});
     const ui = new NexusUi(ctx);
@@ -9065,8 +9071,8 @@ describe("exact native model configuration", () => {
       ui.sessionModels.replaceCatalog({gateway:"http://g",agentId:lane.agentId,sessionId:lane.sessionId},
         {...catalog,modelSwitch:{requested:foreign,confirmed:foreign}});
       done({method:null,status:"rejected",errorCode:-32602});
-      await expect(action).rejects.toThrow(/rejected/);
-      expect(ui.sessionModelSnapshot("hugo",lane).nativeSwitch?.status).toBe("rejected");
+      await expect(action).rejects.toThrow(/not sent/);
+      expect(ui.sessionModelSnapshot("hugo",lane).nativeSwitch?.status).toBe("not-sent");
     } finally {ui.dispose();}
   });
   it("review: transport failure cannot reverse an already established native rejection", async () => {
@@ -9083,7 +9089,9 @@ describe("exact native model configuration", () => {
       // Establish ownership explicitly; a legacy shared rejection cannot do so.
       ui.sessionModels.bindNativeMutationReceipt(binding,request.id,receipt);
       ui.sessionModels.replaceCatalog(binding,
-        {...catalog,modelSwitch:{bindingId:"owner-a",rejected:{...receipt,source:"native",observedAt:104}}});
+        {...catalog,modelSwitch:{bindingId:"owner-a",rejected:{
+          ...receipt,source:"codex.appserver.turn_error",reason:"model_not_found",observedAt:104,
+        }}});
       expect(ui.sessionModelSnapshot("hugo",lane).nativeSwitch?.status).toBe("rejected");
       fail(new Error("late transport loss")); await action.catch(()=>{});
       expect(ui.sessionModelSnapshot("hugo",lane).nativeSwitch?.status).toBe("rejected");

@@ -61,7 +61,7 @@ import {
   type NexusConversationRow,
   type NexusSurfaceRole,
 } from "../chatContract";
-import { EMPTY_SESSION_MODEL_SNAPSHOT } from "../sessionModelState";
+import { EMPTY_SESSION_MODEL_SNAPSHOT, nativeSwitchSettled } from "../sessionModelState";
 import { AgentBrief } from "../agentBrief";
 import { useRuntimeSnapshot } from "../useRuntimeSnapshot";
 import { normalizeGatewayUrl } from "../runtimeSnapshotState";
@@ -1910,7 +1910,7 @@ function makeLiveConversation(ui: NexusUi) {
     }, [catalogAgentId, catalogGateway, catalogSessionId, linkedSourceBlocked, modelReportPhase, modelReportRevision, runtimeSessionId, sessionUnretained, target, ui]);
     // A bounded read-only confirmation pass. Reconnect/telemetry also refresh
     // the catalog; no timer ever resubmits a model mutation.
-    const nativeSwitchId = sessionModelSnapshot.nativeSwitch?.status !== "rejected" ? sessionModelSnapshot.nativeSwitch?.id : undefined;
+    const nativeSwitchId = !nativeSwitchSettled(sessionModelSnapshot.nativeSwitch?.status) ? sessionModelSnapshot.nativeSwitch?.id : undefined;
     useEffect(() => {
       if (!nativeSwitchId || linkedSourceBlocked) return;
       return ui.watchNativeModelConfirmation(target, nativeSwitchId, sessionAuthority);

@@ -33,7 +33,7 @@ function MockupInfoCard({ doc }: { doc: MockupDocument }) {
       </dl>
       <p className="mockups-info-served">
         <ShieldCheck aria-hidden size={13} />
-        Served by Lens · sandboxed, no scripts, no network
+        Served by Lens · sandboxed, no network
       </p>
     </div>
   );
@@ -69,7 +69,7 @@ export function MockupsSurface({ contract, active }: Partial<PaneContributionRen
       )}
       {doc ? (
         <div className="mockups-dock">
-          <span className="mockups-island mockups-sandboxed" title="Served by Lens: sandboxed, no scripts, no network">
+          <span className="mockups-island mockups-sandboxed" title="Served by Lens: sandboxed, no network, no access to Lens">
             <ShieldCheck aria-hidden size={13} />
             Sandboxed
           </span>

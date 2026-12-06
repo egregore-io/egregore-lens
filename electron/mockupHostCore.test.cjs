@@ -9,6 +9,7 @@ const {
   createMockupHost,
   resolveMockupRoot,
   isAllowedMockupRequest,
+  hardenMockupWebviewPreferences,
 } = require("./mockupHostCore.cjs");
 
 async function tree(files) {
@@ -23,11 +24,16 @@ async function tree(files) {
 
 const get = (host, url) => host.handle({ method: "GET", url });
 
-test("scripts are off by default: the CSP forbids script and .js files are refused", async () => {
-  assert.equal(MOCKUP_SCRIPTS, false);
+test("scripts are on by default, and the switch turns them off", () => {
+  assert.equal(MOCKUP_SCRIPTS, true);
+  assert.equal(createMockupHost({ token: () => "t" }).scripts, true);
+  assert.match(createMockupHost({ token: () => "t" }).policy, /connect-src 'none'/);
+});
+
+test("with scripts off the CSP forbids script and .js files are refused", async () => {
   const base = await tree({ "a-mockups/page.html": "<h1>Hi</h1>", "a-mockups/app.js": "x()", "a-mockups/s.css": "b{}" });
   try {
-    const host = createMockupHost({ token: () => "t1" });
+    const host = createMockupHost({ scripts: false, token: () => "t1" });
     const { url } = host.open({ root: path.join(base, "a-mockups"), file: path.join(base, "a-mockups/page.html") });
     assert.equal(url, `${MOCKUP_ORIGIN}/t1/page.html`);
     const page = await get(host, url);
@@ -136,4 +142,11 @@ test("the session lets out only its own origin and data: images and fonts", () =
   assert.ok(!isAllowedMockupRequest({ method: "GET", url: "https://example.com/x", resourceType: "image" }));
   assert.ok(!isAllowedMockupRequest({ method: "POST", url: `${MOCKUP_ORIGIN}/t/a`, resourceType: "xhr" }));
   assert.ok(!isAllowedMockupRequest({ method: "GET", url: `${MOCKUP_ORIGIN}.evil/t`, resourceType: "image" }));
+});
+
+test("hardenMockupWebviewPreferences disables dialogs on mock-up guests", () => {
+  const prefs = { sandbox: true, disableDialogs: false };
+  const result = hardenMockupWebviewPreferences(prefs);
+  assert.equal(result, prefs);
+  assert.equal(result.disableDialogs, true);
 });

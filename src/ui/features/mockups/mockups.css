@@ -103,6 +103,43 @@
   color: var(--lens-text-muted);
 }
 
+.mockups-tools-island {
+  position: absolute;
+  top: var(--lens-space-3);
+  left: var(--lens-space-3);
+  z-index: 2;
+}
+
+.mockups-tool-button {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--lens-space-1);
+  height: 24px;
+  padding: 0 var(--lens-space-2);
+  border: 0;
+  border-radius: var(--lens-radius-md);
+  background: transparent;
+  color: var(--lens-text-muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+.mockups-tool-button:hover {
+  background: var(--lens-bg-hover);
+  color: var(--lens-text-secondary);
+}
+
+.mockups-tool-button:focus-visible {
+  outline: 1px solid var(--lens-border-focus);
+  outline-offset: -1px;
+}
+
+.mockups-tool-button[aria-pressed="true"] {
+  background: var(--lens-bg-active);
+  color: var(--lens-text-primary);
+}
+
 .mockups-info {
   display: grid;
   gap: var(--lens-space-2);

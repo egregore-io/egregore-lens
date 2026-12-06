@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { type KeyboardEvent, useCallback, useEffect, useRef, useState } from "react";
+import { MessageSquarePlus, MousePointer2 } from "lucide-react";
 import { useLensRuntimeOptional } from "@/runtime";
 import type { ReviewFile, ReviewMark, ReviewVersion as StoredVersion } from "@/runtime/types/reviews";
 import { useRuntimeCommentsPort } from "@/ports/comments/runtimeCommentsPort";
@@ -107,6 +108,27 @@ function MockupReviewVisit({ path, name }: MockupReviewHostProps) {
   const [readError, setReadError] = useState("");
   const [chosenVersion, setChosenVersion] = useState<number | null>(null);
   const [editingVersion, setEditingVersion] = useState<number | null>(null);
+  const [canvasMode, setCanvasMode] = useState<"look" | "note">("note");
+  const requirePicking = useCallback(() => setCanvasMode("note"), []);
+  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.nativeEvent.isComposing || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
+    const target = event.target;
+    if (
+      target instanceof HTMLElement &&
+      (target.isContentEditable ||
+        target.closest("input, textarea, select, [contenteditable=true], [contenteditable=plaintext-only]"))
+    ) {
+      return;
+    }
+    const key = event.key.toLowerCase();
+    if (key === "v") {
+      event.preventDefault();
+      event.stopPropagation();
+      setCanvasMode("look");
+    } else if (key === "n" || key === "e") {
+      setCanvasMode("note");
+    }
+  };
   const generation = useRef(0);
   const reading = useRef(0);
   const canonical = useRef(path);
@@ -206,7 +228,7 @@ function MockupReviewVisit({ path, name }: MockupReviewHostProps) {
   const ready = served?.status === "ready" && served.hash === `${shown.number}:${shown.source_hash}` ? served : null;
 
   return (
-    <div className="review-host mockups-review">
+    <div className="review-host mockups-review" onKeyDownCapture={handleKeyDown}>
       {readError && (
         <div className="review-error" role="alert">
           {readError} {retry}
@@ -237,6 +259,32 @@ function MockupReviewVisit({ path, name }: MockupReviewHostProps) {
               url={ready.url}
               partition={ready.partition}
               texts={shown.texts}
+              picking={canvasMode === "note"}
+              onRequirePicking={requirePicking}
+              overlay={
+                <div aria-label="Canvas tool" className="mockups-island mockups-tools-island" role="group">
+                  <button
+                    aria-pressed={canvasMode === "look"}
+                    className="mockups-tool-button"
+                    onClick={() => setCanvasMode("look")}
+                    title="Look and interact with the mock-up (V)"
+                    type="button"
+                  >
+                    <MousePointer2 aria-hidden size={14} />
+                    Look
+                  </button>
+                  <button
+                    aria-pressed={canvasMode === "note"}
+                    className="mockups-tool-button"
+                    onClick={() => setCanvasMode("note")}
+                    title="Pick an element to add a note (N)"
+                    type="button"
+                  >
+                    <MessageSquarePlus aria-hidden size={14} />
+                    Note
+                  </button>
+                </div>
+              }
             />
           ) : (
             <p className="mockups-empty" role={served?.status === "error" ? "alert" : "status"}>

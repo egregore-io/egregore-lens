@@ -11,7 +11,7 @@ if (!process.versions.electron) {
   const { test } = require("node:test");
   const { execFile } = require("node:child_process");
   const { promisify } = require("node:util");
-  test("Lens serves a mock-up in-process: styles load, scripts and navigation do not", async () => {
+  test("Lens serves a mock-up in-process: styles and scripts load, navigation and network do not", async () => {
     const profile = await mkdtemp(path.join(os.tmpdir(), "lens-mockup-electron-"));
     try {
       const executable = require("electron");
@@ -36,28 +36,36 @@ if (!process.versions.electron) {
       try {
         await writeFile(path.join(base, "style.css"), "h1 {margin-left: 80px}");
         await writeFile(path.join(base, "app.js"), "document.title = 'external ran'");
+        // The page's own scripts: one tries the network and navigation, one swallows clicks.
         await writeFile(
           path.join(base, "page.html"),
           '<title>start</title><link rel="stylesheet" href="./style.css"><h1>Mock-up</h1>' +
-            '<script>document.title = "inline ran"</script><script src="./app.js"></script>',
+            '<script>alert("blocked"); document.title = "inline ran";' +
+            "fetch('https://example.com/').then(() => { document.documentElement.dataset.net = 'reached'; }, () => { document.documentElement.dataset.net = 'blocked'; });" +
+            "setTimeout(() => { location.href = 'https://example.com/'; }, 50);" +
+            "document.addEventListener('click', (e) => { e.stopImmediatePropagation(); document.title = 'page click'; }, true);" +
+            '</script><script src="./app.js"></script>',
         );
         const mockups = installMockupHost(session);
         const { url } = mockups.host.open({ root: base, file: path.join(base, "page.html"), owner: 1 });
         const win = new BrowserWindow({
           show: false,
-          webPreferences: { partition: MOCKUP_PARTITION, sandbox: true, contextIsolation: true },
+          webPreferences: { partition: MOCKUP_PARTITION, sandbox: true, contextIsolation: true, disableDialogs: true },
         });
         assert.equal(mockups.guardGuest(win.webContents), true);
         await win.loadURL(url);
         const read = () =>
           win.webContents.executeJavaScriptInIsolatedWorld(1003, [
             {
-              code: "({title: document.title, margin: getComputedStyle(document.querySelector('h1')).marginLeft, href: location.href})",
+              code: "({title: document.title, margin: getComputedStyle(document.querySelector('h1')).marginLeft, href: location.href, net: document.documentElement.dataset.net})",
             },
           ]);
+        await wait(300);
         const first = await read();
-        assert.equal(first.title, "start", "no script of the mock-up ran");
+        assert.equal(first.title, "external ran", "the mock-up's own inline and file scripts ran");
         assert.equal(first.margin, "80px", "the mock-up's own stylesheet loaded");
+        assert.equal(first.net, "blocked", "the page's own fetch reached nothing");
+        assert.equal(first.href, url, "the page's own navigation away was blocked");
         await win.webContents.executeJavaScriptInIsolatedWorld(1003, [
           { code: "location.href = 'https://example.com/'; 0" },
         ]);
@@ -68,7 +76,7 @@ if (!process.versions.electron) {
         ]);
         assert.equal(blocked, "blocked", "no network outside the host");
         // Element picking: an isolated-world script outlines and reports the clicked element by its
-        // review key, with the page's own scripts still off.
+        // review key, even with the page's own scripts on.
         const picks = [];
         const sizes = [];
         const picking = createMockupPicking({ randomNonce: () => "n1" });
@@ -92,16 +100,17 @@ if (!process.versions.electron) {
         ]);
         assert.equal(outlines, 0, "the outline stays outside <body>");
         const before = picks.length;
+        assert.equal((await read()).title, "external ran", "while picking, the page's own click handler never fired");
         await picking.set(win.webContents, false, onReport);
         for (const type of ["mouseDown", "mouseUp"])
           win.webContents.sendInputEvent({ type, x: Math.round(box.x), y: Math.round(box.y), button: "left", clickCount: 1 });
         await wait(300);
         assert.equal(picks.length, before, "no picks once picking is off");
-        assert.equal((await read()).title, "start", "still no page script ran");
+        assert.equal((await read()).title, "page click", "with picking off, the page gets its own clicks");
         win.destroy();
         mockups.host.closeOwner(1);
         assert.equal(mockups.host.size(), 0);
-        console.log("PASS mock-up host: styles load, no scripts, no navigation, no network, size reports, element picking");
+        console.log("PASS mock-up host: styles and scripts load, no navigation, no network, size reports, element picking");
       } finally {
         await rm(base, { recursive: true, force: true });
       }

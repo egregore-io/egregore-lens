@@ -34,7 +34,7 @@ const { openExternalWebUrl } = require("./openExternal.cjs");
 const { exportSlidesPdf } = require("./exportSlidesPdf.cjs");
 const { createReviewSnapshotHandler } = require("./reviewSnapshot.cjs");
 const { installMockupHost } = require("./mockupHost.cjs");
-const { resolveMockupRoot } = require("./mockupHostCore.cjs");
+const { resolveMockupRoot, hardenMockupWebviewPreferences } = require("./mockupHostCore.cjs");
 const { createMockupPicking } = require("./mockupPicker.cjs");
 
 const rootDir = path.resolve(__dirname, "..");
@@ -346,6 +346,10 @@ async function createWindow() {
   installBrowserGuestSecurity(win, session, {
     isKnownPartition: (partition) =>
       Boolean(mockups?.isPartition(partition)) || browserGuestHost.isKnownPartition(partition),
+  });
+  // T-332: a mock-up's own scripts may run (MOCKUP_SCRIPTS); they get no alert/confirm/prompt.
+  win.webContents.on("will-attach-webview", (_event, webPreferences, params) => {
+    if (mockups?.isPartition(params?.partition)) hardenMockupWebviewPreferences(webPreferences);
   });
   win.webContents.on("did-attach-webview", (_event, guest) => {
     mockups?.guardGuest(guest);

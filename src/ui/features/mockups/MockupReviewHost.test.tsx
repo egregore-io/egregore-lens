@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { useEffect } from "react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ReviewFile, ReviewMark } from "@/runtime/types/reviews";
 import type { MockupCanvasProps } from "./MockupCanvas";
@@ -23,20 +24,26 @@ vi.mock("@/ui/features/explorer/useFileReaderComments", () => ({
     fileProjectId ?? activeProjectId,
 }));
 vi.mock("./MockupCanvas", () => ({
-  MockupCanvas: (p: MockupCanvasProps) => (
-    <div>
-      <span data-testid="served">{`${p.partition} ${p.url}`}</span>
-      <button
-        type="button"
-        onClick={() =>
-          p.onAnchor({ page: 1, x: 0.1, y: 0.2, width: 0.5, height: 0.05, key: "element:0.3", quote: "Quiet hours" })
-        }
-      >
-        Pick element
-      </button>
-      {p.card}
-    </div>
-  ),
+  MockupCanvas: (p: MockupCanvasProps) => {
+    useEffect(() => {
+      void window.lensElectron?.mockupPick?.({ webContentsId: 7, picking: p.picking ?? true });
+    }, [p.picking]);
+    return (
+      <div>
+        <span data-testid="served">{`${p.partition} ${p.url}`}</span>
+        <button
+          type="button"
+          onClick={() =>
+            p.onAnchor({ page: 1, x: 0.1, y: 0.2, width: 0.5, height: 0.05, key: "element:0.3", quote: "Quiet hours" })
+          }
+        >
+          Pick element
+        </button>
+        {p.overlay}
+        {p.card}
+      </div>
+    );
+  },
 }));
 
 const PATH = "/work/topic-mockups/notify-settings.html";
@@ -55,6 +62,7 @@ const doc = (marks: ReviewMark[] = []): ReviewFile => ({
 
 let mockupOpen: ReturnType<typeof vi.fn>;
 let mockupClose: ReturnType<typeof vi.fn>;
+let mockupPick: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -62,7 +70,8 @@ beforeEach(() => {
   fixture.review.content.mockImplementation(async () => ({ data_url: "data:text/html;base64," + base64(HTML) }));
   mockupOpen = vi.fn(async () => ({ token: "t1", url: "https://lens-mockups.invalid/t1/notify-settings.html", partition: "lens-mockups", scripts: false }));
   mockupClose = vi.fn(async () => undefined);
-  window.lensElectron = { mockupOpen, mockupClose } as unknown as NonNullable<Window["lensElectron"]>;
+  mockupPick = vi.fn(async () => true);
+  window.lensElectron = { mockupOpen, mockupClose, mockupPick } as unknown as NonNullable<Window["lensElectron"]>;
 });
 
 afterEach(() => {
@@ -124,4 +133,59 @@ it("reads stored versions from base64 and percent-encoded data URLs", () => {
   expect(htmlFromDataUrl("data:text/html;base64," + base64(HTML))).toBe(HTML);
   expect(htmlFromDataUrl("data:text/html," + encodeURIComponent(HTML))).toBe(HTML);
   expect(() => htmlFromDataUrl("bytes-1")).toThrow("This version has no readable HTML.");
+});
+
+it("toggles Look and Note via the floating tool buttons", async () => {
+  render(<MockupReviewHost name="notify-settings" path={PATH} />);
+  await screen.findByTestId("served");
+  const tools = screen.getByRole("group", { name: "Canvas tool" });
+  const look = within(tools).getByRole("button", { name: "Look" });
+  const note = within(tools).getByRole("button", { name: "Note" });
+
+  expect(look.getAttribute("aria-pressed")).toBe("false");
+  expect(note.getAttribute("aria-pressed")).toBe("true");
+  expect(mockupPick).toHaveBeenLastCalledWith({ webContentsId: 7, picking: true });
+
+  fireEvent.click(look);
+  expect(look.getAttribute("aria-pressed")).toBe("true");
+  expect(note.getAttribute("aria-pressed")).toBe("false");
+  expect(mockupPick).toHaveBeenLastCalledWith({ webContentsId: 7, picking: false });
+
+  fireEvent.click(note);
+  expect(look.getAttribute("aria-pressed")).toBe("false");
+  expect(note.getAttribute("aria-pressed")).toBe("true");
+  expect(mockupPick).toHaveBeenLastCalledWith({ webContentsId: 7, picking: true });
+});
+
+it("toggles Look and Note with V and N shortcuts inside the host while ignoring outside elements and textareas", async () => {
+  render(<MockupReviewHost name="notify-settings" path={PATH} />);
+  await screen.findByTestId("served");
+  const tools = screen.getByRole("group", { name: "Canvas tool" });
+  const look = within(tools).getByRole("button", { name: "Look" });
+  const note = within(tools).getByRole("button", { name: "Note" });
+
+  fireEvent.keyDown(tools, { key: "v" });
+  expect(look.getAttribute("aria-pressed")).toBe("true");
+  expect(mockupPick).toHaveBeenLastCalledWith({ webContentsId: 7, picking: false });
+
+  fireEvent.keyDown(tools, { key: "n" });
+  expect(note.getAttribute("aria-pressed")).toBe("true");
+  expect(mockupPick).toHaveBeenLastCalledWith({ webContentsId: 7, picking: true });
+
+  const outside = document.createElement("button");
+  document.body.appendChild(outside);
+  fireEvent.keyDown(outside, { key: "v" });
+  expect(note.getAttribute("aria-pressed")).toBe("true");
+  expect(mockupPick).toHaveBeenLastCalledWith({ webContentsId: 7, picking: true });
+  outside.remove();
+
+  fireEvent.keyDown(document.body, { key: "v" });
+  expect(note.getAttribute("aria-pressed")).toBe("true");
+  expect(mockupPick).toHaveBeenLastCalledWith({ webContentsId: 7, picking: true });
+
+  fireEvent.click(screen.getByText("Pick element"));
+  const textarea = screen.getByRole("textbox", { name: /what should change/i });
+  fireEvent.keyDown(textarea, { key: "v" });
+  expect(note.getAttribute("aria-pressed")).toBe("true");
+  expect(mockupPick).toHaveBeenLastCalledWith({ webContentsId: 7, picking: true });
 });

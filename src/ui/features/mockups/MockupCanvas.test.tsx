@@ -151,6 +151,34 @@ describe("MockupCanvas (C47 N1)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Note 1" }));
     expect(p.onOpenNote).toHaveBeenCalledWith("n1");
   });
+
+  it("yields clicks in look mode while still applying size reports", () => {
+    const p = props({ picking: false });
+    const { container } = render(<MockupCanvas {...p} />);
+    guestReady();
+    expect(mockupPick).toHaveBeenCalledWith({ webContentsId: 7, picking: false });
+    expect(container.querySelector(".mockups-canvas")?.getAttribute("data-tool")).toBe("look");
+    act(() => listener?.({ webContentsId: 7, type: "size", width: 752, height: 1800 }));
+    expect(screen.getByTestId("mockups-webview").parentElement?.style.height).toBe("1800px");
+    pick();
+    expect(p.onAnchor).not.toHaveBeenCalled();
+  });
+
+  it("updates mockupPick when picking toggles without dropping size reports", () => {
+    const p = props({ picking: true });
+    const { rerender } = render(<MockupCanvas {...p} />);
+    guestReady();
+    expect(mockupPick).toHaveBeenLastCalledWith({ webContentsId: 7, picking: true });
+    act(() => listener?.({ webContentsId: 7, type: "size", width: 752, height: 1500 }));
+    rerender(<MockupCanvas {...p} picking={false} />);
+    expect(mockupPick).toHaveBeenLastCalledWith({ webContentsId: 7, picking: false });
+    expect(screen.getByTestId("mockups-webview").parentElement?.style.height).toBe("1500px");
+    rerender(<MockupCanvas {...p} picking={true} />);
+    expect(mockupPick).toHaveBeenLastCalledWith({ webContentsId: 7, picking: true });
+    expect(screen.getByTestId("mockups-webview").parentElement?.style.height).toBe("1500px");
+    pick();
+    expect(p.onAnchor).toHaveBeenCalledTimes(1);
+  });
 });
 
 it("lays the mock-up out between phone and desktop widths", () => {

@@ -86,7 +86,7 @@ function mockupPicker(nonce, picking) {
     const el = target(event);
     if (!el) return;
     event.preventDefault();
-    event.stopPropagation();
+    event.stopImmediatePropagation();
     const key = keyOf(el);
     if (!key) return;
     const r = el.getBoundingClientRect();
@@ -108,14 +108,15 @@ function mockupPicker(nonce, picking) {
   const onLeave = () => {
     outline.style.display = "none";
   };
-  document.addEventListener("mousemove", onMove, true);
-  document.addEventListener("click", onClick, true);
+  // Window capture runs before any listener the page's own scripts put on the document or its elements.
+  window.addEventListener("mousemove", onMove, true);
+  window.addEventListener("click", onClick, true);
   document.addEventListener("mouseleave", onLeave, true);
   state.cleanup = () => {
     resized.disconnect();
     if (frame) cancelAnimationFrame(frame);
-    document.removeEventListener("mousemove", onMove, true);
-    document.removeEventListener("click", onClick, true);
+    window.removeEventListener("mousemove", onMove, true);
+    window.removeEventListener("click", onClick, true);
     document.removeEventListener("mouseleave", onLeave, true);
     outline.remove();
   };

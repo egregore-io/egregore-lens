@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { anchorStyle } from "@/ui/features/explorer/review/reviewGeometry";
 import { ReviewFloatingCardSlot } from "@/ui/features/explorer/review/ReviewFloatingCardSlot";
 import { TextRunEditor } from "@/ui/features/explorer/review/TextRunEditor";
@@ -17,6 +17,12 @@ export type MockupCanvasProps = ReviewCanvasRenderProps & {
   partition: string;
   /** Text runs of the shown version by review key: the ones Edit text can change. */
   texts: Record<string, string>;
+  /** Whether clicking picks an element (`true`, default) or passes through to the page (`false`). */
+  picking?: boolean;
+  /** Called when switching to Edit text while Look mode is active. */
+  onRequirePicking?: () => void;
+  /** Optional floating controls rendered inside `.mockups-stage`. */
+  overlay?: ReactNode;
 };
 
 type WebviewElement = HTMLElement & {
@@ -37,6 +43,7 @@ export function mockupLayoutWidth(available: number): number {
 
 export function MockupCanvas(props: MockupCanvasProps) {
   const { url, partition, name, notes, zoom, jumpTo, onPageCount } = props;
+  const picking = props.picking ?? true;
   const stage = useRef<HTMLDivElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
   const webview = useRef<WebviewElement | null>(null);
@@ -101,14 +108,15 @@ export function MockupCanvas(props: MockupCanvasProps) {
   // Both review tools pick: Note anchors a note, Edit text opens the run under the pointer.
   useEffect(() => {
     const bridge = window.lensElectron;
-    if (guestId === null || !bridge?.mockupPick || !bridge.onMockupReport) return;
-    const stop = bridge.onMockupReport((report) => {
+    if (guestId === null || !bridge?.onMockupReport) return;
+    return bridge.onMockupReport((report) => {
       if (report.webContentsId !== guestId) return;
       if (report.type === "size") {
         setPage({ width: report.width, height: report.height });
         return;
       }
       const now = latest.current;
+      if (now.picking === false) return;
       const anchor: ReviewAnchor = { page: 1, ...report.rect, key: report.key, quote: report.quote || undefined };
       if (now.tool === "edit") {
         const original = now.texts[report.key];
@@ -119,9 +127,25 @@ export function MockupCanvas(props: MockupCanvasProps) {
       }
       now.onAnchor(anchor);
     });
-    void bridge.mockupPick({ webContentsId: guestId, picking: true }).catch(() => undefined);
-    return stop;
   }, [guestId]);
+
+  useEffect(() => {
+    const bridge = window.lensElectron;
+    if (guestId === null || !bridge?.mockupPick) return;
+    void bridge.mockupPick({ webContentsId: guestId, picking }).catch(() => undefined);
+  }, [guestId, picking]);
+
+  const prevTool = useRef(props.tool);
+  useEffect(() => {
+    if (prevTool.current !== props.tool && props.tool === "edit") {
+      props.onRequirePicking?.();
+    }
+    prevTool.current = props.tool;
+  }, [props.tool, props.onRequirePicking]);
+
+  useEffect(() => {
+    if (!picking) setEditing(null);
+  }, [picking]);
 
   useEffect(() => {
     if (!jumpTo) {
@@ -143,7 +167,7 @@ export function MockupCanvas(props: MockupCanvasProps) {
 
   return (
     <div className="mockups-stage" ref={stage}>
-      <div className="mockups-canvas" ref={scroll} data-tool={props.tool}>
+      <div className="mockups-canvas" ref={scroll} data-tool={picking ? props.tool : "look"}>
         <div className="mockups-artboard" data-review-page="1" style={{ width, height }}>
           <webview
             allowpopups={false}
@@ -194,7 +218,7 @@ export function MockupCanvas(props: MockupCanvasProps) {
               </>
             )}
           </div>
-          {editing && props.tool === "edit" && (
+          {editing && picking && props.tool === "edit" && (
             <TextRunEditor
               key={editing.anchor.key}
               anchor={editing.anchor}
@@ -207,6 +231,7 @@ export function MockupCanvas(props: MockupCanvasProps) {
           )}
         </div>
       </div>
+      {props.overlay}
       {props.card && cardAnchor && (
         <ReviewFloatingCardSlot
           stageRef={stage}

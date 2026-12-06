@@ -32,8 +32,11 @@ An `.html`/`.htm` file that is any of:
   path. A version can be served from memory, so two versions can be shown at once. Tokens belong
   to the window that opened them and are dropped when it closes or calls `lens:mockup-close`.
 - **H5. Scripts: one switch.** `MOCKUP_SCRIPTS` in `mockupHostCore.cjs` is the only place that
-  decides whether a mock-up's own scripts run. It is off: the CSP forbids script and `.js`/`.mjs`
-  are refused. Lens's own element picking runs in an isolated world and does not depend on it.
+  decides whether a mock-up's own scripts run (Earl, 2026-12-06: `true`). Inline and same-origin
+  `.js`/`.mjs` scripts run inside the sealed `lens-mockups` session with `connect-src 'none'`, no
+  network, no navigation, and `disableDialogs: true`. Lens's isolated-world picker captures on
+  `window` with `stopImmediatePropagation()` while picking is active and yields clicks back to the
+  page when `picking: false`.
 - **H6. Sealed session.** No permissions, downloads, new windows, nested webviews, navigation
   away from the document, or network. Only the host's own origin and `data:` images and fonts
   leave the session (`isAllowedMockupRequest`).
@@ -42,7 +45,7 @@ An `.html`/`.htm` file that is any of:
   hardened as browser guests are, and its guest is guarded per H6.
 
 Enforcement: `electron/mockupHostCore.test.cjs` (node:test) and `electron/mockupHost.test.cjs`
-(Electron: styles load; scripts, navigation and network do not).
+(Electron: styles and scripts load; navigation, dialogs and network do not).
 
 ## Pane (P)
 
@@ -69,13 +72,14 @@ Enforcement: `electron/mockupHostCore.test.cjs` (node:test) and `electron/mockup
   the page, and pins and marks sit over it in page fractions.
 - **N1a. Picking.** `lens:mockup-pick {webContentsId, picking}` arms Lens's script in an isolated
   world of a mock-up guest that this window hosts (`electron/mockupPicker.cjs`). The page can't see
-  or call it, and it works with scripts off. Once armed it reports the page size
-  (`{type: "size", width, height}`). While picking it outlines the element under the pointer (the
-  outline sits outside `<body>`, so no key shifts) and on click reports
-  `{type: "pick", key, label, quote, rect}`. Both arrive as `lens:mockup-report`. The key is the
-  review capture's child-index path (`element:0.3.1`). Reports carry a per-page nonce the page
-  can't read, and malformed ones are dropped (`parseReport`). Note picks an element for a note;
-  Edit text opens the element's text run, if the capture has one.
+  or call it, and it works whether scripts are on or off. Once armed it reports the page size
+  (`{type: "size", width, height}`). Look (`V`, `picking: false`) yields clicks to the page so the
+  user can interact with a scripted mock-up; Note (`N`, `picking: true`) and Edit text
+  (`picking: true`) outline the element under the pointer (the outline sits outside `<body>`, so no
+  key shifts) and on click report `{type: "pick", key, label, quote, rect}`. Both arrive as
+  `lens:mockup-report`. The key is the review capture's child-index path (`element:0.3.1`). Reports
+  carry a per-page nonce the page can't read, and malformed ones are dropped (`parseReport`). Note
+  picks an element for a note; Edit text opens the element's text run, if the capture has one.
 - **N2. Sending** uses T-1035's shared batch contract (`sendReviewSnapshot`, `reviewSnapshotItems`)
   with a delivery target from the T-1034 owner path, or the note's stored project link. There is
   no custom message path and no owner store. Capture references are same-machine only, and an
@@ -90,7 +94,7 @@ per region, not in New pane, not in the default layout), `mockupOpenRequests.tes
 quote and rect, Send off and saying why, released on close), `MockupCanvas.test.tsx`, and the
 picker's tests (`electron/mockupPicker.test.cjs`, and the Electron run in `mockupHost.test.cjs`).
 
-Stages: H, P1–P3 and N1 are built and tested. Until N2 lands, Send is off and the rail says notes
-are saved but not sent. The frame header items (P4) wait on Earl's call between header items and
-floating islands; until then the review layer's own toolbar carries Note, Edit text, zoom and
-versions. N2 and N3 are next.
+Stages: H (with `MOCKUP_SCRIPTS = true`), P1–P3 and N1 (with the Look/Note toggle) are built and
+tested. Until N2 lands, Send stays off (until T-1035) and the rail says notes are saved but not
+sent. Per Earl's rulings, controls move to the pane header (P4) in the next slice, leaving only
+zoom, `Sandboxed`, and Look/Note floating on the canvas. N2 and N3 are next.

@@ -9,10 +9,12 @@ const { contentTypes, scriptTypes, htmlPolicy, inside } = require("./reviewHtmlP
 
 const MOCKUP_ORIGIN = "https://lens-mockups.invalid";
 const MOCKUP_PARTITION = "lens-mockups";
-// The single switch for a mock-up's own scripts. Off: the CSP forbids every script and .js/.mjs
-// files are refused, so the page cannot run code. Lens's element picking runs in an isolated world
-// and is not affected.
-const MOCKUP_SCRIPTS = false;
+// The single switch for a mock-up's own scripts (Earl, 2026-12-06: on). On: the page's own inline
+// and same-root scripts run, still sealed: no network (CSP connect-src 'none' and the session's
+// request filter), no frames, workers, navigation, windows, dialogs or permissions, and no Lens
+// access (no preload, node or bridge in the guest). Off: the CSP forbids every script and .js/.mjs
+// files are refused. Lens's element picking runs in an isolated world either way.
+const MOCKUP_SCRIPTS = true;
 
 const MAX_FILE_BYTES = 16 * 1024 * 1024;
 const MAX_TOKEN_BYTES = 64 * 1024 * 1024;
@@ -157,6 +159,12 @@ function isAllowedMockupRequest({ method, url, resourceType }) {
   return method === "GET" && url.startsWith(MOCKUP_ORIGIN + "/");
 }
 
+// A mock-up's scripts run, so its webview must not block the host with alert/confirm/prompt.
+function hardenMockupWebviewPreferences(webPreferences) {
+  webPreferences.disableDialogs = true;
+  return webPreferences;
+}
+
 module.exports = {
   MOCKUP_ORIGIN,
   MOCKUP_PARTITION,
@@ -165,4 +173,5 @@ module.exports = {
   resolveMockupRoot,
   isMockupFolder,
   isAllowedMockupRequest,
+  hardenMockupWebviewPreferences,
 };

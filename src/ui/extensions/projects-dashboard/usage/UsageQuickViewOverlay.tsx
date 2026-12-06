@@ -1,8 +1,8 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { DialogFrame } from "@/ui/design/patterns";
 import { Button } from "@/ui/design/primitives";
-import { useUsage, type UsageAccount } from "@/ports/usage/UsagePort";
+import { useUsage, type UsageAccount, type UsageProvider } from "@/ports/usage/UsagePort";
 import {
   getOverlay,
   registerOverlay,
@@ -11,54 +11,120 @@ import {
 } from "@/ui/extensions/host";
 import {
   allowanceBarWindows,
+  amount,
+  authLabels,
   cliManagerView,
   currentPercent,
   isWindowElapsed,
   primaryStripWindow,
   profiles,
-  readingStatus,
   resetTime,
   sortedWindows,
   tone,
   useUsageClock,
-  windowAmount,
+  type UsageData,
 } from "./usagePresentation";
 import { UsageProviderMark } from "./UsageProviderMark";
+import { UsageStripEditor } from "./UsageStripEditor";
 import "./usage.css";
+import "./UsageQuickViewOverlay.css";
 
-function quickAccountLabel(
-  account: UsageAccount,
-  allAccounts: readonly UsageAccount[],
-): string {
-  const base =
-    account.provider === "agy" ? "Antigravity" : profiles[account.provider].name;
-  const multiple = allAccounts.some(
-    (other) => other.provider === account.provider && other.slot !== account.slot,
+type AccountState = "signed-in" | "connected" | "expired" | "no-access" | "sign-in" | "unverified";
+
+function accountState(account: UsageAccount, readFailed: boolean): AccountState {
+  // Native providers can confirm sign-in without a Lens-managed credential.
+  // Conversely an explicit rejection wins even if such a credential exists.
+  if (account.auth_state === "expired") return "expired";
+  if (account.auth_state === "no_access") return "no-access";
+  if (account.auth_state === "ok") return "signed-in";
+  if (account.connected) return "connected";
+  if (account.stale || readFailed) return "unverified";
+  return "sign-in";
+}
+
+const providerOrder = Object.keys(profiles) as UsageProvider[];
+
+function accountGroups(accounts: readonly UsageAccount[]) {
+  return providerOrder.flatMap((provider) => {
+    const rows = accounts
+      .filter(account => account.provider === provider &&
+        (account.connected || account.enabled || account.auth_state !== "not_seen"))
+      .sort((left, right) => left.slot - right.slot);
+    return rows.length ? [{ provider, rows }] : [];
+  });
+}
+
+function QuickViewReading({ account, usage, now }: { account: UsageAccount; usage: UsageData; now: number }) {
+  const { selected } = allowanceBarWindows(sortedWindows(account));
+  const limit = primaryStripWindow(selected, now);
+  const stale = account.stale || usage.readFailed || !account.enabled;
+  const elapsed = limit ? isWindowElapsed(limit, now) : false;
+  const value = limit && (limit.percent_left !== null || limit.remaining_amount !== null) &&
+    (stale ? account.observed_at !== null : !elapsed)
+    ? amount(limit)
+    : null;
+  const percent = !stale && limit ? currentPercent(limit, now) : null;
+  const readingTone = tone(percent, usage);
+
+  const freshness = !account.enabled
+    ? "Monitoring off"
+    : stale
+      ? value === null ? "Usage unavailable" : "Last known"
+      : elapsed
+        ? "Awaiting update"
+        : value === null ? "No usage reading yet" : null;
+
+  return (
+    <div
+      className="lens-usage-quick-reading"
+      data-reading={stale ? "stale" : value === null ? "unavailable" : "current"}
+      data-tone={readingTone}
+    >
+      <span className="lens-usage-quick-reading-line">
+        {value !== null && (
+          <strong className="lens-usage-quick-amount">
+            {value}{limit?.percent_left != null ? " left" : ""}
+          </strong>
+        )}
+        {readingTone !== "neutral" && (
+          <span className="lens-usage-quick-warning">
+            {readingTone === "alert" ? "Very low" : "Low"}
+          </span>
+        )}
+        {freshness && <span className="lens-usage-quick-freshness">{freshness}</span>}
+      </span>
+      {percent !== null && (
+        <span className="lens-usage-quick-current-track" aria-hidden="true">
+          <span
+            className="lens-usage-quick-current-fill"
+            style={{ width: `${Math.max(0, Math.min(100, percent))}%` }}
+          />
+        </span>
+      )}
+      {limit && (
+        <span className="lens-usage-quick-window">
+          {limit.label}
+          {!stale && !elapsed && limit.resets_at !== null ? ` · Resets in ${resetTime(limit, now)}` : ""}
+        </span>
+      )}
+    </div>
   );
-  return multiple ? `${base} · Account ${account.slot}` : base;
 }
 
-function shortWindowPrefix(weekly: boolean, key: string): string {
-  if (key === "five_hour" || key === "session") return "5h";
-  if (key === "seven_day" || key === "week" || weekly) return "7d";
-  return "24h";
-}
-
-/** Compact Usage quick-view modal opened from the left-rail footer usage strip
- *  (v27 B-070). Shows one clean line per account (vendor mark, name, single bar,
- *  % left or Sign in, reset time); Thresholds, alerts, and multi-window splits
- *  stay one step away behind "Open CLI Manager". Traps keyboard focus while open
- *  and restores focus to the trigger on Escape/Close. */
+/** Account states and allowance readings in the left-rail quick view (v27 B-070). */
 export function UsageQuickViewModal({
   close,
 }: OverlayRenderProps<"usage-quick-view">) {
   const usage = useUsage();
   const now = useUsageClock();
   const navigation = useNavigationOptional();
-  const openManagerBtnRef = useRef<HTMLButtonElement | null>(null);
+  const editStripButtonRef = useRef<HTMLButtonElement | null>(null);
+  const groupIdPrefix = useId();
+  const stripEditorId = useId();
+  const [editingStrip, setEditingStrip] = useState(false);
 
   useEffect(() => {
-    openManagerBtnRef.current?.focus();
+    editStripButtonRef.current?.focus();
   }, []);
 
   const openCliManager = (section: "accounts" | "usage" = "usage") => {
@@ -66,7 +132,7 @@ export function UsageQuickViewModal({
     navigation?.to(cliManagerView(section));
   };
 
-  const rows = usage.accounts.filter((a) => a.connected || a.enabled);
+  const groups = accountGroups(usage.accounts);
 
   return (
     <DialogFrame
@@ -84,7 +150,17 @@ export function UsageQuickViewModal({
           </span>
           <div className="lens-usage-modal-actions">
             <Button
-              ref={openManagerBtnRef}
+              ref={editStripButtonRef}
+              type="button"
+              size="xs"
+              variant="outline"
+              aria-expanded={editingStrip}
+              aria-controls={stripEditorId}
+              onClick={() => setEditingStrip(value => !value)}
+            >
+              Edit strip
+            </Button>
+            <Button
               type="button"
               size="xs"
               variant="outline"
@@ -104,76 +180,56 @@ export function UsageQuickViewModal({
         </header>
       }
     >
-      <div className="lens-usage-quick-list" role="list" aria-label="Account usage summary">
-        {rows.length === 0 ? (
+      <div className="lens-usage-quick-list">
+        <div id={stripEditorId} hidden={!editingStrip}>
+          {editingStrip && <UsageStripEditor />}
+        </div>
+        {groups.length === 0 && (
           <p className="lens-usage-quick-empty">
-            {usage.loading ? "Checking usage…" : "No connected accounts yet."}
+            {usage.loading ? "Checking usage…" : usage.readFailed || usage.error ? "Usage unavailable" : "No connected accounts yet."}
           </p>
-        ) : (
-          rows.map((account) => {
-            const label = quickAccountLabel(account, usage.accounts);
-            const signedOut =
-              !account.connected ||
-              account.auth_state === "expired" ||
-              account.auth_state === "no_access";
-            const { selected } = allowanceBarWindows(sortedWindows(account));
-            const main = primaryStripWindow(selected, now);
-            const pct = !signedOut && main ? currentPercent(main, now) : null;
-            const rowTone = signedOut ? "off" : tone(pct, usage);
-            const widthPct =
-              pct === null ? 0 : Math.max(0, Math.min(100, Math.round(pct)));
-            const statusText = readingStatus(account, usage.readFailed);
-
-            const resetMeta = signedOut
-              ? statusText
-              : account.stale || usage.readFailed
-                ? `${main ? shortWindowPrefix(main.weekly, main.key) + " · " : ""}${statusText}`
-                : main
-                  ? `${shortWindowPrefix(main.weekly, main.key)} · ${
-                      isWindowElapsed(main, now)
-                        ? "Awaiting"
-                        : resetTime(main, now)
-                    }`
-                  : statusText;
-
-            const valueText = main ? windowAmount(main, now, true) : "—";
-
-            return (
-              <div
-                key={`${account.provider}:${account.slot}`}
-                className="lens-usage-quick-row"
-                role="listitem"
-                data-provider={account.provider}
-                data-tone={rowTone}
-              >
-                <span className="lens-usage-quick-vendor">
-                  <UsageProviderMark provider={account.provider} size={14} />
-                  <span className="lens-usage-quick-name">{label}</span>
-                </span>
-                <span className="lens-usage-quick-track" aria-hidden="true">
-                  {!signedOut && pct !== null ? (
-                    <span
-                      className="lens-usage-quick-fill"
-                      style={{ width: `${widthPct}%` }}
-                    />
-                  ) : null}
-                </span>
-                {signedOut ? (
-                  <button
-                    type="button"
-                    className="lens-usage-quick-signin"
-                    onClick={() => openCliManager("accounts")}
-                  >
-                    Sign in
-                  </button>
-                ) : (
-                  <span className="lens-usage-quick-val">{valueText}</span>
-                )}
-                <span className="lens-usage-quick-reset">{resetMeta}</span>
-              </div>
-            );
-          })
         )}
+        {groups.map(({ provider, rows }) => {
+          const providerName = provider === "agy" ? "Antigravity" : profiles[provider].name;
+          const groupId = `${groupIdPrefix}-${provider}`;
+          return (
+            <section className="lens-usage-quick-section" key={provider} aria-labelledby={groupId}>
+              <h3 id={groupId}>
+                <UsageProviderMark provider={provider} size={14} monochrome />
+                {providerName}
+              </h3>
+              <ul className="lens-usage-quick-accounts" aria-label={`${providerName} accounts`}>
+                {rows.map(account => {
+                  const state = accountState(account, usage.readFailed);
+                  const signIn = state === "expired" || state === "sign-in";
+                  return (
+                    <li className="lens-usage-quick-account" key={account.slot} data-account-state={state}>
+                      <div className="lens-usage-quick-identity">
+                        <strong>Account {account.slot}</strong>
+                        {state === "signed-in" && <span>{authLabels.ok}</span>}
+                        {state === "connected" && <span>Connected</span>}
+                        {state === "expired" && <span>{authLabels.expired}</span>}
+                        {state === "no-access" && <span>{authLabels.no_access}</span>}
+                      </div>
+                      {signIn ? (
+                        <button
+                          type="button"
+                          className="lens-usage-quick-signin"
+                          aria-label={`Sign in to ${providerName} account ${account.slot}`}
+                          onClick={() => openCliManager("accounts")}
+                        >
+                          Sign in
+                        </button>
+                      ) : state === "no-access" ? null : (
+                        <QuickViewReading account={account} usage={usage} now={now} />
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+          );
+        })}
       </div>
     </DialogFrame>
   );

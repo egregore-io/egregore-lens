@@ -118,50 +118,40 @@
   .usage-routing-held p { font-size: 12.5px; line-height: 1.5; }
   .usage-routing-held p strong { color: var(--lens-text-secondary); font-weight: 560; }
 
-  /* Compact monochrome left-rail footer usage strip (v27 B-068 / B-069) */
+  /* CLI Manager's account strip. The wider week bar sits behind the finer 5h bar. */
   .lens-rl-usage {
-    display: flex; align-items: center; justify-content: space-between; gap: 6px;
-    width: 100%; height: 26px; padding: 0 8px;
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(39px, 1fr));
+    align-items: center; gap: 4px 8px; width: 100%; min-height: 26px; padding: 5px 8px;
     border: 0; border-radius: 7px; background: transparent;
     color: var(--lens-text-secondary); cursor: pointer;
     font-family: var(--lens-font-ui); font-size: 11.5px;
   }
   .lens-rl-usage:hover, .lens-rl-usage:focus-visible { background: var(--lens-bg-hover); }
-  .lens-rl-usage.is-empty { justify-content: flex-start; color: var(--lens-text-muted); }
+  .lens-rl-usage.is-empty { display: flex; justify-content: flex-start; color: var(--lens-text-muted); }
   .lens-rl-usage-empty { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .lens-rl-meter {
-    position: relative; display: inline-flex; align-items: center; gap: 4px;
-    flex: 1 1 0; min-width: 0;
-  }
+  .lens-rl-meter { display: flex; align-items: center; gap: 4px; min-width: 0; }
   .lens-rl-meter-mark {
-    flex: none; width: 14px; height: 14px;
-    display: inline-flex; align-items: center; justify-content: center;
-    color: var(--lens-text-secondary); opacity: 0.78;
+    display: inline-flex; flex: none; align-items: center; gap: 2px; height: 14px;
+    color: var(--lens-text-secondary);
   }
-  .lens-usage-vendor-mark {
-    display: inline-flex; align-items: center; justify-content: center;
-    flex: none; line-height: 1;
-  }
-  .lens-usage-vendor-mark.is-mono {
-    filter: grayscale(1) brightness(1.1);
-  }
+  .lens-rl-meter-mark small { font-size: 9px; font-variant-numeric: tabular-nums; }
+  .lens-usage-vendor-mark { display: inline-flex; align-items: center; justify-content: center; flex: none; line-height: 1; }
+  .lens-usage-vendor-mark.is-mono { filter: grayscale(1) brightness(1.1); }
   .lens-rl-meter-track {
-    flex: 1; min-width: 8px; height: 3px; border-radius: 2px;
-    background: var(--lens-border-strong); overflow: hidden; display: block;
+    position: relative; flex: 1; height: 8px; border-radius: 2px;
+    background: var(--lens-border-strong); overflow: hidden;
   }
-  .lens-rl-meter-fill {
-    display: block; height: 100%; border-radius: 2px;
-    background: var(--lens-text-secondary);
-  }
-  .lens-rl-meter[data-tone="warn"] .lens-rl-meter-fill { background: var(--lens-warning); }
-  .lens-rl-meter[data-tone="alert"] .lens-rl-meter-fill { background: var(--lens-danger); }
-  .lens-rl-meter[data-tone="off"] .lens-rl-meter-mark { opacity: 0.38; }
-  .lens-rl-meter[data-tone="off"] .lens-rl-meter-track {
-    background: repeating-linear-gradient(
-      90deg,
-      var(--lens-border-strong) 0 3px,
-      transparent 3px 6px
-    );
+  .lens-rl-meter-layer { position: absolute; inset-inline: 0; display: block; }
+  .lens-rl-meter-layer[data-window="week"] { top: 0; height: 8px; color: var(--lens-text-muted); }
+  .lens-rl-meter-layer[data-window="five-hours"] { top: 3px; height: 2px; color: var(--lens-text-primary); }
+  .lens-rl-meter-fill { display: block; height: 100%; border-radius: 2px; background: currentColor; }
+  .lens-rl-meter-fill[data-positive="true"] { min-inline-size: 2px; }
+  .lens-rl-meter-layer[data-window="week"] .lens-rl-meter-fill { opacity: 0.7; }
+  .lens-rl-meter-layer[data-tone="warn"] { color: var(--lens-warning); }
+  .lens-rl-meter-layer[data-tone="alert"] { color: var(--lens-danger); }
+  .lens-rl-meter[data-unavailable="true"] .lens-rl-meter-mark { opacity: 0.6; }
+  .lens-rl-meter[data-unavailable="true"] .lens-rl-meter-track {
+    background: none; border: 1px dashed var(--lens-border-strong);
   }
 
   /* Compact centered Usage quick-view modal inside OverlayHost (v27 B-070) */

@@ -1,0 +1,162 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { UsageAccount } from "@/ports/usage/UsagePort";
+import { UsageQuickViewModal } from "./UsageQuickViewOverlay";
+
+const { usage, navigate } = vi.hoisted(() => ({
+  usage: {
+    accounts: [] as UsageAccount[],
+    warn: 40,
+    alert: 15,
+    loading: false,
+    readFailed: false,
+    error: null as string | null,
+  },
+  navigate: vi.fn(),
+}));
+
+vi.mock("@/ports/usage/UsagePort", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/ports/usage/UsagePort")>(),
+  useUsage: () => usage,
+}));
+vi.mock("@/stores/workbench/navigation/NavigationProvider", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/stores/workbench/navigation/NavigationProvider")>(),
+  useNavigationOptional: () => ({ to: navigate }),
+}));
+vi.mock("./UsageStripEditor", () => ({
+  UsageStripEditor: () => <div>Choose strip accounts</div>,
+}));
+
+const now = 1_800_000_000;
+
+function account(provider: UsageAccount["provider"], overrides: Partial<UsageAccount> = {}): UsageAccount {
+  return {
+    provider,
+    slot: 1,
+    connected: true,
+    account_version: "revision",
+    enabled: true,
+    stale: false,
+    auth_state: "ok",
+    windows: [{
+      key: "seven_day",
+      label: "7-day limit",
+      percent_left: 64,
+      remaining_amount: null,
+      resets_at: now + 7200,
+      weekly: true,
+    }],
+    observed_at: now - 30,
+    next_check_at: now + 300,
+    plan: null,
+    reset_credits: null,
+    history: [],
+    ...overrides,
+  };
+}
+
+function openUsage(close = vi.fn()) {
+  render(<UsageQuickViewModal overlayRef={{ kind: "usage-quick-view" }} close={close} />);
+  return close;
+}
+
+function rows(provider: string) {
+  return within(screen.getByRole("list", { name: `${provider} accounts` })).getAllByRole("listitem");
+}
+
+describe("v23 CLI Manager Usage quick view", () => {
+  beforeEach(() => {
+    vi.spyOn(Date, "now").mockReturnValue(now * 1000);
+    usage.accounts = [];
+    usage.loading = usage.readFailed = false;
+    usage.error = null;
+    navigate.mockClear();
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it("groups providers in a stable order and sorts accounts by slot within each group", () => {
+    usage.accounts = [account("glm"), account("codex", { slot: 3 }), account("claude"), account("codex", { slot: 1 })];
+    openUsage();
+    expect(within(screen.getByRole("dialog")).getAllByRole("heading", { level: 3 }).map(heading => heading.textContent))
+      .toEqual(["Claude", "Codex", "GLM"]);
+    expect(within(rows("Codex")[0]).getByText("Account 1")).toBeTruthy();
+    expect(within(rows("Codex")[1]).getByText("Account 3")).toBeTruthy();
+  });
+
+  it("shows one truthful auth state for Codex and GLM, including native readings", () => {
+    usage.accounts = [
+      account("codex", { connected: false, account_version: null }),
+      account("codex", { slot: 2, auth_state: "expired", windows: [] }),
+      account("glm", { connected: false, account_version: null }),
+      account("glm", { slot: 2, auth_state: "no_access", windows: [] }),
+    ];
+    const close = openUsage();
+    for (const provider of ["Codex", "GLM"]) {
+      const signedIn = within(rows(provider)[0]);
+      expect(signedIn.getByText("Signed in")).toBeTruthy();
+      expect(signedIn.queryByRole("button", { name: /sign in/i })).toBeNull();
+    }
+    const expired = within(rows("Codex")[1]);
+    expect(expired.getByText("Login expired")).toBeTruthy();
+    expect(expired.queryByText("Signed in")).toBeNull();
+    const noAccess = within(rows("GLM")[1]);
+    expect(noAccess.getByText("No access on this plan")).toBeTruthy();
+    expect(noAccess.queryByText("Signed in")).toBeNull();
+    fireEvent.click(expired.getByRole("button", { name: "Sign in to Codex account 2" }));
+    expect(close).toHaveBeenCalledWith({ restoreFocus: false });
+    expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ params: { section: "accounts" } }));
+  });
+
+  it("clearly marks retained data and never infers sign-out from a failed refresh", () => {
+    usage.readFailed = true;
+    usage.accounts = [
+      account("codex"),
+      account("glm", { connected: false, auth_state: "not_seen", observed_at: null, windows: [] }),
+    ];
+    openUsage();
+    const retained = rows("Codex")[0];
+    expect(within(retained).getByText("Last known")).toBeTruthy();
+    expect(within(retained).getByText("64% left")).toBeTruthy();
+    expect(retained.querySelector(".lens-usage-quick-current-track")).toBeNull();
+    const unverified = within(rows("GLM")[0]);
+    expect(unverified.getByText("Usage unavailable")).toBeTruthy();
+    expect(unverified.queryByRole("button", { name: /sign in/i })).toBeNull();
+    expect(unverified.queryByText(/% left/)).toBeNull();
+  });
+
+  it("makes a live 2% reading explicit, distinguishes unavailable account 2, and preserves measured zero", () => {
+    const [weekly] = account("agy").windows;
+    usage.accounts = [
+      account("agy", { windows: [{ ...weekly, percent_left: 2 }] }),
+      account("agy", { slot: 2, auth_state: "not_seen", stale: true, observed_at: null, windows: [] }),
+      account("agy", { slot: 3, windows: [{ ...weekly, percent_left: 0 }] }),
+    ];
+    openUsage();
+    const [low, unavailable, zero] = rows("Antigravity");
+    expect(within(low).getByText("2% left")).toBeTruthy();
+    expect(within(low).getByText("Very low")).toBeTruthy();
+    expect(within(unavailable).getByText("Connected")).toBeTruthy();
+    expect(within(unavailable).getByText("Usage unavailable")).toBeTruthy();
+    expect(within(unavailable).queryByText("0% left")).toBeNull();
+    expect(within(zero).getByText("0% left")).toBeTruthy();
+  });
+
+  it("opens and closes the strip editor without dismissing the quick view", () => {
+    const close = openUsage();
+    const edit = screen.getByRole("button", { name: "Edit strip" });
+    expect(edit.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByText("Choose strip accounts")).toBeNull();
+    fireEvent.click(edit);
+    expect(edit.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByText("Choose strip accounts")).toBeTruthy();
+    fireEvent.click(edit);
+    expect(edit.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByText("Choose strip accounts")).toBeNull();
+    expect(close).not.toHaveBeenCalled();
+  });
+});

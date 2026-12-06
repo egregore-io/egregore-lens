@@ -625,8 +625,10 @@
 
 .mockups-list-tabs {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--lens-space-1);
+  max-width: 100%;
   padding: 2px;
   border: 1px solid var(--lens-border-default);
   border-radius: var(--lens-radius-md);
@@ -646,6 +648,7 @@
   color: var(--lens-text-muted);
   font: inherit;
   font-size: var(--lens-text-xs);
+  white-space: nowrap;
   cursor: pointer;
 }
 

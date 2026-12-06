@@ -3,13 +3,13 @@ import type { Root } from "mdast";
 import type { Plugin } from "unified";
 import { visit } from "unist-util-visit";
 import type { LayoutPort } from "@/ports";
-import type { TerminalRunLanguage, TerminalRunResult, TerminalShellPreparation } from "@/types/electron";
+import type { TerminalRunLanguage, TerminalRunResult, TerminalShellPreparation, TerminalShellPreparationDecision } from "@/types/electron";
 import { useLayoutPortOptional } from "@/stores/workbench/layout/layoutStore";
 import { toast } from "@/stores/toasts";
 import { prepareOperatorSessionShellDrawer } from "@/ui/scaffolds/shell/prepareOperatorSessionShell";
 import { selectOperatorShellSession, selectedOperatorShellSession, useOperatorShellOpener } from "@/ui/scaffolds/shell/operatorSessionSelection";
 import { LOCAL_ELECTRON_TERMINAL_PROVIDER_ID } from "@/ui/terminal/provider/electronTerminalProvider";
-import { operatorShellAttachmentId } from "@/ui/terminal/terminalSessionRegistry";
+import { captureOperatorShellFocus, operatorShellAttachmentId } from "@/ui/terminal/terminalSessionRegistry";
 import { LOCAL_SHELL_CWD_FAILED_REASON, LOCAL_SHELL_CWD_PENDING_REASON, useOperatorShellCwd, type OperatorShellCwd } from "@/ui/terminal/useLocalShellCwd";
 
 export type OperatorChatRunScope = Readonly<{
@@ -59,14 +59,6 @@ export const remarkOperatorShellFences: Plugin<[string], Root> = function (nonce
   };
 };
 
-function focusDrawerTerminal(doc: Document, surfaceId: string) {
-  const frame = Array.from(doc.querySelectorAll<HTMLElement>('[data-region="bottom-wrap"] [data-surface-id]'))
-    .find((element) => element.dataset.surfaceId === surfaceId);
-  const input = frame?.querySelector<HTMLTextAreaElement>("[data-lens-terminal-input] textarea");
-  if (!input || input.disabled || input.closest("[inert], [hidden]")) return false;
-  input.focus({ preventScroll: true });
-}
-
 function chatSourceIsCurrent(scope: OperatorChatRunScope): boolean {
   return !scope.sourceKeyNow || (Boolean(scope.sourceKey) && scope.sourceKeyNow() === scope.sourceKey);
 }
@@ -104,10 +96,13 @@ export function useOperatorChatShellOpener(scope: OperatorChatRunScope | null) {
       sessionKey: scope.sessionKey,
       async open() {
         const bridge = window.lensElectron;
-        if (!bridge?.terminalPrepareSessionShell || pending.current || !chatSourceIsCurrent(scope)) return;
+        if (!bridge?.terminalPrepareSessionShell || !bridge.terminalFinishSessionShell ||
+          pending.current || !chatSourceIsCurrent(scope)) return;
+        const focus = captureOperatorShellFocus(document);
         const selection = selectChatShell(layout, scope);
-        if (!selection) return;
+        if (!selection) { focus.cancel(); return; }
         pending.current = true;
+        let handedOff = false;
         const isCurrent = () => visit.current === visitKey &&
           chatSourceIsCurrent(scope) && selectedOperatorShellSession(layout) === selection;
         try {
@@ -116,15 +111,20 @@ export function useOperatorChatShellOpener(scope: OperatorChatRunScope | null) {
             layout, sessionKey: scope.sessionKey, cwd: folder, isCurrent,
             startupFolderIsCurrent: () => !!folder && startupFolder(scope, cwd) === folder,
             prepare: (input) => bridge.terminalPrepareSessionShell!(input),
+            finish: (input) => bridge.terminalFinishSessionShell!(input),
           });
           if (drawer && isCurrent()) {
             if ("needsFolder" in drawer) missingStartupFolder(cwd, true);
-            else focusDrawerTerminal(document, drawer.surfaceId);
+            else {
+              focus.handoff(drawer, isCurrent);
+              handedOff = true;
+            }
           }
         } catch {
           if (isCurrent()) toast({ kind: "error", message: DRAWER_UNAVAILABLE });
         } finally {
           pending.current = false;
+          if (!handedOff) focus.cancel();
         }
       },
     };
@@ -138,25 +138,27 @@ export function useOperatorChatShellOpener(scope: OperatorChatRunScope | null) {
 
 /** One trusted click: prepare, reveal, and submit once into that exact Shell. */
 export async function runOperatorCodeBlock({
-  layout, command, language, cwd, sessionKey, doc, isCurrent, startupFolderIsCurrent, prepare, run, onNeedsFolder,
+  layout, command, language, cwd, sessionKey, focus, isCurrent, startupFolderIsCurrent, prepare, finish, run, onNeedsFolder,
 }: {
   layout: LayoutPort;
   command: string;
   language: TerminalRunLanguage;
   cwd?: string;
   sessionKey: string;
-  doc: Document;
+  focus: ReturnType<typeof captureOperatorShellFocus>;
   isCurrent(): boolean;
   startupFolderIsCurrent?(): boolean;
   prepare(input: { endpointId: string; cwd?: string }): Promise<TerminalShellPreparation>;
+  finish(input: TerminalShellPreparationDecision): Promise<boolean>;
   run(input: { command: string; language: TerminalRunLanguage; endpointId: string; attachId: string }): Promise<TerminalRunResult>;
   onNeedsFolder?(): void;
 }) {
   let submitted = false;
+  let handedOff = false;
   try {
     if (!isCurrent() || !layout.getState) return;
     const drawer = await prepareOperatorSessionShellDrawer({
-      layout, cwd, sessionKey, isCurrent, startupFolderIsCurrent, prepare,
+      layout, cwd, sessionKey, isCurrent, startupFolderIsCurrent, prepare, finish,
     });
     if (!drawer) return;
     if ("needsFolder" in drawer) {
@@ -177,6 +179,9 @@ export async function runOperatorCodeBlock({
         metadata.operatorDrawer === true;
     };
     const viewIsCurrent = () => isCurrent() && sameDrawerIsActive();
+    if (!viewIsCurrent()) return;
+    focus.handoff(drawer, viewIsCurrent);
+    handedOff = true;
     const end = Date.now() + SHELL_START_TIMEOUT;
     let firstAttachId: string | undefined;
     let outcome: TerminalRunResult | undefined;
@@ -198,9 +203,7 @@ export async function runOperatorCodeBlock({
       toast({ kind: "error", message: "Shell did not reach an empty prompt. The command did not run." });
       return;
     }
-    if (outcome.status === "submitted") {
-      focusDrawerTerminal(doc, drawer.surfaceId);
-    } else {
+    if (outcome.status !== "submitted") {
       toast({
         kind: "error",
         message: outcome.status === "busy"
@@ -215,6 +218,8 @@ export async function runOperatorCodeBlock({
         message: submitted ? SUBMISSION_UNKNOWN : DRAWER_UNAVAILABLE,
       });
     }
+  } finally {
+    if (!handedOff) focus.cancel();
   }
 }
 
@@ -247,7 +252,8 @@ export function OperatorCodeRunButton({
     transcript.frame, transcript.chatId, transcript.sessionKey, transcript.sourceKey,
   ]);
 
-  if (!bridge?.terminalPrepareSessionShell || !bridge.terminalRunBlock || !layout?.getState) return null;
+  if (!bridge?.terminalPrepareSessionShell || !bridge.terminalFinishSessionShell ||
+    !bridge.terminalRunBlock || !layout?.getState) return null;
   const run = async (event: MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();
     const button = event.currentTarget;
@@ -256,8 +262,9 @@ export function OperatorCodeRunButton({
     const sourceIsCurrent = () => currentVisit.current === visit && button.isConnected &&
       chatSourceIsCurrent(transcript);
     if (!sourceIsCurrent()) return;
+    const focus = captureOperatorShellFocus(button.ownerDocument);
     const selection = selectChatShell(layout, transcript);
-    if (!selection) return;
+    if (!selection) { focus.cancel(); return; }
     busy.current = true;
     setPending(true);
     try {
@@ -268,10 +275,11 @@ export function OperatorCodeRunButton({
         language,
         cwd: folder,
         sessionKey: transcript.sessionKey,
-        doc: button.ownerDocument,
+        focus,
         isCurrent: () => sourceIsCurrent() && selectedOperatorShellSession(layout) === selection,
         startupFolderIsCurrent: () => !!folder && startupFolder(transcript, cwd) === folder,
         prepare: (input) => bridge.terminalPrepareSessionShell!(input),
+        finish: (input) => bridge.terminalFinishSessionShell!(input),
         run: (input) => bridge.terminalRunBlock!(input),
         onNeedsFolder: () => missingStartupFolder(cwd),
       });

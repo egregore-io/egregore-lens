@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { LayoutPort, SessionMeta } from "@/ports";
+import type { TerminalShellPreparation, TerminalShellPreparationDecision } from "@/types/electron";
 import { LensRuntimeProvider, createTestRuntime, type LensRuntimeContract } from "@/runtime";
 import { useGlobalAguiBridge } from "@/stores/session/sessions/runtime/useGlobalAguiBridge";
 import { useSessionStore as useSessionSliceStore } from "@/stores/session/store/sessionStore";
@@ -71,7 +72,7 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-it("binds secondary native Run to its own current project across a global AG-UI reassignment", async () => {
+it.each(["warm", "cold"] as const)("uses the current native project across a global AG-UI reassignment (%s Shell)", async (kind) => {
   const main = session("native-main", "main-project");
   const bound = session("native-bound", "bound-project");
   useSessionSliceStore.setState({
@@ -93,13 +94,21 @@ it("binds secondary native Run to its own current project across a global AG-UI 
     return Promise.resolve(folder(main.project_id!, "/different-main-folder"));
   });
   const runBlock = vi.fn();
-  let shellRunning = false;
-  let heldWarmPrepare: Promise<{ started: boolean }> | undefined;
-  const prepare = vi.fn(async ({ cwd }: { endpointId: string; cwd?: string }) => {
-    if (shellRunning) return heldWarmPrepare ?? { started: false };
+  let runningFolder: string | undefined;
+  let provisional: { id: string; cwd: string } | undefined;
+  let heldPrepare: Promise<TerminalShellPreparation> | undefined;
+  const prepare = vi.fn(async ({ cwd }: { endpointId: string; cwd?: string }): Promise<TerminalShellPreparation> => {
+    if (runningFolder) return heldPrepare ?? { started: false };
+    if (provisional) return { preparing: true };
     if (!cwd) return { needsFolder: true };
-    shellRunning = true;
-    return { started: true };
+    provisional = { id: "pending:" + cwd, cwd };
+    return heldPrepare ?? { started: true, preparationId: provisional.id };
+  });
+  const finish = vi.fn(async ({ preparationId, accept }: TerminalShellPreparationDecision) => {
+    if (provisional?.id !== preparationId) return false;
+    if (accept) runningFolder = provisional.cwd;
+    provisional = undefined;
+    return true;
   });
   let deliverGlobalFrame!: (payload: string) => void;
   vi.stubGlobal("lensElectron", {
@@ -107,7 +116,7 @@ it("binds secondary native Run to its own current project across a global AG-UI 
       if (channel === "agui") deliverGlobalFrame = listener;
       return () => {};
     },
-    terminalRunBlock: runBlock, terminalPrepareSessionShell: prepare,
+    terminalRunBlock: runBlock, terminalPrepareSessionShell: prepare, terminalFinishSessionShell: finish,
   });
   if (!globalThis.ResizeObserver) vi.stubGlobal("ResizeObserver", class {
     observe() {}
@@ -179,7 +188,7 @@ it("binds secondary native Run to its own current project across a global AG-UI 
   expect(prepare).not.toHaveBeenCalled();
   await act(async () => openChatOperatorShell(layout, paneId, sessionKey));
   expect(prepare).toHaveBeenCalledExactlyOnceWith({ endpointId });
-  expect(shellRunning).toBe(false);
+  expect(runningFolder).toBeUndefined();
   prepare.mockClear();
   expect(layout.state.regions.bottom.mode).not.toBe("open");
 
@@ -194,16 +203,24 @@ it("binds secondary native Run to its own current project across a global AG-UI 
   fireEvent.click(run);
   expect(prepare).not.toHaveBeenCalled();
   expect(runBlock).not.toHaveBeenCalled();
-  await act(async () => openChatOperatorShell(layout, paneId, sessionKey));
-  expect(prepare).toHaveBeenCalledExactlyOnceWith({ endpointId, cwd: "/own-native-folder" });
-  expect(shellRunning).toBe(true);
   const mainId = layout.state.regions.main.activeSurfaceId!;
-  // Park the drawer and return to the bound lane before changing the project.
-  act(() => {
-    layout.closeRegion("bottom");
-    layout.focusSurface(paneId);
-  });
+  const oldPreparation = deferred<TerminalShellPreparation>();
+  if (kind === "warm") {
+    await act(async () => openChatOperatorShell(layout, paneId, sessionKey));
+    expect(runningFolder).toBe("/own-native-folder");
+    act(() => {
+      layout.closeRegion("bottom");
+      layout.focusSurface(paneId);
+    });
+  } else {
+    heldPrepare = oldPreparation.promise;
+    act(() => openChatOperatorShell(layout, paneId, sessionKey));
+    expect(provisional?.cwd).toBe("/own-native-folder");
+    expect(runningFolder).toBeUndefined();
+  }
+  expect(prepare).toHaveBeenCalledExactlyOnceWith({ endpointId, cwd: "/own-native-folder" });
   prepare.mockClear();
+  finish.mockClear();
 
   // Feed the same out-of-band CUSTOM frames as the backend. Do not directly
   // dispatch the DOM refresh or invoke a fake `projects_changed` subscriber.
@@ -225,21 +242,35 @@ it("binds secondary native Run to its own current project across a global AG-UI 
   expect(reassignedRun.title).toContain("starting one requires a verified folder");
   // A warm open waits on IPC, not project data. Let project data repaint before
   // the reply; this is still the same exact session and must reveal its PTY.
-  const warm = deferred<{ started: boolean }>();
-  heldWarmPrepare = warm.promise;
-  act(() => openChatOperatorShell(layout, paneId, sessionKey));
-  expect(prepare).toHaveBeenCalledExactlyOnceWith({ endpointId });
+  const warm = deferred<TerminalShellPreparation>();
+  if (kind === "warm") {
+    heldPrepare = warm.promise;
+    act(() => openChatOperatorShell(layout, paneId, sessionKey));
+    expect(prepare).toHaveBeenCalledExactlyOnceWith({ endpointId });
+  }
   await act(async () => findReassignedFolder.resolve(folder("reassigned-project", "/new-bound-folder")));
   await waitFor(() => expect(reassignedRun.title).toBe("Run this command in your session Shell"));
-  await act(async () => warm.resolve({ started: false }));
-  heldWarmPrepare = undefined;
-  expect(layout.state.regions.bottom.mode).toBe("open");
+  if (kind === "warm") {
+    await act(async () => warm.resolve({ started: false }));
+    expect(layout.state.regions.bottom.mode).toBe("open");
+    expect(finish).not.toHaveBeenCalled();
+  } else {
+    const oldId = "pending:/own-native-folder";
+    await act(async () => oldPreparation.resolve({ started: true, preparationId: oldId }));
+    expect(finish).toHaveBeenCalledExactlyOnceWith({ endpointId, preparationId: oldId, accept: false });
+    expect(provisional).toBeUndefined();
+    expect(runningFolder).toBeUndefined();
+    expect(layout.state.regions.bottom.mode).not.toBe("open");
+  }
+  heldPrepare = undefined;
   prepare.mockClear();
-  expect(prepare).not.toHaveBeenCalled();
+  finish.mockClear();
 
   // Exercise the actual header callback behind the trusted-click check.
   // A native-bound Shell can start before any Run.
-  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Focus Shell" }).disabled).toBe(false);
+  expect(screen.getByRole<HTMLButtonElement>("button", {
+    name: kind === "warm" ? "Focus Shell" : "Open Shell",
+  }).disabled).toBe(false);
   await act(async () => openChatOperatorShell(layout, paneId, sessionKey));
   const terminalKeys = () => Object.values(layout.state.surfaces)
     .flatMap((surface) => surface.terminalBinding?.endpoint.endpointId ?? []);
@@ -248,6 +279,11 @@ it("binds secondary native Run to its own current project across a global AG-UI 
   expect(prepare).toHaveBeenCalledExactlyOnceWith({
     endpointId, cwd: "/new-bound-folder",
   });
+  expect(runningFolder).toBe(kind === "warm" ? "/own-native-folder" : "/new-bound-folder");
+  if (kind === "cold") expect(finish).toHaveBeenCalledExactlyOnceWith({
+    endpointId, preparationId: "pending:/new-bound-folder", accept: true,
+  });
+  else expect(finish).not.toHaveBeenCalled();
   expect(runBlock).not.toHaveBeenCalled();
 
   act(() => layout.focusSurface(mainId));

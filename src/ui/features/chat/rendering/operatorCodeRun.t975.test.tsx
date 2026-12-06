@@ -8,9 +8,11 @@ import { closeRegion, createDefaultLayout, createIdFactory, openSurface as openS
 import { ChatTurn } from "../rows/ChatTurn";
 import { AssistantMarkdown } from "./xmlRenderers";
 import { OperatorChatTranscript, runOperatorCodeBlock } from "./operatorCodeRun";
+import type { TerminalShellPreparation } from "@/types/electron";
 
-const { prepare, markStarted, runBlock, attach, openSurface, openDrawer, toast, shellCwd } = vi.hoisted(() => ({
+const { prepare, finishPreparation, markStarted, runBlock, attach, openSurface, openDrawer, toast, shellCwd } = vi.hoisted(() => ({
   prepare: vi.fn(),
+  finishPreparation: vi.fn(),
   markStarted: vi.fn(),
   runBlock: vi.fn(),
   attach: vi.fn(),
@@ -47,9 +49,12 @@ const RUN_SCOPE = { frame: "bound-chat-frame", chatId: "bound-chat", sessionKey:
 
 beforeEach(() => {
   shellCwd.status = "ready";
-  prepare.mockResolvedValue({ started: true });
+  prepare.mockResolvedValue({ started: true, preparationId: "fresh-preparation" });
+  finishPreparation.mockResolvedValue(true);
   attach.mockReturnValue("exact-drawer-attach");
-  vi.stubGlobal("lensElectron", { terminalPrepareSessionShell: prepare, terminalRunBlock: runBlock });
+  vi.stubGlobal("lensElectron", {
+    terminalPrepareSessionShell: prepare, terminalFinishSessionShell: finishPreparation, terminalRunBlock: runBlock,
+  });
 });
 
 afterEach(() => {
@@ -158,12 +163,14 @@ function drawerFixture(seat: "available" | "locked" | "exclusive" | "parked excl
     return { surfaceId: opened.surfaceId, endpointId: ENDPOINT };
   });
   runBlock.mockResolvedValue({ status: "submitted" });
+  const focus = { handoff: vi.fn(), cancel: vi.fn() };
   return {
+    focus,
     surfaceId: opened.surfaceId,
     hideDrawer() { current = initial; },
     run: (isCurrent = () => true, cwd: string | null = "/repo", onNeedsFolder?: () => void) => runOperatorCodeBlock({
       layout: port, command: "echo exact", language: "bash", cwd: cwd ?? undefined, sessionKey: SESSION_KEY,
-      doc: document, isCurrent, prepare, run: runBlock, onNeedsFolder,
+      focus, isCurrent, prepare, finish: finishPreparation, run: runBlock, onNeedsFolder,
     }),
   };
 }
@@ -180,35 +187,24 @@ it.each(["locked", "exclusive", "parked exclusive"] as const)(
   },
 );
 
-it("reveals the exact drawer, submits once without confirmation or Enter, and focuses only the drawer terminal", async () => {
+it("accepts and reveals the exact drawer, transfers its focus intent, and submits once without confirmation or Enter", async () => {
   const fixture = drawerFixture();
-  vi.spyOn(document, "hasFocus").mockReturnValue(true);
-  render(
-    <>
-      <textarea aria-label="Chat composer" />
-      <div data-region="right-wrap">
-        <div data-surface-id={fixture.surfaceId}>
-          <div data-lens-terminal-input><textarea aria-label="Wrong terminal" /></div>
-        </div>
-      </div>
-      <div data-region="bottom-wrap">
-        <div data-surface-id={fixture.surfaceId}>
-          <div data-lens-terminal-input><textarea aria-label="Drawer terminal" /></div>
-        </div>
-      </div>
-    </>,
-  );
-  screen.getByRole("textbox", { name: "Chat composer" }).focus();
   await fixture.run();
   expect(prepare).toHaveBeenCalledExactlyOnceWith({ endpointId: ENDPOINT, cwd: "/repo" });
   expect(markStarted).toHaveBeenCalledExactlyOnceWith(expect.any(Object), { sessionKey: SESSION_KEY });
+  expect(finishPreparation).toHaveBeenCalledExactlyOnceWith({
+    endpointId: ENDPOINT, preparationId: "fresh-preparation", accept: true,
+  });
   expect(openDrawer).toHaveBeenCalledExactlyOnceWith(expect.any(Object), { sessionKey: SESSION_KEY });
-  expect(prepare.mock.invocationCallOrder[0]).toBeLessThan(markStarted.mock.invocationCallOrder[0]!);
+  expect(finishPreparation.mock.invocationCallOrder[0]).toBeLessThan(markStarted.mock.invocationCallOrder[0]!);
   expect(openDrawer.mock.invocationCallOrder[0]).toBeLessThan(runBlock.mock.invocationCallOrder[0]!);
   expect(runBlock).toHaveBeenCalledExactlyOnceWith({
     command: "echo exact", language: "bash", endpointId: ENDPOINT, attachId: "exact-drawer-attach",
   });
-  expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Drawer terminal" }));
+  expect(fixture.focus.handoff).toHaveBeenCalledExactlyOnceWith(
+    { endpointId: ENDPOINT, surfaceId: fixture.surfaceId }, expect.any(Function),
+  );
+  expect(fixture.focus.cancel).not.toHaveBeenCalled();
   expect(toast).not.toHaveBeenCalled();
 });
 
@@ -237,19 +233,24 @@ it("a failed first prepare opens and records nothing; a new Run uses the current
 it("the native prepare reply cannot reveal or submit a retired Run", async () => {
   const fixture = drawerFixture();
   let current = true;
-  let settle!: (prepared: { started: boolean }) => void;
+  let settle!: (prepared: TerminalShellPreparation) => void;
   prepare.mockReturnValueOnce(new Promise((resolve) => { settle = resolve; }));
   const pending = fixture.run(() => current);
   current = false;
-  settle({ started: true });
+  settle({ started: true, preparationId: "retired-preparation" });
   await pending;
   expect(markStarted).not.toHaveBeenCalled();
   expect(openDrawer).not.toHaveBeenCalled();
   expect(runBlock).not.toHaveBeenCalled();
+  expect(finishPreparation).toHaveBeenCalledExactlyOnceWith({
+    endpointId: ENDPOINT, preparationId: "retired-preparation", accept: false,
+  });
+  expect(fixture.focus.cancel).toHaveBeenCalledOnce();
 });
 
 it("does not submit if the just-opened drawer is no longer the active drawer", async () => {
   const fixture = drawerFixture();
+  prepare.mockResolvedValueOnce({ started: false });
   const pending = fixture.run();
   // Let prepare resolve and open the drawer, then hide that drawer before Run.
   await Promise.resolve();

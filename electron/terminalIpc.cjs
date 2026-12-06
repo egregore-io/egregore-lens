@@ -31,6 +31,7 @@ const TERMINAL_CHANNELS = [
   "lens:terminal-detach",
   "lens:terminal-close",
   "lens:terminal-prepare-session-shell",
+  "lens:terminal-finish-session-shell",
   "lens:terminal-run-block",
 ];
 
@@ -163,6 +164,7 @@ function createTerminalIpc(options) {
       const previous = witnesses.get(contents);
       witnesses.set(contents, { generation: (previous?.generation ?? 0) + 1, admitted });
       retireAttaches(contents);
+      host?.discardPreparedShells(ownerId);
     };
     // did-navigate: a committed main-frame cross-document navigation (reloads included);
     // `url` is the committed document's url, the only point where admission is granted.
@@ -176,6 +178,7 @@ function createTerminalIpc(options) {
       if (!witness?.admitted || isLensAppDocumentUrl(url, appEntry)) return;
       witnesses.set(contents, { generation: witness.generation + 1, admitted: false });
       retireAttaches(contents);
+      host?.discardPreparedShells(ownerId);
     });
     contents.on("render-process-gone", () => nextDocument(false));
     contents.once("destroyed", () => {
@@ -193,6 +196,13 @@ function createTerminalIpc(options) {
         endpointId: input?.endpointId,
         cwd: input?.cwd,
       });
+    },
+    "lens:terminal-finish-session-shell"(event, input) {
+      const { sender } = requireTrusted(event);
+      return host?.finishSessionShell({
+        ownerId: sender.id, endpointId: input?.endpointId,
+        preparationId: input?.preparationId, accept: input?.accept,
+      }) ?? false;
     },
     async "lens:terminal-run-block"(event, input) {
       const attachment = ownedAttach(event, input?.attachId);

@@ -24,6 +24,7 @@ const USER_SHELL_IMPORT_PROFILE = "user-shell-import";
 const OPERATOR_RUN_PREFIX = "local-run:";
 const SESSION_SHELL_PREFIX = "local-session-shell:";
 const MAX_SESSION_SHELL_ID = 4096;
+const SHELL_PREPARATION_TTL_MS = 15_000;
 const DRAWER_RUN_DIALECTS = new Set(["bash", "zsh", "sh", "shell"]);
 
 /** Names copied from Lens main's desktop environment into shell B (T-975 §5, D3). */
@@ -78,6 +79,7 @@ function createTerminalPtyHost(options = {}) {
   const maxRingBytes = positiveInteger(options.maxRingBytes) ?? DEFAULT_RING_BYTES;
   const system = { ...defaultSystem(), ...(options.system ?? {}) };
   const sessions = new Map();
+  const pendingShells = new Map();
   const createDrawerControl = options.createDrawerControl ?? createOperatorDrawerControl;
 
   function spawnSession(endpointId, ownerId, profile, input, managedDrawer) {
@@ -100,6 +102,11 @@ function createTerminalPtyHost(options = {}) {
         ptyFactory,
         remove: () => {
           if (sessions.get(endpointId) === session) sessions.delete(endpointId);
+          const pending = pendingShells.get(endpointId);
+          if (pending?.session === session) {
+            clearTimeout(pending.timeout);
+            pendingShells.delete(endpointId);
+          }
         },
       });
     } catch (error) {
@@ -110,8 +117,8 @@ function createTerminalPtyHost(options = {}) {
     return session;
   }
 
-  /** Only an explicit Shell or Run action can create a session Shell PTY.
-   * A view attach alone (including a restored drawer) cannot create one. */
+  /** An explicit Shell or Run can prepare a cold PTY, but cannot expose
+   * it until the request's live folder and visit accept that exact start. */
   function prepareSessionShell(input) {
     const ownerId = normalizeOwnerId(input?.ownerId);
     const endpointId = normalizeEndpointId(input?.endpointId);
@@ -123,13 +130,39 @@ function createTerminalPtyHost(options = {}) {
       if (session.ownerId !== ownerId) {
         throw new TerminalAccessError("Terminal endpoint belongs to another window.");
       }
+      if (pendingShells.has(endpointId)) return { preparing: true };
       return { started: false };
     }
     // Startup cwd is irrelevant to a live shell. With no current folder
     // proof, preparation is a warm-only lookup and must never spawn.
     if (typeof input.cwd !== "string" || !input.cwd) return { needsFolder: true };
-    spawnSession(endpointId, ownerId, USER_SHELL_PROFILE, { cwd: input.cwd }, true);
-    return { started: true };
+    const prepared = spawnSession(endpointId, ownerId, USER_SHELL_PROFILE, { cwd: input.cwd }, true);
+    const preparationId = randomUUID();
+    const entry = {
+      session: prepared, preparationId,
+      timeout: setTimeout(() => finishSessionShell({ ownerId, endpointId, preparationId, accept: false }), SHELL_PREPARATION_TTL_MS),
+    };
+    entry.timeout.unref();
+    pendingShells.set(endpointId, entry);
+    return { started: true, preparationId };
+  }
+
+  function finishSessionShell({ ownerId, endpointId, preparationId, accept }) {
+    const entry = pendingShells.get(endpointId);
+    if (!entry || entry.preparationId !== preparationId || entry.session.ownerId !== ownerId ||
+        sessions.get(endpointId) !== entry.session || typeof accept !== "boolean") return false;
+    pendingShells.delete(endpointId);
+    clearTimeout(entry.timeout);
+    if (!accept) entry.session.close();
+    return true;
+  }
+
+  function discardPreparedShells(ownerId) {
+    for (const [endpointId, entry] of pendingShells) {
+      if (entry.session.ownerId === ownerId) {
+        finishSessionShell({ ownerId, endpointId, preparationId: entry.preparationId, accept: false });
+      }
+    }
   }
 
   /**
@@ -161,6 +194,9 @@ function createTerminalPtyHost(options = {}) {
     if (session && session.profile !== profile) {
       throw new TerminalAccessError(`Terminal endpoint was opened with another profile: ${endpointId}`);
     }
+    if (pendingShells.has(endpointId)) {
+      throw new TerminalAccessError("This session’s Shell has not been accepted.");
+    }
     if (!session) {
       if (sessionShell) {
         throw new TerminalAccessError("This session's Shell is not running. Open Shell or use Run in its chat to start it.");
@@ -179,6 +215,7 @@ function createTerminalPtyHost(options = {}) {
     if (session && session.ownerId !== ownerId) {
       throw new TerminalAccessError("Your Shell drawer belongs to another window.");
     }
+    if (pendingShells.has(id)) throw new TerminalAccessError("This session’s Shell has not been accepted.");
     return session;
   }
 
@@ -241,6 +278,8 @@ function createTerminalPtyHost(options = {}) {
   return {
     attach,
     prepareSessionShell,
+    finishSessionShell,
+    discardPreparedShells,
     bindOperatorRun,
     close,
     closeOwnedBy,

@@ -194,8 +194,11 @@ terminal or targets the agent's terminal, the Gateway, or a foreground PTY job.
 - Explicit Shell and Run ask the current trusted workbench document's native host
   to prepare only that exact local user Shell. Passive selection,
   renderer recovery and layout restoration can only attach to an existing
-  PTY; the host refuses to create one on attach. No layout record grants
-  creation. A failed first start leaves no remembered cwd: an explicit
+  accepted PTY; the host refuses to create one on attach. No layout record
+  grants creation. A cold preparation cannot attach or become warm until
+  its originating visit accepts the exact preparation with the current
+  startup-folder proof. Discard, document retirement, or expiry closes only
+  that unaccepted PTY. A failed first start leaves no remembered cwd: an explicit
   retry re-reads the originating session's project or exact local session
   details. An existing Shell can be revealed without any startup lookup. For creation, use its
   verified project folder first; only a known projectless session or a
@@ -214,6 +217,9 @@ terminal or targets the agent's terminal, the Gateway, or a foreground PTY job.
   can retry, and never on a replacement attachment. Closing or switching
   drawers cannot submit a waiting command or stop its PTY. A changed prompt,
   unfinished input or foreground job refuses.
+- Explicit Shell or Run may transfer keyboard focus once to the exact
+  mounted drawer. If the user moves focus first, a late mount must leave
+  that newer focus alone. Passive reattachment never inherits the intent.
 - The managed Zsh drawer integrates through the top-level line editor via a
   private socket, not terminal output strings or raw PTY paste. It submits
   the command once at its exact empty prompt. Native Zsh keeps its cwd

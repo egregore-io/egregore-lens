@@ -169,11 +169,26 @@ function runIpc({ realControl = false, startReady = true, managed = true, outcom
     }),
     createDrawerControl: realControl ? undefined : createDrawerControl,
   });
-  return { ...ipcWith({}, { createHost }), factory, controls };
+  const fixture = ipcWith({}, { createHost });
+  return {
+    ...fixture, factory, controls,
+    call(channel, event, ...args) {
+      if (channel === prepareColdShell) return fixture.call(prepareSessionShell, event, ...args);
+      if (channel !== prepareSessionShell) return fixture.call(channel, event, ...args);
+      const result = fixture.call(prepareSessionShell, event, ...args);
+      if (!result.started) return result;
+      assert.equal(fixture.call(finishSessionShell, event, {
+        endpointId: args[0].endpointId, preparationId: result.preparationId, accept: true,
+      }), true);
+      return { started: true };
+    },
+  };
 }
 
 const runBlock = "lens:terminal-run-block";
 const prepareSessionShell = "lens:terminal-prepare-session-shell";
+const prepareColdShell = Symbol("prepare without accepting");
+const finishSessionShell = "lens:terminal-finish-session-shell";
 const attachTerminal = "lens:terminal-attach";
 const inputTerminal = "lens:terminal-input";
 const detachTerminal = "lens:terminal-detach";
@@ -183,6 +198,50 @@ const drawerEndpoint = sessionShell("native", "session-test");
 const runRequest = { endpointId: drawerEndpoint, language: "bash", command: "printf '%s\\n' submitted" };
 const drawerAttach = (extra = {}) => ({
   endpointId: drawerEndpoint, profile: "user-shell", operatorDrawer: true, ...extra,
+});
+
+test("discarding a canceled preparation frees the old folder without touching a replacement or accepted Shell", () => {
+  const { factory, open, call, windowEvent } = runIpc();
+  const event = windowEvent(open(fakeWebContents(1)));
+  const other = windowEvent(open(fakeWebContents(2)));
+  const old = call(prepareColdShell, event, { endpointId: drawerEndpoint, cwd: home });
+  assert.equal(old.started, true);
+  const stale = { endpointId: drawerEndpoint, preparationId: old.preparationId, accept: false };
+  assert.deepEqual(call(prepareColdShell, event, { endpointId: drawerEndpoint }), { preparing: true });
+  assert.throws(() => call(attachTerminal, event, drawerAttach()), /has not been accepted/);
+  assert.equal(call(finishSessionShell, other, stale), false);
+  assert.equal(factory.spawns[0].killed, false);
+  assert.equal(call(finishSessionShell, event, stale), true);
+  assert.equal(factory.spawns[0].killed, true);
+
+  const cwd = path.join(home, "Projects", "acme");
+  const next = call(prepareColdShell, event, { endpointId: drawerEndpoint, cwd });
+  assert.notEqual(next.preparationId, old.preparationId);
+  assert.equal(call(finishSessionShell, event, stale), false);
+  const decision = { ...stale, preparationId: next.preparationId, accept: true };
+  assert.equal(call(finishSessionShell, event, decision), true);
+  assert.equal(call(finishSessionShell, event, { ...decision, accept: false }), false);
+  assert.equal(factory.spawns[1].killed, false);
+  assert.deepEqual(factory.spawns.map((spawn) => spawn.options.cwd), [home, cwd]);
+  assert.deepEqual(call(prepareColdShell, event, { endpointId: drawerEndpoint }), { started: false });
+  assert.ok(call(attachTerminal, event, drawerAttach()).attachId);
+});
+
+test("document retirement discards provisional Shells, not accepted Shells", () => {
+  const { factory, open, call, windowEvent } = runIpc();
+  const window = open(fakeWebContents(1));
+  const first = windowEvent(window);
+  const cold = call(prepareColdShell, first, { endpointId: drawerEndpoint, cwd: home });
+  const warmKey = sessionShell("native", "warm-on-reload");
+  call(prepareSessionShell, first, { endpointId: warmKey, cwd: home });
+  window.navigate(LENS_URL);
+  const next = windowEvent(window);
+  assert.equal(call(finishSessionShell, next, {
+    endpointId: drawerEndpoint, preparationId: cold.preparationId, accept: true,
+  }), false);
+  assert.deepEqual(factory.spawns.map((spawn) => spawn.killed), [true, false]);
+  assert.deepEqual(call(prepareColdShell, next, { endpointId: drawerEndpoint }), { needsFolder: true });
+  assert.deepEqual(call(prepareColdShell, next, { endpointId: warmKey }), { started: false });
 });
 
 test("same-project A → B → A routes each Run to its own persistent Shell", async () => {
@@ -767,6 +826,7 @@ function allVerbsRefused(call, event, attachId) {
     () => call(prepareSessionShell, event, { endpointId: sessionShell("native", "session") }),
     /limited to the Lens window/,
   );
+  assert.throws(() => call(finishSessionShell, event, {}), /limited to the Lens window/);
   assert.throws(
     () => call("lens:terminal-attach", event, { endpointId: "local-shell", profile: "user-shell" }),
     TerminalAccessError,

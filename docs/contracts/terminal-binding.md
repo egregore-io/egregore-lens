@@ -196,6 +196,10 @@ terminal or targets the agent's terminal, the Gateway, or a foreground PTY job.
   PTY; the host refuses to create one on attach. No layout record grants
   creation. A failed first start leaves no remembered cwd: an explicit
   retry uses the originating session's currently resolved project folder.
+  A failed or retired project read is not permission to start in home;
+  home is used only with no project or a successful read finding no linked
+  folder. Run checks the current drawer seat before native preparation and
+  refuses an already-locked or exclusively owned bottom drawer.
 - Show **Run** only for a settled assistant message's explicitly shell-tagged
   code block in the chat surface. Markdown is data; it cannot declare a Run
   action, grant authority, or execute on render, stream, or replay.
@@ -203,7 +207,9 @@ terminal or targets the agent's terminal, the Gateway, or a foreground PTY job.
   The dialog shows the complete bounded command and the existing Shell's
   actual directory at the confirmed prompt, with Cancel as the default.
   Approval is short-lived and binds the command, window, document, drawer
-  endpoint and exact prompt. The renderer also fences the originating chat's
+  endpoint and exact prompt. Both approval and staging require an attached
+  view of the same live PTY, not a retired handle for that endpoint. The
+  renderer also fences the originating chat's
   selection and source before staging. A closed drawer, changed prompt, unfinished
   input or foreground job refuses; a request does not wait for a later prompt.
 - The managed Zsh drawer integrates through the top-level line editor via a

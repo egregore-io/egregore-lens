@@ -3,8 +3,9 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { LayoutPort } from "@/ports";
 import type { TerminalRunApproval } from "@/types/electron";
+import { setActiveViewSlotLocks } from "@/stores/workbench/layout";
 import { localShellOpenInput } from "@/ui/terminal/localShell";
-import { createDefaultLayout, createIdFactory, openSurface as openSurfaceOp } from "@/ui/workbench/protocol";
+import { closeRegion, createDefaultLayout, createIdFactory, openSurface as openSurfaceOp } from "@/ui/workbench/protocol";
 import { ChatTurn } from "../rows/ChatTurn";
 import { AssistantMarkdown } from "./xmlRenderers";
 import { OperatorChatTranscript, stageOperatorCodeRun } from "./operatorCodeRun";
@@ -17,7 +18,7 @@ const { prepare, markStarted, approve, stage, openSurface, openDrawer, toast, sh
   openSurface: vi.fn(),
   openDrawer: vi.fn(),
   toast: vi.fn(),
-  shellCwd: { status: "ready" as "ready" | "pending", cwd: "/repo" },
+  shellCwd: { status: "ready" as "ready" | "pending" | "failed", cwd: "/repo", isCurrent: () => true, retry: vi.fn() },
 }));
 const layout = { openSurface, getState: vi.fn() };
 vi.mock("@/stores/workbench/layout/layoutStore", async (load) => ({
@@ -25,10 +26,12 @@ vi.mock("@/stores/workbench/layout/layoutStore", async (load) => ({
   useLayoutPortOptional: () => layout,
 }));
 vi.mock("@/ui/terminal/useLocalShellCwd", () => ({
+  LOCAL_SHELL_CWD_FAILED_REASON: "Could not read the project folder.",
   LOCAL_SHELL_CWD_PENDING_REASON: "Finding the project folder…",
-  useLocalShellCwdFor: () => shellCwd,
+  useOperatorShellCwd: () => shellCwd,
 }));
-vi.mock("@/ui/scaffolds/shell/openFloatingShell", () => ({
+vi.mock("@/ui/scaffolds/shell/openFloatingShell", async (load) => ({
+  ...await load<typeof import("@/ui/scaffolds/shell/openFloatingShell")>(),
   markOperatorSessionShellStarted: markStarted,
   openOperatorShellDrawer: openDrawer,
 }));
@@ -47,6 +50,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  setActiveViewSlotLocks({});
   vi.resetAllMocks();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -107,6 +111,19 @@ it("won't arm Run while the project folder is unsettled", async () => {
   expect(run.title).toBe("Finding the project folder…");
 });
 
+it("offers a folder retry after a read failure without arming Run", async () => {
+  shellCwd.status = "failed";
+  render(<OperatorChatTranscript.Provider value={RUN_SCOPE}>
+    <ChatTurn role="assistant" content={FENCE} metadata={{ markdownSettled: true }} />
+  </OperatorChatTranscript.Provider>);
+  const run = await screen.findByRole<HTMLButtonElement>("button", { name: "Run" });
+  expect(run.disabled).toBe(true);
+  expect(run.title).toBe("Could not read the project folder.");
+  fireEvent.click(screen.getByRole("button", { name: "Retry folder lookup" }));
+  expect(shellCwd.retry).toHaveBeenCalledOnce();
+  expect(prepare).not.toHaveBeenCalled();
+});
+
 it("admits a closed quoted fence in an ordinary settled assistant row", async () => {
   const quoted = FENCE.split("\n").map((line) => `> ${line}`).join("\n");
   render(
@@ -117,13 +134,20 @@ it("admits a closed quoted fence in an ordinary settled assistant row", async ()
   expect(await screen.findByRole("button", { name: "Run" })).toBeTruthy();
 });
 
-function drawerFixture() {
+function drawerFixture(seat: "available" | "locked" | "exclusive" | "parked exclusive" = "available") {
   const ids = createIdFactory();
   const initial = createDefaultLayout(ids);
   const opened = openSurfaceOp(initial, localShellOpenInput({
     cwd: "/repo", operatorDrawer: true, sessionKey: SESSION_KEY,
   }), ids);
-  let current = initial;
+  let current = seat === "exclusive" || seat === "parked exclusive"
+    ? openSurfaceOp(initial, {
+        kind: "shell", title: "Coding Shell", regionAffinity: "bottom", regionClaim: "exclusive",
+        exit: { kind: "deactivate-view", viewId: "coding" },
+      }, ids).state
+    : initial;
+  if (seat === "parked exclusive") current = closeRegion(current, "bottom");
+  if (seat === "locked") setActiveViewSlotLocks({ bottom: { mode: "locked-closed" } });
   const port = { getState: () => current } as LayoutPort;
   openDrawer.mockImplementation(() => {
     current = opened.state;
@@ -140,6 +164,19 @@ function drawerFixture() {
     }),
   };
 }
+
+it.each(["locked", "exclusive", "parked exclusive"] as const)(
+  "does not send prepare, approval, or staging when the drawer is %s",
+  async (seat) => {
+    await drawerFixture(seat).run();
+    expect(prepare).not.toHaveBeenCalled();
+    expect(markStarted).not.toHaveBeenCalled();
+    expect(openDrawer).not.toHaveBeenCalled();
+    expect(approve).not.toHaveBeenCalled();
+    expect(stage).not.toHaveBeenCalled();
+    expect(toast).toHaveBeenCalledWith({ kind: "error", message: "Could not open the Shell drawer. No command was staged." });
+  },
+);
 
 it("reveals the drawer before native approval, stages the receipt once, and focuses only the drawer terminal", async () => {
   const fixture = drawerFixture();

@@ -22,7 +22,8 @@ T-975's [local Run slice](./terminal-binding.md#run-a-chat-block-in-the-operator
 defines native operator confirmation and one-use staging at the exact idle
 prompt of each agent session's persistent user Shell in the bottom drawer.
 The session ID, not the project folder, identifies that Shell; the project
-supplies the initial cwd. Only explicit Run can prepare that local PTY;
+supplies the initial cwd after a current, successful lookup. Only explicit
+Run can prepare that local PTY, and approval requires a live view of it;
 drawer reveals and attachments alone cannot start it. The user Shell is
 independent of agent shells.
 

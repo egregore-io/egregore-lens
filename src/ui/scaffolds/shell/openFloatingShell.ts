@@ -150,20 +150,12 @@ export function syncOperatorShellDrawer(
   }
 }
 
-/** Reveal one projection in World's existing bottom drawer. An operator Shell
- * can replace a previous Shell in place, leaving non-Shell panes alone. */
-function showOperatorShellDrawer(
-  layout: LayoutPort,
-  input: SurfaceOpenInput,
-  focus = true,
-): OperatorShellDrawer | null {
+/** Inspect the same seat for both preflight and reveal; no layout mutation. */
+function planOperatorShellDrawer(initial: WorkbenchLayoutState, endpointId: string) {
   if (!isSlotStateAllowed("bottom", true)) return null;
-  const readState = () => readLayout(layout);
-  const initial = readState();
   const bottomTree = initial.regions.bottom.tree ?? initial.regions.bottom.previousTree ?? null;
   if (regionHoldsExclusiveSurface(initial.surfaces, bottomTree)) return null;
 
-  const endpointId = input.terminalBinding!.endpoint.endpointId;
   const isExact = (id: string) => isSameShell(initial.surfaces[id], endpointId);
   const bottomIds = surfaceIdsInTree(bottomTree);
   const existingBottom = bottomIds.find((id) =>
@@ -175,7 +167,6 @@ function showOperatorShellDrawer(
     !isExact(id) && isManagedOperatorShell(initial.surfaces[id]) &&
     !initial.floating.some((overlay) => overlay.ref.surfaceId === id)
   );
-  const replaceableProjection = otherOperatorShell ?? placeholder;
   const matchingFloat = initial.floating.find((overlay) => isExact(overlay.ref.surfaceId));
   const right = initial.regions.right;
   const matchingRight = surfaceIdsInTree(right.tree ?? right.previousTree ?? null).find(isExact);
@@ -184,6 +175,30 @@ function showOperatorShellDrawer(
   // Do not duplicate an endpoint already placed explicitly in the center or
   // rip the user's terminal out of that view.
   if (!reusableId && surfaceIdsInTree(initial.regions.main.tree).some(isExact)) return null;
+  return { existingBottom, placeholder, otherOperatorShell, matchingFloat, reusableId };
+}
+
+/** Run must not prepare a PTY for a seat the current layout already refuses. */
+export function canOpenOperatorSessionShellDrawer(layout: LayoutPort, sessionKey: string): boolean {
+  if (!sessionKey) return false;
+  const { endpoint } = localShellTerminalBinding(undefined, undefined, { sessionKey, operatorDrawer: true });
+  return planOperatorShellDrawer(readLayout(layout), endpoint.endpointId) !== null;
+}
+
+/** Reveal one projection in World's existing bottom drawer. An operator Shell
+ * can replace a previous Shell in place, leaving non-Shell panes alone. */
+function showOperatorShellDrawer(
+  layout: LayoutPort,
+  input: SurfaceOpenInput,
+  focus = true,
+): OperatorShellDrawer | null {
+  const readState = () => readLayout(layout);
+  const initial = readState();
+  const endpointId = input.terminalBinding!.endpoint.endpointId;
+  const plan = planOperatorShellDrawer(initial, endpointId);
+  if (!plan) return null;
+  const { existingBottom, placeholder, otherOperatorShell, matchingFloat, reusableId } = plan;
+  const replaceableProjection = otherOperatorShell ?? placeholder;
   if (initial.maximized && initial.maximized.surfaceId !== reusableId) {
     layout.restoreMaximizedSurface();
   }

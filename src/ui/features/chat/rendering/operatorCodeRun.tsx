@@ -6,18 +6,19 @@ import type { LayoutPort } from "@/ports";
 import type { TerminalRunApproval, TerminalRunLanguage, TerminalRunStageResult } from "@/types/electron";
 import { useLayoutPortOptional } from "@/stores/workbench/layout/layoutStore";
 import { toast } from "@/stores/toasts";
-import { markOperatorSessionShellStarted, openOperatorShellDrawer } from "@/ui/scaffolds/shell/openFloatingShell";
+import { canOpenOperatorSessionShellDrawer, markOperatorSessionShellStarted, openOperatorShellDrawer } from "@/ui/scaffolds/shell/openFloatingShell";
 import { selectOperatorShellSession, selectedOperatorShellSession } from "@/ui/scaffolds/shell/operatorSessionSelection";
 import { localShellTerminalBinding } from "@/ui/terminal/localShell";
 import { LOCAL_ELECTRON_TERMINAL_PROVIDER_ID } from "@/ui/terminal/provider/electronTerminalProvider";
 import { resetTerminalConnectionAfterPrepare } from "@/ui/terminal/terminalSessionRegistry";
-import { LOCAL_SHELL_CWD_PENDING_REASON, useLocalShellCwdFor } from "@/ui/terminal/useLocalShellCwd";
+import { LOCAL_SHELL_CWD_FAILED_REASON, LOCAL_SHELL_CWD_PENDING_REASON, useOperatorShellCwd } from "@/ui/terminal/useLocalShellCwd";
 
 export type OperatorChatRunScope = Readonly<{
   sessionKey: string;
   frame: string;
   chatId: string;
   projectId?: string | null;
+  projectIsCurrent?(): boolean;
   sourceKey?: string;
   sourceKeyNow?(): string | undefined;
 }>;
@@ -27,6 +28,7 @@ export const OperatorShellFence = createContext<{ nonce: string; transcript: Ope
 const STAGED_MESSAGE = "Command staged in Shell. Press Enter to run.";
 const STAGED_NEEDS_FOCUS = "Command staged in Shell. Focus Shell and press Enter to run.";
 const STAGE_UNKNOWN = "Could not confirm staging. Check Shell before trying again.";
+const DRAWER_UNAVAILABLE = "Could not open the Shell drawer. No command was staged.";
 
 export function isTerminalRunLanguage(value: unknown): value is TerminalRunLanguage {
   return value === "bash" || value === "zsh" || value === "sh" || value === "shell";
@@ -85,6 +87,10 @@ export async function stageOperatorCodeRun({
   let step: "prepare" | "drawer" | "approve" | "stage" = "prepare";
   try {
     if (!isCurrent() || !layout.getState) return;
+    if (!canOpenOperatorSessionShellDrawer(layout, sessionKey)) {
+      toast({ kind: "error", message: DRAWER_UNAVAILABLE });
+      return;
+    }
     const { endpoint } = localShellTerminalBinding(undefined, undefined, { sessionKey, operatorDrawer: true });
     const prepared = await prepare({ endpointId: endpoint.endpointId, ...(cwd ? { cwd } : {}) });
     if (!isCurrent()) return;
@@ -93,7 +99,7 @@ export async function stageOperatorCodeRun({
     step = "drawer";
     const drawer = openOperatorShellDrawer(layout, { sessionKey });
     if (!drawer || drawer.endpointId !== endpoint.endpointId) {
-      toast({ kind: "error", message: "Could not open the Shell drawer. No command was staged." });
+      toast({ kind: "error", message: DRAWER_UNAVAILABLE });
       return;
     }
     const sameDrawerIsActive = () => {
@@ -136,7 +142,7 @@ export async function stageOperatorCodeRun({
             ? "Could not approve the command. Check that the Shell drawer has an empty prompt. Nothing was staged."
             : step === "prepare"
               ? "Could not start this session’s Shell. Check the project folder and try Run again."
-              : "Could not open the Shell drawer. No command was staged.",
+              : DRAWER_UNAVAILABLE,
       });
     }
   }
@@ -153,7 +159,7 @@ export function OperatorCodeRunButton({
   transcript: OperatorChatRunScope;
 }) {
   const layout = useLayoutPortOptional();
-  const cwd = useLocalShellCwdFor(layout, transcript.projectId);
+  const cwd = useOperatorShellCwd(layout, transcript.projectId);
   const bridge = typeof window === "undefined" ? undefined : window.lensElectron;
   const [pending, setPending] = useState(false);
   const busy = useRef(false);
@@ -176,6 +182,7 @@ export function OperatorCodeRunButton({
     if (!event.nativeEvent.isTrusted || !visit || !button.isConnected || busy.current ||
         cwd.status !== "ready") return;
     const sourceIsCurrent = () => currentVisit.current === visit && button.isConnected &&
+      cwd.isCurrent() && (!transcript.projectIsCurrent || transcript.projectIsCurrent()) &&
       (!transcript.sourceKeyNow ||
         (Boolean(transcript.sourceKey) && transcript.sourceKeyNow() === transcript.sourceKey));
     if (!sourceIsCurrent() || !layout.getState!().surfaces[transcript.frame]) return;
@@ -206,15 +213,29 @@ export function OperatorCodeRunButton({
   };
 
   return (
-    <button
-      className="lens-chat-code__copy lens-chat-code__open"
-      data-testid="chat-code-run"
-      disabled={pending || cwd.status === "pending"}
-      title={cwd.status === "pending" ? LOCAL_SHELL_CWD_PENDING_REASON : "Stage this command in your Shell…"}
-      type="button"
-      onClick={(event) => { void run(event); }}
-    >
-      Run
-    </button>
+    <>
+      <button
+        className="lens-chat-code__copy lens-chat-code__open"
+        data-testid="chat-code-run"
+        disabled={pending || cwd.status !== "ready"}
+        title={cwd.status === "failed" ? LOCAL_SHELL_CWD_FAILED_REASON
+          : cwd.status === "pending" ? LOCAL_SHELL_CWD_PENDING_REASON
+            : "Stage this command in your Shell…"}
+        type="button"
+        onClick={(event) => { void run(event); }}
+      >
+        Run
+      </button>
+      {cwd.status === "failed" && (
+        <button
+          className="lens-chat-code__copy lens-chat-code__open"
+          title={LOCAL_SHELL_CWD_FAILED_REASON}
+          type="button"
+          onClick={(event) => { event.stopPropagation(); cwd.retry(); }}
+        >
+          Retry folder lookup
+        </button>
+      )}
+    </>
   );
 }

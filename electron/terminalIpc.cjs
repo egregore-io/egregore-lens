@@ -341,8 +341,10 @@ function createTerminalIpc(options) {
       const plan = approved.plan;
       approvals.delete(sender);
       clearApproval(approved);
-      if (!hasDrawerAttach(sender, witness, plan.endpointId)) {
-        throw new TerminalAccessError("Your Shell drawer closed. Nothing was sent.");
+      if (!hasDrawerAttach(sender, witness, plan.endpointId, plan)) {
+        throw new TerminalAccessError(hasDrawerAttach(sender, witness, plan.endpointId)
+          ? "Your Shell changed. Nothing was sent."
+          : "Your Shell drawer closed. Nothing was sent.");
       }
       // Main still compares the captured plan to that current native PTY.
       // There is no await between proving the live attachment and this call.

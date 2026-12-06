@@ -120,7 +120,7 @@
 
   /* CLI Manager's account strip. The wider week bar sits behind the finer 5h bar. */
   .lens-rl-usage {
-    display: grid; grid-template-columns: repeat(auto-fit, minmax(39px, 1fr));
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(36px, 1fr));
     align-items: center; gap: 4px 8px; width: 100%; min-height: 26px; padding: 5px 8px;
     border: 0; border-radius: 7px; background: transparent;
     color: var(--lens-text-secondary); cursor: pointer;

@@ -44,6 +44,7 @@ export function UsageStripEditor() {
     <section className="lens-usage-strip-editor" aria-labelledby={id}>
       <h3 id={id} ref={heading} tabIndex={-1}>On the strip</h3>
       <p>Choose which accounts appear in the rail and in what order. Changes are saved for this Lens profile.</p>
+      <p>The wider bar shows 1 week. The thin bar shows 5 hours.</p>
       {error && <p role="alert">Couldn’t save the strip. Your previous selection is unchanged.</p>}
       {keys.length ? (
         <ol aria-label="Shown on the strip">

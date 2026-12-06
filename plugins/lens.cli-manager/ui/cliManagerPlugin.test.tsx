@@ -100,6 +100,7 @@ describe("lens.cli-manager plugin and rail footer usage strip", () => {
     vi.setSystemTime(now * 1000);
     navigate.mockClear();
     usage.setEnabled.mockClear();
+    usage.readFailed = false;
     window.localStorage.removeItem(USAGE_STRIP_STORAGE_KEY);
     __resetOverlaysForTest();
     __resetOverlayRegistryForTest();
@@ -410,6 +411,28 @@ describe("lens.cli-manager plugin and rail footer usage strip", () => {
     expect(description?.textContent).toContain("Codex · Account 2 · Account unavailable");
     expect(description?.textContent).toContain("1 week: 0% left");
     expect(description?.textContent).toContain("5 hours: 41% left");
+  });
+
+  it("reports a failed first usage read consistently in the selected rail account and quick view", () => {
+    usage.accounts = [makeAccount("glm", {
+      connected: false, account_version: null, auth_state: "not_seen", observed_at: null, windows: [],
+    })];
+    window.localStorage.setItem(USAGE_STRIP_STORAGE_KEY, '["glm:1"]');
+    const surface = <><RailUsageStrip /><OverlayHost /></>;
+    const { rerender } = render(surface);
+    const trigger = screen.getByRole("button", { name: "Open usage quick view" });
+    const description = () => document.getElementById(trigger.getAttribute("aria-describedby")!)?.textContent;
+    expect(description()).toContain("Awaiting a usage reading");
+
+    usage.readFailed = true;
+    rerender(<><RailUsageStrip /><OverlayHost /></>);
+    expect(description()).toContain("GLM · Account 1 · Usage unavailable");
+    expect(description()).not.toContain("Awaiting a usage reading");
+    expect(trigger.querySelector(".lens-rl-meter-fill")).toBeNull();
+    fireEvent.click(trigger);
+    const dialog = screen.getByRole("dialog", { name: "Usage" });
+    expect(within(dialog).getByText("Usage unavailable")).toBeTruthy();
+    expect(within(dialog).queryByText("Signed in")).toBeNull();
   });
 
   it("returns focus after removing the last account and adding the first without replacing the trigger", () => {

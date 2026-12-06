@@ -57,6 +57,19 @@ function currentUndated(observedAt: number | null, now: number): boolean {
     observedAt <= now && now - observedAt <= UNDATED_MAX_AGE_SECONDS;
 }
 
+/** Classify freshness independently of how the provider reports a value. */
+export function usageStripWindowFreshness(
+  window: UsageWindow, account: UsageAccount, now: number, readFailed: boolean,
+): UsageStripWindow["status"] {
+  if (isWindowElapsed(window, now)) return "awaiting";
+  if (account.stale || readFailed || (window.resets_at === null && !currentUndated(account.observed_at, now))) {
+    return account.observed_at !== null && Number.isFinite(account.observed_at) && account.observed_at <= now
+      ? "last-known"
+      : "unreported";
+  }
+  return "current";
+}
+
 /** The v23 quick view and rail share the two proved durations and one freshness rule. */
 export function projectUsageStripWindows(
   account: UsageAccount, now: number, readFailed: boolean,
@@ -69,14 +82,11 @@ export function projectUsageStripWindows(
     const reported = candidate ? reportedPercent(candidate) : null;
     const empty = { kind, label, window: candidate, percent: null, lastKnownPercent: null };
     if (!candidate) return { ...empty, status: "unreported" };
-    if (isWindowElapsed(candidate, now)) return { ...empty, status: "awaiting" };
-    if (account.stale || readFailed || (candidate.resets_at === null && !currentUndated(account.observed_at, now))) {
-      return reported !== null && account.observed_at !== null && account.observed_at <= now
-        ? { ...empty, status: "last-known", lastKnownPercent: reported }
-        : { ...empty, status: "unreported" };
-    }
-    return reported === null
-      ? { ...empty, status: "unreported" }
-      : { ...empty, status: "current", percent: reported };
+    const status = usageStripWindowFreshness(candidate, account, now, readFailed);
+    if (status === "awaiting") return { ...empty, status };
+    if (reported === null || status === "unreported") return { ...empty, status: "unreported" };
+    return status === "last-known"
+      ? { ...empty, status, lastKnownPercent: reported }
+      : { ...empty, status, percent: reported };
   });
 }

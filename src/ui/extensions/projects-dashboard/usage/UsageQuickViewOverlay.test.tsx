@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { UsageAccount } from "@/ports/usage/UsagePort";
 import { UsageQuickViewModal } from "./UsageQuickViewOverlay";
+import { projectUsageStripWindows } from "./usageStripWindows";
 
 const { usage, navigate } = vi.hoisted(() => ({
   usage: {
@@ -200,6 +201,76 @@ describe("v23 CLI Manager Usage quick view", () => {
     expect(elapsed.queryByText("2% left")).toBeNull();
     expect(disabled.getByText("Monitoring off")).toBeTruthy();
     expect(disabled.queryByText("64% left")).toBeNull();
+  });
+
+  it("retains an Antigravity native count of zero under its real bucket name without a rail percentage", () => {
+    const native = account("agy", {
+      connected: false,
+      account_version: null,
+      windows: [{
+        key: "gemini-daily",
+        label: "Gemini daily",
+        percent_left: null,
+        remaining_amount: 0,
+        resets_at: now + 3600,
+        weekly: false,
+      }],
+    });
+    usage.accounts = [native];
+    openUsage();
+
+    const row = rows("Antigravity")[0];
+    const daily = within(within(row).getByText("Gemini daily").parentElement!);
+    expect(daily.getByText("0 left")).toBeTruthy();
+    expect(daily.getByText("Resets in 1h 0m")).toBeTruthy();
+    expect(daily.queryByText("0% left")).toBeNull();
+    expect(daily.queryByText("Very low")).toBeNull();
+    expect(row.querySelector(".lens-usage-quick-current-track")).toBeNull();
+    expect(projectUsageStripWindows(native, now, false).map(({ status, percent }) => ({ status, percent }))).toEqual([
+      { status: "unreported", percent: null },
+      { status: "unreported", percent: null },
+    ]);
+  });
+
+  it("keeps OpenCode and GLM monthly values under their producer labels and retains freshness", () => {
+    const goMonthly = {
+      key: "monthly",
+      label: "Monthly",
+      percent_left: 63,
+      remaining_amount: null,
+      resets_at: now + 7200,
+      weekly: false,
+    };
+    const glmMonthly = {
+      ...goMonthly,
+      key: "monthly_tools",
+      label: "Monthly tool calls",
+      percent_left: 2,
+      resets_at: null,
+    };
+    usage.accounts = [
+      account("opencode-go", { windows: [goMonthly] }),
+      account("glm", { windows: [glmMonthly], observed_at: now - 301 }),
+      account("glm", { slot: 2, windows: [{ ...glmMonthly, resets_at: now - 1 }] }),
+    ];
+    openUsage();
+
+    const openCode = within(rows("OpenCode Go")[0]);
+    const monthly = within(openCode.getByText("Monthly").parentElement!);
+    expect(monthly.getByText("63% left")).toBeTruthy();
+    expect(monthly.getByText("Resets in 2h 0m")).toBeTruthy();
+    const [retained, elapsed] = rows("GLM").map(row => within(row));
+    const lastKnownTools = within(retained.getByText("Monthly tool calls").parentElement!);
+    expect(lastKnownTools.getByText("2% left")).toBeTruthy();
+    expect(lastKnownTools.getByText("Last known")).toBeTruthy();
+    expect(lastKnownTools.queryByText("Very low")).toBeNull();
+    const expiredTools = within(elapsed.getByText("Monthly tool calls").parentElement!);
+    expect(expiredTools.getByText("Awaiting update")).toBeTruthy();
+    expect(expiredTools.queryByText("2% left")).toBeNull();
+    for (const entry of usage.accounts) {
+      expect(projectUsageStripWindows(entry, now, false).map(reading => reading.status))
+        .toEqual(["unreported", "unreported"]);
+    }
   });
 
   it("opens and closes the strip editor without dismissing the quick view", () => {

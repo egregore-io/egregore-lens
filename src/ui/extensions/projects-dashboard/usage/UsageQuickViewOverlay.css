@@ -60,6 +60,11 @@
     margin: 0;
   }
 
+  .lens-usage-quick-other-windows {
+    padding-block-start: 4px;
+    border-block-start: 1px solid var(--lens-border-subtle, var(--lens-border-default));
+  }
+
   .lens-usage-quick-reading {
     display: grid;
     grid-template-columns: minmax(0, auto) minmax(0, 1fr);

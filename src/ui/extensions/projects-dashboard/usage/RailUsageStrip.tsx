@@ -41,7 +41,7 @@ export function RailUsageStrip() {
       : account.auth_state === "expired" ? "Login expired"
       : account.auth_state === "no_access" ? "No access on this plan"
       : !account.enabled ? "Usage monitoring off"
-      : account.auth_state !== "ok" ? "Awaiting a usage reading"
+      : account.auth_state !== "ok" ? (account.stale || usage.readFailed ? "Usage unavailable" : "Awaiting a usage reading")
       : null;
     const detail = state ?? bars.map((bar) => describeWindow(bar, now)).join(" · ");
     return { key, provider, slot, bars, description: `${usageStripAccountLabel(key)} · ${detail}` };

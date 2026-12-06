@@ -321,7 +321,7 @@ describe("Iteration 8 — Nexus Dashboard, Nexus Settings & Agent Memory modal",
 
     // Settings button navigates to settings view
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
-    expect(updateParams).toHaveBeenCalledWith({ view: "settings", section: "memory" });
+    expect(ui.ctx.nav.openSurface).toHaveBeenCalledWith("nexus", { view: "settings", section: "memory" }, { title: "Nexus" });
   });
 
   it("renders T-661 memory limits, Antigravity cap, no role tags, and confirms restart", async () => {

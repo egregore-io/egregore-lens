@@ -194,17 +194,17 @@ describe("AgentBrief", () => {
         t: "runtime.snapshot", subscriptionId: "first", agentId: "a_hugo", sequence: 1, runtimes: [row],
       } });
     });
-    expect(await screen.findByText("7 tokens · session cumulative")).toBeTruthy();
+    expect(await screen.findByTitle(/7 tokens · session cumulative/)).toBeTruthy();
     expect(screen.getAllByText("Connected")).toHaveLength(3);
     act(() => emit("runtime-snapshot", { ...common, kind: "frame", frame: {
       t: "runtime.unavailable", subscriptionId: "first", agentId: "a_hugo", sequence: 2, reason: "unavailable",
     } }));
     expect(screen.getAllByText("Unavailable")).toHaveLength(3);
-    expect(screen.getByText("7 tokens · session cumulative")).toBeTruthy();
+    expect(screen.getByTitle(/7 tokens · session cumulative/)).toBeTruthy();
     act(() => emit("runtime-snapshot", { ...common, kind: "frame", frame: {
       t: "runtime.snapshot", subscriptionId: "first", agentId: "a_hugo", sequence: 3, runtimes: [],
     } }));
-    expect(screen.queryByText("7 tokens · session cumulative")).toBeNull();
+    expect(screen.queryByTitle(/7 tokens · session cumulative/)).toBeNull();
     expect(screen.getAllByText("Connected")).toHaveLength(3);
     rendered.unmount();
     expect(invoke).toHaveBeenCalledWith("runtime_unwatch", { watchId });
@@ -224,7 +224,7 @@ describe("AgentBrief", () => {
         t: "runtime.snapshot", subscriptionId: "stopped", agentId: "a_hugo", sequence: 1, runtimes: [row],
       } });
     });
-    expect(await screen.findByText("120 tokens · session cumulative")).toBeTruthy();
+    expect(await screen.findByTitle(/120 tokens · session cumulative/)).toBeTruthy();
     expect(screen.getAllByText("Stale")).toHaveLength(3);
     rendered.unmount(); ui.dispose();
   });
@@ -245,11 +245,11 @@ describe("AgentBrief", () => {
     const spy = vi.spyOn(ui.store, "getSnapshot").mockReturnValue({ ...snapshot,
       status: { ...snapshot.status!, gatewayUrl: "http://new" } });
     rendered.rerender(<AgentBrief ui={ui} name="hugo" />);
-    expect(await screen.findByText("7 tokens · session cumulative")).toBeTruthy();
+    expect(await screen.findByTitle(/7 tokens · session cumulative/)).toBeTruthy();
     const old = { ...telemetryFixture, agentId: "a_hugo", runtimeId: "s_hugo" };
     await act(async () => resolveOld({ runtimes: [old] }));
-    expect(screen.queryByText("120 tokens · session cumulative")).toBeNull();
-    expect(screen.getByText("7 tokens · session cumulative")).toBeTruthy();
+    expect(screen.queryByTitle(/120 tokens · session cumulative/)).toBeNull();
+    expect(screen.getByTitle(/7 tokens · session cumulative/)).toBeTruthy();
     spy.mockRestore(); ui.dispose();
   });
 
@@ -257,8 +257,8 @@ describe("AgentBrief", () => {
     const runtime = { ...telemetryFixture, agentId: "a_hugo", runtimeId: "s_hugo" };
     const { ui } = await fakeUi({ runtime });
     render(<AgentBrief ui={ui} name="hugo" />);
-    expect(await screen.findByText("75% remaining · native")).toBeTruthy();
-    expect(screen.getByText("120 tokens · session cumulative")).toBeTruthy();
+    expect(await screen.findByTitle(/75% remaining · native/)).toBeTruthy();
+    expect(screen.getByTitle(/120 tokens · session cumulative/)).toBeTruthy();
     expect(screen.getAllByText("Snapshot")).toHaveLength(3);
     expect(screen.getByRole("button", { name: "Compact" })).toBeTruthy();
     ui.dispose();
@@ -271,7 +271,7 @@ describe("AgentBrief", () => {
     const { ui, invoke } = await fakeUi({ runtime });
     render(<AgentBrief ui={ui} name="hugo" />);
     await waitFor(() => expect(invoke).toHaveBeenCalledWith("agent_runtimes", { agentId: "hugo" }));
-    expect(screen.queryByText("75% remaining · native")).toBeNull();
+    expect(screen.queryByTitle(/75% remaining · native/)).toBeNull();
     ui.dispose();
   });
 
@@ -282,7 +282,7 @@ describe("AgentBrief", () => {
     runtime.modelReport.observerActive = false;
     const { ui } = await fakeUi({ runtime });
     render(<AgentBrief ui={ui} name="hugo" />);
-    expect(await screen.findByText("75% remaining · native")).toBeTruthy();
+    expect(await screen.findByTitle(/75% remaining · native/)).toBeTruthy();
     expect(screen.getAllByText("Stale")).toHaveLength(3);
     ui.dispose();
   });

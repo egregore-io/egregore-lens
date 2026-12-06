@@ -239,10 +239,10 @@ describe("Nexus Dashboard & AgentsGrid subagents", () => {
     expect(invoke).toHaveBeenCalledWith("loops_set_enabled", { loopId: "job-1", enabled: false });
 
     fireEvent.click(screen.getByRole("button", { name: "All jobs" }));
-    expect(updateParams).toHaveBeenCalledWith({ view: "loops" });
+    expect(ui.ctx.nav.openSurface).toHaveBeenCalledWith("nexus", { view: "loops" }, { title: "Nexus" });
 
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
-    expect(updateParams).toHaveBeenCalledWith({ view: "settings", section: "memory" });
+    expect(ui.ctx.nav.openSurface).toHaveBeenCalledWith("nexus", { view: "settings", section: "memory" }, { title: "Nexus" });
 
     // Render Nexus Settings → Memory & restarts: truthful "No reading", exact one-line note, and confirmed T-795 Restart now
     rerender(<Dashboard params={{ view: "settings", section: "memory" }} active updateParams={updateParams} />);

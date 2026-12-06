@@ -110,7 +110,7 @@ function switchFacts(value: unknown): NativeSwitchFacts {
     const fact = object(state?.[slot]);
     if (fact && text(fact.modelId) && Number.isSafeInteger(fact.observedAt)
       && (slot !== "confirmed" || text(fact.source))) {
-      const notSent = (slot === "notSent" || slot === "rejected") && fact.reason === "model_command_not_sent";
+      const notSent = slot === "notSent" || (slot === "rejected" && fact.reason === "model_command_not_sent");
       const nativeRefusal = slot === "rejected" && (
         (fact.source === "codex.appserver.turn/start" && fact.reason === "turn_start_rejected") ||
         (fact.source === "codex.appserver.turn_error" && fact.reason === "model_not_found")

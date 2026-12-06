@@ -1217,9 +1217,10 @@ function reconcileNativeSwitch(request: NativeModelSwitchRequest | undefined, ca
   if (expectedOwner && catalog.nativeBindingId && expectedOwner !== catalog.nativeBindingId) return {};
   let pending: NativeModelSwitchRequest = { ...request, wait: undefined };
   if (nativeSwitchSettled(pending.status)) return { nativeSwitch: pending };
+  const matchesModel = (fact: import("./acpModelCatalog").NativeSwitchFact) =>
+    (fact.requestedModelId ?? fact.modelId) === pending.modelId;
   const matches = (fact: import("./acpModelCatalog").NativeSwitchFact) =>
-    (fact.requestedModelId ?? fact.modelId) === pending.modelId
-    && (pending.effort === undefined || fact.effort === pending.effort);
+    matchesModel(fact) && (pending.effort === undefined || fact.effort === pending.effort);
   const fresh = (fact: import("./acpModelCatalog").NativeSwitchFact) =>
     fact.observedAt > pending.observedAfter || (fact.requestId !== undefined && fact.requestId > pending.afterNativeRequestId);
   // Only this mutation's own RPC result can bind a native request id. Shared
@@ -1229,7 +1230,10 @@ function reconcileNativeSwitch(request: NativeModelSwitchRequest | undefined, ca
   const confirmed = catalog.switchFacts.confirmed;
   if (confirmed && matches(confirmed) && owned(confirmed)) return {};
   const sent = catalog.switchFacts.sent;
-  if (sent && matches(sent) && owned(sent)) pending = { ...pending, nativeSendObserved: true };
+  // The model step can be sent before the requested effort is staged.
+  if (sent && owned(sent) && matchesModel(sent) && (sent.effort === undefined || matches(sent))) {
+    pending = { ...pending, nativeSendObserved: true };
+  }
   const notSent = [catalog.switchFacts.notSent, catalog.switchFacts.rejected].some(
     fact => fact?.failure === "not-sent" && matches(fact) && fresh(fact) && owned(fact),
   );

@@ -86,12 +86,17 @@ describe("native model switch authority and confirmation", () => {
     expect(store.beginNativeSwitch(binding, store.getSnapshot(binding).acpCatalog!.choices[0]!)).not.toBeNull();
   });
 
-  it.each(["notSent", "rejected"] as const)("distinguishes an owned local not-sent fact in %s from provider rejection", (slot) => {
+  it.each([
+    ["notSent", { reason: "model_command_not_sent" }],
+    ["notSent", { reason: "canceled_for_explicit_stop" }],
+    ["notSent", {}],
+    ["rejected", { reason: "model_command_not_sent" }],
+  ] as const)("treats owned %s with %j as local not-sent", (slot, detail) => {
     const store = state();
     const readSnapshot = () => store.getSnapshot(binding);
     const request = store.beginNativeSwitch(binding, readSnapshot().acpCatalog!.choices[0]!)!;
     const receipt = { bindingId: "owner-a", requestId: 7, modelId: "opus" };
-    const fact = { ...receipt, observedAt: 42, reason: "model_command_not_sent", stageGuard: "composer_not_writable" };
+    const fact = { ...receipt, observedAt: 42, ...detail };
     store.settleNativeSwitch(binding, request.id, "pending");
     store.replaceCatalog(binding, { ...headed, modelSwitch: { bindingId: "owner-a", [slot]: fact } });
     expect(readSnapshot().nativeSwitch?.status).toBe("pending");
@@ -128,7 +133,12 @@ describe("native model switch authority and confirmation", () => {
     expect(store.beginNativeSwitch(binding, store.getSnapshot(binding).acpCatalog!.choices[0]!)).toBeNull();
   });
 
-  it("keeps uncertainty when an earlier step sent before a later step did not", () => {
+  it.each([
+    ["model and effort", { bindingId: "owner-a", requestId: 7, effort: "max" }, "unknown"],
+    ["model only", { bindingId: "owner-a", requestId: 7 }, "unknown"],
+    ["another request's model", { bindingId: "owner-a", requestId: 8 }, "not-sent"],
+    ["another binding's model", { bindingId: "owner-b", requestId: 7 }, "not-sent"],
+  ] as const)("reconciles not-sent after observing a sent step for %s", (_step, sent, status) => {
     const payload = { ...headed, modelCatalog: { source: "native",
       options: [{ modelId: "opus", name: "Opus", efforts: ["max"] }] } };
     const store = state(payload);
@@ -137,12 +147,14 @@ describe("native model switch authority and confirmation", () => {
     store.bindNativeMutationReceipt(binding, request.id, receipt);
     store.settleNativeSwitch(binding, request.id, "pending");
     store.replaceCatalog(binding, { ...payload, modelSwitch: { bindingId: "owner-a", sent: {
-      ...receipt, observedAt: 99,
+      ...sent, modelId: "opus", observedAt: 99,
     } } });
     store.replaceCatalog(binding, { ...payload, modelSwitch: { bindingId: "owner-a", notSent: {
       ...receipt, observedAt: 100, reason: "model_command_not_sent",
     } } });
-    expect(store.getSnapshot(binding).nativeSwitch?.status).toBe("unknown");
+    expect(store.getSnapshot(binding).nativeSwitch?.status).toBe(status);
+    const retry = store.beginNativeSwitch(binding, store.getSnapshot(binding).acpCatalog!.choices[0]!, "max");
+    expect(retry === null).toBe(status === "unknown");
   });
 
   it("shows a terminal switch outcome only for the caller’s own request", () => {

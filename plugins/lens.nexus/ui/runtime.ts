@@ -552,6 +552,8 @@ export class NexusUi {
     NexusSessionStreamMutation["op"]
   >(["upsert", "append_text", "append_tool_args", "remove", "settle"]);
   private nextObserverMountEpoch = 0;
+  private observedLanesListeners = new Set<() => void>();
+  private observedLanesRev = 0;
   private sessionObserverRefs = new Map<
     string,
     {
@@ -1229,7 +1231,12 @@ export class NexusUi {
     this.warmTranscriptLanes.clear();
     this.pendingClosedEvictions.clear();
     this.evictedClosedTranscriptLanes.clear();
+    const hadObservedLanes = this.sessionObserverRefs.size > 0;
     this.sessionObserverRefs.clear();
+    if (hadObservedLanes) {
+      this.notifyObservedLanes();
+    }
+    this.observedLanesListeners.clear();
     this.unretainedSessions.clear();
     this.unretainedSessionListeners.clear();
     this.sessionPageLoads.clear();
@@ -1767,9 +1774,11 @@ export class NexusUi {
       if (!refAgentId && entry.target !== target) return false;
       return true;
     };
+    let deletedObserverRefs = false;
     for (const [refKey, entry] of [...this.sessionObserverRefs.entries()]) {
       if (!matchesIdentity(entry)) continue;
       this.sessionObserverRefs.delete(refKey);
+      deletedObserverRefs = true;
       const obsLaneKey = this.sessionLaneKey(entry.target, entry.authority);
       if (!nameOwnedByOtherIdentity || obsLaneKey !== entry.target) {
         this.stopFollowingSavedHistory(obsLaneKey);
@@ -1789,6 +1798,9 @@ export class NexusUi {
           gateway: identity.gateway,
         })
         .catch(() => undefined);
+    }
+    if (deletedObserverRefs) {
+      this.notifyObservedLanes();
     }
     for (const [warmKey, warm] of [...this.warmSessionObservers.entries()]) {
       if (!matchesIdentity(warm)) continue;
@@ -1953,7 +1965,23 @@ export class NexusUi {
     }, 2000);
   }
 
-  private isSessionLaneObserved(laneKey: string): boolean {
+  subscribeObservedLanes = (listener: () => void): (() => void) => {
+    this.observedLanesListeners.add(listener);
+    return () => {
+      this.observedLanesListeners.delete(listener);
+    };
+  };
+
+  getObservedLanesRevision = (): number => this.observedLanesRev;
+
+  private notifyObservedLanes(): void {
+    this.observedLanesRev += 1;
+    for (const listener of [...this.observedLanesListeners]) {
+      listener();
+    }
+  }
+
+  isSessionLaneObserved(laneKey: string): boolean {
     const direct = this.sessionObserverRefs.get(laneKey);
     if (direct && direct.count > 0) return true;
     return [...this.sessionObserverRefs.values()].some(
@@ -2158,8 +2186,11 @@ export class NexusUi {
       this.warmSessionObservers.delete(key);
     }
     const current = this.sessionObserverRefs.get(key);
-    if (current) current.count += 1;
-    else {
+    if (current) {
+      const wasObserved = current.count > 0;
+      current.count += 1;
+      if (!wasObserved) this.notifyObservedLanes();
+    } else {
       this.sessionObserverRefs.set(key, {
         target,
         sessionId,
@@ -2168,6 +2199,7 @@ export class NexusUi {
         count: 1,
         mountEpoch: ++this.nextObserverMountEpoch,
       });
+      this.notifyObservedLanes();
     }
     this.scheduleGatewayHistoryPoll();
     let released = false;
@@ -2176,6 +2208,7 @@ export class NexusUi {
       released = true;
       const retained = this.sessionObserverRefs.get(key);
       if (!retained) return;
+      const wasObserved = retained.count > 0;
       retained.count = Math.max(0, retained.count - 1);
       const releaseGateway = this.store.getSnapshot().status?.gatewayUrl?.trim();
       const gatewayMoved =
@@ -2185,16 +2218,21 @@ export class NexusUi {
         retained.gateway !== releaseGateway;
       if (gatewayMoved) {
         this.sessionObserverRefs.delete(key);
+        this.notifyObservedLanes();
         this.warmTranscriptLanes.delete(
           this.sessionLaneKey(retained.target, retained.authority),
         );
         this.stopReleasedSessionObserver(retained);
         return;
       }
+      if (wasObserved && retained.count === 0) {
+        this.notifyObservedLanes();
+      }
       queueMicrotask(() => {
         const pending = this.sessionObserverRefs.get(key);
         if (!pending || pending.count > 0) return;
         this.sessionObserverRefs.delete(key);
+        this.notifyObservedLanes();
         const currentGateway = this.store.getSnapshot().status?.gatewayUrl?.trim();
         const canKeepWarm =
           !this.disposed &&
@@ -6992,6 +7030,7 @@ export class NexusUi {
       if (!nameOwnedByOtherIdentity) {
         laneKeysToClear.add(name);
       }
+      let deletedObserverRefs = false;
       for (const [refKey, entry] of [...this.sessionObserverRefs.entries()]) {
         const refGateway =
           (entry.authority?.gatewayUrl ?? entry.gateway)?.trim() || null;
@@ -7009,6 +7048,7 @@ export class NexusUi {
             : !nameOwnedByOtherIdentity && entry.target === name;
         if (!matchedRef) continue;
         this.sessionObserverRefs.delete(refKey);
+        deletedObserverRefs = true;
         const observerLaneKey = this.sessionLaneKey(entry.target, entry.authority);
         if (!nameOwnedByOtherIdentity || refKey !== name) {
           laneKeysToClear.add(refKey);
@@ -7021,6 +7061,9 @@ export class NexusUi {
           this.observedTailRevisions.delete(observerLaneKey);
           this.observedLiveAnchors.delete(observerLaneKey);
         }
+      }
+      if (deletedObserverRefs) {
+        this.notifyObservedLanes();
       }
       if (
         this.gatewayHistoryTimer !== null &&

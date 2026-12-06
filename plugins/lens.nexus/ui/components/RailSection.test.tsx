@@ -490,20 +490,85 @@ describe("NexusRailSection launch affordance", () => {
     expect(ui.openConversation).toHaveBeenCalledWith("thread", "egregore-lens");
   });
 
-  it("T-1071: shows Working (not Idle) with busy presence tone when laneStream.turnActive is true or presence is busy, and preserves offline/stopped/unreachable precedence", () => {
+  it("T-1071: requires exact live lane evidence for Working, gives native verifiedIdle precedence over stale busy, and enforces stopped/offline/unreachable veto on both label and dot", () => {
     const gatewayUrl = "http://nexus.test";
     const listeners = new Set<() => void>();
-    let turnActive = true;
+    type LaneStateMock = {
+      revision: number;
+      runtimeSessionId: string | null;
+      turnActive: boolean;
+      observation?: {
+        sessionId: string;
+        state: "verifiedIdle" | "nativeOpen" | "unknown" | "unavailable";
+        owner?: string;
+        revision?: number;
+        steerCapability: "native_steer" | "interrupt_and_send" | "none";
+      };
+    };
+    const laneStates = new Map<string, LaneStateMock>([
+      [
+        "lane:dexter",
+        {
+          revision: 1,
+          runtimeSessionId: "s_dexter0001",
+          turnActive: true,
+          observation: {
+            sessionId: "s_dexter0001",
+            state: "nativeOpen",
+            owner: "boot-1",
+            revision: 1,
+            steerCapability: "none",
+          },
+        },
+      ],
+      [
+        "lane:von",
+        {
+          revision: 1,
+          runtimeSessionId: "s_von0001",
+          turnActive: false,
+        },
+      ],
+      [
+        "lane:ada",
+        {
+          revision: 2,
+          runtimeSessionId: "s_ada0001",
+          turnActive: true,
+          observation: {
+            sessionId: "s_ada0001",
+            state: "nativeOpen",
+            owner: "boot-1",
+            revision: 2,
+            steerCapability: "none",
+          },
+        },
+      ],
+      [
+        "lane:cody",
+        {
+          revision: 2,
+          runtimeSessionId: "s_cody0001",
+          turnActive: true,
+        },
+      ],
+    ]);
     const sessionStream = {
       subscribe: (listener: () => void) => {
         listeners.add(listener);
         return () => listeners.delete(listener);
       },
-      getSnapshot: () => ({
-        turnActive,
-        compaction: { active: null, lastCompleted: null },
-        rows: new Map(),
-      }),
+      getSnapshot: (laneKey: string) => {
+        const entry = laneStates.get(laneKey);
+        return {
+          revision: entry?.revision ?? 0,
+          runtimeSessionId: entry?.runtimeSessionId ?? null,
+          turnActive: entry?.turnActive ?? false,
+          ...(entry?.observation ? { observation: entry.observation } : {}),
+          compaction: { active: null, lastCompleted: null },
+          rows: new Map(),
+        };
+      },
       isQueueCommandDismissed: () => false,
     };
     let currentSnapshot: NexusSnapshot = {
@@ -529,6 +594,33 @@ describe("NexusRailSection launch affordance", () => {
           currentWork: null,
         },
         {
+          agentId: "agent-stopped",
+          name: "ada",
+          sessionId: "s_ada0001",
+          agent: "codex",
+          role: "review",
+          presence: "busy",
+          currentWork: "stale work",
+        },
+        {
+          agentId: "agent-offline",
+          name: "cody",
+          sessionId: "s_cody0001",
+          agent: "codex",
+          role: "review",
+          presence: "offline",
+          currentWork: "stale offline work",
+        },
+        {
+          agentId: "agent-local-unreachable",
+          name: "rex",
+          sessionId: "s_rex0001",
+          agent: "codex",
+          role: "review",
+          presence: "unreachable",
+          currentWork: null,
+        },
+        {
           agentId: "agent-remote",
           name: "bob@box2",
           sessionId: "s_bob0001",
@@ -538,15 +630,6 @@ describe("NexusRailSection launch affordance", () => {
           currentWork: null,
           remote: true,
           node: "box2",
-        },
-        {
-          agentId: "agent-stopped",
-          name: "ada",
-          sessionId: "s_ada0001",
-          agent: "codex",
-          role: "review",
-          presence: "online",
-          currentWork: null,
         },
       ],
       runtimes: [
@@ -562,8 +645,22 @@ describe("NexusRailSection launch affordance", () => {
       ],
     };
     const storeListeners = new Set<() => void>();
+    const observedLanes = new Set<string>([
+      "lane:dexter",
+      "lane:von",
+      "lane:ada",
+      "lane:cody",
+    ]);
+    const observedLanesListeners = new Set<() => void>();
+    let observedLanesRev = 0;
     const { ui } = makeUi({
       sessionLaneKey: (name: string) => `lane:${name}`,
+      isSessionLaneObserved: (laneKey: string) => observedLanes.has(laneKey),
+      subscribeObservedLanes: (listener: () => void) => {
+        observedLanesListeners.add(listener);
+        return () => observedLanesListeners.delete(listener);
+      },
+      getObservedLanesRevision: () => observedLanesRev,
       sessionStream: sessionStream as unknown as NexusUi["sessionStream"],
       store: {
         getSnapshot: () => currentSnapshot,
@@ -577,29 +674,157 @@ describe("NexusRailSection launch affordance", () => {
     const Rail = makeRailSection(ui);
     render(<Rail />);
 
+    const notifyStream = () => {
+      act(() => {
+        for (const listener of listeners) listener();
+      });
+    };
+    const setLaneObserved = (laneKey: string, observed: boolean) => {
+      if (observed) observedLanes.add(laneKey);
+      else observedLanes.delete(laneKey);
+      observedLanesRev += 1;
+      act(() => {
+        for (const listener of observedLanesListeners) listener();
+      });
+    };
+
+    // 1. Live online member with active current lane evidence -> Working + busy dot.
     const dexterRow = screen.getByRole("button", { name: /dexter/i });
     expect(dexterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Working");
     expect(dexterRow.querySelector('.nx-av-mark[data-presence="busy"]')).toBeTruthy();
 
+    // Busy roster presence without verifiedIdle -> Working + busy dot.
     const vonRow = screen.getByRole("button", { name: /von/i });
     expect(vonRow.querySelector(".nx-sess-sub")?.textContent).toBe("Working");
     expect(vonRow.querySelector('.nx-av-mark[data-presence="busy"]')).toBeTruthy();
 
-    // Stopped precedence remains intact even when presence is online and turnActive is true.
+    // 4. Stopped Ada (even with stale member.presence="busy" and turnActive=true) -> Stopped + off dot (NEVER busy).
+    const adaRow = screen.getByRole("button", { name: /ada/i });
     expect(screen.getByTestId("nexus-rail-lifecycle-agent-stopped").textContent).toBe("Stopped");
+    expect(adaRow.querySelector('.nx-av-mark[data-presence="off"]')).toBeTruthy();
+    expect(adaRow.querySelector('.nx-av-mark[data-presence="busy"]')).toBeNull();
 
-    // Unreachable precedence remains intact on remote node group.
+    // 5. Offline member (even with stale currentWork and turnActive=true) -> Offline + off dot.
+    const codyRow = screen.getByRole("button", { name: /cody/i });
+    expect(codyRow.querySelector(".nx-sess-sub")?.textContent).toBe("Offline");
+    expect(codyRow.querySelector('.nx-av-mark[data-presence="off"]')).toBeTruthy();
+    expect(codyRow.querySelector('.nx-av-mark[data-presence="busy"]')).toBeNull();
+
+    // 6. Unreachable member (local -> Unreachable + off dot; remote -> Unreachable + unreachable dot).
+    const rexRow = screen.getByRole("button", { name: /rex/i });
+    expect(screen.getByTestId("nexus-rail-unreachable-rex").textContent).toBe("Unreachable");
+    expect(rexRow.querySelector('.nx-av-mark[data-presence="off"]')).toBeTruthy();
+    expect(rexRow.querySelector('.nx-av-mark[data-presence="busy"]')).toBeNull();
+
     fireEvent.click(screen.getByRole("button", { name: "Remote · box2" }));
+    const bobRow = screen.getByRole("button", { name: /bob/i });
     expect(screen.getByTestId("nexus-rail-unreachable-bob@box2").textContent).toBe("Unreachable");
+    expect(bobRow.querySelector('[data-presence="unreachable"]')).toBeTruthy();
 
-    // Flipping turnActive to false returns online member dexter to Idle/on while presence="busy" stays Working.
-    act(() => {
-      turnActive = false;
-      for (const listener of listeners) listener();
+    // 2. Retired/cached turnActive=true cases MUST show Idle + on dot (NEVER Working/busy):
+    // 2a. observation.state = "unknown" with cached turnActive=true
+    laneStates.set("lane:dexter", {
+      revision: 2,
+      runtimeSessionId: "s_dexter0001",
+      turnActive: true,
+      observation: {
+        sessionId: "s_dexter0001",
+        state: "unknown",
+        owner: "boot-1",
+        revision: 2,
+        steerCapability: "none",
+      },
     });
+    notifyStream();
     expect(dexterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
     expect(dexterRow.querySelector('.nx-av-mark[data-presence="on"]')).toBeTruthy();
-    expect(vonRow.querySelector(".nx-sess-sub")?.textContent).toBe("Working");
+
+    // 2b. observation.state = "unavailable" with cached turnActive=true
+    laneStates.set("lane:dexter", {
+      revision: 3,
+      runtimeSessionId: "s_dexter0001",
+      turnActive: true,
+      observation: {
+        sessionId: "s_dexter0001",
+        state: "unavailable",
+        owner: "boot-1",
+        revision: 3,
+        steerCapability: "none",
+      },
+    });
+    notifyStream();
+    expect(dexterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
+    expect(dexterRow.querySelector('.nx-av-mark[data-presence="on"]')).toBeTruthy();
+
+    // 2c. Mismatched runtimeSessionId with turnActive=true
+    laneStates.set("lane:dexter", {
+      revision: 4,
+      runtimeSessionId: "s_stale_session",
+      turnActive: true,
+    });
+    notifyStream();
+    expect(dexterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
+    expect(dexterRow.querySelector('.nx-av-mark[data-presence="on"]')).toBeTruthy();
+
+    // 2d. revision === 0 with turnActive=true
+    laneStates.set("lane:dexter", {
+      revision: 0,
+      runtimeSessionId: "s_dexter0001",
+      turnActive: true,
+    });
+    notifyStream();
+    expect(dexterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
+    expect(dexterRow.querySelector('.nx-av-mark[data-presence="on"]')).toBeTruthy();
+
+    // 2e. Plain live stream (no observation, matching runtimeSessionId, revision > 0, turnActive=true) -> Working + busy
+    laneStates.set("lane:dexter", {
+      revision: 5,
+      runtimeSessionId: "s_dexter0001",
+      turnActive: true,
+    });
+    notifyStream();
+    expect(dexterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Working");
+    expect(dexterRow.querySelector('.nx-av-mark[data-presence="busy"]')).toBeTruthy();
+
+    // 2f. Observation liveness retired (isSessionLaneObserved flips true -> false) while laneStream
+    // STILL retains cached turnActive=true AND observation.state="nativeOpen" -> immediately Idle + on dot.
+    laneStates.set("lane:dexter", {
+      revision: 6,
+      runtimeSessionId: "s_dexter0001",
+      turnActive: true,
+      observation: {
+        sessionId: "s_dexter0001",
+        state: "nativeOpen",
+        owner: "boot-1",
+        revision: 6,
+        steerCapability: "none",
+      },
+    });
+    notifyStream();
+    expect(dexterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Working");
+    expect(dexterRow.querySelector('.nx-av-mark[data-presence="busy"]')).toBeTruthy();
+
+    setLaneObserved("lane:dexter", false);
+    expect(dexterRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
+    expect(dexterRow.querySelector('.nx-av-mark[data-presence="on"]')).toBeTruthy();
+    expect(dexterRow.querySelector('.nx-av-mark[data-presence="busy"]')).toBeNull();
+
+    // 3. Native verifiedIdle overrides stale roster member.presence="busy" -> Idle + on dot.
+    laneStates.set("lane:von", {
+      revision: 2,
+      runtimeSessionId: "s_von0001",
+      turnActive: false,
+      observation: {
+        sessionId: "s_von0001",
+        state: "verifiedIdle",
+        owner: "boot-1",
+        revision: 2,
+        steerCapability: "none",
+      },
+    });
+    notifyStream();
+    expect(vonRow.querySelector(".nx-sess-sub")?.textContent).toBe("Idle");
+    expect(vonRow.querySelector('.nx-av-mark[data-presence="on"]')).toBeTruthy();
 
     // Gateway offline precedence shows readOnly fallback (Idle, no presence dot).
     act(() => {

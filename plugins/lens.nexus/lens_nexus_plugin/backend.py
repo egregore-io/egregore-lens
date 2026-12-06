@@ -18,6 +18,7 @@ import base64
 from collections import OrderedDict
 from collections.abc import Callable
 from contextlib import asynccontextmanager, closing, contextmanager, nullcontext
+from copy import deepcopy
 import json
 import logging
 import os
@@ -34,6 +35,43 @@ from urllib.parse import quote, unquote
 import httpx
 
 _REAL_ASYNC_CLIENT = httpx.AsyncClient
+
+
+def _cached_live_unfinished_tools(
+    storage_dir: Any,
+    url: str,
+    scoped_viewer: str,
+    agent_id: str,
+    session_id: str,
+) -> tuple[dict[str, Any], ...]:
+    """Read unfinished tool rows from the persisted live lane copy for cold resume."""
+    if storage_dir is None or not url or not scoped_viewer or not agent_id or not session_id:
+        return ()
+    try:
+        live_copy = lane_history.LaneHistoryStore(storage_dir, url).live_copy(
+            (scoped_viewer, agent_id, session_id)
+        )
+    except (OSError, sqlite3.Error, ValueError, TypeError):
+        logger.exception("observed unfinished tool rows read unavailable")
+        return ()
+    if not live_copy or len(live_copy) < 2 or not isinstance(live_copy[1], list):
+        return ()
+    unfinished: list[dict[str, Any]] = []
+    for row in live_copy[1]:
+        if not isinstance(row, dict) or row.get("role") != "tool":
+            continue
+        occ_id = row.get("occurrenceId")
+        tool = row.get("tool")
+        if (
+            isinstance(occ_id, str)
+            and occ_id
+            and isinstance(tool, dict)
+            and isinstance(tool.get("id"), str)
+            and tool.get("id")
+            and tool.get("status") in ("running", "unknown")
+        ):
+            unfinished.append(deepcopy(row))
+    return tuple(unfinished)
 
 
 @contextmanager
@@ -4089,6 +4127,32 @@ class NexusBackend:
             logger.exception("observed stream id read unavailable")
             return None
 
+    async def _load_cached_unfinished_tools(
+        self,
+        url: str,
+        viewer: str | None,
+        agent_id: str | None,
+        session_id: str | None,
+        expected_node: str | None = None,
+    ) -> tuple[dict[str, Any], ...]:
+        if not viewer or not agent_id or not session_id:
+            return ()
+        lookup = getattr(self._observers, "lookup", None)
+        if callable(lookup) and lookup(url, agent_id, session_id, expected_node) is not None:
+            return ()
+        storage_dir = getattr(getattr(self, "_host", None), "storage_dir", None)
+        if storage_dir is None:
+            return ()
+        scoped_viewer = self._scoped_lane_viewer(viewer, expected_node)
+        return await asyncio.to_thread(
+            _cached_live_unfinished_tools,
+            storage_dir,
+            url,
+            scoped_viewer,
+            agent_id,
+            session_id,
+        )
+
     async def _session_reader(
         self,
         name: str,
@@ -4160,6 +4224,9 @@ class NexusBackend:
             initial_last_stream_id = await self._cached_live_stream_id(
                 url, expected_agent_id, expected_session_id, expected_node
             )
+            initial_unfinished_tools = await self._load_cached_unfinished_tools(
+                url, viewer, expected_agent_id, expected_session_id, expected_node
+            )
             await self._fence_observer_read(
                 url,
                 generation,
@@ -4170,6 +4237,8 @@ class NexusBackend:
             )
             if initial_last_stream_id is not None:
                 ensure_kwargs["initial_last_stream_id"] = initial_last_stream_id
+            if initial_unfinished_tools:
+                ensure_kwargs["initial_unfinished_tools"] = initial_unfinished_tools
             lookup = getattr(self._observers, "lookup", None)
             node_scope = {"expected_node": expected_node} if expected_node else {}
             existing = (
@@ -5860,6 +5929,9 @@ class NexusBackend:
         initial_last_stream_id = await self._cached_live_stream_id(
             url, body.agent_id, body.session_id, body.node
         )
+        initial_unfinished_tools = await self._load_cached_unfinished_tools(
+            url, viewer, body.agent_id, body.session_id, body.node
+        )
         await self._fence_observer_read(
             url,
             generation,
@@ -5875,6 +5947,8 @@ class NexusBackend:
         }
         if initial_last_stream_id is not None:
             ensure_kwargs["initial_last_stream_id"] = initial_last_stream_id
+        if initial_unfinished_tools:
+            ensure_kwargs["initial_unfinished_tools"] = initial_unfinished_tools
         reader = (
             self._observers.ensure(
                 url,

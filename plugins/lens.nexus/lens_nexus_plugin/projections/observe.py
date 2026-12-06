@@ -14,6 +14,7 @@ import time
 import uuid
 from copy import deepcopy
 from collections import OrderedDict, deque
+from collections.abc import Sequence
 from contextlib import contextmanager
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -462,6 +463,7 @@ class ObserveReader:
         protocols: tuple[str, ...] = (),
         initial_last_stream_id: str | None = None,
         expected_node: str | None = None,
+        initial_unfinished_tools: Sequence[dict[str, Any]] | None = None,
     ):
         self._base_url = base_url
         self._headers = headers
@@ -491,7 +493,7 @@ class ObserveReader:
         self._open_tools: dict[str, dict[str, Any]] = {}
         self._open_tool_occurrence_sources: dict[str, tuple[tuple[str, ...], str]] = {}
         self._open_tool_max_cursors: dict[str, tuple[tuple[str, ...], str, int]] = {}
-        self._unfinished_tool_rows: dict[tuple[tuple[str, ...], str, str], dict[str, Any]] = {}
+        self._unfinished_tool_rows: dict[str, dict[str, Any]] = {}
         # Ids already settled by RUN_FINISHED: a placeholder START arriving
         # after the turn closed must NOT mint a second row with the same id
         # (dup React keys downstream).
@@ -644,12 +646,72 @@ class ObserveReader:
         # Tentative seed hint for the initial WS handshake only; never exported
         # to SQLite until this reader observes a complete live boundary.
         self._seed_resume_cursor: str | None = seeded_cursor
+        self._initial_seed_resume_cursor: str | None = seeded_cursor
         self._saw_opaque_cursor = seeded_cursor is not None
         self._initial_stream_id_unconfirmed = seeded_cursor is not None
+        if initial_unfinished_tools:
+            self._seed_unfinished_tools_locked(initial_unfinished_tools)
         self._thread = threading.Thread(
             target=self._run, daemon=True, name=f"nexus-observe:{name}",
         )
         self._thread.start()
+
+    def _seed_unfinished_tools_locked(
+        self, rows: Sequence[dict[str, Any]] | None
+    ) -> None:
+        if not rows:
+            return
+        unfinished = getattr(self, "_unfinished_tool_rows", None)
+        if unfinished is None:
+            unfinished = self._unfinished_tool_rows = {}
+        settled = getattr(self, "_settled_tools", set())
+        open_occ_ids = {
+            open_row.get("occurrenceId")
+            for open_row in getattr(self, "_open_tools", {}).values()
+            if isinstance(open_row, dict)
+        }
+        for raw_row in rows:
+            if not isinstance(raw_row, dict) or raw_row.get("role") != "tool":
+                continue
+            occ_id = raw_row.get("occurrenceId")
+            tool = raw_row.get("tool")
+            if (
+                not isinstance(occ_id, str)
+                or not occ_id
+                or not isinstance(tool, dict)
+            ):
+                continue
+            tool_id = tool.get("id")
+            status = tool.get("status")
+            if (
+                not isinstance(tool_id, str)
+                or not tool_id
+                or status not in ("running", "unknown")
+            ):
+                continue
+            if occ_id in settled or occ_id in unfinished or occ_id in open_occ_ids:
+                continue
+            copied = deepcopy(raw_row)
+            copied.setdefault("id", occ_id)
+            copied_tool = copied.get("tool")
+            if isinstance(copied_tool, dict):
+                copied_tool.setdefault("args", "")
+                copied_tool.setdefault("result", "")
+            unfinished[occ_id] = copied
+            while len(unfinished) > _SETTLED_ID_LIMIT:
+                unfinished.pop(next(iter(unfinished)))
+
+    def seed_unfinished_tools(
+        self, rows: Sequence[dict[str, Any]] | None
+    ) -> None:
+        if not rows:
+            return
+        lock = getattr(self, "_lock", None)
+        if lock is None:
+            self._seed_unfinished_tools_locked(rows)
+            return
+        with lock:
+            self._seed_unfinished_tools_locked(rows)
 
     @property
     def gateway(self) -> str:
@@ -730,6 +792,7 @@ class ObserveReader:
             self._last_stream_id = None
             self._committed_legacy_stream_id = None
             self._seed_resume_cursor = None
+            self._initial_seed_resume_cursor = None
             self._committed_resume_cursor = None
             self._last_cursor = None
             self._pending_item_cursor = None
@@ -743,6 +806,7 @@ class ObserveReader:
             self._last_stream_id = None
             self._committed_legacy_stream_id = None
             self._seed_resume_cursor = None
+            self._initial_seed_resume_cursor = None
             self._committed_resume_cursor = None
             self._last_cursor = None
             self._pending_item_cursor = None
@@ -761,6 +825,7 @@ class ObserveReader:
                 self._last_stream_id = None
                 self._committed_legacy_stream_id = None
                 self._seed_resume_cursor = None
+                self._initial_seed_resume_cursor = None
                 self._committed_resume_cursor = None
                 self._last_cursor = None
                 self._pending_item_cursor = None
@@ -775,6 +840,7 @@ class ObserveReader:
                 self._last_stream_id = None
                 self._committed_legacy_stream_id = None
                 self._seed_resume_cursor = None
+                self._initial_seed_resume_cursor = None
                 self._committed_resume_cursor = None
                 self._last_cursor = None
                 self._pending_item_cursor = None
@@ -3662,12 +3728,11 @@ class ObserveReader:
                     open_row["tool"]["status"] = "unknown"
             unfinished = getattr(self, "_unfinished_tool_rows", None)
             if unfinished:
-                open_sources = getattr(self, "_open_tool_occurrence_sources", {})
-                for tool_id, row in self._open_tools.items():
+                for row in self._open_tools.values():
                     if row["tool"]["status"] in ("done", "error"):
-                        bound = open_sources.get(tool_id)
-                        if bound is not None:
-                            unfinished.pop((bound[0], bound[1], tool_id), None)
+                        occ_id = row.get("occurrenceId")
+                        if isinstance(occ_id, str) and occ_id:
+                            unfinished.pop(occ_id, None)
             _bounded_update(
                 self._settled_tools,
                 [row.get("occurrenceId") or tool_id for tool_id, row in self._open_tools.items()],
@@ -4434,6 +4499,8 @@ class ObserveReader:
         existing_args = (existing.get("tool") or {}).get("args") or ""
         self._open_tool_arg_chunks[tool_id] = [existing_args] if existing_args else []
         self._open_tool_arg_chars[tool_id] = len(existing_args)
+        if not any(event is existing for event in self._events):
+            self._append_event_locked(existing)
 
     def _consume_tool(
         self,
@@ -4454,6 +4521,7 @@ class ObserveReader:
             time.time() * 1000
         )
         mutations: list[dict[str, Any]] = []
+        cold_materialized = False
         with self._lock:
             row = self._open_tools.get(tool_id)
             identity = _recording_cursor_identity(event.get("cursor"))
@@ -4465,11 +4533,51 @@ class ObserveReader:
                 identity is None or getattr(self, "_open_tool_occurrence_sources", {}).get(tool_id) != (source, identity[0])
             ):
                 return
+            unfinished = getattr(self, "_unfinished_tool_rows", None)
+            start_reopen_candidate: dict[str, Any] | None = None
+            start_reopen_occ: str | None = None
+            if (
+                row is None
+                and kind == "TOOL_CALL_START"
+                and source is not None
+                and identity is not None
+                and unfinished is not None
+            ):
+                raw_start_cursor = event.get("toolCallStartCursor")
+                start_identity = _recording_cursor_identity(raw_start_cursor)
+                continuation_occ = (
+                    tool_occurrence_id(source, tool_id, start_identity)
+                    if (
+                        start_identity is not None
+                        and start_identity[0] == identity[0]
+                        and start_identity[1] <= identity[1]
+                    )
+                    else None
+                )
+                if continuation_occ is not None:
+                    start_reopen_occ = continuation_occ
+                    start_reopen_candidate = unfinished.get(continuation_occ)
+                elif raw_start_cursor is None and occurrence is not None:
+                    start_reopen_occ = occurrence
+                    start_reopen_candidate = unfinished.get(occurrence)
+                if not (
+                    start_reopen_candidate is not None
+                    and (start_reopen_candidate.get("tool") or {}).get("id") == tool_id
+                    and (start_reopen_candidate.get("tool") or {}).get("status") in ("running", "unknown")
+                ):
+                    start_reopen_candidate = None
+                    start_reopen_occ = None
             closed = getattr(self, "_closed_tool_sources", {}).get(tool_id)
             if row is None and identity is not None and closed is not None and (
                 closed[:2] == (source, identity[0]) and identity[1] <= closed[2]
             ):
-                return
+                allow_stamped_reopen = (
+                    kind == "TOOL_CALL_START"
+                    and start_reopen_candidate is not None
+                    and (len(closed) < 4 or closed[3] == start_reopen_occ)
+                )
+                if not allow_stamped_reopen:
+                    return
             if (
                 row is None
                 and kind in ("TOOL_CALL_ARGS", "TOOL_CALL_END", "TOOL_CALL_RESULT")
@@ -4478,22 +4586,77 @@ class ObserveReader:
             ):
                 start_cursor_raw = event.get("toolCallStartCursor")
                 start_identity = _recording_cursor_identity(start_cursor_raw)
-                if start_identity is not None and start_identity[0] == identity[0]:
+                if (
+                    start_identity is not None
+                    and start_identity[0] == identity[0]
+                    and start_identity[1] < identity[1]
+                ):
                     expected_occ = tool_occurrence_id(source, tool_id, start_identity)
-                    unfinished = getattr(self, "_unfinished_tool_rows", None)
                     existing = (
-                        unfinished.get((source, identity[0], tool_id))
-                        if unfinished is not None
+                        unfinished.get(expected_occ)
+                        if unfinished is not None and expected_occ is not None
                         else None
                     )
                     if (
                         expected_occ is not None
                         and existing is not None
-                        and existing.get("occurrenceId") == expected_occ
+                        and (existing.get("tool") or {}).get("id") == tool_id
                         and (existing.get("tool") or {}).get("status") in ("running", "unknown")
                     ):
                         self._reopen_unfinished_tool_locked(tool_id, existing, source, identity)
                         row = existing
+                    elif expected_occ is not None and expected_occ not in self._settled_tools:
+                        seed_cursor = (
+                            getattr(self, "_initial_seed_resume_cursor", None)
+                            or getattr(self, "_seed_resume_cursor", None)
+                        )
+                        seed_id = _recording_cursor_identity(seed_cursor)
+                        if (
+                            seed_id is not None
+                            and seed_id[0] == identity[0]
+                            and start_identity[1] <= seed_id[1] < identity[1]
+                        ):
+                            incoming_name = event.get("toolCallName") or event.get("tool_call_name")
+                            stream_event_id = getattr(self, "_last_stream_id", None)
+                            row = {
+                                "id": expected_occ,
+                                "messageId": None,
+                                "streamEventId": stream_event_id,
+                                "occurrenceId": expected_occ,
+                                "role": "tool",
+                                "from": None,
+                                "when": when_ms,
+                                "text": "",
+                                "tool": {
+                                    "id": tool_id,
+                                    "name": incoming_name if isinstance(incoming_name, str) and incoming_name else "tool",
+                                    "status": "running",
+                                    "args": "",
+                                    "result": "",
+                                },
+                                "sourceSeq": stream_event_id,
+                            }
+                            if len(self._open_tools) > 256:
+                                self._open_tools.clear()
+                                self._open_tool_arg_chunks.clear()
+                                self._open_tool_arg_chars.clear()
+                                getattr(self, "_open_tool_occurrence_sources", {}).clear()
+                                getattr(self, "_open_tool_max_cursors", {}).clear()
+                            if not hasattr(self, "_open_tool_occurrence_sources"):
+                                self._open_tool_occurrence_sources = {}
+                            self._open_tool_occurrence_sources[tool_id] = (source, identity[0])
+                            if unfinished is None:
+                                unfinished = self._unfinished_tool_rows = {}
+                            unfinished.pop(expected_occ, None)
+                            unfinished[expected_occ] = row
+                            while len(unfinished) > _SETTLED_ID_LIMIT:
+                                unfinished.pop(next(iter(unfinished)))
+                            self._note_open_tool_cursor_locked(tool_id, source, identity)
+                            self._open_tools[tool_id] = row
+                            self._open_tool_arg_chunks[tool_id] = []
+                            self._open_tool_arg_chars[tool_id] = 0
+                            self._append_event_locked(row)
+                            cold_materialized = True
             if kind == "TOOL_CALL_START":
                 if row is not None:
                     # Duplicate START for an already-open call — the claude
@@ -4515,28 +4678,21 @@ class ObserveReader:
                         )
                     # Duplicate placeholder START carries no new projection.
                 else:
-                    unfinished = getattr(self, "_unfinished_tool_rows", None)
-                    existing = (
-                        unfinished.get((source, identity[0], tool_id))
-                        if unfinished is not None and source is not None and identity is not None
-                        else None
-                    )
-                    if (
-                        existing is not None
-                        and (existing.get("tool") or {}).get("status") in ("running", "unknown")
-                    ):
+                    if start_reopen_candidate is not None:
                         stream_event_id = getattr(self, "_last_stream_id", None)
-                        self._reopen_unfinished_tool_locked(tool_id, existing, source, identity)
-                        _upgrade_tool_name(existing, event)
-                        existing["tool"]["status"] = "running"
-                        if _is_newer_stream_seq(stream_event_id, existing.get("sourceSeq")):
-                            existing["sourceSeq"] = stream_event_id
-                        if _is_newer_stream_seq(stream_event_id, existing.get("streamEventId")):
-                            existing["streamEventId"] = stream_event_id
+                        self._reopen_unfinished_tool_locked(
+                            tool_id, start_reopen_candidate, source, identity
+                        )
+                        _upgrade_tool_name(start_reopen_candidate, event)
+                        start_reopen_candidate["tool"]["status"] = "running"
+                        if _is_newer_stream_seq(stream_event_id, start_reopen_candidate.get("sourceSeq")):
+                            start_reopen_candidate["sourceSeq"] = stream_event_id
+                        if _is_newer_stream_seq(stream_event_id, start_reopen_candidate.get("streamEventId")):
+                            start_reopen_candidate["streamEventId"] = stream_event_id
                         mutations.append(
                             {
                                 "op": "upsert",
-                                "row": _snapshot_row(existing),
+                                "row": _snapshot_row(start_reopen_candidate),
                                 "sourceEventId": source_event_id,
                                 "sourceSeq": stream_event_id,
                             }
@@ -4579,9 +4735,8 @@ class ObserveReader:
                             if source is not None and identity is not None:
                                 if unfinished is None:
                                     unfinished = self._unfinished_tool_rows = {}
-                                unfinished_key = (source, identity[0], tool_id)
-                                unfinished.pop(unfinished_key, None)
-                                unfinished[unfinished_key] = row
+                                unfinished.pop(occurrence, None)
+                                unfinished[occurrence] = row
                                 while len(unfinished) > _SETTLED_ID_LIMIT:
                                     unfinished.pop(next(iter(unfinished)))
                                 self._note_open_tool_cursor_locked(tool_id, source, identity)
@@ -4625,7 +4780,7 @@ class ObserveReader:
                         else:
                             chunks.append(projected)
                 row["sourceSeq"] = getattr(self, "_last_stream_id", None)
-                if snapshot_args or (projected and replaced) or name_upgraded:
+                if cold_materialized or snapshot_args or (projected and replaced) or name_upgraded:
                     snapshot = _snapshot_row(row)
                     tool = snapshot.get("tool")
                     if isinstance(tool, dict):
@@ -4666,10 +4821,9 @@ class ObserveReader:
                 )
                 row["sourceSeq"] = getattr(self, "_last_stream_id", None)
                 if row["tool"]["status"] in ("done", "error"):
-                    bound = getattr(self, "_open_tool_occurrence_sources", {}).get(tool_id)
-                    unfinished = getattr(self, "_unfinished_tool_rows", None)
-                    if unfinished is not None and bound is not None:
-                        unfinished.pop((bound[0], bound[1], tool_id), None)
+                    occ_id = row.get("occurrenceId")
+                    if unfinished is not None and isinstance(occ_id, str) and occ_id:
+                        unfinished.pop(occ_id, None)
                 # Keep the id mapped until RUN_FINISHED: the claude harness
                 # sometimes emits its placeholder START ("tool") AFTER the
                 # RESULT — popping here let that late START mint a phantom
@@ -4700,7 +4854,7 @@ class ObserveReader:
                 or bound != max_cursor[:2]
             ):
                 return
-            closed_entry = max_cursor
+            closed_entry = (*max_cursor, row.get("occurrenceId"))
         else:
             if (
                 identity is None
@@ -4713,7 +4867,7 @@ class ObserveReader:
                 if max_cursor is not None and max_cursor[:2] == (source, identity[0])
                 else identity[1]
             )
-            closed_entry = (source, identity[0], max_seq)
+            closed_entry = (source, identity[0], max_seq, row.get("occurrenceId"))
         closed = getattr(self, "_closed_tool_sources", None)
         if closed is None:
             closed = self._closed_tool_sources = {}
@@ -5590,6 +5744,7 @@ class ObserveRegistry:
         expected_node: str | None = None,
         acquire_active: bool = True,
         mount_epoch: int | None = None,
+        initial_unfinished_tools: Sequence[dict[str, Any]] | None = None,
     ) -> ObserveReader:
         evicted: list[ObserveReader] = []
         with self._lock:
@@ -5612,6 +5767,10 @@ class ObserveRegistry:
                 ):
                     if hasattr(self._readers, "move_to_end"):
                         self._readers.move_to_end(key)
+                    if initial_unfinished_tools:
+                        seed_fn = getattr(reader, "seed_unfinished_tools", None)
+                        if callable(seed_fn):
+                            seed_fn(initial_unfinished_tools)
                     if acquire_active:
                         mark_active = getattr(reader, "mark_active", None)
                         if callable(mark_active):
@@ -5638,6 +5797,10 @@ class ObserveRegistry:
                     matched_key, matched_reader = matches[0]
                     if hasattr(self._readers, "move_to_end"):
                         self._readers.move_to_end(matched_key)
+                    if initial_unfinished_tools:
+                        seed_fn = getattr(matched_reader, "seed_unfinished_tools", None)
+                        if callable(seed_fn):
+                            seed_fn(initial_unfinished_tools)
                     if acquire_active:
                         mark_active = getattr(matched_reader, "mark_active", None)
                         if callable(mark_active):
@@ -5666,6 +5829,8 @@ class ObserveRegistry:
                 reader_kwargs["initial_last_stream_id"] = initial_last_stream_id
             if expected_node is not None:
                 reader_kwargs["expected_node"] = expected_node
+            if initial_unfinished_tools:
+                reader_kwargs["initial_unfinished_tools"] = initial_unfinished_tools
             reader = ObserveReader(
                 base_url,
                 headers,

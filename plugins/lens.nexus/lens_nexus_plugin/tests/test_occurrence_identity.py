@@ -258,10 +258,10 @@ def test_tool_end_placeholder_and_later_result_keep_one_occurrence():
 
 
 @pytest.mark.parametrize("cursorless_run_finished", [False, True])
-def test_unfinished_unknown_tool_updates_in_place_on_late_replay_completion(cursorless_run_finished):
-    """T-1071 (exec-1807d5b1): tool settles unknown at RUN_FINISHED, then late
-    replay/completion at a later cursor reuses the row in place with the exact
-    same occurrenceId and upgrades name="tool" -> "shell", status="done"."""
+def test_unfinished_unknown_tool_updates_in_place_on_stamped_replay_completion(cursorless_run_finished):
+    """T-1071 (exec-1807d5b1): tool settles unknown at RUN_FINISHED, then exact
+    stamped replay at the SAME opening cursor C1 + RESULT reuses the row in place
+    with the exact same occurrenceId and upgrades name="tool" -> "shell", status="done"."""
     reader = _bound_reader(FakeRecorder())
     mutations = []
     reader._on_mutation = mutations.append
@@ -304,7 +304,7 @@ def test_unfinished_unknown_tool_updates_in_place_on_late_replay_completion(curs
     assert reader._events[0]["tool"]["name"] == "tool"
     assert reader._events[0]["tool"]["args"] == '{"command":"ls"}'
 
-    # Stale frames <= closed cursor are suppressed without touching the row.
+    # Stale frame at a different earlier cursor <= closed cursor is suppressed.
     feed(
         reader,
         [
@@ -312,8 +312,8 @@ def test_unfinished_unknown_tool_updates_in_place_on_late_replay_completion(curs
                 "type": "TOOL_CALL_START",
                 "toolCallId": "exec-1807d5b1",
                 "toolCallName": "tool",
-                "streamEventId": 100,
-                "cursor": _opaque_cursor("boot-A", 10),
+                "streamEventId": 99,
+                "cursor": _opaque_cursor("boot-A", 9),
                 "epoch": "boot-A",
                 "timestamp": 125,
             }
@@ -322,14 +322,14 @@ def test_unfinished_unknown_tool_updates_in_place_on_late_replay_completion(curs
     assert len(reader._events) == 1
     assert reader._events[0]["tool"]["status"] == "unknown"
 
-    # Late replay/completion at a later cursor reuses the row in place.
-    late = [
+    # Exact stamped replay at the SAME opening cursor C10 + completion C21 reuses the row in place.
+    replayed = [
         {
             "type": "TOOL_CALL_START",
             "toolCallId": "exec-1807d5b1",
             "toolCallName": "tool",
-            "streamEventId": 20,
-            "cursor": _opaque_cursor("boot-A", 20),
+            "streamEventId": 100,
+            "cursor": _opaque_cursor("boot-A", 10),
             "epoch": "boot-A",
             "timestamp": 126,
         },
@@ -345,7 +345,7 @@ def test_unfinished_unknown_tool_updates_in_place_on_late_replay_completion(curs
             "timestamp": 127,
         },
     ]
-    feed(reader, late)
+    feed(reader, replayed)
 
     assert len(reader._events) == 1
     row = reader._events[0]
@@ -363,9 +363,70 @@ def test_unfinished_unknown_tool_updates_in_place_on_late_replay_completion(curs
     assert final_upsert["row"]["tool"]["name"] == "shell"
 
 
-def test_open_running_tool_updates_in_place_on_late_replay_completion():
-    """T-1071 (exec-3d36fef5): still-running tool receives later replay/completion
-    at a newer cursor and updates in place to done with the same occurrenceId."""
+def test_fresh_tool_start_after_unfinished_without_witness_opens_distinct_occurrence():
+    """Gateway 26f23746 (exec-0): a fresh TOOL_CALL_START at a different cursor C99
+    with NO toolCallStartCursor witness must NEVER reopen or merge into an older
+    unfinished row at C1."""
+    from lens_nexus_plugin.projections.occurrence import tool_occurrence_id
+
+    reader = _bound_reader(FakeRecorder())
+    source = ("http://localhost:19999", "agent-exact", "session-exact")
+    feed(
+        reader,
+        [
+            {
+                "type": "TOOL_CALL_START",
+                "toolCallId": "exec-0",
+                "toolCallName": "tool",
+                "streamEventId": 1,
+                "cursor": _opaque_cursor("boot-A", 1),
+                "epoch": "boot-A",
+                "timestamp": 123,
+            },
+            {
+                "type": "RUN_FINISHED",
+                "streamEventId": 2,
+                "cursor": _opaque_cursor("boot-A", 2),
+                "epoch": "boot-A",
+                "timestamp": 124,
+            },
+            {
+                "type": "TOOL_CALL_START",
+                "toolCallId": "exec-0",
+                "toolCallName": "shell",
+                "streamEventId": 99,
+                "cursor": _opaque_cursor("boot-A", 99),
+                "epoch": "boot-A",
+                "timestamp": 125,
+            },
+            {
+                "type": "TOOL_CALL_RESULT",
+                "toolCallId": "exec-0",
+                "toolCallName": "shell",
+                "status": "done",
+                "content": "fresh result",
+                "streamEventId": 100,
+                "cursor": _opaque_cursor("boot-A", 100),
+                "epoch": "boot-A",
+                "timestamp": 126,
+            },
+        ],
+    )
+    assert len(reader._events) == 2
+    first, second = reader._events[0], reader._events[1]
+    assert first["occurrenceId"] == tool_occurrence_id(source, "exec-0", ("boot-A", 1))
+    assert first["tool"]["status"] == "unknown"
+    assert first["tool"]["name"] == "tool"
+    assert second["occurrenceId"] == tool_occurrence_id(source, "exec-0", ("boot-A", 99))
+    assert second["occurrenceId"] != first["occurrenceId"]
+    assert second["tool"]["status"] == "done"
+    assert second["tool"]["name"] == "shell"
+    assert second["tool"]["result"] == "fresh result"
+
+
+def test_open_running_tool_updates_in_place_on_stamped_replay_completion():
+    """T-1071 (exec-3d36fef5): still-running tool receives exact stamped replay
+    at C1 + ARGS + RESULT C3 and updates in place to done with the same occurrenceId."""
     reader = _bound_reader(FakeRecorder())
     feed(
         reader,
@@ -392,8 +453,8 @@ def test_open_running_tool_updates_in_place_on_late_replay_completion():
                 "type": "TOOL_CALL_START",
                 "toolCallId": "exec-3d36fef5",
                 "toolCallName": "tool",
-                "streamEventId": 20,
-                "cursor": _opaque_cursor("boot-A", 20),
+                "streamEventId": 100,
+                "cursor": _opaque_cursor("boot-A", 10),
                 "epoch": "boot-A",
                 "timestamp": 124,
             },
@@ -402,8 +463,8 @@ def test_open_running_tool_updates_in_place_on_late_replay_completion():
                 "toolCallId": "exec-3d36fef5",
                 "toolCallName": "shell",
                 "delta": '{"command":"pwd"}',
-                "streamEventId": 21,
-                "cursor": _opaque_cursor("boot-A", 21),
+                "streamEventId": 11,
+                "cursor": _opaque_cursor("boot-A", 11),
                 "epoch": "boot-A",
                 "timestamp": 124,
             },
@@ -412,8 +473,8 @@ def test_open_running_tool_updates_in_place_on_late_replay_completion():
                 "toolCallId": "exec-3d36fef5",
                 "status": "done",
                 "content": "/work",
-                "streamEventId": 22,
-                "cursor": _opaque_cursor("boot-A", 22),
+                "streamEventId": 12,
+                "cursor": _opaque_cursor("boot-A", 12),
                 "epoch": "boot-A",
                 "timestamp": 125,
             },
@@ -545,3 +606,309 @@ def test_cross_turn_tool_result_with_mismatched_start_cursor_does_not_upgrade(ba
     assert reader._events[0]["tool"]["status"] == "unknown"
     assert reader._events[0]["tool"]["name"] == "tool"
     assert reader._events[0]["tool"]["result"] == ""
+
+
+def _cold_seeded_reader(monkeypatch, *, seed_cursor, initial_unfinished_tools=None):
+    from lens_nexus_plugin.projections.observe import ObserveReader
+
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    mutations = []
+    reader = ObserveReader(
+        "http://localhost:19999",
+        {},
+        "otto",
+        on_mutation=mutations.append,
+        expected_agent_id="agent-exact",
+        expected_session_id="session-exact",
+        initial_last_stream_id=seed_cursor,
+        initial_unfinished_tools=initial_unfinished_tools,
+    )
+    reader._consume_message(
+        json.dumps(
+            {
+                "t": "session.bound",
+                "agentId": "agent-exact",
+                "sessionId": "session-exact",
+            }
+        )
+    )
+    return reader, mutations
+
+
+def test_cold_seeded_reader_with_persisted_unfinished_tool_upgrades_on_cross_turn_result(monkeypatch):
+    """P1 #2 layer 1: fresh reader seeded at C11 with persisted unfinished C10 row
+    upgrades that exact row in place on TOOL_CALL_RESULT C12 and commits C12."""
+    from lens_nexus_plugin.projections.occurrence import tool_occurrence_id
+
+    source = ("http://localhost:19999", "agent-exact", "session-exact")
+    occ_c10 = tool_occurrence_id(source, "exec-1807d5b1", ("boot-A", 10))
+    persisted_row = {
+        "id": occ_c10,
+        "occurrenceId": occ_c10,
+        "messageId": None,
+        "streamEventId": "10",
+        "role": "tool",
+        "from": None,
+        "when": 100,
+        "text": "",
+        "tool": {
+            "id": "exec-1807d5b1",
+            "name": "tool",
+            "status": "unknown",
+            "args": '{"command":"ls"}',
+            "result": "",
+        },
+        "sourceSeq": "10",
+    }
+    reader, mutations = _cold_seeded_reader(
+        monkeypatch,
+        seed_cursor=_opaque_cursor("boot-A", 11),
+        initial_unfinished_tools=[persisted_row],
+    )
+    assert list(reader._events) == []
+
+    feed(
+        reader,
+        [
+            {
+                "type": "TOOL_CALL_RESULT",
+                "toolCallId": "exec-1807d5b1",
+                "toolCallName": "shell",
+                "toolCallStartCursor": _opaque_cursor("boot-A", 10),
+                "status": "completed",
+                "content": "ok",
+                "streamEventId": 12,
+                "cursor": _opaque_cursor("boot-A", 12),
+                "epoch": "boot-A",
+                "timestamp": 125,
+            }
+        ],
+    )
+
+    assert len(reader._events) == 1
+    row = reader._events[0]
+    assert row["occurrenceId"] == row["id"] == occ_c10
+    assert row["when"] == 100
+    assert row["tool"] == {
+        "id": "exec-1807d5b1",
+        "name": "shell",
+        "status": "done",
+        "args": '{"command":"ls"}',
+        "result": "ok",
+    }
+    upserts = [m for m in mutations if m.get("op") == "upsert"]
+    assert len(upserts) == 1
+    assert upserts[0]["row"]["occurrenceId"] == occ_c10
+    assert upserts[0]["row"]["tool"]["status"] == "done"
+    assert upserts[0]["row"]["tool"]["args"] == '{"command":"ls"}'
+    assert reader.last_stream_id == _opaque_cursor("boot-A", 12)
+
+
+def test_cold_seeded_reader_without_persisted_row_materializes_cross_turn_result(monkeypatch):
+    """P1 #2 layer 2: fresh reader seeded ONLY at C11 (no persisted row in memory)
+    materializes occ(C10) when TOOL_CALL_RESULT C12 carries toolCallStartCursor=C10."""
+    from lens_nexus_plugin.projections.occurrence import tool_occurrence_id
+
+    source = ("http://localhost:19999", "agent-exact", "session-exact")
+    occ_c10 = tool_occurrence_id(source, "exec-1807d5b1", ("boot-A", 10))
+    reader, mutations = _cold_seeded_reader(
+        monkeypatch,
+        seed_cursor=_opaque_cursor("boot-A", 11),
+    )
+
+    feed(
+        reader,
+        [
+            {
+                "type": "TOOL_CALL_RESULT",
+                "toolCallId": "exec-1807d5b1",
+                "toolCallName": "shell",
+                "toolCallStartCursor": _opaque_cursor("boot-A", 10),
+                "status": "completed",
+                "content": "ok",
+                "streamEventId": 12,
+                "cursor": _opaque_cursor("boot-A", 12),
+                "epoch": "boot-A",
+                "timestamp": 125,
+            }
+        ],
+    )
+
+    assert len(reader._events) == 1
+    row = reader._events[0]
+    assert row["occurrenceId"] == row["id"] == occ_c10
+    assert row["tool"] == {
+        "id": "exec-1807d5b1",
+        "name": "shell",
+        "status": "done",
+        "args": "",
+        "result": "ok",
+    }
+    upserts = [m for m in mutations if m.get("op") == "upsert"]
+    assert len(upserts) == 1
+    assert upserts[0]["row"]["occurrenceId"] == occ_c10
+    assert upserts[0]["row"]["tool"]["status"] == "done"
+    assert reader.last_stream_id == _opaque_cursor("boot-A", 12)
+
+
+@pytest.mark.parametrize(
+    "start_cursor,result_seq",
+    [
+        (None, 12),
+        (_opaque_cursor("boot-A", 15), 12),
+        (_opaque_cursor("boot-A", 15), 20),
+        (_opaque_cursor("boot-B", 10), 12),
+    ],
+    ids=["bare", "start-after-result", "start-after-seed", "wrong-boot"],
+)
+def test_cold_seeded_reader_negative_controls_drop_unanchored_or_post_seed_results(
+    monkeypatch, start_cursor, result_seq
+):
+    """Negative controls on fresh reader seeded at C11: bare, post-seed, or
+    wrong-boot toolCallStartCursor results stay dropped."""
+    reader, mutations = _cold_seeded_reader(
+        monkeypatch,
+        seed_cursor=_opaque_cursor("boot-A", 11),
+    )
+    event = {
+        "type": "TOOL_CALL_RESULT",
+        "toolCallId": "exec-1807d5b1",
+        "toolCallName": "shell",
+        "status": "completed",
+        "content": "ok",
+        "streamEventId": result_seq,
+        "cursor": _opaque_cursor("boot-A", result_seq),
+        "epoch": "boot-A",
+        "timestamp": 125,
+    }
+    if start_cursor is not None:
+        event["toolCallStartCursor"] = start_cursor
+
+    feed(reader, [event])
+
+    assert len(reader._events) == 0
+    assert [m for m in mutations if m.get("op") == "upsert"] == []
+
+
+@pytest.mark.asyncio
+async def test_backend_observe_tail_seeds_unfinished_tools_from_lane_history(tmp_path, monkeypatch):
+    """End-to-end cold resume: LaneHistoryStore live_copy seeds unfinished tool
+    rows into a fresh ObserveReader on observe_tail so C12 upgrades and persists."""
+    from types import SimpleNamespace
+    from lens_nexus_plugin import backend as backend_mod
+    from lens_nexus_plugin import lane_history
+    from lens_nexus_plugin.channel_history import channel_viewer
+    from lens_nexus_plugin.projections.occurrence import tool_occurrence_id
+    from lens_nexus_plugin.projections.observe import ObserveReader, ObserveRegistry
+
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+    url = "http://127.0.0.1:4242"
+    agent_id = "agent-exact"
+    session_id = "session-exact"
+    viewer = channel_viewer(url, "earl", "default")
+    source = (url, agent_id, session_id)
+    occ_c10 = tool_occurrence_id(source, "exec-1807d5b1", ("boot-A", 10))
+
+    store = lane_history.LaneHistoryStore(tmp_path, url)
+    c11 = _opaque_cursor("boot-A", 11)
+    lane_history.keep_live(
+        store,
+        (viewer, agent_id, session_id),
+        [
+            {
+                "id": occ_c10,
+                "occurrenceId": occ_c10,
+                "role": "tool",
+                "when": 100,
+                "text": "",
+                "sourceSeq": "10",
+                "tool": {
+                    "id": "exec-1807d5b1",
+                    "name": "tool",
+                    "status": "unknown",
+                    "args": '{"command":"ls"}',
+                    "result": "",
+                },
+            }
+        ],
+        None,
+        lambda: True,
+        last_stream_id=c11,
+        writer_id="w1",
+        write_epoch=1,
+    )
+
+    registry = ObserveRegistry(max_readers=8)
+    be = object.__new__(backend_mod.NexusBackend)
+    be._observers = registry
+    be._session_source_generation = registry.source_generation
+    be._live_write_epoch = 1
+    be._live_writer_id = "w2"
+    be._host = SimpleNamespace(storage_dir=tmp_path, storage={})
+    be._scoped_bearer = lambda _url: "tok"
+    be._scoped_pair = lambda _url: (None, None)
+    be._bind_session_stream_emitter = lambda _app: None
+    be._channel_history_viewer = lambda _url: viewer
+    be._control_scope = None
+
+    async def noop(*_args, **_kwargs):
+        return None
+
+    async def fake_nexus():
+        return SimpleNamespace(
+            configured_gateway=url,
+            sessions=SimpleNamespace(source_generation=registry.source_generation),
+        )
+
+    be._check_captured_source = noop
+    be._nexus = fake_nexus
+
+    args = backend_mod.NexusObserveArgs(
+        name="otto",
+        agentId=agent_id,
+        sessionId=session_id,
+        expectedGatewayUrl=url,
+        observerEpoch=1,
+    )
+    first_tail = await be.observe_tail(args, object())
+    assert first_tail.events == []
+
+    reader = registry.lookup(url, agent_id, session_id)
+    assert reader is not None
+    assert reader._handshake_resume_cursor_locked() == c11
+    assert occ_c10 in reader._unfinished_tool_rows
+    reader._consume_message(
+        json.dumps({"t": "session.bound", "agentId": agent_id, "sessionId": session_id})
+    )
+    reader._consume_message(
+        json.dumps(
+            {
+                "type": "TOOL_CALL_RESULT",
+                "toolCallId": "exec-1807d5b1",
+                "toolCallName": "shell",
+                "toolCallStartCursor": _opaque_cursor("boot-A", 10),
+                "status": "completed",
+                "content": "ok",
+                "streamEventId": 12,
+                "cursor": _opaque_cursor("boot-A", 12),
+                "epoch": "boot-A",
+                "timestamp": 125,
+            }
+        )
+    )
+
+    second_tail = await be.observe_tail(args, object())
+    assert len(second_tail.events) == 1
+    upgraded = second_tail.events[0]
+    assert upgraded.occurrence_id == occ_c10
+    assert upgraded.tool.name == "shell"
+    assert upgraded.tool.status == "done"
+    assert upgraded.tool.args == '{"command":"ls"}'
+    assert upgraded.tool.result == "ok"
+
+    persisted = store.live_copy((viewer, agent_id, session_id))
+    assert persisted is not None
+    assert persisted[1][0]["tool"]["status"] == "done"
+    assert persisted[1][0]["tool"]["result"] == "ok"
+    assert persisted[1][0]["tool"]["args"] == '{"command":"ls"}'
+    registry.stop_all()

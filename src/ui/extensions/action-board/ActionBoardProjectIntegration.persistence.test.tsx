@@ -24,8 +24,10 @@ const hostMocks = vi.hoisted(() => ({
 vi.mock("./actionBoardStore", () => ({
   backendRefusalText: (error: unknown) => (error instanceof Error ? error.message : String(error)),
   readActionBoardItems: () => storeMocks.items,
+  readActionBoardItemReadWitness: () => null,
   readActionBoardReadStatus: () => ({ state: "current" }),
   refreshActionBoardItems: storeMocks.refresh,
+  subscribeActionBoardItemReadWitness: () => () => undefined,
   updateActionBoardItem: storeMocks.update,
   subscribeActionBoardItems: (listener: () => void) => {
     storeMocks.listeners.add(listener);

@@ -32,8 +32,8 @@ import { Identicon } from "@/ui/design/primitives";
 import { ModalDialog } from "@/ui/design/patterns/frames";
 import { registerModalEscapeDismissal } from "@/ui/workbench/overlays/escapeCoordinator";
 import { useLayoutPortOptional } from "@/stores/workbench/layout";
-import { hasStartedOperatorShell, isOperatorShellDrawerOpen, revealStartedOperatorShellDrawer } from "@/ui/scaffolds/shell/openFloatingShell";
-import { operatorSessionShellKey, selectOperatorShellSession } from "@/ui/scaffolds/shell/operatorSessionSelection";
+import { isOperatorShellDrawerOpen } from "@/ui/scaffolds/shell/openFloatingShell";
+import { openChatOperatorShell, operatorSessionShellKey } from "@/ui/scaffolds/shell/operatorSessionSelection";
 import { PresentationMarkView } from "@/ui/workbench/chrome/header/PresentationMark";
 import {
   useSurfaceFrameKey,
@@ -334,14 +334,14 @@ export function buildLaneHeader({
           aria-pressed={shellOpen}
           title={
             shellWaiting
-              ? "Use Run in this chat to start its Shell"
+              ? "Waiting for this session’s Shell"
               : shellOpen
                 ? "Focus Shell (your own shell)"
                 : "Open Shell (your own shell)"
           }
           data-testid="nexus-lane-shell-btn"
           disabled={shellWaiting}
-          onClick={() => onOpenShell?.()}
+          onClick={(event) => { if (event.nativeEvent.isTrusted) onOpenShell?.(); }}
         >
           <SquareTerminal aria-hidden="true" />
         </button>
@@ -602,7 +602,7 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
 
   const layout = useLayoutPortOptional();
   // The lane's daemon terminal and the user's local, session-keyed Shell are
-  // independent. Only Run can start the latter; this header can reveal it.
+  // independent. Open through the chat contract, never the daemon terminal.
   const shellKey = operatorSessionShellKey(authority && {
     kind: "linked",
     gatewayUrl: authority.gatewayUrl,
@@ -611,12 +611,11 @@ function useAgentLaneHeader(ui: NexusUi, params: LaneParams, binding: SurfaceRen
     node: authority.node,
   });
   const shellOpen = Boolean(layout && shellKey && isOperatorShellDrawerOpen(layout, { sessionKey: shellKey }));
-  const shellWaiting = !layout || !shellKey || !hasStartedOperatorShell(layout, shellKey);
   const frameKey = useSurfaceFrameKey();
+  const shellWaiting = !layout || !shellKey || !frameKey;
   const onOpenShell = useCallback(() => {
     if (!layout || !shellKey || !frameKey) return;
-    selectOperatorShellSession(layout, frameKey, shellKey);
-    revealStartedOperatorShellDrawer(layout, { sessionKey: shellKey });
+    openChatOperatorShell(layout, frameKey, shellKey);
   }, [frameKey, layout, shellKey]);
 
   const onInterrupt = useCallback(() => {

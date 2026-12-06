@@ -181,53 +181,48 @@ The Nexus provider uses:
 ### Run a chat block in the operator terminal (T-975, local slice)
 
 The operator's Shell lives in the workbench's bottom drawer. An exact agent
-session gets its own user Shell on first Run. The endpoint is keyed by its
+session gets its own user Shell on the first explicit Shell or Run click. The endpoint is keyed by its
 runtime session ID, namespaced by its source (Gateway, node and agent when
-linked), never by the project folder or chat pane. The project folder sets
-the initial cwd only. Switching sessions switches the drawer's Shell view;
+linked), never by the project folder or chat pane. The drawer shows that
+session ID on hover. Switching sessions switches the drawer's Shell view;
 it does not start a Shell for the new session, write to or stop the previous
-Shell, or add a tab. The header Shell action can reveal the selected session's
-existing Shell after the drawer was hidden. Run never spawns a command-only
+Shell, or add a tab. Run never spawns a command-only
 terminal or targets the agent's terminal, the Gateway, or a foreground PTY job.
 
-- An explicit Run asks the current trusted workbench document's native host
-  to prepare only that exact local user Shell. Selection, header reveal,
+- Explicit Shell and Run ask the current trusted workbench document's native host
+  to prepare only that exact local user Shell. Passive selection,
   renderer recovery and layout restoration can only attach to an existing
   PTY; the host refuses to create one on attach. No layout record grants
   creation. A failed first start leaves no remembered cwd: an explicit
-  retry uses the originating session's currently resolved project folder.
-  A failed or retired project read is not permission to start in home;
-  home is used only with no project or a successful read finding no linked
-  folder. Run checks the current drawer seat before native preparation and
+  retry uses the originating session's currently resolved folder. Use its
+  verified project folder first; only a known projectless session or a
+  project with no linked folder can fall back to the verified local session
+  directory. A failed or retired read never grants home. No remote path is
+  used as a local session directory. Check the drawer seat before native preparation and
   refuses an already-locked or exclusively owned bottom drawer.
 - Show **Run** only for a settled assistant message's explicitly shell-tagged
   code block in the chat surface. Markdown is data; it cannot declare a Run
   action, grant authority, or execute on render, stream, or replay.
-- Only the qualified L1 workbench document can request native confirmation.
-  The dialog shows the complete bounded command and the existing Shell's
-  actual directory at the confirmed prompt, with Cancel as the default.
-  Approval is short-lived and binds the command, window, document, drawer
-  endpoint and exact prompt. Both approval and staging require an attached
-  view of the same live PTY, not a retired handle for that endpoint. The
-  renderer also fences the originating chat's
-  selection and source before staging. A closed drawer, changed prompt, unfinished
-  input or foreground job refuses; a request does not wait for a later prompt.
+- A trusted click is the only confirmation; there is no dialog or second
+  Enter. The originating chat's selection and source are checked before
+  submission. The qualified L1 workbench document needs a live drawer
+  attachment to that same PTY. A closed drawer, changed prompt, unfinished
+  input or foreground job cannot redirect the click to a different shell.
 - The managed Zsh drawer integrates through the top-level line editor via a
-  private socket, not terminal output strings or raw PTY paste. An approved
-  command is staged only at its exact empty prompt. The operator presses
-  Enter to execute in that persistent terminal. Native Zsh keeps its cwd
+  private socket, not terminal output strings or raw PTY paste. It submits
+  the command once at its exact empty prompt. Native Zsh keeps its cwd
   and exports; explicitly Bash/POSIX fences use the validated local
   interpreter in that same tty. Unsupported shells still work normally but
   refuse assisted Run. No agent credentials, env or cwd are imported.
 - Input goes straight to the PTY and is not recorded. Prompts are answered in
   that terminal, not in chat or a password form. Don't copy terminal output
   back to chat, tools or telemetry. The private prompt socket closes before
-  child execution. A restored binding never restages or reruns a command.
-- Verification: physical Run click, native confirmation, no execution until
-  Enter, two commands in the same session PTY, distinct PTYs for sessions in
-  the same folder, returning to the original Shell, and no-echo interactive
-  input absent from chat and output. Also verify Cancel, stale documents, expired or
-  already-consumed approval, busy and dirty-editor refusals.
+  child execution. A restored binding never runs a command.
+- Verification: physical Shell click before Run; immediate execution with
+  no dialog or Enter; distinct PTYs for sessions in the same folder; return
+  to the original Shell; no-echo interactive input absent from chat and
+  output. Also verify stale documents, duplicate submission, busy and
+  dirty-editor refusals.
 
 ## 6. Local bridges
 

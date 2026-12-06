@@ -7,6 +7,7 @@ import {
   type ChatContract,
 } from "@/ui/workbench/contracts";
 import { chatPortToContract } from "@/ui/features/chat/lens-copilot";
+import { useNativeSessionShellFolder } from "@/ui/terminal/useNativeSessionShellFolder";
 import { useEgregoreSessionChatPane } from "./useEgregoreSessionChatPane";
 
 export function useChatPaneContract(options: {
@@ -15,6 +16,9 @@ export function useChatPaneContract(options: {
 }): ChatContract {
   const chat = useChatPort();
   const binding = options.pane?.chatBinding;
+  const localSessionFolder = useNativeSessionShellFolder(
+    !binding && chat.activeSessionMeta?.id === chat.sessionId ? chat.sessionId : null,
+  );
   const paneId = options.paneId ?? options.pane?.id ?? "chat";
   const egregoreSessionContract = useEgregoreSessionChatPane({
     binding: binding?.resolverId === "egregore.session" ? binding : null,
@@ -68,6 +72,7 @@ export function useChatPaneContract(options: {
       chatId: paneId,
       scope: "primary",
       surfaceId: paneId,
+      localSessionFolder,
     });
-  }, [binding, chat, egregoreSessionContract, paneId]);
+  }, [binding, chat, egregoreSessionContract, localSessionFolder, paneId]);
 }

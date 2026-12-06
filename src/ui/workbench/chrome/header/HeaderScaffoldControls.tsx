@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type MouseEvent } from "react";
 import {
   ChevronDown,
   FileText,
@@ -21,8 +21,8 @@ import { useSessionStore } from "@/stores/session/sessions";
 import { useLensRuntime, type SessionToolInfo } from "@/runtime";
 import { scaffoldDisplayName } from "@/ui/features/chat/scaffoldNames";
 import { useLayoutPort } from "@/stores/workbench/layout";
-import { hasStartedOperatorShell, isOperatorShellDrawerOpen, openOperatorShellDrawer, revealStartedOperatorShellDrawer } from "@/ui/scaffolds/shell/openFloatingShell";
-import { selectedOperatorShellSession } from "@/ui/scaffolds/shell/operatorSessionSelection";
+import { isOperatorShellDrawerOpen, openOperatorShellDrawer } from "@/ui/scaffolds/shell/openFloatingShell";
+import { openChatOperatorShell, selectedOperatorShellSession } from "@/ui/scaffolds/shell/operatorSessionSelection";
 import { LOCAL_SHELL_CWD_PENDING_REASON, useLocalShellCwd } from "@/ui/terminal/useLocalShellCwd";
 import { requestNoteOpen } from "@/stores/workbench/notes";
 import { requestPaneActivation } from "@/ui/workbench/routing";
@@ -37,11 +37,11 @@ export function HeaderBuiltInScaffoldsPill({ hidden = false }: { hidden?: boolea
   const shellOpen = sessionKey
     ? isOperatorShellDrawerOpen(layout, { sessionKey })
     : shellCwd.status === "ready" && isOperatorShellDrawerOpen(layout, { cwd: shellCwd.cwd });
-  const shellWaiting = sessionKey ? !hasStartedOperatorShell(layout, sessionKey) : shellCwd.status === "pending";
-  const openShell = () => {
-    const currentKey = selectedOperatorShellSession(layout)?.sessionKey;
-    if (currentKey) {
-      revealStartedOperatorShellDrawer(layout, { sessionKey: currentKey });
+  const shellWaiting = !sessionKey && shellCwd.status === "pending";
+  const openShell = (event: MouseEvent<HTMLButtonElement>) => {
+    const current = selectedOperatorShellSession(layout);
+    if (current?.sessionKey) {
+      if (event.nativeEvent.isTrusted) openChatOperatorShell(layout, current.frame, current.sessionKey);
       return;
     }
     if (shellCwd.status === "pending") return;
@@ -57,7 +57,7 @@ export function HeaderBuiltInScaffoldsPill({ hidden = false }: { hidden?: boolea
       <IconButton
         type="button"
         title={shellWaiting
-          ? sessionKey ? "Use Run in this chat to start its Shell" : LOCAL_SHELL_CWD_PENDING_REASON
+          ? LOCAL_SHELL_CWD_PENDING_REASON
           : shellOpen ? "Focus Shell" : "Open Shell"}
         aria-label={shellOpen ? "Focus Shell" : "Open Shell"}
         aria-pressed={shellOpen}

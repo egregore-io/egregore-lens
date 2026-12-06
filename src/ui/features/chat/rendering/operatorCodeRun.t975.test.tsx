@@ -2,19 +2,17 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { LayoutPort } from "@/ports";
-import type { TerminalRunApproval } from "@/types/electron";
 import { setActiveViewSlotLocks } from "@/stores/workbench/layout";
 import { localShellOpenInput } from "@/ui/terminal/localShell";
 import { closeRegion, createDefaultLayout, createIdFactory, openSurface as openSurfaceOp } from "@/ui/workbench/protocol";
 import { ChatTurn } from "../rows/ChatTurn";
 import { AssistantMarkdown } from "./xmlRenderers";
-import { OperatorChatTranscript, stageOperatorCodeRun } from "./operatorCodeRun";
+import { OperatorChatTranscript, runOperatorCodeBlock } from "./operatorCodeRun";
 
-const { prepare, markStarted, approve, stage, openSurface, openDrawer, toast, shellCwd } = vi.hoisted(() => ({
+const { prepare, markStarted, runBlock, openSurface, openDrawer, toast, shellCwd } = vi.hoisted(() => ({
   prepare: vi.fn(),
   markStarted: vi.fn(),
-  approve: vi.fn(),
-  stage: vi.fn(),
+  runBlock: vi.fn(),
   openSurface: vi.fn(),
   openDrawer: vi.fn(),
   toast: vi.fn(),
@@ -45,7 +43,7 @@ const RUN_SCOPE = { frame: "bound-chat-frame", chatId: "bound-chat", sessionKey:
 beforeEach(() => {
   shellCwd.status = "ready";
   prepare.mockResolvedValue({ started: true });
-  vi.stubGlobal("lensElectron", { terminalPrepareSessionShell: prepare, terminalApproveRun: approve, terminalStageRun: stage });
+  vi.stubGlobal("lensElectron", { terminalPrepareSessionShell: prepare, terminalRunBlock: runBlock });
 });
 
 afterEach(() => {
@@ -56,18 +54,17 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("shows Run on the settled assistant shell fence, but a synthetic click cannot request approval", async () => {
+it("shows Run on a settled assistant shell fence without letting synthetic clicks execute", async () => {
   render(
     <OperatorChatTranscript.Provider value={RUN_SCOPE}>
       <ChatTurn role="assistant" content={FENCE} metadata={{ markdownSettled: true }} />
     </OperatorChatTranscript.Provider>,
   );
   const run = await screen.findByRole("button", { name: "Run" });
-  expect(run.getAttribute("title")).toBe("Stage this command in your Shell…");
+  expect(run.getAttribute("title")).toBe("Run this command in your session Shell");
   fireEvent.click(run);
   expect(prepare).not.toHaveBeenCalled();
-  expect(approve).not.toHaveBeenCalled();
-  expect(stage).not.toHaveBeenCalled();
+  expect(runBlock).not.toHaveBeenCalled();
   expect(openDrawer).not.toHaveBeenCalled();
   expect(openSurface).not.toHaveBeenCalled();
 });
@@ -75,6 +72,7 @@ it("shows Run on the settled assistant shell fence, but a synthetic click cannot
 it("does not arm streaming, incomplete, non-shell or raw HTML content", async () => {
   const other = [
     "```python\nprint('not shell')\n```",
+    "```\nprintf 'untagged'\n```",
     "<pre><code class=\"language-bash\" data-block=\"true\" data-lens-shell-fence=\"author-value\">raw html</code></pre>",
     "`inline-code`",
     "```bash\nnot closed",
@@ -153,32 +151,30 @@ function drawerFixture(seat: "available" | "locked" | "exclusive" | "parked excl
     current = opened.state;
     return { surfaceId: opened.surfaceId, endpointId: ENDPOINT };
   });
-  stage.mockResolvedValue({ status: "staged" });
-  approve.mockResolvedValue({ status: "approved", approvalId: "approval-for-drawer" });
+  runBlock.mockResolvedValue({ status: "submitted" });
   return {
     surfaceId: opened.surfaceId,
     hideDrawer() { current = initial; },
-    run: (isCurrent = () => true, cwd = "/repo") => stageOperatorCodeRun({
+    run: (isCurrent = () => true, cwd = "/repo") => runOperatorCodeBlock({
       layout: port, command: "echo exact", language: "bash", cwd, sessionKey: SESSION_KEY,
-      doc: document, isCurrent, prepare, approve, stage,
+      doc: document, isCurrent, prepare, run: runBlock,
     }),
   };
 }
 
 it.each(["locked", "exclusive", "parked exclusive"] as const)(
-  "does not send prepare, approval, or staging when the drawer is %s",
+  "does not prepare or run when the drawer is %s",
   async (seat) => {
     await drawerFixture(seat).run();
     expect(prepare).not.toHaveBeenCalled();
     expect(markStarted).not.toHaveBeenCalled();
     expect(openDrawer).not.toHaveBeenCalled();
-    expect(approve).not.toHaveBeenCalled();
-    expect(stage).not.toHaveBeenCalled();
-    expect(toast).toHaveBeenCalledWith({ kind: "error", message: "Could not open the Shell drawer. No command was staged." });
+    expect(runBlock).not.toHaveBeenCalled();
+    expect(toast).toHaveBeenCalledWith({ kind: "error", message: "Could not open this session’s Shell. Check its folder and the bottom drawer." });
   },
 );
 
-it("reveals the drawer before native approval, stages the receipt once, and focuses only the drawer terminal", async () => {
+it("reveals the exact drawer, submits once without confirmation or Enter, and focuses only the drawer terminal", async () => {
   const fixture = drawerFixture();
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
   render(
@@ -202,30 +198,17 @@ it("reveals the drawer before native approval, stages the receipt once, and focu
   expect(markStarted).toHaveBeenCalledExactlyOnceWith(expect.any(Object), { sessionKey: SESSION_KEY });
   expect(openDrawer).toHaveBeenCalledExactlyOnceWith(expect.any(Object), { sessionKey: SESSION_KEY });
   expect(prepare.mock.invocationCallOrder[0]).toBeLessThan(markStarted.mock.invocationCallOrder[0]!);
-  expect(openDrawer.mock.invocationCallOrder[0]).toBeLessThan(approve.mock.invocationCallOrder[0]!);
-  expect(approve).toHaveBeenCalledExactlyOnceWith({
+  expect(openDrawer.mock.invocationCallOrder[0]).toBeLessThan(runBlock.mock.invocationCallOrder[0]!);
+  expect(runBlock).toHaveBeenCalledExactlyOnceWith({
     command: "echo exact", language: "bash", endpointId: ENDPOINT,
   });
-  expect(stage).toHaveBeenCalledExactlyOnceWith("approval-for-drawer");
   expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Drawer terminal" }));
-  expect(toast).toHaveBeenCalledExactlyOnceWith({
-    kind: "success", message: "Command staged in Shell. Press Enter to run.",
-  });
+  expect(toast).not.toHaveBeenCalled();
 });
 
-it("shows a clear focus instruction if the terminal input is unavailable", async () => {
+it("does not require another input action when the drawer textarea isn't mounted yet", async () => {
   await drawerFixture().run();
-  expect(toast).toHaveBeenCalledExactlyOnceWith({
-    kind: "success", message: "Command staged in Shell. Focus Shell and press Enter to run.",
-  });
-});
-
-it("Cancel leaves the drawer open without staging the command", async () => {
-  const fixture = drawerFixture();
-  approve.mockResolvedValueOnce({ status: "cancelled" });
-  await fixture.run();
-  expect(openDrawer).toHaveBeenCalledOnce();
-  expect(stage).not.toHaveBeenCalled();
+  expect(runBlock).toHaveBeenCalledOnce();
   expect(toast).not.toHaveBeenCalled();
 });
 
@@ -235,17 +218,17 @@ it("a failed first prepare opens and records nothing; a new Run uses the current
   await fixture.run(() => true, "/gone");
   expect(markStarted).not.toHaveBeenCalled();
   expect(openDrawer).not.toHaveBeenCalled();
-  expect(approve).not.toHaveBeenCalled();
+  expect(runBlock).not.toHaveBeenCalled();
   await fixture.run(() => true, "/new");
   expect(prepare.mock.calls).toEqual([
     [{ endpointId: ENDPOINT, cwd: "/gone" }],
     [{ endpointId: ENDPOINT, cwd: "/new" }],
   ]);
   expect(markStarted).toHaveBeenCalledOnce();
-  expect(stage).toHaveBeenCalledOnce();
+  expect(runBlock).toHaveBeenCalledOnce();
 });
 
-it("the native prepare reply cannot reveal or approve a retired Run", async () => {
+it("the native prepare reply cannot reveal or submit a retired Run", async () => {
   const fixture = drawerFixture();
   let current = true;
   let settle!: (prepared: { started: boolean }) => void;
@@ -256,30 +239,26 @@ it("the native prepare reply cannot reveal or approve a retired Run", async () =
   await pending;
   expect(markStarted).not.toHaveBeenCalled();
   expect(openDrawer).not.toHaveBeenCalled();
-  expect(approve).not.toHaveBeenCalled();
+  expect(runBlock).not.toHaveBeenCalled();
 });
 
-it.each(["drawer", "source"] as const)("does not stage an approval after the %s visit changed", async (which) => {
+it("does not submit if the just-opened drawer is no longer the active drawer", async () => {
   const fixture = drawerFixture();
-  let current = true;
-  let settle!: (approval: TerminalRunApproval) => void;
-  approve.mockReturnValueOnce(new Promise((resolve) => { settle = resolve; }));
-  const pending = fixture.run(() => current);
+  const pending = fixture.run();
+  // Let prepare resolve and open the drawer, then hide that drawer before Run.
   await Promise.resolve();
-  if (which === "drawer") fixture.hideDrawer();
-  else current = false;
-  settle({ status: "approved", approvalId: "stale-approval" });
+  fixture.hideDrawer();
   await pending;
-  expect(stage).not.toHaveBeenCalled();
+  expect(runBlock).not.toHaveBeenCalled();
 });
 
 it.each([
-  ["busy", "Shell is busy. No command was staged."],
-  ["unknown", "Could not confirm staging. Check Shell before trying again."],
-])("shows an honest staging result when Shell reports %s", async (status, message) => {
+  ["busy", "Shell is busy. The command did not run."],
+  ["unknown", "Could not confirm execution. Check Shell before trying again."],
+])("shows an honest result when Shell reports %s", async (status, message) => {
   const fixture = drawerFixture();
-  stage.mockResolvedValueOnce({ status });
+  runBlock.mockResolvedValueOnce({ status });
   await fixture.run();
-  expect(stage).toHaveBeenCalledOnce();
+  expect(runBlock).toHaveBeenCalledOnce();
   expect(toast).toHaveBeenCalledExactlyOnceWith({ kind: "error", message });
 });

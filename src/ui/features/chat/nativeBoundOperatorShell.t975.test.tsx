@@ -7,8 +7,7 @@ import { useGlobalAguiBridge } from "@/stores/session/sessions/runtime/useGlobal
 import { useSessionStore as useSessionSliceStore } from "@/stores/session/store/sessionStore";
 import { WorkbenchEngineProvider } from "@/stores/workbench/engine";
 import { LayoutStoreProvider, useLayoutPort } from "@/stores/workbench/layout";
-import { markOperatorSessionShellStarted } from "@/ui/scaffolds/shell/openFloatingShell";
-import { selectedOperatorShellSession } from "@/ui/scaffolds/shell/operatorSessionSelection";
+import { openChatOperatorShell, selectedOperatorShellSession } from "@/ui/scaffolds/shell/operatorSessionSelection";
 import {
   SurfaceFrameContext,
   useSurfaceHeaderDeclaration,
@@ -93,16 +92,15 @@ it("binds secondary native Run to its own current project across a global AG-UI 
     if (projectId === "reassigned-project") return findReassignedFolder.promise;
     return Promise.resolve(folder(main.project_id!, "/different-main-folder"));
   });
-  const approve = vi.fn();
-  const stage = vi.fn();
-  const prepare = vi.fn();
+  const runBlock = vi.fn();
+  const prepare = vi.fn().mockResolvedValue({ started: true });
   let deliverGlobalFrame!: (payload: string) => void;
   vi.stubGlobal("lensElectron", {
     on: (channel: string, listener: typeof deliverGlobalFrame) => {
       if (channel === "agui") deliverGlobalFrame = listener;
       return () => {};
     },
-    terminalApproveRun: approve, terminalStageRun: stage, terminalPrepareSessionShell: prepare,
+    terminalRunBlock: runBlock, terminalPrepareSessionShell: prepare,
   });
   if (!globalThis.ResizeObserver) vi.stubGlobal("ResizeObserver", class {
     observe() {}
@@ -168,8 +166,10 @@ it("binds secondary native Run to its own current project across a global AG-UI 
   });
   await screen.findByRole("button", { name: "Copy" });
   const header = screen.getByRole<HTMLButtonElement>("button", { name: "Open Shell" });
-  expect(header.disabled).toBe(true);
+  const sessionKey = encodeURIComponent(JSON.stringify(["native", bound.id]));
   fireEvent.click(header);
+  await act(async () => openChatOperatorShell(layout, paneId, sessionKey));
+  expect(prepare).not.toHaveBeenCalled();
   expect(layout.state.regions.bottom.mode).not.toBe("open");
 
   await act(async () => admitRoster.resolve({ sessions: [main, bound] }));
@@ -178,13 +178,11 @@ it("binds secondary native Run to its own current project across a global AG-UI 
   expect(run.disabled).toBe(true);
   await act(async () => findBoundFolder.resolve(folder("bound-project", "/own-native-folder")));
   await waitFor(() => expect(run.disabled).toBe(false));
-  const sessionKey = encodeURIComponent(JSON.stringify(["native", bound.id]));
   expect(selectedOperatorShellSession(layout)?.sessionKey).toBe(sessionKey);
   // Keep the trusted-click boundary: JSDOM dispatch is not operator input.
   fireEvent.click(run);
   expect(prepare).not.toHaveBeenCalled();
-  expect(approve).not.toHaveBeenCalled();
-  expect(stage).not.toHaveBeenCalled();
+  expect(runBlock).not.toHaveBeenCalled();
 
   // Feed the same out-of-band CUSTOM frames as the backend. Do not directly
   // dispatch the DOM refresh or invoke a fake `projects_changed` subscriber.
@@ -208,24 +206,24 @@ it("binds secondary native Run to its own current project across a global AG-UI 
   await waitFor(() => expect(reassignedRun.disabled).toBe(false));
   expect(prepare).not.toHaveBeenCalled();
 
-  // Seed a successful native preparation without simulating trusted Run.
+  // Exercise the actual header callback behind the trusted-click check.
+  // A native-bound Shell can start before any Run.
   const mainId = layout.state.regions.main.activeSurfaceId!;
-  act(() => {
-    markOperatorSessionShellStarted(layout, { sessionKey });
-    layout.focusSurface(mainId);
-    layout.focusSurface(paneId);
-  });
-  expect(header.disabled).toBe(false);
-  fireEvent.click(header);
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Open Shell" }).disabled).toBe(false);
+  await act(async () => openChatOperatorShell(layout, paneId, sessionKey));
   const terminalKeys = () => Object.values(layout.state.surfaces)
     .flatMap((surface) => surface.terminalBinding?.endpoint.endpointId ?? []);
   expect(terminalKeys()).toEqual([`local-session-shell:${sessionKey}`]);
   expect(layout.state.regions.bottom.mode).toBe("open");
+  expect(prepare).toHaveBeenCalledExactlyOnceWith({
+    endpointId: `local-session-shell:${sessionKey}`, cwd: "/new-bound-folder",
+  });
+  expect(runBlock).not.toHaveBeenCalled();
 
   act(() => layout.focusSurface(mainId));
   expect(terminalKeys()).toEqual([]);
   act(() => layout.focusSurface(paneId));
   expect(terminalKeys()).toEqual([`local-session-shell:${sessionKey}`]);
   expect(layout.state.activeSurfaceId).toBe(paneId);
-  expect(prepare).not.toHaveBeenCalled();
+  expect(prepare).toHaveBeenCalledOnce();
 });

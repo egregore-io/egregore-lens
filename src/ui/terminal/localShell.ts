@@ -13,7 +13,7 @@ import { LOCAL_ELECTRON_TERMINAL_PROVIDER_ID } from "./provider/electronTerminal
  *
  * Standalone shells are keyed by folder. An agent-session drawer shell
  * instead uses the exact session identity, independent of its starting cwd.
- * Only explicit Run preparation supplies that cwd; the drawer binding is reattach-only.
+ * Only explicit Shell or Run supplies that cwd; the drawer binding is reattach-only.
  */
 export const LOCAL_SHELL_ENDPOINT_PREFIX = "local-shell";
 export const LOCAL_SESSION_SHELL_ENDPOINT_PREFIX = "local-session-shell:";
@@ -61,6 +61,20 @@ export function localSessionShellKey(binding: TerminalPaneBinding | undefined): 
     return endpointId.slice(LOCAL_SESSION_SHELL_ENDPOINT_PREFIX.length) || undefined;
   }
   return undefined;
+}
+
+/** The drawer displays the runtime ID, never the namespaced endpoint string. */
+export function localOperatorShellSessionId(binding: TerminalPaneBinding | undefined): string | undefined {
+  const key = localSessionShellKey(binding);
+  if (!key) return;
+  try {
+    const tuple: unknown = JSON.parse(decodeURIComponent(key));
+    if (!Array.isArray(tuple) || !tuple.every((part) => typeof part === "string")) return;
+    if (tuple[0] === "native" && tuple.length === 2) return tuple[1] || undefined;
+    if (tuple[0] === "linked" && tuple.length === 5) return tuple[4] || undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export function isLocalShellSurface(surface: SurfaceInstance | undefined): boolean {

@@ -13,7 +13,6 @@ import {
   isOperatorShellDrawerOpen,
   markOperatorSessionShellStarted,
   openOperatorShellDrawer,
-  revealStartedOperatorShellDrawer,
   syncOperatorShellDrawer,
 } from "./openFloatingShell";
 
@@ -181,7 +180,7 @@ describe("T-975 World Shell drawer", () => {
     const initial = port().state;
     act(() => {
       syncOperatorShellDrawer(port(), sessionB);
-      expect(revealStartedOperatorShellDrawer(port(), sessionB)).toBeNull();
+      expect(openOperatorShellDrawer(port(), sessionB)).toBeNull();
     });
     expect(port().state).toBe(initial);
 
@@ -191,7 +190,7 @@ describe("T-975 World Shell drawer", () => {
     act(() => {
       port().focusSurface(chat);
       syncOperatorShellDrawer(port(), sessionB);
-      expect(revealStartedOperatorShellDrawer(port(), sessionB)).toBeNull();
+      expect(openOperatorShellDrawer(port(), sessionB)).toBeNull();
     });
     expect(port().state.regions.bottom.mode).toBe("closed");
     expect(shownTerminalEndpoints(port())).toEqual([]);
@@ -212,7 +211,7 @@ describe("T-975 World Shell drawer", () => {
     });
     expect(port().state.regions.bottom.mode).toBe("closed");
     expect(shownTerminalEndpoints(port())).toEqual([]);
-    act(() => expect(revealStartedOperatorShellDrawer(port(), sessionA)).not.toBeNull());
+    act(() => expect(openOperatorShellDrawer(port(), sessionA)).not.toBeNull());
     act(() => openOperatorShellDrawer(port(), { ...sessionA, cwd: "/changed-project" }));
     expect(isOperatorShellDrawerOpen(port(), { ...sessionA, cwd: "/changed-project" })).toBe(true);
     expect(shownTerminalEndpoints(port())[0]?.metadata).toEqual({ operatorDrawer: true });
@@ -245,7 +244,7 @@ describe("T-975 World Shell drawer", () => {
     act(() => { openPreparedSession(first(), sessionA); });
     act(() => {
       syncOperatorShellDrawer(second(), sessionA);
-      expect(revealStartedOperatorShellDrawer(second(), sessionA)).toBeNull();
+      expect(openOperatorShellDrawer(second(), sessionA)).toBeNull();
     });
     expect(shownTerminalEndpoints(first())).toHaveLength(1);
     expect(shownTerminalEndpoints(second())).toHaveLength(0);
@@ -258,7 +257,7 @@ describe("T-975 World Shell drawer", () => {
     act(() => {
       expect(openOperatorShellDrawer(port(), failed)).toBeNull();
       syncOperatorShellDrawer(port(), failed);
-      expect(revealStartedOperatorShellDrawer(port(), failed)).toBeNull();
+      expect(openOperatorShellDrawer(port(), failed)).toBeNull();
     });
     expect(port().state).toBe(before);
     expect(hasStartedOperatorShell(port(), sessionA.sessionKey)).toBe(false);

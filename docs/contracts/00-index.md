@@ -19,13 +19,10 @@ behavior and row/input authority are unchanged. A delayed steer refusal settles
 its own operation without clearing newer stamped activity.
 
 T-975's [local Run slice](./terminal-binding.md#run-a-chat-block-in-the-operator-terminal-t-975-local-slice)
-defines native operator confirmation and one-use staging at the exact idle
-prompt of each agent session's persistent user Shell in the bottom drawer.
-The session ID, not the project folder, identifies that Shell; the project
-supplies the initial cwd after a current, successful lookup. Only explicit
-Run can prepare that local PTY, and approval requires a live view of it;
-drawer reveals and attachments alone cannot start it. The user Shell is
-independent of agent shells.
+defines one persistent user Shell per exact session ID in the bottom drawer.
+An explicit Shell click or Run can start it in the verified project or local
+session folder. Run executes immediately at its idle prompt; passive
+selection and attachments cannot start it. It is independent of agent shells.
 
 T-1022's [whole-message actions](./chat-pane-binding.md#whole-message-actions-t-1022)
 keep Reply for channels and Quote for regular chats. Both remain bound to

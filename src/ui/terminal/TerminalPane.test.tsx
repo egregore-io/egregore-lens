@@ -8,6 +8,7 @@ import {
   registerTerminalProvider,
 } from "./provider/terminalProviderRegistry";
 import { TerminalPane } from "./TerminalPane";
+import { localShellTerminalBinding } from "./localShell";
 import { clearTerminalSessionsForTest, resetTerminalConnectionAfterPrepare } from "./terminalSessionRegistry";
 
 const terminalMockState = vi.hoisted(() => ({
@@ -61,6 +62,17 @@ describe("TerminalPane", () => {
     // An active window, as a browser reports it (jsdom's hasFocus() returns false until an
     // element holds focus); unfocused-window tests override this spy.
     hasFocusSpy = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  });
+
+  it("identifies the drawer Shell by its Nexus session ID rather than its route or folder", () => {
+    const sessionId = "s_exact-nexus";
+    const sessionKey = encodeURIComponent(JSON.stringify(["linked", "http://gateway", "peer", "a_exact", sessionId]));
+    const terminalBinding = localShellTerminalBinding("/ignored", "Shell", { operatorDrawer: true, sessionKey });
+    registerTerminalProvider(terminalBinding.endpoint.providerId, { connect: () => new Promise(() => {}) });
+    render(<TerminalPane pane={{ ...pane, terminalBinding }} />);
+    const terminal = screen.getByTestId("terminal-pane");
+    expect(terminal.getAttribute("title")).toBe(`Session ID: ${sessionId}`);
+    expect(terminal.getAttribute("data-lens-session-id")).toBe(sessionId);
   });
 
   it.each(["ended", "never attached"])("reattaches a mounted %s Shell only after explicit native preparation", async (kind) => {

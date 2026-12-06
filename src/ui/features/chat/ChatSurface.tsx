@@ -7,8 +7,8 @@ import { useChatPaneContract } from "@/stores/session/chatPanes/useChatPaneContr
 import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
 import { buildFooterStatusContract } from "@/ui/workbench/contracts";
 import { useSurfaceFrameKey, useSurfaceHeader, type SurfaceHeaderDeclaration } from "@/ui/workbench/frame/surfaceHeader";
-import { hasStartedOperatorShell, isOperatorShellDrawerOpen, openOperatorShellDrawer, revealStartedOperatorShellDrawer } from "@/ui/scaffolds/shell/openFloatingShell";
-import { operatorSessionShellKey, selectOperatorShellSession } from "@/ui/scaffolds/shell/operatorSessionSelection";
+import { isOperatorShellDrawerOpen, openOperatorShellDrawer } from "@/ui/scaffolds/shell/openFloatingShell";
+import { openChatOperatorShell, operatorSessionShellKey } from "@/ui/scaffolds/shell/operatorSessionSelection";
 import { LOCAL_SHELL_CWD_PENDING_REASON, useLocalShellCwd } from "@/ui/terminal/useLocalShellCwd";
 import { ChatPanel } from "./ChatPanel";
 import { useTurnStalled } from "@/stores/session/sessions/runtime/turnStallStore";
@@ -45,7 +45,7 @@ export function ChatSurface({
   const shellOpen = Boolean(layout && (shellKey
     ? isOperatorShellDrawerOpen(layout, { sessionKey: shellKey })
     : allowStandaloneShell && shellCwd.status === "ready" && isOperatorShellDrawerOpen(layout, { cwd: shellCwd.cwd })));
-  const shellWaiting = shellKey ? !layout || !hasStartedOperatorShell(layout, shellKey)
+  const shellWaiting = shellKey ? !layout || !frame
     : !allowStandaloneShell || shellCwd.status === "pending";
   const chatHeaderDecl = useMemo<SurfaceHeaderDeclaration | null>(() => {
     if (!layout) return null;
@@ -64,7 +64,7 @@ export function ChatSurface({
                 aria-pressed={shellOpen}
                 title={
                   shellWaiting
-                    ? shellKey ? "Use Run in this chat to start its Shell"
+                    ? shellKey ? "Waiting for this session"
                       : allowStandaloneShell ? LOCAL_SHELL_CWD_PENDING_REASON : "Waiting for this session"
                     : shellOpen
                       ? "Focus Shell (your own shell)"
@@ -73,10 +73,9 @@ export function ChatSurface({
                 data-testid="chat-header-shell-btn"
                 disabled={shellWaiting}
                 aria-busy={(allowStandaloneShell && shellCwd.status === "pending") || undefined}
-                onClick={() => {
+                onClick={(event) => {
                   if (shellKey && frame) {
-                    selectOperatorShellSession(layout, frame, shellKey);
-                    revealStartedOperatorShellDrawer(layout, { sessionKey: shellKey });
+                    if (event.nativeEvent.isTrusted) openChatOperatorShell(layout, frame, shellKey);
                   } else if (allowStandaloneShell && shellCwd.status === "ready") {
                     openOperatorShellDrawer(layout, { cwd: shellCwd.cwd });
                   }

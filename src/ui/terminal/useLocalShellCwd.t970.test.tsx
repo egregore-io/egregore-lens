@@ -5,7 +5,7 @@
 // the read failed — a read still in flight is "pending", never home.
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { SurfaceInstance } from "@/ui/workbench/protocol";
+import { createDefaultLayout, createIdFactory, type SurfaceInstance } from "@/ui/workbench/protocol";
 import { useSessionStore as useSessionSliceStore } from "@/stores/session/store/sessionStore";
 import { LENS_PROJECTS_REFRESH_EVENT } from "@/lib/protocol";
 import { useLocalShellCwd, useOperatorShellCwd } from "./useLocalShellCwd";
@@ -24,12 +24,15 @@ vi.mock("@/stores/workbench/layout", () => ({
 vi.mock("@/runtime", () => ({ useLensRuntimeOptional: () => mocks.runtime }));
 
 function layoutWithMain(surface: SurfaceInstance | null) {
+  const baseline = createDefaultLayout(createIdFactory());
   return {
     state: {
+      ...baseline,
       surfaces: surface ? { [surface.id]: surface } : {},
       regions: {
-        main: { activeSurfaceId: surface?.id ?? null },
-        right: { activeSurfaceId: null },
+        ...baseline.regions,
+        main: { ...baseline.regions.main, activeSurfaceId: surface?.id ?? null },
+        right: { ...baseline.regions.right, activeSurfaceId: null },
       },
     },
   };

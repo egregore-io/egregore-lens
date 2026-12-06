@@ -1,16 +1,14 @@
-import { createContext, useLayoutEffect, useRef, useState, type MouseEvent } from "react";
+import { createContext, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import type { Root } from "mdast";
 import type { Plugin } from "unified";
 import { visit } from "unist-util-visit";
 import type { LayoutPort } from "@/ports";
-import type { TerminalRunApproval, TerminalRunLanguage, TerminalRunStageResult } from "@/types/electron";
+import type { TerminalRunLanguage, TerminalRunResult } from "@/types/electron";
 import { useLayoutPortOptional } from "@/stores/workbench/layout/layoutStore";
 import { toast } from "@/stores/toasts";
-import { canOpenOperatorSessionShellDrawer, markOperatorSessionShellStarted, openOperatorShellDrawer } from "@/ui/scaffolds/shell/openFloatingShell";
-import { selectOperatorShellSession, selectedOperatorShellSession } from "@/ui/scaffolds/shell/operatorSessionSelection";
-import { localShellTerminalBinding } from "@/ui/terminal/localShell";
+import { prepareOperatorSessionShellDrawer } from "@/ui/scaffolds/shell/prepareOperatorSessionShell";
+import { selectOperatorShellSession, selectedOperatorShellSession, useOperatorShellOpener } from "@/ui/scaffolds/shell/operatorSessionSelection";
 import { LOCAL_ELECTRON_TERMINAL_PROVIDER_ID } from "@/ui/terminal/provider/electronTerminalProvider";
-import { resetTerminalConnectionAfterPrepare } from "@/ui/terminal/terminalSessionRegistry";
 import { LOCAL_SHELL_CWD_FAILED_REASON, LOCAL_SHELL_CWD_PENDING_REASON, useOperatorShellCwd } from "@/ui/terminal/useLocalShellCwd";
 
 export type OperatorChatRunScope = Readonly<{
@@ -18,6 +16,7 @@ export type OperatorChatRunScope = Readonly<{
   frame: string;
   chatId: string;
   projectId?: string | null;
+  localSessionFolder?: string;
   projectIsCurrent?(): boolean;
   sourceKey?: string;
   sourceKeyNow?(): string | undefined;
@@ -25,10 +24,8 @@ export type OperatorChatRunScope = Readonly<{
 export const OperatorChatTranscript = createContext<OperatorChatRunScope | null>(null);
 export const OperatorShellFence = createContext<{ nonce: string; transcript: OperatorChatRunScope } | null>(null);
 
-const STAGED_MESSAGE = "Command staged in Shell. Press Enter to run.";
-const STAGED_NEEDS_FOCUS = "Command staged in Shell. Focus Shell and press Enter to run.";
-const STAGE_UNKNOWN = "Could not confirm staging. Check Shell before trying again.";
-const DRAWER_UNAVAILABLE = "Could not open the Shell drawer. No command was staged.";
+const SUBMISSION_UNKNOWN = "Could not confirm execution. Check Shell before trying again.";
+const DRAWER_UNAVAILABLE = "Could not open this session’s Shell. Check its folder and the bottom drawer.";
 
 export function isTerminalRunLanguage(value: unknown): value is TerminalRunLanguage {
   return value === "bash" || value === "zsh" || value === "sh" || value === "shell";
@@ -37,7 +34,7 @@ export function isTerminalRunLanguage(value: unknown): value is TerminalRunLangu
 /**
  * Only a parsed, closed Markdown fence gets the renderer's private mark. Raw HTML
  * cannot manufacture it with a class or a data-block attribute. This affects only
- * the Run affordance; the native confirmation decides whether bytes may execute.
+ * the Run affordance; a trusted click is required to request execution.
  */
 export const remarkOperatorShellFences: Plugin<[string], Root> = function (nonce) {
   return (tree, file) => {
@@ -59,49 +56,92 @@ export const remarkOperatorShellFences: Plugin<[string], Root> = function (nonce
   };
 };
 
-function focusDrawerTerminal(doc: Document, surfaceId: string): boolean {
+function focusDrawerTerminal(doc: Document, surfaceId: string) {
   const frame = Array.from(doc.querySelectorAll<HTMLElement>('[data-region="bottom-wrap"] [data-surface-id]'))
     .find((element) => element.dataset.surfaceId === surfaceId);
   const input = frame?.querySelector<HTMLTextAreaElement>("[data-lens-terminal-input] textarea");
   if (!input || input.disabled || input.closest("[inert], [hidden]")) return false;
   input.focus({ preventScroll: true });
-  return doc.activeElement === input && doc.hasFocus();
 }
 
-/** Explicitly prepare, reveal, obtain native approval, then stage only in that drawer.
- * This intentionally does not call terminal input or send Enter. */
-export async function stageOperatorCodeRun({
-  layout, command, language, cwd, sessionKey, doc, isCurrent, prepare, approve, stage,
+function chatSourceIsCurrent(scope: OperatorChatRunScope): boolean {
+  return (!scope.projectIsCurrent || scope.projectIsCurrent()) &&
+    (!scope.sourceKeyNow || (Boolean(scope.sourceKey) && scope.sourceKeyNow() === scope.sourceKey));
+}
+
+function selectChatShell(layout: LayoutPort, scope: OperatorChatRunScope) {
+  if (!layout.getState?.().surfaces[scope.frame]) return;
+  layout.focusSurface(scope.frame);
+  if (layout.getState().activeSurfaceId !== scope.frame) return;
+  selectOperatorShellSession(layout, scope.frame, scope.sessionKey);
+  const selection = selectedOperatorShellSession(layout);
+  if (selection?.frame === scope.frame && selection.sessionKey === scope.sessionKey) return selection;
+}
+
+/** The Shell header uses exactly the same originating session and folder as Run. */
+export function useOperatorChatShellOpener(scope: OperatorChatRunScope | null) {
+  const layout = useLayoutPortOptional();
+  const cwd = useOperatorShellCwd(layout, scope?.projectId, scope?.localSessionFolder);
+  const visit = useRef<object | null>(null);
+  const pending = useRef(false);
+  const opener = useMemo(() => {
+    if (!scope || !layout) return null;
+    return {
+      sessionKey: scope.sessionKey,
+      async open() {
+        const bridge = window.lensElectron;
+        if (!bridge?.terminalPrepareSessionShell || pending.current || !chatSourceIsCurrent(scope)) return;
+        if (cwd.status !== "ready" || !cwd.cwd) {
+          if (cwd.status === "failed") cwd.retry();
+          toast({ kind: "error", message: cwd.status === "pending" ? LOCAL_SHELL_CWD_PENDING_REASON : LOCAL_SHELL_CWD_FAILED_REASON });
+          return;
+        }
+        const selection = selectChatShell(layout, scope);
+        if (!selection) return;
+        pending.current = true;
+        const startedUnder = visit.current;
+        const isCurrent = () => visit.current === startedUnder && cwd.isCurrent() &&
+          chatSourceIsCurrent(scope) && selectedOperatorShellSession(layout) === selection;
+        try {
+          const drawer = await prepareOperatorSessionShellDrawer({
+            layout, sessionKey: scope.sessionKey, cwd: cwd.cwd, isCurrent,
+            prepare: (input) => bridge.terminalPrepareSessionShell!(input),
+          });
+          if (drawer && isCurrent()) focusDrawerTerminal(document, drawer.surfaceId);
+        } catch {
+          if (isCurrent()) toast({ kind: "error", message: DRAWER_UNAVAILABLE });
+        } finally {
+          pending.current = false;
+        }
+      },
+    };
+  }, [scope, cwd, layout?.getState]);
+  useLayoutEffect(() => {
+    visit.current = opener;
+    return () => { visit.current = null; };
+  }, [opener]);
+  useOperatorShellOpener(scope?.frame, opener);
+}
+
+/** One trusted click: prepare, reveal, and submit once into that exact Shell. */
+export async function runOperatorCodeBlock({
+  layout, command, language, cwd, sessionKey, doc, isCurrent, prepare, run,
 }: {
   layout: LayoutPort;
   command: string;
   language: TerminalRunLanguage;
-  cwd: string | null;
+  cwd: string;
   sessionKey: string;
   doc: Document;
   isCurrent(): boolean;
-  prepare(input: { endpointId: string; cwd?: string }): Promise<{ started: boolean }>;
-  approve(input: { command: string; language: TerminalRunLanguage; endpointId: string }): Promise<TerminalRunApproval>;
-  stage(approvalId: string): Promise<TerminalRunStageResult>;
+  prepare(input: { endpointId: string; cwd: string }): Promise<{ started: boolean }>;
+  run(input: { command: string; language: TerminalRunLanguage; endpointId: string }): Promise<TerminalRunResult>;
 }) {
-  let step: "prepare" | "drawer" | "approve" | "stage" = "prepare";
+  let submitted = false;
   try {
     if (!isCurrent() || !layout.getState) return;
-    if (!canOpenOperatorSessionShellDrawer(layout, sessionKey)) {
-      toast({ kind: "error", message: DRAWER_UNAVAILABLE });
-      return;
-    }
-    const { endpoint } = localShellTerminalBinding(undefined, undefined, { sessionKey, operatorDrawer: true });
-    const prepared = await prepare({ endpointId: endpoint.endpointId, ...(cwd ? { cwd } : {}) });
-    if (!isCurrent()) return;
-    resetTerminalConnectionAfterPrepare(endpoint, prepared.started);
-    markOperatorSessionShellStarted(layout, { sessionKey });
-    step = "drawer";
-    const drawer = openOperatorShellDrawer(layout, { sessionKey });
-    if (!drawer || drawer.endpointId !== endpoint.endpointId) {
-      toast({ kind: "error", message: DRAWER_UNAVAILABLE });
-      return;
-    }
+    const drawer = await prepareOperatorSessionShellDrawer({ layout, cwd, sessionKey, isCurrent, prepare });
+    if (!drawer) return;
     const sameDrawerIsActive = () => {
       const state = layout.getState!();
       const bottom = state.regions.bottom;
@@ -115,40 +155,29 @@ export async function stageOperatorCodeRun({
         metadata.operatorDrawer === true;
     };
     if (!isCurrent() || !sameDrawerIsActive()) return;
-    step = "approve";
-    const approval = await approve({ command, language, endpointId: drawer.endpointId });
-    // The short-lived native receipt is not usable by a retired chat or drawer visit.
-    if (approval.status !== "approved" || !isCurrent() || !sameDrawerIsActive()) return;
-    step = "stage";
-    const outcome = await stage(approval.approvalId);
-    if (outcome.status === "staged") {
-      const focused = isCurrent() && sameDrawerIsActive() && focusDrawerTerminal(doc, drawer.surfaceId);
-      toast({ kind: "success", message: focused ? STAGED_MESSAGE : STAGED_NEEDS_FOCUS });
+    submitted = true;
+    const outcome = await run({ command, language, endpointId: drawer.endpointId });
+    if (outcome.status === "submitted") {
+      if (isCurrent() && sameDrawerIsActive()) focusDrawerTerminal(doc, drawer.surfaceId);
     } else if (isCurrent()) {
       toast({
         kind: "error",
         message: outcome.status === "busy"
-          ? "Shell is busy. No command was staged."
-          : STAGE_UNKNOWN,
+          ? "Shell is busy. The command did not run."
+          : SUBMISSION_UNKNOWN,
       });
     }
   } catch {
-    if (step === "stage" || isCurrent()) {
+    if (submitted || isCurrent()) {
       toast({
         kind: "error",
-        message: step === "stage"
-          ? STAGE_UNKNOWN
-          : step === "approve"
-            ? "Could not approve the command. Check that the Shell drawer has an empty prompt. Nothing was staged."
-            : step === "prepare"
-              ? "Could not start this session’s Shell. Check the project folder and try Run again."
-              : DRAWER_UNAVAILABLE,
+        message: submitted ? SUBMISSION_UNKNOWN : DRAWER_UNAVAILABLE,
       });
     }
   }
 }
 
-/** Authority to run is the native confirmation, not the Markdown or the renderer. */
+/** Rendering or synthetically clicking Markdown cannot request command execution. */
 export function OperatorCodeRunButton({
   command,
   language,
@@ -159,7 +188,7 @@ export function OperatorCodeRunButton({
   transcript: OperatorChatRunScope;
 }) {
   const layout = useLayoutPortOptional();
-  const cwd = useOperatorShellCwd(layout, transcript.projectId);
+  const cwd = useOperatorShellCwd(layout, transcript.projectId, transcript.localSessionFolder);
   const bridge = typeof window === "undefined" ? undefined : window.lensElectron;
   const [pending, setPending] = useState(false);
   const busy = useRef(false);
@@ -174,27 +203,22 @@ export function OperatorCodeRunButton({
     return () => { currentVisit.current = null; };
   }, [bridge, command, cwd, language, layout?.openSurface, layout?.getState, transcript]);
 
-  if (!bridge?.terminalPrepareSessionShell || !bridge.terminalApproveRun || !bridge.terminalStageRun || !layout?.getState) return null;
+  if (!bridge?.terminalPrepareSessionShell || !bridge.terminalRunBlock || !layout?.getState) return null;
   const run = async (event: MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();
     const button = event.currentTarget;
     const visit = currentVisit.current;
     if (!event.nativeEvent.isTrusted || !visit || !button.isConnected || busy.current ||
-        cwd.status !== "ready") return;
+        cwd.status !== "ready" || !cwd.cwd) return;
     const sourceIsCurrent = () => currentVisit.current === visit && button.isConnected &&
-      cwd.isCurrent() && (!transcript.projectIsCurrent || transcript.projectIsCurrent()) &&
-      (!transcript.sourceKeyNow ||
-        (Boolean(transcript.sourceKey) && transcript.sourceKeyNow() === transcript.sourceKey));
-    if (!sourceIsCurrent() || !layout.getState!().surfaces[transcript.frame]) return;
-    layout.focusSurface(transcript.frame);
-    if (layout.getState!().activeSurfaceId !== transcript.frame) return;
-    selectOperatorShellSession(layout, transcript.frame, transcript.sessionKey);
-    const selection = selectedOperatorShellSession(layout);
-    if (!selection || selection.frame !== transcript.frame || selection.sessionKey !== transcript.sessionKey) return;
+      cwd.isCurrent() && chatSourceIsCurrent(transcript);
+    if (!sourceIsCurrent()) return;
+    const selection = selectChatShell(layout, transcript);
+    if (!selection) return;
     busy.current = true;
     setPending(true);
     try {
-      await stageOperatorCodeRun({
+      await runOperatorCodeBlock({
         layout,
         command,
         language,
@@ -203,8 +227,7 @@ export function OperatorCodeRunButton({
         doc: button.ownerDocument,
         isCurrent: () => sourceIsCurrent() && selectedOperatorShellSession(layout) === selection,
         prepare: (input) => bridge.terminalPrepareSessionShell!(input),
-        approve: (input) => bridge.terminalApproveRun!(input),
-        stage: (approvalId) => bridge.terminalStageRun!(approvalId),
+        run: (input) => bridge.terminalRunBlock!(input),
       });
     } finally {
       busy.current = false;
@@ -220,7 +243,7 @@ export function OperatorCodeRunButton({
         disabled={pending || cwd.status !== "ready"}
         title={cwd.status === "failed" ? LOCAL_SHELL_CWD_FAILED_REASON
           : cwd.status === "pending" ? LOCAL_SHELL_CWD_PENDING_REASON
-            : "Stage this command in your Shell…"}
+            : "Run this command in your session Shell"}
         type="button"
         onClick={(event) => { void run(event); }}
       >

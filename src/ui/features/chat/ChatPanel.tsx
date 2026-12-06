@@ -64,7 +64,7 @@ import {
 } from "./quotes/ListItemReply";
 import { useChatQuotes } from "./quotes/useChatQuotes";
 import type { AssistantMarkdownComponents } from "./rendering/xmlRenderers";
-import { OperatorChatTranscript, type OperatorChatRunScope } from "./rendering/operatorCodeRun";
+import { OperatorChatTranscript, useOperatorChatShellOpener, type OperatorChatRunScope } from "./rendering/operatorCodeRun";
 import { operatorSessionShellKey, useOperatorShellSelection } from "@/ui/scaffolds/shell/operatorSessionSelection";
 import "./chat-shell.css";
 
@@ -207,6 +207,7 @@ export function ChatPanel({
     : null;
   const shellFrame = useOperatorShellSelection(shellSessionKey);
   const { chatId, sourceKey, sourceKeyNow, projectId } = identity;
+  const localSessionFolder = identity.operatorSession?.localSessionFolder;
   const projectIsCurrent = identity.operatorSession?.kind === "native"
     ? identity.operatorSession.projectIsCurrent
     : undefined;
@@ -215,9 +216,10 @@ export function ChatPanel({
   const operatorChatVisit = useMemo<OperatorChatRunScope | null>(() =>
     hasComposer && shellFrame && shellSessionKey && !boundProjectPending &&
     (!sourceKeyNow || (sourceKey && sourceKeyNow() === sourceKey))
-      ? { sessionKey: shellSessionKey, frame: shellFrame, projectId, projectIsCurrent, sourceKey, sourceKeyNow, chatId }
+      ? { sessionKey: shellSessionKey, frame: shellFrame, projectId, localSessionFolder, projectIsCurrent, sourceKey, sourceKeyNow, chatId }
       : null,
-  [hasComposer, shellFrame, shellSessionKey, boundProjectPending, projectId, projectIsCurrent, sourceKey, sourceKeyNow, chatId]);
+  [hasComposer, shellFrame, shellSessionKey, boundProjectPending, projectId, localSessionFolder, projectIsCurrent, sourceKey, sourceKeyNow, chatId]);
+  useOperatorChatShellOpener(operatorChatVisit);
 
   useLayoutEffect(() => {
     let pendingAfterDrag = false;

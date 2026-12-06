@@ -16,7 +16,7 @@ import {
 } from "@/ui/terminal/localShell";
 
 type ShellDrawerOptions = { cwd?: string | null; sessionKey?: string };
-type OperatorShellDrawer = { surfaceId: string; endpointId: string };
+export type OperatorShellDrawer = { surfaceId: string; endpointId: string };
 type SessionDrawer = {
   started: Set<string>;
   // An unstarted session hides only the Shell projection, not its PTY.
@@ -77,7 +77,7 @@ export function isOperatorShellDrawerOpen(
     surfaceIdsInTree(regions.bottom.tree).some((id) => isSameShell(surfaces[id], endpointId));
 }
 
-/** Mark a session only once explicit Run preparation confirms a host PTY.
+/** Mark a session only once explicit Shell or Run confirms a host PTY.
  * The view does not own liveness; main still refuses a reattach on a miss. */
 export function markOperatorSessionShellStarted(
   layout: LayoutPort,
@@ -104,16 +104,8 @@ export function hasStartedOperatorShell(layout: LayoutPort, sessionKey: string):
   return drawers.get(layout.getState ?? layout)?.started.has(sessionKey) === true;
 }
 
-/** Header Shell is a reveal only in a session; it cannot start a new PTY. */
-export function revealStartedOperatorShellDrawer(
-  layout: LayoutPort,
-  options: { sessionKey: string },
-): OperatorShellDrawer | null {
-  return openOperatorShellDrawer(layout, options);
-}
-
 /** Passively follow the selected chat without moving focus or starting a
- * Shell for a session that has not had its first Run. */
+ * Shell for a session that has not been explicitly opened. */
 export function syncOperatorShellDrawer(
   layout: LayoutPort,
   { sessionKey }: { sessionKey?: string } = {},

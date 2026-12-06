@@ -7,6 +7,7 @@ import {
   terminalEndpointSessionKey,
 } from "./terminalSessionRegistry";
 import type { TerminalExit } from "./provider/terminalProviderRegistry";
+import { localOperatorShellSessionId } from "./localShell";
 import "./terminal.css";
 
 /**
@@ -17,6 +18,7 @@ import "./terminal.css";
  */
 export function TerminalPane({ pane }: { pane: WorkbenchPane }) {
   const binding = pane.terminalBinding;
+  const sessionId = localOperatorShellSessionId(binding);
   const endpointKey = binding
     ? terminalEndpointSessionKey(binding.endpoint)
     : "missing-terminal-binding";
@@ -24,10 +26,10 @@ export function TerminalPane({ pane }: { pane: WorkbenchPane }) {
     subscribeTerminalConnectionVersion(endpointKey, notify), [endpointKey]);
   const getVersion = useCallback(() => terminalConnectionVersion(endpointKey), [endpointKey]);
   const version = useSyncExternalStore(subscribe, getVersion, getVersion);
-  return <TerminalPaneView key={JSON.stringify([endpointKey, version])} pane={pane} />;
+  return <TerminalPaneView key={JSON.stringify([endpointKey, version])} pane={pane} sessionId={sessionId} />;
 }
 
-function TerminalPaneView({ pane }: { pane: WorkbenchPane }) {
+function TerminalPaneView({ pane, sessionId }: { pane: WorkbenchPane; sessionId?: string }) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [exit, setExit] = useState<TerminalExit | null>(null);
@@ -58,14 +60,19 @@ function TerminalPaneView({ pane }: { pane: WorkbenchPane }) {
 
   if (error) {
     return (
-      <div className="terminal-pane terminal-pane-error" role="alert">
+      <div className="terminal-pane terminal-pane-error" role="alert" title={sessionId ? `Session ID: ${sessionId}` : undefined}>
         {error}
       </div>
     );
   }
 
   return (
-    <div className={exit ? "terminal-pane terminal-pane--exited" : "terminal-pane"} data-testid="terminal-pane">
+    <div
+      className={exit ? "terminal-pane terminal-pane--exited" : "terminal-pane"}
+      data-testid="terminal-pane"
+      data-lens-session-id={sessionId}
+      title={sessionId ? `Session ID: ${sessionId}` : undefined}
+    >
       <div ref={hostRef} className="terminal-pane-host-slot" data-lens-terminal-input />
       {exit ? (
         <div className="terminal-pane-exit" role="status">

@@ -48,6 +48,7 @@ import type { PendingMessage } from "@/ports/chat/ChatPort";
 import {
   NexusSessionStreamStore,
   SESSION_STREAM_ROW_LIMIT,
+  hasContinuationProvenance,
   hasNonEmptyToolArgs,
   isContinuationToolRow,
   isRowMarkdownSettled,
@@ -9753,6 +9754,36 @@ function reconcilePactAndLiveRows(
   for (const row of liveRows) {
     const id = rowIdentity(row);
     const existing = rows.get(id);
+    if (
+      existing &&
+      row.occurrenceId &&
+      existing.occurrenceId === row.occurrenceId &&
+      existing.tool &&
+      row.tool &&
+      (hasContinuationProvenance(row) ||
+        (hasContinuationProvenance(existing) &&
+          !isSourceNewer(row.sourceSeq, existing.sourceSeq)))
+    ) {
+      if (hasContinuationProvenance(row)) {
+        rows.set(id, mergeToolOccurrenceRows(existing, row));
+      } else if (isSourceNewer(existing.sourceSeq, row.sourceSeq)) {
+        rows.set(id, mergeToolOccurrenceRows(row, existing));
+      } else if (
+        isContinuationToolRow(existing) &&
+        ((existing.toolArgsMode !== "replace" &&
+          !hasNonEmptyToolArgs(existing.tool.args) &&
+          hasNonEmptyToolArgs(row.tool.args)) ||
+          row.tool.result.length > existing.tool.result.length)
+      ) {
+        rows.set(id, row);
+      } else if (
+        !hasNonEmptyToolArgs(existing.tool.args) &&
+        hasNonEmptyToolArgs(row.tool.args)
+      ) {
+        rows.set(id, mergeToolOccurrenceRows(row, existing));
+      }
+      continue;
+    }
     // A settled occurrence replaces its stale live partial. Only a newer
     // source frame can override it; unmarked legacy rows keep their behavior.
     if (
@@ -9760,24 +9791,13 @@ function reconcilePactAndLiveRows(
       existing?.occurrenceId === row.occurrenceId &&
       !isSourceNewer(row.sourceSeq, existing.sourceSeq)
     ) {
-      if (existing.tool && row.tool) {
-        if (isContinuationToolRow(existing)) {
-          if (isSourceNewer(existing.sourceSeq, row.sourceSeq)) {
-            rows.set(id, mergeToolOccurrenceRows(row, existing));
-          } else if (
-            (existing.toolArgsMode !== "replace" &&
-              !hasNonEmptyToolArgs(existing.tool.args) &&
-              hasNonEmptyToolArgs(row.tool.args)) ||
-            row.tool.result.length > existing.tool.result.length
-          ) {
-            rows.set(id, row);
-          }
-        } else if (
-          !hasNonEmptyToolArgs(existing.tool.args) &&
-          hasNonEmptyToolArgs(row.tool.args)
-        ) {
-          rows.set(id, mergeToolOccurrenceRows(row, existing));
-        }
+      if (
+        existing.tool &&
+        row.tool &&
+        !hasNonEmptyToolArgs(existing.tool.args) &&
+        hasNonEmptyToolArgs(row.tool.args)
+      ) {
+        rows.set(id, mergeToolOccurrenceRows(row, existing));
       }
       continue;
     }

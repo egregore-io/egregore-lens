@@ -330,9 +330,147 @@ def _compare_continuation_records(a: dict[str, Any], b: dict[str, Any]) -> int:
     return -1 if a_id < b_id else (1 if a_id > b_id else 0)
 
 
+def _record_bound(rec: dict[str, Any]) -> dict[str, Any]:
+    bound: dict[str, Any] = {
+        "id": str(rec.get("id") or ""),
+        "when": rec.get("when") or 0,
+    }
+    if "sourceSeq" in rec and rec.get("sourceSeq") is not None:
+        bound["sourceSeq"] = rec.get("sourceSeq")
+    return bound
+
+
+def _prefer_continuation_record(
+    existing: dict[str, Any] | None,
+    incoming: dict[str, Any],
+) -> dict[str, Any]:
+    if existing is None:
+        return incoming
+    existing_from = existing.get("compactedFrom")
+    incoming_from = incoming.get("compactedFrom")
+    if isinstance(existing_from, dict) and not isinstance(incoming_from, dict):
+        return existing
+    if not isinstance(existing_from, dict) and isinstance(incoming_from, dict):
+        return incoming
+    if isinstance(existing_from, dict) and isinstance(incoming_from, dict):
+        if _compare_continuation_records(incoming_from, existing_from) < 0:
+            return incoming
+        return existing
+    return existing
+
+
+def _dedupe_compacted_records(
+    sorted_records: list[dict[str, Any]],
+    origin_base: dict[str, Any] | None,
+) -> list[dict[str, Any]]:
+    compacted_through = (
+        origin_base.get("compactedThrough")
+        if isinstance(origin_base, dict)
+        else None
+    )
+    compacted_ranges: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    for rec in sorted_records:
+        comp_from = rec.get("compactedFrom")
+        if isinstance(comp_from, dict):
+            compacted_ranges.append((comp_from, rec))
+    deduped: list[dict[str, Any]] = []
+    for rec in sorted_records:
+        if (
+            isinstance(compacted_through, dict)
+            and _compare_continuation_records(rec, compacted_through) <= 0
+        ):
+            continue
+        if any(
+            _compare_continuation_records(comp_from, rec) <= 0
+            and _compare_continuation_records(rec, comp_rec) < 0
+            for comp_from, comp_rec in compacted_ranges
+        ):
+            continue
+        deduped.append(rec)
+    return deduped
+
+
 def _merge_origin_bases(
     earlier: dict[str, Any], later: dict[str, Any]
 ) -> dict[str, Any]:
+    earlier_compacted = earlier.get("compactedThrough")
+    later_compacted = later.get("compactedThrough")
+    if isinstance(earlier_compacted, dict) and isinstance(later_compacted, dict):
+        compacted_cmp = _compare_continuation_records(earlier_compacted, later_compacted)
+    elif isinstance(earlier_compacted, dict):
+        compacted_cmp = 1
+    elif isinstance(later_compacted, dict):
+        compacted_cmp = -1
+    else:
+        compacted_cmp = 0
+
+    if compacted_cmp != 0:
+        advanced = earlier if compacted_cmp > 0 else later
+        behind = later if compacted_cmp > 0 else earlier
+        adv_name = str(advanced.get("name") or "")
+        beh_name = str(behind.get("name") or "")
+        merged_name = (
+            adv_name
+            if (adv_name and adv_name != "tool")
+            else (beh_name or adv_name or "tool")
+        )
+        adv_args = advanced.get("args") or ""
+        beh_args = behind.get("args") or ""
+        if _has_nonempty_tool_args(adv_args):
+            merged_args = adv_args
+        elif _has_nonempty_tool_args(beh_args):
+            merged_args = beh_args
+        else:
+            merged_args = adv_args or beh_args
+        adv_status = str(advanced.get("status") or "unknown")
+        beh_status = str(behind.get("status") or "unknown")
+        merged_status = (
+            adv_status
+            if _TOOL_STATUS_RANK.get(adv_status, 0)
+            >= _TOOL_STATUS_RANK.get(beh_status, 0)
+            else beh_status
+        )
+        adv_when = advanced.get("when") or 0
+        beh_when = behind.get("when") or 0
+        merged_when = (
+            min(adv_when, beh_when)
+            if (adv_when and beh_when)
+            else (adv_when or beh_when)
+        )
+        merged_source_seq = (
+            advanced.get("sourceSeq")
+            if advanced.get("sourceSeq") is not None
+            else behind.get("sourceSeq")
+        )
+        merged_adv: dict[str, Any] = {
+            "id": str(advanced.get("id") or behind.get("id") or ""),
+            "name": merged_name,
+            "args": merged_args,
+            "result": str(advanced.get("result") or "") or str(behind.get("result") or ""),
+            "status": merged_status,
+            "when": merged_when,
+        }
+        stream_event_id = earlier.get("streamEventId") or later.get("streamEventId")
+        if stream_event_id is not None:
+            merged_adv["streamEventId"] = stream_event_id
+        if merged_source_seq is not None:
+            merged_adv["sourceSeq"] = merged_source_seq
+        if "settled" in advanced:
+            merged_adv["settled"] = advanced["settled"]
+        elif "settled" in behind:
+            merged_adv["settled"] = behind["settled"]
+        if "recordingGap" in advanced:
+            merged_adv["recordingGap"] = advanced["recordingGap"]
+        elif "recordingGap" in behind:
+            merged_adv["recordingGap"] = behind["recordingGap"]
+        tool_id = advanced.get("toolId") or behind.get("toolId")
+        if tool_id:
+            merged_adv["toolId"] = str(tool_id)
+        adv_compacted = advanced.get("compactedThrough")
+        if isinstance(adv_compacted, dict):
+            merged_adv["compactedThrough"] = adv_compacted
+        return merged_adv
+
     earlier_name = str(earlier.get("name") or "")
     later_name = str(later.get("name") or "")
     merged_name = (
@@ -409,6 +547,9 @@ def _merge_origin_bases(
     tool_id = earlier.get("toolId") or later.get("toolId")
     if tool_id:
         merged["toolId"] = str(tool_id)
+    compacted_through = earlier_compacted if isinstance(earlier_compacted, dict) else later_compacted
+    if isinstance(compacted_through, dict):
+        merged["compactedThrough"] = compacted_through
     return merged
 
 
@@ -485,131 +626,104 @@ def _merge_non_continuation_tool_rows(
     return merged
 
 
-def _merge_projected_tool_rows(
-    earlier: dict[str, Any], later: dict[str, Any]
+def _fold_records_onto_origin_base(
+    origin_base: dict[str, Any],
+    records: list[dict[str, Any]],
+    *,
+    update_compacted_through: bool,
 ) -> dict[str, Any]:
-    """Merge a carried tool continuation onto its original projected row."""
-    earlier_origin = _extract_origin_base(earlier)
-    later_origin = _extract_origin_base(later)
-    records_by_id: dict[str, dict[str, Any]] = {}
-    for rec in _extract_continuation_records(earlier):
-        rec_id = rec["id"]
-        if rec_id not in records_by_id:
-            records_by_id[rec_id] = rec
-    for rec in _extract_continuation_records(later):
-        rec_id = rec["id"]
-        if rec_id not in records_by_id:
-            records_by_id[rec_id] = rec
-    if not records_by_id:
-        return _merge_non_continuation_tool_rows(earlier, later)
-
-    bounded_records = sorted(
-        records_by_id.values(), key=cmp_to_key(_compare_continuation_records)
-    )[-_MAX_MERGED_CONTINUATION_IDS:]
-    merged_cont_ids = [rec["id"] for rec in bounded_records]
-    earlier_is_cont = _is_continuation_tool_row(earlier)
-    later_is_cont = _is_continuation_tool_row(later)
-    base_row = (
-        earlier
-        if not earlier_is_cont
-        else (
-            later
-            if not later_is_cont
-            else (later if _is_continuation_after(earlier, later) else earlier)
-        )
-    )
-    origin_base = (
-        _merge_origin_bases(earlier_origin, later_origin)
-        if (earlier_origin is not None and later_origin is not None)
-        else (earlier_origin if earlier_origin is not None else later_origin)
-    )
-
-    if origin_base is not None:
-        name = str(origin_base.get("name") or "")
-        args = str(origin_base.get("args") or "")
-        result = str(origin_base.get("result") or "")
-        status = str(origin_base.get("status") or "unknown")
-        when = origin_base.get("when") or 0
-        source_seq = origin_base.get("sourceSeq")
-        settled = origin_base.get("settled") if "settled" in origin_base else None
-        has_settled = "settled" in origin_base
-        recording_gap = origin_base.get("recordingGap")
-        has_recording_gap = "recordingGap" in origin_base
-        tool_id = str(origin_base.get("toolId") or "")
-        for rec in bounded_records:
-            rec_name = str(rec.get("name") or "")
-            if (not name or name == "tool") and rec_name:
-                name = rec_name
-            rec_args_mode = str(rec.get("argsMode") or "none")
-            rec_args = str(rec.get("args") or "")
-            if rec_args_mode == "replace":
+    if not records:
+        return origin_base
+    name = str(origin_base.get("name") or "")
+    args = str(origin_base.get("args") or "")
+    result = str(origin_base.get("result") or "")
+    status = str(origin_base.get("status") or "unknown")
+    when = origin_base.get("when") or 0
+    source_seq = origin_base.get("sourceSeq")
+    settled = origin_base.get("settled") if "settled" in origin_base else None
+    has_settled = "settled" in origin_base
+    recording_gap = origin_base.get("recordingGap")
+    has_recording_gap = "recordingGap" in origin_base
+    tool_id = str(origin_base.get("toolId") or "")
+    for rec in records:
+        rec_name = str(rec.get("name") or "")
+        if (not name or name == "tool") and rec_name:
+            name = rec_name
+        rec_args_mode = str(rec.get("argsMode") or "none")
+        rec_args = str(rec.get("args") or "")
+        if rec_args_mode == "replace":
+            args = rec_args
+        elif rec_args_mode == "append":
+            base_args = args if _has_nonempty_tool_args(args) else ""
+            args = bounded_text(base_args + rec_args, TOOL_FIELD_PREVIEW_CHARS)
+        elif not _has_nonempty_tool_args(args):
+            if _has_nonempty_tool_args(rec_args):
                 args = rec_args
-            elif rec_args_mode == "append":
-                base_args = args if _has_nonempty_tool_args(args) else ""
-                args = bounded_text(base_args + rec_args, TOOL_FIELD_PREVIEW_CHARS)
-            elif not _has_nonempty_tool_args(args):
-                if _has_nonempty_tool_args(rec_args):
-                    args = rec_args
-                elif not args and rec_args:
-                    args = rec_args
-            rec_result_mode = str(rec.get("resultMode") or "none")
-            rec_result = str(rec.get("result") or "")
-            if rec_result_mode == "replace":
-                result = rec_result
-            elif rec_result_mode == "append":
-                result = bounded_text(result + rec_result, TOOL_FIELD_PREVIEW_CHARS)
-            elif rec_result:
-                result = rec_result
-            rec_status = str(rec.get("status") or "unknown")
-            if _TOOL_STATUS_RANK.get(rec_status, 0) >= _TOOL_STATUS_RANK.get(status, 0):
-                status = rec_status
-            rec_when = rec.get("when") or 0
-            when = (
-                min(when, rec_when)
-                if (when and rec_when)
-                else (when or rec_when)
-            )
-            if rec.get("sourceSeq") is not None:
-                source_seq = rec.get("sourceSeq")
-            if "settled" in rec:
-                settled = rec["settled"]
-                has_settled = True
-            if not has_recording_gap and "recordingGap" in rec:
-                recording_gap = rec["recordingGap"]
-                has_recording_gap = True
-            if not tool_id and rec.get("toolId"):
-                tool_id = str(rec["toolId"])
-        merged: dict[str, Any] = {
-            **base_row,
-            "id": str(origin_base.get("id") or base_row.get("id") or ""),
-            "streamEventId": origin_base.get("streamEventId") or bounded_records[0].get("streamEventId"),
-            "sourceSeq": source_seq,
-            "when": when,
-            "tool": {
-                "id": tool_id or str(earlier["tool"].get("id") or later["tool"].get("id") or ""),
-                "name": name or "tool",
-                "status": status,
-                "args": args,
-                "result": result,
-            },
-            "originBase": origin_base,
-            "continuationRecords": bounded_records,
-            "mergedContinuationIds": merged_cont_ids,
-        }
-        if has_settled and settled is not None:
-            merged["settled"] = settled
-        if has_recording_gap:
-            merged["recordingGap"] = recording_gap
-        merged.pop("toolArgsMode", None)
-        merged.pop("toolResultMode", None)
-        return merged
+            elif not args and rec_args:
+                args = rec_args
+        rec_result_mode = str(rec.get("resultMode") or "none")
+        rec_result = str(rec.get("result") or "")
+        if rec_result_mode == "replace":
+            result = rec_result
+        elif rec_result_mode == "append":
+            result = bounded_text(result + rec_result, TOOL_FIELD_PREVIEW_CHARS)
+        elif rec_result:
+            result = rec_result
+        rec_status = str(rec.get("status") or "unknown")
+        if _TOOL_STATUS_RANK.get(rec_status, 0) >= _TOOL_STATUS_RANK.get(status, 0):
+            status = rec_status
+        rec_when = rec.get("when") or 0
+        when = min(when, rec_when) if (when and rec_when) else (when or rec_when)
+        if rec.get("sourceSeq") is not None:
+            source_seq = rec.get("sourceSeq")
+        if "settled" in rec:
+            settled = rec["settled"]
+            has_settled = True
+        if not has_recording_gap and "recordingGap" in rec:
+            recording_gap = rec["recordingGap"]
+            has_recording_gap = True
+        if not tool_id and rec.get("toolId"):
+            tool_id = str(rec["toolId"])
 
+    folded: dict[str, Any] = {
+        "id": str(origin_base.get("id") or ""),
+        "name": name or "tool",
+        "args": args,
+        "result": result,
+        "status": status,
+        "when": when,
+    }
+    stream_event_id = origin_base.get("streamEventId") or records[0].get("streamEventId")
+    if stream_event_id is not None:
+        folded["streamEventId"] = stream_event_id
+    if source_seq is not None:
+        folded["sourceSeq"] = source_seq
+    if has_settled and settled is not None:
+        folded["settled"] = settled
+    if has_recording_gap:
+        folded["recordingGap"] = recording_gap
+    if tool_id:
+        folded["toolId"] = tool_id
+    if update_compacted_through:
+        folded["compactedThrough"] = _record_bound(records[-1])
+    elif isinstance(origin_base.get("compactedThrough"), dict):
+        folded["compactedThrough"] = origin_base["compactedThrough"]
+    return folded
+
+
+def _fold_continuation_records(
+    records: list[dict[str, Any]],
+    *,
+    compacted_oldest: bool,
+) -> dict[str, Any]:
+    earliest = records[0]
+    newest = records[-1]
     name = ""
     args = ""
     args_mode = "none"
     result = ""
     result_mode = "none"
-    status = str(bounded_records[0].get("status") or "unknown")
+    status = str(earliest.get("status") or "unknown")
     when = 0
     source_seq = None
     stream_event_id = None
@@ -618,7 +732,7 @@ def _merge_projected_tool_rows(
     has_recording_gap = False
     recording_gap = None
     tool_id = ""
-    for rec in bounded_records:
+    for rec in records:
         rec_name = str(rec.get("name") or "")
         if (not name or name == "tool") and rec_name:
             name = rec_name
@@ -657,11 +771,7 @@ def _merge_projected_tool_rows(
         if _TOOL_STATUS_RANK.get(rec_status, 0) >= _TOOL_STATUS_RANK.get(status, 0):
             status = rec_status
         rec_when = rec.get("when") or 0
-        when = (
-            min(when, rec_when)
-            if (when and rec_when)
-            else (when or rec_when)
-        )
+        when = min(when, rec_when) if (when and rec_when) else (when or rec_when)
         if rec.get("sourceSeq") is not None:
             source_seq = rec.get("sourceSeq")
         if stream_event_id is None and rec.get("streamEventId") is not None:
@@ -675,29 +785,154 @@ def _merge_projected_tool_rows(
         if not tool_id and rec.get("toolId"):
             tool_id = str(rec["toolId"])
 
-    newest_rec = bounded_records[-1]
+    folded: dict[str, Any] = {
+        "id": str(newest.get("id") or ""),
+        "args": args,
+        "argsMode": args_mode,
+        "result": result,
+        "resultMode": result_mode,
+        "status": status,
+        "name": name or (str(newest.get("name") or "") if compacted_oldest else "tool"),
+        "when": when,
+    }
+    eff_stream_event_id = stream_event_id if stream_event_id is not None else newest.get("streamEventId")
+    if eff_stream_event_id is not None:
+        folded["streamEventId"] = eff_stream_event_id
+    eff_source_seq = source_seq if source_seq is not None else newest.get("sourceSeq")
+    if eff_source_seq is not None:
+        folded["sourceSeq"] = eff_source_seq
+    if has_settled and settled is not None:
+        folded["settled"] = settled
+    if has_recording_gap:
+        folded["recordingGap"] = recording_gap
+    if tool_id:
+        folded["toolId"] = tool_id
+    if compacted_oldest:
+        earliest_from = earliest.get("compactedFrom")
+        folded["compactedFrom"] = (
+            earliest_from if isinstance(earliest_from, dict) else _record_bound(earliest)
+        )
+    return folded
+
+
+def _merge_projected_tool_rows(
+    earlier: dict[str, Any], later: dict[str, Any]
+) -> dict[str, Any]:
+    """Merge a carried tool continuation onto its original projected row."""
+    earlier_origin = _extract_origin_base(earlier)
+    later_origin = _extract_origin_base(later)
+    records_by_id: dict[str, dict[str, Any]] = {}
+    for rec in _extract_continuation_records(earlier):
+        rec_id = rec["id"]
+        records_by_id[rec_id] = _prefer_continuation_record(records_by_id.get(rec_id), rec)
+    for rec in _extract_continuation_records(later):
+        rec_id = rec["id"]
+        records_by_id[rec_id] = _prefer_continuation_record(records_by_id.get(rec_id), rec)
+    if not records_by_id:
+        return _merge_non_continuation_tool_rows(earlier, later)
+
+    earlier_is_cont = _is_continuation_tool_row(earlier)
+    later_is_cont = _is_continuation_tool_row(later)
+    base_row = (
+        earlier
+        if not earlier_is_cont
+        else (
+            later
+            if not later_is_cont
+            else (later if _is_continuation_after(earlier, later) else earlier)
+        )
+    )
+    origin_base = (
+        _merge_origin_bases(earlier_origin, later_origin)
+        if (earlier_origin is not None and later_origin is not None)
+        else (earlier_origin if earlier_origin is not None else later_origin)
+    )
+    sorted_records = _dedupe_compacted_records(
+        sorted(records_by_id.values(), key=cmp_to_key(_compare_continuation_records)),
+        origin_base,
+    )
+
+    if origin_base is not None:
+        if len(sorted_records) > _MAX_MERGED_CONTINUATION_IDS:
+            split_idx = len(sorted_records) - _MAX_MERGED_CONTINUATION_IDS
+            evicted = sorted_records[:split_idx]
+            bounded_records = sorted_records[split_idx:]
+            origin_base = _fold_records_onto_origin_base(
+                origin_base, evicted, update_compacted_through=True
+            )
+        else:
+            bounded_records = list(sorted_records)
+        merged_cont_ids = [rec["id"] for rec in bounded_records]
+        folded = _fold_records_onto_origin_base(
+            origin_base, bounded_records, update_compacted_through=False
+        )
+        merged: dict[str, Any] = {
+            **base_row,
+            "id": str(origin_base.get("id") or base_row.get("id") or ""),
+            "streamEventId": folded.get("streamEventId"),
+            "sourceSeq": folded.get("sourceSeq"),
+            "when": folded.get("when") or 0,
+            "tool": {
+                "id": str(
+                    folded.get("toolId")
+                    or earlier["tool"].get("id")
+                    or later["tool"].get("id")
+                    or ""
+                ),
+                "name": str(folded.get("name") or "tool"),
+                "status": str(folded.get("status") or "unknown"),
+                "args": str(folded.get("args") or ""),
+                "result": str(folded.get("result") or ""),
+            },
+            "originBase": origin_base,
+            "continuationRecords": bounded_records,
+            "mergedContinuationIds": merged_cont_ids,
+        }
+        if "settled" in folded:
+            merged["settled"] = folded["settled"]
+        if "recordingGap" in folded:
+            merged["recordingGap"] = folded["recordingGap"]
+        merged.pop("toolArgsMode", None)
+        merged.pop("toolResultMode", None)
+        return merged
+
+    if len(sorted_records) > _MAX_MERGED_CONTINUATION_IDS:
+        split_idx = len(sorted_records) - _MAX_MERGED_CONTINUATION_IDS
+        compacted = _fold_continuation_records(
+            sorted_records[: split_idx + 1], compacted_oldest=True
+        )
+        bounded_records = [compacted, *sorted_records[split_idx + 1 :]]
+    else:
+        bounded_records = list(sorted_records)
+    merged_cont_ids = [rec["id"] for rec in bounded_records]
+    folded = _fold_continuation_records(bounded_records, compacted_oldest=False)
     merged = {
         **base_row,
-        "id": newest_rec["id"],
-        "streamEventId": stream_event_id if stream_event_id is not None else newest_rec.get("streamEventId"),
-        "sourceSeq": source_seq if source_seq is not None else newest_rec.get("sourceSeq"),
-        "when": when,
+        "id": folded["id"],
+        "streamEventId": folded.get("streamEventId"),
+        "sourceSeq": folded.get("sourceSeq"),
+        "when": folded.get("when") or 0,
         "tool": {
-            "id": tool_id or str(earlier["tool"].get("id") or later["tool"].get("id") or ""),
-            "name": name or "tool",
-            "status": status,
-            "args": args,
-            "result": result,
+            "id": str(
+                folded.get("toolId")
+                or earlier["tool"].get("id")
+                or later["tool"].get("id")
+                or ""
+            ),
+            "name": str(folded.get("name") or "tool"),
+            "status": str(folded.get("status") or "unknown"),
+            "args": str(folded.get("args") or ""),
+            "result": str(folded.get("result") or ""),
         },
-        "toolArgsMode": args_mode,
-        "toolResultMode": result_mode,
+        "toolArgsMode": folded["argsMode"],
+        "toolResultMode": folded["resultMode"],
         "continuationRecords": bounded_records,
         "mergedContinuationIds": merged_cont_ids,
     }
-    if has_settled and settled is not None:
-        merged["settled"] = settled
-    if has_recording_gap:
-        merged["recordingGap"] = recording_gap
+    if "settled" in folded:
+        merged["settled"] = folded["settled"]
+    if "recordingGap" in folded:
+        merged["recordingGap"] = folded["recordingGap"]
     merged.pop("originBase", None)
     return merged
 

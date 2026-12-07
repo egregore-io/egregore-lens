@@ -2472,3 +2472,101 @@ def test_same_turn_carried_a_and_fresh_b_with_reused_tool_call_id_pair_strictly_
         f"{occ_a}:cont:boot-A:14",
         f"{occ_a}:cont:boot-A:15",
     ]
+
+    # Two origin-bearing aggregates with nonempty args in BOTH directions.
+    origin_c15_c16 = _merge_projected_tool_rows(
+        _merge_projected_tool_rows(origin_ops, c15_ops),
+        c16_ops,
+    )
+    origin_c14_c15 = _merge_projected_tool_rows(origin_ops, agg_14_15)
+    assert origin_c15_c16["id"] == occ_a
+    assert origin_c14_c15["id"] == occ_a
+    for origin_union in (
+        _merge_projected_tool_rows(origin_c15_c16, origin_c14_c15),
+        _merge_projected_tool_rows(origin_c14_c15, origin_c15_c16),
+    ):
+        assert origin_union["id"] == occ_a
+        assert origin_union["tool"]["result"] == "prefix-mid-end-tail"
+        assert origin_union["tool"]["args"] == '{"replaced":true}'
+        assert origin_union["mergedContinuationIds"] == [
+            f"{occ_a}:cont:boot-A:14",
+            f"{occ_a}:cont:boot-A:15",
+            f"{occ_a}:cont:boot-A:16",
+        ]
+
+    # 70-record cap preserves ALL prefix bytes in both args and result:
+    # (1) continuation-only 70 small appends followed by origin, and
+    # (2) origin + 70 small appends.
+    def _make_cap_cont(seq: int) -> dict:
+        tag = f"c{seq:02d}"
+        return {
+            "id": f"{occ_a}:cont:boot-A:{seq}",
+            "occurrenceId": occ_a,
+            "streamEventId": str(seq),
+            "sourceSeq": str(seq),
+            "role": "tool",
+            "when": 1000 + seq,
+            "text": "",
+            "toolArgsMode": "append",
+            "toolResultMode": "append",
+            "tool": {
+                "id": "call_1",
+                "name": "Edit",
+                "status": "done" if seq == 70 else "running",
+                "args": f',"{tag}":{seq}',
+                "result": f"|{tag}",
+            },
+        }
+
+    cap_origin = {
+        "id": occ_a,
+        "occurrenceId": occ_a,
+        "streamEventId": "0",
+        "sourceSeq": "0",
+        "role": "tool",
+        "when": 1000,
+        "text": "",
+        "tool": {
+            "id": "call_1",
+            "name": "Edit",
+            "status": "unknown",
+            "args": '{"head":0',
+            "result": "origin",
+        },
+    }
+    expected_args_suffix = "".join(f',"c{seq:02d}":{seq}' for seq in range(1, 71))
+    expected_result_suffix = "".join(f"|c{seq:02d}" for seq in range(1, 71))
+
+    cont_only = _make_cap_cont(1)
+    for seq in range(2, 71):
+        cont_only = _merge_projected_tool_rows(cont_only, _make_cap_cont(seq))
+    assert len(cont_only["continuationRecords"]) == 64
+    assert len(cont_only["mergedContinuationIds"]) == 64
+    assert cont_only["tool"]["args"] == expected_args_suffix
+    assert cont_only["tool"]["result"] == expected_result_suffix
+
+    cont_with_origin = _merge_projected_tool_rows(cap_origin, cont_only)
+    assert cont_with_origin["id"] == occ_a
+    assert len(cont_with_origin["continuationRecords"]) == 64
+    assert len(cont_with_origin["mergedContinuationIds"]) == 64
+    assert cont_with_origin["tool"]["args"] == f'{{"head":0{expected_args_suffix}'
+    assert cont_with_origin["tool"]["result"] == f"origin{expected_result_suffix}"
+    for seq in range(1, 7):
+        cont_with_origin = _merge_projected_tool_rows(cont_with_origin, _make_cap_cont(seq))
+    assert cont_with_origin["tool"]["args"] == f'{{"head":0{expected_args_suffix}'
+    assert cont_with_origin["tool"]["result"] == f"origin{expected_result_suffix}"
+
+    origin_70 = cap_origin
+    for seq in range(1, 71):
+        origin_70 = _merge_projected_tool_rows(origin_70, _make_cap_cont(seq))
+    assert origin_70["id"] == occ_a
+    assert len(origin_70["continuationRecords"]) == 64
+    assert len(origin_70["mergedContinuationIds"]) == 64
+    assert origin_70["tool"]["args"] == f'{{"head":0{expected_args_suffix}'
+    assert origin_70["tool"]["result"] == f"origin{expected_result_suffix}"
+    for seq in range(1, 7):
+        origin_70 = _merge_projected_tool_rows(origin_70, _make_cap_cont(seq))
+    assert len(origin_70["continuationRecords"]) == 64
+    assert len(origin_70["mergedContinuationIds"]) == 64
+    assert origin_70["tool"]["args"] == f'{{"head":0{expected_args_suffix}'
+    assert origin_70["tool"]["result"] == f"origin{expected_result_suffix}"

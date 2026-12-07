@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  hasNonEmptyToolArgs,
   mergeToolOccurrenceRows,
   NexusSessionStreamStore,
   SESSION_STREAM_ROW_LIMIT,
@@ -4706,5 +4707,263 @@ describe("T-937 fast Stop turnActive settlement", () => {
       `${occA}:cont:boot-A:14`,
       `${occA}:cont:boot-A:15`,
     ]);
+  });
+
+  it("folds two origin-bearing aggregates with nonempty args in both seed() directions without dropping records", () => {
+    const occA = "nexus-occurrence:v1:origin-agg-both-dirs";
+    const originRow: NexusStreamRow = {
+      id: occA,
+      occurrenceId: occA,
+      messageId: null,
+      streamEventId: "10",
+      sourceSeq: "12",
+      role: "tool",
+      when: 1000,
+      text: "",
+      tool: {
+        id: "call-origin-both",
+        name: "Edit",
+        status: "unknown",
+        args: '{"start":0',
+        result: "prefix",
+      },
+    };
+    const c14Row: NexusStreamRow = {
+      id: `${occA}:cont:boot-A:14`,
+      occurrenceId: occA,
+      messageId: null,
+      streamEventId: "14",
+      sourceSeq: "14",
+      role: "tool",
+      when: 2000,
+      text: "",
+      toolArgsMode: "append",
+      toolResultMode: "append",
+      tool: {
+        id: "call-origin-both",
+        name: "Edit",
+        status: "running",
+        args: ',"c14":1',
+        result: "-c14",
+      },
+    };
+    const c15Row: NexusStreamRow = {
+      id: `${occA}:cont:boot-A:15`,
+      occurrenceId: occA,
+      messageId: null,
+      streamEventId: "15",
+      sourceSeq: "15",
+      role: "tool",
+      when: 3000,
+      text: "",
+      toolArgsMode: "append",
+      toolResultMode: "append",
+      tool: {
+        id: "call-origin-both",
+        name: "Edit",
+        status: "running",
+        args: ',"c15":2',
+        result: "-c15",
+      },
+    };
+    const c16Row: NexusStreamRow = {
+      id: `${occA}:cont:boot-A:16`,
+      occurrenceId: occA,
+      messageId: null,
+      streamEventId: "16",
+      sourceSeq: "16",
+      role: "tool",
+      when: 4000,
+      text: "",
+      toolArgsMode: "append",
+      toolResultMode: "append",
+      tool: {
+        id: "call-origin-both",
+        name: "Edit",
+        status: "done",
+        args: ',"c16":3}',
+        result: "-c16",
+      },
+    };
+
+    const originC15C16 = mergeToolOccurrenceRows(
+      mergeToolOccurrenceRows(originRow, c15Row),
+      c16Row,
+    );
+    const originC14C15 = mergeToolOccurrenceRows(
+      mergeToolOccurrenceRows(originRow, c14Row),
+      c15Row,
+    );
+    expect(originC15C16.id).toBe(occA);
+    expect(originC14C15.id).toBe(occA);
+    expect(hasNonEmptyToolArgs(originC15C16.tool?.args)).toBe(true);
+    expect(hasNonEmptyToolArgs(originC14C15.tool?.args)).toBe(true);
+
+    const meta1516 = {
+      hasBefore: false,
+      hasAfter: false,
+      beforeCursor: null,
+      afterCursor: null,
+      headRootId: "pact-root-origin-both",
+      headRevision: 5,
+      canonicalRowIds: [occA],
+      canonicalContent: [originC15C16],
+    };
+    const meta1415 = {
+      ...meta1516,
+      canonicalContent: [originC14C15],
+    };
+
+    // Direction A: seed(origin+C15+C16) then seed(origin+C14+C15).
+    const storeA = new NexusSessionStreamStore();
+    storeA.seed("otto", [originC15C16], false, 0, meta1516, true);
+    storeA.seed("otto", [originC14C15], false, storeA.getSnapshot("otto").revision, meta1415, false);
+    const rowA = storeA.getSnapshot("otto").rows.get(occA);
+    expect(rowA?.id).toBe(occA);
+    expect(rowA?.sourceSeq).toBe("16");
+    expect(rowA?.tool?.status).toBe("done");
+    expect(rowA?.tool?.args).toBe('{"start":0,"c14":1,"c15":2,"c16":3}');
+    expect(rowA?.tool?.result).toBe("prefix-c14-c15-c16");
+    expect(rowA?.mergedContinuationIds).toEqual([
+      `${occA}:cont:boot-A:14`,
+      `${occA}:cont:boot-A:15`,
+      `${occA}:cont:boot-A:16`,
+    ]);
+
+    // Direction B: seed(origin+C14+C15) then seed(origin+C15+C16).
+    const storeB = new NexusSessionStreamStore();
+    storeB.seed("otto", [originC14C15], false, 0, meta1415, true);
+    storeB.seed("otto", [originC15C16], false, storeB.getSnapshot("otto").revision, meta1516, false);
+    const rowB = storeB.getSnapshot("otto").rows.get(occA);
+    expect(rowB?.id).toBe(occA);
+    expect(rowB?.sourceSeq).toBe("16");
+    expect(rowB?.tool?.status).toBe("done");
+    expect(rowB?.tool?.args).toBe('{"start":0,"c14":1,"c15":2,"c16":3}');
+    expect(rowB?.tool?.result).toBe("prefix-c14-c15-c16");
+    expect(rowB?.mergedContinuationIds).toEqual([
+      `${occA}:cont:boot-A:14`,
+      `${occA}:cont:boot-A:15`,
+      `${occA}:cont:boot-A:16`,
+    ]);
+  });
+
+  it("preserves all 70 small appends in exact order across the 64-record provenance cap for both continuation-only+origin and origin+70", () => {
+    const occA = "nexus-occurrence:v1:cap-70-bytes";
+    const originRow: NexusStreamRow = {
+      id: occA,
+      occurrenceId: occA,
+      messageId: null,
+      streamEventId: "0",
+      sourceSeq: "0",
+      role: "tool",
+      when: 1000,
+      text: "",
+      tool: {
+        id: "call-70",
+        name: "Bash",
+        status: "unknown",
+        args: '{"head":0',
+        result: "origin",
+      },
+    };
+    const makeCont = (seq: number): NexusStreamRow => {
+      const tag = `c${String(seq).padStart(2, "0")}`;
+      return {
+        id: `${occA}:cont:boot-A:${seq}`,
+        occurrenceId: occA,
+        messageId: null,
+        streamEventId: String(seq),
+        sourceSeq: String(seq),
+        role: "tool",
+        when: 1000 + seq,
+        text: "",
+        toolArgsMode: "append",
+        toolResultMode: "append",
+        tool: {
+          id: "call-70",
+          name: "Bash",
+          status: seq === 70 ? "done" : "running",
+          args: `,"${tag}":${seq}`,
+          result: `|${tag}`,
+        },
+      };
+    };
+
+    const expectedArgsSuffix = Array.from({ length: 70 }, (_, i) => {
+      const seq = i + 1;
+      return `,"c${String(seq).padStart(2, "0")}":${seq}`;
+    }).join("");
+    const expectedResultSuffix = Array.from({ length: 70 }, (_, i) => {
+      const seq = i + 1;
+      return `|c${String(seq).padStart(2, "0")}`;
+    }).join("");
+
+    // Case 1: Continuation-only 70 appends, then prepend origin via store.
+    let contOnly: NexusStreamRow = makeCont(1);
+    for (let seq = 2; seq <= 70; seq += 1) {
+      contOnly = mergeToolOccurrenceRows(contOnly, makeCont(seq));
+    }
+    expect(contOnly.continuationRecords?.length).toBe(64);
+    expect(contOnly.mergedContinuationIds?.length).toBe(64);
+    expect(contOnly.tool?.args).toBe(expectedArgsSuffix);
+    expect(contOnly.tool?.result).toBe(expectedResultSuffix);
+
+    const storeCont = new NexusSessionStreamStore();
+    const contMeta = {
+      hasBefore: true,
+      hasAfter: false,
+      beforeCursor: { rowId: "node:turn-2", seq: 1 },
+      afterCursor: { rowId: "node:turn-2", seq: 1 },
+      headRootId: "pact-root-70",
+      headRevision: 2,
+      canonicalRowIds: [occA],
+      canonicalContent: [contOnly],
+    };
+    const originMeta = {
+      hasBefore: false,
+      hasAfter: true,
+      beforeCursor: null,
+      afterCursor: { rowId: "node:turn-1", seq: 0 },
+      headRootId: "pact-root-70",
+      headRevision: 2,
+      canonicalRowIds: [occA],
+      canonicalContent: [originRow],
+    };
+    storeCont.seed("otto", [contOnly], false, 0, contMeta, true);
+    expect(storeCont.prependPage("otto", [originRow], originMeta)).toBe(true);
+    const afterPrepend = storeCont.getSnapshot("otto").rows.get(occA);
+    expect(afterPrepend?.id).toBe(occA);
+    expect(afterPrepend?.continuationRecords?.length).toBe(64);
+    expect(afterPrepend?.mergedContinuationIds?.length).toBe(64);
+    expect(afterPrepend?.tool?.args).toBe(`{"head":0${expectedArgsSuffix}`);
+    expect(afterPrepend?.tool?.result).toBe(`origin${expectedResultSuffix}`);
+
+    // Re-seeding early c01..c06 after origin prepend stays idempotent (no double-append).
+    for (let seq = 1; seq <= 6; seq += 1) {
+      storeCont.seed("otto", [makeCont(seq)], false, storeCont.getSnapshot("otto").revision, contMeta, false);
+    }
+    const afterReseedEarly = storeCont.getSnapshot("otto").rows.get(occA);
+    expect(afterReseedEarly?.tool?.args).toBe(`{"head":0${expectedArgsSuffix}`);
+    expect(afterReseedEarly?.tool?.result).toBe(`origin${expectedResultSuffix}`);
+
+    // Case 2: Origin + 70 small appends.
+    let withOrigin: NexusStreamRow = originRow;
+    for (let seq = 1; seq <= 70; seq += 1) {
+      withOrigin = mergeToolOccurrenceRows(withOrigin, makeCont(seq));
+    }
+    expect(withOrigin.id).toBe(occA);
+    expect(withOrigin.continuationRecords?.length).toBe(64);
+    expect(withOrigin.mergedContinuationIds?.length).toBe(64);
+    expect(withOrigin.tool?.args).toBe(`{"head":0${expectedArgsSuffix}`);
+    expect(withOrigin.tool?.result).toBe(`origin${expectedResultSuffix}`);
+
+    // Re-merging early c01..c06 onto compacted origin+70 stays idempotent.
+    for (let seq = 1; seq <= 6; seq += 1) {
+      withOrigin = mergeToolOccurrenceRows(withOrigin, makeCont(seq));
+    }
+    expect(withOrigin.continuationRecords?.length).toBe(64);
+    expect(withOrigin.mergedContinuationIds?.length).toBe(64);
+    expect(withOrigin.tool?.args).toBe(`{"head":0${expectedArgsSuffix}`);
+    expect(withOrigin.tool?.result).toBe(`origin${expectedResultSuffix}`);
   });
 });

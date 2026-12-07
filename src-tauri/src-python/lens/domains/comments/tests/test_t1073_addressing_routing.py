@@ -1474,3 +1474,194 @@ def test_l6_legacy_no_envelope_replay_refuses_for_linked_and_direct_at_seq_gt_0(
     assert adm5_replay.recipients[0].delivery_state == "accepted_by_bus"
     assert adm5_replay.recipients[0].message == ""
     assert adm5_replay.recipients[1].message == retargeted.recipient.message
+
+
+def test_l6_legacy_number_one_linked_file_replay_refuses_without_envelope_and_saved_envelope_stays_immutable_across_observe(
+    store, monkeypatch,
+):
+    """L6 r4: For project-linked file threads, even number == 1 has mutable file_location
+    (start_line/end_line/state updated by normal comment_file_observe_impl). A legacy
+    number == 1 admission with no saved envelope MUST refuse cleanly (zero new snapshot/key)
+    rather than emit different payload.at bytes under the same lens-comment:<snapshotId> key,
+    while a saved-envelope admission replays exact original bytes even after relocation and drift."""
+    import json
+    import os
+    import sqlite3
+    from lens.domains.comments.delivery import comment_entry_admit_impl, comment_receipt_record_impl
+    from lens.domains.comments.file_threads import comment_file_observe_impl
+    from lens.domains.comments.threads import comment_entry_append_impl, comment_thread_open_impl
+    from lens.domains.projects.folders import link_project_folder_impl
+    from lens.schemas import (
+        CommentEntryAdmitArgs,
+        CommentEntryAdmitRecipient,
+        CommentEntryAppendArgs,
+        CommentFileObserveArgs,
+        CommentReceiptArgs,
+        CommentRecipientIdentity,
+        CommentThreadOpenArgs,
+        LinkProjectFolderArgs,
+    )
+
+    monkeypatch.setattr("lens.domains.comments.file_threads.emit_change", lambda *_args: None)
+    monkeypatch.setattr("lens.domains.projects.folders.emit_change", lambda *_args: None)
+
+    handle = _FakeHandle()
+    project_id, _, _ = _seed_project_and_task(store, with_project=True)
+    assert project_id
+    folder = store["tmp"] / "l6-repo"
+    folder.mkdir()
+    run(link_project_folder_impl(LinkProjectFolderArgs(project_id=project_id, path=str(folder)), handle))
+
+    file_path = folder / "notes.md"
+    target_block = "| Step | Owner |\n| ---- | ----- |\n| Build | Ada |"
+    original_doc = (
+        "# Plan\n"
+        "\n"
+        "Intro paragraph.\n"
+        "\n"
+        f"{target_block}\n"
+        "\n"
+        "Outro line.\n"
+    )
+    file_path.write_text(original_doc, encoding="utf-8")
+    os.utime(file_path, ns=(1_000_000_000, 1_000_000_000))
+
+    neon_ident = CommentRecipientIdentity(
+        project_id=project_id,
+        kind="nexus-agent",
+        source="http://127.0.0.1:4100",
+        target_id="a_neon_old",
+    )
+    subject = {
+        "kind": "file",
+        "v": 1,
+        "path": str(file_path),
+        "startLine": 5,
+        "endLine": 7,
+        "block": "table",
+        "anchor": target_block,
+    }
+
+    t_legacy = run(comment_thread_open_impl(CommentThreadOpenArgs(subject=subject, recipients=[neon_ident]), handle))
+    t_saved = run(comment_thread_open_impl(CommentThreadOpenArgs(subject=subject, recipients=[neon_ident]), handle))
+    assert t_legacy.project_id == project_id and t_saved.project_id == project_id
+
+    e_legacy = run(comment_entry_append_impl(CommentEntryAppendArgs(thread_id=t_legacy.id, kind="note", body="Legacy file note #1"), handle))
+    e_saved = run(comment_entry_append_impl(CommentEntryAppendArgs(thread_id=t_saved.id, kind="note", body="Saved file note #1"), handle))
+
+    with sqlite3.connect(store["db"]) as conn:
+        legacy_row_id = conn.execute(
+            "SELECT id FROM comment_thread_recipients WHERE thread_id = ?", (t_legacy.id,),
+        ).fetchone()[0]
+        saved_row_id = conn.execute(
+            "SELECT id FROM comment_thread_recipients WHERE thread_id = ?", (t_saved.id,),
+        ).fetchone()[0]
+
+    adm_legacy = run(comment_entry_admit_impl(CommentEntryAdmitArgs(
+        entry_id=e_legacy.id,
+        recipients=[CommentEntryAdmitRecipient(thread_recipient_id=legacy_row_id, label="neon")],
+    ), handle))
+    adm_saved = run(comment_entry_admit_impl(CommentEntryAdmitArgs(
+        entry_id=e_saved.id,
+        recipients=[CommentEntryAdmitRecipient(thread_recipient_id=saved_row_id, label="neon")],
+    ), handle))
+    legacy_snap = adm_legacy.recipients[0]
+    saved_snap = adm_saved.recipients[0]
+    assert json.loads(legacy_snap.message)["payload"]["at"] == f"{file_path}:5-7"
+    assert json.loads(saved_snap.message)["payload"]["at"] == f"{file_path}:5-7"
+
+    # Record unknown receipts (possibly committed / lost ACK) and remove ONLY legacy thread's persisted envelope.
+    for snap in (legacy_snap, saved_snap):
+        run(comment_receipt_record_impl(CommentReceiptArgs(
+            entry_recipient_id=snap.snapshot_id, state="unknown", detail="lost ack",
+        ), handle))
+    with sqlite3.connect(store["db"]) as conn:
+        conn.execute(
+            "DELETE FROM comment_file_owner_envelopes WHERE entry_recipient_id = ?",
+            (legacy_snap.snapshot_id,),
+        )
+        conn.commit()
+
+    # 1) Normal file observation moves anchor from lines 5-7 to lines 15-17.
+    shifted_doc = "".join(f"Added line {i}\n" for i in range(1, 11)) + original_doc
+    file_path.write_text(shifted_doc, encoding="utf-8")
+    os.utime(file_path, ns=(2_000_000_000, 2_000_000_000))
+    run(comment_file_observe_impl(CommentFileObserveArgs(path=str(file_path)), handle))
+    with sqlite3.connect(store["db"]) as conn:
+        anchors = {
+            r[0]: (r[1], r[2], r[3])
+            for r in conn.execute(
+                "SELECT thread_id, start_line, end_line, state FROM file_comment_anchors WHERE thread_id IN (?, ?)",
+                (t_legacy.id, t_saved.id),
+            ).fetchall()
+        }
+    assert anchors[t_legacy.id] == (15, 17, "placed")
+    assert anchors[t_saved.id] == (15, 17, "placed")
+
+    # Legacy no-envelope number==1 file replay MUST refuse rather than emit payload.at=":15-17" under the same key.
+    with pytest.raises(RuntimeError, match="frozen delivery message is unavailable"):
+        run(comment_entry_admit_impl(CommentEntryAdmitArgs(
+            entry_id=e_legacy.id,
+            recipients=[CommentEntryAdmitRecipient(thread_recipient_id=legacy_row_id, label="neon")],
+        ), handle))
+    with sqlite3.connect(store["db"]) as conn:
+        legacy_snaps = conn.execute(
+            "SELECT id FROM comment_entry_recipients WHERE entry_id = ?", (e_legacy.id,),
+        ).fetchall()
+        legacy_claims = conn.execute(
+            "SELECT dispatch_key FROM comment_dispatch_claims WHERE entry_recipient_id = ?",
+            (legacy_snap.snapshot_id,),
+        ).fetchall()
+        legacy_receipts = conn.execute(
+            "SELECT state FROM comment_entry_receipts WHERE entry_recipient_id = ?",
+            (legacy_snap.snapshot_id,),
+        ).fetchall()
+    assert [r[0] for r in legacy_snaps] == [legacy_snap.snapshot_id]
+    assert [r[0] for r in legacy_claims] == [f"lens-comment:{legacy_snap.snapshot_id}"]
+    assert [r[0] for r in legacy_receipts] == ["unknown"]
+
+    # Saved-envelope number==1 file replay MUST return exact original bytes (5-7) under the same key.
+    replayed_moved = run(comment_entry_admit_impl(CommentEntryAdmitArgs(
+        entry_id=e_saved.id,
+        recipients=[CommentEntryAdmitRecipient(thread_recipient_id=saved_row_id, label="neon")],
+    ), handle))
+    assert replayed_moved.replayed is True
+    assert replayed_moved.recipients[0].snapshot_id == saved_snap.snapshot_id
+    assert replayed_moved.recipients[0].message == saved_snap.message
+    assert json.loads(replayed_moved.recipients[0].message)["payload"]["at"] == f"{file_path}:5-7"
+
+    # 2) Normal file observation marks anchor drifted; legacy still refuses, saved still replays exact 5-7 bytes.
+    file_path.write_text("# Completely replaced document\n\nNothing matches anymore.\n", encoding="utf-8")
+    os.utime(file_path, ns=(3_000_000_000, 3_000_000_000))
+    run(comment_file_observe_impl(CommentFileObserveArgs(path=str(file_path)), handle))
+    with sqlite3.connect(store["db"]) as conn:
+        drifted_states = {
+            r[0]: r[1]
+            for r in conn.execute(
+                "SELECT thread_id, state FROM file_comment_anchors WHERE thread_id IN (?, ?)",
+                (t_legacy.id, t_saved.id),
+            ).fetchall()
+        }
+    assert drifted_states[t_legacy.id] == "drifted"
+    assert drifted_states[t_saved.id] == "drifted"
+
+    with pytest.raises(RuntimeError, match="frozen delivery message is unavailable"):
+        run(comment_entry_admit_impl(CommentEntryAdmitArgs(
+            entry_id=e_legacy.id,
+            recipients=[CommentEntryAdmitRecipient(thread_recipient_id=legacy_row_id, label="neon")],
+        ), handle))
+    with sqlite3.connect(store["db"]) as conn:
+        assert [
+            r[0]
+            for r in conn.execute(
+                "SELECT dispatch_key FROM comment_dispatch_claims WHERE entry_recipient_id = ?",
+                (legacy_snap.snapshot_id,),
+            ).fetchall()
+        ] == [f"lens-comment:{legacy_snap.snapshot_id}"]
+    replayed_drifted = run(comment_entry_admit_impl(CommentEntryAdmitArgs(
+        entry_id=e_saved.id,
+        recipients=[CommentEntryAdmitRecipient(thread_recipient_id=saved_row_id, label="neon")],
+    ), handle))
+    assert replayed_drifted.replayed is True
+    assert replayed_drifted.recipients[0].snapshot_id == saved_snap.snapshot_id
+    assert replayed_drifted.recipients[0].message == saved_snap.message

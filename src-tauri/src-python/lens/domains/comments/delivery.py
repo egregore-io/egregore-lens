@@ -395,15 +395,16 @@ async def comment_entry_admit_impl(body: CommentEntryAdmitArgs, app_handle: "App
                 if persisted is not None and isinstance(persisted[0], str) and persisted[0]:
                     message_by_snapshot[snapshot.id] = persisted[0]
                 elif replayed:
-                    # L6: Never recompute wire bytes from mutable receipts or guess
-                    # include_reply for legacy seq>0 (number > 1) rows without a
+                    # L6: Never recompute wire bytes from mutable receipts, mutable file
+                    # anchors/marks, or guess include_reply for legacy rows without a
                     # persisted envelope — fail closed instead of changing bytes under
-                    # the same key. Legacy number == 1 unconditionally emitted
-                    # include_reply=True across all versions; already-accepted legacy
-                    # siblings are never resent.
+                    # the same key. Legacy task/decision number == 1 unconditionally
+                    # emitted deterministic immutable bytes with include_reply=True
+                    # across all versions; already-accepted legacy siblings are never
+                    # resent.
                     if snapshot.delivery is not None and snapshot.delivery.state == "accepted_by_bus":
                         message_by_snapshot[snapshot.id] = ""
-                    elif number == 1:
+                    elif number == 1 and thread.subject_kind not in ("file", "file_mark"):
                         message_by_snapshot[snapshot.id] = _entry_envelope(
                             conn, thread, number, content, include_reply=True,
                         )

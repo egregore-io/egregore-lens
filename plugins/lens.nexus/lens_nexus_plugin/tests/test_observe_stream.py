@@ -3864,7 +3864,7 @@ def test_observe_preserves_producer_message_id_without_occurrence_overwrite() ->
     assert all(str(row.get("occurrenceId", "")).startswith("nexus-occurrence:v1:") for row in rows)
 
 
-def test_t1082_preserves_queue_snapshot_wire_frames_and_suppresses_duplicate_turn_active() -> None:
+def test_t1082_preserves_queue_snapshot_wire_frames_and_dedupes_exact_turn_active_replays() -> None:
     mutations: list[dict] = []
     reader = _reader(mutations)
     reader.expected_session_id = "s_otto"
@@ -3884,13 +3884,19 @@ def test_t1082_preserves_queue_snapshot_wire_frames_and_suppresses_duplicate_tur
     assert len(snapshots) == 4
     assert snapshots[-1]["queueSequence"] == 2
 
-    # Repeated RUN_STARTED / RUN_FINISHED suppress duplicate turn_active emissions.
+    # Distinct RUN_STARTED / RUN_FINISHED IDs must NOT collapse by value so the
+    # reducer can retire in-flight activity reads; only exact replays dedupe.
     _feed(reader, {"type": "RUN_STARTED", "streamEventId": "201"})
     _feed(reader, {"type": "RUN_STARTED", "streamEventId": "202"})
+    _feed(reader, {"type": "RUN_STARTED", "streamEventId": "202"})  # exact replay -> deduped
     _feed(reader, {"type": "RUN_FINISHED", "streamEventId": "203"})
     _feed(reader, {"type": "RUN_FINISHED", "streamEventId": "204"})
+    _feed(reader, {"type": "RUN_FINISHED", "streamEventId": "204"})  # exact replay -> deduped
+    # Legacy unbracketed RUN_ERROR (lacking replay identity) also reaches reducer.
+    _feed(reader, {"type": "RUN_ERROR", "message": "legacy error 1"})
+    _feed(reader, {"type": "RUN_ERROR", "message": "legacy error 2"})
     turn_events = [m["turnActive"] for m in mutations if m.get("op") == "turn_active"]
-    assert turn_events == [True, False]
+    assert turn_events == [True, True, False, False, False, False]
 
 
 def test_t1082_ownerless_steer_refusal_does_not_suppress_terminal_turn_active() -> None:
@@ -3913,6 +3919,7 @@ def test_t1082_ownerless_steer_refusal_does_not_suppress_terminal_turn_active() 
             },
         )
         _feed(reader, {"type": terminal_type, "streamEventId": "102"})
+        _feed(reader, {"type": terminal_type, "streamEventId": "102"})  # exact replay -> deduped
         _feed(reader, {"type": terminal_type, "streamEventId": "103"})
 
         turn_events = [
@@ -3923,6 +3930,7 @@ def test_t1082_ownerless_steer_refusal_does_not_suppress_terminal_turn_active() 
         assert turn_events == [
             {"turnActive": True},
             {"turnActive": False, "turnEndObserved": False},
+            {"turnActive": False},
             {"turnActive": False},
         ]
         assert reader.turn_active is False

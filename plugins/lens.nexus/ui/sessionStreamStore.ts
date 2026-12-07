@@ -1890,16 +1890,21 @@ export class NexusSessionStreamStore {
       const liveTurnBegan = turnActive && mutation.turnEndObserved !== false && !current.observation?.owner;
       const evidence = current.nativeTurnEvidence;
       const nextTurnEndRevision = turnActive ? 0 :
-        liveTurnEnded ? current.revision + 1 : current.turnEndRevision;
+        liveTurnEnded && current.turnEndRevision === 0 ? current.revision + 1 : current.turnEndRevision;
       const nextNativeTurnEvidence = liveTurnBegan && evidence?.liveIdleRevision
         ? { ...evidence, liveIdleRevision: 0 } : evidence;
       const seenSourceEvents = commitSeen();
       if (
-        seenSourceEvents === current.seenSourceEvents &&
         turnActive === current.turnActive &&
         nextTurnEndRevision === current.turnEndRevision &&
         nextNativeTurnEvidence === current.nativeTurnEvidence
       ) {
+        if (seenSourceEvents !== current.seenSourceEvents) {
+          this.sessions.set(mutation.session, {
+            ...current,
+            seenSourceEvents,
+          });
+        }
         return;
       }
       this.commit(mutation.session, {

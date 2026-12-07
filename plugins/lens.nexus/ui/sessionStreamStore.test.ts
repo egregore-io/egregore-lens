@@ -4481,4 +4481,179 @@ describe("T-937 fast Stop turnActive settlement", () => {
     unsubGlobal();
     unsubLane();
   });
+
+  it("T-1082: equal-valued distinct turn_active brackets and unbracketed RUN_ERROR retire held HTTP reads with 0 render commits while exact replays are strict no-ops", () => {
+    const store = new NexusSessionStreamStore();
+    store.bindRuntimeSession("otto", "s_otto");
+
+    // 1. Initial RUN_STARTED (ev-201) flips turnActive -> true.
+    store.apply({
+      session: "otto",
+      runtimeSessionId: "s_otto",
+      op: "turn_active",
+      turnActive: true,
+      sourceEventId: "ev-201",
+    });
+    expect(store.getSnapshot("otto").turnActive).toBe(true);
+
+    // Capture in-flight HTTP read between two equal-valued distinct RUN_STARTED brackets.
+    const heldReadBusy = store.captureActivityRead("otto");
+    expect(heldReadBusy()).toBe(true);
+
+    const listener = vi.fn();
+    const laneListener = vi.fn();
+    const unsubGlobal = store.subscribe(listener);
+    const unsubLane = store.subscribeLane("otto", laneListener);
+    const busyRev = store.getSnapshot("otto").revision;
+
+    // 2. Distinct ev-202 (same turnActive: true) retires heldReadBusy with 0 state.revision bump and 0 notify.
+    store.apply({
+      session: "otto",
+      runtimeSessionId: "s_otto",
+      op: "turn_active",
+      turnActive: true,
+      sourceEventId: "ev-202",
+    });
+    expect(store.getSnapshot("otto").revision).toBe(busyRev);
+    expect(listener).not.toHaveBeenCalled();
+    expect(laneListener).not.toHaveBeenCalled();
+    expect(heldReadBusy()).toBe(false);
+
+    // Delayed HTTP read using earlier freshness is retired and cannot overwrite turnActive.
+    if (heldReadBusy()) {
+      store.apply({
+        session: "otto",
+        runtimeSessionId: "s_otto",
+        op: "turn_active",
+        turnActive: false,
+        turnEndObserved: false,
+      });
+    }
+    store.apply({
+      session: "otto",
+      runtimeSessionId: "s_otto",
+      op: "queue_snapshot",
+      queueSequence: 0,
+      queueRevision: 0,
+      observationReadCurrent: heldReadBusy(),
+      observation: {
+        sessionId: "s_otto",
+        state: "verifiedIdle",
+        owner: "stale-http",
+        revision: 1,
+        steerCapability: "none",
+      },
+    });
+    expect(store.getSnapshot("otto").turnActive).toBe(true);
+    expect(store.getSnapshot("otto").observation).toBeUndefined();
+    expect(store.getSnapshot("otto").revision).toBe(busyRev);
+    expect(listener).not.toHaveBeenCalled();
+
+    // 3. Exact replay of ev-202 is a strict no-op: does not advance activityRevision, revision, or notify.
+    const afterEv202Read = store.captureActivityRead("otto");
+    store.apply({
+      session: "otto",
+      runtimeSessionId: "s_otto",
+      op: "turn_active",
+      turnActive: true,
+      sourceEventId: "ev-202",
+    });
+    expect(afterEv202Read()).toBe(true);
+    expect(store.getSnapshot("otto").revision).toBe(busyRev);
+    expect(listener).not.toHaveBeenCalled();
+    expect(laneListener).not.toHaveBeenCalled();
+
+    // 4. First RUN_FINISHED (ev-203) flips turnActive -> false and advances turnEndRevision.
+    store.apply({
+      session: "otto",
+      runtimeSessionId: "s_otto",
+      op: "turn_active",
+      turnActive: false,
+      sourceEventId: "ev-203",
+    });
+    expect(store.getSnapshot("otto").turnActive).toBe(false);
+    const firstTurnEndRev = store.getSnapshot("otto").turnEndRevision;
+    expect(firstTurnEndRev).toBeGreaterThan(0);
+
+    listener.mockClear();
+    laneListener.mockClear();
+    const idleRev = store.getSnapshot("otto").revision;
+    const heldReadIdle = store.captureActivityRead("otto");
+    expect(heldReadIdle()).toBe(true);
+
+    // 5. Equal-valued distinct RUN_FINISHED (ev-204) retires heldReadIdle with 0 revision bump and 0 notify.
+    store.apply({
+      session: "otto",
+      runtimeSessionId: "s_otto",
+      op: "turn_active",
+      turnActive: false,
+      sourceEventId: "ev-204",
+    });
+    expect(store.getSnapshot("otto").revision).toBe(idleRev);
+    expect(store.getSnapshot("otto").turnEndRevision).toBe(firstTurnEndRev);
+    expect(listener).not.toHaveBeenCalled();
+    expect(laneListener).not.toHaveBeenCalled();
+    expect(heldReadIdle()).toBe(false);
+
+    // Delayed HTTP read cannot overwrite idle state either.
+    store.apply({
+      session: "otto",
+      runtimeSessionId: "s_otto",
+      op: "queue_snapshot",
+      queueSequence: 0,
+      queueRevision: 0,
+      observationReadCurrent: heldReadIdle(),
+      observation: {
+        sessionId: "s_otto",
+        state: "nativeOpen",
+        owner: "stale-http",
+        revision: 2,
+        steerCapability: "none",
+      },
+    });
+    expect(store.getSnapshot("otto").turnActive).toBe(false);
+    expect(store.getSnapshot("otto").observation).toBeUndefined();
+    expect(store.getSnapshot("otto").revision).toBe(idleRev);
+    expect(listener).not.toHaveBeenCalled();
+
+    // Exact replay of ev-204 is a strict no-op.
+    const afterEv204Read = store.captureActivityRead("otto");
+    store.apply({
+      session: "otto",
+      runtimeSessionId: "s_otto",
+      op: "turn_active",
+      turnActive: false,
+      sourceEventId: "ev-204",
+    });
+    expect(afterEv204Read()).toBe(true);
+    expect(store.getSnapshot("otto").revision).toBe(idleRev);
+    expect(listener).not.toHaveBeenCalled();
+
+    // 6. Legacy unbracketed RUN_ERROR (no sourceEventId) retires held reads without visual commit.
+    const heldReadLegacy = store.captureActivityRead("otto");
+    store.apply({
+      session: "otto",
+      runtimeSessionId: "s_otto",
+      op: "turn_active",
+      turnActive: false,
+    });
+    expect(heldReadLegacy()).toBe(false);
+    expect(store.getSnapshot("otto").revision).toBe(idleRev);
+    expect(listener).not.toHaveBeenCalled();
+    expect(laneListener).not.toHaveBeenCalled();
+
+    const heldReadLegacy2 = store.captureActivityRead("otto");
+    store.apply({
+      session: "otto",
+      runtimeSessionId: "s_otto",
+      op: "turn_active",
+      turnActive: false,
+    });
+    expect(heldReadLegacy2()).toBe(false);
+    expect(store.getSnapshot("otto").revision).toBe(idleRev);
+    expect(listener).not.toHaveBeenCalled();
+
+    unsubGlobal();
+    unsubLane();
+  });
 });

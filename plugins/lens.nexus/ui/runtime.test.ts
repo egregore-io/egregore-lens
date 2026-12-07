@@ -9616,7 +9616,7 @@ describe("NexusUi.setAgentJobRole durable agentId targeting (T-646 P1 #2)", () =
     }
   });
 
-  it("rebinds memberForAgent to an unambiguous live successor on the same (agentId, node) across relaunch and refuses cross-node/cross-agent/ambiguous binds", async () => {
+  it("keeps memberForAgent strictly exact while liveSuccessorMemberForAgent and intentional opens rebind unambiguous live successors", async () => {
     const remoteOld = {
       agentId: "a_vox",
       sessionId: "s_vox_acp",
@@ -9664,10 +9664,11 @@ describe("NexusUi.setAgentJobRole durable agentId targeting (T-646 P1 #2)", () =
       runtimes: () => ({ runtimes }),
     });
     const ui = new NexusUi(ctx);
+    const openSurface = ctx.nav.openSurface as ReturnType<typeof vi.fn>;
     try {
       await ui.store.refresh();
 
-      // Absent old sessionId rebinds to the single live successor with matching (agentId, node).
+      // Strict memberForAgent NEVER returns successor B when authority pins absent session A.
       expect(
         ui.memberForAgent("Vox@agent-box", {
           agentId: "a_vox",
@@ -9675,9 +9676,40 @@ describe("NexusUi.setAgentJobRole durable agentId targeting (T-646 P1 #2)", () =
           node: "agent-box",
           gatewayUrl: "http://g",
         }),
+      ).toBeNull();
+
+      // liveSuccessorMemberForAgent resolves the unambiguous live successor on the same (agentId, node).
+      expect(
+        ui.liveSuccessorMemberForAgent("Vox@agent-box", {
+          agentId: "a_vox",
+          sessionId: "s_vox_acp",
+          node: "agent-box",
+          gatewayUrl: "http://g",
+        }),
       ).toEqual(expect.objectContaining({ sessionId: "s_vox_pty", node: "agent-box", presence: "online" }));
 
-      // Stale offline/stopped old sessionId on the roster also rebinds to the live successor.
+      // Intentional open surfaces (openAgentSession / openAgentSessionInRail) open the live successor B.
+      openSurface.mockClear();
+      ui.openAgentSession("Vox@agent-box", {
+        agentId: "a_vox",
+        sessionId: "s_vox_acp",
+        node: "agent-box",
+        gatewayUrl: "http://g",
+      });
+      expect(openSurface).toHaveBeenCalledWith(
+        "nexus-conversation",
+        expect.objectContaining({
+          mode: "dm",
+          target: "Vox@agent-box",
+          agentId: "a_vox",
+          sessionId: "s_vox_pty",
+          node: "agent-box",
+        }),
+        expect.anything(),
+        expect.anything(),
+      );
+
+      // Stale offline/stopped old sessionId on the roster: memberForAgent returns exact A only, while liveSuccessorMemberForAgent returns B.
       members = [remoteOld, remoteLive, localSameAgentId, otherNodeSameAgentId, differentAgentSameNode];
       await ui.store.refresh();
       expect(
@@ -9686,9 +9718,16 @@ describe("NexusUi.setAgentJobRole durable agentId targeting (T-646 P1 #2)", () =
           sessionId: "s_vox_acp",
           node: "agent-box",
         }),
+      ).toEqual(expect.objectContaining({ sessionId: "s_vox_acp", presence: "offline" }));
+      expect(
+        ui.liveSuccessorMemberForAgent("Vox@agent-box", {
+          agentId: "a_vox",
+          sessionId: "s_vox_acp",
+          node: "agent-box",
+        }),
       ).toEqual(expect.objectContaining({ sessionId: "s_vox_pty", presence: "online" }));
 
-      // Stopped runtime for exact old sessionId (even if member.presence still says online) also rebinds.
+      // Stopped runtime for exact old sessionId (even if member.presence still says online) keeps memberForAgent exact on A while liveSuccessorMemberForAgent returns B.
       members = [{ ...remoteOld, presence: "online" }, remoteLive];
       runtimes = [
         { agentId: "a_vox", runtimeId: "s_vox_acp", active: false, stoppedAt: 100, presence: "offline", harness: "claude", remote: true, node: "agent-box" },
@@ -9701,24 +9740,52 @@ describe("NexusUi.setAgentJobRole durable agentId targeting (T-646 P1 #2)", () =
           sessionId: "s_vox_acp",
           node: "agent-box",
         }),
+      ).toEqual(expect.objectContaining({ sessionId: "s_vox_acp" }));
+      expect(
+        ui.liveSuccessorMemberForAgent("Vox@agent-box", {
+          agentId: "a_vox",
+          sessionId: "s_vox_acp",
+          node: "agent-box",
+        }),
       ).toEqual(expect.objectContaining({ sessionId: "s_vox_pty" }));
 
-      // Local agent relaunch rebinds locally without crossing to remote members.
+      // Local agent relaunch: memberForAgent stays strict null, liveSuccessorMemberForAgent & openAgentSessionInRail resolve local B without crossing to remote.
       members = [remoteLive, localSameAgentId];
       runtimes = [];
       await ui.store.refresh();
-      const localRebound = ui.memberForAgent("vox", {
+      expect(
+        ui.memberForAgent("vox", {
+          agentId: "a_vox",
+          sessionId: "s_vox_local_old",
+        }),
+      ).toBeNull();
+      const localRebound = ui.liveSuccessorMemberForAgent("vox", {
         agentId: "a_vox",
         sessionId: "s_vox_local_old",
       });
       expect(localRebound).toEqual(expect.objectContaining({ sessionId: "s_vox_local" }));
       expect(localRebound?.remote).toBeUndefined();
+      openSurface.mockClear();
+      ui.openAgentSessionInRail("vox", {
+        agentId: "a_vox",
+        sessionId: "s_vox_local_old",
+      });
+      expect(openSurface).toHaveBeenCalledWith(
+        "nexus-conversation",
+        expect.objectContaining({
+          mode: "session",
+          target: "vox",
+          agentId: "a_vox",
+          sessionId: "s_vox_local",
+        }),
+        expect.anything(),
+      );
 
       // Negative: different node never cross-binds.
       members = [otherNodeSameAgentId, localSameAgentId];
       await ui.store.refresh();
       expect(
-        ui.memberForAgent("Vox@agent-box", {
+        ui.liveSuccessorMemberForAgent("Vox@agent-box", {
           agentId: "a_vox",
           sessionId: "s_vox_acp",
           node: "agent-box",
@@ -9729,7 +9796,7 @@ describe("NexusUi.setAgentJobRole durable agentId targeting (T-646 P1 #2)", () =
       members = [differentAgentSameNode];
       await ui.store.refresh();
       expect(
-        ui.memberForAgent("Vox@agent-box", {
+        ui.liveSuccessorMemberForAgent("Vox@agent-box", {
           agentId: "a_vox",
           sessionId: "s_vox_acp",
           node: "agent-box",
@@ -9740,7 +9807,7 @@ describe("NexusUi.setAgentJobRole durable agentId targeting (T-646 P1 #2)", () =
       members = [remoteLive, { ...remoteLive, sessionId: "s_vox_pty_2" }];
       await ui.store.refresh();
       expect(
-        ui.memberForAgent("Vox@agent-box", {
+        ui.liveSuccessorMemberForAgent("Vox@agent-box", {
           agentId: "a_vox",
           sessionId: "s_vox_acp",
           node: "agent-box",
@@ -9751,13 +9818,134 @@ describe("NexusUi.setAgentJobRole durable agentId targeting (T-646 P1 #2)", () =
       members = [remoteLive];
       await ui.store.refresh();
       expect(
-        ui.memberForAgent("Vox@agent-box", {
+        ui.liveSuccessorMemberForAgent("Vox@agent-box", {
           agentId: "a_vox",
           sessionId: "s_vox_acp",
           node: "agent-box",
           gatewayUrl: "http://other-gateway",
         }),
       ).toBeNull();
+    } finally {
+      ui.dispose();
+    }
+  });
+
+  it("keeps pinned old session A isolated from successor B across fast and retry local queue bootstrap and preserves kept/retired A state", async () => {
+    const authorityA = {
+      agentId: "a_vox",
+      sessionId: "s_vox_old",
+      gatewayUrl: "http://g",
+    };
+    const memberAOffline = {
+      agentId: "a_vox",
+      sessionId: "s_vox_old",
+      name: "vox",
+      agent: "claude",
+      role: null,
+      presence: "offline",
+      currentWork: null,
+    };
+    const memberBLive = {
+      agentId: "a_vox",
+      sessionId: "s_vox_new",
+      name: "vox",
+      agent: "claude",
+      role: null,
+      presence: "online",
+      currentWork: null,
+    };
+
+    let members: unknown[] = [memberAOffline, memberBLive];
+    let recordingMode: string | undefined = "gateway";
+    let notRetainedA = false;
+    const { ctx, invoke } = fakeCtx({
+      status: () => ({
+        configured: true,
+        connected: true,
+        writeAuthenticated: true,
+        localOperatorName: "Earl",
+        localOperatorProject: "default",
+        gatewayUrl: "http://g",
+        ...(recordingMode ? { recordingMode } : {}),
+      }),
+      threads: { threads: [] },
+      members: () => ({ members }),
+      runtimes: { runtimes: [] },
+      session_transcript_cached: (args: { sessionId?: string }) => ({
+        viewer: { gatewayUrl: "http://g", localOperatorName: "Earl", localOperatorProject: "default" },
+        events: [],
+        liveEvents: [
+          {
+            id: `kept-${args.sessionId}`,
+            occurrenceId: `kept-${args.sessionId}`,
+            role: "agent",
+            when: 1,
+            text: `Kept reply from ${args.sessionId}`,
+          },
+        ],
+        tailRevision: "rev-a",
+      }),
+      queue_snapshot: (args: { sessionId?: string }) => {
+        if (args.sessionId === "s_vox_new") {
+          throw new Error("must never read successor B queue for pinned A");
+        }
+        return notRetainedA
+          ? { sessionId: args.sessionId, sessionNotRetained: true, commands: [] }
+          : { sessionId: args.sessionId, commands: [] };
+      },
+      session_transcript: () => ({ events: [] }),
+      observe_tail: () => ({ events: [], live: true, turnActive: false }),
+    });
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh();
+
+      // 1. Offline A in roster + live B in roster: memberForAgent returns A only, never B.
+      expect(ui.memberForAgent("vox", authorityA)).toEqual(
+        expect.objectContaining({ sessionId: "s_vox_old" }),
+      );
+
+      // Fast local queue bootstrap path: reads queue_snapshot with A's sessionId, never B's.
+      invoke.mockClear();
+      await ui.bootstrapSession("vox", "s_vox_old", true, authorityA);
+      const fastQueueCalls = invoke.mock.calls
+        .filter(([verb]) => verb === "queue_snapshot")
+        .map(([, args]) => args as { sessionId?: string });
+      expect(fastQueueCalls).toEqual([expect.objectContaining({ sessionId: "s_vox_old" })]);
+      expect(fastQueueCalls.some((args) => args.sessionId === "s_vox_new")).toBe(false);
+      expect(ui.sessionConversationRows("vox", "me", authorityA).map((r) => r.body)).toEqual([
+        "Kept reply from s_vox_old",
+      ]);
+
+      // Retry local queue bootstrap path (forced via !alreadyVerified when recordingMode starts unset):
+      recordingMode = undefined;
+      await ui.store.refresh();
+      recordingMode = "gateway";
+      invoke.mockClear();
+      await ui.bootstrapSession("vox", "s_vox_old", true, authorityA);
+      const retryQueueCalls = invoke.mock.calls
+        .filter(([verb]) => verb === "queue_snapshot")
+        .map(([, args]) => args as { sessionId?: string });
+      expect(retryQueueCalls).toEqual([expect.objectContaining({ sessionId: "s_vox_old" })]);
+      expect(retryQueueCalls.some((args) => args.sessionId === "s_vox_new")).toBe(false);
+
+      // 2. A absent from roster, only live B in roster: memberForAgent returns null;
+      //    A restores kept history and retires on exact A probe without ever reading B's queue.
+      members = [memberBLive];
+      notRetainedA = true;
+      await ui.store.refresh();
+      expect(ui.memberForAgent("vox", authorityA)).toBeNull();
+      invoke.mockClear();
+      await ui.bootstrapSession("vox", "s_vox_old", true, authorityA);
+      const absentQueueCalls = invoke.mock.calls
+        .filter(([verb]) => verb === "queue_snapshot")
+        .map(([, args]) => args as { sessionId?: string });
+      expect(absentQueueCalls).toEqual([expect.objectContaining({ sessionId: "s_vox_old" })]);
+      expect(absentQueueCalls.some((args) => args.sessionId === "s_vox_new")).toBe(false);
+      expect(ui.isSessionUnretained("vox", authorityA)).toBe(true);
+      expect(ui.sessionConversationRows("vox", "me", authorityA).map((r) => r.body)).toEqual([
+        "Kept reply from s_vox_old",
+      ]);
     } finally {
       ui.dispose();
     }

@@ -34,6 +34,7 @@ import type { NexusUi, NexusSessionLaneAuthority } from "./runtime";
 import { avatarForMember, isThreadsCurrentForAuthority, type NexusAvatar } from "./store";
 import type { NexusMember, NexusRuntime, NexusSubagent, NexusThread } from "./model";
 import {
+  exactSessionRuntimeForMember,
   harnessKind,
   isLivePresence,
   isLocalityCompatibleRuntime,
@@ -42,7 +43,6 @@ import {
   memberIdentity,
   resolveAgentLiveSubagents,
   runtimeCapabilities,
-  runtimeForMember,
   shortSession,
 } from "./model";
 import { useNexusSnapshot } from "./hooks";
@@ -185,7 +185,7 @@ export function AgentBrief({
   }, [readRuntimes, setRuntimes]);
 
   const runtime = runtimeSnapshot ? runtimeSnapshot.runtime ?? null : selectRuntime(runtimes);
-  const fleetRuntime = runtimeForMember(member, snapshot.runtimes);
+  const fleetRuntime = exactSessionRuntimeForMember(member, snapshot.runtimes);
   const effectiveRuntime = isRemoteBrief ? (runtime ?? fleetRuntime) : runtime;
   const effectiveRuntimes = isRemoteBrief
     ? (fleetRuntime ? [fleetRuntime] : [])
@@ -363,7 +363,9 @@ export function AgentBrief({
     memberPresence: member?.presence,
     runtime: runtimeSnapshot
       ? runtime
-      : runtime ?? findExactRuntimeForMember(snapshot.runtimes, member),
+      : isRemoteBrief
+        ? fleetRuntime
+        : (runtime ?? findExactRuntimeForMember(snapshot.runtimes, member)),
     runtimePhase: runtimeSnapshot?.phase,
     runtimeInvalidatedEpoch: compactionInvalidatedEpoch,
     activeEpisode: activeCompaction,
@@ -567,13 +569,14 @@ function buildAgentBriefContract({
       runtime.runtimeId === member?.sessionId &&
       isLocalityCompatibleRuntime(member, runtime),
   );
-  const harness = harnessKind(exactRuntime ? runtime?.harness : member?.agent);
+  const factRuntime = isRemoteBrief && !exactRuntime ? null : runtime;
+  const harness = harnessKind(exactRuntime ? factRuntime?.harness : member?.agent);
   const descriptor = harnessDescriptor(harness);
   const presence =
     ((runtimePhase === "ready" || isRemoteBrief) &&
     exactRuntime &&
     !isUnreachablePresence(member?.presence)
-      ? runtime?.presence
+      ? factRuntime?.presence
       : undefined) ??
     member?.presence ??
     "offline";
@@ -587,10 +590,10 @@ function buildAgentBriefContract({
   const unavailable = !connected || runtimePhase === "disconnected" ? "disconnected"
     : runtimePhase === "unavailable" ? "connection unavailable"
     : runtimePhase === "awaitingSnapshot" ? "awaiting runtime snapshot"
-    : runtimePhase === "ready" && !runtime ? "runtime absent" : undefined;
+    : runtimePhase === "ready" && !factRuntime ? "runtime absent" : undefined;
   const liveFacts = resolveBriefLiveFacts({
     member: effectiveMember,
-    runtime,
+    runtime: factRuntime,
     runtimePhase,
     runtimeInvalid,
     connected: Boolean(connected),
@@ -603,12 +606,12 @@ function buildAgentBriefContract({
       : undefined,
     hookRequests,
   });
-  const lastSeen = runtime?.lastHeartbeat ?? runtime?.startedAt ?? null;
+  const lastSeen = factRuntime?.lastHeartbeat ?? factRuntime?.startedAt ?? null;
   const joinedThreads =
     liveSource && isThreadsCurrentForAuthority(ui.store.getSnapshot())
       ? threads.filter((thread) => thread.members.includes(name))
       : [];
-  const capabilities = runtime?.capabilities ?? [];
+  const capabilities = factRuntime?.capabilities ?? [];
   const runLifecycle = async (verb: LifecycleVerb) => {
     try {
       requireCurrentBinding();
@@ -635,7 +638,7 @@ function buildAgentBriefContract({
   // actions) because DetailCardView renders card actions only for cards WITHOUT
   // storage, and the Runtime card has storage.
   const attachAction =
-    onAttach && runtime && runtimeCapabilities(runtime).includes("attach")
+    onAttach && factRuntime && runtimeCapabilities(factRuntime).includes("attach")
       ? {
           label: "Open terminal",
           tone: "normal" as const,
@@ -646,13 +649,13 @@ function buildAgentBriefContract({
         }
       : null;
 
-  const operatorStopped = isOperatorStoppedRuntime(runtime);
+  const operatorStopped = isOperatorStoppedRuntime(factRuntime);
   const runtimeStopped = Boolean(
     operatorStopped ||
-      ((runtimePhase === "ready" || isRemoteBrief) && exactRuntime && runtime &&
-        (runtime.active === false ||
-          (runtime as { stoppedAt?: number | null }).stoppedAt != null ||
-          runtime.presence === "offline")),
+      ((runtimePhase === "ready" || isRemoteBrief) && exactRuntime && factRuntime &&
+        (factRuntime.active === false ||
+          (factRuntime as { stoppedAt?: number | null }).stoppedAt != null ||
+          factRuntime.presence === "offline")),
   );
   const heroActivity = runtimeStopped ? "stopped"
     : liveFacts.compactionActive || liveFacts.turnActive ? "active" : undefined;
@@ -724,7 +727,7 @@ function buildAgentBriefContract({
         label: "Timeline",
         defaultOpen: true,
         rows: [
-          { label: "Started", value: absTime(runtime?.startedAt) },
+          { label: "Started", value: absTime(factRuntime?.startedAt) },
           { label: "Heartbeat", value: relTime(lastSeen) },
           {
             label: "Observed",
@@ -803,10 +806,10 @@ function buildAgentBriefContract({
             value: shortSession(member?.sessionId ?? ""),
             mono: true,
           },
-          { label: "Transport", value: runtime?.transport ?? "—", mono: true },
+          { label: "Transport", value: factRuntime?.transport ?? "—", mono: true },
           { label: "Harness", value: descriptor?.name ?? harness },
           { label: "Heartbeat", value: relTime(lastSeen) },
-          { label: "Started", value: absTime(runtime?.startedAt) },
+          { label: "Started", value: absTime(factRuntime?.startedAt) },
           ...(operatorStopped
             ? [{ label: "Supervision", value: "Stopped by operator" }]
             : []),

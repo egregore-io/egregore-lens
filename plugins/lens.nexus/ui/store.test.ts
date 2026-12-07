@@ -1149,4 +1149,81 @@ describe("T-601 deleted-agent tombstones and error classification", () => {
 
     expect(membersCalls).toBe(1);
   });
+
+  it("ignores non-transport recovery probe rejection after dispose without revoking retained snapshot or notifying listeners", async () => {
+    const verifiedStatus = {
+      configured: true,
+      connected: true,
+      writeAuthenticated: true,
+      localOperatorName: "Earl",
+      localOperatorProject: "default",
+      gatewayUrl: "http://g",
+    };
+    const retainedMember = {
+      agentId: "a_vox",
+      sessionId: "s_vox",
+      name: "vox",
+      agent: "claude",
+      role: null,
+      presence: "online",
+      currentWork: null,
+    };
+    const fail = vi.fn();
+    const ctx = {
+      manifest: { id: "lens.nexus", name: "Nexus", version: "0.0.1" },
+      backend: {
+        invoke: vi.fn(async (verb: string) => {
+          if (verb === "status") return verifiedStatus;
+          if (verb === "threads") return { threads: [] };
+          if (verb === "members") return { members: [retainedMember] };
+          if (verb === "runtimes") return { runtimes: [] };
+          throw new Error(`unexpected ${verb}`);
+        }),
+      },
+      fail,
+    } as unknown as PluginContext;
+
+    const store = new NexusStore(ctx);
+    await store.refresh();
+
+    let probeStarted = false;
+    let rejectProbe!: (error: Error) => void;
+    const probePending = new Promise<void>((_resolve, reject) => {
+      rejectProbe = reject;
+    });
+    const epoch = store.getSnapshot().sourceEpoch;
+    const held = store.reportGatewayFailure(
+      new Error("nexus gateway unreachable at http://g: ECONNREFUSED"),
+      "http://g",
+      epoch,
+      {
+        key: "session:s_vox",
+        sessionId: "s_vox",
+        read: () => {
+          probeStarted = true;
+          return probePending;
+        },
+      },
+    );
+    expect(held).toBe(true);
+    expect(store.getSnapshot().gatewayOffline).toBe(true);
+
+    const listener = vi.fn();
+    store.subscribe(listener);
+    const snapshotBeforeDispose = store.getSnapshot();
+    fail.mockClear();
+
+    const recoveryRefresh = store.refresh();
+    await vi.waitFor(() => expect(probeStarted).toBe(true));
+
+    store.dispose();
+    rejectProbe(new Error("403 forbidden non-transport"));
+    await recoveryRefresh;
+
+    expect(listener).not.toHaveBeenCalled();
+    expect(fail).not.toHaveBeenCalled();
+    expect(store.getSnapshot()).toBe(snapshotBeforeDispose);
+    expect(store.getSnapshot().gatewayOffline).toBe(true);
+    expect(store.getSnapshot().members).toEqual([retainedMember]);
+  });
 });

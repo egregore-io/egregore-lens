@@ -25,9 +25,9 @@ import {
   useJobRoles,
 } from "@/stores/workbench/appChrome/jobRolesSettings";
 import {
+  exactSessionRuntimeForMember,
   harnessLabel,
   isLivePresence,
-  isLocalityCompatibleRuntime,
   isRemoteMember,
   isUnreachablePresence,
   isWaitingPresence,
@@ -38,6 +38,7 @@ import {
   type NexusRuntime,
   type NexusSubagent,
 } from "../model";
+import { isOperatorStoppedRuntime } from "../agentLifecycle";
 import { Identicon } from "../identicon";
 import { HarnessBadge, NodeBadge } from "../shared";
 import type { PluginContext } from "../plugin-api";
@@ -93,14 +94,7 @@ function isExactRuntimeForMember(
   member: NexusMember,
   runtime: NexusRuntime | null | undefined,
 ): runtime is NexusRuntime {
-  if (!isLocalityCompatibleRuntime(member, runtime)) return false;
-  const memberAgentId = member.agentId?.trim() ?? "";
-  const memberSessionId = member.sessionId?.trim() ?? "";
-  if (!memberAgentId || !memberSessionId) return false;
-  return (
-    runtime.agentId === memberAgentId &&
-    runtime.runtimeId === memberSessionId
-  );
+  return exactSessionRuntimeForMember(member, runtime ? [runtime] : null) !== null;
 }
 
 function reportedModelFromRuntime(
@@ -278,8 +272,7 @@ function AgentDetailsPeekBody({
   const liveRuntime =
     liveSnapshotReady &&
     runtimeSnapshot?.runtime &&
-    runtimeSnapshot.runtime.agentId === member.agentId?.trim() &&
-    runtimeSnapshot.runtime.runtimeId === member.sessionId?.trim()
+    isExactRuntimeForMember(member, runtimeSnapshot.runtime)
       ? runtimeSnapshot.runtime
       : null;
   const modelReport =
@@ -303,12 +296,14 @@ function AgentDetailsPeekBody({
       ? !liveRuntime ||
           liveRuntime.active === false ||
           liveRuntime.stoppedAt != null ||
-          liveRuntime.presence === "offline"
+          liveRuntime.presence === "offline" ||
+          isOperatorStoppedRuntime(liveRuntime)
       : !snapshotDegraded &&
           exactRuntime &&
           (exactRuntime.active === false ||
             exactRuntime.stoppedAt != null ||
-            exactRuntime.presence === "offline"),
+            exactRuntime.presence === "offline" ||
+            isOperatorStoppedRuntime(exactRuntime)),
   );
   const effectivePresence =
     liveRuntime?.presence ??

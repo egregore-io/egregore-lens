@@ -34,14 +34,15 @@ import type { NexusUi, NexusSessionLaneAuthority } from "./runtime";
 import { avatarForMember, isThreadsCurrentForAuthority, type NexusAvatar } from "./store";
 import type { NexusMember, NexusRuntime, NexusSubagent, NexusThread } from "./model";
 import {
+  exactSessionRuntimeForMember,
   harnessKind,
   isLivePresence,
   isLocalityCompatibleRuntime,
   isRemoteMember,
+  isUnreachablePresence,
   memberIdentity,
   resolveAgentLiveSubagents,
   runtimeCapabilities,
-  runtimeForMember,
   shortSession,
 } from "./model";
 import { useNexusSnapshot } from "./hooks";
@@ -68,7 +69,8 @@ import { compactLane } from "./composerCompact";
 import { EMPTY_SESSION_MODEL_SNAPSHOT } from "./sessionModelState";
 import type { LaneHookRequest } from "./hookRequests";
 
-type LifecycleVerb = "kill_agent" | "evict_agent" | "delete_agent";
+export type AgentBriefLifecycleVerb = "kill_agent" | "evict_agent" | "delete_agent";
+type LifecycleVerb = AgentBriefLifecycleVerb;
 const LIFECYCLE_REFRESH_ATTEMPTS = 5;
 const LIFECYCLE_REFRESH_DELAY_MS = 200;
 const EMPTY_HOOK_REQUESTS: readonly LaneHookRequest[] = [];
@@ -184,7 +186,11 @@ export function AgentBrief({
   }, [readRuntimes, setRuntimes]);
 
   const runtime = runtimeSnapshot ? runtimeSnapshot.runtime ?? null : selectRuntime(runtimes);
-  const fleetRuntime = runtimeForMember(member, snapshot.runtimes);
+  const fleetRuntime = exactSessionRuntimeForMember(member, snapshot.runtimes);
+  const effectiveRuntime = isRemoteBrief ? (runtime ?? fleetRuntime) : runtime;
+  const effectiveRuntimes = isRemoteBrief
+    ? (fleetRuntime ? [fleetRuntime] : [])
+    : runtimes;
   const liveSubagents = useMemo(
     () =>
       liveSource
@@ -358,7 +364,9 @@ export function AgentBrief({
     memberPresence: member?.presence,
     runtime: runtimeSnapshot
       ? runtime
-      : runtime ?? findExactRuntimeForMember(snapshot.runtimes, member),
+      : isRemoteBrief
+        ? fleetRuntime
+        : (runtime ?? findExactRuntimeForMember(snapshot.runtimes, member)),
     runtimePhase: runtimeSnapshot?.phase,
     runtimeInvalidatedEpoch: compactionInvalidatedEpoch,
     activeEpisode: activeCompaction,
@@ -417,12 +425,13 @@ export function AgentBrief({
         name: displayName,
         authority,
         gatewayUrl,
+        isRemoteBrief,
         liveSource,
         member,
-        runtime,
+        runtime: effectiveRuntime,
         runtimePhase: runtimeSnapshot?.phase,
         runtimeInvalid: runtimeSnapshot?.report.invalid,
-        runtimes,
+        runtimes: effectiveRuntimes,
         liveSubagents,
         avatar,
         modelSnapshot,
@@ -434,7 +443,7 @@ export function AgentBrief({
         artifacts,
         liveArtifacts: liveArtifactProjection.artifacts,
         refreshAfterLifecycle,
-        onAttach: terminalGateway && terminalAgentId && terminalSessionId
+        onAttach: !isRemoteBrief && terminalGateway && terminalAgentId && terminalSessionId
           ? () => openAgentTerminal(ui, displayName, {
               agentId: terminalAgentId, sessionId: terminalSessionId, gatewayUrl: terminalGateway,
             })
@@ -450,7 +459,9 @@ export function AgentBrief({
       displayName,
       authority?.agentId,
       authority?.sessionId,
+      Boolean(authority),
       gatewayUrl,
+      isRemoteBrief,
       hookRequests,
       liveSource,
       sourceCurrent,
@@ -461,10 +472,10 @@ export function AgentBrief({
       terminalAgentId,
       terminalSessionId,
       refreshAfterLifecycle,
-      runtime,
+      effectiveRuntime,
       runtimeSnapshot?.phase,
       runtimeSnapshot?.report.invalid,
-      runtimes,
+      effectiveRuntimes,
       liveSubagents,
       snapshot.threads,
       snapshot.status?.gatewayUrl,
@@ -496,11 +507,93 @@ export function openAgentTerminal(ui: NexusUi, name: string, authority?: ExactAg
   );
 }
 
+/** Guard and dispatch a Brief lifecycle verb. Agent-wide Kill/Evict/Delete
+ * endpoints on the Gateway drop sessionId and target the whole agentId, so
+ * session-pinned briefs and ambiguous multi-session rosters must refuse them. */
+export async function dispatchAgentBriefLifecycle({
+  ui,
+  name,
+  verb,
+  authority,
+  member,
+  capturedGateway,
+  gatewayUrl,
+  refreshAfterLifecycle,
+}: {
+  ui: NexusUi;
+  name: string;
+  verb: AgentBriefLifecycleVerb;
+  authority?: NexusSessionLaneAuthority;
+  member: NexusMember | null;
+  capturedGateway: string | null | undefined;
+  gatewayUrl?: string;
+  refreshAfterLifecycle?: (verb: AgentBriefLifecycleVerb) => Promise<void>;
+}): Promise<void> {
+  if (authority?.sessionId?.trim() || authority) {
+    ui.ctx.fail(
+      `nexus.${verb}(${name})`,
+      new Error(
+        "Agent-wide Kill and Evict lifecycle actions are disabled on a session-pinned brief",
+      ),
+    );
+    return;
+  }
+  const current = ui.store.getSnapshot();
+  const boundMember = ui.memberForAgent(name);
+  const targetAgentId = boundMember?.agentId ?? member?.agentId;
+  const sameAgentCount = targetAgentId
+    ? current.members.filter((candidate) => candidate.agentId === targetAgentId).length
+    : 0;
+  const identityChanged =
+    Boolean(member?.agentId && boundMember?.agentId !== member.agentId) ||
+    Boolean(member?.sessionId && boundMember?.sessionId !== member.sessionId);
+  if (
+    current.gatewayOffline ||
+    !capturedGateway ||
+    current.status?.gatewayUrl !== capturedGateway ||
+    (gatewayUrl && gatewayUrl !== capturedGateway) ||
+    !boundMember ||
+    identityChanged ||
+    sameAgentCount > 1
+  ) {
+    ui.ctx.fail(
+      `nexus.${verb}(${name})`,
+      new Error("Agent brief no longer matches a unique captured Gateway and agent binding"),
+    );
+    return;
+  }
+  try {
+    if (verb === "kill_agent") {
+      await ui.killAgent(boundMember.agentId ?? name);
+    } else {
+      await ui.ctx.backend.invoke(verb, { name });
+    }
+    await refreshAfterLifecycle?.(verb);
+  } catch (error) {
+    ui.ctx.fail(`nexus.${verb}(${name})`, error);
+    throw error;
+  }
+}
+
+function isUniqueLivePinnedMember(
+  member: NexusMember | null | undefined,
+  members: readonly NexusMember[],
+): boolean {
+  if (!member || !isLivePresence(member.presence)) return false;
+  return !members.some(
+    (candidate) =>
+      candidate.agentId === member.agentId &&
+      candidate.sessionId !== member.sessionId &&
+      isLivePresence(candidate.presence),
+  );
+}
+
 function buildAgentBriefContract({
   ui,
   name,
   authority,
   gatewayUrl,
+  isRemoteBrief = false,
   liveSource,
   member,
   runtime,
@@ -524,6 +617,7 @@ function buildAgentBriefContract({
   name: string;
   authority?: NexusSessionLaneAuthority;
   gatewayUrl?: string;
+  isRemoteBrief?: boolean;
   liveSource: boolean;
   member: NexusMember | null;
   runtime: NexusRuntime | null;
@@ -543,32 +637,55 @@ function buildAgentBriefContract({
   refreshAfterLifecycle: (verb: LifecycleVerb) => Promise<void>;
   onAttach?: () => void;
 }): SessionBriefContract {
+  const isPinnedBrief = Boolean(authority?.sessionId?.trim() || authority);
   const capturedGateway = ui.store.getSnapshot().status?.gatewayUrl;
   const requireCurrentBinding = () => {
     const current = ui.store.getSnapshot();
-    if (current.gatewayOffline || !capturedGateway || current.status?.gatewayUrl !== capturedGateway ||
-        (gatewayUrl && gatewayUrl !== capturedGateway) ||
-        (authority && !ui.memberForAgent(name, authority))) {
+    const boundMember = ui.memberForAgent(name, authority);
+    if (
+      current.gatewayOffline ||
+      !capturedGateway ||
+      current.status?.gatewayUrl !== capturedGateway ||
+      (gatewayUrl && gatewayUrl !== capturedGateway) ||
+      (authority && !boundMember)
+    ) {
       throw new Error("Agent brief no longer matches its captured Gateway and session binding");
     }
+    if (isPinnedBrief && boundMember && !isUniqueLivePinnedMember(boundMember, current.members)) {
+      throw new Error("Pinned session is no longer uniquely live on its captured binding");
+    }
   };
-  const exactRuntime = runtime?.agentId && runtime.agentId === member?.agentId && runtime.runtimeId === member?.sessionId && isLocalityCompatibleRuntime(member, runtime);
-  const harness = harnessKind(exactRuntime ? runtime?.harness : member?.agent);
+  const exactRuntime = Boolean(
+    runtime?.agentId &&
+      runtime.agentId === member?.agentId &&
+      runtime.runtimeId === member?.sessionId &&
+      isLocalityCompatibleRuntime(member, runtime),
+  );
+  const factRuntime = isRemoteBrief && !exactRuntime ? null : runtime;
+  const harness = harnessKind(exactRuntime ? factRuntime?.harness : member?.agent);
   const descriptor = harnessDescriptor(harness);
   const presence =
-    (runtimePhase === "ready" && exactRuntime ? runtime?.presence : undefined) ??
+    ((runtimePhase === "ready" || isRemoteBrief) &&
+    exactRuntime &&
+    !isUnreachablePresence(member?.presence)
+      ? factRuntime?.presence
+      : undefined) ??
     member?.presence ??
     "offline";
+  const effectiveMember =
+    isRemoteBrief && member && presence !== member.presence
+      ? { ...member, presence }
+      : member;
   const connected = ui.store.getSnapshot().status?.connected;
   // Connectivity is presentation evidence, not permission to mutate durable presence.
   // Retain roster status only as explicitly historical when the live source cannot confirm it.
   const unavailable = !connected || runtimePhase === "disconnected" ? "disconnected"
     : runtimePhase === "unavailable" ? "connection unavailable"
     : runtimePhase === "awaitingSnapshot" ? "awaiting runtime snapshot"
-    : runtimePhase === "ready" && !runtime ? "runtime absent" : undefined;
+    : runtimePhase === "ready" && !factRuntime ? "runtime absent" : undefined;
   const liveFacts = resolveBriefLiveFacts({
-    member,
-    runtime,
+    member: effectiveMember,
+    runtime: factRuntime,
     runtimePhase,
     runtimeInvalid,
     connected: Boolean(connected),
@@ -581,39 +698,32 @@ function buildAgentBriefContract({
       : undefined,
     hookRequests,
   });
-  const lastSeen = runtime?.lastHeartbeat ?? runtime?.startedAt ?? null;
+  const lastSeen = factRuntime?.lastHeartbeat ?? factRuntime?.startedAt ?? null;
   const joinedThreads =
     liveSource && isThreadsCurrentForAuthority(ui.store.getSnapshot())
       ? threads.filter((thread) => thread.members.includes(name))
       : [];
-  const capabilities = runtime?.capabilities ?? [];
-  const runLifecycle = async (verb: LifecycleVerb) => {
-    try {
-      requireCurrentBinding();
-    } catch (error) {
-      // Detail-card actions are fire-and-forget; report the rejected binding
-      // here without leaking an unhandled rejection or dispatching a command.
-      ui.ctx.fail(`nexus.${verb}(${name})`, error);
-      return;
-    }
-    try {
-      if (verb === "kill_agent") {
-        await ui.killAgent(authority?.agentId ?? member?.agentId ?? name);
-      } else {
-        await ui.ctx.backend.invoke(verb, { name: authority?.agentId ?? name });
-      }
-      await refreshAfterLifecycle(verb);
-    } catch (error) {
-      ui.ctx.fail(`nexus.${verb}(${name})`, error);
-      throw error;
-    }
-  };
+  const capabilities = factRuntime?.capabilities ?? [];
+  const runLifecycle = (verb: LifecycleVerb) =>
+    dispatchAgentBriefLifecycle({
+      ui,
+      name,
+      verb,
+      authority,
+      member,
+      capturedGateway,
+      gatewayUrl,
+      refreshAfterLifecycle,
+    });
   // C18 entry criteria (inert): attach is exposed only for PTY runtimes that
   // advertise it. It lives on the Lifecycle storage row (not section-level
   // actions) because DetailCardView renders card actions only for cards WITHOUT
   // storage, and the Runtime card has storage.
   const attachAction =
-    onAttach && runtime && runtimeCapabilities(runtime).includes("attach")
+    onAttach &&
+    factRuntime &&
+    runtimeCapabilities(factRuntime).includes("attach") &&
+    (!isPinnedBrief || isUniqueLivePinnedMember(member, ui.store.getSnapshot().members))
       ? {
           label: "Open terminal",
           tone: "normal" as const,
@@ -624,13 +734,13 @@ function buildAgentBriefContract({
         }
       : null;
 
-  const operatorStopped = isOperatorStoppedRuntime(runtime);
+  const operatorStopped = isOperatorStoppedRuntime(factRuntime);
   const runtimeStopped = Boolean(
     operatorStopped ||
-      (runtimePhase === "ready" && exactRuntime && runtime &&
-        (runtime.active === false ||
-          (runtime as { stoppedAt?: number | null }).stoppedAt != null ||
-          runtime.presence === "offline")),
+      ((runtimePhase === "ready" || isRemoteBrief) && exactRuntime && factRuntime &&
+        (factRuntime.active === false ||
+          (factRuntime as { stoppedAt?: number | null }).stoppedAt != null ||
+          factRuntime.presence === "offline")),
   );
   const heroActivity = runtimeStopped ? "stopped"
     : liveFacts.compactionActive || liveFacts.turnActive ? "active" : undefined;
@@ -643,7 +753,7 @@ function buildAgentBriefContract({
         key: avatar.identity,
         node: <Identicon name={avatar.seed} />,
       },
-      status: agentBriefHeroStatus(presence, unavailable, member, lastSeen, heroActivity),
+      status: agentBriefHeroStatus(presence, unavailable, effectiveMember, lastSeen, heroActivity),
       ...(member?.role ? { role: member.role } : {}),
       // v23 A-163 / A-166 (One home per fact): current model/effort and
       // project/folder live in the composer, not duplicated in the Brief hero.
@@ -702,7 +812,7 @@ function buildAgentBriefContract({
         label: "Timeline",
         defaultOpen: true,
         rows: [
-          { label: "Started", value: absTime(runtime?.startedAt) },
+          { label: "Started", value: absTime(factRuntime?.startedAt) },
           { label: "Heartbeat", value: relTime(lastSeen) },
           {
             label: "Observed",
@@ -781,10 +891,10 @@ function buildAgentBriefContract({
             value: shortSession(member?.sessionId ?? ""),
             mono: true,
           },
-          { label: "Transport", value: runtime?.transport ?? "—", mono: true },
+          { label: "Transport", value: factRuntime?.transport ?? "—", mono: true },
           { label: "Harness", value: descriptor?.name ?? harness },
           { label: "Heartbeat", value: relTime(lastSeen) },
-          { label: "Started", value: absTime(runtime?.startedAt) },
+          { label: "Started", value: absTime(factRuntime?.startedAt) },
           ...(operatorStopped
             ? [{ label: "Supervision", value: "Stopped by operator" }]
             : []),
@@ -803,21 +913,28 @@ function buildAgentBriefContract({
         storage: [
           {
             label: "Lifecycle",
-            value:
-              "session is durable — kill stops the process, evict also drops the runtime seat",
-            actions: ui.store.getSnapshot().gatewayOffline ? [] : [
-              ...(attachAction ? [attachAction] : []),
-              {
-                label: "Kill",
-                tone: "warn",
-                run: () => runLifecycle("kill_agent"),
-              },
-              {
-                label: "Evict",
-                tone: "danger",
-                run: () => runLifecycle("evict_agent"),
-              },
-            ],
+            value: isPinnedBrief
+              ? "session-pinned view — agent-wide Kill and Evict are unavailable here"
+              : "session is durable — kill stops the process, evict also drops the runtime seat",
+            actions: ui.store.getSnapshot().gatewayOffline
+              ? []
+              : [
+                  ...(attachAction ? [attachAction] : []),
+                  ...(isPinnedBrief
+                    ? []
+                    : [
+                        {
+                          label: "Kill",
+                          tone: "warn" as const,
+                          run: () => runLifecycle("kill_agent"),
+                        },
+                        {
+                          label: "Evict",
+                          tone: "danger" as const,
+                          run: () => runLifecycle("evict_agent"),
+                        },
+                      ]),
+                ],
           },
         ],
       },

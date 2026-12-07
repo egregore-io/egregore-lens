@@ -1,0 +1,912 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { AgentBrief, dispatchAgentBriefLifecycle } from "./agentBrief";
+import { AgentDetailsPeek } from "./components/AgentDetailsPeek";
+import type { NexusMember, NexusRuntime } from "./model";
+import type { PluginContext } from "./plugin-api";
+import { NexusUi } from "./runtime";
+
+afterEach(() => {
+  cleanup();
+});
+
+async function makeRemoteUi(options: {
+  member: NexusMember;
+  fleetRuntimes: NexusRuntime[];
+}) {
+  const invoke = vi.fn(async (verb: string) => {
+    if (verb === "status") {
+      return {
+        configured: true,
+        connected: true,
+        writeAuthenticated: true,
+        gatewayUrl: "http://nexus",
+      };
+    }
+    if (verb === "threads") {
+      return { threads: [] };
+    }
+    if (verb === "members") {
+      return { members: [options.member] };
+    }
+    if (verb === "runtimes") {
+      return { runtimes: options.fleetRuntimes };
+    }
+    if (verb === "session_artifacts") {
+      return { session_id: options.member.sessionId, total: 0, groups: [] };
+    }
+    if (verb === "runtime_watch" || verb === "runtime_unwatch" || verb === "agent_runtimes") {
+      throw new Error(`remote brief must not call local runtime verb ${verb}`);
+    }
+    return { ok: true };
+  });
+
+  const ctx = {
+    manifest: { id: "lens.nexus", name: "Nexus", version: "0.0.1" },
+    surfaces: { bind: vi.fn() },
+    rail: { bind: vi.fn() },
+    commands: { bind: vi.fn() },
+    nav: { openSurface: vi.fn() },
+    backend: { invoke },
+    storage: {
+      has: () => false,
+      get: (_k: string, fallback: unknown) => fallback,
+      set: async () => {},
+      delete: async () => {},
+      keys: () => [],
+      clear: async () => {},
+    },
+    events: {
+      on: (_stream: string) => {
+        const stop = () => {};
+        return Object.assign(stop, { ready: Promise.resolve() });
+      },
+    },
+    terminal: { open: vi.fn() },
+    fail: vi.fn(),
+  } as unknown as PluginContext;
+
+  const ui = new NexusUi(ctx);
+  await ui.store.refresh();
+  return { ui, invoke };
+}
+
+async function makeLocalWatchUi(options: {
+  initialMembers: NexusMember[];
+  initialRuntimes: NexusRuntime[];
+}) {
+  let members = options.initialMembers;
+  let runtimes = options.initialRuntimes;
+  const eventHandlers = new Map<string, Set<(event: unknown) => void>>();
+  const emit = (stream: string, event: unknown) => {
+    for (const handler of eventHandlers.get(stream) ?? []) handler(event);
+  };
+  const invoke = vi.fn(async (verb: string, args?: Record<string, unknown>) => {
+    if (verb === "status") {
+      return { configured: true, connected: true, writeAuthenticated: true, gatewayUrl: "http://nexus" };
+    }
+    if (verb === "threads") return { threads: [] };
+    if (verb === "members") return { members };
+    if (verb === "runtimes" || verb === "agent_runtimes") return { runtimes };
+    if (verb === "runtime_watch") {
+      const watchId = typeof args?.watchId === "string" ? args.watchId : "";
+      queueMicrotask(() => {
+        emit("runtime-snapshot", {
+          watchId,
+          gatewayUrl: "http://nexus",
+          agentId: "a_hugo",
+          connectionGeneration: 1,
+          subscriptionId: "sub-1",
+          kind: "connecting",
+        });
+        emit("runtime-snapshot", {
+          watchId,
+          gatewayUrl: "http://nexus",
+          agentId: "a_hugo",
+          connectionGeneration: 1,
+          subscriptionId: "sub-1",
+          kind: "frame",
+          frame: {
+            t: "runtime.snapshot",
+            subscriptionId: "sub-1",
+            agentId: "a_hugo",
+            sequence: 1,
+            runtimes,
+          },
+        });
+      });
+      return { ok: true };
+    }
+    if (verb === "runtime_unwatch") return { ok: true };
+    if (verb === "kill_agent" || verb === "evict_agent" || verb === "delete_agent") return { ok: true };
+    return { ok: true };
+  });
+  const terminalOpen = vi.fn();
+  const fail = vi.fn();
+  const ctx = {
+    manifest: { id: "lens.nexus", name: "Nexus", version: "0.0.1" },
+    surfaces: { bind: vi.fn() },
+    rail: { bind: vi.fn() },
+    commands: { bind: vi.fn() },
+    nav: { openSurface: vi.fn() },
+    backend: { invoke },
+    storage: {
+      has: () => false,
+      get: (_k: string, fallback: unknown) => fallback,
+      set: async () => {},
+      delete: async () => {},
+      keys: () => [],
+      clear: async () => {},
+    },
+    events: {
+      on: (stream: string, handler: (event: unknown) => void) => {
+        const handlers = eventHandlers.get(stream) ?? new Set();
+        handlers.add(handler);
+        eventHandlers.set(stream, handlers);
+        const stop = () => {
+          handlers.delete(handler);
+        };
+        return Object.assign(stop, { ready: Promise.resolve() });
+      },
+    },
+    terminal: { open: terminalOpen },
+    fail,
+  } as unknown as PluginContext;
+
+  const ui = new NexusUi(ctx);
+  await ui.store.refresh();
+  return {
+    ui,
+    invoke,
+    fail,
+    terminalOpen,
+    setRoster: (nextMembers: NexusMember[], nextRuntimes: NexusRuntime[]) => {
+      members = nextMembers;
+      runtimes = nextRuntimes;
+    },
+  };
+}
+
+describe("T-1083 remote brief & details peek fleetRuntime fallback", () => {
+  it("projects remote brief live online presence and lastSeen from fleetRuntime without calling local runtime endpoints", async () => {
+    const now = Date.now();
+    const remoteMember: NexusMember = {
+      agentId: "a_vox",
+      identity: "nexus-identity-vox",
+      name: "Vox@agent-box",
+      sessionId: "s_vox",
+      agent: "claude",
+      role: "builder",
+      presence: "offline",
+      currentWork: null,
+      remote: true,
+      node: "agent-box",
+      remoteName: "Vox",
+    };
+    const remoteFleetRuntime: NexusRuntime = {
+      agentId: "a_vox",
+      runtimeId: "s_vox",
+      active: true,
+      presence: "online",
+      harness: "claude",
+      transport: "pty",
+      capabilities: ["prompt", "observe", "attach"],
+      startedAt: now - 120_000,
+      lastHeartbeat: now - 30_000,
+      remote: true,
+      node: "agent-box",
+    };
+    const { ui, invoke } = await makeRemoteUi({
+      member: remoteMember,
+      fleetRuntimes: [remoteFleetRuntime],
+    });
+    invoke.mockClear();
+
+    const rendered = render(
+      <AgentBrief
+        ui={ui}
+        name="Vox@agent-box"
+        authority={{ agentId: "a_vox", sessionId: "s_vox", node: "agent-box" }}
+        gatewayUrl="http://nexus"
+      />,
+    );
+    try {
+      await act(async () => {});
+      expect(
+        invoke.mock.calls.some(([verb]) => verb === "runtime_watch" || verb === "agent_runtimes"),
+      ).toBe(false);
+      expect(screen.getByText("online")).toBeTruthy();
+      expect(screen.queryByText(/offline/i)).toBeNull();
+      expect(document.querySelector('.lens-brief-dot[data-state="online"]')).toBeTruthy();
+
+      fireEvent.click(screen.getByRole("tab", { name: "Details" }));
+      expect(screen.queryByRole("button", { name: "Open terminal" })).toBeNull();
+      expect(screen.queryByText("no activity yet")).toBeNull();
+    } finally {
+      rendered.unmount();
+      ui.dispose();
+    }
+  });
+
+  it("reflects stopped remote fleetRuntime accurately on AgentBrief", async () => {
+    const now = Date.now();
+    const remoteMember: NexusMember = {
+      agentId: "a_vox",
+      identity: "nexus-identity-vox",
+      name: "Vox@agent-box",
+      sessionId: "s_vox",
+      agent: "claude",
+      role: "builder",
+      presence: "online",
+      currentWork: null,
+      remote: true,
+      node: "agent-box",
+      remoteName: "Vox",
+    };
+    const stoppedFleetRuntime: NexusRuntime = {
+      agentId: "a_vox",
+      runtimeId: "s_vox",
+      active: false,
+      stoppedAt: now - 5_000,
+      presence: "offline",
+      harness: "claude",
+      startedAt: now - 120_000,
+      lastHeartbeat: now - 10_000,
+      remote: true,
+      node: "agent-box",
+    };
+    const { ui } = await makeRemoteUi({
+      member: remoteMember,
+      fleetRuntimes: [stoppedFleetRuntime],
+    });
+
+    const rendered = render(
+      <AgentBrief
+        ui={ui}
+        name="Vox@agent-box"
+        authority={{ agentId: "a_vox", sessionId: "s_vox", node: "agent-box" }}
+        gatewayUrl="http://nexus"
+      />,
+    );
+    try {
+      await act(async () => {});
+      expect(screen.getByText(/stopped · last reported offline/i)).toBeTruthy();
+      expect(document.querySelector('.lens-brief-dot[data-state="offline"]')).toBeTruthy();
+    } finally {
+      rendered.unmount();
+      ui.dispose();
+    }
+  });
+
+  it("reflects live fleetRuntime presence on AgentDetailsPeek for remote agents without calling runtime_watch", async () => {
+    const now = Date.now();
+    const remoteMember: NexusMember = {
+      agentId: "a_vox",
+      name: "Vox@agent-box",
+      sessionId: "s_vox",
+      agent: "claude",
+      role: "builder",
+      presence: "offline",
+      currentWork: null,
+      remote: true,
+      node: "agent-box",
+      remoteName: "Vox",
+    };
+    const remoteFleetRuntime: NexusRuntime = {
+      agentId: "a_vox",
+      runtimeId: "s_vox",
+      active: true,
+      presence: "online",
+      harness: "claude",
+      startedAt: now - 60_000,
+      lastHeartbeat: now - 15_000,
+      remote: true,
+      node: "agent-box",
+    };
+    const { ui, invoke } = await makeRemoteUi({
+      member: remoteMember,
+      fleetRuntimes: [remoteFleetRuntime],
+    });
+    invoke.mockClear();
+
+    const rendered = render(
+      <AgentDetailsPeek
+        member={remoteMember}
+        runtime={remoteFleetRuntime}
+        gatewayUrl="http://nexus"
+        ctx={ui.ctx}
+        sourceEpoch={1}
+      >
+        <button type="button">Vox@agent-box</button>
+      </AgentDetailsPeek>,
+    );
+    try {
+      fireEvent.focus(screen.getByRole("button", { name: "Vox@agent-box" }));
+      await act(async () => {});
+      expect(invoke.mock.calls.some(([verb]) => verb === "runtime_watch")).toBe(false);
+      const peek = screen.getByTestId("nexus-agent-details-peek");
+      expect(peek.textContent).toContain("Online");
+      expect(peek.textContent).not.toContain("Offline");
+    } finally {
+      rendered.unmount();
+      ui.dispose();
+    }
+  });
+
+  it("does not borrow live successor B heartbeat, startedAt, capabilities, presence, or operatorStopped on remote AgentBrief or AgentDetailsPeek for old session A", async () => {
+    const now = Date.now();
+    const remoteOldMember: NexusMember = {
+      agentId: "a_vox",
+      identity: "nexus-identity-vox",
+      name: "Vox@agent-box",
+      sessionId: "s_vox_old",
+      agent: "claude",
+      role: "builder",
+      presence: "offline",
+      currentWork: null,
+      remote: true,
+      node: "agent-box",
+      remoteName: "Vox",
+    };
+    const liveSuccessorRuntime: NexusRuntime = {
+      agentId: "a_vox",
+      runtimeId: "s_vox_new",
+      active: true,
+      presence: "online",
+      harness: "claude",
+      transport: "pty",
+      capabilities: ["prompt", "observe", "attach"],
+      startedAt: now - 120_000,
+      lastHeartbeat: now - 30_000,
+      remote: true,
+      node: "agent-box",
+    };
+    const { ui, invoke } = await makeRemoteUi({
+      member: remoteOldMember,
+      fleetRuntimes: [liveSuccessorRuntime],
+    });
+    invoke.mockClear();
+
+    const rendered = render(
+      <AgentBrief
+        ui={ui}
+        name="Vox@agent-box"
+        authority={{ agentId: "a_vox", sessionId: "s_vox_old", node: "agent-box" }}
+        gatewayUrl="http://nexus"
+      />,
+    );
+    try {
+      await act(async () => {});
+      expect(
+        invoke.mock.calls.some(([verb]) => verb === "runtime_watch" || verb === "agent_runtimes"),
+      ).toBe(false);
+      expect(screen.queryByText("online")).toBeNull();
+      expect(document.querySelector('.lens-brief-dot[data-state="offline"]')).toBeTruthy();
+
+      fireEvent.click(screen.getByRole("tab", { name: "Session" }));
+      expect(screen.getAllByText("no activity yet").length).toBeGreaterThan(0);
+      expect(screen.queryByText("prompt")).toBeNull();
+      expect(screen.queryByText("observe")).toBeNull();
+      expect(screen.queryByText("attach")).toBeNull();
+
+      fireEvent.click(screen.getByRole("tab", { name: "Details" }));
+      expect(screen.queryByText("Stopped by operator")).toBeNull();
+      expect(screen.getAllByText("no activity yet").length).toBeGreaterThan(0);
+    } finally {
+      rendered.unmount();
+    }
+
+    // Also when old session A is completely absent from members and only live successor B exists in members + runtimes.
+    const remoteLiveSuccessorMember: NexusMember = {
+      ...remoteOldMember,
+      sessionId: "s_vox_new",
+      presence: "online",
+    };
+    const absentUi = await makeRemoteUi({
+      member: remoteLiveSuccessorMember,
+      fleetRuntimes: [liveSuccessorRuntime],
+    });
+    const absentRendered = render(
+      <AgentBrief
+        ui={absentUi.ui}
+        name="Vox@agent-box"
+        authority={{ agentId: "a_vox", sessionId: "s_vox_old", node: "agent-box" }}
+        gatewayUrl="http://nexus"
+      />,
+    );
+    try {
+      await act(async () => {});
+      expect(screen.queryByText("online")).toBeNull();
+      fireEvent.click(screen.getByRole("tab", { name: "Session" }));
+      expect(screen.getAllByText("no activity yet").length).toBeGreaterThan(0);
+      expect(screen.queryByText("prompt")).toBeNull();
+      fireEvent.click(screen.getByRole("tab", { name: "Details" }));
+      expect(screen.queryByText("Stopped by operator")).toBeNull();
+    } finally {
+      absentRendered.unmount();
+      absentUi.ui.dispose();
+    }
+
+    const peekRendered = render(
+      <AgentDetailsPeek
+        member={remoteOldMember}
+        runtime={liveSuccessorRuntime}
+        gatewayUrl="http://nexus"
+        ctx={ui.ctx}
+        sourceEpoch={1}
+      >
+        <button type="button">Vox@agent-box</button>
+      </AgentDetailsPeek>,
+    );
+    try {
+      fireEvent.focus(screen.getByRole("button", { name: "Vox@agent-box" }));
+      await act(async () => {});
+      const peek = screen.getByTestId("nexus-agent-details-peek");
+      expect(peek.textContent).toContain("Offline");
+      expect(peek.textContent).not.toContain("Online");
+      expect(peek.textContent).not.toContain("Last seen");
+    } finally {
+      peekRendered.unmount();
+      ui.dispose();
+    }
+  });
+
+  it("does not borrow stopped (operatorStopped) successor B operatorStopped or timestamps on remote AgentBrief or AgentDetailsPeek for old session A", async () => {
+    const now = Date.now();
+    const remoteOldMember: NexusMember = {
+      agentId: "a_vox",
+      identity: "nexus-identity-vox",
+      name: "Vox@agent-box",
+      sessionId: "s_vox_old",
+      agent: "claude",
+      role: "builder",
+      presence: "offline",
+      currentWork: null,
+      remote: true,
+      node: "agent-box",
+      remoteName: "Vox",
+    };
+    const operatorStoppedSuccessorRuntime: NexusRuntime = {
+      agentId: "a_vox",
+      runtimeId: "s_vox_new",
+      active: false,
+      stoppedAt: now - 5_000,
+      presence: "offline",
+      harness: "claude",
+      transport: "pty",
+      capabilities: ["prompt"],
+      startedAt: now - 120_000,
+      lastHeartbeat: now - 10_000,
+      supervisionReport: { reason: "operator_stop", state: "stopped" },
+      remote: true,
+      node: "agent-box",
+    };
+    const { ui } = await makeRemoteUi({
+      member: remoteOldMember,
+      fleetRuntimes: [operatorStoppedSuccessorRuntime],
+    });
+
+    const rendered = render(
+      <AgentBrief
+        ui={ui}
+        name="Vox@agent-box"
+        authority={{ agentId: "a_vox", sessionId: "s_vox_old", node: "agent-box" }}
+        gatewayUrl="http://nexus"
+      />,
+    );
+    try {
+      await act(async () => {});
+      expect(screen.queryByText(/stopped · last reported/i)).toBeNull();
+      expect(screen.getByText(/offline · no activity yet/i)).toBeTruthy();
+
+      fireEvent.click(screen.getByRole("tab", { name: "Details" }));
+      expect(screen.queryByText("Stopped by operator")).toBeNull();
+      expect(screen.getAllByText("no activity yet").length).toBeGreaterThan(0);
+    } finally {
+      rendered.unmount();
+    }
+
+    // Also when old session A is completely absent from members and only stopped successor B exists in members + runtimes.
+    const remoteStoppedSuccessorMember: NexusMember = {
+      ...remoteOldMember,
+      sessionId: "s_vox_new",
+      presence: "offline",
+    };
+    const absentUi = await makeRemoteUi({
+      member: remoteStoppedSuccessorMember,
+      fleetRuntimes: [operatorStoppedSuccessorRuntime],
+    });
+    const absentRendered = render(
+      <AgentBrief
+        ui={absentUi.ui}
+        name="Vox@agent-box"
+        authority={{ agentId: "a_vox", sessionId: "s_vox_old", node: "agent-box" }}
+        gatewayUrl="http://nexus"
+      />,
+    );
+    try {
+      await act(async () => {});
+      expect(screen.queryByText(/stopped · last reported/i)).toBeNull();
+      expect(screen.getByText(/offline · no activity yet/i)).toBeTruthy();
+      fireEvent.click(screen.getByRole("tab", { name: "Details" }));
+      expect(screen.queryByText("Stopped by operator")).toBeNull();
+      expect(screen.getAllByText("no activity yet").length).toBeGreaterThan(0);
+    } finally {
+      absentRendered.unmount();
+      absentUi.ui.dispose();
+    }
+
+    const peekRendered = render(
+      <AgentDetailsPeek
+        member={remoteOldMember}
+        runtime={operatorStoppedSuccessorRuntime}
+        gatewayUrl="http://nexus"
+        ctx={ui.ctx}
+        sourceEpoch={1}
+      >
+        <button type="button">Vox@agent-box</button>
+      </AgentDetailsPeek>,
+    );
+    try {
+      fireEvent.focus(screen.getByRole("button", { name: "Vox@agent-box" }));
+      await act(async () => {});
+      const peek = screen.getByTestId("nexus-agent-details-peek");
+      expect(peek.textContent).not.toContain("Last seen");
+    } finally {
+      peekRendered.unmount();
+      ui.dispose();
+    }
+  });
+
+  it("refuses runtime_watch, terminal attach, and Kill/Evict lifecycle dispatch for successor B on a mounted old pinned local AgentBrief A", async () => {
+    const memberB: NexusMember = {
+      agentId: "a_hugo",
+      identity: "nexus-identity-hugo",
+      name: "hugo",
+      sessionId: "s_hugo_new",
+      agent: "claude",
+      role: "builder",
+      presence: "online",
+      currentWork: null,
+    };
+    const runtimeB: NexusRuntime = {
+      agentId: "a_hugo",
+      runtimeId: "s_hugo_new",
+      active: true,
+      presence: "online",
+      harness: "claude",
+      transport: "pty",
+      capabilities: ["prompt", "observe", "attach"],
+      startedAt: Date.now() - 10_000,
+      remote: false,
+    };
+    const { ui, invoke, fail, terminalOpen, setRoster } = await makeLocalWatchUi({
+      initialMembers: [memberB],
+      initialRuntimes: [runtimeB],
+    });
+    invoke.mockClear();
+
+    const authorityA = { agentId: "a_hugo", sessionId: "s_hugo_old" };
+    const rendered = render(
+      <AgentBrief
+        ui={ui}
+        name="hugo"
+        authority={authorityA}
+        gatewayUrl="http://nexus"
+      />,
+    );
+    try {
+      await act(async () => {});
+      expect(invoke.mock.calls.some(([verb]) => verb === "runtime_watch")).toBe(false);
+
+      fireEvent.click(screen.getByRole("tab", { name: "Details" }));
+      expect(screen.queryByRole("button", { name: "Open terminal" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Kill" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Evict" })).toBeNull();
+      expect(terminalOpen).not.toHaveBeenCalled();
+
+      await dispatchAgentBriefLifecycle({
+        ui,
+        name: "hugo",
+        verb: "kill_agent",
+        authority: authorityA,
+        member: null,
+        capturedGateway: "http://nexus",
+        gatewayUrl: "http://nexus",
+      });
+      await dispatchAgentBriefLifecycle({
+        ui,
+        name: "hugo",
+        verb: "evict_agent",
+        authority: authorityA,
+        member: null,
+        capturedGateway: "http://nexus",
+        gatewayUrl: "http://nexus",
+      });
+      await act(async () => {});
+
+      expect(
+        invoke.mock.calls.some(([verb]) => verb === "kill_agent" || verb === "evict_agent" || verb === "delete_agent"),
+      ).toBe(false);
+      expect(fail).toHaveBeenCalledWith("nexus.kill_agent(hugo)", expect.any(Error));
+      expect(fail).toHaveBeenCalledWith("nexus.evict_agent(hugo)", expect.any(Error));
+
+      // Also verify that when A WAS mounted and then replaced by B, Open terminal disappears and Kill/Evict stay absent + refused.
+      rendered.unmount();
+      const memberA: NexusMember = {
+        agentId: "a_hugo",
+        identity: "nexus-identity-hugo",
+        name: "hugo",
+        sessionId: "s_hugo_old",
+        agent: "claude",
+        role: "builder",
+        presence: "online",
+        currentWork: null,
+      };
+      const runtimeA: NexusRuntime = {
+        agentId: "a_hugo",
+        runtimeId: "s_hugo_old",
+        active: true,
+        presence: "online",
+        harness: "claude",
+        transport: "pty",
+        capabilities: ["prompt", "observe", "attach"],
+        startedAt: Date.now() - 10_000,
+        remote: false,
+      };
+      setRoster([memberA], [runtimeA]);
+      await ui.store.refresh();
+      invoke.mockClear();
+      fail.mockClear();
+      terminalOpen.mockClear();
+
+      const reboundRendered = render(
+        <AgentBrief
+          ui={ui}
+          name="hugo"
+          authority={authorityA}
+          gatewayUrl="http://nexus"
+        />,
+      );
+      try {
+        await act(async () => {});
+        fireEvent.click(screen.getByRole("tab", { name: "Details" }));
+        expect(await screen.findByRole("button", { name: "Open terminal" })).toBeTruthy();
+        expect(screen.queryByRole("button", { name: "Kill" })).toBeNull();
+        expect(screen.queryByRole("button", { name: "Evict" })).toBeNull();
+        expect(invoke.mock.calls.filter(([verb]) => verb === "runtime_watch")).toHaveLength(1);
+        invoke.mockClear();
+
+        // Replace A with B in the roster without unmounting.
+        setRoster([memberB], [runtimeB]);
+        await act(async () => {
+          await ui.store.refresh();
+        });
+        expect(invoke.mock.calls.some(([verb]) => verb === "runtime_watch")).toBe(false);
+        expect(screen.queryByRole("button", { name: "Open terminal" })).toBeNull();
+        expect(screen.queryByRole("button", { name: "Kill" })).toBeNull();
+        expect(screen.queryByRole("button", { name: "Evict" })).toBeNull();
+        expect(terminalOpen).not.toHaveBeenCalled();
+
+        await dispatchAgentBriefLifecycle({
+          ui,
+          name: "hugo",
+          verb: "kill_agent",
+          authority: authorityA,
+          member: memberA,
+          capturedGateway: "http://nexus",
+          gatewayUrl: "http://nexus",
+        });
+        await dispatchAgentBriefLifecycle({
+          ui,
+          name: "hugo",
+          verb: "evict_agent",
+          authority: authorityA,
+          member: memberA,
+          capturedGateway: "http://nexus",
+          gatewayUrl: "http://nexus",
+        });
+        await act(async () => {});
+        expect(
+          invoke.mock.calls.some(([verb]) => verb === "kill_agent" || verb === "evict_agent" || verb === "delete_agent"),
+        ).toBe(false);
+      } finally {
+        reboundRendered.unmount();
+      }
+    } finally {
+      ui.dispose();
+    }
+  });
+
+  it("suppresses and refuses agent-wide Kill/Evict writes on mounted pinned local AgentBrief A when roster retains offline A plus live B", async () => {
+    const now = Date.now();
+    const liveA: NexusMember = {
+      agentId: "a_hugo",
+      identity: "nexus-identity-hugo",
+      name: "hugo",
+      sessionId: "s_hugo_old",
+      agent: "claude",
+      role: "builder",
+      presence: "online",
+      currentWork: null,
+    };
+    const runtimeA: NexusRuntime = {
+      agentId: "a_hugo",
+      runtimeId: "s_hugo_old",
+      active: true,
+      presence: "online",
+      harness: "claude",
+      transport: "pty",
+      capabilities: ["prompt", "observe", "attach"],
+      startedAt: now - 20_000,
+      remote: false,
+    };
+    const { ui, invoke, fail, terminalOpen, setRoster } = await makeLocalWatchUi({
+      initialMembers: [liveA],
+      initialRuntimes: [runtimeA],
+    });
+    const authorityA = { agentId: "a_hugo", sessionId: "s_hugo_old" };
+    const rendered = render(
+      <AgentBrief
+        ui={ui}
+        name="hugo"
+        authority={authorityA}
+        gatewayUrl="http://nexus"
+      />,
+    );
+    try {
+      await act(async () => {});
+      fireEvent.click(screen.getByRole("tab", { name: "Details" }));
+      expect(await screen.findByRole("button", { name: "Open terminal" })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Kill" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Evict" })).toBeNull();
+
+      // Roster now retains offline A alongside relaunched live B sharing agentId a_hugo.
+      const offlineA: NexusMember = { ...liveA, presence: "offline" };
+      const liveB: NexusMember = {
+        agentId: "a_hugo",
+        identity: "nexus-identity-hugo",
+        name: "hugo",
+        sessionId: "s_hugo_new",
+        agent: "claude",
+        role: "builder",
+        presence: "online",
+        currentWork: null,
+      };
+      const runtimeB: NexusRuntime = {
+        agentId: "a_hugo",
+        runtimeId: "s_hugo_new",
+        active: true,
+        presence: "online",
+        harness: "claude",
+        transport: "pty",
+        capabilities: ["prompt", "observe", "attach"],
+        startedAt: now - 5_000,
+        remote: false,
+      };
+      setRoster([offlineA, liveB], [runtimeB]);
+      invoke.mockClear();
+      fail.mockClear();
+      terminalOpen.mockClear();
+
+      await act(async () => {
+        await ui.store.refresh();
+      });
+
+      // memberForAgent still finds retained offline A, but pinned Brief must emit zero agent-wide writes.
+      expect(ui.memberForAgent("hugo", authorityA)?.sessionId).toBe("s_hugo_old");
+      expect(screen.queryByRole("button", { name: "Kill" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Evict" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Open terminal" })).toBeNull();
+      expect(terminalOpen).not.toHaveBeenCalled();
+
+      await dispatchAgentBriefLifecycle({
+        ui,
+        name: "hugo",
+        verb: "kill_agent",
+        authority: authorityA,
+        member: offlineA,
+        capturedGateway: "http://nexus",
+        gatewayUrl: "http://nexus",
+      });
+      await dispatchAgentBriefLifecycle({
+        ui,
+        name: "hugo",
+        verb: "evict_agent",
+        authority: authorityA,
+        member: offlineA,
+        capturedGateway: "http://nexus",
+        gatewayUrl: "http://nexus",
+      });
+      await act(async () => {});
+
+      expect(
+        invoke.mock.calls.some(([verb]) => verb === "kill_agent" || verb === "evict_agent" || verb === "delete_agent"),
+      ).toBe(false);
+      expect(fail).toHaveBeenCalledWith("nexus.kill_agent(hugo)", expect.any(Error));
+      expect(fail).toHaveBeenCalledWith("nexus.evict_agent(hugo)", expect.any(Error));
+    } finally {
+      rendered.unmount();
+      ui.dispose();
+    }
+  });
+
+  it("suppresses and refuses agent-wide Kill/Evict writes on mounted pinned local AgentBrief A under held/stale roster while daemon relaunched B", async () => {
+    const now = Date.now();
+    // Stale roster snapshot still holds A as online even though daemon has already relaunched B.
+    const staleLiveA: NexusMember = {
+      agentId: "a_hugo",
+      identity: "nexus-identity-hugo",
+      name: "hugo",
+      sessionId: "s_hugo_old",
+      agent: "claude",
+      role: "builder",
+      presence: "online",
+      currentWork: null,
+    };
+    const relaunchedRuntimeB: NexusRuntime = {
+      agentId: "a_hugo",
+      runtimeId: "s_hugo_new",
+      active: true,
+      presence: "online",
+      harness: "claude",
+      transport: "pty",
+      capabilities: ["prompt", "observe", "attach"],
+      startedAt: now - 5_000,
+      remote: false,
+    };
+    const { ui, invoke, fail } = await makeLocalWatchUi({
+      initialMembers: [staleLiveA],
+      initialRuntimes: [relaunchedRuntimeB],
+    });
+    invoke.mockClear();
+
+    const authorityA = { agentId: "a_hugo", sessionId: "s_hugo_old" };
+    const rendered = render(
+      <AgentBrief
+        ui={ui}
+        name="hugo"
+        authority={authorityA}
+        gatewayUrl="http://nexus"
+      />,
+    );
+    try {
+      await act(async () => {});
+      fireEvent.click(screen.getByRole("tab", { name: "Details" }));
+
+      expect(ui.memberForAgent("hugo", authorityA)?.presence).toBe("online");
+      expect(screen.queryByRole("button", { name: "Kill" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Evict" })).toBeNull();
+
+      await dispatchAgentBriefLifecycle({
+        ui,
+        name: "hugo",
+        verb: "kill_agent",
+        authority: authorityA,
+        member: staleLiveA,
+        capturedGateway: "http://nexus",
+        gatewayUrl: "http://nexus",
+      });
+      await dispatchAgentBriefLifecycle({
+        ui,
+        name: "hugo",
+        verb: "evict_agent",
+        authority: authorityA,
+        member: staleLiveA,
+        capturedGateway: "http://nexus",
+        gatewayUrl: "http://nexus",
+      });
+      await act(async () => {});
+
+      expect(
+        invoke.mock.calls.some(([verb]) => verb === "kill_agent" || verb === "evict_agent" || verb === "delete_agent"),
+      ).toBe(false);
+      expect(fail).toHaveBeenCalledWith("nexus.kill_agent(hugo)", expect.any(Error));
+      expect(fail).toHaveBeenCalledWith("nexus.evict_agent(hugo)", expect.any(Error));
+    } finally {
+      rendered.unmount();
+      ui.dispose();
+    }
+  });
+});

@@ -71,7 +71,15 @@ import {
   type NexusStreamRow,
   type NexusTranscriptPageMeta,
 } from "./sessionStreamStore";
-import { isHumanMember, isLivePresence, isRemoteMember, remoteNodeOf, type NexusMember } from "./model";
+import {
+  isHumanMember,
+  isLivePresence,
+  isLocalityCompatibleRuntime,
+  isRemoteMember,
+  remoteNodeOf,
+  type NexusMember,
+  type NexusRuntime,
+} from "./model";
 import { clearPeerLinksCache } from "./linksApi";
 import {
   findExactRuntimeForMember,
@@ -1193,6 +1201,7 @@ export class NexusUi {
     this.clearComposerCompactRequests();
     this.composerCompactListeners.clear();
     this.reconcileOfflineRetry();
+    this.store.dispose();
     this.hookRequests.dispose();
     this.agentLifecycle.disposeAll();
     this.unread.dispose();
@@ -6242,18 +6251,18 @@ export class NexusUi {
     authority?: NexusSessionLaneAuthority,
   ): void {
     if (!target) return;
-    const member = this.memberForAgent(target, authority);
-    const { exact, isRemote } = resolveAgentOpenSpec(member, authority);
+    const { target: openTarget, exact, isRemote } =
+      resolveIntentionalAgentOpenTarget(this, target, authority);
     if (!isRemote && exact) {
       this.markDraftTransferForSession(exact);
     }
-    this.openConversation(isRemote ? "dm" : "session", target, exact, {
+    this.openConversation(isRemote ? "dm" : "session", openTarget, exact, {
       moveToRegion: true,
     });
     // Remote peer sessions have no paired remote Session Brief runtime/telemetry
     // surface yet; never auto-open a local-ID Brief alongside a remote pane.
     if (!isRemote && !this.store.getSnapshot().gatewayOffline && !exact?.node) {
-      this.openAgentBrief(target, exact);
+      this.openAgentBrief(openTarget, exact);
     }
   }
 
@@ -6264,12 +6273,12 @@ export class NexusUi {
     authority?: NexusSessionLaneAuthority,
   ): void {
     if (!target) return;
-    const member = this.memberForAgent(target, authority);
-    const { exact, isRemote } = resolveAgentOpenSpec(member, authority);
+    const { target: openTarget, exact, isRemote } =
+      resolveIntentionalAgentOpenTarget(this, target, authority);
     if (!isRemote && exact) {
       this.markDraftTransferForSession(exact);
     }
-    this.openSideChat(isRemote ? "dm" : "session", target, undefined, undefined, {
+    this.openSideChat(isRemote ? "dm" : "session", openTarget, undefined, undefined, {
       authority: exact,
       moveToRegion: true,
     });
@@ -9033,21 +9042,74 @@ export class NexusUi {
     name: string,
     authority?: NexusSessionLaneAuthority,
   ): NexusMember | null {
-    const members = this.store.getSnapshot().members;
+    const snapshot = this.store.getSnapshot();
+    const members = snapshot.members;
     if (authority !== undefined) {
       const exact = normalizeSessionLaneAuthority(authority);
       if (!exact) return null;
+      if (
+        exact.gatewayUrl &&
+        snapshot.status?.gatewayUrl &&
+        snapshot.status.gatewayUrl !== exact.gatewayUrl
+      ) {
+        return null;
+      }
       const expectedNode = exact.node ?? null;
       const matches = members.filter(
         (member) =>
           member.agentId === exact.agentId &&
           member.sessionId === exact.sessionId &&
-          remoteNodeOf(member) === expectedNode,
+          remoteNodeOf(member) === expectedNode &&
+          isRemoteMember(member) === (expectedNode !== null),
       );
-      return matches.length === 1 ? matches[0] : null;
+      return matches.length === 1 ? matches[0]! : null;
     }
     const matches = members.filter((member) => member.name === name);
     return matches.length === 1 ? matches[0] : null;
+  }
+
+  /** Resolve an unambiguous live successor on the same (agentId, locality/node, gateway)
+   * when an explicit authority's exact sessionId is absent or stopped/offline.
+   * For intentional open/navigation surfaces ONLY — exact session lanes, bootstrap,
+   * queue reads, mutations, and pinned briefs must stay on strict `memberForAgent`. */
+  liveSuccessorMemberForAgent(
+    name: string,
+    authority?: NexusSessionLaneAuthority,
+  ): NexusMember | null {
+    if (authority === undefined) {
+      return this.memberForAgent(name);
+    }
+    const snapshot = this.store.getSnapshot();
+    const members = snapshot.members;
+    const runtimes = snapshot.runtimes;
+    const exact = normalizeSessionLaneAuthority(authority);
+    if (!exact) return null;
+    if (
+      exact.gatewayUrl &&
+      snapshot.status?.gatewayUrl &&
+      snapshot.status.gatewayUrl !== exact.gatewayUrl
+    ) {
+      return null;
+    }
+    const exactMatch = this.memberForAgent(name, exact);
+    if (
+      exactMatch &&
+      isLivePresence(exactMatch.presence) &&
+      !isExactMemberRuntimeStopped(exactMatch, runtimes)
+    ) {
+      return null;
+    }
+    const expectedNode = exact.node ?? null;
+    const liveSuccessors = members.filter(
+      (member) =>
+        member.agentId === exact.agentId &&
+        remoteNodeOf(member) === expectedNode &&
+        isRemoteMember(member) === (expectedNode !== null) &&
+        member.sessionId !== exact.sessionId &&
+        isLivePresence(member.presence) &&
+        !isExactMemberRuntimeStopped(member, runtimes),
+    );
+    return liveSuccessors.length === 1 ? liveSuccessors[0]! : null;
   }
 
   sessionForAgent(
@@ -9173,7 +9235,17 @@ export class NexusUi {
     authority?: NexusSessionLaneAuthority,
   ) {
     this.assertGatewayOnline();
+    const exactAuthority =
+      authority === undefined ? null : normalizeSessionLaneAuthority(authority);
     const member = this.memberForAgent(target, authority);
+    if (
+      authority !== undefined &&
+      (!exactAuthority || !member || member.sessionId !== exactAuthority.sessionId)
+    ) {
+      throw new Error(
+        "Session mutation requires a unique captured gateway, agent and runtime session binding",
+      );
+    }
     // The captured source of the lane is both what is validated and what is
     // sent; a lane linked on another Gateway cannot mutate at all.
     if (!this.laneSourceCurrent(authority)) {
@@ -9212,7 +9284,7 @@ export class NexusUi {
       isCurrent: () =>
         this.store.getSnapshot().sourceEpoch === epoch &&
         this.store.getSnapshot().status?.gatewayUrl === gateway &&
-        this.memberForAgent(target, exact) !== null &&
+        this.memberForAgent(target, exact)?.sessionId === sessionId &&
         (authority !== undefined ||
           !this.sessionBindings.get(target) ||
           this.sessionBindings.get(target) === sessionId),
@@ -9498,6 +9570,42 @@ function sessionModelBindingKey(binding: SessionModelBinding): string {
     : JSON.stringify([binding.gateway, binding.agentId, binding.sessionId]);
 }
 
+function resolveIntentionalAgentOpenTarget(
+  ui: NexusUi,
+  target: string,
+  authority?: NexusSessionLaneAuthority,
+): {
+  target: string;
+  exact: NexusSessionLaneAuthority | undefined;
+  isRemote: boolean;
+} {
+  const exactMember = ui.memberForAgent(target, authority);
+  const runtimes = ui.store.getSnapshot().runtimes;
+  const successor =
+    authority !== undefined &&
+    (!exactMember ||
+      !isLivePresence(exactMember.presence) ||
+      isExactMemberRuntimeStopped(exactMember, runtimes)) &&
+    typeof ui.liveSuccessorMemberForAgent === "function"
+      ? ui.liveSuccessorMemberForAgent(target, authority)
+      : null;
+  const member = successor ?? exactMember;
+  const effectiveAuthority =
+    successor && authority
+      ? {
+          ...(authority.gatewayUrl ? { gatewayUrl: authority.gatewayUrl } : {}),
+          agentId: successor.agentId ?? authority.agentId,
+          sessionId: successor.sessionId,
+          ...(remoteNodeOf(successor) ? { node: remoteNodeOf(successor)! } : {}),
+        }
+      : authority;
+  const effectiveTarget = successor?.name ? successor.name : target;
+  return {
+    target: effectiveTarget,
+    ...resolveAgentOpenSpec(member, effectiveAuthority),
+  };
+}
+
 function resolveAgentOpenSpec(
   member: NexusMember | null,
   authority?: NexusSessionLaneAuthority,
@@ -9515,6 +9623,28 @@ function resolveAgentOpenSpec(
           : undefined),
     ) ?? undefined;
   return { exact, isRemote: Boolean(exact?.node || memberNode) };
+}
+
+function isExactMemberRuntimeStopped(
+  member: NexusMember,
+  runtimes: readonly NexusRuntime[] | null | undefined,
+): boolean {
+  if (!runtimes?.length) return false;
+  const agentId = member.agentId?.trim();
+  const sessionId = member.sessionId?.trim();
+  if (!agentId || !sessionId) return false;
+  const runtime = runtimes.find(
+    (row) =>
+      row.agentId === agentId &&
+      row.runtimeId === sessionId &&
+      isLocalityCompatibleRuntime(member, row),
+  );
+  if (!runtime) return false;
+  return (
+    runtime.active === false ||
+    runtime.stoppedAt != null ||
+    runtime.presence === "offline"
+  );
 }
 
 function normalizeSessionLaneAuthority(

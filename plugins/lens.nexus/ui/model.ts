@@ -128,6 +128,25 @@ export function isLocalityCompatibleRuntime(
   return memberIsRemote ? rowNode === memberNode : true;
 }
 
+/** Strict exact-session and exact-locality runtime lookup (never falls back by agentId or name). */
+export function exactSessionRuntimeForMember(
+  member: Pick<NexusMember, "agentId" | "sessionId" | "remote" | "node"> | null | undefined,
+  runtimes: readonly NexusRuntime[] | null | undefined,
+): NexusRuntime | null {
+  if (!member || !runtimes?.length) return null;
+  const agentId = member.agentId?.trim() || null;
+  const sessionId = member.sessionId?.trim() || null;
+  if (!agentId || !sessionId) return null;
+  return (
+    runtimes.find(
+      (row) =>
+        isLocalityCompatibleRuntime(member, row) &&
+        row.agentId === agentId &&
+        row.runtimeId === sessionId,
+    ) ?? null
+  );
+}
+
 export function runtimeForMember(
   member: Pick<NexusMember, "agentId" | "sessionId" | "name" | "remote" | "node"> | null | undefined,
   runtimes: readonly NexusRuntime[] | null | undefined,

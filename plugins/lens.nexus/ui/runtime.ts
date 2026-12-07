@@ -512,11 +512,18 @@ function areTextBodiesOccurrenceCompatible(
   savedBody: string,
   liveText: string,
   liveIncomplete: boolean,
+  hasSharedOccurrence: boolean,
 ): boolean {
   const normSaved = normalizeSettledBody(savedBody);
   const normLive = normalizeSettledBody(liveText);
+  if (normLive.length === 0) {
+    if (normSaved.length === 0) return hasSharedOccurrence;
+    return hasSharedOccurrence && liveIncomplete;
+  }
+  if (normSaved.length === 0) {
+    return hasSharedOccurrence;
+  }
   if (normSaved === normLive) return true;
-  if (normLive.length === 0) return liveIncomplete;
   return normSaved.startsWith(normLive) || normLive.startsWith(normSaved);
 }
 
@@ -4711,6 +4718,11 @@ export class NexusUi {
       const liveIndices = liveIndicesByAnchor.get(anchor);
       if (!savedEntries?.length || !liveIndices?.length) return undefined;
       const liveOcc = nonEmptyIdentity(liveRow.occurrenceId);
+      const hasSharedOccurrence = (entry: SavedAnchorEntry): boolean =>
+        !entry.occurrenceConflict &&
+        entry.occurrenceId !== null &&
+        liveOcc !== null &&
+        entry.occurrenceId === liveOcc;
       const occurrenceMatches = (entry: SavedAnchorEntry): boolean => {
         if (entry.occurrenceConflict) return false;
         if (entry.hasExplicitOccurrence && entry.occurrenceId !== liveOcc) return false;
@@ -4725,6 +4737,7 @@ export class NexusUi {
           entry.row.body,
           liveRow.text,
           isLiveRowIncomplete(liveRow),
+          hasSharedOccurrence(entry),
         );
       };
       if (savedEntries.length === 1 && liveIndices.length === 1) {

@@ -2757,3 +2757,210 @@ it("T-1082 v6: mixed merge retains both rows when an open live row reuses a save
     "Brand new streaming answer B",
   ]);
 });
+
+it("T-1082 v7: mixed merge preserves distinct rows for legacy saved A and empty/whitespace open B with recycled producer ID until B receives its own bytes", async () => {
+  const cases = [
+    { name: "unstamped empty", liveText: "", liveOcc: undefined as string | undefined },
+    { name: "fresh-occurrence empty", liveText: "", liveOcc: "occ-fresh-empty-b" },
+    { name: "unstamped whitespace", liveText: "   \n", liveOcc: undefined as string | undefined },
+    { name: "fresh-occurrence whitespace", liveText: "   \n", liveOcc: "occ-fresh-ws-b" },
+  ];
+
+  for (const [idx, variant] of cases.entries()) {
+    const { ui } = setupCustom({ memberAgent: "codex" });
+    await ui.store.refresh();
+    const key = ui.sessionLaneKey("trisha", authority);
+    const producerId = `prod-legacy-recycled-${idx}`;
+    const savedBodyA = `Legacy saved reply A (${variant.name})\n- bullet 1`;
+    const saved = [
+      savedHookEvent(1, { kind: "text", data: { itemId: producerId, text: savedBodyA } }, 10),
+      savedHookEvent(2, { kind: "turn_end", data: { reason: "completed" } }, 11),
+    ];
+    const openLiveB = {
+      id: `live-open-b-${idx}`,
+      ...(variant.liveOcc ? { occurrenceId: variant.liveOcc } : {}),
+      messageId: producerId,
+      role: "agent",
+      when: 20,
+      text: variant.liveText,
+      settled: false,
+      sourceSeq: 20,
+    };
+    ui.sessionStream.seed(key, [...saved, openLiveB] as never, false, 0, {
+      canonicalRowIds: saved.map((row) => row.id),
+      canonicalContent: saved as never,
+      liveRowIds: [openLiveB.id],
+      hasBefore: false,
+      hasAfter: false,
+      beforeCursor: null,
+      headRootId: `file-empty-open-${idx}`,
+      headRevision: 2,
+    });
+
+    const rowsOpen = ui.sessionConversationRows("trisha", "Earl", authority);
+    const savedAOpen = rowsOpen.find((row) => row.body === savedBodyA);
+    const liveBOpen = rowsOpen.find((row) => row.messageId === producerId);
+
+    expect(savedAOpen).toBeDefined();
+    expect(savedAOpen?.recordedTurnEnded).toBe(true);
+    expect(savedAOpen?.messageId).toBeNull();
+    expect(savedAOpen?.projection).toBeUndefined();
+    expect(savedAOpen?.markdownSettled).toBeUndefined();
+
+    expect(liveBOpen).toBeDefined();
+    expect(liveBOpen?.key).not.toBe(savedAOpen?.key);
+    expect(liveBOpen?.body).toBe(variant.liveText);
+    expect(liveBOpen?.projection).toBe("live-aggregate");
+    expect(liveBOpen?.recordedTurnEnded).toBeUndefined();
+    expect(liveBOpen?.markdownSettled).toBeUndefined();
+
+    const openContract = buildNexusChatContract({
+      chatPlane: createChatPlaneContract(),
+      mode: "session",
+      target: "trisha",
+      operatorName: "Earl",
+      inFlight: false,
+      onSubmit: async () => undefined,
+      rows: rowsOpen,
+    });
+    const openLiveMsg = openContract.core.transcript.messages.find((msg) => msg.id === liveBOpen!.key);
+    expect(openLiveMsg?.content).toBe(variant.liveText);
+    expect(openLiveMsg?.metadata?.markdownSettled).toBeUndefined();
+    expect(openLiveMsg?.metadata?.nexusSession).toBeUndefined();
+    expect(openContract.core.transcript.messages.map((msg) => msg.content)).toEqual([
+      savedBodyA,
+      variant.liveText,
+    ]);
+
+    const liveRowKey = variant.liveOcc ?? producerId;
+    const deltaB = "B's first different streaming bytes";
+    ui.sessionStream.apply({
+      session: "trisha",
+      laneKey: key,
+      op: "append_text",
+      rowId: liveRowKey,
+      delta: deltaB,
+      sourceSeq: 21,
+    });
+
+    const rowsAfterDelta = ui.sessionConversationRows("trisha", "Earl", authority);
+    const savedAAfter = rowsAfterDelta.find((row) => row.body === savedBodyA);
+    const expectedBodyB = `${variant.liveText}${deltaB}`;
+    const liveBAfter = rowsAfterDelta.find((row) => row.messageId === producerId);
+
+    expect(savedAAfter).toBeDefined();
+    expect(savedAAfter?.recordedTurnEnded).toBe(true);
+    expect(savedAAfter?.messageId).toBeNull();
+
+    expect(liveBAfter).toBeDefined();
+    expect(liveBAfter?.body).toBe(expectedBodyB);
+    expect(liveBAfter?.recordedTurnEnded).toBeUndefined();
+    expect(liveBAfter?.markdownSettled).toBeUndefined();
+    expect(rowsAfterDelta.map((row) => row.body)).toEqual([savedBodyA, expectedBodyB]);
+  }
+});
+
+it("T-1082 v7: positive establishment proof anchors shared-occurrence empty open row and legacy compatible prefix, and blocks empty saved body false match", async () => {
+  const { ui } = setupCustom({ memberAgent: "codex" });
+  await ui.store.refresh();
+  const key = ui.sessionLaneKey("trisha", authority);
+
+  const sharedOccEmptyOpen = {
+    id: "occ-shared-empty",
+    occurrenceId: "occ-shared-empty",
+    messageId: "prod-shared-empty",
+    role: "agent",
+    when: 10,
+    text: "",
+    settled: false,
+    sourceSeq: 10,
+  };
+  const legacyPrefixOpen = {
+    id: "live-legacy-prefix",
+    messageId: "prod-legacy-prefix",
+    role: "agent",
+    when: 20,
+    text: "Legacy prefix",
+    settled: false,
+    sourceSeq: 11,
+  };
+  const liveUnrelatedAfterEmptySaved = {
+    id: "live-nonempty-unrelated",
+    messageId: "prod-empty-saved",
+    role: "agent",
+    when: 30,
+    text: "Distinct live reply",
+    settled: false,
+    sourceSeq: 12,
+  };
+
+  const saved = [
+    savedHookEvent(
+      1,
+      { kind: "text", data: { itemId: "prod-shared-empty", occurrenceId: "occ-shared-empty", text: "Shared occurrence full body" } },
+      10,
+    ),
+    savedHookEvent(2, { kind: "turn_end", data: { reason: "completed" } }, 11),
+    savedHookEvent(
+      3,
+      { kind: "text", data: { itemId: "prod-legacy-prefix", text: "Legacy prefix and full continuation" } },
+      20,
+    ),
+    savedHookEvent(4, { kind: "turn_end", data: { reason: "completed" } }, 21),
+    savedHookEvent(
+      5,
+      { kind: "text", data: { itemId: "prod-empty-saved", text: "" } },
+      25,
+    ),
+    savedHookEvent(6, { kind: "turn_end", data: { reason: "completed" } }, 26),
+  ];
+
+  ui.sessionStream.seed(
+    key,
+    [...saved, sharedOccEmptyOpen, legacyPrefixOpen, liveUnrelatedAfterEmptySaved] as never,
+    false,
+    0,
+    {
+      canonicalRowIds: saved.map((row) => row.id),
+      canonicalContent: saved as never,
+      liveRowIds: [sharedOccEmptyOpen.id, legacyPrefixOpen.id, liveUnrelatedAfterEmptySaved.id],
+      hasBefore: false,
+      hasAfter: false,
+      beforeCursor: null,
+      headRootId: "file-positive-proof",
+      headRevision: 6,
+    },
+  );
+
+  const rows = ui.sessionConversationRows("trisha", "Earl", authority);
+
+  // 1) Shared occurrenceId empty open row anchors cleanly into one row.
+  const sharedMatches = rows.filter((row) => row.messageId === "prod-shared-empty");
+  expect(sharedMatches).toHaveLength(1);
+  expect(sharedMatches[0]).toMatchObject({
+    body: "Shared occurrence full body",
+    messageId: "prod-shared-empty",
+    projection: "live-aggregate",
+    recordedTurnEnded: true,
+  });
+
+  // 2) Legacy unstamped live row anchors once compatible non-empty prefix is established.
+  const legacyMatches = rows.filter((row) => row.messageId === "prod-legacy-prefix");
+  expect(legacyMatches).toHaveLength(1);
+  expect(legacyMatches[0]).toMatchObject({
+    body: "Legacy prefix and full continuation",
+    messageId: "prod-legacy-prefix",
+    projection: "live-aggregate",
+    recordedTurnEnded: true,
+  });
+
+  // 3) Empty saved body + non-empty live row without shared occurrenceId stays distinct (no normLive.startsWith("") merge).
+  const emptySavedRow = rows.find((row) => row.body === "" && row.messageId === null);
+  const distinctLiveRow = rows.find((row) => row.body === "Distinct live reply");
+  expect(emptySavedRow).toBeDefined();
+  expect(emptySavedRow?.recordedTurnEnded).toBe(true);
+  expect(distinctLiveRow).toBeDefined();
+  expect(distinctLiveRow?.messageId).toBe("prod-empty-saved");
+  expect(distinctLiveRow?.projection).toBe("live-aggregate");
+  expect(distinctLiveRow?.recordedTurnEnded).toBeUndefined();
+});

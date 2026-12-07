@@ -1048,15 +1048,19 @@ test("T-1088 r3 P2: ordinary terminals stay on node-pty and operator drawer hard
   assert.equal(ordinaryWriteFdCalls, 0);
   assert.deepEqual(ordinary.factory.spawns[0].writes, ["ls\n", "pwd\n"]);
 
-  // 2. Operator drawer hard write error: Run fails closed (control closed, busy with zero RUN),
-  //    while subsequent user typing falls back to node-pty instead of being silently dropped forever.
+  // 2. Operator drawer hard write error:
+  //    - Drop ONLY the attempted failing write ("first", uncertain) — never replay it.
+  //    - Preserve provably unattempted writes queued behind it ("second", "third") in FIFO order.
+  //    - Close Run permanently (busy, zero RUN bytes).
+  //    - Deliver subsequent interactive typing ("fourth\n") in FIFO order via node-pty.
   let drawerWriteFdCalls = 0;
+  let failPendingWrite = null;
   const drawer = runIpc({
     realControl: true,
     system: {
       writeFd: (_fd, _buf, _off, _len, _pos, cb) => {
         drawerWriteFdCalls += 1;
-        setImmediate(() => cb(Object.assign(new Error("EIO"), { code: "EIO" }), 0));
+        failPendingWrite = () => cb(Object.assign(new Error("EIO"), { code: "EIO" }), 0);
       },
     },
   });
@@ -1082,15 +1086,24 @@ test("T-1088 r3 P2: ordinary terminals stay on node-pty and operator drawer hard
   shell.write("READY\t1\t" + Buffer.from(home).toString("base64") + "\n");
   await new Promise((resolve) => setTimeout(resolve, 15));
 
+  // Queue "second" and "third" behind in-flight "first" before "first" fails.
   drawer.call(inputTerminal, drwEvent, drwAttach, "first");
-  await new Promise((resolve) => setTimeout(resolve, 15));
+  drawer.call(inputTerminal, drwEvent, drwAttach, "second");
+  drawer.call(inputTerminal, drwEvent, drwAttach, "third");
   assert.equal(drawerWriteFdCalls, 1);
+  assert.deepEqual(spawn.writes, []);
+
+  // Trigger hard EIO on the attempted head write ("first").
+  failPendingWrite();
+  assert.equal(drawerWriteFdCalls, 1);
+  // Uncertain "first" is NOT replayed; provably unattempted "second" and "third" are preserved in order.
+  assert.deepEqual(spawn.writes, ["second", "third"]);
   // Run stays permanently closed on this drawer with zero RUN bytes sent.
   assert.deepEqual(await drawer.call(runBlock, drwEvent, { ...runRequest, attachId: drwAttach }), { status: "busy" });
   assert.deepEqual(received, []);
-  // Subsequent interactive typing recovers via node-pty rather than disappearing silently.
-  drawer.call(inputTerminal, drwEvent, drwAttach, "second\n");
-  assert.deepEqual(spawn.writes, ["second\n"]);
+  // Subsequent interactive typing continues in FIFO order via node-pty.
+  drawer.call(inputTerminal, drwEvent, drwAttach, "fourth\n");
+  assert.deepEqual(spawn.writes, ["second", "third", "fourth\n"]);
   assert.equal(drawerWriteFdCalls, 1);
 });
 

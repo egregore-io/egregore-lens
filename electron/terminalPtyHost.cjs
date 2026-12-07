@@ -326,10 +326,23 @@ function createPtyWriter(pty, system, { trackPendingWrites = false, onWriteError
     };
   }
   const queue = [];
+  const fallbackQueue = [];
   let writing = false;
+  let drainingFallback = false;
   let retryImmediate = null;
   let disposed = false;
   let writeFailed = false;
+  function flushFallback() {
+    if (drainingFallback) return;
+    drainingFallback = true;
+    try {
+      while (!disposed && fallbackQueue.length > 0) {
+        pty.write(fallbackQueue.shift());
+      }
+    } finally {
+      drainingFallback = false;
+    }
+  }
   function pump() {
     retryImmediate = null;
     if (disposed || writeFailed || writing || queue.length === 0) return;
@@ -339,6 +352,7 @@ function createPtyWriter(pty, system, { trackPendingWrites = false, onWriteError
       writing = false;
       if (disposed) {
         queue.length = 0;
+        fallbackQueue.length = 0;
         return;
       }
       if (err) {
@@ -348,8 +362,14 @@ function createPtyWriter(pty, system, { trackPendingWrites = false, onWriteError
           return;
         }
         writeFailed = true;
+        // Drop only the attempted head task (queue[0]) whose delivery state is uncertain:
+        // never replay uncertain bytes. Preserve every provably unattempted write queued
+        // behind it by handing them off to node-pty in FIFO order after closing Run.
+        const unattempted = queue.splice(1);
         queue.length = 0;
+        for (const pendingTask of unattempted) fallbackQueue.push(pendingTask.data);
         if (typeof onWriteError === "function") onWriteError(err);
+        flushFallback();
         return;
       }
       if (!written || written <= 0) {
@@ -367,13 +387,14 @@ function createPtyWriter(pty, system, { trackPendingWrites = false, onWriteError
       if (disposed || !data) return;
       if (writeFailed) {
         // After a hard direct-fd error, Run stays closed (writeFailed + control.close),
-        // while subsequent interactive typing falls back to node-pty rather than dropping silently.
-        pty.write(data);
+        // while subsequent interactive typing falls back to node-pty in FIFO order.
+        fallbackQueue.push(data);
+        flushFallback();
         return;
       }
       const buffer = Buffer.isBuffer(data) ? data : Buffer.from(String(data), "utf8");
       if (buffer.byteLength === 0) return;
-      queue.push({ buffer, offset: 0 });
+      queue.push({ data, buffer, offset: 0 });
       pump();
     },
     hasPendingWrites() {
@@ -386,6 +407,7 @@ function createPtyWriter(pty, system, { trackPendingWrites = false, onWriteError
         retryImmediate = null;
       }
       queue.length = 0;
+      fallbackQueue.length = 0;
     },
   };
 }

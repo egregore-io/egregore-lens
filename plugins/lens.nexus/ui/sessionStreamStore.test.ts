@@ -4532,5 +4532,179 @@ describe("T-937 fast Stop turnActive settlement", () => {
     expect(acc.mergedContinuationIds?.length).toBe(64);
     expect(acc.mergedContinuationIds?.[0]).toBe(`${occA}:cont:boot-A:7`);
     expect(acc.mergedContinuationIds?.[63]).toBe(`${occA}:cont:boot-A:70`);
+    expect(acc.continuationRecords?.length).toBe(64);
+  });
+
+  it("folds per-record continuation set-union across partial overlaps, re-seeds in both directions, and origin re-folds", () => {
+    const occA = "nexus-occurrence:v1:set-union-fold";
+    const c14Row: NexusStreamRow = {
+      id: `${occA}:cont:boot-A:14`,
+      occurrenceId: occA,
+      messageId: null,
+      streamEventId: "14",
+      sourceSeq: "14",
+      role: "tool",
+      when: 2000,
+      text: "",
+      toolArgsMode: "append",
+      toolResultMode: "append",
+      tool: {
+        id: "call-union",
+        name: "Bash",
+        status: "running",
+        args: ',"mid":1',
+        result: "-mid",
+      },
+    };
+    const c15Row: NexusStreamRow = {
+      id: `${occA}:cont:boot-A:15`,
+      occurrenceId: occA,
+      messageId: null,
+      streamEventId: "15",
+      sourceSeq: "15",
+      role: "tool",
+      when: 3000,
+      text: "",
+      toolArgsMode: "append",
+      toolResultMode: "append",
+      tool: {
+        id: "call-union",
+        name: "Bash",
+        status: "running",
+        args: ',"end":2',
+        result: "-end",
+      },
+    };
+    const c16Row: NexusStreamRow = {
+      id: `${occA}:cont:boot-A:16`,
+      occurrenceId: occA,
+      messageId: null,
+      streamEventId: "16",
+      sourceSeq: "16",
+      role: "tool",
+      when: 4000,
+      text: "",
+      toolArgsMode: "replace",
+      toolResultMode: "append",
+      tool: {
+        id: "call-union",
+        name: "Bash",
+        status: "done",
+        args: '{"replaced":true}',
+        result: "-tail",
+      },
+    };
+    const originRow: NexusStreamRow = {
+      id: occA,
+      occurrenceId: occA,
+      messageId: null,
+      streamEventId: "10",
+      sourceSeq: "12",
+      role: "tool",
+      when: 1000,
+      text: "",
+      tool: {
+        id: "call-union",
+        name: "Bash",
+        status: "unknown",
+        args: '{"start":0',
+        result: "prefix",
+      },
+    };
+
+    const agg1415 = mergeToolOccurrenceRows(c14Row, c15Row);
+    expect(agg1415.id).toBe(`${occA}:cont:boot-A:15`);
+    expect(agg1415.tool?.result).toBe("-mid-end");
+    expect(agg1415.tool?.args).toBe(',"mid":1,"end":2');
+
+    // Direction 1: Seed singleton C15, then re-seed same ledger with aggregate {C14, C15} (rep ID C15).
+    const store1 = new NexusSessionStreamStore();
+    const meta15 = {
+      hasBefore: true,
+      hasAfter: false,
+      beforeCursor: { rowId: "node:turn-3", seq: 2 },
+      afterCursor: { rowId: "node:turn-3", seq: 2 },
+      headRootId: "pact-root-union",
+      headRevision: 3,
+      canonicalRowIds: [occA],
+      canonicalContent: [c15Row],
+    };
+    const meta1415 = {
+      ...meta15,
+      canonicalContent: [agg1415],
+    };
+    store1.seed("otto", [c15Row], false, 0, meta15, true);
+    store1.seed("otto", [agg1415], false, store1.getSnapshot("otto").revision, meta1415, false);
+    const dir1Row = store1.getSnapshot("otto").rows.get(occA);
+    expect(dir1Row?.id).toBe(`${occA}:cont:boot-A:15`);
+    expect(dir1Row?.tool?.result).toBe("-mid-end");
+    expect(dir1Row?.tool?.args).toBe(',"mid":1,"end":2');
+
+    // Direction 2: Seed aggregate {C14, C15}, then re-seed with singleton C15 (no double-append).
+    const store2 = new NexusSessionStreamStore();
+    store2.seed("otto", [agg1415], false, 0, meta1415, true);
+    store2.seed("otto", [c15Row], false, store2.getSnapshot("otto").revision, meta15, false);
+    const dir2Row = store2.getSnapshot("otto").rows.get(occA);
+    expect(dir2Row?.id).toBe(`${occA}:cont:boot-A:15`);
+    expect(dir2Row?.tool?.result).toBe("-mid-end");
+    expect(dir2Row?.tool?.args).toBe(',"mid":1,"end":2');
+
+    // Partial overlap in BOTH directions (including mixed append/replace ops): {C14,C15} <-> {C15,C16}.
+    const agg1516 = mergeToolOccurrenceRows(c15Row, c16Row);
+    const unionAB = mergeToolOccurrenceRows(agg1415, agg1516);
+    const unionBA = mergeToolOccurrenceRows(agg1516, agg1415);
+    for (const u of [unionAB, unionBA]) {
+      expect(u.id).toBe(`${occA}:cont:boot-A:16`);
+      expect(u.tool?.result).toBe("-mid-end-tail");
+      expect(u.tool?.args).toBe('{"replaced":true}');
+      expect(u.toolArgsMode).toBe("replace");
+      expect(u.toolResultMode).toBe("append");
+      expect(u.mergedContinuationIds).toEqual([
+        `${occA}:cont:boot-A:14`,
+        `${occA}:cont:boot-A:15`,
+        `${occA}:cont:boot-A:16`,
+      ]);
+    }
+
+    // Held refresh/seed in both directions with {C15, C16} (seq 16) <-> {C14, C15} (seq 15), then prepend origin.
+    const meta1516 = { ...meta15, canonicalContent: [agg1516] };
+    store1.seed("otto", [agg1516], false, store1.getSnapshot("otto").revision, meta1516, false);
+    expect(store1.getSnapshot("otto").rows.get(occA)?.tool?.result).toBe("-mid-end-tail");
+    const storeReverse = new NexusSessionStreamStore();
+    storeReverse.seed("otto", [agg1516], false, 0, meta1516, true);
+    storeReverse.seed("otto", [agg1415], false, storeReverse.getSnapshot("otto").revision, meta1415, false);
+    expect(storeReverse.getSnapshot("otto").rows.get(occA)?.tool?.result).toBe("-mid-end-tail");
+    expect(storeReverse.getSnapshot("otto").rows.get(occA)?.tool?.args).toBe('{"replaced":true}');
+
+    const originMeta = {
+      hasBefore: false,
+      hasAfter: true,
+      beforeCursor: null,
+      afterCursor: { rowId: "node:turn-1", seq: 0 },
+      headRootId: "pact-root-union",
+      headRevision: 3,
+      canonicalRowIds: [occA],
+      canonicalContent: [originRow],
+    };
+    expect(storeReverse.prependPage("otto", [originRow], originMeta)).toBe(true);
+    const withOrigin = storeReverse.getSnapshot("otto").rows.get(occA);
+    expect(withOrigin?.id).toBe(occA);
+    expect(withOrigin?.tool?.result).toBe("prefix-mid-end-tail");
+    expect(withOrigin?.tool?.args).toBe('{"replaced":true}');
+
+    // Origin + {C15}, then later re-seed with {C14, C15} -> re-folds origin + C14 + C15 cleanly!
+    const storeOriginRefold = new NexusSessionStreamStore();
+    const originPlus15 = mergeToolOccurrenceRows(originRow, c15Row);
+    expect(originPlus15.tool?.result).toBe("prefix-end");
+    storeOriginRefold.seed("otto", [originPlus15], false, 0, originMeta, true);
+    storeOriginRefold.seed("otto", [agg1415], false, storeOriginRefold.getSnapshot("otto").revision, meta1415, false);
+    const refolded = storeOriginRefold.getSnapshot("otto").rows.get(occA);
+    expect(refolded?.id).toBe(occA);
+    expect(refolded?.tool?.result).toBe("prefix-mid-end");
+    expect(refolded?.tool?.args).toBe('{"start":0,"mid":1,"end":2');
+    expect(refolded?.mergedContinuationIds).toEqual([
+      `${occA}:cont:boot-A:14`,
+      `${occA}:cont:boot-A:15`,
+    ]);
   });
 });

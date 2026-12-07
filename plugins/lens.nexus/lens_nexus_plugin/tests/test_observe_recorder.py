@@ -2394,3 +2394,81 @@ def test_same_turn_carried_a_and_fresh_b_with_reused_tool_call_id_pair_strictly_
     assert combined_cont["tool"]["result"] == "-mid-end"
     assert _merge_projected_tool_rows(combined_cont, c14_row)["tool"]["result"] == "-mid-end"
     assert _merge_projected_tool_rows(combined_cont, c15_row)["tool"]["result"] == "-mid-end"
+
+    # Per-record continuation set-union fold:
+    # Direction 1: singleton C15 merged with {C14, C15} (rep ID C15) does NOT drop C14.
+    dir1 = _merge_projected_tool_rows(c15_row, combined_cont)
+    assert dir1["id"] == f"{occ_a}:cont:boot-A:15"
+    assert dir1["tool"]["result"] == "-mid-end"
+    # Direction 2: {C14, C15} merged with singleton C15 does NOT double-append C15.
+    dir2 = _merge_projected_tool_rows(combined_cont, c15_row)
+    assert dir2["id"] == f"{occ_a}:cont:boot-A:15"
+    assert dir2["tool"]["result"] == "-mid-end"
+
+    # Partial overlap in BOTH directions with mixed append/replace ops + origin re-fold.
+    c14_ops = {
+        **c14_row,
+        "toolArgsMode": "append",
+        "tool": {**c14_row["tool"], "args": ',"mid":1'},
+    }
+    c15_ops = {
+        **c15_row,
+        "toolArgsMode": "append",
+        "tool": {**c15_row["tool"], "args": ',"end":2'},
+    }
+    c16_ops = {
+        "id": f"{occ_a}:cont:boot-A:16",
+        "occurrenceId": occ_a,
+        "streamEventId": "16",
+        "sourceSeq": "16",
+        "role": "tool",
+        "when": 4000,
+        "text": "",
+        "toolArgsMode": "replace",
+        "toolResultMode": "append",
+        "tool": {"id": "call_1", "name": "Edit", "status": "done", "args": '{"replaced":true}', "result": "-tail"},
+    }
+    origin_ops = {
+        "id": occ_a,
+        "occurrenceId": occ_a,
+        "streamEventId": "10",
+        "sourceSeq": "12",
+        "role": "tool",
+        "when": 1000,
+        "text": "",
+        "tool": {"id": "call_1", "name": "Edit", "status": "unknown", "args": '{"start":0', "result": "prefix"},
+    }
+    agg_14_15 = _merge_projected_tool_rows(c14_ops, c15_ops)
+    agg_15_16 = _merge_projected_tool_rows(c15_ops, c16_ops)
+    for union in (
+        _merge_projected_tool_rows(agg_14_15, agg_15_16),
+        _merge_projected_tool_rows(agg_15_16, agg_14_15),
+    ):
+        assert union["id"] == f"{occ_a}:cont:boot-A:16"
+        assert union["tool"]["result"] == "-mid-end-tail"
+        assert union["tool"]["args"] == '{"replaced":true}'
+        assert union["toolArgsMode"] == "replace"
+        assert union["toolResultMode"] == "append"
+        assert union["mergedContinuationIds"] == [
+            f"{occ_a}:cont:boot-A:14",
+            f"{occ_a}:cont:boot-A:15",
+            f"{occ_a}:cont:boot-A:16",
+        ]
+        with_origin = _merge_projected_tool_rows(origin_ops, union)
+        assert with_origin["id"] == occ_a
+        assert with_origin["tool"]["result"] == "prefix-mid-end-tail"
+        assert with_origin["tool"]["args"] == '{"replaced":true}'
+        assert "toolArgsMode" not in with_origin
+        assert "toolResultMode" not in with_origin
+
+    # Origin + {C15}, then later merged with {C14, C15} -> re-folds origin + C14 + C15 cleanly.
+    origin_plus_15 = _merge_projected_tool_rows(origin_ops, c15_ops)
+    assert origin_plus_15["tool"]["result"] == "prefix-end"
+    refolded = _merge_projected_tool_rows(origin_plus_15, agg_14_15)
+    assert refolded["id"] == occ_a
+    assert refolded["tool"]["result"] == "prefix-mid-end"
+    assert refolded["tool"]["args"] == '{"start":0,"mid":1,"end":2'
+    assert refolded["mergedContinuationIds"] == [
+        f"{occ_a}:cont:boot-A:14",
+        f"{occ_a}:cont:boot-A:15",
+    ]

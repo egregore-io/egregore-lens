@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import re
 from contextlib import contextmanager
+from functools import cmp_to_key
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
@@ -234,156 +235,470 @@ def _is_continuation_after(a: dict[str, Any], b: dict[str, Any]) -> bool:
     return _is_source_newer(a.get("sourceSeq"), b.get("sourceSeq"))
 
 
-def _merge_projected_tool_rows(
+def _is_continuation_tool_row(row: dict[str, Any]) -> bool:
+    row_id = row.get("id")
+    return isinstance(row_id, str) and ":cont:" in row_id
+
+
+def _origin_base_from_row(row: dict[str, Any]) -> dict[str, Any]:
+    tool = row["tool"]
+    base: dict[str, Any] = {
+        "id": str(row.get("id") or ""),
+        "name": str(tool.get("name") or ""),
+        "args": str(tool.get("args") or ""),
+        "result": str(tool.get("result") or ""),
+        "status": str(tool.get("status") or "unknown"),
+        "when": row.get("when") or 0,
+    }
+    if "streamEventId" in row:
+        base["streamEventId"] = row.get("streamEventId")
+    if "sourceSeq" in row:
+        base["sourceSeq"] = row.get("sourceSeq")
+    if "settled" in row:
+        base["settled"] = row.get("settled")
+    if "recordingGap" in row:
+        base["recordingGap"] = row.get("recordingGap")
+    if tool.get("id"):
+        base["toolId"] = str(tool["id"])
+    return base
+
+
+def _cont_record_from_row(row: dict[str, Any]) -> dict[str, Any]:
+    tool = row["tool"]
+    rec: dict[str, Any] = {
+        "id": str(row.get("id") or ""),
+        "args": str(tool.get("args") or ""),
+        "argsMode": str(row.get("toolArgsMode") or "none"),
+        "result": str(tool.get("result") or ""),
+        "resultMode": str(row.get("toolResultMode") or "none"),
+        "status": str(tool.get("status") or "unknown"),
+        "name": str(tool.get("name") or ""),
+        "when": row.get("when") or 0,
+    }
+    if "streamEventId" in row:
+        rec["streamEventId"] = row.get("streamEventId")
+    if "sourceSeq" in row:
+        rec["sourceSeq"] = row.get("sourceSeq")
+    if "settled" in row:
+        rec["settled"] = row.get("settled")
+    if "recordingGap" in row:
+        rec["recordingGap"] = row.get("recordingGap")
+    if tool.get("id"):
+        rec["toolId"] = str(tool["id"])
+    return rec
+
+
+def _extract_origin_base(row: dict[str, Any]) -> dict[str, Any] | None:
+    origin_base = row.get("originBase")
+    if isinstance(origin_base, dict):
+        return origin_base
+    if not _is_continuation_tool_row(row):
+        return _origin_base_from_row(row)
+    return None
+
+
+def _extract_continuation_records(row: dict[str, Any]) -> list[dict[str, Any]]:
+    records = row.get("continuationRecords")
+    if isinstance(records, list) and len(records) > 0:
+        return [r for r in records if isinstance(r, dict) and isinstance(r.get("id"), str) and r.get("id")]
+    if _is_continuation_tool_row(row):
+        return [_cont_record_from_row(row)]
+    return []
+
+
+def _compare_continuation_records(a: dict[str, Any], b: dict[str, Any]) -> int:
+    a_id = str(a.get("id") or "")
+    b_id = str(b.get("id") or "")
+    a_key = _continuation_cursor_seq(a_id)
+    b_key = _continuation_cursor_seq(b_id)
+    if a_key is not None and b_key is not None and a_key[0] == b_key[0]:
+        if a_key[1] != b_key[1]:
+            return -1 if a_key[1] < b_key[1] else 1
+    if _is_source_newer(a.get("sourceSeq"), b.get("sourceSeq")):
+        return 1
+    if _is_source_newer(b.get("sourceSeq"), a.get("sourceSeq")):
+        return -1
+    a_when = a.get("when") or 0
+    b_when = b.get("when") or 0
+    if a_when > 0 and b_when > 0 and a_when != b_when:
+        return -1 if a_when < b_when else 1
+    if a_key is not None and b_key is not None:
+        if a_key[0] != b_key[0]:
+            return -1 if a_key[0] < b_key[0] else 1
+        if a_key[1] != b_key[1]:
+            return -1 if a_key[1] < b_key[1] else 1
+    return -1 if a_id < b_id else (1 if a_id > b_id else 0)
+
+
+def _merge_origin_bases(
     earlier: dict[str, Any], later: dict[str, Any]
 ) -> dict[str, Any]:
-    """Merge a carried tool continuation onto its original projected row."""
-    earlier_id = str(earlier.get("id") or "")
-    later_id = str(later.get("id") or "")
-    earlier_is_cont = ":cont:" in earlier_id
-    later_is_cont = ":cont:" in later_id
-    orig, cont = (later, earlier) if (earlier_is_cont and not later_is_cont) else (earlier, later)
-    if earlier_is_cont and later_is_cont and _is_continuation_after(orig, cont):
-        orig, cont = cont, orig
-    orig_id = str(orig.get("id") or "")
-    cont_id = str(cont.get("id") or "")
-    orig_is_cont = ":cont:" in orig_id
-    cont_is_cont = ":cont:" in cont_id
-    if orig_is_cont and cont_is_cont:
-        orig_ids = {
-            x for x in [orig_id, *(orig.get("mergedContinuationIds") or [])]
-            if isinstance(x, str) and x
-        }
-        if cont_id and cont_id in orig_ids:
-            return orig
-        cont_ids = {
-            x for x in [cont_id, *(cont.get("mergedContinuationIds") or [])]
-            if isinstance(x, str) and x
-        }
-        if orig_id and orig_id in cont_ids:
-            return cont
-    elif cont_is_cont and cont_id and cont_id in (orig.get("mergedContinuationIds") or []):
-        return orig
-    orig_tool = orig["tool"]
-    cont_tool = cont["tool"]
-    orig_name = str(orig_tool.get("name") or "")
-    cont_name = str(cont_tool.get("name") or "")
+    earlier_name = str(earlier.get("name") or "")
+    later_name = str(later.get("name") or "")
     merged_name = (
-        orig_name
-        if (orig_name and orig_name != "tool")
-        else (cont_name or orig_name or "tool")
+        earlier_name
+        if (earlier_name and earlier_name != "tool")
+        else (later_name or earlier_name or "tool")
     )
-    orig_args = orig_tool.get("args") or ""
-    cont_args = cont_tool.get("args") or ""
-    orig_args_mode = str(orig.get("toolArgsMode") or "none")
-    cont_args_mode = str(cont.get("toolArgsMode") or "none")
-    next_args_mode = orig_args_mode
-    if cont_args_mode == "replace":
-        merged_args = cont_args
-        next_args_mode = "replace"
-    elif cont_args_mode == "append":
-        if orig_is_cont and orig_args_mode == "none":
-            merged_args = cont_args
-            next_args_mode = "append"
+    earlier_args = earlier.get("args") or ""
+    later_args = later.get("args") or ""
+    if _has_nonempty_tool_args(earlier_args):
+        if (
+            earlier.get("id") == later.get("id")
+            and _is_source_newer(later.get("sourceSeq"), earlier.get("sourceSeq"))
+            and _has_nonempty_tool_args(later_args)
+        ):
+            merged_args = later_args
         else:
-            base_args = orig_args if _has_nonempty_tool_args(orig_args) else ""
-            merged_args = bounded_text(base_args + cont_args, TOOL_FIELD_PREVIEW_CHARS)
-            next_args_mode = orig_args_mode if orig_is_cont else "none"
-    elif orig_is_cont:
-        if orig_args_mode == "none" and not _has_nonempty_tool_args(orig_args):
-            merged_args = cont_args
-        else:
-            merged_args = orig_args
-    elif _has_nonempty_tool_args(orig_args):
-        merged_args = orig_args
-    elif _has_nonempty_tool_args(cont_args):
-        merged_args = cont_args
+            merged_args = earlier_args
+    elif _has_nonempty_tool_args(later_args):
+        merged_args = later_args
     else:
-        merged_args = orig_args or cont_args
+        merged_args = earlier_args or later_args
 
-    orig_status = str(orig_tool.get("status") or "unknown")
-    cont_status = str(cont_tool.get("status") or "unknown")
+    earlier_status = str(earlier.get("status") or "unknown")
+    later_status = str(later.get("status") or "unknown")
     merged_status = (
-        cont_status
-        if _TOOL_STATUS_RANK.get(cont_status, 0)
-        >= _TOOL_STATUS_RANK.get(orig_status, 0)
-        else orig_status
+        later_status
+        if _TOOL_STATUS_RANK.get(later_status, 0)
+        >= _TOOL_STATUS_RANK.get(earlier_status, 0)
+        else earlier_status
     )
-    orig_result = str(orig_tool.get("result") or "")
-    cont_result = str(cont_tool.get("result") or "")
-    orig_result_mode = str(orig.get("toolResultMode") or "none")
-    cont_result_mode = str(cont.get("toolResultMode") or "none")
-    next_result_mode = orig_result_mode
-    if cont_result_mode == "replace":
-        merged_result = cont_result
-        next_result_mode = "replace"
-    elif cont_result_mode == "append":
-        if orig_is_cont and orig_result_mode == "none":
-            merged_result = cont_result
-            next_result_mode = "append"
-        else:
-            merged_result = bounded_text(orig_result + cont_result, TOOL_FIELD_PREVIEW_CHARS)
-            next_result_mode = orig_result_mode if orig_is_cont else "none"
+    earlier_result = str(earlier.get("result") or "")
+    later_result = str(later.get("result") or "")
+    if earlier.get("id") == later.get("id") and _is_source_newer(
+        earlier.get("sourceSeq"), later.get("sourceSeq")
+    ):
+        merged_result = earlier_result or later_result
+        merged_source_seq = earlier.get("sourceSeq")
     else:
-        merged_result = cont_result if cont_result else orig_result
-    orig_when = orig.get("when") or 0
-    cont_when = cont.get("when") or 0
-    merged_when = (
-        min(orig_when, cont_when)
-        if (orig_when and cont_when)
-        else (orig_when or cont_when)
-    )
-    merged_id = (
-        orig_id
-        if (not orig_is_cont and orig_id)
-        else (
-            cont_id
-            if (not cont_is_cont and cont_id)
-            else ((cont_id or orig_id) if (orig_is_cont and cont_is_cont) else (orig_id or cont_id))
+        merged_result = later_result or earlier_result
+        merged_source_seq = (
+            later.get("sourceSeq")
+            if later.get("sourceSeq") is not None
+            else earlier.get("sourceSeq")
         )
+    earlier_when = earlier.get("when") or 0
+    later_when = later.get("when") or 0
+    merged_when = (
+        min(earlier_when, later_when)
+        if (earlier_when and later_when)
+        else (earlier_when or later_when)
+    )
+    merged: dict[str, Any] = {
+        "id": str(earlier.get("id") or later.get("id") or ""),
+        "name": merged_name,
+        "args": merged_args,
+        "result": merged_result,
+        "status": merged_status,
+        "when": merged_when,
+    }
+    stream_event_id = earlier.get("streamEventId") or later.get("streamEventId")
+    if stream_event_id is not None:
+        merged["streamEventId"] = stream_event_id
+    if merged_source_seq is not None:
+        merged["sourceSeq"] = merged_source_seq
+    if "settled" in later:
+        merged["settled"] = later["settled"]
+    elif "settled" in earlier:
+        merged["settled"] = earlier["settled"]
+    if "recordingGap" in earlier:
+        merged["recordingGap"] = earlier["recordingGap"]
+    elif "recordingGap" in later:
+        merged["recordingGap"] = later["recordingGap"]
+    tool_id = earlier.get("toolId") or later.get("toolId")
+    if tool_id:
+        merged["toolId"] = str(tool_id)
+    return merged
+
+
+def _merge_non_continuation_tool_rows(
+    earlier: dict[str, Any], later: dict[str, Any]
+) -> dict[str, Any]:
+    earlier_tool = earlier["tool"]
+    later_tool = later["tool"]
+    earlier_name = str(earlier_tool.get("name") or "")
+    later_name = str(later_tool.get("name") or "")
+    merged_name = (
+        earlier_name
+        if (earlier_name and earlier_name != "tool")
+        else (later_name or earlier_name or "tool")
+    )
+    earlier_args = earlier_tool.get("args") or ""
+    later_args = later_tool.get("args") or ""
+    if _has_nonempty_tool_args(earlier_args):
+        if (
+            earlier.get("id") == later.get("id")
+            and _is_source_newer(later.get("sourceSeq"), earlier.get("sourceSeq"))
+            and _has_nonempty_tool_args(later_args)
+        ):
+            merged_args = later_args
+        else:
+            merged_args = earlier_args
+    elif _has_nonempty_tool_args(later_args):
+        merged_args = later_args
+    else:
+        merged_args = earlier_args or later_args
+    earlier_status = str(earlier_tool.get("status") or "unknown")
+    later_status = str(later_tool.get("status") or "unknown")
+    merged_status = (
+        later_status
+        if _TOOL_STATUS_RANK.get(later_status, 0)
+        >= _TOOL_STATUS_RANK.get(earlier_status, 0)
+        else earlier_status
+    )
+    earlier_result = str(earlier_tool.get("result") or "")
+    later_result = str(later_tool.get("result") or "")
+    merged_result = later_result if later_result else earlier_result
+    earlier_when = earlier.get("when") or 0
+    later_when = later.get("when") or 0
+    merged_when = (
+        min(earlier_when, later_when)
+        if (earlier_when and later_when)
+        else (earlier_when or later_when)
     )
     merged = {
-        **orig,
-        "id": merged_id,
-        "streamEventId": orig.get("streamEventId") or cont.get("streamEventId"),
+        **earlier,
+        "id": str(earlier.get("id") or later.get("id") or ""),
+        "streamEventId": earlier.get("streamEventId") or later.get("streamEventId"),
         "sourceSeq": (
-            cont.get("sourceSeq")
-            if cont.get("sourceSeq") is not None
-            else orig.get("sourceSeq")
+            later.get("sourceSeq")
+            if later.get("sourceSeq") is not None
+            else earlier.get("sourceSeq")
         ),
         "when": merged_when,
         "tool": {
-            "id": str(orig_tool.get("id") or cont_tool.get("id") or ""),
+            "id": str(earlier_tool.get("id") or later_tool.get("id") or ""),
             "name": merged_name,
             "status": merged_status,
             "args": merged_args,
             "result": merged_result,
         },
     }
-    if orig_is_cont and cont_is_cont:
-        merged["toolArgsMode"] = next_args_mode
-        merged["toolResultMode"] = next_result_mode
-    else:
+    merged.pop("toolArgsMode", None)
+    merged.pop("toolResultMode", None)
+    merged.pop("originBase", None)
+    merged.pop("continuationRecords", None)
+    merged.pop("mergedContinuationIds", None)
+    if "recordingGap" not in merged and "recordingGap" in later:
+        merged["recordingGap"] = later["recordingGap"]
+    return merged
+
+
+def _merge_projected_tool_rows(
+    earlier: dict[str, Any], later: dict[str, Any]
+) -> dict[str, Any]:
+    """Merge a carried tool continuation onto its original projected row."""
+    earlier_origin = _extract_origin_base(earlier)
+    later_origin = _extract_origin_base(later)
+    records_by_id: dict[str, dict[str, Any]] = {}
+    for rec in _extract_continuation_records(earlier):
+        rec_id = rec["id"]
+        if rec_id not in records_by_id:
+            records_by_id[rec_id] = rec
+    for rec in _extract_continuation_records(later):
+        rec_id = rec["id"]
+        if rec_id not in records_by_id:
+            records_by_id[rec_id] = rec
+    if not records_by_id:
+        return _merge_non_continuation_tool_rows(earlier, later)
+
+    bounded_records = sorted(
+        records_by_id.values(), key=cmp_to_key(_compare_continuation_records)
+    )[-_MAX_MERGED_CONTINUATION_IDS:]
+    merged_cont_ids = [rec["id"] for rec in bounded_records]
+    earlier_is_cont = _is_continuation_tool_row(earlier)
+    later_is_cont = _is_continuation_tool_row(later)
+    base_row = (
+        earlier
+        if not earlier_is_cont
+        else (
+            later
+            if not later_is_cont
+            else (later if _is_continuation_after(earlier, later) else earlier)
+        )
+    )
+    origin_base = (
+        _merge_origin_bases(earlier_origin, later_origin)
+        if (earlier_origin is not None and later_origin is not None)
+        else (earlier_origin if earlier_origin is not None else later_origin)
+    )
+
+    if origin_base is not None:
+        name = str(origin_base.get("name") or "")
+        args = str(origin_base.get("args") or "")
+        result = str(origin_base.get("result") or "")
+        status = str(origin_base.get("status") or "unknown")
+        when = origin_base.get("when") or 0
+        source_seq = origin_base.get("sourceSeq")
+        settled = origin_base.get("settled") if "settled" in origin_base else None
+        has_settled = "settled" in origin_base
+        recording_gap = origin_base.get("recordingGap")
+        has_recording_gap = "recordingGap" in origin_base
+        tool_id = str(origin_base.get("toolId") or "")
+        for rec in bounded_records:
+            rec_name = str(rec.get("name") or "")
+            if (not name or name == "tool") and rec_name:
+                name = rec_name
+            rec_args_mode = str(rec.get("argsMode") or "none")
+            rec_args = str(rec.get("args") or "")
+            if rec_args_mode == "replace":
+                args = rec_args
+            elif rec_args_mode == "append":
+                base_args = args if _has_nonempty_tool_args(args) else ""
+                args = bounded_text(base_args + rec_args, TOOL_FIELD_PREVIEW_CHARS)
+            elif not _has_nonempty_tool_args(args):
+                if _has_nonempty_tool_args(rec_args):
+                    args = rec_args
+                elif not args and rec_args:
+                    args = rec_args
+            rec_result_mode = str(rec.get("resultMode") or "none")
+            rec_result = str(rec.get("result") or "")
+            if rec_result_mode == "replace":
+                result = rec_result
+            elif rec_result_mode == "append":
+                result = bounded_text(result + rec_result, TOOL_FIELD_PREVIEW_CHARS)
+            elif rec_result:
+                result = rec_result
+            rec_status = str(rec.get("status") or "unknown")
+            if _TOOL_STATUS_RANK.get(rec_status, 0) >= _TOOL_STATUS_RANK.get(status, 0):
+                status = rec_status
+            rec_when = rec.get("when") or 0
+            when = (
+                min(when, rec_when)
+                if (when and rec_when)
+                else (when or rec_when)
+            )
+            if rec.get("sourceSeq") is not None:
+                source_seq = rec.get("sourceSeq")
+            if "settled" in rec:
+                settled = rec["settled"]
+                has_settled = True
+            if not has_recording_gap and "recordingGap" in rec:
+                recording_gap = rec["recordingGap"]
+                has_recording_gap = True
+            if not tool_id and rec.get("toolId"):
+                tool_id = str(rec["toolId"])
+        merged: dict[str, Any] = {
+            **base_row,
+            "id": str(origin_base.get("id") or base_row.get("id") or ""),
+            "streamEventId": origin_base.get("streamEventId") or bounded_records[0].get("streamEventId"),
+            "sourceSeq": source_seq,
+            "when": when,
+            "tool": {
+                "id": tool_id or str(earlier["tool"].get("id") or later["tool"].get("id") or ""),
+                "name": name or "tool",
+                "status": status,
+                "args": args,
+                "result": result,
+            },
+            "originBase": origin_base,
+            "continuationRecords": bounded_records,
+            "mergedContinuationIds": merged_cont_ids,
+        }
+        if has_settled and settled is not None:
+            merged["settled"] = settled
+        if has_recording_gap:
+            merged["recordingGap"] = recording_gap
         merged.pop("toolArgsMode", None)
         merged.pop("toolResultMode", None)
-    merged_cont_ids = list(
-        dict.fromkeys(
-            item
-            for item in [
-                *(orig.get("mergedContinuationIds") or []),
-                *( [orig_id] if (orig_is_cont and orig_id) else [] ),
-                *(cont.get("mergedContinuationIds") or []),
-                *( [cont_id] if (cont_is_cont and cont_id) else [] ),
-            ]
-            if isinstance(item, str) and item
+        return merged
+
+    name = ""
+    args = ""
+    args_mode = "none"
+    result = ""
+    result_mode = "none"
+    status = str(bounded_records[0].get("status") or "unknown")
+    when = 0
+    source_seq = None
+    stream_event_id = None
+    has_settled = False
+    settled = None
+    has_recording_gap = False
+    recording_gap = None
+    tool_id = ""
+    for rec in bounded_records:
+        rec_name = str(rec.get("name") or "")
+        if (not name or name == "tool") and rec_name:
+            name = rec_name
+        rec_args_mode = str(rec.get("argsMode") or "none")
+        rec_args = str(rec.get("args") or "")
+        if rec_args_mode == "replace":
+            args = rec_args
+            args_mode = "replace"
+        elif rec_args_mode == "append":
+            args = bounded_text(
+                ("" if args_mode == "none" else args) + rec_args,
+                TOOL_FIELD_PREVIEW_CHARS,
+            )
+            if args_mode == "none":
+                args_mode = "append"
+        elif args_mode == "none" and not _has_nonempty_tool_args(args):
+            if _has_nonempty_tool_args(rec_args):
+                args = rec_args
+            elif not args and rec_args:
+                args = rec_args
+        rec_result_mode = str(rec.get("resultMode") or "none")
+        rec_result = str(rec.get("result") or "")
+        if rec_result_mode == "replace":
+            result = rec_result
+            result_mode = "replace"
+        elif rec_result_mode == "append":
+            result = bounded_text(
+                ("" if result_mode == "none" else result) + rec_result,
+                TOOL_FIELD_PREVIEW_CHARS,
+            )
+            if result_mode == "none":
+                result_mode = "append"
+        elif rec_result:
+            result = rec_result
+        rec_status = str(rec.get("status") or "unknown")
+        if _TOOL_STATUS_RANK.get(rec_status, 0) >= _TOOL_STATUS_RANK.get(status, 0):
+            status = rec_status
+        rec_when = rec.get("when") or 0
+        when = (
+            min(when, rec_when)
+            if (when and rec_when)
+            else (when or rec_when)
         )
-    )[-_MAX_MERGED_CONTINUATION_IDS:]
-    if merged_cont_ids:
-        merged["mergedContinuationIds"] = merged_cont_ids
-    else:
-        merged.pop("mergedContinuationIds", None)
-    if "recordingGap" not in merged and "recordingGap" in cont:
-        merged["recordingGap"] = cont["recordingGap"]
+        if rec.get("sourceSeq") is not None:
+            source_seq = rec.get("sourceSeq")
+        if stream_event_id is None and rec.get("streamEventId") is not None:
+            stream_event_id = rec.get("streamEventId")
+        if "settled" in rec:
+            settled = rec["settled"]
+            has_settled = True
+        if not has_recording_gap and "recordingGap" in rec:
+            recording_gap = rec["recordingGap"]
+            has_recording_gap = True
+        if not tool_id and rec.get("toolId"):
+            tool_id = str(rec["toolId"])
+
+    newest_rec = bounded_records[-1]
+    merged = {
+        **base_row,
+        "id": newest_rec["id"],
+        "streamEventId": stream_event_id if stream_event_id is not None else newest_rec.get("streamEventId"),
+        "sourceSeq": source_seq if source_seq is not None else newest_rec.get("sourceSeq"),
+        "when": when,
+        "tool": {
+            "id": tool_id or str(earlier["tool"].get("id") or later["tool"].get("id") or ""),
+            "name": name or "tool",
+            "status": status,
+            "args": args,
+            "result": result,
+        },
+        "toolArgsMode": args_mode,
+        "toolResultMode": result_mode,
+        "continuationRecords": bounded_records,
+        "mergedContinuationIds": merged_cont_ids,
+    }
+    if has_settled and settled is not None:
+        merged["settled"] = settled
+    if has_recording_gap:
+        merged["recordingGap"] = recording_gap
+    merged.pop("originBase", None)
     return merged
 
 

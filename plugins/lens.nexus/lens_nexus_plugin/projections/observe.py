@@ -3070,9 +3070,9 @@ class ObserveReader:
                 with self._lock:
                     if not self._has_verified_captured_binding():
                         return
-                    self._mark_socket_activity_witnessed_locked()
                     native_owned = self._has_accepted_native_observation_locked()
                     if not native_owned:
+                        self._mark_socket_activity_witnessed_locked()
                         self.turn_active = active_val
                 if not native_owned:
                     self._emit_mutation(
@@ -3390,10 +3390,13 @@ class ObserveReader:
                                 self._accepted_native_observation_owner = str(accepted["owner"])
                             self._mark_socket_activity_witnessed_locked()
                         elif accepted["state"] in ("unknown", "unavailable"):
-                            self._accepted_native_observation_owner = None
+                            if not getattr(self, "live", False) or self._has_verified_captured_binding():
+                                self._accepted_native_observation_owner = str(accepted["owner"])
+                            self._activity_witnessed_on_socket = False
                     elif (
                         membership_accepted
                         and not (accepted is not None and accepted.get("owner"))
+                        and not getattr(self, "_accepted_native_observation_owner", None)
                         and type(event.get("turnActive")) is bool
                         and getattr(self, "live", False)
                         and self._has_verified_captured_binding()

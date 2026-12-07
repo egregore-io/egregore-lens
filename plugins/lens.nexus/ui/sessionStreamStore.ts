@@ -72,6 +72,36 @@ export const EMPTY_COMPACTION_STATE: NexusLaneCompactionState = {
   lastCompleted: null,
 };
 
+export type NexusToolContinuationRecord = {
+  id: string;
+  args: string;
+  argsMode: "none" | "append" | "replace";
+  result: string;
+  resultMode: "none" | "append" | "replace";
+  status: NexusStreamTool["status"];
+  name: string;
+  when: number;
+  streamEventId?: string | number | null;
+  sourceSeq?: string | number | null;
+  settled?: boolean;
+  recordingGap?: unknown;
+  toolId?: string;
+};
+
+export type NexusToolOriginBase = {
+  id: string;
+  name: string;
+  args: string;
+  result: string;
+  status: NexusStreamTool["status"];
+  when: number;
+  streamEventId?: string | number | null;
+  sourceSeq?: string | number | null;
+  settled?: boolean;
+  recordingGap?: unknown;
+  toolId?: string;
+};
+
 export type NexusStreamRow = {
   evidence?: RecordingEvidence;
   id?: string | null;
@@ -92,6 +122,8 @@ export type NexusStreamRow = {
   toolArgsMode?: "none" | "append" | "replace";
   toolResultMode?: "none" | "append" | "replace";
   mergedContinuationIds?: readonly string[];
+  originBase?: NexusToolOriginBase;
+  continuationRecords?: readonly NexusToolContinuationRecord[];
   sourceSeq?: string | number | null;
   /** Affirmative settlement attested by ObserveReader.tail() for already-ended messages. */
   settled?: boolean;
@@ -1201,7 +1233,19 @@ export class NexusSessionStreamStore {
         row,
         this.canonicalContent.get(session)?.get(id),
       );
+      const continuationMergeCandidate = Boolean(
+        snapshot &&
+          sameLedger &&
+          row.occurrenceId &&
+          snapshot.occurrenceId === row.occurrenceId &&
+          row.tool &&
+          snapshot.tool &&
+          (hasContinuationState(row) ||
+            (hasContinuationState(snapshot) &&
+              !isSourceNewer(row.sourceSeq, snapshot.sourceSeq))),
+      );
       if (
+        !continuationMergeCandidate &&
         (((!replaceSettledRows || uncommitted) && sameLedger) ||
           changedDuringBootstrap ||
           current.openRowIds.has(id)) &&
@@ -3876,6 +3920,205 @@ export function isContinuationToolRow(row: NexusStreamRow): boolean {
   return typeof row.id === "string" && row.id.includes(":cont:");
 }
 
+function hasContinuationState(row: NexusStreamRow): boolean {
+  return (
+    isContinuationToolRow(row) ||
+    Boolean(row.continuationRecords?.length) ||
+    Boolean(row.mergedContinuationIds?.length)
+  );
+}
+
+function originBaseFromToolRow(row: NexusStreamRow): NexusToolOriginBase {
+  const tool = row.tool!;
+  return {
+    id: typeof row.id === "string" ? row.id : "",
+    name: tool.name || "",
+    args: tool.args || "",
+    result: tool.result || "",
+    status: tool.status,
+    when: row.when,
+    ...(row.streamEventId !== undefined ? { streamEventId: row.streamEventId } : {}),
+    ...(row.sourceSeq !== undefined ? { sourceSeq: row.sourceSeq } : {}),
+    ...(row.settled !== undefined ? { settled: row.settled } : {}),
+    ...(row.recordingGap !== undefined ? { recordingGap: row.recordingGap } : {}),
+    ...(tool.id ? { toolId: tool.id } : {}),
+  };
+}
+
+function contRecordFromToolRow(row: NexusStreamRow): NexusToolContinuationRecord {
+  const tool = row.tool!;
+  return {
+    id: row.id!,
+    args: tool.args || "",
+    argsMode: row.toolArgsMode ?? "none",
+    result: tool.result || "",
+    resultMode: row.toolResultMode ?? "none",
+    status: tool.status,
+    name: tool.name || "",
+    when: row.when,
+    ...(row.streamEventId !== undefined ? { streamEventId: row.streamEventId } : {}),
+    ...(row.sourceSeq !== undefined ? { sourceSeq: row.sourceSeq } : {}),
+    ...(row.settled !== undefined ? { settled: row.settled } : {}),
+    ...(row.recordingGap !== undefined ? { recordingGap: row.recordingGap } : {}),
+    ...(tool.id ? { toolId: tool.id } : {}),
+  };
+}
+
+function extractOriginBase(row: NexusStreamRow): NexusToolOriginBase | null {
+  if (row.originBase) return row.originBase;
+  if (!isContinuationToolRow(row)) return originBaseFromToolRow(row);
+  return null;
+}
+
+function extractContinuationRecords(
+  row: NexusStreamRow,
+): readonly NexusToolContinuationRecord[] {
+  if (row.continuationRecords && row.continuationRecords.length > 0) {
+    return row.continuationRecords;
+  }
+  if (isContinuationToolRow(row) && typeof row.id === "string" && row.id) {
+    return [contRecordFromToolRow(row)];
+  }
+  return [];
+}
+
+function compareContinuationRecords(
+  a: NexusToolContinuationRecord,
+  b: NexusToolContinuationRecord,
+): number {
+  const aKey = continuationCursorSeq(a.id);
+  const bKey = continuationCursorSeq(b.id);
+  if (aKey && bKey && aKey.boot === bKey.boot) {
+    if (aKey.seq !== bKey.seq) return aKey.seq < bKey.seq ? -1 : 1;
+  }
+  if (isSourceNewer(a.sourceSeq, b.sourceSeq)) return 1;
+  if (isSourceNewer(b.sourceSeq, a.sourceSeq)) return -1;
+  if (a.when > 0 && b.when > 0 && a.when !== b.when) {
+    return a.when < b.when ? -1 : 1;
+  }
+  if (aKey && bKey) {
+    if (aKey.boot !== bKey.boot) return aKey.boot < bKey.boot ? -1 : 1;
+    if (aKey.seq !== bKey.seq) return aKey.seq < bKey.seq ? -1 : 1;
+  }
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
+
+function mergeOriginBases(
+  older: NexusToolOriginBase,
+  newer: NexusToolOriginBase,
+): NexusToolOriginBase {
+  const olderName = older.name || "";
+  const newerName = newer.name || "";
+  const mergedName =
+    olderName && olderName !== "tool"
+      ? olderName
+      : (newerName || olderName || "tool");
+  const olderArgs = older.args || "";
+  const newerArgs = newer.args || "";
+  const mergedArgs = hasNonEmptyToolArgs(olderArgs)
+    ? (older.id === newer.id &&
+        isSourceNewer(newer.sourceSeq, older.sourceSeq) &&
+        hasNonEmptyToolArgs(newerArgs)
+        ? newerArgs
+        : olderArgs)
+    : hasNonEmptyToolArgs(newerArgs)
+      ? newerArgs
+      : (olderArgs || newerArgs);
+  const olderRank = TOOL_STATUS_RANK[older.status] ?? 0;
+  const newerRank = TOOL_STATUS_RANK[newer.status] ?? 0;
+  const mergedStatus = newerRank >= olderRank ? newer.status : older.status;
+  const mergedResult =
+    older.id === newer.id && isSourceNewer(older.sourceSeq, newer.sourceSeq)
+      ? (older.result || newer.result)
+      : (newer.result || older.result);
+  const mergedWhen =
+    older.when > 0 && newer.when > 0
+      ? Math.min(older.when, newer.when)
+      : (older.when || newer.when);
+  const mergedSourceSeq =
+    older.id === newer.id && isSourceNewer(older.sourceSeq, newer.sourceSeq)
+      ? older.sourceSeq
+      : (newer.sourceSeq ?? older.sourceSeq);
+  const settled =
+    newer.settled !== undefined ? newer.settled : older.settled;
+  const recordingGap = older.recordingGap ?? newer.recordingGap;
+  const toolId = older.toolId || newer.toolId || "";
+  return {
+    id: older.id || newer.id,
+    name: mergedName,
+    args: mergedArgs,
+    result: mergedResult,
+    status: mergedStatus,
+    when: mergedWhen,
+    ...(older.streamEventId !== undefined || newer.streamEventId !== undefined
+      ? { streamEventId: older.streamEventId ?? newer.streamEventId }
+      : {}),
+    ...(mergedSourceSeq !== undefined ? { sourceSeq: mergedSourceSeq } : {}),
+    ...(settled !== undefined ? { settled } : {}),
+    ...(recordingGap !== undefined ? { recordingGap } : {}),
+    ...(toolId ? { toolId } : {}),
+  };
+}
+
+function mergeNonContinuationToolRows(
+  older: NexusStreamRow,
+  newer: NexusStreamRow,
+): NexusStreamRow {
+  const olderTool = older.tool!;
+  const newerTool = newer.tool!;
+  const olderName = olderTool.name || "";
+  const newerName = newerTool.name || "";
+  const mergedName =
+    olderName && olderName !== "tool"
+      ? olderName
+      : (newerName || olderName || "tool");
+  const olderArgs = olderTool.args || "";
+  const newerArgs = newerTool.args || "";
+  const mergedArgs = hasNonEmptyToolArgs(olderArgs)
+    ? (older.id === newer.id &&
+        isSourceNewer(newer.sourceSeq, older.sourceSeq) &&
+        hasNonEmptyToolArgs(newerArgs)
+        ? newerArgs
+        : olderArgs)
+    : hasNonEmptyToolArgs(newerArgs)
+      ? newerArgs
+      : (olderArgs || newerArgs);
+  const olderRank = TOOL_STATUS_RANK[olderTool.status] ?? 0;
+  const newerRank = TOOL_STATUS_RANK[newerTool.status] ?? 0;
+  const mergedStatus = newerRank >= olderRank ? newerTool.status : olderTool.status;
+  const olderResult = olderTool.result || "";
+  const newerResult = newerTool.result || "";
+  const mergedResult = newerResult || olderResult;
+  const mergedWhen =
+    older.when > 0 && newer.when > 0
+      ? Math.min(older.when, newer.when)
+      : (older.when || newer.when);
+  const merged: NexusStreamRow = {
+    ...older,
+    ...(newer.settled !== undefined ? { settled: newer.settled } : {}),
+    ...(older.recordingGap || newer.recordingGap
+      ? { recordingGap: older.recordingGap ?? newer.recordingGap }
+      : {}),
+    id: older.id || newer.id,
+    streamEventId: older.streamEventId ?? newer.streamEventId,
+    sourceSeq: newer.sourceSeq ?? older.sourceSeq,
+    when: mergedWhen,
+    tool: {
+      id: olderTool.id || newerTool.id,
+      name: mergedName,
+      status: mergedStatus,
+      args: mergedArgs,
+      result: mergedResult,
+    },
+  };
+  delete merged.toolArgsMode;
+  delete merged.toolResultMode;
+  delete merged.originBase;
+  delete merged.continuationRecords;
+  delete merged.mergedContinuationIds;
+  return merged;
+}
+
 export function mergeToolOccurrenceRows(
   older: NexusStreamRow,
   newer: NexusStreamRow,
@@ -3888,154 +4131,187 @@ export function mergeToolOccurrenceRows(
   ) {
     return newer;
   }
-  const olderCont = isContinuationToolRow(older);
-  const newerCont = isContinuationToolRow(newer);
-  let [orig, cont] =
-    olderCont && !newerCont ? [newer, older] : [older, newer];
-  if (olderCont && newerCont && isContinuationAfter(orig, cont)) {
-    [orig, cont] = [cont, orig];
+  const olderOrigin = extractOriginBase(older);
+  const newerOrigin = extractOriginBase(newer);
+  const recordsById = new Map<string, NexusToolContinuationRecord>();
+  for (const rec of extractContinuationRecords(older)) {
+    if (!recordsById.has(rec.id)) recordsById.set(rec.id, rec);
   }
-  const origIsCont = isContinuationToolRow(orig);
-  const contIsCont = isContinuationToolRow(cont);
-  const origId = typeof orig.id === "string" && orig.id ? orig.id : null;
-  const contId = typeof cont.id === "string" && cont.id ? cont.id : null;
-  if (origIsCont && contIsCont) {
-    const origIds = new Set(
-      [origId, ...(orig.mergedContinuationIds ?? [])].filter(
-        (value): value is string => Boolean(value),
-      ),
-    );
-    if (contId && origIds.has(contId)) {
-      return orig;
-    }
-    const contIds = new Set(
-      [contId, ...(cont.mergedContinuationIds ?? [])].filter(
-        (value): value is string => Boolean(value),
-      ),
-    );
-    if (origId && contIds.has(origId)) {
-      return cont;
-    }
-  } else if (
-    contIsCont &&
-    contId &&
-    orig.mergedContinuationIds?.includes(contId)
-  ) {
-    return orig;
+  for (const rec of extractContinuationRecords(newer)) {
+    if (!recordsById.has(rec.id)) recordsById.set(rec.id, rec);
   }
-  const origTool = orig.tool!;
-  const contTool = cont.tool!;
-  const origName = origTool.name || "";
-  const contName = contTool.name || "";
-  const mergedName =
-    origName && origName !== "tool" ? origName : (contName || origName || "tool");
-  const origArgs = origTool.args || "";
-  const contArgs = contTool.args || "";
-  const origArgsMode = orig.toolArgsMode ?? "none";
-  const contArgsMode = cont.toolArgsMode ?? "none";
-  let mergedArgs: string;
-  let nextArgsMode: "none" | "append" | "replace" = origArgsMode;
-  if (contArgsMode === "replace") {
-    mergedArgs = contArgs;
-    nextArgsMode = "replace";
-  } else if (contArgsMode === "append") {
-    if (origIsCont && origArgsMode === "none") {
-      mergedArgs = contArgs;
-      nextArgsMode = "append";
-    } else {
-      const baseArgs = hasNonEmptyToolArgs(origArgs) ? origArgs : "";
-      mergedArgs = baseArgs + contArgs;
-      nextArgsMode = origIsCont ? origArgsMode : "none";
-    }
-  } else if (origIsCont) {
-    mergedArgs =
-      origArgsMode === "none" && !hasNonEmptyToolArgs(origArgs)
-        ? contArgs
-        : origArgs;
-  } else {
-    mergedArgs = hasNonEmptyToolArgs(origArgs)
-      ? (orig.id === cont.id &&
-          isSourceNewer(cont.sourceSeq, orig.sourceSeq) &&
-          hasNonEmptyToolArgs(contArgs)
-          ? contArgs
-          : origArgs)
-      : hasNonEmptyToolArgs(contArgs)
-        ? contArgs
-        : (origArgs || contArgs);
+  if (recordsById.size === 0) {
+    return mergeNonContinuationToolRows(older, newer);
   }
-  const origRank = TOOL_STATUS_RANK[origTool.status] ?? 0;
-  const contRank = TOOL_STATUS_RANK[contTool.status] ?? 0;
-  const mergedStatus = contRank >= origRank ? contTool.status : origTool.status;
-  const origResult = origTool.result || "";
-  const contResult = contTool.result || "";
-  const origResultMode = orig.toolResultMode ?? "none";
-  const contResultMode = cont.toolResultMode ?? "none";
-  let mergedResult: string;
-  let nextResultMode: "none" | "append" | "replace" = origResultMode;
-  if (contResultMode === "replace") {
-    mergedResult = contResult;
-    nextResultMode = "replace";
-  } else if (contResultMode === "append") {
-    if (origIsCont && origResultMode === "none") {
-      mergedResult = contResult;
-      nextResultMode = "append";
-    } else {
-      mergedResult = origResult + contResult;
-      nextResultMode = origIsCont ? origResultMode : "none";
+  const boundedRecords = Array.from(recordsById.values())
+    .sort(compareContinuationRecords)
+    .slice(-MAX_MERGED_CONTINUATION_IDS);
+  const mergedContIds = boundedRecords.map((rec) => rec.id);
+  const baseRow = !isContinuationToolRow(older)
+    ? older
+    : !isContinuationToolRow(newer)
+      ? newer
+      : isContinuationAfter(older, newer)
+        ? newer
+        : older;
+  const originBase =
+    olderOrigin && newerOrigin
+      ? mergeOriginBases(olderOrigin, newerOrigin)
+      : (olderOrigin ?? newerOrigin);
+
+  if (originBase) {
+    let name = originBase.name || "";
+    let args = originBase.args || "";
+    let result = originBase.result || "";
+    let status = originBase.status;
+    let when = originBase.when;
+    let sourceSeq = originBase.sourceSeq;
+    let settled = originBase.settled;
+    let recordingGap = originBase.recordingGap;
+    let toolId = originBase.toolId || "";
+    for (const rec of boundedRecords) {
+      if (!name || name === "tool") {
+        if (rec.name) name = rec.name;
+      }
+      if (rec.argsMode === "replace") {
+        args = rec.args;
+      } else if (rec.argsMode === "append") {
+        args = (hasNonEmptyToolArgs(args) ? args : "") + rec.args;
+      } else if (!hasNonEmptyToolArgs(args)) {
+        if (hasNonEmptyToolArgs(rec.args)) {
+          args = rec.args;
+        } else if (!args && rec.args) {
+          args = rec.args;
+        }
+      }
+      if (rec.resultMode === "replace") {
+        result = rec.result;
+      } else if (rec.resultMode === "append") {
+        result = result + rec.result;
+      } else if (rec.result) {
+        result = rec.result;
+      }
+      if ((TOOL_STATUS_RANK[rec.status] ?? 0) >= (TOOL_STATUS_RANK[status] ?? 0)) {
+        status = rec.status;
+      }
+      when = when > 0 && rec.when > 0 ? Math.min(when, rec.when) : (when || rec.when);
+      if (rec.sourceSeq !== undefined && rec.sourceSeq !== null) {
+        sourceSeq = rec.sourceSeq;
+      }
+      if (rec.settled !== undefined) {
+        settled = rec.settled;
+      }
+      if (recordingGap === undefined && rec.recordingGap !== undefined) {
+        recordingGap = rec.recordingGap;
+      }
+      if (!toolId && rec.toolId) {
+        toolId = rec.toolId;
+      }
     }
-  } else {
-    mergedResult = contResult || origResult;
-  }
-  const mergedWhen =
-    orig.when > 0 && cont.when > 0
-      ? Math.min(orig.when, cont.when)
-      : (orig.when || cont.when);
-  const mergedId =
-    !origIsCont && orig.id
-      ? orig.id
-      : !contIsCont && cont.id
-        ? cont.id
-        : origIsCont && contIsCont
-          ? (cont.id || orig.id)
-          : (orig.id || cont.id);
-  const merged: NexusStreamRow = {
-    ...orig,
-    ...(cont.settled !== undefined ? { settled: cont.settled } : {}),
-    ...(orig.recordingGap || cont.recordingGap
-      ? { recordingGap: orig.recordingGap ?? cont.recordingGap }
-      : {}),
-    id: mergedId,
-    streamEventId: orig.streamEventId ?? cont.streamEventId,
-    sourceSeq: cont.sourceSeq ?? orig.sourceSeq,
-    when: mergedWhen,
-    tool: {
-      id: origTool.id || contTool.id,
-      name: mergedName,
-      status: mergedStatus,
-      args: mergedArgs,
-      result: mergedResult,
-    },
-  };
-  if (origIsCont && contIsCont) {
-    merged.toolArgsMode = nextArgsMode;
-    merged.toolResultMode = nextResultMode;
-  } else {
+    const merged: NexusStreamRow = {
+      ...baseRow,
+      ...(settled !== undefined ? { settled } : {}),
+      ...(recordingGap !== undefined ? { recordingGap } : {}),
+      id: originBase.id || baseRow.id,
+      streamEventId: originBase.streamEventId ?? boundedRecords[0]?.streamEventId,
+      sourceSeq,
+      when,
+      tool: {
+        id: toolId || older.tool.id || newer.tool.id,
+        name: name || "tool",
+        status,
+        args,
+        result,
+      },
+      originBase,
+      continuationRecords: boundedRecords,
+      mergedContinuationIds: mergedContIds,
+    };
     delete merged.toolArgsMode;
     delete merged.toolResultMode;
+    return merged;
   }
-  const mergedContIds = Array.from(
-    new Set([
-      ...(orig.mergedContinuationIds ?? []),
-      ...(origIsCont && origId ? [origId] : []),
-      ...(cont.mergedContinuationIds ?? []),
-      ...(contIsCont && contId ? [contId] : []),
-    ]),
-  ).slice(-MAX_MERGED_CONTINUATION_IDS);
-  if (mergedContIds.length > 0) {
-    merged.mergedContinuationIds = mergedContIds;
-  } else {
-    delete merged.mergedContinuationIds;
+
+  let name = "";
+  let args = "";
+  let argsMode: "none" | "append" | "replace" = "none";
+  let result = "";
+  let resultMode: "none" | "append" | "replace" = "none";
+  let status = boundedRecords[0].status;
+  let when = 0;
+  let sourceSeq: string | number | null | undefined = undefined;
+  let streamEventId: string | number | null | undefined = undefined;
+  let settled: boolean | undefined = undefined;
+  let recordingGap: unknown = undefined;
+  let toolId = "";
+  for (const rec of boundedRecords) {
+    if (!name || name === "tool") {
+      if (rec.name) name = rec.name;
+    }
+    if (rec.argsMode === "replace") {
+      args = rec.args;
+      argsMode = "replace";
+    } else if (rec.argsMode === "append") {
+      args = (argsMode === "none" ? "" : args) + rec.args;
+      if (argsMode === "none") argsMode = "append";
+    } else if (argsMode === "none" && !hasNonEmptyToolArgs(args)) {
+      if (hasNonEmptyToolArgs(rec.args)) {
+        args = rec.args;
+      } else if (!args && rec.args) {
+        args = rec.args;
+      }
+    }
+    if (rec.resultMode === "replace") {
+      result = rec.result;
+      resultMode = "replace";
+    } else if (rec.resultMode === "append") {
+      result = (resultMode === "none" ? "" : result) + rec.result;
+      if (resultMode === "none") resultMode = "append";
+    } else if (rec.result) {
+      result = rec.result;
+    }
+    if ((TOOL_STATUS_RANK[rec.status] ?? 0) >= (TOOL_STATUS_RANK[status] ?? 0)) {
+      status = rec.status;
+    }
+    when = when > 0 && rec.when > 0 ? Math.min(when, rec.when) : (when || rec.when);
+    if (rec.sourceSeq !== undefined && rec.sourceSeq !== null) {
+      sourceSeq = rec.sourceSeq;
+    }
+    if (streamEventId === undefined && rec.streamEventId !== undefined) {
+      streamEventId = rec.streamEventId;
+    }
+    if (rec.settled !== undefined) {
+      settled = rec.settled;
+    }
+    if (recordingGap === undefined && rec.recordingGap !== undefined) {
+      recordingGap = rec.recordingGap;
+    }
+    if (!toolId && rec.toolId) {
+      toolId = rec.toolId;
+    }
   }
+  const newestRec = boundedRecords[boundedRecords.length - 1];
+  const merged: NexusStreamRow = {
+    ...baseRow,
+    ...(settled !== undefined ? { settled } : {}),
+    ...(recordingGap !== undefined ? { recordingGap } : {}),
+    id: newestRec.id,
+    streamEventId: streamEventId ?? newestRec.streamEventId,
+    sourceSeq: sourceSeq ?? newestRec.sourceSeq,
+    when,
+    tool: {
+      id: toolId || older.tool.id || newer.tool.id,
+      name: name || "tool",
+      status,
+      args,
+      result,
+    },
+    toolArgsMode: argsMode,
+    toolResultMode: resultMode,
+    continuationRecords: boundedRecords,
+    mergedContinuationIds: mergedContIds,
+  };
+  delete merged.originBase;
   return merged;
 }
 

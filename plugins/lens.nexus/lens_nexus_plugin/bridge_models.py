@@ -1333,6 +1333,15 @@ class NexusObserveEvent(_Camel):
     tool_result_mode: Literal["none", "append", "replace"] | None = Field(
         default=None, alias="toolResultMode", exclude_if=lambda value: value is None
     )
+    merged_continuation_ids: list[str] | None = Field(
+        default=None, alias="mergedContinuationIds", exclude_if=lambda value: value is None
+    )
+    continuation_records: list[dict[str, Any]] | None = Field(
+        default=None, alias="continuationRecords", exclude_if=lambda value: value is None
+    )
+    origin_base: dict[str, Any] | None = Field(
+        default=None, alias="originBase", exclude_if=lambda value: value is None
+    )
 
 
 class NexusObserveTailResult(_Camel):

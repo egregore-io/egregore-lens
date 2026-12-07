@@ -4959,3 +4959,410 @@ def test_r6_mixed_clock_native_activity_ownership_and_raw_queue_validation(monke
         asyncio.run(asyncio.wait_for(scenario(), timeout=5))
     finally:
         registry.stop_all()
+
+
+def test_r7_stamped_unknown_unavailable_retains_native_owner_and_clears_definite_activity(monkeypatch, tmp_path) -> None:
+    """Bob's R7 residual 2:
+    1. Stamped verifiedIdle/nativeOpen -> turn_active updated, activity_live=True, native-owned.
+    2. Newer stamped unknown / unavailable (normal AND mixed-clock) -> retains native owner
+       while clearing activity_live=False (activity no longer definite).
+    3. Bare RUN_STARTED / RUN_FINISHED / nexus.activity / ownerless snapshot / owed C13
+       after stamped loss CANNOT rewrite turn_active or re-witness activity_live.
+    4. Fresh stamped recovery (nativeOpen or verifiedIdle) updates turn_active and restores
+       activity_live=True."""
+    from types import SimpleNamespace
+    from lens_nexus_plugin.backend import NexusBackend
+    from lens_nexus_plugin.projections.occurrence import tool_occurrence_id
+    from lens_nexus_plugin.tests.test_observe_recorder import _opaque_cursor
+
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+
+    class _PacedSocket:
+        def __init__(self) -> None:
+            self.incoming: asyncio.Queue[dict | None] = asyncio.Queue()
+            self.connected = asyncio.Event()
+
+        async def send_json(self, _payload) -> None:
+            return None
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            item = await self.incoming.get()
+            if item is None:
+                raise StopAsyncIteration
+            return SimpleNamespace(
+                type=observe.aiohttp.WSMsgType.TEXT,
+                data=json.dumps(item),
+            )
+
+    sockets: list[_PacedSocket] = []
+    socket_created: asyncio.Event | None = None
+
+    class _Connect:
+        def __init__(self, socket: _PacedSocket) -> None:
+            self._socket = socket
+
+        async def __aenter__(self):
+            self._socket.connected.set()
+            return self._socket
+
+        async def __aexit__(self, _exc_type, _exc, _tb):
+            return False
+
+    class _Session:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, _exc_type, _exc, _tb):
+            return False
+
+        def ws_connect(self, _url, **_kwargs):
+            sock = _PacedSocket()
+            sockets.append(sock)
+            if socket_created is not None:
+                socket_created.set()
+            return _Connect(sock)
+
+    monkeypatch.setattr(observe.aiohttp, "ClientSession", _Session)
+
+    host = SimpleNamespace(
+        storage_dir=tmp_path,
+        storage=SimpleNamespace(get=lambda k, d=None: "tok" if k == "bearer" else ("http://localhost:19999" if k == "bearerGatewayUrl" else d)),
+    )
+    backend = NexusBackend(host)
+    registry = observe.ObserveRegistry()
+    backend._observers = registry
+    monkeypatch.setattr(backend, "_resolve_gateway", lambda *_a, **_kw: ("http://localhost:19999", "test"))
+    monkeypatch.setattr(backend, "_ensure_fleet_reader", lambda *_a: None)
+    monkeypatch.setattr(backend, "_bind_session_stream_emitter", lambda *_a: None)
+    monkeypatch.setattr(backend, "_scoped_pair", lambda _u: (None, None))
+    monkeypatch.setattr(backend, "_scoped_bearer", lambda _u: "tok")
+
+    async def _noop_check(*_a, **_kw):
+        return None
+
+    monkeypatch.setattr(backend, "_check_captured_source", _noop_check)
+
+    async def portable():
+        return SimpleNamespace(
+            configured_gateway="http://localhost:19999",
+            sessions=SimpleNamespace(source_generation=registry.source_generation),
+        )
+
+    monkeypatch.setattr(backend, "_nexus", portable)
+
+    async def flush_socket(sock: _PacedSocket) -> None:
+        while not sock.incoming.empty():
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.02)
+
+    async def scenario():
+        nonlocal socket_created
+        socket_created = asyncio.Event()
+
+        # Part 1: Normal clock verifiedIdle -> stamped unknown -> bare replay -> fresh nativeOpen recovery -> stamped unavailable -> recovery.
+        emitted: list[dict] = []
+        reader = await backend._session_reader("otto", "s_otto", "a_otto")
+        reader.set_on_mutation(emitted.append)
+        ws1 = asyncio.create_task(reader._run_ws_once())
+        await socket_created.wait()
+        await sockets[0].connected.wait()
+        await sockets[0].incoming.put({"t": "session.bound", "agentId": "a_otto", "sessionId": "s_otto"})
+        await sockets[0].incoming.put({
+            "t": "queue.snapshot",
+            "target": "otto",
+            "sessionId": "s_otto",
+            "turnActive": False,
+            "steerCapability": "interrupt_and_send",
+            "seq": 5,
+            "revision": 5,
+            "observation": {
+                "sessionId": "s_otto",
+                "state": "verifiedIdle",
+                "owner": "boot-1",
+                "revision": 5,
+                "steerCapability": "interrupt_and_send",
+            },
+            "commands": [],
+        })
+        await flush_socket(sockets[0])
+        assert reader.turn_active is False
+        assert reader.activity_live is True
+        with reader._lock:
+            assert reader._has_accepted_native_observation_locked() is True
+
+        # Newer stamped unknown (rev 6) clears definite activity but retains native owner.
+        await sockets[0].incoming.put({
+            "t": "queue.snapshot",
+            "target": "otto",
+            "sessionId": "s_otto",
+            "turnActive": True,
+            "steerCapability": "interrupt_and_send",
+            "seq": 6,
+            "revision": 6,
+            "observation": {
+                "sessionId": "s_otto",
+                "state": "unknown",
+                "owner": "boot-1",
+                "revision": 6,
+                "steerCapability": "interrupt_and_send",
+            },
+            "commands": [],
+        })
+        await flush_socket(sockets[0])
+        assert reader.activity_live is False
+        assert reader.turn_active is False
+        with reader._lock:
+            assert reader._has_accepted_native_observation_locked() is True
+
+        # Bare RUN_STARTED, nexus.activity(active=True), and ownerless snapshot cannot rewrite Working or activity_live.
+        emitted.clear()
+        await sockets[0].incoming.put({
+            "type": "RUN_STARTED",
+            "streamEventId": 20,
+            "cursor": _opaque_cursor("boot-1", 20),
+            "epoch": "boot-1",
+            "timestamp": 200,
+        })
+        await sockets[0].incoming.put({
+            "type": "CUSTOM",
+            "name": "nexus.activity",
+            "value": {"active": True},
+        })
+        await sockets[0].incoming.put({
+            "t": "queue.snapshot",
+            "target": "otto",
+            "sessionId": "s_otto",
+            "turnActive": True,
+            "steerCapability": "none",
+            "seq": 7,
+            "revision": 7,
+            "commands": [],
+        })
+        await flush_socket(sockets[0])
+        assert reader.turn_active is False
+        assert reader.activity_live is False
+        assert not any(m.get("op") == "turn_active" for m in emitted)
+
+        # Fresh stamped recovery (rev 7 nativeOpen) updates turn_active and restores activity_live.
+        await sockets[0].incoming.put({
+            "t": "queue.snapshot",
+            "target": "otto",
+            "sessionId": "s_otto",
+            "turnActive": True,
+            "steerCapability": "interrupt_and_send",
+            "seq": 8,
+            "revision": 8,
+            "observation": {
+                "sessionId": "s_otto",
+                "state": "nativeOpen",
+                "owner": "boot-1",
+                "revision": 7,
+                "steerCapability": "interrupt_and_send",
+            },
+            "commands": [],
+        })
+        await flush_socket(sockets[0])
+        assert reader.turn_active is True
+        assert reader.activity_live is True
+
+        # Stamped unavailable (rev 8) also retains native owner and clears activity_live.
+        await sockets[0].incoming.put({
+            "t": "queue.snapshot",
+            "target": "otto",
+            "sessionId": "s_otto",
+            "turnActive": False,
+            "steerCapability": "interrupt_and_send",
+            "seq": 9,
+            "revision": 9,
+            "observation": {
+                "sessionId": "s_otto",
+                "state": "unavailable",
+                "owner": "boot-1",
+                "revision": 8,
+                "steerCapability": "interrupt_and_send",
+            },
+            "commands": [],
+        })
+        await flush_socket(sockets[0])
+        assert reader.turn_active is True
+        assert reader.activity_live is False
+        with reader._lock:
+            assert reader._has_accepted_native_observation_locked() is True
+
+        emitted.clear()
+        await sockets[0].incoming.put({
+            "type": "RUN_FINISHED",
+            "streamEventId": 21,
+            "cursor": _opaque_cursor("boot-1", 21),
+            "epoch": "boot-1",
+            "timestamp": 210,
+        })
+        await sockets[0].incoming.put({
+            "type": "CUSTOM",
+            "name": "nexus.activity",
+            "value": {"active": False},
+        })
+        await flush_socket(sockets[0])
+        assert reader.turn_active is True
+        assert reader.activity_live is False
+        assert not any(m.get("op") == "turn_active" for m in emitted)
+
+        # Fresh stamped recovery (rev 9 verifiedIdle) settles turn_active=False and restores activity_live=True.
+        await sockets[0].incoming.put({
+            "t": "queue.snapshot",
+            "target": "otto",
+            "sessionId": "s_otto",
+            "turnActive": False,
+            "steerCapability": "interrupt_and_send",
+            "seq": 10,
+            "revision": 10,
+            "observation": {
+                "sessionId": "s_otto",
+                "state": "verifiedIdle",
+                "owner": "boot-1",
+                "revision": 9,
+                "steerCapability": "interrupt_and_send",
+            },
+            "commands": [],
+        })
+        await flush_socket(sockets[0])
+        assert reader.turn_active is False
+        assert reader.activity_live is True
+
+        reader._stop.set()
+        await sockets[0].incoming.put(None)
+        await ws1
+
+        # Part 2: Mixed-clock stamped loss (old seq=10/obs rev=5 nativeOpen -> new seq=9/obs rev=6 unavailable)
+        # refuses bare RUN_FINISHED, bare nexus.activity(active=False), and owed C13 turn flip, then recovers.
+        c10 = _opaque_cursor("boot-A", 10)
+        c11 = _opaque_cursor("boot-A", 11)
+        c12 = _opaque_cursor("boot-A", 12)
+        c13 = _opaque_cursor("boot-A", 13)
+        c14 = _opaque_cursor("boot-A", 14)
+        source = ("http://localhost:19999", "a_mixed", "s_mixed")
+        occ_a = tool_occurrence_id(source, "exec-mixed", ("boot-A", 11))
+
+        emitted2: list[dict] = []
+        reader2 = await backend._session_reader("mixedloss", "s_mixed", "a_mixed")
+        reader2._seed_resume_cursor = c10
+        reader2._initial_seed_resume_cursor = c10
+        reader2.set_on_mutation(emitted2.append)
+        socket_created.clear()
+        ws2 = asyncio.create_task(reader2._run_ws_once())
+        await socket_created.wait()
+        await sockets[1].connected.wait()
+        await sockets[1].incoming.put({"t": "session.bound", "agentId": "a_mixed", "sessionId": "s_mixed"})
+        await sockets[1].incoming.put({
+            "t": "queue.snapshot",
+            "target": "mixedloss",
+            "sessionId": "s_mixed",
+            "turnActive": True,
+            "steerCapability": "interrupt_and_send",
+            "seq": 10,
+            "revision": 10,
+            "observation": {
+                "sessionId": "s_mixed",
+                "state": "nativeOpen",
+                "owner": "boot-A",
+                "revision": 5,
+                "steerCapability": "interrupt_and_send",
+            },
+            "commands": [],
+        })
+        for frame in (
+            {"type": "TOOL_CALL_ARGS", "toolCallId": "exec-mixed", "delta": '{"cmd":"ls"}', "streamEventId": 12, "cursor": c12, "epoch": "boot-A", "timestamp": 120},
+            {"type": "RUN_FINISHED", "streamEventId": 13, "cursor": c13, "epoch": "boot-A", "timestamp": 130},
+            {"type": "CUSTOM_NOTE", "text": "after-term", "streamEventId": 14, "cursor": c14, "epoch": "boot-A", "timestamp": 140},
+            {"type": "TOOL_CALL_START", "toolCallId": "exec-mixed", "toolCallName": "shell", "streamEventId": 11, "cursor": c11, "epoch": "boot-A", "timestamp": 110},
+            {"type": "TOOL_CALL_ARGS", "toolCallId": "exec-mixed", "delta": '{"cmd":"ls"}', "streamEventId": 12, "cursor": c12, "epoch": "boot-A", "timestamp": 120},
+        ):
+            await sockets[1].incoming.put(frame)
+        await flush_socket(sockets[1])
+        assert reader2.turn_active is True
+        assert reader2.activity_live is True
+        assert occ_a not in reader2._settled_tools
+
+        await sockets[1].incoming.put(None)
+        with pytest.raises(RuntimeError, match="observe websocket ended"):
+            await ws2
+
+        emitted2.clear()
+        socket_created.clear()
+        ws3 = asyncio.create_task(reader2._run_ws_once())
+        await socket_created.wait()
+        await sockets[2].connected.wait()
+        await sockets[2].incoming.put({"t": "session.bound", "agentId": "a_mixed", "sessionId": "s_mixed"})
+        await sockets[2].incoming.put({
+            "t": "queue.snapshot",
+            "target": "mixedloss",
+            "sessionId": "s_mixed",
+            "turnActive": False,
+            "steerCapability": "interrupt_and_send",
+            "seq": 9,
+            "revision": 9,
+            "observation": {
+                "sessionId": "s_mixed",
+                "state": "unavailable",
+                "owner": "boot-A",
+                "revision": 6,
+                "steerCapability": "interrupt_and_send",
+            },
+            "commands": [],
+        })
+        await flush_socket(sockets[2])
+        assert reader2.queue_live is False
+        assert reader2.activity_live is False
+        assert reader2.turn_active is True
+        with reader2._lock:
+            assert reader2._has_accepted_native_observation_locked() is True
+
+        emitted2.clear()
+        await sockets[2].incoming.put({"type": "RUN_FINISHED", "streamEventId": 13, "cursor": c13, "epoch": "boot-A", "timestamp": 130})
+        await sockets[2].incoming.put({
+            "type": "CUSTOM",
+            "name": "nexus.activity",
+            "value": {"active": False},
+        })
+        await flush_socket(sockets[2])
+        assert occ_a in reader2._settled_tools
+        assert reader2.turn_active is True
+        assert reader2.activity_live is False
+        assert not any(m.get("op") == "turn_active" for m in emitted2)
+
+        # Mixed-clock fresh stamped recovery rev 7 verifiedIdle restores activity_live=True and settles turn_active=False.
+        await sockets[2].incoming.put({
+            "t": "queue.snapshot",
+            "target": "mixedloss",
+            "sessionId": "s_mixed",
+            "turnActive": False,
+            "steerCapability": "interrupt_and_send",
+            "seq": 9,
+            "revision": 9,
+            "observation": {
+                "sessionId": "s_mixed",
+                "state": "verifiedIdle",
+                "owner": "boot-A",
+                "revision": 7,
+                "steerCapability": "interrupt_and_send",
+            },
+            "commands": [],
+        })
+        await flush_socket(sockets[2])
+        assert reader2.turn_active is False
+        assert reader2.activity_live is True
+
+        reader2._stop.set()
+        await sockets[2].incoming.put(None)
+        await ws3
+
+    try:
+        asyncio.run(asyncio.wait_for(scenario(), timeout=5))
+    finally:
+        registry.stop_all()

@@ -7,7 +7,13 @@
 import { AssistantMarkdown } from "@/ui/features/chat/rendering/xmlRenderers";
 import type { SpecialChatRowRendererProps } from "@/ui/features/chat/rendering/chatRenderTypes";
 import type { ReactNode } from "react";
-import { isDecisionDiscussion, parseTaskDiscussion, type DiscussionMessage } from "./messageThread";
+import {
+  formatFileDiscussionBadge,
+  isDecisionDiscussion,
+  isFileDiscussion,
+  parseTaskDiscussion,
+  type DiscussionMessage,
+} from "./messageThread";
 import { SignalTileShell } from "./signalTileShell";
 
 export const NEXUS_SIGNAL_KIND = "nexus_signal";
@@ -112,22 +118,44 @@ function SignalSummary({ sender, children }: { sender: string; children: ReactNo
 
 type OpenTaskTab = (taskRef: string, threadRef: string) => void;
 type OpenDecisionTab = (decisionRef: string, threadRef: string) => void;
+type OpenFileTab = (filePath: string, threadRef: string) => void;
 
-/** A task's or a decision's comment: one tile, each opening its own discussion. */
-function DiscussionTile({ sender, message, openTask, openDecision, layoutWidth }: {
+/** A task's, decision's, or file's comment: one tile, each opening its own discussion. */
+function DiscussionTile({ sender, message, openTask, openDecision, openFile, layoutWidth }: {
   sender: string;
   message: DiscussionMessage;
   openTask?: OpenTaskTab;
   openDecision?: OpenDecisionTab;
+  openFile?: OpenFileTab;
   layoutWidth?: number;
 }) {
   const { threadRef, content } = message;
-  const decision = isDecisionDiscussion(message);
-  const subjectRef = decision ? message.decisionRef : message.taskRef;
-  const open = decision
-    ? openDecision && (() => openDecision(message.decisionRef, threadRef))
-    : openTask && (() => openTask(message.taskRef, threadRef));
-  const label = `Open ${decision ? "decision" : "task"} ${subjectRef}, comment thread ${threadRef} in a side tab`;
+  let subjectRef: string;
+  let open: (() => void) | undefined;
+  let label: string;
+  let title: string;
+  let drifted = false;
+  if (isFileDiscussion(message)) {
+    const fileBadge = formatFileDiscussionBadge(message);
+    subjectRef = fileBadge.label;
+    open =
+      openFile && message.filePath
+        ? () => openFile(message.filePath!, threadRef)
+        : undefined;
+    label = `Open file ${fileBadge.title} in Files`;
+    title = fileBadge.title;
+    drifted = Boolean(message.drifted);
+  } else if (isDecisionDiscussion(message)) {
+    subjectRef = message.decisionRef;
+    open = openDecision && (() => openDecision(message.decisionRef, threadRef));
+    label = `Open decision ${subjectRef}, comment thread ${threadRef} in a side tab`;
+    title = label;
+  } else {
+    subjectRef = message.taskRef;
+    open = openTask && (() => openTask(message.taskRef, threadRef));
+    label = `Open task ${subjectRef}, comment thread ${threadRef} in a side tab`;
+    title = label;
+  }
   return (
     <SignalTileShell
       tone="post"
@@ -144,7 +172,7 @@ function DiscussionTile({ sender, message, openTask, openDecision, layoutWidth }
               type="button"
               className="nx-signal-lane-link"
               aria-label={label}
-              title={label}
+              title={title}
               onClick={(event) => {
                 event.stopPropagation();
                 open();
@@ -153,7 +181,8 @@ function DiscussionTile({ sender, message, openTask, openDecision, layoutWidth }
               {subjectRef}
             </button>
           ) : subjectRef}
-          {" · "}{threadRef}
+          {drifted ? " · drifted" : null}
+          {subjectRef !== threadRef ? <>{" · "}{threadRef}</> : null}
         </>
       }
       toggleLabel={`Nexus comment from ${sender}`}
@@ -171,9 +200,11 @@ function SignalTile({
   openSideChat,
   openTask,
   openDecision,
+  openFile,
 }: {
   openTask?: OpenTaskTab;
   openDecision?: OpenDecisionTab;
+  openFile?: OpenFileTab;
   block: NexusBlock;
   when: string | null;
   layoutWidth?: number;
@@ -192,6 +223,7 @@ function SignalTile({
         message={discussion}
         openTask={openTask}
         openDecision={openDecision}
+        openFile={openFile}
         layoutWidth={layoutWidth}
       />
     );
@@ -265,7 +297,7 @@ function SignalTile({
   );
 }
 
-/** The comment a projected row carries (chatContract's `taskDiscussion` or `decisionDiscussion`). */
+/** The comment a projected row carries (`taskDiscussion`, `decisionDiscussion`, or `fileDiscussion`). */
 function discussionOf(
   metadata: SpecialChatRowRendererProps["metadata"],
   content: string,
@@ -285,6 +317,34 @@ function discussionOf(
       : { decisionRef: ref, threadRef, content };
     return { sender: text(value, "sender") ?? "?", message };
   }
+  const fileValue = metadata?.fileDiscussion;
+  if (fileValue && typeof fileValue === "object") {
+    const threadRef = text(fileValue, "threadRef");
+    const rawKind = text(fileValue, "fileKind");
+    const fileKind = rawKind === "file_mark" ? "file_mark" : "file";
+    if (threadRef) {
+      const at = text(fileValue, "at") ?? undefined;
+      const filePath = text(fileValue, "filePath") ?? undefined;
+      const fileName = text(fileValue, "fileName") ?? undefined;
+      const lines = text(fileValue, "lines") ?? undefined;
+      const markLabel = text(fileValue, "markLabel") ?? undefined;
+      const drifted = (fileValue as Record<string, unknown>).drifted === true ? true : undefined;
+      return {
+        sender: text(fileValue, "sender") ?? "?",
+        message: {
+          fileKind,
+          threadRef,
+          content,
+          ...(at ? { at } : {}),
+          ...(filePath ? { filePath } : {}),
+          ...(fileName ? { fileName } : {}),
+          ...(lines ? { lines } : {}),
+          ...(markLabel ? { markLabel } : {}),
+          ...(drifted ? { drifted } : {}),
+        },
+      };
+    }
+  }
   return null;
 }
 
@@ -296,6 +356,7 @@ export function makeNexusSignalTurn(
   ) => void,
   openTask?: OpenTaskTab,
   openDecision?: OpenDecisionTab,
+  openFile?: OpenFileTab,
 ) {
   return function NexusSignalTurn({
     content,
@@ -312,6 +373,7 @@ export function makeNexusSignalTurn(
             message={discussion.message}
             openTask={openTask}
             openDecision={openDecision}
+            openFile={openFile}
             layoutWidth={layoutWidth}
           />
         </div>
@@ -346,6 +408,7 @@ export function makeNexusSignalTurn(
               openSideChat={openSideChat}
               openTask={openTask}
               openDecision={openDecision}
+              openFile={openFile}
             />
           ),
         )}

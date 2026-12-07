@@ -47,7 +47,7 @@ import {
   type NexusSlashCommandPayload,
 } from "./components/SlashCommandMarker";
 import type { NexusCompactionEpisode } from "./sessionStreamStore";
-import { isDecisionDiscussion, parseTaskDiscussion } from "./messageThread";
+import { isDecisionDiscussion, isFileDiscussion, parseTaskDiscussion } from "./messageThread";
 import { parseHarnessNotice } from "./harnessNoticeParser";
 import { hasPastedContentWrapper, unwrapPastedContent } from "./pastedContent";
 import { sessionDelivery } from "./laneInbox";
@@ -619,11 +619,25 @@ export function buildNexusChatContract(options: {
       options.surfaceRole ?? "main",
     );
     if (discussion) {
-      // A task's discussion and a decision's carry their own metadata key, so
-      // no reader of one ever takes a decision's ref for a task's.
-      const place = isDecisionDiscussion(discussion)
-        ? { decisionDiscussion: { decisionRef: discussion.decisionRef, threadRef: discussion.threadRef, sender: row.author } }
-        : { taskDiscussion: { taskRef: discussion.taskRef, threadRef: discussion.threadRef, sender: row.author } };
+      // Task, decision, and file discussions each carry their own metadata key
+      // so no reader ever mistakes one subject kind for another.
+      const place = isFileDiscussion(discussion)
+        ? {
+            fileDiscussion: {
+              fileKind: discussion.fileKind,
+              threadRef: discussion.threadRef,
+              sender: row.author,
+              ...(discussion.at ? { at: discussion.at } : {}),
+              ...(discussion.filePath ? { filePath: discussion.filePath } : {}),
+              ...(discussion.fileName ? { fileName: discussion.fileName } : {}),
+              ...(discussion.lines ? { lines: discussion.lines } : {}),
+              ...(discussion.markLabel ? { markLabel: discussion.markLabel } : {}),
+              ...(discussion.drifted ? { drifted: true } : {}),
+            },
+          }
+        : isDecisionDiscussion(discussion)
+          ? { decisionDiscussion: { decisionRef: discussion.decisionRef, threadRef: discussion.threadRef, sender: row.author } }
+          : { taskDiscussion: { taskRef: discussion.taskRef, threadRef: discussion.threadRef, sender: row.author } };
       const projected = {
         ...message, renderKind: NEXUS_SIGNAL_KIND,
         metadata: { ...message.metadata, ...place },

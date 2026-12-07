@@ -1465,7 +1465,9 @@ describe("useExplorerSurfaceState", () => {
     const { contract } = createFilesStateHarness("right-files-same-path");
     const pdf = { ...fileResult("/repo/deck.pdf"), binary: true, contents: "" };
     mockReadFile.mockResolvedValue(pdf);
-    const onExternalFileOpen = vi.fn((_path: string, run: () => void) => run());
+    const onExternalFileOpen = vi.fn(
+      (_path: string, run: () => void, _options?: Record<string, unknown>) => run(),
+    );
 
     const { result } = renderHook(() =>
       useExplorerSurfaceState({
@@ -1507,5 +1509,53 @@ describe("useExplorerSurfaceState", () => {
     );
     expect(onExternalFileOpen).toHaveBeenCalledTimes(1);
     expect(result.current.fileVisit).toBeGreaterThan(visitBefore);
+  });
+
+  it("forwards commentThreadRef on both fresh and already-open external file requests without advancing fileVisit on already-open files", async () => {
+    const { contract } = createFilesStateHarness("right-files-thread");
+    mockReadFile.mockResolvedValue(fileResult("/repo/constitution.md"));
+    const onExternalFileOpen = vi.fn(
+      (_path: string, run: () => void, _options?: Record<string, unknown>) => run(),
+    );
+    const { result } = renderHook(() =>
+      useExplorerSurfaceState({
+        instanceState: contract,
+        surfaceId: "right-files-thread",
+        onExternalFileOpen,
+      }),
+    );
+
+    await act(async () => {
+      requestExplorerFileOpen("/repo/constitution.md", {
+        targetSurfaceId: "right-files-thread",
+        commentThreadRef: "TH-398",
+      });
+    });
+    await waitFor(() =>
+      expect(result.current.activeFile?.path).toBe("/repo/constitution.md"),
+    );
+    expect(onExternalFileOpen).toHaveBeenCalledTimes(1);
+    expect(onExternalFileOpen.mock.calls[0]?.[2]).toMatchObject({
+      commentThreadRef: "TH-398",
+    });
+
+    const visitBefore = result.current.fileVisit;
+    mockReadFile.mockClear();
+    onExternalFileOpen.mockClear();
+
+    act(() => {
+      requestExplorerFileOpen("/repo/constitution.md", {
+        targetSurfaceId: "right-files-thread",
+        commentThreadRef: "TH-401",
+      });
+    });
+
+    expect(result.current.fileVisit).toBe(visitBefore);
+    expect(mockReadFile).not.toHaveBeenCalled();
+    expect(onExternalFileOpen).toHaveBeenCalledTimes(1);
+    expect(onExternalFileOpen.mock.calls[0]?.[2]).toMatchObject({
+      commentThreadRef: "TH-401",
+      alreadyOpen: true,
+    });
   });
 });

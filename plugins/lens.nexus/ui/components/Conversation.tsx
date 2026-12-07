@@ -1050,6 +1050,7 @@ function makeLiveConversation(ui: NexusUi) {
     }, [
       dmCapturedRecipient,
       dmMemberMatchKey,
+      snapshot.errors.members,
       snapshot.gatewayOffline,
       snapshot.rosterEpoch,
       snapshot.sourceEpoch,

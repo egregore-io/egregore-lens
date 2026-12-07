@@ -149,6 +149,105 @@ async function setupConversationHarness() {
   };
 }
 
+async function setupDmConversationHarness(initialMembersError: string | null) {
+  let membersError: string | null = initialMembersError;
+  let dmHistoryLoads = 0;
+  let dmMessages: Array<{
+    messageId: string;
+    from: string;
+    when: number;
+    summary: string | null;
+    body: string;
+  }> = [];
+  const ctx = {
+    backend: {
+      invoke: vi.fn(async (verb: string) => {
+        if (verb === "status") {
+          return {
+            configured: true,
+            connected: true,
+            writeAuthenticated: true,
+            gatewayUrl: gateway,
+            recordingMode: "gateway",
+            localOperatorName: "trisha",
+            localOperatorProject: "p1",
+          };
+        }
+        if (verb === "members") {
+          if (membersError) {
+            throw new Error(membersError);
+          }
+          return {
+            members: [
+              {
+                name: "trisha",
+                ...trishaAuth,
+                agent: "claude",
+                kind: "agent",
+                presence: "online",
+                currentWork: null,
+              },
+              {
+                name: "bob",
+                ...bobAuth,
+                agent: "codex",
+                kind: "agent",
+                presence: "online",
+                currentWork: null,
+              },
+            ],
+          };
+        }
+        if (verb === "threads") return { threads: [] };
+        if (verb === "runtimes") return { runtimes: [] };
+        if (verb === "channel_roster") {
+          return {
+            members: [
+              { name: "trisha", kind: "agent", agentId: trishaAuth.agentId },
+              { name: "bob", kind: "agent", agentId: bobAuth.agentId },
+            ],
+          };
+        }
+        if (verb === "dm_history") {
+          dmHistoryLoads += 1;
+          return { entries: dmMessages };
+        }
+        return {};
+      }),
+    },
+    events: { on: () => () => {} },
+    storage: {
+      get: (_key: string, fallback: unknown) => fallback,
+      set: async () => {},
+    },
+    fail: vi.fn(),
+    chatPlane: createChatPlaneContract(),
+  } as unknown as PluginContext;
+
+  const ui = new NexusUi(ctx);
+  disposers.push(() => ui.dispose());
+  await ui.store.refresh();
+
+  return {
+    ui,
+    getDmHistoryLoads: () => dmHistoryLoads,
+    setMembersError(nextError: string | null) {
+      membersError = nextError;
+    },
+    setDmMessages(
+      nextMessages: Array<{
+        messageId: string;
+        from: string;
+        when: number;
+        summary: string | null;
+        body: string;
+      }>,
+    ) {
+      dmMessages = nextMessages;
+    },
+  };
+}
+
 describe("T-1082 Conversation re-render & LaneInbox observer stability", () => {
   it("isolates open Conversation from unrelated lane stream commits and unrelated member updates", async () => {
     const { ui, setBobState } = await setupConversationHarness();
@@ -246,5 +345,114 @@ describe("T-1082 Conversation re-render & LaneInbox observer stability", () => {
     expect(screen.getByText("Starting review now.")).toBeTruthy();
     expect(onRender).toHaveBeenCalled();
     expect(mutationDisconnects).toBe(0);
+  });
+
+  it("recomputes dmVerification on snapshot.errors.members fail->recover and recover->fail with identical retained members and epochs", async () => {
+    const { ui, getDmHistoryLoads, setMembersError, setDmMessages } =
+      await setupDmConversationHarness(null);
+    const initialSnap = ui.store.getSnapshot();
+    const initialMembers = initialSnap.members;
+    const initialSourceEpoch = initialSnap.sourceEpoch;
+    const initialRosterEpoch = initialSnap.rosterEpoch;
+
+    // Introduce a members read error while retaining identical members & epochs.
+    setMembersError("HTTP 403 roster denied");
+    await act(async () => {
+      await ui.store.refresh();
+    });
+    const failedSnap = ui.store.getSnapshot();
+    expect(failedSnap.errors.members).toContain("HTTP 403 roster denied");
+    expect(failedSnap.members).toBe(initialMembers);
+    expect(failedSnap.sourceEpoch).toBe(initialSourceEpoch);
+    expect(failedSnap.rosterEpoch).toBe(initialRosterEpoch);
+
+    const Conversation = makeConversation(ui);
+    render(
+      <Conversation
+        params={{
+          mode: "dm",
+          target: "bob",
+          gatewayUrl: gateway,
+          ...bobAuth,
+        }}
+        active={true}
+        updateParams={() => {}}
+      />,
+    );
+    await act(async () => {});
+
+    const refreshingText =
+      "Roster is refreshing; recipient cannot be verified yet. Nothing was sent.";
+    expect(screen.getByText(refreshingText)).toBeTruthy();
+    expect(getDmHistoryLoads()).toBe(0);
+
+    // Inbound DM event arrives while roster is failing: live-load remains blocked.
+    setDmMessages([
+      {
+        messageId: "dm-1",
+        from: "bob",
+        when: 1000,
+        summary: null,
+        body: "Recovered DM message",
+      },
+    ]);
+    act(() => {
+      ui.store.applyBusEvent({
+        kind: "message",
+        dm: "bob",
+        from: "bob",
+        gatewayUrl: gateway,
+      });
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    });
+    expect(getDmHistoryLoads()).toBe(0);
+
+    // 1. fail -> recover: errors.members clears with identical retained members & epochs.
+    setMembersError(null);
+    await act(async () => {
+      await ui.store.refresh();
+    });
+    const recoveredSnap = ui.store.getSnapshot();
+    expect(recoveredSnap.errors.members).toBeUndefined();
+    expect(recoveredSnap.members).toBe(initialMembers);
+    expect(recoveredSnap.sourceEpoch).toBe(initialSourceEpoch);
+    expect(recoveredSnap.rosterEpoch).toBe(initialRosterEpoch);
+
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    });
+    expect(screen.queryByText(refreshingText)).toBeNull();
+    expect(getDmHistoryLoads()).toBeGreaterThan(0);
+    expect(screen.getByText("Recovered DM message")).toBeTruthy();
+
+    // 2. recover -> fail: errors.members returns with identical retained members & epochs.
+    const loadsBeforeSecondFailure = getDmHistoryLoads();
+    setMembersError("HTTP 500 roster schema invalid");
+    await act(async () => {
+      await ui.store.refresh();
+    });
+    const failedAgainSnap = ui.store.getSnapshot();
+    expect(failedAgainSnap.errors.members).toContain("HTTP 500 roster schema invalid");
+    expect(failedAgainSnap.members).toBe(initialMembers);
+    expect(failedAgainSnap.sourceEpoch).toBe(initialSourceEpoch);
+    expect(failedAgainSnap.rosterEpoch).toBe(initialRosterEpoch);
+
+    expect(screen.getByText(refreshingText)).toBeTruthy();
+
+    // Live-load is blocked again while errors.members is set.
+    act(() => {
+      ui.store.applyBusEvent({
+        kind: "message",
+        dm: "bob",
+        from: "bob",
+        gatewayUrl: gateway,
+      });
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    });
+    expect(getDmHistoryLoads()).toBe(loadsBeforeSecondFailure);
   });
 });

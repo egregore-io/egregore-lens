@@ -615,8 +615,7 @@ class ObserveReader:
         # Stamped native observation owns activity; otherwise run brackets do.
         # Text/tool row boundaries never prove that the whole turn is idle.
         self.turn_active = False
-        self._last_emitted_queue_snapshot: dict[str, Any] | None = None
-        self._last_emitted_turn_active: bool | None = None
+        self._last_emitted_turn_active: tuple[bool, bool] | None = None
         self._active_compaction: dict[str, Any] | None = None
         self._compaction_rows: dict[str, dict[str, Any]] = {}
         self._suppressed_reasoning_ids: set[str] = set()
@@ -1699,7 +1698,6 @@ class ObserveReader:
                     # never emits queue.restored. Authority stays degraded
                     # until the fresh session-matching snapshot restores it.
                     self._queue_err_typed = False
-                    self._last_emitted_queue_snapshot = None
                     self._last_emitted_turn_active = None
                     require_binding = bool(
                         self.expected_agent_id and self.expected_session_id
@@ -2918,7 +2916,6 @@ class ObserveReader:
                 if not self._queue_authority_ok:
                     self._queue_authority_ok = True
                     self._queue_err_typed = False
-                    self._last_emitted_queue_snapshot = None
                     self._last_emitted_turn_active = None
                     self._emit_mutation(
                         {
@@ -2981,7 +2978,8 @@ class ObserveReader:
                             self.turn_active = False
                         elif accepted["state"] == "nativeOpen":
                             self.turn_active = True
-                    payload = {
+                self._emit_mutation(
+                    {
                         "op": "queue_snapshot",
                         "commands": snapshot["commands"],
                         "queueRevision": snapshot["revision"],
@@ -2990,12 +2988,7 @@ class ObserveReader:
                         "runtimeSessionId": snapshot["sessionId"],
                         **({"observation": accepted} if accepted is not None else {}),
                     }
-                    last_snapshot = getattr(self, "_last_emitted_queue_snapshot", None)
-                    should_emit = payload != last_snapshot
-                    if should_emit:
-                        self._last_emitted_queue_snapshot = payload
-                if should_emit:
-                    self._emit_mutation(payload)
+                )
                 self._emit_stop_verified_idle_diag(snapshot, accepted)
                 return
             if frame_t == "command.transition":
@@ -3055,7 +3048,6 @@ class ObserveReader:
                             int(command.get("sequence") or 0),
                         ),
                     }
-                    self._last_emitted_queue_snapshot = None
                     redirect_mode = self._queue_snapshot.get(
                         "steerCapability", "none"
                     )
@@ -3283,7 +3275,8 @@ class ObserveReader:
                             settle_deferred_timeout = True
                     if settled_inactive_turn:
                         with self._lock:
-                            self._last_emitted_turn_active = False
+                            if self._last_emitted_turn_active != (False, True):
+                                self._last_emitted_turn_active = (False, False)
                         self._emit_mutation(
                             {
                                 "op": "turn_active",
@@ -3621,6 +3614,10 @@ class ObserveReader:
         # projection/settlement below independent of the lane's working bit.
         if event_type in ("RUN_STARTED", "RUN_FINISHED", "RUN_ERROR"):
             next_turn_active = event_type == "RUN_STARTED"
+            next_turn_state = (
+                next_turn_active,
+                event_type in ("RUN_FINISHED", "RUN_ERROR"),
+            )
             should_emit_turn_active = False
             with self._lock:
                 native_owned = bool(
@@ -3629,14 +3626,14 @@ class ObserveReader:
                 if not native_owned:
                     prev_turn_active = self.turn_active
                     self.turn_active = next_turn_active
-                    last_turn_active = getattr(
+                    last_turn_state = getattr(
                         self, "_last_emitted_turn_active", None
                     )
-                    if next_turn_active != last_turn_active or (
+                    if next_turn_state != last_turn_state or (
                         event_type in ("RUN_FINISHED", "RUN_ERROR")
                         and prev_turn_active
                     ):
-                        self._last_emitted_turn_active = next_turn_active
+                        self._last_emitted_turn_active = next_turn_state
                         should_emit_turn_active = True
             if not native_owned and should_emit_turn_active:
                 self._emit_mutation({
@@ -5846,8 +5843,7 @@ class TopicEventReader:
         # True between RUN_STARTED and RUN_FINISHED/RUN_ERROR — the agent is
         # mid-turn. Drives the composer's Queue/Steer fork (core generic).
         self.turn_active = False
-        self._last_emitted_queue_snapshot: dict[str, Any] | None = None
-        self._last_emitted_turn_active: bool | None = None
+        self._last_emitted_turn_active: tuple[bool, bool] | None = None
         self._active_compaction: dict[str, Any] | None = None
         self._compaction_rows: dict[str, dict[str, Any]] = {}
         self._suppressed_reasoning_ids: set[str] = set()

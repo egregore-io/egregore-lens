@@ -3864,23 +3864,24 @@ def test_observe_preserves_producer_message_id_without_occurrence_overwrite() ->
     assert all(str(row.get("occurrenceId", "")).startswith("nexus-occurrence:v1:") for row in rows)
 
 
-def test_t1082_suppresses_redundant_queue_snapshot_and_turn_active_emissions() -> None:
+def test_t1082_preserves_queue_snapshot_wire_frames_and_suppresses_duplicate_turn_active() -> None:
     mutations: list[dict] = []
     reader = _reader(mutations)
     reader.expected_session_id = "s_otto"
 
-    # Repeated identical queue.snapshot emits only once.
+    # Valid socket queue_snapshot frames must continue reaching the wire
+    # (even when identical) so the reducer can advance activityRevision.
     frame = _queue_snapshot_frame(1)
     _feed(reader, frame)
     _feed(reader, frame)
     _feed(reader, frame)
     snapshots = [m for m in mutations if m.get("op") == "queue_snapshot"]
-    assert len(snapshots) == 1
+    assert len(snapshots) == 3
 
-    # Updated queue.snapshot emits again.
+    # Updated queue.snapshot also emits normally.
     _feed(reader, _queue_snapshot_frame(2))
     snapshots = [m for m in mutations if m.get("op") == "queue_snapshot"]
-    assert len(snapshots) == 2
+    assert len(snapshots) == 4
     assert snapshots[-1]["queueSequence"] == 2
 
     # Repeated RUN_STARTED / RUN_FINISHED suppress duplicate turn_active emissions.
@@ -3890,3 +3891,38 @@ def test_t1082_suppresses_redundant_queue_snapshot_and_turn_active_emissions() -
     _feed(reader, {"type": "RUN_FINISHED", "streamEventId": "204"})
     turn_events = [m["turnActive"] for m in mutations if m.get("op") == "turn_active"]
     assert turn_events == [True, False]
+
+
+def test_t1082_ownerless_steer_refusal_does_not_suppress_terminal_turn_active() -> None:
+    for terminal_type in ("RUN_FINISHED", "RUN_ERROR"):
+        mutations: list[dict] = []
+        reader = _reader(mutations)
+        reader.expected_session_id = "s_otto"
+        reader._pending_inputs = {
+            "steer-1": {"t": "steer", "clientMessageId": "steer-1"},
+        }
+
+        _feed(reader, {"type": "RUN_STARTED", "streamEventId": "101"})
+        _feed(
+            reader,
+            {
+                "t": "steer.err",
+                "clientMessageId": "steer-1",
+                "status": 409,
+                "error": "no active turn to steer",
+            },
+        )
+        _feed(reader, {"type": terminal_type, "streamEventId": "102"})
+        _feed(reader, {"type": terminal_type, "streamEventId": "103"})
+
+        turn_events = [
+            {k: m[k] for k in ("turnActive", "turnEndObserved") if k in m}
+            for m in mutations
+            if m.get("op") == "turn_active"
+        ]
+        assert turn_events == [
+            {"turnActive": True},
+            {"turnActive": False, "turnEndObserved": False},
+            {"turnActive": False},
+        ]
+        assert reader.turn_active is False

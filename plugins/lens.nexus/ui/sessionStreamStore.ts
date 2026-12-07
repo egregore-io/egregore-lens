@@ -2037,6 +2037,34 @@ export class NexusSessionStreamStore {
       };
       // Check if replaceMembership keeps current.queueCommands structurally identical
       // without allocating a Map.
+      const shouldRejectSnapshotCommand = (
+        command: NexusQueueCommand,
+        previous: NexusQueueCommand | undefined,
+        knownClientMessageId: string | null | undefined,
+      ): boolean => {
+        if (
+          knownClientMessageId &&
+          command.clientMessageId &&
+          knownClientMessageId !== command.clientMessageId
+        ) {
+          return true;
+        }
+        if (
+          previous &&
+          ["completed", "failed", "cancelled"].includes(previous.state) &&
+          (previous.sequence ?? 0) > 0 &&
+          (previous.revision ?? 0) > 0 &&
+          (!Number.isSafeInteger(command.sequence) ||
+            (command.sequence ?? 0) <= 0 ||
+            !Number.isSafeInteger(command.revision) ||
+            (command.revision ?? 0) <= 0 ||
+            (command.sequence ?? 0) < previous.sequence! ||
+            (command.revision ?? 0) < previous.revision!)
+        ) {
+          return true;
+        }
+        return false;
+      };
       let queueCommands: ReadonlyMap<string, NexusQueueCommand> = current.queueCommands;
       let mutatedQueueCommands: Map<string, NexusQueueCommand> | null = null;
       const canSkipReplaceMap = (): boolean => {
@@ -2054,29 +2082,13 @@ export class NexusSessionStreamStore {
             ordering.commands.get(command.commandId)?.clientMessageId ??
             previous.clientMessageId;
           if (
-            knownClientMessageId &&
-            command.clientMessageId &&
-            knownClientMessageId !== command.clientMessageId
+            shouldRejectSnapshotCommand(command, previous, knownClientMessageId)
           ) {
             matchedCount += 1;
             continue;
           }
           const commandSequence = command.sequence || sequence;
           const commandRevision = command.revision ?? 0;
-          if (
-            ["completed", "failed", "cancelled"].includes(previous.state) &&
-            (previous.sequence ?? 0) > 0 &&
-            (previous.revision ?? 0) > 0 &&
-            (!Number.isSafeInteger(command.sequence) ||
-              (command.sequence ?? 0) <= 0 ||
-              !Number.isSafeInteger(command.revision) ||
-              (command.revision ?? 0) <= 0 ||
-              (command.sequence ?? 0) < previous.sequence! ||
-              (command.revision ?? 0) < previous.revision!)
-          ) {
-            matchedCount += 1;
-            continue;
-          }
           const previousSeq = previous.sequence ?? 0;
           if (
             previousSeq > 0 &&
@@ -2146,6 +2158,14 @@ export class NexusSessionStreamStore {
         for (const command of commands) {
           if (!command.commandId) continue;
           const previous = current.queueCommands.get(command.commandId)!;
+          const knownClientMessageId =
+            ordering.commands.get(command.commandId)?.clientMessageId ??
+            previous.clientMessageId;
+          if (
+            shouldRejectSnapshotCommand(command, previous, knownClientMessageId)
+          ) {
+            continue;
+          }
           const commandSequence = command.sequence || sequence;
           const commandRevision = command.revision ?? 0;
           const previousEvidence = ordering.commands.get(command.commandId);
@@ -2213,30 +2233,13 @@ export class NexusSessionStreamStore {
             ordering.commands.get(command.commandId)?.clientMessageId ??
             previous?.clientMessageId;
           if (
-            knownClientMessageId &&
-            command.clientMessageId &&
-            knownClientMessageId !== command.clientMessageId
+            shouldRejectSnapshotCommand(command, previous, knownClientMessageId)
           ) {
             if (previous) ensureMutable().set(command.commandId, previous);
             continue;
           }
           const commandSequence = command.sequence || sequence;
           const commandRevision = command.revision ?? 0;
-          if (
-            previous &&
-            ["completed", "failed", "cancelled"].includes(previous.state) &&
-            (previous.sequence ?? 0) > 0 &&
-            (previous.revision ?? 0) > 0 &&
-            (!Number.isSafeInteger(command.sequence) ||
-              (command.sequence ?? 0) <= 0 ||
-              !Number.isSafeInteger(command.revision) ||
-              (command.revision ?? 0) <= 0 ||
-              (command.sequence ?? 0) < previous.sequence! ||
-              (command.revision ?? 0) < previous.revision!)
-          ) {
-            ensureMutable().set(command.commandId, previous);
-            continue;
-          }
           const [knownSequence, knownRevision] = queueEvidenceClock(
             ordering,
             command,

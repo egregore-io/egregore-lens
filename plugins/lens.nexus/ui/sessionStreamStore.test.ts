@@ -4230,4 +4230,255 @@ describe("T-937 fast Stop turnActive settlement", () => {
 
     unsub();
   });
+
+  it("T-1082: rejects conflicting foreign clientId in queue_snapshot fast path without advancing clock or clearing receipt provenance", () => {
+    const store = new NexusSessionStreamStore();
+    store.bindRuntimeSession("otto", "s_otto");
+    const cmdA: NexusQueueCommand = {
+      commandId: "cmd-1",
+      clientMessageId: "client-A",
+      sessionId: "s_otto",
+      text: "hello",
+      state: "queued",
+      createdAt: 100,
+      sequence: 10,
+      revision: 1,
+      correlationOwned: true,
+    };
+    store.apply({
+      session: "otto",
+      runtimeSessionId: "s_otto",
+      op: "queue_snapshot",
+      correlationCurrent: true,
+      queueSequence: 10,
+      queueRevision: 1,
+      commands: [cmdA],
+    });
+
+    const listener = vi.fn();
+    const unsub = store.subscribeLane("otto", listener);
+    const baselineRev = store.getSnapshot("otto").revision;
+
+    // Conflicting snapshot naming foreign client B@20 under the same commandId
+    // with unchanged snapshot metadata must not commit/notify or advance clock.
+    store.apply({
+      session: "otto",
+      runtimeSessionId: "s_otto",
+      op: "queue_snapshot",
+      correlationCurrent: true,
+      queueSequence: 10,
+      queueRevision: 1,
+      commands: [
+        {
+          ...cmdA,
+          clientMessageId: "client-B",
+          state: "completed",
+          sequence: 20,
+          revision: 20,
+        },
+      ],
+    });
+    expect(store.getSnapshot("otto").revision).toBe(baselineRev);
+    expect(listener).not.toHaveBeenCalled();
+    expect(store.getSnapshot("otto").queueCommands.get("cmd-1")).toMatchObject({
+      clientMessageId: "client-A",
+      state: "queued",
+      sequence: 10,
+      revision: 1,
+    });
+
+    // Also verify a seq=20 snapshot carrying foreign B@20 does not advance cmd-1's clock.
+    store.apply({
+      session: "otto",
+      runtimeSessionId: "s_otto",
+      op: "queue_snapshot",
+      correlationCurrent: true,
+      queueSequence: 20,
+      queueRevision: 20,
+      commands: [
+        {
+          ...cmdA,
+          clientMessageId: "client-B",
+          state: "completed",
+          sequence: 20,
+          revision: 20,
+        },
+      ],
+    });
+    expect(store.getSnapshot("otto").queueCommands.get("cmd-1")).toMatchObject({
+      clientMessageId: "client-A",
+      state: "queued",
+      sequence: 10,
+      revision: 1,
+    });
+
+    // Legitimate A failed@19 must still be accepted (B@20 must not have poisoned cmd-1's clock).
+    store.apply({
+      session: "otto",
+      runtimeSessionId: "s_otto",
+      op: "queue_transition",
+      correlationCurrent: true,
+      queueSequence: 19,
+      command: {
+        ...cmdA,
+        state: "failed",
+        sequence: 19,
+        revision: 2,
+        error: "rejected",
+      },
+    });
+    expect(store.getSnapshot("otto").queueCommands.get("cmd-1")).toMatchObject({
+      clientMessageId: "client-A",
+      state: "failed",
+      sequence: 19,
+      revision: 2,
+      error: "rejected",
+    });
+
+    // Verify receipt-only provenance is also preserved when fast path rejects foreign client.
+    const store2 = new NexusSessionStreamStore();
+    store2.bindRuntimeSession("otto", "s_otto");
+    store2.apply({
+      session: "otto",
+      runtimeSessionId: "s_otto",
+      op: "queue_snapshot",
+      correlationCurrent: true,
+      queueSequence: 10,
+      queueRevision: 1,
+      commands: [
+        {
+          ...cmdA,
+          state: "completed",
+          nativeQueued: true,
+          sequence: 10,
+          revision: 1,
+        },
+      ],
+    });
+    store2.apply({
+      session: "otto",
+      runtimeSessionId: "s_otto",
+      op: "command_receipt",
+      commandKind: "harness.prompt",
+      commandId: "cmd-1",
+      clientId: "client-A",
+      sessionId: "s_otto",
+      state: "completed",
+      seq: 15,
+      revision: 2,
+      callerId: "s_human",
+      result: { delivered: false },
+    });
+    store2.apply({
+      session: "otto",
+      runtimeSessionId: "s_otto",
+      op: "queue_snapshot",
+      correlationCurrent: true,
+      queueSequence: 20,
+      queueRevision: 20,
+      commands: [
+        {
+          ...cmdA,
+          clientMessageId: "client-B",
+          state: "completed",
+          sequence: 20,
+          revision: 20,
+        },
+      ],
+    });
+    // Closing snapshot for A@15 still reconciles using preserved receipt provenance.
+    store2.apply({
+      session: "otto",
+      runtimeSessionId: "s_otto",
+      op: "queue_snapshot",
+      correlationCurrent: true,
+      queueSequence: 20,
+      queueRevision: 20,
+      commands: [
+        {
+          ...cmdA,
+          state: "completed",
+          sequence: 15,
+          revision: 2,
+        },
+      ],
+    });
+    expect(
+      store2.getSnapshot("otto").queueCommands.get("cmd-1")?.nativeQueued,
+    ).toBeUndefined();
+
+    unsub();
+  });
+
+  it("T-1082: identical same-owner socket queue_snapshot advances activityRevision to retire stale HTTP reads with 0 render commits", () => {
+    const store = new NexusSessionStreamStore();
+    store.bindRuntimeSession("otto", "s_otto");
+    const obsA = {
+      sessionId: "s_otto",
+      state: "nativeOpen" as const,
+      owner: "A",
+      revision: 1,
+      steerCapability: "native_steer" as const,
+    };
+
+    // 1. Socket queue_snapshot with native observation owner A.
+    store.apply({
+      session: "otto",
+      runtimeSessionId: "s_otto",
+      op: "queue_snapshot",
+      queueSequence: 10,
+      queueRevision: 10,
+      observation: obsA,
+    });
+    expect(store.getSnapshot("otto").observation?.owner).toBe("A");
+    expect(store.getSnapshot("otto").turnActive).toBe(true);
+
+    // 2. Capture HTTP queue freshness (simulating in-flight HTTP read).
+    const heldHttpRead = store.captureActivityRead("otto");
+    expect(heldHttpRead()).toBe(true);
+
+    const listener = vi.fn();
+    const laneListener = vi.fn();
+    const unsubGlobal = store.subscribe(listener);
+    const unsubLane = store.subscribeLane("otto", laneListener);
+    const baselineRev = store.getSnapshot("otto").revision;
+
+    // 3. Identical socket queue_snapshot owner A arrives again:
+    //    must invalidate heldHttpRead WITHOUT bumping revision or notifying UI.
+    store.apply({
+      session: "otto",
+      runtimeSessionId: "s_otto",
+      op: "queue_snapshot",
+      queueSequence: 10,
+      queueRevision: 10,
+      observation: { ...obsA },
+    });
+    expect(store.getSnapshot("otto").revision).toBe(baselineRev);
+    expect(listener).not.toHaveBeenCalled();
+    expect(laneListener).not.toHaveBeenCalled();
+    expect(heldHttpRead()).toBe(false);
+
+    // 4. Delayed HTTP queue read resolves with stale owner B using earlier captured freshness:
+    //    stale HTTP owner B must be retired and NOT overwrite A.
+    store.apply({
+      session: "otto",
+      runtimeSessionId: "s_otto",
+      op: "queue_snapshot",
+      queueSequence: 10,
+      queueRevision: 10,
+      observationReadCurrent: heldHttpRead(),
+      observation: {
+        sessionId: "s_otto",
+        state: "verifiedIdle",
+        owner: "B",
+        revision: 2,
+        steerCapability: "none",
+      },
+    });
+    expect(store.getSnapshot("otto").observation?.owner).toBe("A");
+    expect(store.getSnapshot("otto").turnActive).toBe(true);
+
+    unsubGlobal();
+    unsubLane();
+  });
 });

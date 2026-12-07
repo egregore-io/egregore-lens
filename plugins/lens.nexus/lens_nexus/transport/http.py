@@ -58,6 +58,9 @@ class HttpTransport:
     async def patch(self, path: str, payload: dict[str, Any]) -> Any:
         return await self.request("PATCH", path, json=payload)
 
+    async def put(self, path: str, payload: dict[str, Any]) -> Any:
+        return await self.request("PUT", path, json=payload)
+
     async def delete(
         self, path: str, *, params: dict[str, Any] | None = None
     ) -> Any:

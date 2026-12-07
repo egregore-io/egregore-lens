@@ -26,7 +26,11 @@ from pydantic import (
 
 from lens_nexus.models import (
     AppliedSessionModel,
+    ApproveEnrollmentResult,
+    DeviceScope,
+    DevicesOverview,
     FrozenSessionModelSelection,
+    IssuedEnrollment,
     PeerGrant,
     PeerGrantCapability,
     PeerGrantsPage,
@@ -48,6 +52,10 @@ from lens_nexus.models import (
     PeerSessionPresenceResult,
     PeerSharedThread,
     PeerSharedThreadsPage,
+    RefuseEnrollmentResult,
+    RemoteAccessCarrierMode,
+    RemoteAccessSettingsResult,
+    RevokeDeviceResult,
     RuntimeIncarnation,
     RuntimeLifecycleAction,
     RuntimeLifecycleJournalStatus,
@@ -58,6 +66,7 @@ from lens_nexus.models import (
     SessionModelCatalogV1,
     Subagent,
     SupervisionReport,
+    UpdateDeviceGrantsResult,
     parse_subagents_field,
 )
 from lens_nexus.models.sessions import ConfigureSessionModelResult, QueueTurnObservation, PromptOutcome
@@ -1771,3 +1780,60 @@ class NexusAgentMemorySettingsResult(_Camel):
     apply_policy: StrictStr = Field(
         default="next_natural_restart", alias="applyPolicy"
     )
+
+
+# -- owner devices & per-node remote access (T-956 / T-957) -------------------
+
+
+class NexusDevicesOverviewArgs(_GatewaySelectorArgs):
+    pass
+
+
+class NexusDeviceIssueEnrollmentArgs(_GatewaySelectorArgs):
+    ttl_ms: StrictInt | None = Field(default=None, alias="ttlMs")
+
+
+class NexusDeviceApproveEnrollmentArgs(_GatewaySelectorArgs):
+    enrollment_id: StrictStr = Field(alias="enrollmentId", min_length=1, max_length=256)
+    confirmation_code: StrictStr = Field(alias="confirmationCode", min_length=1, max_length=64)
+
+
+class NexusDeviceRefuseEnrollmentArgs(_GatewaySelectorArgs):
+    enrollment_id: StrictStr = Field(alias="enrollmentId", min_length=1, max_length=256)
+    reason: StrictStr | None = Field(default=None, max_length=240)
+
+
+class NexusDeviceUpdateGrantsArgs(_GatewaySelectorArgs):
+    device_id: StrictStr = Field(alias="deviceId", min_length=1, max_length=256)
+    scopes: list[DeviceScope]
+
+
+class NexusDeviceRevokeArgs(_GatewaySelectorArgs):
+    device_id: StrictStr = Field(alias="deviceId", min_length=1, max_length=256)
+    reason: StrictStr | None = Field(default=None, max_length=240)
+
+
+class NexusRemoteAccessGetArgs(_GatewaySelectorArgs):
+    pass
+
+
+class NexusRemoteAccessUpdateArgs(_GatewaySelectorArgs):
+    enabled: StrictBool
+    carrier_mode: RemoteAccessCarrierMode | None = Field(
+        default=None, alias="carrierMode"
+    )
+    public_url: StrictStr | None = Field(
+        default=None, alias="publicUrl", max_length=2048
+    )
+    relay_url: StrictStr | None = Field(
+        default=None, alias="relayUrl", max_length=2048
+    )
+
+
+NexusDevicesOverviewResult = DevicesOverview
+NexusIssuedEnrollmentResult = IssuedEnrollment
+NexusApproveEnrollmentResult = ApproveEnrollmentResult
+NexusRefuseEnrollmentResult = RefuseEnrollmentResult
+NexusUpdateDeviceGrantsResult = UpdateDeviceGrantsResult
+NexusRevokeDeviceResult = RevokeDeviceResult
+NexusRemoteAccessSettingsResult = RemoteAccessSettingsResult

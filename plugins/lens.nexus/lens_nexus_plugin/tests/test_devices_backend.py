@@ -1,0 +1,443 @@
+"""Unit tests for owner devices & remote access SDK + backend bridge commands (T-956, T-957)."""
+
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import httpx
+import pytest
+
+from lens.plugin import PluginCommandError
+from lens_nexus import Nexus, NexusAuth
+from lens_nexus_plugin import backend as backend_module
+from lens_nexus_plugin.backend import (
+    NexusBackend,
+    _validate_link_admin_request,
+    register,
+)
+from lens_nexus_plugin.bridge_models import (
+    NexusDeviceApproveEnrollmentArgs,
+    NexusDeviceIssueEnrollmentArgs,
+    NexusDeviceRefuseEnrollmentArgs,
+    NexusDeviceRevokeArgs,
+    NexusDevicesOverviewArgs,
+    NexusDeviceUpdateGrantsArgs,
+    NexusRemoteAccessGetArgs,
+    NexusRemoteAccessUpdateArgs,
+)
+
+
+class _RecordingHost:
+    def __init__(self) -> None:
+        self.commands: dict[str, object] = {}
+
+    def command(self, fn) -> None:
+        self.commands[fn.__name__] = fn
+
+
+def test_register_exposes_all_eight_device_and_remote_access_commands():
+    host = _RecordingHost()
+    register(host)
+    expected = {
+        "devices_overview",
+        "device_issue_enrollment",
+        "device_approve_enrollment",
+        "device_refuse_enrollment",
+        "device_update_grants",
+        "device_revoke",
+        "remote_access_get",
+        "remote_access_update",
+    }
+    assert expected <= set(host.commands)
+
+
+def test_link_admin_transport_allows_devices_and_remote_access_and_blocks_traversal():
+    _validate_link_admin_request("GET", "/api/v1/devices")
+    _validate_link_admin_request("POST", "/api/v1/devices/enrollments")
+    _validate_link_admin_request("POST", "/api/v1/devices/enrollments/denr_1/approve")
+    _validate_link_admin_request("PUT", "/api/v1/devices/dev_1/grants")
+    _validate_link_admin_request("GET", "/api/v1/admin/settings/remote-access")
+    _validate_link_admin_request("PUT", "/api/v1/admin/settings/remote-access")
+
+    for bad_path in (
+        "/api/v1/devices-evil",
+        "/api/v1/devices/../messages",
+        "/api/v1/devices/%2e%2e/messages",
+        "/api/v1/admin/settings/remote-access/extra",
+        "/api/v1/admin/settings/agent-memory",
+    ):
+        with pytest.raises(PluginCommandError):
+            _validate_link_admin_request("GET", bad_path)
+
+
+@pytest.mark.asyncio
+async def test_devices_backend_commands_cover_all_eight_endpoints_and_encoding():
+    gateway = "http://127.0.0.1:8795"
+    seen: list[tuple[str, str, dict | None]] = []
+
+    sample_policy = {
+        "enabled": True,
+        "carrierMode": "proxy",
+        "publicUrl": "https://nexus.example.ts.net",
+        "relayUrl": None,
+        "policyRevision": 4,
+        "updatedAt": 1700000000000,
+    }
+    sample_device = {
+        "deviceId": "dev/special id",
+        "label": "Earl's iPhone",
+        "deviceKind": "phone",
+        "authKind": "webauthn_es256",
+        "publicKeySpkiB64": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE",
+        "publicKeyFingerprint": "sha256:abcd1234",
+        "credentialId": "cred_1",
+        "keyEpoch": 2,
+        "status": "active",
+        "scopes": ["read"],
+        "createdAt": 1700000000000,
+        "approvedAt": 1700000005000,
+        "lastSeenAt": 1700000010000,
+        "revokedAt": None,
+        "revokedReason": None,
+    }
+    sample_enrollment = {
+        "enrollmentId": "denr/special id",
+        "confirmationCode": "K7M-492",
+        "label": "Earl's iPhone",
+        "deviceKind": "phone",
+        "authKind": "webauthn_es256",
+        "publicKeyFingerprint": "sha256:abcd1234",
+        "credentialId": "cred_1",
+        "status": "claimed",
+        "expiresAt": 1700000300000,
+        "createdAt": 1700000000000,
+        "claimedAt": 1700000002000,
+        "resolvedAt": None,
+        "approvedDeviceId": None,
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8")) if request.content else None
+        raw_path = request.url.raw_path.decode("ascii")
+        seen.append((request.method, raw_path, body))
+
+        if request.method == "GET" and raw_path == "/api/v1/devices":
+            return httpx.Response(
+                200,
+                json={
+                    "nodeId": "agent-box",
+                    "keyEpoch": 2,
+                    "signingFingerprint": "ED25519:9A4E",
+                    "publicKeySpkiB64": "MCowBQYDK2VwAyEA",
+                    "remoteAccess": sample_policy,
+                    "devices": [sample_device],
+                    "enrollments": [sample_enrollment],
+                },
+            )
+        if request.method == "POST" and raw_path == "/api/v1/devices/enrollments":
+            return httpx.Response(
+                201,
+                json={
+                    "enrollmentId": "denr_1",
+                    "pairingCode": "nx_pair_secret",
+                    "confirmationCode": "K7M-492",
+                    "expiresAt": 1700000300000,
+                    "createdAt": 1700000000000,
+                    "qrPayload": {
+                        "version": 1,
+                        "nodeId": "agent-box",
+                        "keyEpoch": 2,
+                        "signingFingerprint": "ED25519:9A4E",
+                        "publicKeySpkiB64": "MCowBQYDK2VwAyEA",
+                        "enrollmentId": "denr_1",
+                        "pairingCode": "nx_pair_secret",
+                        "confirmationCode": "K7M-492",
+                        "expiresAt": 1700000300000,
+                        "publicUrl": "https://nexus.example.ts.net",
+                        "nodeSignature": "sig_b64",
+                    },
+                },
+            )
+        if (
+            request.method == "POST"
+            and raw_path == "/api/v1/devices/enrollments/denr%2Fspecial%20id/approve"
+        ):
+            return httpx.Response(
+                200,
+                json={"ok": True, "device": sample_device, "grants": ["read"]},
+            )
+        if (
+            request.method == "POST"
+            and raw_path == "/api/v1/devices/enrollments/denr%2Fspecial%20id/refuse"
+        ):
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "enrollmentId": "denr/special id",
+                    "status": "refused",
+                },
+            )
+        if (
+            request.method == "PUT"
+            and raw_path == "/api/v1/devices/dev%2Fspecial%20id/grants"
+        ):
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "deviceId": "dev/special id",
+                    "scopes": body["scopes"],
+                },
+            )
+        if (
+            request.method == "POST"
+            and raw_path == "/api/v1/devices/dev%2Fspecial%20id/revoke"
+        ):
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "deviceId": "dev/special id",
+                    "status": "revoked",
+                    "revokedSessions": 2,
+                    "policyRevision": 5,
+                },
+            )
+        if (
+            request.method == "GET"
+            and raw_path == "/api/v1/admin/settings/remote-access"
+        ):
+            return httpx.Response(
+                200,
+                json={
+                    **sample_policy,
+                    "nodeId": "agent-box",
+                    "keyEpoch": 2,
+                    "signingFingerprint": "ED25519:9A4E",
+                },
+            )
+        if (
+            request.method == "PUT"
+            and raw_path == "/api/v1/admin/settings/remote-access"
+        ):
+            return httpx.Response(
+                200,
+                json={
+                    "enabled": body["enabled"],
+                    "carrierMode": body.get("carrierMode", "proxy"),
+                    "publicUrl": body.get("publicUrl"),
+                    "relayUrl": body.get("relayUrl"),
+                    "policyRevision": 5,
+                    "updatedAt": 1700000020000,
+                    "nodeId": "agent-box",
+                    "keyEpoch": 2,
+                    "signingFingerprint": "ED25519:9A4E",
+                },
+            )
+        return httpx.Response(
+            404, json={"error": {"code": "not_found", "message": raw_path}}
+        )
+
+    client = Nexus(
+        gateway=gateway,
+        auth=NexusAuth(bearer="admin_token", gateway=gateway),
+        client_transport=httpx.MockTransport(handler),
+    )
+    backend = NexusBackend.__new__(NexusBackend)
+    backend._source_client = AsyncMock(return_value=client)
+    handle = SimpleNamespace(emit=Mock())
+
+    overview = await backend.devices_overview(
+        NexusDevicesOverviewArgs(expectedGatewayUrl=gateway), handle
+    )
+    assert overview.node_id == "agent-box"
+    assert overview.remote_access.carrier_mode == "proxy"
+    assert overview.devices[0].device_id == "dev/special id"
+    assert overview.enrollments[0].confirmation_code == "K7M-492"
+
+    issued = await backend.device_issue_enrollment(
+        NexusDeviceIssueEnrollmentArgs(expectedGatewayUrl=gateway, ttlMs=300000),
+        handle,
+    )
+    assert issued.enrollment_id == "denr_1"
+    assert issued.qr_payload.pairing_code == "nx_pair_secret"
+
+    approved = await backend.device_approve_enrollment(
+        NexusDeviceApproveEnrollmentArgs(
+            expectedGatewayUrl=gateway,
+            enrollmentId="denr/special id",
+            confirmationCode="K7M-492",
+        ),
+        handle,
+    )
+    assert approved.ok is True
+    assert approved.grants == ["read"]
+
+    refused = await backend.device_refuse_enrollment(
+        NexusDeviceRefuseEnrollmentArgs(
+            expectedGatewayUrl=gateway,
+            enrollmentId="denr/special id",
+            reason="wrong device",
+        ),
+        handle,
+    )
+    assert refused.status == "refused"
+
+    grants = await backend.device_update_grants(
+        NexusDeviceUpdateGrantsArgs(
+            expectedGatewayUrl=gateway,
+            deviceId="dev/special id",
+            scopes=["read", "message"],
+        ),
+        handle,
+    )
+    assert grants.scopes == ["read", "message"]
+
+    revoked = await backend.device_revoke(
+        NexusDeviceRevokeArgs(
+            expectedGatewayUrl=gateway,
+            deviceId="dev/special id",
+            reason="lost phone",
+        ),
+        handle,
+    )
+    assert revoked.status == "revoked"
+    assert revoked.revoked_sessions == 2
+    assert revoked.policy_revision == 5
+
+    ra_get = await backend.remote_access_get(
+        NexusRemoteAccessGetArgs(expectedGatewayUrl=gateway), handle
+    )
+    assert ra_get.node_id == "agent-box"
+    assert ra_get.enabled is True
+
+    # Toggling enabled=False without publicUrl/relayUrl must NOT send null fields that would clear URLs.
+    ra_off = await backend.remote_access_update(
+        NexusRemoteAccessUpdateArgs(expectedGatewayUrl=gateway, enabled=False),
+        handle,
+    )
+    assert ra_off.enabled is False
+
+    # Explicitly passing publicUrl=None and relayUrl="wss://relay.example" MUST forward both keys.
+    ra_clear = await backend.remote_access_update(
+        NexusRemoteAccessUpdateArgs.model_validate(
+            {
+                "expectedGatewayUrl": gateway,
+                "enabled": True,
+                "carrierMode": "relay",
+                "publicUrl": None,
+                "relayUrl": "wss://relay.example",
+            }
+        ),
+        handle,
+    )
+    assert ra_clear.carrier_mode == "relay"
+    assert ra_clear.public_url is None
+    assert ra_clear.relay_url == "wss://relay.example"
+
+    assert seen == [
+        ("GET", "/api/v1/devices", None),
+        ("POST", "/api/v1/devices/enrollments", {"ttlMs": 300000}),
+        (
+            "POST",
+            "/api/v1/devices/enrollments/denr%2Fspecial%20id/approve",
+            {"confirmationCode": "K7M-492"},
+        ),
+        (
+            "POST",
+            "/api/v1/devices/enrollments/denr%2Fspecial%20id/refuse",
+            {"reason": "wrong device"},
+        ),
+        (
+            "PUT",
+            "/api/v1/devices/dev%2Fspecial%20id/grants",
+            {"scopes": ["read", "message"]},
+        ),
+        (
+            "POST",
+            "/api/v1/devices/dev%2Fspecial%20id/revoke",
+            {"reason": "lost phone"},
+        ),
+        ("GET", "/api/v1/admin/settings/remote-access", None),
+        ("PUT", "/api/v1/admin/settings/remote-access", {"enabled": False}),
+        (
+            "PUT",
+            "/api/v1/admin/settings/remote-access",
+            {
+                "enabled": True,
+                "carrierMode": "relay",
+                "publicUrl": None,
+                "relayUrl": "wss://relay.example",
+            },
+        ),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_devices_backend_propagates_http_errors_via_raise_link_error():
+    gateway = "http://127.0.0.1:8795"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/devices":
+            return httpx.Response(
+                403,
+                json={
+                    "error": {
+                        "code": "forbidden",
+                        "message": "owner device management requires a local human admin",
+                    }
+                },
+            )
+        if request.url.path.endswith("/approve"):
+            return httpx.Response(
+                409,
+                json={
+                    "error": {
+                        "code": "enrollment_not_claimed",
+                        "message": "enrollment cannot be approved in status issued",
+                    }
+                },
+            )
+        return httpx.Response(
+            404,
+            json={"error": {"code": "device_not_found", "message": "device not found"}},
+        )
+
+    client = Nexus(
+        gateway=gateway,
+        auth=NexusAuth(bearer="admin_token", gateway=gateway),
+        client_transport=httpx.MockTransport(handler),
+    )
+    backend = NexusBackend.__new__(NexusBackend)
+    backend._source_client = AsyncMock(return_value=client)
+    handle = SimpleNamespace(emit=Mock())
+
+    with pytest.raises(PluginCommandError) as exc_forbidden:
+        await backend.devices_overview(
+            NexusDevicesOverviewArgs(expectedGatewayUrl=gateway), handle
+        )
+    assert exc_forbidden.value.kind == "auth"
+    assert "forbidden" in str(exc_forbidden.value)
+
+    with pytest.raises(PluginCommandError) as exc_conflict:
+        await backend.device_approve_enrollment(
+            NexusDeviceApproveEnrollmentArgs(
+                expectedGatewayUrl=gateway,
+                enrollmentId="denr_1",
+                confirmationCode="K7M-492",
+            ),
+            handle,
+        )
+    assert exc_conflict.value.kind == "user"
+    assert "enrollment_not_claimed" in str(exc_conflict.value)
+
+    with pytest.raises(PluginCommandError) as exc_missing:
+        await backend.device_revoke(
+            NexusDeviceRevokeArgs(expectedGatewayUrl=gateway, deviceId="dev_missing"),
+            handle,
+        )
+    assert exc_missing.value.kind == "not_found"
+    assert "device_not_found" in str(exc_missing.value)

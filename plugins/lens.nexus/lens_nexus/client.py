@@ -13,6 +13,7 @@ from .errors import NexusError, NexusUpstreamError
 from .models import Status
 from .resources import (
     AgentsResource,
+    DevicesResource,
     EventsResource,
     IdentityResource,
     LinksResource,
@@ -55,6 +56,7 @@ class Nexus:
         self._client_transport = client_transport
         self._http: HttpTransport | None = http_transport
         self.identity = IdentityResource(self)
+        self.devices = DevicesResource(self)
         self.links = LinksResource(self)
         self.members = MembersResource(self)
         self.agents = AgentsResource(self)

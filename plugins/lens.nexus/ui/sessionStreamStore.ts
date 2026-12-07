@@ -93,6 +93,8 @@ export type NexusToolContinuationRecord = {
   recordingGap?: unknown;
   toolId?: string;
   compactedFrom?: NexusToolContinuationBound;
+  compactedIds?: readonly string[];
+  compactedIdsOverflow?: boolean;
   argsIncomplete?: boolean;
   resultIncomplete?: boolean;
 };
@@ -110,6 +112,8 @@ export type NexusToolOriginBase = {
   recordingGap?: unknown;
   toolId?: string;
   compactedThrough?: NexusToolContinuationBound;
+  compactedIds?: readonly string[];
+  compactedIdsOverflow?: boolean;
   argsReplaced?: boolean;
   resultReplaced?: boolean;
   argsIncomplete?: boolean;
@@ -3906,19 +3910,39 @@ export function hasNonEmptyToolArgs(args: unknown): boolean {
 }
 
 const MAX_MERGED_CONTINUATION_IDS = 512;
+const MAX_COMPACTED_IDS = 512;
 const TOOL_FIELD_PREVIEW_CHARS = 128 * 1024;
 const INCOMPLETE_TOOL_PREVIEW_MARKER =
   "[earlier output incomplete — reload full history]";
+
+function ensureIncompletePreviewPrefix(
+  value: string,
+  incomplete: boolean,
+): string {
+  if (!incomplete) return value;
+  if (
+    value === INCOMPLETE_TOOL_PREVIEW_MARKER ||
+    value.startsWith(`${INCOMPLETE_TOOL_PREVIEW_MARKER}\n`)
+  ) {
+    return value;
+  }
+  if (!value) return INCOMPLETE_TOOL_PREVIEW_MARKER;
+  return boundedToolField(`${INCOMPLETE_TOOL_PREVIEW_MARKER}\n${value}`);
+}
 
 function appendToolArgsPreview(
   current: string,
   addition: string,
   incomplete: boolean,
 ): string {
-  if (incomplete && current === INCOMPLETE_TOOL_PREVIEW_MARKER) {
-    if (!addition) return current;
-    const sep = addition.startsWith("\n") ? "" : "\n";
-    return boundedToolField(current + sep + addition);
+  if (incomplete) {
+    const base = ensureIncompletePreviewPrefix(current, true);
+    if (base === INCOMPLETE_TOOL_PREVIEW_MARKER) {
+      if (!addition) return base;
+      const sep = addition.startsWith("\n") ? "" : "\n";
+      return boundedToolField(base + sep + addition);
+    }
+    return boundedToolField(base + addition);
   }
   return boundedToolField(
     (hasNonEmptyToolArgs(current) ? current : "") + addition,
@@ -3930,10 +3954,14 @@ function appendToolResultPreview(
   addition: string,
   incomplete: boolean,
 ): string {
-  if (incomplete && current === INCOMPLETE_TOOL_PREVIEW_MARKER) {
-    if (!addition) return current;
-    const sep = addition.startsWith("\n") ? "" : "\n";
-    return boundedToolField(current + sep + addition);
+  if (incomplete) {
+    const base = ensureIncompletePreviewPrefix(current, true);
+    if (base === INCOMPLETE_TOOL_PREVIEW_MARKER) {
+      if (!addition) return base;
+      const sep = addition.startsWith("\n") ? "" : "\n";
+      return boundedToolField(base + sep + addition);
+    }
+    return boundedToolField(base + addition);
   }
   return boundedToolField(current + addition);
 }
@@ -4067,6 +4095,84 @@ function recordBound(rec: NexusToolContinuationBound): NexusToolContinuationBoun
   };
 }
 
+type CompactedIdMembership = {
+  ids: readonly string[];
+  overflow: boolean;
+};
+
+function mergeCompactedIdMemberships(
+  sources: readonly CompactedIdMembership[],
+): CompactedIdMembership {
+  const ordered: string[] = [];
+  const seen = new Set<string>();
+  let overflow = false;
+  for (const src of sources) {
+    if (src.overflow) overflow = true;
+    for (const id of src.ids) {
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      ordered.push(id);
+    }
+  }
+  if (ordered.length > MAX_COMPACTED_IDS) {
+    overflow = true;
+    return {
+      ids: ordered.slice(ordered.length - MAX_COMPACTED_IDS),
+      overflow,
+    };
+  }
+  return { ids: ordered, overflow };
+}
+
+function originMembership(origin: NexusToolOriginBase): CompactedIdMembership {
+  if (!origin.compactedThrough) {
+    return { ids: [], overflow: false };
+  }
+  if (origin.compactedIds) {
+    return {
+      ids: origin.compactedIds,
+      overflow: Boolean(origin.compactedIdsOverflow),
+    };
+  }
+  return { ids: [], overflow: true };
+}
+
+function recordMembership(
+  rec: NexusToolContinuationRecord,
+): CompactedIdMembership {
+  if (rec.compactedFrom) {
+    if (rec.compactedIds) {
+      return {
+        ids: rec.compactedIds,
+        overflow: Boolean(rec.compactedIdsOverflow),
+      };
+    }
+    return { ids: [], overflow: true };
+  }
+  return { ids: rec.id ? [rec.id] : [], overflow: false };
+}
+
+function isMembershipSubset(
+  sub: CompactedIdMembership,
+  sup: CompactedIdMembership,
+): boolean {
+  if (sub.overflow || sup.overflow || sub.ids.length === 0 || sup.ids.length === 0) {
+    return false;
+  }
+  const supSet = new Set(sup.ids);
+  return sub.ids.every((id) => supSet.has(id));
+}
+
+function sameCompactedIds(
+  a: CompactedIdMembership,
+  b: CompactedIdMembership,
+): boolean {
+  if (a.overflow || b.overflow) return false;
+  if (a.ids.length !== b.ids.length) return false;
+  const bSet = new Set(b.ids);
+  return a.ids.every((id) => bSet.has(id));
+}
+
 function mergeCompactedField(
   earlierValue: string,
   earlierMode: "none" | "append" | "replace",
@@ -4081,9 +4187,6 @@ function mergeCompactedField(
   incomplete: boolean;
 } {
   if (earlierIncomplete || laterIncomplete) {
-    if (!laterIncomplete && laterMode === "replace") {
-      return { value: laterValue, mode: "replace", incomplete: false };
-    }
     if (hasLaterExactReplace) {
       return { value: "", mode: "none", incomplete: false };
     }
@@ -4101,9 +4204,6 @@ function mergeCompactedField(
   }
   if (laterMode === "none") {
     return { value: earlierValue, mode: earlierMode, incomplete: false };
-  }
-  if (laterMode === "replace") {
-    return { value: laterValue, mode: "replace", incomplete: false };
   }
   if (hasLaterExactReplace) {
     return { value: "", mode: "none", incomplete: false };
@@ -4151,16 +4251,24 @@ function mergeOverlappingCompactedRecords(
       resolved.push(incoming);
       continue;
     }
+    const prevMembership = recordMembership(prev);
+    const incMembership = recordMembership(incoming);
     const sameBounds =
       compareContinuationRecords(prev.compactedFrom!, incoming.compactedFrom!) === 0 &&
       compareContinuationRecords(prev, incoming) === 0;
-    // Full containment: prev starts <= incoming.from and ends >= incoming.end.
+    // Full containment: prev starts <= incoming.from, ends >= incoming.end,
+    // and incoming's compacted IDs are affirmatively covered by prev.
     if (compareContinuationRecords(incoming, prev) <= 0) {
-      if (!sameBounds || sameCompactedRecordPayload(prev, incoming)) {
+      if (
+        sameBounds
+          ? sameCompactedRecordPayload(prev, incoming) &&
+            sameCompactedIds(prevMembership, incMembership)
+          : isMembershipSubset(incMembership, prevMembership)
+      ) {
         continue;
       }
     }
-    // Partial overlap (or identical bounds with diverging payloads): fail closed per field.
+    // Partial overlap (or unverified containment / diverging payloads): fail closed per field.
     const endCmp = compareContinuationRecords(prev, incoming);
     const earlier = endCmp > 0 ? incoming : prev;
     const later = endCmp > 0 ? prev : incoming;
@@ -4193,6 +4301,10 @@ function mergeOverlappingCompactedRecords(
       Boolean(later.resultIncomplete),
       hasLaterResultReplace,
     );
+    const mergedMembership = mergeCompactedIdMemberships([
+      recordMembership(earlier),
+      recordMembership(later),
+    ]);
     const prevName = prev.name || "";
     const incName = incoming.name || "";
     const mergedName =
@@ -4227,6 +4339,10 @@ function mergeOverlappingCompactedRecords(
       ...(recordingGap !== undefined ? { recordingGap } : {}),
       ...(toolId ? { toolId } : {}),
       compactedFrom: prev.compactedFrom,
+      ...(mergedMembership.ids.length > 0
+        ? { compactedIds: mergedMembership.ids }
+        : {}),
+      ...(mergedMembership.overflow ? { compactedIdsOverflow: true } : {}),
       ...(mergedArgs.incomplete ? { argsIncomplete: true } : {}),
       ...(mergedResult.incomplete ? { resultIncomplete: true } : {}),
     };
@@ -4252,8 +4368,11 @@ function resolveOriginWithCompactedRecords(
   const remainingCompacted: NexusToolContinuationRecord[] = [];
   for (const comp of compactedRecords) {
     const through = originBase.compactedThrough!;
-    // Completely subsumed by originBase [origin .. through].
-    if (compareContinuationRecords(comp, through) <= 0) {
+    // Completely subsumed by originBase [origin .. through] with known membership.
+    if (
+      compareContinuationRecords(comp, through) <= 0 &&
+      isMembershipSubset(recordMembership(comp), originMembership(originBase))
+    ) {
       continue;
     }
     // Strictly disjoint after originBase.
@@ -4261,38 +4380,23 @@ function resolveOriginWithCompactedRecords(
       remainingCompacted.push(comp);
       continue;
     }
-    // Partial overlap: comp.compactedFrom <= through < comp.
+    // Partial overlap or unverified containment: fail closed per field.
+    const overlapEnd =
+      compareContinuationRecords(comp, through) > 0 ? comp : through;
     const hasLaterArgsReplace = exactRecords.some(
       (rec) =>
-        compareContinuationRecords(rec, comp) > 0 && rec.argsMode === "replace",
+        compareContinuationRecords(rec, overlapEnd) > 0 &&
+        rec.argsMode === "replace",
     );
     const hasLaterResultReplace = exactRecords.some(
       (rec) =>
-        compareContinuationRecords(rec, comp) > 0 &&
+        compareContinuationRecords(rec, overlapEnd) > 0 &&
         rec.resultMode === "replace",
     );
     let args = originBase.args;
     let argsReplaced = Boolean(originBase.argsReplaced);
     let argsIncomplete = Boolean(originBase.argsIncomplete);
-    if (argsIncomplete || comp.argsIncomplete) {
-      if (!comp.argsIncomplete && comp.argsMode === "replace") {
-        args = comp.args;
-        argsReplaced = true;
-        argsIncomplete = false;
-      } else if (hasLaterArgsReplace) {
-        args = "";
-        argsReplaced = true;
-        argsIncomplete = false;
-      } else {
-        args = INCOMPLETE_TOOL_PREVIEW_MARKER;
-        argsReplaced = true;
-        argsIncomplete = true;
-      }
-    } else if (comp.argsMode === "replace") {
-      args = comp.args;
-      argsReplaced = true;
-      argsIncomplete = false;
-    } else if (comp.argsMode !== "none") {
+    if (argsIncomplete || comp.argsIncomplete || comp.argsMode !== "none") {
       if (hasLaterArgsReplace) {
         args = "";
         argsReplaced = true;
@@ -4307,25 +4411,11 @@ function resolveOriginWithCompactedRecords(
     let result = originBase.result;
     let resultReplaced = Boolean(originBase.resultReplaced);
     let resultIncomplete = Boolean(originBase.resultIncomplete);
-    if (resultIncomplete || comp.resultIncomplete) {
-      if (!comp.resultIncomplete && comp.resultMode === "replace") {
-        result = comp.result;
-        resultReplaced = true;
-        resultIncomplete = false;
-      } else if (hasLaterResultReplace) {
-        result = "";
-        resultReplaced = true;
-        resultIncomplete = false;
-      } else {
-        result = INCOMPLETE_TOOL_PREVIEW_MARKER;
-        resultReplaced = true;
-        resultIncomplete = true;
-      }
-    } else if (comp.resultMode === "replace") {
-      result = comp.result;
-      resultReplaced = true;
-      resultIncomplete = false;
-    } else if (comp.resultMode !== "none") {
+    if (
+      resultIncomplete ||
+      comp.resultIncomplete ||
+      comp.resultMode !== "none"
+    ) {
       if (hasLaterResultReplace) {
         result = "";
         resultReplaced = true;
@@ -4336,6 +4426,15 @@ function resolveOriginWithCompactedRecords(
         resultIncomplete = true;
       }
     }
+
+    const mergedMembership = mergeCompactedIdMemberships([
+      originMembership(originBase),
+      recordMembership(comp),
+    ]);
+    const nextCompactedThrough =
+      compareContinuationRecords(comp, through) > 0
+        ? recordBound(comp)
+        : through;
 
     const origName = originBase.name || "";
     const compName = comp.name || "";
@@ -4368,7 +4467,11 @@ function resolveOriginWithCompactedRecords(
       ...(settled !== undefined ? { settled } : {}),
       ...(recordingGap !== undefined ? { recordingGap } : {}),
       ...(toolId ? { toolId } : {}),
-      compactedThrough: recordBound(comp),
+      compactedThrough: nextCompactedThrough,
+      ...(mergedMembership.ids.length > 0
+        ? { compactedIds: mergedMembership.ids }
+        : {}),
+      ...(mergedMembership.overflow ? { compactedIdsOverflow: true } : {}),
       ...(argsReplaced ? { argsReplaced: true } : {}),
       ...(resultReplaced ? { resultReplaced: true } : {}),
       ...(argsIncomplete ? { argsIncomplete: true } : {}),
@@ -4382,23 +4485,81 @@ function dedupeCompactedContinuationRecords(
   exactRecords: readonly NexusToolContinuationRecord[],
   compactedRecords: readonly NexusToolContinuationRecord[],
   originBase: NexusToolOriginBase | null,
-): NexusToolContinuationRecord[] {
-  const compactedThrough = originBase?.compactedThrough;
+): {
+  records: NexusToolContinuationRecord[];
+  originBase: NexusToolOriginBase | null;
+} {
+  let nextOrigin = originBase ? { ...originBase } : null;
+  const nextCompacted = compactedRecords.map((comp) => ({ ...comp }));
+  const compactedThrough = nextOrigin?.compactedThrough;
+  const originKnownIds = nextOrigin?.compactedIds
+    ? new Set(nextOrigin.compactedIds)
+    : null;
+  const compKnownIdSets = nextCompacted.map((comp) =>
+    comp.compactedIds ? new Set(comp.compactedIds) : null,
+  );
   const filteredExact = exactRecords.filter((rec) => {
     if (compactedThrough && compareContinuationRecords(rec, compactedThrough) <= 0) {
+      const isKnownMember = Boolean(originKnownIds && originKnownIds.has(rec.id));
+      if (!isKnownMember && nextOrigin) {
+        const affectArgs =
+          Boolean(rec.argsIncomplete) ||
+          rec.argsMode !== "none" ||
+          hasNonEmptyToolArgs(rec.args);
+        const affectResult =
+          Boolean(rec.resultIncomplete) ||
+          rec.resultMode !== "none" ||
+          Boolean(rec.result);
+        if (affectArgs) {
+          nextOrigin.argsIncomplete = true;
+          nextOrigin.argsReplaced = true;
+          nextOrigin.args = INCOMPLETE_TOOL_PREVIEW_MARKER;
+        }
+        if (affectResult) {
+          nextOrigin.resultIncomplete = true;
+          nextOrigin.resultReplaced = true;
+          nextOrigin.result = INCOMPLETE_TOOL_PREVIEW_MARKER;
+        }
+      }
       return false;
     }
-    for (const comp of compactedRecords) {
+    for (let i = 0; i < nextCompacted.length; i += 1) {
+      const comp = nextCompacted[i];
       if (
         compareContinuationRecords(comp.compactedFrom!, rec) <= 0 &&
         compareContinuationRecords(rec, comp) <= 0
       ) {
+        const knownSet = compKnownIdSets[i];
+        const isKnownMember = Boolean(knownSet && knownSet.has(rec.id));
+        if (!isKnownMember) {
+          const affectArgs =
+            Boolean(rec.argsIncomplete) ||
+            rec.argsMode !== "none" ||
+            hasNonEmptyToolArgs(rec.args);
+          const affectResult =
+            Boolean(rec.resultIncomplete) ||
+            rec.resultMode !== "none" ||
+            Boolean(rec.result);
+          if (affectArgs) {
+            comp.argsIncomplete = true;
+            comp.argsMode = "replace";
+            comp.args = INCOMPLETE_TOOL_PREVIEW_MARKER;
+          }
+          if (affectResult) {
+            comp.resultIncomplete = true;
+            comp.resultMode = "replace";
+            comp.result = INCOMPLETE_TOOL_PREVIEW_MARKER;
+          }
+        }
         return false;
       }
     }
     return true;
   });
-  return [...compactedRecords, ...filteredExact].sort(compareContinuationRecords);
+  return {
+    records: [...nextCompacted, ...filteredExact].sort(compareContinuationRecords),
+    originBase: nextOrigin,
+  };
 }
 
 function mergeOriginBases(
@@ -4407,6 +4568,7 @@ function mergeOriginBases(
 ): NexusToolOriginBase {
   const olderCompacted = older.compactedThrough;
   const newerCompacted = newer.compactedThrough;
+  const bothCompacted = Boolean(olderCompacted && newerCompacted);
   const compactedCmp =
     olderCompacted && newerCompacted
       ? compareContinuationRecords(olderCompacted, newerCompacted)
@@ -4415,31 +4577,104 @@ function mergeOriginBases(
         : newerCompacted
           ? -1
           : 0;
-  if (compactedCmp !== 0) {
-    const advanced = compactedCmp > 0 ? older : newer;
-    const behind = compactedCmp > 0 ? newer : older;
+  if (olderCompacted || newerCompacted) {
+    const advanced =
+      bothCompacted && compactedCmp === 0
+        ? newer
+        : compactedCmp > 0
+          ? older
+          : newer;
+    const behind =
+      bothCompacted && compactedCmp === 0
+        ? older
+        : compactedCmp > 0
+          ? newer
+          : older;
     const advName = advanced.name || "";
     const behName = behind.name || "";
     const mergedName =
       advName && advName !== "tool"
         ? advName
         : (behName || advName || "tool");
-    const argsReplaced = Boolean(advanced.argsReplaced);
-    const resultReplaced = Boolean(advanced.resultReplaced);
-    const argsIncomplete = Boolean(advanced.argsIncomplete);
-    const resultIncomplete = Boolean(advanced.resultIncomplete);
-    const mergedArgs =
-      argsReplaced || argsIncomplete
+    let argsIncomplete = Boolean(older.argsIncomplete || newer.argsIncomplete);
+    let resultIncomplete = Boolean(
+      older.resultIncomplete || newer.resultIncomplete,
+    );
+    const advMembership = originMembership(advanced);
+    const behMembership = originMembership(behind);
+    const covered = bothCompacted
+      ? compactedCmp === 0
+        ? isMembershipSubset(behMembership, advMembership) &&
+          isMembershipSubset(advMembership, behMembership)
+        : isMembershipSubset(behMembership, advMembership)
+      : true;
+    if (bothCompacted && !covered) {
+      if (
+        !argsIncomplete &&
+        (older.args !== newer.args ||
+          Boolean(older.argsReplaced) !== Boolean(newer.argsReplaced))
+      ) {
+        argsIncomplete = true;
+      }
+      if (
+        !resultIncomplete &&
+        (older.result !== newer.result ||
+          Boolean(older.resultReplaced) !== Boolean(newer.resultReplaced))
+      ) {
+        resultIncomplete = true;
+      }
+    }
+    const argsReplaced = argsIncomplete ? true : Boolean(advanced.argsReplaced);
+    const resultReplaced = resultIncomplete
+      ? true
+      : Boolean(advanced.resultReplaced);
+    const keepAdvancedArgsMarker =
+      !bothCompacted &&
+      Boolean(advanced.argsIncomplete) &&
+      !behind.argsIncomplete &&
+      advanced.args.startsWith(INCOMPLETE_TOOL_PREVIEW_MARKER);
+    const keepSameEndpointArgsMarker =
+      bothCompacted &&
+      compactedCmp === 0 &&
+      covered &&
+      older.args === newer.args &&
+      older.args.startsWith(INCOMPLETE_TOOL_PREVIEW_MARKER);
+    const mergedArgs = argsIncomplete
+      ? keepAdvancedArgsMarker
+        ? advanced.args
+        : keepSameEndpointArgsMarker
+          ? older.args
+          : INCOMPLETE_TOOL_PREVIEW_MARKER
+      : argsReplaced
         ? advanced.args
         : hasNonEmptyToolArgs(advanced.args)
           ? advanced.args
           : hasNonEmptyToolArgs(behind.args)
             ? behind.args
             : (advanced.args || behind.args);
-    const mergedResult =
-      resultReplaced || resultIncomplete
+    const keepAdvancedResultMarker =
+      !bothCompacted &&
+      Boolean(advanced.resultIncomplete) &&
+      !behind.resultIncomplete &&
+      advanced.result.startsWith(INCOMPLETE_TOOL_PREVIEW_MARKER);
+    const keepSameEndpointResultMarker =
+      bothCompacted &&
+      compactedCmp === 0 &&
+      covered &&
+      older.result === newer.result &&
+      older.result.startsWith(INCOMPLETE_TOOL_PREVIEW_MARKER);
+    const mergedResult = resultIncomplete
+      ? keepAdvancedResultMarker
+        ? advanced.result
+        : keepSameEndpointResultMarker
+          ? older.result
+          : INCOMPLETE_TOOL_PREVIEW_MARKER
+      : resultReplaced
         ? advanced.result
         : (advanced.result || behind.result);
+    const mergedMembership = bothCompacted
+      ? mergeCompactedIdMemberships([behMembership, advMembership])
+      : advMembership;
     const advRank = TOOL_STATUS_RANK[advanced.status] ?? 0;
     const behRank = TOOL_STATUS_RANK[behind.status] ?? 0;
     const mergedStatus = advRank >= behRank ? advanced.status : behind.status;
@@ -4469,6 +4704,10 @@ function mergeOriginBases(
       ...(advanced.compactedThrough
         ? { compactedThrough: advanced.compactedThrough }
         : {}),
+      ...(mergedMembership.ids.length > 0
+        ? { compactedIds: mergedMembership.ids }
+        : {}),
+      ...(mergedMembership.overflow ? { compactedIdsOverflow: true } : {}),
       ...(argsReplaced ? { argsReplaced: true } : {}),
       ...(resultReplaced ? { resultReplaced: true } : {}),
       ...(argsIncomplete ? { argsIncomplete: true } : {}),
@@ -4631,7 +4870,16 @@ function foldRecordsOntoOriginBase(
   records: readonly NexusToolContinuationRecord[],
   updateCompactedThrough: boolean,
 ): NexusToolOriginBase {
-  if (records.length === 0) return originBase;
+  if (records.length === 0) {
+    const argsInc = Boolean(originBase.argsIncomplete);
+    const resInc = Boolean(originBase.resultIncomplete);
+    if (!argsInc && !resInc) return originBase;
+    return {
+      ...originBase,
+      args: ensureIncompletePreviewPrefix(originBase.args || "", argsInc),
+      result: ensureIncompletePreviewPrefix(originBase.result || "", resInc),
+    };
+  }
   let name = originBase.name || "";
   let args = originBase.args || "";
   let result = originBase.result || "";
@@ -4690,10 +4938,18 @@ function foldRecordsOntoOriginBase(
       toolId = rec.toolId;
     }
   }
+  args = ensureIncompletePreviewPrefix(args, argsIncomplete);
+  result = ensureIncompletePreviewPrefix(result, resultIncomplete);
   const streamEventId = originBase.streamEventId ?? records[0]?.streamEventId;
   const compactedThrough = updateCompactedThrough
     ? recordBound(records[records.length - 1])
     : originBase.compactedThrough;
+  const membership = updateCompactedThrough
+    ? mergeCompactedIdMemberships([
+        originMembership(originBase),
+        ...records.map(recordMembership),
+      ])
+    : originMembership(originBase);
   return {
     id: originBase.id,
     name: name || "tool",
@@ -4707,6 +4963,8 @@ function foldRecordsOntoOriginBase(
     ...(recordingGap !== undefined ? { recordingGap } : {}),
     ...(toolId ? { toolId } : {}),
     ...(compactedThrough ? { compactedThrough } : {}),
+    ...(membership.ids.length > 0 ? { compactedIds: membership.ids } : {}),
+    ...(membership.overflow ? { compactedIdsOverflow: true } : {}),
     ...(argsReplaced ? { argsReplaced: true } : {}),
     ...(resultReplaced ? { resultReplaced: true } : {}),
     ...(argsIncomplete ? { argsIncomplete: true } : {}),
@@ -4796,11 +5054,16 @@ function foldContinuationRecords(
       toolId = rec.toolId;
     }
   }
+  args = ensureIncompletePreviewPrefix(args, argsIncomplete);
+  result = ensureIncompletePreviewPrefix(result, resultIncomplete);
   const effectiveStreamEventId = streamEventId ?? newest.streamEventId;
   const effectiveSourceSeq = sourceSeq ?? newest.sourceSeq;
   const compactedFrom = compactedOldest
     ? (earliest.compactedFrom ?? recordBound(earliest))
     : undefined;
+  const compactedMembership = compactedOldest
+    ? mergeCompactedIdMemberships(records.map(recordMembership))
+    : { ids: [], overflow: false };
   return {
     id: newest.id,
     args,
@@ -4816,6 +5079,12 @@ function foldContinuationRecords(
     ...(recordingGap !== undefined ? { recordingGap } : {}),
     ...(toolId ? { toolId } : {}),
     ...(compactedFrom ? { compactedFrom } : {}),
+    ...(compactedOldest && compactedMembership.ids.length > 0
+      ? { compactedIds: compactedMembership.ids }
+      : {}),
+    ...(compactedOldest && compactedMembership.overflow
+      ? { compactedIdsOverflow: true }
+      : {}),
     ...(argsIncomplete ? { argsIncomplete: true } : {}),
     ...(resultIncomplete ? { resultIncomplete: true } : {}),
   };
@@ -4886,11 +5155,13 @@ export function mergeToolOccurrenceRows(
     originBase = resolved.originBase;
     compactedRecords = resolved.remainingCompacted;
   }
-  const sortedRecords = dedupeCompactedContinuationRecords(
+  const deduped = dedupeCompactedContinuationRecords(
     exactRecords,
     compactedRecords,
     originBase,
   );
+  originBase = deduped.originBase;
+  const sortedRecords = deduped.records;
 
   if (originBase) {
     let boundedRecords: NexusToolContinuationRecord[];

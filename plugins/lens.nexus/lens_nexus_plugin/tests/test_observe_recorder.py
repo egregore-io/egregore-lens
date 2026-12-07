@@ -2768,3 +2768,150 @@ def test_same_turn_carried_a_and_fresh_b_with_reused_tool_call_id_pair_strictly_
     assert "previewIncomplete" not in resolved_overlap
     assert resolved_overlap["tool"]["args"] == '{"resolved":true}'
     assert resolved_overlap["tool"]["result"] == "resolved-clean"
+
+    # R10 Control (m_6936faec): Marked-incomplete origin O..C11 merged with independently
+    # advanced origin + C5..C16 (compacted through C12, complete on its own) must hold the
+    # incomplete marker in BOTH operand orders until exact per-field replacement after C12.
+    incomplete_o_through_11 = _merge_projected_tool_rows(
+        origin_through_6, compacted_1_11, max_records=4
+    )
+    assert incomplete_o_through_11.get("previewIncomplete") is True
+    assert incomplete_o_through_11["originBase"].get("resultIncomplete") is True
+
+    origin_c5_16 = cap_origin
+    for seq in range(5, 17):
+        origin_c5_16 = _merge_projected_tool_rows(
+            origin_c5_16, _make_cap_cont(seq, total=18), max_records=4
+        )
+    assert "previewIncomplete" not in origin_c5_16
+    assert (
+        origin_c5_16["originBase"]["compactedThrough"]["id"]
+        == f"{occ_a}:cont:boot-A:12"
+    )
+
+    expected_merged_result = (
+        "[earlier output incomplete — reload full history]\n|c13|c14|c15|c16"
+    )
+    expected_merged_args = (
+        '[earlier output incomplete — reload full history]\n,"c13":13,"c14":14,"c15":15,"c16":16'
+    )
+    for merged in (
+        _merge_projected_tool_rows(incomplete_o_through_11, origin_c5_16, max_records=4),
+        _merge_projected_tool_rows(origin_c5_16, incomplete_o_through_11, max_records=4),
+    ):
+        assert merged.get("previewIncomplete") is True
+        assert merged["originBase"].get("argsIncomplete") is True
+        assert merged["originBase"].get("resultIncomplete") is True
+        assert merged["tool"]["result"] == expected_merged_result
+        assert merged["tool"]["args"] == expected_merged_args
+
+        after_args_replace = _merge_projected_tool_rows(
+            merged,
+            _make_cap_cont(
+                17,
+                total=18,
+                args_mode="replace",
+                args='{"recoveredArgs":17}',
+                result_mode="none",
+                result="",
+            ),
+            max_records=4,
+        )
+        assert after_args_replace.get("previewIncomplete") is True
+        assert after_args_replace["tool"]["args"] == '{"recoveredArgs":17}'
+        assert (
+            after_args_replace["tool"]["result"]
+            == "[earlier output incomplete — reload full history]\n|c13|c14|c15|c16"
+        )
+
+        after_result_replace = _merge_projected_tool_rows(
+            after_args_replace,
+            _make_cap_cont(
+                18,
+                total=18,
+                args_mode="none",
+                args="",
+                result_mode="replace",
+                result="exact-c18-result",
+            ),
+            max_records=4,
+        )
+        assert "previewIncomplete" not in after_result_replace
+        assert after_result_replace["tool"]["args"] == '{"recoveredArgs":17}'
+        assert after_result_replace["tool"]["result"] == "exact-c18-result"
+
+    for merged_complete_disjoint in (
+        _merge_projected_tool_rows(origin_through_6, origin_c5_16, max_records=4),
+        _merge_projected_tool_rows(origin_c5_16, origin_through_6, max_records=4),
+    ):
+        assert merged_complete_disjoint.get("previewIncomplete") is True
+        assert merged_complete_disjoint["tool"]["result"] == expected_merged_result
+        assert merged_complete_disjoint["tool"]["args"] == expected_merged_args
+
+    # R10 Addendum (m_4b5372f5): Compact C1, C3, C4, C5, C6 at cap 4 (missing C2) so [C1, C3]
+    # holds only C1+C3. Known members C1/C3 stay suppressed; late exact C2 inside [C1, C3]
+    # triggers previewIncomplete=True and preserves the omission marker.
+    gapped_comp = _make_cap_cont(1, total=7)
+    for seq in (3, 4, 5, 6):
+        gapped_comp = _merge_projected_tool_rows(
+            gapped_comp, _make_cap_cont(seq, total=7), max_records=4
+        )
+    assert "previewIncomplete" not in gapped_comp
+    assert gapped_comp["continuationRecords"][0]["compactedIds"] == [
+        f"{occ_a}:cont:boot-A:1",
+        f"{occ_a}:cont:boot-A:3",
+    ]
+    for known_seq in (1, 3):
+        reseeded_known = _merge_projected_tool_rows(
+            gapped_comp, _make_cap_cont(known_seq, total=7), max_records=4
+        )
+        assert "previewIncomplete" not in reseeded_known
+        assert reseeded_known["tool"]["result"] == "|c01|c03|c04|c05|c06"
+
+    with_late_c2 = _merge_projected_tool_rows(
+        gapped_comp,
+        _make_cap_cont(
+            2,
+            total=7,
+            args_mode="none",
+            args="{}",
+            result_mode="append",
+            result="|c02",
+        ),
+        max_records=4,
+    )
+    assert with_late_c2.get("previewIncomplete") is True
+    assert (
+        with_late_c2["tool"]["result"]
+        == "[earlier output incomplete — reload full history]\n|c04|c05|c06"
+    )
+    assert (
+        with_late_c2["tool"]["args"]
+        == ',"c01":1,"c03":3,"c04":4,"c05":5,"c06":6'
+    )
+
+    gapped_origin = cap_origin
+    for seq in (1, 3, 4, 5, 6, 7):
+        gapped_origin = _merge_projected_tool_rows(
+            gapped_origin, _make_cap_cont(seq, total=7), max_records=4
+        )
+    assert "previewIncomplete" not in gapped_origin
+    assert gapped_origin["originBase"]["compactedThrough"]["id"] == f"{occ_a}:cont:boot-A:3"
+    assert gapped_origin["originBase"]["compactedIds"] == [
+        f"{occ_a}:cont:boot-A:1",
+        f"{occ_a}:cont:boot-A:3",
+    ]
+    assert (
+        "previewIncomplete"
+        not in _merge_projected_tool_rows(
+            gapped_origin, _make_cap_cont(1, total=7), max_records=4
+        )
+    )
+    origin_with_late_c2 = _merge_projected_tool_rows(
+        gapped_origin, _make_cap_cont(2, total=7), max_records=4
+    )
+    assert origin_with_late_c2.get("previewIncomplete") is True
+    assert (
+        origin_with_late_c2["tool"]["result"]
+        == "[earlier output incomplete — reload full history]\n|c04|c05|c06|c07"
+    )

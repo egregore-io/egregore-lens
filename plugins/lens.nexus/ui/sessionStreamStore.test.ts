@@ -5273,5 +5273,148 @@ describe("T-937 fast Stop turnActive settlement", () => {
     expect(resolvedOverlap.previewIncomplete).toBeUndefined();
     expect(resolvedOverlap.tool?.args).toBe('{"resolved":true}');
     expect(resolvedOverlap.tool?.result).toBe("resolved-clean");
+
+    // R10 Control (m_6936faec): Merging marked-incomplete origin O..C11 with independently
+    // advanced origin + C5..C16 (compacted through C12, complete on its own) must hold the
+    // incomplete marker in BOTH operand orders until exact per-field replacement after C12.
+    const incompleteOThrough11 = mergeToolOccurrenceRows(
+      originThroughC6,
+      compacted1to11,
+      4,
+    );
+    expect(incompleteOThrough11.previewIncomplete).toBe(true);
+    expect(incompleteOThrough11.originBase?.resultIncomplete).toBe(true);
+    let originC5To16 = oldOrigin;
+    for (let seq = 5; seq <= 16; seq += 1) {
+      originC5To16 = mergeToolOccurrenceRows(originC5To16, makeCont(seq), 4);
+    }
+    expect(originC5To16.previewIncomplete).toBeUndefined();
+    expect(originC5To16.originBase?.compactedThrough?.id).toBe(
+      `${occA}:cont:boot-A:12`,
+    );
+
+    const expectedIncompleteMergedResult =
+      "[earlier output incomplete — reload full history]\n|c13|c14|c15|c16";
+    const expectedIncompleteMergedArgs =
+      '[earlier output incomplete — reload full history]\n,"k13":13,"k14":14,"k15":15,"k16":16';
+    for (const merged of [
+      mergeToolOccurrenceRows(incompleteOThrough11, originC5To16, 4),
+      mergeToolOccurrenceRows(originC5To16, incompleteOThrough11, 4),
+    ]) {
+      expect(merged.previewIncomplete).toBe(true);
+      expect(merged.originBase?.argsIncomplete).toBe(true);
+      expect(merged.originBase?.resultIncomplete).toBe(true);
+      expect(merged.tool?.result).toBe(expectedIncompleteMergedResult);
+      expect(merged.tool?.args).toBe(expectedIncompleteMergedArgs);
+
+      // Exact per-field replacement clears ONLY the replaced field:
+      // C17 replaces args -> result stays incomplete with omission marker.
+      const afterArgsReplace = mergeToolOccurrenceRows(
+        merged,
+        makeCont(17, {
+          argsMode: "replace",
+          args: '{"recoveredArgs":17}',
+          resultMode: "none",
+          result: "",
+        }),
+        4,
+      );
+      expect(afterArgsReplace.previewIncomplete).toBe(true);
+      expect(afterArgsReplace.tool?.args).toBe('{"recoveredArgs":17}');
+      expect(afterArgsReplace.tool?.result).toBe(
+        "[earlier output incomplete — reload full history]\n|c13|c14|c15|c16",
+      );
+
+      // C18 replaces result strictly after C12 -> resultIncomplete clears and previewIncomplete drops.
+      const afterResultReplace = mergeToolOccurrenceRows(
+        afterArgsReplace,
+        makeCont(18, {
+          argsMode: "none",
+          args: "",
+          resultMode: "replace",
+          result: "exact-c18-result",
+        }),
+        4,
+      );
+      expect(afterResultReplace.previewIncomplete).toBeUndefined();
+      expect(afterResultReplace.tool?.args).toBe('{"recoveredArgs":17}');
+      expect(afterResultReplace.tool?.result).toBe("exact-c18-result");
+    }
+
+    // Two complete independently compacted origins (O+C1..C10 at C6 vs O+C5..C16 at C12)
+    // also fail closed in BOTH operand orders because C1..C4 cannot be proven contained.
+    for (const mergedCompleteDisjointPrefix of [
+      mergeToolOccurrenceRows(originThroughC6, originC5To16, 4),
+      mergeToolOccurrenceRows(originC5To16, originThroughC6, 4),
+    ]) {
+      expect(mergedCompleteDisjointPrefix.previewIncomplete).toBe(true);
+      expect(mergedCompleteDisjointPrefix.tool?.result).toBe(
+        expectedIncompleteMergedResult,
+      );
+      expect(mergedCompleteDisjointPrefix.tool?.args).toBe(
+        expectedIncompleteMergedArgs,
+      );
+    }
+
+    // R10 Addendum (m_4b5372f5): Compact C1, C3, C4, C5, C6 at cap 4 (missing C2) so [C1, C3]
+    // holds only C1+C3. Re-seeding known members C1 or C3 stays cleanly suppressed, whereas late
+    // exact C2 inside [C1, C3] is NOT silently dropped as complete and emits the omission marker.
+    let gappedComp = makeCont(1);
+    for (const seq of [3, 4, 5, 6]) {
+      gappedComp = mergeToolOccurrenceRows(gappedComp, makeCont(seq), 4);
+    }
+    expect(gappedComp.previewIncomplete).toBeUndefined();
+    expect(gappedComp.continuationRecords?.[0]?.compactedIds).toEqual([
+      `${occA}:cont:boot-A:1`,
+      `${occA}:cont:boot-A:3`,
+    ]);
+    for (const knownSeq of [1, 3]) {
+      const reseededKnown = mergeToolOccurrenceRows(
+        gappedComp,
+        makeCont(knownSeq),
+        4,
+      );
+      expect(reseededKnown.previewIncomplete).toBeUndefined();
+      expect(reseededKnown.tool?.result).toBe("|c1|c3|c4|c5|c6");
+    }
+    const withLateMissingC2 = mergeToolOccurrenceRows(
+      gappedComp,
+      makeCont(2, { argsMode: "none", args: "{}", resultMode: "append", result: "|c2" }),
+      4,
+    );
+    expect(withLateMissingC2.previewIncomplete).toBe(true);
+    expect(withLateMissingC2.tool?.result).toBe(
+      "[earlier output incomplete — reload full history]\n|c4|c5|c6",
+    );
+    expect(withLateMissingC2.tool?.args).toBe(
+      ',"k1":1,"k3":3,"k4":4,"k5":5,"k6":6',
+    );
+
+    // Origin-backed variant of the same membership check: origin + C1, C3, C4, C5, C6, C7 at cap 4
+    // compacts C1, C3 into originBase; C1/C3 stay suppressed while missing C2 marks incomplete.
+    let gappedOrigin = oldOrigin;
+    for (const seq of [1, 3, 4, 5, 6, 7]) {
+      gappedOrigin = mergeToolOccurrenceRows(gappedOrigin, makeCont(seq), 4);
+    }
+    expect(gappedOrigin.previewIncomplete).toBeUndefined();
+    expect(gappedOrigin.originBase?.compactedThrough?.id).toBe(
+      `${occA}:cont:boot-A:3`,
+    );
+    expect(gappedOrigin.originBase?.compactedIds).toEqual([
+      `${occA}:cont:boot-A:1`,
+      `${occA}:cont:boot-A:3`,
+    ]);
+    expect(
+      mergeToolOccurrenceRows(gappedOrigin, makeCont(1), 4).previewIncomplete,
+    ).toBeUndefined();
+    const originWithLateC2 = mergeToolOccurrenceRows(
+      gappedOrigin,
+      makeCont(2),
+      4,
+    );
+    expect(originWithLateC2.previewIncomplete).toBe(true);
+    expect(originWithLateC2.tool?.result).toBe(
+      "[earlier output incomplete — reload full history]\n|c4|c5|c6|c7",
+    );
   });
 });

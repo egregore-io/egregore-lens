@@ -10,7 +10,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { NexusUi } from "./runtime";
-import { AgentBrief } from "./agentBrief";
+import { AgentBrief, dispatchAgentBriefLifecycle } from "./agentBrief";
 import type { PluginContext } from "./plugin-api";
 import type { NexusRuntime } from "./model";
 import telemetryFixture from "../tests/fixtures/runtime.telemetry.json";
@@ -53,7 +53,7 @@ describe("AgentBrief", () => {
   });
   it.each(["gateway", "member"] as const)("blocks exact lifecycle after captured %s changes", async (change) => {
     const { ui, invoke } = await fakeUi();
-    render(<AgentBrief ui={ui} name="hugo" authority={{ agentId: "a_hugo", sessionId: "s_hugo" }} gatewayUrl="http://nexus" />);
+    render(<AgentBrief ui={ui} name="hugo" />);
     fireEvent.click(screen.getByRole("tab", { name: "Details" }));
     const snapshot = ui.store.getSnapshot();
     const spy = vi.spyOn(ui.store, "getSnapshot").mockReturnValue(change === "gateway"
@@ -63,7 +63,35 @@ describe("AgentBrief", () => {
     fireEvent.click(screen.getByRole("button", { name: "Evict" }));
     await act(async () => {});
     expect(invoke.mock.calls.filter(([verb]) => verb === "kill_agent" || verb === "evict_agent")).toEqual([]);
-    spy.mockRestore(); ui.dispose();
+    spy.mockRestore();
+
+    // Pinned brief omits agent-wide Kill/Evict buttons and refuses handler dispatch.
+    cleanup();
+    const authority = { agentId: "a_hugo", sessionId: "s_hugo" };
+    render(<AgentBrief ui={ui} name="hugo" authority={authority} gatewayUrl="http://nexus" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Details" }));
+    expect(screen.queryByRole("button", { name: "Kill" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Evict" })).toBeNull();
+    await dispatchAgentBriefLifecycle({
+      ui,
+      name: "hugo",
+      verb: "kill_agent",
+      authority,
+      member: snapshot.members[0] ?? null,
+      capturedGateway: "http://nexus",
+      gatewayUrl: "http://nexus",
+    });
+    await dispatchAgentBriefLifecycle({
+      ui,
+      name: "hugo",
+      verb: "evict_agent",
+      authority,
+      member: snapshot.members[0] ?? null,
+      capturedGateway: "http://nexus",
+      gatewayUrl: "http://nexus",
+    });
+    expect(invoke.mock.calls.filter(([verb]) => verb === "kill_agent" || verb === "evict_agent")).toEqual([]);
+    ui.dispose();
   });
   it("does not read or reuse name-only artifacts for an exact brief", async () => {
     const { ui, invoke } = await fakeUi({ sessionArtifacts: { total: 1, groups: [{ id: "latest", label: "LATEST", turn: null, artifacts: [

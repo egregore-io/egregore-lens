@@ -69,7 +69,8 @@ import { compactLane } from "./composerCompact";
 import { EMPTY_SESSION_MODEL_SNAPSHOT } from "./sessionModelState";
 import type { LaneHookRequest } from "./hookRequests";
 
-type LifecycleVerb = "kill_agent" | "evict_agent" | "delete_agent";
+export type AgentBriefLifecycleVerb = "kill_agent" | "evict_agent" | "delete_agent";
+type LifecycleVerb = AgentBriefLifecycleVerb;
 const LIFECYCLE_REFRESH_ATTEMPTS = 5;
 const LIFECYCLE_REFRESH_DELAY_MS = 200;
 const EMPTY_HOOK_REQUESTS: readonly LaneHookRequest[] = [];
@@ -458,6 +459,7 @@ export function AgentBrief({
       displayName,
       authority?.agentId,
       authority?.sessionId,
+      Boolean(authority),
       gatewayUrl,
       isRemoteBrief,
       hookRequests,
@@ -502,6 +504,87 @@ export function openAgentTerminal(ui: NexusUi, name: string, authority?: ExactAg
     // `! <command>` executes in the agent's session/cwd and lands in its
     // context). Lens-owned; opens SPLIT so the session stays visible beside it.
     { title: `${name} — shared terminal`, placement: "split" },
+  );
+}
+
+/** Guard and dispatch a Brief lifecycle verb. Agent-wide Kill/Evict/Delete
+ * endpoints on the Gateway drop sessionId and target the whole agentId, so
+ * session-pinned briefs and ambiguous multi-session rosters must refuse them. */
+export async function dispatchAgentBriefLifecycle({
+  ui,
+  name,
+  verb,
+  authority,
+  member,
+  capturedGateway,
+  gatewayUrl,
+  refreshAfterLifecycle,
+}: {
+  ui: NexusUi;
+  name: string;
+  verb: AgentBriefLifecycleVerb;
+  authority?: NexusSessionLaneAuthority;
+  member: NexusMember | null;
+  capturedGateway: string | null | undefined;
+  gatewayUrl?: string;
+  refreshAfterLifecycle?: (verb: AgentBriefLifecycleVerb) => Promise<void>;
+}): Promise<void> {
+  if (authority?.sessionId?.trim() || authority) {
+    ui.ctx.fail(
+      `nexus.${verb}(${name})`,
+      new Error(
+        "Agent-wide Kill and Evict lifecycle actions are disabled on a session-pinned brief",
+      ),
+    );
+    return;
+  }
+  const current = ui.store.getSnapshot();
+  const boundMember = ui.memberForAgent(name);
+  const targetAgentId = boundMember?.agentId ?? member?.agentId;
+  const sameAgentCount = targetAgentId
+    ? current.members.filter((candidate) => candidate.agentId === targetAgentId).length
+    : 0;
+  const identityChanged =
+    Boolean(member?.agentId && boundMember?.agentId !== member.agentId) ||
+    Boolean(member?.sessionId && boundMember?.sessionId !== member.sessionId);
+  if (
+    current.gatewayOffline ||
+    !capturedGateway ||
+    current.status?.gatewayUrl !== capturedGateway ||
+    (gatewayUrl && gatewayUrl !== capturedGateway) ||
+    !boundMember ||
+    identityChanged ||
+    sameAgentCount > 1
+  ) {
+    ui.ctx.fail(
+      `nexus.${verb}(${name})`,
+      new Error("Agent brief no longer matches a unique captured Gateway and agent binding"),
+    );
+    return;
+  }
+  try {
+    if (verb === "kill_agent") {
+      await ui.killAgent(boundMember.agentId ?? name);
+    } else {
+      await ui.ctx.backend.invoke(verb, { name });
+    }
+    await refreshAfterLifecycle?.(verb);
+  } catch (error) {
+    ui.ctx.fail(`nexus.${verb}(${name})`, error);
+    throw error;
+  }
+}
+
+function isUniqueLivePinnedMember(
+  member: NexusMember | null | undefined,
+  members: readonly NexusMember[],
+): boolean {
+  if (!member || !isLivePresence(member.presence)) return false;
+  return !members.some(
+    (candidate) =>
+      candidate.agentId === member.agentId &&
+      candidate.sessionId !== member.sessionId &&
+      isLivePresence(candidate.presence),
   );
 }
 
@@ -554,13 +637,22 @@ function buildAgentBriefContract({
   refreshAfterLifecycle: (verb: LifecycleVerb) => Promise<void>;
   onAttach?: () => void;
 }): SessionBriefContract {
+  const isPinnedBrief = Boolean(authority?.sessionId?.trim() || authority);
   const capturedGateway = ui.store.getSnapshot().status?.gatewayUrl;
   const requireCurrentBinding = () => {
     const current = ui.store.getSnapshot();
-    if (current.gatewayOffline || !capturedGateway || current.status?.gatewayUrl !== capturedGateway ||
-        (gatewayUrl && gatewayUrl !== capturedGateway) ||
-        (authority && !ui.memberForAgent(name, authority))) {
+    const boundMember = ui.memberForAgent(name, authority);
+    if (
+      current.gatewayOffline ||
+      !capturedGateway ||
+      current.status?.gatewayUrl !== capturedGateway ||
+      (gatewayUrl && gatewayUrl !== capturedGateway) ||
+      (authority && !boundMember)
+    ) {
       throw new Error("Agent brief no longer matches its captured Gateway and session binding");
+    }
+    if (isPinnedBrief && boundMember && !isUniqueLivePinnedMember(boundMember, current.members)) {
+      throw new Error("Pinned session is no longer uniquely live on its captured binding");
     }
   };
   const exactRuntime = Boolean(
@@ -612,33 +704,26 @@ function buildAgentBriefContract({
       ? threads.filter((thread) => thread.members.includes(name))
       : [];
   const capabilities = factRuntime?.capabilities ?? [];
-  const runLifecycle = async (verb: LifecycleVerb) => {
-    try {
-      requireCurrentBinding();
-    } catch (error) {
-      // Detail-card actions are fire-and-forget; report the rejected binding
-      // here without leaking an unhandled rejection or dispatching a command.
-      ui.ctx.fail(`nexus.${verb}(${name})`, error);
-      return;
-    }
-    try {
-      if (verb === "kill_agent") {
-        await ui.killAgent(authority?.agentId ?? member?.agentId ?? name);
-      } else {
-        await ui.ctx.backend.invoke(verb, { name: authority?.agentId ?? name });
-      }
-      await refreshAfterLifecycle(verb);
-    } catch (error) {
-      ui.ctx.fail(`nexus.${verb}(${name})`, error);
-      throw error;
-    }
-  };
+  const runLifecycle = (verb: LifecycleVerb) =>
+    dispatchAgentBriefLifecycle({
+      ui,
+      name,
+      verb,
+      authority,
+      member,
+      capturedGateway,
+      gatewayUrl,
+      refreshAfterLifecycle,
+    });
   // C18 entry criteria (inert): attach is exposed only for PTY runtimes that
   // advertise it. It lives on the Lifecycle storage row (not section-level
   // actions) because DetailCardView renders card actions only for cards WITHOUT
   // storage, and the Runtime card has storage.
   const attachAction =
-    onAttach && factRuntime && runtimeCapabilities(factRuntime).includes("attach")
+    onAttach &&
+    factRuntime &&
+    runtimeCapabilities(factRuntime).includes("attach") &&
+    (!isPinnedBrief || isUniqueLivePinnedMember(member, ui.store.getSnapshot().members))
       ? {
           label: "Open terminal",
           tone: "normal" as const,
@@ -828,21 +913,28 @@ function buildAgentBriefContract({
         storage: [
           {
             label: "Lifecycle",
-            value:
-              "session is durable — kill stops the process, evict also drops the runtime seat",
-            actions: ui.store.getSnapshot().gatewayOffline ? [] : [
-              ...(attachAction ? [attachAction] : []),
-              {
-                label: "Kill",
-                tone: "warn",
-                run: () => runLifecycle("kill_agent"),
-              },
-              {
-                label: "Evict",
-                tone: "danger",
-                run: () => runLifecycle("evict_agent"),
-              },
-            ],
+            value: isPinnedBrief
+              ? "session-pinned view — agent-wide Kill and Evict are unavailable here"
+              : "session is durable — kill stops the process, evict also drops the runtime seat",
+            actions: ui.store.getSnapshot().gatewayOffline
+              ? []
+              : [
+                  ...(attachAction ? [attachAction] : []),
+                  ...(isPinnedBrief
+                    ? []
+                    : [
+                        {
+                          label: "Kill",
+                          tone: "warn" as const,
+                          run: () => runLifecycle("kill_agent"),
+                        },
+                        {
+                          label: "Evict",
+                          tone: "danger" as const,
+                          run: () => runLifecycle("evict_agent"),
+                        },
+                      ]),
+                ],
           },
         ],
       },

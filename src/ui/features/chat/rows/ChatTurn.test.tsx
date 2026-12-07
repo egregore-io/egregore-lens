@@ -309,4 +309,65 @@ describe("ChatTurn", () => {
       "/home/user/Pictures/wire.png",
     );
   });
+
+  it("T-1082: skips re-renders of unchanged historical ChatTurn rows when metadata wrapper objects and stable callbacks stay equivalent", () => {
+    const renderCalls = vi.fn();
+    const transform = (text: string) => {
+      renderCalls();
+      return text;
+    };
+    const onBranchFromMessage = vi.fn(async () => {});
+    const onEditFromMessage = vi.fn(async () => {});
+    const onUndoFromMessage = vi.fn(async () => {});
+
+    const { rerender } = render(
+      <ChatTurn
+        role="assistant"
+        content="Historical reply"
+        timestamp={100}
+        metadata={{ author: { id: "a1", name: "otto", kind: "agent" }, settled: true }}
+        assistantMarkdownTransform={transform}
+        messageOrdinal={1}
+        messageId="m-1"
+        onBranchFromMessage={onBranchFromMessage}
+        onEditFromMessage={onEditFromMessage}
+        onUndoFromMessage={onUndoFromMessage}
+      />,
+    );
+    expect(renderCalls).toHaveBeenCalledTimes(1);
+
+    // Fresh metadata object reference with identical contents + identical stable callbacks: must bail out.
+    rerender(
+      <ChatTurn
+        role="assistant"
+        content="Historical reply"
+        timestamp={100}
+        metadata={{ author: { id: "a1", name: "otto", kind: "agent" }, settled: true }}
+        assistantMarkdownTransform={transform}
+        messageOrdinal={1}
+        messageId="m-1"
+        onBranchFromMessage={onBranchFromMessage}
+        onEditFromMessage={onEditFromMessage}
+        onUndoFromMessage={onUndoFromMessage}
+      />,
+    );
+    expect(renderCalls).toHaveBeenCalledTimes(1);
+
+    // Actual content change DOES re-render.
+    rerender(
+      <ChatTurn
+        role="assistant"
+        content="Updated reply"
+        timestamp={100}
+        metadata={{ author: { id: "a1", name: "otto", kind: "agent" }, settled: true }}
+        assistantMarkdownTransform={transform}
+        messageOrdinal={1}
+        messageId="m-1"
+        onBranchFromMessage={onBranchFromMessage}
+        onEditFromMessage={onEditFromMessage}
+        onUndoFromMessage={onUndoFromMessage}
+      />,
+    );
+    expect(renderCalls).toHaveBeenCalledTimes(2);
+  });
 });

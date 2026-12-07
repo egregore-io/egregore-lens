@@ -36,7 +36,14 @@ import { ComposerDraft } from "@/ui/features/chat/composer/ComposerDraft";
 import { Composer } from "@/ui/features/chat/composer/Composer";
 import type { ChatInput } from "@/ports/chat/ChatPort";
 import type { SurfaceRenderProps } from "../plugin-api";
-import type { CapturedDmRecipient, DmAttemptOptions, NexusSessionLaneAuthority, NexusUi } from "../runtime";
+import type {
+  CapturedDmRecipient,
+  CapturedDmVerification,
+  DmAttemptOptions,
+  NexusConversationIdentity,
+  NexusSessionLaneAuthority,
+  NexusUi,
+} from "../runtime";
 import { conversationTitle, dmDraftTransferKey, isStaleSourceRead, makeDmIdempotencyKey } from "../runtime";
 import {
   classifySideChatBinding,
@@ -1029,10 +1036,34 @@ function makeLiveConversation(ui: NexusUi) {
       target,
       viewAs,
     ]);
-    const dmVerification = useMemo(() => {
+    const dmTargetTrimmed = dmCapturedRecipient?.target.trim() ?? "";
+    const dmMemberMatchKey = useMemo(() => {
+      if (!dmCapturedRecipient) return "";
+      return snapshot.members
+        .filter((member) => member.name === dmTargetTrimmed)
+        .map((member) =>
+          `${member.agentId?.trim() ?? ""}\0${remoteNodeOf(member) ?? ""}`,
+        )
+        .join("|");
+    }, [dmCapturedRecipient, dmTargetTrimmed, snapshot.members]);
+    const snapshotForDmRef = useRef(snapshot);
+    snapshotForDmRef.current = snapshot;
+    const rawDmVerification = useMemo(() => {
       if (!dmCapturedRecipient) return null;
-      return ui.verifyCapturedDmRecipient(dmCapturedRecipient, snapshot);
-    }, [dmCapturedRecipient, snapshot, ui]);
+      return ui.verifyCapturedDmRecipient(dmCapturedRecipient, snapshotForDmRef.current);
+    }, [
+      dmCapturedRecipient,
+      dmMemberMatchKey,
+      snapshot.errors.members,
+      snapshot.gatewayOffline,
+      snapshot.rosterEpoch,
+      snapshot.sourceEpoch,
+      snapshot.status?.connected,
+      snapshot.status?.gatewayUrl,
+      ui,
+      ui.store.replacingPublishedAuthority,
+    ]);
+    const dmVerification = useStableValue(rawDmVerification, sameDmVerification);
     const dmCapturedVerified = !dmCapturedRecipient || Boolean(dmVerification?.ok);
     const dmRecipientRefusal =
       dmVerification && !dmVerification.ok && snapshot.status !== null && !snapshot.loading
@@ -1145,7 +1176,7 @@ function makeLiveConversation(ui: NexusUi) {
       void ui.restoreKeptSession(target, explicitSessionAuthority);
       void ui.store.refresh();
     }, [explicitSessionAuthority, snapshot.sourceEpoch, target, ui, waitingForRoster]);
-    const sessionAuthority = useMemo<
+    const rawSessionAuthority = useMemo<
       NexusSessionLaneAuthority | undefined
     >(() => {
       if (mode !== "session" || linkedSourceBlocked) return undefined;
@@ -1158,6 +1189,10 @@ function makeLiveConversation(ui: NexusUi) {
       const node = member?.node?.trim().toLowerCase() || undefined;
       return agentId && sessionId ? { agentId, sessionId, ...(node ? { node } : {}) } : undefined;
     }, [explicitSessionAuthority, linkedGatewayUrl, linkedSourceBlocked, mode, snapshot.members, target, ui]);
+    const sessionAuthority = useStableValue(
+      rawSessionAuthority,
+      sameSessionAuthority,
+    );
     useSyncExternalStore(
       ui.onUnretainedSessionChange ?? NO_DELETED_SUB,
       ui.unretainedSessionVersionSnapshot ?? NO_DELETED_VERSION,
@@ -1168,16 +1203,19 @@ function makeLiveConversation(ui: NexusUi) {
       !linkedSourceBlocked &&
       Boolean(sessionAuthority) &&
       Boolean(ui.isSessionUnretained?.(target, sessionAuthority));
-    const conversationIdentity = useMemo(
+    const rawConversationIdentity = useMemo(
       () => ui.resolveConversationIdentity(mode, target, sessionAuthority),
       [
         mode,
         sessionAuthority,
-        snapshot.members,
         snapshot.status?.gatewayUrl,
         target,
         ui,
       ],
+    );
+    const conversationIdentity = useStableValue(
+      rawConversationIdentity,
+      sameConversationIdentity,
     );
     const laneMember =
       mode === "session"
@@ -1440,10 +1478,21 @@ function makeLiveConversation(ui: NexusUi) {
     // A channel, or the operator's own direct chat, is read bound to the
     // visit's Gateway so its rows can be answered item by item.
     const historyBindable = mode === "thread" || (mode === "dm" && !viewAs);
+    const subscribeLaneStream = useCallback(
+      (listener: () => void) =>
+        sessionLaneKey && typeof ui.sessionStream.subscribeLane === "function"
+          ? ui.sessionStream.subscribeLane(sessionLaneKey, listener)
+          : ui.sessionStream.subscribe(listener),
+      [sessionLaneKey, ui.sessionStream],
+    );
+    const readLaneStream = useCallback(
+      () => ui.sessionStream.getSnapshot(sessionLaneKey),
+      [sessionLaneKey, ui.sessionStream],
+    );
     const streamSnapshot = useSyncExternalStore(
-      ui.sessionStream.subscribe,
-      () => ui.sessionStream.getSnapshot(sessionLaneKey),
-      () => ui.sessionStream.getSnapshot(sessionLaneKey),
+      subscribeLaneStream,
+      readLaneStream,
+      readLaneStream,
     );
     const subscribeRecording = useCallback(
       (listener: () => void) =>
@@ -2052,6 +2101,35 @@ function makeLiveConversation(ui: NexusUi) {
 
     useDocumentTitle(mode, target);
 
+    const reReadRef = useRef<{
+      completedAttempt: string | null;
+      inFlightAttempt: string | null;
+      inFlightRequest: number;
+      staleRetries: Map<string, number>;
+    }>({
+      completedAttempt: null,
+      inFlightAttempt: null,
+      inFlightRequest: 0,
+      staleRetries: new Map(),
+    });
+    const [reReadNonce, setReReadNonce] = useState(0);
+    const reReadRetrySeq = useRef(0);
+    const scheduleBoundReReadRetry = useCallback((attempt: string) => {
+      const prior = reReadRef.current.staleRetries.get(attempt) ?? 0;
+      if (prior >= 3) return false;
+      reReadRef.current.staleRetries.set(attempt, prior + 1);
+      const seq = ++reReadRetrySeq.current;
+      void Promise.resolve().then(() => {
+        if (reReadRetrySeq.current === seq) {
+          setReReadNonce((n) => n + 1);
+        }
+      });
+      return true;
+    }, []);
+    useEffect(() => () => {
+      reReadRetrySeq.current += 1;
+    }, []);
+
     const load = useCallback(async (incremental = false) => {
       if (!target) return;
       // A linked thread or captured DM reads only while its captured Gateway is
@@ -2093,6 +2171,12 @@ function makeLiveConversation(ui: NexusUi) {
         dmRecipientCurrent() &&
         (mode !== "session" ||
           ui.sessionLaneKey(target, sessionAuthority) === sessionLaneKey);
+      let boundAttempt: string | null = null;
+      const clearInFlightAttempt = () => {
+        if (reReadRef.current.inFlightRequest === request) {
+          reReadRef.current.inFlightAttempt = null;
+        }
+      };
       try {
         if (mode === "session") {
           if (!sessionAuthority || ui.isSessionUnretained?.(target, sessionAuthority)) return;
@@ -2127,9 +2211,14 @@ function makeLiveConversation(ui: NexusUi) {
           mode === "thread" && gateway !== undefined
             ? ui.syncChannel(target, gateway).then(() => null)
             : ui.conversationRows(mode, target, viewAs, gateway);
-        // This read is the bound read for this (visit, Gateway) pair: the
-        // re-read below does not ask again for the same pair.
-        if (laneGateway !== null && boundTo !== null) reReadFor.current = JSON.stringify([visit.visit, boundTo]);
+        // This read is the bound read for this (visit, Gateway) pair: track it
+        // as in-flight while running, and only mark completed once stamped (or
+        // permanently refused).
+        if (boundTo !== null) {
+          boundAttempt = JSON.stringify([visit.visit, boundTo]);
+          reReadRef.current.inFlightAttempt = boundAttempt;
+          reReadRef.current.inFlightRequest = request;
+        }
         const stampHeld = stampRef.current;
         const keepStamp =
           incremental && mode === "thread" && boundTo !== null &&
@@ -2138,18 +2227,24 @@ function makeLiveConversation(ui: NexusUi) {
         let readBoundTo: string | null = null;
         let readFrom: string | null = null;
         let boundRoster: readonly BoundRosterMember[] | null = null;
+        let rosterStale = false;
         if (boundTo !== null) {
           const [history, roster] = await Promise.allSettled([
             readHistory(boundTo),
             keepStamp ? Promise.resolve(null) : ui.channelRoster(boundTo),
           ]);
+          rosterStale = roster.status === "rejected" && isStaleSourceRead(roster.reason);
           if (history.status === "fulfilled") {
             nextRows = history.value;
             readBoundTo = boundTo;
             readFrom = boundTo;
             boundRoster = roster.status === "fulfilled" ? roster.value : null;
           } else {
-            if (!isCurrent()) return;
+            if (!isCurrent()) {
+              clearInFlightAttempt();
+              return;
+            }
+            if (isStaleSourceRead(history.reason)) throw history.reason;
             if (expectedGateway !== null) throw history.reason;
             if (incremental) throw history.reason;
             // A channel whose lane already shows rows keeps them: a failed
@@ -2161,10 +2256,14 @@ function makeLiveConversation(ui: NexusUi) {
           }
         } else {
           if (incremental && historyBindable) return;
+          if (mode === "thread" && expectedGateway !== null && visit.gateway === null) return;
           nextRows = await readHistory(expectedGateway ?? undefined);
           readFrom = expectedGateway;
         }
-        if (!isCurrent()) return;
+        if (!isCurrent()) {
+          clearInFlightAttempt();
+          return;
+        }
         // Reads started under an authority the store has since retired never
         // stamp the shown rows.
         const after = liveVisit();
@@ -2172,10 +2271,27 @@ function makeLiveConversation(ui: NexusUi) {
           readBoundTo !== null && boundRoster !== null && after.visit === visit.visit && after.gateway === readBoundTo
             ? { gateway: readBoundTo, visit: visit.visit, agents: provedAgents(boundRoster) }
             : null;
+        clearInFlightAttempt();
         if (nextRows !== null) setRows(nextRows);
         if (!keepStamp) {
           setRowsSource(stamped);
           stampRef.current = stamped ? { gateway: stamped.gateway, visit: stamped.visit } : null;
+        }
+        if (boundAttempt !== null) {
+          if (keepStamp || stamped !== null) {
+            reReadRef.current.completedAttempt = boundAttempt;
+            reReadRef.current.staleRetries.delete(boundAttempt);
+          } else if (
+            rosterStale ||
+            after.visit !== visit.visit ||
+            after.gateway !== readBoundTo
+          ) {
+            if (!scheduleBoundReReadRetry(boundAttempt)) {
+              reReadRef.current.completedAttempt = boundAttempt;
+            }
+          } else {
+            reReadRef.current.completedAttempt = boundAttempt;
+          }
         }
         // The Gateway these rows were read from: the bound or linked one, else
         // the connected one if it did not change during the read; else none.
@@ -2187,10 +2303,19 @@ function makeLiveConversation(ui: NexusUi) {
         setRailRowsGateway(mode === "thread" && readFrom !== null && after.gateway === readFrom ? readFrom : null);
         setLoadError(null);
       } catch (error) {
+        clearInFlightAttempt();
         if (!isCurrent() || (mode === "session" && ui.isSessionUnretained?.(target, sessionAuthority))) return;
         // T-967: a read that raced a source/credential rotation was discarded. Keep the rows
-        // on screen and show no error; the next refresh re-reads.
-        if (isStaleSourceRead(error)) return;
+        // on screen and show no error; schedule a bounded re-read.
+        if (isStaleSourceRead(error)) {
+          if (boundAttempt !== null && !scheduleBoundReReadRetry(boundAttempt)) {
+            reReadRef.current.completedAttempt = boundAttempt;
+          }
+          return;
+        }
+        if (boundAttempt !== null) {
+          reReadRef.current.completedAttempt = boundAttempt;
+        }
         ui.ctx.fail(`nexus.history(${target})`, error);
         setLoadError({
           laneKey: bannerLaneKey,
@@ -2216,11 +2341,11 @@ function makeLiveConversation(ui: NexusUi) {
       dmCapturedVerified,
       bannerLaneKey,
       historyBindable,
-      laneGateway,
       linkedGatewayUrl,
       linkedSourceBlocked,
       mode,
       runtimeSessionId,
+      scheduleBoundReReadRetry,
       sessionAuthority,
       sessionLaneKey,
       target,
@@ -2248,6 +2373,9 @@ function makeLiveConversation(ui: NexusUi) {
       setRowsGateway(null);
       setRailRowsGateway(null);
       setLoadError(null);
+      reReadRef.current.completedAttempt = null;
+      reReadRef.current.inFlightAttempt = null;
+      reReadRef.current.staleRetries.clear();
     }, [bannerLaneKey, mode, target, ui]);
 
     // The project rail's unread mark (C35 rail rows): while this conversation
@@ -2317,17 +2445,54 @@ function makeLiveConversation(ui: NexusUi) {
     const stampedGateway = rowsSource?.gateway ?? null;
     const visitNumber = currentVisit.visit;
     const visitGateway = currentVisit.gateway;
-    const reReadFor = useRef<string | null>(null);
+    // If a bound read failed before roster/threads recovered for the same
+    // sourceEpoch, clear the completed-attempt gate when roster or threads
+    // updates so the bound read can stamp rowsSource without wedging.
     useEffect(() => {
-      if (!historyBindable || !rowsLoaded || visitGateway === null) return;
+      if (rowsSource !== null || snapshot.errors.members !== undefined) return;
+      if (reReadRef.current.completedAttempt !== null) {
+        reReadRef.current.completedAttempt = null;
+        reReadRef.current.staleRetries.clear();
+        setReReadNonce((n) => n + 1);
+      }
+    }, [
+      rowsSource,
+      snapshot.errors.members,
+      snapshot.members,
+      snapshot.rosterEpoch,
+      snapshot.sourceEpoch,
+      snapshot.threads,
+    ]);
+    useEffect(() => {
+      if (!historyBindable || visitGateway === null) return;
+      if (mode === "dm" && dmCapturedRecipient && !dmCapturedVerified) return;
       const expectedGateway = linkedGatewayUrl ?? dmCapturedGatewayUrl;
       if (expectedGateway !== null && visitGateway !== expectedGateway) return;
       if (stampedVisit === visitNumber && stampedGateway === visitGateway) return;
       const attempt = JSON.stringify([visitNumber, visitGateway]);
-      if (reReadFor.current === attempt) return;
-      reReadFor.current = attempt;
+      if (!rowsLoaded && !reReadRef.current.staleRetries.has(attempt)) return;
+      if (
+        reReadRef.current.completedAttempt === attempt ||
+        reReadRef.current.inFlightAttempt === attempt
+      ) {
+        return;
+      }
       void load();
-    }, [dmCapturedGatewayUrl, historyBindable, linkedGatewayUrl, load, rowsLoaded, stampedGateway, stampedVisit, visitGateway, visitNumber]);
+    }, [
+      dmCapturedGatewayUrl,
+      dmCapturedRecipient,
+      dmCapturedVerified,
+      historyBindable,
+      linkedGatewayUrl,
+      load,
+      mode,
+      reReadNonce,
+      rowsLoaded,
+      stampedGateway,
+      stampedVisit,
+      visitGateway,
+      visitNumber,
+    ]);
 
     // A mounted lane owns a live projection even when a right-rail surface has
     // focus. `active` controls execution/navigation authority only; using it as
@@ -2402,7 +2567,7 @@ function makeLiveConversation(ui: NexusUi) {
       };
     }, [ui]);
 
-    const withheldQueueMessageIds = useMemo(() => {
+    const rawWithheldQueueMessageIds = useMemo(() => {
       const ids = new Set<string>();
       if (mode !== "session") return ids;
       for (const command of streamSnapshot.queueCommands.values()) {
@@ -2413,25 +2578,42 @@ function makeLiveConversation(ui: NexusUi) {
         if (command.clientMessageId) ids.add(command.clientMessageId);
       }
       return ids;
-    }, [mode, streamSnapshot]);
+    }, [mode, streamSnapshot.queueCommands]);
+    const withheldQueueMessageIds = useStableValue(
+      rawWithheldQueueMessageIds,
+      sameStringSet,
+    );
 
+    const prevTranscriptRowsRef = useRef<readonly NexusConversationRow[]>([]);
     const transcriptRows = useMemo(() => {
       const canonicalRows =
         mode === "session"
           ? ui.sessionConversationRows(target, operator, sessionAuthority)
           : (rows ?? []);
-      return canonicalRows.filter(
+      const filtered = canonicalRows.filter(
         (row) =>
           !row.mine ||
           !row.messageId ||
           !withheldQueueMessageIds.has(row.messageId),
       );
+      const stabilized = stabilizeRows(
+        prevTranscriptRowsRef.current,
+        filtered,
+        sameConversationRow,
+      );
+      prevTranscriptRowsRef.current = stabilized;
+      return stabilized;
     }, [
+      laneMember,
       mode,
       operator,
       rows,
       sessionAuthority,
-      streamSnapshot,
+      streamSnapshot.followingHistory,
+      streamSnapshot.openRowIds,
+      streamSnapshot.rowRevisions,
+      streamSnapshot.rows,
+      streamSnapshot.settledRowRevisions,
       target,
       ui,
       withheldQueueMessageIds,
@@ -2442,10 +2624,21 @@ function makeLiveConversation(ui: NexusUi) {
     // Each item carries the Gateway's creation time once dated (the
     // transcript's own times are arrival times, not message times).
     const inboxTimesVersion = useSyncExternalStore(ui.inbox.subscribe, () => ui.inbox.timesVersion, () => ui.inbox.timesVersion);
+    const prevInboxItemsRef = useRef<InboxItem[]>([]);
     const inboxItems = useMemo<InboxItem[]>(
-      () => (mode === "session"
-        ? inboxItemsFromRows(transcriptRows, "session").map((item) => ({ ...item, created: ui.inbox.timeOf(item.id) }))
-        : []),
+      () => {
+        const next =
+          mode === "session"
+            ? inboxItemsFromRows(transcriptRows, "session").map((item) => ({ ...item, created: ui.inbox.timeOf(item.id) }))
+            : [];
+        const stabilized = stabilizeRows(
+          prevInboxItemsRef.current,
+          next,
+          sameInboxItem,
+        ) as InboxItem[];
+        prevInboxItemsRef.current = stabilized;
+        return stabilized;
+      },
       // eslint-disable-next-line react-hooks/exhaustive-deps
       [mode, transcriptRows, inboxTimesVersion, ui],
     );
@@ -2588,10 +2781,13 @@ function makeLiveConversation(ui: NexusUi) {
     // A row is offered list item answers only when its exact sender is an
     // agent (and never the operator): by this visit's Gateway-bound roster in
     // a channel or DM; in a session lane, as that agent's own settled message.
+    const prevProvedRowsRef = useRef<readonly NexusConversationRow[]>([]);
     const provedRows = useMemo(() => {
-      if (!sourceKey) return transcriptRows;
-      if (mode === "session") {
-        return transcriptRows.map((row) =>
+      let next: readonly NexusConversationRow[];
+      if (!sourceKey) {
+        next = transcriptRows;
+      } else if (mode === "session") {
+        next = transcriptRows.map((row) =>
           !row.mine &&
           row.markdownSettled === true &&
           !row.tool &&
@@ -2599,19 +2795,28 @@ function makeLiveConversation(ui: NexusUi) {
           row.channel !== "reasoning" &&
           row.channel !== "compaction" &&
           row.channel !== "command" &&
-          row.messageId
+          isVerifiedSessionMessageId(row.messageId)
             ? { ...row, boundAgent: true }
             : row,
         );
+      } else if (!rowsSource || rowsSource.agents.size === 0) {
+        next = transcriptRows;
+      } else {
+        // The proved sender's harness comes from the same bound roster, never
+        // the ambient one, which may be missing or another Gateway's.
+        next = transcriptRows.map((row) =>
+          !row.mine && rowsSource.agents.has(row.author)
+            ? { ...row, boundAgent: true, authorKind: rowsSource.agents.get(row.author) ?? row.authorKind }
+            : row,
+        );
       }
-      if (!rowsSource || rowsSource.agents.size === 0) return transcriptRows;
-      // The proved sender's harness comes from the same bound roster, never
-      // the ambient one, which may be missing or another Gateway's.
-      return transcriptRows.map((row) =>
-        !row.mine && rowsSource.agents.has(row.author)
-          ? { ...row, boundAgent: true, authorKind: rowsSource.agents.get(row.author) ?? row.authorKind }
-          : row,
+      const stabilized = stabilizeRows(
+        prevProvedRowsRef.current,
+        next,
+        sameConversationRow,
       );
+      prevProvedRowsRef.current = stabilized;
+      return stabilized;
     }, [mode, rowsSource, sourceKey, transcriptRows]);
     // The same key from the store's epoch NOW: a tray, a click and a send
     // compare it, so a change React has not painted yet already retires them.
@@ -2696,13 +2901,10 @@ function makeLiveConversation(ui: NexusUi) {
       );
     const remoteUnreachableNode = remoteUnreachable ? remoteNodeOf(laneMember) : null;
     const contract = useMemo(
-      () =>
-        buildNexusChatContract({
-          landings: (() => {
-            const landings = new Map<string, string>();
-            inboxLandings.current = landings;
-            return landings;
-          })(),
+      () => {
+        const landings = new Map<string, string>();
+        const built = buildNexusChatContract({
+          landings,
           chatPlane: ui.ctx.chatPlane!,
           mode,
           target: displayTarget,
@@ -3161,7 +3363,12 @@ function makeLiveConversation(ui: NexusUi) {
               }
             }
           },
-        }),
+        });
+        if (!sameStringMap(inboxLandings.current, landings)) {
+          inboxLandings.current = landings;
+        }
+        return built;
+      },
       [
         mode,
         claudeSession,
@@ -4105,7 +4312,18 @@ function KeptSessionPreview({ ui, target, authority, operator, surfaceRole }: {
   const frameUnderAppHeader = useSurfaceFrameUnderAppHeader();
   const needsAppHeaderInset = frameUnderAppHeader ?? surfaceRole !== "side";
   const key = ui.sessionLaneKey(target, authority);
-  const state = useSyncExternalStore(ui.sessionStream.subscribe, () => ui.sessionStream.getSnapshot(key));
+  const subscribeKeptLane = useCallback(
+    (listener: () => void) =>
+      key && typeof ui.sessionStream.subscribeLane === "function"
+        ? ui.sessionStream.subscribeLane(key, listener)
+        : ui.sessionStream.subscribe(listener),
+    [key, ui.sessionStream],
+  );
+  const readKeptLane = useCallback(
+    () => ui.sessionStream.getSnapshot(key),
+    [key, ui.sessionStream],
+  );
+  const state = useSyncExternalStore(subscribeKeptLane, readKeptLane);
   const identity = ui.resolveConversationIdentity("session", target, authority);
   if (!identity || !state.rows.size) {
     return (
@@ -4273,6 +4491,17 @@ function isAgentKind(kind: string | null | undefined): boolean {
   return typeof kind === "string" && (kind === "agent" || kind.endsWith(".agent"));
 }
 
+function isVerifiedSessionMessageId(messageId: string | null | undefined): boolean {
+  if (typeof messageId !== "string") return false;
+  const id = messageId.trim();
+  return (
+    id.length > 0 &&
+    !id.startsWith("nexus-occurrence:v1:") &&
+    !id.startsWith("legacy:") &&
+    !id.startsWith("legacy-block:")
+  );
+}
+
 function resolveRemoteDmMember(
   ui: NexusUi,
   snapshot: NexusSnapshot,
@@ -4319,4 +4548,214 @@ function errorMessage(error: unknown): string {
   if (typeof error === "string") return error;
   if (error == null) return "";
   return String(error);
+}
+
+function useStableValue<T>(value: T, equal: (a: T, b: T) => boolean): T {
+  const ref = useRef<T>(value);
+  if (!equal(ref.current, value)) {
+    ref.current = value;
+  }
+  return ref.current;
+}
+
+function sameSessionAuthority(
+  a: NexusSessionLaneAuthority | undefined,
+  b: NexusSessionLaneAuthority | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.agentId === b.agentId &&
+    a.sessionId === b.sessionId &&
+    a.gatewayUrl === b.gatewayUrl &&
+    a.node === b.node
+  );
+}
+
+function sameConversationIdentity(
+  a: NexusConversationIdentity | null,
+  b: NexusConversationIdentity | null,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.chatId === b.chatId &&
+    a.sessionId === b.sessionId &&
+    a.surfaceId === b.surfaceId &&
+    a.agentId === b.agentId &&
+    a.sourceKey === b.sourceKey &&
+    a.sourceKeyNow === b.sourceKeyNow
+  );
+}
+
+function sameDmVerification(
+  a: CapturedDmVerification | null,
+  b: CapturedDmVerification | null,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (a.ok !== b.ok) return false;
+  if (!a.ok && !b.ok) return a.reason === b.reason;
+  if (a.ok && b.ok) {
+    if (a.gatewayUrl !== b.gatewayUrl) return false;
+    if (a.exactRecipient === b.exactRecipient) return true;
+    if (!a.exactRecipient || !b.exactRecipient) return false;
+    return (
+      a.exactRecipient.agentId === b.exactRecipient.agentId &&
+      a.exactRecipient.name === b.exactRecipient.name &&
+      a.exactRecipient.gatewayUrl === b.exactRecipient.gatewayUrl &&
+      a.exactRecipient.node === b.exactRecipient.node
+    );
+  }
+  return false;
+}
+
+function sameStringSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  if (a === b) return true;
+  if (a.size !== b.size) return false;
+  for (const item of a) {
+    if (!b.has(item)) return false;
+  }
+  return true;
+}
+
+function sameStringMap(
+  a: ReadonlyMap<string, string>,
+  b: ReadonlyMap<string, string>,
+): boolean {
+  if (a === b) return true;
+  if (a.size !== b.size) return false;
+  for (const [key, value] of a) {
+    if (b.get(key) !== value) return false;
+  }
+  return true;
+}
+
+function sameConversationRow(
+  a: NexusConversationRow,
+  b: NexusConversationRow,
+): boolean {
+  if (a === b) return true;
+  if (
+    a.key !== b.key ||
+    a.evidence !== b.evidence ||
+    a.gapBefore !== b.gapBefore ||
+    a.projection !== b.projection ||
+    a.channel !== b.channel ||
+    a.occurrenceId !== b.occurrenceId ||
+    a.messageId !== b.messageId ||
+    a.author !== b.author ||
+    a.authorKind !== b.authorKind ||
+    a.sessionId !== b.sessionId ||
+    a.mine !== b.mine ||
+    a.when !== b.when ||
+    a.summary !== b.summary ||
+    a.body !== b.body ||
+    a.presence !== b.presence ||
+    a.currentWork !== b.currentWork ||
+    a.model !== b.model ||
+    a.markdownSettled !== b.markdownSettled ||
+    a.recordedTurnEnded !== b.recordedTurnEnded ||
+    a.boundAgent !== b.boundAgent
+  ) {
+    return false;
+  }
+  if (a.tool !== b.tool) {
+    if (!a.tool || !b.tool) return false;
+    if (
+      a.tool.id !== b.tool.id ||
+      a.tool.name !== b.tool.name ||
+      a.tool.status !== b.tool.status ||
+      a.tool.args !== b.tool.args ||
+      a.tool.result !== b.tool.result
+    ) {
+      return false;
+    }
+  }
+  if (a.compaction !== b.compaction) {
+    if (!a.compaction || !b.compaction) return false;
+    if (
+      a.compaction.operationId !== b.compaction.operationId ||
+      a.compaction.phase !== b.compaction.phase ||
+      a.compaction.source !== b.compaction.source ||
+      a.compaction.trigger !== b.compaction.trigger ||
+      a.compaction.startedEpoch !== b.compaction.startedEpoch ||
+      a.compaction.endedAt !== b.compaction.endedAt
+    ) {
+      return false;
+    }
+  }
+  if (a.slashCommand !== b.slashCommand) {
+    if (!a.slashCommand || !b.slashCommand) return false;
+    if (JSON.stringify(a.slashCommand) !== JSON.stringify(b.slashCommand)) {
+      return false;
+    }
+  }
+  if (a.replies !== b.replies) {
+    if (!a.replies || !b.replies) return false;
+    if (
+      a.replies.count !== b.replies.count ||
+      a.replies.lastAt !== b.replies.lastAt ||
+      a.replies.repliers.length !== b.replies.repliers.length ||
+      a.replies.repliers.some((r, idx) => r !== b.replies!.repliers[idx])
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function sameInboxItem(a: InboxItem, b: InboxItem): boolean {
+  if (a === b) return true;
+  if (
+    a.id !== b.id ||
+    a.rowKey !== b.rowKey ||
+    a.from !== b.from ||
+    a.kind !== b.kind ||
+    a.scope !== b.scope ||
+    a.thread !== b.thread ||
+    a.category !== b.category ||
+    a.body !== b.body ||
+    a.when !== b.when ||
+    a.delivery !== b.delivery ||
+    a.created !== b.created
+  ) {
+    return false;
+  }
+  if (a.failure !== b.failure) {
+    if (!a.failure || !b.failure) return false;
+    if (
+      a.failure.to !== b.failure.to ||
+      a.failure.session !== b.failure.session ||
+      a.failure.error !== b.failure.error ||
+      a.failure.reason !== b.failure.reason
+    ) {
+      return false;
+    }
+  }
+  if (a.discussion !== b.discussion) {
+    if (!a.discussion || !b.discussion) return false;
+    if (JSON.stringify(a.discussion) !== JSON.stringify(b.discussion)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function stabilizeRows<T>(
+  previous: readonly T[],
+  next: readonly T[],
+  equal: (a: T, b: T) => boolean,
+): readonly T[] {
+  if (previous === next) return previous;
+  let allSame = previous.length === next.length;
+  const stabilized = next.map((item, index) => {
+    const prev = previous[index];
+    if (prev !== undefined && equal(prev, item)) {
+      return prev;
+    }
+    allSame = false;
+    return item;
+  });
+  return allSame ? previous : stabilized;
 }

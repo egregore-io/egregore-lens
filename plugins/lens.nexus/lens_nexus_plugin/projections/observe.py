@@ -646,6 +646,7 @@ class ObserveReader:
         # Stamped native observation owns activity; otherwise run brackets do.
         # Text/tool row boundaries never prove that the whole turn is idle.
         self.turn_active = False
+        self._seen_turn_active_keys: set[str] = set()
         self._active_compaction: dict[str, Any] | None = None
         self._compaction_rows: dict[str, dict[str, Any]] = {}
         self._suppressed_reasoning_ids: set[str] = set()
@@ -1309,6 +1310,7 @@ class ObserveReader:
                 "_settled_messages",
                 "_settled_message_keys",
                 "_seen_event_keys",
+                "_seen_turn_active_keys",
                 "_pending_record_rows",
                 "_pending_record_turns",
                 "_command_results",
@@ -4260,6 +4262,15 @@ class ObserveReader:
         # including a delayed START arriving after verified idle. Keep row
         # projection/settlement below independent of the lane's working bit.
         if event_type in ("RUN_STARTED", "RUN_FINISHED", "RUN_ERROR"):
+            next_turn_active = event_type == "RUN_STARTED"
+            replay_id = event_key
+            if replay_id is None and isinstance(event, dict):
+                raw_id = event.get("sourceEventId")
+                if raw_id is None:
+                    raw_id = event.get("streamEventId")
+                if isinstance(raw_id, (int, str)) and str(raw_id):
+                    replay_id = f"{raw_id}:{event_type}"
+            should_emit_turn_active = False
             with self._lock:
                 if event_type == "RUN_STARTED":
                     run_id = _recording_cursor_identity(event.get("cursor"))
@@ -4284,11 +4295,18 @@ class ObserveReader:
                         and latest_run[0] == term_run_id[0]
                         and latest_run[1] > term_run_id[1]
                     )
-                if not native_owned and not newer_run_started:
-                    self.turn_active = event_type == "RUN_STARTED"
-            if not native_owned and not newer_run_started:
+                seen_turn_keys = getattr(self, "_seen_turn_active_keys", None)
+                if seen_turn_keys is None:
+                    seen_turn_keys = self._seen_turn_active_keys = set()
+                already_seen = replay_id is not None and replay_id in seen_turn_keys
+                if replay_id is not None and not already_seen:
+                    _bounded_add(seen_turn_keys, replay_id, _SEEN_EVENT_LIMIT)
+                if not native_owned and not newer_run_started and not already_seen:
+                    self.turn_active = next_turn_active
+                    should_emit_turn_active = True
+            if should_emit_turn_active:
                 self._emit_mutation({
-                    "op": "turn_active", "turnActive": event_type == "RUN_STARTED"
+                    "op": "turn_active", "turnActive": next_turn_active
                 })
         if event_type in ("RUN_FINISHED", "RUN_ERROR"):
             self._settle_terminal_rows(failed=event_type == "RUN_ERROR", event=event)

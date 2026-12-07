@@ -365,7 +365,7 @@ export function ChatPanel({
           quotable={chatQuotes.quotable}
         >
           <ChatListItemRepliesContext.Provider
-            value={composer != null ? chatQuotes.listItemReplies : INERT_LIST_ITEM_REPLIES}
+            value={composer != null && !contract.core.composer.readonly ? chatQuotes.listItemReplies : INERT_LIST_ITEM_REPLIES}
           >
             <ChatFileOpenContext.Provider value>
               <OperatorChatTranscript.Provider value={operatorChatVisit}>

@@ -5366,3 +5366,74 @@ def test_r7_stamped_unknown_unavailable_retains_native_owner_and_clears_definite
         asyncio.run(asyncio.wait_for(scenario(), timeout=5))
     finally:
         registry.stop_all()
+
+def test_t1082_preserves_queue_snapshot_wire_frames_and_dedupes_exact_turn_active_replays() -> None:
+    mutations: list[dict] = []
+    reader = _reader(mutations)
+    reader.expected_session_id = "s_otto"
+
+    # Valid socket queue_snapshot frames must continue reaching the wire
+    # (even when identical) so the reducer can advance activityRevision.
+    frame = _queue_snapshot_frame(1)
+    _feed(reader, frame)
+    _feed(reader, frame)
+    _feed(reader, frame)
+    snapshots = [m for m in mutations if m.get("op") == "queue_snapshot"]
+    assert len(snapshots) == 3
+
+    # Updated queue.snapshot also emits normally.
+    _feed(reader, _queue_snapshot_frame(2))
+    snapshots = [m for m in mutations if m.get("op") == "queue_snapshot"]
+    assert len(snapshots) == 4
+    assert snapshots[-1]["queueSequence"] == 2
+
+    # Distinct RUN_STARTED / RUN_FINISHED IDs must NOT collapse by value so the
+    # reducer can retire in-flight activity reads; only exact replays dedupe.
+    _feed(reader, {"type": "RUN_STARTED", "streamEventId": "201"})
+    _feed(reader, {"type": "RUN_STARTED", "streamEventId": "202"})
+    _feed(reader, {"type": "RUN_STARTED", "streamEventId": "202"})  # exact replay -> deduped
+    _feed(reader, {"type": "RUN_FINISHED", "streamEventId": "203"})
+    _feed(reader, {"type": "RUN_FINISHED", "streamEventId": "204"})
+    _feed(reader, {"type": "RUN_FINISHED", "streamEventId": "204"})  # exact replay -> deduped
+    # Legacy unbracketed RUN_ERROR (lacking replay identity) also reaches reducer.
+    _feed(reader, {"type": "RUN_ERROR", "message": "legacy error 1"})
+    _feed(reader, {"type": "RUN_ERROR", "message": "legacy error 2"})
+    turn_events = [m["turnActive"] for m in mutations if m.get("op") == "turn_active"]
+    assert turn_events == [True, True, False, False, False, False]
+
+
+def test_t1082_ownerless_steer_refusal_does_not_suppress_terminal_turn_active() -> None:
+    for terminal_type in ("RUN_FINISHED", "RUN_ERROR"):
+        mutations: list[dict] = []
+        reader = _reader(mutations)
+        reader.expected_session_id = "s_otto"
+        reader._pending_inputs = {
+            "steer-1": {"t": "steer", "clientMessageId": "steer-1"},
+        }
+
+        _feed(reader, {"type": "RUN_STARTED", "streamEventId": "101"})
+        _feed(
+            reader,
+            {
+                "t": "steer.err",
+                "clientMessageId": "steer-1",
+                "status": 409,
+                "error": "no active turn to steer",
+            },
+        )
+        _feed(reader, {"type": terminal_type, "streamEventId": "102"})
+        _feed(reader, {"type": terminal_type, "streamEventId": "102"})  # exact replay -> deduped
+        _feed(reader, {"type": terminal_type, "streamEventId": "103"})
+
+        turn_events = [
+            {k: m[k] for k in ("turnActive", "turnEndObserved") if k in m}
+            for m in mutations
+            if m.get("op") == "turn_active"
+        ]
+        assert turn_events == [
+            {"turnActive": True},
+            {"turnActive": False, "turnEndObserved": False},
+            {"turnActive": False},
+            {"turnActive": False},
+        ]
+        assert reader.turn_active is False

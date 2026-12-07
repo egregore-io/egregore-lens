@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { ChatTurn } from "../rows/ChatTurn";
 import { RegistryComponent } from "../rendering/componentRegistry";
 import { useAguiComponent } from "@/stores/session/sessions/runtime/aguiComponentStore";
@@ -127,25 +128,22 @@ export function renderCodexTurn({
                   rewindDisabledReason={rewindDisabledReason}
                   branchDisabled={branchDisabled}
                   branchDisabledReason={branchDisabledReason}
-                  onBranch={
+                  messageOrdinal={item.messageOrdinal}
+                  messageId={item.item.id}
+                  onBranchFromMessage={
                     isNonForkableOverseerContext(item.item)
                       ? undefined
-                      : () => onBranchFromMessage(item.messageOrdinal, item.item.id)
+                      : onBranchFromMessage
                   }
-                  onEdit={
+                  onEditFromMessage={
                     // Edit rides the history add-on exactly like branch —
                     // chats without history actions (nexus agent/DM lanes)
                     // must not offer a pencil that can't do anything.
                     item.item.role === "user" && !branchDisabled
-                      ? () =>
-                          onEditFromMessage(
-                            item.messageOrdinal,
-                            item.item.id,
-                            item.item.content,
-                          )
+                      ? onEditFromMessage
                       : undefined
                   }
-                  onUndo={() => onUndoFromMessage(item.messageOrdinal)}
+                  onUndoFromMessage={onUndoFromMessage}
                 />
                 <MessageComponents messageId={item.item.id} />
               </div>
@@ -204,7 +202,7 @@ function terminalStatusMetadata(value: unknown): "error" | null {
 // Renders the typed ComponentDTO a turn emitted (correlated by message id == pact_id), if any.
 // One subscriber per message row; most resolve to null (only assistant turns that emitted a
 // `lens.component` event carry one).
-function MessageComponents({ messageId }: { messageId: string }) {
+const MessageComponents = memo(function MessageComponents({ messageId }: { messageId: string }) {
   const dto = useAguiComponent(messageId);
   if (!dto) return null;
   return (
@@ -212,4 +210,4 @@ function MessageComponents({ messageId }: { messageId: string }) {
       <RegistryComponent dto={dto} />
     </div>
   );
-}
+});

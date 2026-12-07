@@ -76,9 +76,14 @@ interface Props {
   rewindDisabledReason?: string;
   branchDisabled?: boolean;
   branchDisabledReason?: string;
+  messageOrdinal?: number;
+  messageId?: string;
   onBranch?: () => Promise<void>;
   onEdit?: () => Promise<void>;
   onUndo?: () => Promise<void>;
+  onBranchFromMessage?: (messageOrdinal: number, messageId: string) => Promise<void>;
+  onEditFromMessage?: (messageOrdinal: number, messageId: string, content: string) => Promise<void>;
+  onUndoFromMessage?: (messageOrdinal: number) => Promise<void>;
 }
 
 function ChatTurnImpl({
@@ -102,13 +107,33 @@ function ChatTurnImpl({
   rewindDisabledReason,
   branchDisabled = rewindDisabled,
   branchDisabledReason,
+  messageOrdinal,
+  messageId,
   onBranch,
   onEdit,
   onUndo,
+  onBranchFromMessage,
+  onEditFromMessage,
+  onUndoFromMessage,
 }: Props) {
-  const branchAction = streaming ? undefined : onBranch;
-  const editAction = streaming ? undefined : onEdit;
-  const undoAction = streaming ? undefined : onUndo;
+  const branchAction = streaming
+    ? undefined
+    : (onBranch ??
+      (onBranchFromMessage && messageOrdinal !== undefined && messageId !== undefined
+        ? () => onBranchFromMessage(messageOrdinal, messageId)
+        : undefined));
+  const editAction = streaming
+    ? undefined
+    : (onEdit ??
+      (onEditFromMessage && messageOrdinal !== undefined && messageId !== undefined
+        ? () => onEditFromMessage(messageOrdinal, messageId, content)
+        : undefined));
+  const undoAction = streaming
+    ? undefined
+    : (onUndo ??
+      (onUndoFromMessage && messageOrdinal !== undefined
+        ? () => onUndoFromMessage(messageOrdinal)
+        : undefined));
   const isPeerConversationCopy =
     chatKind === "peer_chat" &&
     (renderKind === "user_message" || renderKind === "assistant_message");
@@ -269,6 +294,63 @@ function ChatTurnImpl({
 
 
 
+function sameMetadataValue(a: unknown, b: unknown, depth = 0): boolean {
+  if (Object.is(a, b)) return true;
+  if (depth >= 5 || a === null || b === null || typeof a !== "object" || typeof b !== "object") {
+    return false;
+  }
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (!sameMetadataValue(a[i], b[i], depth + 1)) return false;
+    }
+    return true;
+  }
+  const objA = a as Record<string, unknown>;
+  const objB = b as Record<string, unknown>;
+  const keysA = Object.keys(objA);
+  const keysB = Object.keys(objB);
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysA) {
+    if (!Object.prototype.hasOwnProperty.call(objB, key)) return false;
+    if (!sameMetadataValue(objA[key], objB[key], depth + 1)) return false;
+  }
+  return true;
+}
+
+function areChatTurnPropsEqual(prev: Props, next: Props): boolean {
+  return (
+    prev.role === next.role &&
+    prev.content === next.content &&
+    prev.timestamp === next.timestamp &&
+    sameMetadataValue(prev.metadata, next.metadata) &&
+    prev.auxiliarySurface === next.auxiliarySurface &&
+    prev.chatKind === next.chatKind &&
+    prev.renderKind === next.renderKind &&
+    prev.xmlKind === next.xmlKind &&
+    prev.layoutWidth === next.layoutWidth &&
+    prev.streaming === next.streaming &&
+    prev.terminalStatus === next.terminalStatus &&
+    prev.terminalError === next.terminalError &&
+    prev.reasoningDurationMs === next.reasoningDurationMs &&
+    prev.panelDragging === next.panelDragging &&
+    prev.assistantMarkdownComponents === next.assistantMarkdownComponents &&
+    prev.assistantMarkdownTransform === next.assistantMarkdownTransform &&
+    prev.rewindDisabled === next.rewindDisabled &&
+    prev.rewindDisabledReason === next.rewindDisabledReason &&
+    prev.branchDisabled === next.branchDisabled &&
+    prev.branchDisabledReason === next.branchDisabledReason &&
+    prev.messageOrdinal === next.messageOrdinal &&
+    prev.messageId === next.messageId &&
+    prev.onBranch === next.onBranch &&
+    prev.onEdit === next.onEdit &&
+    prev.onUndo === next.onUndo &&
+    prev.onBranchFromMessage === next.onBranchFromMessage &&
+    prev.onEditFromMessage === next.onEditFromMessage &&
+    prev.onUndoFromMessage === next.onUndoFromMessage
+  );
+}
+
 // One chat row is one reference budget, shared by every Markdown instance
 // inside it (its notices, quotes and body): the first REFERENCE_LINK_LIMIT
 // references in document order are live, the rest plain text.
@@ -280,7 +362,7 @@ function ChatTurnRow(props: Props) {
   );
 }
 
-export const ChatTurn = memo(ChatTurnRow);
+export const ChatTurn = memo(ChatTurnRow, areChatTurnPropsEqual);
 
 function ForkSigil({ className = "" }: { className?: string }) {
   return (

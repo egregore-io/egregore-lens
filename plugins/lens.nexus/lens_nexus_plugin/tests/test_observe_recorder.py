@@ -1968,3 +1968,252 @@ def test_retained_recorder_cross_page_readback_preserves_native_cursors_and_reco
     assert page2["events"][0]["tool"]["name"] == "Edit"
     assert json.loads(page2["events"][0]["tool"]["args"]) == {"file_path": "/work/paged.py"}
     assert page2["events"][0]["tool"]["status"] == "unknown"
+
+
+@pytest.mark.parametrize("reader_mode", ["hot", "cold"])
+def test_retained_recorder_continuation_payload_ops_and_cross_page_merge(
+    tmp_path, monkeypatch, reader_mode
+):
+    import pactree
+    from lens_nexus_plugin.pact.pact_recorder import PactRecorder
+    from lens_nexus_plugin.pact.pactbin2_projection import (
+        _merge_projected_tool_rows,
+        session_transcript_page,
+    )
+    from lens_nexus_plugin.projections.occurrence import tool_occurrence_id
+
+    source = ("http://localhost:19999", "agent-exact", "session-exact")
+    c9 = _opaque_cursor("boot-A", 9)
+    c10 = _opaque_cursor("boot-A", 10)
+    c11 = _opaque_cursor("boot-A", 11)
+    c12 = _opaque_cursor("boot-A", 12)
+    c13 = _opaque_cursor("boot-A", 13)
+    c14 = _opaque_cursor("boot-A", 14)
+    c15 = _opaque_cursor("boot-A", 15)
+    c16 = _opaque_cursor("boot-A", 16)
+    c17 = _opaque_cursor("boot-A", 17)
+    c18 = _opaque_cursor("boot-A", 18)
+    c19 = _opaque_cursor("boot-A", 19)
+    c20 = _opaque_cursor("boot-A", 20)
+    c21 = _opaque_cursor("boot-A", 21)
+    c22 = _opaque_cursor("boot-A", 22)
+    c23 = _opaque_cursor("boot-A", 23)
+    c24 = _opaque_cursor("boot-A", 24)
+    occ_append = tool_occurrence_id(source, "call-append", ("boot-A", 10))
+    occ_clear = tool_occurrence_id(source, "call-clear", ("boot-A", 13))
+    occ_args = tool_occurrence_id(source, "call-args", ("boot-A", 15))
+
+    # Case A: prefix before RUN_FINISHED + carried in_progress append:"suffix" + status-only append:"" -> "prefixsuffix".
+    # Case B: prefix before RUN_FINISHED + carried empty replace (append:false, content:"") -> "".
+    # Case C: non-empty args {"old":1} before RUN_FINISHED + full replacement ARGS (append:false, '{"replaced":true}') -> '{"replaced": true}'.
+    turn1_frames = [
+        {"type": "RUN_STARTED", "streamEventId": 9, "cursor": c9, "epoch": "boot-A", "timestamp": 100},
+        {"type": "TOOL_CALL_START", "toolCallId": "call-append", "toolCallName": "Bash", "streamEventId": 10, "cursor": c10, "epoch": "boot-A", "timestamp": 101},
+        {"type": "TOOL_CALL_ARGS", "toolCallId": "call-append", "delta": '{"cmd":"echo"}', "streamEventId": 11, "cursor": c11, "epoch": "boot-A", "timestamp": 102},
+        {"type": "TOOL_CALL_RESULT", "toolCallId": "call-append", "status": "in_progress", "content": "prefix", "streamEventId": 12, "cursor": c12, "epoch": "boot-A", "timestamp": 103},
+        {"type": "TOOL_CALL_START", "toolCallId": "call-clear", "toolCallName": "Bash", "streamEventId": 13, "cursor": c13, "epoch": "boot-A", "timestamp": 104},
+        {"type": "TOOL_CALL_RESULT", "toolCallId": "call-clear", "status": "in_progress", "content": "prefix", "streamEventId": 14, "cursor": c14, "epoch": "boot-A", "timestamp": 105},
+        {"type": "TOOL_CALL_START", "toolCallId": "call-args", "toolCallName": "Edit", "streamEventId": 15, "cursor": c15, "epoch": "boot-A", "timestamp": 106},
+        {"type": "TOOL_CALL_ARGS", "toolCallId": "call-args", "delta": '{"old":1}', "streamEventId": 16, "cursor": c16, "epoch": "boot-A", "timestamp": 107},
+        {"type": "RUN_FINISHED", "streamEventId": 17, "cursor": c17, "epoch": "boot-A", "timestamp": 108},
+    ]
+    turn2_frames = [
+        {"type": "RUN_STARTED", "streamEventId": 18, "cursor": c18, "epoch": "boot-A", "timestamp": 200},
+        {"type": "TOOL_CALL_RESULT", "toolCallId": "call-append", "toolCallStartCursor": c10, "status": "in_progress", "append": True, "content": "suffix", "streamEventId": 19, "cursor": c19, "epoch": "boot-A", "timestamp": 201},
+        {"type": "TOOL_CALL_RESULT", "toolCallId": "call-clear", "toolCallStartCursor": c13, "status": "in_progress", "append": False, "content": "", "streamEventId": 20, "cursor": c20, "epoch": "boot-A", "timestamp": 202},
+        {"type": "TOOL_CALL_ARGS", "toolCallId": "call-args", "toolCallStartCursor": c15, "append": False, "delta": '{"replaced":true}', "streamEventId": 21, "cursor": c21, "epoch": "boot-A", "timestamp": 203},
+        {"type": "TOOL_CALL_RESULT", "toolCallId": "call-append", "toolCallStartCursor": c10, "status": "completed", "append": True, "content": "", "streamEventId": 22, "cursor": c22, "epoch": "boot-A", "timestamp": 204},
+        {"type": "TOOL_CALL_RESULT", "toolCallId": "call-clear", "toolCallStartCursor": c13, "status": "completed", "append": False, "content": "", "streamEventId": 22, "cursor": c22, "epoch": "boot-A", "timestamp": 204},
+        {"type": "TOOL_CALL_RESULT", "toolCallId": "call-args", "toolCallStartCursor": c15, "status": "completed", "content": "done-args", "streamEventId": 23, "cursor": c23, "epoch": "boot-A", "timestamp": 205},
+        {"type": "RUN_FINISHED", "streamEventId": 24, "cursor": c24, "epoch": "boot-A", "timestamp": 206},
+    ]
+
+    if reader_mode == "hot":
+        rec = PactRecorder(tmp_path)
+        try:
+            reader = _new_retained_reader(rec, monkeypatch)
+            _bind_retained_socket(reader, boot="boot-A")
+            for frame in turn1_frames + turn2_frames:
+                reader._consume_recording_message(json.dumps(frame))
+            rec.flush()
+            reader._drain_record_turns()
+            rec.flush()
+            assert not reader._recording_stalled
+            assert rec.cursor("otto") == c23
+        finally:
+            rec.stop()
+    else:
+        rec1 = PactRecorder(tmp_path)
+        try:
+            r1 = _new_retained_reader(rec1, monkeypatch)
+            _bind_retained_socket(r1, boot="boot-A")
+            for frame in turn1_frames:
+                r1._consume_recording_message(json.dumps(frame))
+            rec1.flush()
+            assert rec1.cursor("otto") == c17
+        finally:
+            rec1.stop()
+        rec2 = PactRecorder(tmp_path)
+        try:
+            r2 = _new_retained_reader(rec2, monkeypatch)
+            _bind_retained_socket(r2, boot="boot-A")
+            assert not getattr(r2, "_recording_carried_tools", {})
+            for frame in turn2_frames:
+                r2._consume_recording_message(json.dumps(frame))
+            rec2.flush()
+            r2._drain_record_turns()
+            rec2.flush()
+            assert not r2._recording_stalled
+            assert rec2.cursor("otto") == c23
+        finally:
+            rec2.stop()
+
+    # Same-page read-back
+    same_page = session_transcript_page(pactree, tmp_path, "otto", limit=10)
+    by_occ = {row["occurrenceId"]: row for row in same_page["events"]}
+    assert by_occ[occ_append]["tool"]["result"] == "prefixsuffix"
+    assert by_occ[occ_append]["tool"]["status"] == "done"
+    assert json.loads(by_occ[occ_append]["tool"]["args"]) == {"cmd": "echo"}
+    assert by_occ[occ_clear]["tool"]["result"] == ""
+    assert by_occ[occ_clear]["tool"]["status"] == "done"
+    assert json.loads(by_occ[occ_args]["tool"]["args"]) == {"replaced": True}
+    assert by_occ[occ_args]["tool"]["result"] == "done-args"
+
+    # Cross-page read-back (Page 1 = Turn 2 only (3 rows); Page 2 = Turn 1 only (3 rows); merged via _merge_projected_tool_rows)
+    page1 = session_transcript_page(pactree, tmp_path, "otto", limit=3)
+    assert page1["has_before"] is True
+    before = page1["cursors"]["before"]
+    page2 = session_transcript_page(
+        pactree, tmp_path, "otto",
+        anchor_row_id=before["row_id"], anchor_seq=before.get("seq"),
+        direction="before", limit=3,
+    )
+    p1_by_occ = {row["occurrenceId"]: row for row in page1["events"]}
+    p2_by_occ = {row["occurrenceId"]: row for row in page2["events"]}
+    assert p2_by_occ[occ_append]["tool"]["result"] == "prefix"
+    assert p2_by_occ[occ_clear]["tool"]["result"] == "prefix"
+    assert json.loads(p2_by_occ[occ_args]["tool"]["args"]) == {"old": 1}
+
+    merged_append = _merge_projected_tool_rows(p2_by_occ[occ_append], p1_by_occ[occ_append])
+    merged_clear = _merge_projected_tool_rows(p2_by_occ[occ_clear], p1_by_occ[occ_clear])
+    merged_args = _merge_projected_tool_rows(p2_by_occ[occ_args], p1_by_occ[occ_args])
+    assert merged_append["tool"]["result"] == "prefixsuffix"
+    assert merged_clear["tool"]["result"] == ""
+    assert json.loads(merged_args["tool"]["args"]) == {"replaced": True}
+    assert "toolArgsMode" not in merged_append
+    assert "toolResultMode" not in merged_append
+
+    # Empty args replace (append: false, delta: "") also clears old non-empty args faithfully on cold/cross-page.
+    empty_dir = tmp_path / "empty-args"
+    rec_e1 = PactRecorder(empty_dir)
+    try:
+        re1 = _new_retained_reader(rec_e1, monkeypatch)
+        _bind_retained_socket(re1, boot="boot-A")
+        for frame in (
+            {"type": "TOOL_CALL_START", "toolCallId": "call-empty", "toolCallName": "Edit", "streamEventId": 10, "cursor": c10, "epoch": "boot-A", "timestamp": 100},
+            {"type": "TOOL_CALL_ARGS", "toolCallId": "call-empty", "delta": '{"old":1}', "streamEventId": 11, "cursor": c11, "epoch": "boot-A", "timestamp": 101},
+            {"type": "RUN_FINISHED", "streamEventId": 12, "cursor": c12, "epoch": "boot-A", "timestamp": 102},
+        ):
+            re1._consume_recording_message(json.dumps(frame))
+        rec_e1.flush()
+    finally:
+        rec_e1.stop()
+    rec_e2 = PactRecorder(empty_dir)
+    try:
+        re2 = _new_retained_reader(rec_e2, monkeypatch)
+        _bind_retained_socket(re2, boot="boot-A")
+        for frame in (
+            {"type": "TOOL_CALL_ARGS", "toolCallId": "call-empty", "toolCallStartCursor": c10, "append": False, "delta": "", "streamEventId": 15, "cursor": c15, "epoch": "boot-A", "timestamp": 200},
+            {"type": "TOOL_CALL_RESULT", "toolCallId": "call-empty", "toolCallStartCursor": c10, "status": "completed", "content": "ok", "streamEventId": 16, "cursor": c16, "epoch": "boot-A", "timestamp": 201},
+        ):
+            re2._consume_recording_message(json.dumps(frame))
+        rec_e2.flush()
+        re2._drain_record_turns()
+        rec_e2.flush()
+    finally:
+        rec_e2.stop()
+    ep1 = session_transcript_page(pactree, empty_dir, "otto", limit=1)
+    eb = ep1["cursors"]["before"]
+    ep2 = session_transcript_page(
+        pactree, empty_dir, "otto",
+        anchor_row_id=eb["row_id"], anchor_seq=eb.get("seq"),
+        direction="before", limit=1,
+    )
+    assert ep1["events"][0]["tool"]["args"] == ""
+    assert ep1["events"][0]["toolArgsMode"] == "replace"
+    merged_empty = _merge_projected_tool_rows(ep2["events"][0], ep1["events"][0])
+    assert merged_empty["tool"]["args"] == ""
+    assert session_transcript_page(pactree, empty_dir, "otto", limit=10)["events"][0]["tool"]["args"] == ""
+
+
+def test_retained_recorder_late_carried_result_in_real_run_waits_for_actual_run_finished(
+    tmp_path, monkeypatch
+):
+    """Real RUN_STARTED + settled ordinary text + late carried A result must NOT flush/reset
+    prematurely; both ordinary text and late A commit together on actual newer RUN_FINISHED."""
+    import pactree
+    from lens_nexus_plugin.pact.pact_recorder import PactRecorder
+    from lens_nexus_plugin.pact.pactbin2_projection import session_transcript_page
+    from lens_nexus_plugin.projections.occurrence import tool_occurrence_id
+
+    source = ("http://localhost:19999", "agent-exact", "session-exact")
+    c9 = _opaque_cursor("boot-A", 9)
+    c10 = _opaque_cursor("boot-A", 10)
+    c11 = _opaque_cursor("boot-A", 11)
+    c12 = _opaque_cursor("boot-A", 12)
+    c13 = _opaque_cursor("boot-A", 13)
+    c14 = _opaque_cursor("boot-A", 14)
+    c15 = _opaque_cursor("boot-A", 15)
+    c16 = _opaque_cursor("boot-A", 16)
+    c17 = _opaque_cursor("boot-A", 17)
+    c18 = _opaque_cursor("boot-A", 18)
+    occ_a = tool_occurrence_id(source, "call-a", ("boot-A", 10))
+
+    recorder = PactRecorder(tmp_path)
+    try:
+        reader = _new_retained_reader(recorder, monkeypatch)
+        _bind_retained_socket(reader, boot="boot-A")
+        for frame in (
+            {"type": "RUN_STARTED", "streamEventId": 9, "cursor": c9, "epoch": "boot-A", "timestamp": 100},
+            {"type": "TOOL_CALL_START", "toolCallId": "call-a", "toolCallName": "Bash", "streamEventId": 10, "cursor": c10, "epoch": "boot-A", "timestamp": 101},
+            {"type": "RUN_FINISHED", "streamEventId": 11, "cursor": c11, "epoch": "boot-A", "timestamp": 102},
+        ):
+            reader._consume_recording_message(json.dumps(frame))
+        recorder.flush()
+        assert recorder.cursor("otto") == c11
+
+        # Turn 2: real RUN_STARTED + ordinary text END + late carried A result (NO RUN_FINISHED yet).
+        for frame in (
+            {"type": "RUN_STARTED", "streamEventId": 12, "cursor": c12, "epoch": "boot-A", "timestamp": 200},
+            {"type": "TEXT_MESSAGE_START", "messageId": "m-turn2", "role": "assistant", "streamEventId": 13, "cursor": c13, "epoch": "boot-A", "timestamp": 201},
+            {"type": "TEXT_MESSAGE_CONTENT", "messageId": "m-turn2", "delta": "still running", "streamEventId": 14, "cursor": c14, "epoch": "boot-A", "timestamp": 202},
+            {"type": "TEXT_MESSAGE_END", "messageId": "m-turn2", "streamEventId": 15, "cursor": c15, "epoch": "boot-A", "timestamp": 203},
+            {"type": "TOOL_CALL_RESULT", "toolCallId": "call-a", "toolCallStartCursor": c10, "status": "completed", "content": "late-a-ok", "streamEventId": 16, "cursor": c16, "epoch": "boot-A", "timestamp": 204},
+        ):
+            reader._consume_recording_message(json.dumps(frame))
+        recorder.flush()
+        assert not reader._recording_stalled
+        # Must NOT have prematurely flushed Turn 2 or advanced cursor to c16!
+        assert recorder.cursor("otto") == c11
+        assert len(reader._pending_record_rows) == 2
+        assert len(reader._recording_turn.rows) == 2
+
+        # Further text + actual newer RUN_FINISHED commits Turn 2 cleanly as ONE turn.
+        for frame in (
+            {"type": "TEXT_MESSAGE_START", "messageId": "m-turn2-tail", "role": "assistant", "streamEventId": 17, "cursor": c17, "epoch": "boot-A", "timestamp": 205},
+            {"type": "TEXT_MESSAGE_CONTENT", "messageId": "m-turn2-tail", "delta": "finished", "streamEventId": 17, "cursor": c17, "epoch": "boot-A", "timestamp": 206},
+            {"type": "TEXT_MESSAGE_END", "messageId": "m-turn2-tail", "streamEventId": 17, "cursor": c17, "epoch": "boot-A", "timestamp": 207},
+            {"type": "RUN_FINISHED", "streamEventId": 18, "cursor": c18, "epoch": "boot-A", "timestamp": 208},
+        ):
+            reader._consume_recording_message(json.dumps(frame))
+        recorder.flush()
+        assert not reader._recording_stalled
+        assert recorder.cursor("otto") == c18
+    finally:
+        recorder.stop()
+
+    page = session_transcript_page(pactree, tmp_path, "otto", limit=10)
+    assert [row["occurrenceId"] for row in page["events"] if row.get("role") == "tool"] == [occ_a]
+    tool_row = next(row for row in page["events"] if row.get("role") == "tool")
+    assert tool_row["tool"]["result"] == "late-a-ok"
+    assert [row["text"] for row in page["events"] if row.get("role") == "agent"] == ["still running", "finished"]

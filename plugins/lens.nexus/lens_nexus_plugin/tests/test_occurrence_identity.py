@@ -1880,6 +1880,102 @@ def test_unprojectable_orphan_args_recovers_with_terminal_lifecycle_closure_and_
     )
     assert any(m.get("op") == "settle" and m.get("rowId") == occ_a for m in mutations)
 
+    # Variant A (Remainder 3): post-terminal stamped continuation observed at C15 with
+    # toolCallStartCursor=C5 (both main _open_tools and side-channel) stays "running" on owed C13 replay!
+    c5 = _opaque_cursor("boot-A", 5)
+    occ_cont = tool_occurrence_id(source, "exec-cont", ("boot-A", 5))
+    occ_side_cont = tool_occurrence_id(source, "exec-a", ("boot-A", 5))
+    reader3, mut3 = _cold_seeded_reader(monkeypatch, seed_cursor=c10)
+    feed(reader3, [dict(orphan_args), dict(terminal_c13), dict(note_c14)])
+    feed(
+        reader3,
+        [
+            {
+                "type": "TOOL_CALL_START",
+                "toolCallId": "exec-a",
+                "toolCallName": "shell",
+                "streamEventId": 11,
+                "cursor": c11,
+                "epoch": "boot-A",
+                "timestamp": 110,
+            },
+            dict(orphan_args),
+            {
+                "type": "TOOL_CALL_RESULT",
+                "toolCallId": "exec-a",
+                "toolCallName": "shell",
+                "toolCallStartCursor": c5,
+                "status": "in_progress",
+                "content": "side-running",
+                "streamEventId": 15,
+                "cursor": c15,
+                "epoch": "boot-A",
+                "timestamp": 150,
+            },
+            {
+                "type": "TOOL_CALL_RESULT",
+                "toolCallId": "exec-cont",
+                "toolCallName": "shell",
+                "toolCallStartCursor": c5,
+                "status": "in_progress",
+                "content": "still-running",
+                "streamEventId": 15,
+                "cursor": c15,
+                "epoch": "boot-A",
+                "timestamp": 150,
+            },
+        ],
+    )
+    mut3.clear()
+    feed(reader3, [dict(terminal_c13)])
+    by_occ3 = {row.get("occurrenceId"): row for row in reader3._events if row.get("occurrenceId")}
+    assert by_occ3[occ_a]["tool"]["status"] == "unknown"
+    assert by_occ3[occ_side_cont]["tool"]["status"] == "running"
+    assert by_occ3[occ_cont]["tool"]["status"] == "running"
+    assert reader3._has_open_items_locked() is True
+    assert not any(
+        (m.get("row") or {}).get("occurrenceId") in (occ_cont, occ_side_cont)
+        and (m.get("row") or {}).get("tool", {}).get("status") == "unknown"
+        for m in mut3
+    )
+
+    # Variant B (Remainder 3): newer RUN_STARTED at C15 with NO rows yet (turn_active=True)
+    # settles recovered A@C11..C12 to "unknown" while keeping turn_active=True and emitting ZERO turn_active:False!
+    reader4, mut4 = _cold_seeded_reader(monkeypatch, seed_cursor=c10)
+    feed(reader4, [dict(orphan_args), dict(terminal_c13), dict(note_c14)])
+    feed(
+        reader4,
+        [
+            {
+                "type": "TOOL_CALL_START",
+                "toolCallId": "exec-a",
+                "toolCallName": "shell",
+                "streamEventId": 11,
+                "cursor": c11,
+                "epoch": "boot-A",
+                "timestamp": 110,
+            },
+            dict(orphan_args),
+            {
+                "type": "RUN_STARTED",
+                "streamEventId": 15,
+                "cursor": c15,
+                "epoch": "boot-A",
+                "timestamp": 150,
+            },
+        ],
+    )
+    assert reader4.turn_active is True
+    mut4.clear()
+    feed(reader4, [dict(terminal_c13)])
+    by_occ4 = {row.get("occurrenceId"): row for row in reader4._events if row.get("occurrenceId")}
+    assert by_occ4[occ_a]["tool"]["status"] == "unknown"
+    assert reader4.turn_active is True
+    assert not any(
+        m.get("op") == "turn_active" and m.get("turnActive") is False
+        for m in mut4
+    )
+
 
 def test_unprojectable_blocked_set_is_bounded_and_overflow_latches_fence(monkeypatch):
     """R1 bounding: filling _unprojectable_blocked past _UNPROJECTABLE_BLOCKED_LIMIT

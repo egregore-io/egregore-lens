@@ -14,6 +14,7 @@ from typing import Any, Callable, Iterator
 
 from .artifacts import artifact_groups_from_component_sources
 from .indexed_artifacts import read_artifact_sources
+from .payload_bounds import TOOL_FIELD_PREVIEW_CHARS, bounded_text
 from .session_projection import _turn_rows
 
 PACTBIN2_MAGIC = b"PACTBIN2"
@@ -199,68 +200,115 @@ def _merge_projected_tool_rows(
     earlier: dict[str, Any], later: dict[str, Any]
 ) -> dict[str, Any]:
     """Merge a carried tool continuation onto its original projected row."""
-    earlier_tool = earlier["tool"]
-    later_tool = later["tool"]
-    earlier_name = str(earlier_tool.get("name") or "")
-    later_name = str(later_tool.get("name") or "")
-    merged_name = (
-        earlier_name
-        if (earlier_name and earlier_name != "tool")
-        else (later_name or earlier_name or "tool")
-    )
-    earlier_args = earlier_tool.get("args") or ""
-    later_args = later_tool.get("args") or ""
-    if _has_nonempty_tool_args(earlier_args):
-        merged_args = earlier_args
-    elif _has_nonempty_tool_args(later_args):
-        merged_args = later_args
-    else:
-        merged_args = earlier_args or later_args
-    earlier_status = str(earlier_tool.get("status") or "unknown")
-    later_status = str(later_tool.get("status") or "unknown")
-    merged_status = (
-        later_status
-        if _TOOL_STATUS_RANK.get(later_status, 0)
-        >= _TOOL_STATUS_RANK.get(earlier_status, 0)
-        else earlier_status
-    )
-    earlier_result = str(earlier_tool.get("result") or "")
-    later_result = str(later_tool.get("result") or "")
-    merged_result = later_result if later_result else earlier_result
-    earlier_when = earlier.get("when") or 0
-    later_when = later.get("when") or 0
-    merged_when = (
-        min(earlier_when, later_when)
-        if (earlier_when and later_when)
-        else (earlier_when or later_when)
-    )
     earlier_id = str(earlier.get("id") or "")
     later_id = str(later.get("id") or "")
+    earlier_is_cont = ":cont:" in earlier_id
+    later_is_cont = ":cont:" in later_id
+    orig, cont = (later, earlier) if (earlier_is_cont and not later_is_cont) else (earlier, later)
+    orig_id = str(orig.get("id") or "")
+    cont_id = str(cont.get("id") or "")
+    orig_is_cont = ":cont:" in orig_id
+    cont_is_cont = ":cont:" in cont_id
+    orig_tool = orig["tool"]
+    cont_tool = cont["tool"]
+    orig_name = str(orig_tool.get("name") or "")
+    cont_name = str(cont_tool.get("name") or "")
+    merged_name = (
+        orig_name
+        if (orig_name and orig_name != "tool")
+        else (cont_name or orig_name or "tool")
+    )
+    orig_args = orig_tool.get("args") or ""
+    cont_args = cont_tool.get("args") or ""
+    orig_args_mode = str(orig.get("toolArgsMode") or "none")
+    cont_args_mode = str(cont.get("toolArgsMode") or "none")
+    next_args_mode = orig_args_mode
+    if cont_args_mode == "replace":
+        merged_args = cont_args
+        next_args_mode = "replace"
+    elif cont_args_mode == "append":
+        if orig_is_cont and orig_args_mode == "none":
+            merged_args = cont_args
+            next_args_mode = "append"
+        else:
+            base_args = orig_args if _has_nonempty_tool_args(orig_args) else ""
+            merged_args = bounded_text(base_args + cont_args, TOOL_FIELD_PREVIEW_CHARS)
+            next_args_mode = orig_args_mode if orig_is_cont else "none"
+    elif orig_is_cont:
+        if orig_args_mode == "none" and not _has_nonempty_tool_args(orig_args):
+            merged_args = cont_args
+        else:
+            merged_args = orig_args
+    elif _has_nonempty_tool_args(orig_args):
+        merged_args = orig_args
+    elif _has_nonempty_tool_args(cont_args):
+        merged_args = cont_args
+    else:
+        merged_args = orig_args or cont_args
+
+    orig_status = str(orig_tool.get("status") or "unknown")
+    cont_status = str(cont_tool.get("status") or "unknown")
+    merged_status = (
+        cont_status
+        if _TOOL_STATUS_RANK.get(cont_status, 0)
+        >= _TOOL_STATUS_RANK.get(orig_status, 0)
+        else orig_status
+    )
+    orig_result = str(orig_tool.get("result") or "")
+    cont_result = str(cont_tool.get("result") or "")
+    orig_result_mode = str(orig.get("toolResultMode") or "none")
+    cont_result_mode = str(cont.get("toolResultMode") or "none")
+    next_result_mode = orig_result_mode
+    if cont_result_mode == "replace":
+        merged_result = cont_result
+        next_result_mode = "replace"
+    elif cont_result_mode == "append":
+        if orig_is_cont and orig_result_mode == "none":
+            merged_result = cont_result
+            next_result_mode = "append"
+        else:
+            merged_result = bounded_text(orig_result + cont_result, TOOL_FIELD_PREVIEW_CHARS)
+            next_result_mode = orig_result_mode if orig_is_cont else "none"
+    else:
+        merged_result = cont_result if cont_result else orig_result
+    orig_when = orig.get("when") or 0
+    cont_when = cont.get("when") or 0
+    merged_when = (
+        min(orig_when, cont_when)
+        if (orig_when and cont_when)
+        else (orig_when or cont_when)
+    )
     merged_id = (
-        later_id
-        if ":cont:" in earlier_id and later_id and ":cont:" not in later_id
-        else (earlier_id or later_id)
+        cont_id
+        if ":cont:" in orig_id and cont_id and ":cont:" not in cont_id
+        else (orig_id or cont_id)
     )
     merged = {
-        **earlier,
+        **orig,
         "id": merged_id,
-        "streamEventId": earlier.get("streamEventId") or later.get("streamEventId"),
+        "streamEventId": orig.get("streamEventId") or cont.get("streamEventId"),
         "sourceSeq": (
-            later.get("sourceSeq")
-            if later.get("sourceSeq") is not None
-            else earlier.get("sourceSeq")
+            cont.get("sourceSeq")
+            if cont.get("sourceSeq") is not None
+            else orig.get("sourceSeq")
         ),
         "when": merged_when,
         "tool": {
-            "id": str(earlier_tool.get("id") or later_tool.get("id") or ""),
+            "id": str(orig_tool.get("id") or cont_tool.get("id") or ""),
             "name": merged_name,
             "status": merged_status,
             "args": merged_args,
             "result": merged_result,
         },
     }
-    if "recordingGap" not in merged and "recordingGap" in later:
-        merged["recordingGap"] = later["recordingGap"]
+    if orig_is_cont and cont_is_cont:
+        merged["toolArgsMode"] = next_args_mode
+        merged["toolResultMode"] = next_result_mode
+    else:
+        merged.pop("toolArgsMode", None)
+        merged.pop("toolResultMode", None)
+    if "recordingGap" not in merged and "recordingGap" in cont:
+        merged["recordingGap"] = cont["recordingGap"]
     return merged
 
 

@@ -4169,4 +4169,178 @@ describe("T-937 fast Stop turnActive settlement", () => {
       },
     });
   });
+
+  it("applies toolResultMode and toolArgsMode across prependPage and remains idempotent on re-seed", () => {
+    const store = new NexusSessionStreamStore();
+    const occAppend = "nexus-occurrence:v1:cross-page-append";
+    const occClear = "nexus-occurrence:v1:cross-page-clear";
+    const occReplaceArgs = "nexus-occurrence:v1:cross-page-replace-args";
+
+    const page1Rows = [
+      {
+        id: `${occAppend}:cont:boot-A:16`,
+        occurrenceId: occAppend,
+        messageId: null,
+        streamEventId: "16",
+        sourceSeq: "16",
+        role: "tool" as const,
+        when: 1000,
+        text: "",
+        toolArgsMode: "none" as const,
+        toolResultMode: "append" as const,
+        tool: {
+          id: "call-append",
+          name: "Bash",
+          status: "done" as const,
+          args: "{}",
+          result: "suffix",
+        },
+      },
+      {
+        id: `${occClear}:cont:boot-A:22`,
+        occurrenceId: occClear,
+        messageId: null,
+        streamEventId: "22",
+        sourceSeq: "22",
+        role: "tool" as const,
+        when: 1004,
+        text: "",
+        toolArgsMode: "none" as const,
+        toolResultMode: "replace" as const,
+        tool: {
+          id: "call-clear",
+          name: "Bash",
+          status: "done" as const,
+          args: "{}",
+          result: "",
+        },
+      },
+      {
+        id: `${occReplaceArgs}:cont:boot-A:33`,
+        occurrenceId: occReplaceArgs,
+        messageId: null,
+        streamEventId: "33",
+        sourceSeq: "33",
+        role: "tool" as const,
+        when: 1006,
+        text: "",
+        toolArgsMode: "replace" as const,
+        toolResultMode: "replace" as const,
+        tool: {
+          id: "call-args",
+          name: "Edit",
+          status: "done" as const,
+          args: '{"replaced": true}',
+          result: "done-args",
+        },
+      },
+    ];
+    const page2Rows = [
+      {
+        id: occAppend,
+        occurrenceId: occAppend,
+        messageId: null,
+        streamEventId: "10",
+        sourceSeq: "12",
+        role: "tool" as const,
+        when: 1000,
+        text: "",
+        tool: {
+          id: "call-append",
+          name: "Bash",
+          status: "unknown" as const,
+          args: '{"cmd":"echo"}',
+          result: "prefix",
+        },
+      },
+      {
+        id: occClear,
+        occurrenceId: occClear,
+        messageId: null,
+        streamEventId: "20",
+        sourceSeq: "21",
+        role: "tool" as const,
+        when: 1004,
+        text: "",
+        tool: {
+          id: "call-clear",
+          name: "Bash",
+          status: "unknown" as const,
+          args: '{"cmd":"clear"}',
+          result: "prefix",
+        },
+      },
+      {
+        id: occReplaceArgs,
+        occurrenceId: occReplaceArgs,
+        messageId: null,
+        streamEventId: "30",
+        sourceSeq: "31",
+        role: "tool" as const,
+        when: 1006,
+        text: "",
+        tool: {
+          id: "call-args",
+          name: "Edit",
+          status: "unknown" as const,
+          args: '{"old": 1}',
+          result: "",
+        },
+      },
+    ];
+
+    const page1Meta = {
+      hasBefore: true,
+      hasAfter: false,
+      beforeCursor: { rowId: "node:turn-2", seq: 1 },
+      afterCursor: { rowId: "node:turn-2", seq: 1 },
+      headRootId: "pact-root-ops",
+      headRevision: 2,
+      canonicalRowIds: [occAppend, occClear, occReplaceArgs],
+      canonicalContent: page1Rows,
+    };
+    const page2Meta = {
+      hasBefore: false,
+      hasAfter: true,
+      beforeCursor: null,
+      afterCursor: { rowId: "node:turn-1", seq: 0 },
+      headRootId: "pact-root-ops",
+      headRevision: 2,
+      canonicalRowIds: [occAppend, occClear, occReplaceArgs],
+      canonicalContent: page2Rows,
+    };
+
+    store.seed("otto", page1Rows, false, 0, page1Meta, true);
+    expect(store.prependPage("otto", page2Rows, page2Meta)).toBe(true);
+
+    const afterPrepend = store.getSnapshot("otto");
+    expect(afterPrepend.rows.get(occAppend)?.tool).toEqual({
+      id: "call-append",
+      name: "Bash",
+      status: "done",
+      args: '{"cmd":"echo"}',
+      result: "prefixsuffix",
+    });
+    expect(afterPrepend.rows.get(occClear)?.tool).toEqual({
+      id: "call-clear",
+      name: "Bash",
+      status: "done",
+      args: '{"cmd":"clear"}',
+      result: "",
+    });
+    expect(afterPrepend.rows.get(occReplaceArgs)?.tool).toEqual({
+      id: "call-args",
+      name: "Edit",
+      status: "done",
+      args: '{"replaced": true}',
+      result: "done-args",
+    });
+
+    // Re-seeding Page 1 must NOT double-append "suffix" onto "prefixsuffix".
+    store.seed("otto", page1Rows, false, afterPrepend.revision, page1Meta, false);
+    const afterReseed = store.getSnapshot("otto");
+    expect(afterReseed.rows.get(occAppend)?.tool?.result).toBe("prefixsuffix");
+    expect(afterReseed.rows.get(occClear)?.tool?.result).toBe("");
+    expect(afterReseed.rows.get(occReplaceArgs)?.tool?.args).toBe('{"replaced": true}');
+  });
 });

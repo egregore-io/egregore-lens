@@ -512,7 +512,15 @@ def _native_message(engine: Any, row: dict[str, Any], *, turn_key: str) -> dict[
     if isinstance(tool, dict):
         tool_id = str(tool.get("id") or row_id)
         name = str(tool.get("name") or "tool")
-        params = _parse_args(tool.get("args"))
+        raw_args = tool.get("args")
+        params = _parse_args(raw_args)
+        args_mode = row.get("toolArgsMode")
+        if args_mode in {"append", "replace"} and isinstance(raw_args, str):
+            stripped = raw_args.strip()
+            if not stripped or params == {"args": raw_args} or (
+                params == {} and stripped != "{}"
+            ):
+                aux["tool_args_raw"] = raw_args
         status = str(tool.get("status") or "").lower()
         action, refs = ((None, []) if status not in {"done", "completed", "success"}
                         else _artifact_external_refs(engine, name, params))
@@ -581,6 +589,8 @@ def _row_pact_aux(
         ("streamEventId", "stream_event_id"),
         ("sourceSeq", "source_seq"),
         ("from", "source_from"),
+        ("toolArgsMode", "tool_args_mode"),
+        ("toolResultMode", "tool_result_mode"),
     ):
         value = row.get(wire_key)
         if isinstance(value, (str, int)) and str(value):

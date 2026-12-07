@@ -111,12 +111,23 @@ def _turn_rows(turn: dict[str, Any]) -> list[dict[str, Any]]:
         result = results.get(tool_id)
         success = result.get("success") if result is not None else True
         source_row_id = _aux_value(aux, "source_row_id")
+        args_mode = _aux_value(aux, "tool_args_mode")
+        result_mode = _aux_value(aux, "tool_result_mode")
+        args_text = (
+            aux["tool_args_raw"]
+            if isinstance(aux.get("tool_args_raw"), str)
+            else _json_args(component.get("parameters"))
+        )
         rows.append(
             {
                 "id": str(source_row_id or f"tool:{tool_id}"),
                 **gap,
                 **({"occurrenceId": str(aux["occurrence_id"])}
                    if _aux_value(aux, "occurrence_id") else {}),
+                **({"toolArgsMode": str(args_mode)}
+                   if args_mode in {"none", "append", "replace"} else {}),
+                **({"toolResultMode": str(result_mode)}
+                   if result_mode in {"none", "append", "replace"} else {}),
                 "messageId": None,
                 "streamEventId": _aux_value(aux, "stream_event_id"),
                 "sourceSeq": _aux_value(aux, "source_seq"),
@@ -128,7 +139,7 @@ def _turn_rows(turn: dict[str, Any]) -> list[dict[str, Any]]:
                     "id": tool_id,
                     "name": str(component.get("tool_name") or "tool"),
                     "status": ("error" if success is False else "done") if result is not None else "unknown",
-                    "args": _json_args(component.get("parameters")),
+                    "args": args_text,
                     "result": _result_text(result) if result is not None else str(aux.get("tool_partial_result") or ""),
                 },
             }

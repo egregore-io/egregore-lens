@@ -89,6 +89,9 @@ export type NexusStreamRow = {
   when: number;
   text: string;
   tool?: NexusStreamTool | null;
+  toolArgsMode?: "none" | "append" | "replace";
+  toolResultMode?: "none" | "append" | "replace";
+  mergedContinuationIds?: readonly string[];
   sourceSeq?: string | number | null;
   /** Affirmative settlement attested by ObserveReader.tail() for already-ended messages. */
   settled?: boolean;
@@ -3862,6 +3865,16 @@ export function mergeToolOccurrenceRows(
   const newerCont = isContinuationToolRow(newer);
   const [orig, cont] =
     olderCont && !newerCont ? [newer, older] : [older, newer];
+  const origIsCont = isContinuationToolRow(orig);
+  const contIsCont = isContinuationToolRow(cont);
+  const contId = typeof cont.id === "string" && cont.id ? cont.id : null;
+  if (
+    contIsCont &&
+    contId &&
+    orig.mergedContinuationIds?.includes(contId)
+  ) {
+    return orig;
+  }
   const origTool = orig.tool!;
   const contTool = cont.tool!;
   const origName = origTool.name || "";
@@ -3870,19 +3883,61 @@ export function mergeToolOccurrenceRows(
     origName && origName !== "tool" ? origName : (contName || origName || "tool");
   const origArgs = origTool.args || "";
   const contArgs = contTool.args || "";
-  const mergedArgs = hasNonEmptyToolArgs(origArgs)
-    ? (orig.id === cont.id &&
-        isSourceNewer(cont.sourceSeq, orig.sourceSeq) &&
-        hasNonEmptyToolArgs(contArgs)
+  const origArgsMode = orig.toolArgsMode ?? "none";
+  const contArgsMode = cont.toolArgsMode ?? "none";
+  let mergedArgs: string;
+  let nextArgsMode: "none" | "append" | "replace" = origArgsMode;
+  if (contArgsMode === "replace") {
+    mergedArgs = contArgs;
+    nextArgsMode = "replace";
+  } else if (contArgsMode === "append") {
+    if (origIsCont && origArgsMode === "none") {
+      mergedArgs = contArgs;
+      nextArgsMode = "append";
+    } else {
+      const baseArgs = hasNonEmptyToolArgs(origArgs) ? origArgs : "";
+      mergedArgs = baseArgs + contArgs;
+      nextArgsMode = origIsCont ? origArgsMode : "none";
+    }
+  } else if (origIsCont) {
+    mergedArgs =
+      origArgsMode === "none" && !hasNonEmptyToolArgs(origArgs)
         ? contArgs
-        : origArgs)
-    : hasNonEmptyToolArgs(contArgs)
-      ? contArgs
-      : (origArgs || contArgs);
+        : origArgs;
+  } else {
+    mergedArgs = hasNonEmptyToolArgs(origArgs)
+      ? (orig.id === cont.id &&
+          isSourceNewer(cont.sourceSeq, orig.sourceSeq) &&
+          hasNonEmptyToolArgs(contArgs)
+          ? contArgs
+          : origArgs)
+      : hasNonEmptyToolArgs(contArgs)
+        ? contArgs
+        : (origArgs || contArgs);
+  }
   const origRank = TOOL_STATUS_RANK[origTool.status] ?? 0;
   const contRank = TOOL_STATUS_RANK[contTool.status] ?? 0;
   const mergedStatus = contRank >= origRank ? contTool.status : origTool.status;
-  const mergedResult = contTool.result || origTool.result || "";
+  const origResult = origTool.result || "";
+  const contResult = contTool.result || "";
+  const origResultMode = orig.toolResultMode ?? "none";
+  const contResultMode = cont.toolResultMode ?? "none";
+  let mergedResult: string;
+  let nextResultMode: "none" | "append" | "replace" = origResultMode;
+  if (contResultMode === "replace") {
+    mergedResult = contResult;
+    nextResultMode = "replace";
+  } else if (contResultMode === "append") {
+    if (origIsCont && origResultMode === "none") {
+      mergedResult = contResult;
+      nextResultMode = "append";
+    } else {
+      mergedResult = origResult + contResult;
+      nextResultMode = origIsCont ? origResultMode : "none";
+    }
+  } else {
+    mergedResult = contResult || origResult;
+  }
   const mergedWhen =
     orig.when > 0 && cont.when > 0
       ? Math.min(orig.when, cont.when)
@@ -3891,7 +3946,7 @@ export function mergeToolOccurrenceRows(
     !isContinuationToolRow(orig) && orig.id
       ? orig.id
       : (!isContinuationToolRow(cont) && cont.id ? cont.id : (orig.id || cont.id));
-  return {
+  const merged: NexusStreamRow = {
     ...orig,
     ...(cont.settled !== undefined ? { settled: cont.settled } : {}),
     ...(orig.recordingGap || cont.recordingGap
@@ -3909,6 +3964,27 @@ export function mergeToolOccurrenceRows(
       result: mergedResult,
     },
   };
+  if (origIsCont && contIsCont) {
+    merged.toolArgsMode = nextArgsMode;
+    merged.toolResultMode = nextResultMode;
+    delete merged.mergedContinuationIds;
+  } else {
+    delete merged.toolArgsMode;
+    delete merged.toolResultMode;
+    const mergedContIds = Array.from(
+      new Set([
+        ...(orig.mergedContinuationIds ?? []),
+        ...(contIsCont && contId ? [contId] : []),
+        ...(cont.mergedContinuationIds ?? []),
+      ]),
+    );
+    if (mergedContIds.length > 0) {
+      merged.mergedContinuationIds = mergedContIds;
+    } else {
+      delete merged.mergedContinuationIds;
+    }
+  }
+  return merged;
 }
 
 function fallbackRow(id: string): NexusStreamRow {

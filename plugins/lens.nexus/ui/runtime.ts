@@ -9760,14 +9760,24 @@ function reconcilePactAndLiveRows(
       existing?.occurrenceId === row.occurrenceId &&
       !isSourceNewer(row.sourceSeq, existing.sourceSeq)
     ) {
-      if (
-        existing.tool &&
-        row.tool &&
-        (isContinuationToolRow(existing) ||
-          (!hasNonEmptyToolArgs(existing.tool.args) &&
-            hasNonEmptyToolArgs(row.tool.args)))
-      ) {
-        rows.set(id, mergeToolOccurrenceRows(row, existing));
+      if (existing.tool && row.tool) {
+        if (isContinuationToolRow(existing)) {
+          if (isSourceNewer(existing.sourceSeq, row.sourceSeq)) {
+            rows.set(id, mergeToolOccurrenceRows(row, existing));
+          } else if (
+            (existing.toolArgsMode !== "replace" &&
+              !hasNonEmptyToolArgs(existing.tool.args) &&
+              hasNonEmptyToolArgs(row.tool.args)) ||
+            row.tool.result.length > existing.tool.result.length
+          ) {
+            rows.set(id, row);
+          }
+        } else if (
+          !hasNonEmptyToolArgs(existing.tool.args) &&
+          hasNonEmptyToolArgs(row.tool.args)
+        ) {
+          rows.set(id, mergeToolOccurrenceRows(row, existing));
+        }
       }
       continue;
     }

@@ -943,7 +943,7 @@ export function CommentDeliveryNote({
                     label: record.recipientLabel, displayLabel })
                 : record.threadRecipientId !== null
                   ? retryButton({ kind: "retry", threadRecipientId: record.threadRecipientId,
-                      label: record.recipientLabel, displayLabel })
+                      snapshotId: record.snapshotId, label: record.recipientLabel, displayLabel })
                   : null;
             const entryHasAccepted = entry.delivery.some((row) => row.state === "accepted_by_bus");
             const recovery =

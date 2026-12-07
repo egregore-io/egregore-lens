@@ -154,7 +154,7 @@ export type CommentDeliveryRequest =
    */
   | ({ kind: "member"; threadRecipientId: string; target: CommentDeliveryTarget } & PreAdmission)
   /** A frozen admission's replay for one admitted recipient (no new link is chosen). */
-  | ({ kind: "retry"; threadRecipientId: string; label: string; displayLabel: string } & PreAdmission)
+  | ({ kind: "retry"; threadRecipientId: string; snapshotId?: string; label: string; displayLabel: string } & PreAdmission)
   /** A standalone file's admitted endpoint and key, independent of its current owner. */
   | ({ kind: "file-owner-retry"; snapshotId: string; recipient: CommentRecipientInput;
       label: string; displayLabel: string } & PreAdmission)
@@ -463,6 +463,13 @@ type Authority = {
    * a frozen admission).
    */
   membership: CommentMembershipBaseline | null;
+  /**
+   * Separate click-time membership baseline captured BEFORE any await for
+   * admitted retries (L5): ordinary unchanged frozen replays do not consult it,
+   * but automatic relaunch-healing registers a new recipient/retarget and MUST
+   * prove membership against it both after waits and in the atomic store write.
+   */
+  healMembership?: CommentMembershipBaseline | null;
   /** Rows this very click registered itself before this step (a Retry's own earlier adds). */
   own?: readonly string[];
   /** The host's current roster check (see CommentSendIntent). */
@@ -1623,6 +1630,7 @@ export function useCommentThreads(
       // click's baseline and the rows this click registered itself (no
       // admission existed to freeze: a Retry is checked against them again).
       const baseline = direct ? null : authority.membership;
+      const healBaseline = direct ? null : (authority.healMembership ?? baseline ?? membershipAt(controller, threadId));
       const own: string[] = [...(authority.own ?? [])];
       const preAdmission = (): PreAdmission => (baseline ? { baseline, own: [...own] } : {});
       let retry: CommentDeliveryRequest = { ...request, ...preAdmission() };
@@ -1660,6 +1668,10 @@ export function useCommentThreads(
       if (!own.length && !membershipStands(controller, baseline)) return changed();
       // From here, what is announced on the thread until this send settles.
       const watch = baseline ? watchMembership(controller, baseline.threadId) : null;
+      const healWatch =
+        healBaseline && healBaseline !== baseline
+          ? watchMembership(controller, healBaseline.threadId)
+          : watch;
       try {
         let threadRecipientId: string | null = null;
         let admitted: CommentAdmissionView["recipients"][number] | undefined;
@@ -1705,12 +1717,11 @@ export function useCommentThreads(
             ? directAgentRecipient(direct)
             : fileOwnerRecipient(direct);
           const only =
-            admission.recipients.length === 1
-              ? admission.recipients[0]
-              : admission.recipients.find((row) =>
-                  sameRecipient(row.recipient, expectedDirectIdentity) ||
-                  (request.kind === "direct-retry" && row.snapshotId === request.snapshotId),
-                );
+            (request.kind === "direct-retry" || request.kind === "file-owner-retry"
+              ? admission.recipients.find((row) => row.snapshotId === request.snapshotId)
+              : undefined) ??
+            admission.recipients.find((row) => sameRecipient(row.recipient, expectedDirectIdentity)) ??
+            (admission.recipients.length === 1 ? admission.recipients[0] : undefined);
           if (
             only &&
             (isDirectAgentMode
@@ -1756,7 +1767,14 @@ export function useCommentThreads(
           }
           // Until it is admitted, a Retry keeps the chosen link with the row.
           retry = request.kind === "retry"
-            ? { kind: "retry", threadRecipientId, label, displayLabel, ...preAdmission() }
+            ? {
+                kind: "retry",
+                threadRecipientId,
+                ...(request.snapshotId ? { snapshotId: request.snapshotId } : {}),
+                label,
+                displayLabel,
+                ...preAdmission(),
+              }
             : { kind: "member", threadRecipientId, target: request.target, ...preAdmission() };
           if (!live()) {
             finish(null);
@@ -1782,9 +1800,22 @@ export function useCommentThreads(
           const set = frozen.some((row) => row.threadRecipientId === threadRecipientId)
             ? frozen
             : [{ threadRecipientId, label }];
-          const identity = request.kind === "retry"
-            ? recipientOfRow(storeRef.current, threadId, entryId, threadRecipientId)
-            : request.target.recipient;
+          const clickedSnapshotId =
+            request.kind === "retry"
+              ? request.snapshotId ??
+                deliveryRowsOf(storeRef.current, threadId, entryId).find(
+                  (row) => row.threadRecipientId === threadRecipientId,
+                )?.snapshotId ??
+                null
+              : null;
+          const identity =
+            request.kind === "retry"
+              ? (clickedSnapshotId
+                  ? deliveryRowsOf(storeRef.current, threadId, entryId).find(
+                      (row) => row.snapshotId === clickedSnapshotId,
+                    )?.recipient
+                  : null) ?? recipientOfRow(storeRef.current, threadId, entryId, threadRecipientId)
+              : request.target.recipient;
           // Await 4: the admission (the store refuses a NEW one when the
           // thread's rows are not the proved ones or a link is not the chosen
           // one). After it, the audience is frozen.
@@ -1800,12 +1831,27 @@ export function useCommentThreads(
             finish(null);
             return stopped();
           }
+          // L4: always select the clicked snapshot / exact frozen recipient identity
+          // irrespective of audience cardinality (mixed linked+direct audiences may
+          // reorder accepted siblings ahead of a retargeted singleton linked row).
+          admitted =
+            (clickedSnapshotId
+              ? admission.recipients.find((row) => row.snapshotId === clickedSnapshotId)
+              : undefined) ??
+            (identity
+              ? admission.recipients.find((row) => sameRecipient(row.recipient, identity))
+              : undefined) ??
+            (!identity && admission.recipients.length === 1 && frozenDirect.length === 0
+              ? admission.recipients[0]
+              : undefined);
           // From here a Retry replays the frozen admission (no baseline).
-          retry = { kind: "retry", threadRecipientId, label, displayLabel };
-          admitted = set.length === 1
-            ? admission.recipients[0]
-            : admission.recipients.find((row) =>
-                identity ? sameRecipient(row.recipient, identity) : row.label === label);
+          retry = {
+            kind: "retry",
+            threadRecipientId,
+            ...(admitted ? { snapshotId: admitted.snapshotId } : clickedSnapshotId ? { snapshotId: clickedSnapshotId } : {}),
+            label,
+            displayLabel,
+          };
         }
         if (!admitted) {
           const problem: CommentNotice = { message: "Not sent: Lens admitted it for no agent.", detail: null };
@@ -1847,16 +1893,23 @@ export function useCommentThreads(
               finish(null);
               return stopped();
             }
-            if (baseline && watch && !(await membershipProved(controller, baseline, own, watch))) {
+            // L5: automatic relaunch-healing registers a new recipient/retarget, so it
+            // MUST prove the click-time membership captured BEFORE the first await
+            // (including remove/re-add during held replay) and carry expectedMembership
+            // into both addRecipient and retargetRecipient.
+            if (!healBaseline || !healWatch) return changed();
+            if (!own.length && !membershipStands(controller, healBaseline)) return changed();
+            if (!(await membershipProved(controller, healBaseline, own, healWatch))) {
               if (!live()) { finish(null); return stopped(); }
               return changed();
             }
             if (!live()) { finish(null); return stopped(); }
             if (authority.linked && !authority.linked(healed)) return linkGone(healed.label);
             const healedExpected = (): CommentWritePreconditions => ({
-              ...(baseline
-                ? { expectedMembership: { active: [...new Set([...baseline.active, ...own])], removed: baseline.removed } }
-                : {}),
+              expectedMembership: {
+                active: [...new Set([...healBaseline.active, ...own])],
+                removed: healBaseline.removed,
+              },
               expectedLinks: [{ linkId: healed.linkId, recipient: healed.recipient }],
             });
             const threadState = storeRef.current.threads.find((t) => t.thread.id === threadId);
@@ -1893,7 +1946,13 @@ export function useCommentThreads(
             currentAdmitted = retargeted.recipient;
             threadRecipientId = nextRowId!;
             target = healed;
-            retry = { kind: "retry", threadRecipientId: nextRowId!, label: healed.label, displayLabel: healed.label };
+            retry = {
+              kind: "retry",
+              threadRecipientId: nextRowId!,
+              snapshotId: retargeted.recipient.snapshotId,
+              label: healed.label,
+              displayLabel: healed.label,
+            };
           }
         }
         if (!target) {
@@ -1970,6 +2029,7 @@ export function useCommentThreads(
         return { ok: false, error: result };
       } finally {
         if (watch) controller.memberWatches.delete(watch);
+        if (healWatch && healWatch !== watch) controller.memberWatches.delete(healWatch);
       }
     },
     [latch, membershipAt, membershipProved, membershipStands, runRefresh, updateThread, watchMembership],
@@ -2173,7 +2233,13 @@ export function useCommentThreads(
           // L8: key recipient notices by rowId when linked, or snapshotId for direct recipients.
           const noticeKey = rowId ?? admitted.snapshotId;
           const retryThis: CommentDeliveryRequest | null = rowId
-            ? { kind: "retry", threadRecipientId: rowId, label: admitted.label, displayLabel: chosenTarget?.label ?? admitted.label }
+            ? {
+                kind: "retry",
+                threadRecipientId: rowId,
+                snapshotId: admitted.snapshotId,
+                label: admitted.label,
+                displayLabel: chosenTarget?.label ?? admitted.label,
+              }
             : isDirectAgentRecipient(admitted.recipient)
               ? { kind: "direct-retry", snapshotId: admitted.snapshotId, recipient: admitted.recipient, label: admitted.label, displayLabel: chosenTarget?.label ?? admitted.label }
               : null;
@@ -2522,10 +2588,12 @@ export function useCommentThreads(
       // ORIGINAL click's baseline and its own earlier registrations (no
       // admission existed to freeze): changed since, it asks for a current
       // choice. A row action chosen now rests on the membership as it is now.
+      const clickMembership = membershipAt(controller, threadId);
       const authority: Authority = {
         live: epochOf(controller),
         unrefused: unrefusedOf(controller),
-        membership: admitted ? null : request.baseline ?? membershipAt(controller, threadId),
+        membership: admitted ? null : request.baseline ?? clickMembership,
+        healMembership: admitted ? clickMembership : (request.baseline ?? clickMembership),
         own: admitted ? undefined : request.own,
         linked: roster?.linked,
       };

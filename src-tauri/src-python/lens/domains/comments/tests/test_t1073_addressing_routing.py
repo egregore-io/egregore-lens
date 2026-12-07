@@ -1221,3 +1221,256 @@ def test_l7_relink_updates_designated_project_manager_and_refuses_stale_revision
     assert pm_final.link.link_row_id == neon_link_id
     assert pm_final.link.target_id == "a_neon_new"
     assert pm_final.revision == pm_rev + 1
+
+
+def test_l6_legacy_no_envelope_replay_refuses_for_linked_and_direct_at_seq_gt_0(store: dict[str, Any]) -> None:  # noqa: F811
+    """L6 r3: upgraded legacy pre-L6 linked & direct admissions at number>1 without a
+    persisted envelope must refuse rather than recompute changed bytes under the same key.
+    """
+    import json
+    import sqlite3
+
+    from lens.domains.comments.delivery import (
+        comment_entry_admit_impl,
+        comment_entry_retarget_recipient_impl,
+        comment_receipt_record_impl,
+    )
+    from lens.domains.comments.threads import (
+        comment_entry_append_impl,
+        comment_recipient_add_impl,
+        comment_thread_open_impl,
+    )
+    from lens.schemas import (
+        CommentDirectRecipient,
+        CommentEntryAdmitArgs,
+        CommentEntryAdmitRecipient,
+        CommentEntryAppendArgs,
+        CommentEntryRetargetRecipientArgs,
+        CommentFileOwnerEndpoint,
+        CommentReceiptArgs,
+        CommentRecipientAddArgs,
+        CommentRecipientIdentity,
+        CommentThreadOpenArgs,
+    )
+
+    handle = _FakeHandle()
+    project_id, task_id, _ = _seed_project_and_task(store, with_project=True)
+    assert project_id
+    thread = run(
+        comment_thread_open_impl(
+            CommentThreadOpenArgs(subject={"kind": "task", "v": 1, "taskId": task_id}),
+            handle,
+        )
+    )
+    neon_row = run(
+        comment_recipient_add_impl(
+            CommentRecipientAddArgs(
+                thread_id=thread.id,
+                recipient=CommentRecipientIdentity(
+                    project_id=project_id,
+                    kind="nexus-agent",
+                    source="http://127.0.0.1:4100",
+                    target_id="a_neon_old",
+                ),
+            ),
+            handle,
+        )
+    )
+    trisha_direct = CommentDirectRecipient(
+        endpoint=CommentFileOwnerEndpoint(
+            provider_id="lens.nexus",
+            gateway_url="http://127.0.0.1:4100",
+            agent_id="a_trisha_direct",
+            node=None,
+        ),
+        label="trisha",
+    )
+
+    # Create entry #1 and entry #2 (seq > 0) for linked, and entry #3 (seq > 0) for direct.
+    e1 = run(comment_entry_append_impl(CommentEntryAppendArgs(thread_id=thread.id, kind="note", body="Entry 1"), handle))
+    e2_linked = run(comment_entry_append_impl(CommentEntryAppendArgs(thread_id=thread.id, kind="note", body="Entry 2 linked"), handle))
+    e3_direct = run(comment_entry_append_impl(CommentEntryAppendArgs(thread_id=thread.id, kind="note", body="Entry 3 direct"), handle))
+
+    # Initial admissions at number > 1 while entry #1 is unaccepted: reply/history included.
+    adm_linked = run(
+        comment_entry_admit_impl(
+            CommentEntryAdmitArgs(
+                entry_id=e2_linked.id,
+                recipients=[CommentEntryAdmitRecipient(thread_recipient_id=neon_row.id, label="neon")],
+            ),
+            handle,
+        )
+    )
+    assert "reply" in json.loads(adm_linked.recipients[0].message)["payload"]
+
+    adm_direct = run(
+        comment_entry_admit_impl(
+            CommentEntryAdmitArgs(
+                entry_id=e3_direct.id,
+                recipients=[],
+                direct_recipients=[trisha_direct],
+            ),
+            handle,
+        )
+    )
+    assert "reply" in json.loads(adm_direct.recipients[0].message)["payload"]
+
+    # Simulate pre-L6 upgraded DB (569cf346 did not persist linked/direct envelopes) + mutated history.
+    with sqlite3.connect(store["db"]) as conn:
+        conn.execute(
+            "DELETE FROM comment_file_owner_envelopes WHERE entry_recipient_id IN (?, ?)",
+            (adm_linked.recipients[0].snapshot_id, adm_direct.recipients[0].snapshot_id),
+        )
+        conn.commit()
+    adm1 = run(
+        comment_entry_admit_impl(
+            CommentEntryAdmitArgs(
+                entry_id=e1.id,
+                recipients=[CommentEntryAdmitRecipient(thread_recipient_id=neon_row.id, label="neon")],
+                direct_recipients=[trisha_direct],
+            ),
+            handle,
+        )
+    )
+    for snap in adm1.recipients:
+        run(
+            comment_receipt_record_impl(
+                CommentReceiptArgs(
+                    entry_recipient_id=snap.snapshot_id,
+                    state="accepted_by_bus",
+                    provider_id="lens.nexus",
+                    message_id=f"m_e1_{snap.snapshot_id}",
+                ),
+                handle,
+            )
+        )
+
+    # Both legacy no-envelope replays MUST refuse rather than recompute changed bytes under the same key.
+    with pytest.raises(RuntimeError, match="frozen delivery message is unavailable"):
+        run(
+            comment_entry_admit_impl(
+                CommentEntryAdmitArgs(
+                    entry_id=e2_linked.id,
+                    recipients=[CommentEntryAdmitRecipient(thread_recipient_id=neon_row.id, label="neon")],
+                ),
+                handle,
+            )
+        )
+    with pytest.raises(RuntimeError, match="frozen delivery message is unavailable"):
+        run(
+            comment_entry_admit_impl(
+                CommentEntryAdmitArgs(
+                    entry_id=e3_direct.id,
+                    recipients=[],
+                    direct_recipients=[trisha_direct],
+                ),
+                handle,
+            )
+        )
+
+    # Verify zero new snapshot keys were created by the refused replays.
+    with sqlite3.connect(store["db"]) as conn:
+        linked_snaps = [r[0] for r in conn.execute("SELECT id FROM comment_entry_recipients WHERE entry_id = ?", (e2_linked.id,)).fetchall()]
+        direct_snaps = [r[0] for r in conn.execute("SELECT id FROM comment_entry_recipients WHERE entry_id = ?", (e3_direct.id,)).fetchall()]
+    assert linked_snaps == [adm_linked.recipients[0].snapshot_id]
+    assert direct_snaps == [adm_direct.recipients[0].snapshot_id]
+
+    # Positive: a NEW entry #4 after entry #1 was accepted emits short envelope (no reply) and replays identically.
+    e4_short = run(comment_entry_append_impl(CommentEntryAppendArgs(thread_id=thread.id, kind="note", body="Entry 4 short"), handle))
+    adm4 = run(
+        comment_entry_admit_impl(
+            CommentEntryAdmitArgs(
+                entry_id=e4_short.id,
+                recipients=[CommentEntryAdmitRecipient(thread_recipient_id=neon_row.id, label="neon")],
+            ),
+            handle,
+        )
+    )
+    assert "reply" not in json.loads(adm4.recipients[0].message)["payload"]
+    adm4_replay = run(
+        comment_entry_admit_impl(
+            CommentEntryAdmitArgs(
+                entry_id=e4_short.id,
+                recipients=[CommentEntryAdmitRecipient(thread_recipient_id=neon_row.id, label="neon")],
+            ),
+            handle,
+        )
+    )
+    assert adm4_replay.replayed is True
+    assert adm4_replay.recipients[0].message == adm4.recipients[0].message
+
+    # Positive: if an already-accepted legacy sibling lacks an envelope row while a retargeted sibling has one,
+    # replaying the mixed audience preserves the accepted sibling without breaking the new sibling's exact bytes.
+    e5_mixed = run(comment_entry_append_impl(CommentEntryAppendArgs(thread_id=thread.id, kind="note", body="Entry 5 mixed"), handle))
+    adm5 = run(
+        comment_entry_admit_impl(
+            CommentEntryAdmitArgs(
+                entry_id=e5_mixed.id,
+                recipients=[CommentEntryAdmitRecipient(thread_recipient_id=neon_row.id, label="neon")],
+                direct_recipients=[trisha_direct],
+            ),
+            handle,
+        )
+    )
+    d_snap = next(r for r in adm5.recipients if r.label == "trisha")
+    a_snap = next(r for r in adm5.recipients if r.label == "neon")
+    run(comment_receipt_record_impl(CommentReceiptArgs(entry_recipient_id=d_snap.snapshot_id, state="accepted_by_bus", provider_id="lens.nexus", message_id="m_d5"), handle))
+    run(comment_receipt_record_impl(CommentReceiptArgs(entry_recipient_id=a_snap.snapshot_id, state="failed", detail="offline"), handle))
+    # Delete legacy accepted D's envelope row; retarget failed A -> A2 (new persisted envelope).
+    with sqlite3.connect(store["db"]) as conn:
+        conn.execute("DELETE FROM comment_file_owner_envelopes WHERE entry_recipient_id = ?", (d_snap.snapshot_id,))
+        conn.commit()
+    from lens.domains.projects.crud import add_project_runtime_link_impl
+    from lens.schemas import AddProjectRuntimeLinkArgs
+    run(
+        add_project_runtime_link_impl(
+            AddProjectRuntimeLinkArgs(
+                project_id=project_id,
+                kind="nexus-agent",
+                source="http://127.0.0.1:4100",
+                target_id="a_neon_new_l6",
+                role="peer",
+                metadata={"label": "neon"},
+            ),
+            handle,
+        )
+    )
+    a2_row = run(
+        comment_recipient_add_impl(
+            CommentRecipientAddArgs(
+                thread_id=thread.id,
+                recipient=CommentRecipientIdentity(
+                    project_id=project_id,
+                    kind="nexus-agent",
+                    source="http://127.0.0.1:4100",
+                    target_id="a_neon_new_l6",
+                ),
+            ),
+            handle,
+        )
+    )
+    retargeted = run(
+        comment_entry_retarget_recipient_impl(
+            CommentEntryRetargetRecipientArgs(
+                entry_id=e5_mixed.id,
+                snapshot_id=a_snap.snapshot_id,
+                recipient=CommentEntryAdmitRecipient(thread_recipient_id=a2_row.id, label="neon"),
+            ),
+            handle,
+        )
+    )
+    adm5_replay = run(
+        comment_entry_admit_impl(
+            CommentEntryAdmitArgs(
+                entry_id=e5_mixed.id,
+                recipients=[CommentEntryAdmitRecipient(thread_recipient_id=a2_row.id, label="neon")],
+                direct_recipients=[trisha_direct],
+            ),
+            handle,
+        )
+    )
+    # Backend orders accepted D first, newly retargeted A2 second; A2 keeps exact persisted bytes.
+    assert [r.snapshot_id for r in adm5_replay.recipients] == [d_snap.snapshot_id, retargeted.recipient.snapshot_id]
+    assert adm5_replay.recipients[0].delivery_state == "accepted_by_bus"
+    assert adm5_replay.recipients[0].message == ""
+    assert adm5_replay.recipients[1].message == retargeted.recipient.message

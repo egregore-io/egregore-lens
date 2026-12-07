@@ -922,4 +922,330 @@ describe("T-1073 r2: L4 complete-audience retry & partial retarget, L5 click-tim
       window.lensElectron!.invoke = prevInvoke;
     }
   });
+
+  it("L4 r3: linked singleton Retry in a mixed reordered audience [D, A2] selects A2 (never D) for both accepted and failed D", async () => {
+    for (const directState of ["accepted_by_bus", "failed"] as const) {
+      const A2 = linkedTarget("neon", "a_neon_new", "link-neon-new");
+      const D_DIRECT = directTarget("trisha", "a_trisha_direct");
+      const send = vi.fn<CommentDelivery["send"]>(async () => ({
+        status: "accepted",
+        providerId: "lens.nexus",
+        messageId: `m_a2_ok_${directState}`,
+      }));
+      const recordReceipt = vi.fn<NonNullable<CommentsPort["recordReceipt"]>>(async () => undefined);
+      const admitForDelivery = vi.fn<NonNullable<CommentsPort["admitForDelivery"]>>(async () => ({
+        entryId: "e-1",
+        entryAlias: "TH-1#1",
+        replayed: true,
+        // Exact backend _snapshots ORDER BY admitted_at, rowid order after partial retarget:
+        // surviving direct sibling D precedes newly retargeted linked recipient A2!
+        recipients: [
+          {
+            snapshotId: "snap-direct-D",
+            recipient: D_DIRECT.recipient,
+            label: "trisha",
+            deliveryState: directState,
+            message: "msg-D",
+          },
+          {
+            snapshotId: "snap-linked-A2",
+            recipient: A2.recipient,
+            label: "neon",
+            deliveryState: "failed",
+            message: "msg-A2",
+          },
+        ],
+      }));
+
+      const port: CommentsPort = {
+        subjectKey: () => "t-proj",
+        listThreads: async () => ({
+          threads: [{
+            thread: {
+              id: "th-1",
+              alias: "TH-1",
+              subjectAlias: "T-1",
+              projectId: "p1",
+              title: null,
+              state: "open",
+              entryCount: 1,
+              createdAt: 1,
+              closedAt: null,
+            },
+            entries: [{
+              id: "e-1",
+              alias: "TH-1#1",
+              number: 1,
+              threadId: "th-1",
+              author: { kind: "user", label: "Earl" },
+              provenance: "local",
+              body: "mixed reordered audience",
+              createdAt: 1,
+              delivery: [
+                {
+                  snapshotId: "snap-direct-D",
+                  threadRecipientId: null,
+                  recipientLabel: "trisha",
+                  targetId: D_DIRECT.recipient.targetId,
+                  recipient: D_DIRECT.recipient,
+                  state: directState,
+                  detail: directState === "accepted_by_bus" ? "" : "direct offline",
+                  messageId: directState === "accepted_by_bus" ? "m_d_accepted" : null,
+                },
+                {
+                  snapshotId: "snap-linked-A2",
+                  threadRecipientId: "tr-a2",
+                  recipientLabel: "neon",
+                  targetId: A2.recipient.targetId,
+                  recipient: A2.recipient,
+                  state: "failed",
+                  detail: "temporary error",
+                  messageId: null,
+                },
+              ],
+            }],
+            olderEntries: null,
+          }],
+          olderThreads: null,
+        }),
+        listEntries: async () => ({ threadId: "th-1", entries: [], olderEntries: null }),
+        openThread: async () => { throw new Error("unused"); },
+        appendComment: async () => { throw new Error("unused"); },
+        closeThread: async () => { throw new Error("unused"); },
+        reopenThread: async () => { throw new Error("unused"); },
+        listRecipients: async () => [{ id: "tr-a2", ...A2.recipient, label: "neon", removed: false }],
+        listRecipientContext: async () => ({
+          recipients: [{ id: "tr-a2", ...A2.recipient, label: "neon", removed: false }],
+          repliers: [],
+        }),
+        addRecipient: async () => { throw new Error("must not add"); },
+        removeRecipient: async () => { throw new Error("must not remove"); },
+        admitForDelivery,
+        recordReceipt,
+        subscribe: () => () => {},
+      };
+      const delivery: CommentDelivery = {
+        targets: [A2],
+        rosterTargets: [D_DIRECT],
+        projectManagerLinkId: null,
+        assigneeLinkId: null,
+        unavailableReason: null,
+        send,
+      };
+
+      const { result, unmount } = renderHook(() =>
+        useCommentThreads(port, { kind: "task", taskId: "t-proj", alias: "T-1", title: "Task" }),
+      );
+      await waitFor(() => expect(result.current.state.threads[0]?.membershipKnown).toBe(true));
+
+      const outcome = await result.current.deliver(
+        "th-1",
+        "e-1",
+        {
+          kind: "retry",
+          threadRecipientId: "tr-a2",
+          snapshotId: "snap-linked-A2",
+          label: "neon",
+          displayLabel: "neon",
+        },
+        delivery,
+      );
+
+      expect(outcome).toEqual({ ok: true, state: "accepted_by_bus" });
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(send.mock.calls[0]![0].recipient).toEqual(A2.recipient);
+      expect(send.mock.calls[0]![1]).toEqual({ text: "msg-A2", key: "lens-comment:snap-linked-A2" });
+      expect(recordReceipt).toHaveBeenCalledTimes(1);
+      expect(recordReceipt.mock.calls[0]![0]).toBe("snap-linked-A2");
+      expect(recordReceipt.mock.calls[0]![1]).toMatchObject({
+        state: "accepted_by_bus",
+        messageId: `m_a2_ok_${directState}`,
+      });
+      unmount();
+    }
+  });
+
+  it("L5 r3: admitted Retry auto-heal captures click-time membership witness before await, stops on change or A->B->A re-add, and passes expectedMembership when unchanged", async () => {
+    const A_OLD = linkedTarget("neon", "a_neon_old", "link-neon-old");
+    const A2 = linkedTarget("neon", "a_neon_new", "link-neon-new");
+    const BOB = linkedTarget("Bob", "a_bob", "link-bob");
+
+    for (const mode of ["changed", "remove-readd", "unchanged"] as const) {
+      let releaseAdmit: (() => void) | null = null;
+      const admitGate = new Promise<void>((resolve) => {
+        releaseAdmit = resolve;
+      });
+      let currentRecipients = [{ id: "tr-a-old", ...A_OLD.recipient, label: "neon", removed: false }];
+      const subscribers = new Set<(change: { threadId: string | null; subjectKind: string | null; subjectKey: string | null; change: string | null; recipientId?: string | null }) => void>();
+      const addRecipient = vi.fn<CommentsPort["addRecipient"]>(async (_t, r) => ({
+        id: "tr-a2",
+        ...r,
+        label: "neon",
+        removed: false,
+      }));
+      const retargetRecipient = vi.fn<NonNullable<CommentsPort["retargetRecipient"]>>(async () => ({
+        entryId: "e-1",
+        entryAlias: "TH-1#1",
+        replacedSnapshotId: "snap-a-old",
+        recipient: {
+          snapshotId: "snap-a2",
+          recipient: A2.recipient,
+          label: "neon",
+          deliveryState: null,
+          message: "msg-a2",
+        },
+      }));
+      const send = vi.fn<CommentDelivery["send"]>(async () => ({
+        status: "accepted",
+        providerId: "lens.nexus",
+        messageId: "m_a2_healed",
+      }));
+
+      const port: CommentsPort = {
+        subjectKey: () => "t-proj",
+        listThreads: async () => ({
+          threads: [{
+            thread: {
+              id: "th-1",
+              alias: "TH-1",
+              subjectAlias: "T-1",
+              projectId: "p1",
+              title: null,
+              state: "open",
+              entryCount: 1,
+              createdAt: 1,
+              closedAt: null,
+            },
+            entries: [{
+              id: "e-1",
+              alias: "TH-1#1",
+              number: 1,
+              threadId: "th-1",
+              author: { kind: "user", label: "Earl" },
+              provenance: "local",
+              body: "auto-heal membership witness",
+              createdAt: 1,
+              delivery: [{
+                snapshotId: "snap-a-old",
+                threadRecipientId: "tr-a-old",
+                recipientLabel: "neon",
+                targetId: A_OLD.recipient.targetId,
+                recipient: A_OLD.recipient,
+                state: "failed",
+                detail: "Not on this Gateway",
+                messageId: null,
+              }],
+            }],
+            olderEntries: null,
+          }],
+          olderThreads: null,
+        }),
+        listEntries: async () => ({ threadId: "th-1", entries: [], olderEntries: null }),
+        openThread: async () => { throw new Error("unused"); },
+        appendComment: async () => { throw new Error("unused"); },
+        closeThread: async () => { throw new Error("unused"); },
+        reopenThread: async () => { throw new Error("unused"); },
+        listRecipients: async () => currentRecipients,
+        listRecipientContext: async () => ({ recipients: currentRecipients, repliers: [] }),
+        addRecipient,
+        removeRecipient: async () => { throw new Error("unused"); },
+        admitForDelivery: async () => {
+          await admitGate;
+          return {
+            entryId: "e-1",
+            entryAlias: "TH-1#1",
+            replayed: true,
+            recipients: [{
+              snapshotId: "snap-a-old",
+              recipient: A_OLD.recipient,
+              label: "neon",
+              deliveryState: "failed",
+              message: "msg-a-old",
+            }],
+          };
+        },
+        retargetRecipient,
+        recordReceipt: async () => undefined,
+        subscribe: (listener) => {
+          subscribers.add(listener);
+          return () => { subscribers.delete(listener); };
+        },
+      };
+      const delivery: CommentDelivery = {
+        targets: [A2, BOB],
+        projectManagerLinkId: null,
+        assigneeLinkId: null,
+        unavailableReason: null,
+        send,
+      };
+
+      const { result, unmount } = renderHook(() =>
+        useCommentThreads(port, { kind: "task", taskId: "t-proj", alias: "T-1", title: "Task" }),
+      );
+      await waitFor(() => expect(result.current.state.threads[0]?.membershipKnown).toBe(true));
+
+      let deliverPromise!: Promise<{ ok: boolean; state?: string; error?: { message: string } }>;
+      act(() => {
+        deliverPromise = result.current.deliver(
+          "th-1",
+          "e-1",
+          {
+            kind: "retry",
+            threadRecipientId: "tr-a-old",
+            snapshotId: "snap-a-old",
+            label: "neon",
+            displayLabel: "neon",
+          },
+          delivery,
+        );
+      });
+
+      act(() => {
+        if (mode === "changed") {
+          currentRecipients = [{ id: "tr-bob", ...BOB.recipient, label: "Bob", removed: false }];
+          for (const listener of subscribers) {
+            listener({ threadId: "th-1", subjectKind: "task", subjectKey: "t-proj", change: "recipient_added", recipientId: "tr-bob" });
+          }
+        } else if (mode === "remove-readd") {
+          // A -> B -> A while admission replay is held: removed row + re-added row.
+          currentRecipients = [
+            { id: "tr-a-old", ...A_OLD.recipient, label: "neon", removed: true },
+            { id: "tr-bob", ...BOB.recipient, label: "Bob", removed: true },
+            { id: "tr-a-readded", ...A_OLD.recipient, label: "neon", removed: false },
+          ];
+          for (const listener of subscribers) {
+            listener({ threadId: "th-1", subjectKind: "task", subjectKey: "t-proj", change: "recipient_removed", recipientId: "tr-a-old" });
+            listener({ threadId: "th-1", subjectKind: "task", subjectKey: "t-proj", change: "recipient_added", recipientId: "tr-bob" });
+            listener({ threadId: "th-1", subjectKind: "task", subjectKey: "t-proj", change: "recipient_added", recipientId: "tr-a-readded" });
+          }
+        }
+        releaseAdmit?.();
+      });
+
+      const outcome = await deliverPromise;
+      if (mode === "unchanged") {
+        expect(outcome).toEqual({ ok: true, state: "accepted_by_bus" });
+        expect(addRecipient).toHaveBeenCalledTimes(1);
+        expect(addRecipient.mock.calls[0]![2]).toMatchObject({
+          expectedMembership: { active: ["tr-a-old"], removed: [] },
+          expectedLinks: [{ linkId: A2.linkId, recipient: A2.recipient }],
+        });
+        expect(retargetRecipient).toHaveBeenCalledTimes(1);
+        expect(retargetRecipient.mock.calls[0]![2]).toMatchObject({
+          recipient: { threadRecipientId: "tr-a2", label: "neon" },
+          expectedMembership: { active: ["tr-a-old", "tr-a2"], removed: [] },
+          expectedLinks: [{ linkId: A2.linkId, recipient: A2.recipient }],
+        });
+        expect(send).toHaveBeenCalledTimes(1);
+        expect(send.mock.calls[0]![0].recipient).toEqual(A2.recipient);
+      } else {
+        expect(outcome.ok).toBe(false);
+        expect(outcome.error?.message).toMatch(/changed/i);
+        expect(addRecipient).not.toHaveBeenCalled();
+        expect(retargetRecipient).not.toHaveBeenCalled();
+        expect(send).not.toHaveBeenCalled();
+      }
+      unmount();
+    }
+  });
 });

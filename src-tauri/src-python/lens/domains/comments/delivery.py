@@ -392,14 +392,25 @@ async def comment_entry_admit_impl(body: CommentEntryAdmitArgs, app_handle: "App
                     "SELECT message_body FROM comment_file_owner_envelopes WHERE entry_recipient_id = ?",
                     (snapshot.id,),
                 ).fetchone()
-                if persisted is not None:
-                    message_by_snapshot[snapshot.id] = str(persisted[0])
+                if persisted is not None and isinstance(persisted[0], str) and persisted[0]:
+                    message_by_snapshot[snapshot.id] = persisted[0]
                 elif replayed:
-                    # Legacy pre-L6 admission without a persisted envelope falls back strictly
-                    # to immutable entry number (never re-querying mutable receipts).
-                    message_by_snapshot[snapshot.id] = _entry_envelope(
-                        conn, thread, number, content, include_reply=(number == 1),
-                    )
+                    # L6: Never recompute wire bytes from mutable receipts or guess
+                    # include_reply for legacy seq>0 (number > 1) rows without a
+                    # persisted envelope — fail closed instead of changing bytes under
+                    # the same key. Legacy number == 1 unconditionally emitted
+                    # include_reply=True across all versions; already-accepted legacy
+                    # siblings are never resent.
+                    if snapshot.delivery is not None and snapshot.delivery.state == "accepted_by_bus":
+                        message_by_snapshot[snapshot.id] = ""
+                    elif number == 1:
+                        message_by_snapshot[snapshot.id] = _entry_envelope(
+                            conn, thread, number, content, include_reply=True,
+                        )
+                    else:
+                        raise RuntimeError(
+                            "The frozen delivery message is unavailable for replay; this attempt was not sent."
+                        )
                 else:
                     first_for_recipient = (
                         number == 1

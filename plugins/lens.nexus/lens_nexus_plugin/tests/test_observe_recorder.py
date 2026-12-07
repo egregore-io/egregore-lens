@@ -3081,7 +3081,7 @@ def test_same_turn_carried_a_and_fresh_b_with_reused_tool_call_id_pair_strictly_
         )
         assert (
             merged_origin_subset["tool"]["args"]
-            == '{"orig":true},"c01":1,"c03":3,"c04":4,"c05":5,"c06":6,"c07":7,"c08":8'
+            == '{"head":0,"c01":1,"c03":3,"c04":4,"c05":5,"c06":6,"c07":7,"c08":8'
         )
         cleared = _merge_projected_tool_rows(
             merged_origin_subset,
@@ -3099,5 +3099,5 @@ def test_same_turn_carried_a_and_fresh_b_with_reused_tool_call_id_pair_strictly_
         assert cleared["tool"]["result"] == "exact-c09-result"
         assert (
             cleared["tool"]["args"]
-            == '{"orig":true},"c01":1,"c03":3,"c04":4,"c05":5,"c06":6,"c07":7,"c08":8'
+            == '{"head":0,"c01":1,"c03":3,"c04":4,"c05":5,"c06":6,"c07":7,"c08":8'
         )

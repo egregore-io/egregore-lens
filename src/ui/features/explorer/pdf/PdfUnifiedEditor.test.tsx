@@ -2607,4 +2607,348 @@ describe("T-652 Slice 3 — Unified PDF Editor mounted suite", () => {
       Element.prototype.scrollIntoView = origScrollIntoView;
     }
   });
+
+  it("T-1090 R3: cached A->B PDF switch holds pending mark jump until B's pages mount (never consumes against A's pages or leaks across visits)", async () => {
+    const pdfA = "/repo/deck-a.pdf";
+    const pdfB = "/repo/launch-deck.pdf";
+    const pdfC = "/repo/budget-c.pdf";
+    const bytesA = await makePdfBytes(2, "Deck A");
+    const bytesB = await makePdfBytes(3, "Launch Deck B");
+    const bytesC = await makePdfBytes(4, "Budget C");
+
+    const makeMark = (
+      filePath: string,
+      id: string,
+      ref: string,
+      number: number,
+      page: number,
+      body: string,
+    ): ReviewMark => ({
+      number,
+      version: 1,
+      page,
+      rect: [0.12, 0.2, 0.4, 0.08],
+      key: null,
+      quote: null,
+      kept_version: null,
+      addressed_version: null,
+      sent: true,
+      working: false,
+      agent: null,
+      thread: {
+        id,
+        ref,
+        subject_kind: "file_mark",
+        subject_key: filePath,
+        subject: { kind: "file_mark" } as unknown as ReviewMark["thread"]["subject"],
+        subject_ref: null,
+        project_id: "proj-1",
+        title: null,
+        state: "open",
+        entry_count: 1,
+        created_at: 1000,
+        closed_at: null,
+      },
+      entries: [
+        {
+          id: `ent-${id}-1`,
+          ref: `entry:ent-${id}-1`,
+          thread_id: id,
+          number: 1,
+          kind: "note",
+          author: { type: "user", id: "earl", label: "Earl" },
+          source: "local_user",
+          relay: null,
+          body,
+          created_at: 1000,
+          recipients: [],
+        },
+      ],
+    });
+
+    const makeInitialVersion = (hash: string): ReviewVersion => ({
+      number: 1,
+      kind: "initial",
+      hash,
+      source_hash: hash,
+      author: "File",
+      created_at: 1000,
+      edits: [],
+      texts: {},
+      summary: "v1",
+      merged_count: 1,
+    });
+
+    const reviewsByPath = new Map<string, ReviewFile>([
+      [
+        pdfA,
+        {
+          path: pdfA,
+          project_id: "proj-1",
+          versions: [makeInitialVersion("ha")],
+          marks: [makeMark(pdfA, "th-410", "TH-410", 1, 1, "Review Deck A intro.")],
+          suggestions: [],
+          sidecar_error: null,
+          created_thread_id: null,
+        },
+      ],
+      [
+        pdfB,
+        {
+          path: pdfB,
+          project_id: "proj-1",
+          versions: [makeInitialVersion("hb")],
+          marks: [makeMark(pdfB, "th-403", "TH-403", 2, 3, "Clarify the page-3 rollout milestone.")],
+          suggestions: [],
+          sidecar_error: null,
+          created_thread_id: null,
+        },
+      ],
+      [
+        pdfC,
+        {
+          path: pdfC,
+          project_id: "proj-1",
+          versions: [makeInitialVersion("hc")],
+          marks: [makeMark(pdfC, "th-420", "TH-420", 1, 4, "Audit page-4 budget assumptions.")],
+          suggestions: [],
+          sidecar_error: null,
+          created_thread_id: null,
+        },
+      ],
+    ]);
+
+    const h = await createUnifiedHarness({ path: pdfA, initialPages: 2 });
+    const reviewOpenCalls: string[] = [];
+    let releaseBytesB!: (b: Uint8Array) => void;
+    const heldBytesB = new Promise<Uint8Array>((resolve) => {
+      releaseBytesB = resolve;
+    });
+    let releaseBytesC!: (b: Uint8Array) => void;
+    const heldBytesC = new Promise<Uint8Array>((resolve) => {
+      releaseBytesC = resolve;
+    });
+
+    h.runtime.comments.review.open = vi.fn(async (targetPath: string) => {
+      reviewOpenCalls.push(targetPath);
+      const rev = reviewsByPath.get(targetPath);
+      if (!rev) throw new Error(`unexpected review.open path: ${targetPath}`);
+      return rev;
+    });
+    h.runtime.workspace.readBinaryFile = vi.fn(async (targetPath: string) => {
+      if (targetPath === pdfA) return bytesA.slice();
+      if (targetPath === pdfB) return (await heldBytesB).slice();
+      if (targetPath === pdfC) return (await heldBytesC).slice();
+      throw new Error(`unexpected readBinaryFile path: ${targetPath}`);
+    });
+
+    const makeInboxRow = (
+      key: string,
+      filePath: string,
+      ref: string,
+      page: number,
+      markNum: number,
+      body: string,
+      when: number,
+    ) =>
+      rowInboxItems({
+        key,
+        body: `<nexus from="Earl" kind="human" scope="dm" id="m_${key}">${JSON.stringify({
+          type: "message-thread",
+          source: "file-reader",
+          payload: {
+            id: ref,
+            type: "file_mark",
+            seq: 0,
+            at: `${filePath} · v1 · p${page} · mark ${markNum}`,
+            content: body,
+          },
+        })}</nexus>`,
+        mine: true,
+        sessionId: "s_trisha",
+        author: "Earl",
+        authorKind: "human",
+        when,
+      })[0]!;
+
+    const inboxItems: InboxItem[] = [
+      makeInboxRow("rb", pdfB, "TH-403", 3, 2, "Clarify the page-3 rollout milestone.", 2000),
+      makeInboxRow("rc", pdfC, "TH-420", 4, 1, "Audit page-4 budget assumptions.", 3000),
+    ];
+
+    const scrolledEvents: Array<{ page: string; connected: boolean }> = [];
+    const origScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function (this: Element) {
+      const pageNum = this.getAttribute?.("data-pdf-page-number");
+      if (pageNum) {
+        scrolledEvents.push({ page: pageNum, connected: this.isConnected });
+      }
+    };
+
+    function CachedSwitchHost() {
+      const { state, setState } = useLaneInboxState();
+      // Start with cached PDF A already loaded (skip loading remount on cached A -> B -> C -> A).
+      const [activePath, setActivePath] = useState<string>(pdfA);
+      const [fileVisit, setFileVisit] = useState(1);
+      const [requestedThreadFocus, setRequestedThreadFocus] =
+        useState<RequestedFileThreadFocus | null>(null);
+      const openRequest = useExplorerFileOpenRequest();
+
+      useEffect(() => {
+        if (!openRequest || openRequest.targetSurfaceId !== "right-files-pdf-t1090-r3") return;
+        if (!consumeExplorerFileOpenRequest(openRequest.nonce)) return;
+        setActivePath((current) => {
+          if (current !== openRequest.path) {
+            setFileVisit((v) => v + 1);
+          }
+          return openRequest.path;
+        });
+        if (openRequest.commentThreadRef) {
+          setRequestedThreadFocus({
+            path: openRequest.path,
+            threadAlias: openRequest.commentThreadRef,
+            nonce: openRequest.nonce,
+          });
+        } else {
+          setRequestedThreadFocus(null);
+        }
+      }, [openRequest]);
+
+      const reads: InboxReads = {
+        since: 0,
+        anchor: null,
+        read: new Set<string>(),
+        dismissed: new Set<string>(),
+      };
+
+      const activeSize =
+        activePath === pdfA ? bytesA.length : activePath === pdfB ? bytesB.length : bytesC.length;
+
+      return (
+        <LensRuntimeProvider runtime={h.runtime}>
+          <div style={{ position: "relative", width: 720, height: 600 }}>
+            <LaneInbox
+              owner="trisha"
+              items={inboxItems}
+              reads={reads}
+              state={state}
+              setState={setState}
+              onRead={() => {}}
+              onDismiss={() => {}}
+              onReply={() => {}}
+              onOpen={(item) => {
+                if (item.discussion && isFileDiscussion(item.discussion) && item.discussion.filePath) {
+                  setState((prev) => ({ ...prev, open: false }));
+                  requestExplorerFileOpen(item.discussion.filePath, {
+                    targetSurfaceId: "right-files-pdf-t1090-r3",
+                    commentThreadRef: item.discussion.threadRef,
+                  });
+                }
+              }}
+              onOpenLane={() => {}}
+            />
+            <button
+              type="button"
+              onClick={() => {
+                setActivePath(pdfA);
+                setFileVisit((v) => v + 1);
+                setRequestedThreadFocus(null);
+              }}
+            >
+              Switch back to Deck A
+            </button>
+          </div>
+          <div data-testid="mounted-pdf-host" data-active-path={activePath} data-file-visit={String(fileVisit)}>
+            <FileViewer
+              file={{
+                path: activePath,
+                contents: "",
+                truncated: false,
+                binary: true,
+                lines: 0,
+                tokens: 0,
+                size_bytes: activeSize,
+              }}
+              projectRoot="/repo"
+              projectId="proj-1"
+              openPaths={[pdfA, pdfB, pdfC]}
+              activePath={activePath}
+              loading={false}
+              error={null}
+              treeOpen={false}
+              onToggleTree={vi.fn()}
+              onSelectFile={vi.fn()}
+              onCloseFile={vi.fn()}
+              canEditFile={true}
+              fileVisit={fileVisit}
+              fileEditOwner="pane-unified-t1090-r3"
+              requestedThreadFocus={requestedThreadFocus}
+              renderReview={() => <div data-testid="legacy-review-host" />}
+            />
+          </div>
+        </LensRuntimeProvider>
+      );
+    }
+
+    try {
+      render(<CachedSwitchHost />);
+      const pdfHost = screen.getByTestId("mounted-pdf-host");
+
+      // Wait for cached PDF A (2 pages) to mount first.
+      await waitFor(() => expect(screen.getByText("Pages · 2")).toBeTruthy());
+      expect(scrolledEvents).toEqual([]);
+
+      // 1. Cached A -> cached B (TH-403 on page 3) while B's bytes are HELD and B's review.open resolves FIRST.
+      fireEvent.click(screen.getByRole("button", { name: /^Inbox/i }));
+      const panel1 = await screen.findByTestId("nexus-inbox-panel");
+      fireEvent.click(within(panel1).getByText("launch-deck.pdf · p3 · mark 2"));
+      fireEvent.click(within(panel1).getByRole("button", { name: "Open launch-deck.pdf" }));
+
+      expect(pdfHost.getAttribute("data-active-path")).toBe(pdfB);
+      expect(pdfHost.getAttribute("data-file-visit")).toBe("2");
+      // B's review.open resolves while B's bytes are still held -> MUST NOT scroll against A's pages!
+      await waitFor(() => expect(reviewOpenCalls).toContain(pdfB));
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(scrolledEvents).toEqual([]);
+
+      // Now release B's bytes -> B's 3 pages mount, TH-403 card opens, and page 3 scrolls into view!
+      await act(async () => {
+        releaseBytesB(bytesB);
+      });
+      await waitFor(() => expect(screen.getByText("Pages · 3")).toBeTruthy());
+      await waitFor(() =>
+        expect(within(pdfHost).getByText("Clarify the page-3 rollout milestone.")).toBeTruthy(),
+      );
+      await waitFor(() =>
+        expect(scrolledEvents).toEqual([{ page: "3", connected: true }]),
+      );
+
+      // 2. Aborted cached switch B -> C (held bytes, pending jump to page 4) -> back to cached A:
+      //    C's pending jump MUST be discarded on visit change and NEVER fire on A.
+      scrolledEvents.length = 0;
+      fireEvent.click(screen.getByRole("button", { name: /^Inbox/i }));
+      const panel2 = await screen.findByTestId("nexus-inbox-panel");
+      fireEvent.click(within(panel2).getByText("budget-c.pdf · p4 · mark 1"));
+      fireEvent.click(within(panel2).getByRole("button", { name: "Open budget-c.pdf" }));
+      await waitFor(() => expect(reviewOpenCalls).toContain(pdfC));
+      expect(scrolledEvents).toEqual([]);
+
+      // Switch back to Deck A before C's bytes finish, then release C's stale bytes.
+      fireEvent.click(screen.getByRole("button", { name: "Switch back to Deck A" }));
+      await act(async () => {
+        releaseBytesC(bytesC);
+      });
+      await waitFor(() => expect(screen.getByText("Pages · 2")).toBeTruthy());
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(scrolledEvents).toEqual([]);
+    } finally {
+      Element.prototype.scrollIntoView = origScrollIntoView;
+    }
+  });
 });

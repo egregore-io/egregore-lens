@@ -1300,6 +1300,7 @@ export function FileViewer({
           surfaceId={surfaceId}
           sessionId={sessionId}
           file={displayedFile}
+          fileVisit={fileVisit}
           projectRoot={projectRoot}
           projectId={projectId}
           standaloneAgent={versionPreview ? undefined : standaloneAgent}

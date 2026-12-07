@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
-import { ArrowLeft, ChevronRight, Cpu, RefreshCw, Server } from "lucide-react";
+import { ArrowLeft, ChevronRight, Cpu, RefreshCw, Server, Smartphone } from "lucide-react";
 import type { NexusUi } from "../runtime";
 import { useNexusSnapshot } from "../hooks";
 import {
@@ -33,9 +33,10 @@ import {
 import { Identicon } from "../identicon";
 import { HarnessMark } from "../shared";
 import { AgentMemoryModal } from "./AgentMemoryModal";
+import { DevicesRemoteAccessView } from "./DevicesRemoteAccessView";
 import { GatewayForm, GatewayOfflineMark } from "./StatusBanner";
 
-export type NexusSettingsSection = "memory" | "gateway";
+export type NexusSettingsSection = "memory" | "devices" | "gateway";
 
 const SECTIONS: readonly {
   id: NexusSettingsSection;
@@ -43,6 +44,7 @@ const SECTIONS: readonly {
   Icon: typeof Cpu;
 }[] = [
   { id: "memory", label: "Memory & restarts", Icon: Cpu },
+  { id: "devices", label: "Devices & Remote access", Icon: Smartphone },
   { id: "gateway", label: "Gateway", Icon: Server },
 ];
 
@@ -61,6 +63,7 @@ export function normalizeNexusSettingsSection(
   raw: unknown,
 ): NexusSettingsSection {
   if (raw === "gateway") return "gateway";
+  if (raw === "devices") return "devices";
   return "memory";
 }
 
@@ -766,6 +769,21 @@ export function NexusSettingsView({
                   })
                 )}
               </div>
+            </div>
+          ) : section === "devices" ? (
+            <div data-testid="nexus-settings-devices">
+              <DevicesRemoteAccessView
+                ui={ui}
+                embedded
+                onBack={onBack}
+                onOpenPeerLinks={() =>
+                  ui.ctx.nav.openSurface(
+                    "nexus",
+                    { view: "links" },
+                    { title: "Nexus" },
+                  )
+                }
+              />
             </div>
           ) : (
             <section

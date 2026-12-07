@@ -599,4 +599,102 @@ describe("Seat 3: Ticket Peek (ReferenceText -> TicketPeek)", () => {
     expect(within(peek).queryByRole("button", { name: "Close ticket" })).toBeNull();
     expect(within(peek).queryByRole("button", { name: "Reopen ticket" })).toBeNull();
   });
+
+  it("refuses Close and Reopen BEFORE any writer call when the runtime visit switches during awaited column read", async () => {
+    for (const mode of ["close", "reopen"] as const) {
+      cleanup();
+      __actionColumnsTest.reset();
+      deliveryMocks.send.mockReset();
+
+      let resolveColumns!: (res: ReturnType<typeof builtInColumns>) => void;
+      const heldColumns = new Promise<ReturnType<typeof builtInColumns>>((resolve) => {
+        resolveColumns = resolve;
+      });
+      const updateVisitA = vi.fn(async () => makeTicket({ status: mode === "close" ? "done" : "todo" }));
+      const baseA = createTestRuntime();
+      installLensRuntime({
+        ...baseA,
+        projects: {
+          ...baseA.projects,
+          get: vi.fn(async (projectId: string) => ({
+            project: { id: projectId, name: "Lens A" },
+            runtime_links: deliveryMocks.links,
+          })),
+          getManager: vi.fn(async (projectId: string) => ({
+            project_id: projectId,
+            status: "unset" as const,
+            link: null,
+          })),
+        },
+        comments: {
+          ...baseA.comments,
+          listThreads: vi.fn(async () => ({ threads: [], threads_before: null, last_sent: null })),
+          listTaskSummaries: vi.fn(async () => ({ summaries: [] })),
+        },
+        actionItems: {
+          ...baseA.actionItems,
+          list: vi.fn(async () => ({ items: [] })),
+          listColumns: vi.fn(() => heldColumns),
+          listUpdates: vi.fn(async () => ({ updates: [] })),
+          update: updateVisitA,
+        },
+      } as never);
+
+      const item = makeTicket(
+        mode === "reopen" ? { status: "done", completedAt: 1_700_000_050_000 } : {},
+      );
+      const view = render(
+        <ActionDetail
+          selected={item}
+          stored={item}
+          draft={item}
+          editing={false}
+          pendingSave={false}
+          changingStatus={false}
+          dirty={false}
+          projects={[]}
+          projectNameById={new Map([["p1", "Lens"]])}
+          onEdit={vi.fn()}
+          onCancel={vi.fn()}
+          onChange={vi.fn()}
+          onClose={vi.fn()}
+          onDelete={vi.fn()}
+          onSave={vi.fn()}
+          onStatusChange={vi.fn()}
+        />,
+      );
+
+      if (mode === "close") {
+        fireEvent.click(screen.getByRole("button", { name: "Close ticket" }));
+        fireEvent.click(await screen.findByRole("button", { name: "Close as Done" }));
+      } else {
+        fireEvent.click(screen.getByRole("button", { name: "Reopen ticket" }));
+      }
+
+      // Switch to runtime visit B while visit A's listColumns read is still held!
+      const updateVisitB = vi.fn(async () => makeTicket({ status: mode === "close" ? "done" : "todo" }));
+      const baseB = createTestRuntime();
+      installLensRuntime({
+        ...baseB,
+        actionItems: {
+          ...baseB.actionItems,
+          list: vi.fn(async () => ({ items: [] })),
+          listColumns: vi.fn(async (scope: string) => builtInColumns(scope)),
+          listUpdates: vi.fn(async () => ({ updates: [] })),
+          update: updateVisitB,
+        },
+      } as never);
+
+      await act(async () => {
+        resolveColumns(builtInColumns("p1"));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(updateVisitA).not.toHaveBeenCalled();
+      expect(updateVisitB).not.toHaveBeenCalled();
+      expect(deliveryMocks.send).not.toHaveBeenCalled();
+      view.unmount();
+    }
+  });
 });

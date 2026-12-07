@@ -602,6 +602,7 @@ export function useActionBoardTicketUpdater():
       id: string,
       patch: Partial<PersistedActionItem>,
       options: { expectedProjectId?: string; expectedUpdatedAt?: number; updateNote?: string },
+      intent?: { visit: number },
     ) => Promise<PersistedActionItem>)
   | undefined {
   const runtime = useLensRuntimeOptional();
@@ -609,7 +610,8 @@ export function useActionBoardTicketUpdater():
   return useMemo(
     () =>
       canUpdate
-        ? (id, patch, options) => updateActionBoardItem(id, patch, undefined, options)
+        ? (id, patch, options, intent) =>
+            updateActionBoardItem(id, patch, intent ? gestureVisit(intent) : undefined, options)
         : undefined,
     [canUpdate],
   );

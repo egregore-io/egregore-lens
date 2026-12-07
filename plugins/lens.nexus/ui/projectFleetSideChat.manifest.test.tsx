@@ -40,6 +40,7 @@ import { renderSurfaceViaPane } from "@/ui/workbench/surfaces/surfacePaneBridge"
 import { CliProxySurface } from "@/ui/extensions/projects-dashboard/usage/CliProxyPage";
 import { ActionBoardSurface } from "@/ui/extensions/action-board/ActionBoardSurface";
 import { ActionBoardRail } from "@/ui/extensions/action-board/ActionBoardRail";
+import { railFocusedSurface } from "@/ui/features/projects/rail/useProjectsRailModel";
 import { Owner } from "@/ui/extensions/action-board/ActionBoardList";
 import { normalizeActionItem } from "@/ui/extensions/action-board/actionBoardModel";
 import { ProjectActivityPanel } from "@/ui/extensions/projects-dashboard/ProjectActivityPanel";
@@ -981,16 +982,22 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
           },
         },
       };
+      const railFocus = railFocusedSurface(layout.state);
+      const showActionBoardRail =
+        railFocus?.kind === "extension" &&
+        railFocus.extensionId === "lens.action-board";
       return (
         <>
-          <div data-testid="action-board-rail">
-            <ActionBoardRail
-              activePane={undefined as never}
-              contribution={{ id: "action-board-rail" } as never}
-              contract={railContract as never}
-              extension={actionBoardExtension as never}
-            />
-          </div>
+          {showActionBoardRail ? (
+            <div data-testid="action-board-rail">
+              <ActionBoardRail
+                activePane={undefined as never}
+                contribution={{ id: "action-board-rail" } as never}
+                contract={railContract as never}
+                extension={actionBoardExtension as never}
+              />
+            </div>
+          ) : null}
           <TiledLayout
             port={layout}
             renderSurface={(surface, ctx) => {
@@ -1038,6 +1045,9 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
       expect(current().layout.state.regions.right.mode).toBe("open");
       expect(current().layout.state.regions.right.activeSurfaceId).toBe(boardId);
       expect(surfaceIdsInTree(current().layout.state.regions.right.tree)).toContain(boardId);
+      // Real layout check (useProjectsRailModel.railFocusedSurface): a docked right-rail board
+      // never takes over the left rail, and C-094 intentionally retired in-pane project switching.
+      expect(screen.queryByTestId("action-board-rail")).toBeNull();
 
       // In-pane updates inside the docked right-rail Action Board stay in the rail without pulling main away.
       const rightRegion = document.querySelector('[data-region="right"]') as HTMLElement;
@@ -1072,16 +1082,9 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
       });
       expect(surfaceIdsInTree(current().layout.state.regions.right.tree)).not.toContain(boardId);
 
-      // Re-dock in the right rail on Beta (track="overview"), then switch projects via ActionBoardRail
-      // (the sole global Action Board project switcher after C-094 retired ActionBoardProjectsView):
-      // switching to Alpha clears stale track params (params.track === undefined) with zero rail duplicates,
-      // Back returns to the dashboard shown while docked, and the next Back restores Beta with track="overview".
-      await act(async () => {
-        current().layout.moveSurface(boardId!, "right");
-      });
-      expect(current().layout.state.regions.main.activeSurfaceId).toBe(dashboardId);
-      expect(current().layout.state.regions.right.activeSurfaceId).toBe(boardId);
-
+      // Separately, with Action Board in main (the real layout where railFocusedSurface shows
+      // ActionBoardRail), switching projects via ActionBoardRail clears stale track params
+      // (params.track === undefined) and Back restores Beta with track="overview".
       const rail = screen.getByTestId("action-board-rail");
       fireEvent.click(within(rail).getByRole("button", { name: "Alpha" }));
 
@@ -1096,11 +1099,6 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
         view: "list",
       });
       expect(current().layout.state.surfaces[boardId!]?.params?.track).toBeUndefined();
-
-      await act(async () => {
-        current().navigation.back();
-      });
-      expect(current().layout.state.regions.main.activeSurfaceId).toBe(dashboardId);
 
       await act(async () => {
         current().navigation.back();

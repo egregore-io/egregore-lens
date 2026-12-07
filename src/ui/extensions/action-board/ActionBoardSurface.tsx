@@ -1464,8 +1464,12 @@ function ActionBoardItemDetail({
   // Operator Close / Abandon / Reopen goes through the board's intent-fenced
   // store writer and reconciles the detail draft immediately upon commit.
   const lifecycleUpdate: TicketUpdateFn = useCallback(
-    async (id, patch, options) => {
-      const opened = selected && selected.id === id ? openedIntentFor(selected) : captureBoardIntent(options.expectedProjectId ?? "", id);
+    async (id, patch, options, intent) => {
+      const opened =
+        intent ??
+        (selected && selected.id === id
+          ? openedIntentFor(selected)
+          : captureBoardIntent(options.expectedProjectId ?? "", id));
       const persisted = await dispatchBoardGesture(
         opened,
         () => updateActionBoardItem(id, patch, gestureVisit(opened), options),

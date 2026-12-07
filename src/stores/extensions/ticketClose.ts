@@ -26,6 +26,7 @@ import {
   useActionColumnScopes,
   useActionColumnsRevision,
   type ActionColumnsResult,
+  type BoardIntent,
 } from "@/stores/actionColumns";
 import { isPersonAssignee } from "@/stores/actionables/actionables";
 import { useProjectCommentDelivery } from "./commentDelivery";
@@ -72,6 +73,7 @@ export type TicketUpdateFn = (
   id: string,
   patch: Partial<PersistedActionItem>,
   options: { expectedProjectId?: string; expectedUpdatedAt?: number; updateNote?: string },
+  intent?: BoardIntent,
 ) => Promise<PersistedActionItem>;
 
 function targetIdentity(target: CommentDeliveryTarget): string {
@@ -295,10 +297,14 @@ export function useTicketCloseAction({
       id: string,
       patch: Partial<PersistedActionItem>,
       options: { expectedProjectId?: string; expectedUpdatedAt?: number; updateNote?: string },
+      intent: BoardIntent,
     ): Promise<PersistedActionItem> => {
+      if (!boardIntentCurrent(intent)) {
+        throw new BoardGestureRefused("Lens moved on before this was sent: nothing was changed.", true);
+      }
       const custom = liveRef.current.performUpdate;
       if (!custom) throw new Error("Action items are not available in this window.");
-      return custom(id, patch, options);
+      return custom(id, patch, options, intent);
     },
     [],
   );
@@ -325,6 +331,9 @@ export function useTicketCloseAction({
 
       try {
         const columns = await loadScopeColumns(targetScope);
+        if (!boardIntentCurrent(startIntent)) {
+          throw new BoardGestureRefused("Lens moved on before this was sent: nothing was changed.", true);
+        }
         const destination = resolveTicketCloseDestination(columns, outcome);
         if (!destination) {
           throw new BoardGestureRefused(outcome === "done" ? NO_DONE_COLUMN : NO_DROPPED_COLUMN, false);
@@ -342,6 +351,7 @@ export function useTicketCloseAction({
             expectedUpdatedAt: current.updatedAt,
             ...(note ? { updateNote: note } : {}),
           },
+          startIntent,
         );
         if (!boardIntentCurrent(startIntent)) return { ok: true, notice: null };
         liveRef.current.onCommitted?.(saved);
@@ -397,6 +407,9 @@ export function useTicketCloseAction({
 
     try {
       const columns = await loadScopeColumns(targetScope);
+      if (!boardIntentCurrent(startIntent)) {
+        throw new BoardGestureRefused("Lens moved on before this was sent: nothing was changed.", true);
+      }
       const destination = resolveTicketReopenDestination(columns);
       if (!destination) {
         throw new BoardGestureRefused(NO_OPEN_COLUMN, false);
@@ -413,6 +426,7 @@ export function useTicketCloseAction({
           expectedProjectId: targetScope,
           expectedUpdatedAt: current.updatedAt,
         },
+        startIntent,
       );
       if (!boardIntentCurrent(startIntent)) return { ok: true, notice: null };
       liveRef.current.onCommitted?.(saved);

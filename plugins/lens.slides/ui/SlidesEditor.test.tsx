@@ -2637,6 +2637,38 @@ describe("T-519 Bob hold controls — stage failure retention & export completen
       });
       expect(fail).toHaveBeenCalledWith("export_pdf", diskErr);
 
+      // 5. Delayed Export PDF response from deck A NEVER surfaces a stale notice on deck B.
+      let resolveDelayedExport!: (val: { saved: true; path: string }) => void;
+      const delayedExport = new Promise<{ saved: true; path: string }>((resolve) => {
+        resolveDelayedExport = resolve;
+      });
+      const delayedExportSpy = vi.fn(() => delayedExport);
+      window.lensElectron = {
+        exportSlidesPdf: delayedExportSpy,
+      } as never;
+      let exportPromise!: Promise<void>;
+      act(() => {
+        exportPromise = Promise.resolve(exportPdf!());
+      });
+      await waitFor(() => expect(delayedExportSpy).toHaveBeenCalledTimes(1));
+      const deckB = {
+        ...deck,
+        name: "deck-b.pptx",
+        path: "/tmp/project/deck-b.pptx",
+      };
+      const sessionB = {
+        ...binarySession,
+        grantId: "grant-deck-b",
+        stagedPath: "/tmp/stage/deck-b.pptx",
+      };
+      view.rerender(<Editor {...baseProps} file={deckB} visitId="visit-deck-b" binarySession={sessionB} />);
+      await waitFor(() => expect(screen.queryByTestId("slides-notice-banner")).toBeNull());
+      await act(async () => {
+        resolveDelayedExport({ saved: true, path: "/tmp/deck-a-late.pdf" });
+        await exportPromise;
+      });
+      expect(screen.queryByTestId("slides-notice-banner")).toBeNull();
+
       view.unmount();
     } finally {
       window.lensElectron = prevElectron;

@@ -7,6 +7,7 @@ function _lens_operator_drawer_install() {
   [[ -z "${_lens_operator_drawer_path-}" && -x /usr/bin/base64 ]] || return 1
   builtin zmodload zsh/net/socket || return 1
   builtin zmodload zsh/datetime || return 1
+  builtin zmodload zsh/zselect || return 1
   builtin autoload -Uz add-zle-hook-widget || return 1
   builtin typeset -g _lens_operator_drawer_path=$1
   builtin typeset -gi _lens_operator_drawer_fd=0
@@ -69,6 +70,36 @@ function _lens_operator_drawer_install() {
     _lens_operator_drawer_close_prompt
   }
 
+  # Prove the kernel PTY slave input queue has zero unread bytes waiting for ZLE.
+  # Inside a ZLE widget fd 0 is redirected to /dev/null, so open /dev/tty explicitly.
+  # zselect returns 1 on clean timeout (0 readable fds), 0 if bytes are waiting,
+  # and >=2 on error (fail closed). Never consumes or injects any PTY bytes.
+  function _lens_operator_drawer_tty_idle() {
+    builtin emulate -L zsh
+    local tty_fd
+    local -A _lens_sel
+    { builtin exec {tty_fd}</dev/tty; } 2>/dev/null || return 1
+    local rc=2
+    if [[ -t "$tty_fd" ]]; then
+      builtin zselect -A _lens_sel -t 0 -r "$tty_fd" 2>/dev/null
+      rc=$?
+    fi
+    builtin exec {tty_fd}<&-
+    (( rc == 1 ))
+  }
+
+  # Prove ZLE is at a settled, empty top-level prompt with no unsettled key prefix
+  # (KEYS), numeric prefix (NUMERIC), queued keys (KEYS_QUEUED_COUNT/PENDING), active
+  # region, recursive edit, or unread kernel PTY bytes (/dev/tty zselect).
+  function _lens_operator_drawer_zle_idle() {
+    builtin emulate -L zsh
+    [[ "$CONTEXT" == start && -z "$BUFFER" && -z "$PREBUFFER" &&
+       -z "$KEYS" && -z "${NUMERIC-}" &&
+       ${PENDING:-0} == 0 && ${KEYS_QUEUED_COUNT:-0} == 0 &&
+       ${REGION_ACTIVE:-0} == 0 && ${ZLE_RECURSIVE:-0} == 0 ]] || return 1
+    _lens_operator_drawer_tty_idle
+  }
+
   function _lens_operator_drawer_request() {
     builtin emulate -L zsh
     local fd=$1 operation run prompt language encoded deadline extra physical command_text
@@ -79,14 +110,14 @@ function _lens_operator_drawer_install() {
     fi
     [[ -n "$run" && "${#run}" -le 80 && "$run" != *[^a-zA-Z0-9_-]* ]] || return 0
     physical="$(_lens_operator_drawer_physical_cwd)" || physical=''
-    if [[ "$operation" != RUN || "$CONTEXT" != start || -n "$BUFFER" ||
-          ${PENDING:-0} != 0 || "${KEYMAP:-}" != (main|emacs|viins|vicmd) ||
+    if [[ "$operation" != RUN || "${KEYMAP:-}" != (main|emacs|viins|vicmd) ||
           $_lens_operator_drawer_ready_prompt == 0 ||
           "$prompt" != "$_lens_operator_drawer_ready_prompt" ||
           "$physical" != "${_lens_operator_drawer_cwd}." ||
           "$run" == "$_lens_operator_drawer_last_run" ||
           "$deadline" != <-> || "${#deadline}" -gt 12 || -n "$extra" ||
-          -z "$encoded" || "$encoded" == *[^A-Za-z0-9+/=]* ]]; then
+          -z "$encoded" || "$encoded" == *[^A-Za-z0-9+/=]* ]] ||
+       ! _lens_operator_drawer_zle_idle; then
       builtin print -r -u "$fd" -- "REJECT"$'\t'"${run}" || return 0
       return 0
     fi
@@ -100,10 +131,11 @@ function _lens_operator_drawer_install() {
     command_text=${command_text%.}
     physical="$(_lens_operator_drawer_physical_cwd)" || physical=''
     local now=$EPOCHSECONDS
-    if [[ "$language" != (bash|sh|shell|zsh) || "$CONTEXT" != start || -n "$BUFFER" || ${PENDING:-0} != 0 ||
+    if [[ "$language" != (bash|sh|shell|zsh) ||
           "$physical" != "${_lens_operator_drawer_cwd}." ||
           "$run" == "$_lens_operator_drawer_last_run" ]] ||
-       (( 10#$deadline < now || 10#$deadline > now + 5 )); then
+       (( 10#$deadline < now || 10#$deadline > now + 5 )) ||
+       ! _lens_operator_drawer_zle_idle; then
       builtin print -r -u "$fd" -- "REJECT"$'\t'"${run}" || return 0
       return 0
     fi

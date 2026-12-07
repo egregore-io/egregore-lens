@@ -100,6 +100,7 @@ function createTerminalPtyHost(options = {}) {
         rows: boundedGeometry(input?.rows) ?? DEFAULT_ROWS,
         maxRingBytes,
         ptyFactory,
+        system,
         remove: () => {
           if (sessions.get(endpointId) === session) sessions.delete(endpointId);
           const pending = pendingShells.get(endpointId);
@@ -242,17 +243,32 @@ function createTerminalPtyHost(options = {}) {
     const dialect = language === "shell" ? "zsh" : language;
     const isCurrent = () => sessions.get(endpointId) === session;
     return {
-      state: () => isCurrent() ? session.control?.state() ?? "unsupported" : "replaced",
+      state: () => {
+        if (!isCurrent()) return "replaced";
+        if (!session.control) return "unsupported";
+        if (session.hasPendingWrites()) return "busy";
+        return session.control.state();
+      },
       hasAttach: (handle) => isCurrent() && session.hasAttach(handle),
-      submit(handle) {
-        if (!isCurrent() || !session.hasAttach(handle)) {
+      async submit(handle, canSend) {
+        const isLive = () =>
+          isCurrent() &&
+          session.hasAttach(handle) &&
+          (typeof canSend !== "function" || canSend() === true);
+        if (!isLive()) {
           throw new TerminalAccessError("Your Shell changed. Nothing was sent.");
         }
+        if (session.hasPendingWrites()) return "busy";
         // These are the only child interpreters the Zsh widget may choose.
         if (dialect === "bash") resolveLoginShell("/usr/bin/bash", system);
         if (dialect === "sh") resolveLoginShell("/bin/sh", system);
         const prompt = session.control?.ready();
-        return prompt ? session.control.submit(prompt, dialect, command) : "busy";
+        if (!prompt) return "busy";
+        const status = await session.control.submit(prompt, dialect, command, isLive);
+        if (status === "retired") {
+          throw new TerminalAccessError("Your Shell changed. Nothing was sent.");
+        }
+        return status;
       },
     };
   }
@@ -288,7 +304,115 @@ function createTerminalPtyHost(options = {}) {
   };
 }
 
-function createSession({ endpointId, ownerId, profile, spawnPlan, control, cols, rows, maxRingBytes, ptyFactory, remove }) {
+function createPtyWriter(pty, system, { trackPendingWrites = false, onWriteError } = {}) {
+  const writeFd = system?.writeFd || fs.write;
+  // Keep ordinary terminals on node-pty directly; only operator drawer shells
+  // need tracked userspace -> kernel write accounting for Run ordering.
+  const useDirectFd =
+    trackPendingWrites &&
+    Number.isInteger(pty?.fd) &&
+    pty.fd >= 0 &&
+    pty._writeStream &&
+    typeof pty._writeStream.write === "function";
+  if (!useDirectFd) {
+    return {
+      write(data) {
+        pty.write(data);
+      },
+      hasPendingWrites() {
+        return typeof pty?.hasPendingWrites === "function" ? Boolean(pty.hasPendingWrites()) : false;
+      },
+      dispose() {},
+    };
+  }
+  const queue = [];
+  const fallbackQueue = [];
+  let writing = false;
+  let drainingFallback = false;
+  let retryImmediate = null;
+  let disposed = false;
+  let writeFailed = false;
+  function flushFallback() {
+    if (drainingFallback) return;
+    drainingFallback = true;
+    try {
+      while (!disposed && fallbackQueue.length > 0) {
+        pty.write(fallbackQueue.shift());
+      }
+    } finally {
+      drainingFallback = false;
+    }
+  }
+  function pump() {
+    retryImmediate = null;
+    if (disposed || writeFailed || writing || queue.length === 0) return;
+    const task = queue[0];
+    writing = true;
+    writeFd(pty.fd, task.buffer, task.offset, task.buffer.byteLength - task.offset, null, (err, written) => {
+      writing = false;
+      if (disposed) {
+        queue.length = 0;
+        fallbackQueue.length = 0;
+        return;
+      }
+      if (err) {
+        if (err.code === "EAGAIN" || err.code === "EINTR") {
+          retryImmediate = setImmediate(pump);
+          if (typeof retryImmediate.unref === "function") retryImmediate.unref();
+          return;
+        }
+        writeFailed = true;
+        // Drop only the attempted head task (queue[0]) whose delivery state is uncertain:
+        // never replay uncertain bytes. Preserve every provably unattempted write queued
+        // behind it by handing them off to node-pty in FIFO order after closing Run.
+        const unattempted = queue.splice(1);
+        queue.length = 0;
+        for (const pendingTask of unattempted) fallbackQueue.push(pendingTask.data);
+        if (typeof onWriteError === "function") onWriteError(err);
+        flushFallback();
+        return;
+      }
+      if (!written || written <= 0) {
+        retryImmediate = setImmediate(pump);
+        if (typeof retryImmediate.unref === "function") retryImmediate.unref();
+        return;
+      }
+      task.offset += written;
+      if (task.offset >= task.buffer.byteLength) queue.shift();
+      pump();
+    });
+  }
+  return {
+    write(data) {
+      if (disposed || !data) return;
+      if (writeFailed) {
+        // After a hard direct-fd error, Run stays closed (writeFailed + control.close),
+        // while subsequent interactive typing falls back to node-pty in FIFO order.
+        fallbackQueue.push(data);
+        flushFallback();
+        return;
+      }
+      const buffer = Buffer.isBuffer(data) ? data : Buffer.from(String(data), "utf8");
+      if (buffer.byteLength === 0) return;
+      queue.push({ data, buffer, offset: 0 });
+      pump();
+    },
+    hasPendingWrites() {
+      return !disposed && (writeFailed || writing || queue.length > 0);
+    },
+    dispose() {
+      disposed = true;
+      if (retryImmediate) {
+        clearImmediate(retryImmediate);
+        retryImmediate = null;
+      }
+      queue.length = 0;
+      fallbackQueue.length = 0;
+    },
+  };
+}
+
+function createSession({ endpointId, ownerId, profile, spawnPlan, control, cols, rows, maxRingBytes, ptyFactory, system, remove }) {
   const attachers = new Map();
   const ring = [];
   let ringBytes = 0;
@@ -301,10 +425,17 @@ function createSession({ endpointId, ownerId, profile, spawnPlan, control, cols,
     cwd: spawnPlan.cwd,
     env: spawnPlan.env,
   });
+  const ptyWriter = createPtyWriter(pty, system, {
+    trackPendingWrites: Boolean(control),
+    onWriteError: () => {
+      control?.close();
+    },
+  });
   const disposables = [
     pty.onData((data) => emitOutput(String(data))),
     pty.onExit((event) => {
       closed = true;
+      ptyWriter.dispose();
       control?.close();
       emitFrame({
         endpointId,
@@ -346,8 +477,10 @@ function createSession({ endpointId, ownerId, profile, spawnPlan, control, cols,
       ownerId,
       write(data) {
         if (!isLive() || typeof data !== "string") return;
-        if (data) control?.noteInput();
-        pty.write(data);
+        if (data) {
+          control?.noteInput();
+          ptyWriter.write(data);
+        }
       },
       resize(nextCols, nextRows) {
         if (!isLive()) return;
@@ -373,6 +506,7 @@ function createSession({ endpointId, ownerId, profile, spawnPlan, control, cols,
   function close() {
     if (closed) return;
     closed = true;
+    ptyWriter.dispose();
     control?.close();
     for (const disposable of disposables) disposable?.dispose?.();
     attachers.clear();
@@ -380,7 +514,15 @@ function createSession({ endpointId, ownerId, profile, spawnPlan, control, cols,
     remove();
   }
 
-  return { attach, hasAttach, close, ownerId, profile, control };
+  return {
+    attach,
+    hasAttach,
+    hasPendingWrites: () => ptyWriter.hasPendingWrites(),
+    close,
+    ownerId,
+    profile,
+    control,
+  };
 }
 
 function isSessionShellEndpoint(id) {

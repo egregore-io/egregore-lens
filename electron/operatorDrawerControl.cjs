@@ -9,25 +9,42 @@ const ACK_TIMEOUT_MS = 2000;
 const WRITE_CHUNK_BYTES = 4096;
 const SHELL_SCRIPT = path.join(__dirname, "operatorDrawer.zsh");
 
-function writeChunked(stream, payload) {
+function writeChunked(stream, payload, { canContinue, onAbort } = {}) {
   let offset = 0;
+  let waitingDrain = false;
+  function cancel() {
+    if (waitingDrain) {
+      waitingDrain = false;
+      stream.off("drain", pump);
+    }
+  }
   function pump() {
+    waitingDrain = false;
     while (offset < payload.length) {
       if (stream.destroyed) return;
+      if (typeof canContinue === "function" && canContinue() !== true) {
+        if (typeof onAbort === "function") onAbort(offset > 0);
+        return;
+      }
       const chunk = payload.subarray(offset, offset + WRITE_CHUNK_BYTES);
       offset += chunk.length;
       if (!stream.write(chunk)) {
-        stream.once("drain", pump);
+        if (offset < payload.length && !stream.destroyed) {
+          waitingDrain = true;
+          stream.once("drain", pump);
+        }
         return;
       }
     }
   }
   pump();
+  return cancel;
 }
 
 // The capability is a private socket to this PTY's line editor, never a
 // marker printed by a terminal program. The renderer cannot reach the socket.
-function createOperatorDrawerControl(plan) {
+function createOperatorDrawerControl(plan, options) {
+  const createServer = options?.createServer || net.createServer;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lens-shell-"));
   const address = path.join(dir, "control");
   let socket = null;
@@ -35,9 +52,8 @@ function createOperatorDrawerControl(plan) {
   let started = false;
   let prompt = null;
   let lastPromptId = 0;
-  let dirty = false;
   let pending = null;
-  const server = net.createServer((connection) => {
+  const server = createServer((connection) => {
     if (socket || disposed) { connection.destroy(); return; }
     socket = connection;
     connection.setEncoding("utf8");
@@ -69,10 +85,22 @@ function createOperatorDrawerControl(plan) {
 
   function finish(status) {
     if (!pending) return;
-    const { resolve, timeout } = pending;
+    const { resolve, timeout, cancelWrite } = pending;
     pending = null;
-    clearTimeout(timeout);
+    if (cancelWrite) cancelWrite();
+    if (timeout) clearTimeout(timeout);
     resolve(status);
+  }
+
+  function restorePromptIfCurrent(expected, activeSocket) {
+    if (
+      !disposed &&
+      socket === activeSocket &&
+      !activeSocket.destroyed &&
+      Number(expected.id) === lastPromptId
+    ) {
+      prompt = expected;
+    }
   }
 
   function acceptFrame(line) {
@@ -90,7 +118,6 @@ function createOperatorDrawerControl(plan) {
       started = true;
       lastPromptId = serial;
       prompt = { id, cwd };
-      dirty = false;
       return true;
     }
     if (arg !== undefined) return false;
@@ -104,14 +131,17 @@ function createOperatorDrawerControl(plan) {
       return true;
     }
     if (op === "SUBMITTED" || op === "REJECT") {
-      if (pending?.id === id) finish(op === "SUBMITTED" ? "submitted" : "busy");
+      if (pending?.id === id) {
+        if (op === "REJECT") restorePromptIfCurrent(pending.expected, pending.activeSocket);
+        finish(op === "SUBMITTED" ? "submitted" : "busy");
+      }
       return true;
     }
     return false;
   }
 
   function ready() {
-    return socket && !socket.destroyed && !dirty && !pending ? prompt : null;
+    return socket && !socket.destroyed && !pending ? prompt : null;
   }
 
   function close() {
@@ -147,29 +177,62 @@ function createOperatorDrawerControl(plan) {
     state() { return ready() ? "ready" : (started || disposed ? "busy" : "starting"); },
     ready,
     noteInput() {
-      // A renderer input already in flight might not be reflected in
-      // the editor buffer yet. Don't accept Run at that prompt.
-      if (prompt && !pending) dirty = true;
+      // PTY write ordering is proved by the host's tracked PTY writer (userspace -> kernel)
+      // plus Zsh's zselect tty-idle check (kernel -> ZLE), so local non-submitting keys
+      // never set a sticky dirty latch and submit() never retains commands on a timer.
     },
-    submit(expected, dialect, command) {
+    submit(expected, dialect, command, canSend) {
       if (!expected || expected !== ready()) return Promise.resolve("busy");
+      const activeSocket = socket;
+      if (typeof canSend === "function" && canSend() !== true) {
+        return Promise.resolve("retired");
+      }
       const id = randomUUID();
-      // Invalidate locally before publishing; the editor also checks both
-      // prompt id and empty buffer at its own point of acceptance.
+      // Take the prompt out of ready() while awaiting Zsh's ack; REJECT restores
+      // this exact prompt if still current. No timer retains the command.
       prompt = null;
       const encoded = Buffer.from(command).toString("base64");
       const ackWindowSec = encoded.length > 8192 ? 5 : 2;
       const ackTimeoutMs = Math.max(ACK_TIMEOUT_MS, ackWindowSec * 1000);
       return new Promise((resolve) => {
+        if (disposed || socket !== activeSocket || activeSocket.destroyed) {
+          resolve("busy");
+          return;
+        }
+        if (typeof canSend === "function" && canSend() !== true) {
+          restorePromptIfCurrent(expected, activeSocket);
+          resolve("retired");
+          return;
+        }
         const timeout = setTimeout(() => {
           // Never leave a timed-out request on a readable live channel.
           close();
         }, ackTimeoutMs);
         timeout.unref();
-        pending = { id, resolve, timeout };
+        const pendingEntry = { id, expected, activeSocket, resolve, timeout, cancelWrite: null };
+        pending = pendingEntry;
         const expires = Math.floor(Date.now() / 1000) + ackWindowSec;
         const payload = Buffer.from(`RUN\t${id}\t${expected.id}\t${dialect}\t${encoded}\t${expires}\n`, "utf8");
-        writeChunked(socket, payload);
+        pendingEntry.cancelWrite = writeChunked(activeSocket, payload, {
+          canContinue: () =>
+            !disposed &&
+            socket === activeSocket &&
+            !activeSocket.destroyed &&
+            pending === pendingEntry &&
+            (typeof canSend !== "function" || canSend() === true),
+          onAbort(wrotePartial) {
+            if (pending !== pendingEntry) return;
+            prompt = null;
+            if (wrotePartial) {
+              if (socket === activeSocket) socket = null;
+              finish("retired");
+              activeSocket.destroy();
+            } else {
+              restorePromptIfCurrent(expected, activeSocket);
+              finish("retired");
+            }
+          },
+        });
       });
     },
     close,
@@ -180,4 +243,4 @@ function quoteShell(value) {
   return "'" + value.replaceAll("'", "'\\''") + "'";
 }
 
-module.exports = { createOperatorDrawerControl };
+module.exports = { createOperatorDrawerControl, writeChunked };

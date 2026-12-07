@@ -145,3 +145,219 @@ test("Zsh drawer runs only in a fresh empty top-level editor and keeps one live 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("T-1088: non-submitting keys, Backspace/Ctrl+U to empty, Esc in vi-mode, and REJECT recovery do not leave an idle Shell stuck busy", {
+  skip: ![zsh, script, "/usr/bin/base64"].every((file) => fs.existsSync(file)),
+  timeout: 12_000,
+}, async () => {
+  const { createOperatorDrawerControl } = require("./operatorDrawerControl.cjs");
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "lens-t1088-")));
+  fs.writeFileSync(path.join(home, ".zshrc"), [
+    "PROMPT='t1088$ '",
+    "HISTFILE=/dev/null",
+    "bindkey -v",
+  ].join("\n"));
+  const control = createOperatorDrawerControl({
+    env: {
+      HOME: home,
+      USER: "test",
+      LOGNAME: "test",
+      SHELL: zsh,
+      TERM: "xterm-256color",
+      PATH: "/usr/bin:/bin",
+      LANG: "C.UTF-8",
+    },
+  });
+  let terminal;
+  let output = "";
+  try {
+    // Use SHELL=/bin/sh only for script(1)'s wrapper so ZDOTDIR reaches the inner zsh directly.
+    terminal = childProcess.spawn(script, ["-q", "-f", "-e", "-c", shQuote(zsh) + " -i", "/dev/null"], {
+      cwd: home,
+      env: { ...control.env, SHELL: "/bin/sh" },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    terminal.stdout.on("data", (chunk) => { output += chunk; });
+    terminal.stderr.on("data", (chunk) => { output += chunk; });
+
+    const waitReady = (reason) => until(() => control.ready(), () => `${reason}: state=${control.state()} out=${JSON.stringify(output.slice(-300))}`);
+    const type = (data) => { control.noteInput(); terminal.stdin.write(data); };
+    // Helper: submit once ZLE has drained our prior synthetic stdin write through script(1) into ZLE.
+    // Note: if Run arrives while bytes are still unread in the kernel PTY buffer, Zsh's zselect
+    // fails closed with REJECT and restores prompt without executing.
+    const submitWhenDrained = async (command, reason) => {
+      for (let i = 0; i < 80; i++) {
+        const current = await waitReady(reason);
+        const status = await control.submit(current, "shell", command);
+        if (status === "submitted") return status;
+        assert.equal(status, "busy");
+        await wait(10);
+      }
+      assert.fail(`${reason}: Run stayed busy after draining`);
+    };
+
+    let prompt = await waitReady("initial prompt");
+
+    // 1. Real unfinished local input MUST still refuse as busy (zero execution),
+    //    and MUST restore prompt so clearing the line recovers without Enter.
+    type("unfinished_cmd");
+    await until(() => output.includes("unfinished_cmd"), "unfinished input did not echo");
+    assert.equal(await control.submit(prompt, "shell", "printf 'UNEXPECTED_DIRTY\\n'"), "busy");
+    assert.equal(control.state(), "ready");
+
+    // 2. Clearing with Ctrl+U (no Enter!) leaves an empty prompt -> Run succeeds!
+    type("\x15");
+    assert.equal(await submitWhenDrained("printf 'OK-CTRL-U\\n'", "after Ctrl+U"), "submitted");
+    await until(() => output.includes("OK-CTRL-U\r\n"), "command after Ctrl+U did not run");
+    prompt = await waitReady("after Ctrl+U command");
+
+    // 3. Typing a character then Backspace back to empty (no Enter!) -> Run succeeds!
+    type("a\x7f");
+    assert.equal(await submitWhenDrained("printf 'OK-BACKSPACE\\n'", "after a+Backspace"), "submitted");
+    await until(() => output.includes("OK-BACKSPACE\r\n"), "command after a+Backspace did not run");
+    prompt = await waitReady("after Backspace command");
+
+    // 4. Ctrl+L (clear screen) on empty prompt -> Run succeeds!
+    type("\x0c");
+    assert.equal(await submitWhenDrained("printf 'OK-CTRL-L\\n'", "after Ctrl+L"), "submitted");
+    await until(() => output.includes("OK-CTRL-L\r\n"), "command after Ctrl+L did not run");
+    prompt = await waitReady("after Ctrl+L command");
+
+    // 5. Esc into vi command mode (vicmd) on empty prompt: settles after KEYTIMEOUT (400ms) -> Run succeeds!
+    type("\x1b");
+    await wait(450);
+    assert.equal(await submitWhenDrained("printf 'OK-VI-ESC\\n'", "after Esc"), "submitted");
+    await until(() => output.includes("OK-VI-ESC\r\n"), "command after Esc in vi-mode did not run");
+    prompt = await waitReady("after Esc command");
+
+    // 6. Real foreground work still reports busy until interrupted!
+    assert.equal(await control.submit(prompt, "shell", "printf 'RUNNING_FG\\n'; sleep 5"), "submitted");
+    await until(() => output.includes("RUNNING_FG\r\n"), "foreground command did not start");
+    assert.equal(control.state(), "busy");
+    assert.equal(control.ready(), null);
+    type("\x03");
+    prompt = await waitReady("after Ctrl+C on foreground work");
+    assert.equal(await control.submit(prompt, "shell", "printf 'OK-AFTER-FG\\n'"), "submitted");
+    await until(() => output.includes("OK-AFTER-FG\r\n"), "command after foreground Ctrl+C did not run");
+    assert.ok(!output.includes("UNEXPECTED_DIRTY"));
+  } finally {
+    if (terminal && terminal.exitCode === null && terminal.signalCode === null) {
+      terminal.stdin.end("exit\r");
+      const stopped = once(terminal, "exit");
+      await Promise.race([stopped, wait(350)]);
+      if (terminal.exitCode === null && terminal.signalCode === null) terminal.kill("SIGTERM");
+    }
+    control.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("T-1088 r4 P1: unsettled multi-key prefix (bindkey gx with only g typed), Ctrl+X prefix, and numeric prefix refuse Run", {
+  skip: ![zsh, script, "/usr/bin/base64"].every((file) => fs.existsSync(file)),
+  timeout: 12_000,
+}, async () => {
+  const { createOperatorDrawerControl } = require("./operatorDrawerControl.cjs");
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "lens-t1088-prefix-")));
+  fs.writeFileSync(path.join(home, ".zshrc"), [
+    "PROMPT='t1088p$ '",
+    "HISTFILE=/dev/null",
+    "bindkey -e",
+    "KEYTIMEOUT=100",
+    "_gx_widget() { LBUFFER+='GX_COMPLETE'; }",
+    "zle -N _gx_widget",
+    "bindkey 'gx' _gx_widget",
+  ].join("\n"));
+  const control = createOperatorDrawerControl({
+    env: {
+      HOME: home,
+      USER: "test",
+      LOGNAME: "test",
+      SHELL: zsh,
+      TERM: "xterm-256color",
+      PATH: "/usr/bin:/bin",
+      LANG: "C.UTF-8",
+    },
+  });
+  let terminal;
+  let output = "";
+  try {
+    terminal = childProcess.spawn(script, ["-q", "-f", "-e", "-c", shQuote(zsh) + " -i", "/dev/null"], {
+      cwd: home,
+      env: { ...control.env, SHELL: "/bin/sh" },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    terminal.stdout.on("data", (chunk) => { output += chunk; });
+    terminal.stderr.on("data", (chunk) => { output += chunk; });
+
+    const waitReady = (reason) => until(() => control.ready(), () => `${reason}: state=${control.state()} out=${JSON.stringify(output.slice(-300))}`);
+    const type = (data) => { control.noteInput(); terminal.stdin.write(data); };
+    const submitWhenDrained = async (command, reason) => {
+      for (let i = 0; i < 80; i++) {
+        const current = await waitReady(reason);
+        const status = await control.submit(current, "shell", command);
+        if (status === "submitted") return status;
+        assert.equal(status, "busy");
+        await wait(10);
+      }
+      assert.fail(`${reason}: Run stayed busy after draining`);
+    };
+
+    let prompt = await waitReady("initial prompt");
+
+    // 1. Exact Bob repro: bindkey 'gx', only 'g' typed -> empty BUFFER/PENDING/tty,
+    //    but KEYS='g' is unsettled. Run MUST reject without executing before 'x'.
+    type("g");
+    await wait(60);
+    assert.equal(await control.submit(prompt, "shell", "printf 'UNEXPECTED_GX_RUN\\n'"), "busy");
+    assert.equal(control.state(), "ready");
+    assert.ok(!output.includes("UNEXPECTED_GX_RUN"));
+
+    // Completing 'x' resolves the 'gx' binding into GX_COMPLETE; Run still refuses while buffer is non-empty.
+    type("x");
+    await until(() => output.includes("GX_COMPLETE"), "gx binding did not complete");
+    assert.equal(await control.submit(prompt, "shell", "printf 'UNEXPECTED_AFTER_GX\\n'"), "busy");
+    type("\x15");
+    assert.equal(await submitWhenDrained("printf 'OK-AFTER-GX\\n'", "after clearing GX_COMPLETE"), "submitted");
+    await until(() => output.includes("OK-AFTER-GX\r\n"), "command after clearing gx did not run");
+    prompt = await waitReady("after gx command");
+
+    // 2. Emacs Ctrl+X prefix -> Run MUST reject until aborted (Ctrl+G).
+    type("\x18");
+    await wait(60);
+    assert.equal(await control.submit(prompt, "shell", "printf 'UNEXPECTED_CTRL_X\\n'"), "busy");
+    type("\x07");
+    assert.equal(await submitWhenDrained("printf 'OK-AFTER-CTRL-X\\n'", "after Ctrl+G"), "submitted");
+    await until(() => output.includes("OK-AFTER-CTRL-X\r\n"), "command after Ctrl+X abort did not run");
+    prompt = await waitReady("after Ctrl+X command");
+
+    // 3. Numeric argument prefix (ESC 5) -> Run MUST reject until aborted (Ctrl+G triggers send-break -> new prompt).
+    type("\x1b5");
+    await wait(60);
+    assert.equal(await control.submit(prompt, "shell", "printf 'UNEXPECTED_NUMERIC\\n'"), "busy");
+    const prevPromptId = Number(prompt.id);
+    type("\x07");
+    prompt = await until(
+      () => {
+        const current = control.ready();
+        return current && Number(current.id) > prevPromptId ? current : null;
+      },
+      () => `after Ctrl+G send-break: state=${control.state()}`,
+    );
+    assert.equal(await control.submit(prompt, "shell", "printf 'OK-AFTER-NUMERIC\\n'"), "submitted");
+    await until(() => output.includes("OK-AFTER-NUMERIC\r\n"), "command after numeric abort did not run");
+
+    assert.ok(!output.includes("UNEXPECTED_GX_RUN"));
+    assert.ok(!output.includes("UNEXPECTED_AFTER_GX"));
+    assert.ok(!output.includes("UNEXPECTED_CTRL_X"));
+    assert.ok(!output.includes("UNEXPECTED_NUMERIC"));
+  } finally {
+    if (terminal && terminal.exitCode === null && terminal.signalCode === null) {
+      terminal.stdin.end("exit\r");
+      const stopped = once(terminal, "exit");
+      await Promise.race([stopped, wait(350)]);
+      if (terminal.exitCode === null && terminal.signalCode === null) terminal.kill("SIGTERM");
+    }
+    control.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});

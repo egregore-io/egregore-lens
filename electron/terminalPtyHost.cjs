@@ -304,9 +304,12 @@ function createTerminalPtyHost(options = {}) {
   };
 }
 
-function createPtyWriter(pty, system) {
+function createPtyWriter(pty, system, { trackPendingWrites = false, onWriteError } = {}) {
   const writeFd = system?.writeFd || fs.write;
+  // Keep ordinary terminals on node-pty directly; only operator drawer shells
+  // need tracked userspace -> kernel write accounting for Run ordering.
   const useDirectFd =
+    trackPendingWrites &&
     Number.isInteger(pty?.fd) &&
     pty.fd >= 0 &&
     pty._writeStream &&
@@ -339,13 +342,14 @@ function createPtyWriter(pty, system) {
         return;
       }
       if (err) {
-        if (err.code === "EAGAIN") {
+        if (err.code === "EAGAIN" || err.code === "EINTR") {
           retryImmediate = setImmediate(pump);
           if (typeof retryImmediate.unref === "function") retryImmediate.unref();
           return;
         }
         writeFailed = true;
         queue.length = 0;
+        if (typeof onWriteError === "function") onWriteError(err);
         return;
       }
       if (!written || written <= 0) {
@@ -360,7 +364,13 @@ function createPtyWriter(pty, system) {
   }
   return {
     write(data) {
-      if (disposed || writeFailed || !data) return;
+      if (disposed || !data) return;
+      if (writeFailed) {
+        // After a hard direct-fd error, Run stays closed (writeFailed + control.close),
+        // while subsequent interactive typing falls back to node-pty rather than dropping silently.
+        pty.write(data);
+        return;
+      }
       const buffer = Buffer.isBuffer(data) ? data : Buffer.from(String(data), "utf8");
       if (buffer.byteLength === 0) return;
       queue.push({ buffer, offset: 0 });
@@ -393,7 +403,12 @@ function createSession({ endpointId, ownerId, profile, spawnPlan, control, cols,
     cwd: spawnPlan.cwd,
     env: spawnPlan.env,
   });
-  const ptyWriter = createPtyWriter(pty, system);
+  const ptyWriter = createPtyWriter(pty, system, {
+    trackPendingWrites: Boolean(control),
+    onWriteError: () => {
+      control?.close();
+    },
+  });
   const disposables = [
     pty.onData((data) => emitOutput(String(data))),
     pty.onExit((event) => {

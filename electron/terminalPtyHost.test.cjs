@@ -127,7 +127,7 @@ function ipcWith(overrides = {}, ipcOptions = {}) {
 const outputFrames = (wc) =>
   wc.sent.filter((m) => m.payload.event === "terminal:frame").map((m) => m.payload.payload);
 
-function runIpc({ realControl = false, startReady = true, managed = true, outcome = "submitted", system: systemOverrides = {} } = {}) {
+function runIpc({ realControl = false, controlFactory = null, startReady = true, managed = true, outcome = "submitted", system: systemOverrides = {} } = {}) {
   const factory = fakePtyFactory();
   const controls = [];
   function createDrawerControl(plan) {
@@ -168,7 +168,7 @@ function runIpc({ realControl = false, startReady = true, managed = true, outcom
       env: { PATH: ".:/bin", NEXUS_SESSION_ID: "hidden", BASH_ENV: "/tmp/not-for-run" },
       ...systemOverrides,
     }),
-    createDrawerControl: realControl ? undefined : createDrawerControl,
+    createDrawerControl: controlFactory ?? (realControl ? undefined : createDrawerControl),
   });
   const fixture = ipcWith({}, { createHost });
   return {
@@ -934,6 +934,164 @@ test("T-1088 r2: operatorDrawerControl checks canSend immediately before writing
   assert.equal(op, "RUN");
   shell.write(`SUBMITTED\t${reqId}\n`);
   assert.equal(await accepted, "submitted");
+});
+
+test("T-1088 r3 P1: multi-chunk RUN paused on drain aborts without completing when document retires while warm PTY stays alive", { timeout: 4000 }, async (t) => {
+  const { createOperatorDrawerControl } = require("./operatorDrawerControl.cjs");
+  let onConnection = null;
+  const fakeServer = new EventEmitter();
+  fakeServer.listen = () => fakeServer;
+  fakeServer.close = () => {};
+  const { factory, open, call, windowEvent } = runIpc({
+    controlFactory: (plan) => createOperatorDrawerControl(plan, {
+      createServer: (listener) => {
+        onConnection = listener;
+        return fakeServer;
+      },
+    }),
+  });
+  const wc = open(fakeWebContents(1));
+  t.after(() => wc.destroy());
+  const event = windowEvent(wc);
+  call(prepareSessionShell, event, { endpointId: drawerEndpoint, cwd: home });
+  const { attachId } = call(attachTerminal, event, drawerAttach());
+  const [spawn] = factory.spawns;
+  assert.ok(onConnection);
+
+  function connectFakeShell(promptId, { pauseAfterFirstWrite = false } = {}) {
+    const conn = new EventEmitter();
+    conn.destroyed = false;
+    conn.chunks = [];
+    conn.setEncoding = () => {};
+    conn.write = (chunk) => {
+      if (conn.destroyed) return false;
+      conn.chunks.push(Buffer.from(chunk));
+      if (pauseAfterFirstWrite && conn.chunks.length === 1) return false;
+      return true;
+    };
+    conn.destroy = () => {
+      if (conn.destroyed) return;
+      conn.destroyed = true;
+      conn.emit("close");
+    };
+    onConnection(conn);
+    conn.emit("data", `READY\t${promptId}\t${Buffer.from(home).toString("base64")}\n`);
+    return conn;
+  }
+
+  const conn1 = connectFakeShell(1, { pauseAfterFirstWrite: true });
+  const bigCommand = "echo " + "x".repeat(6000);
+  const runPromise = call(runBlock, event, { ...runRequest, attachId, command: bigCommand });
+
+  // Chunk 1 (4096 bytes, no newline) is written; stream is paused waiting for drain.
+  assert.equal(conn1.chunks.length, 1);
+  assert.equal(conn1.chunks[0].byteLength, 4096);
+  assert.equal(Buffer.concat(conn1.chunks).toString("utf8").includes("\n"), false);
+
+  // Retire the originating document while the warm PTY remains alive!
+  wc.navigate("https://untrusted.example/");
+  assert.equal(spawn.killed, false);
+
+  // Release drain: control MUST NOT write remaining chunks or complete RUN; socket is destroyed.
+  conn1.emit("drain");
+  await assert.rejects(() => runPromise, /Your Shell changed\. Nothing was sent\./);
+  assert.equal(conn1.chunks.length, 1);
+  assert.equal(Buffer.concat(conn1.chunks).toString("utf8").includes("\n"), false);
+  assert.equal(conn1.destroyed, true);
+  assert.equal(spawn.killed, false);
+
+  // Navigating back to the trusted Lens document and reattaching with a fresh READY prompt works.
+  wc.navigate(LENS_URL);
+  const event2 = windowEvent(wc);
+  const { attachId: attach2 } = call(attachTerminal, event2, drawerAttach());
+  const conn2 = connectFakeShell(2);
+  const accepted = call(runBlock, event2, { ...runRequest, attachId: attach2, command: "echo ok" });
+  const wire = Buffer.concat(conn2.chunks).toString("utf8");
+  assert.equal(wire.endsWith("\n"), true);
+  const [op, reqId] = wire.trim().split("\t");
+  assert.equal(op, "RUN");
+  conn2.emit("data", `SUBMITTED\t${reqId}\n`);
+  assert.deepEqual(await accepted, { status: "submitted" });
+});
+
+test("T-1088 r3 P2: ordinary terminals stay on node-pty and operator drawer hard write errors fail Run closed without dropping later typing", { timeout: 4000 }, async (t) => {
+  const { once } = require("node:events");
+  const { createConnection } = require("node:net");
+  const { createInterface } = require("node:readline");
+
+  // 1. Ordinary terminal (no control): NEVER invokes direct writeFd even when fd/_writeStream exist;
+  //    all input stays on node-pty pty.write().
+  let ordinaryWriteFdCalls = 0;
+  const ordinary = ipcWith({
+    writeFd: (_fd, _buf, _off, _len, _pos, cb) => {
+      ordinaryWriteFdCalls += 1;
+      cb(Object.assign(new Error("EIO"), { code: "EIO" }), 0);
+    },
+  });
+  const origOrdinarySpawn = ordinary.factory.spawn.bind(ordinary.factory);
+  ordinary.factory.spawn = (...args) => {
+    const pty = origOrdinarySpawn(...args);
+    pty.fd = 41;
+    pty._writeStream = { write: () => true };
+    return pty;
+  };
+  const wcOrd = ordinary.open(fakeWebContents(1));
+  t.after(() => wcOrd.destroy());
+  const ordEvent = ordinary.windowEvent(wcOrd);
+  const { attachId: ordAttach } = ordinary.call(attachTerminal, ordEvent, {
+    endpointId: "local-shell:ordinary-p2",
+    profile: "user-shell",
+    cwd: home,
+  });
+  ordinary.call(inputTerminal, ordEvent, ordAttach, "ls\n");
+  ordinary.call(inputTerminal, ordEvent, ordAttach, "pwd\n");
+  assert.equal(ordinaryWriteFdCalls, 0);
+  assert.deepEqual(ordinary.factory.spawns[0].writes, ["ls\n", "pwd\n"]);
+
+  // 2. Operator drawer hard write error: Run fails closed (control closed, busy with zero RUN),
+  //    while subsequent user typing falls back to node-pty instead of being silently dropped forever.
+  let drawerWriteFdCalls = 0;
+  const drawer = runIpc({
+    realControl: true,
+    system: {
+      writeFd: (_fd, _buf, _off, _len, _pos, cb) => {
+        drawerWriteFdCalls += 1;
+        setImmediate(() => cb(Object.assign(new Error("EIO"), { code: "EIO" }), 0));
+      },
+    },
+  });
+  const origDrawerSpawn = drawer.factory.spawn.bind(drawer.factory);
+  drawer.factory.spawn = (...args) => {
+    const pty = origDrawerSpawn(...args);
+    pty.fd = 42;
+    pty._writeStream = { write: () => true };
+    return pty;
+  };
+  const wcDrw = drawer.open(fakeWebContents(2));
+  t.after(() => wcDrw.destroy());
+  const drwEvent = drawer.windowEvent(wcDrw);
+  drawer.call(prepareSessionShell, drwEvent, { endpointId: drawerEndpoint, cwd: home });
+  const { attachId: drwAttach } = drawer.call(attachTerminal, drwEvent, drawerAttach());
+  const [spawn] = drawer.factory.spawns;
+  const shell = createConnection(path.join(spawn.options.env.ZDOTDIR, "control"));
+  t.after(() => shell.destroy());
+  const lines = createInterface({ input: shell });
+  const received = [];
+  lines.on("line", (line) => received.push(line));
+  await once(shell, "connect");
+  shell.write("READY\t1\t" + Buffer.from(home).toString("base64") + "\n");
+  await new Promise((resolve) => setTimeout(resolve, 15));
+
+  drawer.call(inputTerminal, drwEvent, drwAttach, "first");
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  assert.equal(drawerWriteFdCalls, 1);
+  // Run stays permanently closed on this drawer with zero RUN bytes sent.
+  assert.deepEqual(await drawer.call(runBlock, drwEvent, { ...runRequest, attachId: drwAttach }), { status: "busy" });
+  assert.deepEqual(received, []);
+  // Subsequent interactive typing recovers via node-pty rather than disappearing silently.
+  drawer.call(inputTerminal, drwEvent, drwAttach, "second\n");
+  assert.deepEqual(spawn.writes, ["second\n"]);
+  assert.equal(drawerWriteFdCalls, 1);
 });
 
 // ---------------------------------------------------------------------------------------

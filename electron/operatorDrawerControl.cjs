@@ -9,25 +9,42 @@ const ACK_TIMEOUT_MS = 2000;
 const WRITE_CHUNK_BYTES = 4096;
 const SHELL_SCRIPT = path.join(__dirname, "operatorDrawer.zsh");
 
-function writeChunked(stream, payload) {
+function writeChunked(stream, payload, { canContinue, onAbort } = {}) {
   let offset = 0;
+  let waitingDrain = false;
+  function cancel() {
+    if (waitingDrain) {
+      waitingDrain = false;
+      stream.off("drain", pump);
+    }
+  }
   function pump() {
+    waitingDrain = false;
     while (offset < payload.length) {
       if (stream.destroyed) return;
+      if (typeof canContinue === "function" && canContinue() !== true) {
+        if (typeof onAbort === "function") onAbort(offset > 0);
+        return;
+      }
       const chunk = payload.subarray(offset, offset + WRITE_CHUNK_BYTES);
       offset += chunk.length;
       if (!stream.write(chunk)) {
-        stream.once("drain", pump);
+        if (offset < payload.length && !stream.destroyed) {
+          waitingDrain = true;
+          stream.once("drain", pump);
+        }
         return;
       }
     }
   }
   pump();
+  return cancel;
 }
 
 // The capability is a private socket to this PTY's line editor, never a
 // marker printed by a terminal program. The renderer cannot reach the socket.
-function createOperatorDrawerControl(plan) {
+function createOperatorDrawerControl(plan, options) {
+  const createServer = options?.createServer || net.createServer;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lens-shell-"));
   const address = path.join(dir, "control");
   let socket = null;
@@ -36,7 +53,7 @@ function createOperatorDrawerControl(plan) {
   let prompt = null;
   let lastPromptId = 0;
   let pending = null;
-  const server = net.createServer((connection) => {
+  const server = createServer((connection) => {
     if (socket || disposed) { connection.destroy(); return; }
     socket = connection;
     connection.setEncoding("utf8");
@@ -68,8 +85,9 @@ function createOperatorDrawerControl(plan) {
 
   function finish(status) {
     if (!pending) return;
-    const { resolve, timeout } = pending;
+    const { resolve, timeout, cancelWrite } = pending;
     pending = null;
+    if (cancelWrite) cancelWrite();
     if (timeout) clearTimeout(timeout);
     resolve(status);
   }
@@ -191,10 +209,30 @@ function createOperatorDrawerControl(plan) {
           close();
         }, ackTimeoutMs);
         timeout.unref();
-        pending = { id, expected, activeSocket, resolve, timeout };
+        const pendingEntry = { id, expected, activeSocket, resolve, timeout, cancelWrite: null };
+        pending = pendingEntry;
         const expires = Math.floor(Date.now() / 1000) + ackWindowSec;
         const payload = Buffer.from(`RUN\t${id}\t${expected.id}\t${dialect}\t${encoded}\t${expires}\n`, "utf8");
-        writeChunked(activeSocket, payload);
+        pendingEntry.cancelWrite = writeChunked(activeSocket, payload, {
+          canContinue: () =>
+            !disposed &&
+            socket === activeSocket &&
+            !activeSocket.destroyed &&
+            pending === pendingEntry &&
+            (typeof canSend !== "function" || canSend() === true),
+          onAbort(wrotePartial) {
+            if (pending !== pendingEntry) return;
+            prompt = null;
+            if (wrotePartial) {
+              if (socket === activeSocket) socket = null;
+              finish("retired");
+              activeSocket.destroy();
+            } else {
+              restorePromptIfCurrent(expected, activeSocket);
+              finish("retired");
+            }
+          },
+        });
       });
     },
     close,
@@ -205,4 +243,4 @@ function quoteShell(value) {
   return "'" + value.replaceAll("'", "'\\''") + "'";
 }
 
-module.exports = { createOperatorDrawerControl };
+module.exports = { createOperatorDrawerControl, writeChunked };

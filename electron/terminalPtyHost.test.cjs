@@ -127,7 +127,7 @@ function ipcWith(overrides = {}, ipcOptions = {}) {
 const outputFrames = (wc) =>
   wc.sent.filter((m) => m.payload.event === "terminal:frame").map((m) => m.payload.payload);
 
-function runIpc({ realControl = false, startReady = true, managed = true, outcome = "submitted" } = {}) {
+function runIpc({ realControl = false, startReady = true, managed = true, outcome = "submitted", system: systemOverrides = {} } = {}) {
   const factory = fakePtyFactory();
   const controls = [];
   function createDrawerControl(plan) {
@@ -166,6 +166,7 @@ function runIpc({ realControl = false, startReady = true, managed = true, outcom
       readEtcShells: () => [linkedShell, realShell, "/usr/bin/bash", "/bin/sh"],
       realpath: (target) => ["/usr/bin/bash", "/bin/sh"].includes(target) ? realShell : fs.realpathSync(target),
       env: { PATH: ".:/bin", NEXUS_SESSION_ID: "hidden", BASH_ENV: "/tmp/not-for-run" },
+      ...systemOverrides,
     }),
     createDrawerControl: realControl ? undefined : createDrawerControl,
   });
@@ -747,11 +748,42 @@ test("the production controller submits over the exact prompt socket only", { ti
   assert.deepEqual(spawn.writes, []);
 });
 
-test("T-1088: real controller settles brief input, aborts on active typing during settle, and restores prompt after REJECT", { timeout: 4000 }, async (t) => {
+test("T-1088 r2: held PTY write under EAGAIN backpressure refuses Run until delivery is proved, then ZLE resolves actual state", { timeout: 4000 }, async (t) => {
   const { once } = require("node:events");
   const { createConnection } = require("node:net");
   const { createInterface } = require("node:readline");
-  const { factory, open, call, windowEvent } = runIpc({ realControl: true });
+  const pendingWrites = [];
+  const delivered = [];
+  let injectEagainOnce = true;
+  const writeFd = (_fd, buffer, offset, length, _pos, cb) => {
+    if (injectEagainOnce) {
+      injectEagainOnce = false;
+      const err = new Error("EAGAIN");
+      err.code = "EAGAIN";
+      process.nextTick(() => cb(err, 0));
+      return;
+    }
+    const chunk = buffer.subarray(offset, offset + length).toString("utf8");
+    pendingWrites.push({
+      chunk,
+      release() {
+        delivered.push(chunk);
+        cb(null, length);
+      },
+    });
+  };
+  const { factory, open, call, windowEvent } = runIpc({
+    realControl: true,
+    system: { writeFd },
+  });
+  // Make the fake pty look like a real UnixTerminal (fd + _writeStream) so createPtyWriter tracks writeFd!
+  const origSpawn = factory.spawn.bind(factory);
+  factory.spawn = (...args) => {
+    const pty = origSpawn(...args);
+    pty.fd = 42;
+    pty._writeStream = { write: () => { throw new Error("must not bypass tracked PTY writer"); } };
+    return pty;
+  };
   const wc = open(fakeWebContents(1));
   t.after(() => wc.destroy());
   const event = windowEvent(wc);
@@ -770,14 +802,20 @@ test("T-1088: real controller settles brief input, aborts on active typing durin
   shell.write("READY\t1\t" + Buffer.from(cwd).toString("base64") + "\n");
   await new Promise((resolve) => setTimeout(resolve, 15));
 
-  // 1. Active typing arriving during the settle window aborts Run to busy with ZERO RUN sent.
-  call(inputTerminal, event, attachId, "a");
-  const aborted = call(runBlock, event, request);
-  call(inputTerminal, event, attachId, "b");
-  assert.deepEqual(await aborted, { status: "busy" });
+  // 1. User types into PTY, but kernel write is backpressured (EAGAIN then held) while Zsh still reports empty!
+  call(inputTerminal, event, attachId, "rm -rf /");
+  // Wait for EAGAIN retry to land in pendingWrites (no sleep-based proof; deterministic queue check!).
+  while (pendingWrites.length === 0) await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(delivered, []);
+  // Run MUST refuse immediately with ZERO RUN bytes written to the control socket, even if >50ms passes!
+  assert.deepEqual(await call(runBlock, event, request), { status: "busy" });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(await call(runBlock, event, request), { status: "busy" });
   assert.deepEqual(received, []);
 
-  // 2. Once typing stops, Run settles and asks Zsh; REJECT returns busy AND restores prompt.
+  // 2. Release the held PTY write -> delivery is positively proved -> Run reaches Zsh -> ZLE sees dirty BUFFER -> REJECT!
+  pendingWrites.shift().release();
+  assert.deepEqual(delivered, ["rm -rf /"]);
   const firstLine = once(lines, "line");
   const rejected = call(runBlock, event, request);
   const [line1] = await firstLine;
@@ -786,8 +824,11 @@ test("T-1088: real controller settles brief input, aborts on active typing durin
   shell.write(`REJECT\t${reqId1}\n`);
   assert.deepEqual(await rejected, { status: "busy" });
 
-  // 3. Clearing the line (Ctrl+U) without a new READY still lets Run reach Zsh and succeed.
+  // 3. Clearing the line (Ctrl+U) once delivered lets Run reach Zsh -> ZLE sees empty BUFFER -> SUBMITTED!
   call(inputTerminal, event, attachId, "\x15");
+  while (pendingWrites.length === 0) await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(await call(runBlock, event, request), { status: "busy" });
+  pendingWrites.shift().release();
   const secondLine = once(lines, "line");
   const accepted = call(runBlock, event, request);
   const [line2] = await secondLine;
@@ -802,6 +843,97 @@ test("T-1088: real controller settles brief input, aborts on active typing durin
   shell.write("BUSY\t1\n");
   await new Promise((resolve) => setTimeout(resolve, 15));
   assert.deepEqual(await call(runBlock, event, request), { status: "busy" });
+});
+
+test("T-1088 r2: detach + same-endpoint reattach and document retirement write zero RUN bytes; fresh explicit click works", { timeout: 4000 }, async (t) => {
+  const { once } = require("node:events");
+  const { createConnection } = require("node:net");
+  const { createInterface } = require("node:readline");
+  const { factory, open, call, windowEvent } = runIpc({ realControl: true });
+  const wc = open(fakeWebContents(1));
+  t.after(() => wc.destroy());
+  const event = windowEvent(wc);
+  call(prepareSessionShell, event, { endpointId: drawerEndpoint, cwd: home });
+  const { attachId: attachA } = call(attachTerminal, event, drawerAttach());
+  const [spawn] = factory.spawns;
+  const address = path.join(spawn.options.env.ZDOTDIR, "control");
+  const cwd = path.join(home, "Projects", "acme");
+  const shell = createConnection(address);
+  t.after(() => shell.destroy());
+  const lines = createInterface({ input: shell });
+  const received = [];
+  lines.on("line", (line) => received.push(line));
+  await once(shell, "connect");
+  shell.write("READY\t1\t" + Buffer.from(cwd).toString("base64") + "\n");
+  await new Promise((resolve) => setTimeout(resolve, 15));
+
+  // 1. Warm drawer detach + same-endpoint reattach: stale attachA refuses with ZERO RUN written;
+  //    fresh explicit click on attachB succeeds.
+  call("lens:terminal-detach", event, attachA);
+  const { attachId: attachB } = call(attachTerminal, event, drawerAttach());
+  assert.notEqual(attachB, attachA);
+  await assert.rejects(
+    () => call(runBlock, event, { ...runRequest, attachId: attachA }),
+    /Run requires the current Shell drawer attachment|Your Shell changed/,
+  );
+  assert.deepEqual(received, []);
+
+  // 2. Document retirement (cross-document navigation) retires attachB without closing the warm session/socket:
+  //    stale attachB refuses with ZERO RUN written!
+  wc.navigate("https://untrusted.example/");
+  await assert.rejects(
+    () => call(runBlock, windowEvent(wc), { ...runRequest, attachId: attachB }),
+    /Terminal access is limited to the Lens window|Run requires the current Shell drawer attachment|document|main frame/i,
+  );
+  await assert.rejects(
+    () => call(runBlock, event, { ...runRequest, attachId: attachB }),
+    /Terminal access is limited to the Lens window|Run requires the current Shell drawer attachment|document|main frame/i,
+  );
+  assert.deepEqual(received, []);
+
+  // 3. Navigating back to the trusted Lens document and attaching attachC lets a fresh explicit click succeed!
+  wc.navigate(LENS_URL);
+  const event2 = windowEvent(wc);
+  const { attachId: attachC } = call(attachTerminal, event2, drawerAttach());
+  const nextLine = once(lines, "line");
+  const accepted = call(runBlock, event2, { ...runRequest, attachId: attachC });
+  const [line] = await nextLine;
+  const [op, reqId] = line.split("\t");
+  assert.equal(op, "RUN");
+  shell.write(`SUBMITTED\t${reqId}\n`);
+  assert.deepEqual(await accepted, { status: "submitted" });
+  assert.equal(received.length, 1);
+});
+
+test("T-1088 r2: operatorDrawerControl checks canSend immediately before writing RUN and restores prompt on retirement", { timeout: 4000 }, async (t) => {
+  const { once } = require("node:events");
+  const { createConnection } = require("node:net");
+  const { createInterface } = require("node:readline");
+  const { createOperatorDrawerControl } = require("./operatorDrawerControl.cjs");
+  const control = createOperatorDrawerControl({ env: { HOME: home } });
+  t.after(() => control.close());
+  const shell = createConnection(path.join(control.env.ZDOTDIR, "control"));
+  t.after(() => shell.destroy());
+  const lines = createInterface({ input: shell });
+  const received = [];
+  lines.on("line", (line) => received.push(line));
+  await once(shell, "connect");
+  shell.write("READY\t1\t" + Buffer.from(home).toString("base64") + "\n");
+  await new Promise((resolve) => setTimeout(resolve, 15));
+
+  const prompt = control.ready();
+  assert.ok(prompt);
+  assert.equal(await control.submit(prompt, "shell", "echo nope", () => false), "retired");
+  assert.deepEqual(received, []);
+  // Prompt was NOT consumed by the retired attempt; fresh explicit click works.
+  assert.equal(control.ready(), prompt);
+  const nextLine = once(lines, "line");
+  const accepted = control.submit(prompt, "shell", "echo yes", () => true);
+  const [line] = await nextLine;
+  const [op, reqId] = line.split("\t");
+  assert.equal(op, "RUN");
+  shell.write(`SUBMITTED\t${reqId}\n`);
+  assert.equal(await accepted, "submitted");
 });
 
 // ---------------------------------------------------------------------------------------

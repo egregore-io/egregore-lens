@@ -209,6 +209,10 @@ function createTerminalIpc(options) {
       if (!attachment?.operatorDrawer || attachment.endpointId !== input.endpointId) {
         throw new TerminalAccessError("Run requires the current Shell drawer attachment. Nothing was sent.");
       }
+      const { sender, generation } = attachment;
+      const isAttachmentLive = () =>
+        admittedWitness(sender)?.generation === generation &&
+        attaches.get(input.attachId) === attachment;
       const run = host.bindOperatorRun(input, attachment.sender.id);
       if (!run.hasAttach(attachment.handle)) {
         throw new TerminalAccessError("Your Shell changed. Nothing was sent.");
@@ -219,7 +223,7 @@ function createTerminalIpc(options) {
       // No native waiter: only the still-current renderer visit may retry a
       // starting PTY. This handler either hands off now or retains no command.
       if (state !== "ready") return { status: state };
-      return { status: await run.submit(attachment.handle) };
+      return { status: await run.submit(attachment.handle, isAttachmentLive) };
     },
     "lens:terminal-attach"(event, input) {
       const { sender, witness } = requireTrusted(event);

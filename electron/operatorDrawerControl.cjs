@@ -3,11 +3,9 @@ const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
 const { randomUUID } = require("node:crypto");
-const { performance } = require("node:perf_hooks");
 
 const MAX_PROTOCOL_LINE = 4096;
 const ACK_TIMEOUT_MS = 2000;
-const INPUT_SETTLE_MS = 30;
 const WRITE_CHUNK_BYTES = 4096;
 const SHELL_SCRIPT = path.join(__dirname, "operatorDrawer.zsh");
 
@@ -37,7 +35,6 @@ function createOperatorDrawerControl(plan) {
   let started = false;
   let prompt = null;
   let lastPromptId = 0;
-  let lastInputAt = 0;
   let pending = null;
   const server = net.createServer((connection) => {
     if (socket || disposed) { connection.destroy(); return; }
@@ -64,7 +61,7 @@ function createOperatorDrawerControl(plan) {
       if (socket === connection) {
         socket = null;
         prompt = null;
-        finish(pending?.settling ? "busy" : "unknown");
+        finish("unknown");
       }
     });
   });
@@ -100,11 +97,9 @@ function createOperatorDrawerControl(plan) {
         /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/u.test(cwd) ||
         Buffer.from(cwd).toString("base64") !== arg
       ) return false;
-      if (pending?.settling) finish("busy");
       started = true;
       lastPromptId = serial;
       prompt = { id, cwd };
-      lastInputAt = 0;
       return true;
     }
     if (arg !== undefined) return false;
@@ -118,7 +113,7 @@ function createOperatorDrawerControl(plan) {
       return true;
     }
     if (op === "SUBMITTED" || op === "REJECT") {
-      if (pending?.id === id && !pending.settling) {
+      if (pending?.id === id) {
         if (op === "REJECT") restorePromptIfCurrent(pending.expected, pending.activeSocket);
         finish(op === "SUBMITTED" ? "submitted" : "busy");
       }
@@ -136,7 +131,7 @@ function createOperatorDrawerControl(plan) {
     disposed = true;
     socket?.destroy();
     server.close();
-    finish(pending?.settling ? "busy" : "unknown");
+    finish("unknown");
     fs.rmSync(dir, { recursive: true, force: true });
   }
 
@@ -164,53 +159,42 @@ function createOperatorDrawerControl(plan) {
     state() { return ready() ? "ready" : (started || disposed ? "busy" : "starting"); },
     ready,
     noteInput() {
-      // Record recent PTY writes so submit() waits briefly for bytes to reach
-      // Zsh's line editor (BUFFER/PENDING) instead of permanently marking an
-      // empty prompt busy after Backspace, Ctrl+U, Ctrl+L, Esc, or VT replies.
-      if (prompt || pending?.settling) lastInputAt = performance.now();
-      if (pending?.settling) {
-        restorePromptIfCurrent(pending.expected, pending.activeSocket);
-        finish("busy");
-      }
+      // PTY write ordering is proved by the host's tracked PTY writer (userspace -> kernel)
+      // plus Zsh's zselect tty-idle check (kernel -> ZLE), so local non-submitting keys
+      // never set a sticky dirty latch and submit() never retains commands on a timer.
     },
-    submit(expected, dialect, command) {
+    submit(expected, dialect, command, canSend) {
       if (!expected || expected !== ready()) return Promise.resolve("busy");
       const activeSocket = socket;
+      if (typeof canSend === "function" && canSend() !== true) {
+        return Promise.resolve("retired");
+      }
       const id = randomUUID();
-      // Take the prompt out of ready() while this request settles / awaits ack;
-      // the editor checks prompt id and live empty BUFFER/PENDING at acceptance.
+      // Take the prompt out of ready() while awaiting Zsh's ack; REJECT restores
+      // this exact prompt if still current. No timer retains the command.
       prompt = null;
       const encoded = Buffer.from(command).toString("base64");
       const ackWindowSec = encoded.length > 8192 ? 5 : 2;
       const ackTimeoutMs = Math.max(ACK_TIMEOUT_MS, ackWindowSec * 1000);
       return new Promise((resolve) => {
-        const sendNow = () => {
-          if (!pending || pending.id !== id) return;
-          if (disposed || socket !== activeSocket || activeSocket.destroyed) {
-            finish("busy");
-            return;
-          }
-          pending.settling = false;
-          const timeout = setTimeout(() => {
-            // Never leave a timed-out request on a readable live channel.
-            close();
-          }, ackTimeoutMs);
-          timeout.unref();
-          pending.timeout = timeout;
-          const expires = Math.floor(Date.now() / 1000) + ackWindowSec;
-          const payload = Buffer.from(`RUN\t${id}\t${expected.id}\t${dialect}\t${encoded}\t${expires}\n`, "utf8");
-          writeChunked(activeSocket, payload);
-        };
-        const elapsed = lastInputAt > 0 ? Math.max(0, performance.now() - lastInputAt) : INPUT_SETTLE_MS;
-        const settleRemaining = INPUT_SETTLE_MS - elapsed;
-        if (settleRemaining > 0) {
-          const settleTimer = setTimeout(sendNow, settleRemaining);
-          settleTimer.unref();
-          pending = { id, expected, activeSocket, settling: true, resolve, timeout: settleTimer };
-        } else {
-          pending = { id, expected, activeSocket, settling: false, resolve, timeout: null };
-          sendNow();
+        if (disposed || socket !== activeSocket || activeSocket.destroyed) {
+          resolve("busy");
+          return;
         }
+        if (typeof canSend === "function" && canSend() !== true) {
+          restorePromptIfCurrent(expected, activeSocket);
+          resolve("retired");
+          return;
+        }
+        const timeout = setTimeout(() => {
+          // Never leave a timed-out request on a readable live channel.
+          close();
+        }, ackTimeoutMs);
+        timeout.unref();
+        pending = { id, expected, activeSocket, resolve, timeout };
+        const expires = Math.floor(Date.now() / 1000) + ackWindowSec;
+        const payload = Buffer.from(`RUN\t${id}\t${expected.id}\t${dialect}\t${encoded}\t${expires}\n`, "utf8");
+        writeChunked(activeSocket, payload);
       });
     },
     close,

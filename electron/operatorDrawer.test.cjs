@@ -182,6 +182,19 @@ test("T-1088: non-submitting keys, Backspace/Ctrl+U to empty, Esc in vi-mode, an
 
     const waitReady = (reason) => until(() => control.ready(), () => `${reason}: state=${control.state()} out=${JSON.stringify(output.slice(-300))}`);
     const type = (data) => { control.noteInput(); terminal.stdin.write(data); };
+    // Helper: submit once ZLE has drained our prior synthetic stdin write through script(1) into ZLE.
+    // Note: if Run arrives while bytes are still unread in the kernel PTY buffer, Zsh's zselect
+    // fails closed with REJECT and restores prompt without executing.
+    const submitWhenDrained = async (command, reason) => {
+      for (let i = 0; i < 80; i++) {
+        const current = await waitReady(reason);
+        const status = await control.submit(current, "shell", command);
+        if (status === "submitted") return status;
+        assert.equal(status, "busy");
+        await wait(10);
+      }
+      assert.fail(`${reason}: Run stayed busy after draining`);
+    };
 
     let prompt = await waitReady("initial prompt");
 
@@ -194,26 +207,25 @@ test("T-1088: non-submitting keys, Backspace/Ctrl+U to empty, Esc in vi-mode, an
 
     // 2. Clearing with Ctrl+U (no Enter!) leaves an empty prompt -> Run succeeds!
     type("\x15");
-    prompt = await waitReady("after Ctrl+U");
-    assert.equal(await control.submit(prompt, "shell", "printf 'OK-CTRL-U\\n'"), "submitted");
+    assert.equal(await submitWhenDrained("printf 'OK-CTRL-U\\n'", "after Ctrl+U"), "submitted");
     await until(() => output.includes("OK-CTRL-U\r\n"), "command after Ctrl+U did not run");
     prompt = await waitReady("after Ctrl+U command");
 
     // 3. Typing a character then Backspace back to empty (no Enter!) -> Run succeeds!
     type("a\x7f");
-    assert.equal(await control.submit(prompt, "shell", "printf 'OK-BACKSPACE\\n'"), "submitted");
+    assert.equal(await submitWhenDrained("printf 'OK-BACKSPACE\\n'", "after a+Backspace"), "submitted");
     await until(() => output.includes("OK-BACKSPACE\r\n"), "command after a+Backspace did not run");
     prompt = await waitReady("after Backspace command");
 
     // 4. Ctrl+L (clear screen) on empty prompt -> Run succeeds!
     type("\x0c");
-    assert.equal(await control.submit(prompt, "shell", "printf 'OK-CTRL-L\\n'"), "submitted");
+    assert.equal(await submitWhenDrained("printf 'OK-CTRL-L\\n'", "after Ctrl+L"), "submitted");
     await until(() => output.includes("OK-CTRL-L\r\n"), "command after Ctrl+L did not run");
     prompt = await waitReady("after Ctrl+L command");
 
     // 5. Esc into vi command mode (vicmd) on empty prompt -> Run succeeds!
     type("\x1b");
-    assert.equal(await control.submit(prompt, "shell", "printf 'OK-VI-ESC\\n'"), "submitted");
+    assert.equal(await submitWhenDrained("printf 'OK-VI-ESC\\n'", "after Esc"), "submitted");
     await until(() => output.includes("OK-VI-ESC\r\n"), "command after Esc in vi-mode did not run");
     prompt = await waitReady("after Esc command");
 

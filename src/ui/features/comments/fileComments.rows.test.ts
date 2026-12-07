@@ -56,8 +56,9 @@ describe("threads on table rows", () => {
     expect(threadInBlock(thread(3, 7), range, BLOCKS)).toBe(false);
   });
 
-  it("a comment left on the delimiter line (its row went away) is the table's", () => {
-    expect(homes(thread(4, 4, "drifted"))).toEqual([TABLE]);
+  it("a comment left on the delimiter line is the table's when placed, and unplaced when drifted", () => {
+    expect(homes(thread(4, 4, "placed"))).toEqual([TABLE]);
+    expect(homes(thread(4, 4, "drifted"))).toEqual([]);
   });
 
   it("other sections are unchanged", () => {

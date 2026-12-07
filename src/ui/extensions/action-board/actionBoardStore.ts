@@ -593,6 +593,31 @@ export async function updateActionBoardItem(
 }
 
 /**
+ * Sanctioned ticket-lifecycle writer routed through `updateActionBoardItem` so
+ * both board seats and outside-board seats (such as ticket peeks) update the
+ * shared Action Board cache instead of calling `actionItems.update` directly.
+ */
+export function useActionBoardTicketUpdater():
+  | ((
+      id: string,
+      patch: Partial<PersistedActionItem>,
+      options: { expectedProjectId?: string; expectedUpdatedAt?: number; updateNote?: string },
+      intent?: { visit: number },
+    ) => Promise<PersistedActionItem>)
+  | undefined {
+  const runtime = useLensRuntimeOptional();
+  const canUpdate = typeof runtime?.actionItems?.update === "function";
+  return useMemo(
+    () =>
+      canUpdate
+        ? (id, patch, options, intent) =>
+            updateActionBoardItem(id, patch, intent ? gestureVisit(intent) : undefined, options)
+        : undefined,
+    [canUpdate],
+  );
+}
+
+/**
  * Create one item through the store's create door of `owner` (by default the
  * current one) and cache what it answered (its served status, its alias). A
  * refusal (an unknown column, an existing id) rejects with the store's error

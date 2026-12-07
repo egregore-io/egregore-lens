@@ -414,7 +414,7 @@ describe("selector contract vs the real UI affordances (Paul m_fe1f6dee)", () =>
     const railSection = await read("../../plugins/lens.nexus/ui/components/RailSection.tsx");
     expect(railSection).toContain('aria-label="New channel"');
     const msg = await read("../../plugins/lens.nexus/ui/channelMessage.tsx");
-    expect(msg).toContain('aria-label="Reply in thread"');
+    expect(msg).toContain('aria-label="Reply to message"');
     const css = await read("../../plugins/lens.nexus/ui/nexus.css");
     expect(css).toMatch(/\.nxw-row:hover \.nxw-actions/);
     const composer = await read("../../src/ui/features/chat/composer/ComposerInput.tsx");
@@ -464,12 +464,12 @@ describe("selector contract vs the real UI affordances (Paul m_fe1f6dee)", () =>
     expect(src).toContain('[data-testid="nexus-rail"]');
   });
 
-  it("LP5 hovers the row to reveal the actions bar, then clicks Reply in thread by aria-label", async () => {
+  it("LP5 hovers the row to reveal the actions bar, then clicks Reply to message by aria-label", async () => {
     const src = await read("./live-drivers.mjs");
     // The Reply control paints "↩" — its textContent never contains "Reply",
     // and .nxw-actions is display:none until .nxw-row:hover.
     expect(src).not.toMatch(/rectByText\(\s*"button",\s*"Reply"/);
-    expect(src).toContain('button[aria-label="Reply in thread"]');
+    expect(src).toContain('button[aria-label="Reply to message"]');
     expect(src).toMatch(/\.hover\(/);
     const cdp = await read("./cdp.mjs");
     expect(cdp).toContain('"mouseMoved"');

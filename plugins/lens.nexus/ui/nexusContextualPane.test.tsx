@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PaneContributionRenderProps } from "@/ui/workbench/protocol";
+import { createDefaultLayout, openSurface } from "@/ui/workbench/protocol";
 import {
   clearPanePickerContributionsForTest,
   registerPanePickerContribution,
@@ -10,7 +11,17 @@ import { registerNativePanePickerContributions } from "@/ui/workbench/surfaces/n
 import { NewPanePicker } from "@/ui/workbench/surfaces/NewPanePicker";
 
 const convertSurface = vi.fn();
-vi.mock("@/stores/workbench/layout", () => ({ useLayoutPort: () => ({ convertSurface }) }));
+function pickerLayout() {
+  let next = 0;
+  const ids = (prefix: string) => `${prefix}-${++next}`;
+  return openSurface(createDefaultLayout(ids), {
+    kind: "picker",
+    surfaceId: "surface-picker",
+    regionAffinity: "right",
+  }, ids).state;
+}
+let layoutState = pickerLayout();
+vi.mock("@/stores/workbench/layout", () => ({ useLayoutPort: () => ({ state: layoutState, convertSurface }) }));
 
 // NewPanePicker now rides the L2 nav door for main-affinity terminal picks
 // (terminal-pty phase 4); this picker-in-isolation test provides the hook the
@@ -53,6 +64,7 @@ describe("Nexus chooser pane — New Pane acceptance", () => {
     registerPanePickerContribution(NEXUS_CHOOSER);
     convertSurface.mockReset();
     navigationTo.mockReset();
+    layoutState = pickerLayout();
   });
   afterEach(cleanup);
 

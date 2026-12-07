@@ -159,8 +159,9 @@ describe("Action Board store cache-write failures", () => {
     write.mockRestore();
 
     expect(failure).toBeUndefined();
-    expect(returned).toEqual(backend.table.get("t2"));
+    expect(returned).toMatchObject(backend.table.get("t2")!);
     expect(returned?.status).toBe("blocked");
+    expect(returned?.updateCount).toBe(1);
 
     await act(async () => {
       await refreshActionBoardItems();

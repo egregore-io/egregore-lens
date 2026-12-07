@@ -15,6 +15,9 @@ import { EMPTY_DRAFT } from "@/ui/extensions/action-board/actionBoardModel";
 import { createActionBoardProjectIntegration } from "@/ui/extensions/action-board/ActionBoardProjectIntegration";
 import { globalActionBoardSelection, resetProjectTabBoardScopesForTest } from "@/ui/extensions/action-board/actionBoardStore";
 import { ActionBoardDetailSurface, ActionBoardProjectView } from "@/ui/extensions/action-board/ActionBoardSurface";
+import { registerTicketPopupOverlay } from "@/ui/extensions/action-board/ActionBoardTicketPopup";
+import { resetTicketOpenForTest } from "@/ui/extensions/action-board/actionBoardTicketOpen";
+import { OverlayHost } from "@/ui/workbench/overlays/OverlayHost";
 import { ProjectIntegrationBento } from "@/ui/extensions/projects-dashboard/ProjectIntegrationBento";
 import { installLensRuntime } from "../LensRuntimeProvider";
 import { createTestRuntime } from "../implementations/testRuntime";
@@ -39,7 +42,7 @@ const TITLE = "Hooks redesign: write events down first; observers read from the 
 
 function Bridge({ children }: { children?: ReactNode }) {
   useGlobalAguiBridge();
-  return <>{children}</>;
+  return <>{children}<OverlayHost /></>;
 }
 
 function item(id: string, patch: Partial<PersistedActionItem> = {}): PersistedActionItem {
@@ -72,6 +75,8 @@ beforeEach(() => {
   window.localStorage.clear();
   window.localStorage.setItem(PANEL_VIEW, "list");
   resetProjectTabBoardScopesForTest();
+  resetTicketOpenForTest();
+  registerTicketPopupOverlay();
   backend.install();
   openTask.mockClear();
   taskTabs = false;
@@ -94,6 +99,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   cleanup();
+  resetTicketOpenForTest();
   await flush();
   delete window.lensElectron;
   vi.restoreAllMocks();
@@ -610,7 +616,6 @@ describe("the same card on every surface", () => {
 describe("the card as designed (task card mock-ups, 2026-11-25)", () => {
   it("draws an empty discussion as one reply row: field, recipient and send on one line, no heading", async () => {
     const region = await openInPanel("Only a title");
-    fireEvent.click(within(region).getByRole("button", { name: "Ask" }));
     const comments = within(region).getByRole("region", { name: "Task comments" });
     // No visible heading: only the spoken one (where focus returns on recovery).
     expect(comments.querySelector(".lens-comments-card-head")).toBeNull();

@@ -214,6 +214,7 @@ describe("NexusContextPane chat chooser", () => {
     expect(invoke).toHaveBeenCalledWith("agent_launch", {
       kind: "claude",
       name: "ada",
+      initialPrompt: "Load skills: lens-projects, nexus-bus, lens-commands",
     });
     expect(refresh).toHaveBeenCalled();
     expect(updateParams).not.toHaveBeenCalled();

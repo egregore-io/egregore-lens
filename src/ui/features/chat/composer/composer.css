@@ -1114,8 +1114,7 @@
   }
 
   .lens-composer-usage-fill[data-level="warn"] {
-    /* lens-style-allow: amber-400 = usage warning color, no token yet */
-    background: #fbbf24;
+    background: var(--lens-warning);
   }
 
   .lens-composer-usage-fill[data-level="danger"] {

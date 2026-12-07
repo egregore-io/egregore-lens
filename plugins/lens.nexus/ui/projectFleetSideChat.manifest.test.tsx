@@ -39,6 +39,8 @@ import { buildSurfaceContractFromInstance } from "@/ui/workbench/contracts";
 import { renderSurfaceViaPane } from "@/ui/workbench/surfaces/surfacePaneBridge";
 import { CliProxySurface } from "@/ui/extensions/projects-dashboard/usage/CliProxyPage";
 import { ActionBoardSurface } from "@/ui/extensions/action-board/ActionBoardSurface";
+import { ActionBoardRail } from "@/ui/extensions/action-board/ActionBoardRail";
+import { railFocusedSurface } from "@/ui/features/projects/rail/useProjectsRailModel";
 import { Owner } from "@/ui/extensions/action-board/ActionBoardList";
 import { normalizeActionItem } from "@/ui/extensions/action-board/actionBoardModel";
 import { ProjectActivityPanel } from "@/ui/extensions/projects-dashboard/ProjectActivityPanel";
@@ -911,11 +913,18 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
     }
   });
 
-  it("T-599: moving Action Board to the right rail keeps the rail open and in-pane project selection clears prior track params", async () => {
+  it("T-599: moving Action Board to the right rail keeps the rail open and project selection clears prior track params", async () => {
     registerDashboard();
+    const actionBoardExtension = {
+      id: "lens.action-board",
+      name: "Action Board",
+      description: "d",
+      status: "installed" as const,
+      Icon,
+    };
     dashboards.push(
       registerBundledExtension(
-        { id: "lens.action-board", name: "Action Board", description: "d", status: "installed", Icon },
+        actionBoardExtension,
         (host) => {
           host.surfaces.register({
             id: "action-board",
@@ -931,41 +940,82 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
         { source: "manifest" },
       ),
     );
-    listProjects.mockResolvedValue({
-      projects: [
-        {
-          id: "p-alpha",
-          name: "Alpha",
-          description: "Alpha project",
-          color: "#4f8ef7",
-          status: "active",
-          created_at: 1,
-          updated_at: 1,
-          session_count: 0,
-        },
-      ],
-    });
+    const projectsFixture = [
+      {
+        id: "p-alpha",
+        name: "Alpha",
+        description: "Alpha project",
+        color: "#4f8ef7",
+        status: "active",
+        created_at: 1,
+        updated_at: 1,
+        session_count: 0,
+      },
+      {
+        id: "p-beta",
+        name: "Beta",
+        description: "Beta project",
+        color: "#22c55e",
+        status: "active",
+        created_at: 2,
+        updated_at: 2,
+        session_count: 0,
+      },
+    ];
+    listProjects.mockResolvedValue({ projects: projectsFixture });
     vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
     function MountedLayout() {
       const layout = useLayoutPort();
+      const railContract = {
+        capabilities: {
+          project: {
+            available: true as const,
+            projects: projectsFixture.map((project) => ({
+              id: project.id,
+              name: project.name,
+              color: project.color,
+              icon: null,
+            })),
+            addProjectFolder: () => {},
+            createProject: () => {},
+            newChatInProject: () => {},
+          },
+        },
+      };
+      const railFocus = railFocusedSurface(layout.state);
+      const showActionBoardRail =
+        railFocus?.kind === "extension" &&
+        railFocus.extensionId === "lens.action-board";
       return (
-        <TiledLayout
-          port={layout}
-          renderSurface={(surface, ctx) => {
-            const active = layout.state.activeSurfaceId === surface.id;
-            return renderSurfaceViaPane(
-              surface,
-              active,
-              buildSurfaceContractFromInstance({
+        <>
+          {showActionBoardRail ? (
+            <div data-testid="action-board-rail">
+              <ActionBoardRail
+                activePane={undefined as never}
+                contribution={{ id: "action-board-rail" } as never}
+                contract={railContract as never}
+                extension={actionBoardExtension as never}
+              />
+            </div>
+          ) : null}
+          <TiledLayout
+            port={layout}
+            renderSurface={(surface, ctx) => {
+              const active = layout.state.activeSurfaceId === surface.id;
+              return renderSurfaceViaPane(
                 surface,
                 active,
-                regionId: ctx.regionId,
-                frame: ctx.frame,
-                layoutActions: layout,
-              }),
-            );
-          }}
-        />
+                buildSurfaceContractFromInstance({
+                  surface,
+                  active,
+                  regionId: ctx.regionId,
+                  frame: ctx.frame,
+                  layoutActions: layout,
+                }),
+              );
+            }}
+          />
+        </>
       );
     }
 
@@ -977,7 +1027,7 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
           kind: "extension-surface",
           extensionId: "lens.action-board",
           extensionSurfaceId: "action-board",
-          params: { filter: "all", project: "", projectId: "", q: "", track: "overview", view: "projects" },
+          params: { filter: "all", project: "Beta", projectId: "p-beta", q: "", track: "overview", view: "list" },
         });
       });
       const boardId = current().layout.state.regions.main.activeSurfaceId;
@@ -995,17 +1045,52 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
       expect(current().layout.state.regions.right.mode).toBe("open");
       expect(current().layout.state.regions.right.activeSurfaceId).toBe(boardId);
       expect(surfaceIdsInTree(current().layout.state.regions.right.tree)).toContain(boardId);
+      // Real layout check (useProjectsRailModel.railFocusedSurface): a docked right-rail board
+      // never takes over the left rail, and C-094 intentionally retired in-pane project switching.
+      expect(screen.queryByTestId("action-board-rail")).toBeNull();
 
-      // Switching projects inside the docked right-rail Action Board stays in the rail and clears stale track params.
+      // In-pane updates inside the docked right-rail Action Board stay in the rail without pulling main away.
       const rightRegion = document.querySelector('[data-region="right"]') as HTMLElement;
       expect(rightRegion).toBeTruthy();
-      const openAlpha = await within(rightRegion).findByRole("button", { name: "Open project Alpha" });
-      fireEvent.click(openAlpha);
+      const allTasksTab = await within(rightRegion).findByRole("tab", { name: "All tasks" });
+      fireEvent.click(allTasksTab);
 
       expect(current().layout.state.regions.main.activeSurfaceId).toBe(dashboardId);
       expect(current().layout.state.regions.right.mode).toBe("open");
       expect(current().layout.state.regions.right.activeSurfaceId).toBe(boardId);
       expect(current().layout.state.surfaces[boardId!]?.regionAffinity).toBe("right");
+      expect(current().layout.state.surfaces[boardId!]?.params).toMatchObject({
+        filter: "all",
+        project: "Beta",
+        projectId: "p-beta",
+        q: "",
+        track: "all",
+        view: "list",
+      });
+
+      // Back restores Action Board to center with its recorded history params and zero rail duplicates.
+      await act(async () => {
+        current().navigation.back();
+      });
+      expect(current().layout.state.regions.main.activeSurfaceId).toBe(boardId);
+      expect(current().layout.state.surfaces[boardId!]?.regionAffinity).toBe("main");
+      expect(current().layout.state.surfaces[boardId!]?.params).toMatchObject({
+        project: "Beta",
+        projectId: "p-beta",
+        track: "overview",
+        view: "list",
+      });
+      expect(surfaceIdsInTree(current().layout.state.regions.right.tree)).not.toContain(boardId);
+
+      // Separately, with Action Board in main (the real layout where railFocusedSurface shows
+      // ActionBoardRail), switching projects via ActionBoardRail clears stale track params
+      // (params.track === undefined) and Back restores Beta with track="overview".
+      const rail = screen.getByTestId("action-board-rail");
+      fireEvent.click(within(rail).getByRole("button", { name: "Alpha" }));
+
+      expect(current().layout.state.regions.main.activeSurfaceId).toBe(boardId);
+      expect(current().layout.state.surfaces[boardId!]?.regionAffinity).toBe("main");
+      expect(surfaceIdsInTree(current().layout.state.regions.right.tree)).not.toContain(boardId);
       expect(current().layout.state.surfaces[boardId!]?.params).toMatchObject({
         filter: "all",
         project: "Alpha",
@@ -1015,15 +1100,16 @@ describe("Fleet pick with the real Nexus provider and the real host adapter", ()
       });
       expect(current().layout.state.surfaces[boardId!]?.params?.track).toBeUndefined();
 
-      // Back restores Action Board to center with its recorded history params and zero rail duplicates.
       await act(async () => {
         current().navigation.back();
       });
       expect(current().layout.state.regions.main.activeSurfaceId).toBe(boardId);
       expect(current().layout.state.surfaces[boardId!]?.regionAffinity).toBe("main");
       expect(current().layout.state.surfaces[boardId!]?.params).toMatchObject({
+        project: "Beta",
+        projectId: "p-beta",
         track: "overview",
-        view: "projects",
+        view: "list",
       });
       expect(surfaceIdsInTree(current().layout.state.regions.right.tree)).not.toContain(boardId);
     } finally {

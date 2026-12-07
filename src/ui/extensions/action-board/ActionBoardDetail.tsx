@@ -26,6 +26,7 @@ import {
   ProjectReferenceScope,
 } from "@/ui/extensions/host";
 import { ActionBoardDiscussion, ActionBoardUpdates } from "./ActionBoardUpdates";
+import { useActionBoardTicketUpdater } from "./actionBoardStore";
 import { ConfirmDialog, TabStrip } from "@/ui/design/patterns";
 import type { ActionTrack } from "@/runtime/types/projects";
 import {
@@ -299,10 +300,11 @@ export function ActionDetail({
         completedAt: selected.completedAt,
       }
     : null;
+  const defaultLifecycleUpdate = useActionBoardTicketUpdater();
   const closeAction = useTicketCloseAction({
     ticket: storedTicket,
     delivery: commentDelivery,
-    performUpdate: onLifecycleUpdate,
+    performUpdate: onLifecycleUpdate ?? defaultLifecycleUpdate,
   });
   const [closePanelOpen, setClosePanelOpen] = useState(false);
   const closeTriggerRef = useRef<HTMLButtonElement>(null);

@@ -8,19 +8,7 @@
     --scrollbar-thumb-active-border: var(--lens-scrollbar-thumb-active-border);
     --lens-scrollbar-gutter: 12px;
 
-    /* Typography source of truth. Appearance writes --lens-font-*;
-       app/Tailwind aliases read these tokens. */
-    --lens-font-ui:
-      "Google Sans Flex", "Google Sans Text", "Google Sans", Inter,
-      -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
-    --lens-font-chat:
-      "Google Sans Flex", "Google Sans Text", "Google Sans", Inter,
-      -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
-    --lens-font-code:
-      "SFMono-Medium", "JetBrains Mono", Menlo, Monaco, Consolas, monospace;
-    --lens-font-ui-size: 17px;
-    --lens-font-chat-size: 17px;
-    --lens-font-code-size: 15px;
+    /* Font family & size defaults live in src/ui/design/foundations/typography.css. */
     --lens-chat-max-width: 56rem;
     --lens-chat-bar-max-width: 48rem;
     --lens-header-height: clamp(

@@ -344,11 +344,11 @@ describe("FloatingChatWindow with real useEgregoreSessionChatPane", () => {
       }
     });
 
-    // Typing a draft switches ComposerInput's button to disabled busy Send, while AuxiliaryChatBar keeps Stop usable.
+    // Typing a draft keeps Stop beside the disabled busy Send in ComposerInput as well as in AuxiliaryChatBar.
     const textarea = screen.getByPlaceholderText("Send to this session");
     fireEvent.change(textarea, { target: { value: "follow up note" } });
     const remainingStopButtons = screen.getAllByRole("button", { name: "Stop" });
-    expect(remainingStopButtons).toHaveLength(1);
+    expect(remainingStopButtons).toHaveLength(2);
 
     // A rejected stop from AuxiliaryChatBar must report the error rather than failing silently.
     const stopError = new Error("stop transport down");
@@ -399,10 +399,11 @@ describe("FloatingChatWindow with real useEgregoreSessionChatPane", () => {
     expect(mockState.runtime.chat.sendMessage).not.toHaveBeenCalled();
     expect(textarea.value).toBe("draft while busy");
 
-    // Working row and Stop remain intact and functional.
+    // Working row and Stop remain intact and functional (both AuxiliaryChatBar and ComposerInput keep Stop).
     expect(screen.getByText(/Working for /)).toBeTruthy();
-    const stopButton = screen.getByRole("button", { name: "Stop" });
-    fireEvent.click(stopButton);
+    const stopButtons = screen.getAllByRole("button", { name: "Stop" });
+    expect(stopButtons).toHaveLength(2);
+    fireEvent.click(stopButtons[0]!);
     expect(mockState.runtime.chat.stopSend).toHaveBeenCalledTimes(1);
     expect(mockState.runtime.chat.stopSend).toHaveBeenCalledWith(TARGET.id);
   });

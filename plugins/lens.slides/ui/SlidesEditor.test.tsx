@@ -8,6 +8,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import type { ComponentType } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WorkspaceFileReadResult } from "@/lib/types";
 import type {
@@ -37,6 +38,7 @@ import { bundledManifestSource, loadManifests } from "@/plugin/loadManifests";
 import { resetSurfaceHeadersForTest } from "@/ui/workbench/frame/surfaceHeader";
 import { unregisterExtension } from "@/stores/extensions/extensionHost";
 import { SlidesEditor } from "./SlidesEditor";
+import slidesPlugin from "./index";
 import { clearSlidesViewStateCacheForTest } from "./viewStateCache";
 import type {
   SlideElement,
@@ -2538,5 +2540,138 @@ describe("T-519 Bob hold controls — stage failure retention & export completen
     expect(outcome.errors?.[0]).toMatch(/still loading or failed to inspect/i);
     expect(backend.calls.filter((c) => c.verb === "validate")).toHaveLength(0);
     view.unmount();
+  });
+
+  it("real plugin activation preserves non-error PDF/image feedback locally while routing errors to ctx.fail", async () => {
+    clearSlidesViewStateCacheForTest();
+    const backend = createFakeSlidesBackend();
+    const deck = makeDeckFile("/tmp/project/activated-feedback.pptx");
+    const fail = vi.fn();
+    let BoundEditor: ComponentType<SeatedFileEditorProps> | null = null;
+    slidesPlugin.activate({
+      backend: { invoke: backend.invoke },
+      fail,
+      fileEditors: {
+        bind: (id: string, renderComp: ComponentType<SeatedFileEditorProps>) => {
+          if (id === "slides") BoundEditor = renderComp;
+        },
+      },
+    } as never);
+    expect(BoundEditor).toBeTruthy();
+
+    let exportPdf: (() => void | Promise<void>) | null = null;
+    const prevElectron = window.lensElectron;
+    delete window.lensElectron;
+    const binarySession: BinaryEditSession = {
+      grantId: "g-activated-feedback",
+      stagedPath: "/tmp/staged/activated-feedback.pptx",
+      sha256: "abc123",
+      sizeBytes: deck.size_bytes,
+    };
+
+    try {
+      const Editor = BoundEditor!;
+      const baseProps: SeatedFileEditorProps = {
+        file: deck,
+        cwd: "/tmp/project",
+        visitId: "visit-activated-feedback",
+        mode: "edit",
+        binarySession,
+        dirty: false,
+        saving: false,
+        onDirtyChange: vi.fn(),
+        onValidationErrorChange: vi.fn(),
+        onEditCapabilityChange: vi.fn(),
+        onStatusChange: vi.fn(),
+        registerBeforeSaveValidate: vi.fn(),
+        registerDiscardHandler: vi.fn(),
+        registerExportPdfHandler: (fn) => {
+          exportPdf = fn;
+        },
+        onOpenDefault: vi.fn(),
+        onRequestModeChange: vi.fn(),
+      };
+
+      const view = render(<Editor {...baseProps} />);
+      await screen.findByTestId("slides-canvas");
+      await waitFor(() => expect(exportPdf).toBeTypeOf("function"));
+
+      // 1. Desktop-unavailable Export PDF surfaces info notice locally without calling ctx.fail.
+      await act(async () => {
+        await exportPdf!();
+      });
+      const pdfUnavailable = await screen.findByTestId("slides-notice-banner");
+      expect(pdfUnavailable.getAttribute("data-notice-kind")).toBe("info");
+      expect(pdfUnavailable.textContent).toContain("Export PDF is available in the Lens desktop app.");
+      expect(fail).not.toHaveBeenCalled();
+
+      // 2. Successful PDF export surfaces success + output path locally without calling ctx.fail.
+      window.lensElectron = {
+        exportSlidesPdf: vi.fn(async () => ({ saved: true, path: "/tmp/q4-deck.pdf" })),
+      } as never;
+      await act(async () => {
+        await exportPdf!();
+      });
+      const pdfSuccess = await screen.findByTestId("slides-notice-banner");
+      expect(pdfSuccess.getAttribute("data-notice-kind")).toBe("success");
+      expect(pdfSuccess.textContent).toContain("Exported PDF to /tmp/q4-deck.pdf");
+      expect(fail).not.toHaveBeenCalled();
+
+      // 3. Desktop-unavailable Image picker surfaces info notice locally without calling ctx.fail.
+      const insertImageBtn = screen.getByRole("button", { name: /Image/i });
+      fireEvent.click(insertImageBtn);
+      const imageUnavailable = await screen.findByTestId("slides-notice-banner");
+      expect(imageUnavailable.getAttribute("data-notice-kind")).toBe("info");
+      expect(imageUnavailable.textContent).toContain("Image picker is available in the Lens desktop app.");
+      expect(fail).not.toHaveBeenCalled();
+
+      // 4. Real Export PDF failure routes through ctx.fail.
+      const diskErr = new Error("disk full");
+      window.lensElectron = {
+        exportSlidesPdf: vi.fn(async () => {
+          throw diskErr;
+        }),
+      } as never;
+      await act(async () => {
+        await exportPdf!();
+      });
+      expect(fail).toHaveBeenCalledWith("export_pdf", diskErr);
+
+      // 5. Delayed Export PDF response from deck A NEVER surfaces a stale notice on deck B.
+      let resolveDelayedExport!: (val: { saved: true; path: string }) => void;
+      const delayedExport = new Promise<{ saved: true; path: string }>((resolve) => {
+        resolveDelayedExport = resolve;
+      });
+      const delayedExportSpy = vi.fn(() => delayedExport);
+      window.lensElectron = {
+        exportSlidesPdf: delayedExportSpy,
+      } as never;
+      let exportPromise!: Promise<void>;
+      act(() => {
+        exportPromise = Promise.resolve(exportPdf!());
+      });
+      await waitFor(() => expect(delayedExportSpy).toHaveBeenCalledTimes(1));
+      const deckB = {
+        ...deck,
+        name: "deck-b.pptx",
+        path: "/tmp/project/deck-b.pptx",
+      };
+      const sessionB = {
+        ...binarySession,
+        grantId: "grant-deck-b",
+        stagedPath: "/tmp/stage/deck-b.pptx",
+      };
+      view.rerender(<Editor {...baseProps} file={deckB} visitId="visit-deck-b" binarySession={sessionB} />);
+      await waitFor(() => expect(screen.queryByTestId("slides-notice-banner")).toBeNull());
+      await act(async () => {
+        resolveDelayedExport({ saved: true, path: "/tmp/deck-a-late.pdf" });
+        await exportPromise;
+      });
+      expect(screen.queryByTestId("slides-notice-banner")).toBeNull();
+
+      view.unmount();
+    } finally {
+      window.lensElectron = prevElectron;
+    }
   });
 });

@@ -3,9 +3,11 @@ const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
 const { randomUUID } = require("node:crypto");
+const { performance } = require("node:perf_hooks");
 
 const MAX_PROTOCOL_LINE = 4096;
 const ACK_TIMEOUT_MS = 2000;
+const INPUT_SETTLE_MS = 30;
 const WRITE_CHUNK_BYTES = 4096;
 const SHELL_SCRIPT = path.join(__dirname, "operatorDrawer.zsh");
 
@@ -35,7 +37,7 @@ function createOperatorDrawerControl(plan) {
   let started = false;
   let prompt = null;
   let lastPromptId = 0;
-  let dirty = false;
+  let lastInputAt = 0;
   let pending = null;
   const server = net.createServer((connection) => {
     if (socket || disposed) { connection.destroy(); return; }
@@ -62,7 +64,7 @@ function createOperatorDrawerControl(plan) {
       if (socket === connection) {
         socket = null;
         prompt = null;
-        finish("unknown");
+        finish(pending?.settling ? "busy" : "unknown");
       }
     });
   });
@@ -71,8 +73,19 @@ function createOperatorDrawerControl(plan) {
     if (!pending) return;
     const { resolve, timeout } = pending;
     pending = null;
-    clearTimeout(timeout);
+    if (timeout) clearTimeout(timeout);
     resolve(status);
+  }
+
+  function restorePromptIfCurrent(expected, activeSocket) {
+    if (
+      !disposed &&
+      socket === activeSocket &&
+      !activeSocket.destroyed &&
+      Number(expected.id) === lastPromptId
+    ) {
+      prompt = expected;
+    }
   }
 
   function acceptFrame(line) {
@@ -87,10 +100,11 @@ function createOperatorDrawerControl(plan) {
         /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/u.test(cwd) ||
         Buffer.from(cwd).toString("base64") !== arg
       ) return false;
+      if (pending?.settling) finish("busy");
       started = true;
       lastPromptId = serial;
       prompt = { id, cwd };
-      dirty = false;
+      lastInputAt = 0;
       return true;
     }
     if (arg !== undefined) return false;
@@ -104,14 +118,17 @@ function createOperatorDrawerControl(plan) {
       return true;
     }
     if (op === "SUBMITTED" || op === "REJECT") {
-      if (pending?.id === id) finish(op === "SUBMITTED" ? "submitted" : "busy");
+      if (pending?.id === id && !pending.settling) {
+        if (op === "REJECT") restorePromptIfCurrent(pending.expected, pending.activeSocket);
+        finish(op === "SUBMITTED" ? "submitted" : "busy");
+      }
       return true;
     }
     return false;
   }
 
   function ready() {
-    return socket && !socket.destroyed && !dirty && !pending ? prompt : null;
+    return socket && !socket.destroyed && !pending ? prompt : null;
   }
 
   function close() {
@@ -119,7 +136,7 @@ function createOperatorDrawerControl(plan) {
     disposed = true;
     socket?.destroy();
     server.close();
-    finish("unknown");
+    finish(pending?.settling ? "busy" : "unknown");
     fs.rmSync(dir, { recursive: true, force: true });
   }
 
@@ -147,29 +164,53 @@ function createOperatorDrawerControl(plan) {
     state() { return ready() ? "ready" : (started || disposed ? "busy" : "starting"); },
     ready,
     noteInput() {
-      // A renderer input already in flight might not be reflected in
-      // the editor buffer yet. Don't accept Run at that prompt.
-      if (prompt && !pending) dirty = true;
+      // Record recent PTY writes so submit() waits briefly for bytes to reach
+      // Zsh's line editor (BUFFER/PENDING) instead of permanently marking an
+      // empty prompt busy after Backspace, Ctrl+U, Ctrl+L, Esc, or VT replies.
+      if (prompt || pending?.settling) lastInputAt = performance.now();
+      if (pending?.settling) {
+        restorePromptIfCurrent(pending.expected, pending.activeSocket);
+        finish("busy");
+      }
     },
     submit(expected, dialect, command) {
       if (!expected || expected !== ready()) return Promise.resolve("busy");
+      const activeSocket = socket;
       const id = randomUUID();
-      // Invalidate locally before publishing; the editor also checks both
-      // prompt id and empty buffer at its own point of acceptance.
+      // Take the prompt out of ready() while this request settles / awaits ack;
+      // the editor checks prompt id and live empty BUFFER/PENDING at acceptance.
       prompt = null;
       const encoded = Buffer.from(command).toString("base64");
       const ackWindowSec = encoded.length > 8192 ? 5 : 2;
       const ackTimeoutMs = Math.max(ACK_TIMEOUT_MS, ackWindowSec * 1000);
       return new Promise((resolve) => {
-        const timeout = setTimeout(() => {
-          // Never leave a timed-out request on a readable live channel.
-          close();
-        }, ackTimeoutMs);
-        timeout.unref();
-        pending = { id, resolve, timeout };
-        const expires = Math.floor(Date.now() / 1000) + ackWindowSec;
-        const payload = Buffer.from(`RUN\t${id}\t${expected.id}\t${dialect}\t${encoded}\t${expires}\n`, "utf8");
-        writeChunked(socket, payload);
+        const sendNow = () => {
+          if (!pending || pending.id !== id) return;
+          if (disposed || socket !== activeSocket || activeSocket.destroyed) {
+            finish("busy");
+            return;
+          }
+          pending.settling = false;
+          const timeout = setTimeout(() => {
+            // Never leave a timed-out request on a readable live channel.
+            close();
+          }, ackTimeoutMs);
+          timeout.unref();
+          pending.timeout = timeout;
+          const expires = Math.floor(Date.now() / 1000) + ackWindowSec;
+          const payload = Buffer.from(`RUN\t${id}\t${expected.id}\t${dialect}\t${encoded}\t${expires}\n`, "utf8");
+          writeChunked(activeSocket, payload);
+        };
+        const elapsed = lastInputAt > 0 ? Math.max(0, performance.now() - lastInputAt) : INPUT_SETTLE_MS;
+        const settleRemaining = INPUT_SETTLE_MS - elapsed;
+        if (settleRemaining > 0) {
+          const settleTimer = setTimeout(sendNow, settleRemaining);
+          settleTimer.unref();
+          pending = { id, expected, activeSocket, settling: true, resolve, timeout: settleTimer };
+        } else {
+          pending = { id, expected, activeSocket, settling: false, resolve, timeout: null };
+          sendNow();
+        }
       });
     },
     close,

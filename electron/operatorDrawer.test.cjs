@@ -145,3 +145,96 @@ test("Zsh drawer runs only in a fresh empty top-level editor and keeps one live 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("T-1088: non-submitting keys, Backspace/Ctrl+U to empty, Esc in vi-mode, and REJECT recovery do not leave an idle Shell stuck busy", {
+  skip: ![zsh, script, "/usr/bin/base64"].every((file) => fs.existsSync(file)),
+  timeout: 12_000,
+}, async () => {
+  const { createOperatorDrawerControl } = require("./operatorDrawerControl.cjs");
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "lens-t1088-")));
+  fs.writeFileSync(path.join(home, ".zshrc"), [
+    "PROMPT='t1088$ '",
+    "HISTFILE=/dev/null",
+    "bindkey -v",
+  ].join("\n"));
+  const control = createOperatorDrawerControl({
+    env: {
+      HOME: home,
+      USER: "test",
+      LOGNAME: "test",
+      SHELL: zsh,
+      TERM: "xterm-256color",
+      PATH: "/usr/bin:/bin",
+      LANG: "C.UTF-8",
+    },
+  });
+  let terminal;
+  let output = "";
+  try {
+    // Use SHELL=/bin/sh only for script(1)'s wrapper so ZDOTDIR reaches the inner zsh directly.
+    terminal = childProcess.spawn(script, ["-q", "-f", "-e", "-c", shQuote(zsh) + " -i", "/dev/null"], {
+      cwd: home,
+      env: { ...control.env, SHELL: "/bin/sh" },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    terminal.stdout.on("data", (chunk) => { output += chunk; });
+    terminal.stderr.on("data", (chunk) => { output += chunk; });
+
+    const waitReady = (reason) => until(() => control.ready(), () => `${reason}: state=${control.state()} out=${JSON.stringify(output.slice(-300))}`);
+    const type = (data) => { control.noteInput(); terminal.stdin.write(data); };
+
+    let prompt = await waitReady("initial prompt");
+
+    // 1. Real unfinished local input MUST still refuse as busy (zero execution),
+    //    and MUST restore prompt so clearing the line recovers without Enter.
+    type("unfinished_cmd");
+    await until(() => output.includes("unfinished_cmd"), "unfinished input did not echo");
+    assert.equal(await control.submit(prompt, "shell", "printf 'UNEXPECTED_DIRTY\\n'"), "busy");
+    assert.equal(control.state(), "ready");
+
+    // 2. Clearing with Ctrl+U (no Enter!) leaves an empty prompt -> Run succeeds!
+    type("\x15");
+    prompt = await waitReady("after Ctrl+U");
+    assert.equal(await control.submit(prompt, "shell", "printf 'OK-CTRL-U\\n'"), "submitted");
+    await until(() => output.includes("OK-CTRL-U\r\n"), "command after Ctrl+U did not run");
+    prompt = await waitReady("after Ctrl+U command");
+
+    // 3. Typing a character then Backspace back to empty (no Enter!) -> Run succeeds!
+    type("a\x7f");
+    assert.equal(await control.submit(prompt, "shell", "printf 'OK-BACKSPACE\\n'"), "submitted");
+    await until(() => output.includes("OK-BACKSPACE\r\n"), "command after a+Backspace did not run");
+    prompt = await waitReady("after Backspace command");
+
+    // 4. Ctrl+L (clear screen) on empty prompt -> Run succeeds!
+    type("\x0c");
+    assert.equal(await control.submit(prompt, "shell", "printf 'OK-CTRL-L\\n'"), "submitted");
+    await until(() => output.includes("OK-CTRL-L\r\n"), "command after Ctrl+L did not run");
+    prompt = await waitReady("after Ctrl+L command");
+
+    // 5. Esc into vi command mode (vicmd) on empty prompt -> Run succeeds!
+    type("\x1b");
+    assert.equal(await control.submit(prompt, "shell", "printf 'OK-VI-ESC\\n'"), "submitted");
+    await until(() => output.includes("OK-VI-ESC\r\n"), "command after Esc in vi-mode did not run");
+    prompt = await waitReady("after Esc command");
+
+    // 6. Real foreground work still reports busy until interrupted!
+    assert.equal(await control.submit(prompt, "shell", "printf 'RUNNING_FG\\n'; sleep 5"), "submitted");
+    await until(() => output.includes("RUNNING_FG\r\n"), "foreground command did not start");
+    assert.equal(control.state(), "busy");
+    assert.equal(control.ready(), null);
+    type("\x03");
+    prompt = await waitReady("after Ctrl+C on foreground work");
+    assert.equal(await control.submit(prompt, "shell", "printf 'OK-AFTER-FG\\n'"), "submitted");
+    await until(() => output.includes("OK-AFTER-FG\r\n"), "command after foreground Ctrl+C did not run");
+    assert.ok(!output.includes("UNEXPECTED_DIRTY"));
+  } finally {
+    if (terminal && terminal.exitCode === null && terminal.signalCode === null) {
+      terminal.stdin.end("exit\r");
+      const stopped = once(terminal, "exit");
+      await Promise.race([stopped, wait(350)]);
+      if (terminal.exitCode === null && terminal.signalCode === null) terminal.kill("SIGTERM");
+    }
+    control.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});

@@ -747,6 +747,63 @@ test("the production controller submits over the exact prompt socket only", { ti
   assert.deepEqual(spawn.writes, []);
 });
 
+test("T-1088: real controller settles brief input, aborts on active typing during settle, and restores prompt after REJECT", { timeout: 4000 }, async (t) => {
+  const { once } = require("node:events");
+  const { createConnection } = require("node:net");
+  const { createInterface } = require("node:readline");
+  const { factory, open, call, windowEvent } = runIpc({ realControl: true });
+  const wc = open(fakeWebContents(1));
+  t.after(() => wc.destroy());
+  const event = windowEvent(wc);
+  call(prepareSessionShell, event, { endpointId: drawerEndpoint, cwd: home });
+  const { attachId } = call(attachTerminal, event, drawerAttach());
+  const request = { ...runRequest, attachId };
+  const [spawn] = factory.spawns;
+  const address = path.join(spawn.options.env.ZDOTDIR, "control");
+  const cwd = path.join(home, "Projects", "acme");
+  const shell = createConnection(address);
+  t.after(() => shell.destroy());
+  const lines = createInterface({ input: shell });
+  const received = [];
+  lines.on("line", (line) => received.push(line));
+  await once(shell, "connect");
+  shell.write("READY\t1\t" + Buffer.from(cwd).toString("base64") + "\n");
+  await new Promise((resolve) => setTimeout(resolve, 15));
+
+  // 1. Active typing arriving during the settle window aborts Run to busy with ZERO RUN sent.
+  call(inputTerminal, event, attachId, "a");
+  const aborted = call(runBlock, event, request);
+  call(inputTerminal, event, attachId, "b");
+  assert.deepEqual(await aborted, { status: "busy" });
+  assert.deepEqual(received, []);
+
+  // 2. Once typing stops, Run settles and asks Zsh; REJECT returns busy AND restores prompt.
+  const firstLine = once(lines, "line");
+  const rejected = call(runBlock, event, request);
+  const [line1] = await firstLine;
+  const [op1, reqId1] = line1.split("\t");
+  assert.equal(op1, "RUN");
+  shell.write(`REJECT\t${reqId1}\n`);
+  assert.deepEqual(await rejected, { status: "busy" });
+
+  // 3. Clearing the line (Ctrl+U) without a new READY still lets Run reach Zsh and succeed.
+  call(inputTerminal, event, attachId, "\x15");
+  const secondLine = once(lines, "line");
+  const accepted = call(runBlock, event, request);
+  const [line2] = await secondLine;
+  const [op2, reqId2] = line2.split("\t");
+  assert.equal(op2, "RUN");
+  assert.notEqual(reqId2, reqId1);
+  shell.write(`SUBMITTED\t${reqId2}\n`);
+  assert.deepEqual(await accepted, { status: "submitted" });
+
+  // 4. After SUBMITTED (and BUSY), the prompt stays retired until a new READY arrives.
+  assert.deepEqual(await call(runBlock, event, request), { status: "busy" });
+  shell.write("BUSY\t1\n");
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  assert.deepEqual(await call(runBlock, event, request), { status: "busy" });
+});
+
 // ---------------------------------------------------------------------------------------
 // Renderer spawn fields are ignored.
 

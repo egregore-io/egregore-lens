@@ -93,6 +93,8 @@ export type NexusToolContinuationRecord = {
   recordingGap?: unknown;
   toolId?: string;
   compactedFrom?: NexusToolContinuationBound;
+  argsIncomplete?: boolean;
+  resultIncomplete?: boolean;
 };
 
 export type NexusToolOriginBase = {
@@ -108,6 +110,10 @@ export type NexusToolOriginBase = {
   recordingGap?: unknown;
   toolId?: string;
   compactedThrough?: NexusToolContinuationBound;
+  argsReplaced?: boolean;
+  resultReplaced?: boolean;
+  argsIncomplete?: boolean;
+  resultIncomplete?: boolean;
 };
 
 export type NexusStreamRow = {
@@ -132,6 +138,7 @@ export type NexusStreamRow = {
   mergedContinuationIds?: readonly string[];
   originBase?: NexusToolOriginBase;
   continuationRecords?: readonly NexusToolContinuationRecord[];
+  previewIncomplete?: boolean;
   sourceSeq?: string | number | null;
   /** Affirmative settlement attested by ObserveReader.tail() for already-ended messages. */
   settled?: boolean;
@@ -3377,7 +3384,8 @@ function sameCanonicalContent(
     (row.tool?.name ?? null) === (saved.tool?.name ?? null) &&
     (row.tool?.status ?? null) === (saved.tool?.status ?? null) &&
     (row.tool?.args ?? null) === (saved.tool?.args ?? null) &&
-    (row.tool?.result ?? null) === (saved.tool?.result ?? null);
+    (row.tool?.result ?? null) === (saved.tool?.result ?? null) &&
+    Boolean(row.previewIncomplete) === Boolean(saved.previewIncomplete);
 }
 
 function hasCurrentQueueCorrelation(command: NexusQueueCommand): boolean {
@@ -3897,8 +3905,38 @@ export function hasNonEmptyToolArgs(args: unknown): boolean {
   return typeof args === "string" && args.trim() !== "" && args.trim() !== "{}";
 }
 
-const MAX_MERGED_CONTINUATION_IDS = 64;
+const MAX_MERGED_CONTINUATION_IDS = 512;
 const TOOL_FIELD_PREVIEW_CHARS = 128 * 1024;
+const INCOMPLETE_TOOL_PREVIEW_MARKER =
+  "[earlier output incomplete — reload full history]";
+
+function appendToolArgsPreview(
+  current: string,
+  addition: string,
+  incomplete: boolean,
+): string {
+  if (incomplete && current === INCOMPLETE_TOOL_PREVIEW_MARKER) {
+    if (!addition) return current;
+    const sep = addition.startsWith("\n") ? "" : "\n";
+    return boundedToolField(current + sep + addition);
+  }
+  return boundedToolField(
+    (hasNonEmptyToolArgs(current) ? current : "") + addition,
+  );
+}
+
+function appendToolResultPreview(
+  current: string,
+  addition: string,
+  incomplete: boolean,
+): string {
+  if (incomplete && current === INCOMPLETE_TOOL_PREVIEW_MARKER) {
+    if (!addition) return current;
+    const sep = addition.startsWith("\n") ? "" : "\n";
+    return boundedToolField(current + sep + addition);
+  }
+  return boundedToolField(current + addition);
+}
 
 function boundedToolField(value: string, limit = TOOL_FIELD_PREVIEW_CHARS): string {
   if (value.length <= limit) return value;
@@ -4002,10 +4040,12 @@ function compareContinuationRecords(
   a: NexusToolContinuationBound,
   b: NexusToolContinuationBound,
 ): number {
+  if (a.id === b.id) return 0;
   const aKey = continuationCursorSeq(a.id);
   const bKey = continuationCursorSeq(b.id);
   if (aKey && bKey && aKey.boot === bKey.boot) {
     if (aKey.seq !== bKey.seq) return aKey.seq < bKey.seq ? -1 : 1;
+    return 0;
   }
   if (isSourceNewer(a.sourceSeq, b.sourceSeq)) return 1;
   if (isSourceNewer(b.sourceSeq, a.sourceSeq)) return -1;
@@ -4027,49 +4067,338 @@ function recordBound(rec: NexusToolContinuationBound): NexusToolContinuationBoun
   };
 }
 
-function preferContinuationRecord(
-  existing: NexusToolContinuationRecord | undefined,
-  incoming: NexusToolContinuationRecord,
-): NexusToolContinuationRecord {
-  if (!existing) return incoming;
-  if (existing.compactedFrom && !incoming.compactedFrom) return existing;
-  if (!existing.compactedFrom && incoming.compactedFrom) return incoming;
-  if (existing.compactedFrom && incoming.compactedFrom) {
-    return compareContinuationRecords(incoming.compactedFrom, existing.compactedFrom) < 0
-      ? incoming
-      : existing;
+function mergeCompactedField(
+  earlierValue: string,
+  earlierMode: "none" | "append" | "replace",
+  earlierIncomplete: boolean,
+  laterValue: string,
+  laterMode: "none" | "append" | "replace",
+  laterIncomplete: boolean,
+  hasLaterExactReplace: boolean,
+): {
+  value: string;
+  mode: "none" | "append" | "replace";
+  incomplete: boolean;
+} {
+  if (earlierIncomplete || laterIncomplete) {
+    if (!laterIncomplete && laterMode === "replace") {
+      return { value: laterValue, mode: "replace", incomplete: false };
+    }
+    if (hasLaterExactReplace) {
+      return { value: "", mode: "none", incomplete: false };
+    }
+    return {
+      value: INCOMPLETE_TOOL_PREVIEW_MARKER,
+      mode: "replace",
+      incomplete: true,
+    };
   }
-  return existing;
+  if (earlierMode === "none" && laterMode === "none") {
+    return { value: "", mode: "none", incomplete: false };
+  }
+  if (earlierMode === "none") {
+    return { value: laterValue, mode: laterMode, incomplete: false };
+  }
+  if (laterMode === "none") {
+    return { value: earlierValue, mode: earlierMode, incomplete: false };
+  }
+  if (laterMode === "replace") {
+    return { value: laterValue, mode: "replace", incomplete: false };
+  }
+  if (hasLaterExactReplace) {
+    return { value: "", mode: "none", incomplete: false };
+  }
+  return {
+    value: INCOMPLETE_TOOL_PREVIEW_MARKER,
+    mode: "replace",
+    incomplete: true,
+  };
+}
+
+function sameCompactedRecordPayload(
+  a: NexusToolContinuationRecord,
+  b: NexusToolContinuationRecord,
+): boolean {
+  return (
+    a.args === b.args &&
+    a.argsMode === b.argsMode &&
+    a.result === b.result &&
+    a.resultMode === b.resultMode &&
+    Boolean(a.argsIncomplete) === Boolean(b.argsIncomplete) &&
+    Boolean(a.resultIncomplete) === Boolean(b.resultIncomplete)
+  );
+}
+
+function mergeOverlappingCompactedRecords(
+  compactedRecords: readonly NexusToolContinuationRecord[],
+  exactRecords: readonly NexusToolContinuationRecord[],
+): NexusToolContinuationRecord[] {
+  if (compactedRecords.length <= 1) return [...compactedRecords];
+  const sorted = [...compactedRecords].sort((a, b) => {
+    const fromCmp = compareContinuationRecords(a.compactedFrom!, b.compactedFrom!);
+    if (fromCmp !== 0) return fromCmp;
+    return compareContinuationRecords(b, a);
+  });
+  const resolved: NexusToolContinuationRecord[] = [];
+  for (const incoming of sorted) {
+    if (resolved.length === 0) {
+      resolved.push(incoming);
+      continue;
+    }
+    const prev = resolved[resolved.length - 1];
+    // Strict disjoint: prev ends strictly before incoming starts.
+    if (compareContinuationRecords(prev, incoming.compactedFrom!) < 0) {
+      resolved.push(incoming);
+      continue;
+    }
+    const sameBounds =
+      compareContinuationRecords(prev.compactedFrom!, incoming.compactedFrom!) === 0 &&
+      compareContinuationRecords(prev, incoming) === 0;
+    // Full containment: prev starts <= incoming.from and ends >= incoming.end.
+    if (compareContinuationRecords(incoming, prev) <= 0) {
+      if (!sameBounds || sameCompactedRecordPayload(prev, incoming)) {
+        continue;
+      }
+    }
+    // Partial overlap (or identical bounds with diverging payloads): fail closed per field.
+    const endCmp = compareContinuationRecords(prev, incoming);
+    const earlier = endCmp > 0 ? incoming : prev;
+    const later = endCmp > 0 ? prev : incoming;
+    const overlapEnd = later;
+    const hasLaterArgsReplace = exactRecords.some(
+      (rec) =>
+        compareContinuationRecords(rec, overlapEnd) > 0 &&
+        rec.argsMode === "replace",
+    );
+    const hasLaterResultReplace = exactRecords.some(
+      (rec) =>
+        compareContinuationRecords(rec, overlapEnd) > 0 &&
+        rec.resultMode === "replace",
+    );
+    const mergedArgs = mergeCompactedField(
+      earlier.args,
+      earlier.argsMode,
+      Boolean(earlier.argsIncomplete),
+      later.args,
+      later.argsMode,
+      Boolean(later.argsIncomplete),
+      hasLaterArgsReplace,
+    );
+    const mergedResult = mergeCompactedField(
+      earlier.result,
+      earlier.resultMode,
+      Boolean(earlier.resultIncomplete),
+      later.result,
+      later.resultMode,
+      Boolean(later.resultIncomplete),
+      hasLaterResultReplace,
+    );
+    const prevName = prev.name || "";
+    const incName = incoming.name || "";
+    const mergedName =
+      prevName && prevName !== "tool"
+        ? prevName
+        : (incName || prevName || "tool");
+    const prevRank = TOOL_STATUS_RANK[prev.status] ?? 0;
+    const incRank = TOOL_STATUS_RANK[incoming.status] ?? 0;
+    const mergedStatus = incRank >= prevRank ? incoming.status : prev.status;
+    const mergedWhen =
+      prev.when > 0 && incoming.when > 0
+        ? Math.min(prev.when, incoming.when)
+        : (prev.when || incoming.when);
+    const streamEventId = prev.streamEventId ?? incoming.streamEventId;
+    const sourceSeq = later.sourceSeq ?? earlier.sourceSeq;
+    const settled =
+      later.settled !== undefined ? later.settled : earlier.settled;
+    const recordingGap = prev.recordingGap ?? incoming.recordingGap;
+    const toolId = prev.toolId || incoming.toolId || "";
+    resolved[resolved.length - 1] = {
+      id: overlapEnd.id,
+      args: mergedArgs.value,
+      argsMode: mergedArgs.mode,
+      result: mergedResult.value,
+      resultMode: mergedResult.mode,
+      status: mergedStatus,
+      name: mergedName,
+      when: mergedWhen,
+      ...(streamEventId !== undefined ? { streamEventId } : {}),
+      ...(sourceSeq !== undefined ? { sourceSeq } : {}),
+      ...(settled !== undefined ? { settled } : {}),
+      ...(recordingGap !== undefined ? { recordingGap } : {}),
+      ...(toolId ? { toolId } : {}),
+      compactedFrom: prev.compactedFrom,
+      ...(mergedArgs.incomplete ? { argsIncomplete: true } : {}),
+      ...(mergedResult.incomplete ? { resultIncomplete: true } : {}),
+    };
+  }
+  return resolved;
+}
+
+function resolveOriginWithCompactedRecords(
+  initialOrigin: NexusToolOriginBase,
+  compactedRecords: readonly NexusToolContinuationRecord[],
+  exactRecords: readonly NexusToolContinuationRecord[],
+): {
+  originBase: NexusToolOriginBase;
+  remainingCompacted: NexusToolContinuationRecord[];
+} {
+  if (!initialOrigin.compactedThrough || compactedRecords.length === 0) {
+    return {
+      originBase: initialOrigin,
+      remainingCompacted: [...compactedRecords],
+    };
+  }
+  let originBase = initialOrigin;
+  const remainingCompacted: NexusToolContinuationRecord[] = [];
+  for (const comp of compactedRecords) {
+    const through = originBase.compactedThrough!;
+    // Completely subsumed by originBase [origin .. through].
+    if (compareContinuationRecords(comp, through) <= 0) {
+      continue;
+    }
+    // Strictly disjoint after originBase.
+    if (compareContinuationRecords(through, comp.compactedFrom!) < 0) {
+      remainingCompacted.push(comp);
+      continue;
+    }
+    // Partial overlap: comp.compactedFrom <= through < comp.
+    const hasLaterArgsReplace = exactRecords.some(
+      (rec) =>
+        compareContinuationRecords(rec, comp) > 0 && rec.argsMode === "replace",
+    );
+    const hasLaterResultReplace = exactRecords.some(
+      (rec) =>
+        compareContinuationRecords(rec, comp) > 0 &&
+        rec.resultMode === "replace",
+    );
+    let args = originBase.args;
+    let argsReplaced = Boolean(originBase.argsReplaced);
+    let argsIncomplete = Boolean(originBase.argsIncomplete);
+    if (argsIncomplete || comp.argsIncomplete) {
+      if (!comp.argsIncomplete && comp.argsMode === "replace") {
+        args = comp.args;
+        argsReplaced = true;
+        argsIncomplete = false;
+      } else if (hasLaterArgsReplace) {
+        args = "";
+        argsReplaced = true;
+        argsIncomplete = false;
+      } else {
+        args = INCOMPLETE_TOOL_PREVIEW_MARKER;
+        argsReplaced = true;
+        argsIncomplete = true;
+      }
+    } else if (comp.argsMode === "replace") {
+      args = comp.args;
+      argsReplaced = true;
+      argsIncomplete = false;
+    } else if (comp.argsMode !== "none") {
+      if (hasLaterArgsReplace) {
+        args = "";
+        argsReplaced = true;
+        argsIncomplete = false;
+      } else {
+        args = INCOMPLETE_TOOL_PREVIEW_MARKER;
+        argsReplaced = true;
+        argsIncomplete = true;
+      }
+    }
+
+    let result = originBase.result;
+    let resultReplaced = Boolean(originBase.resultReplaced);
+    let resultIncomplete = Boolean(originBase.resultIncomplete);
+    if (resultIncomplete || comp.resultIncomplete) {
+      if (!comp.resultIncomplete && comp.resultMode === "replace") {
+        result = comp.result;
+        resultReplaced = true;
+        resultIncomplete = false;
+      } else if (hasLaterResultReplace) {
+        result = "";
+        resultReplaced = true;
+        resultIncomplete = false;
+      } else {
+        result = INCOMPLETE_TOOL_PREVIEW_MARKER;
+        resultReplaced = true;
+        resultIncomplete = true;
+      }
+    } else if (comp.resultMode === "replace") {
+      result = comp.result;
+      resultReplaced = true;
+      resultIncomplete = false;
+    } else if (comp.resultMode !== "none") {
+      if (hasLaterResultReplace) {
+        result = "";
+        resultReplaced = true;
+        resultIncomplete = false;
+      } else {
+        result = INCOMPLETE_TOOL_PREVIEW_MARKER;
+        resultReplaced = true;
+        resultIncomplete = true;
+      }
+    }
+
+    const origName = originBase.name || "";
+    const compName = comp.name || "";
+    const mergedName =
+      origName && origName !== "tool"
+        ? origName
+        : (compName || origName || "tool");
+    const origRank = TOOL_STATUS_RANK[originBase.status] ?? 0;
+    const compRank = TOOL_STATUS_RANK[comp.status] ?? 0;
+    const mergedStatus = compRank >= origRank ? comp.status : originBase.status;
+    const mergedWhen =
+      originBase.when > 0 && comp.when > 0
+        ? Math.min(originBase.when, comp.when)
+        : (originBase.when || comp.when);
+    const streamEventId = originBase.streamEventId ?? comp.streamEventId;
+    const sourceSeq = comp.sourceSeq ?? originBase.sourceSeq;
+    const settled =
+      comp.settled !== undefined ? comp.settled : originBase.settled;
+    const recordingGap = originBase.recordingGap ?? comp.recordingGap;
+    const toolId = originBase.toolId || comp.toolId || "";
+    originBase = {
+      id: originBase.id,
+      name: mergedName,
+      args,
+      result,
+      status: mergedStatus,
+      when: mergedWhen,
+      ...(streamEventId !== undefined ? { streamEventId } : {}),
+      ...(sourceSeq !== undefined ? { sourceSeq } : {}),
+      ...(settled !== undefined ? { settled } : {}),
+      ...(recordingGap !== undefined ? { recordingGap } : {}),
+      ...(toolId ? { toolId } : {}),
+      compactedThrough: recordBound(comp),
+      ...(argsReplaced ? { argsReplaced: true } : {}),
+      ...(resultReplaced ? { resultReplaced: true } : {}),
+      ...(argsIncomplete ? { argsIncomplete: true } : {}),
+      ...(resultIncomplete ? { resultIncomplete: true } : {}),
+    };
+  }
+  return { originBase, remainingCompacted };
 }
 
 function dedupeCompactedContinuationRecords(
-  sortedRecords: readonly NexusToolContinuationRecord[],
+  exactRecords: readonly NexusToolContinuationRecord[],
+  compactedRecords: readonly NexusToolContinuationRecord[],
   originBase: NexusToolOriginBase | null,
 ): NexusToolContinuationRecord[] {
   const compactedThrough = originBase?.compactedThrough;
-  const compactedRanges: Array<{
-    from: NexusToolContinuationBound;
-    to: NexusToolContinuationRecord;
-  }> = [];
-  for (const rec of sortedRecords) {
-    if (rec.compactedFrom) {
-      compactedRanges.push({ from: rec.compactedFrom, to: rec });
-    }
-  }
-  return sortedRecords.filter((rec) => {
+  const filteredExact = exactRecords.filter((rec) => {
     if (compactedThrough && compareContinuationRecords(rec, compactedThrough) <= 0) {
       return false;
     }
-    for (const range of compactedRanges) {
+    for (const comp of compactedRecords) {
       if (
-        compareContinuationRecords(range.from, rec) <= 0 &&
-        compareContinuationRecords(rec, range.to) < 0
+        compareContinuationRecords(comp.compactedFrom!, rec) <= 0 &&
+        compareContinuationRecords(rec, comp) <= 0
       ) {
         return false;
       }
     }
     return true;
   });
+  return [...compactedRecords, ...filteredExact].sort(compareContinuationRecords);
 }
 
 function mergeOriginBases(
@@ -4095,11 +4424,22 @@ function mergeOriginBases(
       advName && advName !== "tool"
         ? advName
         : (behName || advName || "tool");
-    const mergedArgs = hasNonEmptyToolArgs(advanced.args)
-      ? advanced.args
-      : hasNonEmptyToolArgs(behind.args)
-        ? behind.args
-        : (advanced.args || behind.args);
+    const argsReplaced = Boolean(advanced.argsReplaced);
+    const resultReplaced = Boolean(advanced.resultReplaced);
+    const argsIncomplete = Boolean(advanced.argsIncomplete);
+    const resultIncomplete = Boolean(advanced.resultIncomplete);
+    const mergedArgs =
+      argsReplaced || argsIncomplete
+        ? advanced.args
+        : hasNonEmptyToolArgs(advanced.args)
+          ? advanced.args
+          : hasNonEmptyToolArgs(behind.args)
+            ? behind.args
+            : (advanced.args || behind.args);
+    const mergedResult =
+      resultReplaced || resultIncomplete
+        ? advanced.result
+        : (advanced.result || behind.result);
     const advRank = TOOL_STATUS_RANK[advanced.status] ?? 0;
     const behRank = TOOL_STATUS_RANK[behind.status] ?? 0;
     const mergedStatus = advRank >= behRank ? advanced.status : behind.status;
@@ -4116,7 +4456,7 @@ function mergeOriginBases(
       id: advanced.id || behind.id,
       name: mergedName,
       args: mergedArgs,
-      result: advanced.result || behind.result,
+      result: mergedResult,
       status: mergedStatus,
       when: mergedWhen,
       ...(older.streamEventId !== undefined || newer.streamEventId !== undefined
@@ -4129,6 +4469,10 @@ function mergeOriginBases(
       ...(advanced.compactedThrough
         ? { compactedThrough: advanced.compactedThrough }
         : {}),
+      ...(argsReplaced ? { argsReplaced: true } : {}),
+      ...(resultReplaced ? { resultReplaced: true } : {}),
+      ...(argsIncomplete ? { argsIncomplete: true } : {}),
+      ...(resultIncomplete ? { resultIncomplete: true } : {}),
     };
   }
   const olderName = older.name || "";
@@ -4139,22 +4483,55 @@ function mergeOriginBases(
       : (newerName || olderName || "tool");
   const olderArgs = older.args || "";
   const newerArgs = newer.args || "";
-  const mergedArgs = hasNonEmptyToolArgs(olderArgs)
-    ? (older.id === newer.id &&
-        isSourceNewer(newer.sourceSeq, older.sourceSeq) &&
-        hasNonEmptyToolArgs(newerArgs)
-        ? newerArgs
-        : olderArgs)
-    : hasNonEmptyToolArgs(newerArgs)
-      ? newerArgs
-      : (olderArgs || newerArgs);
+  const argsIncomplete = Boolean(older.argsIncomplete || newer.argsIncomplete);
+  const argsReplaced = Boolean(
+    argsIncomplete || older.argsReplaced || newer.argsReplaced,
+  );
+  const argsWinner =
+    older.id === newer.id && isSourceNewer(older.sourceSeq, newer.sourceSeq)
+      ? older
+      : older.id === newer.id && isSourceNewer(newer.sourceSeq, older.sourceSeq)
+        ? newer
+        : newer.argsReplaced
+          ? newer
+          : older;
+  const mergedArgs = argsIncomplete
+    ? INCOMPLETE_TOOL_PREVIEW_MARKER
+    : older.argsReplaced || newer.argsReplaced
+      ? argsWinner.args
+      : hasNonEmptyToolArgs(olderArgs)
+        ? (older.id === newer.id &&
+            isSourceNewer(newer.sourceSeq, older.sourceSeq) &&
+            hasNonEmptyToolArgs(newerArgs)
+            ? newerArgs
+            : olderArgs)
+        : hasNonEmptyToolArgs(newerArgs)
+          ? newerArgs
+          : (olderArgs || newerArgs);
   const olderRank = TOOL_STATUS_RANK[older.status] ?? 0;
   const newerRank = TOOL_STATUS_RANK[newer.status] ?? 0;
   const mergedStatus = newerRank >= olderRank ? newer.status : older.status;
-  const mergedResult =
+  const resultIncomplete = Boolean(
+    older.resultIncomplete || newer.resultIncomplete,
+  );
+  const resultReplaced = Boolean(
+    resultIncomplete || older.resultReplaced || newer.resultReplaced,
+  );
+  const resultWinner =
     older.id === newer.id && isSourceNewer(older.sourceSeq, newer.sourceSeq)
-      ? (older.result || newer.result)
-      : (newer.result || older.result);
+      ? older
+      : older.id === newer.id && isSourceNewer(newer.sourceSeq, older.sourceSeq)
+        ? newer
+        : newer.resultReplaced
+          ? newer
+          : older;
+  const mergedResult = resultIncomplete
+    ? INCOMPLETE_TOOL_PREVIEW_MARKER
+    : older.resultReplaced || newer.resultReplaced
+      ? resultWinner.result
+      : older.id === newer.id && isSourceNewer(older.sourceSeq, newer.sourceSeq)
+        ? (older.result || newer.result)
+        : (newer.result || older.result);
   const mergedWhen =
     older.when > 0 && newer.when > 0
       ? Math.min(older.when, newer.when)
@@ -4183,6 +4560,10 @@ function mergeOriginBases(
     ...(recordingGap !== undefined ? { recordingGap } : {}),
     ...(toolId ? { toolId } : {}),
     ...(compactedThrough ? { compactedThrough } : {}),
+    ...(argsReplaced ? { argsReplaced: true } : {}),
+    ...(resultReplaced ? { resultReplaced: true } : {}),
+    ...(argsIncomplete ? { argsIncomplete: true } : {}),
+    ...(resultIncomplete ? { resultIncomplete: true } : {}),
   };
 }
 
@@ -4260,17 +4641,22 @@ function foldRecordsOntoOriginBase(
   let settled = originBase.settled;
   let recordingGap = originBase.recordingGap;
   let toolId = originBase.toolId || "";
+  let argsReplaced = Boolean(originBase.argsReplaced);
+  let resultReplaced = Boolean(originBase.resultReplaced);
+  let argsIncomplete = Boolean(originBase.argsIncomplete);
+  let resultIncomplete = Boolean(originBase.resultIncomplete);
   for (const rec of records) {
     if (!name || name === "tool") {
       if (rec.name) name = rec.name;
     }
     if (rec.argsMode === "replace") {
       args = rec.args;
+      argsReplaced = true;
+      argsIncomplete = Boolean(rec.argsIncomplete);
     } else if (rec.argsMode === "append") {
-      args = boundedToolField(
-        (hasNonEmptyToolArgs(args) ? args : "") + rec.args,
-      );
-    } else if (!hasNonEmptyToolArgs(args)) {
+      args = appendToolArgsPreview(args, rec.args, argsIncomplete);
+      if (rec.argsIncomplete) argsIncomplete = true;
+    } else if (!argsReplaced && !argsIncomplete && !hasNonEmptyToolArgs(args)) {
       if (hasNonEmptyToolArgs(rec.args)) {
         args = rec.args;
       } else if (!args && rec.args) {
@@ -4279,9 +4665,12 @@ function foldRecordsOntoOriginBase(
     }
     if (rec.resultMode === "replace") {
       result = rec.result;
+      resultReplaced = true;
+      resultIncomplete = Boolean(rec.resultIncomplete);
     } else if (rec.resultMode === "append") {
-      result = boundedToolField(result + rec.result);
-    } else if (rec.result) {
+      result = appendToolResultPreview(result, rec.result, resultIncomplete);
+      if (rec.resultIncomplete) resultIncomplete = true;
+    } else if (!resultReplaced && !resultIncomplete && rec.result) {
       result = rec.result;
     }
     if ((TOOL_STATUS_RANK[rec.status] ?? 0) >= (TOOL_STATUS_RANK[status] ?? 0)) {
@@ -4318,6 +4707,10 @@ function foldRecordsOntoOriginBase(
     ...(recordingGap !== undefined ? { recordingGap } : {}),
     ...(toolId ? { toolId } : {}),
     ...(compactedThrough ? { compactedThrough } : {}),
+    ...(argsReplaced ? { argsReplaced: true } : {}),
+    ...(resultReplaced ? { resultReplaced: true } : {}),
+    ...(argsIncomplete ? { argsIncomplete: true } : {}),
+    ...(resultIncomplete ? { resultIncomplete: true } : {}),
   };
 }
 
@@ -4339,6 +4732,8 @@ function foldContinuationRecords(
   let settled: boolean | undefined = undefined;
   let recordingGap: unknown = undefined;
   let toolId = "";
+  let argsIncomplete = false;
+  let resultIncomplete = false;
   for (const rec of records) {
     if (!name || name === "tool") {
       if (rec.name) name = rec.name;
@@ -4346,10 +4741,20 @@ function foldContinuationRecords(
     if (rec.argsMode === "replace") {
       args = rec.args;
       argsMode = "replace";
+      argsIncomplete = Boolean(rec.argsIncomplete);
     } else if (rec.argsMode === "append") {
-      args = boundedToolField((argsMode === "none" ? "" : args) + rec.args);
+      args = appendToolArgsPreview(
+        argsMode === "none" ? "" : args,
+        rec.args,
+        argsIncomplete,
+      );
       if (argsMode === "none") argsMode = "append";
-    } else if (argsMode === "none" && !hasNonEmptyToolArgs(args)) {
+      if (rec.argsIncomplete) argsIncomplete = true;
+    } else if (
+      argsMode === "none" &&
+      !argsIncomplete &&
+      !hasNonEmptyToolArgs(args)
+    ) {
       if (hasNonEmptyToolArgs(rec.args)) {
         args = rec.args;
       } else if (!args && rec.args) {
@@ -4359,10 +4764,16 @@ function foldContinuationRecords(
     if (rec.resultMode === "replace") {
       result = rec.result;
       resultMode = "replace";
+      resultIncomplete = Boolean(rec.resultIncomplete);
     } else if (rec.resultMode === "append") {
-      result = boundedToolField((resultMode === "none" ? "" : result) + rec.result);
+      result = appendToolResultPreview(
+        resultMode === "none" ? "" : result,
+        rec.result,
+        resultIncomplete,
+      );
       if (resultMode === "none") resultMode = "append";
-    } else if (rec.result) {
+      if (rec.resultIncomplete) resultIncomplete = true;
+    } else if (resultMode === "none" && !resultIncomplete && rec.result) {
       result = rec.result;
     }
     if ((TOOL_STATUS_RANK[rec.status] ?? 0) >= (TOOL_STATUS_RANK[status] ?? 0)) {
@@ -4405,12 +4816,15 @@ function foldContinuationRecords(
     ...(recordingGap !== undefined ? { recordingGap } : {}),
     ...(toolId ? { toolId } : {}),
     ...(compactedFrom ? { compactedFrom } : {}),
+    ...(argsIncomplete ? { argsIncomplete: true } : {}),
+    ...(resultIncomplete ? { resultIncomplete: true } : {}),
   };
 }
 
 export function mergeToolOccurrenceRows(
   older: NexusStreamRow,
   newer: NexusStreamRow,
+  maxRecords: number = MAX_MERGED_CONTINUATION_IDS,
 ): NexusStreamRow {
   if (
     !older.occurrenceId ||
@@ -4420,16 +4834,31 @@ export function mergeToolOccurrenceRows(
   ) {
     return newer;
   }
+  const recordLimit = Math.max(1, Math.floor(maxRecords));
   const olderOrigin = extractOriginBase(older);
   const newerOrigin = extractOriginBase(newer);
-  const recordsById = new Map<string, NexusToolContinuationRecord>();
+  const exactById = new Map<string, NexusToolContinuationRecord>();
+  const compactedRaw: NexusToolContinuationRecord[] = [];
   for (const rec of extractContinuationRecords(older)) {
-    recordsById.set(rec.id, preferContinuationRecord(recordsById.get(rec.id), rec));
+    if (rec.compactedFrom) {
+      compactedRaw.push(rec);
+    } else if (!exactById.has(rec.id)) {
+      exactById.set(rec.id, rec);
+    }
   }
   for (const rec of extractContinuationRecords(newer)) {
-    recordsById.set(rec.id, preferContinuationRecord(recordsById.get(rec.id), rec));
+    if (rec.compactedFrom) {
+      compactedRaw.push(rec);
+    } else if (!exactById.has(rec.id)) {
+      exactById.set(rec.id, rec);
+    }
   }
-  if (recordsById.size === 0) {
+  if (
+    !older.originBase &&
+    !newer.originBase &&
+    exactById.size === 0 &&
+    compactedRaw.length === 0
+  ) {
     return mergeNonContinuationToolRows(older, newer);
   }
   const baseRow = !isContinuationToolRow(older)
@@ -4443,15 +4872,30 @@ export function mergeToolOccurrenceRows(
     olderOrigin && newerOrigin
       ? mergeOriginBases(olderOrigin, newerOrigin)
       : (olderOrigin ?? newerOrigin);
+  const exactRecords = Array.from(exactById.values());
+  let compactedRecords = mergeOverlappingCompactedRecords(
+    compactedRaw,
+    exactRecords,
+  );
+  if (originBase) {
+    const resolved = resolveOriginWithCompactedRecords(
+      originBase,
+      compactedRecords,
+      exactRecords,
+    );
+    originBase = resolved.originBase;
+    compactedRecords = resolved.remainingCompacted;
+  }
   const sortedRecords = dedupeCompactedContinuationRecords(
-    Array.from(recordsById.values()).sort(compareContinuationRecords),
+    exactRecords,
+    compactedRecords,
     originBase,
   );
 
   if (originBase) {
     let boundedRecords: NexusToolContinuationRecord[];
-    if (sortedRecords.length > MAX_MERGED_CONTINUATION_IDS) {
-      const splitIdx = sortedRecords.length - MAX_MERGED_CONTINUATION_IDS;
+    if (sortedRecords.length > recordLimit) {
+      const splitIdx = sortedRecords.length - recordLimit;
       const evicted = sortedRecords.slice(0, splitIdx);
       boundedRecords = sortedRecords.slice(splitIdx);
       originBase = foldRecordsOntoOriginBase(originBase, evicted, true);
@@ -4479,14 +4923,19 @@ export function mergeToolOccurrenceRows(
       continuationRecords: boundedRecords,
       mergedContinuationIds: mergedContIds,
     };
+    if (folded.argsIncomplete || folded.resultIncomplete) {
+      merged.previewIncomplete = true;
+    } else {
+      delete merged.previewIncomplete;
+    }
     delete merged.toolArgsMode;
     delete merged.toolResultMode;
     return merged;
   }
 
   let boundedRecords: NexusToolContinuationRecord[];
-  if (sortedRecords.length > MAX_MERGED_CONTINUATION_IDS) {
-    const splitIdx = sortedRecords.length - MAX_MERGED_CONTINUATION_IDS;
+  if (sortedRecords.length > recordLimit) {
+    const splitIdx = sortedRecords.length - recordLimit;
     const compacted = foldContinuationRecords(
       sortedRecords.slice(0, splitIdx + 1),
       true,
@@ -4517,6 +4966,11 @@ export function mergeToolOccurrenceRows(
     continuationRecords: boundedRecords,
     mergedContinuationIds: mergedContIds,
   };
+  if (folded.argsIncomplete || folded.resultIncomplete) {
+    merged.previewIncomplete = true;
+  } else {
+    delete merged.previewIncomplete;
+  }
   delete merged.originBase;
   return merged;
 }

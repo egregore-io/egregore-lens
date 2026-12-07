@@ -2494,10 +2494,16 @@ def test_same_turn_carried_a_and_fresh_b_with_reused_tool_call_id_pair_strictly_
             f"{occ_a}:cont:boot-A:16",
         ]
 
-    # 70-record cap preserves ALL prefix bytes in both args and result:
-    # (1) continuation-only 70 small appends followed by origin, and
-    # (2) origin + 70 small appends.
-    def _make_cap_cont(seq: int) -> dict:
+    # Cap preservation across both small 64-record cap and production 512-record cap:
+    def _make_cap_cont(
+        seq: int,
+        *,
+        total: int = 70,
+        args_mode: str = "append",
+        args: str | None = None,
+        result_mode: str = "append",
+        result: str | None = None,
+    ) -> dict:
         tag = f"c{seq:02d}"
         return {
             "id": f"{occ_a}:cont:boot-A:{seq}",
@@ -2507,14 +2513,14 @@ def test_same_turn_carried_a_and_fresh_b_with_reused_tool_call_id_pair_strictly_
             "role": "tool",
             "when": 1000 + seq,
             "text": "",
-            "toolArgsMode": "append",
-            "toolResultMode": "append",
+            "toolArgsMode": args_mode,
+            "toolResultMode": result_mode,
             "tool": {
                 "id": "call_1",
                 "name": "Edit",
-                "status": "done" if seq == 70 else "running",
-                "args": f',"{tag}":{seq}',
-                "result": f"|{tag}",
+                "status": "done" if seq == total else "running",
+                "args": args if args is not None else f',"{tag}":{seq}',
+                "result": result if result is not None else f"|{tag}",
             },
         }
 
@@ -2539,34 +2545,226 @@ def test_same_turn_carried_a_and_fresh_b_with_reused_tool_call_id_pair_strictly_
 
     cont_only = _make_cap_cont(1)
     for seq in range(2, 71):
-        cont_only = _merge_projected_tool_rows(cont_only, _make_cap_cont(seq))
+        cont_only = _merge_projected_tool_rows(
+            cont_only, _make_cap_cont(seq), max_records=64
+        )
     assert len(cont_only["continuationRecords"]) == 64
     assert len(cont_only["mergedContinuationIds"]) == 64
     assert cont_only["tool"]["args"] == expected_args_suffix
     assert cont_only["tool"]["result"] == expected_result_suffix
 
-    cont_with_origin = _merge_projected_tool_rows(cap_origin, cont_only)
+    cont_with_origin = _merge_projected_tool_rows(
+        cap_origin, cont_only, max_records=64
+    )
     assert cont_with_origin["id"] == occ_a
     assert len(cont_with_origin["continuationRecords"]) == 64
     assert len(cont_with_origin["mergedContinuationIds"]) == 64
     assert cont_with_origin["tool"]["args"] == f'{{"head":0{expected_args_suffix}'
     assert cont_with_origin["tool"]["result"] == f"origin{expected_result_suffix}"
     for seq in range(1, 7):
-        cont_with_origin = _merge_projected_tool_rows(cont_with_origin, _make_cap_cont(seq))
+        cont_with_origin = _merge_projected_tool_rows(
+            cont_with_origin, _make_cap_cont(seq), max_records=64
+        )
     assert cont_with_origin["tool"]["args"] == f'{{"head":0{expected_args_suffix}'
     assert cont_with_origin["tool"]["result"] == f"origin{expected_result_suffix}"
 
     origin_70 = cap_origin
     for seq in range(1, 71):
-        origin_70 = _merge_projected_tool_rows(origin_70, _make_cap_cont(seq))
+        origin_70 = _merge_projected_tool_rows(
+            origin_70, _make_cap_cont(seq), max_records=64
+        )
     assert origin_70["id"] == occ_a
     assert len(origin_70["continuationRecords"]) == 64
     assert len(origin_70["mergedContinuationIds"]) == 64
     assert origin_70["tool"]["args"] == f'{{"head":0{expected_args_suffix}'
     assert origin_70["tool"]["result"] == f"origin{expected_result_suffix}"
     for seq in range(1, 7):
-        origin_70 = _merge_projected_tool_rows(origin_70, _make_cap_cont(seq))
+        origin_70 = _merge_projected_tool_rows(
+            origin_70, _make_cap_cont(seq), max_records=64
+        )
     assert len(origin_70["continuationRecords"]) == 64
     assert len(origin_70["mergedContinuationIds"]) == 64
     assert origin_70["tool"]["args"] == f'{{"head":0{expected_args_suffix}'
     assert origin_70["tool"]["result"] == f"origin{expected_result_suffix}"
+
+    # Control 1 (production cap 512): C1..C70 vs C5..C74 in BOTH directions -> exact C1..C74 once.
+    cont_1_70 = _make_cap_cont(1, total=74)
+    for seq in range(2, 71):
+        cont_1_70 = _merge_projected_tool_rows(cont_1_70, _make_cap_cont(seq, total=74))
+    cont_5_74 = _make_cap_cont(5, total=74)
+    for seq in range(6, 75):
+        cont_5_74 = _merge_projected_tool_rows(cont_5_74, _make_cap_cont(seq, total=74))
+    expected_74_args = "".join(f',"c{seq:02d}":{seq}' for seq in range(1, 75))
+    expected_74_result = "".join(f"|c{seq:02d}" for seq in range(1, 75))
+    for merged_c1 in (
+        _merge_projected_tool_rows(cont_1_70, cont_5_74),
+        _merge_projected_tool_rows(cont_5_74, cont_1_70),
+    ):
+        assert "previewIncomplete" not in merged_c1
+        assert len(merged_c1["mergedContinuationIds"]) == 74
+        assert merged_c1["tool"]["args"] == expected_74_args
+        assert merged_c1["tool"]["result"] == expected_74_result
+
+    # Control 2 (production cap 512): origin+C1..C70 vs no-origin+C1..C74 in BOTH directions.
+    origin_1_70 = cap_origin
+    for seq in range(1, 71):
+        origin_1_70 = _merge_projected_tool_rows(origin_1_70, _make_cap_cont(seq, total=74))
+    cont_1_74 = _make_cap_cont(1, total=74)
+    for seq in range(2, 75):
+        cont_1_74 = _merge_projected_tool_rows(cont_1_74, _make_cap_cont(seq, total=74))
+    for merged_c2 in (
+        _merge_projected_tool_rows(origin_1_70, cont_1_74),
+        _merge_projected_tool_rows(cont_1_74, origin_1_70),
+    ):
+        assert merged_c2["id"] == occ_a
+        assert "previewIncomplete" not in merged_c2
+        assert len(merged_c2["mergedContinuationIds"]) == 74
+        assert merged_c2["tool"]["args"] == f'{{"head":0{expected_74_args}'
+        assert merged_c2["tool"]["result"] == f"origin{expected_74_result}"
+
+    # Control 3: Compact explicit empty replace past cap (both >512 into originBase and via compacted cont),
+    # then re-seed older origin with non-empty args/result -> empty stays "".
+    cleared_origin = _merge_projected_tool_rows(
+        cap_origin,
+        _make_cap_cont(
+            1,
+            total=520,
+            args_mode="replace",
+            args="",
+            result_mode="replace",
+            result="",
+        ),
+    )
+    for seq in range(2, 521):
+        cleared_origin = _merge_projected_tool_rows(
+            cleared_origin,
+            _make_cap_cont(
+                seq,
+                total=520,
+                args_mode="none",
+                args="{}",
+                result_mode="none",
+                result="",
+            ),
+        )
+    assert cleared_origin["originBase"]["argsReplaced"] is True
+    assert cleared_origin["originBase"]["resultReplaced"] is True
+    assert cleared_origin["tool"]["args"] == ""
+    assert cleared_origin["tool"]["result"] == ""
+    for reseeded in (
+        _merge_projected_tool_rows(cleared_origin, cap_origin),
+        _merge_projected_tool_rows(cap_origin, cleared_origin),
+    ):
+        assert reseeded["tool"]["args"] == ""
+        assert reseeded["tool"]["result"] == ""
+        assert reseeded["originBase"]["argsReplaced"] is True
+        assert reseeded["originBase"]["resultReplaced"] is True
+
+    cleared_cont = _make_cap_cont(
+        1,
+        total=520,
+        args_mode="replace",
+        args="",
+        result_mode="replace",
+        result="",
+    )
+    for seq in range(2, 521):
+        cleared_cont = _merge_projected_tool_rows(
+            cleared_cont,
+            _make_cap_cont(
+                seq,
+                total=520,
+                args_mode="none",
+                args="{}",
+                result_mode="none",
+                result="",
+            ),
+        )
+    for folded in (
+        _merge_projected_tool_rows(cap_origin, cleared_cont),
+        _merge_projected_tool_rows(cleared_cont, cap_origin),
+    ):
+        assert folded["tool"]["args"] == ""
+        assert folded["tool"]["result"] == ""
+        reseeded_again = _merge_projected_tool_rows(folded, cap_origin)
+        assert reseeded_again["tool"]["args"] == ""
+        assert reseeded_again["tool"]["result"] == ""
+
+    # Control 4: Independently compacted partial overlaps fail closed with previewIncomplete=True
+    # and omission marker ahead of exact uncompacted suffix records.
+    chunk_1 = _make_cap_cont(1, total=14)
+    for seq in range(2, 11):
+        chunk_1 = _merge_projected_tool_rows(
+            chunk_1, _make_cap_cont(seq, total=14), max_records=4
+        )
+    chunk_2 = _make_cap_cont(5, total=14)
+    for seq in range(6, 15):
+        chunk_2 = _merge_projected_tool_rows(
+            chunk_2, _make_cap_cont(seq, total=14), max_records=4
+        )
+    for overlap in (
+        _merge_projected_tool_rows(chunk_1, chunk_2, max_records=4),
+        _merge_projected_tool_rows(chunk_2, chunk_1, max_records=4),
+    ):
+        assert overlap.get("previewIncomplete") is True
+        assert (
+            overlap["tool"]["result"]
+            == "[earlier output incomplete — reload full history]\n|c12|c13|c14"
+        )
+        assert (
+            overlap["tool"]["args"]
+            == '[earlier output incomplete — reload full history]\n,"c12":12,"c13":13,"c14":14'
+        )
+        from lens_nexus_plugin.bridge_models import NexusObserveEvent
+
+        validated = NexusObserveEvent.model_validate(overlap).model_dump(by_alias=True)
+        assert validated["previewIncomplete"] is True
+
+    # Origin compacted through C6 vs compacted C1..C11:
+    origin_through_6 = cap_origin
+    for seq in range(1, 11):
+        origin_through_6 = _merge_projected_tool_rows(
+            origin_through_6, _make_cap_cont(seq, total=14), max_records=4
+        )
+    assert origin_through_6["originBase"]["compactedThrough"]["id"] == f"{occ_a}:cont:boot-A:6"
+    compacted_1_11 = _make_cap_cont(1, total=14)
+    for seq in range(2, 15):
+        compacted_1_11 = _merge_projected_tool_rows(
+            compacted_1_11, _make_cap_cont(seq, total=14), max_records=4
+        )
+    for origin_overlap in (
+        _merge_projected_tool_rows(origin_through_6, compacted_1_11, max_records=4),
+        _merge_projected_tool_rows(compacted_1_11, origin_through_6, max_records=4),
+    ):
+        assert origin_overlap.get("previewIncomplete") is True
+        assert (
+            origin_overlap["tool"]["result"]
+            == "[earlier output incomplete — reload full history]\n|c12|c13|c14"
+        )
+
+    # Exact uncompacted C1..C11 merged onto origin compacted through C6 stays 100% exact (no double-append).
+    exact_through_11 = origin_through_6
+    for seq in range(1, 12):
+        exact_through_11 = _merge_projected_tool_rows(
+            exact_through_11, _make_cap_cont(seq, total=14), max_records=4
+        )
+    assert "previewIncomplete" not in exact_through_11
+    expected_11_result = "".join(f"|c{seq:02d}" for seq in range(1, 12))
+    assert exact_through_11["tool"]["result"] == f"origin{expected_11_result}"
+
+    # Case C: Uncompacted replace strictly after both compacted ranges cleanly resolves the field.
+    resolved_overlap = _merge_projected_tool_rows(
+        _merge_projected_tool_rows(chunk_1, chunk_2, max_records=4),
+        _make_cap_cont(
+            15,
+            total=15,
+            args_mode="replace",
+            args='{"resolved":true}',
+            result_mode="replace",
+            result="resolved-clean",
+        ),
+        max_records=4,
+    )
+    assert "previewIncomplete" not in resolved_overlap
+    assert resolved_overlap["tool"]["args"] == '{"resolved":true}'
+    assert resolved_overlap["tool"]["result"] == "resolved-clean"

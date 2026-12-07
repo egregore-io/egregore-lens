@@ -1342,6 +1342,9 @@ class NexusObserveEvent(_Camel):
     origin_base: dict[str, Any] | None = Field(
         default=None, alias="originBase", exclude_if=lambda value: value is None
     )
+    preview_incomplete: bool | None = Field(
+        default=None, alias="previewIncomplete", exclude_if=lambda value: value is None
+    )
 
 
 class NexusObserveTailResult(_Camel):

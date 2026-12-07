@@ -4515,25 +4515,32 @@ describe("T-937 fast Stop turnActive settlement", () => {
     store.seed("otto", [c14Row, c15Row], false, store.getSnapshot("otto").revision, page2OverlapMeta, false);
     expect(store.getSnapshot("otto").rows.get(occA)?.tool?.result).toBe("prefix-mid-end");
 
-    // Provenance list is bounded to 64 entries even across >64 continuations.
-    let acc: NexusStreamRow = {
+    // Provenance list keeps all 70 entries under the 512 cap, and compacts cleanly at 64 and >512.
+    let acc70: NexusStreamRow = {
       ...c14Row,
       id: `${occA}:cont:boot-A:1`,
       sourceSeq: "1",
       tool: { ...c14Row.tool, result: "1" },
     };
+    let acc64: NexusStreamRow = acc70;
     for (let seq = 2; seq <= 70; seq += 1) {
-      acc = mergeToolOccurrenceRows(acc, {
+      const nextRow: NexusStreamRow = {
         ...c14Row,
         id: `${occA}:cont:boot-A:${seq}`,
         sourceSeq: String(seq),
         tool: { ...c14Row.tool, result: `+${seq}` },
-      });
+      };
+      acc70 = mergeToolOccurrenceRows(acc70, nextRow);
+      acc64 = mergeToolOccurrenceRows(acc64, nextRow, 64);
     }
-    expect(acc.mergedContinuationIds?.length).toBe(64);
-    expect(acc.mergedContinuationIds?.[0]).toBe(`${occA}:cont:boot-A:7`);
-    expect(acc.mergedContinuationIds?.[63]).toBe(`${occA}:cont:boot-A:70`);
-    expect(acc.continuationRecords?.length).toBe(64);
+    expect(acc70.mergedContinuationIds?.length).toBe(70);
+    expect(acc70.mergedContinuationIds?.[0]).toBe(`${occA}:cont:boot-A:1`);
+    expect(acc70.mergedContinuationIds?.[69]).toBe(`${occA}:cont:boot-A:70`);
+    expect(acc70.continuationRecords?.length).toBe(70);
+    expect(acc64.mergedContinuationIds?.length).toBe(64);
+    expect(acc64.mergedContinuationIds?.[0]).toBe(`${occA}:cont:boot-A:7`);
+    expect(acc64.mergedContinuationIds?.[63]).toBe(`${occA}:cont:boot-A:70`);
+    expect(acc64.continuationRecords?.length).toBe(64);
   });
 
   it("folds per-record continuation set-union across partial overlaps, re-seeds in both directions, and origin re-folds", () => {
@@ -4847,7 +4854,7 @@ describe("T-937 fast Stop turnActive settlement", () => {
     ]);
   });
 
-  it("preserves all 70 small appends in exact order across the 64-record provenance cap for both continuation-only+origin and origin+70", () => {
+  it("preserves all 70 small appends in exact order across both 64-record and 512-record caps", () => {
     const occA = "nexus-occurrence:v1:cap-70-bytes";
     const originRow: NexusStreamRow = {
       id: occA,
@@ -4866,7 +4873,7 @@ describe("T-937 fast Stop turnActive settlement", () => {
         result: "origin",
       },
     };
-    const makeCont = (seq: number): NexusStreamRow => {
+    const makeCont = (seq: number, total = 70): NexusStreamRow => {
       const tag = `c${String(seq).padStart(2, "0")}`;
       return {
         id: `${occA}:cont:boot-A:${seq}`,
@@ -4882,7 +4889,7 @@ describe("T-937 fast Stop turnActive settlement", () => {
         tool: {
           id: "call-70",
           name: "Bash",
-          status: seq === 70 ? "done" : "running",
+          status: seq === total ? "done" : "running",
           args: `,"${tag}":${seq}`,
           result: `|${tag}`,
         },
@@ -4898,10 +4905,10 @@ describe("T-937 fast Stop turnActive settlement", () => {
       return `|c${String(seq).padStart(2, "0")}`;
     }).join("");
 
-    // Case 1: Continuation-only 70 appends, then prepend origin via store.
+    // Case 1 (small cap 64): Continuation-only 70 appends, then prepend origin via store.
     let contOnly: NexusStreamRow = makeCont(1);
     for (let seq = 2; seq <= 70; seq += 1) {
-      contOnly = mergeToolOccurrenceRows(contOnly, makeCont(seq));
+      contOnly = mergeToolOccurrenceRows(contOnly, makeCont(seq), 64);
     }
     expect(contOnly.continuationRecords?.length).toBe(64);
     expect(contOnly.mergedContinuationIds?.length).toBe(64);
@@ -4946,10 +4953,10 @@ describe("T-937 fast Stop turnActive settlement", () => {
     expect(afterReseedEarly?.tool?.args).toBe(`{"head":0${expectedArgsSuffix}`);
     expect(afterReseedEarly?.tool?.result).toBe(`origin${expectedResultSuffix}`);
 
-    // Case 2: Origin + 70 small appends.
+    // Case 2 (small cap 64): Origin + 70 small appends.
     let withOrigin: NexusStreamRow = originRow;
     for (let seq = 1; seq <= 70; seq += 1) {
-      withOrigin = mergeToolOccurrenceRows(withOrigin, makeCont(seq));
+      withOrigin = mergeToolOccurrenceRows(withOrigin, makeCont(seq), 64);
     }
     expect(withOrigin.id).toBe(occA);
     expect(withOrigin.continuationRecords?.length).toBe(64);
@@ -4959,11 +4966,312 @@ describe("T-937 fast Stop turnActive settlement", () => {
 
     // Re-merging early c01..c06 onto compacted origin+70 stays idempotent.
     for (let seq = 1; seq <= 6; seq += 1) {
-      withOrigin = mergeToolOccurrenceRows(withOrigin, makeCont(seq));
+      withOrigin = mergeToolOccurrenceRows(withOrigin, makeCont(seq), 64);
     }
     expect(withOrigin.continuationRecords?.length).toBe(64);
     expect(withOrigin.mergedContinuationIds?.length).toBe(64);
     expect(withOrigin.tool?.args).toBe(`{"head":0${expectedArgsSuffix}`);
     expect(withOrigin.tool?.result).toBe(`origin${expectedResultSuffix}`);
+
+    // Case 3 (production cap 512): Origin + 520 appends keeps exact prefix bytes and caps at 512.
+    let withOrigin520: NexusStreamRow = originRow;
+    for (let seq = 1; seq <= 520; seq += 1) {
+      withOrigin520 = mergeToolOccurrenceRows(withOrigin520, makeCont(seq, 520));
+    }
+    const expected520Args = Array.from({ length: 520 }, (_, i) => {
+      const seq = i + 1;
+      return `,"c${String(seq).padStart(2, "0")}":${seq}`;
+    }).join("");
+    const expected520Result = Array.from({ length: 520 }, (_, i) => {
+      const seq = i + 1;
+      return `|c${String(seq).padStart(2, "0")}`;
+    }).join("");
+    expect(withOrigin520.continuationRecords?.length).toBe(512);
+    expect(withOrigin520.mergedContinuationIds?.length).toBe(512);
+    expect(withOrigin520.tool?.args).toBe(`{"head":0${expected520Args}`);
+    expect(withOrigin520.tool?.result).toBe(`origin${expected520Result}`);
+    expect(withOrigin520.previewIncomplete).toBeUndefined();
+  });
+
+  it("folds C1..C70 vs C5..C74 and origin+C1..C70 vs no-origin+C1..C74 in both directions with exact union at 512 cap", () => {
+    const occA = "nexus-occurrence:v1:bob-r9-controls";
+    const originRow: NexusStreamRow = {
+      id: occA,
+      occurrenceId: occA,
+      messageId: null,
+      streamEventId: "0",
+      sourceSeq: "0",
+      role: "tool",
+      when: 1000,
+      text: "",
+      tool: {
+        id: "call-r9",
+        name: "Bash",
+        status: "unknown",
+        args: '{"head":0',
+        result: "origin",
+      },
+    };
+    const makeCont = (seq: number): NexusStreamRow => {
+      const tag = `c${String(seq).padStart(2, "0")}`;
+      return {
+        id: `${occA}:cont:boot-A:${seq}`,
+        occurrenceId: occA,
+        messageId: null,
+        streamEventId: String(seq),
+        sourceSeq: String(seq),
+        role: "tool",
+        when: 1000 + seq,
+        text: "",
+        toolArgsMode: "append",
+        toolResultMode: "append",
+        tool: {
+          id: "call-r9",
+          name: "Bash",
+          status: seq === 74 ? "done" : "running",
+          args: `,"${tag}":${seq}`,
+          result: `|${tag}`,
+        },
+      };
+    };
+
+    let cont1to70 = makeCont(1);
+    for (let seq = 2; seq <= 70; seq += 1) {
+      cont1to70 = mergeToolOccurrenceRows(cont1to70, makeCont(seq));
+    }
+    let cont5to74 = makeCont(5);
+    for (let seq = 6; seq <= 74; seq += 1) {
+      cont5to74 = mergeToolOccurrenceRows(cont5to74, makeCont(seq));
+    }
+    let cont1to74 = makeCont(1);
+    for (let seq = 2; seq <= 74; seq += 1) {
+      cont1to74 = mergeToolOccurrenceRows(cont1to74, makeCont(seq));
+    }
+    let origin1to70 = originRow;
+    for (let seq = 1; seq <= 70; seq += 1) {
+      origin1to70 = mergeToolOccurrenceRows(origin1to70, makeCont(seq));
+    }
+
+    const expectedArgsSuffix = Array.from({ length: 74 }, (_, i) => {
+      const seq = i + 1;
+      return `,"c${String(seq).padStart(2, "0")}":${seq}`;
+    }).join("");
+    const expectedResultSuffix = Array.from({ length: 74 }, (_, i) => {
+      const seq = i + 1;
+      return `|c${String(seq).padStart(2, "0")}`;
+    }).join("");
+
+    // Control 1: C1..C70 vs C5..C74 in BOTH directions -> exact C1..C74 once.
+    for (const merged of [
+      mergeToolOccurrenceRows(cont1to70, cont5to74),
+      mergeToolOccurrenceRows(cont5to74, cont1to70),
+    ]) {
+      expect(merged.previewIncomplete).toBeUndefined();
+      expect(merged.mergedContinuationIds?.length).toBe(74);
+      expect(merged.tool?.args).toBe(expectedArgsSuffix);
+      expect(merged.tool?.result).toBe(expectedResultSuffix);
+    }
+
+    // Control 2: origin+C1..C70 vs no-origin+C1..C74 in BOTH directions -> exact origin+C1..C74 once.
+    for (const merged of [
+      mergeToolOccurrenceRows(origin1to70, cont1to74),
+      mergeToolOccurrenceRows(cont1to74, origin1to70),
+    ]) {
+      expect(merged.id).toBe(occA);
+      expect(merged.previewIncomplete).toBeUndefined();
+      expect(merged.mergedContinuationIds?.length).toBe(74);
+      expect(merged.tool?.args).toBe(`{"head":0${expectedArgsSuffix}`);
+      expect(merged.tool?.result).toBe(`origin${expectedResultSuffix}`);
+    }
+  });
+
+  it("preserves explicit compacted empty replace across older origin re-seed and fails closed on unresolvable compacted overlaps", () => {
+    const occA = "nexus-occurrence:v1:bob-r9-empty-and-fail-closed";
+    const oldOrigin: NexusStreamRow = {
+      id: occA,
+      occurrenceId: occA,
+      messageId: null,
+      streamEventId: "0",
+      sourceSeq: "0",
+      role: "tool",
+      when: 1000,
+      text: "",
+      tool: {
+        id: "call-r9-fc",
+        name: "Edit",
+        status: "unknown",
+        args: '{"old":"keep-away"}',
+        result: "stale-old-result",
+      },
+    };
+    const makeCont = (
+      seq: number,
+      opts: {
+        argsMode?: "none" | "append" | "replace";
+        args?: string;
+        resultMode?: "none" | "append" | "replace";
+        result?: string;
+      } = {},
+    ): NexusStreamRow => ({
+      id: `${occA}:cont:boot-A:${seq}`,
+      occurrenceId: occA,
+      messageId: null,
+      streamEventId: String(seq),
+      sourceSeq: String(seq),
+      role: "tool",
+      when: 1000 + seq,
+      text: "",
+      toolArgsMode: opts.argsMode ?? "append",
+      toolResultMode: opts.resultMode ?? "append",
+      tool: {
+        id: "call-r9-fc",
+        name: "Edit",
+        status: "running",
+        args: opts.args ?? `,"k${seq}":${seq}`,
+        result: opts.result ?? `|c${seq}`,
+      },
+    });
+
+    // Control 3a: Compact explicit empty replace into originBase (>512 records at production cap 512),
+    // then re-seed older origin with non-empty args/result -> empty stays "".
+    let clearedOrigin = mergeToolOccurrenceRows(
+      oldOrigin,
+      makeCont(1, { argsMode: "replace", args: "", resultMode: "replace", result: "" }),
+    );
+    for (let seq = 2; seq <= 520; seq += 1) {
+      clearedOrigin = mergeToolOccurrenceRows(
+        clearedOrigin,
+        makeCont(seq, { argsMode: "none", args: "{}", resultMode: "none", result: "" }),
+      );
+    }
+    expect(clearedOrigin.originBase?.argsReplaced).toBe(true);
+    expect(clearedOrigin.originBase?.resultReplaced).toBe(true);
+    expect(clearedOrigin.tool?.args).toBe("");
+    expect(clearedOrigin.tool?.result).toBe("");
+
+    for (const reseeded of [
+      mergeToolOccurrenceRows(clearedOrigin, oldOrigin),
+      mergeToolOccurrenceRows(oldOrigin, clearedOrigin),
+    ]) {
+      expect(reseeded.tool?.args).toBe("");
+      expect(reseeded.tool?.result).toBe("");
+      expect(reseeded.originBase?.argsReplaced).toBe(true);
+      expect(reseeded.originBase?.resultReplaced).toBe(true);
+    }
+
+    // Control 3b: Compact explicit empty replace into a compacted continuation record (no origin),
+    // then fold onto older origin -> empty stays "".
+    let clearedCont = makeCont(1, {
+      argsMode: "replace",
+      args: "",
+      resultMode: "replace",
+      result: "",
+    });
+    for (let seq = 2; seq <= 520; seq += 1) {
+      clearedCont = mergeToolOccurrenceRows(
+        clearedCont,
+        makeCont(seq, { argsMode: "none", args: "{}", resultMode: "none", result: "" }),
+      );
+    }
+    for (const folded of [
+      mergeToolOccurrenceRows(oldOrigin, clearedCont),
+      mergeToolOccurrenceRows(clearedCont, oldOrigin),
+    ]) {
+      expect(folded.tool?.args).toBe("");
+      expect(folded.tool?.result).toBe("");
+      // Re-seeding older origin again keeps "" as well.
+      const reseededAgain = mergeToolOccurrenceRows(folded, oldOrigin);
+      expect(reseededAgain.tool?.args).toBe("");
+      expect(reseededAgain.tool?.result).toBe("");
+    }
+
+    // Control 4a: Compacted C1..C7 vs C5..C11 (small cap 4: C1..C10 -> [C1..C7]+C8..C10 vs C5..C14 -> [C5..C11]+C12..C14).
+    let chunk1 = makeCont(1);
+    for (let seq = 2; seq <= 10; seq += 1) {
+      chunk1 = mergeToolOccurrenceRows(chunk1, makeCont(seq), 4);
+    }
+    let chunk2 = makeCont(5);
+    for (let seq = 6; seq <= 14; seq += 1) {
+      chunk2 = mergeToolOccurrenceRows(chunk2, makeCont(seq), 4);
+    }
+    for (const overlap of [
+      mergeToolOccurrenceRows(chunk1, chunk2, 4),
+      mergeToolOccurrenceRows(chunk2, chunk1, 4),
+    ]) {
+      expect(overlap.previewIncomplete).toBe(true);
+      expect(overlap.tool?.result).toBe(
+        "[earlier output incomplete — reload full history]\n|c12|c13|c14",
+      );
+      expect(overlap.tool?.args).toBe(
+        '[earlier output incomplete — reload full history]\n,"k12":12,"k13":13,"k14":14',
+      );
+    }
+
+    // Control 4a at production 512 cap: C1..C520 ([C1..C9]) vs C5..C525 ([C5..C14]).
+    let prodChunk1 = makeCont(1);
+    for (let seq = 2; seq <= 520; seq += 1) {
+      prodChunk1 = mergeToolOccurrenceRows(prodChunk1, makeCont(seq));
+    }
+    let prodChunk2 = makeCont(5);
+    for (let seq = 6; seq <= 525; seq += 1) {
+      prodChunk2 = mergeToolOccurrenceRows(prodChunk2, makeCont(seq));
+    }
+    for (const prodOverlap of [
+      mergeToolOccurrenceRows(prodChunk1, prodChunk2),
+      mergeToolOccurrenceRows(prodChunk2, prodChunk1),
+    ]) {
+      expect(prodOverlap.previewIncomplete).toBe(true);
+      expect(prodOverlap.tool?.result?.startsWith("[earlier output incomplete — reload full history]\n|c15")).toBe(true);
+      expect(prodOverlap.tool?.result?.endsWith("|c524|c525")).toBe(true);
+    }
+
+    // Control 4b: Origin compacted through C6 (origin + C1..C10 at cap 4 -> compactedThrough=C6)
+    // vs compacted C1..C11 (C1..C14 at cap 4 -> [C1..C11], C12..C14).
+    let originThroughC6 = oldOrigin;
+    for (let seq = 1; seq <= 10; seq += 1) {
+      originThroughC6 = mergeToolOccurrenceRows(originThroughC6, makeCont(seq), 4);
+    }
+    expect(originThroughC6.originBase?.compactedThrough?.id).toBe(`${occA}:cont:boot-A:6`);
+    let compacted1to11 = makeCont(1);
+    for (let seq = 2; seq <= 14; seq += 1) {
+      compacted1to11 = mergeToolOccurrenceRows(compacted1to11, makeCont(seq), 4);
+    }
+    for (const originOverlap of [
+      mergeToolOccurrenceRows(originThroughC6, compacted1to11, 4),
+      mergeToolOccurrenceRows(compacted1to11, originThroughC6, 4),
+    ]) {
+      expect(originOverlap.previewIncomplete).toBe(true);
+      expect(originOverlap.tool?.result).toBe(
+        "[earlier output incomplete — reload full history]\n|c12|c13|c14",
+      );
+      expect(originOverlap.tool?.args).toBe(
+        '[earlier output incomplete — reload full history]\n,"k12":12,"k13":13,"k14":14',
+      );
+    }
+
+    // Exact uncompacted C1..C11 merged onto origin compacted through C6 stays 100% exact (no double-append).
+    let exactThrough11 = originThroughC6;
+    for (let seq = 1; seq <= 11; seq += 1) {
+      exactThrough11 = mergeToolOccurrenceRows(exactThrough11, makeCont(seq), 4);
+    }
+    expect(exactThrough11.previewIncomplete).toBeUndefined();
+    const expected11Result = Array.from({ length: 11 }, (_, i) => `|c${i + 1}`).join("");
+    expect(exactThrough11.tool?.result).toBe(`stale-old-result${expected11Result}`);
+
+    // Case C: Exact uncompacted replace strictly after both compacted ranges cleanly resolves the field.
+    const c15Replace = makeCont(15, {
+      argsMode: "replace",
+      args: '{"resolved":true}',
+      resultMode: "replace",
+      result: "resolved-clean",
+    });
+    const resolvedOverlap = mergeToolOccurrenceRows(
+      mergeToolOccurrenceRows(chunk1, chunk2, 4),
+      c15Replace,
+      4,
+    );
+    expect(resolvedOverlap.previewIncomplete).toBeUndefined();
+    expect(resolvedOverlap.tool?.args).toBe('{"resolved":true}');
+    expect(resolvedOverlap.tool?.result).toBe("resolved-clean");
   });
 });

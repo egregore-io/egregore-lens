@@ -391,7 +391,7 @@ it("mixed saved/live tool anchors coalesce distinct itemIds per interval cleanly
       turnActive: false,
       events: [
         { id: "observed-tool-1", role: "tool", when: 12, text: "", tool: tool1 },
-        { id: "observed-mid", messageId: "reply-mid", role: "agent", when: 13, text: "Observed middle" },
+        { id: "observed-mid", messageId: "reply-mid", role: "agent", when: 13, text: "Middle (observed live)" },
         { id: "observed-tool-2", role: "tool", when: 14, text: "", tool: tool2 },
       ],
     },
@@ -411,7 +411,7 @@ it("mixed saved/live tool anchors coalesce distinct itemIds per interval cleanly
     expect(following(ui, key)).toBe(false);
     const rows = ui.sessionConversationRows("trisha", "Earl", authority);
     const visibleTexts = rows.filter((row) => !row.evidence && !row.tool).map((row) => row.body);
-    expect(visibleTexts).toEqual(["Prefix part.", "Observed middle", "Trailing suffix."]);
+    expect(visibleTexts).toEqual(["Prefix part.", "Middle (observed live)", "Trailing suffix."]);
   } finally {
     release();
   }
@@ -775,9 +775,9 @@ it("T-616: multi-turn prefix and suffix keep earlier and newer saved turns visib
       live: true,
       turnActive: false,
       events: [
-        { id: "live-pre", messageId: "r-pre", role: "agent", when: 19, text: "Observed pre-anchor (longer live)" },
+        { id: "live-pre", messageId: "r-pre", role: "agent", when: 19, text: "Immediate pre-anchor saved (longer live)" },
         { id: "tool:tool-mid", role: "tool", when: 20, text: "", tool: anchorTool },
-        { id: "live-post", messageId: "r-post", role: "agent", when: 21, text: "Observed post-anchor (longer live)" },
+        { id: "live-post", messageId: "r-post", role: "agent", when: 21, text: "Immediate post-anchor saved (longer live)" },
       ],
     },
     initialTranscript: {
@@ -810,8 +810,8 @@ it("T-616: multi-turn prefix and suffix keep earlier and newer saved turns visib
     expect(visibleTexts).toEqual([
       "Turn 1 prompt",
       "Turn 1 reply",
-      "Observed pre-anchor (longer live)",
-      "Observed post-anchor (longer live)",
+      "Immediate pre-anchor saved (longer live)",
+      "Immediate post-anchor saved (longer live)",
       "Turn 3 prompt",
       "Turn 3 saved reply",
     ]);
@@ -1588,7 +1588,7 @@ it("T-616 R7 (Bob R5 + R6): partial repair requires positive same-item ID correl
     [
       { id: "u-gap", messageId: "u-gap", role: "operator", when: 10, text: "Shared question", settled: true },
       { id: "live-r-1", messageId: "native-first", role: "agent", when: 11, text: "First response", settled: true },
-      { id: "live-r-2", messageId: "native-second", role: "agent", when: 12, text: "Partial live response", settled: false },
+      { id: "live-r-2", messageId: "native-second", role: "agent", when: 12, text: "Completed second", settled: false },
     ],
   );
   expect(provedTexts).toEqual(["Shared question", "First response", "Completed second response"]);
@@ -1677,7 +1677,7 @@ it("T-616 R7 (Bob R5 + R6): partial repair requires positive same-item ID correl
       { id: "u-gap", messageId: "u-gap", role: "operator", when: 10, text: "Shared question", settled: true },
       { id: "live-a", messageId: "native-a", role: "agent", when: 11, text: "First reply", settled: true },
       { id: "live-b", messageId: "native-b", role: "agent", when: 12, text: "Middle live-only reply", settled: true },
-      { id: "live-c", messageId: "native-c", role: "agent", when: 13, text: "Partial final", settled: false },
+      { id: "live-c", messageId: "native-c", role: "agent", when: 13, text: "Completed final", settled: false },
     ],
   );
   expect(multiChunkTexts).toEqual([
@@ -2612,4 +2612,148 @@ it("T-1082 v5: mixed history preferSavedBody refuses reply proof when a reused p
     projection: "live-aggregate",
     markdownSettled: true,
   });
+});
+
+it("T-1082 v6: mixed merge accumulates occurrenceId across all saved chunks and rejects mismatched or conflicting stamps", async () => {
+  const { ui } = setupCustom({ memberAgent: "codex" });
+  await ui.store.refresh();
+  const key = ui.sessionLaneKey("trisha", authority);
+  const liveReusedOcc = {
+    id: "occ-live-b",
+    occurrenceId: "occ-live-b",
+    messageId: "prod-chunk-occ",
+    role: "agent",
+    when: 20,
+    text: "Saved A part 1",
+    settled: false,
+    sourceSeq: 20,
+  };
+  const liveConflictingSaved = {
+    id: "occ-conflict-1",
+    occurrenceId: "occ-conflict-1",
+    messageId: "prod-chunk-conflict",
+    role: "agent",
+    when: 30,
+    text: "Conflict part 1 and part 2",
+    settled: true,
+    sourceSeq: 21,
+  };
+  const saved = [
+    savedHookEvent(1, { kind: "text", data: { itemId: "prod-chunk-occ", text: "Saved A part 1\n" } }, 10),
+    savedHookEvent(2, { kind: "text", data: { itemId: "prod-chunk-occ", occurrenceId: "occ-saved-a", text: "- alpha\n- beta" } }, 11),
+    savedHookEvent(3, { kind: "turn_end", data: { reason: "completed" } }, 12),
+    savedHookEvent(4, { kind: "text", data: { itemId: "prod-chunk-conflict", occurrenceId: "occ-conflict-1", text: "Conflict part 1 " } }, 13),
+    savedHookEvent(5, { kind: "text", data: { itemId: "prod-chunk-conflict", occurrenceId: "occ-conflict-2", text: "and part 2" } }, 14),
+    savedHookEvent(6, { kind: "turn_end", data: { reason: "completed" } }, 15),
+  ];
+  ui.sessionStream.seed(key, [...saved, liveReusedOcc, liveConflictingSaved] as never, false, 0, {
+    canonicalRowIds: saved.map((row) => row.id),
+    canonicalContent: saved as never,
+    liveRowIds: [liveReusedOcc.id, liveConflictingSaved.id],
+    hasBefore: false,
+    hasAfter: false,
+    beforeCursor: null,
+    headRootId: "file-mixed-chunk-occ",
+    headRevision: 6,
+  });
+
+  const rows = ui.sessionConversationRows("trisha", "Earl", authority);
+  const savedA = rows.find((row) => row.body === "Saved A part 1\n- alpha\n- beta");
+  const liveB = rows.find((row) => row.body === "Saved A part 1");
+  expect(savedA).toBeDefined();
+  expect(savedA?.recordedTurnEnded).toBe(true);
+  expect(savedA?.messageId).toBeNull();
+  expect(savedA?.projection).toBeUndefined();
+  expect(savedA?.markdownSettled).toBeUndefined();
+
+  expect(liveB).toBeDefined();
+  expect(liveB?.body).toBe("Saved A part 1");
+  expect(liveB?.messageId).toBe("prod-chunk-occ");
+  expect(liveB?.projection).toBe("live-aggregate");
+  expect(liveB?.recordedTurnEnded).toBeUndefined();
+  expect(liveB?.markdownSettled).toBeUndefined();
+
+  const savedConflict = rows.find((row) => row.body === "Conflict part 1 and part 2" && row.messageId === null);
+  const liveConflict = rows.find((row) => row.body === "Conflict part 1 and part 2" && row.messageId === "prod-chunk-conflict");
+  expect(savedConflict).toBeDefined();
+  expect(savedConflict?.recordedTurnEnded).toBe(true);
+  expect(liveConflict).toBeDefined();
+
+  const contract = buildNexusChatContract({
+    chatPlane: createChatPlaneContract(),
+    mode: "session",
+    target: "trisha",
+    operatorName: "Earl",
+    inFlight: false,
+    onSubmit: async () => undefined,
+    rows,
+  });
+  const liveContractMsg = contract.core.transcript.messages.find((msg) => msg.id === liveB!.key);
+  expect(liveContractMsg?.content).toBe("Saved A part 1");
+  expect(liveContractMsg?.metadata?.markdownSettled).toBeUndefined();
+  expect(liveContractMsg?.metadata?.nexusSession).toBeUndefined();
+});
+
+it("T-1082 v6: mixed merge retains both rows when an open live row reuses a saved producer ID with incompatible text", async () => {
+  const { ui } = setupCustom({ memberAgent: "codex" });
+  await ui.store.refresh();
+  const key = ui.sessionLaneKey("trisha", authority);
+  const openLiveB = {
+    id: "live-open-reused",
+    messageId: "prod-open-reused",
+    role: "agent",
+    when: 20,
+    text: "Brand new streaming answer B",
+    settled: false,
+    sourceSeq: 20,
+  };
+  const saved = [
+    savedHookEvent(1, { kind: "text", data: { itemId: "prod-open-reused", text: "Completed answer A\n- alpha" } }, 10),
+    savedHookEvent(2, { kind: "turn_end", data: { reason: "completed" } }, 11),
+  ];
+  ui.sessionStream.seed(key, [...saved, openLiveB] as never, false, 0, {
+    canonicalRowIds: saved.map((row) => row.id),
+    canonicalContent: saved as never,
+    liveRowIds: [openLiveB.id],
+    hasBefore: false,
+    hasAfter: false,
+    beforeCursor: null,
+    headRootId: "file-mixed-open-reused",
+    headRevision: 2,
+  });
+
+  const rows = ui.sessionConversationRows("trisha", "Earl", authority);
+  const savedA = rows.find((row) => row.body === "Completed answer A\n- alpha");
+  const liveB = rows.find((row) => row.body === "Brand new streaming answer B");
+
+  expect(savedA).toBeDefined();
+  expect(savedA?.recordedTurnEnded).toBe(true);
+  expect(savedA?.messageId).toBeNull();
+  expect(savedA?.projection).toBeUndefined();
+  expect(savedA?.markdownSettled).toBeUndefined();
+
+  expect(liveB).toBeDefined();
+  expect(liveB?.body).toBe("Brand new streaming answer B");
+  expect(liveB?.messageId).toBe("prod-open-reused");
+  expect(liveB?.projection).toBe("live-aggregate");
+  expect(liveB?.recordedTurnEnded).toBeUndefined();
+  expect(liveB?.markdownSettled).toBeUndefined();
+
+  const contract = buildNexusChatContract({
+    chatPlane: createChatPlaneContract(),
+    mode: "session",
+    target: "trisha",
+    operatorName: "Earl",
+    inFlight: false,
+    onSubmit: async () => undefined,
+    rows,
+  });
+  const liveContractMsg = contract.core.transcript.messages.find((msg) => msg.id === liveB!.key);
+  expect(liveContractMsg?.content).toBe("Brand new streaming answer B");
+  expect(liveContractMsg?.metadata?.markdownSettled).toBeUndefined();
+  expect(liveContractMsg?.metadata?.nexusSession).toBeUndefined();
+  expect(contract.core.transcript.messages.map((msg) => msg.content)).toEqual([
+    "Completed answer A\n- alpha",
+    "Brand new streaming answer B",
+  ]);
 });

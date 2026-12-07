@@ -70,7 +70,6 @@ _REPLAY_WINDOW = 64
 _SETTLED_ID_LIMIT = 1024
 _SEMANTIC_REPLAY_LIMIT = 1024
 _UNPROJECTABLE_BLOCKED_LIMIT = 256
-_OPEN_SIDE_CHANNEL_LIMIT = 256
 _PENDING_INPUT_LIMIT = 128
 _PENDING_RECORD_TURN_LIMIT = 16
 _RECORDING_RETRY_S = 0.05
@@ -94,6 +93,23 @@ def _compaction_non_neg_int(value: Any) -> int | None:
     if isinstance(value, float) and value >= 0 and value == value and value != float("inf"):
         return int(value)
     return None
+
+
+def _parse_nexus_activity_value(value: Any) -> bool | None:
+    """Strictly parse a nexus.activity payload; return explicit active boolean or None."""
+    if not isinstance(value, dict):
+        return None
+    has_active = "active" in value
+    has_turn_active = "turnActive" in value
+    if not (has_active or has_turn_active):
+        return None
+    if has_active and type(value["active"]) is not bool:
+        return None
+    if has_turn_active and type(value["turnActive"]) is not bool:
+        return None
+    if has_active and has_turn_active and value["active"] != value["turnActive"]:
+        return None
+    return value["active"] if has_active else value["turnActive"]
 
 
 def _parse_compaction_value(
@@ -495,6 +511,7 @@ class ObserveReader:
         self._open_tools: dict[str, dict[str, Any]] = {}
         self._open_tool_occurrence_sources: dict[str, tuple[tuple[str, ...], str]] = {}
         self._open_tool_max_cursors: dict[str, tuple[tuple[str, ...], str, int]] = {}
+        self._open_tool_start_cursors: dict[str, tuple[str, int] | None] = {}
         self._unfinished_tool_rows: dict[str, dict[str, Any]] = {}
         # Ids already settled by RUN_FINISHED: a placeholder START arriving
         # after the turn closed must NOT mint a second row with the same id
@@ -527,12 +544,16 @@ class ObserveReader:
         self._recording_bound = None
         self._recording_restart = None
         self._recording_reconnect = False
+        self._recording_carried_tools: dict[str, dict[str, Any]] = {}
+        self._recording_committed_checkpoint: Any = _CHECKPOINT_UNREAD
+        self._recording_receipt_dirty = False
         # Open text messages by messageId — with #72 token streaming, CONTENT
         # deltas arrive word-by-word; ONE row per message, grown in place
         # (a new row per delta rendered every word as its own turn).
         self._open_messages: dict[str, dict[str, Any]] = {}
         self._open_message_chunks: dict[str, list[str]] = {}
         self._open_message_chars: dict[str, int] = {}
+        self._open_message_start_cursors: dict[str, tuple[str, int] | None] = {}
         # Exact (bound_source, boot, open_seq, max_content_seq) for open text
         # and reasoning rows whose Markdown settlement can be proved at END.
         self._open_markdown_proof: dict[
@@ -612,6 +633,7 @@ class ObserveReader:
         # and the multiplexed session socket must stay up.
         self._queue_hydrated = False
         self._activity_witnessed_on_socket = False
+        self._queue_snapshot_fresh_on_socket = False
         self._provenance_count = 0
         self._queue_authority_ok = True
         # True when the current degradation came from a typed queue.err
@@ -645,7 +667,9 @@ class ObserveReader:
         self._unprojectable_blocked: set[Any] = set()
         self._unprojectable_overflowed: bool = False
         self._unprojectable_deferred_frontier: tuple[str, int, str] | None = None
+        self._fenced_terminal_closure_keys: dict[str, tuple[str, int] | None] = {}
         self._open_side_channel_tools: dict[str, dict[str, Any]] = {}
+        self._open_side_channel_start_cursors: dict[str, tuple[str, int] | None] = {}
         seeded_cursor = (
             initial_last_stream_id.strip()
             if isinstance(initial_last_stream_id, str)
@@ -707,8 +731,19 @@ class ObserveReader:
                 copied_tool.setdefault("args", "")
                 copied_tool.setdefault("result", "")
             unfinished[occ_id] = copied
-            while len(unfinished) > _SETTLED_ID_LIMIT:
-                unfinished.pop(next(iter(unfinished)))
+            self._prune_unfinished_tools_locked()
+
+    def _prune_unfinished_tools_locked(self) -> None:
+        """Trim _unfinished_tool_rows to _SETTLED_ID_LIMIT without evicting visible tail rows."""
+        unfinished = getattr(self, "_unfinished_tool_rows", None)
+        if not unfinished or len(unfinished) <= _SETTLED_ID_LIMIT:
+            return
+        live_event_ids = {id(ev) for ev in getattr(self, "_events", ())}
+        for key in list(unfinished.keys()):
+            if len(unfinished) <= _SETTLED_ID_LIMIT:
+                break
+            if id(unfinished[key]) not in live_event_ids:
+                unfinished.pop(key, None)
 
     def seed_unfinished_tools(
         self, rows: Sequence[dict[str, Any]] | None
@@ -794,6 +829,9 @@ class ObserveReader:
             blocked.clear()
         self._unprojectable_overflowed = False
         self._unprojectable_deferred_frontier = None
+        closure_keys = getattr(self, "_fenced_terminal_closure_keys", None)
+        if closure_keys is not None:
+            closure_keys.clear()
 
     def _record_unprojectable_deferred_frontier_locked(
         self,
@@ -830,9 +868,19 @@ class ObserveReader:
         *,
         clear_pending: bool = False,
     ) -> None:
+        existing = getattr(self, "_committed_resume_cursor", None)
+        existing_id = _recording_cursor_identity(existing)
+        committed_id = _recording_cursor_identity(committed)
+        if (
+            existing_id is not None
+            and committed_id is not None
+            and existing_id[0] == committed_id[0]
+            and committed_id[1] < existing_id[1]
+        ):
+            committed = existing
+            committed_id = existing_id
         self._committed_resume_cursor = committed
         last_id = _recording_cursor_identity(getattr(self, "_last_cursor", None))
-        committed_id = _recording_cursor_identity(committed)
         if (
             last_id is None
             or committed_id is None
@@ -872,6 +920,22 @@ class ObserveReader:
                 and getattr(self, "_activity_witnessed_on_socket", False)
             )
 
+    @property
+    def queue_live(self) -> bool:
+        lock = getattr(self, "_lock", None)
+        if lock is None:
+            return bool(
+                getattr(self, "live", False)
+                and self._has_verified_captured_binding()
+                and getattr(self, "_queue_snapshot_fresh_on_socket", False)
+            )
+        with lock:
+            return bool(
+                getattr(self, "live", False)
+                and self._has_verified_captured_binding()
+                and getattr(self, "_queue_snapshot_fresh_on_socket", False)
+            )
+
     def _note_incoming_cursor_locked(self, cursor: Any) -> str | None:
         identity = _recording_cursor_identity(cursor)
         if identity is None:
@@ -889,9 +953,7 @@ class ObserveReader:
         if prev is not None and prev != cursor:
             self._completed_prev_cursor = prev
             if not self._has_open_items_locked():
-                self._committed_resume_cursor = prev
-                self._seed_resume_cursor = None
-                self._stream_id_cleared = False
+                self._commit_resume_cursor_locked(prev)
                 self._completed_prev_cursor = None
         self._last_cursor = cursor
         self._pending_item_cursor = cursor
@@ -911,6 +973,12 @@ class ObserveReader:
             self._last_closed_item_cursor = None
             self._clear_unprojectable_fence_locked()
             getattr(self, "_open_item_cursors", {}).clear()
+            getattr(self, "_open_tool_start_cursors", {}).clear()
+            getattr(self, "_open_side_channel_start_cursors", {}).clear()
+            getattr(self, "_open_message_start_cursors", {}).clear()
+            getattr(self, "_recording_carried_tools", {}).clear()
+            self._recording_committed_checkpoint = _CHECKPOINT_UNREAD
+            self._recording_receipt_dirty = False
             self._initial_stream_id_unconfirmed = False
             self._stream_id_cleared = True
             return
@@ -926,6 +994,12 @@ class ObserveReader:
             self._last_closed_item_cursor = None
             self._clear_unprojectable_fence_locked()
             getattr(self, "_open_item_cursors", {}).clear()
+            getattr(self, "_open_tool_start_cursors", {}).clear()
+            getattr(self, "_open_side_channel_start_cursors", {}).clear()
+            getattr(self, "_open_message_start_cursors", {}).clear()
+            getattr(self, "_recording_carried_tools", {}).clear()
+            self._recording_committed_checkpoint = _CHECKPOINT_UNREAD
+            self._recording_receipt_dirty = False
             self._initial_stream_id_unconfirmed = False
             self._stream_id_cleared = True
 
@@ -945,6 +1019,10 @@ class ObserveReader:
                 self._completed_prev_cursor = None
                 self._last_closed_item_cursor = None
                 getattr(self, "_open_item_cursors", {}).clear()
+                getattr(self, "_open_tool_start_cursors", {}).clear()
+                getattr(self, "_open_side_channel_start_cursors", {}).clear()
+                getattr(self, "_open_message_start_cursors", {}).clear()
+                getattr(self, "_fenced_terminal_closure_keys", {}).clear()
                 self._initial_stream_id_unconfirmed = False
                 self._stream_id_cleared = True
             return
@@ -960,6 +1038,10 @@ class ObserveReader:
                 self._completed_prev_cursor = None
                 self._last_closed_item_cursor = None
                 getattr(self, "_open_item_cursors", {}).clear()
+                getattr(self, "_open_tool_start_cursors", {}).clear()
+                getattr(self, "_open_side_channel_start_cursors", {}).clear()
+                getattr(self, "_open_message_start_cursors", {}).clear()
+                getattr(self, "_fenced_terminal_closure_keys", {}).clear()
                 self._initial_stream_id_unconfirmed = False
                 self._stream_id_cleared = True
 
@@ -1228,6 +1310,10 @@ class ObserveReader:
                 "_suppressed_reasoning_ids",
                 "_deferred_reasoning",
                 "_open_item_cursors",
+                "_open_tool_start_cursors",
+                "_open_side_channel_start_cursors",
+                "_open_message_start_cursors",
+                "_fenced_terminal_closure_keys",
                 "_open_text_ids",
                 "_open_occurrence_sources",
                 "_open_tool_occurrence_sources",
@@ -1240,12 +1326,16 @@ class ObserveReader:
                 "_terminated_compactions",
                 "_interrupted_compactions",
                 "_recording_admitted_batches",
+                "_recording_carried_tools",
             ):
                 container = getattr(self, attr, None)
                 if container is not None and hasattr(container, "clear"):
                     container.clear()
             self._clear_unprojectable_fence_locked()
             self._activity_witnessed_on_socket = False
+            self._queue_snapshot_fresh_on_socket = False
+            self._recording_committed_checkpoint = _CHECKPOINT_UNREAD
+            self._recording_receipt_dirty = False
 
     def _tail_locked(self, limit: int = 200) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
@@ -1862,6 +1952,7 @@ class ObserveReader:
         with self._lock:
             self._live_source_bound = None
             self._activity_witnessed_on_socket = False
+            self._queue_snapshot_fresh_on_socket = False
         self._ws_binding_ready = asyncio.Event()
         self._ws_input_loop = asyncio.get_running_loop()
         self._ws_input_wake = asyncio.Event()
@@ -1884,6 +1975,7 @@ class ObserveReader:
                         # re-proven before queue.err becomes recoverable.
                         self._queue_hydrated = False
                         self._activity_witnessed_on_socket = False
+                        self._queue_snapshot_fresh_on_socket = False
                     # The typed flag is per-socket (Bob's review,
                     # m_efc2d45610c54895933f64b544bf03be): a stale typed=true
                     # from a dropped socket must not suppress snapshot-restore
@@ -1916,6 +2008,7 @@ class ObserveReader:
                             self.live = False
                             self._live_source_bound = None
                             self._activity_witnessed_on_socket = False
+                            self._queue_snapshot_fresh_on_socket = False
                         self._clear_live_compaction("disconnect")
                         for task in tasks:
                             task.cancel()
@@ -2074,6 +2167,9 @@ class ObserveReader:
         self._recording_restart = {"previous_boot": previous_boot, "new_boot": new_boot,
             "previous_receipt": None, "first_observed_cursor": None, "anchor_key": None,
             "anchor_required": False, "batch": None, "admitted": False}
+        getattr(self, "_recording_carried_tools", {}).clear()
+        self._recording_committed_checkpoint = _CHECKPOINT_UNREAD
+        self._recording_receipt_dirty = False
         self._recording_reconnect = True
         self._recording_source_ready = False
 
@@ -2139,6 +2235,9 @@ class ObserveReader:
             self._recording_turn = _RecordingTurn()
             self._recording_partial_witness = None
             self._recording_restart = None
+            getattr(self, "_recording_carried_tools", {}).clear()
+            self._recording_committed_checkpoint = native.get("checkpoint")
+            self._recording_receipt_dirty = False
             # Resume from the now-native checkpoint, not an in-flight replay
             # of the just-committed marked batch without its marker.
             self._recording_reconnect = True
@@ -2306,6 +2405,10 @@ class ObserveReader:
         elif getattr(self, "_recording_epoch", epoch) != epoch:
             self._begin_recording_restart(epoch)
             return
+        if getattr(self, "_recording_epoch", None) not in (None, epoch):
+            getattr(self, "_recording_carried_tools", {}).clear()
+            self._recording_committed_checkpoint = _CHECKPOINT_UNREAD
+            self._recording_receipt_dirty = False
         if getattr(self, "_recording_replay_pending", False):
             # Capability confirmation precedes discarding replayable partials;
             # a changed boot above still sees the complete old witness.
@@ -2714,6 +2817,11 @@ class ObserveReader:
                     else:
                         params["after"] = checkpoint
                         self._recording_epoch = identity[0]
+                        self._recording_committed_checkpoint = checkpoint
+                        self._recording_receipt_dirty = False
+                else:
+                    self._recording_committed_checkpoint = None
+                    self._recording_receipt_dirty = False
         resume_cursor = self._handshake_resume_cursor_locked()
         legacy_after_id = self._handshake_legacy_after_id_locked()
         if "after" in params:
@@ -2926,8 +3034,35 @@ class ObserveReader:
             if event.get("name") == "nexus.activity" and not (
                 isinstance(value, dict) and value.get("status") == "compaction"
             ):
+                active_val = _parse_nexus_activity_value(value)
+                cursor_val = event.get("cursor")
+                cursor_ok = True
+                if "cursor" in event:
+                    cursor_id = _recording_cursor_identity(cursor_val)
+                    if cursor_id is None:
+                        cursor_ok = False
+                    elif "epoch" in event and event.get("epoch") != cursor_id[0]:
+                        cursor_ok = False
+                elif "epoch" in event:
+                    ep = event.get("epoch")
+                    if not isinstance(ep, str) or not ep.strip():
+                        cursor_ok = False
+                if active_val is None or not cursor_ok:
+                    return
                 with self._lock:
+                    if not self._has_verified_captured_binding():
+                        return
                     self._mark_socket_activity_witnessed_locked()
+                    native_owned = bool(
+                        getattr(self, "_queue_snapshot_fresh_on_socket", False)
+                        and (getattr(self, "_queue_snapshot", {}).get("observation") or {}).get("owner")
+                    )
+                    if not native_owned:
+                        self.turn_active = active_val
+                if not native_owned:
+                    self._emit_mutation(
+                        {"op": "turn_active", "turnActive": active_val}
+                    )
                 return
             stream_id = event.get("streamEventId")
             raw_cursor = event.get("cursor")
@@ -2957,8 +3092,6 @@ class ObserveReader:
             if parsed is not None:
                 self._apply_compaction_parsed(parsed, event, event_key=event_key)
             with self._lock:
-                if parsed is not None:
-                    self._mark_socket_activity_witnessed_locked()
                 if not self._has_open_items_locked():
                     committed = (
                         valid_cursor
@@ -3122,8 +3255,6 @@ class ObserveReader:
                 # Explicit recovery frame: all recoverable degraded phases
                 # converged gateway-side. Restore queue authority without
                 # requiring a fresh queue.snapshot.
-                with self._lock:
-                    self._mark_socket_activity_witnessed_locked()
                 if not self._queue_authority_ok:
                     self._queue_authority_ok = True
                     self._queue_err_typed = False
@@ -3165,13 +3296,35 @@ class ObserveReader:
                     self._emit_mutation(
                         {"op": "queue_authority", "available": True}
                     )
+                has_valid_session = (
+                    isinstance(snapshot.get("sessionId"), str)
+                    and bool(snapshot["sessionId"])
+                )
+                seq_present = type(event.get("seq")) is int and event["seq"] >= 0
                 with self._lock:
                     incoming = snapshot.get("observation")
                     previous = self._queue_snapshot.get("observation")
                     accepted = _current_observation(previous, incoming)
-                    if snapshot["seq"] < _non_negative_int(
+                    malformed_obs = (
+                        "observation" in event
+                        and event["observation"] is not None
+                        and incoming is None
+                    )
+                    seq_ok = snapshot["seq"] >= _non_negative_int(
                         self._queue_snapshot.get("seq")
-                    ):
+                    )
+                    obs_ok = (
+                        (accepted is not None)
+                        if previous is not None
+                        else (not malformed_obs)
+                    )
+                    fresh_authoritative = (
+                        has_valid_session
+                        and seq_present
+                        and not malformed_obs
+                        and ((seq_ok and obs_ok) or (accepted is not None))
+                    )
+                    if not seq_ok:
                         if accepted is None:
                             return
                         self._queue_snapshot = {
@@ -3183,7 +3336,10 @@ class ObserveReader:
                             **({"observation": accepted or previous}
                                if accepted or previous else {}),
                         }
-                    self._mark_socket_activity_witnessed_locked()
+                    if fresh_authoritative:
+                        self._mark_socket_activity_witnessed_locked()
+                        if getattr(self, "live", False) and self._has_verified_captured_binding():
+                            self._queue_snapshot_fresh_on_socket = True
                     if accepted is not None and accepted.get("owner"):
                         if accepted["state"] == "verifiedIdle":
                             self.turn_active = False
@@ -3263,7 +3419,6 @@ class ObserveReader:
                         "steerCapability", "none"
                     )
                     queue_revision = self._queue_snapshot["revision"]
-                    self._mark_socket_activity_witnessed_locked()
                 self._emit_mutation(
                     {
                         "op": "queue_transition",
@@ -3660,10 +3815,48 @@ class ObserveReader:
                     # replayable facts, not instructions to reapply live state.
                     event_key = _event_dedupe_key({**event, "streamEventId": event["cursor"]})
             if event_key is not None:
+                owed_settled_rows: list[dict[str, Any]] = []
+                owed_emit_idle = False
+                handled_duplicate = False
                 with self._lock:
                     if event_key in self._seen_event_keys:
+                        handled_duplicate = True
                         self._initial_stream_id_unconfirmed = False
-                        if (
+                        closure_keys = getattr(self, "_fenced_terminal_closure_keys", None)
+                        if closure_keys is not None and event_key in closure_keys:
+                            term_id = closure_keys.get(event_key)
+                            if term_id is None:
+                                term_id = valid_cursor_identity
+                            owed_settled_rows = self._settle_terminal_rows_locked(
+                                failed=(event.get("type") == "RUN_ERROR"),
+                                event=event,
+                                before_cursor=term_id,
+                            )
+                            if not self._is_unprojectable_fenced_locked():
+                                closure_keys.pop(event_key, None)
+                            native_owned = bool(
+                                getattr(self, "_queue_snapshot_fresh_on_socket", True)
+                                and (getattr(self, "_queue_snapshot", {}).get("observation") or {}).get("owner")
+                            )
+                            if not native_owned and not self._has_open_items_locked():
+                                self.turn_active = False
+                                owed_emit_idle = True
+                            if (
+                                not self._is_unprojectable_fenced_locked()
+                                and not self._has_open_items_locked()
+                            ):
+                                if valid_cursor is not None:
+                                    recovered = self._max_frontier_cursor_locked(
+                                        valid_cursor_identity, valid_cursor
+                                    )
+                                    self._commit_resume_cursor_locked(
+                                        recovered, clear_pending=True
+                                    )
+                                elif not getattr(self, "_saw_opaque_cursor", False):
+                                    legacy_id = getattr(self, "_last_stream_id", None)
+                                    if legacy_id is not None:
+                                        self._committed_legacy_stream_id = legacy_id
+                        elif (
                             not self._is_unprojectable_fenced_locked()
                             and not self._has_open_items_locked()
                             and valid_cursor_identity is not None
@@ -3689,26 +3882,36 @@ class ObserveReader:
                                     )
                                 else:
                                     self._unprojectable_deferred_frontier = None
-                        return
-                    cursor_snapshot = (
-                        getattr(self, "_last_cursor", None),
-                        getattr(self, "_pending_item_cursor", None),
-                        getattr(self, "_completed_prev_cursor", None),
-                        getattr(self, "_committed_resume_cursor", None),
-                        getattr(self, "_seed_resume_cursor", None),
-                        getattr(self, "_stream_id_cleared", False),
-                        getattr(self, "_last_stream_id", None),
-                        getattr(self, "_committed_legacy_stream_id", None),
-                        getattr(self, "_legacy_stream_tracking", False),
-                        getattr(self, "_saw_opaque_cursor", False),
-                    )
-                    _bounded_add(
-                        self._seen_event_keys, event_key, _SEEN_EVENT_LIMIT
-                    )
-                    if stream_id is not None:
-                        self._note_incoming_stream_id_locked(stream_id)
-                    if valid_cursor is not None:
-                        self._note_incoming_cursor_locked(valid_cursor)
+                    if not handled_duplicate:
+                        cursor_snapshot = (
+                            getattr(self, "_last_cursor", None),
+                            getattr(self, "_pending_item_cursor", None),
+                            getattr(self, "_completed_prev_cursor", None),
+                            getattr(self, "_committed_resume_cursor", None),
+                            getattr(self, "_seed_resume_cursor", None),
+                            getattr(self, "_stream_id_cleared", False),
+                            getattr(self, "_last_stream_id", None),
+                            getattr(self, "_committed_legacy_stream_id", None),
+                            getattr(self, "_legacy_stream_tracking", False),
+                            getattr(self, "_saw_opaque_cursor", False),
+                        )
+                        _bounded_add(
+                            self._seen_event_keys, event_key, _SEEN_EVENT_LIMIT
+                        )
+                        if stream_id is not None:
+                            self._note_incoming_stream_id_locked(stream_id)
+                        if valid_cursor is not None:
+                            self._note_incoming_cursor_locked(valid_cursor)
+                if handled_duplicate:
+                    if owed_emit_idle:
+                        self._emit_mutation({"op": "turn_active", "turnActive": False})
+                    for settled_row in owed_settled_rows:
+                        snapshot = _snapshot_row(settled_row)
+                        self._emit_mutation({"op": "upsert", "row": snapshot})
+                        row_id = snapshot.get("id")
+                        if isinstance(row_id, str) and row_id:
+                            self._emit_mutation({"op": "settle", "rowId": row_id})
+                    return
             elif stream_id is not None or valid_cursor is not None:
                 with self._lock:
                     cursor_snapshot = (
@@ -3807,11 +4010,6 @@ class ObserveReader:
         if isinstance(event, dict):
             projected_type = str(event.get("type", ""))
             with self._lock:
-                if (
-                    projection_status == "projected"
-                    or projected_type in ("RUN_STARTED", "RUN_FINISHED", "RUN_ERROR")
-                ):
-                    self._mark_socket_activity_witnessed_locked()
                 was_fenced = self._is_unprojectable_fenced_locked()
                 just_cleared_fence = False
                 if (
@@ -3839,7 +4037,13 @@ class ObserveReader:
                     and projected_type in ("RUN_FINISHED", "RUN_ERROR")
                     and event_key is not None
                 ):
-                    self._seen_event_keys.discard(event_key)
+                    closure_keys = getattr(self, "_fenced_terminal_closure_keys", None)
+                    if closure_keys is None:
+                        closure_keys = self._fenced_terminal_closure_keys = {}
+                    if event_key not in closure_keys:
+                        while len(closure_keys) >= _UNPROJECTABLE_BLOCKED_LIMIT:
+                            closure_keys.pop(next(iter(closure_keys)))
+                    closure_keys[event_key] = valid_cursor_identity
                 if not self._has_open_items_locked():
                     committed: str | None = None
                     if projected_type in ("RUN_FINISHED", "RUN_ERROR", "TOOL_CALL_RESULT"):
@@ -3982,7 +4186,8 @@ class ObserveReader:
         if event_type in ("RUN_STARTED", "RUN_FINISHED", "RUN_ERROR"):
             with self._lock:
                 native_owned = bool(
-                    (getattr(self, "_queue_snapshot", {}).get("observation") or {}).get("owner")
+                    getattr(self, "_queue_snapshot_fresh_on_socket", True)
+                    and (getattr(self, "_queue_snapshot", {}).get("observation") or {}).get("owner")
                 )
                 if not native_owned:
                     self.turn_active = event_type == "RUN_STARTED"
@@ -4011,6 +4216,147 @@ class ObserveReader:
             return "projected"
         return None
 
+    def _settle_terminal_rows_locked(
+        self,
+        *,
+        failed: bool,
+        event=None,
+        before_cursor: tuple[str, int] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Finalize the live overlay at a terminal turn boundary (caller holds _lock)."""
+        def _within_scope(open_id: tuple[str, int] | None) -> bool:
+            if before_cursor is None or open_id is None:
+                return True
+            return open_id[0] == before_cursor[0] and open_id[1] <= before_cursor[1]
+
+        tool_start_cursors = getattr(self, "_open_tool_start_cursors", {})
+        side_start_cursors = getattr(self, "_open_side_channel_start_cursors", {})
+        msg_start_cursors = getattr(self, "_open_message_start_cursors", {})
+
+        scoped_tool_ids = [
+            tid for tid in list(self._open_tools.keys())
+            if _within_scope(tool_start_cursors.get(tid))
+        ]
+        scoped_msg_ids = [
+            mid for mid in list(self._open_messages.keys())
+            if _within_scope(msg_start_cursors.get(mid))
+        ]
+
+        for message_id in scoped_msg_ids:
+            open_row = self._open_messages[message_id]
+            open_row["text"] = "".join(
+                self._open_message_chunks.get(message_id, [])
+            )
+        for tool_id in scoped_tool_ids:
+            open_row = self._open_tools[tool_id]
+            arg_key = _tool_arg_key(open_row, tool_id)
+            open_row["tool"]["args"] = "".join(
+                self._open_tool_arg_chunks.get(arg_key, [])
+            )
+
+        side_open = getattr(self, "_open_side_channel_tools", None)
+        live_event_ids = {id(ev) for ev in self._events}
+        settled: list[dict[str, Any]] = [self._open_tools[tid] for tid in scoped_tool_ids]
+        live_side_rows: list[tuple[str, dict[str, Any]]] = []
+        if side_open:
+            open_occ_ids = {
+                row.get("occurrenceId")
+                for row in settled
+                if isinstance(row, dict)
+            }
+            for occ_id, side_row in list(side_open.items()):
+                if id(side_row) not in live_event_ids:
+                    side_open.pop(occ_id, None)
+                    side_start_cursors.pop(occ_id, None)
+                    continue
+                if not _within_scope(side_start_cursors.get(occ_id)):
+                    continue
+                tool_id = (side_row.get("tool") or {}).get("id")
+                arg_key = _tool_arg_key(side_row, tool_id)
+                if arg_key in self._open_tool_arg_chunks:
+                    side_row["tool"]["args"] = "".join(
+                        self._open_tool_arg_chunks.get(arg_key, [])
+                    )
+                live_side_rows.append((occ_id, side_row))
+                if occ_id not in open_occ_ids:
+                    settled.append(side_row)
+
+        for open_row in settled:
+            if open_row["tool"]["status"] == "running":
+                open_row["tool"]["status"] = "unknown"
+        unfinished = getattr(self, "_unfinished_tool_rows", None)
+        if unfinished:
+            for row in settled:
+                if row["tool"]["status"] in ("done", "error"):
+                    occ_id = row.get("occurrenceId")
+                    if isinstance(occ_id, str) and occ_id:
+                        unfinished.pop(occ_id, None)
+        _bounded_update(
+            self._settled_tools,
+            [
+                self._open_tools[tid].get("occurrenceId") or tid
+                for tid in scoped_tool_ids
+            ],
+            _SETTLED_ID_LIMIT,
+        )
+        if side_open and live_side_rows:
+            _bounded_update(
+                self._settled_tools,
+                [row.get("occurrenceId") or occ_id for occ_id, row in live_side_rows],
+                _SETTLED_ID_LIMIT,
+            )
+            for occ_id, _ in live_side_rows:
+                side_open.pop(occ_id, None)
+                side_start_cursors.pop(occ_id, None)
+        for tool_id in scoped_tool_ids:
+            row = self._open_tools.pop(tool_id)
+            tool_start_cursors.pop(tool_id, None)
+            arg_key = _tool_arg_key(row, tool_id)
+            self._open_tool_arg_chunks.pop(arg_key, None)
+            self._open_tool_arg_chars.pop(arg_key, None)
+            self._close_tool_occurrence(tool_id, row, event or {})
+        if before_cursor is None:
+            self._open_tools.clear()
+            tool_start_cursors.clear()
+            self._open_tool_arg_chunks.clear()
+            self._open_tool_arg_chars.clear()
+
+        open_item_cursors = getattr(self, "_open_item_cursors", None)
+        open_markdown_proof = getattr(self, "_open_markdown_proof", None)
+        settled_msg_keys: list[str] = []
+        for message_id in scoped_msg_ids:
+            row = self._open_messages.pop(message_id)
+            msg_start_cursors.pop(message_id, None)
+            self._open_message_chunks.pop(message_id, None)
+            self._open_message_chars.pop(message_id, None)
+            if isinstance(open_markdown_proof, dict):
+                open_markdown_proof.pop(message_id, None)
+            if isinstance(open_item_cursors, dict):
+                bracket_key = (
+                    row.get("messageId") or message_id,
+                    "reasoning" if row.get("channel") == "reasoning" else None,
+                )
+                open_item_cursors.pop(bracket_key, None)
+            settled_msg_keys.append(message_id)
+            if self._accept_settled_text_locked(row):
+                settled.append(row)
+            self._close_text_occurrence(row, event or {})
+        _bounded_update(
+            self._settled_messages,
+            settled_msg_keys,
+            _SETTLED_ID_LIMIT,
+        )
+        if before_cursor is None:
+            self._open_messages.clear()
+            msg_start_cursors.clear()
+            if isinstance(open_item_cursors, dict):
+                open_item_cursors.clear()
+            self._open_message_chunks.clear()
+            self._open_message_chars.clear()
+            if isinstance(open_markdown_proof, dict):
+                open_markdown_proof.clear()
+        return settled
+
     def _settle_terminal_rows(self, *, failed: bool, event=None) -> None:
         """Finalize the live overlay at a terminal turn boundary.
 
@@ -4020,85 +4366,7 @@ class ObserveReader:
         repaired by replay after the durable cursor.
         """
         with self._lock:
-            for message_id, open_row in self._open_messages.items():
-                open_row["text"] = "".join(
-                    self._open_message_chunks.get(message_id, [])
-                )
-            for tool_id, open_row in self._open_tools.items():
-                arg_key = _tool_arg_key(open_row, tool_id)
-                open_row["tool"]["args"] = "".join(
-                    self._open_tool_arg_chunks.get(arg_key, [])
-                )
-            side_open = getattr(self, "_open_side_channel_tools", None)
-            live_event_ids = {id(ev) for ev in self._events}
-            if side_open:
-                for open_row in side_open.values():
-                    if id(open_row) not in live_event_ids:
-                        continue
-                    tool_id = (open_row.get("tool") or {}).get("id")
-                    arg_key = _tool_arg_key(open_row, tool_id)
-                    if arg_key in self._open_tool_arg_chunks:
-                        open_row["tool"]["args"] = "".join(
-                            self._open_tool_arg_chunks.get(arg_key, [])
-                        )
-            settled = list(self._open_tools.values())
-            live_side_rows: list[tuple[str, dict[str, Any]]] = []
-            if side_open:
-                open_occ_ids = {
-                    row.get("occurrenceId")
-                    for row in settled
-                    if isinstance(row, dict)
-                }
-                for occ_id, side_row in side_open.items():
-                    if id(side_row) not in live_event_ids:
-                        continue
-                    live_side_rows.append((occ_id, side_row))
-                    if occ_id not in open_occ_ids:
-                        settled.append(side_row)
-            for open_row in settled:
-                if open_row["tool"]["status"] == "running":
-                    open_row["tool"]["status"] = "unknown"
-            unfinished = getattr(self, "_unfinished_tool_rows", None)
-            if unfinished:
-                for row in settled:
-                    if row["tool"]["status"] in ("done", "error"):
-                        occ_id = row.get("occurrenceId")
-                        if isinstance(occ_id, str) and occ_id:
-                            unfinished.pop(occ_id, None)
-            _bounded_update(
-                self._settled_tools,
-                [row.get("occurrenceId") or tool_id for tool_id, row in self._open_tools.items()],
-                _SETTLED_ID_LIMIT,
-            )
-            if side_open:
-                _bounded_update(
-                    self._settled_tools,
-                    [row.get("occurrenceId") or occ_id for occ_id, row in live_side_rows],
-                    _SETTLED_ID_LIMIT,
-                )
-                side_open.clear()
-            for tool_id, row in self._open_tools.items():
-                self._close_tool_occurrence(tool_id, row, event or {})
-            self._open_tools.clear()
-            self._open_tool_arg_chunks.clear()
-            self._open_tool_arg_chars.clear()
-            settled.extend(
-                row
-                for row in self._open_messages.values()
-                if self._accept_settled_text_locked(row)
-            )
-            _bounded_update(
-                self._settled_messages,
-                self._open_messages,
-                _SETTLED_ID_LIMIT,
-            )
-            for row in self._open_messages.values():
-                self._close_text_occurrence(row, event or {})
-            self._open_messages.clear()
-            getattr(self, "_open_item_cursors", {}).clear()
-            self._open_message_chunks.clear()
-            self._open_message_chars.clear()
-            getattr(self, "_open_markdown_proof", {}).clear()
+            settled = self._settle_terminal_rows_locked(failed=failed, event=event)
         for row in settled:
             snapshot = _snapshot_row(row)
             self._emit_mutation({"op": "upsert", "row": snapshot})
@@ -4124,12 +4392,15 @@ class ObserveReader:
                         unfinished.pop(key, None)
                 side_open = getattr(self, "_open_side_channel_tools", None)
                 if side_open:
+                    side_start_cursors = getattr(self, "_open_side_channel_start_cursors", None)
                     stale_side = [
                         key for key, candidate in side_open.items()
                         if candidate is evicted
                     ]
                     for key in stale_side:
                         side_open.pop(key, None)
+                        if side_start_cursors is not None:
+                            side_start_cursors.pop(key, None)
         self._events.append(row)
 
     def _consume_line(self, line: str) -> None:
@@ -4551,6 +4822,7 @@ class ObserveReader:
             row = self._open_messages.get(message_id)
             if kind == "TEXT_MESSAGE_END":
                 settled = self._open_messages.pop(message_id, None)
+                getattr(self, "_open_message_start_cursors", {}).pop(message_id, None)
                 open_item_cursors = getattr(self, "_open_item_cursors", None)
                 if isinstance(open_item_cursors, dict):
                     self._last_closed_item_cursor = open_item_cursors.pop(
@@ -4676,6 +4948,7 @@ class ObserveReader:
                         row["channel"] = "reasoning"
                     if len(self._open_messages) > 64:
                         self._open_messages.clear()
+                        getattr(self, "_open_message_start_cursors", {}).clear()
                         self._open_message_chunks.clear()
                         self._open_message_chars.clear()
                         active.clear()
@@ -4706,6 +4979,10 @@ class ObserveReader:
                                 identity[1],
                             )
                     self._open_messages[message_id] = row
+                    msg_start_cursors = getattr(self, "_open_message_start_cursors", None)
+                    if msg_start_cursors is None:
+                        msg_start_cursors = self._open_message_start_cursors = {}
+                    msg_start_cursors[message_id] = identity
                     open_item_cursors = getattr(self, "_open_item_cursors", None)
                     if open_item_cursors is None:
                         open_item_cursors = self._open_item_cursors = {}
@@ -4831,6 +5108,8 @@ class ObserveReader:
         existing: dict[str, Any],
         source: tuple[str, ...],
         identity: tuple[str, int],
+        *,
+        start_identity: tuple[str, int] | None = None,
     ) -> None:
         if len(self._open_tools) > 256:
             self._open_tools.clear()
@@ -4838,10 +5117,15 @@ class ObserveReader:
             self._open_tool_arg_chars.clear()
             getattr(self, "_open_tool_occurrence_sources", {}).clear()
             getattr(self, "_open_tool_max_cursors", {}).clear()
+            getattr(self, "_open_tool_start_cursors", {}).clear()
         self._open_tools[tool_id] = existing
         if not hasattr(self, "_open_tool_occurrence_sources"):
             self._open_tool_occurrence_sources = {}
         self._open_tool_occurrence_sources[tool_id] = (source, identity[0])
+        tool_start_cursors = getattr(self, "_open_tool_start_cursors", None)
+        if tool_start_cursors is None:
+            tool_start_cursors = self._open_tool_start_cursors = {}
+        tool_start_cursors[tool_id] = start_identity if start_identity is not None else identity
         self._note_open_tool_cursor_locked(tool_id, source, identity)
         occ_id = existing.get("occurrenceId")
         if isinstance(occ_id, str) and occ_id:
@@ -4917,21 +5201,26 @@ class ObserveReader:
             return "rejected"
 
         status = (target_row.get("tool") or {}).get("status")
+        side_start_cursors = getattr(self, "_open_side_channel_start_cursors", None)
+        if side_start_cursors is None:
+            side_start_cursors = self._open_side_channel_start_cursors = {}
         if status == "running":
-            if expected_occ not in side_open:
-                while len(side_open) >= _OPEN_SIDE_CHANNEL_LIMIT:
-                    oldest_occ, _ = next(iter(side_open.items()))
-                    side_open.pop(oldest_occ, None)
-                    if unfinished is not None:
-                        unfinished.pop(oldest_occ, None)
+            # Retain every visible side-channel row until settled or evicted from _events.
             side_open[expected_occ] = target_row
+            if expected_occ not in side_start_cursors:
+                start_id = _recording_cursor_identity(event.get("toolCallStartCursor"))
+                if start_id is None:
+                    start_id = _recording_cursor_identity(event.get("cursor"))
+                side_start_cursors[expected_occ] = start_id
         elif status in ("done", "error"):
             side_open.pop(expected_occ, None)
+            side_start_cursors.pop(expected_occ, None)
             if unfinished is not None:
                 unfinished.pop(expected_occ, None)
             _bounded_add(self._settled_tools, expected_occ, _SETTLED_ID_LIMIT)
         else:
             side_open.pop(expected_occ, None)
+            side_start_cursors.pop(expected_occ, None)
         mutations.append(
             {
                 "op": "upsert",
@@ -5044,8 +5333,7 @@ class ObserveReader:
                                     unfinished = self._unfinished_tool_rows = {}
                                 unfinished.pop(expected_occ, None)
                                 unfinished[expected_occ] = target_row
-                                while len(unfinished) > _SETTLED_ID_LIMIT:
-                                    unfinished.pop(next(iter(unfinished)))
+                                self._prune_unfinished_tools_locked()
                         if target_row is None:
                             return "rejected" if expected_occ in self._settled_tools else "unprojectable"
                         outcome = self._apply_side_channel_tool_locked(
@@ -5134,7 +5422,9 @@ class ObserveReader:
                         and (existing.get("tool") or {}).get("id") == tool_id
                         and (existing.get("tool") or {}).get("status") in ("running", "unknown")
                     ):
-                        self._reopen_unfinished_tool_locked(tool_id, existing, source, identity)
+                        self._reopen_unfinished_tool_locked(
+                            tool_id, existing, source, identity, start_identity=start_identity
+                        )
                         row = existing
                     elif expected_occ is not None and expected_occ in self._settled_tools:
                         return "rejected"
@@ -5175,6 +5465,7 @@ class ObserveReader:
                                 self._open_tool_arg_chars.clear()
                                 getattr(self, "_open_tool_occurrence_sources", {}).clear()
                                 getattr(self, "_open_tool_max_cursors", {}).clear()
+                                getattr(self, "_open_tool_start_cursors", {}).clear()
                             if not hasattr(self, "_open_tool_occurrence_sources"):
                                 self._open_tool_occurrence_sources = {}
                             self._open_tool_occurrence_sources[tool_id] = (source, identity[0])
@@ -5182,9 +5473,12 @@ class ObserveReader:
                                 unfinished = self._unfinished_tool_rows = {}
                             unfinished.pop(expected_occ, None)
                             unfinished[expected_occ] = row
-                            while len(unfinished) > _SETTLED_ID_LIMIT:
-                                unfinished.pop(next(iter(unfinished)))
+                            self._prune_unfinished_tools_locked()
                             self._note_open_tool_cursor_locked(tool_id, source, identity)
+                            tool_start_cursors = getattr(self, "_open_tool_start_cursors", None)
+                            if tool_start_cursors is None:
+                                tool_start_cursors = self._open_tool_start_cursors = {}
+                            tool_start_cursors[tool_id] = start_identity
                             self._open_tools[tool_id] = row
                             arg_key = _tool_arg_key(row, tool_id)
                             self._open_tool_arg_chunks[arg_key] = []
@@ -5215,7 +5509,8 @@ class ObserveReader:
                     if start_reopen_candidate is not None:
                         stream_event_id = getattr(self, "_last_stream_id", None)
                         self._reopen_unfinished_tool_locked(
-                            tool_id, start_reopen_candidate, source, identity
+                            tool_id, start_reopen_candidate, source, identity,
+                            start_identity=start_identity if start_identity is not None else identity,
                         )
                         _upgrade_tool_name(start_reopen_candidate, event)
                         start_reopen_candidate["tool"]["status"] = "running"
@@ -5263,6 +5558,7 @@ class ObserveReader:
                             self._open_tool_arg_chars.clear()
                             getattr(self, "_open_tool_occurrence_sources", {}).clear()
                             getattr(self, "_open_tool_max_cursors", {}).clear()
+                            getattr(self, "_open_tool_start_cursors", {}).clear()
                         if occurrence is not None:
                             row["occurrenceId"] = occurrence
                             if not hasattr(self, "_open_tool_occurrence_sources"):
@@ -5273,9 +5569,12 @@ class ObserveReader:
                                     unfinished = self._unfinished_tool_rows = {}
                                 unfinished.pop(occurrence, None)
                                 unfinished[occurrence] = row
-                                while len(unfinished) > _SETTLED_ID_LIMIT:
-                                    unfinished.pop(next(iter(unfinished)))
+                                self._prune_unfinished_tools_locked()
                                 self._note_open_tool_cursor_locked(tool_id, source, identity)
+                        tool_start_cursors = getattr(self, "_open_tool_start_cursors", None)
+                        if tool_start_cursors is None:
+                            tool_start_cursors = self._open_tool_start_cursors = {}
+                        tool_start_cursors[tool_id] = identity
                         self._open_tools[tool_id] = row
                         arg_key = _tool_arg_key(row, tool_id)
                         self._open_tool_arg_chunks[arg_key] = []
@@ -5393,6 +5692,7 @@ class ObserveReader:
     def _close_tool_occurrence(self, tool_id, row, event) -> None:
         bound = getattr(self, "_open_tool_occurrence_sources", {}).pop(tool_id, None)
         max_cursor = getattr(self, "_open_tool_max_cursors", {}).pop(tool_id, None)
+        getattr(self, "_open_tool_start_cursors", {}).pop(tool_id, None)
         raw_cursor = event.get("cursor")
         identity = _recording_cursor_identity(raw_cursor)
         source = getattr(self, "_live_source_bound", None)
@@ -5485,6 +5785,65 @@ class ObserveReader:
             pending.clear()
         self._drain_record_turns()
 
+    def _refresh_recording_committed_checkpoint(self) -> Any:
+        recorder = self._recorder
+        if recorder is None:
+            return None
+        checkpoint = getattr(self, "_recording_committed_checkpoint", _CHECKPOINT_UNREAD)
+        if checkpoint is not _CHECKPOINT_UNREAD and not getattr(self, "_recording_receipt_dirty", False):
+            return checkpoint
+        if callable(getattr(recorder, "recording_state", None)):
+            state = recorder.recording_state(self.name)
+            if isinstance(state, dict) and state.get("ready") is True:
+                receipt = state.get("receipt")
+                if isinstance(receipt, dict):
+                    checkpoint = receipt.get("checkpoint")
+                elif receipt is None:
+                    checkpoint = None
+                self._recording_committed_checkpoint = checkpoint
+                self._recording_receipt_dirty = False
+                return None if checkpoint is _CHECKPOINT_UNREAD else checkpoint
+            return None if checkpoint is _CHECKPOINT_UNREAD else checkpoint
+        if callable(getattr(recorder, "cursor", None)):
+            checkpoint = recorder.cursor(self.name)
+            self._recording_committed_checkpoint = checkpoint
+            self._recording_receipt_dirty = False
+            return checkpoint
+        return None if checkpoint is _CHECKPOINT_UNREAD else checkpoint
+
+    def _update_recording_carried_tools(self, turn: "_RecordingTurn") -> None:
+        carried = getattr(self, "_recording_carried_tools", None)
+        if carried is None:
+            carried = self._recording_carried_tools = {}
+        bound_source = getattr(self, "_recording_bound", None)
+        for row_id, row in turn.rows.items():
+            if row.get("role") != "tool":
+                continue
+            occ_id = row.get("occurrenceId")
+            if not isinstance(occ_id, str) or not occ_id:
+                continue
+            tool = row.get("tool") or {}
+            status = tool.get("status")
+            if status in ("done", "error"):
+                carried.pop(occ_id, None)
+            elif status in ("running", "unknown"):
+                start_id = turn.tool_start_identities.get(row_id)
+                if start_id is None and occ_id in carried:
+                    start_id = carried[occ_id].get("start_identity")
+                if bound_source is not None and start_id is not None:
+                    carried.pop(occ_id, None)
+                    carried[occ_id] = {
+                        "occurrence_id": occ_id,
+                        "tool_id": tool.get("id"),
+                        "name": tool.get("name") or "tool",
+                        "args": tool.get("args") or "",
+                        "when": row.get("when") or 0,
+                        "start_identity": start_id,
+                        "source": bound_source,
+                    }
+                    while len(carried) > _SETTLED_ID_LIMIT:
+                        carried.pop(next(iter(carried)))
+
     def _consume_recording_event(self, event: dict[str, Any]) -> None:
         """Data-only reconstruction, deliberately before all display dedupe."""
         if self._recorder is None or self._recording_stalled or "t" in event:
@@ -5493,8 +5852,20 @@ class ObserveReader:
         if turn is None:
             turn = self._recording_turn = _RecordingTurn()
         try:
+            bound_source = getattr(self, "_recording_bound", None)
+            carried_tools = getattr(self, "_recording_carried_tools", None)
+            receipt_checkpoint = None
+            if (
+                bound_source is not None
+                and event.get("type") in ("TOOL_CALL_ARGS", "TOOL_CALL_END", "TOOL_CALL_RESULT")
+                and event.get("toolCallStartCursor") is not None
+            ):
+                receipt_checkpoint = self._refresh_recording_committed_checkpoint()
             settled, terminal = turn.consume(
-                event, source=getattr(self, "_recording_bound", None)
+                event,
+                source=bound_source,
+                carried_tools=carried_tools,
+                receipt_checkpoint=receipt_checkpoint,
             )
             witness = getattr(self, "_recording_partial_witness", None)
             if witness is not None:
@@ -5508,7 +5879,7 @@ class ObserveReader:
                             raise ValueError("terminal replay did not cover the prior partial")
                         self._recording_partial_witness = None
             self._record_settled(settled)
-        except (ValueError, TypeError, OverflowError):
+        except (ValueError, TypeError, OverflowError, RuntimeError):
             self._stall_recording("PACT recording projection unavailable; predecessor retained")
             return
         if terminal and not self._recording_stalled:
@@ -5522,6 +5893,7 @@ class ObserveReader:
             }
             self._flush_record_batch()
             if not self._recording_stalled:
+                self._update_recording_carried_tools(turn)
                 self._recording_turn = _RecordingTurn()
 
     def _capture_recording_cursor(self, event: dict[str, Any]) -> None:
@@ -5657,6 +6029,7 @@ class ObserveReader:
                 return
             # Admission transfers retention responsibility, not durable truth.
             # Only a native receipt may advance the recorder's checkpoint.
+            self._recording_receipt_dirty = True
             admitted_batches = getattr(self, "_recording_admitted_batches", None)
             if admitted_batches is None:
                 admitted_batches = self._recording_admitted_batches = set()
@@ -5682,6 +6055,8 @@ class _RecordingTurn:
         self.open_text: dict[str, str] = {}
         self.closed_text: dict[str, tuple[str, int]] = {}
         self.tool_rows: dict[str, str] = {}
+        self.continuation_rows: dict[str, str] = {}
+        self.tool_start_identities: dict[str, tuple[str, int]] = {}
         self.started = False
 
     def _settle(self, row_id: str) -> list[dict[str, Any]]:
@@ -5697,7 +6072,14 @@ class _RecordingTurn:
             row["text"] = "".join(self.chunks[row_id])
         return [row]
 
-    def consume(self, event: dict[str, Any], *, source=None) -> tuple[list[dict[str, Any]], bool]:
+    def consume(
+        self,
+        event: dict[str, Any],
+        *,
+        source=None,
+        carried_tools: dict[str, dict[str, Any]] | None = None,
+        receipt_checkpoint: str | None = None,
+    ) -> tuple[list[dict[str, Any]], bool]:
         kind = event.get("type")
         channel = "reasoning" if str(kind).startswith("REASONING_MESSAGE") else event.get("channel")
         channel = channel if isinstance(channel, str) else None
@@ -5738,8 +6120,13 @@ class _RecordingTurn:
         if not isinstance(source_id, str) or not source_id or len(source_id) > 4096:
             raise ValueError("recording row identity missing or oversized")
         identity = _recording_cursor_identity(event.get("cursor"))
+        if identity is not None and "epoch" in event and event.get("epoch") != identity[0]:
+            raise ValueError("recording frame epoch mismatch")
         occurrence = None
         bracket_key = (source_id, channel)
+        is_continuation = False
+        start_identity: tuple[str, int] | None = None
+        carried_entry: dict[str, Any] | None = None
         if text:
             row_id = self.open_text.get(bracket_key)
             if row_id is None:
@@ -5755,21 +6142,78 @@ class _RecordingTurn:
                 )
                 row_id = occurrence or source_id
         else:
-            row_id = self.tool_rows.get(source_id)
-            if row_id is None:
-                occurrence = tool_occurrence_id(source, source_id, identity)
-                row_id = occurrence or f"tool:{source_id}"
+            raw_start_cursor = event.get("toolCallStartCursor")
+            if raw_start_cursor is not None:
+                start_identity = _recording_cursor_identity(raw_start_cursor)
+                if source is None or identity is None or start_identity is None:
+                    raise ValueError("recording toolCallStartCursor metadata invalid")
+                if event.get("epoch") != identity[0] or start_identity[0] != identity[0]:
+                    raise ValueError("recording toolCallStartCursor boot mismatch")
+                if kind == "TOOL_CALL_START":
+                    if start_identity[1] > identity[1]:
+                        raise ValueError("recording toolCallStartCursor ahead of START")
+                elif start_identity[1] >= identity[1]:
+                    raise ValueError("recording toolCallStartCursor not before continuation")
+                expected_occ = tool_occurrence_id(source, source_id, start_identity)
+                if expected_occ is None:
+                    raise ValueError("recording toolCallStartCursor lacks bound occurrence")
+                in_turn_row_id = self.tool_rows.get(source_id)
+                if (
+                    in_turn_row_id is not None
+                    and self.rows.get(in_turn_row_id, {}).get("occurrenceId") == expected_occ
+                ):
+                    row_id = in_turn_row_id
+                    occurrence = expected_occ
+                elif expected_occ in self.continuation_rows:
+                    row_id = self.continuation_rows[expected_occ]
+                    occurrence = expected_occ
+                    is_continuation = True
+                elif kind == "TOOL_CALL_START":
+                    row_id = expected_occ
+                    occurrence = expected_occ
+                else:
+                    candidate = (
+                        carried_tools.get(expected_occ)
+                        if isinstance(carried_tools, dict)
+                        else None
+                    )
+                    carried_ok = (
+                        candidate is not None
+                        and candidate.get("source") == source
+                        and candidate.get("tool_id") == source_id
+                        and candidate.get("start_identity") == start_identity
+                    )
+                    receipt_id = _recording_cursor_identity(receipt_checkpoint)
+                    receipt_ok = (
+                        receipt_id is not None
+                        and receipt_id[0] == identity[0]
+                        and start_identity[1] <= receipt_id[1] < identity[1]
+                    )
+                    if not (carried_ok or receipt_ok):
+                        raise ValueError("recording continuation lacks carried or receipt proof")
+                    if carried_ok:
+                        carried_entry = candidate
+                    is_continuation = True
+                    occurrence = expected_occ
+                    row_id = f"{expected_occ}:cont:{identity[0]}:{identity[1]}"
+            else:
+                row_id = self.tool_rows.get(source_id)
+                if row_id is None:
+                    occurrence = tool_occurrence_id(source, source_id, identity)
+                    row_id = occurrence or f"tool:{source_id}"
         row = self.rows.get(row_id)
         if row_id in self.settled and text:
             return [], False
         if row is None:
-            if kind in ("TEXT_MESSAGE_END", "TOOL_CALL_ARGS", "TOOL_CALL_END", "TOOL_CALL_RESULT"):
+            if not is_continuation and kind in ("TEXT_MESSAGE_END", "TOOL_CALL_ARGS", "TOOL_CALL_END", "TOOL_CALL_RESULT"):
                 raise ValueError("recording replay starts inside an incomplete row")
             if len(self.rows) >= MAX_TURN_ROWS:
                 raise ValueError("recording row budget exhausted")
             when = event.get("timestamp", event.get("when"))
             # Unknown source time is explicitly unknown, never receive time.
             when_ms = int(when) if type(when) in (int, float) else 0
+            if is_continuation and carried_entry is not None and carried_entry.get("when"):
+                when_ms = int(carried_entry["when"])
             row = {
                 "id": row_id, "messageId": source_id if text else None,
                 "streamEventId": self.stream_id,
@@ -5784,16 +6228,36 @@ class _RecordingTurn:
             if text:
                 row.update(mid=source_id, sid=self.stream_id)
                 self.open_text[bracket_key] = row_id
+                initial_args = ""
+            elif is_continuation:
+                initial_name = (
+                    event.get("toolCallName")
+                    or event.get("tool_call_name")
+                    or (carried_entry.get("name") if carried_entry is not None else None)
+                    or "tool"
+                )
+                initial_args = (carried_entry.get("args") or "") if carried_entry is not None else ""
+                self.continuation_rows[occurrence] = row_id
+                if start_identity is not None:
+                    self.tool_start_identities[row_id] = start_identity
+                row["tool"] = {
+                    "id": source_id,
+                    "name": initial_name,
+                    "status": "running", "args": "", "result": "",
+                }
             else:
                 self.tool_rows[source_id] = row_id
+                if (start_identity or identity) is not None:
+                    self.tool_start_identities[row_id] = start_identity or identity
+                initial_args = ""
                 row["tool"] = {
                     "id": source_id,
                     "name": event.get("toolCallName") or event.get("tool_call_name") or "tool",
                     "status": "running", "args": "", "result": "",
                 }
             self.rows[row_id] = row = bounded_row(row)
-            self.chunks[row_id] = []
-            self.chars[row_id] = 0
+            self.chunks[row_id] = [initial_args] if initial_args else []
+            self.chars[row_id] = len(initial_args)
         if not text:
             _upgrade_tool_name(row, event, max_len=4096)
         if kind in ("TEXT_MESSAGE_CONTENT", "TOOL_CALL_ARGS"):
@@ -5821,7 +6285,19 @@ class _RecordingTurn:
                 row["tool"]["result"] = bounded_text(
                     (row["tool"]["result"] if event.get("append") is True else "") + event["content"], TOOL_FIELD_PREVIEW_CHARS)
             row["sourceSeq"] = self.stream_id
-            return self._settle(row_id), False
+            settled = self._settle(row_id)
+            standalone_terminal = (
+                row_id in self.continuation_rows.values()
+                and row["tool"]["status"] in ("done", "error")
+                and not self.open_text
+                and not any(
+                    other_id != row_id
+                    and other_row.get("role") == "tool"
+                    and (other_row.get("tool") or {}).get("status") == "running"
+                    for other_id, other_row in self.rows.items()
+                )
+            )
+            return settled, standalone_terminal
         elif kind == "TEXT_MESSAGE_END":
             self.open_text.pop(bracket_key, None)
             if identity is not None:

@@ -188,6 +188,82 @@ def _stream_page(
         )
 
 
+_TOOL_STATUS_RANK = {"running": 0, "unknown": 1, "done": 2, "error": 2}
+
+
+def _has_nonempty_tool_args(args: Any) -> bool:
+    return isinstance(args, str) and args.strip() not in ("", "{}")
+
+
+def _merge_projected_tool_rows(
+    earlier: dict[str, Any], later: dict[str, Any]
+) -> dict[str, Any]:
+    """Merge a carried tool continuation onto its original projected row."""
+    earlier_tool = earlier["tool"]
+    later_tool = later["tool"]
+    earlier_name = str(earlier_tool.get("name") or "")
+    later_name = str(later_tool.get("name") or "")
+    merged_name = (
+        earlier_name
+        if (earlier_name and earlier_name != "tool")
+        else (later_name or earlier_name or "tool")
+    )
+    earlier_args = earlier_tool.get("args") or ""
+    later_args = later_tool.get("args") or ""
+    if _has_nonempty_tool_args(earlier_args):
+        merged_args = earlier_args
+    elif _has_nonempty_tool_args(later_args):
+        merged_args = later_args
+    else:
+        merged_args = earlier_args or later_args
+    earlier_status = str(earlier_tool.get("status") or "unknown")
+    later_status = str(later_tool.get("status") or "unknown")
+    merged_status = (
+        later_status
+        if _TOOL_STATUS_RANK.get(later_status, 0)
+        >= _TOOL_STATUS_RANK.get(earlier_status, 0)
+        else earlier_status
+    )
+    earlier_result = str(earlier_tool.get("result") or "")
+    later_result = str(later_tool.get("result") or "")
+    merged_result = later_result if later_result else earlier_result
+    earlier_when = earlier.get("when") or 0
+    later_when = later.get("when") or 0
+    merged_when = (
+        min(earlier_when, later_when)
+        if (earlier_when and later_when)
+        else (earlier_when or later_when)
+    )
+    earlier_id = str(earlier.get("id") or "")
+    later_id = str(later.get("id") or "")
+    merged_id = (
+        later_id
+        if ":cont:" in earlier_id and later_id and ":cont:" not in later_id
+        else (earlier_id or later_id)
+    )
+    merged = {
+        **earlier,
+        "id": merged_id,
+        "streamEventId": earlier.get("streamEventId") or later.get("streamEventId"),
+        "sourceSeq": (
+            later.get("sourceSeq")
+            if later.get("sourceSeq") is not None
+            else earlier.get("sourceSeq")
+        ),
+        "when": merged_when,
+        "tool": {
+            "id": str(earlier_tool.get("id") or later_tool.get("id") or ""),
+            "name": merged_name,
+            "status": merged_status,
+            "args": merged_args,
+            "result": merged_result,
+        },
+    }
+    if "recordingGap" not in merged and "recordingGap" in later:
+        merged["recordingGap"] = later["recordingGap"]
+    return merged
+
+
 def session_transcript_page(
     engine: Any,
     sessions_root: Path,
@@ -213,7 +289,7 @@ def session_transcript_page(
         limit=limit,
     )
     events: list[dict[str, Any]] = []
-    seen: set[str] = set()
+    seen_index: dict[str, int] = {}
     for turn in _turn_payloads(page):
         for event in _turn_rows(turn):
             tool = event.get("tool")
@@ -222,9 +298,15 @@ def session_transcript_page(
                 if isinstance(tool, dict) and tool.get("id")
                 else str(event.get("occurrenceId") or event.get("messageId") or event.get("id") or "")
             )
-            if not identity or identity in seen:
+            if not identity:
                 continue
-            seen.add(identity)
+            existing_idx = seen_index.get(identity)
+            if existing_idx is not None:
+                existing = events[existing_idx]
+                if isinstance(tool, dict) and isinstance(existing.get("tool"), dict):
+                    events[existing_idx] = _merge_projected_tool_rows(existing, event)
+                continue
+            seen_index[identity] = len(events)
             events.append(event)
 
     position = _position(page)

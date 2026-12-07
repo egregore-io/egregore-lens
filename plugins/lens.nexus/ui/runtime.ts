@@ -48,8 +48,11 @@ import type { PendingMessage } from "@/ports/chat/ChatPort";
 import {
   NexusSessionStreamStore,
   SESSION_STREAM_ROW_LIMIT,
+  hasNonEmptyToolArgs,
+  isContinuationToolRow,
   isRowMarkdownSettled,
   isSourceNewer,
+  mergeToolOccurrenceRows,
   normalizeTurnObservation,
   operatorInput,
   rowIdentity,
@@ -9732,7 +9735,21 @@ function reconcilePactAndLiveRows(
   liveRows: readonly NexusStreamRow[],
 ): NexusStreamRow[] {
   const rows = new Map<string, NexusStreamRow>();
-  for (const row of durableRows) rows.set(rowIdentity(row), row);
+  for (const row of durableRows) {
+    const id = rowIdentity(row);
+    const existing = rows.get(id);
+    if (
+      existing &&
+      existing.occurrenceId &&
+      existing.occurrenceId === row.occurrenceId &&
+      existing.tool &&
+      row.tool
+    ) {
+      rows.set(id, mergeToolOccurrenceRows(existing, row));
+    } else {
+      rows.set(id, row);
+    }
+  }
   for (const row of liveRows) {
     const id = rowIdentity(row);
     const existing = rows.get(id);
@@ -9742,8 +9759,18 @@ function reconcilePactAndLiveRows(
       row.occurrenceId &&
       existing?.occurrenceId === row.occurrenceId &&
       !isSourceNewer(row.sourceSeq, existing.sourceSeq)
-    )
+    ) {
+      if (
+        existing.tool &&
+        row.tool &&
+        (isContinuationToolRow(existing) ||
+          (!hasNonEmptyToolArgs(existing.tool.args) &&
+            hasNonEmptyToolArgs(row.tool.args)))
+      ) {
+        rows.set(id, mergeToolOccurrenceRows(row, existing));
+      }
       continue;
+    }
     // Map replacement keeps the durable row's chronological slot.
     rows.set(id, row);
   }

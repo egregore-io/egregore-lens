@@ -1727,19 +1727,28 @@ def test_unprojectable_same_cursor_siblings_keep_orphan_fenced_and_recover_front
     assert reader2._committed_resume_cursor_locked() == c14
 
 
-def test_unprojectable_orphan_args_recovers_with_run_finished_lifecycle_closure(monkeypatch):
-    """Addendum Control (2)(a): held orphan ARGS@C12 -> RUN_FINISHED@C13 ->
-    recover START@C10 + ARGS@C12 -> replay exact RUN_FINISHED@C13.
-    C13 must NOT be deduped before settling newly recovered A to unknown, and then commits C13."""
+@pytest.mark.parametrize("terminal_type", ["RUN_FINISHED", "RUN_ERROR"])
+def test_unprojectable_orphan_args_recovers_with_terminal_lifecycle_closure_and_monotonic_cursor(
+    monkeypatch, terminal_type
+):
+    """Finding 3: held orphan ARGS@C12 -> terminal@C13 -> NOTE@C14 ->
+    recover START@C11 + ARGS@C12 -> open post-terminal B@C15 -> replay terminal@C13 -> replay NOTE@C14.
+    - Recovered A settles to unknown; post-terminal B stays running!
+    - RUN_ERROR emits its text row EXACTLY ONCE (no duplicate).
+    - Monotonic same-boot commits never rewind C14 back to C13."""
     from lens_nexus_plugin.projections.occurrence import tool_occurrence_id
 
     c10 = _opaque_cursor("boot-A", 10)
     c11 = _opaque_cursor("boot-A", 11)
     c12 = _opaque_cursor("boot-A", 12)
     c13 = _opaque_cursor("boot-A", 13)
+    c14 = _opaque_cursor("boot-A", 14)
+    c15 = _opaque_cursor("boot-A", 15)
+    c16 = _opaque_cursor("boot-A", 16)
     source = ("http://localhost:19999", "agent-exact", "session-exact")
-    occ_a = tool_occurrence_id(source, "exec-a", ("boot-A", 10))
-    reader, mutations = _cold_seeded_reader(monkeypatch, seed_cursor=c11)
+    occ_a = tool_occurrence_id(source, "exec-a", ("boot-A", 11))
+    occ_b = tool_occurrence_id(source, "exec-b", ("boot-A", 15))
+    reader, mutations = _cold_seeded_reader(monkeypatch, seed_cursor=c10)
 
     orphan_args = {
         "type": "TOOL_CALL_ARGS",
@@ -1751,20 +1760,29 @@ def test_unprojectable_orphan_args_recovers_with_run_finished_lifecycle_closure(
         "epoch": "boot-A",
         "timestamp": 120,
     }
-    run_finished_c13 = {
-        "type": "RUN_FINISHED",
+    terminal_c13 = {
+        "type": terminal_type,
         "streamEventId": 13,
         "cursor": c13,
         "epoch": "boot-A",
         "timestamp": 130,
+        **({"message": "turn failed"} if terminal_type == "RUN_ERROR" else {}),
+    }
+    note_c14 = {
+        "type": "CUSTOM_NOTE",
+        "text": "after-terminal-note",
+        "streamEventId": 14,
+        "cursor": c14,
+        "epoch": "boot-A",
+        "timestamp": 140,
     }
 
-    feed(reader, [orphan_args, run_finished_c13])
+    feed(reader, [orphan_args, terminal_c13, note_c14])
     assert reader._is_unprojectable_fenced_locked() is True
     assert reader._committed_resume_cursor_locked() is None
-    assert reader._handshake_resume_cursor_locked() == c11
+    assert reader._handshake_resume_cursor_locked() == c10
 
-    # Recover START@C10 + ARGS@C12: A is now open ("running"), fence clears, cursor STILL held!
+    # Recover START@C11 + ARGS@C12 (fence clears while A is open), then open post-terminal B@C15.
     feed(
         reader,
         [
@@ -1772,28 +1790,88 @@ def test_unprojectable_orphan_args_recovers_with_run_finished_lifecycle_closure(
                 "type": "TOOL_CALL_START",
                 "toolCallId": "exec-a",
                 "toolCallName": "shell",
-                "streamEventId": 10,
-                "cursor": c10,
+                "streamEventId": 11,
+                "cursor": c11,
                 "epoch": "boot-A",
-                "timestamp": 100,
+                "timestamp": 110,
             },
             dict(orphan_args),
+            {
+                "type": "TOOL_CALL_START",
+                "toolCallId": "exec-b",
+                "toolCallName": "shell",
+                "streamEventId": 15,
+                "cursor": c15,
+                "epoch": "boot-A",
+                "timestamp": 150,
+            },
         ],
     )
     assert reader._is_unprojectable_fenced_locked() is False
     assert reader._has_open_items_locked() is True
-    assert reader._committed_resume_cursor_locked() is None
-    assert reader._events[0]["occurrenceId"] == occ_a
-    assert reader._events[0]["tool"]["status"] == "running"
 
-    # Replay exact RUN_FINISHED@C13: must NOT be deduped; settles A to unknown and commits C13.
-    feed(reader, [dict(run_finished_c13)])
-    assert reader._has_open_items_locked() is False
-    assert reader._events[0]["tool"]["status"] == "unknown"
-    assert reader._events[0]["tool"]["args"] == '{"cmd":"echo hi"}'
+    # Replay exact terminal@C13: A settles to unknown, post-terminal B@C15 stays running,
+    # and RUN_ERROR does NOT repeat its error text row.
+    feed(reader, [dict(terminal_c13)])
+    by_occ = {row.get("occurrenceId"): row for row in reader._events if row.get("occurrenceId")}
+    assert by_occ[occ_a]["tool"]["status"] == "unknown"
+    assert by_occ[occ_a]["tool"]["args"] == '{"cmd":"echo hi"}'
     assert occ_a in reader._settled_tools
-    assert reader._committed_resume_cursor_locked() == c13
-    assert reader._handshake_resume_cursor_locked() == c13
+    assert by_occ[occ_b]["tool"]["status"] == "running"
+    assert reader._has_open_items_locked() is True
+    if terminal_type == "RUN_ERROR":
+        error_rows = [row for row in reader._events if row.get("text") == "turn failed"]
+        assert len(error_rows) == 1
+
+    # Finish B@C16 -> cursor advances cleanly to C16, and replaying C13 + C14 never rewinds C16.
+    feed(
+        reader,
+        [
+            {
+                "type": "TOOL_CALL_RESULT",
+                "toolCallId": "exec-b",
+                "status": "completed",
+                "content": "b-ok",
+                "streamEventId": 16,
+                "cursor": c16,
+                "epoch": "boot-A",
+                "timestamp": 160,
+            }
+        ],
+    )
+    assert reader._committed_resume_cursor_locked() == c16
+    feed(reader, [dict(terminal_c13), dict(note_c14)])
+    assert reader._committed_resume_cursor_locked() == c16
+
+    # Second pass (without post-terminal B): C14 commits via frontier recovery, then replayed
+    # C13 + C14 keeps _committed_resume_cursor monotonic at C14 and RUN_ERROR row remains unique.
+    reader2, _ = _cold_seeded_reader(monkeypatch, seed_cursor=c10)
+    feed(reader2, [dict(orphan_args), dict(terminal_c13), dict(note_c14)])
+    feed(
+        reader2,
+        [
+            {
+                "type": "TOOL_CALL_START",
+                "toolCallId": "exec-a",
+                "toolCallName": "shell",
+                "streamEventId": 11,
+                "cursor": c11,
+                "epoch": "boot-A",
+                "timestamp": 110,
+            },
+            dict(orphan_args),
+        ],
+    )
+    # Restore C12 clears fence; replay terminal@C13 settles A and promotes deferred frontier C14.
+    feed(reader2, [dict(terminal_c13)])
+    assert reader2._committed_resume_cursor_locked() == c14
+    by_occ2 = {row.get("occurrenceId"): row for row in reader2._events if row.get("occurrenceId")}
+    assert by_occ2[occ_a]["tool"]["status"] == "unknown"
+    # Replaying C13 and C14 never rewinds C14 and never duplicates RUN_ERROR row.
+    feed(reader2, [dict(terminal_c13), dict(note_c14)])
+    assert reader2._committed_resume_cursor_locked() == c14
+    if terminal_type == "RUN_ERROR":
+        assert len([row for row in reader2._events if row.get("text") == "turn failed"]) == 1
     assert any(
         m.get("op") == "upsert"
         and (m.get("row") or {}).get("occurrenceId") == occ_a
@@ -1870,9 +1948,10 @@ def test_unprojectable_blocked_set_is_bounded_and_overflow_latches_fence(monkeyp
 
 
 def test_side_channel_open_tools_stay_bounded_and_prune_evicted_rows(monkeypatch):
-    """Addendum Control (2)(b): _open_side_channel_tools stays <= _OPEN_SIDE_CHANNEL_LIMIT
-    and prunes rows evicted from _events so RUN_FINISHED never retains/emits evicted rows."""
-    from lens_nexus_plugin.projections.observe import _BUFFER_SIZE, _OPEN_SIDE_CHANNEL_LIMIT
+    """Finding 4: _open_side_channel_tools tracks ALL visible retained rows up to _BUFFER_SIZE (300),
+    prunes rows evicted from _events, settles EVERY visible row on RUN_FINISHED, and updates
+    any retained early row uniquely on a delayed TOOL_CALL_RESULT without creating a duplicate."""
+    from lens_nexus_plugin.projections.observe import _BUFFER_SIZE
     from lens_nexus_plugin.projections.occurrence import tool_occurrence_id
 
     c5 = _opaque_cursor("boot-A", 5)
@@ -1947,10 +2026,10 @@ def test_side_channel_open_tools_stay_bounded_and_prune_evicted_rows(monkeypatch
         for m in mutations
     )
 
-    # Also verify _open_side_channel_tools stays capped at _OPEN_SIDE_CHANNEL_LIMIT.
+    # Pass A: 280 visible side-channel rows (between 256 and 300) — ALL 280 remain tracked and settle.
     c_seed = _opaque_cursor("boot-A", 1000)
-    reader2, _ = _cold_seeded_reader(monkeypatch, seed_cursor=c_seed)
-    side_events = [
+    reader280, _ = _cold_seeded_reader(monkeypatch, seed_cursor=c_seed)
+    events280 = [
         {
             "type": "TOOL_CALL_START",
             "toolCallId": "shared-id",
@@ -1961,10 +2040,10 @@ def test_side_channel_open_tools_stay_bounded_and_prune_evicted_rows(monkeypatch
             "timestamp": 1001,
         }
     ]
-    for idx in range(_OPEN_SIDE_CHANNEL_LIMIT + 15):
+    for idx in range(280):
         start_seq = 600 + idx
         args_seq = 1100 + idx
-        side_events.append(
+        events280.append(
             {
                 "type": "TOOL_CALL_ARGS",
                 "toolCallId": "shared-id",
@@ -1977,5 +2056,95 @@ def test_side_channel_open_tools_stay_bounded_and_prune_evicted_rows(monkeypatch
                 "timestamp": args_seq,
             }
         )
-    feed(reader2, side_events)
-    assert len(reader2._open_side_channel_tools) <= _OPEN_SIDE_CHANNEL_LIMIT
+    feed(reader280, events280)
+    assert len(reader280._open_side_channel_tools) == 280
+    feed(reader280, [{"type": "RUN_FINISHED", "streamEventId": 2000, "cursor": _opaque_cursor("boot-A", 2000), "epoch": "boot-A", "timestamp": 2000}])
+    assert not any((ev.get("tool") or {}).get("status") == "running" for ev in reader280._events)
+    occ_0 = tool_occurrence_id(source, "shared-id", ("boot-A", 600))
+    feed(
+        reader280,
+        [
+            {
+                "type": "TOOL_CALL_RESULT",
+                "toolCallId": "shared-id",
+                "toolCallStartCursor": _opaque_cursor("boot-A", 600),
+                "status": "completed",
+                "content": "late-0",
+                "streamEventId": 2001,
+                "cursor": _opaque_cursor("boot-A", 2001),
+                "epoch": "boot-A",
+                "timestamp": 2001,
+            }
+        ],
+    )
+    matches_0 = [ev for ev in reader280._events if ev.get("occurrenceId") == occ_0]
+    assert len(matches_0) == 1
+    assert matches_0[0]["tool"]["status"] == "done"
+    assert matches_0[0]["tool"]["result"] == "late-0"
+
+    # Pass B: 310 side-channel rows (> _BUFFER_SIZE=300) — oldest evicted, ALL 300 visible rows tracked and settled,
+    # and a delayed RESULT for retained early row index 15 updates uniquely without creating a duplicate!
+    reader310, mut310 = _cold_seeded_reader(monkeypatch, seed_cursor=c_seed)
+    events310 = [
+        {
+            "type": "TOOL_CALL_START",
+            "toolCallId": "shared-id",
+            "toolCallName": "shell",
+            "streamEventId": 1001,
+            "cursor": _opaque_cursor("boot-A", 1001),
+            "epoch": "boot-A",
+            "timestamp": 1001,
+        }
+    ]
+    for idx in range(310):
+        start_seq = 600 + idx
+        args_seq = 1100 + idx
+        events310.append(
+            {
+                "type": "TOOL_CALL_ARGS",
+                "toolCallId": "shared-id",
+                "toolCallName": "shell",
+                "toolCallStartCursor": _opaque_cursor("boot-A", start_seq),
+                "delta": f"{idx}",
+                "streamEventId": args_seq,
+                "cursor": _opaque_cursor("boot-A", args_seq),
+                "epoch": "boot-A",
+                "timestamp": args_seq,
+            }
+        )
+    feed(reader310, events310)
+    assert len(reader310._events) == _BUFFER_SIZE
+    assert len(reader310._open_side_channel_tools) == _BUFFER_SIZE
+    occ_evicted = tool_occurrence_id(source, "shared-id", ("boot-A", 600))
+    assert occ_evicted not in reader310._open_side_channel_tools
+
+    mut310.clear()
+    feed(reader310, [{"type": "RUN_FINISHED", "streamEventId": 2000, "cursor": _opaque_cursor("boot-A", 2000), "epoch": "boot-A", "timestamp": 2000}])
+    assert not any((ev.get("tool") or {}).get("status") == "running" for ev in reader310._events)
+    assert all((ev.get("tool") or {}).get("status") == "unknown" for ev in reader310._events if ev.get("role") == "tool")
+    assert not any(
+        (m.get("row") or {}).get("occurrenceId") == occ_evicted or m.get("rowId") == occ_evicted
+        for m in mut310
+    )
+
+    occ_15 = tool_occurrence_id(source, "shared-id", ("boot-A", 615))
+    feed(
+        reader310,
+        [
+            {
+                "type": "TOOL_CALL_RESULT",
+                "toolCallId": "shared-id",
+                "toolCallStartCursor": _opaque_cursor("boot-A", 615),
+                "status": "completed",
+                "content": "late-15",
+                "streamEventId": 2001,
+                "cursor": _opaque_cursor("boot-A", 2001),
+                "epoch": "boot-A",
+                "timestamp": 2001,
+            }
+        ],
+    )
+    matches_15 = [ev for ev in reader310._events if ev.get("occurrenceId") == occ_15]
+    assert len(matches_15) == 1
+    assert matches_15[0]["tool"]["status"] == "done"
+    assert matches_15[0]["tool"]["result"] == "late-15"

@@ -4072,4 +4072,101 @@ describe("T-937 fast Stop turnActive settlement", () => {
       result: "egregore-nexus",
     });
   });
+
+  it("merges split cross-page PACT tool continuation with original Turn 1 row on prependPage and remount", () => {
+    const store = new NexusSessionStreamStore();
+    const occA = "nexus-occurrence:v1:cross-page-tool-a";
+    const page1Row = {
+      id: `${occA}:cont:boot-A:14`,
+      occurrenceId: occA,
+      messageId: null,
+      streamEventId: "14",
+      sourceSeq: "14",
+      role: "tool" as const,
+      when: 2000,
+      text: "",
+      tool: {
+        id: "call-paged",
+        name: "tool",
+        status: "done" as const,
+        args: "{}",
+        result: "paged-done",
+      },
+    };
+    const page2Row = {
+      id: occA,
+      occurrenceId: occA,
+      messageId: null,
+      streamEventId: "10",
+      sourceSeq: "11",
+      role: "tool" as const,
+      when: 1000,
+      text: "",
+      tool: {
+        id: "call-paged",
+        name: "Edit",
+        status: "unknown" as const,
+        args: '{"file_path":"/work/paged.py"}',
+        result: "",
+      },
+    };
+
+    const page1Meta = {
+      hasBefore: true,
+      hasAfter: false,
+      beforeCursor: { rowId: "node:turn-2", seq: 1 },
+      afterCursor: { rowId: "node:turn-2", seq: 1 },
+      headRootId: "pact-root-1",
+      headRevision: 2,
+      canonicalRowIds: [occA],
+      canonicalContent: [page1Row],
+    };
+    const page2Meta = {
+      hasBefore: false,
+      hasAfter: true,
+      beforeCursor: null,
+      afterCursor: { rowId: "node:turn-1", seq: 0 },
+      headRootId: "pact-root-1",
+      headRevision: 2,
+      canonicalRowIds: [occA],
+      canonicalContent: [page2Row],
+    };
+
+    // Page 1 returns ONLY the latest continuation; then Page 2 returns Turn 1 via beforeCursor.
+    store.seed("otto", [page1Row], false, 0, page1Meta, true);
+    expect(store.prependPage("otto", [page2Row], page2Meta)).toBe(true);
+
+    const afterPrepend = store.getSnapshot("otto");
+    expect(afterPrepend.rows.size).toBe(1);
+    expect(afterPrepend.hasBefore).toBe(false);
+    expect(afterPrepend.rows.get(occA)).toMatchObject({
+      id: occA,
+      occurrenceId: occA,
+      when: 1000,
+      tool: {
+        id: "call-paged",
+        name: "Edit",
+        status: "done",
+        args: '{"file_path":"/work/paged.py"}',
+        result: "paged-done",
+      },
+    });
+
+    // Remount / background Page 1 re-seed preserves Turn 1's original args/name/when and Turn 2's result.
+    store.seed("otto", [page1Row], false, afterPrepend.revision, page1Meta, false);
+    const afterRemountSeed = store.getSnapshot("otto");
+    expect(afterRemountSeed.rows.size).toBe(1);
+    expect(afterRemountSeed.rows.get(occA)).toMatchObject({
+      id: occA,
+      occurrenceId: occA,
+      when: 1000,
+      tool: {
+        id: "call-paged",
+        name: "Edit",
+        status: "done",
+        args: '{"file_path":"/work/paged.py"}',
+        result: "paged-done",
+      },
+    });
+  });
 });

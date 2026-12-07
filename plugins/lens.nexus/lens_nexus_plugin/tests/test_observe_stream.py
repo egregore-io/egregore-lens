@@ -4050,11 +4050,83 @@ def test_r4_real_reader_reconnect_gates_activity_live_until_bound_witness(monkey
         assert [row.text for row in t_unbound.events] == ["cached transcript"]
 
         # 4. Socket 2 receives exact session.bound while snapshot/activity is STILL HELD,
-        #    and independent HTTP reconcile_queue_snapshot runs.
+        #    and receives all 6 non-authoritative / malformed / stale negative cases plus
+        #    independent HTTP reconcile_queue_snapshot -> activityLive MUST stay False and queue MUST be None!
         await sockets[1].incoming.put({"t": "session.bound", "agentId": "a_otto", "sessionId": "s_otto"})
         await sockets[1].incoming.put({"t": "pong"})
+        # Negative 1: replayed / ordinary projected transcript events (text + tool)
+        await sockets[1].incoming.put(
+            {"type": "TEXT_MESSAGE_START", "messageId": "m1", "role": "assistant", "streamEventId": "1"}
+        )
+        await sockets[1].incoming.put(
+            {"type": "TEXT_MESSAGE_CONTENT", "messageId": "m1", "delta": "cached transcript", "streamEventId": "2"}
+        )
+        await sockets[1].incoming.put(
+            {"type": "TEXT_MESSAGE_END", "messageId": "m1", "streamEventId": "3"}
+        )
         await sockets[1].incoming.put(
             {"type": "TOOL_CALL_RESULT", "toolCallId": "orphan-1", "status": "completed", "content": "ignored"}
+        )
+        # Negative 2: malformed or foreign nexus.activity
+        await sockets[1].incoming.put(
+            {"type": "CUSTOM", "name": "nexus.activity", "value": {"active": "yes"}}
+        )
+        await sockets[1].incoming.put(
+            {"type": "CUSTOM", "name": "nexus.activity", "value": {"status": "working"}}
+        )
+        await sockets[1].incoming.put(
+            {"type": "CUSTOM", "name": "nexus.activity", "value": {"active": True, "turnActive": False}}
+        )
+        await sockets[1].incoming.put(
+            {"type": "CUSTOM", "name": "nexus.activity", "sessionId": "s_foreign", "value": {"active": False}}
+        )
+        # Negative 3: queue.restored
+        await sockets[1].incoming.put({"t": "queue.restored", "seq": 2})
+        # Negative 4: bare command.transition
+        await sockets[1].incoming.put(
+            {
+                "t": "command.transition",
+                "commandId": "cmd-bare-1",
+                "sessionId": "s_otto",
+                "state": "queued",
+                "seq": 2,
+                "revision": 2,
+            }
+        )
+        # Negative 5: replayed RUN_STARTED / RUN_FINISHED
+        await sockets[1].incoming.put({"type": "RUN_STARTED", "streamEventId": "4"})
+        await sockets[1].incoming.put({"type": "RUN_FINISHED", "streamEventId": "5"})
+        # Negative 6a & 6b: stale-native and unstamped queue.snapshot
+        await sockets[1].incoming.put(
+            {
+                "t": "queue.snapshot",
+                "target": "otto",
+                "sessionId": "s_otto",
+                "turnActive": True,
+                "steerCapability": "interrupt_and_send",
+                "seq": 2,
+                "revision": 2,
+                "observation": {
+                    "sessionId": "s_otto",
+                    "state": "nativeOpen",
+                    "owner": "boot-1",
+                    "revision": 4,  # stale (< Socket 1's revision 5)
+                    "steerCapability": "interrupt_and_send",
+                },
+                "commands": [],
+            }
+        )
+        await sockets[1].incoming.put(
+            {
+                "t": "queue.snapshot",
+                "target": "otto",
+                "sessionId": "s_otto",
+                "turnActive": True,
+                "steerCapability": "interrupt_and_send",
+                "seq": 2,
+                "revision": 2,
+                "commands": [],
+            }
         )
         while not sockets[1].incoming.empty():
             await asyncio.sleep(0.01)
@@ -4074,21 +4146,67 @@ def test_r4_real_reader_reconnect_gates_activity_live_until_bound_witness(monkey
 
         assert reader.live is True
         assert reader.activity_live is False
+        assert reader.queue_live is False
         t_bound_unhydrated = await tail()
         assert t_bound_unhydrated.live is True
         assert t_bound_unhydrated.activity_live is False
+        assert t_bound_unhydrated.queue is None
+        assert t_bound_unhydrated.model_dump(by_alias=True)["activityLive"] is False
         assert [row.text for row in t_bound_unhydrated.events] == ["cached transcript"]
 
-        # 5. Fresh bound queue.snapshot arrives -> activity_live rearms!
+        # Valid well-formed nexus.activity updates turn_active and witnesses activity_live,
+        # while queue_live stays False and observe_tail STILL omits stale cached nativeOpen queue!
         await sockets[1].incoming.put(
+            {"type": "CUSTOM", "name": "nexus.activity", "value": {"active": False}}
+        )
+        while not sockets[1].incoming.empty():
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.02)
+        assert reader.activity_live is True
+        assert reader.queue_live is False
+        assert reader.turn_active is False
+        t_activity_only = await tail()
+        assert t_activity_only.activity_live is True
+        assert t_activity_only.turn_active is False
+        assert t_activity_only.queue is None
+
+        # Negative 6c: wrong-session queue.snapshot fails closed (raises, drops socket 2).
+        await sockets[1].incoming.put(
+            {
+                "t": "queue.snapshot",
+                "target": "otto",
+                "sessionId": "s_other",
+                "turnActive": False,
+                "steerCapability": "none",
+                "seq": 3,
+                "revision": 3,
+                "commands": [],
+            }
+        )
+        with pytest.raises(RuntimeError, match="runtime session changed"):
+            await ws2_task
+        assert reader.live is False
+        assert reader.activity_live is False
+        assert reader.queue_live is False
+        t_after_wrong_session = await tail()
+        assert t_after_wrong_session.activity_live is False
+        assert t_after_wrong_session.queue is None
+
+        # 5. Socket 3 connects, binds, and receives fresh bound queue.snapshot -> activity_live AND queue_live rearm!
+        socket_created.clear()
+        ws3_task = asyncio.create_task(reader._run_ws_once())
+        await socket_created.wait()
+        await sockets[2].connected.wait()
+        await sockets[2].incoming.put({"t": "session.bound", "agentId": "a_otto", "sessionId": "s_otto"})
+        await sockets[2].incoming.put(
             {
                 "t": "queue.snapshot",
                 "target": "otto",
                 "sessionId": "s_otto",
                 "turnActive": True,
                 "steerCapability": "interrupt_and_send",
-                "seq": 2,
-                "revision": 2,
+                "seq": 3,
+                "revision": 3,
                 "observation": {
                     "sessionId": "s_otto",
                     "state": "nativeOpen",
@@ -4099,20 +4217,25 @@ def test_r4_real_reader_reconnect_gates_activity_live_until_bound_witness(monkey
                 "commands": [],
             }
         )
-        while not sockets[1].incoming.empty():
+        while not sockets[2].incoming.empty():
             await asyncio.sleep(0.01)
         await asyncio.sleep(0.02)
 
         assert reader.live is True
         assert reader.activity_live is True
+        assert reader.queue_live is True
+        assert reader.turn_active is True
         t_rearmed = await tail()
         assert t_rearmed.live is True
         assert t_rearmed.activity_live is True
+        assert t_rearmed.queue is not None
+        assert t_rearmed.queue["seq"] == 3
+        assert t_rearmed.queue["observation"]["revision"] == 6
         assert t_rearmed.model_dump(by_alias=True)["activityLive"] is True
 
         reader._stop.set()
-        await sockets[1].incoming.put(None)
-        await ws2_task
+        await sockets[2].incoming.put(None)
+        await ws3_task
 
     try:
         asyncio.run(asyncio.wait_for(scenario(), timeout=5))

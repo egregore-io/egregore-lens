@@ -5999,12 +5999,18 @@ class NexusBackend:
                 await self._check_captured_source(url, captured_auth)
                 if not current():
                     raise PluginCommandError("Gateway or operator changed; discard stale tail", kind="user")
+        has_queue_live = hasattr(reader, "queue_live")
+        queue_payload = (
+            reader.queue_snapshot()
+            if (reader.queue_live if has_queue_live else True)
+            else None
+        )
         return NexusObserveTailResult(
                 events=events, **meta, **live_proof,
                 live=reader.live,
                 activityLive=bool(getattr(reader, "activity_live", False)),
                 turnActive=reader.turn_active,
-                queue=reader.queue_snapshot(),
+                queue=queue_payload,
                 sourceGeneration=client.sessions.source_generation,
             )
 

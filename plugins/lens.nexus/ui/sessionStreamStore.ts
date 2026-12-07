@@ -1135,12 +1135,24 @@ export class NexusSessionStreamStore {
     for (const row of rows) {
       const id = rowIdentity(row);
       const nextRev = current.revision + 1;
-      nextRows.set(id, row);
+      const prior = nextRows.get(id);
+      const effective =
+        prior &&
+        prior.occurrenceId &&
+        prior.occurrenceId === row.occurrenceId &&
+        prior.tool &&
+        row.tool
+          ? mergeToolOccurrenceRows(prior, row)
+          : row;
+      nextRows.set(id, effective);
       rowRevisions.set(id, nextRev);
-      if (row.tool?.status === "running") {
+      if (effective.tool?.status === "running") {
         openRowIds.add(id);
-      } else if (row.settled === true && row.sourceSeq != null) {
-        settledRowRevisions.set(id, nextRev);
+      } else {
+        openRowIds.delete(id);
+        if (effective.settled === true && effective.sourceSeq != null) {
+          settledRowRevisions.set(id, nextRev);
+        }
       }
     }
     // Events can arrive while the one-time snapshot invoke is in flight. Live
@@ -1208,6 +1220,27 @@ export class NexusSessionStreamStore {
       } else if (
         snapshot &&
         sameLedger &&
+        row.occurrenceId &&
+        snapshot.occurrenceId === row.occurrenceId &&
+        row.tool &&
+        snapshot.tool &&
+        (isContinuationToolRow(snapshot) ||
+          isContinuationToolRow(row) ||
+          row.id !== snapshot.id ||
+          (!hasNonEmptyToolArgs(snapshot.tool.args) &&
+            hasNonEmptyToolArgs(row.tool.args)))
+      ) {
+        const merged = mergeToolOccurrenceRows(row, snapshot);
+        nextRows.set(id, merged);
+        if (merged.tool?.status === "running") {
+          openRowIds.add(id);
+          settledRowRevisions.delete(id);
+        } else {
+          openRowIds.delete(id);
+        }
+      } else if (
+        snapshot &&
+        sameLedger &&
         wasAffirmativelySettled &&
         !openRowIds.has(id) &&
         row.sourceSeq != null &&
@@ -1239,9 +1272,9 @@ export class NexusSessionStreamStore {
     if (page) {
       this.rememberCanonicalContent(
         session,
-        (page.canonicalContent ?? rows).filter((row) =>
-          canonicalIds.has(rowIdentity(row)),
-        ),
+        (page.canonicalContent ?? rows)
+          .map((row) => nextRows.get(rowIdentity(row)) ?? row)
+          .filter((row) => canonicalIds.has(rowIdentity(row))),
         !sameLedger || resetSavedWindow,
       );
       if (!sameLedger || resetSavedWindow) {
@@ -1352,14 +1385,41 @@ export class NexusSessionStreamStore {
     const openRowIds = new Set(current.openRowIds);
     for (const row of rows) {
       const id = rowIdentity(row);
-      combined.set(id, row);
+      const existing = combined.get(id);
+      const effective =
+        existing &&
+        existing.occurrenceId &&
+        existing.occurrenceId === row.occurrenceId &&
+        existing.tool &&
+        row.tool
+          ? mergeToolOccurrenceRows(existing, row)
+          : row;
+      combined.set(id, effective);
       if (!current.rows.has(id)) {
         rowRevisions.set(id, current.revision + 1);
       }
-      if (row.tool?.status === "running") openRowIds.add(id);
+      if (effective.tool?.status === "running") openRowIds.add(id);
+      else if (effective.tool) openRowIds.delete(id);
     }
-    // The already-mounted WebStream/current page is the authoritative overlay.
-    for (const [id, row] of current.rows) combined.set(id, row);
+    // The already-mounted WebStream/current page is the authoritative overlay,
+    // while split tool continuations preserve original args/name/when plus final result.
+    for (const [id, row] of current.rows) {
+      const older = combined.get(id);
+      if (
+        older &&
+        older.occurrenceId &&
+        older.occurrenceId === row.occurrenceId &&
+        older.tool &&
+        row.tool
+      ) {
+        const merged = mergeToolOccurrenceRows(older, row);
+        combined.set(id, merged);
+        if (merged.tool?.status === "running") openRowIds.add(id);
+        else openRowIds.delete(id);
+      } else {
+        combined.set(id, row);
+      }
+    }
     const currentCanonical = this.canonicalRows.get(session) ?? new Set<string>();
     const canonicalIds = new Set([
       ...rows.map(rowIdentity).filter((id) => !currentCanonical.has(id)),
@@ -1367,7 +1427,10 @@ export class NexusSessionStreamStore {
     ]);
     orderEvidenceIds(canonicalIds, combined);
     this.canonicalRows.set(session, canonicalIds);
-    this.rememberCanonicalContent(session, rows);
+    this.rememberCanonicalContent(
+      session,
+      rows.map((row) => combined.get(rowIdentity(row)) ?? row),
+    );
     const cut = page.pageCut;
     if (cut && cut.hasBefore && cut.beforeCursor?.rowId) {
       this.rememberPageBoundary(
@@ -1438,6 +1501,19 @@ export class NexusSessionStreamStore {
       const id = rowIdentity(row);
       const existing = combined.get(id);
       if (
+        existing &&
+        existing.occurrenceId &&
+        existing.occurrenceId === row.occurrenceId &&
+        existing.tool &&
+        row.tool
+      ) {
+        const merged = mergeToolOccurrenceRows(existing, row);
+        combined.set(id, merged);
+        rowRevisions.set(id, current.revision + 1);
+        settledRowRevisions.delete(id);
+        if (merged.tool?.status === "running") openRowIds.add(id);
+        else openRowIds.delete(id);
+      } else if (
         !existing ||
         !isSourceNewer(existing.sourceSeq, row.sourceSeq) ||
         (!existing.text && Boolean(row.text))
@@ -3753,6 +3829,86 @@ export function isSourceNewer(
   if (next && previous) return next[1] === previous[1] && BigInt(next[2]) > BigInt(previous[2]);
   // Opaque values identify a particular event but do not prove an order.
   return false;
+}
+
+const TOOL_STATUS_RANK: Record<string, number> = {
+  running: 0,
+  unknown: 1,
+  done: 2,
+  error: 2,
+};
+
+export function hasNonEmptyToolArgs(args: unknown): boolean {
+  return typeof args === "string" && args.trim() !== "" && args.trim() !== "{}";
+}
+
+export function isContinuationToolRow(row: NexusStreamRow): boolean {
+  return typeof row.id === "string" && row.id.includes(":cont:");
+}
+
+export function mergeToolOccurrenceRows(
+  older: NexusStreamRow,
+  newer: NexusStreamRow,
+): NexusStreamRow {
+  if (
+    !older.occurrenceId ||
+    older.occurrenceId !== newer.occurrenceId ||
+    !older.tool ||
+    !newer.tool
+  ) {
+    return newer;
+  }
+  const olderCont = isContinuationToolRow(older);
+  const newerCont = isContinuationToolRow(newer);
+  const [orig, cont] =
+    olderCont && !newerCont ? [newer, older] : [older, newer];
+  const origTool = orig.tool!;
+  const contTool = cont.tool!;
+  const origName = origTool.name || "";
+  const contName = contTool.name || "";
+  const mergedName =
+    origName && origName !== "tool" ? origName : (contName || origName || "tool");
+  const origArgs = origTool.args || "";
+  const contArgs = contTool.args || "";
+  const mergedArgs = hasNonEmptyToolArgs(origArgs)
+    ? (orig.id === cont.id &&
+        isSourceNewer(cont.sourceSeq, orig.sourceSeq) &&
+        hasNonEmptyToolArgs(contArgs)
+        ? contArgs
+        : origArgs)
+    : hasNonEmptyToolArgs(contArgs)
+      ? contArgs
+      : (origArgs || contArgs);
+  const origRank = TOOL_STATUS_RANK[origTool.status] ?? 0;
+  const contRank = TOOL_STATUS_RANK[contTool.status] ?? 0;
+  const mergedStatus = contRank >= origRank ? contTool.status : origTool.status;
+  const mergedResult = contTool.result || origTool.result || "";
+  const mergedWhen =
+    orig.when > 0 && cont.when > 0
+      ? Math.min(orig.when, cont.when)
+      : (orig.when || cont.when);
+  const mergedId =
+    !isContinuationToolRow(orig) && orig.id
+      ? orig.id
+      : (!isContinuationToolRow(cont) && cont.id ? cont.id : (orig.id || cont.id));
+  return {
+    ...orig,
+    ...(cont.settled !== undefined ? { settled: cont.settled } : {}),
+    ...(orig.recordingGap || cont.recordingGap
+      ? { recordingGap: orig.recordingGap ?? cont.recordingGap }
+      : {}),
+    id: mergedId,
+    streamEventId: orig.streamEventId ?? cont.streamEventId,
+    sourceSeq: cont.sourceSeq ?? orig.sourceSeq,
+    when: mergedWhen,
+    tool: {
+      id: origTool.id || contTool.id,
+      name: mergedName,
+      status: mergedStatus,
+      args: mergedArgs,
+      result: mergedResult,
+    },
+  };
 }
 
 function fallbackRow(id: string): NexusStreamRow {

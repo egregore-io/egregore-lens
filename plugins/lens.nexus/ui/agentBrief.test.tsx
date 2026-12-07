@@ -1102,6 +1102,69 @@ describe("AgentBrief", () => {
       }
     },
   );
+
+  it("projects remote brief live presence and lastSeen from fleetRuntime without hitting local runtime endpoints", async () => {
+    const now = Date.now();
+    const { ui, invoke } = await fakeUi({ runtimeStream: true });
+    const snapshot = ui.store.getSnapshot();
+    const remoteMember = {
+      agentId: "a_vox",
+      identity: "nexus-identity-vox",
+      name: "Vox@agent-box",
+      sessionId: "s_vox",
+      agent: "claude",
+      role: "builder",
+      presence: "offline",
+      currentWork: null,
+      remote: true,
+      node: "agent-box",
+      remoteName: "Vox",
+    };
+    const remoteFleetRuntime: NexusRuntime = {
+      agentId: "a_vox",
+      runtimeId: "s_vox",
+      active: true,
+      presence: "online",
+      harness: "claude",
+      transport: "pty",
+      capabilities: ["prompt", "observe", "attach"],
+      startedAt: now - 120_000,
+      lastHeartbeat: now - 30_000,
+      remote: true,
+      node: "agent-box",
+    };
+    const spy = vi.spyOn(ui.store, "getSnapshot").mockReturnValue({
+      ...snapshot,
+      members: [remoteMember],
+      runtimes: [remoteFleetRuntime],
+    });
+    invoke.mockClear();
+    const rendered = render(
+      <AgentBrief
+        ui={ui}
+        name="Vox@agent-box"
+        authority={{ agentId: "a_vox", sessionId: "s_vox", node: "agent-box" }}
+        gatewayUrl="http://nexus"
+      />,
+    );
+    try {
+      await act(async () => {});
+      expect(
+        invoke.mock.calls.some(([verb]) => verb === "runtime_watch" || verb === "agent_runtimes"),
+      ).toBe(false);
+      expect(screen.getByText("online")).toBeTruthy();
+      expect(screen.queryByText(/offline/i)).toBeNull();
+      expect(document.querySelector('.lens-brief-dot[data-state="online"]')).toBeTruthy();
+
+      fireEvent.click(screen.getByRole("tab", { name: "Details" }));
+      expect(screen.queryByRole("button", { name: "Open terminal" })).toBeNull();
+      expect(screen.queryByText("no activity yet")).toBeNull();
+    } finally {
+      spy.mockRestore();
+      rendered.unmount();
+      ui.dispose();
+    }
+  });
 });
 
 async function fakeUi(

@@ -188,6 +188,14 @@ export class NexusStore {
   private offlineReadEpoch: number | undefined;
   private recoveryFailureRevision = 0;
   private refreshInFlight: Promise<void> | null = null;
+  private refreshFollowUp: {
+    promise: Promise<void>;
+    resolve: () => void;
+    reject: (error: unknown) => void;
+  } | null = null;
+  private refreshPending = false;
+  private refreshCanQueuePending = false;
+  private disposed = false;
   private refreshSeq = 0;
   private lastProvedRefresh: { seq: number; sourceEpoch: number | undefined; status: NexusStatus } | null = null;
   private fleetRevision = 0;
@@ -209,6 +217,16 @@ export class NexusStore {
   >();
 
   constructor(private readonly ctx: PluginContext) {}
+
+  dispose(): void {
+    this.disposed = true;
+    this.refreshPending = false;
+    this.refreshCanQueuePending = false;
+    this.refreshInFlight = null;
+    const followUp = this.refreshFollowUp;
+    this.refreshFollowUp = null;
+    followUp?.resolve();
+  }
 
   getSnapshot = (): NexusSnapshot => this.snapshot;
 
@@ -437,6 +455,11 @@ export class NexusStore {
     // A refresh requested for the new Gateway/credentials must not join the
     // old authority's in-flight status or queue probe.
     this.refreshInFlight = null;
+    this.refreshPending = false;
+    this.refreshCanQueuePending = false;
+    const followUp = this.refreshFollowUp;
+    this.refreshFollowUp = null;
+    followUp?.resolve();
     this.announcedAuthority = undefined;
     this.announcedViewerAuthority = undefined;
     if (this.offlineViewer) { this.revokeOfflineView(); return; }
@@ -649,13 +672,58 @@ export class NexusStore {
   }
 
   refresh(): Promise<void> {
-    if (this.refreshInFlight) return this.refreshInFlight;
+    if (this.disposed) return Promise.resolve();
+    if (this.refreshInFlight) {
+      if (!this.refreshCanQueuePending) {
+        return this.refreshInFlight;
+      }
+      this.refreshPending = true;
+      if (!this.refreshFollowUp) {
+        let resolve!: () => void;
+        let reject!: (error: unknown) => void;
+        const promise = new Promise<void>((res, rej) => {
+          resolve = res;
+          reject = rej;
+        });
+        this.refreshFollowUp = { promise, resolve, reject };
+      }
+      return this.refreshFollowUp.promise;
+    }
+    return this.startRefreshCycle();
+  }
+
+  private startRefreshCycle(): Promise<void> {
+    this.refreshPending = false;
+    this.refreshCanQueuePending = false;
     const pending = this.refreshOnce();
     this.refreshInFlight = pending;
-    const clear = () => {
-      if (this.refreshInFlight === pending) this.refreshInFlight = null;
+    queueMicrotask(() => {
+      if (!this.disposed && this.refreshInFlight === pending) {
+        this.refreshCanQueuePending = true;
+      }
+    });
+    const settle = (ok: boolean, error?: unknown) => {
+      if (this.refreshInFlight !== pending) return;
+      this.refreshInFlight = null;
+      this.refreshCanQueuePending = false;
+      const shouldFollowUp = this.refreshPending && !this.disposed;
+      this.refreshPending = false;
+      const followUp = this.refreshFollowUp;
+      this.refreshFollowUp = null;
+      if (shouldFollowUp && followUp) {
+        const next = this.startRefreshCycle();
+        next.then(followUp.resolve, followUp.reject);
+        return;
+      }
+      if (followUp) {
+        if (ok) followUp.resolve();
+        else followUp.reject(error);
+      }
     };
-    void pending.then(clear, clear);
+    void pending.then(
+      () => settle(true),
+      (error) => settle(false, error),
+    );
     return pending;
   }
 
@@ -671,7 +739,7 @@ export class NexusStore {
     try {
       status = confirmedStatus ?? await this.ctx.backend.invoke<NexusStatus>("status");
     } catch (error) {
-      if (requestEpoch !== this.snapshot.sourceEpoch) return;
+      if (this.disposed || requestEpoch !== this.snapshot.sourceEpoch) return;
       if (this.reportGatewayFailure(error, this.snapshot.status?.gatewayUrl, requestEpoch)) return;
       if (this.offlineViewer) this.revokeOfflineView();
       this.ctx.fail("nexus.status", error);
@@ -685,7 +753,7 @@ export class NexusStore {
       });
       return;
     }
-    if (requestEpoch !== this.snapshot.sourceEpoch) return;
+    if (this.disposed || requestEpoch !== this.snapshot.sourceEpoch) return;
     if (!status.connected) {
       const unavailable = status.offlineGatewayUrl ||
         (status.gatewayUrl && isGatewayTransportFailure(status.error, status.gatewayUrl) ? status.gatewayUrl : null);
@@ -719,7 +787,7 @@ export class NexusStore {
       this.readRuntimes(rosterArgs),
     ]);
     const runtimes = runtimesResult.rows;
-    if (this.snapshot.sourceEpoch !== startedUnder) return;
+    if (this.disposed || this.snapshot.sourceEpoch !== startedUnder) return;
     const gateway = status.gatewayUrl;
     const failures = Object.values(errors);
     if (gateway && failures.length && failures.every(error => isGatewayTransportFailure(error, gateway)) &&
@@ -740,12 +808,12 @@ export class NexusStore {
           if (probe.sessionId && !members.members.some(member => member.sessionId === probe.sessionId)) continue;
           if (probe.thread && !threads.threads.some(thread => thread.name === probe.thread)) continue;
           await probe.read();
-          if (startedUnder !== this.snapshot.sourceEpoch) return;
+          if (this.disposed || startedUnder !== this.snapshot.sourceEpoch) return;
         }
         // A slow history or roster read can outlive the sign-in that began
         // recovery. Confirm the viewer immediately before enabling writes.
         const latest = await this.ctx.backend.invoke<NexusStatus>("status");
-        if (startedUnder !== this.snapshot.sourceEpoch) return;
+        if (this.disposed || startedUnder !== this.snapshot.sourceEpoch) return;
         if (sourceAuthorityKey(latest) !== sourceAuthorityKey(status)) return this.refreshOnce(latest);
         // A previously issued read can still report a failure during a probe
         // or the final status check. Retry its scope before enabling writes.

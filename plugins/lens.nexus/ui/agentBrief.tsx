@@ -38,6 +38,7 @@ import {
   isLivePresence,
   isLocalityCompatibleRuntime,
   isRemoteMember,
+  isUnreachablePresence,
   memberIdentity,
   resolveAgentLiveSubagents,
   runtimeCapabilities,
@@ -185,6 +186,10 @@ export function AgentBrief({
 
   const runtime = runtimeSnapshot ? runtimeSnapshot.runtime ?? null : selectRuntime(runtimes);
   const fleetRuntime = runtimeForMember(member, snapshot.runtimes);
+  const effectiveRuntime = isRemoteBrief ? (runtime ?? fleetRuntime) : runtime;
+  const effectiveRuntimes = isRemoteBrief
+    ? (fleetRuntime ? [fleetRuntime] : [])
+    : runtimes;
   const liveSubagents = useMemo(
     () =>
       liveSource
@@ -417,12 +422,13 @@ export function AgentBrief({
         name: displayName,
         authority,
         gatewayUrl,
+        isRemoteBrief,
         liveSource,
         member,
-        runtime,
+        runtime: effectiveRuntime,
         runtimePhase: runtimeSnapshot?.phase,
         runtimeInvalid: runtimeSnapshot?.report.invalid,
-        runtimes,
+        runtimes: effectiveRuntimes,
         liveSubagents,
         avatar,
         modelSnapshot,
@@ -434,7 +440,7 @@ export function AgentBrief({
         artifacts,
         liveArtifacts: liveArtifactProjection.artifacts,
         refreshAfterLifecycle,
-        onAttach: terminalGateway && terminalAgentId && terminalSessionId
+        onAttach: !isRemoteBrief && terminalGateway && terminalAgentId && terminalSessionId
           ? () => openAgentTerminal(ui, displayName, {
               agentId: terminalAgentId, sessionId: terminalSessionId, gatewayUrl: terminalGateway,
             })
@@ -451,6 +457,7 @@ export function AgentBrief({
       authority?.agentId,
       authority?.sessionId,
       gatewayUrl,
+      isRemoteBrief,
       hookRequests,
       liveSource,
       sourceCurrent,
@@ -461,10 +468,10 @@ export function AgentBrief({
       terminalAgentId,
       terminalSessionId,
       refreshAfterLifecycle,
-      runtime,
+      effectiveRuntime,
       runtimeSnapshot?.phase,
       runtimeSnapshot?.report.invalid,
-      runtimes,
+      effectiveRuntimes,
       liveSubagents,
       snapshot.threads,
       snapshot.status?.gatewayUrl,
@@ -501,6 +508,7 @@ function buildAgentBriefContract({
   name,
   authority,
   gatewayUrl,
+  isRemoteBrief = false,
   liveSource,
   member,
   runtime,
@@ -524,6 +532,7 @@ function buildAgentBriefContract({
   name: string;
   authority?: NexusSessionLaneAuthority;
   gatewayUrl?: string;
+  isRemoteBrief?: boolean;
   liveSource: boolean;
   member: NexusMember | null;
   runtime: NexusRuntime | null;
@@ -552,13 +561,26 @@ function buildAgentBriefContract({
       throw new Error("Agent brief no longer matches its captured Gateway and session binding");
     }
   };
-  const exactRuntime = runtime?.agentId && runtime.agentId === member?.agentId && runtime.runtimeId === member?.sessionId && isLocalityCompatibleRuntime(member, runtime);
+  const exactRuntime = Boolean(
+    runtime?.agentId &&
+      runtime.agentId === member?.agentId &&
+      runtime.runtimeId === member?.sessionId &&
+      isLocalityCompatibleRuntime(member, runtime),
+  );
   const harness = harnessKind(exactRuntime ? runtime?.harness : member?.agent);
   const descriptor = harnessDescriptor(harness);
   const presence =
-    (runtimePhase === "ready" && exactRuntime ? runtime?.presence : undefined) ??
+    ((runtimePhase === "ready" || isRemoteBrief) &&
+    exactRuntime &&
+    !isUnreachablePresence(member?.presence)
+      ? runtime?.presence
+      : undefined) ??
     member?.presence ??
     "offline";
+  const effectiveMember =
+    isRemoteBrief && member && presence !== member.presence
+      ? { ...member, presence }
+      : member;
   const connected = ui.store.getSnapshot().status?.connected;
   // Connectivity is presentation evidence, not permission to mutate durable presence.
   // Retain roster status only as explicitly historical when the live source cannot confirm it.
@@ -567,7 +589,7 @@ function buildAgentBriefContract({
     : runtimePhase === "awaitingSnapshot" ? "awaiting runtime snapshot"
     : runtimePhase === "ready" && !runtime ? "runtime absent" : undefined;
   const liveFacts = resolveBriefLiveFacts({
-    member,
+    member: effectiveMember,
     runtime,
     runtimePhase,
     runtimeInvalid,
@@ -627,7 +649,7 @@ function buildAgentBriefContract({
   const operatorStopped = isOperatorStoppedRuntime(runtime);
   const runtimeStopped = Boolean(
     operatorStopped ||
-      (runtimePhase === "ready" && exactRuntime && runtime &&
+      ((runtimePhase === "ready" || isRemoteBrief) && exactRuntime && runtime &&
         (runtime.active === false ||
           (runtime as { stoppedAt?: number | null }).stoppedAt != null ||
           runtime.presence === "offline")),
@@ -643,7 +665,7 @@ function buildAgentBriefContract({
         key: avatar.identity,
         node: <Identicon name={avatar.seed} />,
       },
-      status: agentBriefHeroStatus(presence, unavailable, member, lastSeen, heroActivity),
+      status: agentBriefHeroStatus(presence, unavailable, effectiveMember, lastSeen, heroActivity),
       ...(member?.role ? { role: member.role } : {}),
       // v23 A-163 / A-166 (One home per fact): current model/effort and
       // project/folder live in the composer, not duplicated in the Brief hero.

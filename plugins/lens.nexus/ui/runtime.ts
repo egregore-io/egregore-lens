@@ -67,7 +67,15 @@ import {
   type NexusStreamRow,
   type NexusTranscriptPageMeta,
 } from "./sessionStreamStore";
-import { isHumanMember, isLivePresence, isRemoteMember, remoteNodeOf, type NexusMember } from "./model";
+import {
+  isHumanMember,
+  isLivePresence,
+  isLocalityCompatibleRuntime,
+  isRemoteMember,
+  remoteNodeOf,
+  type NexusMember,
+  type NexusRuntime,
+} from "./model";
 import { clearPeerLinksCache } from "./linksApi";
 import {
   findExactRuntimeForMember,
@@ -1186,6 +1194,7 @@ export class NexusUi {
     this.clearComposerCompactRequests();
     this.composerCompactListeners.clear();
     this.reconcileOfflineRetry();
+    this.store.dispose();
     this.hookRequests.dispose();
     this.agentLifecycle.disposeAll();
     this.unread.dispose();
@@ -8860,18 +8869,49 @@ export class NexusUi {
     name: string,
     authority?: NexusSessionLaneAuthority,
   ): NexusMember | null {
-    const members = this.store.getSnapshot().members;
+    const snapshot = this.store.getSnapshot();
+    const members = snapshot.members;
+    const runtimes = snapshot.runtimes;
     if (authority !== undefined) {
       const exact = normalizeSessionLaneAuthority(authority);
       if (!exact) return null;
+      if (
+        exact.gatewayUrl &&
+        snapshot.status?.gatewayUrl &&
+        snapshot.status.gatewayUrl !== exact.gatewayUrl
+      ) {
+        return null;
+      }
       const expectedNode = exact.node ?? null;
       const matches = members.filter(
         (member) =>
           member.agentId === exact.agentId &&
           member.sessionId === exact.sessionId &&
-          remoteNodeOf(member) === expectedNode,
+          remoteNodeOf(member) === expectedNode &&
+          isRemoteMember(member) === (expectedNode !== null),
       );
-      return matches.length === 1 ? matches[0] : null;
+      if (matches.length > 1) return null;
+      const exactMatch = matches.length === 1 ? matches[0]! : null;
+      if (
+        exactMatch &&
+        isLivePresence(exactMatch.presence) &&
+        !isExactMemberRuntimeStopped(exactMatch, runtimes)
+      ) {
+        return exactMatch;
+      }
+      const liveSuccessors = members.filter(
+        (member) =>
+          member.agentId === exact.agentId &&
+          remoteNodeOf(member) === expectedNode &&
+          isRemoteMember(member) === (expectedNode !== null) &&
+          member.sessionId !== exact.sessionId &&
+          isLivePresence(member.presence) &&
+          !isExactMemberRuntimeStopped(member, runtimes),
+      );
+      if (liveSuccessors.length === 1) {
+        return liveSuccessors[0]!;
+      }
+      return exactMatch;
     }
     const matches = members.filter((member) => member.name === name);
     return matches.length === 1 ? matches[0] : null;
@@ -9000,7 +9040,17 @@ export class NexusUi {
     authority?: NexusSessionLaneAuthority,
   ) {
     this.assertGatewayOnline();
+    const exactAuthority =
+      authority === undefined ? null : normalizeSessionLaneAuthority(authority);
     const member = this.memberForAgent(target, authority);
+    if (
+      authority !== undefined &&
+      (!exactAuthority || !member || member.sessionId !== exactAuthority.sessionId)
+    ) {
+      throw new Error(
+        "Session mutation requires a unique captured gateway, agent and runtime session binding",
+      );
+    }
     // The captured source of the lane is both what is validated and what is
     // sent; a lane linked on another Gateway cannot mutate at all.
     if (!this.laneSourceCurrent(authority)) {
@@ -9039,7 +9089,7 @@ export class NexusUi {
       isCurrent: () =>
         this.store.getSnapshot().sourceEpoch === epoch &&
         this.store.getSnapshot().status?.gatewayUrl === gateway &&
-        this.memberForAgent(target, exact) !== null &&
+        this.memberForAgent(target, exact)?.sessionId === sessionId &&
         (authority !== undefined ||
           !this.sessionBindings.get(target) ||
           this.sessionBindings.get(target) === sessionId),
@@ -9342,6 +9392,28 @@ function resolveAgentOpenSpec(
           : undefined),
     ) ?? undefined;
   return { exact, isRemote: Boolean(exact?.node || memberNode) };
+}
+
+function isExactMemberRuntimeStopped(
+  member: NexusMember,
+  runtimes: readonly NexusRuntime[] | null | undefined,
+): boolean {
+  if (!runtimes?.length) return false;
+  const agentId = member.agentId?.trim();
+  const sessionId = member.sessionId?.trim();
+  if (!agentId || !sessionId) return false;
+  const runtime = runtimes.find(
+    (row) =>
+      row.agentId === agentId &&
+      row.runtimeId === sessionId &&
+      isLocalityCompatibleRuntime(member, row),
+  );
+  if (!runtime) return false;
+  return (
+    runtime.active === false ||
+    runtime.stoppedAt != null ||
+    runtime.presence === "offline"
+  );
 }
 
 function normalizeSessionLaneAuthority(

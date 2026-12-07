@@ -9615,4 +9615,151 @@ describe("NexusUi.setAgentJobRole durable agentId targeting (T-646 P1 #2)", () =
       ui.dispose();
     }
   });
+
+  it("rebinds memberForAgent to an unambiguous live successor on the same (agentId, node) across relaunch and refuses cross-node/cross-agent/ambiguous binds", async () => {
+    const remoteOld = {
+      agentId: "a_vox",
+      sessionId: "s_vox_acp",
+      name: "Vox@agent-box",
+      agent: "claude",
+      role: null,
+      presence: "offline",
+      currentWork: null,
+      remote: true,
+      node: "agent-box",
+      remoteName: "Vox",
+    };
+    const remoteLive = {
+      ...remoteOld,
+      sessionId: "s_vox_pty",
+      presence: "online",
+    };
+    const localSameAgentId = {
+      agentId: "a_vox",
+      sessionId: "s_vox_local",
+      name: "vox",
+      agent: "claude",
+      role: null,
+      presence: "online",
+      currentWork: null,
+    };
+    const otherNodeSameAgentId = {
+      ...remoteLive,
+      name: "Vox@studio",
+      node: "studio",
+      sessionId: "s_vox_studio",
+    };
+    const differentAgentSameNode = {
+      ...remoteLive,
+      agentId: "a_other",
+      name: "Other@agent-box",
+      sessionId: "s_other_pty",
+    };
+
+    let members: unknown[] = [remoteLive, localSameAgentId, otherNodeSameAgentId, differentAgentSameNode];
+    let runtimes: unknown[] = [];
+    const { ctx } = fakeCtx({
+      ...CONNECTED,
+      members: () => ({ members }),
+      runtimes: () => ({ runtimes }),
+    });
+    const ui = new NexusUi(ctx);
+    try {
+      await ui.store.refresh();
+
+      // Absent old sessionId rebinds to the single live successor with matching (agentId, node).
+      expect(
+        ui.memberForAgent("Vox@agent-box", {
+          agentId: "a_vox",
+          sessionId: "s_vox_acp",
+          node: "agent-box",
+          gatewayUrl: "http://g",
+        }),
+      ).toEqual(expect.objectContaining({ sessionId: "s_vox_pty", node: "agent-box", presence: "online" }));
+
+      // Stale offline/stopped old sessionId on the roster also rebinds to the live successor.
+      members = [remoteOld, remoteLive, localSameAgentId, otherNodeSameAgentId, differentAgentSameNode];
+      await ui.store.refresh();
+      expect(
+        ui.memberForAgent("Vox@agent-box", {
+          agentId: "a_vox",
+          sessionId: "s_vox_acp",
+          node: "agent-box",
+        }),
+      ).toEqual(expect.objectContaining({ sessionId: "s_vox_pty", presence: "online" }));
+
+      // Stopped runtime for exact old sessionId (even if member.presence still says online) also rebinds.
+      members = [{ ...remoteOld, presence: "online" }, remoteLive];
+      runtimes = [
+        { agentId: "a_vox", runtimeId: "s_vox_acp", active: false, stoppedAt: 100, presence: "offline", harness: "claude", remote: true, node: "agent-box" },
+        { agentId: "a_vox", runtimeId: "s_vox_pty", active: true, presence: "online", harness: "claude", remote: true, node: "agent-box" },
+      ];
+      await ui.store.refresh();
+      expect(
+        ui.memberForAgent("Vox@agent-box", {
+          agentId: "a_vox",
+          sessionId: "s_vox_acp",
+          node: "agent-box",
+        }),
+      ).toEqual(expect.objectContaining({ sessionId: "s_vox_pty" }));
+
+      // Local agent relaunch rebinds locally without crossing to remote members.
+      members = [remoteLive, localSameAgentId];
+      runtimes = [];
+      await ui.store.refresh();
+      const localRebound = ui.memberForAgent("vox", {
+        agentId: "a_vox",
+        sessionId: "s_vox_local_old",
+      });
+      expect(localRebound).toEqual(expect.objectContaining({ sessionId: "s_vox_local" }));
+      expect(localRebound?.remote).toBeUndefined();
+
+      // Negative: different node never cross-binds.
+      members = [otherNodeSameAgentId, localSameAgentId];
+      await ui.store.refresh();
+      expect(
+        ui.memberForAgent("Vox@agent-box", {
+          agentId: "a_vox",
+          sessionId: "s_vox_acp",
+          node: "agent-box",
+        }),
+      ).toBeNull();
+
+      // Negative: different agentId never cross-binds.
+      members = [differentAgentSameNode];
+      await ui.store.refresh();
+      expect(
+        ui.memberForAgent("Vox@agent-box", {
+          agentId: "a_vox",
+          sessionId: "s_vox_acp",
+          node: "agent-box",
+        }),
+      ).toBeNull();
+
+      // Negative: ambiguous multiple live sessions for the same (agentId, node) fail closed.
+      members = [remoteLive, { ...remoteLive, sessionId: "s_vox_pty_2" }];
+      await ui.store.refresh();
+      expect(
+        ui.memberForAgent("Vox@agent-box", {
+          agentId: "a_vox",
+          sessionId: "s_vox_acp",
+          node: "agent-box",
+        }),
+      ).toBeNull();
+
+      // Negative: different gatewayUrl never cross-binds.
+      members = [remoteLive];
+      await ui.store.refresh();
+      expect(
+        ui.memberForAgent("Vox@agent-box", {
+          agentId: "a_vox",
+          sessionId: "s_vox_acp",
+          node: "agent-box",
+          gatewayUrl: "http://other-gateway",
+        }),
+      ).toBeNull();
+    } finally {
+      ui.dispose();
+    }
+  });
 });

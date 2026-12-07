@@ -310,7 +310,12 @@ function AgentDetailsPeekBody({
             exactRuntime.stoppedAt != null ||
             exactRuntime.presence === "offline"),
   );
-  const effectivePresence = liveRuntime?.presence ?? member.presence;
+  const effectivePresence =
+    liveRuntime?.presence ??
+    (!snapshotDegraded && !isUnreachablePresence(member.presence)
+      ? exactRuntime?.presence
+      : undefined) ??
+    member.presence;
   const effectiveCompaction =
     compaction &&
     !runtimeSnapshot?.report.invalid &&

@@ -1045,4 +1045,108 @@ describe("T-601 deleted-agent tombstones and error classification", () => {
     await store.refresh();
     expect(store.getSnapshot().conversationRevisions).toEqual({});
   });
+
+  it("runs one coalesced follow-up refresh when resync or refresh arrives mid-fetch and picks up Vox@agent-box online", async () => {
+    let fetchCount = 0;
+    let firstMembersGate: { resolve: (value: { members: unknown[] }) => void } | null = null;
+    const staleVox = {
+      agentId: "a_vox",
+      sessionId: "s_vox",
+      name: "Vox@agent-box",
+      agent: "claude",
+      role: null,
+      presence: "offline",
+      currentWork: null,
+      remote: true,
+      node: "agent-box",
+      remoteName: "Vox",
+    };
+    const onlineVox = {
+      ...staleVox,
+      presence: "online",
+    };
+    const ctx = {
+      manifest: { id: "lens.nexus", name: "Nexus", version: "0.0.1" },
+      backend: {
+        invoke: vi.fn(async (verb: string) => {
+          if (verb === "status") return CONNECTED;
+          if (verb === "threads") return { threads: [] };
+          if (verb === "runtimes") return { runtimes: [] };
+          if (verb === "members") {
+            fetchCount += 1;
+            if (fetchCount === 1) {
+              return new Promise<{ members: unknown[] }>((resolve) => {
+                firstMembersGate = { resolve };
+              });
+            }
+            return { members: [onlineVox] };
+          }
+          throw new Error(`unexpected ${verb}`);
+        }),
+      },
+      fail: vi.fn(),
+    } as unknown as PluginContext;
+
+    const store = new NexusStore(ctx);
+    const firstRefresh = store.refresh();
+    await vi.waitFor(() => expect(firstMembersGate).not.toBeNull());
+
+    // Mid-fetch invalidations: resync + multiple concurrent refresh() calls coalesce into 1 follow-up pass.
+    store.applyBusEvent({ kind: "agent_lifecycle", lifecycle: "resync" });
+    store.applyBusEvent({ kind: "agent_lifecycle", lifecycle: "resync" });
+    const followUpA = store.refresh();
+    const followUpB = store.refresh();
+    expect(followUpB).toBe(followUpA);
+
+    // Release the first fetch with stale offline Vox@agent-box.
+    firstMembersGate!.resolve({ members: [staleVox] });
+    await firstRefresh;
+    await Promise.all([followUpA, followUpB]);
+
+    expect(fetchCount).toBe(2);
+    expect(store.getSnapshot().members).toEqual([
+      expect.objectContaining({
+        name: "Vox@agent-box",
+        presence: "online",
+        node: "agent-box",
+      }),
+    ]);
+  });
+
+  it("clears pending follow-up refresh cleanly on dispose", async () => {
+    let membersCalls = 0;
+    let firstMembersGate: { resolve: (value: { members: unknown[] }) => void } | null = null;
+    const ctx = {
+      manifest: { id: "lens.nexus", name: "Nexus", version: "0.0.1" },
+      backend: {
+        invoke: vi.fn(async (verb: string) => {
+          if (verb === "status") return CONNECTED;
+          if (verb === "threads") return { threads: [] };
+          if (verb === "runtimes") return { runtimes: [] };
+          if (verb === "members") {
+            membersCalls += 1;
+            if (membersCalls === 1) {
+              return new Promise<{ members: unknown[] }>((resolve) => {
+                firstMembersGate = { resolve };
+              });
+            }
+            return { members: [] };
+          }
+          throw new Error(`unexpected ${verb}`);
+        }),
+      },
+      fail: vi.fn(),
+    } as unknown as PluginContext;
+
+    const store = new NexusStore(ctx);
+    const first = store.refresh();
+    await vi.waitFor(() => expect(firstMembersGate).not.toBeNull());
+
+    const queued = store.refresh();
+    store.dispose();
+    firstMembersGate!.resolve({ members: [] });
+    await Promise.all([first, queued]);
+
+    expect(membersCalls).toBe(1);
+  });
 });

@@ -4537,3 +4537,425 @@ def test_r5_mixed_clock_decoupling_and_ownerless_snapshot_activity_controls(monk
         asyncio.run(asyncio.wait_for(scenario(), timeout=5))
     finally:
         registry.stop_all()
+
+
+def test_r6_mixed_clock_native_activity_ownership_and_raw_queue_validation(monkeypatch, tmp_path) -> None:
+    """Bob's R6 controls:
+    1. Mixed-clock rev6 verifiedIdle (queue_live=False, activity_live=True) keeps native
+       ownership across unseen old RUN_STARTED and CUSTOM nexus.activity(active=True), and
+       never emits rejected stale commands on the side path.
+    2. Mixed-clock rev6 nativeOpen (queue_live=False, activity_live=True) keeps native
+       ownership across owed duplicate terminal C13 (settles owed pre-C13 rows only, never
+       idles rev6 nativeOpen).
+    3. Raw queue.snapshot strict membership validation rejects invalid commands types and
+       negative/bool revision or seq even with explicit turnActive=False."""
+    from types import SimpleNamespace
+    from lens_nexus_plugin.backend import NexusBackend
+    from lens_nexus_plugin.projections.occurrence import tool_occurrence_id
+    from lens_nexus_plugin.tests.test_observe_recorder import _opaque_cursor
+
+    monkeypatch.setattr(ObserveReader, "_run", lambda self: None)
+
+    class _PacedSocket:
+        def __init__(self) -> None:
+            self.incoming: asyncio.Queue[dict | None] = asyncio.Queue()
+            self.connected = asyncio.Event()
+
+        async def send_json(self, _payload) -> None:
+            return None
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            item = await self.incoming.get()
+            if item is None:
+                raise StopAsyncIteration
+            return SimpleNamespace(
+                type=observe.aiohttp.WSMsgType.TEXT,
+                data=json.dumps(item),
+            )
+
+    sockets: list[_PacedSocket] = []
+    socket_created: asyncio.Event | None = None
+
+    class _Connect:
+        def __init__(self, socket: _PacedSocket) -> None:
+            self._socket = socket
+
+        async def __aenter__(self):
+            self._socket.connected.set()
+            return self._socket
+
+        async def __aexit__(self, _exc_type, _exc, _tb):
+            return False
+
+    class _Session:
+        def __init__(self, **_kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, _exc_type, _exc, _tb):
+            return False
+
+        def ws_connect(self, _url, **_kwargs):
+            sock = _PacedSocket()
+            sockets.append(sock)
+            if socket_created is not None:
+                socket_created.set()
+            return _Connect(sock)
+
+    monkeypatch.setattr(observe.aiohttp, "ClientSession", _Session)
+
+    host = SimpleNamespace(
+        storage_dir=tmp_path,
+        storage=SimpleNamespace(get=lambda k, d=None: "tok" if k == "bearer" else ("http://localhost:19999" if k == "bearerGatewayUrl" else d)),
+    )
+    backend = NexusBackend(host)
+    registry = observe.ObserveRegistry()
+    backend._observers = registry
+    monkeypatch.setattr(backend, "_resolve_gateway", lambda *_a, **_kw: ("http://localhost:19999", "test"))
+    monkeypatch.setattr(backend, "_ensure_fleet_reader", lambda *_a: None)
+    monkeypatch.setattr(backend, "_bind_session_stream_emitter", lambda *_a: None)
+    monkeypatch.setattr(backend, "_scoped_pair", lambda _u: (None, None))
+    monkeypatch.setattr(backend, "_scoped_bearer", lambda _u: "tok")
+
+    async def _noop_check(*_a, **_kw):
+        return None
+
+    monkeypatch.setattr(backend, "_check_captured_source", _noop_check)
+
+    async def portable():
+        return SimpleNamespace(
+            configured_gateway="http://localhost:19999",
+            sessions=SimpleNamespace(source_generation=registry.source_generation),
+        )
+
+    monkeypatch.setattr(backend, "_nexus", portable)
+
+    cmd_a = {
+        "commandId": "cmd-a",
+        "clientMessageId": "client-a",
+        "sessionId": "s_otto",
+        "commandKind": "harness.prompt",
+        "text": "A",
+        "state": "queued",
+        "seq": 10,
+        "revision": 10,
+        "createdAt": 1,
+        "updatedAt": 1,
+    }
+    cmd_b = {
+        "commandId": "cmd-b",
+        "clientMessageId": "client-b",
+        "sessionId": "s_otto",
+        "commandKind": "harness.prompt",
+        "text": "B",
+        "state": "queued",
+        "seq": 9,
+        "revision": 9,
+        "createdAt": 2,
+        "updatedAt": 2,
+    }
+
+    async def flush_socket(sock: _PacedSocket) -> None:
+        while not sock.incoming.empty():
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.02)
+
+    async def scenario():
+        nonlocal socket_created
+        socket_created = asyncio.Event()
+
+        # Part 1: Mixed-clock rev6 verifiedIdle refuses old RUN_STARTED & nexus.activity(active=True)
+        # and does NOT emit rejected stale commands=[B] on side path.
+        emitted: list[dict] = []
+        reader = await backend._session_reader("otto", "s_otto", "a_otto")
+        reader.set_on_mutation(emitted.append)
+        socket_created.clear()
+        ws1 = asyncio.create_task(reader._run_ws_once())
+        await socket_created.wait()
+        await sockets[0].connected.wait()
+        await sockets[0].incoming.put({"t": "session.bound", "agentId": "a_otto", "sessionId": "s_otto"})
+        await sockets[0].incoming.put({
+            "t": "queue.snapshot",
+            "target": "otto",
+            "sessionId": "s_otto",
+            "turnActive": True,
+            "steerCapability": "interrupt_and_send",
+            "seq": 10,
+            "revision": 10,
+            "observation": {
+                "sessionId": "s_otto",
+                "state": "nativeOpen",
+                "owner": "boot-1",
+                "revision": 5,
+                "steerCapability": "interrupt_and_send",
+            },
+            "commands": [cmd_a],
+        })
+        await flush_socket(sockets[0])
+        assert reader.turn_active is True
+
+        await sockets[0].incoming.put(None)
+        with pytest.raises(RuntimeError, match="observe websocket ended"):
+            await ws1
+
+        emitted.clear()
+        socket_created.clear()
+        ws2 = asyncio.create_task(reader._run_ws_once())
+        await socket_created.wait()
+        await sockets[1].connected.wait()
+        await sockets[1].incoming.put({"t": "session.bound", "agentId": "a_otto", "sessionId": "s_otto"})
+        await sockets[1].incoming.put({
+            "t": "queue.snapshot",
+            "target": "otto",
+            "sessionId": "s_otto",
+            "turnActive": False,
+            "steerCapability": "interrupt_and_send",
+            "seq": 9,
+            "revision": 9,
+            "observation": {
+                "sessionId": "s_otto",
+                "state": "verifiedIdle",
+                "owner": "boot-1",
+                "revision": 6,
+                "steerCapability": "interrupt_and_send",
+            },
+            "commands": [cmd_b],
+        })
+        await flush_socket(sockets[1])
+        assert reader.queue_live is False
+        assert reader.activity_live is True
+        assert reader.turn_active is False
+        assert all("commands" not in m for m in emitted if m.get("op") == "queue_snapshot")
+
+        emitted.clear()
+        await sockets[1].incoming.put({
+            "type": "RUN_STARTED",
+            "streamEventId": 99,
+            "cursor": _opaque_cursor("boot-1", 99),
+            "epoch": "boot-1",
+            "timestamp": 500,
+        })
+        await sockets[1].incoming.put({
+            "type": "CUSTOM",
+            "name": "nexus.activity",
+            "value": {"active": True},
+        })
+        await flush_socket(sockets[1])
+        assert reader.turn_active is False
+        assert not any(m.get("op") == "turn_active" for m in emitted)
+
+        reader._stop.set()
+        await sockets[1].incoming.put(None)
+        await ws2
+
+        # Part 2: Mixed-clock rev6 nativeOpen keeps turn_active=True across owed duplicate terminal C13.
+        c10 = _opaque_cursor("boot-A", 10)
+        c11 = _opaque_cursor("boot-A", 11)
+        c12 = _opaque_cursor("boot-A", 12)
+        c13 = _opaque_cursor("boot-A", 13)
+        c14 = _opaque_cursor("boot-A", 14)
+        source = ("http://localhost:19999", "a_owed", "s_owed")
+        occ_a = tool_occurrence_id(source, "exec-a", ("boot-A", 11))
+
+        emitted2: list[dict] = []
+        reader2 = await backend._session_reader("owed", "s_owed", "a_owed")
+        reader2._seed_resume_cursor = c10
+        reader2._initial_seed_resume_cursor = c10
+        reader2.set_on_mutation(emitted2.append)
+
+        socket_created.clear()
+        ws3 = asyncio.create_task(reader2._run_ws_once())
+        await socket_created.wait()
+        await sockets[2].connected.wait()
+        await sockets[2].incoming.put({"t": "session.bound", "agentId": "a_owed", "sessionId": "s_owed"})
+        await sockets[2].incoming.put({
+            "t": "queue.snapshot",
+            "target": "owed",
+            "sessionId": "s_owed",
+            "turnActive": False,
+            "steerCapability": "interrupt_and_send",
+            "seq": 10,
+            "revision": 10,
+            "observation": {
+                "sessionId": "s_owed",
+                "state": "verifiedIdle",
+                "owner": "boot-A",
+                "revision": 5,
+                "steerCapability": "interrupt_and_send",
+            },
+            "commands": [{**cmd_a, "sessionId": "s_owed"}],
+        })
+        for frame in (
+            {"type": "TOOL_CALL_ARGS", "toolCallId": "exec-a", "delta": '{"cmd":"ls"}', "streamEventId": 12, "cursor": c12, "epoch": "boot-A", "timestamp": 120},
+            {"type": "RUN_FINISHED", "streamEventId": 13, "cursor": c13, "epoch": "boot-A", "timestamp": 130},
+            {"type": "CUSTOM_NOTE", "text": "after-term", "streamEventId": 14, "cursor": c14, "epoch": "boot-A", "timestamp": 140},
+            {"type": "TOOL_CALL_START", "toolCallId": "exec-a", "toolCallName": "shell", "streamEventId": 11, "cursor": c11, "epoch": "boot-A", "timestamp": 110},
+            {"type": "TOOL_CALL_ARGS", "toolCallId": "exec-a", "delta": '{"cmd":"ls"}', "streamEventId": 12, "cursor": c12, "epoch": "boot-A", "timestamp": 120},
+        ):
+            await sockets[2].incoming.put(frame)
+        await flush_socket(sockets[2])
+        assert reader2._is_unprojectable_fenced_locked() is False
+        assert occ_a not in reader2._settled_tools
+
+        await sockets[2].incoming.put(None)
+        with pytest.raises(RuntimeError, match="observe websocket ended"):
+            await ws3
+
+        emitted2.clear()
+        socket_created.clear()
+        ws4 = asyncio.create_task(reader2._run_ws_once())
+        await socket_created.wait()
+        await sockets[3].connected.wait()
+        await sockets[3].incoming.put({"t": "session.bound", "agentId": "a_owed", "sessionId": "s_owed"})
+        await sockets[3].incoming.put({
+            "t": "queue.snapshot",
+            "target": "owed",
+            "sessionId": "s_owed",
+            "turnActive": True,
+            "steerCapability": "interrupt_and_send",
+            "seq": 9,
+            "revision": 9,
+            "observation": {
+                "sessionId": "s_owed",
+                "state": "nativeOpen",
+                "owner": "boot-A",
+                "revision": 6,
+                "steerCapability": "interrupt_and_send",
+            },
+            "commands": [{**cmd_b, "sessionId": "s_owed"}],
+        })
+        await flush_socket(sockets[3])
+        assert reader2.queue_live is False
+        assert reader2.activity_live is True
+        assert reader2.turn_active is True
+
+        emitted2.clear()
+        await sockets[3].incoming.put({"type": "RUN_FINISHED", "streamEventId": 13, "cursor": c13, "epoch": "boot-A", "timestamp": 130})
+        await flush_socket(sockets[3])
+        assert occ_a in reader2._settled_tools
+        assert reader2.turn_active is True
+        assert not any(m.get("op") == "turn_active" for m in emitted2)
+
+        reader2._stop.set()
+        await sockets[3].incoming.put(None)
+        await ws4
+
+        # Part 3: Raw queue.snapshot strict membership validation rejects invalid commands & negative revision.
+        emitted3: list[dict] = []
+        reader3 = await backend._session_reader("strictq", "s_strict", "a_strict")
+        reader3.turn_active = True
+        reader3.set_on_mutation(emitted3.append)
+        socket_created.clear()
+        ws5 = asyncio.create_task(reader3._run_ws_once())
+        await socket_created.wait()
+        await sockets[4].connected.wait()
+        await sockets[4].incoming.put({"t": "session.bound", "agentId": "a_strict", "sessionId": "s_strict"})
+
+        for bad_payload in (
+            {
+                "t": "queue.snapshot",
+                "target": "strictq",
+                "sessionId": "s_strict",
+                "turnActive": False,
+                "steerCapability": "none",
+                "seq": 5,
+                "revision": 5,
+                "commands": "bad",
+            },
+            {
+                "t": "queue.snapshot",
+                "target": "strictq",
+                "sessionId": "s_strict",
+                "turnActive": False,
+                "steerCapability": "none",
+                "seq": 5,
+                "revision": 5,
+                "commands": {"a": 1},
+            },
+            {
+                "t": "queue.snapshot",
+                "target": "strictq",
+                "sessionId": "s_strict",
+                "turnActive": False,
+                "steerCapability": "none",
+                "seq": 5,
+                "revision": 5,
+                "commands": [123],
+            },
+            {
+                "t": "queue.snapshot",
+                "target": "strictq",
+                "sessionId": "s_strict",
+                "turnActive": False,
+                "steerCapability": "none",
+                "seq": 5,
+                "revision": -1,
+                "commands": [],
+            },
+            {
+                "t": "queue.snapshot",
+                "target": "strictq",
+                "sessionId": "s_strict",
+                "turnActive": False,
+                "steerCapability": "none",
+                "seq": -1,
+                "revision": 5,
+                "commands": [],
+            },
+        ):
+            await sockets[4].incoming.put(bad_payload)
+        await flush_socket(sockets[4])
+        assert reader3.queue_live is False
+        assert reader3.activity_live is False
+        assert reader3.turn_active is True
+        assert reader3.queue_snapshot()["seq"] == 0
+        assert reader3.queue_snapshot()["revision"] == 0
+        assert emitted3 == []
+
+        # Valid snapshot caches cmd_strict, then invalid payload leaves cached queue untouched.
+        cmd_strict = {**cmd_a, "commandId": "cmd-strict", "sessionId": "s_strict", "seq": 5, "revision": 5}
+        await sockets[4].incoming.put({
+            "t": "queue.snapshot",
+            "target": "strictq",
+            "sessionId": "s_strict",
+            "turnActive": True,
+            "steerCapability": "none",
+            "seq": 5,
+            "revision": 5,
+            "commands": [cmd_strict],
+        })
+        await flush_socket(sockets[4])
+        assert reader3.queue_live is True
+        assert reader3.activity_live is True
+        assert [c["commandId"] for c in reader3.queue_snapshot()["commands"]] == ["cmd-strict"]
+        emitted3.clear()
+        await sockets[4].incoming.put({
+            "t": "queue.snapshot",
+            "target": "strictq",
+            "sessionId": "s_strict",
+            "turnActive": False,
+            "steerCapability": "none",
+            "seq": 6,
+            "revision": -1,
+            "commands": "bad",
+        })
+        await flush_socket(sockets[4])
+        assert reader3.turn_active is True
+        assert reader3.queue_snapshot()["seq"] == 5
+        assert reader3.queue_snapshot()["revision"] == 5
+        assert [c["commandId"] for c in reader3.queue_snapshot()["commands"]] == ["cmd-strict"]
+        assert emitted3 == []
+
+        reader3._stop.set()
+        await sockets[4].incoming.put(None)
+        await ws5
+
+    try:
+        asyncio.run(asyncio.wait_for(scenario(), timeout=5))
+    finally:
+        registry.stop_all()

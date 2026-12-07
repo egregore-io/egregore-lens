@@ -8,6 +8,7 @@ are offline legacy artifacts and are never opened here.
 from __future__ import annotations
 
 import json
+import re
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Iterator
@@ -190,10 +191,47 @@ def _stream_page(
 
 
 _TOOL_STATUS_RANK = {"running": 0, "unknown": 1, "done": 2, "error": 2}
+_MAX_MERGED_CONTINUATION_IDS = 64
+_SOURCE_SEQ_RE = re.compile(r"^(?:(.+):)?(\d+)$")
 
 
 def _has_nonempty_tool_args(args: Any) -> bool:
     return isinstance(args, str) and args.strip() not in ("", "{}")
+
+
+def _continuation_cursor_seq(row_id: Any) -> tuple[str, int] | None:
+    if not isinstance(row_id, str):
+        return None
+    idx = row_id.find(":cont:")
+    if idx < 0:
+        return None
+    suffix = row_id[idx + len(":cont:"):]
+    last_colon = suffix.rfind(":")
+    if last_colon <= 0:
+        return None
+    boot = suffix[:last_colon]
+    seq_raw = suffix[last_colon + 1:]
+    if not seq_raw.isdigit():
+        return None
+    return (boot, int(seq_raw))
+
+
+def _is_source_newer(candidate: Any, baseline: Any) -> bool:
+    if candidate is None or baseline is None:
+        return False
+    next_m = _SOURCE_SEQ_RE.match(str(candidate))
+    prev_m = _SOURCE_SEQ_RE.match(str(baseline))
+    if next_m and prev_m:
+        return next_m.group(1) == prev_m.group(1) and int(next_m.group(2)) > int(prev_m.group(2))
+    return False
+
+
+def _is_continuation_after(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    a_key = _continuation_cursor_seq(a.get("id"))
+    b_key = _continuation_cursor_seq(b.get("id"))
+    if a_key is not None and b_key is not None and a_key[0] == b_key[0]:
+        return a_key[1] > b_key[1]
+    return _is_source_newer(a.get("sourceSeq"), b.get("sourceSeq"))
 
 
 def _merge_projected_tool_rows(
@@ -205,10 +243,27 @@ def _merge_projected_tool_rows(
     earlier_is_cont = ":cont:" in earlier_id
     later_is_cont = ":cont:" in later_id
     orig, cont = (later, earlier) if (earlier_is_cont and not later_is_cont) else (earlier, later)
+    if earlier_is_cont and later_is_cont and _is_continuation_after(orig, cont):
+        orig, cont = cont, orig
     orig_id = str(orig.get("id") or "")
     cont_id = str(cont.get("id") or "")
     orig_is_cont = ":cont:" in orig_id
     cont_is_cont = ":cont:" in cont_id
+    if orig_is_cont and cont_is_cont:
+        orig_ids = {
+            x for x in [orig_id, *(orig.get("mergedContinuationIds") or [])]
+            if isinstance(x, str) and x
+        }
+        if cont_id and cont_id in orig_ids:
+            return orig
+        cont_ids = {
+            x for x in [cont_id, *(cont.get("mergedContinuationIds") or [])]
+            if isinstance(x, str) and x
+        }
+        if orig_id and orig_id in cont_ids:
+            return cont
+    elif cont_is_cont and cont_id and cont_id in (orig.get("mergedContinuationIds") or []):
+        return orig
     orig_tool = orig["tool"]
     cont_tool = cont["tool"]
     orig_name = str(orig_tool.get("name") or "")
@@ -279,9 +334,13 @@ def _merge_projected_tool_rows(
         else (orig_when or cont_when)
     )
     merged_id = (
-        cont_id
-        if ":cont:" in orig_id and cont_id and ":cont:" not in cont_id
-        else (orig_id or cont_id)
+        orig_id
+        if (not orig_is_cont and orig_id)
+        else (
+            cont_id
+            if (not cont_is_cont and cont_id)
+            else ((cont_id or orig_id) if (orig_is_cont and cont_is_cont) else (orig_id or cont_id))
+        )
     )
     merged = {
         **orig,
@@ -307,6 +366,22 @@ def _merge_projected_tool_rows(
     else:
         merged.pop("toolArgsMode", None)
         merged.pop("toolResultMode", None)
+    merged_cont_ids = list(
+        dict.fromkeys(
+            item
+            for item in [
+                *(orig.get("mergedContinuationIds") or []),
+                *( [orig_id] if (orig_is_cont and orig_id) else [] ),
+                *(cont.get("mergedContinuationIds") or []),
+                *( [cont_id] if (cont_is_cont and cont_id) else [] ),
+            ]
+            if isinstance(item, str) and item
+        )
+    )[-_MAX_MERGED_CONTINUATION_IDS:]
+    if merged_cont_ids:
+        merged["mergedContinuationIds"] = merged_cont_ids
+    else:
+        merged.pop("mergedContinuationIds", None)
     if "recordingGap" not in merged and "recordingGap" in cont:
         merged["recordingGap"] = cont["recordingGap"]
     return merged

@@ -2022,6 +2022,7 @@ export class NexusSessionStreamStore {
         }
       }
       const replaceMembership =
+        mutation.commands !== undefined &&
         sequence >= ordering.snapshotSequence &&
         !(sequence === 0 && current.queueSequence > 0);
       const queueCommands = new Map<string, NexusQueueCommand>(
@@ -3845,6 +3846,32 @@ export function hasNonEmptyToolArgs(args: unknown): boolean {
   return typeof args === "string" && args.trim() !== "" && args.trim() !== "{}";
 }
 
+const MAX_MERGED_CONTINUATION_IDS = 64;
+
+function continuationCursorSeq(
+  rowId: string | null | undefined,
+): { boot: string; seq: bigint } | null {
+  if (typeof rowId !== "string") return null;
+  const idx = rowId.indexOf(":cont:");
+  if (idx < 0) return null;
+  const suffix = rowId.slice(idx + ":cont:".length);
+  const lastColon = suffix.lastIndexOf(":");
+  if (lastColon <= 0) return null;
+  const boot = suffix.slice(0, lastColon);
+  const seqRaw = suffix.slice(lastColon + 1);
+  if (!/^\d+$/.test(seqRaw)) return null;
+  return { boot, seq: BigInt(seqRaw) };
+}
+
+function isContinuationAfter(a: NexusStreamRow, b: NexusStreamRow): boolean {
+  const aKey = continuationCursorSeq(a.id);
+  const bKey = continuationCursorSeq(b.id);
+  if (aKey && bKey && aKey.boot === bKey.boot) {
+    return aKey.seq > bKey.seq;
+  }
+  return isSourceNewer(a.sourceSeq, b.sourceSeq);
+}
+
 export function isContinuationToolRow(row: NexusStreamRow): boolean {
   return typeof row.id === "string" && row.id.includes(":cont:");
 }
@@ -3863,12 +3890,33 @@ export function mergeToolOccurrenceRows(
   }
   const olderCont = isContinuationToolRow(older);
   const newerCont = isContinuationToolRow(newer);
-  const [orig, cont] =
+  let [orig, cont] =
     olderCont && !newerCont ? [newer, older] : [older, newer];
+  if (olderCont && newerCont && isContinuationAfter(orig, cont)) {
+    [orig, cont] = [cont, orig];
+  }
   const origIsCont = isContinuationToolRow(orig);
   const contIsCont = isContinuationToolRow(cont);
+  const origId = typeof orig.id === "string" && orig.id ? orig.id : null;
   const contId = typeof cont.id === "string" && cont.id ? cont.id : null;
-  if (
+  if (origIsCont && contIsCont) {
+    const origIds = new Set(
+      [origId, ...(orig.mergedContinuationIds ?? [])].filter(
+        (value): value is string => Boolean(value),
+      ),
+    );
+    if (contId && origIds.has(contId)) {
+      return orig;
+    }
+    const contIds = new Set(
+      [contId, ...(cont.mergedContinuationIds ?? [])].filter(
+        (value): value is string => Boolean(value),
+      ),
+    );
+    if (origId && contIds.has(origId)) {
+      return cont;
+    }
+  } else if (
     contIsCont &&
     contId &&
     orig.mergedContinuationIds?.includes(contId)
@@ -3943,9 +3991,13 @@ export function mergeToolOccurrenceRows(
       ? Math.min(orig.when, cont.when)
       : (orig.when || cont.when);
   const mergedId =
-    !isContinuationToolRow(orig) && orig.id
+    !origIsCont && orig.id
       ? orig.id
-      : (!isContinuationToolRow(cont) && cont.id ? cont.id : (orig.id || cont.id));
+      : !contIsCont && cont.id
+        ? cont.id
+        : origIsCont && contIsCont
+          ? (cont.id || orig.id)
+          : (orig.id || cont.id);
   const merged: NexusStreamRow = {
     ...orig,
     ...(cont.settled !== undefined ? { settled: cont.settled } : {}),
@@ -3967,22 +4019,22 @@ export function mergeToolOccurrenceRows(
   if (origIsCont && contIsCont) {
     merged.toolArgsMode = nextArgsMode;
     merged.toolResultMode = nextResultMode;
-    delete merged.mergedContinuationIds;
   } else {
     delete merged.toolArgsMode;
     delete merged.toolResultMode;
-    const mergedContIds = Array.from(
-      new Set([
-        ...(orig.mergedContinuationIds ?? []),
-        ...(contIsCont && contId ? [contId] : []),
-        ...(cont.mergedContinuationIds ?? []),
-      ]),
-    );
-    if (mergedContIds.length > 0) {
-      merged.mergedContinuationIds = mergedContIds;
-    } else {
-      delete merged.mergedContinuationIds;
-    }
+  }
+  const mergedContIds = Array.from(
+    new Set([
+      ...(orig.mergedContinuationIds ?? []),
+      ...(origIsCont && origId ? [origId] : []),
+      ...(cont.mergedContinuationIds ?? []),
+      ...(contIsCont && contId ? [contId] : []),
+    ]),
+  ).slice(-MAX_MERGED_CONTINUATION_IDS);
+  if (mergedContIds.length > 0) {
+    merged.mergedContinuationIds = mergedContIds;
+  } else {
+    delete merged.mergedContinuationIds;
   }
   return merged;
 }

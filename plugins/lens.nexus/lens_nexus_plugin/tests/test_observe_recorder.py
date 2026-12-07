@@ -2217,3 +2217,180 @@ def test_retained_recorder_late_carried_result_in_real_run_waits_for_actual_run_
     tool_row = next(row for row in page["events"] if row.get("role") == "tool")
     assert tool_row["tool"]["result"] == "late-a-ok"
     assert [row["text"] for row in page["events"] if row.get("role") == "agent"] == ["still running", "finished"]
+
+
+def test_same_turn_carried_a_and_fresh_b_with_reused_tool_call_id_pair_strictly_by_evidence(
+    tmp_path, monkeypatch
+):
+    """Turn 2 holding both carried A (toolCallStartCursor=C10, result-A) and fresh B
+    (START@C20, result-B) with identical raw toolCallId='call_1' must pair result-A with
+    occ_A and result-B with occ_B on same-page and cross-page PACT read-back."""
+    import pactree
+    from lens_nexus_plugin.pact.pact_recorder import PactRecorder
+    from lens_nexus_plugin.pact.pactbin2_projection import (
+        _merge_projected_tool_rows,
+        session_transcript_page,
+    )
+    from lens_nexus_plugin.pact.session_projection import _turn_rows
+    from lens_nexus_plugin.projections.occurrence import tool_occurrence_id
+
+    source = ("http://localhost:19999", "agent-exact", "session-exact")
+    c9 = _opaque_cursor("boot-A", 9)
+    c10 = _opaque_cursor("boot-A", 10)
+    c11 = _opaque_cursor("boot-A", 11)
+    c12 = _opaque_cursor("boot-A", 12)
+    c18 = _opaque_cursor("boot-A", 18)
+    c19 = _opaque_cursor("boot-A", 19)
+    c20 = _opaque_cursor("boot-A", 20)
+    c21 = _opaque_cursor("boot-A", 21)
+    c22 = _opaque_cursor("boot-A", 22)
+    c23 = _opaque_cursor("boot-A", 23)
+    occ_a = tool_occurrence_id(source, "call_1", ("boot-A", 10))
+    occ_b = tool_occurrence_id(source, "call_1", ("boot-A", 19))
+    assert occ_a != occ_b
+
+    turn1_frames = [
+        {"type": "RUN_STARTED", "streamEventId": 9, "cursor": c9, "epoch": "boot-A", "timestamp": 100},
+        {"type": "TOOL_CALL_START", "toolCallId": "call_1", "toolCallName": "Edit", "streamEventId": 10, "cursor": c10, "epoch": "boot-A", "timestamp": 101},
+        {"type": "TOOL_CALL_ARGS", "toolCallId": "call_1", "delta": '{"file_path":"/work/a.py"}', "streamEventId": 11, "cursor": c11, "epoch": "boot-A", "timestamp": 102},
+        {"type": "RUN_FINISHED", "streamEventId": 12, "cursor": c12, "epoch": "boot-A", "timestamp": 103},
+    ]
+    turn2_frames = [
+        {"type": "RUN_STARTED", "streamEventId": 18, "cursor": c18, "epoch": "boot-A", "timestamp": 200},
+        {"type": "TOOL_CALL_START", "toolCallId": "call_1", "toolCallName": "Read", "streamEventId": 19, "cursor": c19, "epoch": "boot-A", "timestamp": 201},
+        {"type": "TOOL_CALL_ARGS", "toolCallId": "call_1", "delta": '{"file_path":"/work/b.py"}', "streamEventId": 20, "cursor": c20, "epoch": "boot-A", "timestamp": 202},
+        {"type": "TOOL_CALL_RESULT", "toolCallId": "call_1", "toolCallStartCursor": c10, "status": "completed", "content": "result-A", "streamEventId": 21, "cursor": c21, "epoch": "boot-A", "timestamp": 203},
+        {"type": "TOOL_CALL_RESULT", "toolCallId": "call_1", "status": "completed", "content": "result-B", "streamEventId": 22, "cursor": c22, "epoch": "boot-A", "timestamp": 204},
+        {"type": "RUN_FINISHED", "streamEventId": 23, "cursor": c23, "epoch": "boot-A", "timestamp": 205},
+    ]
+
+    recorder = PactRecorder(tmp_path)
+    try:
+        reader = _new_retained_reader(recorder, monkeypatch)
+        _bind_retained_socket(reader, boot="boot-A")
+        for frame in turn1_frames + turn2_frames:
+            reader._consume_recording_message(json.dumps(frame))
+        recorder.flush()
+        reader._drain_record_turns()
+        recorder.flush()
+        assert not reader._recording_stalled
+        assert recorder.cursor("otto") == c23
+    finally:
+        recorder.stop()
+
+    handle = pactree.open_handle(tmp_path / "otto" / "pact" / "session.pact", branch_id="main")
+    try:
+        surface = handle.stream(mode="message_surface", direction="before", limit=10)["rows"]
+        assert len(surface) == 3
+        turn2_a_children = surface[2]["payload"]["children"]
+        turn2_b_children = surface[1]["payload"]["children"]
+        same_turn_payload = {
+            "id": "turn-combined-2",
+            "role": "assistant",
+            "created_at_ns": 205_000_000,
+            "children": [*turn2_a_children, *turn2_b_children],
+        }
+        turn2_rows = _turn_rows(same_turn_payload)
+        turn2_by_occ = {row["occurrenceId"]: row for row in turn2_rows}
+        assert turn2_by_occ[occ_a]["tool"]["result"] == "result-A"
+        assert turn2_by_occ[occ_b]["tool"]["result"] == "result-B"
+    finally:
+        handle.close()
+
+    # Cross-page read-back: Page 1 = Turn 2 (both carried A and fresh B, limit=2), Page 2 = Turn 1 (origin A).
+    page1 = session_transcript_page(pactree, tmp_path, "otto", limit=2)
+    assert page1["has_before"] is True
+    p1_by_occ = {row["occurrenceId"]: row for row in page1["events"]}
+    assert p1_by_occ[occ_a]["tool"]["result"] == "result-A"
+    assert p1_by_occ[occ_b]["tool"]["result"] == "result-B"
+
+    before = page1["cursors"]["before"]
+    page2 = session_transcript_page(
+        pactree, tmp_path, "otto",
+        anchor_row_id=before["row_id"], anchor_seq=before.get("seq"),
+        direction="before", limit=1,
+    )
+    p2_by_occ = {row["occurrenceId"]: row for row in page2["events"]}
+    assert p2_by_occ[occ_a]["tool"]["status"] == "unknown"
+    merged_a = _merge_projected_tool_rows(p2_by_occ[occ_a], p1_by_occ[occ_a])
+    assert merged_a["tool"] == {
+        "id": "call_1",
+        "name": "Edit",
+        "status": "done",
+        "args": '{"file_path": "/work/a.py"}',
+        "result": "result-A",
+    }
+    assert p1_by_occ[occ_b]["tool"] == {
+        "id": "call_1",
+        "name": "Read",
+        "status": "done",
+        "args": '{"file_path": "/work/b.py"}',
+        "result": "result-B",
+    }
+
+    # Same-page read-back merges Turn 1 + Turn 2 cleanly with distinct A and B results.
+    full = session_transcript_page(pactree, tmp_path, "otto", limit=10)
+    assert [row["occurrenceId"] for row in full["events"]] == [occ_a, occ_b]
+    assert full["events"][0]["tool"]["result"] == "result-A"
+    assert full["events"][1]["tool"]["result"] == "result-B"
+
+    # Ambiguous/mismatched-evidence negative: a result keyed to occ_B must NEVER attach to occ_A.
+    mismatched_turn = {
+        "id": "turn-mismatch",
+        "role": "assistant",
+        "created_at_ns": 1_000_000,
+        "children": [
+            {
+                "id": "c-a",
+                "componentType": "tool_call",
+                "tool_call_id": "call_1",
+                "tool_name": "Edit",
+                "parameters": {},
+                "aux": {"source_row_id": occ_a, "occurrence_id": occ_a},
+            },
+            {
+                "id": "r-b",
+                "componentType": "tool_result",
+                "tool_call_id": "call_1",
+                "success": True,
+                "content": "wrong-B-result",
+                "aux": {"source_row_id": occ_b, "occurrence_id": occ_b},
+            },
+        ],
+    }
+    mismatch_rows = _turn_rows(mismatched_turn)
+    assert len(mismatch_rows) == 1
+    assert mismatch_rows[0]["tool"]["status"] == "unknown"
+    assert mismatch_rows[0]["tool"]["result"] == ""
+
+    # _merge_projected_tool_rows: same-record and out-of-order continuation+continuation idempotence.
+    c14_row = {
+        "id": f"{occ_a}:cont:boot-A:14",
+        "occurrenceId": occ_a,
+        "streamEventId": "14",
+        "sourceSeq": "14",
+        "role": "tool",
+        "when": 2000,
+        "text": "",
+        "toolArgsMode": "none",
+        "toolResultMode": "append",
+        "tool": {"id": "call_1", "name": "Edit", "status": "unknown", "args": "{}", "result": "-mid"},
+    }
+    c15_row = {
+        "id": f"{occ_a}:cont:boot-A:15",
+        "occurrenceId": occ_a,
+        "streamEventId": "15",
+        "sourceSeq": "15",
+        "role": "tool",
+        "when": 3000,
+        "text": "",
+        "toolArgsMode": "none",
+        "toolResultMode": "append",
+        "tool": {"id": "call_1", "name": "Edit", "status": "done", "args": "{}", "result": "-end"},
+    }
+    assert _merge_projected_tool_rows(c14_row, c14_row)["tool"]["result"] == "-mid"
+    combined_cont = _merge_projected_tool_rows(c15_row, c14_row)
+    assert combined_cont["id"] == f"{occ_a}:cont:boot-A:15"
+    assert combined_cont["tool"]["result"] == "-mid-end"
+    assert _merge_projected_tool_rows(combined_cont, c14_row)["tool"]["result"] == "-mid-end"
+    assert _merge_projected_tool_rows(combined_cont, c15_row)["tool"]["result"] == "-mid-end"

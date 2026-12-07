@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  mergeToolOccurrenceRows,
   NexusSessionStreamStore,
   SESSION_STREAM_ROW_LIMIT,
   SESSION_QUEUE_COMMAND_LIMIT,
   type NexusQueueCommand,
+  type NexusStreamRow,
 } from "./sessionStreamStore";
 
 const partialRow = {
@@ -4342,5 +4344,193 @@ describe("T-937 fast Stop turnActive settlement", () => {
     expect(afterReseed.rows.get(occAppend)?.tool?.result).toBe("prefixsuffix");
     expect(afterReseed.rows.get(occClear)?.tool?.result).toBe("");
     expect(afterReseed.rows.get(occReplaceArgs)?.tool?.args).toBe('{"replaced": true}');
+  });
+
+  it("keeps identical continuation-only re-seed idempotent before fetching origin", () => {
+    const store = new NexusSessionStreamStore();
+    const occA = "nexus-occurrence:v1:cont-only-reseed";
+    const c14Row = {
+      id: `${occA}:cont:boot-A:14`,
+      occurrenceId: occA,
+      messageId: null,
+      streamEventId: "14",
+      sourceSeq: "14",
+      role: "tool" as const,
+      when: 2000,
+      text: "",
+      toolArgsMode: "none" as const,
+      toolResultMode: "append" as const,
+      tool: {
+        id: "call-c14",
+        name: "Bash",
+        status: "running" as const,
+        args: "{}",
+        result: "suffix",
+      },
+    };
+    const meta = {
+      hasBefore: true,
+      hasAfter: false,
+      beforeCursor: { rowId: "node:turn-2", seq: 1 },
+      afterCursor: { rowId: "node:turn-2", seq: 1 },
+      headRootId: "pact-root-cont-only",
+      headRevision: 2,
+      canonicalRowIds: [occA],
+      canonicalContent: [c14Row],
+    };
+
+    store.seed("otto", [c14Row], false, 0, meta, true);
+    const first = store.getSnapshot("otto");
+    expect(first.rows.get(occA)?.tool?.result).toBe("suffix");
+
+    // Refresh exact same continuation-only Page 1 BEFORE fetching Turn 1 origin.
+    store.seed("otto", [c14Row], false, first.revision, meta, false);
+    const second = store.getSnapshot("otto");
+    expect(second.rows.get(occA)?.id).toBe(`${occA}:cont:boot-A:14`);
+    expect(second.rows.get(occA)?.tool?.result).toBe("suffix");
+  });
+
+  it("merges overlapping continuation records across pages before origin with exactly-once bytes and bounded provenance", () => {
+    const store = new NexusSessionStreamStore();
+    const occA = "nexus-occurrence:v1:multi-cont-overlap";
+    const c14Row = {
+      id: `${occA}:cont:boot-A:14`,
+      occurrenceId: occA,
+      messageId: null,
+      streamEventId: "14",
+      sourceSeq: "14",
+      role: "tool" as const,
+      when: 2000,
+      text: "",
+      toolArgsMode: "none" as const,
+      toolResultMode: "append" as const,
+      tool: {
+        id: "call-multi",
+        name: "Bash",
+        status: "running" as const,
+        args: "{}",
+        result: "-mid",
+      },
+    };
+    const c15Row = {
+      id: `${occA}:cont:boot-A:15`,
+      occurrenceId: occA,
+      messageId: null,
+      streamEventId: "15",
+      sourceSeq: "15",
+      role: "tool" as const,
+      when: 3000,
+      text: "",
+      toolArgsMode: "none" as const,
+      toolResultMode: "append" as const,
+      tool: {
+        id: "call-multi",
+        name: "Bash",
+        status: "done" as const,
+        args: "{}",
+        result: "-end",
+      },
+    };
+    const originRow = {
+      id: occA,
+      occurrenceId: occA,
+      messageId: null,
+      streamEventId: "10",
+      sourceSeq: "12",
+      role: "tool" as const,
+      when: 1000,
+      text: "",
+      tool: {
+        id: "call-multi",
+        name: "Bash",
+        status: "unknown" as const,
+        args: '{"cmd":"echo"}',
+        result: "prefix",
+      },
+    };
+
+    const page1Meta = {
+      hasBefore: true,
+      hasAfter: false,
+      beforeCursor: { rowId: "node:turn-3", seq: 2 },
+      afterCursor: { rowId: "node:turn-3", seq: 2 },
+      headRootId: "pact-root-multi",
+      headRevision: 3,
+      canonicalRowIds: [occA],
+      canonicalContent: [c15Row],
+    };
+    const page2OverlapMeta = {
+      hasBefore: true,
+      hasAfter: true,
+      beforeCursor: { rowId: "node:turn-2", seq: 1 },
+      afterCursor: { rowId: "node:turn-3", seq: 2 },
+      headRootId: "pact-root-multi",
+      headRevision: 3,
+      canonicalRowIds: [occA],
+      canonicalContent: [c14Row, c15Row],
+    };
+    const page3OriginMeta = {
+      hasBefore: false,
+      hasAfter: true,
+      beforeCursor: null,
+      afterCursor: { rowId: "node:turn-1", seq: 0 },
+      headRootId: "pact-root-multi",
+      headRevision: 3,
+      canonicalRowIds: [occA],
+      canonicalContent: [originRow],
+    };
+
+    // Seed Page 1 (C15), refresh Page 1 (C15), prepend overlapping Page 2 (C14 + C15).
+    store.seed("otto", [c15Row], false, 0, page1Meta, true);
+    store.seed("otto", [c15Row], false, store.getSnapshot("otto").revision, page1Meta, false);
+    expect(store.prependPage("otto", [c14Row, c15Row], page2OverlapMeta)).toBe(true);
+
+    const beforeOrigin = store.getSnapshot("otto").rows.get(occA);
+    expect(beforeOrigin?.id).toBe(`${occA}:cont:boot-A:15`);
+    expect(beforeOrigin?.tool?.result).toBe("-mid-end");
+    expect(beforeOrigin?.mergedContinuationIds).toEqual([
+      `${occA}:cont:boot-A:14`,
+      `${occA}:cont:boot-A:15`,
+    ]);
+
+    // Re-seeding C15 or [C14, C15] before origin stays idempotent.
+    store.seed("otto", [c15Row], false, store.getSnapshot("otto").revision, page1Meta, false);
+    store.seed("otto", [c14Row, c15Row], false, store.getSnapshot("otto").revision, page2OverlapMeta, false);
+    expect(store.getSnapshot("otto").rows.get(occA)?.tool?.result).toBe("-mid-end");
+
+    // Prepend Page 3 (origin "prefix") -> "prefix-mid-end", id=occA.
+    expect(store.prependPage("otto", [originRow], page3OriginMeta)).toBe(true);
+    const afterOrigin = store.getSnapshot("otto").rows.get(occA);
+    expect(afterOrigin?.id).toBe(occA);
+    expect(afterOrigin?.tool).toEqual({
+      id: "call-multi",
+      name: "Bash",
+      status: "done",
+      args: '{"cmd":"echo"}',
+      result: "prefix-mid-end",
+    });
+
+    // Re-seeding C14 or C15 after origin stays idempotent.
+    store.seed("otto", [c14Row, c15Row], false, store.getSnapshot("otto").revision, page2OverlapMeta, false);
+    expect(store.getSnapshot("otto").rows.get(occA)?.tool?.result).toBe("prefix-mid-end");
+
+    // Provenance list is bounded to 64 entries even across >64 continuations.
+    let acc: NexusStreamRow = {
+      ...c14Row,
+      id: `${occA}:cont:boot-A:1`,
+      sourceSeq: "1",
+      tool: { ...c14Row.tool, result: "1" },
+    };
+    for (let seq = 2; seq <= 70; seq += 1) {
+      acc = mergeToolOccurrenceRows(acc, {
+        ...c14Row,
+        id: `${occA}:cont:boot-A:${seq}`,
+        sourceSeq: String(seq),
+        tool: { ...c14Row.tool, result: `+${seq}` },
+      });
+    }
+    expect(acc.mergedContinuationIds?.length).toBe(64);
+    expect(acc.mergedContinuationIds?.[0]).toBe(`${occA}:cont:boot-A:7`);
+    expect(acc.mergedContinuationIds?.[63]).toBe(`${occA}:cont:boot-A:70`);
   });
 });

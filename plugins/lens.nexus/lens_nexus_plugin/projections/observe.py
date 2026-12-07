@@ -634,6 +634,7 @@ class ObserveReader:
         self._queue_hydrated = False
         self._activity_witnessed_on_socket = False
         self._queue_snapshot_fresh_on_socket = False
+        self._accepted_native_observation_owner: str | None = None
         self._provenance_count = 0
         self._queue_authority_ok = True
         # True when the current degradation came from a typed queue.err
@@ -904,6 +905,13 @@ class ObserveReader:
     def _mark_socket_activity_witnessed_locked(self) -> None:
         if getattr(self, "live", False) and self._has_verified_captured_binding():
             self._activity_witnessed_on_socket = True
+
+    def _has_accepted_native_observation_locked(self) -> bool:
+        if not getattr(self, "_accepted_native_observation_owner", None):
+            return False
+        if getattr(self, "live", False) and not self._has_verified_captured_binding():
+            return False
+        return True
 
     @property
     def activity_live(self) -> bool:
@@ -1340,6 +1348,7 @@ class ObserveReader:
             self._latest_run_started_cursor = None
             self._activity_witnessed_on_socket = False
             self._queue_snapshot_fresh_on_socket = False
+            self._accepted_native_observation_owner = None
             self._recording_committed_checkpoint = _CHECKPOINT_UNREAD
             self._recording_receipt_dirty = False
 
@@ -1959,6 +1968,7 @@ class ObserveReader:
             self._live_source_bound = None
             self._activity_witnessed_on_socket = False
             self._queue_snapshot_fresh_on_socket = False
+            self._accepted_native_observation_owner = None
         self._ws_binding_ready = asyncio.Event()
         self._ws_input_loop = asyncio.get_running_loop()
         self._ws_input_wake = asyncio.Event()
@@ -1982,6 +1992,7 @@ class ObserveReader:
                         self._queue_hydrated = False
                         self._activity_witnessed_on_socket = False
                         self._queue_snapshot_fresh_on_socket = False
+                        self._accepted_native_observation_owner = None
                     # The typed flag is per-socket (Bob's review,
                     # m_efc2d45610c54895933f64b544bf03be): a stale typed=true
                     # from a dropped socket must not suppress snapshot-restore
@@ -2015,6 +2026,7 @@ class ObserveReader:
                             self._live_source_bound = None
                             self._activity_witnessed_on_socket = False
                             self._queue_snapshot_fresh_on_socket = False
+                            self._accepted_native_observation_owner = None
                         self._clear_live_compaction("disconnect")
                         for task in tasks:
                             task.cancel()
@@ -3059,10 +3071,7 @@ class ObserveReader:
                     if not self._has_verified_captured_binding():
                         return
                     self._mark_socket_activity_witnessed_locked()
-                    native_owned = bool(
-                        getattr(self, "_queue_snapshot_fresh_on_socket", False)
-                        and (getattr(self, "_queue_snapshot", {}).get("observation") or {}).get("owner")
-                    )
+                    native_owned = self._has_accepted_native_observation_locked()
                     if not native_owned:
                         self.turn_active = active_val
                 if not native_owned:
@@ -3273,19 +3282,27 @@ class ObserveReader:
                     )
                 return
             if frame_t == "queue.snapshot":
-                snapshot = _normalize_queue_snapshot(event, self.name)
                 expected_session_id = getattr(
                     self, "expected_session_id", None
                 )
+                raw_session_id = (
+                    event.get("sessionId")
+                    if isinstance(event.get("sessionId"), str)
+                    and event.get("sessionId")
+                    else None
+                )
                 if (
                     expected_session_id
-                    and snapshot["sessionId"] != expected_session_id
+                    and raw_session_id != expected_session_id
                 ):
                     raise RuntimeError(
                         f"runtime session changed for {self.name}: expected "
                         f"{expected_session_id}, received "
-                        f"{snapshot['sessionId'] or 'none'}"
+                        f"{raw_session_id or 'none'}"
                     )
+                if not _validate_raw_queue_membership(event):
+                    return
+                snapshot = _normalize_queue_snapshot(event, self.name)
                 self.reconcile_queue_snapshot(event)
                 self.observed_session_id = snapshot["sessionId"]
                 # Any session-matching snapshot proves the subscribe
@@ -3306,7 +3323,9 @@ class ObserveReader:
                     isinstance(snapshot.get("sessionId"), str)
                     and bool(snapshot["sessionId"])
                 )
-                seq_present = type(event.get("seq")) is int and event["seq"] >= 0
+                seq_present = _is_valid_nonneg_wire_int(event.get("seq"))
+                emit_full_snapshot = False
+                emit_observation_only = False
                 with self._lock:
                     incoming = snapshot.get("observation")
                     previous = self._queue_snapshot.get("observation")
@@ -3332,17 +3351,24 @@ class ObserveReader:
                         and obs_ok
                     )
                     if not seq_ok:
-                        if accepted is None:
+                        if accepted is None or not has_valid_session or malformed_obs:
                             return
                         self._queue_snapshot = {
                             **self._queue_snapshot, "observation": accepted
                         }
-                    else:
+                        emit_observation_only = True
+                    elif membership_accepted:
                         self._queue_snapshot = {
                             **snapshot,
                             **({"observation": accepted or previous}
                                if accepted or previous else {}),
                         }
+                        emit_full_snapshot = True
+                    elif accepted is not None and has_valid_session and not malformed_obs:
+                        self._queue_snapshot = {
+                            **self._queue_snapshot, "observation": accepted
+                        }
+                        emit_observation_only = True
                     if membership_accepted:
                         if getattr(self, "live", False) and self._has_verified_captured_binding():
                             self._queue_snapshot_fresh_on_socket = True
@@ -3355,10 +3381,16 @@ class ObserveReader:
                     ):
                         if accepted["state"] == "verifiedIdle":
                             self.turn_active = False
+                            if not getattr(self, "live", False) or self._has_verified_captured_binding():
+                                self._accepted_native_observation_owner = str(accepted["owner"])
                             self._mark_socket_activity_witnessed_locked()
                         elif accepted["state"] == "nativeOpen":
                             self.turn_active = True
+                            if not getattr(self, "live", False) or self._has_verified_captured_binding():
+                                self._accepted_native_observation_owner = str(accepted["owner"])
                             self._mark_socket_activity_witnessed_locked()
+                        elif accepted["state"] in ("unknown", "unavailable"):
+                            self._accepted_native_observation_owner = None
                     elif (
                         membership_accepted
                         and not (accepted is not None and accepted.get("owner"))
@@ -3366,19 +3398,29 @@ class ObserveReader:
                         and getattr(self, "live", False)
                         and self._has_verified_captured_binding()
                     ):
+                        self._accepted_native_observation_owner = None
                         self.turn_active = event["turnActive"]
                         self._mark_socket_activity_witnessed_locked()
-                self._emit_mutation(
-                    {
-                        "op": "queue_snapshot",
-                        "commands": snapshot["commands"],
-                        "queueRevision": snapshot["revision"],
-                        "queueSequence": snapshot["seq"],
-                        "redirectMode": snapshot["steerCapability"],
-                        "runtimeSessionId": snapshot["sessionId"],
-                        **({"observation": accepted} if accepted is not None else {}),
-                    }
-                )
+                if emit_full_snapshot:
+                    self._emit_mutation(
+                        {
+                            "op": "queue_snapshot",
+                            "commands": snapshot["commands"],
+                            "queueRevision": snapshot["revision"],
+                            "queueSequence": snapshot["seq"],
+                            "redirectMode": snapshot["steerCapability"],
+                            "runtimeSessionId": snapshot["sessionId"],
+                            **({"observation": accepted} if accepted is not None else {}),
+                        }
+                    )
+                elif emit_observation_only and accepted is not None:
+                    self._emit_mutation(
+                        {
+                            "op": "queue_snapshot",
+                            "runtimeSessionId": snapshot["sessionId"],
+                            "observation": accepted,
+                        }
+                    )
                 self._emit_stop_verified_idle_diag(snapshot, accepted)
                 return
             if frame_t == "command.transition":
@@ -3857,10 +3899,7 @@ class ObserveReader:
                             )
                             if not self._is_unprojectable_fenced_locked():
                                 closure_keys.pop(event_key, None)
-                            native_owned = bool(
-                                getattr(self, "_queue_snapshot_fresh_on_socket", True)
-                                and (getattr(self, "_queue_snapshot", {}).get("observation") or {}).get("owner")
-                            )
+                            native_owned = self._has_accepted_native_observation_locked()
                             latest_run_started = getattr(self, "_latest_run_started_cursor", None)
                             newer_run_started = (
                                 term_id is not None
@@ -4231,10 +4270,7 @@ class ObserveReader:
                             or run_id[1] > prev_run[1]
                         ):
                             self._latest_run_started_cursor = run_id
-                native_owned = bool(
-                    getattr(self, "_queue_snapshot_fresh_on_socket", True)
-                    and (getattr(self, "_queue_snapshot", {}).get("observation") or {}).get("owner")
-                )
+                native_owned = self._has_accepted_native_observation_locked()
                 newer_run_started = False
                 if event_type in ("RUN_FINISHED", "RUN_ERROR"):
                     term_run_id = _recording_cursor_identity(event.get("cursor"))
@@ -6530,6 +6566,43 @@ def _normalize_queue_command(
             else {}
         ),
     }
+
+
+def _is_valid_nonneg_wire_int(value: Any) -> bool:
+    return type(value) is int and 0 <= value <= 9007199254740991
+
+
+def _validate_raw_queue_command(raw: Any) -> bool:
+    if not isinstance(raw, dict):
+        return False
+    command_id = raw.get("commandId")
+    state = raw.get("state")
+    if not isinstance(command_id, str) or not command_id:
+        return False
+    if state not in (
+        "queued",
+        "claimed",
+        "started",
+        "completed",
+        "failed",
+        "cancelled",
+    ):
+        return False
+    for key in ("seq", "sequence", "revision"):
+        if key in raw and raw[key] is not None and not _is_valid_nonneg_wire_int(raw[key]):
+            return False
+    return True
+
+
+def _validate_raw_queue_membership(value: dict[str, Any]) -> bool:
+    if not _is_valid_nonneg_wire_int(value.get("seq")):
+        return False
+    if "revision" not in value or not _is_valid_nonneg_wire_int(value.get("revision")):
+        return False
+    raw_commands = value.get("commands")
+    if not isinstance(raw_commands, list):
+        return False
+    return all(_validate_raw_queue_command(item) for item in raw_commands)
 
 
 def _normalize_queue_snapshot(

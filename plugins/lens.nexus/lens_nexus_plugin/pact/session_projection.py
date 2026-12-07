@@ -61,15 +61,104 @@ def _result_text(result: dict[str, Any] | None) -> str:
     return ""
 
 
+def _pair_turn_tool_results(
+    components: list[dict[str, Any]],
+) -> tuple[
+    dict[str, dict[str, Any]],
+    dict[str, dict[str, Any]],
+    dict[str, int],
+    dict[str, list[dict[str, Any]]],
+    dict[str, int],
+]:
+    result_by_source: dict[str, dict[str, Any]] = {}
+    ambiguous_source: set[str] = set()
+    result_by_occ: dict[str, dict[str, Any]] = {}
+    ambiguous_occ: set[str] = set()
+    result_by_tid: dict[str, list[dict[str, Any]]] = {}
+    call_count_by_tid: dict[str, int] = {}
+    call_count_by_occ: dict[str, int] = {}
+
+    for component in components:
+        kind = component.get("componentType")
+        aux = _aux(component)
+        if kind == "tool_result":
+            source_row_id = _aux_value(aux, "source_row_id")
+            if source_row_id is not None:
+                key = str(source_row_id)
+                if key in result_by_source:
+                    ambiguous_source.add(key)
+                else:
+                    result_by_source[key] = component
+            occ_id = _aux_value(aux, "occurrence_id")
+            if occ_id is not None:
+                occ_key = str(occ_id)
+                if occ_key in result_by_occ:
+                    ambiguous_occ.add(occ_key)
+                else:
+                    result_by_occ[occ_key] = component
+            tid = str(component.get("tool_call_id") or "")
+            if tid:
+                result_by_tid.setdefault(tid, []).append(component)
+        elif kind == "tool_call":
+            tid = str(component.get("tool_call_id") or component.get("id") or "")
+            if tid:
+                call_count_by_tid[tid] = call_count_by_tid.get(tid, 0) + 1
+            occ_id = _aux_value(aux, "occurrence_id")
+            if occ_id is not None:
+                occ_key = str(occ_id)
+                call_count_by_occ[occ_key] = call_count_by_occ.get(occ_key, 0) + 1
+
+    for key in ambiguous_source:
+        result_by_source.pop(key, None)
+    for key in ambiguous_occ:
+        result_by_occ.pop(key, None)
+    return result_by_source, result_by_occ, call_count_by_occ, result_by_tid, call_count_by_tid
+
+
+def _match_tool_result(
+    aux: dict[str, Any],
+    tool_id: str,
+    result_by_source: dict[str, dict[str, Any]],
+    result_by_occ: dict[str, dict[str, Any]],
+    call_count_by_occ: dict[str, int],
+    result_by_tid: dict[str, list[dict[str, Any]]],
+    call_count_by_tid: dict[str, int],
+) -> dict[str, Any] | None:
+    source_row_id = _aux_value(aux, "source_row_id")
+    if source_row_id is not None:
+        matched = result_by_source.get(str(source_row_id))
+        if matched is not None:
+            return matched
+    occ_id = _aux_value(aux, "occurrence_id")
+    if occ_id is not None and call_count_by_occ.get(str(occ_id), 0) == 1:
+        matched = result_by_occ.get(str(occ_id))
+        if matched is not None:
+            return matched
+    if call_count_by_tid.get(tool_id, 0) != 1:
+        return None
+    candidates = result_by_tid.get(tool_id, [])
+    if len(candidates) != 1:
+        return None
+    candidate = candidates[0]
+    cand_aux = _aux(candidate)
+    if (
+        _aux_value(cand_aux, "source_row_id") is not None
+        or _aux_value(cand_aux, "occurrence_id") is not None
+    ):
+        return None
+    return candidate
+
+
 def _turn_rows(turn: dict[str, Any]) -> list[dict[str, Any]]:
     role = "operator" if turn.get("role") == "user" else "agent"
     components = _children(turn)
-    results = {
-        str(component.get("tool_call_id")): component
-        for component in components
-        if component.get("componentType") == "tool_result"
-        and component.get("tool_call_id")
-    }
+    (
+        result_by_source,
+        result_by_occ,
+        call_count_by_occ,
+        result_by_tid,
+        call_count_by_tid,
+    ) = _pair_turn_tool_results(components)
     rows: list[dict[str, Any]] = []
     for component in components:
         kind = component.get("componentType")
@@ -108,7 +197,15 @@ def _turn_rows(turn: dict[str, Any]) -> list[dict[str, Any]]:
         tool_id = str(component.get("tool_call_id") or component.get("id") or "")
         if not tool_id:
             continue
-        result = results.get(tool_id)
+        result = _match_tool_result(
+            aux,
+            tool_id,
+            result_by_source,
+            result_by_occ,
+            call_count_by_occ,
+            result_by_tid,
+            call_count_by_tid,
+        )
         success = result.get("success") if result is not None else True
         source_row_id = _aux_value(aux, "source_row_id")
         args_mode = _aux_value(aux, "tool_args_mode")

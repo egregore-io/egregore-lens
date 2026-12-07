@@ -2,6 +2,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useEffect, useState } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { PDFDocument, StandardFonts } from "@cantoo/pdf-lib";
 import type { CommentDelivery, CommentDeliveryTarget } from "@/ports/comments/CommentDeliveryPort";
@@ -15,9 +16,17 @@ import type {
   ReviewVersion,
 } from "@/runtime/types/reviews";
 import { LensRuntimeProvider, createTestRuntime } from "@/runtime";
+import {
+  consumeExplorerFileOpenRequest,
+  requestExplorerFileOpen,
+  useExplorerFileOpenRequest,
+} from "@/stores/workbench/explorer/explorerOpenRequests";
 import { FileViewer } from "../FileViewer";
-import type { StandaloneFileAgent } from "../useFileReaderComments";
+import type { RequestedFileThreadFocus, StandaloneFileAgent } from "../useFileReaderComments";
 import { sha256Hex } from "./pdfSha256";
+import { LaneInbox, useLaneInboxState } from "../../../../../plugins/lens.nexus/ui/LaneInbox";
+import { rowInboxItems, type InboxItem, type InboxReads } from "../../../../../plugins/lens.nexus/ui/laneInbox";
+import { isFileDiscussion } from "../../../../../plugins/lens.nexus/ui/messageThread";
 
 const pdfStyles = readFileSync(resolve(__dirname, "./PdfEditor.css"), "utf8");
 
@@ -211,7 +220,9 @@ function makeSuggestion(overrides: Partial<ReviewSuggestion> = {}): ReviewSugges
 }
 
 async function createUnifiedHarness(options: {
+  path?: string;
   initialPages?: number;
+  initialMarks?: ReviewMark[];
   projectId?: string | null;
   activeProjectId?: string | null;
   suggestions?: ReviewSuggestion[];
@@ -225,7 +236,7 @@ async function createUnifiedHarness(options: {
     isCurrentDisk?: boolean;
   }>;
 } = {}) {
-  const path = "/repo/brief.pdf";
+  const path = options.path ?? "/repo/brief.pdf";
   const projectId = options.projectId === undefined ? "proj-1" : options.projectId;
   let diskBytes = await makePdfBytes(options.initialPages ?? 1, "Initial brief");
   const v1Bytes = diskBytes.slice();
@@ -265,7 +276,10 @@ async function createUnifiedHarness(options: {
     }
   }
   const initialDiskSha = await sha256Hex(diskBytes);
-  const marks: ReviewMark[] = [];
+  const marks: ReviewMark[] = (options.initialMarks ?? []).map((m) => ({
+    ...m,
+    entries: [...m.entries],
+  }));
   const suggestions: ReviewSuggestion[] = (options.suggestions ?? []).map((s) => ({
     ...s,
     base_hash: s.base_hash === "h1" ? initialDiskSha : s.base_hash,
@@ -2355,5 +2369,242 @@ describe("T-652 Slice 3 — Unified PDF Editor mounted suite", () => {
       expect(readSpy).toHaveBeenCalledWith("/cache/blob.pdf");
       expect(screen.getByText("Pages · 3")).toBeTruthy();
     });
+  });
+
+  it("T-1090: clicking Open <pdf> in mounted LaneInbox opens launch-deck.pdf on the exact PDF mark/thread (TH-403 on page 3), and switches marks when already open without advancing fileVisit", async () => {
+    const pdfPath = "/repo/launch-deck.pdf";
+    const makeMark = (
+      id: string,
+      ref: string,
+      number: number,
+      page: number,
+      body: string,
+    ): ReviewMark => ({
+      number,
+      version: 1,
+      page,
+      rect: [0.12, 0.2, 0.4, 0.08],
+      key: null,
+      quote: null,
+      kept_version: null,
+      addressed_version: null,
+      sent: true,
+      working: false,
+      agent: null,
+      thread: {
+        id,
+        ref,
+        subject_kind: "file_mark",
+        subject_key: pdfPath,
+        subject: { kind: "file_mark" } as unknown as ReviewMark["thread"]["subject"],
+        subject_ref: null,
+        project_id: "proj-1",
+        title: null,
+        state: "open",
+        entry_count: 1,
+        created_at: 1000,
+        closed_at: null,
+      },
+      entries: [
+        {
+          id: `ent-${id}-1`,
+          ref: `entry:ent-${id}-1`,
+          thread_id: id,
+          number: 1,
+          kind: "note",
+          author: { type: "user", id: "earl", label: "Earl" },
+          source: "local_user",
+          relay: null,
+          body,
+          created_at: 1000,
+          recipients: [],
+        },
+      ],
+    });
+
+    const h = await createUnifiedHarness({
+      path: pdfPath,
+      initialPages: 3,
+      initialMarks: [
+        makeMark("th-401", "TH-401", 1, 1, "Tighten page-1 hero copy."),
+        makeMark("th-403", "TH-403", 2, 3, "Clarify the page-3 rollout milestone."),
+      ],
+    });
+
+    const makeInboxRow = (key: string, ref: string, page: number, markNum: number, body: string, when: number) =>
+      rowInboxItems({
+        key,
+        body: `<nexus from="Earl" kind="human" scope="dm" id="m_${key}">${JSON.stringify({
+          type: "message-thread",
+          source: "file-reader",
+          payload: {
+            id: ref,
+            type: "file_mark",
+            seq: 0,
+            at: `${pdfPath} · v1 · p${page} · mark ${markNum}`,
+            content: body,
+          },
+        })}</nexus>`,
+        mine: true,
+        sessionId: "s_trisha",
+        author: "Earl",
+        authorKind: "human",
+        when,
+      })[0]!;
+
+    const inboxItems: InboxItem[] = [
+      makeInboxRow("r1", "TH-401", 1, 1, "Tighten page-1 hero copy.", 1000),
+      makeInboxRow("r2", "TH-403", 3, 2, "Clarify the page-3 rollout milestone.", 2000),
+    ];
+
+    const scrolledPages: string[] = [];
+    const origScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function (this: Element) {
+      const pageNum = this.getAttribute?.("data-pdf-page-number");
+      if (pageNum) scrolledPages.push(pageNum);
+    };
+
+    const visits: number[] = [];
+    function MountedInboxAndFiles() {
+      const { state, setState } = useLaneInboxState();
+      const [activePath, setActivePath] = useState<string | null>(null);
+      const [fileVisit, setFileVisit] = useState(0);
+      const [requestedThreadFocus, setRequestedThreadFocus] =
+        useState<RequestedFileThreadFocus | null>(null);
+      const openRequest = useExplorerFileOpenRequest();
+
+      useEffect(() => {
+        if (!openRequest || openRequest.targetSurfaceId !== "right-files-pdf-t1090") return;
+        if (!consumeExplorerFileOpenRequest(openRequest.nonce)) return;
+        setActivePath((current) => {
+          if (current !== openRequest.path) {
+            setFileVisit((v) => {
+              const next = v + 1;
+              visits.push(next);
+              return next;
+            });
+          }
+          return openRequest.path;
+        });
+        if (openRequest.commentThreadRef) {
+          setRequestedThreadFocus({
+            path: openRequest.path,
+            threadAlias: openRequest.commentThreadRef,
+            nonce: openRequest.nonce,
+          });
+        }
+      }, [openRequest]);
+
+      const reads: InboxReads = {
+        since: 0,
+        anchor: null,
+        read: new Set<string>(),
+        dismissed: new Set<string>(),
+      };
+
+      return (
+        <LensRuntimeProvider runtime={h.runtime}>
+          <div style={{ position: "relative", width: 720, height: 600 }}>
+            <LaneInbox
+              owner="trisha"
+              items={inboxItems}
+              reads={reads}
+              state={state}
+              setState={setState}
+              onRead={() => {}}
+              onDismiss={() => {}}
+              onReply={() => {}}
+              onOpen={(item) => {
+                if (item.discussion && isFileDiscussion(item.discussion) && item.discussion.filePath) {
+                  setState((prev) => ({ ...prev, open: false }));
+                  requestExplorerFileOpen(item.discussion.filePath, {
+                    targetSurfaceId: "right-files-pdf-t1090",
+                    commentThreadRef: item.discussion.threadRef,
+                  });
+                }
+              }}
+              onOpenLane={() => {}}
+            />
+          </div>
+          {activePath ? (
+            <div data-testid="mounted-pdf-host" data-file-visit={String(fileVisit)}>
+              <FileViewer
+                file={{
+                  path: activePath,
+                  contents: "",
+                  truncated: false,
+                  binary: true,
+                  lines: 0,
+                  tokens: 0,
+                  size_bytes: h.getDiskBytes().length,
+                }}
+                projectRoot="/repo"
+                projectId="proj-1"
+                openPaths={[activePath]}
+                activePath={activePath}
+                loading={false}
+                error={null}
+                treeOpen={false}
+                onToggleTree={vi.fn()}
+                onSelectFile={vi.fn()}
+                onCloseFile={vi.fn()}
+                canEditFile={true}
+                fileVisit={fileVisit}
+                fileEditOwner="pane-unified-t1090"
+                requestedThreadFocus={requestedThreadFocus}
+                renderReview={() => <div data-testid="legacy-review-host" />}
+              />
+            </div>
+          ) : null}
+        </LensRuntimeProvider>
+      );
+    }
+
+    try {
+      render(<MountedInboxAndFiles />);
+
+      // 1. Fresh open: click Inbox, select TH-403 (page 3 mark 2), click "Open launch-deck.pdf".
+      fireEvent.click(screen.getByRole("button", { name: /^Inbox/i }));
+      const panel1 = await screen.findByTestId("nexus-inbox-panel");
+      expect(panel1.textContent).toContain("launch-deck.pdf · p3 · mark 2");
+      fireEvent.click(within(panel1).getByRole("button", { name: "Open launch-deck.pdf" }));
+
+      const pdfHost = await screen.findByTestId("mounted-pdf-host");
+      await waitFor(() => expect(screen.getByText("Pages · 3")).toBeTruthy());
+      await waitFor(() =>
+        expect(within(pdfHost).getByText("Clarify the page-3 rollout milestone.")).toBeTruthy(),
+      );
+      expect(within(pdfHost).queryByText("Tighten page-1 hero copy.")).toBeNull();
+      expect(visits).toEqual([1]);
+      await waitFor(() => expect(scrolledPages).toContain("3"));
+
+      // 2. Already open: click Inbox, select TH-401 (page 1 mark 1), click "Open launch-deck.pdf".
+      //    Must switch the active PDF mark card to TH-401 WITHOUT advancing fileVisit.
+      fireEvent.click(screen.getByRole("button", { name: /^Inbox/i }));
+      const panel2 = await screen.findByTestId("nexus-inbox-panel");
+      fireEvent.click(within(panel2).getByText("launch-deck.pdf · p1 · mark 1"));
+      fireEvent.click(within(panel2).getByRole("button", { name: "Open launch-deck.pdf" }));
+
+      await waitFor(() =>
+        expect(within(pdfHost).getByText("Tighten page-1 hero copy.")).toBeTruthy(),
+      );
+      expect(within(pdfHost).queryByText("Clarify the page-3 rollout milestone.")).toBeNull();
+      expect(pdfHost.getAttribute("data-file-visit")).toBe("1");
+      expect(visits).toEqual([1]);
+
+      // 3. Re-focus TH-403 while launch-deck.pdf is still open -> back to page-3 mark 2, still fileVisit 1.
+      fireEvent.click(screen.getByRole("button", { name: /^Inbox/i }));
+      const panel3 = await screen.findByTestId("nexus-inbox-panel");
+      fireEvent.click(within(panel3).getByText("launch-deck.pdf · p3 · mark 2"));
+      fireEvent.click(within(panel3).getByRole("button", { name: "Open launch-deck.pdf" }));
+
+      await waitFor(() =>
+        expect(within(pdfHost).getByText("Clarify the page-3 rollout milestone.")).toBeTruthy(),
+      );
+      expect(pdfHost.getAttribute("data-file-visit")).toBe("1");
+      expect(visits).toEqual([1]);
+    } finally {
+      Element.prototype.scrollIntoView = origScrollIntoView;
+    }
   });
 });

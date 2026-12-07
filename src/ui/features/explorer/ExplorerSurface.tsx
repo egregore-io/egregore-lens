@@ -408,6 +408,7 @@ export function ExplorerSurface({
           onRefreshCleanPreview={explorer.refreshCleanPreview}
           leaveGuardRef={leaveGuardRef}
           fileComments={comments.margin}
+          requestedThreadFocus={requestedThreadFocus}
           ownerControl={comments.ownerControl}
           standaloneAgent={comments.standaloneAgent}
           ownershipBar={comments.ownershipBar}

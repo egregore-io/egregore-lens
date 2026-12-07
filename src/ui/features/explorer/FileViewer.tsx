@@ -45,7 +45,7 @@ import { useSurfaceHeader, type SurfaceHeaderDeclaration } from "@/ui/workbench/
 import { useCleanFilePreviewRefresh, type RefreshCleanPreview } from "./useCleanFilePreviewRefresh";
 import { fileFrameDeclaration } from "./fileFrameHeader";
 import { PdfFileViewer } from "./PdfFileViewer";
-import type { StandaloneFileAgent } from "./useFileReaderComments";
+import type { RequestedFileThreadFocus, StandaloneFileAgent } from "./useFileReaderComments";
 import { useBinaryPdfEditing, type PrepareBinaryFileEdit } from "./pdf/useBinaryPdfEditing";
 import { ImageFileViewer } from "./ImageFileViewer";
 import { FileVersionPreviewBar } from "./FileVersionPreviewBar";
@@ -164,6 +164,7 @@ export function FileViewer({
   onRefreshCleanPreview,
   leaveGuardRef,
   fileComments,
+  requestedThreadFocus = null,
   ownerControl,
   standaloneAgent,
   ownershipBar,
@@ -250,6 +251,8 @@ export function FileViewer({
   leaveGuardRef?: MutableRefObject<FileViewerLeaveGuard | null>;
   /** Comment margin for the rendered Markdown of this file (its panel is the host's side pane). */
   fileComments?: FileReaderComments | null;
+  /** Optional comment thread alias (`TH-<n>`) requested by an external file open. */
+  requestedThreadFocus?: RequestedFileThreadFocus | null;
   /** Optional one-click File Owner chip in the file header (T-660). */
   ownerControl?: ReactNode;
   standaloneAgent?: StandaloneFileAgent | null;
@@ -1300,6 +1303,7 @@ export function FileViewer({
           projectRoot={projectRoot}
           projectId={projectId}
           standaloneAgent={versionPreview ? undefined : standaloneAgent}
+          requestedThreadFocus={versionPreview ? null : requestedThreadFocus}
           editable={Boolean(canEditFile && !versionPreview && !pdfOversize)}
           editSessionReady={pdfEditing.editing}
           onEnsureEditReady={pdfEditing.ensureReady}

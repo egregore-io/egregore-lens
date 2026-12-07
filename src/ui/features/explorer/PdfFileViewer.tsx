@@ -42,7 +42,11 @@ import { canDeliver, sameRecipient } from "@/ui/features/comments/useCommentThre
 import { useLayoutPortOptional } from "@/stores/workbench/layout";
 import { useSessionStore as useSessionSliceStore } from "@/stores/session/store/sessionStore";
 import { activeProjectIdForRail } from "@/ui/features/projects/rail/projectRailScope";
-import { fileCommentProjectId, type StandaloneFileAgent } from "./useFileReaderComments";
+import {
+  fileCommentProjectId,
+  type RequestedFileThreadFocus,
+  type StandaloneFileAgent,
+} from "./useFileReaderComments";
 import { captureReviewSnapshot } from "./review/captureReviewSnapshot";
 import {
   resolveReviewSnapshotRetryTarget,
@@ -251,6 +255,8 @@ export interface PdfFileViewerProps {
   projectId?: string | null;
   /** Shared Editor owner, null while routing is not available for this file. */
   standaloneAgent?: StandaloneFileAgent | null;
+  /** Optional file-mark thread alias (`TH-<n>`) requested by an external open. */
+  requestedThreadFocus?: RequestedFileThreadFocus | null;
   editable?: boolean;
   editSessionReady?: boolean;
   onEnsureEditReady?: () => Promise<boolean>;
@@ -328,6 +334,7 @@ export function PdfFileViewer({
   projectRoot: _projectRoot = null,
   projectId: propProjectId = null,
   standaloneAgent,
+  requestedThreadFocus = null,
   editable = false,
   editSessionReady = false,
   onEnsureEditReady,
@@ -2120,6 +2127,51 @@ export function PdfFileViewer({
     if (!id) return;
     pageElsRef.current.get(id)?.scrollIntoView?.({ behavior: "smooth", block: "start" });
   }, []);
+
+  const handledThreadFocusNonceRef = useRef<number | null>(null);
+  const pendingFocusPageRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (
+      !requestedThreadFocus ||
+      !reviewFile ||
+      (requestedThreadFocus.path !== file.path &&
+        requestedThreadFocus.path !== reviewFile.path &&
+        requestedThreadFocus.path !== canonicalPathRef.current) ||
+      handledThreadFocusNonceRef.current === requestedThreadFocus.nonce
+    ) {
+      return;
+    }
+    const matched = reviewFile.marks.find(
+      (mark) => mark.thread.ref === requestedThreadFocus.threadAlias,
+    );
+    if (!matched) return;
+    handledThreadFocusNonceRef.current = requestedThreadFocus.nonce;
+    setDraftAnchor(null);
+    setActiveSuggestionId(null);
+    setActiveMarkId(matched.thread.id);
+    setCardMinimized(false);
+    setCardJumpSeq((s) => s + 1);
+    if (snapshotRef.current.pages.length > 0) {
+      pendingFocusPageRef.current = null;
+      const pageIdx = snapshotRef.current.pages.findIndex(
+        (p) => p.origin === "source" && p.sourceIndex === matched.page - 1,
+      );
+      scrollToPage(pageIdx >= 0 ? pageIdx : Math.max(0, matched.page - 1));
+    } else {
+      pendingFocusPageRef.current = matched.page;
+      setActivePageIdx(Math.max(0, matched.page - 1));
+    }
+  }, [file.path, requestedThreadFocus, reviewFile, scrollToPage]);
+
+  useEffect(() => {
+    const targetPage = pendingFocusPageRef.current;
+    if (targetPage === null || snapshot.pages.length === 0) return;
+    pendingFocusPageRef.current = null;
+    const pageIdx = snapshot.pages.findIndex(
+      (p) => p.origin === "source" && p.sourceIndex === targetPage - 1,
+    );
+    scrollToPage(pageIdx >= 0 ? pageIdx : Math.max(0, targetPage - 1));
+  }, [scrollToPage, snapshot.pages]);
 
   const stepSearch = (delta: number) => {
     if (searchHits.length === 0) return;

@@ -2426,3 +2426,190 @@ it("T-1082 v4: historyFollowRows preserves verified messageId, projection, and m
     release();
   }
 });
+
+it("T-1082 v5: historyFollowRows refuses live reply proof when a reused producer ID belongs to a different occurrence", async () => {
+  vi.useFakeTimers();
+  const earlierTool = { id: "tool-follow-earlier", tool: "Bash", status: "completed", args: "{}", result: "ok" };
+  const savedEvents = [
+    savedHookEvent(1, { kind: "tool_call", data: earlierTool }, 1),
+    savedHookEvent(2, { kind: "user_input", data: { text: "First prompt" } }, 2),
+    savedHookEvent(3, { kind: "text", data: { itemId: "prod-reused-follow", text: "Old saved reply\n- item 1" } }, 3),
+    savedHookEvent(4, { kind: "turn_end", data: { reason: "completed" } }, 4),
+    savedHookEvent(5, { kind: "user_input", data: { text: "Second prompt" } }, 5),
+    savedHookEvent(
+      6,
+      { kind: "text", data: { itemId: "prod-occ-mismatch", occurrenceId: "occ-saved-1", text: "1. Shared text\n2. Second" } },
+      6,
+    ),
+    savedHookEvent(7, { kind: "turn_end", data: { reason: "completed" } }, 7),
+    savedHookEvent(8, { kind: "tool_call", data: { id: "tool-follow-tail", tool: "Bash", status: "completed" } }, 8),
+    savedHookEvent(9, { kind: "user_input", data: { text: "Third prompt" } }, 9),
+    savedHookEvent(10, { kind: "text", data: { itemId: "prod-multi-follow", text: "Repeated reply" } }, 10),
+    savedHookEvent(11, { kind: "turn_end", data: { reason: "completed" } }, 11),
+    savedHookEvent(12, { kind: "user_input", data: { text: "Fourth prompt" } }, 12),
+    savedHookEvent(13, { kind: "text", data: { itemId: "prod-multi-follow", text: "Repeated reply" } }, 13),
+    savedHookEvent(14, { kind: "turn_end", data: { reason: "completed" } }, 14),
+  ];
+  const { ui } = setupCustom({
+    memberAgent: "codex",
+    initialTail: {
+      live: true,
+      turnActive: false,
+      events: [
+        {
+          id: "tool:tool-follow-earlier",
+          role: "tool",
+          when: 1,
+          text: "",
+          tool: { id: "tool-follow-earlier", name: "Bash", status: "done", args: "{}", result: "ok" },
+        },
+        {
+          id: "occ-live-new",
+          occurrenceId: "occ-live-new",
+          messageId: "prod-reused-follow",
+          role: "agent",
+          when: 20,
+          text: "New live reply\n- item 2",
+          settled: true,
+          sourceSeq: 5,
+        },
+        {
+          id: "occ-live-2",
+          occurrenceId: "occ-live-2",
+          messageId: "prod-occ-mismatch",
+          role: "agent",
+          when: 21,
+          text: "1. Shared text\n2. Second",
+          settled: true,
+          sourceSeq: 6,
+        },
+        {
+          id: "occ-live-3",
+          occurrenceId: "occ-live-3",
+          messageId: "prod-multi-follow",
+          role: "agent",
+          when: 22,
+          text: "Repeated reply",
+          settled: true,
+          sourceSeq: 7,
+        },
+      ],
+    },
+    initialTranscript: {
+      events: savedEvents,
+      head: { root_id: "file-follow-reused", revision: 14 },
+      cursors: { before: null, after: null },
+      has_before: false,
+      has_after: false,
+    },
+  });
+  await ui.store.refresh();
+  const key = ui.sessionLaneKey("trisha", authority);
+  const release = ui.retainSessionObserver("trisha", authority.sessionId, authority);
+  try {
+    await ui.bootstrapSession("trisha", authority.sessionId, true, authority);
+    await vi.advanceTimersByTimeAsync(14_000);
+    expect(following(ui, key)).toBe(true);
+
+    const rows = ui.sessionConversationRows("trisha", "Earl", authority);
+    const oldSaved = rows.find((row) => row.body === "Old saved reply\n- item 1");
+    const occMismatch = rows.find((row) => row.body === "1. Shared text\n2. Second");
+    expect(oldSaved).toBeDefined();
+    expect(oldSaved?.recordedTurnEnded).toBe(true);
+    expect(oldSaved?.messageId).toBeNull();
+    expect(oldSaved?.projection).toBeUndefined();
+    expect(oldSaved?.markdownSettled).toBeUndefined();
+
+    expect(occMismatch).toBeDefined();
+    expect(occMismatch?.recordedTurnEnded).toBe(true);
+    expect(occMismatch?.messageId).toBeNull();
+    expect(occMismatch?.projection).toBeUndefined();
+    expect(occMismatch?.markdownSettled).toBeUndefined();
+
+    const repeatedRows = rows.filter((row) => row.body === "Repeated reply");
+    expect(repeatedRows).toHaveLength(2);
+    for (const repeated of repeatedRows) {
+      expect(repeated.messageId).toBeNull();
+      expect(repeated.projection).toBeUndefined();
+      expect(repeated.markdownSettled).toBeUndefined();
+    }
+  } finally {
+    release();
+  }
+});
+
+it("T-1082 v5: mixed history preferSavedBody refuses reply proof when a reused producer ID belongs to a different occurrence", async () => {
+  const { ui } = setupCustom({ memberAgent: "codex" });
+  await ui.store.refresh();
+  const key = ui.sessionLaneKey("trisha", authority);
+  const liveDiffBody = {
+    id: "occ-mixed-live-1",
+    occurrenceId: "occ-mixed-live-1",
+    messageId: "prod-mixed-diff",
+    role: "agent",
+    when: 20,
+    text: "New live reply",
+    settled: true,
+    sourceSeq: 20,
+  };
+  const liveDiffOccSameBody = {
+    id: "occ-mixed-live-2",
+    occurrenceId: "occ-mixed-live-2",
+    messageId: "prod-mixed-occ",
+    role: "agent",
+    when: 30,
+    text: "1. Shared\n2. List",
+    settled: true,
+    sourceSeq: 21,
+  };
+  const saved = [
+    savedHookEvent(1, { kind: "text", data: { itemId: "prod-mixed-diff", text: "Old saved reply that is longer than live\n- item 1" } }, 10),
+    savedHookEvent(2, { kind: "turn_end", data: { reason: "completed" } }, 11),
+    savedHookEvent(
+      3,
+      { kind: "text", data: { itemId: "prod-mixed-occ", occurrenceId: "occ-mixed-saved-old", text: "1. Shared\n2. List" } },
+      12,
+    ),
+    savedHookEvent(4, { kind: "turn_end", data: { reason: "completed" } }, 13),
+  ];
+  ui.sessionStream.seed(key, [...saved, liveDiffBody, liveDiffOccSameBody] as never, false, 0, {
+    canonicalRowIds: saved.map((row) => row.id),
+    canonicalContent: saved as never,
+    liveRowIds: [liveDiffBody.id, liveDiffOccSameBody.id],
+    hasBefore: false,
+    hasAfter: false,
+    beforeCursor: null,
+    headRootId: "file-mixed-reused",
+    headRevision: 4,
+  });
+
+  const rows = ui.sessionConversationRows("trisha", "Earl", authority);
+  const oldSavedDiffBody = rows.find((row) => row.body === "Old saved reply that is longer than live\n- item 1");
+  const liveNewDiffBody = rows.find((row) => row.body === "New live reply");
+  const oldSavedDiffOcc = rows.find((row) => row.body === "1. Shared\n2. List" && row.messageId === null);
+  const liveNewDiffOcc = rows.find((row) => row.body === "1. Shared\n2. List" && row.messageId === "prod-mixed-occ");
+
+  expect(oldSavedDiffBody).toBeDefined();
+  expect(oldSavedDiffBody?.recordedTurnEnded).toBe(true);
+  expect(oldSavedDiffBody?.messageId).toBeNull();
+  expect(oldSavedDiffBody?.projection).toBeUndefined();
+  expect(oldSavedDiffBody?.markdownSettled).toBeUndefined();
+
+  expect(liveNewDiffBody).toMatchObject({
+    messageId: "prod-mixed-diff",
+    projection: "live-aggregate",
+    markdownSettled: true,
+  });
+
+  expect(oldSavedDiffOcc).toBeDefined();
+  expect(oldSavedDiffOcc?.recordedTurnEnded).toBe(true);
+  expect(oldSavedDiffOcc?.messageId).toBeNull();
+  expect(oldSavedDiffOcc?.projection).toBeUndefined();
+  expect(oldSavedDiffOcc?.markdownSettled).toBeUndefined();
+
+  expect(liveNewDiffOcc).toMatchObject({
+    messageId: "prod-mixed-occ",
+    projection: "live-aggregate",
+    markdownSettled: true,
+  });
+});

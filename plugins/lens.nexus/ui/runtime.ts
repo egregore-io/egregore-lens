@@ -443,6 +443,57 @@ export function routeComposerText(
 const IDENTITY_KEY = "identity";
 const ARCHIVED_THREADS_KEY = "archivedThreads";
 
+type LiveAnchor = {
+  messageId: string;
+  occurrenceId: string | null;
+  text: string;
+  settled: boolean;
+};
+
+type SavedTextItemMeta = {
+  itemId: string;
+  occurrenceId: string | null;
+  hasExplicitOccurrence: boolean;
+  occurrenceConflict: boolean;
+};
+
+function nonEmptyIdentity(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function savedDocumentOccurrenceId(
+  data: Record<string, unknown>,
+): string | null {
+  return nonEmptyIdentity(data.occurrenceId) ?? nonEmptyIdentity(data.occurrence_id);
+}
+
+function savedProducerOccurrenceId(
+  event: NexusStreamRow,
+  data?: Record<string, unknown>,
+): { occurrenceId: string | null; hasExplicitOccurrence: boolean } {
+  const docOcc = data ? savedDocumentOccurrenceId(data) : null;
+  if (docOcc) return { occurrenceId: docOcc, hasExplicitOccurrence: true };
+  const rowOcc = nonEmptyIdentity(event.occurrenceId);
+  if (rowOcc && !rowOcc.startsWith("nexus-hook:")) {
+    return { occurrenceId: rowOcc, hasExplicitOccurrence: false };
+  }
+  return { occurrenceId: null, hasExplicitOccurrence: false };
+}
+
+function areTextBodiesOccurrenceCompatible(
+  savedBody: string,
+  liveText: string,
+  liveIncomplete: boolean,
+): boolean {
+  const normSaved = normalizeSettledBody(savedBody);
+  const normLive = normalizeSettledBody(liveText);
+  if (normSaved === normLive) return true;
+  if (normLive.length === 0) return liveIncomplete;
+  return normSaved.startsWith(normLive) || normLive.startsWith(normSaved);
+}
+
 export class NexusUi {
   readonly store: NexusStore;
   /** Unread marks for the project rail's linked conversations (C35). */
@@ -3997,14 +4048,15 @@ export class NexusUi {
     events: readonly NexusStreamRow[],
     breaks: ReadonlySet<string> = new Set(),
     unresolved?: (row: NexusStreamRow) => HistoryRow,
-    liveAnchors?: ReadonlyMap<string, { messageId: string; text: string; settled: boolean }>,
+    liveAnchors?: ReadonlyMap<string, LiveAnchor>,
   ): HistoryRow[] {
     const member = this.memberForAgent(target, authority);
     const sessionId = this.sessionForAgent(target, authority);
     const rows: HistoryRow[] = [];
     const tools = new Map<string, HistoryRow>();
     const textItems = new Map<string, HistoryRow>();
-    const textItemIds = new Map<HistoryRow, string>();
+    const textItemMeta = new Map<HistoryRow, SavedTextItemMeta>();
+    const savedTextItemCounts = new Map<string, number>();
     const openCompactionsByKey = new Map<string, HistoryRow>();
     const openKeyedCompactionsInWindow = new Set<string>();
     const terminatedCompactionKeys = new Set<string>();
@@ -4348,6 +4400,18 @@ export class NexusUi {
           if (existing) {
             existing.body += data.text;
             if (existing.when <= 0 && event.when > 0) existing.when = event.when;
+            if (kind === "text") {
+              const meta = textItemMeta.get(existing);
+              const chunkOcc = savedProducerOccurrenceId(event, data);
+              if (meta && chunkOcc.occurrenceId) {
+                if (meta.occurrenceId && meta.occurrenceId !== chunkOcc.occurrenceId) {
+                  meta.occurrenceConflict = true;
+                } else {
+                  meta.occurrenceId = chunkOcc.occurrenceId;
+                  meta.hasExplicitOccurrence ||= chunkOcc.hasExplicitOccurrence;
+                }
+              }
+            }
             continue;
           }
           const row: HistoryRow = {
@@ -4359,7 +4423,17 @@ export class NexusUi {
           };
           textItems.set(itemKey, row);
           if (kind === "text") {
-            textItemIds.set(row, rawItemId);
+            const occ = savedProducerOccurrenceId(event, data);
+            textItemMeta.set(row, {
+              itemId: rawItemId,
+              occurrenceId: occ.occurrenceId,
+              hasExplicitOccurrence: occ.hasExplicitOccurrence,
+              occurrenceConflict: false,
+            });
+            savedTextItemCounts.set(
+              rawItemId,
+              (savedTextItemCounts.get(rawItemId) ?? 0) + 1,
+            );
             finalText = row;
           }
           push(row);
@@ -4422,14 +4496,24 @@ export class NexusUi {
       }
     }
     if (liveAnchors?.size) {
-      for (const [row, itemId] of textItemIds) {
-        const anchor = liveAnchors.get(itemId);
-        if (!anchor) continue;
-        const settledMatch =
-          row.recordedTurnEnded === true ||
-          (anchor.settled &&
-            normalizeSettledBody(row.body) === normalizeSettledBody(anchor.text));
-        if (!settledMatch) continue;
+      for (const [row, meta] of textItemMeta) {
+        if (meta.occurrenceConflict) continue;
+        if ((savedTextItemCounts.get(meta.itemId) ?? 0) !== 1) continue;
+        const anchor = liveAnchors.get(meta.itemId);
+        if (!anchor || !anchor.settled) continue;
+        if (meta.hasExplicitOccurrence && meta.occurrenceId !== anchor.occurrenceId) {
+          continue;
+        }
+        if (
+          meta.occurrenceId &&
+          anchor.occurrenceId &&
+          meta.occurrenceId !== anchor.occurrenceId
+        ) {
+          continue;
+        }
+        if (normalizeSettledBody(row.body) !== normalizeSettledBody(anchor.text)) {
+          continue;
+        }
         row.messageId = anchor.messageId;
         row.projection = "live-aggregate";
         row.markdownSettled = true;
@@ -4459,7 +4543,7 @@ export class NexusUi {
     const isLiveRowIncomplete = (row: NexusStreamRow): boolean =>
       row.settled === false || state.openRowIds.has(rowIdentity(row));
     if (state.followingHistory) {
-      const liveAnchors = new Map<string, { messageId: string; text: string; settled: boolean }>();
+      const liveAnchors = new Map<string, LiveAnchor>();
       const blockedIds = new Set<string>();
       for (const event of events) {
         if (
@@ -4474,17 +4558,18 @@ export class NexusUi {
         }
         const id = liveProducerId(event);
         if (!id) continue;
-        if (isLiveRowIncomplete(event)) {
+        if (isLiveRowIncomplete(event) || blockedIds.has(id) || liveAnchors.has(id)) {
           blockedIds.add(id);
           liveAnchors.delete(id);
           continue;
         }
-        if (blockedIds.has(id)) continue;
         const settled = isRowMarkdownSettled(state, rowIdentity(event));
-        const existing = liveAnchors.get(id);
-        if (!existing || (settled && !existing.settled)) {
-          liveAnchors.set(id, { messageId: id, text: event.text, settled });
-        }
+        liveAnchors.set(id, {
+          messageId: id,
+          occurrenceId: nonEmptyIdentity(event.occurrenceId),
+          text: event.text,
+          settled,
+        });
       }
       return foldBareCompactBubbles(
         this.historyFollowRows(target, me, authority, events, breaks, undefined, liveAnchors),
@@ -4536,29 +4621,6 @@ export class NexusUi {
       return JSON.stringify(["text", id]);
     };
 
-    const positions = new Map<string, number>();
-    saved.forEach((event, index) => {
-      const anchor = savedAnchorKey(event);
-      if (anchor !== null && !positions.has(anchor)) {
-        positions.set(anchor, index);
-      }
-    });
-    // Monotone ID matches delimit ordered intervals. Any non-monotone ID match
-    // is still the same item, so its saved representative is suppressed to avoid
-    // rendering two copies of the same producer ID.
-    const anchors: Array<{ saved: number; live: number }> = [];
-    const suppressedSavedIndices = new Set<number>();
-    live.forEach((row, index) => {
-      const anchor = liveAnchorKey(row);
-      const at = anchor !== null ? positions.get(anchor) : undefined;
-      if (at === undefined) return;
-      if (at > (anchors.at(-1)?.saved ?? -1)) {
-        anchors.push({ saved: at, live: index });
-      } else {
-        suppressedSavedIndices.add(at);
-      }
-    });
-
     const raw = (event: NexusStreamRow) =>
       this.conversationRow(target, me, authority, state, event, breaks.has(rowIdentity(event)));
 
@@ -4571,6 +4633,103 @@ export class NexusUi {
       raw,
     );
     const byKey = new Map(projection.map(row => [row.key, row]));
+
+    type SavedAnchorEntry = {
+      index: number;
+      docKind: string;
+      occurrenceId: string | null;
+      hasExplicitOccurrence: boolean;
+    };
+    const savedEntriesByAnchor = new Map<string, SavedAnchorEntry[]>();
+    saved.forEach((event, index) => {
+      const anchor = savedAnchorKey(event);
+      if (anchor === null) return;
+      const doc = savedHookDocument(event);
+      if (!doc) return;
+      if (!byKey.has(observeEventKey(event))) return;
+      const occ = savedProducerOccurrenceId(event, doc.data);
+      const list = savedEntriesByAnchor.get(anchor);
+      const entry: SavedAnchorEntry = {
+        index,
+        docKind: doc.kind,
+        occurrenceId: occ.occurrenceId,
+        hasExplicitOccurrence: occ.hasExplicitOccurrence,
+      };
+      if (list) list.push(entry);
+      else savedEntriesByAnchor.set(anchor, [entry]);
+    });
+    const liveIndicesByAnchor = new Map<string, number[]>();
+    live.forEach((row, index) => {
+      const anchor = liveAnchorKey(row);
+      if (anchor === null) return;
+      const list = liveIndicesByAnchor.get(anchor);
+      if (list) list.push(index);
+      else liveIndicesByAnchor.set(anchor, [index]);
+    });
+    const findExactSavedMatch = (
+      anchor: string,
+      liveRow: NexusStreamRow,
+    ): number | undefined => {
+      const savedEntries = savedEntriesByAnchor.get(anchor);
+      const liveIndices = liveIndicesByAnchor.get(anchor);
+      if (!savedEntries?.length || !liveIndices?.length) return undefined;
+      const liveOcc = nonEmptyIdentity(liveRow.occurrenceId);
+      const occurrenceMatches = (entry: SavedAnchorEntry): boolean => {
+        if (entry.hasExplicitOccurrence && entry.occurrenceId !== liveOcc) return false;
+        if (entry.occurrenceId && liveOcc && entry.occurrenceId !== liveOcc) return false;
+        return true;
+      };
+      const bodyCompatible = (entry: SavedAnchorEntry): boolean => {
+        if (liveRow.tool || entry.docKind === "tool_call" || entry.docKind === "user_input") {
+          return true;
+        }
+        const savedRow = byKey.get(observeEventKey(saved[entry.index]!));
+        if (!savedRow) return false;
+        if (
+          !isRowMarkdownSettled(state, rowIdentity(liveRow)) &&
+          liveRow.settled !== true
+        ) {
+          return true;
+        }
+        return areTextBodiesOccurrenceCompatible(
+          savedRow.body,
+          liveRow.text,
+          isLiveRowIncomplete(liveRow),
+        );
+      };
+      if (savedEntries.length === 1 && liveIndices.length === 1) {
+        const entry = savedEntries[0]!;
+        return occurrenceMatches(entry) && bodyCompatible(entry)
+          ? entry.index
+          : undefined;
+      }
+      // Reused producer ID across multiple occurrences: only match if positive
+      // shared occurrenceId uniquely identifies both sides.
+      if (!liveOcc) return undefined;
+      const liveWithSameOcc = liveIndices.filter(
+        (idx) => nonEmptyIdentity(live[idx]!.occurrenceId) === liveOcc,
+      );
+      if (liveWithSameOcc.length !== 1) return undefined;
+      const savedWithSameOcc = savedEntries.filter(
+        (entry) => entry.occurrenceId === liveOcc && bodyCompatible(entry),
+      );
+      return savedWithSameOcc.length === 1 ? savedWithSameOcc[0]!.index : undefined;
+    };
+    // Monotone ID matches delimit ordered intervals. Any non-monotone ID match
+    // is still the same item, so its saved representative is suppressed to avoid
+    // rendering two copies of the same producer ID.
+    const anchors: Array<{ saved: number; live: number }> = [];
+    const suppressedSavedIndices = new Set<number>();
+    live.forEach((row, index) => {
+      const anchor = liveAnchorKey(row);
+      const at = anchor !== null ? findExactSavedMatch(anchor, row) : undefined;
+      if (at === undefined) return;
+      if (at > (anchors.at(-1)?.saved ?? -1)) {
+        anchors.push({ saved: at, live: index });
+      } else {
+        suppressedSavedIndices.add(at);
+      }
+    });
     const result: HistoryRow[] = [];
     const intervals = [...anchors, { saved: saved.length, live: live.length }];
     let scanSaved = 0;
@@ -4690,7 +4849,6 @@ export class NexusUi {
           !liveIncomplete &&
           savedRow !== undefined &&
           (savedRow.markdownSettled === true ||
-            savedRow.recordedTurnEnded === true ||
             (liveProjected.markdownSettled === true &&
               savedNormalizedMatchesLive));
         const merged: HistoryRow = preferSavedBody
@@ -4698,8 +4856,8 @@ export class NexusUi {
               ...liveProjected,
               body: savedRow.body,
               ...(savedRow.recordedTurnEnded ? { recordedTurnEnded: true } : {}),
-              // Settlement proof belongs to exact rendered bytes, or affirmative
-              // durable turn-end / whitespace-equivalent settled live anchor.
+              // Settlement proof belongs to exact rendered bytes, or a
+              // whitespace-equivalent settled live anchor for the same occurrence.
               markdownSettled: savedTextMatchesLive
                 ? liveProjected.markdownSettled
                 : settledViaAnchor

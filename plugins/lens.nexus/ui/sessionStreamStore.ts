@@ -1245,7 +1245,13 @@ export class NexusSessionStreamStore {
         wasAffirmativelySettled &&
         !openRowIds.has(id) &&
         snapshot.settled !== false &&
-        (row.occurrenceId ?? null) === (snapshot.occurrenceId ?? null) &&
+        ((typeof row.occurrenceId === "string" &&
+          row.occurrenceId.trim().length > 0 &&
+          row.occurrenceId === snapshot.occurrenceId) ||
+          (row.sourceSeq != null &&
+            snapshot.sourceSeq != null &&
+            String(snapshot.sourceSeq) === String(row.sourceSeq) &&
+            (row.occurrenceId ?? null) === (snapshot.occurrenceId ?? null))) &&
         sameCanonicalContent(row, snapshot)
       ) {
         const snapRev = rowRevisions.get(id);

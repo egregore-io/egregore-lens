@@ -4734,4 +4734,81 @@ describe("T-937 fast Stop turnActive settlement", () => {
     );
     expect(isRowMarkdownSettled(store.getSnapshot("otto"), id)).toBe(false);
   });
+
+  it("T-1082 v5: seed refuses cross-version settlement reuse when occurrenceId is absent on either the settled row or the redraw", () => {
+    const store = new NexusSessionStreamStore();
+
+    // (a) Absent occurrenceId on both the settled row and the same-byte redraw.
+    const unstampedId = "msg-unstamped";
+    store.seed(
+      "otto",
+      [
+        {
+          id: unstampedId,
+          messageId: unstampedId,
+          role: "agent" as const,
+          when: 100,
+          text: "1. First\n2. Second",
+          sourceSeq: "conn1:10",
+          settled: true,
+        },
+      ],
+      false,
+    );
+    expect(isRowMarkdownSettled(store.getSnapshot("otto"), unstampedId)).toBe(true);
+
+    store.seed(
+      "otto",
+      [
+        {
+          id: unstampedId,
+          messageId: unstampedId,
+          role: "agent" as const,
+          when: 100,
+          text: "1. First\n2. Second",
+          sourceSeq: "conn2:1",
+        },
+      ],
+      false,
+      store.getSnapshot("otto").revision,
+    );
+    expect(isRowMarkdownSettled(store.getSnapshot("otto"), unstampedId)).toBe(false);
+
+    // (b) Stamped settled row redrawn by an unstamped same-byte snapshot.
+    const stampedId = "occ-stamped";
+    store.seed(
+      "otto",
+      [
+        {
+          id: stampedId,
+          occurrenceId: stampedId,
+          messageId: "m_stamped",
+          role: "agent" as const,
+          when: 200,
+          text: "1. Alpha\n2. Beta",
+          sourceSeq: "conn1:20",
+          settled: true,
+        },
+      ],
+      false,
+    );
+    expect(isRowMarkdownSettled(store.getSnapshot("otto"), stampedId)).toBe(true);
+
+    store.seed(
+      "otto",
+      [
+        {
+          id: stampedId,
+          messageId: null,
+          role: "agent" as const,
+          when: 200,
+          text: "1. Alpha\n2. Beta",
+          sourceSeq: "conn2:2",
+        },
+      ],
+      false,
+      store.getSnapshot("otto").revision,
+    );
+    expect(isRowMarkdownSettled(store.getSnapshot("otto"), stampedId)).toBe(false);
+  });
 });

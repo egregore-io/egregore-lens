@@ -542,6 +542,8 @@ class CommentEntryAdmitArgs(BaseModel):
     def _one_audience(self) -> CommentEntryAdmitArgs:
         if self.file_owner is not None and self.direct_recipient is not None:
             raise ValueError("comment admission cannot combine file_owner and direct_recipient")
+        if self.direct_recipient is not None and not self.for_batch:
+            raise ValueError("direct review admission requires for_batch=True")
         if self.file_owner is None and self.direct_recipient is None:
             if not self.recipients:
                 raise ValueError("comment admission needs at least one recipient")
@@ -782,6 +784,10 @@ class CommentDeliveryBatch(BaseModel):
 class CommentDeliveryBatchPrepareResult(BaseModel):
     batch: CommentDeliveryBatch | None = None
     replayed: bool
+    #: True only when replay_only found no batch AND every member snapshot is an
+    #: open review-mark admission with zero dispatch claims or receipts (i.e., an
+    #: interrupted marked-batch prepare that may resume without duplicating notes).
+    resumable: bool = False
 
 
 class CommentDeliveryBatchReceiptArgs(BaseModel):

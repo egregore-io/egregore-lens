@@ -200,6 +200,7 @@ export type CommentDeliveryBatchView = {
 export type CommentDeliveryBatchPrepareResultView = {
   batch: CommentDeliveryBatchView | null;
   replayed: boolean;
+  resumable?: boolean;
 };
 
 /**

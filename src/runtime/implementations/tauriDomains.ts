@@ -1189,6 +1189,7 @@ export interface CommentDeliveryBatch {
 export interface CommentDeliveryBatchPrepareResult {
   batch: CommentDeliveryBatch | null;
   replayed: boolean;
+  resumable?: boolean;
 }
 
 /** An opaque project runtime-link identity; stored verbatim, never resolved. */

@@ -215,4 +215,40 @@ describe("send marked document review", () => {
     });
     expect(f.send).toHaveBeenCalledOnce();
   });
+
+  it("resumes an admitted-but-unbatched marked send via Retry for the exact frozen entry and recipient without re-admitting", async () => {
+    const body = `1. @box make this blue\n\nAttachments:\n- Review snapshot: ${image}\n  thumbnail: ${image}`;
+    const f = setup(local, body, true);
+    const prepareDeliveryBatch = vi.fn()
+      .mockResolvedValueOnce({ batch: null, replayed: false, resumable: true })
+      .mockResolvedValueOnce({
+        batch: {
+          id: "batch-resumed", state: "pending", idempotencyKey: "lens-comment-review-batch:exact",
+          members: [{ threadId: "thread1", entryId: "entry1", entryRecipientId: "snap1" }],
+          messageBody: body,
+        },
+        replayed: false,
+      });
+    const resumePrepare = vi.fn(async (attach: boolean) => ({ sha256: attach ? sha256 : null, version: 5 }));
+    const result = await retryReviewSnapshot({
+      path: f.args.path,
+      items: f.args.items,
+      port: { ...f.args.port, prepareDeliveryBatch },
+      delivery: f.args.delivery,
+      resumePrepare,
+    });
+    expect(result).toMatchObject({ count: 1, attached: true, replayed: false });
+    expect(resumePrepare).toHaveBeenCalledExactlyOnceWith(true);
+    expect(f.admit).not.toHaveBeenCalled();
+    expect(prepareDeliveryBatch).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      recipient: local.recipient, replayOnly: true, reviewSnapshot: { sha256: null },
+      members: [{ entryId: "entry1", threadId: "thread1", entryRecipientId: "snap1" }],
+    }));
+    expect(prepareDeliveryBatch).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      recipient: local.recipient, reviewSnapshot: { sha256 },
+      members: [{ entryId: "entry1", threadId: "thread1", entryRecipientId: "snap1" }],
+    }));
+    expect(f.send).toHaveBeenCalledExactlyOnceWith(local, { text: body, key: "lens-comment-review-batch:exact" });
+    expect(f.record).toHaveBeenCalledOnce();
+  });
 });

@@ -368,7 +368,73 @@ function FileReviewVisit({ path, kind, projectRoot, standaloneAgent }: HostProps
     };
     try {
       requireCurrent();
-      const result = await retryReviewSnapshot({ path: expectedPath, items: [item], port, delivery: route, requireCurrent });
+      const result = await retryReviewSnapshot({
+        path: expectedPath,
+        items: [item],
+        port,
+        delivery: route,
+        requireCurrent,
+        resumePrepare: async (attach) => {
+          if (historicalSnapshot) {
+            throw new Error(latestVersionHint);
+          }
+          const version = shown.number;
+          if (!attach) {
+            return { sha256: null, version };
+          }
+          const stage = root.querySelector<HTMLElement>(".review-page-scroll");
+          const page = stage?.querySelector<HTMLImageElement>(".review-sheet-html .review-page-source");
+          if (!stage || !page?.complete || !page.naturalWidth) {
+            throw new Error("Show the rendered HTML with its marked comments before sending.");
+          }
+          const { scrollLeft, scrollTop } = stage;
+          const verifyMarkedViewport = () => {
+            requireCurrent();
+            if (!root.contains(stage) || !stage.contains(page)) {
+              throw new Error("The HTML review or its recipient changed before sending. Try again.");
+            }
+            const current = reviewSnapshotViewport(stage, ".review-sheet-html");
+            const pins = Array.from(stage.querySelectorAll<HTMLElement>("[data-review-pin]"));
+            if (
+              !current ||
+              stage.scrollLeft !== scrollLeft ||
+              stage.scrollTop !== scrollTop ||
+              !pins.some(
+                (pin) =>
+                  pin.isConnected &&
+                  pin.dataset.reviewPin === item.mark.thread.id &&
+                  current.hasVisiblePin(pin),
+              )
+            ) {
+              throw new Error("The visible HTML marks changed before capture. Try again.");
+            }
+            return current;
+          };
+          const image = await withReviewSnapshotOverlay(root, async () => {
+            const { bounds } = verifyMarkedViewport();
+            const captured = await captureReviewSnapshot(bounds);
+            const after = verifyMarkedViewport().bounds;
+            if (
+              after.x !== bounds.x ||
+              after.y !== bounds.y ||
+              after.width !== bounds.width ||
+              after.height !== bounds.height
+            ) {
+              throw new Error("The HTML review viewport changed during capture. Try again.");
+            }
+            return captured;
+          });
+          requireCurrent();
+          const current = await api.open(path);
+          requireCurrent();
+          const newest = current.versions.at(-1);
+          if (current.path !== expectedPath || newest?.number !== version || newest.hash !== shown.hash) {
+            saved(current);
+            throw new Error(latestVersionHint);
+          }
+          return { sha256: image.sha256, version };
+        },
+      });
       if (root.isConnected) {
         setSnapshotStatus({
           message: snapshotResultMessage(result, snapshotItems?.some(({ entry }) => !entry.recipients.length)),
@@ -762,9 +828,16 @@ function FileReviewVisit({ path, kind, projectRoot, standaloneAgent }: HostProps
             const mentionTargets = delivery?.targets ?? [];
             const mentioned = resolveReviewMentionTarget(body, mentionTargets);
             const createdMark = next.marks.find((m) => m.thread.id === next.created_thread_id);
-            if (mentioned && delivery && canDeliver(port) && createdMark) {
+            const exactEntryId =
+              createdMark?.entries.find((e) => e.number === 1)?.id ??
+              createdMark?.entries[0]?.id ??
+              null;
+            if (mentioned && delivery && canDeliver(port) && createdMark && exactEntryId) {
               try {
-                const entry = await api.sendEntry(path, createdMark.thread.id, shown.number);
+                const entry = await api.sendEntry(path, createdMark.thread.id, shown.number, exactEntryId);
+                if (entry.id !== exactEntryId) {
+                  throw new Error("A concurrent comment changed this thread before sending.");
+                }
                 await sendHtmlMentionSnapshot(
                   createdMark,
                   entry,
@@ -789,7 +862,7 @@ function FileReviewVisit({ path, kind, projectRoot, standaloneAgent }: HostProps
           if (existing.thread.state === "closed")
             await port.reopenThread(id);
           try {
-            await port.appendComment(id, body);
+            const appended = await port.appendComment(id, body);
             if (kind === "html" && !historicalSnapshot) {
               const isStoredProject = Boolean(fileOwnerMode && existing.thread.project_id !== null);
               const mentionTargets = isStoredProject
@@ -799,10 +872,17 @@ function FileReviewVisit({ path, kind, projectRoot, standaloneAgent }: HostProps
               const mentioned = resolveReviewMentionTarget(body, mentionTargets);
               if (mentioned && mentionDelivery && canDeliver(port)) {
                 try {
+                  const exactEntryId = appended?.id ?? null;
+                  if (!exactEntryId) {
+                    throw new Error("Saved reply has no comment entry ID.");
+                  }
                   const latestFile = await api.open(path);
                   saved(latestFile);
                   const freshMark = latestFile.marks.find((m) => m.thread.id === id) ?? existing;
-                  const entry = await api.sendEntry(path, id, shown.number);
+                  const entry = await api.sendEntry(path, id, shown.number, exactEntryId);
+                  if (entry.id !== exactEntryId) {
+                    throw new Error("A concurrent comment changed this thread before sending.");
+                  }
                   await sendHtmlMentionSnapshot(
                     freshMark,
                     entry,

@@ -2942,6 +2942,7 @@ export function PdfFileViewer({
           1;
 
         let threadId = markThreadId ?? null;
+        let exactEntryId: string | null = null;
         if (!threadId) {
           const sel = selection ?? {
             page: activePageIdxRef.current + 1,
@@ -2963,6 +2964,14 @@ export function PdfFileViewer({
           if (!threadId) {
             throw new Error("Saved note has no discussion ID.");
           }
+          const createdMark = created.marks.find((m) => m.thread.id === threadId);
+          exactEntryId =
+            createdMark?.entries.find((e) => e.number === 1)?.id ??
+            createdMark?.entries[0]?.id ??
+            null;
+          if (!exactEntryId) {
+            throw new Error("Saved note has no comment entry ID.");
+          }
           setDraftAnchor(null);
         } else {
           if (existingProject) storedAudience = await verifyStoredAudience(latestReview);
@@ -2970,7 +2979,11 @@ export function PdfFileViewer({
           if (existingMark?.thread.state === "closed") {
             await commentsPort.reopenThread(threadId);
           }
-          await commentsPort.appendComment(threadId, prompt);
+          const appended = await commentsPort.appendComment(threadId, prompt);
+          exactEntryId = appended?.id ?? null;
+          if (!exactEntryId) {
+            throw new Error("Saved reply has no comment entry ID.");
+          }
           if (reviewApi.open) {
             try {
               const refreshed = await reviewApi.open(file.path);
@@ -2982,7 +2995,10 @@ export function PdfFileViewer({
           }
         }
 
-        const entry = await reviewApi.sendEntry(file.path, threadId, latestVersion);
+        const entry = await reviewApi.sendEntry(file.path, threadId, latestVersion, exactEntryId);
+        if (entry.id !== exactEntryId) {
+          throw new Error("A concurrent comment changed this thread before sending.");
+        }
         const targetMark =
           latestReview?.marks.find((m) => m.thread.id === threadId) ??
           reviewFileRef.current?.marks.find((m) => m.thread.id === threadId);
@@ -3453,6 +3469,8 @@ export function PdfFileViewer({
   const handleRetryMarkedPages = async (item: ReviewSnapshotItem, original: CommentDeliveryTarget) => {
     const route = markedRoutesRef.current.retryDeliveryFor(item);
     if (!route || !commentsPort || !canDeliver(commentsPort)) return;
+    const revision = editRevisionRef.current;
+    const epoch = markedViewportEpoch.current;
     await runMarkedOperation(async (path, requireVisit) => {
       const requireCurrent = () => {
         requireVisit();
@@ -3460,8 +3478,70 @@ export function PdfFileViewer({
           throw new Error("The original recipient is no longer available for retry.");
         }
       };
-      const result = await retryReviewSnapshot({ path, items: [item], port: commentsPort, delivery: route, requireCurrent });
-      return ["Saved marked PDF send confirmed.", markedRoutesRef.current.hasFresh ? "New comments were not sent." : null,
+      const result = await retryReviewSnapshot({
+        path,
+        items: [item],
+        port: commentsPort,
+        delivery: route,
+        requireCurrent,
+        resumePrepare: async (attach) => {
+          const verified = resolveVerifiedDiskVersion(reviewFileRef.current, diskSha256Ref.current);
+          const visibleVers = (reviewFileRef.current?.versions ?? []).filter((v) => v.kind !== "return");
+          const latestVersion =
+            (verified.ok ? verified.version.number : undefined) ??
+            visibleVers.at(-1)?.number ??
+            reviewFileRef.current?.versions.at(-1)?.number ??
+            1;
+          if (!attach) {
+            return { sha256: null, version: latestVersion };
+          }
+          const root = containerRef.current;
+          const stage = stageRef.current;
+          if (!root || !stage) {
+            throw new Error("Show the marked PDF page before sending.");
+          }
+          const image = await withReviewSnapshotOverlay(root, () => {
+            requireCurrent();
+            const baseline = readMarkedPdfViewport(stage, pageViewportsRef.current);
+            if (!baseline) {
+              throw new Error("Show the marked PDF page before sending.");
+            }
+            if (!baseline.ready) {
+              throw new Error("Wait for the visible PDF pages to finish rendering, then try again.");
+            }
+            if (!baseline.pinIds.has(item.mark.thread.id)) {
+              throw new Error("Scroll to the commented PDF page before sending.");
+            }
+            return captureStableMarkedPdf(stage, () => {
+              requireCurrent();
+              if (
+                stageRef.current !== stage ||
+                root.getAttribute("data-review-snapshot-capturing") !== "true" ||
+                epoch !== markedViewportEpoch.current ||
+                revision !== editRevisionRef.current
+              ) {
+                throw new Error(MARKED_VIEWPORT_CHANGED);
+              }
+              const current = readMarkedPdfViewport(stage, pageViewportsRef.current);
+              if (!current?.ready || current.fingerprint !== baseline.fingerprint) {
+                throw new Error(MARKED_VIEWPORT_CHANGED);
+              }
+              return current;
+            });
+          });
+          requireCurrent();
+          if (revision !== editRevisionRef.current) {
+            throw new Error("The PDF changed during capture. Try again.");
+          }
+          return { sha256: image.sha256, version: latestVersion };
+        },
+      });
+      const resultText = result.replayed
+        ? "Saved marked PDF send confirmed."
+        : result.attached
+          ? "Sent the marked PDF screenshot."
+          : "Sent the comments. Image not delivered because the owner cannot open a file from this machine.";
+      return [resultText, markedRoutesRef.current.hasFresh ? "New comments were not sent." : null,
         result.warning].filter(Boolean).join(" ");
     });
   };

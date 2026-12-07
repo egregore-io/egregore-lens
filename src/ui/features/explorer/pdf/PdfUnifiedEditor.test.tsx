@@ -342,10 +342,15 @@ async function createUnifiedHarness(options: {
       return snapshotReview(id);
     }),
     edit: vi.fn(async () => snapshotReview()),
-    sendEntry: vi.fn(async (_p: string, threadId: string) => {
+    sendEntry: vi.fn(async (_p: string, threadId: string, _version?: number, entryId?: string) => {
       callOrder.push("review.sendEntry");
       const mark = marks.find((m) => m.thread.id === threadId);
       if (mark) mark.sent = true;
+      if (entryId) {
+        const exact = mark?.entries.find((e) => e.id === entryId);
+        if (!exact) throw new Error(`Unknown entry ${entryId}`);
+        return exact;
+      }
       return mark!.entries.at(-1)!;
     }),
     keep: vi.fn(async () => snapshotReview()),
@@ -469,20 +474,23 @@ async function createUnifiedHarness(options: {
   mocks.port.appendComment.mockImplementation(async (threadId: string, body: string) => {
     const mark = marks.find((m) => m.thread.id === threadId);
     if (mark) {
-      mark.entries.push({
+      const created = {
         id: `ent-${threadId}-${mark.entries.length + 1}`,
         ref: `entry:${threadId}:${mark.entries.length + 1}`,
         thread_id: threadId,
         number: mark.entries.length + 1,
-        kind: "note",
-        author: { type: "user", id: "earl", label: "Earl" },
-        source: "local_user",
+        kind: "note" as const,
+        author: { type: "user" as const, id: "earl", label: "Earl" },
+        source: "local_user" as const,
         relay: null,
         body,
         created_at: Date.now(),
         recipients: [],
-      });
+      };
+      mark.entries.push(created);
+      return created;
     }
+    return undefined;
   });
 
   const addedRecipients = new Map<string, CommentRecipientView[]>();
@@ -904,6 +912,118 @@ describe("T-652 Slice 3 — Unified PDF Editor mounted suite", () => {
       expect(trishaSend).toHaveBeenCalledTimes(1);
       expect(trishaSend.mock.calls[0]![0]).toEqual(trisha);
       expect(trishaSend.mock.calls[0]![1].text).toContain(`/lens/review-snapshots/${sha256}.png`);
+    });
+
+    it("T-1035 r2: PDF @mention binds exact appended entry under a concurrent local note and retries after prepare failure without duplicating", async () => {
+      const h = await createUnifiedHarness({ projectId: null });
+      const trisha = target("trisha");
+      const trishaSend = vi.fn<CommentDelivery["send"]>(async () => ({
+        status: "accepted",
+        providerId: "lens.nexus",
+        messageId: "m-t1035-r2",
+      }));
+      const resolveFileOwnerRetry = vi.fn(() => trisha);
+      const delivery: CommentDelivery = { ...routeFor(trisha), send: trishaSend, resolveFileOwnerRetry };
+
+      // Pre-seed thread 1 with a plain initial note.
+      const seeded = await h.reviewApi.note({
+        page: 1,
+        rect: [0.15, 0.2, 0.3, 0.08],
+        body: "Initial local PDF note",
+      });
+      const mark = seeded.marks[0]!;
+      const concurrentNote = {
+        ...mark.entries[0]!,
+        id: "ent-th-1-concurrent",
+        number: 3,
+        body: "Concurrent private local note",
+        recipients: [],
+      };
+      // When the user submits their @trisha reply, simulate a concurrent local note landing on the same thread!
+      const origAppend = mocks.port.appendComment.getMockImplementation()!;
+      mocks.port.appendComment.mockImplementation(async (threadId: string, body: string) => {
+        const created = await origAppend(threadId, body);
+        const latest = await h.reviewApi.open();
+        const targetMark = latest.marks.find((m) => m.thread.id === threadId);
+        targetMark?.entries.push(concurrentNote);
+        return created;
+      });
+      // Freeze the admitted recipient onto the admitted entry so Retry renders after prepareDeliveryBatch fails.
+      const origAdmit = mocks.port.admitForDelivery.getMockImplementation()!;
+      mocks.port.admitForDelivery.mockImplementation(async (entryId: string, recipients: readonly { threadRecipientId: string; label: string }[], options?: Parameters<typeof origAdmit>[2]) => {
+        const res = await origAdmit(entryId, recipients, options);
+        const latest = await h.reviewApi.open();
+        for (const m of latest.marks) {
+          for (const e of m.entries) {
+            if (e.id === entryId) {
+              e.recipients = [{
+                id: res.recipients[0]!.snapshotId,
+                thread_recipient_id: null,
+                link_id: null,
+                recipient: {
+                  project_id: trisha.recipient.projectId,
+                  kind: trisha.recipient.kind,
+                  source: trisha.recipient.source,
+                  target_id: trisha.recipient.targetId,
+                },
+                agent_id: null,
+                session_id: null,
+                admitted_at: Date.now(),
+                delivery: null,
+              }];
+            }
+          }
+        }
+        return res;
+      });
+      // Fail first prepareDeliveryBatch after admission, then allow Retry to probe resumable:true and prepare!
+      const origPrepare = mocks.port.prepareDeliveryBatch.getMockImplementation()!;
+      mocks.port.prepareDeliveryBatch
+        .mockRejectedValueOnce(new Error("Transient PDF batch prepare failure"))
+        .mockResolvedValueOnce({ batch: null, replayed: false, resumable: true })
+        .mockImplementationOnce(origPrepare);
+
+      const capture = vi.fn(async () => ({ sha256 }));
+      vi.stubGlobal("lensElectron", { captureReviewSnapshot: capture });
+
+      const { container } = h.renderViewer(ownerState(h.path, delivery, null));
+      await bindGeometry(container);
+
+      const pinBtn = await screen.findByRole("button", { name: "Comment thread 1" });
+      const pinEl = container.querySelector<HTMLElement>('[data-pdf-mark-pin="th-1"]')!;
+      vi.spyOn(pinEl, "getBoundingClientRect").mockReturnValue({
+        x: 120, y: 180, left: 120, top: 180, width: 24, height: 24, right: 144, bottom: 204, toJSON: () => ({}),
+      });
+      fireEvent.click(pinBtn);
+      const threadCard = await screen.findByRole("dialog", { name: "Comment thread 1" });
+      const replyInput = within(threadCard).getByRole("textbox", { name: "Reply to comment thread" });
+      fireEvent.change(replyInput, { target: { value: "@trisha fix this header" } });
+      fireEvent.click(within(threadCard).getByRole("button", { name: "Send reply to agent" }));
+
+      // 1) Exact entry ent-th-1-2 was sent to sendEntry & admitForDelivery (NEVER ent-th-1-concurrent)!
+      await waitFor(() => expect(within(threadCard).getByText("Transient PDF batch prepare failure")).toBeTruthy());
+      expect(h.reviewApi.sendEntry).toHaveBeenCalledWith(h.path, "th-1", 1, "ent-th-1-2");
+      expect(mocks.port.admitForDelivery).toHaveBeenCalledWith(
+        "ent-th-1-2",
+        [],
+        { directRecipient: { endpoint: trisha.direct, label: "trisha" }, forBatch: true },
+      );
+      expect(trishaSend).not.toHaveBeenCalled();
+
+      // 2) Retry button resumes exact ent-th-1-2 + trisha without duplicating appendComment or re-admitting!
+      const retryBtn = await screen.findByRole("button", { name: /Retry saved send to trisha/i });
+      fireEvent.click(retryBtn);
+      expect(await screen.findByText("Sent the marked PDF screenshot.")).toBeTruthy();
+      expect(mocks.port.appendComment).toHaveBeenCalledTimes(1);
+      expect(mocks.port.admitForDelivery).toHaveBeenCalledTimes(1);
+      expect(mocks.port.prepareDeliveryBatch).toHaveBeenLastCalledWith(expect.objectContaining({
+        path: h.path,
+        recipient: trisha.recipient,
+        reviewSnapshot: { sha256 },
+        members: [{ entryRecipientId: "snap-ent-th-1-2", threadId: "th-1", entryId: "ent-th-1-2" }],
+      }));
+      expect(trishaSend).toHaveBeenCalledTimes(1);
+      expect(trishaSend.mock.calls[0]![0]).toEqual(trisha);
     });
   });
 

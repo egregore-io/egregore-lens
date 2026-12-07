@@ -373,3 +373,146 @@ def test_direct_review_recipient_admits_standalone_pdf_or_html_without_stored_ow
         run(comment_entry_admit_impl(CommentEntryAdmitArgs(
             entry_id=proj_entry.id, direct_recipient=direct_arg, for_batch=True,
         ), _FakeHandle()))
+
+
+@pytest.mark.parametrize("suffix", [".pdf", ".html"])
+def test_direct_review_admission_refuses_missing_mention_non_batch_and_non_marked_prepare(store, suffix):
+    """T-1035 r2 (H2): direct_recipient requires for_batch=True, an exact boundary-safe
+    @mention in the saved note body, and the marked-page batch path."""
+    path = store["tmp"] / f"guarded{suffix}"
+    if suffix == ".pdf":
+        _pdf(path)
+    else:
+        path.write_text("<p>Guarded</p>", encoding="utf-8")
+
+    endpoint = _standalone_owner().direct
+    assert endpoint is not None
+    direct_trisha = CommentDirectReviewRecipient(endpoint=endpoint, label="trisha")
+
+    # 1) No-mention note, email address, wrong agent mention, and qualified peer suffix all refuse!
+    for body in (
+        "Fix the margin without any mention",
+        "Email trisha@example.com about this",
+        "@bob please check this instead",
+        "@trisha@remote-box look at this",
+    ):
+        _, entry = _entry(path, body)
+        with pytest.raises(RuntimeError, match="explicit @mention"):
+            run(comment_entry_admit_impl(CommentEntryAdmitArgs(
+                entry_id=entry.id, direct_recipient=direct_trisha, for_batch=True,
+            ), _FakeHandle()))
+    assert db_rows(store["db"], "comment_entry_admissions") == []
+    assert db_rows(store["db"], "comment_entry_recipients") == []
+
+    # 2) Valid @mention still refuses for_batch=False at both schema and runtime layers!
+    thread, valid = _entry(path, "@trisha fix this spacing")
+    with pytest.raises(ValueError, match="for_batch=True"):
+        CommentEntryAdmitArgs(entry_id=valid.id, direct_recipient=direct_trisha, for_batch=False)
+    bypass = CommentEntryAdmitArgs.model_construct(
+        entry_id=valid.id, recipients=[], file_owner=None, direct_recipient=direct_trisha,
+        expected_membership=None, expected_links=None, for_batch=False,
+    )
+    with pytest.raises(RuntimeError, match="marked-page batch path"):
+        run(comment_entry_admit_impl(bypass, _FakeHandle()))
+    assert db_rows(store["db"], "comment_entry_admissions") == []
+    assert db_rows(store["db"], "comment_dispatch_claims") == []
+
+    # 3) Admitted direct_recipient entry refuses ordinary non-marked batch_prepare (review_snapshot=None)!
+    (admitted,) = run(comment_entry_admit_impl(CommentEntryAdmitArgs(
+        entry_id=valid.id, direct_recipient=direct_trisha, for_batch=True,
+    ), _FakeHandle())).recipients
+    with pytest.raises(RuntimeError, match="marked-page batch path"):
+        _prepare(CommentDeliveryBatchPrepareArgs(
+            path=str(path),
+            recipient=admitted.recipient,
+            recipient_label="trisha",
+            message_body=admitted.message,
+            members=[_member(thread, valid, admitted)],
+            review_snapshot=None,
+        ))
+    assert db_rows(store["db"], "comment_delivery_batches") == []
+
+
+def test_review_send_entry_binds_exact_entry_id_under_concurrent_local_note(store):
+    """T-1035 r2 (H1): review.send_entry with entry_id returns that exact entry even after
+    a newer concurrent local note lands on the same thread."""
+    from lens.domains.comments import review as review_mod, threads as comment_threads
+    from lens.schemas import CommentEntryAppendArgs
+    from lens.schemas.reviews import ReviewSendEntryArgs
+
+    path = _pdf(store["tmp"] / "concurrent.pdf")
+    thread, first = _entry(path, "@trisha original mentioned note")
+    # Concurrent local note lands on the same thread before send_entry runs.
+    concurrent = run(comment_threads.comment_entry_append_impl(
+        CommentEntryAppendArgs(thread_id=thread.id, kind="note", body="Private concurrent local draft"),
+        _FakeHandle(),
+    ))
+    assert concurrent.id != first.id
+
+    resolved = review_mod.send_entry(
+        ReviewSendEntryArgs(path=str(path), thread_id=thread.id, version=1, entry_id=first.id),
+        _FakeHandle(),
+    )
+    assert resolved.id == first.id
+    assert resolved.body == "@trisha original mentioned note"
+
+    with pytest.raises(ValueError, match="Unknown review note entry"):
+        review_mod.send_entry(
+            ReviewSendEntryArgs(path=str(path), thread_id=thread.id, version=1, entry_id="missing-entry-id"),
+            _FakeHandle(),
+        )
+
+
+def test_review_batch_replay_only_reports_resumable_only_for_unclaimed_for_batch_admissions(store):
+    """T-1035 r2 (H3): replay_only marks an admitted-but-unbatched for_batch snapshot resumable=True,
+    allowing Retry to prepare and send without duplicating the note, while keeping individual
+    for_batch=False claims non-resumable."""
+    path = _pdf(store["tmp"] / "resume.pdf")
+    endpoint = _standalone_owner().direct
+    assert endpoint is not None
+    thread, entry = _entry(path, "@trisha resume after prepare failure")
+    (admitted,) = run(comment_entry_admit_impl(CommentEntryAdmitArgs(
+        entry_id=entry.id,
+        direct_recipient=CommentDirectReviewRecipient(endpoint=endpoint, label="trisha"),
+        for_batch=True,
+    ), _FakeHandle())).recipients
+
+    # Simulate earlier prepareDeliveryBatch failure: no batch row, no dispatch claim, no receipt.
+    probe = _prepare(CommentDeliveryBatchPrepareArgs(
+        path=str(path),
+        recipient=admitted.recipient,
+        recipient_label="trisha",
+        members=[_member(thread, entry, admitted)],
+        replay_only=True,
+        review_snapshot=CommentReviewBatchSnapshot(sha256=None),
+    ))
+    assert probe.batch is None and not probe.replayed and probe.resumable is True
+
+    # Resuming with a fresh verified PNG prepares the exact frozen snapshot.
+    digest, _ = _snapshot(store["home"], _png())
+    resumed = _prepare(CommentDeliveryBatchPrepareArgs(
+        path=str(path),
+        recipient=admitted.recipient,
+        recipient_label="trisha",
+        members=[_member(thread, entry, admitted)],
+        replay_only=False,
+        review_snapshot=CommentReviewBatchSnapshot(sha256=digest),
+    ))
+    assert resumed.batch is not None and not resumed.replayed
+    assert [m.entry_id for m in resumed.batch.members] == [entry.id]
+
+    # Control: an individual (for_batch=False) file-owner admission has a dispatch claim -> resumable=False!
+    path2 = _pdf(store["tmp"] / "individual.pdf")
+    owner = _standalone_owner()
+    set_owner(path2, owner)
+    t2, e2 = _entry(path2, "Individual send")
+    (a2,) = _admit_to_file_owner(e2.id, owner, for_batch=False).recipients
+    probe_ind = _prepare(CommentDeliveryBatchPrepareArgs(
+        path=str(path2),
+        recipient=a2.recipient,
+        recipient_label=a2.label,
+        members=[_member(t2, e2, a2)],
+        replay_only=True,
+        review_snapshot=CommentReviewBatchSnapshot(sha256=None),
+    ))
+    assert probe_ind.batch is None and not probe_ind.replayed and probe_ind.resumable is False

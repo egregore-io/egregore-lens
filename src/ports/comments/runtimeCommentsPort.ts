@@ -414,6 +414,7 @@ export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringC
               return {
                 batch: result.batch ? deliveryBatchView(result.batch) : null,
                 replayed: Boolean(result.replayed),
+                resumable: Boolean(result.resumable),
               };
             }),
         }

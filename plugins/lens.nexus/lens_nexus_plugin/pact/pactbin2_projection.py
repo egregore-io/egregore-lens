@@ -517,12 +517,51 @@ def _merge_overlapping_compacted_records(
             and _compare_continuation_records(prev, incoming) == 0
         )
         if _compare_continuation_records(incoming, prev) <= 0:
-            if (
-                _same_compacted_record_payload(prev, incoming)
-                and _same_compacted_ids(prev_membership, inc_membership)
-                if same_bounds
-                else _is_membership_subset(inc_membership, prev_membership)
-            ):
+            if same_bounds:
+                if _same_compacted_record_payload(prev, incoming) and _same_compacted_ids(
+                    prev_membership, inc_membership
+                ):
+                    continue
+                if _same_compacted_ids(prev_membership, inc_membership):
+                    next_prev = dict(prev)
+                    args_diverged = (
+                        bool(prev.get("argsIncomplete"))
+                        or bool(incoming.get("argsIncomplete"))
+                        or str(prev.get("args") or "") != str(incoming.get("args") or "")
+                        or str(prev.get("argsMode") or "none")
+                        != str(incoming.get("argsMode") or "none")
+                    )
+                    result_diverged = (
+                        bool(prev.get("resultIncomplete"))
+                        or bool(incoming.get("resultIncomplete"))
+                        or str(prev.get("result") or "")
+                        != str(incoming.get("result") or "")
+                        or str(prev.get("resultMode") or "none")
+                        != str(incoming.get("resultMode") or "none")
+                    )
+                    if args_diverged:
+                        next_prev["args"] = _INCOMPLETE_TOOL_PREVIEW_MARKER
+                        next_prev["argsMode"] = "replace"
+                        next_prev["argsIncomplete"] = True
+                    if result_diverged:
+                        next_prev["result"] = _INCOMPLETE_TOOL_PREVIEW_MARKER
+                        next_prev["resultMode"] = "replace"
+                        next_prev["resultIncomplete"] = True
+                    resolved[-1] = next_prev
+                    continue
+            elif _is_membership_subset(inc_membership, prev_membership):
+                if not incoming.get("argsIncomplete") and not incoming.get("resultIncomplete"):
+                    continue
+                next_prev = dict(prev)
+                if incoming.get("argsIncomplete"):
+                    next_prev["args"] = _INCOMPLETE_TOOL_PREVIEW_MARKER
+                    next_prev["argsMode"] = "replace"
+                    next_prev["argsIncomplete"] = True
+                if incoming.get("resultIncomplete"):
+                    next_prev["result"] = _INCOMPLETE_TOOL_PREVIEW_MARKER
+                    next_prev["resultMode"] = "replace"
+                    next_prev["resultIncomplete"] = True
+                resolved[-1] = next_prev
                 continue
         end_cmp = _compare_continuation_records(prev, incoming)
         earlier = incoming if end_cmp > 0 else prev
@@ -646,6 +685,19 @@ def _resolve_origin_with_compacted_records(
         if _compare_continuation_records(comp, through) <= 0 and _is_membership_subset(
             _record_membership(comp), _origin_membership(origin_base)
         ):
+            if comp.get("argsIncomplete") or comp.get("resultIncomplete"):
+                next_origin = dict(origin_base)
+                if comp.get("argsIncomplete"):
+                    next_origin["args"] = _INCOMPLETE_TOOL_PREVIEW_MARKER
+                    next_origin["argsReplaced"] = True
+                    next_origin["argsIncomplete"] = True
+                    next_origin["argsCompacted"] = True
+                if comp.get("resultIncomplete"):
+                    next_origin["result"] = _INCOMPLETE_TOOL_PREVIEW_MARKER
+                    next_origin["resultReplaced"] = True
+                    next_origin["resultIncomplete"] = True
+                    next_origin["resultCompacted"] = True
+                origin_base = next_origin
             continue
         if _compare_continuation_records(through, comp["compactedFrom"]) < 0:
             remaining_compacted.append(comp)
@@ -723,6 +775,18 @@ def _resolve_origin_with_compacted_records(
             if (orig_when and comp_when)
             else (orig_when or comp_when)
         )
+        args_compacted = (
+            origin_base.get("argsCompacted") is not False
+            or args_incomplete
+            or comp_args_incomplete
+            or comp_args_mode != "none"
+        )
+        result_compacted = (
+            origin_base.get("resultCompacted") is not False
+            or result_incomplete
+            or comp_res_incomplete
+            or comp_res_mode != "none"
+        )
         updated: dict[str, Any] = {
             "id": str(origin_base.get("id") or ""),
             "name": merged_name,
@@ -731,6 +795,8 @@ def _resolve_origin_with_compacted_records(
             "status": merged_status,
             "when": merged_when,
             "compactedThrough": next_compacted_through,
+            "argsCompacted": args_compacted,
+            "resultCompacted": result_compacted,
         }
         if merged_ids:
             updated["compactedIds"] = merged_ids
@@ -820,10 +886,12 @@ def _dedupe_compacted_records(
                 if affect_args:
                     next_origin["argsIncomplete"] = True
                     next_origin["argsReplaced"] = True
+                    next_origin["argsCompacted"] = True
                     next_origin["args"] = _INCOMPLETE_TOOL_PREVIEW_MARKER
                 if affect_result:
                     next_origin["resultIncomplete"] = True
                     next_origin["resultReplaced"] = True
+                    next_origin["resultCompacted"] = True
                     next_origin["result"] = _INCOMPLETE_TOOL_PREVIEW_MARKER
             continue
         matched_comp = False
@@ -917,16 +985,40 @@ def _merge_origin_bases(
             covered = True
 
         if both_compacted and not covered:
-            if not args_incomplete and (
-                str(earlier.get("args") or "") != str(later.get("args") or "")
-                or bool(earlier.get("argsReplaced")) != bool(later.get("argsReplaced"))
-            ):
+            args_untouched = (
+                earlier.get("argsCompacted") is False
+                and later.get("argsCompacted") is False
+                and str(earlier.get("args") or "") == str(later.get("args") or "")
+                and bool(earlier.get("argsReplaced")) == bool(later.get("argsReplaced"))
+            )
+            if not args_incomplete and not args_untouched:
                 args_incomplete = True
-            if not result_incomplete and (
-                str(earlier.get("result") or "") != str(later.get("result") or "")
-                or bool(earlier.get("resultReplaced")) != bool(later.get("resultReplaced"))
-            ):
+            result_untouched = (
+                earlier.get("resultCompacted") is False
+                and later.get("resultCompacted") is False
+                and str(earlier.get("result") or "") == str(later.get("result") or "")
+                and bool(earlier.get("resultReplaced"))
+                == bool(later.get("resultReplaced"))
+            )
+            if not result_incomplete and not result_untouched:
                 result_incomplete = True
+
+        args_compacted = args_incomplete or (
+            (
+                earlier.get("argsCompacted") is not False
+                or later.get("argsCompacted") is not False
+            )
+            if both_compacted
+            else advanced.get("argsCompacted") is not False
+        )
+        result_compacted = result_incomplete or (
+            (
+                earlier.get("resultCompacted") is not False
+                or later.get("resultCompacted") is not False
+            )
+            if both_compacted
+            else advanced.get("resultCompacted") is not False
+        )
 
         args_replaced = True if args_incomplete else bool(advanced.get("argsReplaced"))
         result_replaced = (
@@ -1056,6 +1148,8 @@ def _merge_origin_bases(
             merged_adv["compactedIds"] = merged_ids
         if merged_overflow:
             merged_adv["compactedIdsOverflow"] = True
+        merged_adv["argsCompacted"] = args_compacted
+        merged_adv["resultCompacted"] = result_compacted
         if args_replaced:
             merged_adv["argsReplaced"] = True
         if result_replaced:
@@ -1316,6 +1410,17 @@ def _fold_records_onto_origin_base(
     result_replaced = bool(origin_base.get("resultReplaced"))
     args_incomplete = bool(origin_base.get("argsIncomplete"))
     result_incomplete = bool(origin_base.get("resultIncomplete"))
+    args_compacted = (
+        bool(origin_base["argsCompacted"])
+        if "argsCompacted" in origin_base and origin_base["argsCompacted"] is not None
+        else isinstance(origin_base.get("compactedThrough"), dict)
+    )
+    result_compacted = (
+        bool(origin_base["resultCompacted"])
+        if "resultCompacted" in origin_base
+        and origin_base["resultCompacted"] is not None
+        else isinstance(origin_base.get("compactedThrough"), dict)
+    )
     for rec in records:
         rec_name = str(rec.get("name") or "")
         if (not name or name == "tool") and rec_name:
@@ -1326,27 +1431,51 @@ def _fold_records_onto_origin_base(
             args = rec_args
             args_replaced = True
             args_incomplete = bool(rec.get("argsIncomplete"))
+            if update_compacted_through:
+                args_compacted = True
         elif rec_args_mode == "append":
             args = _append_tool_args_preview(args, rec_args, args_incomplete)
             if rec.get("argsIncomplete"):
                 args_incomplete = True
-        elif not args_replaced and not args_incomplete and not _has_nonempty_tool_args(args):
-            if _has_nonempty_tool_args(rec_args):
-                args = rec_args
-            elif not args and rec_args:
-                args = rec_args
+            if update_compacted_through:
+                args_compacted = True
+        else:
+            if rec.get("argsIncomplete"):
+                args_incomplete = True
+                if update_compacted_through:
+                    args_compacted = True
+            if not args_replaced and not args_incomplete and not _has_nonempty_tool_args(args):
+                if _has_nonempty_tool_args(rec_args):
+                    args = rec_args
+                    if update_compacted_through:
+                        args_compacted = True
+                elif not args and rec_args:
+                    args = rec_args
+                    if update_compacted_through:
+                        args_compacted = True
         rec_result_mode = str(rec.get("resultMode") or "none")
         rec_result = str(rec.get("result") or "")
         if rec_result_mode == "replace":
             result = rec_result
             result_replaced = True
             result_incomplete = bool(rec.get("resultIncomplete"))
+            if update_compacted_through:
+                result_compacted = True
         elif rec_result_mode == "append":
             result = _append_tool_result_preview(result, rec_result, result_incomplete)
             if rec.get("resultIncomplete"):
                 result_incomplete = True
-        elif not result_replaced and not result_incomplete and rec_result:
-            result = rec_result
+            if update_compacted_through:
+                result_compacted = True
+        else:
+            if rec.get("resultIncomplete"):
+                result_incomplete = True
+                if update_compacted_through:
+                    result_compacted = True
+            if not result_replaced and not result_incomplete and rec_result:
+                result = rec_result
+                if update_compacted_through:
+                    result_compacted = True
         rec_status = str(rec.get("status") or "unknown")
         if _TOOL_STATUS_RANK.get(rec_status, 0) >= _TOOL_STATUS_RANK.get(status, 0):
             status = rec_status
@@ -1397,6 +1526,9 @@ def _fold_records_onto_origin_base(
         folded["compactedIds"] = merged_ids
     if merged_overflow:
         folded["compactedIdsOverflow"] = True
+    if "compactedThrough" in folded:
+        folded["argsCompacted"] = args_compacted
+        folded["resultCompacted"] = result_compacted
     if args_replaced:
         folded["argsReplaced"] = True
     if result_replaced:

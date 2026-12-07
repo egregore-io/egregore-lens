@@ -5416,5 +5416,227 @@ describe("T-937 fast Stop turnActive settlement", () => {
     expect(originWithLateC2.tool?.result).toBe(
       "[earlier output incomplete — reload full history]\n|c4|c5|c6|c7",
     );
+
+    // R11 Control 1 (upd_11c0bc91): Equal bytes with different compacted IDs must NOT be treated
+    // as equal provenance. Independently compact O + append C1='x' and O + append C2='x' at small
+    // cap (for both result and args), test both orders, and verify exact later-replace recovery.
+    const baseEqOrigin: NexusStreamRow = {
+      ...oldOrigin,
+      tool: {
+        ...oldOrigin.tool!,
+        args: "O",
+        result: "R",
+      },
+    };
+    const eqResA = mergeToolOccurrenceRows(
+      mergeToolOccurrenceRows(
+        baseEqOrigin,
+        makeCont(1, { argsMode: "none", args: "", resultMode: "append", result: "x" }),
+        1,
+      ),
+      makeCont(3, { argsMode: "none", args: "", resultMode: "none", result: "" }),
+      1,
+    );
+    const eqResB = mergeToolOccurrenceRows(
+      mergeToolOccurrenceRows(
+        baseEqOrigin,
+        makeCont(2, { argsMode: "none", args: "", resultMode: "append", result: "x" }),
+        1,
+      ),
+      makeCont(4, { argsMode: "none", args: "", resultMode: "none", result: "" }),
+      1,
+    );
+    expect(eqResA.originBase?.result).toBe("Rx");
+    expect(eqResB.originBase?.result).toBe("Rx");
+    expect(eqResA.originBase?.compactedIds).toEqual([`${occA}:cont:boot-A:1`]);
+    expect(eqResB.originBase?.compactedIds).toEqual([`${occA}:cont:boot-A:2`]);
+    for (const mergedEqRes of [
+      mergeToolOccurrenceRows(eqResA, eqResB, 1),
+      mergeToolOccurrenceRows(eqResB, eqResA, 1),
+    ]) {
+      expect(mergedEqRes.previewIncomplete).toBe(true);
+      expect(mergedEqRes.originBase?.resultIncomplete).toBe(true);
+      expect(mergedEqRes.originBase?.argsIncomplete).toBeUndefined();
+      expect(mergedEqRes.tool?.result).toBe(
+        "[earlier output incomplete — reload full history]",
+      );
+      expect(mergedEqRes.tool?.args).toBe("O");
+      const recovered = mergeToolOccurrenceRows(
+        mergedEqRes,
+        makeCont(5, { argsMode: "none", args: "", resultMode: "replace", result: "Rxx" }),
+        1,
+      );
+      expect(recovered.previewIncomplete).toBeUndefined();
+      expect(recovered.tool?.result).toBe("Rxx");
+      expect(recovered.tool?.args).toBe("O");
+    }
+
+    const eqArgsA = mergeToolOccurrenceRows(
+      mergeToolOccurrenceRows(
+        baseEqOrigin,
+        makeCont(1, { argsMode: "append", args: "x", resultMode: "none", result: "" }),
+        1,
+      ),
+      makeCont(3, { argsMode: "none", args: "", resultMode: "none", result: "" }),
+      1,
+    );
+    const eqArgsB = mergeToolOccurrenceRows(
+      mergeToolOccurrenceRows(
+        baseEqOrigin,
+        makeCont(2, { argsMode: "append", args: "x", resultMode: "none", result: "" }),
+        1,
+      ),
+      makeCont(4, { argsMode: "none", args: "", resultMode: "none", result: "" }),
+      1,
+    );
+    expect(eqArgsA.originBase?.args).toBe("Ox");
+    expect(eqArgsB.originBase?.args).toBe("Ox");
+    for (const mergedEqArgs of [
+      mergeToolOccurrenceRows(eqArgsA, eqArgsB, 1),
+      mergeToolOccurrenceRows(eqArgsB, eqArgsA, 1),
+    ]) {
+      expect(mergedEqArgs.previewIncomplete).toBe(true);
+      expect(mergedEqArgs.originBase?.argsIncomplete).toBe(true);
+      expect(mergedEqArgs.originBase?.resultIncomplete).toBeUndefined();
+      expect(mergedEqArgs.tool?.args).toBe(
+        "[earlier output incomplete — reload full history]",
+      );
+      expect(mergedEqArgs.tool?.result).toBe("R");
+      const recovered = mergeToolOccurrenceRows(
+        mergedEqArgs,
+        makeCont(5, { argsMode: "replace", args: "Oxx", resultMode: "none", result: "" }),
+        1,
+      );
+      expect(recovered.previewIncomplete).toBeUndefined();
+      expect(recovered.tool?.args).toBe("Oxx");
+      expect(recovered.tool?.result).toBe("R");
+    }
+
+    // R11 Control 2 (upd_1154f0f8): Incomplete [C1, C3] (marked resultIncomplete by late C2,
+    // args clean) merged with clean [C1, C4] ({C1, C3, C4}, never saw C2) must preserve
+    // resultIncomplete in BOTH operand orders (and across seed/prependPage), while keeping
+    // clean args intact, until exact later replace clears result.
+    let cleanC1ToC4 = makeCont(1);
+    for (const seq of [3, 4, 5, 6, 7]) {
+      cleanC1ToC4 = mergeToolOccurrenceRows(cleanC1ToC4, makeCont(seq), 4);
+    }
+    expect(cleanC1ToC4.previewIncomplete).toBeUndefined();
+    expect(cleanC1ToC4.continuationRecords?.[0]?.compactedIds).toEqual([
+      `${occA}:cont:boot-A:1`,
+      `${occA}:cont:boot-A:3`,
+      `${occA}:cont:boot-A:4`,
+    ]);
+    for (const mergedContSubset of [
+      mergeToolOccurrenceRows(withLateMissingC2, cleanC1ToC4, 4),
+      mergeToolOccurrenceRows(cleanC1ToC4, withLateMissingC2, 4),
+    ]) {
+      expect(mergedContSubset.previewIncomplete).toBe(true);
+      expect(mergedContSubset.continuationRecords?.[0]?.resultIncomplete).toBe(true);
+      expect(mergedContSubset.continuationRecords?.[0]?.argsIncomplete).toBeUndefined();
+      expect(mergedContSubset.tool?.result).toBe(
+        "[earlier output incomplete — reload full history]\n|c5|c6|c7",
+      );
+      expect(mergedContSubset.tool?.args).toBe(
+        ',"k1":1,"k3":3,"k4":4,"k5":5,"k6":6,"k7":7',
+      );
+      const cleared = mergeToolOccurrenceRows(
+        mergedContSubset,
+        makeCont(8, {
+          argsMode: "none",
+          args: "",
+          resultMode: "replace",
+          result: "exact-c8-result",
+        }),
+        4,
+      );
+      expect(cleared.previewIncomplete).toBeUndefined();
+      expect(cleared.tool?.result).toBe("exact-c8-result");
+      expect(cleared.tool?.args).toBe(
+        ',"k1":1,"k3":3,"k4":4,"k5":5,"k6":6,"k7":7',
+      );
+    }
+
+    // Compacted origin [C1, C3, C4] (clean, never saw C2) merging with incomplete [C1, C3]
+    // must NOT swallow resultIncomplete in either order, and keeps clean args intact.
+    let cleanOriginC1ToC4 = oldOrigin;
+    for (const seq of [1, 3, 4, 5, 6, 7, 8]) {
+      cleanOriginC1ToC4 = mergeToolOccurrenceRows(cleanOriginC1ToC4, makeCont(seq), 4);
+    }
+    expect(cleanOriginC1ToC4.previewIncomplete).toBeUndefined();
+    expect(cleanOriginC1ToC4.originBase?.compactedIds).toEqual([
+      `${occA}:cont:boot-A:1`,
+      `${occA}:cont:boot-A:3`,
+      `${occA}:cont:boot-A:4`,
+    ]);
+    for (const mergedOriginSubset of [
+      mergeToolOccurrenceRows(cleanOriginC1ToC4, withLateMissingC2, 4),
+      mergeToolOccurrenceRows(withLateMissingC2, cleanOriginC1ToC4, 4),
+    ]) {
+      expect(mergedOriginSubset.previewIncomplete).toBe(true);
+      expect(mergedOriginSubset.originBase?.resultIncomplete).toBe(true);
+      expect(mergedOriginSubset.originBase?.argsIncomplete).toBeUndefined();
+      expect(mergedOriginSubset.tool?.result).toBe(
+        "[earlier output incomplete — reload full history]\n|c5|c6|c7|c8",
+      );
+      expect(mergedOriginSubset.tool?.args).toBe(
+        '{"old":"keep-away"},"k1":1,"k3":3,"k4":4,"k5":5,"k6":6,"k7":7,"k8":8',
+      );
+      const cleared = mergeToolOccurrenceRows(
+        mergedOriginSubset,
+        makeCont(9, {
+          argsMode: "none",
+          args: "",
+          resultMode: "replace",
+          result: "exact-c9-result",
+        }),
+        4,
+      );
+      expect(cleared.previewIncomplete).toBeUndefined();
+      expect(cleared.tool?.result).toBe("exact-c9-result");
+      expect(cleared.tool?.args).toBe(
+        '{"old":"keep-away"},"k1":1,"k3":3,"k4":4,"k5":5,"k6":6,"k7":7,"k8":8',
+      );
+    }
+
+    // Store seed() + prependPage() merges the same compacted summaries without dropping
+    // the incomplete flag in either order (both continuation-only and origin-backed).
+    const pageMeta = {
+      hasBefore: true,
+      beforeCursor: { rowId: occA, seq: 1 },
+      afterCursor: { rowId: occA, seq: 10 },
+      headRootId: "root",
+      headRevision: 1,
+    };
+    for (const [firstRow, secondRow, expectedResult] of [
+      [
+        withLateMissingC2,
+        cleanC1ToC4,
+        "[earlier output incomplete — reload full history]\n|c5|c6|c7",
+      ],
+      [
+        cleanC1ToC4,
+        withLateMissingC2,
+        "[earlier output incomplete — reload full history]\n|c5|c6|c7",
+      ],
+      [
+        cleanOriginC1ToC4,
+        withLateMissingC2,
+        "[earlier output incomplete — reload full history]\n|c5|c6|c7|c8",
+      ],
+      [
+        withLateMissingC2,
+        cleanOriginC1ToC4,
+        "[earlier output incomplete — reload full history]\n|c5|c6|c7|c8",
+      ],
+    ] as const) {
+      const store = new NexusSessionStreamStore();
+      store.seed("codex-r11", [firstRow], false, store.getSnapshot("codex-r11").revision, pageMeta);
+      store.setHistoryLoading("codex-r11", true);
+      store.prependPage("codex-r11", [secondRow], { ...pageMeta, hasBefore: false });
+      const rows = Array.from(store.getSnapshot("codex-r11").rows.values());
+      expect(rows).toHaveLength(1);
+      expect(rows[0].previewIncomplete).toBe(true);
+      expect(rows[0].tool?.result).toBe(expectedResult);
+    }
   });
 });

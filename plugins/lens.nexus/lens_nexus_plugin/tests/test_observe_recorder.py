@@ -2915,3 +2915,189 @@ def test_same_turn_carried_a_and_fresh_b_with_reused_tool_call_id_pair_strictly_
         origin_with_late_c2["tool"]["result"]
         == "[earlier output incomplete — reload full history]\n|c04|c05|c06|c07"
     )
+
+    # R11 Control 1 (upd_11c0bc91): Equal bytes with different compacted IDs must NOT be
+    # treated as equal provenance. Independently compact O + append C1='x' and O + append C2='x'
+    # at small cap (both result and args), test both orders, and preserve exact later-replace recovery.
+    eq_origin = {
+        **cap_origin,
+        "tool": {**cap_origin["tool"], "args": "O", "result": "R"},
+    }
+    eq_res_a = _merge_projected_tool_rows(
+        _merge_projected_tool_rows(
+            eq_origin,
+            _make_cap_cont(1, total=5, args_mode="none", args="", result_mode="append", result="x"),
+            max_records=1,
+        ),
+        _make_cap_cont(3, total=5, args_mode="none", args="", result_mode="none", result=""),
+        max_records=1,
+    )
+    eq_res_b = _merge_projected_tool_rows(
+        _merge_projected_tool_rows(
+            eq_origin,
+            _make_cap_cont(2, total=5, args_mode="none", args="", result_mode="append", result="x"),
+            max_records=1,
+        ),
+        _make_cap_cont(4, total=5, args_mode="none", args="", result_mode="none", result=""),
+        max_records=1,
+    )
+    assert eq_res_a["originBase"]["result"] == "Rx"
+    assert eq_res_b["originBase"]["result"] == "Rx"
+    assert eq_res_a["originBase"]["compactedIds"] == [f"{occ_a}:cont:boot-A:1"]
+    assert eq_res_b["originBase"]["compactedIds"] == [f"{occ_a}:cont:boot-A:2"]
+    for merged_eq_res in (
+        _merge_projected_tool_rows(eq_res_a, eq_res_b, max_records=1),
+        _merge_projected_tool_rows(eq_res_b, eq_res_a, max_records=1),
+    ):
+        assert merged_eq_res.get("previewIncomplete") is True
+        assert merged_eq_res["originBase"].get("resultIncomplete") is True
+        assert not merged_eq_res["originBase"].get("argsIncomplete")
+        assert (
+            merged_eq_res["tool"]["result"]
+            == "[earlier output incomplete — reload full history]"
+        )
+        assert merged_eq_res["tool"]["args"] == "O"
+        recovered = _merge_projected_tool_rows(
+            merged_eq_res,
+            _make_cap_cont(5, total=5, args_mode="none", args="", result_mode="replace", result="Rxx"),
+            max_records=1,
+        )
+        assert "previewIncomplete" not in recovered
+        assert recovered["tool"]["result"] == "Rxx"
+        assert recovered["tool"]["args"] == "O"
+
+    eq_args_a = _merge_projected_tool_rows(
+        _merge_projected_tool_rows(
+            eq_origin,
+            _make_cap_cont(1, total=5, args_mode="append", args="x", result_mode="none", result=""),
+            max_records=1,
+        ),
+        _make_cap_cont(3, total=5, args_mode="none", args="", result_mode="none", result=""),
+        max_records=1,
+    )
+    eq_args_b = _merge_projected_tool_rows(
+        _merge_projected_tool_rows(
+            eq_origin,
+            _make_cap_cont(2, total=5, args_mode="append", args="x", result_mode="none", result=""),
+            max_records=1,
+        ),
+        _make_cap_cont(4, total=5, args_mode="none", args="", result_mode="none", result=""),
+        max_records=1,
+    )
+    assert eq_args_a["originBase"]["args"] == "Ox"
+    assert eq_args_b["originBase"]["args"] == "Ox"
+    for merged_eq_args in (
+        _merge_projected_tool_rows(eq_args_a, eq_args_b, max_records=1),
+        _merge_projected_tool_rows(eq_args_b, eq_args_a, max_records=1),
+    ):
+        assert merged_eq_args.get("previewIncomplete") is True
+        assert merged_eq_args["originBase"].get("argsIncomplete") is True
+        assert not merged_eq_args["originBase"].get("resultIncomplete")
+        assert (
+            merged_eq_args["tool"]["args"]
+            == "[earlier output incomplete — reload full history]"
+        )
+        assert merged_eq_args["tool"]["result"] == "R"
+        recovered = _merge_projected_tool_rows(
+            merged_eq_args,
+            _make_cap_cont(5, total=5, args_mode="replace", args="Oxx", result_mode="none", result=""),
+            max_records=1,
+        )
+        assert "previewIncomplete" not in recovered
+        assert recovered["tool"]["args"] == "Oxx"
+        assert recovered["tool"]["result"] == "R"
+
+    # R11 Control 2 (upd_1154f0f8): Incomplete [C1, C3] (resultIncomplete from late C2,
+    # args clean) merged with clean [C1, C4] ({C1, C3, C4}, never saw C2) must preserve
+    # resultIncomplete in BOTH operand orders and keep clean args intact until exact replace.
+    clean_c1_c4 = _make_cap_cont(1, total=9)
+    for seq in (3, 4, 5, 6, 7):
+        clean_c1_c4 = _merge_projected_tool_rows(
+            clean_c1_c4, _make_cap_cont(seq, total=9), max_records=4
+        )
+    assert "previewIncomplete" not in clean_c1_c4
+    assert clean_c1_c4["continuationRecords"][0]["compactedIds"] == [
+        f"{occ_a}:cont:boot-A:1",
+        f"{occ_a}:cont:boot-A:3",
+        f"{occ_a}:cont:boot-A:4",
+    ]
+    for merged_cont_subset in (
+        _merge_projected_tool_rows(with_late_c2, clean_c1_c4, max_records=4),
+        _merge_projected_tool_rows(clean_c1_c4, with_late_c2, max_records=4),
+    ):
+        assert merged_cont_subset.get("previewIncomplete") is True
+        assert merged_cont_subset["continuationRecords"][0].get("resultIncomplete") is True
+        assert not merged_cont_subset["continuationRecords"][0].get("argsIncomplete")
+        assert (
+            merged_cont_subset["tool"]["result"]
+            == "[earlier output incomplete — reload full history]\n|c05|c06|c07"
+        )
+        assert (
+            merged_cont_subset["tool"]["args"]
+            == ',"c01":1,"c03":3,"c04":4,"c05":5,"c06":6,"c07":7'
+        )
+        cleared = _merge_projected_tool_rows(
+            merged_cont_subset,
+            _make_cap_cont(
+                8,
+                total=9,
+                args_mode="none",
+                args="",
+                result_mode="replace",
+                result="exact-c08-result",
+            ),
+            max_records=4,
+        )
+        assert "previewIncomplete" not in cleared
+        assert cleared["tool"]["result"] == "exact-c08-result"
+        assert (
+            cleared["tool"]["args"]
+            == ',"c01":1,"c03":3,"c04":4,"c05":5,"c06":6,"c07":7'
+        )
+
+    # Compacted origin [C1, C3, C4] (clean, never saw C2) merging with incomplete [C1, C3]
+    # must NOT swallow resultIncomplete in either order, and keeps clean args intact.
+    clean_origin_c1_c4 = cap_origin
+    for seq in (1, 3, 4, 5, 6, 7, 8):
+        clean_origin_c1_c4 = _merge_projected_tool_rows(
+            clean_origin_c1_c4, _make_cap_cont(seq, total=9), max_records=4
+        )
+    assert "previewIncomplete" not in clean_origin_c1_c4
+    assert clean_origin_c1_c4["originBase"]["compactedIds"] == [
+        f"{occ_a}:cont:boot-A:1",
+        f"{occ_a}:cont:boot-A:3",
+        f"{occ_a}:cont:boot-A:4",
+    ]
+    for merged_origin_subset in (
+        _merge_projected_tool_rows(clean_origin_c1_c4, with_late_c2, max_records=4),
+        _merge_projected_tool_rows(with_late_c2, clean_origin_c1_c4, max_records=4),
+    ):
+        assert merged_origin_subset.get("previewIncomplete") is True
+        assert merged_origin_subset["originBase"].get("resultIncomplete") is True
+        assert not merged_origin_subset["originBase"].get("argsIncomplete")
+        assert (
+            merged_origin_subset["tool"]["result"]
+            == "[earlier output incomplete — reload full history]\n|c05|c06|c07|c08"
+        )
+        assert (
+            merged_origin_subset["tool"]["args"]
+            == '{"orig":true},"c01":1,"c03":3,"c04":4,"c05":5,"c06":6,"c07":7,"c08":8'
+        )
+        cleared = _merge_projected_tool_rows(
+            merged_origin_subset,
+            _make_cap_cont(
+                9,
+                total=9,
+                args_mode="none",
+                args="",
+                result_mode="replace",
+                result="exact-c09-result",
+            ),
+            max_records=4,
+        )
+        assert "previewIncomplete" not in cleared
+        assert cleared["tool"]["result"] == "exact-c09-result"
+        assert (
+            cleared["tool"]["args"]
+            == '{"orig":true},"c01":1,"c03":3,"c04":4,"c05":5,"c06":6,"c07":7,"c08":8'
+        )

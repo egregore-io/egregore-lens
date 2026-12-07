@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import time
 import uuid
 from typing import TYPE_CHECKING, Any
@@ -18,6 +19,7 @@ from lens.domains.comments.file_ownership import (
     require_file_owner_envelope,
 )
 from lens.domains.comments.file_threads import project_for_path
+from lens.domains.comments.review_batch import review_document_kind
 from lens.domains.comments.lens_thread import (
     FILE_LOCATION_FIELDS,
     FILE_SOURCE,
@@ -211,6 +213,105 @@ def _recipient_previously_accepted_on_thread(
     return row is not None
 
 
+_MENTION_PREFIX = r"(?:^|[\s(\[{<\"'`])"
+_MENTION_END = r"(?![A-Za-z0-9_@-]|\.+[A-Za-z0-9_@-])"
+
+
+def _body_mentions_label(body: str, label: str) -> bool:
+    """True only when the saved note body contains an exact boundary-safe @mention for label."""
+    if not body or "@" not in body or not label:
+        return False
+    return re.search(
+        rf"{_MENTION_PREFIX}@{re.escape(label)}{_MENTION_END}",
+        body,
+        re.IGNORECASE,
+    ) is not None
+
+
+def _direct_review_admission(
+    conn: Any, entry_id: str, endpoint: CommentFileOwnerEndpoint, raw_label: str,
+) -> tuple[CommentAdmissionArgs, tuple[str, str, str, str]]:
+    """Admit a standalone PDF/HTML review mark for an explicitly @mentioned agent
+    without requiring a pre-assigned ``file_owners`` record (T-1035 / TH-394)."""
+    entry_id = entity_id(entry_id, "comment id")
+    row = conn.execute(
+        "SELECT thread_id, body, author_type, source, kind FROM comment_entries WHERE id = ?",
+        (entry_id,),
+    ).fetchone()
+    if row is None:
+        raise RuntimeError(f"comment not found: {entry_id}")
+    thread_id, entry_body, author_type, entry_source, entry_kind = row
+    if author_type != "user" or entry_source != "local_user" or entry_kind not in ("note", "ask"):
+        raise RuntimeError("Direct review delivery is only for a saved local review comment.")
+    thread = threads._require_thread(conn, str(thread_id))
+    if thread.project_id is not None or thread.subject_kind != "file_mark":
+        raise RuntimeError("Direct review delivery is only for a standalone reviewed document.")
+    path = absolute_path(thread.subject.get("path"))
+    if path != thread.subject_key or review_document_kind(path) is None or project_for_path(conn, path) is not None:
+        raise RuntimeError("Direct review delivery is only for a standalone PDF or HTML document.")
+    if thread.state != "open":
+        raise RuntimeError(f"comment thread is closed: {thread.id}")
+    visible_mark = conn.execute(
+        "SELECT 1 FROM review_marks WHERE thread_id = ? AND path = ? AND hidden = 0",
+        (thread.id, path),
+    ).fetchone()
+    if visible_mark is None:
+        raise RuntimeError("Direct review delivery requires an active review mark on this document.")
+
+    recipient = file_owner_identity(endpoint)
+    admitted = conn.execute(
+        "SELECT 1 FROM comment_entry_admissions WHERE entry_id = ?", (entry_id,)
+    ).fetchone()
+    if admitted is not None:
+        saved = conn.execute(
+            "SELECT thread_recipient_id, label, project_id, kind, source, target_id"
+            " FROM comment_entry_recipients WHERE entry_id = ? LIMIT 2",
+            (entry_id,),
+        ).fetchall()
+        if (
+            len(saved) != 1 or saved[0][0] is None or saved[0][1] is None
+            or tuple(saved[0][2:]) != recipient
+        ):
+            raise threads.CommentAdmissionRefused(
+                "frozen", "comment already admitted; its recipient snapshot is frozen"
+            )
+        row_id, label = saved[0][:2]
+    else:
+        label = single_line_text(raw_label, "recipient label", max_len=120, required=True)
+        if not _body_mentions_label(str(entry_body or ""), label):
+            raise RuntimeError(
+                "Direct review delivery requires an explicit @mention in the saved comment matching the recipient."
+            )
+        existing = conn.execute(
+            """
+            SELECT id FROM comment_thread_recipients
+            WHERE thread_id = ? AND project_id = ? AND kind = ? AND source = ? AND target_id = ?
+              AND removed_at IS NULL
+            """,
+            (thread.id, *recipient),
+        ).fetchone()
+        if existing is not None:
+            row_id = existing[0]
+        else:
+            (count,) = conn.execute(
+                "SELECT COUNT(*) FROM comment_thread_recipients WHERE thread_id = ? AND project_id = ''",
+                (thread.id,),
+            ).fetchone()
+            if int(count) >= threads._RECIPIENT_ROWS_MAX:
+                raise RuntimeError("This thread has too many historical recipients; start a new thread.")
+            row_id = uuid.uuid4().hex
+            conn.execute(
+                "INSERT INTO comment_thread_recipients"
+                " (id, thread_id, project_id, kind, source, target_id, added_at, removed_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, NULL)",
+                (row_id, thread.id, *recipient, time.time()),
+            )
+    return CommentAdmissionArgs(
+        entry_id=entry_id,
+        recipients=[{"thread_recipient_id": row_id, "label": label, "agent_id": endpoint.agent_id}],
+    ), recipient
+
+
 def _entry_envelope(
     conn: Any,
     thread: CommentThread,
@@ -321,6 +422,11 @@ async def comment_entry_admit_impl(body: CommentEntryAdmitArgs, app_handle: "App
         if body.expected_file_owner_label is not None
         else None
     )
+    direct_endpoint = (
+        normalize_file_owner_endpoint(body.direct_recipient.endpoint)
+        if body.direct_recipient is not None
+        else None
+    )
     authority = host_admission_authority()
     with _comment_write() as conn:
         standalone = None
@@ -332,6 +438,12 @@ async def comment_entry_admit_impl(body: CommentEntryAdmitArgs, app_handle: "App
                 endpoint,
                 expected_owner=expected_owner,
                 expected_label=expected_label,
+            )
+        elif direct_endpoint is not None and body.direct_recipient is not None:
+            if not body.for_batch:
+                raise RuntimeError("Direct review delivery requires the marked-page batch path.")
+            args, standalone = _direct_review_admission(
+                conn, args.entry_id, direct_endpoint, body.direct_recipient.label,
             )
         elif body.direct_recipients:
             extra_direct, direct_identities = _prepare_direct_recipients(

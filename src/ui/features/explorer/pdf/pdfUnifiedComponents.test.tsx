@@ -224,13 +224,13 @@ describe("T-652 Slice 2 unified PDF components", () => {
     expect(onSend).toHaveBeenCalledWith("Make the heading clearer", TARGETS[1]);
   });
 
-  it("sends a non-project PDF mark to the file owner, not to a name typed in the note", async () => {
+  it("sends a PDF mark only when an agent is @mentioned (no Send-to checkbox or owner setup) with the @ hint", async () => {
     const stageRef = createRef<HTMLDivElement>();
     const scrollRef = createRef<HTMLDivElement>();
     const onCreateMark = vi.fn();
     const onSelectLinkId = vi.fn();
     const anchor = { page: 1, x: 0.2, y: 0.3, width: 0.25, height: 0.08 };
-    const card = (linkId: string) => (
+    render(
       <div ref={stageRef}>
         <div ref={scrollRef}><div data-pdf-page-number="1" /></div>
         <PdfMarkFloatingCard
@@ -247,7 +247,7 @@ describe("T-652 Slice 2 unified PDF components", () => {
           onRestore={vi.fn()}
           onClose={vi.fn()}
           targets={TARGETS}
-          selectedLinkId={linkId}
+          selectedLinkId=""
           onSelectLinkId={onSelectLinkId}
           fileOwnerMode
           onCreateMark={onCreateMark}
@@ -255,23 +255,27 @@ describe("T-652 Slice 2 unified PDF components", () => {
           onResolveMark={vi.fn()}
           onDeleteMark={vi.fn()}
         />
-      </div>
+      </div>,
     );
-    const { rerender } = render(card(""));
-    expect(screen.getByRole<HTMLSelectElement>("combobox", { name: "Agent recipient for new note" }).value).toBe("");
+    expect(screen.queryByRole("checkbox", { name: /Send to/i })).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "Agent recipient for new note" })).toBeNull();
+    expect(screen.getByText("To send to an agent, type @")).toBeTruthy();
+
     const editor = screen.getByRole("textbox", { name: "What should change, and how?" });
-    fireEvent.change(editor, { target: { value: "@trisha review this section" } });
-    expect(screen.queryByRole("button", { name: "Save & Send" })).toBeNull();
+    expect(editor.getAttribute("title")).toBe("To send to an agent, type @");
 
-    rerender(card("link-peeta"));
-    expect(screen.getByRole("button", { name: "Save & Send" })).toBeTruthy();
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save & Send" })));
-    expect(onCreateMark).toHaveBeenCalledWith(anchor, "@trisha review this section", TARGETS[1]);
-
+    // Plain note without @mention saves locally without sending.
     fireEvent.change(editor, { target: { value: "Local note only" } });
-    fireEvent.click(screen.getByRole("checkbox", { name: "Send to" }));
+    expect(screen.getByRole("button", { name: "Save note" })).toBeTruthy();
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save note" })));
     expect(onCreateMark).toHaveBeenLastCalledWith(anchor, "Local note only", null);
+
+    // Explicit @mention sends directly to that agent without any owner setup.
+    fireEvent.change(editor, { target: { value: "@trisha review this section" } });
+    expect(screen.getByText(/Will send to @trisha with screenshot/i)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Save & Send" })).toBeTruthy();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save & Send" })));
+    expect(onCreateMark).toHaveBeenLastCalledWith(anchor, "@trisha review this section", TARGETS[0]);
   });
 
   it("renders PdfHistoryDrawer with Unified Undo Stack, merged quick saves, pending AI count, and Restore", () => {
@@ -467,7 +471,7 @@ describe("T-652 Slice 2 unified PDF components", () => {
 
     const replyInput = screen.getByLabelText("Reply to comment thread") as HTMLInputElement;
     fireEvent.change(replyInput, { target: { value: "@trisha please verify" } });
-    expect(screen.getByText("Will send to @trisha")).toBeTruthy();
+    expect(screen.getByText("Will send to @trisha with screenshot")).toBeTruthy();
     expect(screen.getByText("Saves first")).toBeTruthy();
 
     fireEvent.submit(replyInput.closest("form")!);

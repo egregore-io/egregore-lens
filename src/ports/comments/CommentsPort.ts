@@ -224,6 +224,7 @@ export type CommentDeliveryBatchView = {
 export type CommentDeliveryBatchPrepareResultView = {
   batch: CommentDeliveryBatchView | null;
   replayed: boolean;
+  resumable?: boolean;
 };
 
 /**
@@ -607,6 +608,7 @@ export interface CommentsPort {
       expectedFileOwner?: CommentFileOwnerEndpoint;
       expectedFileOwnerLabel?: string;
       directRecipients?: readonly CommentDirectRecipientInput[];
+      directRecipient?: { endpoint: CommentFileOwnerEndpoint; label: string };
     },
   ): Promise<CommentAdmissionView>;
   /** Record the provider's answer for one admitted recipient. */

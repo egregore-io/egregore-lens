@@ -956,6 +956,7 @@ async def comment_batch_prepare_impl(
             raise RuntimeError("File-owner delivery is only for a standalone file.")
         # Verify every member snapshot exists and matches its (thread, entry, recipient).
         notes: list[ReviewBatchNote] = []
+        has_file_mark_member = False
         for snap_id, thread_id, entry_id in members:
             snap = conn.execute(
                 """
@@ -978,6 +979,8 @@ async def comment_batch_prepare_impl(
                 raise RuntimeError(f"comment recipient {snap_id} does not match batch recipient")
             if direct and (snap[6] is not None or snap[7] not in ("file", "file_mark") or snap[8] != path):
                 raise RuntimeError(f"comment recipient {snap_id} does not belong to this standalone file")
+            if snap[7] == "file_mark":
+                has_file_mark_member = True
             if review is not None:
                 if snap[7] != "file_mark" or snap[8] != path:
                     raise RuntimeError("A review batch can only contain admitted notes on this document.")
@@ -1029,7 +1032,18 @@ async def comment_batch_prepare_impl(
             return CommentDeliveryBatchPrepareResult(batch=existing, replayed=True)
 
         if body.replay_only:
-            return CommentDeliveryBatchPrepareResult(batch=None, replayed=False)
+            resumable = False
+            if review is not None and all(note.open for note in notes):
+                has_claim = conn.execute(
+                    f"SELECT 1 FROM comment_dispatch_claims WHERE entry_recipient_id IN ({marks}) LIMIT 1",
+                    snapshot_ids,
+                ).fetchone()
+                has_receipt = conn.execute(
+                    f"SELECT 1 FROM comment_entry_receipts WHERE entry_recipient_id IN ({marks}) LIMIT 1",
+                    snapshot_ids,
+                ).fetchone()
+                resumable = has_claim is None and has_receipt is None
+            return CommentDeliveryBatchPrepareResult(batch=None, replayed=False, resumable=resumable)
 
         # Compute deterministic bounded C35/Nexus idempotency key.
         idem_key = review_batch_key(snapshot_ids) if review is not None else compute_batch_idempotency_key(snapshot_ids)
@@ -1112,6 +1126,10 @@ async def comment_batch_prepare_impl(
             if len(message_body) > _BATCH_MESSAGE_MAX:
                 raise ValueError(f"Review batch exceeds the {_BATCH_MESSAGE_MAX:,}-character send limit.")
         elif direct:
+            if has_file_mark_member:
+                _, stored_owner = _read_stored_owner(conn, path)
+                if stored_owner is None or stored_owner.direct != endpoint:
+                    raise RuntimeError("Direct review delivery requires the marked-page batch path.")
             if len(snapshot_ids) == 1:
                 # A singleton and an individual dispatch share the same key.
                 _check_file_owner_singleton_message(conn, snapshot_ids[0], message_body)

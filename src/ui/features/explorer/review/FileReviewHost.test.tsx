@@ -5,6 +5,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
   act,
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -501,6 +502,202 @@ it("keeps an older HTML version visible but refuses the snapshot send", async ()
   expect(send.disabled).toBe(true);
   fireEvent.click(send);
   expect(fixture.review.sendEntry).not.toHaveBeenCalled();
+});
+
+it("T-1035 / TH-394: HTML @mention reply sends marked screenshot without owner setup; plain reply stays local", async () => {
+  const path = "/unowned.html";
+  const note1 = namedMark("mark-1", "entry-1", null, 1, "Initial local note");
+  const trisha = htmlOwner("a_trisha", "trisha");
+  const send = vi.fn<CommentDelivery["send"]>(async () => ({ status: "accepted", providerId: "lens.nexus", messageId: "m-html" }));
+  const delivery: CommentDelivery = { ...htmlDelivery([trisha]), send };
+  const replyEntry = { ...note1.entries[0], id: "entry-2", body: "@trisha make this blue", recipients: [] };
+  let currentFile = { ...doc(path), project_id: null, marks: [note1] };
+  fixture.review.open.mockImplementation(async () => currentFile);
+  let nextEntrySeq = 2;
+  fixture.port.appendComment.mockImplementation(async (_threadId: string, body: string) => {
+    const created = { ...replyEntry, id: `entry-${nextEntrySeq++}`, body };
+    currentFile = {
+      ...currentFile,
+      marks: [{
+        ...currentFile.marks[0],
+        entries: [...currentFile.marks[0].entries, created],
+      }],
+    };
+    return created;
+  });
+  fixture.review.sendEntry.mockImplementation(async (_path: string, threadId: string, _ver?: number, entryId?: string) => {
+    const m = currentFile.marks.find((x) => x.thread.id === threadId)!;
+    return entryId ? m.entries.find((e) => e.id === entryId)! : m.entries.at(-1)!;
+  });
+  fixture.port.admitForDelivery.mockResolvedValue({
+    recipients: [{ snapshotId: "snap-html-2", recipient: trisha.recipient, label: "trisha" }],
+  });
+  fixture.port.prepareDeliveryBatch.mockResolvedValue({
+    replayed: false,
+    batch: {
+      id: "batch-html-2",
+      state: "pending",
+      idempotencyKey: "lens-comment-review-batch:html-2",
+      messageBody: "HTML review comments\n\n1. @trisha make this blue\n\nAttachments:\n- Review snapshot: /lens/review-snapshots/a.png\n  thumbnail: /lens/review-snapshots/a.png",
+      members: [{ threadId: "mark-1", entryId: "entry-2", entryRecipientId: "snap-html-2" }],
+    },
+  });
+  const capture = vi.fn(async () => ({ sha256: "a".repeat(64) }));
+  vi.stubGlobal("lensElectron", { captureReviewSnapshot: capture });
+
+  // Standalone HTML with NO owner setup (target: null)!
+  const { container } = render(
+    <FileReviewHost
+      path={path}
+      kind="html"
+      projectRoot={null}
+      standaloneAgent={{ path, target: null, delivery, saving: false, selectOwner: vi.fn() }}
+    />,
+  );
+  await setHtmlViewport(container, "mark-1");
+
+  // Open note 1 card
+  fireEvent.click(screen.getByRole("button", { name: /Initial local note/ }));
+  const card = await screen.findByRole("dialog", { name: "Note 1" });
+  expect(within(card).getByText("To send to an agent, type @")).toBeTruthy();
+  const replyInput = within(card).getByRole("textbox", { name: "Reply" });
+  expect(replyInput.getAttribute("title")).toBe("To send to an agent, type @");
+
+  // 1) Plain reply without @mention saves locally with ZERO capture/send!
+  fireEvent.change(replyInput, { target: { value: "Keep as local note" } });
+  fireEvent.submit(replyInput.closest("form")!);
+  await waitFor(() => expect(fixture.port.appendComment).toHaveBeenCalledWith("mark-1", "Keep as local note"));
+  expect(capture).not.toHaveBeenCalled();
+  expect(fixture.port.prepareDeliveryBatch).not.toHaveBeenCalled();
+  expect(send).not.toHaveBeenCalled();
+
+  // 2) Reply with @trisha automatically captures & sends the marked HTML screenshot via directRecipient!
+  fireEvent.change(replyInput, { target: { value: "@trisha make this blue" } });
+  fireEvent.submit(replyInput.closest("form")!);
+  expect(await screen.findByText("Sent the marked HTML screenshot.")).toBeTruthy();
+  expect(capture).toHaveBeenCalledTimes(1);
+  expect(fixture.port.admitForDelivery).toHaveBeenCalledWith(
+    "entry-3",
+    [],
+    { directRecipient: { endpoint: trisha.direct, label: "trisha" }, forBatch: true },
+  );
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(send.mock.calls[0]![0]).toEqual(trisha);
+});
+
+it("T-1035 r2: HTML @mention reply binds its exact appended entry under a concurrent local note and retries after prepare failure without duplicating", async () => {
+  const path = "/unowned-r2.html";
+  const note1 = namedMark("mark-1", "entry-1", null, 1, "Initial local note");
+  const trisha = htmlOwner("a_trisha", "trisha");
+  const send = vi.fn<CommentDelivery["send"]>(async () => ({ status: "accepted", providerId: "lens.nexus", messageId: "m-html-r2" }));
+  const resolveFileOwnerRetry = vi.fn(() => trisha);
+  const delivery: CommentDelivery = { ...htmlDelivery([trisha]), send, resolveFileOwnerRetry };
+  const mentionedEntry = { ...note1.entries[0], id: "entry-mentioned", number: 2, body: "@trisha fix alignment", recipients: [] };
+  const concurrentEntry = { ...note1.entries[0], id: "entry-concurrent", number: 3, body: "Private concurrent local draft", recipients: [] };
+  let currentFile = { ...doc(path), project_id: null, marks: [note1] };
+  fixture.review.open.mockImplementation(async () => currentFile);
+  fixture.port.appendComment.mockImplementation(async () => {
+    // Simulate a concurrent local save arriving right after the mentioned reply!
+    currentFile = {
+      ...currentFile,
+      marks: [{
+        ...note1,
+        entries: [...note1.entries, mentionedEntry, concurrentEntry],
+      }],
+    };
+    return mentionedEntry;
+  });
+  fixture.review.sendEntry.mockImplementation(async (_p: string, threadId: string, _v?: number, entryId?: string) => {
+    const m = currentFile.marks.find((x) => x.thread.id === threadId)!;
+    return entryId ? m.entries.find((e) => e.id === entryId)! : m.entries.at(-1)!;
+  });
+  fixture.port.admitForDelivery.mockImplementation(async (entryId: string) => {
+    // Freeze the admitted recipient onto the exact entry in currentFile so Retry appears after prepare failure.
+    currentFile = {
+      ...currentFile,
+      marks: [{
+        ...currentFile.marks[0],
+        entries: currentFile.marks[0].entries.map((e) =>
+          e.id === entryId
+            ? {
+                ...e,
+                recipients: [{
+                  id: "snap-mentioned",
+                  thread_recipient_id: null,
+                  link_id: null,
+                  recipient: {
+                    project_id: trisha.recipient.projectId,
+                    kind: trisha.recipient.kind,
+                    source: trisha.recipient.source,
+                    target_id: trisha.recipient.targetId,
+                  },
+                  agent_id: null,
+                  session_id: null,
+                  admitted_at: Date.now(),
+                  delivery: null,
+                }],
+              }
+            : e,
+        ),
+      }],
+    };
+    return { recipients: [{ snapshotId: "snap-mentioned", recipient: trisha.recipient, label: "trisha" }] };
+  });
+  // First prepare fails after admission froze the recipient; Retry probes replayOnly (resumable: true) and then succeeds!
+  const resumedBatch = {
+    id: "batch-html-resumed",
+    state: "pending",
+    idempotencyKey: "lens-comment-review-batch:html-resumed",
+    messageBody: "HTML review comments\n\n1. @trisha fix alignment\n\nAttachments:\n- Review snapshot: /lens/review-snapshots/a.png\n  thumbnail: /lens/review-snapshots/a.png",
+    members: [{ threadId: "mark-1", entryId: "entry-mentioned", entryRecipientId: "snap-mentioned" }],
+  };
+  fixture.port.prepareDeliveryBatch
+    .mockRejectedValueOnce(new Error("Transient prepare failure"))
+    .mockResolvedValueOnce({ batch: null, replayed: false, resumable: true })
+    .mockResolvedValueOnce({ batch: resumedBatch, replayed: false });
+  const capture = vi.fn(async () => ({ sha256: "a".repeat(64) }));
+  vi.stubGlobal("lensElectron", { captureReviewSnapshot: capture });
+
+  const { container } = render(
+    <FileReviewHost
+      path={path}
+      kind="html"
+      projectRoot={null}
+      standaloneAgent={{ path, target: null, delivery, saving: false, selectOwner: vi.fn() }}
+    />,
+  );
+  await setHtmlViewport(container, "mark-1");
+
+  fireEvent.click(screen.getByRole("button", { name: /Initial local note/ }));
+  const card = await screen.findByRole("dialog", { name: "Note 1" });
+  const replyInput = within(card).getByRole("textbox", { name: "Reply" });
+  fireEvent.change(replyInput, { target: { value: "@trisha fix alignment" } });
+  fireEvent.submit(replyInput.closest("form")!);
+
+  // 1) Even with concurrentEntry as the latest note on the thread, exact entry-mentioned was queried & admitted.
+  expect(await screen.findByText("Transient prepare failure")).toBeTruthy();
+  expect(fixture.review.sendEntry).toHaveBeenCalledWith(path, "mark-1", 1, "entry-mentioned");
+  expect(fixture.port.admitForDelivery).toHaveBeenCalledWith(
+    "entry-mentioned",
+    [],
+    { directRecipient: { endpoint: trisha.direct, label: "trisha" }, forBatch: true },
+  );
+  expect(send).not.toHaveBeenCalled();
+
+  // 2) Retry button appears and resumes the EXACT entry-mentioned + trisha without duplicating appendComment or re-admitting!
+  const retryButton = await screen.findByRole("button", { name: /Retry saved send to trisha/i });
+  fireEvent.click(retryButton);
+  expect(await screen.findByText(/Sent the marked HTML screenshot\./)).toBeTruthy();
+  expect(fixture.port.appendComment).toHaveBeenCalledTimes(1);
+  expect(fixture.port.admitForDelivery).toHaveBeenCalledTimes(1);
+  expect(fixture.port.prepareDeliveryBatch).toHaveBeenLastCalledWith(expect.objectContaining({
+    path,
+    recipient: trisha.recipient,
+    reviewSnapshot: { sha256: "a".repeat(64) },
+    members: [{ entryRecipientId: "snap-mentioned", threadId: "mark-1", entryId: "entry-mentioned" }],
+  }));
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(send.mock.calls[0]![0]).toEqual(trisha);
 });
 
 it("sends an external image's stored-project and standalone notes under separate, accurate labels", async () => {

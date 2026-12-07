@@ -515,9 +515,19 @@ class CommentDirectRecipient(BaseModel):
     label: str
 
 
+class CommentDirectReviewRecipient(BaseModel):
+    """Explicit standalone PDF/HTML review ``@mention`` recipient (no stored file owner needed)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    endpoint: CommentFileOwnerEndpoint
+    label: str
+
+
 class CommentEntryAdmitArgs(BaseModel):
     """``comments.entry_admit``: admit a saved local comment for delivery to
-    1 to 32 explicit thread/direct recipients or one standalone file's stored owner.
+    1 to 32 explicit thread/direct recipients, one standalone file's stored owner,
+    or one explicitly ``@mentioned`` standalone PDF/HTML review recipient.
     The caller supplies no authority, evidence or mention fields."""
 
     model_config = ConfigDict(extra="forbid")
@@ -530,6 +540,7 @@ class CommentEntryAdmitArgs(BaseModel):
     #: Required whenever ``file_owner`` differs from the currently stored owner.
     expected_file_owner: CommentFileOwnerEndpoint | None = Field(default=None, exclude=True)
     expected_file_owner_label: str | None = Field(default=None, exclude=True)
+    direct_recipient: CommentDirectReviewRecipient | None = Field(default=None, exclude=True)
     #: Optional precondition for a NEW admission (a frozen admission's replay
     #: ignores it): the membership the send was decided on. A precondition,
     #: not part of the admission request: never dumped.
@@ -543,9 +554,15 @@ class CommentEntryAdmitArgs(BaseModel):
 
     @model_validator(mode="after")
     def _one_audience(self) -> CommentEntryAdmitArgs:
-        if self.file_owner is None:
-            if self.expected_file_owner is not None or self.expected_file_owner_label is not None:
-                raise ValueError("expected_file_owner is only valid for file-owner admission")
+        if self.file_owner is not None and self.direct_recipient is not None:
+            raise ValueError("comment admission cannot combine file_owner and direct_recipient")
+        if self.direct_recipient is not None and not self.for_batch:
+            raise ValueError("direct review admission requires for_batch=True")
+        if self.file_owner is None and (
+            self.expected_file_owner is not None or self.expected_file_owner_label is not None
+        ):
+            raise ValueError("expected_file_owner is only valid for file-owner admission")
+        if self.file_owner is None and self.direct_recipient is None:
             total = len(self.recipients) + len(self.direct_recipients)
             if total < 1:
                 raise ValueError("comment admission needs at least one recipient")
@@ -557,7 +574,11 @@ class CommentEntryAdmitArgs(BaseModel):
             or self.expected_membership is not None
             or self.expected_links is not None
         ):
-            raise ValueError("file-owner admission cannot include project recipients or link proofs")
+            raise ValueError(
+                "file-owner admission cannot include project recipients or link proofs"
+                if self.file_owner is not None
+                else "direct file admission cannot include project recipients or link proofs"
+            )
         return self
 
 
@@ -837,6 +858,10 @@ class CommentDeliveryBatch(BaseModel):
 class CommentDeliveryBatchPrepareResult(BaseModel):
     batch: CommentDeliveryBatch | None = None
     replayed: bool
+    #: True only when replay_only found no batch AND every member snapshot is an
+    #: open review-mark admission with zero dispatch claims or receipts (i.e., an
+    #: interrupted marked-batch prepare that may resume without duplicating notes).
+    resumable: bool = False
 
 
 class CommentDeliveryBatchReceiptArgs(BaseModel):

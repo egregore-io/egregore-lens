@@ -313,6 +313,12 @@ export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringC
           directWire,
           options?.expectedFileOwner ? fileOwnerEndpointWire(options.expectedFileOwner) : undefined,
           options?.expectedFileOwnerLabel,
+          options?.directRecipient
+            ? {
+                endpoint: fileOwnerEndpointWire(options.directRecipient.endpoint),
+                label: options.directRecipient.label,
+              }
+            : undefined,
         );
         return {
           entryId: result.entry_id,
@@ -472,6 +478,7 @@ export function createRuntimeCommentsPort(runtime: CommentsRuntime): DeliveringC
               return {
                 batch: result.batch ? deliveryBatchView(result.batch) : null,
                 replayed: Boolean(result.replayed),
+                resumable: Boolean(result.resumable),
               };
             }),
         }

@@ -1189,6 +1189,7 @@ export interface CommentDeliveryBatch {
 export interface CommentDeliveryBatchPrepareResult {
   batch: CommentDeliveryBatch | null;
   replayed: boolean;
+  resumable?: boolean;
 }
 
 /** An opaque project runtime-link identity; stored verbatim, never resolved. */
@@ -2568,6 +2569,7 @@ export async function admitComment(
   direct_recipients?: Array<{ endpoint: CommentFileOwnerEndpoint; label: string }>,
   expected_file_owner?: CommentFileOwnerEndpoint,
   expected_file_owner_label?: string,
+  direct_recipient?: { endpoint: CommentFileOwnerEndpoint; label: string },
 ): Promise<CommentEntryAdmitResult> {
   const result = (await invokeBackend<CommentEntryAdmitResult>("comments.entry_admit", {
     entry_id,
@@ -2582,6 +2584,7 @@ export async function admitComment(
     ...(expected_file_owner ? { expected_file_owner } : {}),
     ...(expected_file_owner_label ? { expected_file_owner_label } : {}),
     ...(direct_recipients && direct_recipients.length ? { direct_recipients } : {}),
+    ...(direct_recipient ? { direct_recipient } : {}),
   })) as Partial<CommentEntryAdmitResult> | null;
   return {
     entry_id: result?.entry_id ?? entry_id,

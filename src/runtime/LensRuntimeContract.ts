@@ -135,6 +135,7 @@ export interface LensProjectsRuntime {
   removeRuntimeLink: typeof Domain.removeProjectRuntimeLink;
   addScopedRuntimeLink: typeof Domain.addScopedProjectRuntimeLink;
   removeScopedRuntimeLink: typeof Domain.removeScopedProjectRuntimeLink;
+  relinkRuntimeLink?: typeof Domain.relinkProjectRuntimeLink;
   /** Project manager designation (C41): trusted Projects host only. */
   getManager: typeof Domain.getProjectManager;
   initialiseManager: typeof Domain.initialiseProjectManager;
@@ -209,6 +210,9 @@ export interface LensCommentsRuntime {
   admit: typeof Domain.admitComment;
   /** Record a provider's returned evidence for one snapshot recipient. */
   recordReceipt: typeof Domain.recordCommentReceipt;
+  /** Clear a stuck non-accepted delivery snapshot so the comment can be retargeted or cleared. */
+  resetDelivery?: typeof Domain.resetCommentEntryDelivery;
+  retargetRecipient?: typeof Domain.retargetCommentEntryRecipient;
   /** File reader: compare a commented file with its baseline (relocate, log the change). */
   observeFile: typeof Domain.observeCommentFile;
   /** File reader: a commented file's change entries, newest first. */

@@ -1292,6 +1292,23 @@ class ProjectRuntimeLinkReceipt(BaseModel):
     updatedAt: int
 
 
+class RelinkProjectRuntimeLinkArgs(BaseModel):
+    """Update a runtime link's target_id in place when a linked agent relaunched."""
+
+    project_id: str
+    link_id: str
+    expected_target_id: str
+    new_target_id: str
+    expected_manager_revision: int | None = None
+
+
+class RelinkProjectRuntimeLinkResult(BaseModel):
+    """Result of an in-place runtime link target update."""
+
+    updated: bool
+    link: ProjectRuntimeLink | None = None
+
+
 # ---------------------------------------------------------------------------
 # Project manager designation (contract C41). Trusted Projects host only.
 # ---------------------------------------------------------------------------

@@ -13,7 +13,6 @@ import type {
   CommentFileOwnerView,
 } from "@/ports/comments/CommentsPort";
 import { fileOwnerForTarget, formatOwnerDisplay, HUMAN_OWNER_EARL, resolveOwnerTarget } from "./useFileOwnership";
-import { sameRecipient } from "./useCommentThreads";
 
 export type FileOwnerMenuContentProps = {
   ownership: CommentFileOwnershipView | null;
@@ -43,25 +42,6 @@ function ownerProvenanceHint(
   if (ownership.source === "mockup_owner") return `From legacy .mockup-owner (${display})`;
   if (ownership.source === "record") return `Stored in Lens (${display})`;
   return "No owner assigned";
-}
-
-function targetIsSelected(
-  owner: CommentFileOwnerView | null,
-  target: CommentDeliveryTarget,
-  allowHandleOnly = true,
-): boolean {
-  if (!owner || owner.kind !== "agent") return false;
-  // Exact persisted recipient: never highlight a namesake with a different identity.
-  if (owner.direct) return Boolean(resolveOwnerTarget(owner, [target]));
-  if (owner.recipient) {
-    return sameRecipient(owner.recipient, target.recipient);
-  }
-  if (!allowHandleOnly) return false;
-  const ownerHandle = owner.id.replace(/^@/, "").trim().toLowerCase();
-  return (
-    target.recipient.targetId.toLowerCase() === ownerHandle ||
-    target.label.replace(/^@/, "").trim().toLowerCase() === ownerHandle
-  );
 }
 
 export function FileOwnerMenuContent({
@@ -101,7 +81,7 @@ export function FileOwnerMenuContent({
           <div className="lens-file-owner-empty">{ownership?.projectId ? "No linked project agents available." : "No agents available."}</div>
         ) : (
           choices.map((target) => {
-            const selected = targetIsSelected(owner, target, allowHandleOnly);
+            const selected = resolvedTarget !== null && resolvedTarget.linkId === target.linkId;
             const isPm = pmLinkId === target.linkId;
             const cleanName = target.label.replace(/^@/, "").trim() || target.recipient.targetId;
             const duplicateLabel = (labelCounts.get(cleanName.toLowerCase()) ?? 0) > 1;

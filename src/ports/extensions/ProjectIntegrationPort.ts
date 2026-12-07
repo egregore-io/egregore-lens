@@ -324,6 +324,8 @@ export type ProjectFileOwnerAgent = Readonly<{
 
 export type ProjectFileOwnerDeliveryInput = Readonly<
   Pick<ProjectFileOwnerAgent, "gatewayUrl" | "agentId" | "node"> & {
+    /** Optional stored display name for live local relaunch resolution on the same Gateway. */
+    label?: string;
     message: string;
     idempotencyKey: string;
   }

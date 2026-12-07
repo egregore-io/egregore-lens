@@ -37,13 +37,17 @@ export const HUMAN_OWNER_EARL: CommentFileOwnerView = {
 };
 
 /**
- * Resolve an agent file owner against linked delivery targets.
- * - Persisted exact recipient identity: MUST match that exact recipient; fails
- *   closed (`null`) if retired/unlinked rather than guessing a namesake.
+ * Resolve an agent file owner against delivery targets:
+ * - Persisted exact recipient/direct identity: matches that exact recipient first.
+ * - If the original `targetId`/`agentId` is gone (agent relinked or relaunched),
+ *   falls back to a unique live target with the same clean name within the EXACT
+ *   same scope (`projectId + kind + normalized source` for project links;
+ *   `providerId + normalized gatewayUrl + node === null` for standalone local
+ *   owners). Cross-project, cross-Gateway, remote peer, and ambiguous same-name
+ *   matches always fail closed (`null`).
  * - Unbound handle-only record (e.g. legacy `.mockup-owner`): matches only a
  *   unique ID or unique label within the active project's linked targets, and
- *   returns `null` when `allowHandleOnly === false` (cross-project fallback
- *   without an active project).
+ *   returns `null` when `allowHandleOnly === false`.
  */
 export function resolveOwnerTarget(
   owner: CommentFileOwnerView | null,
@@ -51,12 +55,43 @@ export function resolveOwnerTarget(
   options?: { allowHandleOnly?: boolean },
 ): CommentDeliveryTarget | null {
   if (!owner || owner.kind !== "agent") return null;
+  const cleanHandle = (owner.label || owner.id).replace(/^@/, "").trim().toLowerCase();
   if (owner.direct) {
     const identity = fileOwnerRecipient(owner.direct);
-    return targets.find((target) => target.direct && sameRecipient(target.recipient, identity)) ?? null;
+    const exact = targets.find((target) => target.direct && sameRecipient(target.recipient, identity));
+    if (exact) return exact;
+    if (owner.direct.node === null && cleanHandle && !cleanHandle.includes("@")) {
+      const expectedGateway = normalizeSourceUrl(owner.direct.gatewayUrl);
+      const sameScope = targets.filter(
+        (target) =>
+          Boolean(target.direct) &&
+          target.direct!.providerId === owner.direct!.providerId &&
+          normalizeSourceUrl(target.direct!.gatewayUrl) === expectedGateway &&
+          target.direct!.node === null &&
+          target.state !== "unresolved" &&
+          target.label.replace(/^@/, "").trim().toLowerCase() === cleanHandle,
+      );
+      if (sameScope.length === 1) return sameScope[0]!;
+    }
+    return null;
   }
   if (owner.recipient) {
-    return targets.find((target) => sameRecipient(target.recipient, owner.recipient!)) ?? null;
+    const exact = targets.find((target) => !target.direct && sameRecipient(target.recipient, owner.recipient!));
+    if (exact) return exact;
+    if (cleanHandle && !cleanHandle.includes("@")) {
+      const expectedSource = normalizeSourceUrl(owner.recipient.source);
+      const sameScope = targets.filter(
+        (target) =>
+          !target.direct &&
+          target.state !== "unresolved" &&
+          target.recipient.projectId === owner.recipient!.projectId &&
+          target.recipient.kind === owner.recipient!.kind &&
+          normalizeSourceUrl(target.recipient.source) === expectedSource &&
+          target.label.replace(/^@/, "").trim().toLowerCase() === cleanHandle,
+      );
+      if (sameScope.length === 1) return sameScope[0]!;
+    }
+    return null;
   }
   if (options?.allowHandleOnly === false) {
     return null;
@@ -213,6 +248,8 @@ export type FileOwnershipController = {
   retryCount: number;
   /** Already-frozen attempts started for a different agent. */
   otherOwnerCount: number;
+  /** Confirmed-failed stuck attempts for a retired/other agent that can be safely cleared or retargeted. */
+  retargetableOtherCount: number;
   /** Number of comments already sent in the latest batch round (cleared when new drafts appear or file changes). */
   lastBatchSent: { count: number; ownerLabel: string; humanLocal: boolean; entryIds: readonly string[] } | null;
   batchSending: boolean;
@@ -222,6 +259,8 @@ export type FileOwnershipController = {
   setOwner: (owner: CommentFileOwnerView | null) => Promise<boolean>;
   assignPm: () => Promise<boolean>;
   sendBatch: () => Promise<FileBatchSendResult | null>;
+  clearStuckBatch: () => Promise<boolean>;
+  retargetAndSendBatch: () => Promise<FileBatchSendResult | null>;
   saveLocalForHuman: () => void;
 };
 
@@ -510,9 +549,20 @@ export function useFileOwnership({
     if (!delivery) return null;
     if (ownerTarget?.direct || (!ownerTarget &&
       (own.ownership?.owner?.direct || delivery.targets.some((target) => target.direct)))) {
+      const storedDirect = own.ownership?.owner?.direct ?? null;
+      const healedDirect =
+        storedDirect &&
+        ownerTarget?.direct &&
+        (storedDirect.agentId !== ownerTarget.direct.agentId ||
+          storedDirect.gatewayUrl !== ownerTarget.direct.gatewayUrl ||
+          storedDirect.providerId !== ownerTarget.direct.providerId ||
+          storedDirect.node !== ownerTarget.direct.node)
+          ? { endpoint: storedDirect, label: own.ownership!.owner!.label }
+          : null;
       return {
         ...delivery,
         fileOwnerOnly: true,
+        ...(healedDirect ? { expectedFileOwner: healedDirect } : {}),
         targets: ownerTarget ? [ownerTarget] : [],
         askerLinkId: ownerTarget?.linkId ?? null,
         projectManagerLinkId: null,
@@ -613,7 +663,7 @@ export function useFileOwnership({
         path: shown,
         items: pending,
         port: sender,
-        delivery,
+        delivery: ownerDelivery ?? delivery,
         target: ownerTarget,
       });
       publish(visit, (current) => ({
@@ -652,7 +702,39 @@ export function useFileOwnership({
     } finally {
       batchSendingRef.current = false;
     }
-  }, [delivery, marks, onCommentsUpdated, own.batchSending, owner, ownerTarget, publish, readUnsent, visit]);
+  }, [delivery, marks, onCommentsUpdated, own.batchSending, owner, ownerDelivery, ownerTarget, publish, readUnsent, visit]);
+
+  const clearStuckBatch = useCallback(async (): Promise<boolean> => {
+    const { port: sender, path: shown } = visit;
+    if (!sender || !shown || typeof sender.resetDelivery !== "function") return false;
+    const stuck = unsentPartition.retargetableMismatched;
+    if (!stuck.length) return false;
+    publish(visit, (current) => ({ ...current, batchSending: true, batchError: null }));
+    try {
+      for (const item of stuck) {
+        await sender.resetDelivery(item.entry.id);
+      }
+      publish(visit, (current) => ({ ...current, batchSending: false, batchError: null }));
+      if (typeof sender.listFileUnsent === "function") {
+        await readUnsent(visit);
+      }
+      onCommentsUpdated?.();
+      return true;
+    } catch (err) {
+      publish(visit, (current) => ({
+        ...current,
+        batchSending: false,
+        batchError: err instanceof Error ? err.message : "Could not clear stuck comments.",
+      }));
+      return false;
+    }
+  }, [onCommentsUpdated, publish, readUnsent, unsentPartition.retargetableMismatched, visit]);
+
+  const retargetAndSendBatch = useCallback(async (): Promise<FileBatchSendResult | null> => {
+    const cleared = await clearStuckBatch();
+    if (!cleared) return null;
+    return sendBatch();
+  }, [clearStuckBatch, sendBatch]);
 
   return {
     path,
@@ -667,6 +749,7 @@ export function useFileOwnership({
     freshCount: unsentPartition.freshItems.length,
     retryCount: unsentPartition.frozenSameOwner.length,
     otherOwnerCount: unsentPartition.mismatchedItems.length,
+    retargetableOtherCount: unsentPartition.retargetableMismatched.length,
     lastBatchSent: own.lastBatchSent,
     batchSending: own.batchSending,
     batchError: own.batchError,
@@ -674,6 +757,8 @@ export function useFileOwnership({
     setOwner,
     assignPm,
     sendBatch,
+    clearStuckBatch,
+    retargetAndSendBatch,
     saveLocalForHuman,
   };
 }

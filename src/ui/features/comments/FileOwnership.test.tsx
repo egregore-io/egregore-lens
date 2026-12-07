@@ -56,19 +56,39 @@ const peetaTarget: CommentDeliveryTarget = {
   state: "online",
 };
 
-it("T-660 review: an exact retired owner never falls back to a same-name replacement", () => {
+it("T-1073: resolves a relinked/relaunched file owner by unique name within the exact same project and Gateway, while failing closed across Gateways, projects, or duplicates", () => {
   const owner: CommentFileOwnerView = {
     kind: "agent",
     id: "nel",
     label: "nel",
     recipient: nelTarget.recipient,
   };
-  const replacement: CommentDeliveryTarget = {
+  const relinkedSameScope: CommentDeliveryTarget = {
     ...nelTarget,
-    linkId: "other-link",
-    recipient: { ...nelTarget.recipient, targetId: "other-agent" },
+    linkId: "link-nel-relinked",
+    recipient: { ...nelTarget.recipient, targetId: "a_nel_relaunched" },
   };
-  expect(resolveOwnerTarget(owner, [replacement])).toBeNull();
+  expect(resolveOwnerTarget(owner, [relinkedSameScope, peetaTarget])).toBe(relinkedSameScope);
+
+  // Ambiguous duplicate same-name agent in same scope fails closed.
+  const duplicate: CommentDeliveryTarget = {
+    ...nelTarget,
+    linkId: "link-nel-dup",
+    recipient: { ...nelTarget.recipient, targetId: "a_nel_dup" },
+  };
+  expect(resolveOwnerTarget(owner, [relinkedSameScope, duplicate])).toBeNull();
+
+  // Different Gateway or different project fails closed.
+  const otherGateway: CommentDeliveryTarget = {
+    ...relinkedSameScope,
+    recipient: { ...relinkedSameScope.recipient, source: "http://127.0.0.1:9999" },
+  };
+  expect(resolveOwnerTarget(owner, [otherGateway])).toBeNull();
+  const otherProject: CommentDeliveryTarget = {
+    ...relinkedSameScope,
+    recipient: { ...relinkedSameScope.recipient, projectId: "proj-other" },
+  };
+  expect(resolveOwnerTarget(owner, [otherProject])).toBeNull();
 });
 
 it("resolves genuinely unbound legacy .mockup-owner handles only when unique", () => {
@@ -486,12 +506,16 @@ describe("FileOwnerChip + FileOwnershipBar + useFileOwnership (T-660)", () => {
     expect(await screen.findByText("Sent 2 comments to @peeta")).toBeTruthy();
   });
 
-  it("shows 'owner not found' and never auto-pings a namesake when an exact owner is retired", async () => {
-    const send = vi.fn<CommentDelivery["send"]>();
-    const replacementNel: CommentDeliveryTarget = {
+  it("T-1073: heals a relinked same-scope owner automatically, and shows 'owner not found' only when unlinked or on another Gateway", async () => {
+    const send = vi.fn<CommentDelivery["send"]>(async () => ({
+      status: "accepted",
+      providerId: "lens.nexus",
+      messageId: "m_relinked",
+    }));
+    const relinkedNel: CommentDeliveryTarget = {
       ...nelTarget,
       linkId: "link-nel-new",
-      recipient: { ...nelTarget.recipient, targetId: "a_nel_imposter" },
+      recipient: { ...nelTarget.recipient, targetId: "a_nel_new" },
     };
     const initial: CommentFileOwnershipView = {
       path: "/repo/plan.md",
@@ -502,11 +526,11 @@ describe("FileOwnerChip + FileOwnershipBar + useFileOwnership (T-660)", () => {
     };
     const captured: { current: CommentDelivery | null } = { current: null };
 
-    render(
+    const { unmount } = render(
       <Harness
         initialOwnership={initial}
         marks={[makeDraftMark("t1", "TH-1", "Private note", 10)]}
-        targets={[replacementNel, peetaTarget]}
+        targets={[relinkedNel, peetaTarget]}
         send={send}
         onOwnerDelivery={(d) => {
           captured.current = d;
@@ -514,6 +538,27 @@ describe("FileOwnerChip + FileOwnershipBar + useFileOwnership (T-660)", () => {
       />,
     );
 
+    await screen.findByRole("button", { name: "Send 1 comment to @nel" });
+    expect(screen.queryByText(/Owner not found/i)).toBeNull();
+    expect(captured.current?.askerLinkId).toBe("link-nel-new");
+    unmount();
+
+    // When @nel is genuinely not linked on this Gateway/project, still fails closed.
+    const otherGatewayNel: CommentDeliveryTarget = {
+      ...relinkedNel,
+      recipient: { ...relinkedNel.recipient, source: "http://127.0.0.1:9999" },
+    };
+    render(
+      <Harness
+        initialOwnership={initial}
+        marks={[makeDraftMark("t1", "TH-1", "Private note", 10)]}
+        targets={[otherGatewayNel, peetaTarget]}
+        send={send}
+        onOwnerDelivery={(d) => {
+          captured.current = d;
+        }}
+      />,
+    );
     await screen.findByText(/Owner not found — @nel/i);
     expect(screen.queryByRole("button", { name: /^Send 1 comment/i })).toBeNull();
     expect(screen.getByRole("button", { name: "Pick owner to send 1 comment" })).toBeTruthy();

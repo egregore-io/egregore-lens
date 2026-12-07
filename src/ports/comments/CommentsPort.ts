@@ -132,6 +132,30 @@ export function isFileOwnerRecipient(recipient: CommentRecipientInput | null | u
   return Boolean(recipient && recipient.projectId === "" && recipient.kind.startsWith("file-owner:"));
 }
 
+/** Snapshot tuple for a direct unlinked roster recipient (T-1073 / T-1055). */
+export function directAgentRecipient(endpoint: CommentFileOwnerEndpoint): CommentRecipientInput {
+  return {
+    projectId: "",
+    kind: `direct-agent:${endpoint.providerId}`,
+    source: endpoint.gatewayUrl,
+    targetId: JSON.stringify([endpoint.agentId, endpoint.node]),
+  };
+}
+
+export function isDirectAgentRecipient(recipient: CommentRecipientInput | null | undefined): recipient is CommentRecipientInput {
+  return Boolean(recipient && recipient.projectId === "" && recipient.kind.startsWith("direct-agent:"));
+}
+
+export function isDirectRecipient(recipient: CommentRecipientInput | null | undefined): recipient is CommentRecipientInput {
+  return isFileOwnerRecipient(recipient) || isDirectAgentRecipient(recipient);
+}
+
+/** Explicit live-roster agent routed directly without a project link. */
+export type CommentDirectRecipientInput = Readonly<{
+  endpoint: CommentFileOwnerEndpoint;
+  label: string;
+}>;
+
 /** One file's synthetic comment-routing owner: either a linked/named agent or a human (e.g. Earl). */
 export type CommentFileOwnerView = {
   kind: "agent" | "human";
@@ -577,10 +601,33 @@ export interface CommentsPort {
     entryId: string,
     recipients: readonly { threadRecipientId: string; label: string }[],
     /** For a NEW admission only (a frozen replay ignores it), as on `addRecipient`. */
-    options?: CommentWritePreconditions & { forBatch?: boolean; fileOwner?: CommentFileOwnerEndpoint },
+    options?: CommentWritePreconditions & {
+      forBatch?: boolean;
+      fileOwner?: CommentFileOwnerEndpoint;
+      expectedFileOwner?: CommentFileOwnerEndpoint;
+      expectedFileOwnerLabel?: string;
+      directRecipients?: readonly CommentDirectRecipientInput[];
+    },
   ): Promise<CommentAdmissionView>;
   /** Record the provider's answer for one admitted recipient. */
   recordReceipt?(snapshotId: string, receipt: CommentReceiptInputView): Promise<void>;
+  /** Clear a stuck non-accepted delivery admission so the comment can be retargeted or left as a draft. */
+  resetDelivery?(entryId: string, options?: { allowUnknown?: boolean }): Promise<boolean>;
+  /** Atomically replace ONE non-accepted snapshot on an admitted comment while preserving all other recipients (L4/L5). */
+  retargetRecipient?(
+    entryId: string,
+    snapshotId: string,
+    options: CommentWritePreconditions & {
+      recipient?: { threadRecipientId: string; label: string };
+      directRecipient?: CommentDirectRecipientInput;
+      allowUnknown?: boolean;
+    },
+  ): Promise<{
+    entryId: string;
+    entryAlias: string;
+    replacedSnapshotId: string;
+    recipient: CommentAdmissionView["recipients"][number];
+  }>;
   /**
    * File reader: compare a commented file on disk with its baseline; a change
    * relocates its comments by anchor text and records one change entry.

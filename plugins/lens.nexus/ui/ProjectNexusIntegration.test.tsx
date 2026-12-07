@@ -991,15 +991,30 @@ describe("Nexus project integration: linked agents", () => {
     expect(screen.queryByText("ada")).toBeNull();
   });
 
-  it("never matches a different agent with the same name", () => {
+  it("resolves a relaunched local agent by stored name when its old agent id is gone (T-1073), while refusing ambiguous duplicates", () => {
+    const { unmount } = render(
+      view({
+        ui: fakeUi({ members: [member({ name: "ada", agentId: "a_new_ada", sessionId: "s_new_ada" })] }),
+        runtimeLinks: [agentLink("a_ada", { metadata: { label: "ada" } })],
+      }),
+    );
+    expect(screen.getByRole("button", { name: /ada/ })).toBeTruthy();
+    expect(screen.queryByText("Not on this Gateway")).toBeNull();
+    unmount();
+
     render(
       view({
-        ui: fakeUi({ members: [member({ name: "ada", agentId: "a_other", sessionId: "s_other" })] }),
+        ui: fakeUi({
+          members: [
+            member({ name: "ada", agentId: "a_ada_1", sessionId: "s_1" }),
+            member({ name: "ada", agentId: "a_ada_2", sessionId: "s_2" }),
+          ],
+        }),
         runtimeLinks: [agentLink("a_ada", { metadata: { label: "ada" } })],
       }),
     );
     expect(screen.queryByRole("button", { name: /ada/ })).toBeNull();
-    expect(screen.getByText("Not on this Gateway")).toBeTruthy();
+    expect(screen.getByText("More than one agent named ada on this Gateway")).toBeTruthy();
   });
 
   it("shows the same agent id linked on another Gateway as unavailable", () => {

@@ -328,21 +328,50 @@ def _receipt_from_row(row: Any) -> CommentReceipt:
 _SQL_IN_CHUNK = 400
 
 
+def _has_superseded_table(conn: Any) -> bool:
+    return (
+        conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'comment_superseded_snapshots' LIMIT 1"
+        ).fetchone()
+        is not None
+    )
+
+
 def _snapshots(conn: Any, entry_ids: list[str]) -> dict[str, list[CommentEntryRecipient]]:
-    """Each comment's frozen recipient snapshot with its latest receipt."""
+    """Each comment's active frozen recipient snapshots with their latest receipt.
+
+    Snapshots explicitly superseded while unsettled stay in ``comment_entry_recipients``
+    so late receipts still record cleanly; they are hidden from the active set UNLESS
+    they later receive an ``accepted_by_bus`` receipt, in which case they surface again.
+    """
     if not entry_ids:
         return {}
+    has_sup = _has_superseded_table(conn)
     rows: list[Any] = []
     for start in range(0, len(entry_ids), _SQL_IN_CHUNK):
         chunk = entry_ids[start : start + _SQL_IN_CHUNK]
         marks = ", ".join("?" for _ in chunk)
-        rows.extend(
-            conn.execute(
-                f"SELECT {_SNAPSHOT_READ_COLUMNS} FROM comment_entry_recipients"
-                f" WHERE entry_id IN ({marks}) ORDER BY admitted_at, rowid",
-                chunk,
-            ).fetchall()
-        )
+        if has_sup:
+            rows.extend(
+                conn.execute(
+                    f"SELECT {_SNAPSHOT_READ_COLUMNS} FROM comment_entry_recipients s"
+                    f" WHERE s.entry_id IN ({marks})"
+                    " AND ("
+                    "   NOT EXISTS (SELECT 1 FROM comment_superseded_snapshots sup WHERE sup.entry_recipient_id = s.id)"
+                    "   OR EXISTS (SELECT 1 FROM comment_entry_receipts r WHERE r.entry_recipient_id = s.id AND r.state = 'accepted_by_bus')"
+                    " )"
+                    " ORDER BY s.admitted_at, s.rowid",
+                    chunk,
+                ).fetchall()
+            )
+        else:
+            rows.extend(
+                conn.execute(
+                    f"SELECT {_SNAPSHOT_READ_COLUMNS} FROM comment_entry_recipients"
+                    f" WHERE entry_id IN ({marks}) ORDER BY admitted_at, rowid",
+                    chunk,
+                ).fetchall()
+            )
     snapshot_ids = [str(row[0]) for row in rows]
     latest: dict[str, CommentReceipt] = {}
     if snapshot_ids:
@@ -1355,6 +1384,7 @@ def _admission_request(
 def freeze_comment_recipients(
     conn: Any, body: CommentAdmissionArgs, authority: Any, *, legacy_credentials: list[str] | None = None,
     file_owner: tuple[str, str, str, str] | None = None,
+    direct_identities: set[tuple[str, str, str, str]] | None = None,
 ) -> tuple[CommentThread, bool]:
     """Freeze a snapshot in the caller's transaction; identical requests replay it."""
     from lens.domains.comments.authority import check_authority
@@ -1398,6 +1428,7 @@ def freeze_comment_recipients(
     request, default_parts, mention_parts = _admission_request(
         conn, entry, thread, defaults, mention_evidence, authority
     )
+    allowed_direct = direct_identities or set()
     if file_owner is not None:
         if (
             legacy_credentials is not None or thread.project_id is not None
@@ -1406,8 +1437,15 @@ def freeze_comment_recipients(
         ):
             raise RuntimeError("Standalone file-owner delivery must send only to the file's owner.")
         request["file_owner"] = list(file_owner)
-    elif any(part["identity"][0] == "" for part in default_parts):
-        raise RuntimeError("Standalone file-owner delivery is not a project recipient.")
+    else:
+        for part in default_parts:
+            identity = tuple(part["identity"])
+            if identity[0] == "" and identity not in allowed_direct:
+                raise RuntimeError("Standalone file-owner delivery is not a project recipient.")
+        if allowed_direct:
+            if legacy_credentials is not None:
+                raise RuntimeError("Direct roster delivery is not supported on legacy capability admission.")
+            request["direct_recipients"] = [list(item) for item in sorted(allowed_direct)]
     digest = "sha256:" + hashlib.sha256(canonical_json(request).encode("utf-8")).hexdigest()
     existing = conn.execute(
         "SELECT request_digest FROM comment_entry_admissions WHERE entry_id = ?", (entry_id,)
@@ -1419,14 +1457,41 @@ def freeze_comment_recipients(
             )
         return thread, True
     if conn.execute(
-        "SELECT 1 FROM comment_entry_recipients WHERE entry_id = ? LIMIT 1", (entry_id,)
+        """
+        SELECT 1 FROM comment_entry_receipts r
+        JOIN comment_entry_recipients s ON s.id = r.entry_recipient_id
+        WHERE s.entry_id = ? AND r.state = 'accepted_by_bus'
+        LIMIT 1
+        """,
+        (entry_id,),
     ).fetchone() is not None:
+        raise CommentAdmissionRefused(
+            "frozen", "comment already has an accepted delivery and cannot be re-admitted"
+        )
+    if _has_superseded_table(conn):
+        has_active_historical = conn.execute(
+            """
+            SELECT 1 FROM comment_entry_recipients s
+            WHERE s.entry_id = ?
+              AND NOT EXISTS (
+                SELECT 1 FROM comment_superseded_snapshots sup WHERE sup.entry_recipient_id = s.id
+              )
+            LIMIT 1
+            """,
+            (entry_id,),
+        ).fetchone() is not None
+    else:
+        has_active_historical = conn.execute(
+            "SELECT 1 FROM comment_entry_recipients WHERE entry_id = ? LIMIT 1", (entry_id,)
+        ).fetchone() is not None
+    if has_active_historical:
         raise CommentAdmissionRefused(
             "historical", "historical recipient snapshot has no recorded admission request"
         )
     _store_admission(
         conn, thread, entry_id, digest, authority, default_parts, mention_parts, legacy_credentials,
         file_owner=file_owner,
+        direct_identities=allowed_direct,
     )
     return thread, False
 
@@ -1477,6 +1542,7 @@ def _store_admission(
     legacy_credentials: list[str] | None,
     *,
     file_owner: tuple[str, str, str, str] | None,
+    direct_identities: set[tuple[str, str, str, str]] | None = None,
 ) -> None:
     """Store the admission and its frozen recipient rows.
 
@@ -1497,7 +1563,9 @@ def _store_admission(
         if not part["_active"]:
             raise RuntimeError(f"recipient {recipient_id} is not an active recipient of this thread")
         identity = tuple(part["identity"])
-        if file_owner is not None and identity == file_owner:
+        if (file_owner is not None and identity == file_owner) or (
+            direct_identities is not None and identity in direct_identities
+        ):
             effective[identity] = dict(part, link_id=None)
             continue
         if thread.project_id is None:
@@ -1592,8 +1660,14 @@ async def record_comment_receipt(
         ).fetchone()
         if snapshot is None:
             raise RuntimeError(f"comment recipient not found: {snapshot_id}")
-        if snapshot[1] == "" and provider_id is not None and snapshot[2] != FILE_OWNER_RECIPIENT_PREFIX + provider_id:
-            raise RuntimeError("Receipt provider does not match the file owner.")
+        if (
+            snapshot[1] == ""
+            and provider_id is not None
+            and snapshot[2] not in (FILE_OWNER_RECIPIENT_PREFIX + provider_id, "direct-agent:" + provider_id)
+        ):
+            if str(snapshot[2]).startswith(FILE_OWNER_RECIPIENT_PREFIX):
+                raise RuntimeError("Receipt provider does not match the file owner.")
+            raise RuntimeError("Receipt provider does not match the direct recipient.")
         thread_row = conn.execute(
             "SELECT thread_id FROM comment_entries WHERE id = ?", (str(snapshot[0]),)
         ).fetchone()
@@ -1679,6 +1753,8 @@ def delete_subject_threads(conn: Any, kind: str, key: str, label: str, *, delete
     # target can never accept a reply and is never recreated.
     conn.execute(f"DELETE FROM comment_file_owner_envelopes WHERE entry_recipient_id IN ({snapshots})", (kind, key))
     conn.execute(f"DELETE FROM comment_dispatch_claims WHERE entry_recipient_id IN ({snapshots})", (kind, key))
+    if _has_superseded_table(conn):
+        conn.execute(f"DELETE FROM comment_superseded_snapshots WHERE entry_id IN ({entries})", (kind, key))
     conn.execute(f"DELETE FROM comment_delivery_batch_members WHERE entry_recipient_id IN ({snapshots})", (kind, key))
     conn.execute(
         "DELETE FROM comment_delivery_batches "

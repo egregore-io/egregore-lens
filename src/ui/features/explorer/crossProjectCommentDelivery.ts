@@ -314,8 +314,14 @@ export function useCrossProjectCommentDelivery({
         const source = match?.provider.integration.commentDelivery?.fileOwners;
         if (!match || !source) return { status: "refused", reason: "The file owner is no longer on the connected roster." };
         try {
-          const result = await source.send({ gatewayUrl: direct.gatewayUrl, agentId: direct.agentId, node: direct.node,
-            message: message.text, idempotencyKey: message.key });
+          const result = await source.send({
+            gatewayUrl: direct.gatewayUrl,
+            agentId: direct.agentId,
+            node: direct.node,
+            label: target.label,
+            message: message.text,
+            idempotencyKey: message.key,
+          });
           return result.status === "accepted"
             ? { status: "accepted", providerId: match.provider.extension.id, messageId: result.messageId }
             : { status: result.status, reason: result.reason };
@@ -352,15 +358,39 @@ export function useCrossProjectCommentDelivery({
 
   return useMemo<CommentDelivery | null>(() => {
     if (!enabled || !runtime) return null;
+    const normalizeUrl = (url: string) => url.trim().replace(/\/+$/, "");
+    const normalizeLabel = (label: string) => label.replace(/^@/, "").trim().toLowerCase();
     const directTargets = roster.map((row) => row.target);
     const directLocals = new Set(directTargets.flatMap(({ direct }) => direct?.node === null
-      ? [JSON.stringify([direct.providerId, direct.gatewayUrl, direct.agentId])] : []));
+      ? [JSON.stringify([direct.providerId, normalizeUrl(direct.gatewayUrl), direct.agentId])] : []));
+    const directLocalNameCounts = new Map<string, number>();
+    for (const target of directTargets) {
+      if (target.direct?.node !== null) continue;
+      if (target.state !== "online" && target.state !== "offline") continue;
+      const clean = normalizeLabel(target.label);
+      if (!clean || clean.includes("@")) continue;
+      const key = JSON.stringify([target.direct.providerId, normalizeUrl(target.direct.gatewayUrl), clean]);
+      directLocalNameCounts.set(key, (directLocalNameCounts.get(key) ?? 0) + 1);
+    }
     const ownedById = new Map(owned.map((row) => [row.link.id, row]));
     const distinctChoices = targets.map((target) => {
       const link = ownedById.get(target.linkId);
-      return link && directLocals.has(JSON.stringify([
-        link.provider.extension.id, target.recipient.source, target.recipient.targetId,
-      ])) ? { ...target, shadowedByRoster: true } : target;
+      if (!link) return target;
+      const exactKey = JSON.stringify([
+        link.provider.extension.id, normalizeUrl(target.recipient.source), target.recipient.targetId,
+      ]);
+      if (directLocals.has(exactKey)) return { ...target, shadowedByRoster: true };
+      const isStale = target.state === "unavailable" || target.state === "unresolved";
+      if (isStale) {
+        const clean = normalizeLabel(target.label);
+        const nameKey = JSON.stringify([
+          link.provider.extension.id, normalizeUrl(target.recipient.source), clean,
+        ]);
+        if (clean && !clean.includes("@") && directLocalNameCounts.get(nameKey) === 1) {
+          return { ...target, shadowedByRoster: true };
+        }
+      }
+      return target;
     });
     const allTargets = [...directTargets, ...distinctChoices];
     if (state.settled && allTargets.length === 0 && !includeRoster) return null;

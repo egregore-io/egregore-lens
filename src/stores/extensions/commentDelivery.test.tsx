@@ -11,7 +11,7 @@ import type { ProjectRuntimeLink } from "@/runtime/types/projects";
 
 const { registry, runtimeStub } = vi.hoisted(() => ({
   registry: { integrations: [] as unknown[], revision: 0, listeners: new Set<() => void>() },
-  runtimeStub: { get: vi.fn(), getManager: vi.fn(), present: true },
+  runtimeStub: { get: vi.fn(), getManager: vi.fn(), relinkRuntimeLink: vi.fn(), present: true },
 }));
 
 vi.mock("./extensionHost", () => ({
@@ -27,6 +27,7 @@ vi.mock("@/runtime", () => {
   const runtime = { projects: {
     get: (id: string) => runtimeStub.get(id),
     getManager: (id: string) => runtimeStub.getManager(id),
+    relinkRuntimeLink: (...args: unknown[]) => runtimeStub.relinkRuntimeLink(...args),
   } };
   return { useLensRuntimeOptional: () => (runtimeStub.present ? runtime : null) };
 });
@@ -80,6 +81,7 @@ beforeEach(() => {
   runtimeStub.present = true;
   runtimeStub.get.mockReset();
   runtimeStub.getManager.mockReset().mockResolvedValue(null);
+  runtimeStub.relinkRuntimeLink.mockReset().mockResolvedValue({ updated: false, link: null });
 });
 
 afterEach(cleanup);
@@ -324,5 +326,160 @@ describe("useProjectCommentDelivery", () => {
     const { result } = renderDelivery({ projectId: "p1" });
     await act(async () => {});
     expect(result.current!.targets).toEqual([]);
+  });
+
+  it("T-1073 / T-1055: exposes live roster targets on projectless tasks, resolves assignee by name, and sends directly", async () => {
+    const fileOwnerSend = vi.fn(async () => ({ status: "accepted" as const, messageId: "m_direct" }));
+    const nexus = provider();
+    (nexus.entry.integration.commentDelivery as Record<string, unknown>).fileOwners = {
+      getSnapshot: () => [
+        { gatewayUrl: "http://127.0.0.1:4100", agentId: "a_trisha_live", node: null, label: "trisha", state: "online" },
+        { gatewayUrl: "http://127.0.0.1:4100", agentId: "a_neon_live", node: null, label: "neon", state: "online" },
+      ],
+      subscribe: () => () => undefined,
+      refresh: async () => undefined,
+      send: fileOwnerSend,
+    };
+    registry.integrations = [nexus.entry];
+
+    const { result } = renderDelivery({ projectId: null, assigneeId: "trisha" });
+    await waitFor(() => expect(result.current?.rosterTargets).toHaveLength(2));
+    expect(result.current!.unavailableReason).toBeNull();
+    expect(result.current!.assigneeLinkId).toBe(result.current!.rosterTargets![0]!.linkId);
+
+    const outcome = await result.current!.send(result.current!.rosterTargets![0]!, {
+      text: "Hello @trisha",
+      key: "lens-comment:snap-direct",
+    });
+    expect(outcome).toEqual({ status: "accepted", providerId: "lens.nexus", messageId: "m_direct" });
+    expect(fileOwnerSend).toHaveBeenCalledWith({
+      gatewayUrl: "http://127.0.0.1:4100",
+      agentId: "a_trisha_live",
+      node: null,
+      label: "trisha",
+      message: "Hello @trisha",
+      idempotencyKey: "lens-comment:snap-direct",
+    });
+  });
+
+  it("T-1073: heals a stale runtime link once when a Fleet row resolves to a relaunched agentId", async () => {
+    const nexus = provider(
+      "lens.nexus",
+      vi.fn(async () => ({ status: "accepted" as const, messageId: "m_1" })),
+      (links) =>
+        links.map((item) => ({
+          linkId: item.id,
+          label: "neon",
+          state: "online" as const,
+          agentId: "a_neon_relaunched",
+        })),
+    );
+    registry.integrations = [nexus.entry];
+    runtimeStub.get.mockResolvedValue({
+      project: { id: "p1" },
+      runtime_links: [link("l-neon", { target_id: "a_neon_old", metadata: { label: "neon" } })],
+    });
+
+    const { result } = renderDelivery({ projectId: "p1" });
+    await waitFor(() => expect(result.current?.targets).toHaveLength(1));
+    await waitFor(() =>
+      expect(runtimeStub.relinkRuntimeLink).toHaveBeenCalledWith("p1", "l-neon", "a_neon_old", "a_neon_relaunched"),
+    );
+    expect(runtimeStub.relinkRuntimeLink).toHaveBeenCalledTimes(1);
+  });
+
+  it("L1: direct send and resolveDirectRetry refuse when the roster replaces an admitted agentId with a same-name agent", async () => {
+    let rosterRows = [
+      { gatewayUrl: "http://127.0.0.1:4100", agentId: "a_trisha_old", node: null, label: "trisha", state: "online" as const },
+    ];
+    let notify: (() => void) | null = null;
+    const fileOwnerSend = vi.fn(async () => ({ status: "accepted" as const, messageId: "m_should_not_send" }));
+    const nexus = provider("lens.nexus", vi.fn(async () => ({ status: "accepted" as const, messageId: "m_1" })));
+    Object.assign(nexus.entry.integration.commentDelivery!, {
+      fileOwners: {
+        getSnapshot: () => rosterRows,
+        subscribe: (listener: () => void) => {
+          notify = listener;
+          return () => {
+            notify = null;
+          };
+        },
+        refresh: async () => undefined,
+        send: fileOwnerSend,
+      },
+    });
+    registry.integrations = [nexus.entry];
+
+    const { result } = renderDelivery({ projectId: null });
+    await waitFor(() => expect(result.current?.rosterTargets).toHaveLength(1));
+    const admittedTarget = result.current!.rosterTargets![0]!;
+    expect(admittedTarget.direct?.agentId).toBe("a_trisha_old");
+
+    // Roster replaces a_trisha_old with same-name a_trisha_new while admission is awaiting.
+    rosterRows = [
+      { gatewayUrl: "http://127.0.0.1:4100", agentId: "a_trisha_new", node: null, label: "trisha", state: "online" as const },
+    ];
+    act(() => {
+      notify?.();
+    });
+    await waitFor(() => expect(result.current?.rosterTargets?.[0]?.direct?.agentId).toBe("a_trisha_new"));
+
+    // Final send for admitted a_trisha_old MUST refuse — never dispatch a_trisha_new with old key!
+    const outcome = await result.current!.send(admittedTarget, {
+      text: "Hello @trisha",
+      key: "lens-comment:snap-old",
+    });
+    expect(outcome.status).toBe("refused");
+    expect(fileOwnerSend).not.toHaveBeenCalled();
+    expect(result.current!.resolveDirectRetry?.(admittedTarget.recipient, "trisha")).toBeNull();
+  });
+
+  it("retries a transiently failed relink on a later provider refresh within the bounded attempt limit", async () => {
+    let notify: (() => void) | null = null;
+    const nexus = provider(
+      "lens.nexus",
+      vi.fn(async () => ({ status: "accepted" as const, messageId: "m_1" })),
+      (links) =>
+        links.map((item) => ({
+          linkId: item.id,
+          label: "neon",
+          state: "online" as const,
+          agentId: "a_neon_relaunched",
+        })),
+    );
+    Object.assign(nexus.entry.integration.fleet!, {
+      refresh: () => new Promise<void>(() => {}),
+      subscribe: (listener: () => void) => {
+        notify = listener;
+        return () => {
+          notify = null;
+        };
+      },
+    });
+    registry.integrations = [nexus.entry];
+    runtimeStub.get.mockResolvedValue({
+      project: { id: "p1" },
+      runtime_links: [link("l-neon", { target_id: "a_neon_old", metadata: { label: "neon" } })],
+    });
+    runtimeStub.relinkRuntimeLink
+      .mockRejectedValueOnce(new Error("transient sqlite busy"))
+      .mockResolvedValueOnce({ updated: true, link: link("l-neon", { target_id: "a_neon_relaunched" }) });
+
+    renderDelivery({ projectId: "p1" });
+    await waitFor(() => expect(runtimeStub.relinkRuntimeLink).toHaveBeenCalledTimes(1));
+
+    // Flush the rejection microtask, then trigger a provider refresh to verify retry.
+    await act(async () => {
+      await Promise.resolve();
+      notify?.();
+    });
+    await waitFor(() => expect(runtimeStub.relinkRuntimeLink).toHaveBeenCalledTimes(2));
+
+    // Once the backend answered cleanly, subsequent refreshes do not replay.
+    await act(async () => {
+      await Promise.resolve();
+      notify?.();
+    });
+    expect(runtimeStub.relinkRuntimeLink).toHaveBeenCalledTimes(2);
   });
 });

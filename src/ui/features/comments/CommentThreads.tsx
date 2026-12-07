@@ -508,17 +508,21 @@ function CommentThreadsPanel({
     typeof port.admitForDelivery === "function" &&
     typeof port.recordReceipt === "function";
   const targets = deliveryOn ? delivery.targets : [];
+  const rosterTargets = deliveryOn && !delivery.fileOwnerOnly ? (delivery.rosterTargets ?? []) : [];
+  const allTargets = rosterTargets.length ? [...targets, ...rosterTargets] : targets;
   const nameForRecipient = (recipient: CommentRecipientInput) =>
-    delivery?.targets.find((candidate) => sameRecipient(candidate.recipient, recipient))?.label
+    allTargets.find((candidate) => sameRecipient(candidate.recipient, recipient))?.label
     ?? delivery?.storedRecipientLabel?.(recipient) ?? "Agent";
   // The roster as last rendered: a suggestion pressed later is checked against it.
   const targetsRef = useRef(targets);
   targetsRef.current = targets;
+  const allTargetsRef = useRef(allTargets);
+  allTargetsRef.current = allTargets;
   // The host's CURRENT roster, read when a send checks it (not at the click):
   // a picked link must still be linked, as that exact link, before anything
   // is added or admitted for it (explicit-choice successor 3, Bob 2026-11-24).
   const roster = useMemo(() => ({
-    linked: (target: CommentDeliveryTarget) => targetsRef.current.some((candidate) =>
+    linked: (target: CommentDeliveryTarget) => allTargetsRef.current.some((candidate) =>
       candidate.linkId === target.linkId && sameRecipient(candidate.recipient, target.recipient)),
   }), []);
   const linkedTarget = (recipient: CommentRecipientInput) => linkedTargetOf(targets, recipient);
@@ -559,26 +563,47 @@ function CommentThreadsPanel({
     if (choice.length === 0) return SAVE_ONLY;
     if (delivery.loading) return WAITING;
     const resolve = (pick: Choice) =>
-      targets.find((target) => target.linkId === pick.linkId && identityKey(target.recipient) === pick.identity) ?? null;
+      allTargets.find((target) => target.linkId === pick.linkId && identityKey(target.recipient) === pick.identity) ?? null;
     const picked = choice.map(resolve);
     const allLinked = (list: (CommentDeliveryTarget | null)[]): list is CommentDeliveryTarget[] => list.every(Boolean);
     if (!entry) {
-      return allLinked(picked) && choice.every((pick) => pick.rowId === null)
-        ? { targets: picked, note: null, registers: true }
-        : chooseAgain;
+      if (!allLinked(picked) || !choice.every((pick) => pick.rowId === null)) return chooseAgain;
+      const linkedJoins = picked.filter((target) => !target.direct);
+      return linkedJoins.length > 0
+        ? {
+            targets: picked,
+            note: null,
+            registers: true,
+            ...(linkedJoins.length < picked.length ? { joins: linkedJoins } : {}),
+          }
+        : { targets: picked, note: null, registers: false };
     }
     const unread = membershipUnread(entry);
     if (unread) return unread;
     if (!allLinked(picked)) return chooseAgain;
-    const registered = (pick: Choice) => pick.rowId !== null
-      && entry.recipients.some((row) => row.id === pick.rowId && identityKey(row) === pick.identity);
+    const isDirectPick = (pick: Choice) =>
+      Boolean(allTargets.find((target) => target.linkId === pick.linkId && identityKey(target.recipient) === pick.identity)?.direct);
+    const registered = (pick: Choice) =>
+      isDirectPick(pick) ||
+      (pick.rowId !== null &&
+        entry.recipients.some((row) => row.id === pick.rowId && identityKey(row) === pick.identity));
     const asRegistered = choice.every(registered);
     if (asRegistered) return { targets: picked, note: null, registers: false };
     const joining = entry.recipients.length === 0 && choice.every((pick) => pick.rowId === null);
-    if (joining) return { targets: picked, note: null, registers: true };
+    if (joining) {
+      const linkedJoins = picked.filter((target) => !target.direct);
+      return linkedJoins.length > 0
+        ? {
+            targets: picked,
+            note: null,
+            registers: true,
+            ...(linkedJoins.length < picked.length ? { joins: linkedJoins } : {}),
+          }
+        : { targets: picked, note: null, registers: false };
+    }
     // An @mention of a linked agent not on the thread adds them to it with
-    // this send (T-968, TH-364): every other pick is a registered member, and
-    // each joiner is one the text still mentions and is not already a member.
+    // this send (T-968, TH-364): every other pick is a registered member or
+    // direct roster target, and each linked joiner is one the text still mentions.
     const mentioned = mentionPicks[key]?.added ?? [];
     const memberIds = new Set(membersOf(entry).map((member) => member.target.linkId));
     const joiners = choice.filter((pick) => !registered(pick));
@@ -652,12 +677,12 @@ function CommentThreadsPanel({
   const staleChoice = (key: string): boolean => {
     const choice = choices[key];
     return Boolean(choice?.length && !delivery?.loading
-      && choice.some((pick) => !targets.some((target) => target.linkId === pick.linkId && identityKey(target.recipient) === pick.identity)));
+      && choice.some((pick) => !allTargets.some((target) => target.linkId === pick.linkId && identityKey(target.recipient) === pick.identity)));
   };
-  /** The picks of a choice that still stand (linked as that identity, and its row still there when picked as one). */
+  /** The picks of a choice that still stand (linked or live roster as that identity, and its row still there when picked as one). */
   const standingPicks = (key: string, entry: CommentThreadState | null): readonly string[] =>
     (choices[key] ?? [])
-      .filter((pick) => targets.some((target) => target.linkId === pick.linkId && identityKey(target.recipient) === pick.identity))
+      .filter((pick) => allTargets.some((target) => target.linkId === pick.linkId && identityKey(target.recipient) === pick.identity))
       .filter((pick) => pick.rowId === null || Boolean(entry?.recipients.some((row) => row.id === pick.rowId)))
       .map((pick) => pick.linkId);
   /** The checklist's ticks: who it goes to, or the picks still standing of a choice that needs renewing. */
@@ -667,47 +692,91 @@ function CommentThreadsPanel({
   };
   /** One pick, bound to the exact identity and, on a thread with recipients, its registered row. */
   const pickOf = (target: CommentDeliveryTarget, entry: CommentThreadState | null): Choice => {
-    const row = entry && entry.recipients.length > 0
+    const row = !target.direct && entry && entry.recipients.length > 0
       ? entry.recipients.find((recipient) => sameRecipient(recipient, target.recipient))
       : undefined;
     return { linkId: target.linkId, identity: identityKey(target.recipient), rowId: row?.id ?? null };
   };
-  // @mentions (A-137 to A-140; T-968 from TH-364): picking a name adds that
-  // agent to this comment's Send to, through the same explicit choice as the
-  // picker. A linked agent not on the thread joins it with this send (the
-  // button says "Add <name> to thread"), so later comments reach them and
-  // their reply is accepted like any recipient's. Only the panel's linked
-  // agents can be picked: an @name that is not one adds nobody. Save only or
-  // pending membership keeps the mention in the text and the chip says
-  // nobody is notified.
+  // @mentions (A-137 to A-140; T-968 from TH-364; T-1073 / T-1055 / T-978):
+  // Linked project agents appear first (PM first), followed by unlinked live
+  // Gateway agents (`rosterTargets`) so @mentions route even when an agent is
+  // not linked to the project or the task has no project.
+  // T-978: dedupe same-name targets (shadowed roster copies, cross-project
+  // duplicates, or stale unavailable records alongside a live identity) so a
+  // mention resolves to the single best live identity and never renders a
+  // second greyed "Not in Send to" chip.
   const mentionsFor = (key: string, decision: Decision, entry: CommentThreadState | null): CommentMentionControl | null => {
-    if (!deliveryOn || delivery.fileOwnerOnly || !targets.length) return null;
+    if (!deliveryOn || delivery.fileOwnerOnly || !allTargets.length) return null;
     const projectManager = delivery.projectManagerLinkId ?? null;
     const unknown = Boolean(entry && (!entry.membershipKnown || entry.recipientsError));
     const memberIds = entry && !unknown && entry.recipients.length > 0
       ? new Set(membersOf(entry).map((member) => member.target.linkId))
       : null;
+    const chosenIds = new Set((decision.targets ?? []).map((target) => target.linkId));
     const outside = (linkId: string) => memberIds !== null && !memberIds.has(linkId);
+    const stateScore = (state: CommentDeliveryTarget["state"]): number => {
+      if (state === "online") return 100;
+      if (state === "offline") return 80;
+      if (state === "unresolved") return 10;
+      return 0;
+    };
+    const candidateScore = (target: CommentDeliveryTarget, isDirect: boolean): number => {
+      let score = stateScore(target.state);
+      if (chosenIds.has(target.linkId)) score += 1000;
+      if (memberIds?.has(target.linkId)) score += 200;
+      if (!target.shadowedByRoster) score += 40;
+      if (target.linkId === projectManager) score += 20;
+      if (!isDirect) score += 10;
+      return score;
+    };
+    const ordered: Array<{ target: CommentDeliveryTarget; isDirect: boolean }> = [
+      ...targetsInPickerOrder(targets, projectManager)
+        .filter((target) => !target.shadowedByRoster || chosenIds.has(target.linkId))
+        .map((target) => ({ target, isDirect: Boolean(target.direct) })),
+      ...rosterTargets.map((target) => ({ target, isDirect: true })),
+    ];
+    const bestByName = new Map<string, { index: number; score: number }>();
+    const deduped: Array<{ target: CommentDeliveryTarget; isDirect: boolean }> = [];
+    for (const item of ordered) {
+      const nameKey = item.target.label.replace(/^@/, "").trim().toLowerCase();
+      if (!nameKey) {
+        deduped.push(item);
+        continue;
+      }
+      const score = candidateScore(item.target, item.isDirect);
+      const prev = bestByName.get(nameKey);
+      if (!prev) {
+        bestByName.set(nameKey, { index: deduped.length, score });
+        deduped.push(item);
+      } else if (score > prev.score) {
+        deduped[prev.index] = item;
+        bestByName.set(nameKey, { index: prev.index, score });
+      }
+    }
+    const candidates = deduped.map(({ target, isDirect }) => ({
+      key: target.linkId,
+      label: target.label,
+      seed: target.direct?.agentId ?? target.recipient.targetId,
+      pm: !isDirect && target.linkId === projectManager,
+      projectId: isDirect ? null : target.recipient.projectId,
+      note: isDirect
+        ? (targets.some((candidate) => !candidate.direct) ? "direct · not in project" : null)
+        : (outside(target.linkId) ? "joins this thread" : null),
+    }));
     return {
-      candidates: targetsInPickerOrder(targets, projectManager).map((target) => ({
-        key: target.linkId,
-        label: target.label,
-        seed: target.recipient.targetId,
-        pm: target.linkId === projectManager,
-        projectId: target.recipient.projectId,
-        note: outside(target.linkId) ? "joins this thread" : null,
-      })),
+      candidates,
       reachOf: (linkId) => {
         const chosen = decision.targets;
         if (chosen === undefined) return { notified: false, reason: MENTION_PENDING };
         if (chosen.length === 0) return { notified: false, reason: MENTION_SAVE_ONLY };
         if (chosen.some((target) => target.linkId === linkId)) return { notified: true, reason: null };
-        return { notified: false, reason: outside(linkId) ? MENTION_NOT_ON_THREAD : MENTION_NOT_IN_SEND_TO };
+        const isDirect = Boolean(allTargets.find((target) => target.linkId === linkId)?.direct);
+        return { notified: false, reason: !isDirect && outside(linkId) ? MENTION_NOT_ON_THREAD : MENTION_NOT_IN_SEND_TO };
       },
       onPick: (linkId) => {
-        // Someone not on the thread is picked too: sending adds them (the button says so).
-        const target = targets.find((candidate) => candidate.linkId === linkId);
-        if (!target || unknown) return;
+        // Linked non-members join the thread; unlinked live roster agents route directly.
+        const target = allTargets.find((candidate) => candidate.linkId === linkId);
+        if (!target || (unknown && !target.direct)) return;
         const defaults = (decision.targets ?? []).map((chosen) => pickOf(chosen, entry));
         const had = key in choices;
         const base = choices[key] ?? defaults;
@@ -724,13 +793,13 @@ function CommentThreadsPanel({
   };
   const picker = (key: string, chosen: ComposerTarget, entry: CommentThreadState | null) => {
     // A stale choice keeps the control (even with no agent left), so it can be changed or made Save only.
-    if (!deliveryOn || (!targets.length && !delivery.loading && !staleChoice(key))) return null;
+    if (!deliveryOn || (!allTargets.length && !delivery.loading && !staleChoice(key))) return null;
     // A pick is bound to the exact identity and, on a thread with recipients, its registered row.
     const choose = (linkIds: readonly string[]) => {
       setChoices((current) => ({
         ...current,
         [key]: linkIds.flatMap((linkId): Choice[] => {
-          const target = targets.find((candidate) => candidate.linkId === linkId);
+          const target = allTargets.find((candidate) => candidate.linkId === linkId);
           return target ? [pickOf(target, entry)] : [];
         }),
       }));
@@ -756,6 +825,8 @@ function CommentThreadsPanel({
         : !entry.membershipKnown ? MEMBERS_PENDING
           : members && members.length === 0 ? NOT_LINKED_HERE : null;
     const value = pickerValueFor(key, chosen, entry);
+    const chosenIds = new Set((chosen ?? []).map((target) => target.linkId));
+    const visibleTargets = targets.filter((target) => !target.shadowedByRoster || chosenIds.has(target.linkId));
     // The shared audience controls (ruling 2): who this comment goes to (one
     // or several), and the durable Add and Remove. The compact panel opens
     // them from its recipient control; the full panel from "Thread recipients".
@@ -763,7 +834,7 @@ function CommentThreadsPanel({
       <CommentMembershipChecklist
         projectManagerLinkId={delivery?.projectManagerLinkId ?? null}
         members={members}
-        others={targets.filter((target) => !members.includes(target))}
+        others={visibleTargets.filter((target) => !members.includes(target))}
         value={value ?? (entry.membershipKnown ? [] : undefined)}
         busy={unknownMembers}
         unknown={membersNote}
@@ -779,11 +850,11 @@ function CommentThreadsPanel({
       <>
         {/* A thread with no recipient: adding someone is also its own explicit action, on that agent's row. */}
         <CommentTargetChecklist
-          targets={targets}
+          targets={visibleTargets.length ? visibleTargets : rosterTargets}
           projectManagerLinkId={delivery?.projectManagerLinkId ?? null}
           value={value}
           onChange={choose}
-          onAdd={entry && !delivery.fileOwnerOnly ? (target) => addToThread(entry, target) : undefined}
+          onAdd={entry && !delivery.fileOwnerOnly && visibleTargets.length > 0 ? (target) => addToThread(entry, target) : undefined}
           addBusy={entry && !delivery.fileOwnerOnly ? !entry.membershipKnown : false}
         />
       </>
@@ -795,7 +866,7 @@ function CommentThreadsPanel({
       return (
         <>
           <CommentTargetPicker
-            targets={members ?? targets}
+            targets={members ?? (visibleTargets.length ? visibleTargets : rosterTargets)}
             value={chosen === undefined ? undefined : chosen[0]?.linkId ?? ""}
             groupLabel={chosen && chosen.length > 1 ? namesOf(chosen) : null}
             onChange={(linkId) => choose(linkId ? [linkId] : [])}
@@ -900,7 +971,7 @@ function CommentThreadsPanel({
       placeholder: names ? `Comment or ask ${names} about this` : "Write a comment",
     };
   };
-  const deliveryNote = deliveryOn && !delivery.loading && !targets.length ? delivery.unavailableReason : null;
+  const deliveryNote = deliveryOn && !delivery.loading && !allTargets.length ? delivery.unavailableReason : null;
   const newDecision = decide(newKey, null);
   const newTarget = newDecision.targets;
 
@@ -912,7 +983,7 @@ function CommentThreadsPanel({
     const mentioned = mentionPicksRef.current[key];
     if (mentioned) {
       const gone = mentioned.added.filter((id) => {
-        const target = targetsRef.current.find((candidate) => candidate.linkId === id);
+        const target = allTargetsRef.current.find((candidate) => candidate.linkId === id);
         return !target || !isMentioned(text, target.label);
       });
       if (gone.length) dropMentionPicks(key, gone);
@@ -969,8 +1040,8 @@ function CommentThreadsPanel({
       const now = latestRef.current;
       if (now.owner !== ownerAtStart || now.newKey !== keyAtStart || now.blocked) return "";
       if (!click || !click.live()) return STALE_CLICK;
-      // The exact targets chosen are still linked here, as those identities.
-      const linked = new Set(targetsRef.current.map((target) => identityKey(target.recipient)));
+      // The exact targets chosen are still linked (or live on the roster), as those identities.
+      const linked = new Set(allTargetsRef.current.map((target) => identityKey(target.recipient)));
       if (audience.some((key) => !linked.has(key))) return CHOOSE_AGAIN;
       return null;
     };
@@ -1173,6 +1244,17 @@ function CommentThreadsPanel({
                     void threads.deliver(thread.id, comment.id, request, delivery, roster);
                   }
                 },
+                ...(deliveryOn && delivery && typeof port?.resetDelivery === "function"
+                  ? {
+                      retargetTargets: allTargets,
+                      onResetDelivery: (entryId, options) => {
+                        void threads.resetDelivery(thread.id, entryId, options);
+                      },
+                      onRetargetDelivery: (entryId, nextTarget, options) => {
+                        void threads.retargetDelivery(thread.id, entryId, nextTarget, delivery, roster, options);
+                      },
+                    }
+                  : {}),
                 draftOwnerPicker: canAct ? renderDraftOwnerPicker?.() : undefined,
                 recipientNotices: entry.recipientNotices[comment.id],
               }}
@@ -1286,6 +1368,17 @@ function CommentThreadsPanel({
                     void threads.deliver(thread.id, comment.id, request, delivery, roster);
                   }
                 },
+                ...(deliveryOn && delivery && typeof port?.resetDelivery === "function"
+                  ? {
+                      retargetTargets: allTargets,
+                      onResetDelivery: (entryId, options) => {
+                        void threads.resetDelivery(thread.id, entryId, options);
+                      },
+                      onRetargetDelivery: (entryId, nextTarget, options) => {
+                        void threads.retargetDelivery(thread.id, entryId, nextTarget, delivery, roster, options);
+                      },
+                    }
+                  : {}),
                 draftOwnerPicker: canAct ? renderDraftOwnerPicker?.() : undefined,
                 recipientNotices: entry.recipientNotices[comment.id],
               }}

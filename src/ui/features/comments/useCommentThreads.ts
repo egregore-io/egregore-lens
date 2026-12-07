@@ -39,12 +39,15 @@ import type {
 } from "@/ports/comments/CommentDeliveryPort";
 import {
   CommentsPortError,
+  directAgentRecipient,
   fileOwnerRecipient,
+  isDirectAgentRecipient,
   isFileOwnerRecipient,
   type CommentCursor,
   type CommentAdmissionView,
   type CommentDeliveryView,
   type CommentEntryView,
+  type CommentFileOwnerEndpoint,
   type CommentReceiptInputView,
   type CommentRecipientInput,
   type CommentRecipientView,
@@ -151,9 +154,12 @@ export type CommentDeliveryRequest =
    */
   | ({ kind: "member"; threadRecipientId: string; target: CommentDeliveryTarget } & PreAdmission)
   /** A frozen admission's replay for one admitted recipient (no new link is chosen). */
-  | ({ kind: "retry"; threadRecipientId: string; label: string; displayLabel: string } & PreAdmission)
+  | ({ kind: "retry"; threadRecipientId: string; snapshotId?: string; label: string; displayLabel: string } & PreAdmission)
   /** A standalone file's admitted endpoint and key, independent of its current owner. */
   | ({ kind: "file-owner-retry"; snapshotId: string; recipient: CommentRecipientInput;
+      label: string; displayLabel: string } & PreAdmission)
+  /** A direct unlinked roster recipient's admitted endpoint and key (T-1073 / T-1055). */
+  | ({ kind: "direct-retry"; snapshotId: string; recipient: CommentRecipientInput;
       label: string; displayLabel: string } & PreAdmission)
   /**
    * An explicit choice of several (an admission that did not complete is
@@ -457,6 +463,13 @@ type Authority = {
    * a frozen admission).
    */
   membership: CommentMembershipBaseline | null;
+  /**
+   * Separate click-time membership baseline captured BEFORE any await for
+   * admitted retries (L5): ordinary unchanged frozen replays do not consult it,
+   * but automatic relaunch-healing registers a new recipient/retarget and MUST
+   * prove membership against it both after waits and in the atomic store write.
+   */
+  healMembership?: CommentMembershipBaseline | null;
   /** Rows this very click registered itself before this step (a Retry's own earlier adds). */
   own?: readonly string[];
   /** The host's current roster check (see CommentSendIntent). */
@@ -542,13 +555,49 @@ function deliveryRowsOf(store: CommentPanelState, threadId: string, entryId: str
 }
 
 /** The recipients an entry was admitted for (its frozen admission request), as loaded. */
+function directEndpointFromRecipient(recipient: CommentRecipientInput): CommentFileOwnerEndpoint | null {
+  if (!isDirectAgentRecipient(recipient)) return null;
+  const providerId = recipient.kind.slice("direct-agent:".length);
+  if (!providerId || !recipient.source) return null;
+  try {
+    const parsed: unknown = JSON.parse(recipient.targetId);
+    if (!Array.isArray(parsed) || parsed.length !== 2) return null;
+    const [agentId, node] = parsed;
+    if (typeof agentId !== "string" || !agentId) return null;
+    if (node !== null && typeof node !== "string") return null;
+    return { providerId, gatewayUrl: recipient.source, agentId, node };
+  } catch {
+    return null;
+  }
+}
+
+function frozenFullAdmission(
+  store: CommentPanelState,
+  threadId: string,
+  entryId: string,
+): {
+  linked: { threadRecipientId: string; label: string }[];
+  direct: { endpoint: CommentFileOwnerEndpoint; label: string }[];
+} {
+  const linked: { threadRecipientId: string; label: string }[] = [];
+  const direct: { endpoint: CommentFileOwnerEndpoint; label: string }[] = [];
+  for (const row of deliveryRowsOf(store, threadId, entryId)) {
+    if (isDirectAgentRecipient(row.recipient)) {
+      const endpoint = directEndpointFromRecipient(row.recipient);
+      if (endpoint) direct.push({ endpoint, label: row.recipientLabel });
+    } else if (row.threadRecipientId) {
+      linked.push({ threadRecipientId: row.threadRecipientId, label: row.recipientLabel });
+    }
+  }
+  return { linked, direct };
+}
+
 function frozenAdmission(
   store: CommentPanelState,
   threadId: string,
   entryId: string,
 ): { threadRecipientId: string; label: string }[] {
-  return deliveryRowsOf(store, threadId, entryId).flatMap((row) =>
-    row.threadRecipientId ? [{ threadRecipientId: row.threadRecipientId, label: row.recipientLabel }] : []);
+  return frozenFullAdmission(store, threadId, entryId).linked;
 }
 
 function recipientOfRow(
@@ -1492,30 +1541,45 @@ export function useCommentThreads(
       if (known?.sending[entryId] !== undefined) {
         return { ok: false, error: { message: "This comment is already being sent.", detail: null } };
       }
-      const frozenIdentity = request.kind === "file-owner-retry"
+      const frozenIdentity = request.kind === "file-owner-retry" || request.kind === "direct-retry"
         ? request.recipient
         : request.kind === "retry"
           ? recipientOfRow(storeRef.current, threadId, entryId, request.threadRecipientId)
           : null;
       const fileRetry = request.kind === "file-owner-retry" || isFileOwnerRecipient(frozenIdentity);
+      const directAgentRetry = request.kind === "direct-retry" || isDirectAgentRecipient(frozenIdentity);
       const frozenTarget = fileRetry && frozenIdentity
         ? delivery.resolveFileOwnerRetry?.(frozenIdentity) ?? null
-        : null;
-      const directTarget = frozenTarget?.direct && frozenIdentity &&
-        sameRecipient(fileOwnerRecipient(frozenTarget.direct), frozenIdentity)
-        ? frozenTarget
-        : (request.kind === "member" || request.kind === "target") && request.target.direct
-          ? request.target : null;
+        : directAgentRetry && frozenIdentity
+          ? delivery.resolveDirectRetry?.(
+              frozenIdentity,
+              request.kind === "direct-retry" || request.kind === "retry" ? request.displayLabel : undefined,
+            ) ?? (delivery.rosterTargets ?? []).find((candidate) => sameRecipient(candidate.recipient, frozenIdentity)) ?? null
+          : null;
+      const directTarget =
+        frozenTarget?.direct && frozenIdentity && fileRetry && sameRecipient(fileOwnerRecipient(frozenTarget.direct), frozenIdentity)
+          ? frozenTarget
+          : frozenTarget?.direct && frozenIdentity && directAgentRetry && sameRecipient(directAgentRecipient(frozenTarget.direct), frozenIdentity)
+            ? frozenTarget
+            : (request.kind === "member" || request.kind === "target") && request.target.direct
+              ? request.target
+              : null;
       const direct = directTarget?.direct;
-      if (fileRetry && !direct) {
-        const message = "The comment’s original file owner is no longer available.";
+      const isDirectAgentMode = Boolean(
+        directTarget && (directAgentRetry || isDirectAgentRecipient(directTarget.recipient)),
+      );
+      if ((fileRetry || directAgentRetry) && !direct) {
+        const message = fileRetry
+          ? "The comment’s original file owner is no longer available."
+          : "The mentioned agent is no longer available on the connected Gateway.";
         updateThread(controller, threadId, (state) => ({
           ...state,
           deliveryNotices: { ...state.deliveryNotices, [entryId]: { summary: "Not sent", detail: message, request } },
         }));
         return { ok: false, error: { message, detail: null } };
       }
-      const fromSnapshot = request.kind === "retry" || request.kind === "file-owner-retry";
+      const fromSnapshot =
+        request.kind === "retry" || request.kind === "file-owner-retry" || request.kind === "direct-retry";
       const label = fromSnapshot ? request.label : request.target.label;
       const displayLabel = fromSnapshot ? request.displayLabel : request.target.label;
       // The exact link chosen at the click (link id and identity), carried by
@@ -1525,8 +1589,14 @@ export function useCommentThreads(
         : { linkId: request.target.linkId, recipient: request.target.recipient };
       // A retry of one recipient of a send to several replaces that recipient's own notice.
       const rowNoticesWithout = (state: CommentThreadState) => {
-        if (request.kind !== "retry" || !state.recipientNotices[entryId]) return state.recipientNotices;
-        return { ...state.recipientNotices, [entryId]: without(state.recipientNotices[entryId]!, request.threadRecipientId) };
+        if (!state.recipientNotices[entryId]) return state.recipientNotices;
+        if (request.kind === "retry") {
+          return { ...state.recipientNotices, [entryId]: without(state.recipientNotices[entryId]!, request.threadRecipientId) };
+        }
+        if (request.kind === "direct-retry") {
+          return { ...state.recipientNotices, [entryId]: without(state.recipientNotices[entryId]!, request.snapshotId) };
+        }
+        return state.recipientNotices;
       };
       updateThread(controller, threadId, (state) => ({
         ...state,
@@ -1560,6 +1630,7 @@ export function useCommentThreads(
       // click's baseline and the rows this click registered itself (no
       // admission existed to freeze: a Retry is checked against them again).
       const baseline = direct ? null : authority.membership;
+      const healBaseline = direct ? null : (authority.healMembership ?? baseline ?? membershipAt(controller, threadId));
       const own: string[] = [...(authority.own ?? [])];
       const preAdmission = (): PreAdmission => (baseline ? { baseline, own: [...own] } : {});
       let retry: CommentDeliveryRequest = { ...request, ...preAdmission() };
@@ -1597,26 +1668,77 @@ export function useCommentThreads(
       if (!own.length && !membershipStands(controller, baseline)) return changed();
       // From here, what is announced on the thread until this send settles.
       const watch = baseline ? watchMembership(controller, baseline.threadId) : null;
+      const healWatch =
+        healBaseline && healBaseline !== baseline
+          ? watchMembership(controller, healBaseline.threadId)
+          : watch;
       try {
         let threadRecipientId: string | null = null;
         let admitted: CommentAdmissionView["recipients"][number] | undefined;
         if (direct && directTarget) {
           if (!stillLinked()) return linkGone(displayLabel);
-          const admission = await contained(() => admit.call(current, entryId, [], { fileOwner: direct }));
+          // L4: retrying a direct recipient of a mixed or multi-direct entry must
+          // replay the COMPLETE frozen audience so backend digest comparison succeeds.
+          const frozenFull = isDirectAgentMode
+            ? frozenFullAdmission(storeRef.current, threadId, entryId)
+            : { linked: [], direct: [] };
+          const replayDirectList =
+            request.kind === "direct-retry" && frozenFull.direct.length > 0
+              ? frozenFull.direct
+              : [{ endpoint: direct, label }];
+          const replayLinkedList =
+            request.kind === "direct-retry" && (frozenFull.linked.length > 0 || frozenFull.direct.length > 0)
+              ? frozenFull.linked
+              : [];
+          const expectedOwnerCas = !isDirectAgentMode ? delivery.expectedFileOwner : null;
+          const admission = isDirectAgentMode
+            ? await contained(() =>
+                admit.call(current, entryId, replayLinkedList, {
+                  directRecipients: replayDirectList,
+                }),
+              )
+            : await contained(() =>
+                admit.call(current, entryId, [], {
+                  fileOwner: direct,
+                  ...(expectedOwnerCas
+                    ? {
+                        expectedFileOwner: expectedOwnerCas.endpoint,
+                        expectedFileOwnerLabel: expectedOwnerCas.label,
+                      }
+                    : {}),
+                }),
+              );
           controller.localRevision += 1;
           if (!live()) {
             finish(null);
             return stopped();
           }
-          const only = admission.recipients[0];
-          if (admission.recipients.length === 1 && sameRecipient(only.recipient, directTarget.recipient) &&
-            (request.kind !== "file-owner-retry" || only.snapshotId === request.snapshotId)) {
+          const expectedDirectIdentity = isDirectAgentMode
+            ? directAgentRecipient(direct)
+            : fileOwnerRecipient(direct);
+          const only =
+            (request.kind === "direct-retry" || request.kind === "file-owner-retry"
+              ? admission.recipients.find((row) => row.snapshotId === request.snapshotId)
+              : undefined) ??
+            admission.recipients.find((row) => sameRecipient(row.recipient, expectedDirectIdentity)) ??
+            (admission.recipients.length === 1 ? admission.recipients[0] : undefined);
+          if (
+            only &&
+            (isDirectAgentMode
+              ? sameRecipient(only.recipient, expectedDirectIdentity) ||
+                (request.kind === "direct-retry" && only.snapshotId === request.snapshotId)
+              : admission.recipients.length === 1 &&
+                sameRecipient(only.recipient, directTarget.recipient) &&
+                (request.kind !== "file-owner-retry" || only.snapshotId === request.snapshotId))
+          ) {
             admitted = only;
-            retry = { kind: "file-owner-retry", snapshotId: only.snapshotId, recipient: only.recipient, label, displayLabel };
+            retry = isDirectAgentMode
+              ? { kind: "direct-retry", snapshotId: only.snapshotId, recipient: only.recipient, label, displayLabel }
+              : { kind: "file-owner-retry", snapshotId: only.snapshotId, recipient: only.recipient, label, displayLabel };
           }
           threadRecipientId = request.kind === "retry" ? request.threadRecipientId : null;
         } else {
-          if (request.kind === "file-owner-retry") return stopped();
+          if (request.kind === "file-owner-retry" || request.kind === "direct-retry") return stopped();
           if (request.kind === "target") {
             // Only the zero-membership default and a new thread's first comment
             // register here (the panel says so); a registered recipient is
@@ -1645,67 +1767,200 @@ export function useCommentThreads(
           }
           // Until it is admitted, a Retry keeps the chosen link with the row.
           retry = request.kind === "retry"
-            ? { kind: "retry", threadRecipientId, label, displayLabel, ...preAdmission() }
+            ? {
+                kind: "retry",
+                threadRecipientId,
+                ...(request.snapshotId ? { snapshotId: request.snapshotId } : {}),
+                label,
+                displayLabel,
+                ...preAdmission(),
+              }
             : { kind: "member", threadRecipientId, target: request.target, ...preAdmission() };
           if (!live()) {
             finish(null);
             return stopped();
           }
           // A comment's admission is frozen: when it was admitted for several
-          // recipients, a retry asks again with that whole set (the store
-          // replays it) and then sends to this one recipient only.
-          const frozen = frozenAdmission(storeRef.current, threadId, entryId);
+          // recipients (including mixed linked + direct), a retry asks again with
+          // that COMPLETE set (the store replays it) and then sends to this one recipient only.
+          const frozenFull = frozenFullAdmission(storeRef.current, threadId, entryId);
+          const frozen = frozenFull.linked;
+          const frozenDirect = frozenFull.direct;
+          const hasFrozen = frozen.length > 0 || frozenDirect.length > 0;
           // Await 3: the membership read right before admission (none once an
           // admission exists: the frozen audience stands). Exactly the click's
           // rows plus its own registration: anyone else's change stops it.
-          if (baseline && watch && !frozen.length) {
+          if (baseline && watch && !hasFrozen) {
             const proved = await membershipProved(controller, baseline, own, watch);
             if (!live()) { finish(null); return stopped(); }
             if (!proved) return changed();
           }
           // A NEW admission rests on the chosen link being linked now, as chosen.
-          if (!frozen.length && !stillLinked()) return linkGone(displayLabel);
+          if (!hasFrozen && !stillLinked()) return linkGone(displayLabel);
           const set = frozen.some((row) => row.threadRecipientId === threadRecipientId)
             ? frozen
             : [{ threadRecipientId, label }];
-          const identity = request.kind === "retry"
-            ? recipientOfRow(storeRef.current, threadId, entryId, threadRecipientId)
-            : request.target.recipient;
+          const clickedSnapshotId =
+            request.kind === "retry"
+              ? request.snapshotId ??
+                deliveryRowsOf(storeRef.current, threadId, entryId).find(
+                  (row) => row.threadRecipientId === threadRecipientId,
+                )?.snapshotId ??
+                null
+              : null;
+          const identity =
+            request.kind === "retry"
+              ? (clickedSnapshotId
+                  ? deliveryRowsOf(storeRef.current, threadId, entryId).find(
+                      (row) => row.snapshotId === clickedSnapshotId,
+                    )?.recipient
+                  : null) ?? recipientOfRow(storeRef.current, threadId, entryId, threadRecipientId)
+              : request.target.recipient;
           // Await 4: the admission (the store refuses a NEW one when the
           // thread's rows are not the proved ones or a link is not the chosen
           // one). After it, the audience is frozen.
-          const admission = await contained(() => admit.call(current, entryId, set, frozen.length ? undefined : expected()));
+          const admitOpts = hasFrozen
+            ? frozenDirect.length > 0
+              ? { directRecipients: frozenDirect }
+              : undefined
+            : expected();
+          const admission = await contained(() => admit.call(current, entryId, set, admitOpts));
           controller.localRevision += 1;
           // An admission that answers in another epoch or for another owner sends nothing.
           if (!live()) {
             finish(null);
             return stopped();
           }
+          // L4: always select the clicked snapshot / exact frozen recipient identity
+          // irrespective of audience cardinality (mixed linked+direct audiences may
+          // reorder accepted siblings ahead of a retargeted singleton linked row).
+          admitted =
+            (clickedSnapshotId
+              ? admission.recipients.find((row) => row.snapshotId === clickedSnapshotId)
+              : undefined) ??
+            (identity
+              ? admission.recipients.find((row) => sameRecipient(row.recipient, identity))
+              : undefined) ??
+            (!identity && admission.recipients.length === 1 && frozenDirect.length === 0
+              ? admission.recipients[0]
+              : undefined);
           // From here a Retry replays the frozen admission (no baseline).
-          retry = { kind: "retry", threadRecipientId, label, displayLabel };
-          admitted = set.length === 1
-            ? admission.recipients[0]
-            : admission.recipients.find((row) =>
-                identity ? sameRecipient(row.recipient, identity) : row.label === label);
+          retry = {
+            kind: "retry",
+            threadRecipientId,
+            ...(admitted ? { snapshotId: admitted.snapshotId } : clickedSnapshotId ? { snapshotId: clickedSnapshotId } : {}),
+            label,
+            displayLabel,
+          };
         }
         if (!admitted) {
           const problem: CommentNotice = { message: "Not sent: Lens admitted it for no agent.", detail: null };
           finish({ summary: "Not sent", detail: problem.message, request: retry });
           return { ok: false, error: problem };
         }
-        if (admitted.deliveryState === "accepted_by_bus") {
+        let currentAdmitted = admitted;
+        if (currentAdmitted.deliveryState === "accepted_by_bus") {
           finish(null);
           void runRefresh(controller);
           return { ok: true, state: "already_accepted" };
         }
-        const target = directTarget ?? delivery.targets.find((candidate) => sameRecipient(candidate.recipient, admitted.recipient));
+        let target = directTarget ?? delivery.targets.find((candidate) => sameRecipient(candidate.recipient, currentAdmitted.recipient));
         let receipt: CommentReceiptInputView;
+        if (!target) {
+          // L4 / L5: if ONE failed frozen snapshot targeted a retired agentId that was
+          // relinked under a new id with the same name in the same scope, atomically
+          // retarget ONLY that snapshot via `retargetRecipient` (preserving every other
+          // recipient's frozen snapshot, receipts, and Retry) under click-time authority.
+          const cleanName = currentAdmitted.label.replace(/^@/, "").trim().toLowerCase();
+          const healedMatches =
+            currentAdmitted.deliveryState === "failed" &&
+            typeof current.retargetRecipient === "function" &&
+            cleanName &&
+            !cleanName.includes("@")
+              ? delivery.targets.filter(
+                  (candidate) =>
+                    !candidate.direct &&
+                    candidate.state !== "unresolved" &&
+                    candidate.recipient.projectId === currentAdmitted.recipient.projectId &&
+                    candidate.recipient.kind === currentAdmitted.recipient.kind &&
+                    candidate.recipient.source === currentAdmitted.recipient.source &&
+                    candidate.label.replace(/^@/, "").trim().toLowerCase() === cleanName,
+                )
+              : [];
+          if (healedMatches.length === 1) {
+            const healed = healedMatches[0]!;
+            if (!live()) {
+              finish(null);
+              return stopped();
+            }
+            // L5: automatic relaunch-healing registers a new recipient/retarget, so it
+            // MUST prove the click-time membership captured BEFORE the first await
+            // (including remove/re-add during held replay) and carry expectedMembership
+            // into both addRecipient and retargetRecipient.
+            if (!healBaseline || !healWatch) return changed();
+            if (!own.length && !membershipStands(controller, healBaseline)) return changed();
+            if (!(await membershipProved(controller, healBaseline, own, healWatch))) {
+              if (!live()) { finish(null); return stopped(); }
+              return changed();
+            }
+            if (!live()) { finish(null); return stopped(); }
+            if (authority.linked && !authority.linked(healed)) return linkGone(healed.label);
+            const healedExpected = (): CommentWritePreconditions => ({
+              expectedMembership: {
+                active: [...new Set([...healBaseline.active, ...own])],
+                removed: healBaseline.removed,
+              },
+              expectedLinks: [{ linkId: healed.linkId, recipient: healed.recipient }],
+            });
+            const threadState = storeRef.current.threads.find((t) => t.thread.id === threadId);
+            let nextRowId = threadState?.recipients.find((row) => sameRecipient(row, healed.recipient))?.id ?? null;
+            if (!nextRowId) {
+              const settle = startLocalWrite(controller, threadId);
+              try {
+                const added = await contained(() => current.addRecipient(threadId, healed.recipient, healedExpected()));
+                nextRowId = added.id;
+                own.push(added.id);
+              } finally {
+                settle();
+              }
+              controller.localRevision += 1;
+            }
+            if (!live()) { finish(null); return stopped(); }
+            const retargeted = await contained(() =>
+              current.retargetRecipient!(entryId, currentAdmitted.snapshotId, {
+                recipient: { threadRecipientId: nextRowId!, label: healed.label },
+                ...healedExpected(),
+              }),
+            );
+            controller.localRevision += 1;
+            if (!live()) { finish(null); return stopped(); }
+            const replacedSnapshotId = currentAdmitted.snapshotId;
+            updateThread(controller, threadId, (state) => ({
+              ...state,
+              entries: state.entries.map((entry) =>
+                entry.id !== entryId
+                  ? entry
+                  : { ...entry, delivery: entry.delivery.filter((row) => row.snapshotId !== replacedSnapshotId) },
+              ),
+            }));
+            currentAdmitted = retargeted.recipient;
+            threadRecipientId = nextRowId!;
+            target = healed;
+            retry = {
+              kind: "retry",
+              threadRecipientId: nextRowId!,
+              snapshotId: retargeted.recipient.snapshotId,
+              label: healed.label,
+              displayLabel: healed.label,
+            };
+          }
+        }
         if (!target) {
           receipt = { state: "failed", detail: "The agent is no longer linked to this project." };
         } else {
           sent = await sendThrough(delivery, target, {
-            text: admitted.message,
-            key: `lens-comment:${admitted.snapshotId}`,
+            text: currentAdmitted.message,
+            key: `lens-comment:${currentAdmitted.snapshotId}`,
           });
           receipt = receiptFor(sent);
         }
@@ -1718,7 +1973,7 @@ export function useCommentThreads(
           return stopped();
         }
         try {
-          await contained(() => record.call(current, admitted.snapshotId, receipt));
+          await contained(() => record.call(current, currentAdmitted.snapshotId, receipt));
         } catch (error) {
           const problem = failure(error);
           if (isStoreRefusal(problem)) latch(controller, problem);
@@ -1738,11 +1993,11 @@ export function useCommentThreads(
         }
         controller.localRevision += 1;
         finish(null, {
-          snapshotId: admitted.snapshotId,
+          snapshotId: currentAdmitted.snapshotId,
           threadRecipientId,
-          recipientLabel: admitted.label,
-          targetId: admitted.recipient.targetId,
-          recipient: admitted.recipient,
+          recipientLabel: currentAdmitted.label,
+          targetId: currentAdmitted.recipient.targetId,
+          recipient: currentAdmitted.recipient,
           state: receipt.state,
           detail: receipt.state === "accepted_by_bus" ? "" : receipt.detail,
           messageId: receipt.state === "accepted_by_bus" ? receipt.messageId : null,
@@ -1774,9 +2029,10 @@ export function useCommentThreads(
         return { ok: false, error: result };
       } finally {
         if (watch) controller.memberWatches.delete(watch);
+        if (healWatch && healWatch !== watch) controller.memberWatches.delete(healWatch);
       }
     },
-    [latch, membershipProved, membershipStands, runRefresh, updateThread, watchMembership],
+    [latch, membershipAt, membershipProved, membershipStands, runRefresh, updateThread, watchMembership],
   );
 
   // One saved comment sent to an explicit choice of several targets.
@@ -1841,19 +2097,23 @@ export function useCommentThreads(
       // The WHOLE chosen set, in the host's CURRENT roster: the first pick
       // that is no longer linked as chosen, if any.
       const goneNow = () => (authority.linked ? targets.find((target) => !authority.linked!(target)) ?? null : null);
-      // The links chosen at the click: every NEW write carries the whole set.
-      const proofs: CommentLinkProof[] = targets.map((target) => ({ linkId: target.linkId, recipient: target.recipient }));
+      const projectTargets = targets.filter((target) => !target.direct);
+      const directTargets = targets.filter((target) => Boolean(target.direct));
+      // The links chosen at the click: every NEW write carries the project link set.
+      const proofs: CommentLinkProof[] = projectTargets.map((target) => ({ linkId: target.linkId, recipient: target.recipient }));
       // What the store must still find inside its write: the click's rows plus
       // its own registrations, and every chosen link still the project's link.
       const expected = (): CommentWritePreconditions => ({
-        ...(baseline ? { expectedMembership: { active: [...new Set([...baseline.active, ...own])], removed: baseline.removed } } : {}),
-        expectedLinks: proofs,
+        ...(baseline && projectTargets.length
+          ? { expectedMembership: { active: [...new Set([...baseline.active, ...own])], removed: baseline.removed } }
+          : {}),
+        ...(proofs.length ? { expectedLinks: proofs } : {}),
       });
       // Check 0 (the click, before any await of this send): no membership
       // change announced since the click.
-      if (!(authority.own ?? []).length && !membershipStands(controller, baseline)) return stopChanged();
+      if (projectTargets.length && !(authority.own ?? []).length && !membershipStands(controller, baseline)) return stopChanged();
       // From here, what is announced on the thread until this send settles.
-      const watch = baseline ? watchMembership(controller, baseline.threadId) : null;
+      const watch = baseline && projectTargets.length ? watchMembership(controller, baseline.threadId) : null;
       let admissionProblem: CommentNotice | null = null;
       /** The send stopped after its epoch ended: nothing more is said for the whole set. */
       let retired = false;
@@ -1869,7 +2129,7 @@ export function useCommentThreads(
       try {
         const frozen = frozenAdmission(storeRef.current, threadId, entryId);
         const chosen: { threadRecipientId: string; label: string }[] = [];
-        const needsRegistration = targets.some((target) => !rows[target.linkId]);
+        const needsRegistration = projectTargets.some((target) => !rows[target.linkId]);
         // Before the first NEW write: every pick still linked as chosen.
         if (!frozen.length) {
           const gone = goneNow();
@@ -1881,7 +2141,7 @@ export function useCommentThreads(
           if (!live()) throw new CommentsPortError("failed", "Not sent: comments are read-only right now.");
           if (!proved) return stopChanged();
         }
-        for (const target of targets) {
+        for (const target of projectTargets) {
           if (!live()) throw new CommentsPortError("failed", "Not sent: comments are read-only right now.");
           const row = rows[target.linkId];
           if (row) {
@@ -1923,11 +2183,26 @@ export function useCommentThreads(
           if (gone) return stopLinkGone(LINK_GONE(gone.label));
         }
         let admission: CommentAdmissionView;
+        const directRecipients = directTargets.map((target) => ({
+          endpoint: target.direct!,
+          label: target.label,
+        }));
         try {
           // Await 4: the admission (the store refuses a NEW one when the
           // thread's rows are not the proved ones or a chosen link is not
           // current). After it, the audience is frozen.
-          admission = await contained(() => admit.call(current, entryId, chosen, frozen.length ? undefined : expected()));
+          const admitOptions = {
+            ...(frozen.length ? {} : expected()),
+            ...(directRecipients.length ? { directRecipients } : {}),
+          };
+          admission = await contained(() =>
+            admit.call(
+              current,
+              entryId,
+              chosen,
+              Object.keys(admitOptions).length ? admitOptions : undefined,
+            ),
+          );
         } catch (error) {
           const problem = failure(error);
           if (problem.code === "membership_changed") return stopChanged();
@@ -1942,6 +2217,7 @@ export function useCommentThreads(
           retired = true;
           unsettled = true;
         }
+        const allDeliveryTargets = [...delivery.targets, ...(delivery.rosterTargets ?? [])];
         for (const admitted of retired ? [] : admission.recipients) {
           // Another epoch or owner stops here: nothing more is dispatched
           // (a recipient not yet dispatched keeps its own record and Retry).
@@ -1951,12 +2227,22 @@ export function useCommentThreads(
             break;
           }
           if (admitted.deliveryState === "accepted_by_bus") continue;
-          const target = delivery.targets.find((candidate) => sameRecipient(candidate.recipient, admitted.recipient));
+          const target = allDeliveryTargets.find((candidate) => sameRecipient(candidate.recipient, admitted.recipient));
           const chosenTarget = targets.find((candidate) => sameRecipient(candidate.recipient, admitted.recipient));
           const rowId = chosenTarget ? rows[chosenTarget.linkId] : undefined;
+          // L8: key recipient notices by rowId when linked, or snapshotId for direct recipients.
+          const noticeKey = rowId ?? admitted.snapshotId;
           const retryThis: CommentDeliveryRequest | null = rowId
-            ? { kind: "retry", threadRecipientId: rowId, label: admitted.label, displayLabel: chosenTarget?.label ?? admitted.label }
-            : null;
+            ? {
+                kind: "retry",
+                threadRecipientId: rowId,
+                snapshotId: admitted.snapshotId,
+                label: admitted.label,
+                displayLabel: chosenTarget?.label ?? admitted.label,
+              }
+            : isDirectAgentRecipient(admitted.recipient)
+              ? { kind: "direct-retry", snapshotId: admitted.snapshotId, recipient: admitted.recipient, label: admitted.label, displayLabel: chosenTarget?.label ?? admitted.label }
+              : null;
           // Await 5 (per recipient): the provider's answer.
           const sentNow = target
             ? await sendThrough(delivery, target, { text: admitted.message, key: `lens-comment:${admitted.snapshotId}` })
@@ -1972,15 +2258,13 @@ export function useCommentThreads(
             // ones not dispatched stay separate (their own records).
             retired = true;
             unsettled = true;
-            if (rowId) {
-              rowIssues[rowId] = {
-                summary: receipt.state === "failed" ? "Not sent" : "Receipt unavailable",
-                detail: receipt.state === "accepted_by_bus"
-                  ? `The provider accepted it for ${admitted.label} (${receipt.messageId}), but comments became read-only before Lens could save the receipt, so it is not shown as sent.`
-                  : "Comments became read-only before Lens could save what happened to this send.",
-                request: retryThis,
-              };
-            }
+            rowIssues[noticeKey] = {
+              summary: receipt.state === "failed" ? "Not sent" : "Receipt unavailable",
+              detail: receipt.state === "accepted_by_bus"
+                ? `The provider accepted it for ${admitted.label} (${receipt.messageId}), but comments became read-only before Lens could save the receipt, so it is not shown as sent.`
+                : "Comments became read-only before Lens could save what happened to this send.",
+              request: retryThis,
+            };
             break;
           }
           try {
@@ -1994,16 +2278,14 @@ export function useCommentThreads(
             // That recipient's known outcome, never "No receipt yet": a Retry
             // asks again with the frozen set and sends to this one only, with
             // the same key.
-            if (rowId) {
-              const words = receipt.state === "accepted_by_bus"
-                ? `The provider accepted it for ${admitted.label} (${receipt.messageId}), but Lens could not save the receipt, so it is not shown as sent.`
-                : `${receipt.detail} Lens could not save what happened to this send.`;
-              rowIssues[rowId] = {
-                summary: receipt.state === "failed" ? "Not sent" : "Receipt unavailable",
-                detail: [words, problem.message].filter(Boolean).join(" "),
-                request: retryThis,
-              };
-            }
+            const words = receipt.state === "accepted_by_bus"
+              ? `The provider accepted it for ${admitted.label} (${receipt.messageId}), but Lens could not save the receipt, so it is not shown as sent.`
+              : `${receipt.detail} Lens could not save what happened to this send.`;
+            rowIssues[noticeKey] = {
+              summary: receipt.state === "failed" ? "Not sent" : "Receipt unavailable",
+              detail: [words, problem.message].filter(Boolean).join(" "),
+              request: retryThis,
+            };
             if (isStoreRefusal(problem)) break;
           }
         }
@@ -2056,7 +2338,7 @@ export function useCommentThreads(
       if (unsettled) return { ok: false, error: { message: "Not every recipient has a confirmed send; see each one.", detail: null } };
       return { ok: true, state: "accepted_by_bus" };
     },
-    [latch, membershipProved, membershipStands, runRefresh, updateThread, watchMembership],
+    [latch, membershipAt, membershipProved, membershipStands, runRefresh, updateThread, watchMembership],
   );
 
   // One append, bound to `controller` from its call to its follow-up refresh,
@@ -2306,10 +2588,12 @@ export function useCommentThreads(
       // ORIGINAL click's baseline and its own earlier registrations (no
       // admission existed to freeze): changed since, it asks for a current
       // choice. A row action chosen now rests on the membership as it is now.
+      const clickMembership = membershipAt(controller, threadId);
       const authority: Authority = {
         live: epochOf(controller),
         unrefused: unrefusedOf(controller),
-        membership: admitted ? null : request.baseline ?? membershipAt(controller, threadId),
+        membership: admitted ? null : request.baseline ?? clickMembership,
+        healMembership: admitted ? clickMembership : (request.baseline ?? clickMembership),
         own: admitted ? undefined : request.own,
         linked: roster?.linked,
       };
@@ -2318,6 +2602,131 @@ export function useCommentThreads(
         : deliverWith(controller, threadId, entryId, request, delivery, authority);
     },
     [deliverToSeveral, deliverWith, epochOf, membershipAt, unrefusedOf],
+  );
+
+  const resetDelivery = useCallback(
+    async (
+      threadId: string,
+      entryId: string,
+      options?: { allowUnknown?: boolean },
+    ): Promise<boolean> => {
+      const controller = controllerRef.current;
+      if (!controller || controller.disposed || controller.refused) return false;
+      // L2 client interlock: never reset while a send for this entry is actively in flight.
+      const knownThread = storeRef.current.threads.find((candidate) => candidate.thread.id === threadId);
+      if (knownThread?.sending[entryId] !== undefined) {
+        updateThread(controller, threadId, (state) => ({
+          ...state,
+          deliveryNotices: {
+            ...state.deliveryNotices,
+            [entryId]: {
+              summary: "Not sent",
+              detail: "This comment is currently being sent; wait for it to finish before clearing or retargeting.",
+              request: null,
+            },
+          },
+        }));
+        return false;
+      }
+      const reset = controller.port.resetDelivery;
+      if (typeof reset !== "function") return false;
+      try {
+        await contained(() => reset.call(controller.port, entryId, options));
+        controller.localRevision += 1;
+        updateThread(controller, threadId, (state) => ({
+          ...state,
+          sending: without(state.sending, entryId),
+          deliveryNotices: without(state.deliveryNotices, entryId),
+          recipientNotices: without(state.recipientNotices, entryId),
+          entries: state.entries.map((entry) =>
+            entry.id === entryId ? { ...entry, delivery: [] } : entry,
+          ),
+        }));
+        void runRefresh(controller);
+        return true;
+      } catch (error) {
+        const problem = failure(error);
+        if (isStoreRefusal(problem)) latch(controller, problem);
+        updateThread(controller, threadId, (state) => ({
+          ...state,
+          deliveryNotices: {
+            ...state.deliveryNotices,
+            [entryId]: {
+              summary: "Not sent",
+              detail: problem.message,
+              request: null,
+            },
+          },
+        }));
+        return false;
+      }
+    },
+    [latch, runRefresh, updateThread],
+  );
+
+  const retargetDelivery = useCallback(
+    async (
+      threadId: string,
+      entryId: string,
+      target: CommentDeliveryTarget,
+      delivery: CommentDelivery,
+      roster?: Pick<CommentSendIntent, "linked">,
+      options?: { allowUnknown?: boolean },
+    ): Promise<CommentDeliverResult> => {
+      const controller = controllerRef.current;
+      if (!controller || controller.disposed || controller.refused) {
+        return { ok: false, error: { message: "Comments are not available.", detail: null } };
+      }
+      // L5: capture owner/epoch, refusal generation, membership baseline, and link proof
+      // BEFORE awaiting reset; never acquire a fresh authority baseline after reset.
+      const clickLive = epochOf(controller);
+      const clickUnrefused = unrefusedOf(controller);
+      const clickMembership = target.direct ? null : membershipAt(controller, threadId);
+      const clickLinked = roster?.linked;
+      if (clickLinked && !clickLinked(target)) {
+        return { ok: false, error: { message: LINK_GONE(target.label), detail: null } };
+      }
+      const clickWatch = clickMembership ? watchMembership(controller, threadId) : null;
+      let cleared = false;
+      try {
+        cleared = await resetDelivery(threadId, entryId, options);
+        if (!cleared) {
+          return { ok: false, error: { message: "Could not clear the previous delivery attempt.", detail: null } };
+        }
+        // Revalidate click-time authority after reset (a refusal+recovery or membership/link
+        // change during the awaited reset must stop this old click).
+        if (!clickLive() || !clickUnrefused()) {
+          return { ok: false, error: STOPPED };
+        }
+        if (
+          clickMembership &&
+          (!membershipStands(controller, clickMembership) ||
+            (clickWatch && (clickWatch.names.length > 0 || clickWatch.overflow)))
+        ) {
+          return { ok: false, error: { message: MEMBERSHIP_CHANGED, detail: null } };
+        }
+        if (clickLinked && !clickLinked(target)) {
+          return { ok: false, error: { message: LINK_GONE(target.label), detail: null } };
+        }
+      } finally {
+        if (clickWatch) controller.memberWatches.delete(clickWatch);
+      }
+      const threadState = storeRef.current.threads.find((candidate) => candidate.thread.id === threadId);
+      const existingRow = target.direct
+        ? undefined
+        : threadState?.recipients.find((row) => sameRecipient(row, target.recipient));
+      const request: Exclude<CommentDeliveryRequest, { kind: "several" }> = existingRow
+        ? { kind: "member", threadRecipientId: existingRow.id, target }
+        : { kind: "target", target };
+      const authority: Authority = {
+        live: clickLive,
+        unrefused: clickUnrefused,
+        membership: clickMembership,
+        linked: clickLinked,
+      };
+      return deliverWith(controller, threadId, entryId, request, delivery, authority);
+    },
+    [deliverWith, epochOf, membershipAt, membershipStands, resetDelivery, unrefusedOf, watchMembership],
   );
 
   const setThreadState = useCallback(
@@ -2360,6 +2769,8 @@ export function useCommentThreads(
     startThread,
     captureClick,
     deliver,
+    resetDelivery,
+    retargetDelivery,
     closeThread: (threadId: string) => setThreadState(threadId, "close"),
     reopenThread: (threadId: string) => setThreadState(threadId, "reopen"),
     addToThread,
